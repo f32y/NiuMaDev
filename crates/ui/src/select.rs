@@ -1,8 +1,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    Anchor, AnyView, App, CursorStyle, Div, ElementId, FontWeight, Hsla, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, Pixels, RenderOnce, SharedString,
+    Anchor, AnyElement, AnyView, App, CursorStyle, Div, ElementId, FontWeight, Hsla,
+    InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, RenderOnce, SharedString,
     StatefulInteractiveElement, Styled, Window, anchored, deferred, div, point, px, svg,
 };
 
@@ -32,6 +32,34 @@ enum SelectLeading {
     SvgPath(SharedString),
     ColorDot(Hsla),
     SplitColorDot(Hsla, Hsla),
+}
+
+impl SelectLeading {
+    fn render(
+        self,
+        icon_size: Pixels,
+        svg_size: Pixels,
+        icon_color: Hsla,
+        svg_color: Hsla,
+        border_color: Hsla,
+    ) -> AnyElement {
+        match self {
+            Self::Icon(icon) => Icon::new(icon)
+                .size(icon_size)
+                .color(icon_color)
+                .into_any_element(),
+            Self::SvgPath(path) => svg()
+                .path(path)
+                .size(svg_size)
+                .flex_shrink_0()
+                .text_color(svg_color)
+                .into_any_element(),
+            Self::ColorDot(color) => render_color_dot(color, border_color).into_any_element(),
+            Self::SplitColorDot(left, right) => {
+                render_split_color_dot(left, right, border_color).into_any_element()
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -342,41 +370,24 @@ impl RenderOnce for Select {
             .gap(px(if self.compact { 5.0 } else { 8.0 }))
             .min_w_0();
 
-        match effective_leading {
-            Some(SelectLeading::Icon(icon)) => {
-                let icon_color = if self.disabled {
-                    theme.fg_muted
-                } else if self.warn_highlight {
-                    theme.warn
-                } else {
-                    theme.fg_muted
-                };
-
-                trigger_left = trigger_left.child(Icon::new(icon).size(px(13.0)).color(icon_color));
-            }
-            Some(SelectLeading::SvgPath(path)) => {
-                let icon_color = if self.disabled {
-                    theme.fg_muted
-                } else {
-                    theme.fg_primary
-                };
-
-                trigger_left = trigger_left.child(
-                    svg()
-                        .path(path)
-                        .size(px(14.0))
-                        .flex_shrink_0()
-                        .text_color(icon_color),
-                );
-            }
-            Some(SelectLeading::ColorDot(color)) => {
-                trigger_left = trigger_left.child(render_color_dot(color, theme.border_strong));
-            }
-            Some(SelectLeading::SplitColorDot(left, right)) => {
-                trigger_left =
-                    trigger_left.child(render_split_color_dot(left, right, theme.border_strong));
-            }
-            None => {}
+        if let Some(leading) = effective_leading {
+            let icon_color = if !self.disabled && self.warn_highlight {
+                theme.warn
+            } else {
+                theme.fg_muted
+            };
+            let svg_color = if self.disabled {
+                theme.fg_muted
+            } else {
+                theme.fg_primary
+            };
+            trigger_left = trigger_left.child(leading.render(
+                px(13.0),
+                px(14.0),
+                icon_color,
+                svg_color,
+                theme.border_strong,
+            ));
         }
 
         trigger_left = trigger_left.child(div().truncate().child(selected_label));
@@ -489,33 +500,19 @@ impl RenderOnce for Select {
 
                 let mut content = div().flex().items_center().gap(px(8.0)).flex_1().min_w_0();
 
-                match option.leading {
-                    Some(SelectLeading::SvgPath(path)) => {
-                        content = content.child(
-                            svg()
-                                .path(path)
-                                .size(px(15.0))
-                                .flex_shrink_0()
-                                .text_color(theme.fg_primary),
-                        );
-                    }
-                    Some(SelectLeading::Icon(icon)) => {
-                        content = content.child(Icon::new(icon).size(px(14.0)).color(
-                            if option.warn_highlight {
-                                theme.warn
-                            } else {
-                                theme.fg_muted
-                            },
-                        ));
-                    }
-                    Some(SelectLeading::ColorDot(color)) => {
-                        content = content.child(render_color_dot(color, theme.border_strong));
-                    }
-                    Some(SelectLeading::SplitColorDot(left, right)) => {
-                        content =
-                            content.child(render_split_color_dot(left, right, theme.border_strong));
-                    }
-                    None => {}
+                if let Some(leading) = option.leading {
+                    let icon_color = if option.warn_highlight {
+                        theme.warn
+                    } else {
+                        theme.fg_muted
+                    };
+                    content = content.child(leading.render(
+                        px(14.0),
+                        px(15.0),
+                        icon_color,
+                        theme.fg_primary,
+                        theme.border_strong,
+                    ));
                 }
 
                 content = content.child(text_col);

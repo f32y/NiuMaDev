@@ -27,17 +27,10 @@ pub enum ButtonVariant {
     Danger,
 }
 
-/// Stateless Antigravity-style action button defaulting to a full capsule pill.
-#[derive(IntoElement)]
-pub struct Button {
+struct ButtonCommon {
     id: ElementId,
-    label: SharedString,
-    leading_icon: Option<IconName>,
-    trailing_icon: Option<IconName>,
     variant: ButtonVariant,
     size: UiSize,
-    pill: bool,
-    loading: bool,
     disabled: bool,
     selected: bool,
     stop_propagation: bool,
@@ -46,17 +39,12 @@ pub struct Button {
     tooltip: Option<TooltipBuilder>,
 }
 
-impl Button {
-    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+impl ButtonCommon {
+    fn new(id: ElementId, variant: ButtonVariant) -> Self {
         Self {
-            id: id.into(),
-            label: label.into(),
-            leading_icon: None,
-            trailing_icon: None,
-            variant: ButtonVariant::Secondary,
+            id,
+            variant,
             size: UiSize::Md,
-            pill: true,
-            loading: false,
             disabled: false,
             selected: false,
             stop_propagation: false,
@@ -65,125 +53,141 @@ impl Button {
             tooltip: None,
         }
     }
+}
 
-    pub fn variant(mut self, variant: ButtonVariant) -> Self {
-        self.variant = variant;
+macro_rules! impl_button_common_builders {
+    ($ty:ty) => {
+        impl $ty {
+            pub fn variant(mut self, variant: ButtonVariant) -> Self {
+                self.common.variant = variant;
+                self
+            }
 
-        self
-    }
+            pub fn primary(mut self) -> Self {
+                self.common.variant = ButtonVariant::Primary;
+                self
+            }
 
-    pub fn primary(mut self) -> Self {
-        self.variant = ButtonVariant::Primary;
+            pub fn secondary(mut self) -> Self {
+                self.common.variant = ButtonVariant::Secondary;
+                self
+            }
 
-        self
-    }
+            pub fn outline(mut self) -> Self {
+                self.common.variant = ButtonVariant::Outline;
+                self
+            }
 
-    pub fn secondary(mut self) -> Self {
-        self.variant = ButtonVariant::Secondary;
+            pub fn ghost(mut self) -> Self {
+                self.common.variant = ButtonVariant::Ghost;
+                self
+            }
 
-        self
-    }
+            pub fn size(mut self, size: UiSize) -> Self {
+                self.common.size = size;
+                self
+            }
 
-    pub fn outline(mut self) -> Self {
-        self.variant = ButtonVariant::Outline;
+            pub fn stop_propagation(mut self) -> Self {
+                self.common.stop_propagation = true;
+                self
+            }
 
-        self
-    }
+            pub fn debug_selector(mut self, selector: impl Fn() -> String + 'static) -> Self {
+                self.common.debug_selector = Some(Box::new(selector));
+                self
+            }
 
-    pub fn ghost(mut self) -> Self {
-        self.variant = ButtonVariant::Ghost;
+            pub fn on_click(
+                mut self,
+                handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+            ) -> Self {
+                self.common.on_click = Some(Box::new(handler));
+                self
+            }
 
-        self
+            pub fn tooltip(
+                mut self,
+                builder: impl Fn(&mut Window, &mut App) -> AnyView + 'static,
+            ) -> Self {
+                self.common.tooltip = Some(Box::new(builder));
+                self
+            }
+        }
+
+        impl Disableable for $ty {
+            fn disabled(mut self, disabled: bool) -> Self {
+                self.common.disabled = disabled;
+                self
+            }
+        }
+
+        impl Selectable for $ty {
+            fn selected(mut self, selected: bool) -> Self {
+                self.common.selected = selected;
+                self
+            }
+        }
+    };
+}
+
+/// Stateless Antigravity-style action button defaulting to a full capsule pill.
+#[derive(IntoElement)]
+pub struct Button {
+    common: ButtonCommon,
+    label: SharedString,
+    leading_icon: Option<IconName>,
+    trailing_icon: Option<IconName>,
+    pill: bool,
+    loading: bool,
+}
+
+impl_button_common_builders!(Button);
+
+impl Button {
+    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        Self {
+            common: ButtonCommon::new(id.into(), ButtonVariant::Secondary),
+            label: label.into(),
+            leading_icon: None,
+            trailing_icon: None,
+            pill: true,
+            loading: false,
+        }
     }
 
     pub fn warning(mut self) -> Self {
-        self.variant = ButtonVariant::Warning;
-
+        self.common.variant = ButtonVariant::Warning;
         self
     }
 
     pub fn danger(mut self) -> Self {
-        self.variant = ButtonVariant::Danger;
-
-        self
-    }
-
-    pub fn size(mut self, size: UiSize) -> Self {
-        self.size = size;
-
+        self.common.variant = ButtonVariant::Danger;
         self
     }
 
     pub fn pill(mut self) -> Self {
         self.pill = true;
-
         self
     }
 
     pub fn rounded_rect(mut self) -> Self {
         self.pill = false;
-
         self
     }
 
     pub fn icon(mut self, icon: IconName) -> Self {
         self.leading_icon = Some(icon);
-
         self
     }
 
     pub fn trailing_icon(mut self, icon: IconName) -> Self {
         self.trailing_icon = Some(icon);
-
         self
     }
 
     pub fn loading(mut self, loading: bool) -> Self {
         self.loading = loading;
-
-        self
-    }
-
-    pub fn stop_propagation(mut self) -> Self {
-        self.stop_propagation = true;
-
-        self
-    }
-
-    pub fn debug_selector(mut self, selector: impl Fn() -> String + 'static) -> Self {
-        self.debug_selector = Some(Box::new(selector));
-
-        self
-    }
-
-    pub fn on_click(
-        mut self,
-        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.on_click = Some(Box::new(handler));
-
-        self
-    }
-
-    pub fn tooltip(mut self, builder: impl Fn(&mut Window, &mut App) -> AnyView + 'static) -> Self {
-        self.tooltip = Some(Box::new(builder));
-
-        self
-    }
-}
-
-impl Disableable for Button {
-    fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = disabled;
-
-        self
-    }
-}
-
-impl Selectable for Button {
-    fn selected(mut self, selected: bool) -> Self {
-        self.selected = selected;
-
         self
     }
 }
@@ -191,45 +195,46 @@ impl Selectable for Button {
 impl RenderOnce for Button {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let style = resolve_button_colors(theme, self.variant, self.selected);
-        let inactive = self.disabled || self.loading;
+        let style = resolve_button_colors(theme, self.common.variant, self.common.selected);
+        let size = self.common.size;
+        let inactive = self.common.disabled || self.loading;
 
         let mut element = apply_button_chrome(
             div()
-                .id(self.id)
+                .id(self.common.id)
                 .relative()
                 .flex()
                 .items_center()
                 .justify_center()
                 .gap(px(6.0))
-                .h(self.size.height())
-                .px(self.size.padding_x())
+                .h(size.height())
+                .px(size.padding_x())
                 .text_color(style.fg)
-                .text_size(self.size.text_size())
+                .text_size(size.text_size())
                 .font_weight(FontWeight::MEDIUM)
                 .flex_shrink_0(),
             theme,
-            self.variant,
+            self.common.variant,
             &style,
             self.pill,
-            self.size.height(),
+            size.height(),
             inactive,
-            self.stop_propagation,
-            self.debug_selector,
-            self.on_click,
-            self.tooltip,
+            self.common.stop_propagation,
+            self.common.debug_selector,
+            self.common.on_click,
+            self.common.tooltip,
         );
 
         if self.loading {
-            element = element.child(Spinner::new().size(self.size.icon_size()).color(style.fg));
+            element = element.child(Spinner::new().size(size.icon_size()).color(style.fg));
         } else if let Some(icon) = self.leading_icon {
-            element = element.child(Icon::new(icon).size(self.size.icon_size()).color(style.fg));
+            element = element.child(Icon::new(icon).size(size.icon_size()).color(style.fg));
         }
 
         element = element.child(self.label);
 
         if let Some(icon) = self.trailing_icon {
-            element = element.child(Icon::new(icon).size(self.size.icon_size()).color(style.fg));
+            element = element.child(Icon::new(icon).size(size.icon_size()).color(style.fg));
         }
 
         element
@@ -239,126 +244,31 @@ impl RenderOnce for Button {
 /// Square or circular icon-only button for titlebars, toolbars, and composer actions.
 #[derive(IntoElement)]
 pub struct IconButton {
-    id: ElementId,
+    common: ButtonCommon,
     icon: IconName,
     icon_color: Option<Hsla>,
-    variant: ButtonVariant,
-    size: UiSize,
     rounded_full: bool,
-    disabled: bool,
-    selected: bool,
-    stop_propagation: bool,
-    debug_selector: Option<DebugSelectorFn>,
-    on_click: Option<ClickHandler>,
-    tooltip: Option<TooltipBuilder>,
 }
+
+impl_button_common_builders!(IconButton);
 
 impl IconButton {
     pub fn new(id: impl Into<ElementId>, icon: IconName) -> Self {
         Self {
-            id: id.into(),
+            common: ButtonCommon::new(id.into(), ButtonVariant::Ghost),
             icon,
             icon_color: None,
-            variant: ButtonVariant::Ghost,
-            size: UiSize::Md,
             rounded_full: false,
-            disabled: false,
-            selected: false,
-            stop_propagation: false,
-            debug_selector: None,
-            on_click: None,
-            tooltip: None,
         }
     }
 
     pub fn icon_color(mut self, color: Hsla) -> Self {
         self.icon_color = Some(color);
-
-        self
-    }
-
-    pub fn variant(mut self, variant: ButtonVariant) -> Self {
-        self.variant = variant;
-
-        self
-    }
-
-    pub fn primary(mut self) -> Self {
-        self.variant = ButtonVariant::Primary;
-
-        self
-    }
-
-    pub fn secondary(mut self) -> Self {
-        self.variant = ButtonVariant::Secondary;
-
-        self
-    }
-
-    pub fn outline(mut self) -> Self {
-        self.variant = ButtonVariant::Outline;
-
-        self
-    }
-
-    pub fn ghost(mut self) -> Self {
-        self.variant = ButtonVariant::Ghost;
-
-        self
-    }
-
-    pub fn size(mut self, size: UiSize) -> Self {
-        self.size = size;
-
         self
     }
 
     pub fn rounded_full(mut self) -> Self {
         self.rounded_full = true;
-
-        self
-    }
-
-    pub fn stop_propagation(mut self) -> Self {
-        self.stop_propagation = true;
-
-        self
-    }
-
-    pub fn debug_selector(mut self, selector: impl Fn() -> String + 'static) -> Self {
-        self.debug_selector = Some(Box::new(selector));
-
-        self
-    }
-
-    pub fn on_click(
-        mut self,
-        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.on_click = Some(Box::new(handler));
-
-        self
-    }
-
-    pub fn tooltip(mut self, builder: impl Fn(&mut Window, &mut App) -> AnyView + 'static) -> Self {
-        self.tooltip = Some(Box::new(builder));
-
-        self
-    }
-}
-
-impl Disableable for IconButton {
-    fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = disabled;
-
-        self
-    }
-}
-
-impl Selectable for IconButton {
-    fn selected(mut self, selected: bool) -> Self {
-        self.selected = selected;
-
         self
     }
 }
@@ -366,12 +276,13 @@ impl Selectable for IconButton {
 impl RenderOnce for IconButton {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let style = resolve_button_colors(theme, self.variant, self.selected);
-        let side = self.size.height();
+        let style = resolve_button_colors(theme, self.common.variant, self.common.selected);
+        let size = self.common.size;
+        let side = size.height();
 
         let element = apply_button_chrome(
             div()
-                .id(self.id)
+                .id(self.common.id)
                 .relative()
                 .flex()
                 .items_center()
@@ -379,20 +290,20 @@ impl RenderOnce for IconButton {
                 .size(side)
                 .flex_shrink_0(),
             theme,
-            self.variant,
+            self.common.variant,
             &style,
             self.rounded_full,
             side,
-            self.disabled,
-            self.stop_propagation,
-            self.debug_selector,
-            self.on_click,
-            self.tooltip,
+            self.common.disabled,
+            self.common.stop_propagation,
+            self.common.debug_selector,
+            self.common.on_click,
+            self.common.tooltip,
         );
 
         element.child(
             Icon::new(self.icon)
-                .size(self.size.icon_size())
+                .size(size.icon_size())
                 .color(self.icon_color.unwrap_or(style.fg)),
         )
     }

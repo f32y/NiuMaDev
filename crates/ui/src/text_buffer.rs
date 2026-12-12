@@ -974,44 +974,60 @@ pub(crate) trait EditableTextView: EventEmitter<TextInputEvent> + Sized + 'stati
         }
     }
 
-    fn action_left(&mut self, _: &Left, window: &mut Window, cx: &mut Context<Self>) {
+    fn move_cursor_to(
+        &mut self,
+        offset: usize,
+        reset_goal_x: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         *self.context_menu_pos_mut() = None;
-
-        if self.buffer().selected_range().is_empty() {
-            let prev = self
-                .buffer()
-                .previous_boundary(self.buffer().cursor_offset());
-
-            self.buffer_mut().move_to(prev);
-        } else {
-            let start = self.buffer().selected_range().start;
-
-            self.buffer_mut().move_to(start);
-        }
-
+        self.buffer_mut().move_to(offset);
+        self.after_cursor_move(reset_goal_x, cx);
         window.notify_text_selection_changed(self.focus_handle_ref());
-        self.after_cursor_move(false, cx);
-
         cx.notify();
     }
 
-    fn action_right(&mut self, _: &Right, window: &mut Window, cx: &mut Context<Self>) {
+    fn extend_selection_to(&mut self, offset: usize, window: &mut Window, cx: &mut Context<Self>) {
         *self.context_menu_pos_mut() = None;
-
-        if self.buffer().selected_range().is_empty() {
-            let next = self.buffer().next_boundary(self.buffer().cursor_offset());
-
-            self.buffer_mut().move_to(next);
-        } else {
-            let end = self.buffer().selected_range().end;
-
-            self.buffer_mut().move_to(end);
-        }
-
+        self.buffer_mut().select_to(offset);
+        self.after_selection_extend();
         window.notify_text_selection_changed(self.focus_handle_ref());
-        self.after_cursor_move(false, cx);
-
         cx.notify();
+    }
+
+    fn edit_buffer(
+        &mut self,
+        op: impl FnOnce(&mut TextBuffer) -> bool,
+        after_line_or_word_delete: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.is_disabled() && op(self.buffer_mut()) {
+            if after_line_or_word_delete {
+                self.after_line_or_word_delete();
+            }
+            self.emit_text_change(window, cx);
+        }
+    }
+
+    fn action_left(&mut self, _: &Left, window: &mut Window, cx: &mut Context<Self>) {
+        let target = if self.buffer().selected_range().is_empty() {
+            self.buffer()
+                .previous_boundary(self.buffer().cursor_offset())
+        } else {
+            self.buffer().selected_range().start
+        };
+        self.move_cursor_to(target, false, window, cx);
+    }
+
+    fn action_right(&mut self, _: &Right, window: &mut Window, cx: &mut Context<Self>) {
+        let target = if self.buffer().selected_range().is_empty() {
+            self.buffer().next_boundary(self.buffer().cursor_offset())
+        } else {
+            self.buffer().selected_range().end
+        };
+        self.move_cursor_to(target, false, window, cx);
     }
 
     fn action_move_to_previous_word(
@@ -1020,17 +1036,10 @@ pub(crate) trait EditableTextView: EventEmitter<TextInputEvent> + Sized + 'stati
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        *self.context_menu_pos_mut() = None;
-
         let target = self
             .buffer()
             .previous_word_start(self.buffer().selected_range().start);
-
-        self.buffer_mut().move_to(target);
-        self.after_cursor_move(true, cx);
-        window.notify_text_selection_changed(self.focus_handle_ref());
-
-        cx.notify();
+        self.move_cursor_to(target, true, window, cx);
     }
 
     fn action_move_to_next_word(
@@ -1039,17 +1048,10 @@ pub(crate) trait EditableTextView: EventEmitter<TextInputEvent> + Sized + 'stati
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        *self.context_menu_pos_mut() = None;
-
         let target = self
             .buffer()
             .next_word_end(self.buffer().selected_range().end);
-
-        self.buffer_mut().move_to(target);
-        self.after_cursor_move(true, cx);
-        window.notify_text_selection_changed(self.focus_handle_ref());
-
-        cx.notify();
+        self.move_cursor_to(target, true, window, cx);
     }
 
     fn action_move_to_start(
@@ -1058,65 +1060,31 @@ pub(crate) trait EditableTextView: EventEmitter<TextInputEvent> + Sized + 'stati
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        *self.context_menu_pos_mut() = None;
-
-        self.buffer_mut().move_to(0);
-        self.after_cursor_move(true, cx);
-        window.notify_text_selection_changed(self.focus_handle_ref());
-
-        cx.notify();
+        self.move_cursor_to(0, true, window, cx);
     }
 
     fn action_move_to_end(&mut self, _: &MoveToEnd, window: &mut Window, cx: &mut Context<Self>) {
-        *self.context_menu_pos_mut() = None;
-
         let len = self.buffer().len();
-
-        self.buffer_mut().move_to(len);
-        self.after_cursor_move(true, cx);
-        window.notify_text_selection_changed(self.focus_handle_ref());
-
-        cx.notify();
+        self.move_cursor_to(len, true, window, cx);
     }
 
     fn action_home(&mut self, _: &Home, window: &mut Window, cx: &mut Context<Self>) {
-        *self.context_menu_pos_mut() = None;
-
-        let line_start = self
+        let target = self
             .buffer()
             .line_start_offset(self.buffer().cursor_offset());
-
-        self.buffer_mut().move_to(line_start);
-        self.after_cursor_move(true, cx);
-        window.notify_text_selection_changed(self.focus_handle_ref());
-
-        cx.notify();
+        self.move_cursor_to(target, true, window, cx);
     }
 
     fn action_end(&mut self, _: &End, window: &mut Window, cx: &mut Context<Self>) {
-        *self.context_menu_pos_mut() = None;
-
-        let line_end = self.buffer().line_end_offset(self.buffer().cursor_offset());
-
-        self.buffer_mut().move_to(line_end);
-        self.after_cursor_move(true, cx);
-        window.notify_text_selection_changed(self.focus_handle_ref());
-
-        cx.notify();
+        let target = self.buffer().line_end_offset(self.buffer().cursor_offset());
+        self.move_cursor_to(target, true, window, cx);
     }
 
     fn action_select_left(&mut self, _: &SelectLeft, window: &mut Window, cx: &mut Context<Self>) {
-        *self.context_menu_pos_mut() = None;
-
-        let prev = self
+        let target = self
             .buffer()
             .previous_boundary(self.buffer().cursor_offset());
-
-        self.buffer_mut().select_to(prev);
-        self.after_selection_extend();
-        window.notify_text_selection_changed(self.focus_handle_ref());
-
-        cx.notify();
+        self.extend_selection_to(target, window, cx);
     }
 
     fn action_select_right(
@@ -1125,15 +1093,8 @@ pub(crate) trait EditableTextView: EventEmitter<TextInputEvent> + Sized + 'stati
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        *self.context_menu_pos_mut() = None;
-
-        let next = self.buffer().next_boundary(self.buffer().cursor_offset());
-
-        self.buffer_mut().select_to(next);
-        self.after_selection_extend();
-        window.notify_text_selection_changed(self.focus_handle_ref());
-
-        cx.notify();
+        let target = self.buffer().next_boundary(self.buffer().cursor_offset());
+        self.extend_selection_to(target, window, cx);
     }
 
     fn action_select_to_start_of_line(
@@ -1142,17 +1103,10 @@ pub(crate) trait EditableTextView: EventEmitter<TextInputEvent> + Sized + 'stati
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        *self.context_menu_pos_mut() = None;
-
-        let line_start = self
+        let target = self
             .buffer()
             .line_start_offset(self.buffer().cursor_offset());
-
-        self.buffer_mut().select_to(line_start);
-        self.after_selection_extend();
-        window.notify_text_selection_changed(self.focus_handle_ref());
-
-        cx.notify();
+        self.extend_selection_to(target, window, cx);
     }
 
     fn action_select_to_end_of_line(
@@ -1161,15 +1115,8 @@ pub(crate) trait EditableTextView: EventEmitter<TextInputEvent> + Sized + 'stati
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        *self.context_menu_pos_mut() = None;
-
-        let line_end = self.buffer().line_end_offset(self.buffer().cursor_offset());
-
-        self.buffer_mut().select_to(line_end);
-        self.after_selection_extend();
-        window.notify_text_selection_changed(self.focus_handle_ref());
-
-        cx.notify();
+        let target = self.buffer().line_end_offset(self.buffer().cursor_offset());
+        self.extend_selection_to(target, window, cx);
     }
 
     fn action_select_to_previous_word_start(
@@ -1178,17 +1125,10 @@ pub(crate) trait EditableTextView: EventEmitter<TextInputEvent> + Sized + 'stati
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        *self.context_menu_pos_mut() = None;
-
         let target = self
             .buffer()
             .previous_word_start(self.buffer().cursor_offset());
-
-        self.buffer_mut().select_to(target);
-        self.after_selection_extend();
-        window.notify_text_selection_changed(self.focus_handle_ref());
-
-        cx.notify();
+        self.extend_selection_to(target, window, cx);
     }
 
     fn action_select_to_next_word_end(
@@ -1197,15 +1137,8 @@ pub(crate) trait EditableTextView: EventEmitter<TextInputEvent> + Sized + 'stati
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        *self.context_menu_pos_mut() = None;
-
         let target = self.buffer().next_word_end(self.buffer().cursor_offset());
-
-        self.buffer_mut().select_to(target);
-        self.after_selection_extend();
-        window.notify_text_selection_changed(self.focus_handle_ref());
-
-        cx.notify();
+        self.extend_selection_to(target, window, cx);
     }
 
     fn action_select_to_start(
@@ -1214,13 +1147,7 @@ pub(crate) trait EditableTextView: EventEmitter<TextInputEvent> + Sized + 'stati
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        *self.context_menu_pos_mut() = None;
-
-        self.buffer_mut().select_to(0);
-        self.after_selection_extend();
-        window.notify_text_selection_changed(self.focus_handle_ref());
-
-        cx.notify();
+        self.extend_selection_to(0, window, cx);
     }
 
     fn action_select_to_end(
@@ -1229,33 +1156,21 @@ pub(crate) trait EditableTextView: EventEmitter<TextInputEvent> + Sized + 'stati
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        *self.context_menu_pos_mut() = None;
-
         let len = self.buffer().len();
-
-        self.buffer_mut().select_to(len);
-        self.after_selection_extend();
-        window.notify_text_selection_changed(self.focus_handle_ref());
-
-        cx.notify();
+        self.extend_selection_to(len, window, cx);
     }
 
     fn action_select_all(&mut self, _: &SelectAll, window: &mut Window, cx: &mut Context<Self>) {
         *self.context_menu_pos_mut() = None;
-
         self.select_all_text_impl(window, cx);
     }
 
     fn action_backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.is_disabled() && self.buffer_mut().backspace() {
-            self.emit_text_change(window, cx);
-        }
+        self.edit_buffer(TextBuffer::backspace, false, window, cx);
     }
 
     fn action_delete(&mut self, _: &Delete, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.is_disabled() && self.buffer_mut().delete() {
-            self.emit_text_change(window, cx);
-        }
+        self.edit_buffer(TextBuffer::delete, false, window, cx);
     }
 
     fn action_delete_to_beginning_of_line(
@@ -1264,10 +1179,7 @@ pub(crate) trait EditableTextView: EventEmitter<TextInputEvent> + Sized + 'stati
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.is_disabled() && self.buffer_mut().delete_to_beginning_of_line() {
-            self.after_line_or_word_delete();
-            self.emit_text_change(window, cx);
-        }
+        self.edit_buffer(TextBuffer::delete_to_beginning_of_line, true, window, cx);
     }
 
     fn action_delete_to_end_of_line(
@@ -1276,10 +1188,7 @@ pub(crate) trait EditableTextView: EventEmitter<TextInputEvent> + Sized + 'stati
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.is_disabled() && self.buffer_mut().delete_to_end_of_line() {
-            self.after_line_or_word_delete();
-            self.emit_text_change(window, cx);
-        }
+        self.edit_buffer(TextBuffer::delete_to_end_of_line, true, window, cx);
     }
 
     fn action_delete_previous_word(
@@ -1288,10 +1197,7 @@ pub(crate) trait EditableTextView: EventEmitter<TextInputEvent> + Sized + 'stati
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.is_disabled() && self.buffer_mut().delete_previous_word() {
-            self.after_line_or_word_delete();
-            self.emit_text_change(window, cx);
-        }
+        self.edit_buffer(TextBuffer::delete_previous_word, true, window, cx);
     }
 
     fn action_delete_next_word(
@@ -1300,22 +1206,15 @@ pub(crate) trait EditableTextView: EventEmitter<TextInputEvent> + Sized + 'stati
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.is_disabled() && self.buffer_mut().delete_next_word() {
-            self.after_line_or_word_delete();
-            self.emit_text_change(window, cx);
-        }
+        self.edit_buffer(TextBuffer::delete_next_word, true, window, cx);
     }
 
     fn action_undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.is_disabled() && self.buffer_mut().undo() {
-            self.emit_text_change(window, cx);
-        }
+        self.edit_buffer(TextBuffer::undo, false, window, cx);
     }
 
     fn action_redo(&mut self, _: &Redo, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.is_disabled() && self.buffer_mut().redo() {
-            self.emit_text_change(window, cx);
-        }
+        self.edit_buffer(TextBuffer::redo, false, window, cx);
     }
 
     fn action_copy(&mut self, _: &Copy, _window: &mut Window, cx: &mut Context<Self>) {

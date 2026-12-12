@@ -440,134 +440,61 @@ impl Theme {
         let appearance = spec.mode;
         let contrast = spec.contrast;
         let is_dark = appearance == ThemeMode::Dark;
-
-        let fallback_frame = if is_dark {
-            hex_hsla(0x070708)
-        } else {
-            hex_hsla(0xf8f8f9)
+        let pick = |dark: Hsla, light: Hsla| if is_dark { dark } else { light };
+        let parse_or = |raw: Option<&str>, dark: Hsla, light: Hsla| {
+            raw.and_then(parse_css_color)
+                .unwrap_or_else(|| pick(dark, light))
         };
-
-        let fallback_canvas = if is_dark {
-            hex_hsla(0x131317)
-        } else {
-            hex_hsla(0xffffff)
+        let shadow = |y: f32, blur: f32, spread: f32, color: Hsla| {
+            let s = BoxShadow::new(px(0.0), px(y), color).blur_radius(px(blur));
+            if spread != 0.0 {
+                s.spread_radius(px(spread))
+            } else {
+                s
+            }
         };
-
-        let fallback_control = if is_dark {
-            rgba_hsla(255, 255, 255, 0.075)
-        } else {
-            rgba_hsla(10, 10, 12, 0.06)
-        };
-
-        let fallback_fg = if is_dark {
-            hex_hsla(0xffffff)
-        } else {
-            hex_hsla(0x0a0a0c)
-        };
-
-        let fallback_muted = if is_dark {
-            hex_hsla(0x87888f)
-        } else {
-            hex_hsla(0x71717a)
-        };
-
-        let fallback_accent = if is_dark {
-            hex_hsla(0x2f71e3)
-        } else {
-            hex_hsla(0x2f75c3)
-        };
-
-        let fallback_border = if is_dark {
-            rgba_hsla(255, 255, 255, 0.08)
-        } else {
-            rgba_hsla(10, 10, 12, 0.07)
-        };
-
-        let fallback_border_strong = if is_dark {
-            rgba_hsla(255, 255, 255, 0.13)
-        } else {
-            rgba_hsla(10, 10, 12, 0.11)
-        };
-
-        let fallback_ok = if is_dark {
-            hex_hsla(0x22c55e)
-        } else {
-            hex_hsla(0x16a34a)
-        };
-
-        let fallback_warn = if is_dark {
-            hex_hsla(0xf59e0b)
-        } else {
-            hex_hsla(0xd97706)
-        };
-
-        let fallback_danger = if is_dark {
-            hex_hsla(0xde5555)
-        } else {
-            hex_hsla(0xcb3d3d)
-        };
+        let dark_s = |a: f32| hsla(0.0, 0.0, 0.0, a);
+        let ink_s = |a: f32| rgba_hsla(10, 10, 12, a);
 
         let colors = spec.colors;
-
-        let bg_frame = colors
-            .bg_frame
-            .and_then(parse_css_color)
-            .unwrap_or(fallback_frame);
-
-        let bg_canvas = colors
-            .bg_canvas
-            .and_then(parse_css_color)
-            .unwrap_or(fallback_canvas);
-
-        let bg_control = colors
-            .bg_control
-            .and_then(parse_css_color)
-            .unwrap_or(fallback_control);
-
-        let fg_primary = colors
-            .fg_primary
-            .and_then(parse_css_color)
-            .unwrap_or(fallback_fg);
-
-        let mut fg_muted = colors
-            .fg_muted
-            .and_then(parse_css_color)
-            .unwrap_or(fallback_muted);
-
-        let mut border_subtle = colors
-            .border_subtle
-            .and_then(parse_css_color)
-            .unwrap_or(fallback_border);
-
-        let mut border_strong = colors
-            .border_strong
-            .and_then(parse_css_color)
-            .unwrap_or(fallback_border_strong);
+        let bg_frame = parse_or(colors.bg_frame, hex_hsla(0x070708), hex_hsla(0xf8f8f9));
+        let bg_canvas = parse_or(colors.bg_canvas, hex_hsla(0x131317), hex_hsla(0xffffff));
+        let bg_control = parse_or(
+            colors.bg_control,
+            rgba_hsla(255, 255, 255, 0.075),
+            ink_s(0.06),
+        );
+        let fg_primary = parse_or(colors.fg_primary, hex_hsla(0xffffff), hex_hsla(0x0a0a0c));
+        let mut fg_muted = parse_or(colors.fg_muted, hex_hsla(0x87888f), hex_hsla(0x71717a));
+        let mut border_subtle = parse_or(
+            colors.border_subtle,
+            rgba_hsla(255, 255, 255, 0.08),
+            ink_s(0.07),
+        );
+        let mut border_strong = parse_or(
+            colors.border_strong,
+            rgba_hsla(255, 255, 255, 0.13),
+            ink_s(0.11),
+        );
 
         if contrast == ThemeContrast::Strong {
             border_subtle =
                 blend_hsla(border_subtle, fg_primary, if is_dark { 0.12 } else { 0.08 });
-
             border_strong =
                 blend_hsla(border_strong, fg_primary, if is_dark { 0.18 } else { 0.14 });
-
             fg_muted = blend_hsla(fg_muted, fg_primary, 0.22);
         }
 
         let fg_secondary = blend_hsla(fg_primary, fg_muted, 0.50);
-
-        let bg_popover = if is_dark {
-            blend_hsla(bg_canvas, hex_hsla(0xffffff), 0.05)
-        } else {
-            hex_hsla(0xffffff)
-        };
-
+        let bg_popover = pick(
+            blend_hsla(bg_canvas, hex_hsla(0xffffff), 0.05),
+            hex_hsla(0xffffff),
+        );
         let accent = spec
             .accent_override
             .and_then(parse_css_color)
             .or_else(|| colors.accent.and_then(parse_css_color))
-            .unwrap_or(fallback_accent);
-
+            .unwrap_or_else(|| pick(hex_hsla(0x2f71e3), hex_hsla(0x2f75c3)));
         let accent_fg = if spec.accent_override.is_some() {
             contrast_foreground(accent)
         } else {
@@ -576,219 +503,139 @@ impl Theme {
                 .and_then(parse_css_color)
                 .unwrap_or_else(|| contrast_foreground(accent))
         };
-
         let accent_soft = colors
             .accent_soft
             .and_then(parse_css_color)
             .unwrap_or_else(|| accent.opacity(if is_dark { 0.16 } else { 0.09 }));
-
         let accent_border = accent.opacity(if is_dark { 0.45 } else { 0.38 });
-
-        let accent_hover = if is_dark {
-            blend_hsla(accent, hex_hsla(0xffffff), 0.10)
-        } else {
-            blend_hsla(accent, hex_hsla(0x000000), 0.10)
-        };
+        let accent_hover = blend_hsla(accent, pick(hex_hsla(0xffffff), hex_hsla(0x000000)), 0.10);
 
         let bg_control_hover =
             blend_hsla(bg_control, fg_primary, if is_dark { 0.06 } else { 0.04 });
-
-        let bg_control_active = if is_dark {
-            blend_hsla(bg_canvas, hex_hsla(0xffffff), 0.11)
-        } else {
-            hex_hsla(0xffffff)
-        };
-
+        let bg_control_active = pick(
+            blend_hsla(bg_canvas, hex_hsla(0xffffff), 0.11),
+            hex_hsla(0xffffff),
+        );
         let bg_code = colors
             .bg_code
             .and_then(parse_css_color)
             .unwrap_or_else(|| blend_hsla(bg_canvas, fg_primary, 0.04));
-
         let bg_inline_code = bg_control;
 
-        let ok = colors.ok.and_then(parse_css_color).unwrap_or(fallback_ok);
-
-        let warn = colors
-            .warn
-            .and_then(parse_css_color)
-            .unwrap_or(fallback_warn);
-
-        let danger = colors
-            .danger
-            .and_then(parse_css_color)
-            .unwrap_or(fallback_danger);
+        let ok = parse_or(colors.ok, hex_hsla(0x22c55e), hex_hsla(0x16a34a));
+        let warn = parse_or(colors.warn, hex_hsla(0xf59e0b), hex_hsla(0xd97706));
+        let danger = parse_or(colors.danger, hex_hsla(0xde5555), hex_hsla(0xcb3d3d));
 
         let scrollbar_thumb = fg_muted.opacity(if is_dark { 0.32 } else { 0.28 });
         let scrollbar_thumb_hover = fg_muted.opacity(if is_dark { 0.52 } else { 0.48 });
         let scrollbar_thumb_active = fg_muted.opacity(if is_dark { 0.72 } else { 0.68 });
 
-        let backdrop_dialog = hsla(0.0, 0.0, 0.0, if is_dark { 0.52 } else { 0.28 });
-        let backdrop_lightbox = hsla(0.0, 0.0, 0.0, 0.78);
+        let backdrop_dialog = dark_s(if is_dark { 0.52 } else { 0.28 });
+        let backdrop_lightbox = dark_s(0.78);
 
-        let surface_specular_top = if is_dark {
-            rgba_hsla(255, 255, 255, 0.08)
+        let surface_specular_top = rgba_hsla(255, 255, 255, if is_dark { 0.08 } else { 0.92 });
+        let surface_specular_top_focus = rgba_hsla(255, 255, 255, if is_dark { 0.12 } else { 1.0 });
+        let hairline_alpha = if contrast == ThemeContrast::Strong {
+            0.16
         } else {
-            rgba_hsla(255, 255, 255, 0.92)
+            0.10
         };
-
-        let surface_specular_top_focus = if is_dark {
-            rgba_hsla(255, 255, 255, 0.12)
-        } else {
-            rgba_hsla(255, 255, 255, 1.0)
-        };
-
-        let surface_hairline = if is_dark {
-            rgba_hsla(
-                255,
-                255,
-                255,
-                if contrast == ThemeContrast::Strong {
-                    0.16
-                } else {
-                    0.10
-                },
-            )
-        } else {
-            rgba_hsla(
-                0,
-                0,
-                0,
-                if contrast == ThemeContrast::Strong {
-                    0.16
-                } else {
-                    0.10
-                },
-            )
-        };
-
+        let surface_hairline = pick(
+            rgba_hsla(255, 255, 255, hairline_alpha),
+            rgba_hsla(0, 0, 0, hairline_alpha),
+        );
         let button_bevel_top = rgba_hsla(255, 255, 255, if is_dark { 0.28 } else { 0.32 });
         let button_bevel_bottom = rgba_hsla(0, 0, 0, if is_dark { 0.16 } else { 0.125 });
 
         let shadow_card = if is_dark {
             vec![
-                BoxShadow::new(px(0.0), px(2.0), hsla(0.0, 0.0, 0.0, 0.32)).blur_radius(px(10.0)),
-                BoxShadow::new(px(0.0), px(1.0), hsla(0.0, 0.0, 0.0, 0.22)).blur_radius(px(3.0)),
+                shadow(2.0, 10.0, 0.0, dark_s(0.32)),
+                shadow(1.0, 3.0, 0.0, dark_s(0.22)),
             ]
         } else {
             vec![
-                BoxShadow::new(px(0.0), px(2.0), rgba_hsla(10, 10, 12, 0.055))
-                    .blur_radius(px(10.0)),
-                BoxShadow::new(px(0.0), px(1.0), rgba_hsla(10, 10, 12, 0.04)).blur_radius(px(2.0)),
+                shadow(2.0, 10.0, 0.0, ink_s(0.055)),
+                shadow(1.0, 2.0, 0.0, ink_s(0.04)),
             ]
         };
-
         let shadow_glass = if is_dark {
             vec![
-                BoxShadow::new(px(0.0), px(20.0), hsla(0.0, 0.0, 0.0, 0.375))
-                    .blur_radius(px(44.0))
-                    .spread_radius(px(-12.0)),
-                BoxShadow::new(px(0.0), px(3.0), hsla(0.0, 0.0, 0.0, 0.275))
-                    .blur_radius(px(10.0))
-                    .spread_radius(px(-2.0)),
+                shadow(20.0, 44.0, -12.0, dark_s(0.375)),
+                shadow(3.0, 10.0, -2.0, dark_s(0.275)),
             ]
         } else {
             vec![
-                BoxShadow::new(px(0.0), px(14.0), rgba_hsla(10, 10, 12, 0.06))
-                    .blur_radius(px(34.0))
-                    .spread_radius(px(-10.0)),
-                BoxShadow::new(px(0.0), px(2.0), rgba_hsla(10, 10, 12, 0.025))
-                    .blur_radius(px(6.0))
-                    .spread_radius(px(-1.0)),
+                shadow(14.0, 34.0, -10.0, ink_s(0.06)),
+                shadow(2.0, 6.0, -1.0, ink_s(0.025)),
             ]
         };
-
         let shadow_composer_card = if is_dark {
             vec![
-                BoxShadow::new(px(0.0), px(2.0), hsla(0.0, 0.0, 0.0, 0.30))
-                    .blur_radius(px(10.0))
-                    .spread_radius(px(-2.0)),
-                BoxShadow::new(px(0.0), px(1.0), hsla(0.0, 0.0, 0.0, 0.20)).blur_radius(px(3.0)),
+                shadow(2.0, 10.0, -2.0, dark_s(0.30)),
+                shadow(1.0, 3.0, 0.0, dark_s(0.20)),
             ]
         } else {
             vec![
-                BoxShadow::new(px(0.0), px(2.0), rgba_hsla(10, 10, 12, 0.055))
-                    .blur_radius(px(8.0))
-                    .spread_radius(px(-2.0)),
-                BoxShadow::new(px(0.0), px(1.0), rgba_hsla(10, 10, 12, 0.035)).blur_radius(px(2.0)),
+                shadow(2.0, 8.0, -2.0, ink_s(0.055)),
+                shadow(1.0, 2.0, 0.0, ink_s(0.035)),
             ]
         };
-
         let shadow_send_button = if is_dark {
             vec![
-                BoxShadow::new(px(0.0), px(1.0), hsla(0.0, 0.0, 0.0, 0.38)).blur_radius(px(2.0)),
-                BoxShadow::new(px(0.0), px(4.0), hsla(0.0, 0.0, 0.0, 0.35))
-                    .blur_radius(px(12.0))
-                    .spread_radius(px(-4.0)),
+                shadow(1.0, 2.0, 0.0, dark_s(0.38)),
+                shadow(4.0, 12.0, -4.0, dark_s(0.35)),
             ]
         } else {
             vec![
-                BoxShadow::new(px(0.0), px(1.0), rgba_hsla(10, 10, 12, 0.08)).blur_radius(px(2.0)),
-                BoxShadow::new(px(0.0), px(4.0), rgba_hsla(10, 10, 12, 0.07))
-                    .blur_radius(px(10.0))
-                    .spread_radius(px(-2.0)),
+                shadow(1.0, 2.0, 0.0, ink_s(0.08)),
+                shadow(4.0, 10.0, -2.0, ink_s(0.07)),
             ]
         };
-
         let shadow_chip = if is_dark {
             vec![
-                BoxShadow::new(px(0.0), px(4.0), hsla(0.0, 0.0, 0.0, 0.50))
-                    .blur_radius(px(12.0))
-                    .spread_radius(px(-4.0)),
-                BoxShadow::new(px(0.0), px(1.0), hsla(0.0, 0.0, 0.0, 0.30)).blur_radius(px(2.0)),
+                shadow(4.0, 12.0, -4.0, dark_s(0.50)),
+                shadow(1.0, 2.0, 0.0, dark_s(0.30)),
             ]
         } else {
             vec![
-                BoxShadow::new(px(0.0), px(4.0), rgba_hsla(16, 24, 40, 0.16))
-                    .blur_radius(px(12.0))
-                    .spread_radius(px(-4.0)),
-                BoxShadow::new(px(0.0), px(1.0), rgba_hsla(16, 24, 40, 0.06)).blur_radius(px(2.0)),
+                shadow(4.0, 12.0, -4.0, rgba_hsla(16, 24, 40, 0.16)),
+                shadow(1.0, 2.0, 0.0, rgba_hsla(16, 24, 40, 0.06)),
             ]
         };
-
-        let shadow_button = if is_dark {
-            vec![BoxShadow::new(px(0.0), px(1.0), hsla(0.0, 0.0, 0.0, 0.28)).blur_radius(px(2.0))]
-        } else {
-            vec![BoxShadow::new(px(0.0), px(1.0), hsla(0.0, 0.0, 0.0, 0.05)).blur_radius(px(2.0))]
-        };
-
+        let shadow_button = vec![shadow(
+            1.0,
+            2.0,
+            0.0,
+            dark_s(if is_dark { 0.28 } else { 0.05 }),
+        )];
         let shadow_pill = if is_dark {
-            vec![BoxShadow::new(px(0.0), px(1.0), hsla(0.0, 0.0, 0.0, 0.35)).blur_radius(px(3.0))]
+            vec![shadow(1.0, 3.0, 0.0, dark_s(0.35))]
         } else {
             vec![
-                BoxShadow::new(px(0.0), px(1.0), hsla(0.0, 0.0, 0.0, 0.06)).blur_radius(px(2.0)),
-                BoxShadow::new(px(0.0), px(0.5), hsla(0.0, 0.0, 0.0, 0.04)).blur_radius(px(1.0)),
+                shadow(1.0, 2.0, 0.0, dark_s(0.06)),
+                shadow(0.5, 1.0, 0.0, dark_s(0.04)),
             ]
         };
-
         let shadow_popover = if is_dark {
             vec![
-                BoxShadow::new(px(0.0), px(12.0), hsla(0.0, 0.0, 0.0, 0.48))
-                    .blur_radius(px(30.0))
-                    .spread_radius(px(-6.0)),
-                BoxShadow::new(px(0.0), px(3.0), hsla(0.0, 0.0, 0.0, 0.30)).blur_radius(px(8.0)),
+                shadow(12.0, 30.0, -6.0, dark_s(0.48)),
+                shadow(3.0, 8.0, 0.0, dark_s(0.30)),
             ]
         } else {
             vec![
-                BoxShadow::new(px(0.0), px(10.0), rgba_hsla(10, 10, 12, 0.10))
-                    .blur_radius(px(28.0))
-                    .spread_radius(px(-6.0)),
-                BoxShadow::new(px(0.0), px(2.0), rgba_hsla(10, 10, 12, 0.05)).blur_radius(px(6.0)),
+                shadow(10.0, 28.0, -6.0, ink_s(0.10)),
+                shadow(2.0, 6.0, 0.0, ink_s(0.05)),
             ]
         };
-
         let shadow_dialog = if is_dark {
             vec![
-                BoxShadow::new(px(0.0), px(18.0), hsla(0.0, 0.0, 0.0, 0.56))
-                    .blur_radius(px(44.0))
-                    .spread_radius(px(-8.0)),
-                BoxShadow::new(px(0.0), px(3.0), hsla(0.0, 0.0, 0.0, 0.34)).blur_radius(px(10.0)),
+                shadow(18.0, 44.0, -8.0, dark_s(0.56)),
+                shadow(3.0, 10.0, 0.0, dark_s(0.34)),
             ]
         } else {
             vec![
-                BoxShadow::new(px(0.0), px(16.0), rgba_hsla(10, 10, 12, 0.16))
-                    .blur_radius(px(40.0))
-                    .spread_radius(px(-8.0)),
-                BoxShadow::new(px(0.0), px(2.0), rgba_hsla(10, 10, 12, 0.06)).blur_radius(px(8.0)),
+                shadow(16.0, 40.0, -8.0, ink_s(0.16)),
+                shadow(2.0, 8.0, 0.0, ink_s(0.06)),
             ]
         };
 
