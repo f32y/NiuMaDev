@@ -3,11 +3,12 @@ use std::rc::Rc;
 use gpui::{
     Anchor, App, Bounds, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
     Pixels, Point, RenderOnce, SharedString, Styled, Window, anchored, deferred, div, point, px,
+    svg,
 };
 
-use crate::assets::{IconName, ProviderLogo};
+use crate::assets::IconName;
 use crate::i18n::translate_in_app;
-use crate::icon::{Icon, ProviderIcon};
+use crate::icon::Icon;
 use crate::overlay_host::OVERLAY_PRIORITY_CONTEXT_MENU;
 use crate::overlay_transition::{OverlayMotion, overlay_surface_transition};
 use crate::popover_menu::popover_motion_params;
@@ -98,10 +99,7 @@ pub(crate) fn build_text_edit_context_menu(
 #[derive(Clone, Debug)]
 pub enum ContextMenuIcon {
     Lucide(IconName),
-    Provider {
-        logo: Option<ProviderLogo>,
-        accent_color: Option<String>,
-    },
+    SvgPath(SharedString),
 }
 
 pub enum ContextMenuItem {
@@ -156,13 +154,9 @@ impl ContextMenuItem {
         self
     }
 
-    pub fn with_provider_icon(
-        mut self,
-        logo: Option<ProviderLogo>,
-        accent_color: Option<String>,
-    ) -> Self {
+    pub fn with_svg_icon(mut self, path: impl Into<SharedString>) -> Self {
         if let Self::Action { icon: slot, .. } = &mut self {
-            *slot = Some(ContextMenuIcon::Provider { logo, accent_color });
+            *slot = Some(ContextMenuIcon::SvgPath(path.into()));
         }
 
         self
@@ -378,12 +372,13 @@ impl RenderOnce for ContextMenu {
                                 left = left
                                     .child(Icon::new(icon_name).size(px(14.0)).color(icon_color));
                             }
-                            ContextMenuIcon::Provider { logo, accent_color } => {
+                            ContextMenuIcon::SvgPath(path) => {
                                 left = left.child(
-                                    ProviderIcon::new(logo)
+                                    svg()
+                                        .path(path)
                                         .size(px(14.0))
-                                        .color(fg)
-                                        .accent_css(accent_color.as_deref()),
+                                        .flex_shrink_0()
+                                        .text_color(fg),
                                 );
                             }
                         }

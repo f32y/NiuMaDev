@@ -11,9 +11,11 @@ use gpui::{
 };
 use nmd_protocol::id::ChatId;
 use nmd_ui::{
-    ActiveTheme, Button, DotPulseSpinner, Icon, IconName, ProgressBar, ProviderIcon, ProviderLogo,
-    ShimmerText, SurfaceRim, UiSize, UiTone, render_status_dot_ring, tr,
+    ActiveTheme, Button, DotPulseSpinner, Icon, IconName, ProgressBar, ShimmerText, SurfaceRim,
+    UiSize, UiTone, render_status_dot_ring, tr,
 };
+
+use crate::provider_assets::{ProviderIcon, ProviderLogo};
 
 pub type FeedCardAction = Rc<dyn Fn(&mut Window, &mut App)>;
 

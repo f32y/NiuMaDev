@@ -8,6 +8,7 @@ use gpui::{
     IntoElement, MouseButton, ParentElement, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
+use nmd_chat_ui::{ProviderIcon, ProviderLogo};
 use nmd_protocol::id::{ExternalChatId, ProviderId, WorkspaceId};
 use nmd_protocol::provider::{ProviderConfig, ProviderKind};
 use nmd_protocol::workspace::{
@@ -17,9 +18,8 @@ use nmd_protocol::workspace::{
 use nmd_runtime::external_sessions::DEFAULT_PREVIEW_MAX_MESSAGES;
 use nmd_ui::{
     ActiveTheme, Badge, Button, Checkbox, Disableable, Divider, Icon, IconName,
-    OVERLAY_PRIORITY_DIALOG, ProviderIcon, ProviderLogo, Scrollbar, Select, SelectAlign,
-    SelectOption, Spinner, TextInputEvent, TextInputView, Theme, ToastTone, ToggleSwitch, UiLocale,
-    UiSize, UiTone, tr,
+    OVERLAY_PRIORITY_DIALOG, Scrollbar, Select, SelectAlign, SelectOption, Spinner, TextInputEvent,
+    TextInputView, Theme, ToastTone, ToggleSwitch, UiLocale, UiSize, UiTone, tr,
 };
 
 use super::ShellOverlayState;

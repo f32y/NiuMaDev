@@ -16,7 +16,8 @@ use gpui::{
     Styled, StyledImage, Subscription, Task, Window, anchored, deferred, div, img, point, px,
 };
 use nmd_chat_ui::{
-    ContextUsageRing, ImageGalleryItem, ImageLightboxRequest, ImageSourceRef, format_quote_block,
+    ContextUsageRing, ImageGalleryItem, ImageLightboxRequest, ImageSourceRef, ProviderIcon,
+    ProviderLogo, format_quote_block,
 };
 use nmd_protocol::chat::{
     BlobRef, ChatConfigOption, ChatConfigOptionType, ChatPhase, ConfigSelectOption, ContextUsage,
@@ -36,10 +37,10 @@ use nmd_storage::blob_store::{
 };
 use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, AnimatedPresence, Badge, Disableable, Icon, IconName,
-    OVERLAY_PRIORITY_SELECT, OverlayMotion, ProviderIcon, ProviderLogo, SegmentOption,
-    SegmentedControl, Select, SelectAlign, SelectOption, Spinner, SubmitShortcut, SurfaceRim,
-    TextAreaEvent, TextAreaSnapshot, TextAreaView, TextInputEvent, TextInputView, Theme,
-    ToggleSwitch, UiLocale, UiTone, overlay_surface_transition, tooltip_text, tr,
+    OVERLAY_PRIORITY_SELECT, OverlayMotion, SegmentOption, SegmentedControl, Select, SelectAlign,
+    SelectOption, Spinner, SubmitShortcut, SurfaceRim, TextAreaEvent, TextAreaSnapshot,
+    TextAreaView, TextInputEvent, TextInputView, Theme, ToggleSwitch, UiLocale, UiTone,
+    overlay_surface_transition, tooltip_text, tr,
 };
 
 use super::cache_expiry::{
@@ -4296,8 +4297,9 @@ impl ComposerView {
         let options: Vec<SelectOption> = enabled_providers
             .iter()
             .map(|provider| {
-                SelectOption::new(provider.name.clone())
-                    .provider_logo(resolve_provider_logo(provider))
+                SelectOption::new(provider.name.clone()).leading_svg_path(
+                    ProviderLogo::asset_path_or_fallback(resolve_provider_logo(provider)),
+                )
             })
             .collect();
 

@@ -9,11 +9,11 @@ use gpui::{
     AnyElement, App, ClipboardItem, Context, Entity, FontWeight, InteractiveElement, IntoElement,
     ParentElement, Render, SharedString, Styled, Subscription, Window, div, img, px,
 };
+use nmd_chat_ui::APP_ICON_ASSET_PATH;
 use nmd_protocol::state::{AppUpdateState, AppUpdateStatus, UpdateChannel, UpdateDownloadProgress};
 use nmd_ui::{
-    APP_ICON_ASSET_PATH, ActiveTheme, Badge, Button, Disableable, Icon, IconName, ProgressBar,
-    SegmentOption, SegmentedControl, SettingGroup, SettingRow, ToastTone, ToggleSwitch, UiSize,
-    UiTone, tr,
+    ActiveTheme, Badge, Button, Disableable, Icon, IconName, ProgressBar, SegmentOption,
+    SegmentedControl, SettingGroup, SettingRow, ToastTone, ToggleSwitch, UiSize, UiTone, tr,
 };
 use nmd_updater::GITHUB_RELEASES_URL;
 

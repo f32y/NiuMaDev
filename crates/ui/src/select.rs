@@ -3,11 +3,11 @@ use std::rc::Rc;
 use gpui::{
     Anchor, AnyView, App, CursorStyle, Div, ElementId, FontWeight, Hsla, InteractiveElement,
     IntoElement, MouseButton, ParentElement, Pixels, RenderOnce, SharedString,
-    StatefulInteractiveElement, Styled, Window, anchored, deferred, div, point, px,
+    StatefulInteractiveElement, Styled, Window, anchored, deferred, div, point, px, svg,
 };
 
-use crate::assets::{IconName, ProviderLogo};
-use crate::icon::{Icon, ProviderIcon};
+use crate::assets::IconName;
+use crate::icon::Icon;
 use crate::overlay_host::OVERLAY_PRIORITY_SELECT;
 use crate::overlay_transition::{OverlayMotion, overlay_surface_transition};
 use crate::styled_ext::Disableable;
@@ -26,10 +26,10 @@ pub enum SelectAlign {
     Right,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 enum SelectLeading {
     Icon(IconName),
-    Provider(Option<ProviderLogo>),
+    SvgPath(SharedString),
     ColorDot(Hsla),
     SplitColorDot(Hsla, Hsla),
 }
@@ -91,8 +91,8 @@ impl SelectOption {
         self
     }
 
-    pub fn provider_logo(mut self, logo: Option<ProviderLogo>) -> Self {
-        self.leading = Some(SelectLeading::Provider(logo));
+    pub fn leading_svg_path(mut self, path: impl Into<SharedString>) -> Self {
+        self.leading = Some(SelectLeading::SvgPath(path.into()));
 
         self
     }
@@ -184,8 +184,8 @@ impl Select {
         self
     }
 
-    pub fn leading_provider_logo(mut self, logo: Option<ProviderLogo>) -> Self {
-        self.leading = Some(SelectLeading::Provider(logo));
+    pub fn leading_svg_path(mut self, path: impl Into<SharedString>) -> Self {
+        self.leading = Some(SelectLeading::SvgPath(path.into()));
 
         self
     }
@@ -333,7 +333,7 @@ impl RenderOnce for Select {
         let effective_leading = self.leading.or_else(|| {
             self.options
                 .get(self.selected_index)
-                .and_then(|opt| opt.leading)
+                .and_then(|opt| opt.leading.clone())
         });
 
         let mut trigger_left = div()
@@ -354,14 +354,20 @@ impl RenderOnce for Select {
 
                 trigger_left = trigger_left.child(Icon::new(icon).size(px(13.0)).color(icon_color));
             }
-            Some(SelectLeading::Provider(logo)) => {
-                let mut icon = ProviderIcon::new(logo).size(px(14.0));
+            Some(SelectLeading::SvgPath(path)) => {
+                let icon_color = if self.disabled {
+                    theme.fg_muted
+                } else {
+                    theme.fg_primary
+                };
 
-                if self.disabled {
-                    icon = icon.color(theme.fg_muted);
-                }
-
-                trigger_left = trigger_left.child(icon);
+                trigger_left = trigger_left.child(
+                    svg()
+                        .path(path)
+                        .size(px(14.0))
+                        .flex_shrink_0()
+                        .text_color(icon_color),
+                );
             }
             Some(SelectLeading::ColorDot(color)) => {
                 trigger_left = trigger_left.child(render_color_dot(color, theme.border_strong));
@@ -484,8 +490,14 @@ impl RenderOnce for Select {
                 let mut content = div().flex().items_center().gap(px(8.0)).flex_1().min_w_0();
 
                 match option.leading {
-                    Some(SelectLeading::Provider(logo)) => {
-                        content = content.child(ProviderIcon::new(logo).size(px(15.0)));
+                    Some(SelectLeading::SvgPath(path)) => {
+                        content = content.child(
+                            svg()
+                                .path(path)
+                                .size(px(15.0))
+                                .flex_shrink_0()
+                                .text_color(theme.fg_primary),
+                        );
                     }
                     Some(SelectLeading::Icon(icon)) => {
                         content = content.child(Icon::new(icon).size(px(14.0)).color(

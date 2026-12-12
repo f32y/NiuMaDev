@@ -7,7 +7,7 @@ use gpui_tokio::Tokio;
 use nmd_chat_ui::{
     AgentStatusIcon, AgentVisualStatus, ArtifactCardVariant, ContextUsageRing, FeedBlockerPreview,
     FeedCardData, FeedCardStatus, FeedPlanPreview, FeedTaskCard, FeedWorkingProgress,
-    PlanArtifactCard, PlanArtifactCardData,
+    PlanArtifactCard, PlanArtifactCardData, ProviderIcon, ProviderLogo,
 };
 use nmd_protocol::chat::{ArtifactKind, ArtifactStatus};
 use nmd_protocol::id::ChatId;
@@ -16,11 +16,11 @@ use nmd_ui::{
     ActiveTheme, AnimatedPresence, Badge, Banner, Button, Card, Checkbox, Chip, Collapsible,
     ColorSwatchPill, ConfirmDialog, ContextMenu, ContextMenuItem, Disableable, DotPulseSpinner,
     IconButton, IconName, InsetCanvas, Kbd, MenuTrigger, ModalDialog, OverlayMotion, ProgressBar,
-    ProviderIcon, ProviderLogo, Radio, Scrollbar, SegmentOption, SegmentedControl, Select,
-    SelectAlign, SelectOption, SettingGroup, SettingRow, ShimmerText, Slider, Spinner, StatusDot,
-    SubmitShortcut, SurfaceRim, TerminalCaretIndicator, TextAreaView, TextInputEvent,
-    TextInputView, Theme, ToastQueue, ToastTone, ToastViewport, ToggleSwitch, UiLocale, UiTone,
-    tooltip_text, tooltip_with_shortcut, tr,
+    Radio, Scrollbar, SegmentOption, SegmentedControl, Select, SelectAlign, SelectOption,
+    SettingGroup, SettingRow, ShimmerText, Slider, Spinner, StatusDot, SubmitShortcut, SurfaceRim,
+    TerminalCaretIndicator, TextAreaView, TextInputEvent, TextInputView, Theme, ToastQueue,
+    ToastTone, ToastViewport, ToggleSwitch, UiLocale, UiTone, tooltip_text, tooltip_with_shortcut,
+    tr,
 };
 
 use super::INSET_MARGIN;

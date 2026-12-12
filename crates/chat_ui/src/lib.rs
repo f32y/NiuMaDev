@@ -87,6 +87,7 @@ pub use crate::plan_card::{
     PlanChipToggleHandler, render_plan_card, render_plan_dots_indicator, render_plan_progress_chip,
     render_plan_step_row, render_plan_steps_card, render_standalone_plan_chip,
 };
+pub use crate::provider_assets::{APP_ICON_ASSET_PATH, ProviderAssets, ProviderIcon, ProviderLogo};
 pub use crate::selection::{
     DetectedTarget, RegisteredTextSegment, SelectableTextElement, SelectionPoint,
     SelectionRegistry, SelectionRenderContext, TextSegmentId, TranscriptSelection,
@@ -126,6 +127,7 @@ pub mod markdown;
 pub mod mermaid;
 pub mod minimap;
 pub mod plan_card;
+pub mod provider_assets;
 pub mod selection;
 pub mod selection_menu;
 pub mod stream_fade;

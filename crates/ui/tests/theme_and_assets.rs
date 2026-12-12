@@ -1,9 +1,8 @@
 use std::str;
 
 use gpui::{AssetSource, Rgba};
-use nmd_protocol::provider::ProviderKind;
 use nmd_protocol::theme::{DiffPalettePreference, ThemeAppearance};
-use nmd_ui::assets::{APP_ICON_ASSET_PATH, IconName, ProviderLogo, UiAssets};
+use nmd_ui::assets::{IconName, UiAssets};
 use nmd_ui::theme::{Theme, ThemeContrast, contrast_foreground, hex_hsla, parse_css_color};
 
 #[test]
@@ -11,7 +10,6 @@ fn all_embedded_svg_assets_load_and_contain_svg_markup() {
     let assets = UiAssets;
 
     assert_eq!(IconName::ALL.len(), 76);
-    assert_eq!(ProviderLogo::ALL.len(), 14);
 
     for icon in IconName::ALL {
         let loaded = assets
@@ -28,67 +26,9 @@ fn all_embedded_svg_assets_load_and_contain_svg_markup() {
         );
     }
 
-    for logo in ProviderLogo::ALL {
-        let loaded = assets
-            .load(logo.path())
-            .expect("asset load succeeds")
-            .expect("provider logo exists");
-
-        let markup = str::from_utf8(&loaded).expect("utf8 svg");
-
-        assert!(
-            markup.contains("<svg"),
-            "unexpected svg for {}",
-            logo.path()
-        );
-    }
-
     let listed = assets.list("icons/").expect("list succeeds");
 
-    assert_eq!(listed.len(), IconName::ALL.len() + ProviderLogo::ALL.len());
-
-    let app_icon = assets
-        .load(APP_ICON_ASSET_PATH)
-        .expect("app icon load succeeds")
-        .expect("app icon exists");
-
-    assert!(app_icon.starts_with(b"\x89PNG\r\n\x1a\n"));
-}
-
-#[test]
-fn provider_logo_resolves_kinds_and_acp_presets() {
-    assert_eq!(
-        ProviderLogo::resolve(Some(ProviderKind::Antigravity), None),
-        Some(ProviderLogo::Antigravity)
-    );
-    assert_eq!(
-        ProviderLogo::resolve(Some(ProviderKind::Claude), None),
-        Some(ProviderLogo::ClaudeCode)
-    );
-    assert_eq!(
-        ProviderLogo::resolve(Some(ProviderKind::Codex), None),
-        Some(ProviderLogo::Codex)
-    );
-    assert_eq!(
-        ProviderLogo::resolve(Some(ProviderKind::Dsh), None),
-        Some(ProviderLogo::DeepSeek)
-    );
-    assert_eq!(
-        ProviderLogo::resolve(Some(ProviderKind::Acp), Some("gemini-cli")),
-        Some(ProviderLogo::GeminiCli)
-    );
-    assert_eq!(
-        ProviderLogo::resolve(Some(ProviderKind::Acp), Some("GitHub Copilot")),
-        Some(ProviderLogo::GitHubCopilot)
-    );
-    assert_eq!(
-        ProviderLogo::resolve(Some(ProviderKind::Acp), Some("opencode")),
-        Some(ProviderLogo::OpenCode)
-    );
-    assert_eq!(
-        ProviderLogo::resolve(Some(ProviderKind::Acp), Some("unknown-agent")),
-        None
-    );
+    assert_eq!(listed.len(), IconName::ALL.len());
 }
 
 #[test]

@@ -5,10 +5,11 @@ use gpui::{
     KeyDownEvent, ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement,
     Styled, Subscription, Window, div, px,
 };
+use nmd_chat_ui::{ProviderIcon, ProviderLogo};
 use nmd_protocol::id::{ChatId, WorkspaceId};
 use nmd_ui::{
-    ActiveTheme, Icon, IconName, ModalDialog, ProviderIcon, ProviderLogo, Scrollbar,
-    TextInputEvent, TextInputView, Theme, UiLocale, tr,
+    ActiveTheme, Icon, IconName, ModalDialog, Scrollbar, TextInputEvent, TextInputView, Theme,
+    UiLocale, tr,
 };
 
 use super::ShellOverlayState;

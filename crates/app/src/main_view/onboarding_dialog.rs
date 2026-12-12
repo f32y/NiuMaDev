@@ -10,6 +10,7 @@ use gpui::{
     IntoElement, ParentElement, PathPromptOptions, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, div, img, px,
 };
+use nmd_chat_ui::{APP_ICON_ASSET_PATH, ProviderIcon, ProviderLogo};
 use nmd_protocol::id::ProviderId;
 use nmd_protocol::provider::{ProviderKind, ProviderOptions};
 use nmd_protocol::state::{LocalePreference, ThemePreference};
@@ -17,10 +18,9 @@ use nmd_runtime::provider_ops::{
     OnboardingDetectState, OnboardingHarnessCandidate, build_acp_preset_provider_config,
 };
 use nmd_ui::{
-    APP_ICON_ASSET_PATH, ActiveTheme, Badge, Banner, Button, Disableable, Icon, IconButton,
-    IconName, ModalDialog, ProviderIcon, ProviderLogo, Scrollbar, SegmentOption, SegmentedControl,
-    SettingGroup, SettingRow, Spinner, Theme, ToastTone, ToggleSwitch, UiLocale, UiSize, UiTone,
-    tooltip_text, tr,
+    ActiveTheme, Badge, Banner, Button, Disableable, Icon, IconButton, IconName, ModalDialog,
+    Scrollbar, SegmentOption, SegmentedControl, SettingGroup, SettingRow, Spinner, Theme,
+    ToastTone, ToggleSwitch, UiLocale, UiSize, UiTone, tooltip_text, tr,
 };
 
 use super::ShellOverlayState;

@@ -70,18 +70,40 @@ mod shortcuts;
 mod terminal_format;
 mod window;
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::env;
 use std::time::Instant;
 
-use gpui::{App, WindowAppearance, frame_stats};
+use gpui::{App, AssetSource, Result, SharedString, WindowAppearance, frame_stats};
 use gpui_platform::application;
 #[cfg(test)]
 use mimalloc::MiMalloc;
+use nmd_chat_ui::ProviderAssets;
 #[cfg(test)]
 use nmd_profiling::allocation::ProfilingAllocator;
 use nmd_ui::UiAssets;
 use tracing::error;
+
+struct AppAssets;
+
+impl AssetSource for AppAssets {
+    fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        if let Some(bytes) = UiAssets.load(path)? {
+            return Ok(Some(bytes));
+        }
+
+        ProviderAssets.load(path)
+    }
+
+    fn list(&self, path: &str) -> Result<Vec<SharedString>> {
+        let mut results = UiAssets.list(path)?;
+
+        results.extend(ProviderAssets.list(path)?);
+
+        Ok(results)
+    }
+}
 
 #[cfg(test)]
 #[global_allocator]
@@ -98,7 +120,7 @@ pub fn run_application(started_at: Instant) {
         nmd_profiling::set_enabled(true);
     }
 
-    let app = application().with_assets(UiAssets);
+    let app = application().with_assets(AppAssets);
 
     app.on_reopen(|cx| {
         if cx.windows().is_empty() {

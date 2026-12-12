@@ -1,4 +1,4 @@
-pub use crate::assets::{APP_ICON_ASSET_PATH, IconName, ProviderLogo, UiAssets};
+pub use crate::assets::{IconName, UiAssets};
 pub use crate::badge::{Badge, Chip, Kbd, StatusDot};
 pub use crate::button::{Button, ButtonVariant, IconButton};
 pub use crate::card::{
@@ -22,7 +22,7 @@ pub use crate::i18n::{
     ActiveLocale, UiLocale, locale_code, translate_dynamic_for, translate_for, translate_shared,
     translate_shared_args, translate_shared_args_for, translate_shared_for,
 };
-pub use crate::icon::{Icon, ProviderIcon, Spinner};
+pub use crate::icon::{Icon, Spinner};
 pub use crate::modal::{ConfirmDialog, ConfirmTone, ModalDialog};
 pub use crate::overlay_host::{
     OVERLAY_PRIORITY_CONFIRM, OVERLAY_PRIORITY_CONTEXT_MENU, OVERLAY_PRIORITY_DIALOG,
