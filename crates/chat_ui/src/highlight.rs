@@ -805,11 +805,11 @@ fn make_code_key(language: &str, code: &str, theme: EmbeddedThemeName) -> Highli
     code.hash(&mut sip);
     theme.hash(&mut sip);
 
-    let mut fnv = 0xcbf2_9ce4_8422_2325_u64;
+    let mut fnv = crate::cache_util::FNV_OFFSET_BASIS;
 
-    fnv_mix(&mut fnv, norm.as_bytes());
-    fnv_mix(&mut fnv, &[0xff]);
-    fnv_mix(&mut fnv, code.as_bytes());
+    crate::cache_util::fnv_mix(&mut fnv, norm.as_bytes());
+    crate::cache_util::fnv_mix(&mut fnv, &[0xff]);
+    crate::cache_util::fnv_mix(&mut fnv, code.as_bytes());
 
     HighlightCacheKey {
         kind: CacheKind::Code,
@@ -869,13 +869,6 @@ fn make_diff_chunk_key(
         fnv_hash: content_hash ^ ((start_line as u64).rotate_left(17)),
         byte_len: end_line.saturating_sub(start_line),
         theme,
-    }
-}
-
-fn fnv_mix(state: &mut u64, bytes: &[u8]) {
-    for &byte in bytes {
-        *state ^= u64::from(byte);
-        *state = state.wrapping_mul(0x0000_0100_0000_01b3);
     }
 }
 

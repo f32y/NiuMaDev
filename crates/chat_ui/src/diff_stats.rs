@@ -295,20 +295,20 @@ impl DiffCacheKey {
         diff.change_kind.hash(&mut sip);
         diff.truncated.hash(&mut sip);
 
-        let mut fnv = 0xcbf2_9ce4_8422_2325_u64;
+        let mut fnv = crate::cache_util::FNV_OFFSET_BASIS;
 
-        fnv_mix(&mut fnv, diff.path.as_bytes());
-        fnv_mix(&mut fnv, &[0xff]);
+        crate::cache_util::fnv_mix(&mut fnv, diff.path.as_bytes());
+        crate::cache_util::fnv_mix(&mut fnv, &[0xff]);
 
         if let Some(old) = &diff.old_text {
-            fnv_mix(&mut fnv, &[1]);
-            fnv_mix(&mut fnv, old.as_bytes());
+            crate::cache_util::fnv_mix(&mut fnv, &[1]);
+            crate::cache_util::fnv_mix(&mut fnv, old.as_bytes());
         } else {
-            fnv_mix(&mut fnv, &[0]);
+            crate::cache_util::fnv_mix(&mut fnv, &[0]);
         }
 
-        fnv_mix(&mut fnv, &[0xfe]);
-        fnv_mix(&mut fnv, diff.new_text.as_bytes());
+        crate::cache_util::fnv_mix(&mut fnv, &[0xfe]);
+        crate::cache_util::fnv_mix(&mut fnv, diff.new_text.as_bytes());
 
         Self {
             sip_hash: sip.finish(),
@@ -320,13 +320,6 @@ impl DiffCacheKey {
             truncated: diff.truncated,
             is_precomputed: false,
         }
-    }
-}
-
-fn fnv_mix(state: &mut u64, bytes: &[u8]) {
-    for &byte in bytes {
-        *state ^= u64::from(byte);
-        *state = state.wrapping_mul(0x0000_0100_0000_01b3);
     }
 }
 

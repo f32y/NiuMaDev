@@ -2266,91 +2266,33 @@ fn render_code_block(
     cx: &App,
 ) -> AnyElement {
     let block_key = SharedString::from(format!("{}-code-{block_idx}", ctx.row_key));
-    let is_expanded = ctx.expanded_code_blocks.contains(&block_key);
-    let code_font_size = theme.typography.code_font_size;
 
     let lang_label = language
         .cloned()
         .unwrap_or_else(|| SharedString::from("text"));
 
-    let hidden_lines = if is_closed && !is_expanded && line_count > INITIAL_VISIBLE_CODE_LINES {
-        line_count - INITIAL_VISIBLE_CODE_LINES
-    } else {
-        0
-    };
-
-    let visible_code: SharedString = if hidden_lines > 0 {
-        let truncated: String = code
-            .lines()
-            .take(INITIAL_VISIBLE_CODE_LINES)
-            .collect::<Vec<_>>()
-            .join("\n");
-
-        SharedString::from(truncated)
-    } else {
-        code.clone()
-    };
-
-    let highlighted_runs = peek_or_queue_code_highlight(
-        language,
-        &visible_code,
-        is_closed,
+    let copy_btn = render_code_copy_button(
+        SharedString::from(format!("{block_key}-copy")),
+        code.clone(),
+        false,
+        ctx,
         theme,
-        pending_highlights,
+        cx,
     );
 
-    let base_highlights: Vec<(Range<usize>, HighlightStyle)> = highlighted_runs
-        .map(|runs| runs.as_ref().clone())
-        .unwrap_or_default();
-
-    let code_fade = (hidden_lines == 0).then_some(fade).flatten();
-
-    let code_body_el: AnyElement = if let Some(sel_ctx) = ctx.selection {
-        sel_ctx
-            .wrap_streaming_text(
-                visible_code,
-                base_highlights,
-                Vec::new(),
-                language.cloned(),
-                code_fade.map(StreamFadeSpec::Auto),
-            )
-            .into_any_element()
-    } else if base_highlights.is_empty() {
-        StyledText::new(visible_code).into_any_element()
-    } else {
-        StyledText::new(visible_code)
-            .with_highlights(base_highlights)
-            .into_any_element()
-    };
-
-    let hover_bg = theme.bg_control_hover;
-    let hover_fg = theme.fg_primary;
-    let copy_code_text = code.clone();
-
-    let mut copy_btn = div()
-        .id(SharedString::from(format!("{block_key}-copy")))
-        .flex()
-        .items_center()
-        .gap(px(4.0))
-        .h(px(22.0))
-        .px(px(7.0))
-        .rounded(px(6.0))
-        .text_size(px(11.5))
-        .text_color(theme.fg_muted)
-        .cursor_pointer()
-        .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
-        .child(
-            Icon::new(IconName::Copy)
-                .size(px(12.0))
-                .color(theme.fg_muted),
-        )
-        .child(tr!(cx, "chat.copy"));
-
-    if let Some(on_copy) = ctx.on_copy_code.as_ref().map(Rc::clone) {
-        copy_btn = copy_btn.on_click(move |_event: &ClickEvent, window, cx| {
-            on_copy(copy_code_text.clone(), window, cx);
-        });
-    }
+    let code_body = render_code_body_section(
+        language,
+        code,
+        line_count,
+        is_closed,
+        block_idx,
+        "scroll",
+        fade,
+        ctx,
+        theme,
+        pending_highlights,
+        cx,
+    );
 
     let mut card = div()
         .flex()
@@ -2379,58 +2321,9 @@ fn render_code_block(
                 )
                 .child(copy_btn),
         )
-        .child(
-            div()
-                .id(SharedString::from(format!("{block_key}-scroll")))
-                .w_full()
-                .overflow_x_scroll()
-                .restrict_scroll_to_axis()
-                .child(
-                    div()
-                        .min_w_full()
-                        .whitespace_nowrap()
-                        .px(px(12.0))
-                        .py(px(10.0))
-                        .font_family(theme.mono_font_family.clone())
-                        .text_size(px(code_font_size))
-                        .line_height(px(code_font_size * 1.55))
-                        .text_color(theme.fg_primary)
-                        .child(code_body_el),
-                ),
-        );
+        .child(code_body.body);
 
-    if hidden_lines > 0 || (is_closed && is_expanded && line_count > INITIAL_VISIBLE_CODE_LINES) {
-        let toggle_label = if hidden_lines > 0 {
-            tr!(cx, "chat.show_more_lines", count = hidden_lines)
-        } else {
-            tr!(cx, "chat.collapse_output")
-        };
-
-        let toggle_key = block_key.clone();
-        let footer_hover_bg = theme.bg_control;
-
-        let mut footer = div()
-            .id(SharedString::from(format!("{block_key}-expand")))
-            .flex()
-            .items_center()
-            .justify_center()
-            .h(px(30.0))
-            .rounded_b(px(9.0))
-            .border_t_1()
-            .border_color(theme.border_subtle)
-            .text_size(px(12.0))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(theme.fg_secondary)
-            .cursor_pointer()
-            .hover(move |s| s.bg(footer_hover_bg))
-            .child(toggle_label);
-
-        if let Some(on_toggle) = ctx.on_toggle_code_expand.as_ref().map(Rc::clone) {
-            footer = footer.on_click(move |_event: &ClickEvent, window, cx| {
-                on_toggle(toggle_key.clone(), window, cx);
-            });
-        }
-
+    if let Some(footer) = code_body.footer {
         card = card.child(footer);
     }
 
@@ -2469,98 +2362,27 @@ fn render_mermaid_block(
     }
 
     let hover_bg = theme.bg_control_hover;
-    let hover_fg = theme.fg_primary;
     let title = tr!(cx, "mermaid.title");
 
-    let toggle_to_diagram = {
-        let key = block_key.clone();
-        let debug_id = format!("{}-mermaid-diagram-tab-{block_idx}", ctx.row_key);
-        let active = !show_code;
+    let toggle_to_diagram = render_mermaid_tab_button(
+        SharedString::from(format!("{block_key}-tab-diagram")),
+        format!("{}-mermaid-diagram-tab-{block_idx}", ctx.row_key),
+        tr!(cx, "mermaid.diagram_tab"),
+        !show_code,
+        block_key.clone(),
+        ctx,
+        theme,
+    );
 
-        let mut btn = div()
-            .id(SharedString::from(format!("{block_key}-tab-diagram")))
-            .debug_selector(move || debug_id.clone())
-            .flex()
-            .items_center()
-            .gap(px(4.0))
-            .h(px(22.0))
-            .px(px(8.0))
-            .rounded(px(5.0))
-            .text_size(px(11.5))
-            .font_weight(if active {
-                FontWeight::MEDIUM
-            } else {
-                FontWeight::NORMAL
-            })
-            .text_color(if active {
-                theme.fg_primary
-            } else {
-                theme.fg_muted
-            })
-            .bg(if active {
-                theme.bg_control
-            } else {
-                transparent_black()
-            })
-            .cursor_pointer()
-            .hover(move |s| s.text_color(hover_fg))
-            .child(tr!(cx, "mermaid.diagram_tab"));
-
-        if show_code && let Some(on_toggle) = ctx.on_toggle_mermaid_code.as_ref().map(Rc::clone) {
-            btn = btn.on_click(move |_event: &ClickEvent, window, cx| {
-                cx.stop_propagation();
-
-                on_toggle(key.clone(), window, cx);
-            });
-        }
-
-        btn
-    };
-
-    let toggle_to_code = {
-        let key = block_key.clone();
-        let debug_id = format!("{}-mermaid-code-tab-{block_idx}", ctx.row_key);
-        let active = show_code;
-
-        let mut btn = div()
-            .id(SharedString::from(format!("{block_key}-tab-code")))
-            .debug_selector(move || debug_id.clone())
-            .flex()
-            .items_center()
-            .gap(px(4.0))
-            .h(px(22.0))
-            .px(px(8.0))
-            .rounded(px(5.0))
-            .text_size(px(11.5))
-            .font_weight(if active {
-                FontWeight::MEDIUM
-            } else {
-                FontWeight::NORMAL
-            })
-            .text_color(if active {
-                theme.fg_primary
-            } else {
-                theme.fg_muted
-            })
-            .bg(if active {
-                theme.bg_control
-            } else {
-                transparent_black()
-            })
-            .cursor_pointer()
-            .hover(move |s| s.text_color(hover_fg))
-            .child(tr!(cx, "mermaid.code_tab"));
-
-        if !show_code && let Some(on_toggle) = ctx.on_toggle_mermaid_code.as_ref().map(Rc::clone) {
-            btn = btn.on_click(move |_event: &ClickEvent, window, cx| {
-                cx.stop_propagation();
-
-                on_toggle(key.clone(), window, cx);
-            });
-        }
-
-        btn
-    };
+    let toggle_to_code = render_mermaid_tab_button(
+        SharedString::from(format!("{block_key}-tab-code")),
+        format!("{}-mermaid-code-tab-{block_idx}", ctx.row_key),
+        tr!(cx, "mermaid.code_tab"),
+        show_code,
+        block_key.clone(),
+        ctx,
+        theme,
+    );
 
     let mode_tabs = div()
         .flex()
@@ -2574,34 +2396,14 @@ fn render_mermaid_block(
         .child(toggle_to_diagram)
         .child(toggle_to_code);
 
-    let copy_code_text = code.clone();
-
-    let mut copy_btn = div()
-        .id(SharedString::from(format!("{block_key}-copy")))
-        .flex()
-        .items_center()
-        .gap(px(4.0))
-        .h(px(22.0))
-        .px(px(7.0))
-        .rounded(px(6.0))
-        .text_size(px(11.5))
-        .text_color(theme.fg_muted)
-        .cursor_pointer()
-        .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
-        .child(
-            Icon::new(IconName::Copy)
-                .size(px(12.0))
-                .color(theme.fg_muted),
-        )
-        .child(tr!(cx, "chat.copy"));
-
-    if let Some(on_copy) = ctx.on_copy_code.as_ref().map(Rc::clone) {
-        copy_btn = copy_btn.on_click(move |_event: &ClickEvent, window, cx| {
-            cx.stop_propagation();
-
-            on_copy(copy_code_text.clone(), window, cx);
-        });
-    }
+    let copy_btn = render_code_copy_button(
+        SharedString::from(format!("{block_key}-copy")),
+        code.clone(),
+        true,
+        ctx,
+        theme,
+        cx,
+    );
 
     let mut right_controls = div().flex().items_center().gap(px(6.0)).child(mode_tabs);
 
@@ -2679,6 +2481,8 @@ fn render_mermaid_block(
             line_count,
             true,
             block_idx,
+            "mermaid-code-scroll",
+            None,
             ctx,
             theme,
             pending.highlights,
@@ -2797,36 +2601,14 @@ fn render_mermaid_fallback_block(
 ) -> AnyElement {
     let block_key = SharedString::from(format!("{}-mermaid-{block_idx}", ctx.row_key));
     let fallback_debug = format!("{}-mermaid-fallback-{block_idx}", ctx.row_key);
-    let hover_bg = theme.bg_control_hover;
-    let hover_fg = theme.fg_primary;
-    let copy_code_text = code.clone();
-
-    let mut copy_btn = div()
-        .id(SharedString::from(format!("{block_key}-fallback-copy")))
-        .flex()
-        .items_center()
-        .gap(px(4.0))
-        .h(px(22.0))
-        .px(px(7.0))
-        .rounded(px(6.0))
-        .text_size(px(11.5))
-        .text_color(theme.fg_muted)
-        .cursor_pointer()
-        .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
-        .child(
-            Icon::new(IconName::Copy)
-                .size(px(12.0))
-                .color(theme.fg_muted),
-        )
-        .child(tr!(cx, "chat.copy"));
-
-    if let Some(on_copy) = ctx.on_copy_code.as_ref().map(Rc::clone) {
-        copy_btn = copy_btn.on_click(move |_event: &ClickEvent, window, cx| {
-            cx.stop_propagation();
-
-            on_copy(copy_code_text.clone(), window, cx);
-        });
-    }
+    let copy_btn = render_code_copy_button(
+        SharedString::from(format!("{block_key}-fallback-copy")),
+        code.clone(),
+        true,
+        ctx,
+        theme,
+        cx,
+    );
 
     let code_body = render_code_body_section(
         Some(&SharedString::from("mermaid")),
@@ -2834,6 +2616,8 @@ fn render_mermaid_fallback_block(
         line_count,
         true,
         block_idx,
+        "mermaid-code-scroll",
+        None,
         ctx,
         theme,
         pending_highlights,
@@ -2900,6 +2684,100 @@ struct CodeBodySection {
     footer: Option<AnyElement>,
 }
 
+fn render_code_copy_button(
+    id: SharedString,
+    code_text: SharedString,
+    stop_propagation: bool,
+    ctx: &MarkdownRenderContext<'_>,
+    theme: &Theme,
+    cx: &App,
+) -> AnyElement {
+    let hover_bg = theme.bg_control_hover;
+    let hover_fg = theme.fg_primary;
+
+    let mut copy_btn = div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap(px(4.0))
+        .h(px(22.0))
+        .px(px(7.0))
+        .rounded(px(6.0))
+        .text_size(px(11.5))
+        .text_color(theme.fg_muted)
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
+        .child(
+            Icon::new(IconName::Copy)
+                .size(px(12.0))
+                .color(theme.fg_muted),
+        )
+        .child(tr!(cx, "chat.copy"));
+
+    if let Some(on_copy) = ctx.on_copy_code.as_ref().map(Rc::clone) {
+        copy_btn = copy_btn.on_click(move |_event: &ClickEvent, window, cx| {
+            if stop_propagation {
+                cx.stop_propagation();
+            }
+
+            on_copy(code_text.clone(), window, cx);
+        });
+    }
+
+    copy_btn.into_any_element()
+}
+
+fn render_mermaid_tab_button(
+    id: SharedString,
+    debug_id: String,
+    label: SharedString,
+    active: bool,
+    block_key: SharedString,
+    ctx: &MarkdownRenderContext<'_>,
+    theme: &Theme,
+) -> AnyElement {
+    let hover_fg = theme.fg_primary;
+
+    let mut btn = div()
+        .id(id)
+        .debug_selector(move || debug_id.clone())
+        .flex()
+        .items_center()
+        .gap(px(4.0))
+        .h(px(22.0))
+        .px(px(8.0))
+        .rounded(px(5.0))
+        .text_size(px(11.5))
+        .font_weight(if active {
+            FontWeight::MEDIUM
+        } else {
+            FontWeight::NORMAL
+        })
+        .text_color(if active {
+            theme.fg_primary
+        } else {
+            theme.fg_muted
+        })
+        .bg(if active {
+            theme.bg_control
+        } else {
+            transparent_black()
+        })
+        .cursor_pointer()
+        .hover(move |s| s.text_color(hover_fg))
+        .child(label);
+
+    if !active && let Some(on_toggle) = ctx.on_toggle_mermaid_code.as_ref().map(Rc::clone) {
+        btn = btn.on_click(move |_event: &ClickEvent, window, cx| {
+            cx.stop_propagation();
+
+            on_toggle(block_key.clone(), window, cx);
+        });
+    }
+
+    btn.into_any_element()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_code_body_section(
     language: Option<&SharedString>,
@@ -2907,6 +2785,8 @@ fn render_code_body_section(
     line_count: usize,
     is_closed: bool,
     block_idx: usize,
+    scroll_id_suffix: &str,
+    fade: Option<StreamFadeParams>,
     ctx: &MarkdownRenderContext<'_>,
     theme: &Theme,
     pending_highlights: &mut Vec<HighlightRequest>,
@@ -2942,24 +2822,33 @@ fn render_code_body_section(
         pending_highlights,
     );
 
-    let code_styled = match highlighted_runs {
-        Some(runs) if !runs.is_empty() => {
-            StyledText::new(visible_code.clone()).with_highlights(runs.iter().cloned())
-        }
-        _ => StyledText::new(visible_code.clone()),
-    };
+    let base_highlights: Vec<(Range<usize>, HighlightStyle)> = highlighted_runs
+        .map(|runs| runs.as_ref().clone())
+        .unwrap_or_default();
+
+    let code_fade = (hidden_lines == 0).then_some(fade).flatten();
 
     let code_body_el: AnyElement = if let Some(sel_ctx) = ctx.selection {
         sel_ctx
-            .wrap_text(code_styled, visible_code, Vec::new(), language.cloned())
+            .wrap_streaming_text(
+                visible_code,
+                base_highlights,
+                Vec::new(),
+                language.cloned(),
+                code_fade.map(StreamFadeSpec::Auto),
+            )
             .into_any_element()
+    } else if base_highlights.is_empty() {
+        StyledText::new(visible_code).into_any_element()
     } else {
-        code_styled.into_any_element()
+        StyledText::new(visible_code)
+            .with_highlights(base_highlights)
+            .into_any_element()
     };
 
     let body = div()
         .id(SharedString::from(format!(
-            "{block_key}-mermaid-code-scroll"
+            "{block_key}-{scroll_id_suffix}"
         )))
         .w_full()
         .overflow_x_scroll()
@@ -2996,6 +2885,7 @@ fn render_code_body_section(
             .items_center()
             .justify_center()
             .h(px(30.0))
+            .rounded_b(px(9.0))
             .border_t_1()
             .border_color(theme.border_subtle)
             .text_size(px(12.0))

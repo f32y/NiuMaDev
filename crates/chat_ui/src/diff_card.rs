@@ -167,3 +167,107 @@ pub(crate) fn render_diff_action_btn(
         )
         .into_any_element()
 }
+
+pub(crate) fn render_diff_stat_counts(
+    added: usize,
+    deleted: usize,
+    text_size: gpui::Pixels,
+    theme: &Theme,
+) -> AnyElement {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(3.0))
+        .flex_shrink_0()
+        .text_size(text_size)
+        .font_weight(FontWeight::MEDIUM)
+        .child(
+            div()
+                .text_color(theme.diff.add_fg)
+                .child(format!("+{added}")),
+        )
+        .child(
+            div()
+                .text_color(theme.diff.del_fg)
+                .child(format!("-{deleted}")),
+        )
+        .into_any_element()
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_diff_quick_actions(
+    key: &SharedString,
+    row_group: SharedString,
+    is_open: bool,
+    can_open: bool,
+    file: &FileDiffSummary,
+    open_id_suffix: &'static str,
+    open_selector_prefix: &'static str,
+    reveal_id_suffix: &'static str,
+    reveal_selector_prefix: &'static str,
+    on_copy: Option<&DiffCardToggleHandler>,
+    on_open_file: Option<&DiffCardToggleHandler>,
+    on_reveal_file: Option<&DiffCardToggleHandler>,
+    theme: &Theme,
+    cx: &App,
+) -> AnyElement {
+    let mut quick_actions = div().flex().items_center().gap(px(2.0)).flex_shrink_0();
+
+    if !is_open {
+        quick_actions = quick_actions
+            .opacity(0.0)
+            .group_hover(row_group, |s| s.opacity(1.0));
+    }
+
+    if let Some(on_copy) = on_copy.map(Rc::clone) {
+        let file_for_copy = file.clone();
+        let copy_selector_key = key.clone();
+
+        quick_actions = quick_actions.child(render_diff_action_btn(
+            SharedString::from(format!("{key}-copy-patch")),
+            move || format!("diff-copy:{copy_selector_key}"),
+            IconName::Copy,
+            tr!(cx, "chat.copy_patch"),
+            theme,
+            move |_event, window, cx| {
+                let patch = SharedString::from(file_for_copy.to_unified_patch());
+
+                on_copy(patch, window, cx);
+            },
+        ));
+    }
+
+    if can_open && let Some(on_open) = on_open_file.map(Rc::clone) {
+        let path = file.path.clone();
+        let open_selector_key = key.clone();
+
+        quick_actions = quick_actions.child(render_diff_action_btn(
+            SharedString::from(format!("{key}-{open_id_suffix}")),
+            move || format!("{open_selector_prefix}:{open_selector_key}"),
+            IconName::ExternalLink,
+            tr!(cx, "chat.open_file"),
+            theme,
+            move |_event, window, cx| {
+                on_open(path.clone(), window, cx);
+            },
+        ));
+    }
+
+    if let Some(on_reveal) = on_reveal_file.map(Rc::clone) {
+        let path = file.path.clone();
+        let reveal_selector_key = key.clone();
+
+        quick_actions = quick_actions.child(render_diff_action_btn(
+            SharedString::from(format!("{key}-{reveal_id_suffix}")),
+            move || format!("{reveal_selector_prefix}:{reveal_selector_key}"),
+            IconName::Folder,
+            tr!(cx, "chat.reveal_file"),
+            theme,
+            move |_event, window, cx| {
+                on_reveal(path.clone(), window, cx);
+            },
+        ));
+    }
+
+    quick_actions.into_any_element()
+}

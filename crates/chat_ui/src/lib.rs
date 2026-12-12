@@ -107,6 +107,7 @@ pub use crate::subagent_card::{
 
 pub mod artifact_card;
 pub mod background_task_card;
+pub(crate) mod cache_util;
 pub mod chat_view;
 pub mod diff_body;
 pub mod diff_card;

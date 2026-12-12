@@ -6,13 +6,13 @@
 //! handles from LRU eviction or cache clears are dropped via `cx.drop_image(...)`
 //! so Metal sprite atlas memory remains bounded.
 
+use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
-use std::collections::{HashMap, VecDeque};
+use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::io::Cursor;
 use std::rc::Rc;
 use std::sync::{Arc, LazyLock};
-use std::{fmt, mem};
 
 use gpui::{
     App, Hsla, Image as GpuiImage, ImageFormat as GpuiImageFormat, ParsedSvg, RenderImage, Rgba,
@@ -31,6 +31,8 @@ use merman::{
 };
 use nmd_ui::Theme;
 use parking_lot::Mutex;
+
+use crate::cache_util::{BoundedGpuCache, GpuCacheEntry};
 use serde_json::{Map, Value};
 
 pub const MAX_MERMAID_SOURCE_BYTES: usize = 64 * 1024;
@@ -377,66 +379,38 @@ pub struct MermaidRenderRequest {
     pub theme: MermaidThemeSnapshot,
 }
 
+impl GpuCacheEntry for MermaidCacheEntry {
+    fn estimated_gpu_bytes(&self) -> usize {
+        self.estimated_bytes()
+    }
+
+    fn into_render_image(self) -> Option<Arc<RenderImage>> {
+        match self {
+            Self::Ready(diagram) => Some(diagram.render_image),
+            Self::Failed(_) => None,
+        }
+    }
+}
+
 struct MermaidCacheState {
-    entries: HashMap<MermaidCacheKey, MermaidCacheEntry>,
-    order: VecDeque<MermaidCacheKey>,
-    total_gpu_bytes: usize,
+    cache: BoundedGpuCache<MermaidCacheKey, MermaidCacheEntry>,
     in_flight: HashMap<MermaidCacheKey, OperationControl>,
-    pending_gpu_drops: Vec<Arc<RenderImage>>,
 }
 
 impl MermaidCacheState {
     fn new() -> Self {
         Self {
-            entries: HashMap::new(),
-            order: VecDeque::new(),
-            total_gpu_bytes: 0,
+            cache: BoundedGpuCache::new(MAX_MERMAID_CACHE_ENTRIES, MAX_MERMAID_CACHE_BYTES),
             in_flight: HashMap::new(),
-            pending_gpu_drops: Vec::new(),
         }
     }
 
     fn peek(&self, key: &MermaidCacheKey) -> Option<MermaidCacheEntry> {
-        self.entries.get(key).cloned()
+        self.cache.peek(key)
     }
 
     fn insert(&mut self, key: MermaidCacheKey, entry: MermaidCacheEntry) {
-        let entry_bytes = entry.estimated_bytes();
-
-        if let Some(previous) = self.entries.insert(key, entry) {
-            self.total_gpu_bytes = self
-                .total_gpu_bytes
-                .saturating_sub(previous.estimated_bytes());
-
-            if let MermaidCacheEntry::Ready(diagram) = previous {
-                self.pending_gpu_drops.push(diagram.render_image);
-            }
-
-            if let Some(pos) = self.order.iter().position(|existing| existing == &key) {
-                self.order.remove(pos);
-            }
-        }
-
-        self.order.push_back(key);
-
-        self.total_gpu_bytes = self.total_gpu_bytes.saturating_add(entry_bytes);
-
-        while (self.entries.len() > MAX_MERMAID_CACHE_ENTRIES
-            || self.total_gpu_bytes > MAX_MERMAID_CACHE_BYTES)
-            && self.order.len() > 1
-        {
-            if let Some(oldest) = self.order.pop_front()
-                && let Some(removed) = self.entries.remove(&oldest)
-            {
-                self.total_gpu_bytes = self
-                    .total_gpu_bytes
-                    .saturating_sub(removed.estimated_bytes());
-
-                if let MermaidCacheEntry::Ready(diagram) = removed {
-                    self.pending_gpu_drops.push(diagram.render_image);
-                }
-            }
-        }
+        self.cache.insert(key, entry);
     }
 
     fn clear(&mut self) {
@@ -444,19 +418,11 @@ impl MermaidCacheState {
             control.cancel();
         }
 
-        for (_, entry) in self.entries.drain() {
-            if let MermaidCacheEntry::Ready(diagram) = entry {
-                self.pending_gpu_drops.push(diagram.render_image);
-            }
-        }
-
-        self.order.clear();
-
-        self.total_gpu_bytes = 0;
+        self.cache.clear();
     }
 
     fn take_pending_gpu_drops(&mut self) -> Vec<Arc<RenderImage>> {
-        mem::take(&mut self.pending_gpu_drops)
+        self.cache.take_pending_gpu_drops()
     }
 }
 
@@ -468,29 +434,22 @@ pub fn compute_mermaid_cache_key(source: &str, theme_fingerprint: u64) -> Mermai
 
     source.hash(&mut sip);
 
-    let mut fnv: u64 = 0xcbf2_9ce4_8422_2325;
-
-    for byte in source.as_bytes() {
-        fnv ^= u64::from(*byte);
-        fnv = fnv.wrapping_mul(0x0100_0000_01b3);
-    }
-
     MermaidCacheKey {
         sip_hash: sip.finish(),
-        fnv_hash: fnv,
+        fnv_hash: crate::cache_util::fnv_hash(source.as_bytes()),
         byte_len: source.len(),
         theme_fingerprint,
     }
 }
 
 pub fn mermaid_cache_stats() -> MermaidCacheStats {
-    let cache = MERMAID_CACHE.lock();
+    let state = MERMAID_CACHE.lock();
 
     MermaidCacheStats {
-        entries: cache.entries.len(),
-        total_gpu_bytes: cache.total_gpu_bytes,
-        in_flight: cache.in_flight.len(),
-        pending_gpu_drops: cache.pending_gpu_drops.len(),
+        entries: state.cache.len(),
+        total_gpu_bytes: state.cache.total_gpu_bytes(),
+        in_flight: state.in_flight.len(),
+        pending_gpu_drops: state.cache.pending_gpu_drops_len(),
     }
 }
 
@@ -578,7 +537,7 @@ pub fn dispatch_mermaid_requests<T: 'static>(
         let mut cache = MERMAID_CACHE.lock();
 
         for req in requests {
-            if cache.entries.contains_key(&req.key) || cache.in_flight.contains_key(&req.key) {
+            if cache.cache.contains_key(&req.key) || cache.in_flight.contains_key(&req.key) {
                 continue;
             }
 
@@ -647,7 +606,7 @@ pub fn dispatch_mermaid_requests<T: 'static>(
                 if still_tracked {
                     cache.insert(key, entry);
                 } else if let MermaidCacheEntry::Ready(diagram) = entry {
-                    cache.pending_gpu_drops.push(diagram.render_image);
+                    cache.cache.queue_gpu_drop(diagram.render_image);
                 }
             }
 

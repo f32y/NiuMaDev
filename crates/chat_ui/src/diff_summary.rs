@@ -15,7 +15,9 @@ use nmd_ui::{
     render_rotating_chevron, tooltip_text, tr,
 };
 
-use crate::diff_card::{DiffCardRenderContext, render_diff_action_btn, render_diff_card};
+use crate::diff_card::{
+    DiffCardRenderContext, render_diff_card, render_diff_quick_actions, render_diff_stat_counts,
+};
 use crate::diff_stats::split_display_file_path;
 use crate::grouper::TurnFooterRow;
 use crate::highlight::HighlightRequest;
@@ -114,24 +116,12 @@ fn render_diff_summary_card(
                 .text_color(theme.fg_primary)
                 .child(files_label),
         )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(3.0))
-                .text_size(px(13.0))
-                .font_weight(FontWeight::MEDIUM)
-                .child(
-                    div()
-                        .text_color(theme.diff.add_fg)
-                        .child(format!("+{}", row.total_added)),
-                )
-                .child(
-                    div()
-                        .text_color(theme.diff.del_fg)
-                        .child(format!("-{}", row.total_deleted)),
-                ),
-        )
+        .child(render_diff_stat_counts(
+            row.total_added,
+            row.total_deleted,
+            px(13.0),
+            theme,
+        ))
         .child(render_rotating_chevron(
             SharedString::from(format!("{}-summary-chevron", row.key)),
             is_open,
@@ -233,63 +223,22 @@ fn render_diff_summary_card(
             let (base_name, dir_name) =
                 split_display_file_path(file.path.as_ref(), ctx.workspace_root);
 
-            let mut quick_actions = div().flex().items_center().gap(px(2.0)).flex_shrink_0();
-
-            if !file_open {
-                quick_actions = quick_actions
-                    .opacity(0.0)
-                    .group_hover(row_group.clone(), |s| s.opacity(1.0));
-            }
-
-            if let Some(on_copy) = ctx.on_copy.as_ref().map(Rc::clone) {
-                let file_for_copy = file.clone();
-                let copy_selector_key = file_key.clone();
-
-                quick_actions = quick_actions.child(render_diff_action_btn(
-                    SharedString::from(format!("{file_key}-copy-patch")),
-                    move || format!("diff-copy:{copy_selector_key}"),
-                    IconName::Copy,
-                    tr!(cx, "chat.copy_patch"),
-                    theme,
-                    move |_event, window, cx| {
-                        let patch = SharedString::from(file_for_copy.to_unified_patch());
-
-                        on_copy(patch, window, cx);
-                    },
-                ));
-            }
-
-            if can_open && let Some(on_open) = ctx.on_open_file.as_ref().map(Rc::clone) {
-                let path = file.path.clone();
-                let open_selector_key = file_key.clone();
-
-                quick_actions = quick_actions.child(render_diff_action_btn(
-                    SharedString::from(format!("{file_key}-row-open")),
-                    move || format!("diff-row-open:{open_selector_key}"),
-                    IconName::ExternalLink,
-                    tr!(cx, "chat.open_file"),
-                    theme,
-                    move |_event, window, cx| {
-                        on_open(path.clone(), window, cx);
-                    },
-                ));
-            }
-
-            if let Some(on_reveal) = ctx.on_reveal_file.as_ref().map(Rc::clone) {
-                let path = file.path.clone();
-                let reveal_selector_key = file_key.clone();
-
-                quick_actions = quick_actions.child(render_diff_action_btn(
-                    SharedString::from(format!("{file_key}-row-reveal")),
-                    move || format!("diff-row-reveal:{reveal_selector_key}"),
-                    IconName::Folder,
-                    tr!(cx, "chat.reveal_file"),
-                    theme,
-                    move |_event, window, cx| {
-                        on_reveal(path.clone(), window, cx);
-                    },
-                ));
-            }
+            let quick_actions = render_diff_quick_actions(
+                &file_key,
+                row_group.clone(),
+                file_open,
+                can_open,
+                file,
+                "row-open",
+                "diff-row-open",
+                "row-reveal",
+                "diff-row-reveal",
+                ctx.on_copy.as_ref(),
+                ctx.on_open_file.as_ref(),
+                ctx.on_reveal_file.as_ref(),
+                theme,
+                cx,
+            );
 
             let mut badge_el = div()
                 .flex_shrink_0()
@@ -364,24 +313,12 @@ fn render_diff_summary_card(
                         .gap(px(6.0))
                         .flex_shrink_0()
                         .child(quick_actions)
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(3.0))
-                                .text_size(px(12.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .child(
-                                    div()
-                                        .text_color(theme.diff.add_fg)
-                                        .child(format!("+{}", file.added)),
-                                )
-                                .child(
-                                    div()
-                                        .text_color(theme.diff.del_fg)
-                                        .child(format!("-{}", file.deleted)),
-                                ),
-                        )
+                        .child(render_diff_stat_counts(
+                            file.added,
+                            file.deleted,
+                            px(12.0),
+                            theme,
+                        ))
                         .child(render_rotating_chevron(
                             SharedString::from(format!("{file_key}-chevron")),
                             file_open,

@@ -7,14 +7,14 @@
 //! `Arc<RenderImage>` handles are queued and dropped via `cx.drop_image(...)` so Metal sprite
 //! atlas textures never leak.
 
+use std::collections::HashSet;
 use std::collections::hash_map::DefaultHasher;
-use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, LazyLock};
-use std::{env, fs, mem};
+use std::{env, fs};
 
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD as BASE64_STANDARD, URL_SAFE as BASE64_URL_SAFE};
@@ -27,10 +27,14 @@ use image::imageops::{FilterType, resize};
 use image::{DynamicImage, Frame, ImageDecoder, ImageFormat, ImageReader};
 use nmd_protocol::chat::BlobRef;
 use nmd_protocol::id::BlobId;
-use nmd_protocol::path::{parse_file_uri_to_local_path, strip_windows_drive_leading_slash};
+use nmd_protocol::path::{
+    is_windows_drive_path, parse_file_uri_to_local_path, strip_windows_drive_leading_slash,
+};
 use nmd_ui::{ActiveTheme, Icon, IconName, tooltip_text, tr};
 use parking_lot::Mutex;
 use smallvec::SmallVec;
+
+use crate::cache_util::{BoundedGpuCache, FNV_OFFSET_BASIS, GpuCacheEntry, fnv_mix};
 
 pub const MAX_IMAGE_CACHE_ENTRIES: usize = 64;
 pub const MAX_IMAGE_CACHE_BYTES: usize = 32 * 1024 * 1024;
@@ -228,84 +232,47 @@ pub enum MarkdownImageTarget {
     ExternalUrl(SharedString),
 }
 
+impl GpuCacheEntry for ImageCacheEntry {
+    fn estimated_gpu_bytes(&self) -> usize {
+        ImageCacheEntry::estimated_gpu_bytes(self)
+    }
+
+    fn into_render_image(self) -> Option<Arc<RenderImage>> {
+        match self {
+            Self::Ready(asset) => Some(asset.render_image),
+            Self::Failed(_) => None,
+        }
+    }
+}
+
 struct ImageCacheState {
-    entries: HashMap<ImageCacheKey, ImageCacheEntry>,
-    order: VecDeque<ImageCacheKey>,
-    total_gpu_bytes: usize,
+    cache: BoundedGpuCache<ImageCacheKey, ImageCacheEntry>,
     in_flight: HashSet<ImageCacheKey>,
-    pending_gpu_drops: Vec<Arc<RenderImage>>,
 }
 
 impl ImageCacheState {
     fn new() -> Self {
         Self {
-            entries: HashMap::new(),
-            order: VecDeque::new(),
-            total_gpu_bytes: 0,
+            cache: BoundedGpuCache::new(MAX_IMAGE_CACHE_ENTRIES, MAX_IMAGE_CACHE_BYTES),
             in_flight: HashSet::new(),
-            pending_gpu_drops: Vec::new(),
         }
     }
 
     fn peek(&self, key: &ImageCacheKey) -> Option<ImageCacheEntry> {
-        self.entries.get(key).cloned()
+        self.cache.peek(key)
     }
 
     fn insert(&mut self, key: ImageCacheKey, entry: ImageCacheEntry) {
-        let entry_bytes = entry.estimated_gpu_bytes();
-
-        if let Some(previous) = self.entries.insert(key, entry) {
-            self.total_gpu_bytes = self
-                .total_gpu_bytes
-                .saturating_sub(previous.estimated_gpu_bytes());
-
-            if let ImageCacheEntry::Ready(asset) = previous {
-                self.pending_gpu_drops.push(asset.render_image);
-            }
-
-            if let Some(pos) = self.order.iter().position(|existing| existing == &key) {
-                self.order.remove(pos);
-            }
-        }
-
-        self.order.push_back(key);
-
-        self.total_gpu_bytes = self.total_gpu_bytes.saturating_add(entry_bytes);
-
-        while (self.entries.len() > MAX_IMAGE_CACHE_ENTRIES
-            || self.total_gpu_bytes > MAX_IMAGE_CACHE_BYTES)
-            && self.order.len() > 1
-        {
-            if let Some(oldest) = self.order.pop_front()
-                && let Some(removed) = self.entries.remove(&oldest)
-            {
-                self.total_gpu_bytes = self
-                    .total_gpu_bytes
-                    .saturating_sub(removed.estimated_gpu_bytes());
-
-                if let ImageCacheEntry::Ready(asset) = removed {
-                    self.pending_gpu_drops.push(asset.render_image);
-                }
-            }
-        }
+        self.cache.insert(key, entry);
     }
 
     fn clear(&mut self) {
-        for (_, entry) in self.entries.drain() {
-            if let ImageCacheEntry::Ready(asset) = entry {
-                self.pending_gpu_drops.push(asset.render_image);
-            }
-        }
-
-        self.order.clear();
-
-        self.total_gpu_bytes = 0;
-
+        self.cache.clear();
         self.in_flight.clear();
     }
 
     fn take_pending_gpu_drops(&mut self) -> Vec<Arc<RenderImage>> {
-        mem::take(&mut self.pending_gpu_drops)
+        self.cache.take_pending_gpu_drops()
     }
 }
 
@@ -323,12 +290,9 @@ pub fn compute_image_cache_key(source: &ImageSourceRef, tier: ImageLoadTier) -> 
         ImageSourceRef::DataUri { uri } => (3, uri.as_bytes()),
     };
 
-    let mut fnv: u64 = 0xcbf2_9ce4_8422_2325 ^ u64::from(tag);
+    let mut fnv: u64 = FNV_OFFSET_BASIS ^ u64::from(tag);
 
-    for byte in raw {
-        fnv ^= u64::from(*byte);
-        fnv = fnv.wrapping_mul(0x0100_0000_01b3);
-    }
+    fnv_mix(&mut fnv, raw);
 
     ImageCacheKey {
         sip_hash: sip.finish(),
@@ -339,13 +303,13 @@ pub fn compute_image_cache_key(source: &ImageSourceRef, tier: ImageLoadTier) -> 
 }
 
 pub fn image_cache_stats() -> ImageCacheStats {
-    let cache = IMAGE_CACHE.lock();
+    let state = IMAGE_CACHE.lock();
 
     ImageCacheStats {
-        entries: cache.entries.len(),
-        total_gpu_bytes: cache.total_gpu_bytes,
-        in_flight: cache.in_flight.len(),
-        pending_gpu_drops: cache.pending_gpu_drops.len(),
+        entries: state.cache.len(),
+        total_gpu_bytes: state.cache.total_gpu_bytes(),
+        in_flight: state.in_flight.len(),
+        pending_gpu_drops: state.cache.pending_gpu_drops_len(),
     }
 }
 
@@ -428,7 +392,7 @@ pub fn dispatch_image_requests<T: 'static>(
         let mut cache = IMAGE_CACHE.lock();
 
         for req in requests {
-            if cache.entries.contains_key(&req.key) || cache.in_flight.contains(&req.key) {
+            if cache.cache.contains_key(&req.key) || cache.in_flight.contains(&req.key) {
                 continue;
             }
 
@@ -668,15 +632,6 @@ fn resolve_home_dir() -> Option<String> {
         drive.to_string_lossy(),
         path.to_string_lossy()
     ))
-}
-
-fn is_windows_drive_path(path: &str) -> bool {
-    let bytes = path.as_bytes();
-
-    bytes.len() >= 3
-        && bytes[0].is_ascii_alphabetic()
-        && bytes[1] == b':'
-        && matches!(bytes[2], b'/' | b'\\')
 }
 
 fn is_absolute_local_path(path: &str) -> bool {

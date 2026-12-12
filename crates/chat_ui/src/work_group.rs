@@ -13,7 +13,9 @@ use nmd_ui::{
     ShimmerText, Theme, render_rotating_chevron, tr,
 };
 
-use crate::diff_card::{DiffCardRenderContext, render_diff_action_btn, render_diff_card};
+use crate::diff_card::{
+    DiffCardRenderContext, render_diff_card, render_diff_quick_actions, render_diff_stat_counts,
+};
 use crate::grouper::{SemanticWorkGroup, WorkGroupRow, WorkStep, format_elapsed_duration};
 use crate::highlight::HighlightRequest;
 use crate::image_cache::{
@@ -743,25 +745,12 @@ fn render_work_step(
                         .text_color(theme.fg_secondary)
                         .child(summary.display_name.clone()),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(3.0))
-                        .flex_shrink_0()
-                        .text_size(px(typo.detail))
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(
-                            div()
-                                .text_color(theme.diff.add_fg)
-                                .child(format!("+{}", summary.added)),
-                        )
-                        .child(
-                            div()
-                                .text_color(theme.diff.del_fg)
-                                .child(format!("-{}", summary.deleted)),
-                        ),
-                );
+                .child(render_diff_stat_counts(
+                    summary.added,
+                    summary.deleted,
+                    px(typo.detail),
+                    theme,
+                ));
 
             if matches!(status, ToolCallStatus::Pending | ToolCallStatus::InProgress) {
                 left = left.child(
@@ -778,63 +767,22 @@ fn render_work_step(
                 ));
             }
 
-            let mut quick_actions = div().flex().items_center().gap(px(2.0)).flex_shrink_0();
-
-            if !is_open {
-                quick_actions = quick_actions
-                    .opacity(0.0)
-                    .group_hover(row_group.clone(), |s| s.opacity(1.0));
-            }
-
-            if let Some(on_copy) = ctx.on_copy_output.as_ref().map(Rc::clone) {
-                let file_for_copy = summary.clone();
-                let copy_selector_key = id.clone();
-
-                quick_actions = quick_actions.child(render_diff_action_btn(
-                    SharedString::from(format!("{id}-copy-patch")),
-                    move || format!("diff-copy:{copy_selector_key}"),
-                    IconName::Copy,
-                    tr!(cx, "chat.copy_patch"),
-                    theme,
-                    move |_event, window, cx| {
-                        let patch = SharedString::from(file_for_copy.to_unified_patch());
-
-                        on_copy(patch, window, cx);
-                    },
-                ));
-            }
-
-            if can_open && let Some(on_open) = ctx.on_open_file.as_ref().map(Rc::clone) {
-                let path = summary.path.clone();
-                let open_selector_key = id.clone();
-
-                quick_actions = quick_actions.child(render_diff_action_btn(
-                    SharedString::from(format!("{id}-open-file")),
-                    move || format!("diff-open:{open_selector_key}"),
-                    IconName::ExternalLink,
-                    tr!(cx, "chat.open_file"),
-                    theme,
-                    move |_event, window, cx| {
-                        on_open(path.clone(), window, cx);
-                    },
-                ));
-            }
-
-            if let Some(on_reveal) = ctx.on_reveal_file.as_ref().map(Rc::clone) {
-                let path = summary.path.clone();
-                let reveal_selector_key = id.clone();
-
-                quick_actions = quick_actions.child(render_diff_action_btn(
-                    SharedString::from(format!("{id}-reveal-file")),
-                    move || format!("diff-reveal:{reveal_selector_key}"),
-                    IconName::Folder,
-                    tr!(cx, "chat.reveal_file"),
-                    theme,
-                    move |_event, window, cx| {
-                        on_reveal(path.clone(), window, cx);
-                    },
-                ));
-            }
+            let quick_actions = render_diff_quick_actions(
+                id,
+                row_group.clone(),
+                is_open,
+                can_open,
+                summary,
+                "open-file",
+                "diff-open",
+                "reveal-file",
+                "diff-reveal",
+                ctx.on_copy_output.as_ref(),
+                ctx.on_open_file.as_ref(),
+                ctx.on_reveal_file.as_ref(),
+                theme,
+                cx,
+            );
 
             let mut row = div()
                 .id(SharedString::from(format!("{id}-edit-row")))
