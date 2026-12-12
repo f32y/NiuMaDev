@@ -305,12 +305,21 @@ impl Element for TransformSurface {
             return;
         };
 
+        let opacity = self.opacity.clamp(0.0, 1.0);
+        let is_identity = (self.scale - 1.0).abs() <= 1e-4
+            && f32::from(self.offset.x).abs() <= 1e-3
+            && f32::from(self.offset.y).abs() <= 1e-3
+            && opacity >= 0.9999;
+
+        if is_identity {
+            child.paint(window, cx);
+            return;
+        }
+
         let pivot = point(
             bounds.origin.x + bounds.size.width * self.pivot.x,
             bounds.origin.y + bounds.size.height * self.pivot.y,
         );
-
-        let opacity = self.opacity.clamp(0.0, 1.0);
 
         window.with_paint_transform(self.scale, pivot, self.offset, Some(opacity), |window| {
             child.paint(window, cx);

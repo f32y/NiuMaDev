@@ -287,7 +287,6 @@ impl Disableable for Select {
 impl RenderOnce for Select {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let has_descriptions = self.options.iter().any(|opt| opt.description.is_some());
 
         let selected_label = self
             .options
@@ -433,7 +432,7 @@ impl RenderOnce for Select {
 
         if is_mounted && !self.disabled {
             let menu_min_width = self.menu_width.unwrap_or_else(|| {
-                if has_descriptions {
+                if self.options.iter().any(|opt| opt.description.is_some()) {
                     px(268.0)
                 } else {
                     self.min_width.max(px(172.0))

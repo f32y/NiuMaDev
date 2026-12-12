@@ -127,18 +127,22 @@ impl Element for MenuTrigger {
 
         // Register after child paint so Bubble dispatch reaches the trigger before
         // ancestor row/titlebar handlers, stopping propagation in both open and closed states.
-        window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
-            if phase == DispatchPhase::Bubble
-                && event.button == MouseButton::Left
-                && hitbox.is_hovered(window)
-            {
-                cx.stop_propagation();
+        window.on_mouse_event_with_offset(
+            move |event: &MouseDownEvent, offset, phase, window, cx| {
+                if phase == DispatchPhase::Bubble
+                    && event.button == MouseButton::Left
+                    && hitbox.is_hovered(window)
+                {
+                    cx.stop_propagation();
 
-                if !open && let Some(handler) = &on_open {
-                    handler(hitbox.bounds, window, cx);
+                    if !open && let Some(handler) = &on_open {
+                        let translated =
+                            Bounds::new(hitbox.bounds.origin + offset, hitbox.bounds.size);
+                        handler(translated, window, cx);
+                    }
                 }
-            }
-        });
+            },
+        );
     }
 }
 

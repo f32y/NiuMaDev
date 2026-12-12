@@ -575,9 +575,9 @@ impl RenderOnce for Scrollbar {
                 let scroll_to_thumb_top = {
                     let target = target.clone();
 
-                    move |desired_thumb_top: f32, cx: &mut App| {
-                        let rel =
-                            (desired_thumb_top - f32::from(track_top)).clamp(0.0, scrollable_track);
+                    move |desired_thumb_top: f32, offset_y: f32, cx: &mut App| {
+                        let rel = (desired_thumb_top - (f32::from(track_top) + offset_y))
+                            .clamp(0.0, scrollable_track);
 
                         let ratio = rel / scrollable_track;
 
@@ -592,29 +592,34 @@ impl RenderOnce for Scrollbar {
                     let viewport_bounds =
                         scroll_viewport_override.unwrap_or_else(|| target.viewport_bounds(bounds));
 
-                    window.on_mouse_event(move |event: &ScrollEvent, phase, _window, cx| {
-                        if phase != DispatchPhase::Capture
-                            || !viewport_bounds.contains(&event.position)
-                        {
-                            return;
-                        }
-
-                        let should_notify = state_scroll.update(cx, |s, cx| {
-                            if s.hovered || s.drag_grab_offset_y.is_some() {
-                                return false;
+                    window.on_mouse_event_with_offset(
+                        move |event: &ScrollEvent, offset, phase, _window, cx| {
+                            let translated =
+                                Bounds::new(viewport_bounds.origin + offset, viewport_bounds.size);
+                            if phase != DispatchPhase::Capture
+                                || !translated.contains(&event.position)
+                            {
+                                return;
                             }
 
-                            let needs_fade = s.fade_progress < 0.999 || !s.revealed_until_timeout;
+                            let should_notify = state_scroll.update(cx, |s, cx| {
+                                if s.hovered || s.drag_grab_offset_y.is_some() {
+                                    return false;
+                                }
 
-                            s.schedule_auto_hide(delay, current_view, cx);
+                                let needs_fade =
+                                    s.fade_progress < 0.999 || !s.revealed_until_timeout;
 
-                            needs_fade
-                        });
+                                s.schedule_auto_hide(delay, current_view, cx);
 
-                        if should_notify {
-                            cx.notify(current_view);
-                        }
-                    });
+                                needs_fade
+                            });
+
+                            if should_notify {
+                                cx.notify(current_view);
+                            }
+                        },
+                    );
                 }
 
                 let state_down = state.clone();
@@ -622,143 +627,154 @@ impl RenderOnce for Scrollbar {
                 let scroll_down = scroll_to_thumb_top.clone();
                 let hitbox_down = hitbox.clone();
 
-                window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
-                    if phase != DispatchPhase::Bubble
-                        || event.button != MouseButton::Left
-                        || !hitbox_down.is_hovered(window)
-                    {
-                        return;
-                    }
+                window.on_mouse_event_with_offset(
+                    move |event: &MouseDownEvent, offset, phase, window, cx| {
+                        if phase != DispatchPhase::Bubble
+                            || event.button != MouseButton::Left
+                            || !hitbox_down.is_hovered(window)
+                        {
+                            return;
+                        }
 
-                    window.prevent_default();
-                    cx.stop_propagation();
+                        window.prevent_default();
+                        cx.stop_propagation();
 
-                    target_down.drag_started();
+                        target_down.drag_started();
 
-                    if event.position.y >= thumb_bounds.top()
-                        && event.position.y <= thumb_bounds.bottom()
-                    {
-                        let grab = event.position.y - thumb_bounds.top();
+                        let translated_top = thumb_bounds.top() + offset.y;
+                        let translated_bottom = thumb_bounds.bottom() + offset.y;
 
-                        state_down.update(cx, |s, _| {
-                            s.hovered = true;
+                        if event.position.y >= translated_top
+                            && event.position.y <= translated_bottom
+                        {
+                            let grab = event.position.y - translated_top;
 
-                            s.cancel_auto_hide();
+                            state_down.update(cx, |s, _| {
+                                s.hovered = true;
 
-                            s.drag_grab_offset_y = Some(grab);
-                        });
+                                s.cancel_auto_hide();
 
-                        cx.notify(current_view);
-                    } else {
-                        let centered_top = f32::from(event.position.y) - thumb_height_f32 * 0.5;
+                                s.drag_grab_offset_y = Some(grab);
+                            });
 
-                        state_down.update(cx, |s, _| {
-                            s.hovered = true;
+                            cx.notify(current_view);
+                        } else {
+                            let centered_top = f32::from(event.position.y) - thumb_height_f32 * 0.5;
 
-                            s.cancel_auto_hide();
+                            state_down.update(cx, |s, _| {
+                                s.hovered = true;
 
-                            s.drag_grab_offset_y = Some(px(thumb_height_f32 * 0.5));
-                        });
+                                s.cancel_auto_hide();
 
-                        scroll_down(centered_top, cx);
-                    }
-                });
+                                s.drag_grab_offset_y = Some(px(thumb_height_f32 * 0.5));
+                            });
+
+                            scroll_down(centered_top, f32::from(offset.y), cx);
+                        }
+                    },
+                );
 
                 let state_move = state.clone();
                 let scroll_move = scroll_to_thumb_top;
                 let hitbox_move = hitbox.clone();
 
-                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
-                    if phase != DispatchPhase::Bubble {
-                        return;
-                    }
+                window.on_mouse_event_with_offset(
+                    move |event: &MouseMoveEvent, offset, phase, window, cx| {
+                        if phase != DispatchPhase::Bubble {
+                            return;
+                        }
 
-                    let grab = state_move.read(cx).drag_grab_offset_y;
+                        let grab = state_move.read(cx).drag_grab_offset_y;
 
-                    if let Some(grab_offset) = grab {
-                        let desired_top = f32::from(event.position.y - grab_offset);
+                        if let Some(grab_offset) = grab {
+                            let desired_top = f32::from(event.position.y - grab_offset);
 
-                        scroll_move(desired_top, cx);
+                            scroll_move(desired_top, f32::from(offset.y), cx);
 
-                        return;
-                    }
+                            return;
+                        }
 
-                    let over = hitbox_move.is_hovered(window);
+                        let over = hitbox_move.is_hovered(window);
 
-                    if state_move.read(cx).hovered != over {
-                        state_move.update(cx, |s, cx| {
-                            s.hovered = over;
+                        if state_move.read(cx).hovered != over {
+                            state_move.update(cx, |s, cx| {
+                                s.hovered = over;
 
-                            if let Some(delay) = auto_hide_delay {
-                                if over {
-                                    s.cancel_auto_hide();
-                                } else {
-                                    s.schedule_auto_hide(delay, current_view, cx);
+                                if let Some(delay) = auto_hide_delay {
+                                    if over {
+                                        s.cancel_auto_hide();
+                                    } else {
+                                        s.schedule_auto_hide(delay, current_view, cx);
+                                    }
                                 }
-                            }
-                        });
+                            });
 
-                        cx.notify(current_view);
-                    }
-                });
+                            cx.notify(current_view);
+                        }
+                    },
+                );
 
                 let state_exit = state.clone();
 
-                window.on_mouse_event(move |_: &MouseExitEvent, phase, _window, cx| {
-                    if phase != DispatchPhase::Bubble {
-                        return;
-                    }
-
-                    let changed = state_exit.update(cx, |s, cx| {
-                        if !s.hovered {
-                            return false;
+                window.on_mouse_event_with_offset(
+                    move |_: &MouseExitEvent, _offset, phase, _window, cx| {
+                        if phase != DispatchPhase::Bubble {
+                            return;
                         }
 
-                        s.hovered = false;
+                        let changed = state_exit.update(cx, |s, cx| {
+                            if !s.hovered {
+                                return false;
+                            }
 
-                        if let Some(delay) = auto_hide_delay
-                            && s.drag_grab_offset_y.is_none()
-                        {
-                            s.schedule_auto_hide(delay, current_view, cx);
+                            s.hovered = false;
+
+                            if let Some(delay) = auto_hide_delay
+                                && s.drag_grab_offset_y.is_none()
+                            {
+                                s.schedule_auto_hide(delay, current_view, cx);
+                            }
+
+                            true
+                        });
+
+                        if changed {
+                            cx.notify(current_view);
                         }
-
-                        true
-                    });
-
-                    if changed {
-                        cx.notify(current_view);
-                    }
-                });
+                    },
+                );
 
                 let state_up = state.clone();
                 let target_up = target.clone();
                 let hitbox_up = hitbox;
 
-                window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
-                    if phase == DispatchPhase::Bubble
-                        && event.button == MouseButton::Left
-                        && state_up.read(cx).drag_grab_offset_y.is_some()
-                    {
-                        target_up.drag_ended();
+                window.on_mouse_event_with_offset(
+                    move |event: &MouseUpEvent, _offset, phase, window, cx| {
+                        if phase == DispatchPhase::Bubble
+                            && event.button == MouseButton::Left
+                            && state_up.read(cx).drag_grab_offset_y.is_some()
+                        {
+                            target_up.drag_ended();
 
-                        let over = hitbox_up.is_hovered(window);
+                            let over = hitbox_up.is_hovered(window);
 
-                        state_up.update(cx, |s, cx| {
-                            s.drag_grab_offset_y = None;
-                            s.hovered = over;
+                            state_up.update(cx, |s, cx| {
+                                s.drag_grab_offset_y = None;
+                                s.hovered = over;
 
-                            if let Some(delay) = auto_hide_delay {
-                                if over {
-                                    s.cancel_auto_hide();
-                                } else {
-                                    s.schedule_auto_hide(delay, current_view, cx);
+                                if let Some(delay) = auto_hide_delay {
+                                    if over {
+                                        s.cancel_auto_hide();
+                                    } else {
+                                        s.schedule_auto_hide(delay, current_view, cx);
+                                    }
                                 }
-                            }
-                        });
+                            });
 
-                        cx.notify(current_view);
-                    }
-                });
+                            cx.notify(current_view);
+                        }
+                    },
+                );
             },
         )
         .absolute()

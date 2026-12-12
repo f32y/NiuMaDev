@@ -108,7 +108,8 @@ pub struct TextAreaView {
     capture_navigation_keys: bool,
     paste_interceptor: Option<PasteInterceptor>,
     last_paragraphs: Rc<Vec<ParagraphLayout>>,
-    shaped_cache: RefCell<Option<CachedTextAreaLayout>>,
+    /// 2-slot width cache so Taffy intrinsic-width probing does not thrash definite-width shaping.
+    shaped_cache: RefCell<[Option<CachedTextAreaLayout>; 2]>,
     last_bounds: Option<Bounds<Pixels>>,
     measured_content_height: Pixels,
     is_selecting: bool,
@@ -143,7 +144,7 @@ impl TextAreaView {
             capture_navigation_keys: false,
             paste_interceptor: None,
             last_paragraphs: Rc::new(Vec::new()),
-            shaped_cache: RefCell::new(None),
+            shaped_cache: RefCell::new([None, None]),
             last_bounds: None,
             measured_content_height: px(2.0 * LINE_HEIGHT),
             is_selecting: false,
@@ -842,7 +843,18 @@ impl Element for MultiLineTextElement {
                 accent,
             ));
         } else {
-            for para in paragraphs.iter() {
+            let mask_bounds = window.content_mask().bounds;
+            let visible_top = (mask_bounds.top() - bounds.top()).max(px(0.0));
+            let visible_bottom = mask_bounds.bottom() - bounds.top();
+
+            let first_visible =
+                paragraphs.partition_point(|para| para.y_offset + para.height <= visible_top);
+
+            for para in &paragraphs[first_visible..] {
+                if para.y_offset > visible_bottom {
+                    break;
+                }
+
                 if selected.end <= para.byte_start || selected.start > para.byte_end {
                     continue;
                 }
@@ -961,7 +973,18 @@ impl Element for MultiLineTextElement {
             window.paint_quad(selection);
         }
 
-        for para in prepaint.paragraphs.iter() {
+        let mask_bounds = window.content_mask().bounds;
+        let visible_top = (mask_bounds.top() - bounds.top()).max(px(0.0));
+        let visible_bottom = mask_bounds.bottom() - bounds.top();
+        let first_visible = prepaint
+            .paragraphs
+            .partition_point(|para| para.y_offset + para.height <= visible_top);
+
+        for para in &prepaint.paragraphs[first_visible..] {
+            if para.y_offset > visible_bottom {
+                break;
+            }
+
             let origin = point(bounds.left(), bounds.top() + para.y_offset);
 
             let _ = para
@@ -1124,10 +1147,13 @@ fn shape_paragraphs(
         color,
     };
 
-    if let Some(cached) = view.shaped_cache.borrow().as_ref()
-        && cached.key == key
     {
-        return Rc::clone(&cached.paragraphs);
+        let cache = view.shaped_cache.borrow();
+        for slot in cache.iter().flatten() {
+            if slot.key == key {
+                return Rc::clone(&slot.paragraphs);
+            }
+        }
     }
 
     let display_text = if is_empty {
@@ -1183,10 +1209,14 @@ fn shape_paragraphs(
 
     let paragraphs = Rc::new(paragraphs);
 
-    *view.shaped_cache.borrow_mut() = Some(CachedTextAreaLayout {
-        key,
-        paragraphs: Rc::clone(&paragraphs),
-    });
+    {
+        let mut cache = view.shaped_cache.borrow_mut();
+        cache[1] = cache[0].take();
+        cache[0] = Some(CachedTextAreaLayout {
+            key,
+            paragraphs: Rc::clone(&paragraphs),
+        });
+    }
 
     paragraphs
 }
@@ -1196,17 +1226,19 @@ fn position_for_byte_index(
     byte_index: usize,
     line_height: Pixels,
 ) -> Option<Point<Pixels>> {
-    for para in paragraphs {
-        if byte_index >= para.byte_start && byte_index <= para.byte_end {
-            let local = byte_index - para.byte_start;
+    let idx = paragraphs.partition_point(|para| para.byte_end < byte_index);
+    if let Some(para) = paragraphs.get(idx)
+        && byte_index >= para.byte_start
+        && byte_index <= para.byte_end
+    {
+        let local = byte_index - para.byte_start;
 
-            let pt = para
-                .wrapped
-                .position_for_index(local, line_height)
-                .unwrap_or_else(|| point(px(0.0), px(0.0)));
+        let pt = para
+            .wrapped
+            .position_for_index(local, line_height)
+            .unwrap_or_else(|| point(px(0.0), px(0.0)));
 
-            return Some(point(pt.x, para.y_offset + pt.y));
-        }
+        return Some(point(pt.x, para.y_offset + pt.y));
     }
 
     paragraphs.last().map(|last| {
@@ -1229,19 +1261,18 @@ fn index_for_local_point(
         return 0;
     }
 
-    for para in paragraphs {
-        if local.y < para.y_offset + para.height {
-            let para_local = point(local.x.max(px(0.0)), (local.y - para.y_offset).max(px(0.0)));
+    let idx = paragraphs.partition_point(|para| para.y_offset + para.height <= local.y);
+    if let Some(para) = paragraphs.get(idx) {
+        let para_local = point(local.x.max(px(0.0)), (local.y - para.y_offset).max(px(0.0)));
 
-            let rel = match para
-                .wrapped
-                .closest_index_for_position(para_local, line_height)
-            {
-                Ok(idx) | Err(idx) => idx,
-            };
+        let rel = match para
+            .wrapped
+            .closest_index_for_position(para_local, line_height)
+        {
+            Ok(idx) | Err(idx) => idx,
+        };
 
-            return (para.byte_start + rel).min(content_len);
-        }
+        return (para.byte_start + rel).min(content_len);
     }
 
     content_len

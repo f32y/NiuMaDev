@@ -352,7 +352,9 @@ impl Element for SegmentedTrackElement {
                         updated_at: now,
                     });
 
+                    let mut just_started = false;
                     if state.selected_index != selected_index {
+                        just_started = !state.animating;
                         state.selected_index = selected_index;
                         state.animating = true;
                     }
@@ -370,7 +372,13 @@ impl Element for SegmentedTrackElement {
 
                         state.animating = false;
                     } else {
-                        let elapsed = now.duration_since(state.updated_at).as_secs_f32();
+                        // Reset elapsed on the transition frame after being idle so the analytic
+                        // spring does not jump across seconds of idle time in a single step.
+                        let elapsed = if just_started {
+                            0.0
+                        } else {
+                            now.duration_since(state.updated_at).as_secs_f32()
+                        };
 
                         state.x_spring = SEGMENT_SPRING.step(state.x_spring, target_x, elapsed);
                         state.w_spring = SEGMENT_SPRING.step(state.w_spring, target_w, elapsed);

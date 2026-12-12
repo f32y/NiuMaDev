@@ -102,6 +102,7 @@ impl TextBufferSnapshot {
 /// Shared UTF-8 / UTF-16 text editing buffer with IME composition and bounded undo history.
 pub(crate) struct TextBuffer {
     content: String,
+    is_ascii: bool,
     content_revision: u64,
     cached_shared: RefCell<Option<SharedString>>,
     selected_range: Range<usize>,
@@ -116,10 +117,12 @@ impl TextBuffer {
     pub fn new(initial: impl Into<String>, multiline: bool) -> Self {
         let raw = initial.into();
         let content = sanitize_text(&raw, multiline).into_owned();
+        let is_ascii = content.is_ascii();
         let len = content.len();
 
         Self {
             content,
+            is_ascii,
             content_revision: 0,
             cached_shared: RefCell::new(None),
             selected_range: len..len,
@@ -136,6 +139,7 @@ impl TextBuffer {
     }
 
     fn bump_revision(&mut self) {
+        self.is_ascii = self.content.is_ascii();
         self.content_revision = self.content_revision.wrapping_add(1);
         *self.cached_shared.get_mut() = None;
     }
@@ -273,12 +277,17 @@ impl TextBuffer {
 
     pub fn select_word_at(&mut self, offset: usize) {
         let clamped = self.content.floor_char_boundary(offset);
+        let line_start = self.content[..clamped].rfind('\n').map_or(0, |idx| idx + 1);
+        let line_end = self.content[clamped..]
+            .find('\n')
+            .map_or(self.content.len(), |rel| clamped + rel);
+        let local_offset = clamped - line_start;
 
-        for (start, word) in self.content.split_word_bound_indices() {
-            let end = start + word.len();
+        for (rel_start, word) in self.content[line_start..line_end].split_word_bound_indices() {
+            let rel_end = rel_start + word.len();
 
-            if clamped >= start && clamped <= end {
-                self.selected_range = start..end;
+            if local_offset >= rel_start && local_offset <= rel_end {
+                self.selected_range = (line_start + rel_start)..(line_start + rel_end);
                 self.selection_reversed = false;
 
                 return;
@@ -357,6 +366,10 @@ impl TextBuffer {
     }
 
     pub fn offset_from_utf16(&self, offset: usize) -> usize {
+        if self.is_ascii {
+            return offset.min(self.content.len());
+        }
+
         let mut utf8_offset = 0;
         let mut utf16_count = 0;
 
@@ -373,6 +386,10 @@ impl TextBuffer {
     }
 
     pub fn offset_to_utf16(&self, offset: usize) -> usize {
+        if self.is_ascii {
+            return offset.min(self.content.len());
+        }
+
         let clamped = self.content.floor_char_boundary(offset);
 
         let mut utf16_offset = 0;
@@ -391,14 +408,60 @@ impl TextBuffer {
     }
 
     pub fn range_to_utf16(&self, range: &Range<usize>) -> Range<usize> {
-        self.offset_to_utf16(range.start)..self.offset_to_utf16(range.end)
+        if self.is_ascii {
+            let len = self.content.len();
+            return range.start.min(len)..range.end.min(len);
+        }
+
+        let start_byte = self.content.floor_char_boundary(range.start);
+        let end_byte = self.content.floor_char_boundary(range.end);
+
+        if end_byte < start_byte {
+            return self.offset_to_utf16(start_byte)..self.offset_to_utf16(end_byte);
+        }
+
+        let start_utf16 = self.offset_to_utf16(start_byte);
+        let delta_utf16: usize = self.content[start_byte..end_byte]
+            .chars()
+            .map(char::len_utf16)
+            .sum();
+
+        start_utf16..(start_utf16 + delta_utf16)
     }
 
     pub fn range_from_utf16(&self, range_utf16: &Range<usize>) -> Range<usize> {
-        self.offset_from_utf16(range_utf16.start)..self.offset_from_utf16(range_utf16.end)
+        if self.is_ascii {
+            let len = self.content.len();
+            return range_utf16.start.min(len)..range_utf16.end.min(len);
+        }
+
+        if range_utf16.end < range_utf16.start {
+            return self.offset_from_utf16(range_utf16.start)
+                ..self.offset_from_utf16(range_utf16.end);
+        }
+
+        let start_byte = self.offset_from_utf16(range_utf16.start);
+        let remaining_utf16 = range_utf16.end - range_utf16.start;
+        let mut end_byte = start_byte;
+        let mut utf16_seen = 0;
+
+        for ch in self.content[start_byte..].chars() {
+            if utf16_seen >= remaining_utf16 {
+                break;
+            }
+
+            utf16_seen += ch.len_utf16();
+            end_byte += ch.len_utf8();
+        }
+
+        start_byte..end_byte
     }
 
     pub fn text_length_utf16(&self) -> usize {
+        if self.is_ascii {
+            return self.content.len();
+        }
+
         self.content.encode_utf16().count()
     }
 

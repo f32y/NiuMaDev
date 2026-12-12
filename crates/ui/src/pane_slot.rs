@@ -23,7 +23,7 @@ impl PaneSlot {
             .min_h_0()
             .size_full();
 
-        view.cached(style)
+        view.cached_clipped(style)
     }
 
     /// Mounts a cached vertical pane with a definite width and full parent height.
@@ -32,7 +32,7 @@ impl PaneSlot {
     pub fn width<T: Render>(view: Entity<T>, width: Pixels) -> ViewElement<Entity<T>> {
         let style = StyleRefinement::default().w(width).h_full().flex_shrink_0();
 
-        view.cached(style)
+        view.cached_clipped(style)
     }
 
     /// Mounts a cached horizontal pane with a definite height and full parent width.
@@ -44,7 +44,7 @@ impl PaneSlot {
             .h(height)
             .flex_shrink_0();
 
-        view.cached(style)
+        view.cached_clipped(style)
     }
 
     /// Mounts a cached floating overlay strip pinned to the left edge of a relative parent.
@@ -58,6 +58,6 @@ impl PaneSlot {
             .left_0()
             .w(width);
 
-        view.cached(style)
+        view.cached_clipped(style)
     }
 }

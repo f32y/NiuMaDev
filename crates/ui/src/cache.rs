@@ -1,6 +1,7 @@
 //! Reusable bounded caches for GPUI rendering hot paths (`TwoGenCache` and `BoundedGpuCache`).
 
 use std::collections::VecDeque;
+use std::collections::hash_map::Entry;
 use std::hash::Hash;
 use std::mem;
 use std::sync::Arc;
@@ -50,7 +51,8 @@ where
 
     fn rotate_if_full(&mut self) {
         if self.current.len() >= self.gen_limit {
-            self.previous = mem::take(&mut self.current);
+            self.previous.clear();
+            mem::swap(&mut self.current, &mut self.previous);
         }
     }
 
@@ -62,6 +64,16 @@ where
 
     /// Looks up `key`, promoting from `previous` into `current` on a warm hit.
     pub fn get_promoted(&mut self, key: K) -> Option<&V> {
+        if self.current.len() < self.gen_limit {
+            return match self.current.entry(key) {
+                Entry::Occupied(entry) => Some(entry.into_mut()),
+                Entry::Vacant(entry) => {
+                    let promoted = self.previous.remove(entry.key())?;
+                    Some(entry.insert(promoted))
+                }
+            };
+        }
+
         if self.current.contains_key(&key) {
             return self.current.get(&key);
         }
@@ -75,6 +87,14 @@ where
 
     /// Looks up `key`, promoting on warm hit, or computes and inserts a new value on miss.
     pub fn get_or_insert_with(&mut self, key: K, build: impl FnOnce() -> V) -> &V {
+        if self.current.len() < self.gen_limit {
+            let previous = &mut self.previous;
+            return self
+                .current
+                .entry(key)
+                .or_insert_with_key(|k| previous.remove(k).unwrap_or_else(build));
+        }
+
         if self.current.contains_key(&key) {
             return self.current.get(&key).expect("verified cache hit");
         }
@@ -95,6 +115,30 @@ where
         matches: impl Fn(&V) -> bool,
         build: impl FnOnce() -> V,
     ) -> &V {
+        if self.current.len() < self.gen_limit {
+            return match self.current.entry(key) {
+                Entry::Occupied(mut entry) => {
+                    if !matches(entry.get()) {
+                        let replacement = self
+                            .previous
+                            .remove(entry.key())
+                            .filter(&matches)
+                            .unwrap_or_else(build);
+                        entry.insert(replacement);
+                    }
+                    entry.into_mut()
+                }
+                Entry::Vacant(entry) => {
+                    let value = self
+                        .previous
+                        .remove(entry.key())
+                        .filter(&matches)
+                        .unwrap_or_else(build);
+                    entry.insert(value)
+                }
+            };
+        }
+
         if self.current.get(&key).is_some_and(&matches) {
             return self.current.get(&key).expect("verified cache hit");
         }
