@@ -1,10 +1,15 @@
+use std::sync::Arc;
+
 use nmd_terminal::{
     BlockReader, BlockStore, MouseAction, MouseButton, MouseEventInput, PublishedFrame,
-    SearchCache, SearchMatch, SearchOptions, SelectionMode, SelectionPoint, SelectionRange,
-    SelectionSurface, TerminalKey, TerminalModes, TerminalModifiers, expand_logical_line,
-    expand_word,
+    SearchCache, SearchMatch, SearchMatchLocation, SearchOptions, SelectionMode, SelectionPoint,
+    SelectionRange, SelectionSurface, TerminalKey, TerminalModes, TerminalModifiers,
+    expand_logical_line, expand_word,
 };
+use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
+
+pub type SearchMatchIndex = FxHashMap<SearchMatchLocation, SmallVec<[(u16, u16, usize); 2]>>;
 
 use crate::viewport::HoveredLink;
 
@@ -65,6 +70,7 @@ pub struct FindState {
     pub query: String,
     pub options: SearchOptions,
     pub matches: Vec<SearchMatch>,
+    pub match_index: Arc<SearchMatchIndex>,
     pub active_index: Option<usize>,
     pub dirty: bool,
 }
@@ -370,6 +376,7 @@ impl PaneController {
         self.find.open = false;
 
         self.find.matches.clear();
+        self.find.match_index = Arc::default();
 
         self.find.active_index = None;
         self.find.dirty = false;
@@ -406,6 +413,7 @@ impl PaneController {
 
         if self.find.query.is_empty() {
             self.find.matches.clear();
+            self.find.match_index = Arc::default();
 
             self.find.active_index = None;
             self.find.dirty = false;
@@ -419,6 +427,16 @@ impl PaneController {
             self.search_cache
                 .search(&self.find.query, self.find.options, blocks, reader, frame);
 
+        let mut index = SearchMatchIndex::default();
+
+        for (match_idx, item) in self.find.matches.iter().enumerate() {
+            index
+                .entry(item.location)
+                .or_default()
+                .push((item.start_col, item.end_col, match_idx));
+        }
+
+        self.find.match_index = Arc::new(index);
         self.find.dirty = false;
 
         if self.find.matches.is_empty() {

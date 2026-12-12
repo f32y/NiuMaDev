@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use gpui::{
     App, Bounds, ContentMask, Corners, Edges, Font, Hsla, PaintQuad, PathBuilder, Pixels,
-    SharedString, TextAlign, TextRun, Window, fill, point, px, quad, size, transparent_black,
+    TextAlign, TextRun, Window, fill, point, px, quad, size, transparent_black,
 };
 use nmd_terminal::{
     BlockHandle, BlockPlacement, BlockReader, CursorShape, CursorSnapshot, IncompletePlacement,
@@ -48,7 +48,8 @@ pub struct RowPaintParams<'a> {
     pub theme: &'a TerminalTheme,
     pub selection: Option<SelectionRange>,
     pub hovered_link: Option<&'a HoveredLink>,
-    pub search_matches: &'a [(u16, u16, bool)],
+    pub search_matches: &'a [(u16, u16, usize)],
+    pub active_match_index: Option<usize>,
 }
 
 /// Paints batched cell backgrounds, selection tint, and search match highlights for one row.
@@ -68,7 +69,7 @@ pub fn paint_row_backgrounds(line: &DisplayLine, params: &RowPaintParams<'_>, wi
         ));
     }
 
-    for &(start_col, end_col, is_active) in params.search_matches {
+    for &(start_col, end_col, match_idx) in params.search_matches {
         if end_col <= start_col {
             continue;
         }
@@ -76,7 +77,7 @@ pub fn paint_row_backgrounds(line: &DisplayLine, params: &RowPaintParams<'_>, wi
         let x = origin_x + f32::from(start_col) * cell_w;
         let w = f32::from(end_col - start_col) * cell_w;
 
-        let color = if is_active {
+        let color = if params.active_match_index == Some(match_idx) {
             params.theme.search_active_bg
         } else {
             params.theme.search_match_bg
@@ -111,7 +112,7 @@ pub fn paint_row_foreground(
     window: &mut Window,
     cx: &mut App,
 ) {
-    if !line.text().is_empty() {
+    if line.has_visible_text() {
         let shaped = shaped_cache.shape_line(
             line,
             params.cell_w,
@@ -347,7 +348,12 @@ pub fn paint_live_kitty_layer(
     viewport_bounds: Bounds<Pixels>,
     window: &mut Window,
 ) {
-    if placements.is_empty() || !generations.has_live_images() {
+    if placements.is_empty()
+        || !generations.has_live_images()
+        || !placements
+            .iter()
+            .any(|placement| !placement.is_virtual && layer.matches(placement.z))
+    {
         return;
     }
 
@@ -469,7 +475,7 @@ pub fn paint_virtual_placeholders_for_row(
     viewport_bounds: Bounds<Pixels>,
     window: &mut Window,
 ) {
-    if placements.is_empty() || !generations.has_live_images() {
+    if !row.meta.virtual_placeholder || placements.is_empty() || !generations.has_live_images() {
         return;
     }
 
@@ -563,12 +569,23 @@ pub fn paint_frozen_block_images(
         return;
     }
 
+    let vp_top = f32::from(viewport_bounds.top());
+    let vp_bottom = f32::from(viewport_bounds.bottom());
+
     let mask = ContentMask {
         bounds: viewport_bounds,
     };
 
     window.with_content_mask(Some(mask), |window| {
         for placement in placements {
+            let dest_y = block_content_top + placement.screen_row as f32 * cell_h;
+            let dest_h = placement.grid_rows.max(1) as f32 * cell_h;
+
+            // Cull offscreen frozen images before decoding or touching the texture cache.
+            if dest_y + dest_h <= vp_top || dest_y >= vp_bottom {
+                continue;
+            }
+
             let Some(generation) =
                 frozen_cache.load_via_reader(block_id, handle, placement.image_id, reader)
             else {
@@ -576,9 +593,7 @@ pub fn paint_frozen_block_images(
             };
 
             let dest_x = origin_x + placement.screen_col as f32 * cell_w;
-            let dest_y = block_content_top + placement.screen_row as f32 * cell_h;
             let dest_w = placement.grid_cols.max(1) as f32 * cell_w;
-            let dest_h = placement.grid_rows.max(1) as f32 * cell_h;
 
             paint_source_cropped_generation(
                 &generation,
@@ -627,6 +642,7 @@ pub fn paint_block_chrome_foreground(
     pane_bounds: Bounds<Pixels>,
     theme: &TerminalTheme,
     font: &Font,
+    shaped_cache: &mut ShapedLineCache,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -660,28 +676,15 @@ pub fn paint_block_chrome_foreground(
                 chrome.accent,
             ));
 
-            let Some(header) = chrome.header.as_deref() else {
+            let Some(header) = chrome.header.as_ref() else {
                 continue;
             };
 
             let header_font_size = px(11.0);
             let header_line_h = px(16.0);
 
-            let run = TextRun {
-                len: header.len(),
-                font: font.clone(),
-                color: theme.header_fg,
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            };
-
-            let shaped = window.text_system().shape_line(
-                SharedString::from(header.to_string()),
-                header_font_size,
-                &[run],
-                None,
-            );
+            let shaped =
+                shaped_cache.shape_header(header, theme.header_fg, font, header_font_size, window);
 
             let pill_w = f32::from(shaped.width) + 12.0;
             let pill_h = 18.0;

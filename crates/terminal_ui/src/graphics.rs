@@ -1,4 +1,3 @@
-use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -196,25 +195,35 @@ impl GenerationStore {
     }
 }
 
-/// Bounded lazy cache for Kitty images frozen inside command blocks, sharing
-/// the same `ReleaseQueue` so evicted frozen textures also drop cleanly.
+const FROZEN_IMAGE_CACHE_GENERATION_LIMIT: usize = FROZEN_IMAGE_CACHE_LIMIT / 2;
+
+/// Bounded two-generation lazy cache for Kitty images frozen inside command blocks,
+/// sharing the same `ReleaseQueue` so evicted frozen textures also drop cleanly.
 pub struct FrozenImageCache {
-    entries: FxHashMap<(u64, u32), Arc<ImageGeneration>>,
-    order: VecDeque<(u64, u32)>,
+    current: FxHashMap<(u64, u32), Arc<ImageGeneration>>,
+    previous: FxHashMap<(u64, u32), Arc<ImageGeneration>>,
     release: ReleaseQueue,
 }
 
 impl FrozenImageCache {
     pub fn new(release: ReleaseQueue) -> Self {
         Self {
-            entries: FxHashMap::default(),
-            order: VecDeque::new(),
+            current: FxHashMap::default(),
+            previous: FxHashMap::default(),
             release,
         }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.current.is_empty() && self.previous.is_empty()
+    }
+
+    fn insert_current(&mut self, key: (u64, u32), generation: Arc<ImageGeneration>) {
+        if self.current.len() >= FROZEN_IMAGE_CACHE_GENERATION_LIMIT {
+            self.previous = std::mem::take(&mut self.current);
+        }
+
+        self.current.insert(key, generation);
     }
 
     fn decode_and_insert(
@@ -233,29 +242,21 @@ impl FrozenImageCache {
             Arc::clone(&self.release),
         ));
 
-        self.entries.insert(key, Arc::clone(&generation));
-        self.order.push_back(key);
-
-        while self.entries.len() > FROZEN_IMAGE_CACHE_LIMIT {
-            if let Some(oldest) = self.order.pop_front() {
-                self.entries.remove(&oldest);
-            }
-        }
+        self.insert_current(key, Arc::clone(&generation));
 
         Some(generation)
     }
 
     pub fn retain_blocks(&mut self, live_block_ids: &FxHashSet<u64>) {
-        self.entries
+        self.current
             .retain(|(block_id, _), _| live_block_ids.contains(block_id));
-
-        self.order
-            .retain(|(block_id, _)| live_block_ids.contains(block_id));
+        self.previous
+            .retain(|(block_id, _), _| live_block_ids.contains(block_id));
     }
 
     pub fn clear(&mut self) {
-        self.entries.clear();
-        self.order.clear();
+        self.current.clear();
+        self.previous.clear();
     }
 
     /// Resolves a frozen block image directly via `BlockReader` if not cached.
@@ -268,8 +269,14 @@ impl FrozenImageCache {
     ) -> Option<Arc<ImageGeneration>> {
         let key = (block_id, image_id);
 
-        if let Some(existing) = self.entries.get(&key) {
+        if let Some(existing) = self.current.get(&key) {
             return Some(Arc::clone(existing));
+        }
+
+        if let Some(existing) = self.previous.remove(&key) {
+            self.insert_current(key, Arc::clone(&existing));
+
+            return Some(existing);
         }
 
         let block_ref = reader.acquire(handle)?;

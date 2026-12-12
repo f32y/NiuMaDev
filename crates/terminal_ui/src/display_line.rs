@@ -2,8 +2,8 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use gpui::{
-    FontStyle, FontWeight, Pixels, ShapedLine, SharedString, StrikethroughStyle, TextRun,
-    UnderlineStyle as GpuiUnderlineStyle, Window, px, rgb,
+    Font, FontStyle, FontWeight, Hsla, Pixels, ShapedLine, SharedString, StrikethroughStyle,
+    TextRun, UnderlineStyle as GpuiUnderlineStyle, Window, px, rgb,
 };
 use nmd_terminal::{CellFlags, CellWide, PLACEHOLDER, Rgb, SnapshotRow, UnderlineStyle};
 use rustc_hash::{FxHashMap, FxHasher};
@@ -12,8 +12,10 @@ use crate::config::rgb_to_u32;
 
 const SHAPED_LINE_CACHE_CAPACITY: usize = 2048;
 const SHAPED_LINE_CACHE_GENERATION_LIMIT: usize = SHAPED_LINE_CACHE_CAPACITY / 2;
+const HEADER_CACHE_LIMIT: usize = 64;
 
-type ShapedLineCacheKey = (u64, u32, u32, u64);
+type ShapedLineCacheKey = (u64, u32, u32);
+type HeaderCacheKey = (SharedString, u32, u32, u32, u32);
 
 /// Contiguous run of characters sharing foreground and SGR text decoration.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -22,11 +24,8 @@ pub struct StyleRun {
     pub fg: Rgb,
     pub bold: bool,
     pub italic: bool,
-    pub faint: bool,
     pub underline: UnderlineStyle,
-    pub underline_color: Option<Rgb>,
     pub strikethrough: bool,
-    pub overline: bool,
 }
 
 /// Cell background record retained for batched quad painting.
@@ -63,6 +62,7 @@ pub struct DisplayLine(Arc<DisplayLineData>);
 struct DisplayLineData {
     text: SharedString,
     text_hash: u64,
+    has_visible_text: bool,
     backgrounds: Box<[BgCell]>,
     runs: Box<[StyleRun]>,
     vector_glyphs: Box<[VectorGlyph]>,
@@ -76,6 +76,10 @@ impl DisplayLine {
 
     pub fn text_hash(&self) -> u64 {
         self.0.text_hash
+    }
+
+    pub fn has_visible_text(&self) -> bool {
+        self.0.has_visible_text
     }
 
     pub fn backgrounds(&self) -> &[BgCell] {
@@ -156,13 +160,11 @@ pub fn build_display_line(
         fg: default_fg,
         bold: false,
         italic: false,
-        faint: false,
         underline: UnderlineStyle::None,
-        underline_color: None,
         strikethrough: false,
-        overline: false,
     };
 
+    let mut has_visible_text = false;
     let mut col = 0u16;
 
     for cell in &row.cells {
@@ -218,11 +220,12 @@ pub fn build_display_line(
         }
 
         let raw_text = cell.text.as_str();
-        let first_char = raw_text.chars().next();
+        let mut raw_chars = raw_text.chars();
+        let first_char = raw_chars.next();
         let is_kitty_placeholder = first_char == Some(PLACEHOLDER);
 
         let is_vector =
-            !is_wide && raw_text.chars().count() == 1 && first_char.is_some_and(is_vector_glyph);
+            !is_wide && first_char.is_some_and(is_vector_glyph) && raw_chars.next().is_none();
 
         let start = text.len();
 
@@ -241,6 +244,10 @@ pub fn build_display_line(
                 if ch == ' ' || ch == '\0' {
                     text.push('\u{00A0}');
                 } else {
+                    if ch != '\u{00A0}' {
+                        has_visible_text = true;
+                    }
+
                     text.push(ch);
                 }
             }
@@ -285,12 +292,17 @@ pub fn build_display_line(
             }
         }
 
+        let strikethrough = flags.contains(CellFlags::STRIKETHROUGH);
+
+        if native_single_underline || strikethrough {
+            has_visible_text = true;
+        }
+
         let run_style = StyleRun {
             len: 0,
             fg,
             bold: flags.contains(CellFlags::BOLD),
             italic: flags.contains(CellFlags::ITALIC),
-            faint: flags.contains(CellFlags::FAINT),
             // Simple single underlines without custom SGR 58 color are drawn by GPUI
             // text shaping; styled/colored underlines paint via `decorations` in `paint.rs`.
             underline: if native_single_underline {
@@ -298,9 +310,7 @@ pub fn build_display_line(
             } else {
                 UnderlineStyle::None
             },
-            underline_color: cell.style.underline_color,
-            strikethrough: flags.contains(CellFlags::STRIKETHROUGH),
-            overline,
+            strikethrough,
         };
 
         push_run(&mut runs, text.len() - start, run_style);
@@ -313,6 +323,7 @@ pub fn build_display_line(
     DisplayLine(Arc::new(DisplayLineData {
         text: text.into(),
         text_hash,
+        has_visible_text,
         backgrounds: backgrounds.into_boxed_slice(),
         runs: runs.into_boxed_slice(),
         vector_glyphs: vector_glyphs.into_boxed_slice(),
@@ -338,30 +349,21 @@ fn hash_display_line(text: &str, runs: &[StyleRun]) -> u64 {
 }
 
 /// Bounded two-generation per-pane cache of GPUI `ShapedLine`s keyed by
-/// `(text_hash, cell_width_bits, font_size_bits, font_epoch)`.
+/// `(text_hash, cell_width_bits, font_size_bits)`.
 /// Promotes hot hits from the previous generation in O(1) while verifying text
-/// equality to prevent hash-collision corruption.
+/// equality to prevent hash-collision corruption, and returns `&ShapedLine` without cloning.
 #[derive(Default)]
 pub struct ShapedLineCache {
-    current: FxHashMap<ShapedLineCacheKey, (SharedString, ShapedLine)>,
-    previous: FxHashMap<ShapedLineCacheKey, (SharedString, ShapedLine)>,
-    font_epoch: u64,
+    current: FxHashMap<ShapedLineCacheKey, ShapedLine>,
+    previous: FxHashMap<ShapedLineCacheKey, ShapedLine>,
+    headers: FxHashMap<HeaderCacheKey, ShapedLine>,
 }
 
 impl ShapedLineCache {
     pub fn invalidate_font(&mut self) {
-        self.font_epoch = self.font_epoch.wrapping_add(1);
-
         self.current.clear();
         self.previous.clear();
-    }
-
-    fn insert_current(&mut self, key: ShapedLineCacheKey, text: SharedString, shaped: ShapedLine) {
-        if self.current.len() >= SHAPED_LINE_CACHE_GENERATION_LIMIT {
-            self.previous = std::mem::take(&mut self.current);
-        }
-
-        self.current.insert(key, (text, shaped));
+        self.headers.clear();
     }
 
     pub fn shape_line(
@@ -371,26 +373,30 @@ impl ShapedLineCache {
         font_size: Pixels,
         base_run: &TextRun,
         window: &mut Window,
-    ) -> ShapedLine {
+    ) -> &ShapedLine {
         let key = (
             line.text_hash(),
             cell_width_px.to_bits(),
             f32::from(font_size).to_bits(),
-            self.font_epoch,
         );
 
-        if let Some((cached_text, cached_line)) = self.current.get(&key)
-            && cached_text == line.text()
-        {
-            return cached_line.clone();
+        let hit_current = self
+            .current
+            .get(&key)
+            .is_some_and(|cached| cached.text == *line.text());
+
+        if hit_current {
+            return self.current.get(&key).expect("verified cache hit");
         }
 
-        if let Some((cached_text, cached_line)) = self.previous.remove(&key)
-            && cached_text == *line.text()
+        if let Some(cached) = self.previous.remove(&key)
+            && cached.text == *line.text()
         {
-            self.insert_current(key, cached_text, cached_line.clone());
+            if self.current.len() >= SHAPED_LINE_CACHE_GENERATION_LIMIT {
+                self.previous = std::mem::take(&mut self.current);
+            }
 
-            return cached_line;
+            return self.current.entry(key).insert_entry(cached).into_mut();
         }
 
         let runs = build_gpui_runs(line, base_run);
@@ -402,9 +408,52 @@ impl ShapedLineCache {
             Some(px(cell_width_px)),
         );
 
-        self.insert_current(key, line.text().clone(), shaped.clone());
+        if self.current.len() >= SHAPED_LINE_CACHE_GENERATION_LIMIT {
+            self.previous = std::mem::take(&mut self.current);
+        }
 
-        shaped
+        self.current.entry(key).insert_entry(shaped).into_mut()
+    }
+
+    /// Shapes and caches a static command-block header pill label across frames.
+    pub fn shape_header(
+        &mut self,
+        header: &SharedString,
+        fg: Hsla,
+        font: &Font,
+        font_size: Pixels,
+        window: &mut Window,
+    ) -> &ShapedLine {
+        let key: HeaderCacheKey = (
+            header.clone(),
+            fg.h.to_bits(),
+            fg.s.to_bits(),
+            fg.l.to_bits(),
+            fg.a.to_bits(),
+        );
+
+        if self.headers.contains_key(&key) {
+            return self.headers.get(&key).expect("verified header cache hit");
+        }
+
+        if self.headers.len() >= HEADER_CACHE_LIMIT {
+            self.headers.clear();
+        }
+
+        let run = TextRun {
+            len: header.len(),
+            font: font.clone(),
+            color: fg,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+
+        let shaped = window
+            .text_system()
+            .shape_line(header.clone(), font_size, &[run], None);
+
+        self.headers.entry(key).insert_entry(shaped).into_mut()
     }
 }
 

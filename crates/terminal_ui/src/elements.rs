@@ -10,7 +10,7 @@ use gpui::{
     Pixels, ScrollEvent, SharedString, Style, Styled, TextRun, Window, fill, list, px, relative,
 };
 use nmd_terminal::{
-    BlockEntry, BlockReader, PtySize, PublishedFrame, Rgb, SearchMatch, SearchMatchLocation,
+    BlockEntry, BlockReader, BlockStore, PtySize, PublishedFrame, Rgb, SearchMatchLocation,
     SelectionRange, TerminalSession,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -20,7 +20,7 @@ use crate::block_list::{
     live_item_px, visible_rows,
 };
 use crate::config::{TerminalConfig, TerminalTheme, rgb_to_hsla};
-use crate::controller::PaneController;
+use crate::controller::{PaneController, SearchMatchIndex};
 use crate::display_line::{DisplayLine, ShapedLineCache, build_display_line};
 use crate::frame_cache::TerminalFrameCache;
 use crate::graphics::{FrozenImageCache, GenerationStore, ReleaseQueue};
@@ -170,8 +170,8 @@ impl TerminalRenderState {
     }
 }
 
-/// Immutable per-frame visual snapshot passed into `TerminalGridElement` and `BlockListElement`.
-#[derive(Clone)]
+/// Immutable per-frame visual snapshot passed into `TerminalGridElement` and `BlockListElement`
+/// via `Rc` so visible list items share it with O(1) cloning.
 pub struct TerminalPaintInput {
     pub pane: Entity<TerminalPane>,
     pub focus_handle: FocusHandle,
@@ -179,23 +179,70 @@ pub struct TerminalPaintInput {
     pub frame: Arc<PublishedFrame>,
     pub config: TerminalConfig,
     pub theme: TerminalTheme,
+    pub base_run: TextRun,
     pub focused: bool,
     pub selection: Option<SelectionRange>,
     pub hovered_link: Option<HoveredLink>,
-    pub search_matches: Arc<[SearchMatch]>,
+    pub search_index: Arc<SearchMatchIndex>,
     pub active_match_index: Option<usize>,
     pub render_state: Rc<RefCell<TerminalRenderState>>,
     pub generations: Rc<RefCell<GenerationStore>>,
 }
 
+/// Cached immutable catalog of frozen command blocks, prefix line offsets, and formatted
+/// header strings reused across frames while the `BlockStore` remains unchanged.
+pub struct BlockCatalogSnapshot {
+    key: (u64, usize, u64, usize),
+    pub entries: Vec<BlockEntry>,
+    pub line_offsets: Vec<usize>,
+    pub headers: Vec<Option<SharedString>>,
+    pub frozen_total_rows: usize,
+}
+
+impl BlockCatalogSnapshot {
+    pub fn key_for(blocks: &BlockStore) -> (u64, usize, u64, usize) {
+        (
+            blocks.history_epoch(),
+            blocks.entries().len(),
+            blocks.evicted_items(),
+            blocks.total_bytes(),
+        )
+    }
+
+    pub fn from_store(blocks: &BlockStore) -> Self {
+        let entries = blocks.entries().to_vec();
+        let mut line_offsets = Vec::with_capacity(entries.len());
+        let mut headers = Vec::with_capacity(entries.len());
+        let mut acc = 0usize;
+
+        for entry in &entries {
+            line_offsets.push(acc);
+            headers.push(format_block_header(entry));
+            acc += entry.rows;
+        }
+
+        Self {
+            key: Self::key_for(blocks),
+            entries,
+            line_offsets,
+            headers,
+            frozen_total_rows: acc,
+        }
+    }
+
+    pub fn matches(&self, blocks: &BlockStore) -> bool {
+        self.key == Self::key_for(blocks)
+    }
+}
+
 /// Classic full-grid terminal canvas used for alternate-screen apps and non-block mode,
 /// supporting Warp bottom-anchored prompt positioning via `bottom_slack`.
 pub struct TerminalGridElement {
-    input: TerminalPaintInput,
+    input: Rc<TerminalPaintInput>,
 }
 
 impl TerminalGridElement {
-    pub fn new(input: TerminalPaintInput) -> Self {
+    pub fn new(input: Rc<TerminalPaintInput>) -> Self {
         Self { input }
     }
 }
@@ -312,7 +359,6 @@ impl Element for TerminalGridElement {
         window.paint_quad(fill(bounds, canvas_bg));
 
         let mut state = self.input.render_state.borrow_mut();
-        let base_run = base_text_run(&self.input.config, theme);
         let generations = self.input.generations.borrow();
 
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
@@ -320,7 +366,7 @@ impl Element for TerminalGridElement {
                 &self.input,
                 &mut state,
                 &generations,
-                &base_run,
+                &self.input.base_run,
                 cell,
                 origin_x,
                 live_origin_y,
@@ -346,9 +392,7 @@ impl Element for TerminalGridElement {
 
 /// Snapshot of frozen blocks shared by `BlockListElement` and its visible items for one frame.
 struct BlockListFrameSnapshot {
-    entries: Vec<BlockEntry>,
-    line_offsets: Vec<usize>,
-    frozen_total_rows: usize,
+    catalog: Rc<BlockCatalogSnapshot>,
     live_rows: usize,
     has_active_command: bool,
     block_reader: BlockReader,
@@ -359,44 +403,33 @@ struct BlockListFrameSnapshot {
 /// paint after the list outside the item mask; every visible item writes its hit rows
 /// directly into the shared per-frame `FrozenHitMap`.
 pub struct BlockListElement {
-    input: TerminalPaintInput,
+    input: Rc<TerminalPaintInput>,
     list_element: AnyElement,
 }
 
 impl BlockListElement {
     pub fn new(
-        input: TerminalPaintInput,
+        input: Rc<TerminalPaintInput>,
         list_state: ListState,
-        entries: Vec<BlockEntry>,
+        catalog: Rc<BlockCatalogSnapshot>,
+        live_rows: usize,
         has_active_command: bool,
     ) -> Self {
-        let mut line_offsets = Vec::with_capacity(entries.len());
-        let mut acc = 0usize;
-
-        for entry in &entries {
-            line_offsets.push(acc);
-
-            acc += entry.rows;
-        }
-
-        let live_rows = live_rows_for_block_list(&input.frame);
         let block_reader = input.session.block_reader().clone();
 
         let snapshot = Rc::new(BlockListFrameSnapshot {
-            entries,
-            line_offsets,
-            frozen_total_rows: acc,
+            catalog,
             live_rows,
             has_active_command,
             block_reader,
         });
 
-        let item_input = input.clone();
+        let item_input = Rc::clone(&input);
 
         let list_el = list(list_state, move |item_ix, _window, _cx| {
             BlockListItemElement {
                 item_ix,
-                input: item_input.clone(),
+                input: Rc::clone(&item_input),
                 snapshot: Rc::clone(&snapshot),
             }
             .into_any_element()
@@ -454,17 +487,13 @@ impl Element for BlockListElement {
         let cell = {
             let mut state = self.input.render_state.borrow_mut();
 
-            let (prev_cell, measured) = state.sync_prepaint(
+            let (_, measured) = state.sync_prepaint(
                 &self.input.config,
                 &self.input.theme,
                 bounds,
                 &self.input.session,
                 window,
             );
-
-            if (measured.height_px - prev_cell.height_px).abs() > 0.1 {
-                window.refresh();
-            }
 
             state
                 .hit_map
@@ -500,37 +529,51 @@ impl Element for BlockListElement {
 
         window.paint_quad(fill(bounds, canvas_bg));
 
-        let chrome_snapshot: Vec<BlockChrome> =
-            self.input.render_state.borrow().hit_map.chrome.clone();
+        // 1. Paint full-width 1px separators before the masked list without cloning `hit_map.chrome`.
+        {
+            let state = self.input.render_state.borrow();
+            paint_block_separators(&state.hit_map.chrome, bounds, theme, window);
+        }
 
-        // 1. Paint full-width 1px separators before the masked list.
-        paint_block_separators(&chrome_snapshot, bounds, theme, window);
-
-        // Forward wheel events before List consumes them so mouse-tracking apps receive wheel buttons.
-        let pane = self.input.pane.clone();
+        // Forward wheel events before List consumes them only when mouse reporting is active.
         let modes = self.input.frame.modes;
 
-        window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
-            if phase != DispatchPhase::Capture || !bounds.contains(&event.position) {
-                return;
-            }
+        if modes.mouse_reporting_active() {
+            let pane = self.input.pane.clone();
 
-            if !PaneController::should_report_mouse(modes, event.modifiers.shift) {
-                return;
-            }
+            window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+                if phase != DispatchPhase::Capture || !bounds.contains(&event.position) {
+                    return;
+                }
 
-            pane.update(cx, |this, cx| {
-                this.handle_scroll_wheel(event, window, cx);
+                if !PaneController::should_report_mouse(modes, event.modifiers.shift) {
+                    return;
+                }
+
+                pane.update(cx, |this, cx| {
+                    this.handle_scroll_wheel(event, window, cx);
+                });
             });
-        });
+        }
 
         // 2. Paint masked list items.
         self.list_element.paint(window, cx);
 
-        // 3. Paint full-width 4px status accent bars and top-right block headers outside list clip.
-        let font = terminal_font(&self.input.config);
+        // 3. Paint full-width 4px status accent bars and cached top-right block headers outside list clip.
+        {
+            let mut state = self.input.render_state.borrow_mut();
+            let state_ref = &mut *state;
 
-        paint_block_chrome_foreground(&chrome_snapshot, bounds, theme, &font, window, cx);
+            paint_block_chrome_foreground(
+                &state_ref.hit_map.chrome,
+                bounds,
+                theme,
+                &self.input.base_run.font,
+                &mut state_ref.shaped_cache,
+                window,
+                cx,
+            );
+        }
 
         // 4. Register native IME input handler.
         window.handle_input(
@@ -544,7 +587,7 @@ impl Element for BlockListElement {
 /// One row-paginated item inside `BlockListElement` (either a frozen command block or the live item).
 struct BlockListItemElement {
     item_ix: usize,
-    input: TerminalPaintInput,
+    input: Rc<TerminalPaintInput>,
     snapshot: Rc<BlockListFrameSnapshot>,
 }
 
@@ -577,12 +620,12 @@ impl Element for BlockListItemElement {
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
         let cell_h = self.input.render_state.borrow().last_cell.height_px;
-        let is_live = self.item_ix >= self.snapshot.entries.len();
+        let is_live = self.item_ix >= self.snapshot.catalog.entries.len();
 
         let height_px = if is_live {
             live_item_px(self.snapshot.live_rows, cell_h)
         } else {
-            block_item_px(self.snapshot.entries[self.item_ix].rows, cell_h)
+            block_item_px(self.snapshot.catalog.entries[self.item_ix].rows, cell_h)
         };
 
         let mut style = Style::default();
@@ -622,27 +665,10 @@ impl Element for BlockListItemElement {
 
         let item_top_in_vp = bounds_top - pane_top;
 
-        let is_live = self.item_ix >= self.snapshot.entries.len();
+        let is_live = self.item_ix >= self.snapshot.catalog.entries.len();
 
-        if is_live {
-            let total_rows = self.snapshot.live_rows;
-            let row_range = visible_rows(total_rows, item_top_in_vp, pane_height, cell.height_px);
-            let unified_start = self.snapshot.frozen_total_rows;
-
+        let (total_rows, unified_start, block_id, accent, header) = if is_live {
             state.hit_map.live_origin_y = content_top;
-
-            for local_row in row_range.clone() {
-                let y_top = content_top + local_row as f32 * cell.height_px;
-
-                state.hit_map.push_row(FrozenHitRow {
-                    unified_line: unified_start + local_row,
-                    block_id: None,
-                    local_row,
-                    y_top,
-                    y_bottom: y_top + cell.height_px,
-                    cols: self.input.frame.cols,
-                });
-            }
 
             let live_accent = if self.snapshot.has_active_command {
                 self.input.theme.block_running
@@ -650,56 +676,55 @@ impl Element for BlockListItemElement {
                 self.input.theme.block_input
             };
 
-            state.hit_map.push_chrome(BlockChrome {
-                block_id: None,
-                item_ix: self.item_ix,
-                top: bounds_top,
-                bottom: bounds_bottom,
-                accent: live_accent,
-                header: None,
-            });
-
-            BlockItemPrepaint {
-                is_live: true,
-                cell,
-                visible_row_range: row_range,
-                content_top,
-                unified_line_start: unified_start,
-            }
+            (
+                self.snapshot.live_rows,
+                self.snapshot.catalog.frozen_total_rows,
+                None,
+                live_accent,
+                None,
+            )
         } else {
-            let entry = &self.snapshot.entries[self.item_ix];
-            let row_range = visible_rows(entry.rows, item_top_in_vp, pane_height, cell.height_px);
-            let unified_start = self.snapshot.line_offsets[self.item_ix];
+            let entry = &self.snapshot.catalog.entries[self.item_ix];
 
-            for local_row in row_range.clone() {
-                let y_top = content_top + local_row as f32 * cell.height_px;
+            (
+                entry.rows,
+                self.snapshot.catalog.line_offsets[self.item_ix],
+                Some(entry.handle.id),
+                frozen_item_accent(&entry.meta, &self.input.theme),
+                self.snapshot.catalog.headers[self.item_ix].clone(),
+            )
+        };
 
-                state.hit_map.push_row(FrozenHitRow {
-                    unified_line: unified_start + local_row,
-                    block_id: Some(entry.handle.id),
-                    local_row,
-                    y_top,
-                    y_bottom: y_top + cell.height_px,
-                    cols: self.input.frame.cols,
-                });
-            }
+        let row_range = visible_rows(total_rows, item_top_in_vp, pane_height, cell.height_px);
 
-            state.hit_map.push_chrome(BlockChrome {
-                block_id: Some(entry.handle.id),
-                item_ix: self.item_ix,
-                top: bounds_top,
-                bottom: bounds_bottom,
-                accent: frozen_item_accent(&entry.meta, &self.input.theme),
-                header: format_block_header(entry),
+        for local_row in row_range.clone() {
+            let y_top = content_top + local_row as f32 * cell.height_px;
+
+            state.hit_map.push_row(FrozenHitRow {
+                unified_line: unified_start + local_row,
+                block_id,
+                local_row,
+                y_top,
+                y_bottom: y_top + cell.height_px,
+                cols: self.input.frame.cols,
             });
+        }
 
-            BlockItemPrepaint {
-                is_live: false,
-                cell,
-                visible_row_range: row_range,
-                content_top,
-                unified_line_start: unified_start,
-            }
+        state.hit_map.push_chrome(BlockChrome {
+            block_id,
+            item_ix: self.item_ix,
+            top: bounds_top,
+            bottom: bounds_bottom,
+            accent,
+            header,
+        });
+
+        BlockItemPrepaint {
+            is_live,
+            cell,
+            visible_row_range: row_range,
+            content_top,
+            unified_line_start: unified_start,
         }
     }
 
@@ -716,7 +741,7 @@ impl Element for BlockListItemElement {
         let cell = prepaint.cell;
         let origin_x = f32::from(bounds.left()) + TERMINAL_PADDING_X;
         let theme = &self.input.theme;
-        let base_run = base_text_run(&self.input.config, theme);
+        let base_run = &self.input.base_run;
         let font_size = px(cell.font_size_px);
 
         let mut state = self.input.render_state.borrow_mut();
@@ -731,7 +756,7 @@ impl Element for BlockListItemElement {
                 &self.input,
                 state_ref,
                 &generations,
-                &base_run,
+                base_run,
                 cell,
                 origin_x,
                 prepaint.content_top,
@@ -742,7 +767,7 @@ impl Element for BlockListItemElement {
                 cx,
             );
         } else {
-            let entry = &self.snapshot.entries[self.item_ix];
+            let entry = &self.snapshot.catalog.entries[self.item_ix];
             let block_id = entry.handle.id;
             let block_generation = entry.handle.generation;
             let cols = self.input.frame.cols;
@@ -802,12 +827,14 @@ impl Element for BlockListItemElement {
             drop(acquired);
 
             for (local_row, line) in &built_rows {
-                let row_matches = collect_frozen_row_matches(
-                    &self.input.search_matches,
-                    self.input.active_match_index,
-                    block_id,
-                    *local_row,
-                );
+                let row_matches = self
+                    .input
+                    .search_index
+                    .get(&SearchMatchLocation::FrozenBlock {
+                        block_id,
+                        row: *local_row,
+                    })
+                    .map_or(&[][..], |v| v.as_slice());
 
                 let params = RowPaintParams {
                     origin_x,
@@ -817,11 +844,12 @@ impl Element for BlockListItemElement {
                     font_size,
                     cols: paint_cols,
                     unified_line: prepaint.unified_line_start + *local_row,
-                    base_run: &base_run,
+                    base_run,
                     theme,
                     selection: self.input.selection,
                     hovered_link: self.input.hovered_link.as_ref(),
-                    search_matches: &row_matches,
+                    search_matches: row_matches,
+                    active_match_index: self.input.active_match_index,
                 };
 
                 paint_row_backgrounds(line, &params, window);
@@ -836,11 +864,12 @@ impl Element for BlockListItemElement {
                     font_size,
                     cols: paint_cols,
                     unified_line: prepaint.unified_line_start + *local_row,
-                    base_run: &base_run,
+                    base_run,
                     theme,
                     selection: None,
                     hovered_link: self.input.hovered_link.as_ref(),
                     search_matches: &[],
+                    active_match_index: None,
                 };
 
                 paint_row_foreground(line, &mut state_ref.shaped_cache, &params, window, cx);
@@ -916,8 +945,10 @@ fn paint_live_viewport_rows(
             continue;
         };
 
-        let row_matches =
-            collect_live_row_matches(&input.search_matches, input.active_match_index, row_idx);
+        let row_matches = input
+            .search_index
+            .get(&SearchMatchLocation::LiveViewport { row: row_idx })
+            .map_or(&[][..], |v| v.as_slice());
 
         let params = RowPaintParams {
             origin_x,
@@ -931,7 +962,8 @@ fn paint_live_viewport_rows(
             theme,
             selection: input.selection,
             hovered_link: input.hovered_link.as_ref(),
-            search_matches: &row_matches,
+            search_matches: row_matches,
+            active_match_index: input.active_match_index,
         };
 
         paint_row_backgrounds(line, &params, window);
@@ -969,6 +1001,7 @@ fn paint_live_viewport_rows(
             selection: None,
             hovered_link: input.hovered_link.as_ref(),
             search_matches: &[],
+            active_match_index: None,
         };
 
         paint_row_foreground(line, &mut state.shaped_cache, &params, window, cx);
@@ -1025,7 +1058,7 @@ fn paint_live_viewport_rows(
     );
 }
 
-fn base_text_run(config: &TerminalConfig, theme: &TerminalTheme) -> TextRun {
+pub fn base_text_run(config: &TerminalConfig, theme: &TerminalTheme) -> TextRun {
     TextRun {
         len: 0,
         font: terminal_font(config),
@@ -1034,42 +1067,4 @@ fn base_text_run(config: &TerminalConfig, theme: &TerminalTheme) -> TextRun {
         underline: None,
         strikethrough: None,
     }
-}
-
-fn collect_live_row_matches(
-    matches: &[SearchMatch],
-    active_index: Option<usize>,
-    row: usize,
-) -> Vec<(u16, u16, bool)> {
-    matches
-        .iter()
-        .enumerate()
-        .filter_map(|(idx, item)| match item.location {
-            SearchMatchLocation::LiveViewport { row: r } if r == row => {
-                Some((item.start_col, item.end_col, active_index == Some(idx)))
-            }
-            _ => None,
-        })
-        .collect()
-}
-
-fn collect_frozen_row_matches(
-    matches: &[SearchMatch],
-    active_index: Option<usize>,
-    block_id: u64,
-    row: usize,
-) -> Vec<(u16, u16, bool)> {
-    matches
-        .iter()
-        .enumerate()
-        .filter_map(|(idx, item)| match item.location {
-            SearchMatchLocation::FrozenBlock {
-                block_id: bid,
-                row: r,
-            } if bid == block_id && r == row => {
-                Some((item.start_col, item.end_col, active_index == Some(idx)))
-            }
-            _ => None,
-        })
-        .collect()
 }

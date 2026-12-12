@@ -1,7 +1,7 @@
 use std::ops::Range;
 use std::time::Duration;
 
-use gpui::Hsla;
+use gpui::{Hsla, SharedString};
 use nmd_terminal::{BlockEntry, BlockMeta, BlockStore};
 
 use crate::config::TerminalTheme;
@@ -79,8 +79,13 @@ impl BlockListMirror {
         let item_count = store_len + 1;
         let evicted_delta = store.evicted_items().saturating_sub(self.evicted_items) as usize;
 
+        let mut was_reset = false;
+
         match plan_list_reconcile(self.item_count, evicted_delta, item_count) {
-            ListReconcile::Reset => ops.push(ListOp::Reset(item_count)),
+            ListReconcile::Reset => {
+                ops.push(ListOp::Reset(item_count));
+                was_reset = true;
+            }
             ListReconcile::Patch {
                 front_evict,
                 tail_splice,
@@ -112,12 +117,14 @@ impl BlockListMirror {
             live_rows,
         };
 
-        match plan_remeasure(self.last_measure_key, next_key) {
-            RemeasureScope::All => ops.push(ListOp::RemeasureAll),
-            RemeasureScope::Tail => {
-                ops.push(ListOp::Remeasure(store_len.saturating_sub(1)..item_count));
+        if !was_reset {
+            match plan_remeasure(self.last_measure_key, next_key) {
+                RemeasureScope::All => ops.push(ListOp::RemeasureAll),
+                RemeasureScope::Tail => {
+                    ops.push(ListOp::Remeasure(store_len.saturating_sub(1)..item_count));
+                }
+                RemeasureScope::None => {}
             }
-            RemeasureScope::None => {}
         }
 
         self.last_measure_key = Some(next_key);
@@ -232,7 +239,7 @@ pub struct BlockChrome {
     pub top: f32,
     pub bottom: f32,
     pub accent: Hsla,
-    pub header: Option<String>,
+    pub header: Option<SharedString>,
 }
 
 pub fn frozen_item_accent(meta: &BlockMeta, theme: &TerminalTheme) -> Hsla {
@@ -243,7 +250,7 @@ pub fn frozen_item_accent(meta: &BlockMeta, theme: &TerminalTheme) -> Hsla {
     }
 }
 
-pub fn format_block_header(entry: &BlockEntry) -> Option<String> {
+pub fn format_block_header(entry: &BlockEntry) -> Option<SharedString> {
     let command = entry.meta.command.as_deref()?;
 
     let duration = entry
@@ -262,7 +269,10 @@ pub fn format_block_header(entry: &BlockEntry) -> Option<String> {
         (None, None) => "?".to_string(),
     };
 
-    Some(format!("{} · {status}", truncate_command(command, 32)))
+    Some(SharedString::from(format!(
+        "{} · {status}",
+        truncate_command(command, 32)
+    )))
 }
 
 pub fn format_duration(duration: Duration) -> String {

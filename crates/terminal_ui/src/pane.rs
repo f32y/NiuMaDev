@@ -29,8 +29,8 @@ use crate::block_list::{BlockListMirror, ListOp};
 use crate::config::{TerminalActionLabels, TerminalConfig, TerminalTheme};
 use crate::controller::{AutoScrollDir, KeyGuardDecision, PaneController, WheelOutcome};
 use crate::elements::{
-    BlockListElement, TerminalGridElement, TerminalPaintInput, TerminalRenderState,
-    live_rows_for_block_list,
+    BlockCatalogSnapshot, BlockListElement, TerminalGridElement, TerminalPaintInput,
+    TerminalRenderState, base_text_run, live_rows_for_block_list,
 };
 use crate::graphics::{GenerationStore, ImageReleases, ReleaseQueue};
 use crate::overlays::{
@@ -98,6 +98,7 @@ pub struct TerminalPane {
     focus_handle: FocusHandle,
     list_state: ListState,
     block_list_mirror: BlockListMirror,
+    cached_block_catalog: Option<Rc<BlockCatalogSnapshot>>,
     controller: PaneController,
     render_state: Rc<RefCell<TerminalRenderState>>,
     generations: Rc<RefCell<GenerationStore>>,
@@ -245,6 +246,7 @@ impl TerminalPane {
             focus_handle,
             list_state,
             block_list_mirror: BlockListMirror::default(),
+            cached_block_catalog: None,
             controller: PaneController::default(),
             render_state,
             generations,
@@ -1623,7 +1625,15 @@ impl Render for TerminalPane {
             .then_some(self.controller.hovered_block_id)
             .flatten();
 
-        let (mode, entries, has_active_command, hovered_has_command, list_ops) = {
+        // Measure font cell metrics up front so BlockListMirror uses the current cell height
+        // on the very first frame and after zoom changes without scheduling a second refresh.
+        let cell_h = self
+            .render_state
+            .borrow_mut()
+            .sync_font_and_theme(&self.config, &self.theme, window)
+            .height_px;
+
+        let (mode, catalog, live_rows, has_active_command, hovered_has_command, list_ops) = {
             let blocks = self.session.block_store().read();
 
             if self.controller.find.dirty {
@@ -1633,16 +1643,24 @@ impl Render for TerminalPane {
 
             let mode = self.active_viewport_mode(&frame, &blocks);
 
-            let (entries, list_ops) = if mode == ViewportMode::BlockList {
-                let cell_h = self.render_state.borrow().last_cell.height_px;
+            let (catalog, live_rows, list_ops) = if mode == ViewportMode::BlockList {
                 let live_rows = live_rows_for_block_list(&frame);
                 let ops = self
                     .block_list_mirror
                     .sync(&blocks, frame.cols, cell_h, live_rows);
 
-                (blocks.entries().to_vec(), ops)
+                let catalog = match &self.cached_block_catalog {
+                    Some(existing) if existing.matches(&blocks) => Rc::clone(existing),
+                    _ => {
+                        let fresh = Rc::new(BlockCatalogSnapshot::from_store(&blocks));
+                        self.cached_block_catalog = Some(Rc::clone(&fresh));
+                        fresh
+                    }
+                };
+
+                (Some(catalog), live_rows, ops)
             } else {
-                (Vec::new(), Vec::new())
+                (None, 0, Vec::new())
             };
 
             let active = blocks.active_command().is_some();
@@ -1652,35 +1670,46 @@ impl Render for TerminalPane {
                     .is_some_and(|entry| entry.meta.command.is_some())
             });
 
-            (mode, entries, active, hovered_has_command, list_ops)
+            (
+                mode,
+                catalog,
+                live_rows,
+                active,
+                hovered_has_command,
+                list_ops,
+            )
         };
 
         if mode == ViewportMode::BlockList {
             self.apply_block_list_ops(list_ops);
         }
 
-        let paint_input = TerminalPaintInput {
+        let base_run = base_text_run(&self.config, &self.theme);
+
+        let paint_input = Rc::new(TerminalPaintInput {
             pane: cx.entity(),
             focus_handle: self.focus_handle.clone(),
             session: self.session.clone(),
             frame: Arc::clone(&frame),
             config: self.config.clone(),
             theme: self.theme.clone(),
+            base_run,
             focused: self.focused,
             selection: self.controller.selection,
             hovered_link: self.controller.hovered_link.clone(),
-            search_matches: Arc::from(self.controller.find.matches.as_slice()),
+            search_index: Arc::clone(&self.controller.find.match_index),
             active_match_index: self.controller.find.active_index,
             render_state: Rc::clone(&self.render_state),
             generations: Rc::clone(&self.generations),
-        };
+        });
 
         let canvas = match mode {
             ViewportMode::ClassicGrid => TerminalGridElement::new(paint_input).into_any_element(),
             ViewportMode::BlockList => BlockListElement::new(
                 paint_input,
                 self.list_state.clone(),
-                entries,
+                catalog.expect("BlockList mode always populates catalog"),
+                live_rows,
                 has_active_command,
             )
             .into_any_element(),

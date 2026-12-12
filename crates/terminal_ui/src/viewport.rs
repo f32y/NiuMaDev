@@ -129,28 +129,27 @@ pub fn used_live_rows(frame: &PublishedFrame) -> usize {
         return 1;
     }
 
-    let mut last_non_empty = 0usize;
+    let cursor_row = if frame.cursor.in_viewport {
+        (frame.cursor.row as usize).min(frame.rows_data.len() - 1)
+    } else {
+        0
+    };
 
-    for (index, row) in frame.rows_data.iter().enumerate() {
-        let has_content = row
+    let mut last_non_empty = cursor_row;
+
+    for index in (cursor_row..frame.rows_data.len()).rev() {
+        let has_content = frame.rows_data[index]
             .cells
             .iter()
             .any(|cell| !cell.text.is_empty() && cell.text.as_str() != " ");
 
         if has_content {
             last_non_empty = index;
+            break;
         }
     }
 
-    let cursor_row = if frame.cursor.in_viewport {
-        frame.cursor.row as usize
-    } else {
-        0
-    };
-
-    (last_non_empty.max(cursor_row) + 1)
-        .min(frame.rows_data.len())
-        .max(1)
+    (last_non_empty + 1).min(frame.rows_data.len()).max(1)
 }
 
 /// Computes the vertical offset pushing sparse live rows to the bottom edge when

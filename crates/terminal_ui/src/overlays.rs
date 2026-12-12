@@ -30,7 +30,17 @@ pub fn render_block_action_pill(
     cx: &mut Context<TerminalPane>,
 ) -> Option<AnyElement> {
     let block_id = chrome.block_id?;
-    let ui_theme = cx.theme().clone();
+    let (hover_bg, fg, icon_fg, border_strong, bg_popover, shadow_popover) = {
+        let t = cx.theme();
+        (
+            t.bg_control,
+            t.fg_primary,
+            t.fg_muted,
+            t.border_strong,
+            t.bg_popover,
+            t.shadow_popover.clone(),
+        )
+    };
     let pill_top = (chrome.top - pane_top + 24.0).max(8.0);
 
     let make_button = |id: &'static str,
@@ -38,10 +48,6 @@ pub fn render_block_action_pill(
                        label: SharedString,
                        action: BlockPillAction,
                        cx: &mut Context<TerminalPane>| {
-        let hover_bg = ui_theme.bg_control;
-        let fg = ui_theme.fg_primary;
-        let icon_fg = ui_theme.fg_muted;
-
         div()
             .id((id, block_id as usize))
             .flex()
@@ -77,9 +83,9 @@ pub fn render_block_action_pill(
         .py(px(3.0))
         .rounded(px(8.0))
         .border_1()
-        .border_color(ui_theme.border_strong)
-        .bg(ui_theme.bg_popover)
-        .shadow(ui_theme.shadow_popover.clone())
+        .border_color(border_strong)
+        .bg(bg_popover)
+        .shadow(shadow_popover)
         .on_mouse_down(MouseButton::Left, |_, _, cx| {
             cx.stop_propagation();
         });
@@ -139,11 +145,18 @@ pub fn render_find_bar(
     labels: &TerminalActionLabels,
     cx: &mut Context<TerminalPane>,
 ) -> AnyElement {
-    let ui_theme = cx.theme().clone();
-    let hover_bg = ui_theme.bg_control;
-    let active_bg = ui_theme.accent_soft;
-    let active_fg = ui_theme.accent;
-    let muted = ui_theme.fg_muted;
+    let (hover_bg, active_bg, active_fg, muted, border_strong, bg_popover, shadow_popover) = {
+        let t = cx.theme();
+        (
+            t.bg_control,
+            t.accent_soft,
+            t.accent,
+            t.fg_muted,
+            t.border_strong,
+            t.bg_popover,
+            t.shadow_popover.clone(),
+        )
+    };
 
     let counter_text = if query_empty {
         SharedString::new_static("")
@@ -179,53 +192,50 @@ pub fn render_find_bar(
         }))
         .child("Aa");
 
-    let prev_btn = div()
-        .id("terminal-find-prev")
-        .flex()
-        .items_center()
-        .justify_center()
-        .size(px(24.0))
-        .rounded(px(6.0))
-        .cursor_pointer()
-        .hover(move |s| s.bg(hover_bg))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(cx.listener(|this, _, window, cx| {
-            cx.stop_propagation();
-            this.find_prev(window, cx);
-        }))
-        .child(Icon::new(IconName::ChevronUp).size(px(14.0)).color(muted));
+    let icon_btn =
+        |id: &'static str,
+         icon: IconName,
+         icon_px: f32,
+         on_click: fn(&mut TerminalPane, &mut gpui::Window, &mut Context<TerminalPane>),
+         cx: &mut Context<TerminalPane>| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(24.0))
+                .rounded(px(6.0))
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover_bg))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    on_click(this, window, cx);
+                }))
+                .child(Icon::new(icon).size(px(icon_px)).color(muted))
+        };
 
-    let next_btn = div()
-        .id("terminal-find-next")
-        .flex()
-        .items_center()
-        .justify_center()
-        .size(px(24.0))
-        .rounded(px(6.0))
-        .cursor_pointer()
-        .hover(move |s| s.bg(hover_bg))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(cx.listener(|this, _, window, cx| {
-            cx.stop_propagation();
-            this.find_next(window, cx);
-        }))
-        .child(Icon::new(IconName::ChevronDown).size(px(14.0)).color(muted));
-
-    let close_btn = div()
-        .id("terminal-find-close")
-        .flex()
-        .items_center()
-        .justify_center()
-        .size(px(24.0))
-        .rounded(px(6.0))
-        .cursor_pointer()
-        .hover(move |s| s.bg(hover_bg))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(cx.listener(|this, _, window, cx| {
-            cx.stop_propagation();
-            this.close_find(window, cx);
-        }))
-        .child(Icon::new(IconName::X).size(px(13.0)).color(muted));
+    let prev_btn = icon_btn(
+        "terminal-find-prev",
+        IconName::ChevronUp,
+        14.0,
+        TerminalPane::find_prev,
+        cx,
+    );
+    let next_btn = icon_btn(
+        "terminal-find-next",
+        IconName::ChevronDown,
+        14.0,
+        TerminalPane::find_next,
+        cx,
+    );
+    let close_btn = icon_btn(
+        "terminal-find-close",
+        IconName::X,
+        13.0,
+        TerminalPane::close_find,
+        cx,
+    );
 
     div()
         .id("terminal-find-bar")
@@ -239,9 +249,9 @@ pub fn render_find_bar(
         .py(px(5.0))
         .rounded(px(10.0))
         .border_1()
-        .border_color(ui_theme.border_strong)
-        .bg(ui_theme.bg_popover)
-        .shadow(ui_theme.shadow_popover.clone())
+        .border_color(border_strong)
+        .bg(bg_popover)
+        .shadow(shadow_popover)
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(div().w(px(196.0)).child(input.clone()))
         .when(!counter_text.is_empty(), |el| {
