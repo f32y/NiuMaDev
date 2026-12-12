@@ -9,6 +9,7 @@ pub mod active_chat;
 pub mod agent_client;
 pub mod app_runtime;
 pub mod builtin_mcp;
+pub mod client_factory;
 pub mod error;
 pub mod external_sessions;
 pub mod host_events;

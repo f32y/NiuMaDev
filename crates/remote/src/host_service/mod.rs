@@ -1,0 +1,422 @@
+//! Desktop v3 remote host service coordinating LAN WS, mDNS, Relay, pairing, push, and RPCs.
+
+mod config;
+mod projections;
+mod rpc;
+mod session;
+mod transport;
+
+use std::collections::{HashMap, HashSet};
+use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use nmd_protocol::id::{ChatId, DeviceId};
+use nmd_protocol::remote::{
+    RemoteBinaryTransferMeta, RemoteConnectionPath, RemoteControlMessage, RemoteError, RemoteEvent,
+    RemoteHostStatus, RemoteRelayStatus,
+};
+use nmd_remote_core::DeviceKey;
+use nmd_runtime::app_runtime::AppRuntime;
+use nmd_runtime::host_events::HostEvent;
+use parking_lot::Mutex;
+use serde_json::Value;
+use tokio::sync::{broadcast, mpsc, watch};
+use tokio::time::sleep;
+
+use self::config::load_or_create_host_identity;
+use self::rpc::to_json_value;
+use crate::discovery::LanAnnouncer;
+use crate::error::RemoteTransportError;
+use crate::lan::{IncomingLanSocket, LanWebSocketServer};
+use crate::lan_wt::{IncomingWebTransportStream, LanWebTransportServer};
+use crate::pairing::PairingSessionManager;
+use crate::push_sender::PushDispatcher;
+use crate::relay_host::{IncomingRelaySocket, RelayHostClient, RelayRuntimeStatus};
+use crate::ws_channel::{EncryptedChannel, HostSocket};
+
+const HOST_PRIVKEY_AAD: &[u8] = b"remote:host_private_key";
+pub(crate) const RELAY_ACCESS_KEY_AAD: &[u8] = b"remote:relay_access_key";
+const RELAY_HOST_TOKEN_AAD: &[u8] = b"remote:relay_host_token";
+const DEFAULT_CHAT_PAGE_SIZE: usize = 80;
+const STATUS_BROADCAST_CAP: usize = 64;
+const WT_ROTATION_CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+const WT_BIND_RETRY_ATTEMPTS: usize = 10;
+const WT_BIND_RETRY_DELAY: Duration = Duration::from_millis(20);
+
+struct ConnectedClient {
+    conn_id: u64,
+    path: RemoteConnectionPath,
+    channel: EncryptedChannel,
+}
+
+struct PendingBlobUpload {
+    media_type: String,
+    byte_length: u64,
+    sha256: String,
+}
+
+struct ActiveHostTransport {
+    lan_server: Option<LanWebSocketServer>,
+    lan_wt_server: Option<LanWebTransportServer>,
+    announcer: Option<LanAnnouncer>,
+    announcer_key: Option<(String, u16)>,
+    relay_client: Option<RelayHostClient>,
+    relay_key: Option<(String, String, String)>,
+    relay_status_rx: watch::Receiver<RelayRuntimeStatus>,
+    bound_lan_addr: Option<SocketAddr>,
+    bound_lan_wt_addr: Option<SocketAddr>,
+}
+
+struct HostInner {
+    runtime: Arc<AppRuntime>,
+    host_key: DeviceKey,
+    app_version: String,
+    bind_ip_override: Option<IpAddr>,
+    allow_mdns: bool,
+    pairing: Mutex<PairingSessionManager>,
+    clients: Mutex<HashMap<DeviceId, Vec<ConnectedClient>>>,
+    reconcile_lock: tokio::sync::Mutex<()>,
+    transport: Mutex<ActiveHostTransport>,
+    unread_chats: Mutex<HashSet<ChatId>>,
+    next_conn_id: AtomicU64,
+    next_transfer_id: AtomicU64,
+    status_tx: broadcast::Sender<RemoteHostStatus>,
+    lan_incoming_tx: mpsc::Sender<IncomingLanSocket>,
+    lan_wt_incoming_tx: mpsc::Sender<IncomingWebTransportStream>,
+    relay_incoming_tx: mpsc::Sender<IncomingRelaySocket>,
+    _push_dispatcher: PushDispatcher,
+    shutdown_tx: watch::Sender<bool>,
+}
+
+/// Top-level v3 desktop remote host coordinator owned by `RuntimeBridge`.
+#[derive(Clone)]
+pub struct RemoteHostService {
+    inner: Arc<HostInner>,
+}
+
+impl RemoteHostService {
+    /// Starts the desktop remote host service using persisted SQLite config.
+    pub async fn start(
+        runtime: Arc<AppRuntime>,
+        app_version: String,
+    ) -> Result<Self, RemoteTransportError> {
+        Self::start_with_options(runtime, app_version, None, true).await
+    }
+
+    /// Starts the host service with custom bind IP and mDNS toggle (used by loopback tests).
+    pub async fn start_with_options(
+        runtime: Arc<AppRuntime>,
+        app_version: String,
+        bind_ip_override: Option<IpAddr>,
+        allow_mdns: bool,
+    ) -> Result<Self, RemoteTransportError> {
+        let host_key = load_or_create_host_identity(&runtime)?;
+        let host_id = host_key.device_id();
+
+        let (lan_incoming_tx, mut lan_incoming_rx) = mpsc::channel::<IncomingLanSocket>(64);
+
+        let (lan_wt_incoming_tx, mut lan_wt_incoming_rx) =
+            mpsc::channel::<IncomingWebTransportStream>(64);
+
+        let (relay_incoming_tx, mut relay_incoming_rx) = mpsc::channel::<IncomingRelaySocket>(64);
+
+        let (status_tx, _) = broadcast::channel(STATUS_BROADCAST_CAP);
+
+        let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+
+        let (_relay_tx, relay_status_rx) = watch::channel(RelayRuntimeStatus {
+            status: RemoteRelayStatus::Disabled,
+            last_error: None,
+        });
+
+        let push_dispatcher = PushDispatcher::start(Arc::clone(&runtime), host_id);
+
+        let inner = Arc::new(HostInner {
+            runtime: Arc::clone(&runtime),
+            host_key,
+            app_version,
+            bind_ip_override,
+            allow_mdns,
+            pairing: Mutex::new(PairingSessionManager::default()),
+            clients: Mutex::new(HashMap::new()),
+            reconcile_lock: tokio::sync::Mutex::new(()),
+            transport: Mutex::new(ActiveHostTransport {
+                lan_server: None,
+                lan_wt_server: None,
+                announcer: None,
+                announcer_key: None,
+                relay_client: None,
+                relay_key: None,
+                relay_status_rx,
+                bound_lan_addr: None,
+                bound_lan_wt_addr: None,
+            }),
+            unread_chats: Mutex::new(HashSet::new()),
+            next_conn_id: AtomicU64::new(1),
+            next_transfer_id: AtomicU64::new(1),
+            status_tx,
+            lan_incoming_tx,
+            lan_wt_incoming_tx,
+            relay_incoming_tx,
+            _push_dispatcher: push_dispatcher,
+            shutdown_tx,
+        });
+
+        let service = Self { inner };
+
+        service.reconcile_transports().await?;
+
+        // Incoming LAN (WS + WebTransport) and Relay socket dispatcher.
+        let accept_service = service.clone();
+
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    changed = shutdown_rx.changed() => {
+                        if changed.is_err() || *shutdown_rx.borrow() {
+                            break;
+                        }
+                    }
+
+                    lan_sock = lan_incoming_rx.recv() => {
+                        let Some(sock) = lan_sock else { break };
+
+                        let svc = accept_service.clone();
+
+                        tokio::spawn(async move {
+                            svc.handle_incoming_socket(
+                                HostSocket::LanWs(Box::new(sock.stream)),
+                                RemoteConnectionPath::Lan,
+                            )
+                            .await;
+                        });
+                    }
+
+                    wt_sock = lan_wt_incoming_rx.recv() => {
+                        let Some(sock) = wt_sock else { break };
+
+                        let svc = accept_service.clone();
+
+                        tokio::spawn(async move {
+                            svc.handle_incoming_socket(
+                                HostSocket::LanWt(sock),
+                                RemoteConnectionPath::Lan,
+                            )
+                            .await;
+                        });
+                    }
+
+                    relay_sock = relay_incoming_rx.recv() => {
+                        let Some(sock) = relay_sock else { break };
+
+                        let svc = accept_service.clone();
+
+                        tokio::spawn(async move {
+                            svc.handle_incoming_socket(
+                                HostSocket::RelayWs(Box::new(sock.stream)),
+                                RemoteConnectionPath::Relay,
+                            )
+                            .await;
+                        });
+                    }
+                }
+            }
+        });
+
+        // Periodic check for overlapping Day-7 pre-generation and Day-12 WebTransport cert cutover.
+        let wt_rot_service = service.clone();
+
+        let mut wt_rot_shutdown = service.inner.shutdown_tx.subscribe();
+
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    changed = wt_rot_shutdown.changed() => {
+                        if changed.is_err() || *wt_rot_shutdown.borrow() {
+                            break;
+                        }
+                    }
+
+                    _ = sleep(WT_ROTATION_CHECK_INTERVAL) => {
+                        wt_rot_service.check_wt_cert_rotation();
+                    }
+                }
+            }
+        });
+
+        // Broadcast runtime host events to all connected remote clients.
+        let fanout_service = service.clone();
+
+        let mut host_events_rx = runtime.subscribe_host_events();
+        let mut fanout_shutdown = service.inner.shutdown_tx.subscribe();
+
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    changed = fanout_shutdown.changed() => {
+                        if changed.is_err() || *fanout_shutdown.borrow() {
+                            break;
+                        }
+                    }
+
+                    event = host_events_rx.recv() => {
+                        match event {
+                            Ok(host_event) => fanout_service.handle_host_event(host_event),
+                            Err(broadcast::error::RecvError::Lagged(_)) => {}
+                            Err(broadcast::error::RecvError::Closed) => break,
+                        }
+                    }
+                }
+            }
+        });
+
+        Ok(service)
+    }
+
+    pub fn host_id(&self) -> DeviceId {
+        self.inner.host_key.device_id()
+    }
+
+    /// Returns the actual bound LAN TCP socket address if the LAN listener is active.
+    pub fn bound_lan_addr(&self) -> Option<SocketAddr> {
+        self.inner.transport.lock().bound_lan_addr
+    }
+
+    /// Returns the actual bound LAN UDP WebTransport socket address if active.
+    pub fn bound_lan_wt_addr(&self) -> Option<SocketAddr> {
+        self.inner.transport.lock().bound_lan_wt_addr
+    }
+
+    pub fn shutdown(&self) {
+        let _ = self.inner.shutdown_tx.send(true);
+
+        self.disconnect_all_clients(1000, "host shutting down");
+
+        let mut transport = self.inner.transport.lock();
+
+        transport.lan_server = None;
+        transport.lan_wt_server = None;
+        transport.announcer = None;
+        transport.announcer_key = None;
+        transport.relay_client = None;
+        transport.relay_key = None;
+        transport.bound_lan_addr = None;
+        transport.bound_lan_wt_addr = None;
+    }
+
+    fn handle_host_event(&self, event: HostEvent) {
+        match event {
+            HostEvent::WorkspacesChanged => {
+                self.broadcast_event(RemoteEvent::WorkspacesChanged {
+                    workspaces: self.list_remote_workspaces(),
+                });
+            }
+            HostEvent::ProvidersChanged => {
+                self.broadcast_event(RemoteEvent::ProvidersChanged {
+                    providers: self.list_remote_providers(),
+                });
+            }
+            HostEvent::ProviderStatus(status) => {
+                self.broadcast_event(RemoteEvent::ProviderStatus { status });
+            }
+            HostEvent::ChatSummaryChanged { chat_id } => {
+                self.broadcast_chat_summary(&chat_id);
+            }
+            HostEvent::ChatDeleted { chat_id } => {
+                self.inner.unread_chats.lock().remove(&chat_id);
+                self.broadcast_event(RemoteEvent::ChatDeleted { chat_id });
+            }
+            HostEvent::Attention(attention) => {
+                self.inner
+                    .unread_chats
+                    .lock()
+                    .insert(attention.chat_id.clone());
+
+                self.broadcast_chat_summary(&attention.chat_id);
+            }
+        }
+    }
+
+    fn broadcast_chat_summary(&self, chat_id: &ChatId) {
+        if let Some(summary) = self.build_chat_summary(chat_id) {
+            self.broadcast_event(RemoteEvent::ChatSummaryChanged {
+                summary: Box::new(summary),
+            });
+        }
+    }
+
+    fn spawn_binary_download(
+        &self,
+        channel: &EncryptedChannel,
+        media_type: String,
+        bytes: Vec<u8>,
+    ) -> Result<Value, RemoteError> {
+        let transfer_id = self.inner.next_transfer_id.fetch_add(1, Ordering::Relaxed);
+        let meta = RemoteBinaryTransferMeta {
+            transfer_id,
+            media_type,
+            byte_length: bytes.len() as u64,
+            title: None,
+        };
+        let ch = channel.clone();
+        tokio::spawn(async move {
+            let _ = ch.send_binary_transfer(transfer_id, bytes).await;
+        });
+        to_json_value(meta)
+    }
+
+    fn broadcast_event(&self, event: RemoteEvent) {
+        let channels: Vec<EncryptedChannel> = self
+            .inner
+            .clients
+            .lock()
+            .values()
+            .flat_map(|list| list.iter().map(|entry| entry.channel.clone()))
+            .collect();
+
+        if channels.is_empty() {
+            return;
+        }
+
+        let message = RemoteControlMessage::Event {
+            event: Box::new(event),
+        };
+
+        let Ok(encoded) = serde_json::to_vec(&message) else {
+            return;
+        };
+
+        let shared = Arc::new(encoded);
+
+        for ch in channels {
+            let _ = ch.send_control_preencoded(Arc::clone(&shared));
+        }
+    }
+
+    fn disconnect_all_clients(&self, code: u16, reason: &str) {
+        let channels: Vec<EncryptedChannel> = self
+            .inner
+            .clients
+            .lock()
+            .drain()
+            .flat_map(|(_, list)| list.into_iter().map(|entry| entry.channel))
+            .collect();
+
+        for ch in channels {
+            ch.close(code, reason);
+        }
+    }
+
+    fn publish_status(&self, status: RemoteHostStatus) {
+        let _ = self.inner.status_tx.send(status);
+    }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
