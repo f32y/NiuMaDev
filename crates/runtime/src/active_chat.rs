@@ -5655,6 +5655,57 @@ mod tests {
     use crate::agent_client::{BoxFuture, ToolCallUpdateData, TranscriptEvent};
     use crate::test_support::TestAgentClient;
 
+    fn test_workspace(id: &str, name: &str, root_path: String) -> WorkspaceConfig {
+        WorkspaceConfig {
+            id: WorkspaceId::from(id),
+            name: name.to_string(),
+            root_path,
+            additional_dirs: Vec::new(),
+            trust_policy: None,
+            default_provider_id: None,
+            temporary: false,
+            created_at_ms: 0,
+            updated_at_ms: 0,
+        }
+    }
+
+    fn test_chat_record(
+        chat_id: &str,
+        workspace_id: &str,
+        provider_kind: ProviderKind,
+        external_chat_id: &str,
+        cwd: String,
+        title: &str,
+    ) -> ChatRecord {
+        ChatRecord {
+            chat_id: ChatId::from(chat_id),
+            workspace_id: WorkspaceId::from(workspace_id),
+            provider_id: None,
+            provider_kind,
+            external_chat_id: ExternalChatId::from(external_chat_id),
+            cwd,
+            title: title.to_string(),
+            custom_title: None,
+            lifecycle: ChatLifecycle::Open,
+            hibernated: false,
+            chat_kind: ChatKind::Main,
+            parent_chat_id: None,
+            forked_from_turn: None,
+            forked_from_item_id: None,
+            pending_handoff_text: None,
+            tab_order: 0,
+            last_mode_id: None,
+            last_model_id: None,
+            last_thought_level: None,
+            usage: None,
+            plan: Vec::new(),
+            backend_meta: ChatBackendMeta::default(),
+            created_at_ms: 0,
+            updated_at_ms: 0,
+            archived_at_ms: None,
+        }
+    }
+
     struct ImmediateReplyClient {
         events_tx: mpsc::UnboundedSender<ClientEvent>,
     }
@@ -5697,33 +5748,14 @@ mod tests {
         let (events_tx, events_rx) = mpsc::unbounded_channel();
         let client: SharedAgentClient = Arc::new(ImmediateReplyClient { events_tx });
 
-        let record = ChatRecord {
-            chat_id: ChatId::from("chat-drain"),
-            workspace_id: WorkspaceId::from("ws-drain"),
-            provider_id: None,
-            provider_kind: ProviderKind::Codex,
-            external_chat_id: ExternalChatId::from("ext-drain"),
-            cwd: dir.path().to_string_lossy().to_string(),
-            title: "Drain test".to_string(),
-            custom_title: None,
-            lifecycle: ChatLifecycle::Open,
-            hibernated: false,
-            chat_kind: ChatKind::Main,
-            parent_chat_id: None,
-            forked_from_turn: None,
-            forked_from_item_id: None,
-            pending_handoff_text: None,
-            tab_order: 0,
-            last_mode_id: None,
-            last_model_id: None,
-            last_thought_level: None,
-            usage: None,
-            plan: Vec::new(),
-            backend_meta: ChatBackendMeta::default(),
-            created_at_ms: 0,
-            updated_at_ms: 0,
-            archived_at_ms: None,
-        };
+        let record = test_chat_record(
+            "chat-drain",
+            "ws-drain",
+            ProviderKind::Codex,
+            "ext-drain",
+            dir.path().to_string_lossy().to_string(),
+            "Drain test",
+        );
 
         let initial_slots = ViewSlots {
             phase: ChatPhase::Ready,
@@ -5932,8 +5964,6 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn persists_assistant_and_tool_inline_images_deduplicated_and_rejects_invalid() {
-        use nmd_protocol::workspace::WorkspaceConfig;
-
         const TINY_PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=";
         const TINY_GIF_B64: &str = "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
 
@@ -6023,45 +6053,20 @@ mod tests {
         let client: SharedAgentClient = Arc::new(InlineImageMockClient { events_tx });
         let chat_id = ChatId::from("chat-inline-images");
 
-        let record = ChatRecord {
-            chat_id: chat_id.clone(),
-            workspace_id: WorkspaceId::from("ws-img"),
-            provider_id: None,
-            provider_kind: ProviderKind::Claude,
-            external_chat_id: ExternalChatId::from("ext-img"),
-            cwd: dir.path().to_string_lossy().to_string(),
-            title: "Inline images".to_string(),
-            custom_title: None,
-            lifecycle: ChatLifecycle::Open,
-            hibernated: false,
-            chat_kind: ChatKind::Main,
-            parent_chat_id: None,
-            forked_from_turn: None,
-            forked_from_item_id: None,
-            pending_handoff_text: None,
-            tab_order: 0,
-            last_mode_id: None,
-            last_model_id: None,
-            last_thought_level: None,
-            usage: None,
-            plan: Vec::new(),
-            backend_meta: ChatBackendMeta::default(),
-            created_at_ms: 0,
-            updated_at_ms: 0,
-            archived_at_ms: None,
-        };
+        let record = test_chat_record(
+            chat_id.as_str(),
+            "ws-img",
+            ProviderKind::Claude,
+            "ext-img",
+            dir.path().to_string_lossy().to_string(),
+            "Inline images",
+        );
 
-        let workspace = WorkspaceConfig {
-            id: WorkspaceId::from("ws-img"),
-            name: "Img Workspace".to_string(),
-            root_path: dir.path().to_string_lossy().to_string(),
-            additional_dirs: Vec::new(),
-            trust_policy: None,
-            default_provider_id: None,
-            temporary: false,
-            created_at_ms: 0,
-            updated_at_ms: 0,
-        };
+        let workspace = test_workspace(
+            "ws-img",
+            "Img Workspace",
+            dir.path().to_string_lossy().to_string(),
+        );
 
         {
             let db_guard = db.lock();
@@ -6196,33 +6201,14 @@ mod tests {
         let client: SharedAgentClient = Arc::new(ImmediateErrorClient);
         let prior_ended_at_ms = 1_700_000_123_456u64;
 
-        let record = ChatRecord {
-            chat_id: ChatId::from("chat-activity"),
-            workspace_id: WorkspaceId::from("ws-activity"),
-            provider_id: None,
-            provider_kind: ProviderKind::Claude,
-            external_chat_id: ExternalChatId::from("ext-activity"),
-            cwd: dir.path().to_string_lossy().to_string(),
-            title: "Activity test".to_string(),
-            custom_title: None,
-            lifecycle: ChatLifecycle::Open,
-            hibernated: false,
-            chat_kind: ChatKind::Main,
-            parent_chat_id: None,
-            forked_from_turn: None,
-            forked_from_item_id: None,
-            pending_handoff_text: None,
-            tab_order: 0,
-            last_mode_id: None,
-            last_model_id: None,
-            last_thought_level: None,
-            usage: None,
-            plan: Vec::new(),
-            backend_meta: ChatBackendMeta::default(),
-            created_at_ms: 0,
-            updated_at_ms: 0,
-            archived_at_ms: None,
-        };
+        let record = test_chat_record(
+            "chat-activity",
+            "ws-activity",
+            ProviderKind::Claude,
+            "ext-activity",
+            dir.path().to_string_lossy().to_string(),
+            "Activity test",
+        );
 
         let initial_items = vec![
             TranscriptItem::UserMessage(Box::new(UserMessageItem {
@@ -6360,47 +6346,18 @@ mod tests {
             task_id: "conv-1/task-42".to_string(),
         });
 
-        let workspace = WorkspaceConfig {
-            id: WorkspaceId::from("ws-bg"),
-            name: "Bg".to_string(),
-            root_path: dir.path().to_string_lossy().to_string(),
-            additional_dirs: Vec::new(),
-            trust_policy: None,
-            default_provider_id: None,
-            temporary: false,
-            created_at_ms: 0,
-            updated_at_ms: 0,
-        };
+        let workspace = test_workspace("ws-bg", "Bg", dir.path().to_string_lossy().to_string());
 
         db.lock().upsert_workspace(&workspace, None).expect("ws");
 
-        let record = ChatRecord {
-            chat_id: ChatId::from("chat-bg-hold"),
-            workspace_id: workspace.id.clone(),
-            provider_id: None,
-            provider_kind: ProviderKind::Antigravity,
-            external_chat_id: ExternalChatId::from("ext-bg"),
-            cwd: workspace.root_path.clone(),
-            title: "Bg Hold".to_string(),
-            custom_title: None,
-            lifecycle: ChatLifecycle::Open,
-            hibernated: false,
-            chat_kind: ChatKind::Main,
-            parent_chat_id: None,
-            forked_from_turn: None,
-            forked_from_item_id: None,
-            pending_handoff_text: None,
-            tab_order: 0,
-            last_mode_id: None,
-            last_model_id: None,
-            last_thought_level: None,
-            usage: None,
-            plan: Vec::new(),
-            backend_meta: ChatBackendMeta::default(),
-            created_at_ms: 0,
-            updated_at_ms: 0,
-            archived_at_ms: None,
-        };
+        let record = test_chat_record(
+            "chat-bg-hold",
+            workspace.id.as_str(),
+            ProviderKind::Antigravity,
+            "ext-bg",
+            workspace.root_path.clone(),
+            "Bg Hold",
+        );
 
         db.lock().upsert_chat(&record).expect("chat");
 
@@ -6509,17 +6466,7 @@ mod tests {
         let db = Arc::new(Mutex::new(SqliteDatabase::open_in_memory().expect("db")));
         let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blobs"));
 
-        let workspace = WorkspaceConfig {
-            id: WorkspaceId::from("ws-bg-2"),
-            name: "Bg2".to_string(),
-            root_path: dir.path().to_string_lossy().to_string(),
-            additional_dirs: Vec::new(),
-            trust_policy: None,
-            default_provider_id: None,
-            temporary: false,
-            created_at_ms: 0,
-            updated_at_ms: 0,
-        };
+        let workspace = test_workspace("ws-bg-2", "Bg2", dir.path().to_string_lossy().to_string());
 
         db.lock().upsert_workspace(&workspace, None).expect("ws");
 
@@ -6532,33 +6479,14 @@ mod tests {
             task_id: "conv-2/task-stop".to_string(),
         });
 
-        let record = ChatRecord {
-            chat_id: ChatId::from("chat-bg-cancel"),
-            workspace_id: workspace.id.clone(),
-            provider_id: None,
-            provider_kind: ProviderKind::Antigravity,
-            external_chat_id: ExternalChatId::from("ext-bg-cancel"),
-            cwd: workspace.root_path.clone(),
-            title: "Bg Cancel".to_string(),
-            custom_title: None,
-            lifecycle: ChatLifecycle::Open,
-            hibernated: false,
-            chat_kind: ChatKind::Main,
-            parent_chat_id: None,
-            forked_from_turn: None,
-            forked_from_item_id: None,
-            pending_handoff_text: None,
-            tab_order: 0,
-            last_mode_id: None,
-            last_model_id: None,
-            last_thought_level: None,
-            usage: None,
-            plan: Vec::new(),
-            backend_meta: ChatBackendMeta::default(),
-            created_at_ms: 0,
-            updated_at_ms: 0,
-            archived_at_ms: None,
-        };
+        let record = test_chat_record(
+            "chat-bg-cancel",
+            workspace.id.as_str(),
+            ProviderKind::Antigravity,
+            "ext-bg-cancel",
+            workspace.root_path.clone(),
+            "Bg Cancel",
+        );
 
         db.lock().upsert_chat(&record).expect("chat");
 
@@ -6603,33 +6531,14 @@ mod tests {
             task_id: "conv-2/task-daemon".to_string(),
         });
 
-        let daemon_record = ChatRecord {
-            chat_id: ChatId::from("chat-bg-daemon"),
-            workspace_id: workspace.id.clone(),
-            provider_id: None,
-            provider_kind: ProviderKind::Antigravity,
-            external_chat_id: ExternalChatId::from("ext-bg-daemon"),
-            cwd: workspace.root_path.clone(),
-            title: "Bg Daemon".to_string(),
-            custom_title: None,
-            lifecycle: ChatLifecycle::Open,
-            hibernated: false,
-            chat_kind: ChatKind::Main,
-            parent_chat_id: None,
-            forked_from_turn: None,
-            forked_from_item_id: None,
-            pending_handoff_text: None,
-            tab_order: 0,
-            last_mode_id: None,
-            last_model_id: None,
-            last_thought_level: None,
-            usage: None,
-            plan: Vec::new(),
-            backend_meta: ChatBackendMeta::default(),
-            created_at_ms: 0,
-            updated_at_ms: 0,
-            archived_at_ms: None,
-        };
+        let daemon_record = test_chat_record(
+            "chat-bg-daemon",
+            workspace.id.as_str(),
+            ProviderKind::Antigravity,
+            "ext-bg-daemon",
+            workspace.root_path.clone(),
+            "Bg Daemon",
+        );
 
         db.lock().upsert_chat(&daemon_record).expect("daemon chat");
 
@@ -6740,17 +6649,11 @@ mod tests {
         let db = Arc::new(Mutex::new(SqliteDatabase::open_in_memory().expect("db")));
         let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blobs"));
 
-        let workspace = WorkspaceConfig {
-            id: WorkspaceId::from("ws-multi-step"),
-            name: "MultiStep".to_string(),
-            root_path: dir.path().to_string_lossy().to_string(),
-            additional_dirs: Vec::new(),
-            trust_policy: None,
-            default_provider_id: None,
-            temporary: false,
-            created_at_ms: 0,
-            updated_at_ms: 0,
-        };
+        let workspace = test_workspace(
+            "ws-multi-step",
+            "MultiStep",
+            dir.path().to_string_lossy().to_string(),
+        );
 
         db.lock()
             .upsert_workspace(&workspace, None)
@@ -6760,33 +6663,14 @@ mod tests {
 
         let client: SharedAgentClient = Arc::new(MultiStepMetricsClient { events_tx });
 
-        let record = ChatRecord {
-            chat_id: ChatId::from("chat-multi-step"),
-            workspace_id: workspace.id.clone(),
-            provider_id: None,
-            provider_kind: ProviderKind::Antigravity,
-            external_chat_id: ExternalChatId::from("ext-multi-step"),
-            cwd: workspace.root_path.clone(),
-            title: "Multi-step metrics".to_string(),
-            custom_title: None,
-            lifecycle: ChatLifecycle::Open,
-            hibernated: false,
-            chat_kind: ChatKind::Main,
-            parent_chat_id: None,
-            forked_from_turn: None,
-            forked_from_item_id: None,
-            pending_handoff_text: None,
-            tab_order: 0,
-            last_mode_id: None,
-            last_model_id: None,
-            last_thought_level: None,
-            usage: None,
-            plan: Vec::new(),
-            backend_meta: ChatBackendMeta::default(),
-            created_at_ms: 0,
-            updated_at_ms: 0,
-            archived_at_ms: None,
-        };
+        let record = test_chat_record(
+            "chat-multi-step",
+            workspace.id.as_str(),
+            ProviderKind::Antigravity,
+            "ext-multi-step",
+            workspace.root_path.clone(),
+            "Multi-step metrics",
+        );
 
         db.lock().upsert_chat(&record).expect("chat");
 
@@ -6954,47 +6838,18 @@ mod tests {
             poll_count: Arc::clone(&poll_count),
         });
 
-        let workspace = WorkspaceConfig {
-            id: WorkspaceId::from("ws-poll"),
-            name: "Poll".to_string(),
-            root_path: dir.path().to_string_lossy().to_string(),
-            additional_dirs: Vec::new(),
-            trust_policy: None,
-            default_provider_id: None,
-            temporary: false,
-            created_at_ms: 0,
-            updated_at_ms: 0,
-        };
+        let workspace = test_workspace("ws-poll", "Poll", dir.path().to_string_lossy().to_string());
 
         db.lock().upsert_workspace(&workspace, None).expect("ws");
 
-        let record = ChatRecord {
-            chat_id: ChatId::from("chat-poll-settle"),
-            workspace_id: workspace.id.clone(),
-            provider_id: None,
-            provider_kind: ProviderKind::Antigravity,
-            external_chat_id: ExternalChatId::from("ext-poll"),
-            cwd: workspace.root_path.clone(),
-            title: "Poll Settle".to_string(),
-            custom_title: None,
-            lifecycle: ChatLifecycle::Open,
-            hibernated: false,
-            chat_kind: ChatKind::Main,
-            parent_chat_id: None,
-            forked_from_turn: None,
-            forked_from_item_id: None,
-            pending_handoff_text: None,
-            tab_order: 0,
-            last_mode_id: None,
-            last_model_id: None,
-            last_thought_level: None,
-            usage: None,
-            plan: Vec::new(),
-            backend_meta: ChatBackendMeta::default(),
-            created_at_ms: 0,
-            updated_at_ms: 0,
-            archived_at_ms: None,
-        };
+        let record = test_chat_record(
+            "chat-poll-settle",
+            workspace.id.as_str(),
+            ProviderKind::Antigravity,
+            "ext-poll",
+            workspace.root_path.clone(),
+            "Poll Settle",
+        );
 
         db.lock().upsert_chat(&record).expect("chat");
 

@@ -2,8 +2,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    Modifiers, ScrollDelta, ScrollEvent, ScrollSource, SharedString, TestAppContext, TouchPhase,
-    WindowAppearance, point, px,
+    Entity, Modifiers, ScrollDelta, ScrollEvent, ScrollSource, SharedString, TestAppContext,
+    TouchPhase, VisualTestContext, WindowAppearance, point, px,
 };
 use nmd_chat_ui::{
     ChatView, ChatViewEvent, DIFF_CACHE_CAPACITY, DiffLineKind, ForkBannerInfo, GrouperUpdate,
@@ -90,6 +90,55 @@ fn tool_item(
     }))
 }
 
+fn turn_status_span(
+    id: &str,
+    turn: u32,
+    status: TurnOutcome,
+    started_at_ms: u64,
+    ended_at_ms: u64,
+) -> TranscriptItem {
+    TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
+        id: TranscriptItemId::from(id),
+        turn,
+        status,
+        started_at_ms,
+        ended_at_ms,
+        duration_ms: ended_at_ms.saturating_sub(started_at_ms),
+        plan: None,
+        created_at_ms: ended_at_ms,
+    }))
+}
+
+fn init_chat_ui_test(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        nmd_ui::init(cx, WindowAppearance::Light);
+        nmd_i18n::UiLocale::init(cx, ResolvedLocale::En);
+    });
+}
+
+fn mount_chat_view<'a>(
+    cx: &'a mut TestAppContext,
+    chat_id_str: &str,
+    workspace_name: &str,
+) -> (ChatId, Entity<ChatView>, &'a mut VisualTestContext) {
+    init_chat_ui_test(cx);
+    let chat_id = ChatId::from(chat_id_str);
+    let cid = chat_id.clone();
+    let ws = workspace_name.to_string();
+    let (pane, visual_cx) = cx.add_window_view(move |_window, cx| {
+        ChatView::new(cid, ws, ChatWidthPreference::Comfortable, cx)
+    });
+    (chat_id, pane, visual_cx)
+}
+
+fn click_debug(visual_cx: &mut VisualTestContext, selector: &'static str) {
+    let bounds = visual_cx
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("expected debug selector `{selector}` to be rendered"));
+    visual_cx.simulate_click(bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+}
+
 #[test]
 fn streaming_markdown_handles_unclosed_code_fences_and_inline_markers() {
     let blocks = parse_markdown_blocks(
@@ -134,16 +183,7 @@ fn grouper_preserves_historical_arc_pointers_during_streaming_append() {
     let mut items = vec![
         user_item("u1", 1, "First question", 1000),
         assistant_item("a1", 1, "First answer", false, 1500),
-        TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
-            id: TranscriptItemId::from("ts1"),
-            turn: 1,
-            status: TurnOutcome::Completed,
-            started_at_ms: 1000,
-            ended_at_ms: 2000,
-            duration_ms: 1000,
-            plan: None,
-            created_at_ms: 2000,
-        })),
+        turn_status_span("ts1", 1, TurnOutcome::Completed, 1000, 2000),
         user_item("u2", 2, "Second question", 3000),
         assistant_item("a2", 2, "Streaming start", true, 3200),
     ];
@@ -225,16 +265,7 @@ fn grouper_merges_work_groups_and_aggregates_turn_diffs() {
             1500,
         ),
         assistant_item("a1", 1, "Updated `lib.rs` cleanly.", false, 2000),
-        TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
-            id: TranscriptItemId::from("ts1"),
-            turn: 1,
-            status: TurnOutcome::Completed,
-            started_at_ms: 1000,
-            ended_at_ms: 2100,
-            duration_ms: 1100,
-            plan: None,
-            created_at_ms: 2100,
-        })),
+        turn_status_span("ts1", 1, TurnOutcome::Completed, 1000, 2100),
     ];
 
     grouper.reconcile(&items, &plan, false);
@@ -265,21 +296,7 @@ fn grouper_merges_work_groups_and_aggregates_turn_diffs() {
 
 #[gpui::test]
 async fn chat_view_applies_streaming_patches_and_history_prepends(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        nmd_ui::init(cx, WindowAppearance::Light);
-        nmd_i18n::UiLocale::init(cx, ResolvedLocale::En);
-    });
-
-    let chat_id = ChatId::from("chat-stream-1");
-
-    let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
-        ChatView::new(
-            chat_id.clone(),
-            "NiuMaDev",
-            ChatWidthPreference::Comfortable,
-            cx,
-        )
-    });
+    let (chat_id, pane, visual_cx) = mount_chat_view(cx, "chat-stream-1", "NiuMaDev");
 
     let metrics_events = Arc::new(Mutex::new(Vec::new()));
     let metrics_sink = Arc::clone(&metrics_events);
@@ -388,21 +405,7 @@ async fn chat_view_applies_streaming_patches_and_history_prepends(cx: &mut TestA
 
 #[gpui::test]
 async fn chat_view_wheel_scroll_handler_does_not_reborrow_list_state(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        nmd_ui::init(cx, WindowAppearance::Light);
-        nmd_i18n::UiLocale::init(cx, ResolvedLocale::En);
-    });
-
-    let chat_id = ChatId::from("chat-scroll-reborrow");
-
-    let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
-        ChatView::new(
-            chat_id.clone(),
-            "NiuMaDev",
-            ChatWidthPreference::Comfortable,
-            cx,
-        )
-    });
+    let (chat_id, pane, visual_cx) = mount_chat_view(cx, "chat-scroll-reborrow", "NiuMaDev");
 
     let mut items = Vec::new();
 
@@ -461,21 +464,7 @@ async fn chat_view_wheel_scroll_handler_does_not_reborrow_list_state(cx: &mut Te
 
 #[gpui::test]
 async fn chat_view_optimistic_user_message_reconciles_without_duplicates(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        nmd_ui::init(cx, WindowAppearance::Light);
-        nmd_i18n::UiLocale::init(cx, ResolvedLocale::En);
-    });
-
-    let chat_id = ChatId::from("chat-optimistic");
-
-    let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
-        ChatView::new(
-            chat_id.clone(),
-            "NiuMaDev",
-            ChatWidthPreference::Comfortable,
-            cx,
-        )
-    });
+    let (chat_id, pane, visual_cx) = mount_chat_view(cx, "chat-optimistic", "NiuMaDev");
 
     // Frame 0: optimistic bubble + starting shimmer appear immediately before runtime responds.
     let pending_id = pane.update(visual_cx, |pane, cx| {
@@ -629,21 +618,7 @@ fn exact_timestamp_formats_same_day_same_year_and_prior_year() {
 async fn chat_view_exclusively_fades_hovered_historical_and_latest_actions(
     cx: &mut TestAppContext,
 ) {
-    cx.update(|cx| {
-        nmd_ui::init(cx, WindowAppearance::Light);
-        nmd_i18n::UiLocale::init(cx, ResolvedLocale::En);
-    });
-
-    let chat_id = ChatId::from("chat-hover-actions");
-
-    let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
-        ChatView::new(
-            chat_id.clone(),
-            "NiuMaDev",
-            ChatWidthPreference::Comfortable,
-            cx,
-        )
-    });
+    let (chat_id, pane, visual_cx) = mount_chat_view(cx, "chat-hover-actions", "NiuMaDev");
 
     pane.update(visual_cx, |pane, cx| {
         pane.apply_snapshot(
@@ -658,28 +633,22 @@ async fn chat_view_exclusively_fades_hovered_historical_and_latest_actions(
                 items: vec![
                     user_item("u1", 1, "First question", 1_750_000_000_000),
                     assistant_item("a1", 1, "First answer", false, 1_750_000_001_000),
-                    TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
-                        id: TranscriptItemId::from("ts1"),
-                        turn: 1,
-                        status: TurnOutcome::Completed,
-                        started_at_ms: 1_750_000_000_000,
-                        ended_at_ms: 1_750_000_002_000,
-                        duration_ms: 2_000,
-                        plan: None,
-                        created_at_ms: 1_750_000_002_000,
-                    })),
+                    turn_status_span(
+                        "ts1",
+                        1,
+                        TurnOutcome::Completed,
+                        1_750_000_000_000,
+                        1_750_000_002_000,
+                    ),
                     user_item("u2", 2, "Second question", 1_750_000_010_000),
                     assistant_item("a2", 2, "Second answer", false, 1_750_000_011_000),
-                    TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
-                        id: TranscriptItemId::from("ts2"),
-                        turn: 2,
-                        status: TurnOutcome::Completed,
-                        started_at_ms: 1_750_000_010_000,
-                        ended_at_ms: 1_750_000_012_000,
-                        duration_ms: 2_000,
-                        plan: None,
-                        created_at_ms: 1_750_000_012_000,
-                    })),
+                    turn_status_span(
+                        "ts2",
+                        2,
+                        TurnOutcome::Completed,
+                        1_750_000_010_000,
+                        1_750_000_012_000,
+                    ),
                 ],
                 slots: ViewSlots {
                     phase: ChatPhase::Ready,
@@ -1029,21 +998,7 @@ async fn chat_view_exclusively_fades_hovered_historical_and_latest_actions(
 async fn chat_view_keeps_working_shimmer_until_normal_stop_and_inserts_interrupted_on_cancel(
     cx: &mut TestAppContext,
 ) {
-    cx.update(|cx| {
-        nmd_ui::init(cx, WindowAppearance::Light);
-        nmd_i18n::UiLocale::init(cx, ResolvedLocale::En);
-    });
-
-    let chat_id = ChatId::from("chat-work-and-interrupt");
-
-    let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
-        ChatView::new(
-            chat_id.clone(),
-            "NiuMaDev",
-            ChatWidthPreference::Comfortable,
-            cx,
-        )
-    });
+    let (chat_id, pane, visual_cx) = mount_chat_view(cx, "chat-work-and-interrupt", "NiuMaDev");
 
     // Turn 1: tool call already Completed, yet agent is still actively prompting.
     pane.update(visual_cx, |pane, cx| {
@@ -1112,16 +1067,13 @@ async fn chat_view_keeps_working_shimmer_until_normal_stop_and_inserts_interrupt
                     ViewOp::SpliceItems {
                         from_index: 2,
                         delete_count: 0,
-                        items: vec![TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
-                            id: TranscriptItemId::from("ts1"),
-                            turn: 1,
-                            status: TurnOutcome::Completed,
-                            started_at_ms: 1_750_000_000_000,
-                            ended_at_ms: 1_750_000_006_000,
-                            duration_ms: 6_000,
-                            plan: None,
-                            created_at_ms: 1_750_000_006_000,
-                        }))],
+                        items: vec![turn_status_span(
+                            "ts1",
+                            1,
+                            TurnOutcome::Completed,
+                            1_750_000_000_000,
+                            1_750_000_006_000,
+                        )],
                     },
                     ViewOp::ReplaceSlot {
                         slot: ViewSlotPatch::Phase(ChatPhase::Ready),
@@ -1174,16 +1126,13 @@ async fn chat_view_keeps_working_shimmer_until_normal_stop_and_inserts_interrupt
                                 None,
                                 1_750_000_011_000,
                             ),
-                            TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
-                                id: TranscriptItemId::from("ts2"),
-                                turn: 2,
-                                status: TurnOutcome::Cancelled,
-                                started_at_ms: 1_750_000_010_000,
-                                ended_at_ms: 1_750_000_015_000,
-                                duration_ms: 5_000,
-                                plan: None,
-                                created_at_ms: 1_750_000_015_000,
-                            })),
+                            turn_status_span(
+                                "ts2",
+                                2,
+                                TurnOutcome::Cancelled,
+                                1_750_000_010_000,
+                                1_750_000_015_000,
+                            ),
                         ],
                     },
                     ViewOp::ReplaceSlot {
@@ -1229,16 +1178,13 @@ async fn chat_view_keeps_working_shimmer_until_normal_stop_and_inserts_interrupt
                         delete_count: 0,
                         items: vec![
                             user_item("u3", 3, "Cancel right away", 1_750_000_020_000),
-                            TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
-                                id: TranscriptItemId::from("ts3"),
-                                turn: 3,
-                                status: TurnOutcome::Cancelled,
-                                started_at_ms: 1_750_000_020_000,
-                                ended_at_ms: 1_750_000_021_000,
-                                duration_ms: 1_000,
-                                plan: None,
-                                created_at_ms: 1_750_000_021_000,
-                            })),
+                            turn_status_span(
+                                "ts3",
+                                3,
+                                TurnOutcome::Cancelled,
+                                1_750_000_020_000,
+                                1_750_000_021_000,
+                            ),
                         ],
                     },
                     ViewOp::ReplaceSlot {
@@ -1385,21 +1331,7 @@ fn imara_diff_computes_hunks_separators_shared_cache_and_bounds() {
 
 #[gpui::test]
 async fn diff_card_caps_initial_lines_at_160_expands_and_copies_patch(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        nmd_ui::init(cx, WindowAppearance::Light);
-        nmd_i18n::UiLocale::init(cx, ResolvedLocale::En);
-    });
-
-    let chat_id = ChatId::from("chat-diff-card");
-
-    let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
-        ChatView::new(
-            chat_id.clone(),
-            "NiuMaDev",
-            ChatWidthPreference::Comfortable,
-            cx,
-        )
-    });
+    let (chat_id, pane, visual_cx) = mount_chat_view(cx, "chat-diff-card", "NiuMaDev");
 
     let copied = Arc::new(Mutex::new(Vec::<String>::new()));
     let copied_clone = Arc::clone(&copied);
@@ -1512,12 +1444,7 @@ async fn diff_card_caps_initial_lines_at_160_expands_and_copies_patch(cx: &mut T
         .debug_bounds("diff-expand:turn-footer-1-file-0")
         .expect("diff expand bar must appear for diffs over 160 lines");
 
-    let copy_bounds = visual_cx
-        .debug_bounds("diff-copy:turn-footer-1-file-1")
-        .expect("copy patch button must be rendered in visible DiffCard toolbar");
-
-    visual_cx.simulate_click(copy_bounds.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "diff-copy:turn-footer-1-file-1");
 
     {
         let patches = copied.lock();
@@ -2478,21 +2405,7 @@ fn settled_completed_turn_plan_chip_promotes_trailing_in_progress_step_for_persi
 async fn chat_view_docks_plan_bar_only_when_inline_plan_card_scrolls_out_of_view(
     cx: &mut TestAppContext,
 ) {
-    cx.update(|cx| {
-        nmd_ui::init(cx, WindowAppearance::Light);
-        nmd_i18n::UiLocale::init(cx, ResolvedLocale::En);
-    });
-
-    let chat_id = ChatId::from("chat-plan-dock");
-
-    let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
-        ChatView::new(
-            chat_id.clone(),
-            "NiuMaDev",
-            ChatWidthPreference::Comfortable,
-            cx,
-        )
-    });
+    let (chat_id, pane, visual_cx) = mount_chat_view(cx, "chat-plan-dock", "NiuMaDev");
 
     let docked_events = Arc::new(Mutex::new(Vec::<bool>::new()));
     let docked_sink = Arc::clone(&docked_events);
@@ -2710,21 +2623,7 @@ async fn chat_view_docks_plan_bar_only_when_inline_plan_card_scrolls_out_of_view
 async fn chat_view_work_group_and_diff_collapsibles_animate_smoothly_and_unmount_on_collapse(
     cx: &mut TestAppContext,
 ) {
-    cx.update(|cx| {
-        nmd_ui::init(cx, WindowAppearance::Light);
-        nmd_i18n::UiLocale::init(cx, ResolvedLocale::En);
-    });
-
-    let chat_id = ChatId::from("chat-collapsible-anim");
-
-    let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
-        ChatView::new(
-            chat_id.clone(),
-            "NiuMaDev",
-            ChatWidthPreference::Comfortable,
-            cx,
-        )
-    });
+    let (chat_id, pane, visual_cx) = mount_chat_view(cx, "chat-collapsible-anim", "NiuMaDev");
 
     let diff = ToolDiff {
         path: "src/lib.rs".to_string(),
@@ -3537,12 +3436,7 @@ fn chat_view_fork_banner_renders_and_emits_open_parent_event(cx: &mut TestAppCon
     assert!(visual_cx.debug_bounds("fork-context-banner").is_some());
     assert!(visual_cx.debug_bounds("fork-boundary-divider").is_some());
 
-    let open_btn = visual_cx
-        .debug_bounds("fork-open-parent-btn")
-        .expect("populated fork open parent button");
-
-    visual_cx.simulate_click(open_btn.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "fork-open-parent-btn");
 
     assert_eq!(*opened_parent.lock(), Some(parent_id.clone()));
 
@@ -3642,19 +3536,9 @@ fn chat_view_renders_upgraded_markdown_tables_footnotes_linked_images_and_code_s
     assert!(visual_cx.debug_bounds("assistant-a1-table-1").is_some());
     assert!(visual_cx.debug_bounds("assistant-a1-footnotes-5").is_some());
 
-    let ext_img_bounds = visual_cx
-        .debug_bounds("assistant-a1-ext-img-2")
-        .expect("linked external image card");
+    click_debug(visual_cx, "assistant-a1-ext-img-2");
 
-    visual_cx.simulate_click(ext_img_bounds.center(), Modifiers::none());
-    visual_cx.run_until_parked();
-
-    let local_img_link_bounds = visual_cx
-        .debug_bounds("assistant-a1-img-link-3")
-        .expect("linked local image chip");
-
-    visual_cx.simulate_click(local_img_link_bounds.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "assistant-a1-img-link-3");
 
     assert_eq!(
         *opened_urls.lock(),
@@ -3760,12 +3644,7 @@ fn chat_view_turn_diff_summary_paginates_beyond_20_files(cx: &mut TestAppContext
             .is_none()
     );
 
-    let show_more_bounds = visual_cx
-        .debug_bounds("diff-show-more:turn-footer-1")
-        .expect("show more files button");
-
-    visual_cx.simulate_click(show_more_bounds.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "diff-show-more:turn-footer-1");
 
     assert!(
         visual_cx
@@ -3981,10 +3860,7 @@ async fn lightbox_open_source_file_button_and_controls_hint_render_and_emit(
         0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
     ];
 
-    cx.update(|cx| {
-        nmd_ui::init(cx, WindowAppearance::Light);
-        nmd_i18n::UiLocale::init(cx, ResolvedLocale::En);
-    });
+    init_chat_ui_test(cx);
 
     let expected_path = PathBuf::from("/tmp/sample-preview.png");
     let loader_path = expected_path.clone();
@@ -4415,21 +4291,7 @@ async fn work_group_read_and_image_view_tools_render_local_image_fallback_previe
 async fn link_menu_exposes_preview_image_only_for_local_image_links(cx: &mut TestAppContext) {
     use nmd_chat_ui::{ImageLightboxRequest, ImageSourceRef};
 
-    cx.update(|cx| {
-        nmd_ui::init(cx, WindowAppearance::Light);
-        nmd_i18n::UiLocale::init(cx, ResolvedLocale::En);
-    });
-
-    let chat_id = ChatId::from("chat-link-preview-image");
-
-    let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
-        ChatView::new(
-            chat_id.clone(),
-            "NiuMaDev",
-            ChatWidthPreference::Comfortable,
-            cx,
-        )
-    });
+    let (chat_id, pane, visual_cx) = mount_chat_view(cx, "chat-link-preview-image", "NiuMaDev");
 
     let lightbox_requests = Arc::new(Mutex::new(Vec::<ImageLightboxRequest>::new()));
     let lightbox_sink = Arc::clone(&lightbox_requests);
@@ -4481,12 +4343,7 @@ async fn link_menu_exposes_preview_image_only_for_local_image_links(cx: &mut Tes
 
     assert!(visual_cx.debug_bounds("transcript-link-menu").is_some());
 
-    let preview_btn = visual_cx
-        .debug_bounds("link-menu-preview-image")
-        .expect("local image link must expose Preview image item");
-
-    visual_cx.simulate_click(preview_btn.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "link-menu-preview-image");
 
     assert!(
         visual_cx.debug_bounds("transcript-link-menu").is_none(),
@@ -4543,21 +4400,7 @@ async fn link_menu_exposes_preview_image_only_for_local_image_links(cx: &mut Tes
 async fn right_clicking_transcript_links_opens_and_switches_link_menu(cx: &mut TestAppContext) {
     use gpui::MouseButton;
 
-    cx.update(|cx| {
-        nmd_ui::init(cx, WindowAppearance::Light);
-        nmd_i18n::UiLocale::init(cx, ResolvedLocale::En);
-    });
-
-    let chat_id = ChatId::from("chat-right-click-links");
-
-    let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
-        ChatView::new(
-            chat_id.clone(),
-            "NiuMaDev",
-            ChatWidthPreference::Comfortable,
-            cx,
-        )
-    });
+    let (chat_id, pane, visual_cx) = mount_chat_view(cx, "chat-right-click-links", "NiuMaDev");
 
     let markdown = "Inspect plain text here.\n\nOpen [Diagram](./docs/arch.png) or visit [Zed](https://zed.dev).";
 
@@ -4756,21 +4599,8 @@ async fn right_clicking_transcript_links_opens_and_switches_link_menu(cx: &mut T
 
 #[gpui::test]
 async fn streaming_work_group_hides_live_tool_preview_until_expanded(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        nmd_ui::init(cx, WindowAppearance::Light);
-        nmd_i18n::UiLocale::init(cx, ResolvedLocale::En);
-    });
-
-    let chat_id = ChatId::from("chat-streaming-work-group-collapsed");
-
-    let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
-        ChatView::new(
-            chat_id.clone(),
-            "NiuMaDev",
-            ChatWidthPreference::Comfortable,
-            cx,
-        )
-    });
+    let (chat_id, pane, visual_cx) =
+        mount_chat_view(cx, "chat-streaming-work-group-collapsed", "NiuMaDev");
 
     pane.update(visual_cx, |pane, cx| {
         pane.apply_snapshot(
@@ -4897,21 +4727,7 @@ async fn scroll_to_bottom_button_hides_at_bottom_across_scroll_click_and_scrollb
 ) {
     use gpui::MouseButton;
 
-    cx.update(|cx| {
-        nmd_ui::init(cx, WindowAppearance::Light);
-        nmd_i18n::UiLocale::init(cx, ResolvedLocale::En);
-    });
-
-    let chat_id = ChatId::from("chat-scroll-to-bottom-sync");
-
-    let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
-        ChatView::new(
-            chat_id.clone(),
-            "NiuMaDev",
-            ChatWidthPreference::Comfortable,
-            cx,
-        )
-    });
+    let (chat_id, pane, visual_cx) = mount_chat_view(cx, "chat-scroll-to-bottom-sync", "NiuMaDev");
 
     let mut items = Vec::new();
 
@@ -5077,21 +4893,7 @@ async fn scroll_to_bottom_button_hides_at_bottom_across_scroll_click_and_scrollb
 async fn chat_view_optimistic_ready_chat_transitions_to_prompting_and_rolls_back(
     cx: &mut TestAppContext,
 ) {
-    cx.update(|cx| {
-        nmd_ui::init(cx, WindowAppearance::Light);
-        nmd_i18n::UiLocale::init(cx, ResolvedLocale::En);
-    });
-
-    let chat_id = ChatId::from("chat-optimistic-ready");
-
-    let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
-        ChatView::new(
-            chat_id.clone(),
-            "NiuMaDev",
-            ChatWidthPreference::Comfortable,
-            cx,
-        )
-    });
+    let (chat_id, pane, visual_cx) = mount_chat_view(cx, "chat-optimistic-ready", "NiuMaDev");
 
     pane.update(visual_cx, |pane, cx| {
         pane.apply_snapshot(
@@ -5200,21 +5002,7 @@ async fn chat_view_optimistic_ready_chat_transitions_to_prompting_and_rolls_back
 
 #[gpui::test]
 async fn question_answer_card_wraps_long_text_and_folds_optional_freeform(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        nmd_ui::init(cx, WindowAppearance::Light);
-        nmd_i18n::UiLocale::init(cx, ResolvedLocale::En);
-    });
-
-    let chat_id = ChatId::from("chat-question-answer-card");
-
-    let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
-        ChatView::new(
-            chat_id.clone(),
-            "NiuMaDev",
-            ChatWidthPreference::Comfortable,
-            cx,
-        )
-    });
+    let (chat_id, pane, visual_cx) = mount_chat_view(cx, "chat-question-answer-card", "NiuMaDev");
 
     let long_q1 = "独立的 gpui 仓库不再包含 gpui_tokio（仅约 100 行 Tokio 桥接代码），希望如何处理 gpui_tokio 以及工作区依赖路径和 CI 缓存配置？";
     let long_q2 = "NiuMaDev 的 3 个 GitHub Actions workflow（ci / macos-package / windows-package）目前写死了检测 ../zed/ 并检出 f32y/zed，是否一并切换到新仓库并同步更新构建脚本？";
@@ -5382,21 +5170,7 @@ fn context_compacted_and_interrupted_render_as_unified_dividers_without_breaking
 ) {
     use gpui::MouseButton;
 
-    cx.update(|cx| {
-        nmd_ui::init(cx, WindowAppearance::Light);
-        nmd_i18n::UiLocale::init(cx, ResolvedLocale::En);
-    });
-
-    let chat_id = ChatId::from("chat-dividers");
-
-    let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
-        ChatView::new(
-            chat_id.clone(),
-            "NiuMaDev",
-            ChatWidthPreference::Comfortable,
-            cx,
-        )
-    });
+    let (chat_id, pane, visual_cx) = mount_chat_view(cx, "chat-dividers", "NiuMaDev");
 
     pane.update(visual_cx, |pane, cx| {
         pane.apply_snapshot(
@@ -5420,16 +5194,7 @@ fn context_compacted_and_interrupted_render_as_unified_dividers_without_breaking
                         created_at_ms: 1_200,
                     })),
                     assistant_item("a2", 1, "Reply after compaction", false, 1_300),
-                    TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
-                        id: TranscriptItemId::from("ts-1"),
-                        turn: 1,
-                        status: TurnOutcome::Cancelled,
-                        started_at_ms: 1_000,
-                        ended_at_ms: 1_400,
-                        duration_ms: 400,
-                        plan: None,
-                        created_at_ms: 1_400,
-                    })),
+                    turn_status_span("ts-1", 1, TurnOutcome::Cancelled, 1_000, 1_400),
                 ],
                 slots: ViewSlots {
                     phase: ChatPhase::Ready,
