@@ -9,25 +9,17 @@ use gpui::{
     AnimationExt, AnimationPhase, AnyElement, App, AppContext, ClickEvent, Context, Entity,
     FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
     ParentElement, Pixels, SharedString, SpringAnimation, StatefulInteractiveElement, Styled,
-    Subscription, Task, Transformation, WeakEntity, Window, div, px, radians, svg,
-};
-use nmd_chat_ui::{
-    ChatView, MarkdownBlock, MarkdownPendingRequests, MarkdownRenderContext,
-    PLAN_CARD_PADDING_X_PX, PLAN_CARD_PADDING_Y_PX, PLAN_CARD_RADIUS_PX, PLAN_STEP_FONT_SIZE_PX,
-    PLAN_STEP_ICON_SIZE_PX, PLAN_STEP_LINE_HEIGHT_PX, PLAN_STEP_LIST_GAP_PX, PLAN_STEP_ROW_GAP_PX,
-    parse_markdown_blocks, render_markdown_blocks, render_plan_dots_indicator,
-    render_plan_step_row,
+    Subscription, Task, Transformation, Window, div, px, radians, svg,
 };
 use nmd_i18n::tr;
 use nmd_protocol::chat::{
-    BlobRef, FileReference, MCP_ALLOW_ALWAYS_OPTION_ID, MCP_ALLOW_SESSION_OPTION_ID,
-    PermissionDecision, PermissionOptionKind, PermissionPrompt, PlanStep, PlanStepStatus,
-    QuestionField, QuestionFieldKind, QuestionOption, QuestionPrompt, UrlDecision, UrlPrompt,
+    MCP_ALLOW_ALWAYS_OPTION_ID, MCP_ALLOW_SESSION_OPTION_ID, PermissionDecision,
+    PermissionOptionKind, PermissionPrompt, PlanStep, PlanStepStatus, QuestionField,
+    QuestionFieldKind, QuestionOption, QuestionPrompt, UrlDecision, UrlPrompt,
 };
-use nmd_protocol::id::{ChatId, SubagentId, TranscriptItemId, WorkspaceId};
+use nmd_protocol::id::SubagentId;
 use nmd_protocol::provider::{ProviderConfig, ProviderKind, ProviderOptions};
 use nmd_protocol::trust::{InspectedRepoScriptFile, RepoScriptApprovalMode, RepoScriptFileStatus};
-use nmd_protocol::workspace::WorkspaceConfig;
 use nmd_ui::{
     ActiveTheme, Badge, Button, CollapsibleMotion, CollapsibleReveal, Disableable, Icon,
     IconButton, IconName, ModalDialog, OVERLAY_PRIORITY_DIALOG, SubmitShortcut, SurfaceRim,
@@ -36,8 +28,15 @@ use nmd_ui::{
 };
 use serde_json::{Number, Value};
 
+use crate::{
+    MarkdownBlock, MarkdownPendingRequests, MarkdownRenderContext, PLAN_CARD_PADDING_X_PX,
+    PLAN_CARD_PADDING_Y_PX, PLAN_CARD_RADIUS_PX, PLAN_STEP_FONT_SIZE_PX, PLAN_STEP_ICON_SIZE_PX,
+    PLAN_STEP_LINE_HEIGHT_PX, PLAN_STEP_LIST_GAP_PX, PLAN_STEP_ROW_GAP_PX, parse_markdown_blocks,
+    render_markdown_blocks, render_plan_dots_indicator, render_plan_step_row,
+};
+
 const MAX_PREVIEW_CHARS: usize = 1200;
-pub(crate) const OTHER_OPTION_SENTINEL: &str = "__nmt_other__";
+pub const OTHER_OPTION_SENTINEL: &str = "__nmt_other__";
 const MAX_PROMPT_STACK_HEIGHT_PX: f32 = 360.0;
 const PLAN_BAR_HEADER_HEIGHT_PX: f32 = 40.0;
 const PLAN_BAR_MARGIN_BOTTOM_PX: f32 = 6.0;
@@ -47,40 +46,40 @@ const PLAN_BAR_COLLAPSED_CHROME_HEIGHT_PX: f32 =
 
 const PLAN_BAR_STEPS_MAX_HEIGHT_PX: f32 = 220.0;
 
-pub(crate) type PermissionRespondFn = Rc<dyn Fn(String, PermissionDecision, &mut Window, &mut App)>;
+pub type PermissionRespondFn = Rc<dyn Fn(String, PermissionDecision, &mut Window, &mut App)>;
 
-pub(crate) type UrlRespondFn = Rc<dyn Fn(String, UrlDecision, &mut Window, &mut App)>;
+pub type UrlRespondFn = Rc<dyn Fn(String, UrlDecision, &mut Window, &mut App)>;
 
-pub(crate) type PlanToggleFn = Rc<dyn Fn(&mut Window, &mut App)>;
+pub type PlanToggleFn = Rc<dyn Fn(&mut Window, &mut App)>;
 
-pub(crate) type PlanHeightChangeFn = Rc<dyn Fn(Pixels, &mut Window, &mut App)>;
+pub type PlanHeightChangeFn = Rc<dyn Fn(Pixels, &mut Window, &mut App)>;
 
-pub(crate) type ChoicePickFn = Rc<dyn Fn(String, String, usize, &mut Window, &mut App)>;
+pub type ChoicePickFn = Rc<dyn Fn(String, String, usize, &mut Window, &mut App)>;
 
-pub(crate) type StepSelectFn = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+pub type StepSelectFn = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 
-pub(crate) type CollapsedToggleFn = Rc<dyn Fn(bool, &mut Window, &mut App)>;
+pub type CollapsedToggleFn = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 
-pub(crate) type CopyCodeFn = Rc<dyn Fn(SharedString, &mut Window, &mut App)>;
+pub type CopyCodeFn = Rc<dyn Fn(SharedString, &mut Window, &mut App)>;
 
-pub(crate) type TrustApproveFn = Rc<dyn Fn(RepoScriptApprovalMode, &mut Window, &mut App)>;
+pub type TrustApproveFn = Rc<dyn Fn(RepoScriptApprovalMode, &mut Window, &mut App)>;
 
-pub(crate) type TrustSelectFileFn = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+pub type TrustSelectFileFn = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 
-pub(crate) type WindowActionFn = Rc<dyn Fn(&mut Window, &mut App)>;
+pub type WindowActionFn = Rc<dyn Fn(&mut Window, &mut App)>;
 
-pub(crate) type CopyCommandFn = Rc<dyn Fn(String, &mut Window, &mut App)>;
+pub type CopyCommandFn = Rc<dyn Fn(String, &mut Window, &mut App)>;
 
-pub(crate) type SubagentOpenFn = Rc<dyn Fn(SubagentId, &mut Window, &mut App)>;
+pub type SubagentOpenFn = Rc<dyn Fn(SubagentId, &mut Window, &mut App)>;
 
 /// Controls how subagent attribution pills appear on approval, question, and URL cards.
 #[derive(Clone, Default)]
-pub(crate) struct PromptSubagentContext {
+pub struct PromptSubagentContext {
     pub hide_pill: bool,
     pub on_open_subagent: Option<SubagentOpenFn>,
 }
 
-pub(crate) struct TrustModalHandlers {
+pub struct TrustModalHandlers {
     pub on_select_file: TrustSelectFileFn,
     pub on_copy_file: CopyCommandFn,
     pub on_approve: TrustApproveFn,
@@ -90,20 +89,20 @@ pub(crate) struct TrustModalHandlers {
 
 /// Provider-specific authentication guidance rendered inside the `AuthRequired` recovery card.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct AuthRequiredGuidance {
+pub struct AuthRequiredGuidance {
     pub provider_name: String,
     pub login_command: Option<String>,
     pub env_var_hint: Option<&'static str>,
 }
 
-pub(crate) struct AuthRequiredCardHandlers {
+pub struct AuthRequiredCardHandlers {
     pub on_reconnect: WindowActionFn,
     pub on_open_settings: Option<WindowActionFn>,
     pub on_copy_command: CopyCommandFn,
 }
 
 /// Resolves human-readable provider identity, CLI login command, and API key hint for auth errors.
-pub(crate) fn resolve_auth_required_guidance(
+pub fn resolve_auth_required_guidance(
     provider: Option<&ProviderConfig>,
     fallback_kind: Option<ProviderKind>,
 ) -> AuthRequiredGuidance {
@@ -180,7 +179,7 @@ fn format_cli_login_command(binary_path: &str, default_bin: &str, subcommand: &s
 
 /// Renders an inline authentication recovery card above the composer when a provider requires login.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn render_auth_required_card(
+pub fn render_auth_required_card(
     guidance: &AuthRequiredGuidance,
     provider_kind: Option<ProviderKind>,
     error_detail: Option<&str>,
@@ -410,10 +409,7 @@ pub(crate) fn render_auth_required_card(
 }
 
 /// Estimates additional height needed above the composer for the `AuthRequired` recovery card.
-pub(crate) fn estimate_auth_required_card_height(
-    has_login_command: bool,
-    has_error_detail: bool,
-) -> f32 {
+pub fn estimate_auth_required_card_height(has_login_command: bool, has_error_detail: bool) -> f32 {
     let mut height = 122.0f32;
 
     if has_login_command {
@@ -429,7 +425,7 @@ pub(crate) fn estimate_auth_required_card_height(
 
 /// Events forwarded from embedded inputs inside `QuestionDraftState` to `ComposerView`.
 #[derive(Clone, Debug)]
-pub(crate) enum QuestionInputCallbackEvent {
+pub enum QuestionInputCallbackEvent {
     OtherChanged {
         field_id: String,
         text: SharedString,
@@ -441,14 +437,14 @@ pub(crate) enum QuestionInputCallbackEvent {
 
 /// Validation result for a single `QuestionField`.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct QuestionFieldValidation {
+pub struct QuestionFieldValidation {
     pub valid: bool,
     pub answered: bool,
     pub error: Option<SharedString>,
 }
 
 /// Mutable form draft and stepper state maintained for the currently active `QuestionPrompt`.
-pub(crate) struct QuestionDraftState {
+pub struct QuestionDraftState {
     request_id: String,
     step_index: usize,
     collapsed: bool,
@@ -478,7 +474,7 @@ enum QuestionFieldDraft {
 }
 
 impl QuestionDraftState {
-    pub(crate) fn new<V, F>(prompt: &QuestionPrompt, on_input_event: F, cx: &mut Context<V>) -> Self
+    pub fn new<V, F>(prompt: &QuestionPrompt, on_input_event: F, cx: &mut Context<V>) -> Self
     where
         V: 'static,
         F: Fn(&mut V, QuestionInputCallbackEvent, &mut Context<V>) + Clone + 'static,
@@ -727,15 +723,15 @@ impl QuestionDraftState {
         }
     }
 
-    pub(crate) fn request_id(&self) -> &str {
+    pub fn request_id(&self) -> &str {
         &self.request_id
     }
 
-    pub(crate) fn focus_handle(&self) -> &FocusHandle {
+    pub fn focus_handle(&self) -> &FocusHandle {
         &self.focus_handle
     }
 
-    pub(crate) fn safe_step_index(&self, total: usize) -> usize {
+    pub fn safe_step_index(&self, total: usize) -> usize {
         if total == 0 {
             0
         } else {
@@ -743,27 +739,27 @@ impl QuestionDraftState {
         }
     }
 
-    pub(crate) fn set_step_index(&mut self, index: usize, total: usize) {
+    pub fn set_step_index(&mut self, index: usize, total: usize) {
         self.clear_auto_advance();
 
         self.step_index = if total == 0 { 0 } else { index.min(total - 1) };
     }
 
-    pub(crate) fn is_collapsed(&self) -> bool {
+    pub fn is_collapsed(&self) -> bool {
         self.collapsed
     }
 
-    pub(crate) fn set_collapsed(&mut self, collapsed: bool) {
+    pub fn set_collapsed(&mut self, collapsed: bool) {
         self.clear_auto_advance();
 
         self.collapsed = collapsed;
     }
 
-    pub(crate) fn is_submitting(&self) -> bool {
+    pub fn is_submitting(&self) -> bool {
         self.submitting
     }
 
-    pub(crate) fn set_submitting(&mut self, submitting: bool) {
+    pub fn set_submitting(&mut self, submitting: bool) {
         if submitting {
             self.clear_auto_advance();
         }
@@ -771,16 +767,16 @@ impl QuestionDraftState {
         self.submitting = submitting;
     }
 
-    pub(crate) fn clear_auto_advance(&mut self) {
+    pub fn clear_auto_advance(&mut self) {
         self.auto_advance_task = None;
     }
 
-    pub(crate) fn set_auto_advance_task(&mut self, task: Task<()>) {
+    pub fn set_auto_advance_task(&mut self, task: Task<()>) {
         self.auto_advance_task = Some(task);
     }
 
     /// Returns whether focus is currently inside any embedded text or number input of this draft.
-    pub(crate) fn is_any_input_focused(&self, window: &Window, cx: &App) -> bool {
+    pub fn is_any_input_focused(&self, window: &Window, cx: &App) -> bool {
         self.fields.values().any(|draft| match draft {
             QuestionFieldDraft::SingleSelect {
                 other_input: Some(input),
@@ -797,7 +793,7 @@ impl QuestionDraftState {
     }
 
     /// Returns the preferred focus handle for the active step (input for text/number, card for choices).
-    pub(crate) fn active_focus_handle(&self, prompt: &QuestionPrompt, cx: &App) -> FocusHandle {
+    pub fn active_focus_handle(&self, prompt: &QuestionPrompt, cx: &App) -> FocusHandle {
         let Some(field) = prompt
             .questions
             .get(self.safe_step_index(prompt.questions.len()))
@@ -817,7 +813,7 @@ impl QuestionDraftState {
     }
 
     /// Returns the focus handle for a field's inline "Other" text input, if present.
-    pub(crate) fn other_input_focus_handle(&self, field_id: &str, cx: &App) -> Option<FocusHandle> {
+    pub fn other_input_focus_handle(&self, field_id: &str, cx: &App) -> Option<FocusHandle> {
         match self.fields.get(field_id) {
             Some(QuestionFieldDraft::SingleSelect {
                 other_input: Some(input),
@@ -832,7 +828,7 @@ impl QuestionDraftState {
     }
 
     /// Picks a choice option on the given field. Returns `true` if the field should auto-advance.
-    pub(crate) fn pick_choice(
+    pub fn pick_choice(
         &mut self,
         field: &QuestionField,
         option_id: String,
@@ -880,7 +876,7 @@ impl QuestionDraftState {
         }
     }
 
-    pub(crate) fn on_other_text_changed(&mut self, field_id: &str, text: &str) {
+    pub fn on_other_text_changed(&mut self, field_id: &str, text: &str) {
         self.clear_auto_advance();
 
         let has_text = !text.trim().is_empty();
@@ -900,11 +896,7 @@ impl QuestionDraftState {
         }
     }
 
-    pub(crate) fn validate_field(
-        &self,
-        field: &QuestionField,
-        cx: &App,
-    ) -> QuestionFieldValidation {
+    pub fn validate_field(&self, field: &QuestionField, cx: &App) -> QuestionFieldValidation {
         let Some(draft) = self.fields.get(&field.id) else {
             return QuestionFieldValidation {
                 valid: !field.required,
@@ -1104,18 +1096,14 @@ impl QuestionDraftState {
         }
     }
 
-    pub(crate) fn find_first_invalid_index(
-        &self,
-        prompt: &QuestionPrompt,
-        cx: &App,
-    ) -> Option<usize> {
+    pub fn find_first_invalid_index(&self, prompt: &QuestionPrompt, cx: &App) -> Option<usize> {
         prompt
             .questions
             .iter()
             .position(|field| !self.validate_field(field, cx).valid)
     }
 
-    pub(crate) fn answered_count(&self, prompt: &QuestionPrompt, cx: &App) -> usize {
+    pub fn answered_count(&self, prompt: &QuestionPrompt, cx: &App) -> usize {
         prompt
             .questions
             .iter()
@@ -1123,15 +1111,11 @@ impl QuestionDraftState {
             .count()
     }
 
-    pub(crate) fn can_submit(&self, prompt: &QuestionPrompt, cx: &App) -> bool {
+    pub fn can_submit(&self, prompt: &QuestionPrompt, cx: &App) -> bool {
         self.find_first_invalid_index(prompt, cx).is_none()
     }
 
-    pub(crate) fn build_answers(
-        &self,
-        prompt: &QuestionPrompt,
-        cx: &App,
-    ) -> BTreeMap<String, Value> {
+    pub fn build_answers(&self, prompt: &QuestionPrompt, cx: &App) -> BTreeMap<String, Value> {
         let mut answers = BTreeMap::new();
 
         for field in &prompt.questions {
@@ -1232,7 +1216,7 @@ impl QuestionDraftState {
 }
 
 /// Resolves display choices for a `QuestionField`, synthesizing Yes/No options for `Boolean` fields.
-pub(crate) fn effective_choice_options(field: &QuestionField, cx: &App) -> Vec<QuestionOption> {
+pub fn effective_choice_options(field: &QuestionField, cx: &App) -> Vec<QuestionOption> {
     match field.input_kind {
         QuestionFieldKind::SingleSelect | QuestionFieldKind::MultiSelect => field.options.clone(),
         QuestionFieldKind::Boolean => {
@@ -1277,14 +1261,14 @@ fn parse_boolean_option_id(option_id: &str, option_index: usize) -> bool {
 
 /// Animated disclosure visibility state for `QuestionPromptCard`'s collapsible body.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct QuestionDisclosureState {
+pub struct QuestionDisclosureState {
     pub open: bool,
     pub mounted: bool,
     pub initial_open: bool,
 }
 
 /// Interactive callbacks exposed by `QuestionPromptCard` back to `ComposerView`.
-pub(crate) struct QuestionCardHandlers {
+pub struct QuestionCardHandlers {
     pub on_pick_choice: ChoicePickFn,
     pub on_set_step: StepSelectFn,
     pub on_set_collapsed: CollapsedToggleFn,
@@ -1372,7 +1356,7 @@ fn render_subagent_pill(
 }
 
 /// Renders an individual permission approval card (supports stacking multiple pending requests).
-pub(crate) fn render_permission_card(
+pub fn render_permission_card(
     prompt: &PermissionPrompt,
     submitting: bool,
     on_respond: PermissionRespondFn,
@@ -1678,7 +1662,7 @@ pub(crate) fn render_permission_card(
 
 /// Renders an interactive `QuestionPrompt` single-step wizard card with spring collapse,
 /// 180-degree rotating chevron, shortcuts, Markdown prompt rendering, and inline validation.
-pub(crate) fn render_question_card(
+pub fn render_question_card(
     prompt: &QuestionPrompt,
     pending_count: usize,
     draft: &QuestionDraftState,
@@ -2729,7 +2713,7 @@ fn render_inline_other_box(
 }
 
 /// Renders an external URL elicitation approval card (supports stacking multiple pending requests).
-pub(crate) fn render_url_card(
+pub fn render_url_card(
     prompt: &UrlPrompt,
     submitting: bool,
     on_respond: UrlRespondFn,
@@ -2934,7 +2918,7 @@ pub(crate) fn render_url_card(
 /// Renders a compact collapsible `PlanBar` directly above the floating composer card.
 /// Smoothly reveals and collapses the step list, unmounting it once collapsed.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn render_plan_bar(
+pub fn render_plan_bar(
     steps: &[PlanStep],
     active: bool,
     open: bool,
@@ -3102,26 +3086,19 @@ pub(crate) fn render_plan_bar(
     Some(bar.into_any_element())
 }
 
-/// Pending workspace script trust confirmation paired with the deferred prompt submission.
-#[derive(Clone)]
-pub(crate) struct PendingTrustApproval {
-    pub workspace: WorkspaceConfig,
-    pub chat_id: ChatId,
-    pub workspace_id: WorkspaceId,
-    pub provider: ProviderConfig,
-    pub text: String,
-    pub attachments: Vec<BlobRef>,
-    pub references: Vec<FileReference>,
-    pub steer: bool,
-    pub optimistic_entry: Option<(WeakEntity<ChatView>, TranscriptItemId)>,
-    pub bundle_hash: String,
+/// Display data required to render the `WorkspaceTrust` repository-script approval modal.
+#[derive(Clone, Copy)]
+pub struct WorkspaceTrustModalData<'a> {
+    pub workspace_name: &'a str,
+    pub provider_name: &'a str,
+    pub bundle_hash: &'a str,
     pub previously_approved: bool,
-    pub files: Vec<InspectedRepoScriptFile>,
+    pub files: &'a [InspectedRepoScriptFile],
 }
 
 /// Renders the `WorkspaceTrust` modal dialog when a workspace contains unapproved repo scripts.
-pub(crate) fn render_workspace_trust_modal(
-    pending: &PendingTrustApproval,
+pub fn render_workspace_trust_modal(
+    pending: WorkspaceTrustModalData<'_>,
     selected_file_index: usize,
     open: bool,
     handlers: TrustModalHandlers,
@@ -3133,14 +3110,14 @@ pub(crate) fn render_workspace_trust_modal(
         tr!(
             cx,
             "prompt.trust_changed_subtitle",
-            workspace = pending.workspace.name.as_str()
+            workspace = pending.workspace_name
         )
     } else {
         tr!(
             cx,
             "prompt.trust_subtitle",
-            workspace = pending.workspace.name.as_str(),
-            provider = pending.provider.name.as_str()
+            workspace = pending.workspace_name,
+            provider = pending.provider_name
         )
     };
 
@@ -3378,8 +3355,8 @@ pub(crate) fn render_workspace_trust_modal(
     }
 
     if !pending.bundle_hash.is_empty() {
-        let short_bundle = short_digest(&pending.bundle_hash);
-        let full_bundle = pending.bundle_hash.clone();
+        let short_bundle = short_digest(pending.bundle_hash);
+        let full_bundle = pending.bundle_hash.to_string();
 
         body = body.child(
             div()
@@ -3488,7 +3465,7 @@ fn format_byte_size(bytes: u64) -> String {
 
 /// Estimates additional height needed above the composer card for active prompt cards and `PlanBar`.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn estimate_prompt_stack_height(
+pub fn estimate_prompt_stack_height(
     pending_permissions: &[PermissionPrompt],
     pending_questions: &[QuestionPrompt],
     question_collapsed: bool,
@@ -3570,7 +3547,7 @@ fn card_surface(theme: &Theme) -> Hsla {
     theme.elevated_surface()
 }
 
-pub(crate) fn is_safe_http_url(url: &str) -> bool {
+pub fn is_safe_http_url(url: &str) -> bool {
     let trimmed = url.trim();
 
     trimmed.starts_with("https://") || trimmed.starts_with("http://")

@@ -11,7 +11,6 @@ mod content_view;
 mod feed_view;
 mod onboarding_dialog;
 mod project_history_dialog;
-mod prompt_cards;
 mod quick_search_dialog;
 mod resume_session_dialog;
 mod settings_about;

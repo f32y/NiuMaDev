@@ -72,7 +72,6 @@ use tracing::warn;
 use super::background_task_sheet::{BackgroundTaskSheet, BackgroundTaskSheetEvent};
 use super::client_commands::ClientSlashCommand;
 use super::composer_view::{ComposerEvent, ComposerSessionState, ComposerView};
-use super::prompt_cards::{PendingTrustApproval, TrustModalHandlers, render_workspace_trust_modal};
 use super::status_bar::StatusBar;
 use super::subagent_sheet::{SubagentSheet, SubagentSheetEvent, SubagentSheetInit};
 use super::terminal_panes::{
@@ -85,6 +84,7 @@ use crate::app_store::{
     TerminalSummary, display_chat_title,
 };
 use crate::runtime_bridge::{AttachedChat, DEFAULT_HISTORY_TAIL_SIZE, HISTORY_PAGE_SIZE, now_ms};
+use nmd_chat_ui::{TrustModalHandlers, WorkspaceTrustModalData, render_workspace_trust_modal};
 
 const STATUS_BAR_SLOT_HEIGHT: f32 = 34.0;
 const BUSY_GIT_BRANCH_POLL_INTERVAL: Duration = Duration::from_secs(6);
@@ -122,6 +122,23 @@ struct PendingTrustCheck {
     optimistic_entry: Option<(WeakEntity<ChatView>, TranscriptItemId)>,
     followups: Vec<PendingAuthRetryPrompt>,
     _task: Task<()>,
+}
+
+/// Pending workspace script trust confirmation paired with the deferred prompt submission.
+#[derive(Clone)]
+struct PendingTrustApproval {
+    pub workspace: nmd_protocol::workspace::WorkspaceConfig,
+    pub chat_id: ChatId,
+    pub workspace_id: WorkspaceId,
+    pub provider: nmd_protocol::provider::ProviderConfig,
+    pub text: String,
+    pub attachments: Vec<BlobRef>,
+    pub references: Vec<FileReference>,
+    pub steer: bool,
+    pub optimistic_entry: Option<(WeakEntity<ChatView>, TranscriptItemId)>,
+    pub bundle_hash: String,
+    pub previously_approved: bool,
+    pub files: Vec<nmd_protocol::trust::InspectedRepoScriptFile>,
 }
 
 pub(crate) struct WorkspaceView {
@@ -6734,7 +6751,13 @@ impl Render for WorkspaceView {
             let entity_cancel = cx.entity().clone();
 
             root = root.child(render_workspace_trust_modal(
-                pending,
+                WorkspaceTrustModalData {
+                    workspace_name: pending.workspace.name.as_str(),
+                    provider_name: pending.provider.name.as_str(),
+                    bundle_hash: pending.bundle_hash.as_str(),
+                    previously_approved: pending.previously_approved,
+                    files: &pending.files,
+                },
                 self.trust_selected_file_index,
                 open,
                 TrustModalHandlers {

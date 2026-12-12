@@ -32,13 +32,13 @@ use nmd_ui::{
 use tokio::sync::broadcast;
 use tokio::sync::broadcast::error::RecvError;
 
-use super::prompt_cards::{
+use crate::runtime_bridge::{
+    DEFAULT_HISTORY_TAIL_SIZE, HISTORY_PAGE_SIZE, OpenedSubagent, RuntimeBridge,
+};
+use nmd_chat_ui::{
     OTHER_OPTION_SENTINEL, PromptSubagentContext, QuestionCardHandlers, QuestionDisclosureState,
     QuestionDraftState, QuestionInputCallbackEvent, is_safe_http_url, render_permission_card,
     render_question_card, render_url_card,
-};
-use crate::runtime_bridge::{
-    DEFAULT_HISTORY_TAIL_SIZE, HISTORY_PAGE_SIZE, OpenedSubagent, RuntimeBridge,
 };
 
 const MAX_SWITCHER_DEPTH: usize = 8;

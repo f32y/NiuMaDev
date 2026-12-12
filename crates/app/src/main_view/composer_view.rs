@@ -62,16 +62,16 @@ use super::completion_popup::{
     detect_completion_trigger, filter_merged_slash_commands, filter_skill_commands,
     format_mention_replacement, format_skill_replacement, render_completion_popup,
 };
-use super::prompt_cards::{
+use crate::app_store::{AppStore, ComposerPrefsSlice};
+use crate::runtime_bridge::{RuntimeBridge, now_ms};
+use crate::shortcuts::send_shortcut_label;
+use nmd_chat_ui::{
     AuthRequiredCardHandlers, OTHER_OPTION_SENTINEL, PromptSubagentContext, QuestionCardHandlers,
     QuestionDisclosureState, QuestionDraftState, QuestionInputCallbackEvent,
     effective_choice_options, estimate_auth_required_card_height, estimate_prompt_stack_height,
     is_safe_http_url, render_auth_required_card, render_permission_card, render_plan_bar,
     render_question_card, render_url_card, resolve_auth_required_guidance,
 };
-use crate::app_store::{AppStore, ComposerPrefsSlice};
-use crate::runtime_bridge::{RuntimeBridge, now_ms};
-use crate::shortcuts::send_shortcut_label;
 
 #[derive(Clone, Debug)]
 pub enum ComposerEvent {

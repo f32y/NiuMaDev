@@ -93,7 +93,6 @@ use crate::main_view::composer_view::{
     ComposerEvent, ComposerSessionState, compute_composer_height, filter_model_options,
     is_queued_item_expandable,
 };
-use crate::main_view::prompt_cards::resolve_auth_required_guidance;
 use crate::main_view::settings_dialog::SettingsSection;
 use crate::menus::build_app_menus;
 use crate::runtime_bridge::{RuntimeBridge, now_ms};
@@ -110,6 +109,7 @@ use crate::window::{
 };
 #[cfg(target_os = "windows")]
 use crate::window::{TITLEBAR_HEIGHT, WINDOWS_CAPTION_BUTTON_WIDTH};
+use nmd_chat_ui::resolve_auth_required_guidance;
 
 fn init_test_app(cx: &mut TestAppContext) {
     cx.background_executor.allow_parking();

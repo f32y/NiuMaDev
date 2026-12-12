@@ -50,6 +50,17 @@ pub use crate::plan_card::{
     PLAN_STEP_ICON_SIZE_PX, PLAN_STEP_LINE_HEIGHT_PX, PLAN_STEP_LIST_GAP_PX, PLAN_STEP_ROW_GAP_PX,
     render_plan_dots_indicator, render_plan_step_row,
 };
+pub use crate::prompt_cards::{
+    AuthRequiredCardHandlers, AuthRequiredGuidance, ChoicePickFn, CollapsedToggleFn, CopyCodeFn,
+    CopyCommandFn, OTHER_OPTION_SENTINEL, PermissionRespondFn, PlanHeightChangeFn, PlanToggleFn,
+    PromptSubagentContext, QuestionCardHandlers, QuestionDisclosureState, QuestionDraftState,
+    QuestionFieldValidation, QuestionInputCallbackEvent, StepSelectFn, SubagentOpenFn,
+    TrustApproveFn, TrustModalHandlers, TrustSelectFileFn, UrlRespondFn, WindowActionFn,
+    WorkspaceTrustModalData, effective_choice_options, estimate_auth_required_card_height,
+    estimate_prompt_stack_height, is_safe_http_url, render_auth_required_card,
+    render_permission_card, render_plan_bar, render_question_card, render_url_card,
+    render_workspace_trust_modal, resolve_auth_required_guidance,
+};
 pub use crate::provider_assets::{APP_ICON_ASSET_PATH, ProviderAssets, ProviderIcon, ProviderLogo};
 pub use crate::selection::format_quote_block;
 pub use crate::subagent_card::{
@@ -76,6 +87,7 @@ mod markdown_export;
 mod mermaid;
 mod minimap;
 mod plan_card;
+mod prompt_cards;
 mod provider_assets;
 mod selection;
 mod selection_menu;
