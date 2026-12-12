@@ -5,12 +5,12 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, ClickEvent, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 use nmd_i18n::tr;
 use nmd_protocol::chat::{PlanStep, PlanStepStatus};
 use nmd_ui::{
-    ActiveTheme, CollapsibleReveal, DotPulseSpinner, Icon, IconName, ProgressRing,
+    ActiveTheme, Badge, CollapsibleReveal, DotPulseSpinner, Icon, IconName, ProgressRing, UiTone,
     render_rotating_chevron,
 };
 
@@ -27,6 +27,15 @@ pub const PLAN_STEP_ICON_SIZE_PX: f32 = 14.0;
 pub const PLAN_STEP_FONT_SIZE_PX: f32 = 13.5;
 pub const PLAN_STEP_LINE_HEIGHT_PX: f32 = 20.0;
 const PLAN_CHIP_RING_SIZE_PX: f32 = 12.0;
+const PLAN_BAR_HEADER_HEIGHT_PX: f32 = 40.0;
+const PLAN_BAR_MARGIN_BOTTOM_PX: f32 = 6.0;
+pub(crate) const PLAN_BAR_COLLAPSED_CHROME_HEIGHT_PX: f32 =
+    PLAN_BAR_HEADER_HEIGHT_PX + 2.0 + PLAN_BAR_MARGIN_BOTTOM_PX;
+const PLAN_BAR_STEPS_MAX_HEIGHT_PX: f32 = 220.0;
+
+pub type PlanToggleFn = Rc<dyn Fn(&mut Window, &mut App)>;
+
+pub type PlanHeightChangeFn = Rc<dyn Fn(Pixels, &mut Window, &mut App)>;
 
 /// Renders a crisp 2x2 four-dot clockwise progress indicator (`::`) synchronized via
 /// `nmd_ui::AnimationClock`. Stays static under `reduce_motion` or when `!active`.
@@ -335,4 +344,175 @@ pub(crate) fn render_plan_chip_reveal(
                 .initial_open(initial_open),
         )
         .into_any_element()
+}
+
+/// Renders a compact collapsible `PlanBar` directly above the floating composer card.
+/// Smoothly reveals and collapses the step list, unmounting it once collapsed.
+#[allow(clippy::too_many_arguments)]
+pub fn render_plan_bar(
+    steps: &[PlanStep],
+    active: bool,
+    open: bool,
+    mounted: bool,
+    initial_open: bool,
+    on_toggle: PlanToggleFn,
+    on_height_change: PlanHeightChangeFn,
+    cx: &App,
+) -> Option<AnyElement> {
+    if steps.is_empty() {
+        return None;
+    }
+
+    let theme = cx.theme();
+    let total = steps.len();
+
+    let completed = steps
+        .iter()
+        .filter(|step| step.status == PlanStepStatus::Completed)
+        .count();
+
+    let active_step = steps
+        .iter()
+        .find(|step| step.status == PlanStepStatus::InProgress);
+
+    let surface = theme.elevated_surface();
+    let hover_bg = theme.bg_control;
+
+    let leading_indicator: AnyElement = if active_step.is_some() {
+        render_plan_dots_indicator("composer-plan-header-dots", active, theme.fg_secondary)
+    } else if completed == total && total > 0 {
+        Icon::new(IconName::CircleCheck)
+            .size(px(PLAN_STEP_ICON_SIZE_PX))
+            .color(theme.fg_muted)
+            .into_any_element()
+    } else {
+        Icon::new(IconName::Layers)
+            .size(px(PLAN_STEP_ICON_SIZE_PX))
+            .color(theme.fg_muted)
+            .into_any_element()
+    };
+
+    let mut header_content = div()
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .flex_1()
+        .min_w_0()
+        .child(
+            div()
+                .flex_shrink_0()
+                .text_size(px(PLAN_STEP_FONT_SIZE_PX))
+                .line_height(px(PLAN_STEP_LINE_HEIGHT_PX))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.fg_primary)
+                .child(tr!(cx, "prompt.plan_title")),
+        )
+        .child(Badge::new(format!("{completed}/{total}")).tone(UiTone::Neutral));
+
+    if !open && let Some(step) = active_step {
+        header_content = header_content.child(
+            div()
+                .min_w_0()
+                .flex_1()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_size(px(PLAN_STEP_FONT_SIZE_PX))
+                .line_height(px(PLAN_STEP_LINE_HEIGHT_PX))
+                .text_color(theme.fg_muted)
+                .child(step.content.clone()),
+        );
+    }
+
+    let header_left = div()
+        .flex()
+        .items_center()
+        .gap(px(PLAN_STEP_ROW_GAP_PX))
+        .flex_1()
+        .min_w_0()
+        .child(div().flex_shrink_0().child(leading_indicator))
+        .child(header_content);
+
+    let mut header = div()
+        .id("composer-plan-toggle")
+        .debug_selector(|| "composer-plan-toggle".to_string())
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
+        .h(px(PLAN_BAR_HEADER_HEIGHT_PX))
+        .px(px(PLAN_CARD_PADDING_X_PX))
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover_bg))
+        .on_click(move |_event: &ClickEvent, window, cx| {
+            on_toggle(window, cx);
+        })
+        .child(header_left)
+        .child(render_rotating_chevron(
+            "composer-plan-chevron",
+            open,
+            px(PLAN_STEP_ICON_SIZE_PX),
+            theme.fg_muted,
+        ));
+
+    header = if mounted {
+        header.rounded_t(px(PLAN_CARD_RADIUS_PX - 1.0))
+    } else {
+        header.rounded(px(PLAN_CARD_RADIUS_PX - 1.0))
+    };
+
+    let mut bar = div()
+        .debug_selector(|| "composer-plan-bar".to_string())
+        .flex()
+        .flex_col()
+        .w_full()
+        .mb(px(PLAN_BAR_MARGIN_BOTTOM_PX))
+        .rounded(px(PLAN_CARD_RADIUS_PX))
+        .border_1()
+        .border_color(theme.border_subtle)
+        .bg(surface)
+        .overflow_hidden()
+        .child(header);
+
+    if mounted {
+        let mut list = div()
+            .id("composer-plan-steps")
+            .debug_selector(|| "composer-plan-steps".to_string())
+            .flex()
+            .flex_col()
+            .gap(px(PLAN_STEP_LIST_GAP_PX))
+            .max_h(px(PLAN_BAR_STEPS_MAX_HEIGHT_PX))
+            .overflow_y_scroll()
+            .px(px(PLAN_CARD_PADDING_X_PX))
+            .py(px(PLAN_CARD_PADDING_Y_PX))
+            .border_t_1()
+            .border_color(theme.border_subtle);
+
+        for (idx, step) in steps.iter().enumerate() {
+            list = list.child(render_plan_step_row(
+                step,
+                SharedString::from(format!("composer-plan-step-dots-{idx}")),
+                active,
+                Some(format!("composer-plan-step:{idx}")),
+                cx,
+            ));
+        }
+
+        let height_cb = Rc::clone(&on_height_change);
+
+        bar = bar.child(
+            div()
+                .w_full()
+                .debug_selector(|| "composer-plan-reveal".to_string())
+                .child(
+                    CollapsibleReveal::new("composer-plan-reveal", open, list)
+                        .initial_open(initial_open)
+                        .on_height_change(move |height, window, cx| {
+                            height_cb(height, window, cx);
+                        }),
+                ),
+        );
+    }
+
+    Some(bar.into_any_element())
 }

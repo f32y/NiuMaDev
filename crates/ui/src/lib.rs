@@ -16,6 +16,7 @@ pub use crate::color_swatch::ColorSwatchPill;
 pub use crate::context_menu::{
     ContextMenu, ContextMenuIcon, ContextMenuItem, is_primary_modifier, primary_shortcut_label,
 };
+pub use crate::drag_preview::{DragGrip, DragPreviewPill};
 pub use crate::find_bar::FindBar;
 pub use crate::floating_scroll_pill::FloatingScrollPill;
 pub use crate::font_select::{
@@ -37,6 +38,7 @@ pub use crate::overlay_transition::{
 };
 pub use crate::pane_slot::PaneSlot;
 pub use crate::picker_list::{PickerList, PickerSectionLabel};
+pub use crate::placeholder_card::StatusPlaceholderCard;
 pub use crate::popover_menu::{MenuTrigger, PopoverMenu};
 pub use crate::progress::{ProgressBar, ProgressRing};
 pub use crate::radio::Radio;
@@ -94,6 +96,7 @@ mod choice_card;
 mod collapsible;
 mod color_swatch;
 mod context_menu;
+mod drag_preview;
 mod find_bar;
 mod floating_scroll_pill;
 mod font_select;
@@ -106,6 +109,7 @@ mod overlay_host;
 mod overlay_transition;
 mod pane_slot;
 mod picker_list;
+mod placeholder_card;
 mod popover_menu;
 mod progress;
 mod radio;

@@ -37,11 +37,11 @@ use nmd_storage::blob_store::{
     MAX_ATTACHMENTS_PER_MESSAGE, MAX_IMAGE_BLOB_BYTES, normalize_image_media_type,
 };
 use nmd_ui::{
-    ActiveTheme, AnimatedDisclosureSet, AnimatedPresence, Badge, Disableable, Icon, IconName,
-    OVERLAY_PRIORITY_SELECT, OverlayMotion, SegmentOption, SegmentedControl, Select, SelectAlign,
-    SelectOption, Spinner, SubmitShortcut, SurfaceRim, TextAreaEvent, TextAreaKey,
-    TextAreaSnapshot, TextAreaView, TextInputEvent, TextInputView, Theme, ToggleSwitch, UiTone,
-    overlay_surface_transition, tooltip_text,
+    ActiveTheme, AnimatedDisclosureSet, AnimatedPresence, Badge, Disableable, DragGrip,
+    DragPreviewPill, Icon, IconName, OVERLAY_PRIORITY_SELECT, OverlayMotion, SegmentOption,
+    SegmentedControl, Select, SelectAlign, SelectOption, Spinner, SubmitShortcut, SurfaceRim,
+    TextAreaEvent, TextAreaKey, TextAreaSnapshot, TextAreaView, TextInputEvent, TextInputView,
+    Theme, ToggleSwitch, UiTone, overlay_surface_transition, tooltip_text,
 };
 
 use super::cache_expiry::{
@@ -248,35 +248,16 @@ impl Render for DraggedQueuedPreview {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
 
-        div()
-            .flex()
-            .items_center()
-            .gap(px(6.0))
-            .max_w(px(320.0))
-            .px(px(10.0))
-            .py(px(6.0))
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(theme.accent)
-            .bg(theme.bg_popover)
-            .shadow(theme.shadow_popover.clone())
-            .child(
+        DragPreviewPill::new(self.preview.clone())
+            .strong_accent_border()
+            .max_width(px(320.0))
+            .leading(
                 div()
                     .flex_shrink_0()
                     .text_size(px(11.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.accent)
                     .child(format!("#{}", self.index + 1)),
-            )
-            .child(
-                div()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_size(px(12.0))
-                    .text_color(theme.fg_primary)
-                    .child(self.preview.clone()),
             )
     }
 }
@@ -3585,7 +3566,7 @@ impl ComposerView {
                     .justify_center()
                     .flex_shrink_0()
                     .size(px(14.0))
-                    .child(render_drag_grip(theme.fg_muted));
+                    .child(DragGrip::new(theme.fg_muted));
 
                 if is_editing {
                     grip = grip.opacity(0.3);
@@ -5653,33 +5634,6 @@ pub(crate) fn filter_model_options<'a>(
                 .all(|term| name.contains(term) || value.contains(term) || desc.contains(term))
         })
         .collect()
-}
-
-fn render_drag_grip(color: Hsla) -> AnyElement {
-    let dot = || div().size(px(2.0)).rounded_full().bg(color);
-
-    div()
-        .flex()
-        .gap(px(2.0))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(2.0))
-                .child(dot())
-                .child(dot())
-                .child(dot()),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(2.0))
-                .child(dot())
-                .child(dot())
-                .child(dot()),
-        )
-        .into_any_element()
 }
 
 #[allow(clippy::too_many_arguments)]

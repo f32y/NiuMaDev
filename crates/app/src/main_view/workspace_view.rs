@@ -59,7 +59,8 @@ use nmd_terminal_ui::{
 use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, AnimatedPresence, Badge, Button, Card, ContextMenuItem,
     Disableable, Icon, IconName, InsetCanvas, OverlayMotion, PaneSlot, PopoverMenu, ResizableSplit,
-    SplitDirection, TerminalCaretIndicator, Theme, ToastTone, UiSize, UiTone,
+    SplitDirection, StatusPlaceholderCard, TerminalCaretIndicator, Theme, ToastTone, UiSize,
+    UiTone,
 };
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 use tokio::sync::{broadcast, mpsc};
@@ -3842,9 +3843,8 @@ impl WorkspaceView {
         close_debug: Option<&'static str>,
         close_label: SharedString,
         on_close: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
-        cx: &Context<Self>,
+        _cx: &Context<Self>,
     ) -> impl IntoElement {
-        let theme = cx.theme();
         let mut resume_btn = Button::new(resume_id, resume_label)
             .primary()
             .icon(IconName::Play)
@@ -3861,90 +3861,21 @@ impl WorkspaceView {
             close_btn = close_btn.debug_selector(move || sel.to_string());
         }
 
-        div()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .size_full()
-            .p(px(28.0))
-            .child(
-                div()
-                    .debug_selector(move || card_debug.to_string())
-                    .w_full()
-                    .max_w(px(460.0))
-                    .child(
-                        Card::new().padding(24.0).child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .items_center()
-                                .gap(px(14.0))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .size(px(44.0))
-                                        .rounded_full()
-                                        .bg(theme.bg_control)
-                                        .child(
-                                            Icon::new(icon)
-                                                .size(px(20.0))
-                                                .color(theme.fg_secondary),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .items_center()
-                                        .gap(px(4.0))
-                                        .child(
-                                            div()
-                                                .text_size(px(16.0))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(theme.fg_primary)
-                                                .child(title),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(13.0))
-                                                .text_color(theme.fg_secondary)
-                                                .child(display_title),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(12.0))
-                                                .text_color(theme.fg_muted)
-                                                .child(subtitle),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(8.0))
-                                        .when_some(primary_badge, |row, label| {
-                                            row.child(Badge::new(label).tone(UiTone::Neutral))
-                                        })
-                                        .when_some(workspace, |row, ws| {
-                                            row.child(
-                                                Badge::new(ws.name.clone()).tone(UiTone::Neutral),
-                                            )
-                                        }),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(8.0))
-                                        .child(resume_btn)
-                                        .child(close_btn),
-                                ),
-                        ),
-                    ),
-            )
+        let mut card = StatusPlaceholderCard::new(icon, title)
+            .debug_selector(card_debug)
+            .display_title(display_title)
+            .subtitle(subtitle)
+            .action(resume_btn)
+            .action(close_btn);
+
+        if let Some(label) = primary_badge {
+            card = card.badge(label);
+        }
+        if let Some(ws) = workspace {
+            card = card.badge(ws.name.clone());
+        }
+
+        card
     }
 
     fn render_hibernated(
@@ -4994,53 +4925,23 @@ impl WorkspaceView {
             let term_id = term.id.clone();
             let overlays = self.overlays.clone();
 
-            return div()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap(px(12.0))
-                .size_full()
-                .p(px(28.0))
-                .child(
-                    Card::new().padding(20.0).child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .gap(px(10.0))
-                            .max_w(px(460.0))
-                            .child(
-                                Icon::new(IconName::CircleAlert)
-                                    .size(px(22.0))
-                                    .color(theme.danger),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(14.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme.fg_primary)
-                                    .child(tr!(cx, "terminal.spawn_failed")),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(12.5))
-                                    .text_color(theme.fg_muted)
-                                    .child(err.clone()),
-                            )
-                            .child(
-                                Button::new("terminal-retry-spawn", tr!(cx, "terminal.restart"))
-                                    .primary()
-                                    .icon(IconName::RotateCcw)
-                                    .on_click(move |_ev, _window, cx| {
-                                        overlays.update(cx, |overlays, cx| {
-                                            overlays.request_terminal_restart(term_id.clone(), cx);
-                                        });
-                                    }),
-                            ),
-                    ),
-                )
-                .into_any_element();
+            return StatusPlaceholderCard::new(
+                IconName::CircleAlert,
+                tr!(cx, "terminal.spawn_failed"),
+            )
+            .icon_tone(UiTone::Danger)
+            .subtitle(err.clone())
+            .action(
+                Button::new("terminal-retry-spawn", tr!(cx, "terminal.restart"))
+                    .primary()
+                    .icon(IconName::RotateCcw)
+                    .on_click(move |_ev, _window, cx| {
+                        overlays.update(cx, |overlays, cx| {
+                            overlays.request_terminal_restart(term_id.clone(), cx);
+                        });
+                    }),
+            )
+            .into_any_element();
         }
 
         div()

@@ -26,9 +26,9 @@ use nmd_terminal::find_terminal_profile;
 use nmd_terminal_ui::terminal_profile_icon;
 use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, AnimatedPresence, Badge, CollapsibleReveal, ContextMenu,
-    ContextMenuItem, Icon, IconButton, IconName, MenuTrigger, OverlayMotion, Scrollbar,
-    TerminalCaretIndicator, TextInputEvent, TextInputView, Theme, UiSize, UiTone, blend_hsla,
-    hex_hsla, render_rotating_chevron, tooltip_text,
+    ContextMenuItem, DragPreviewPill, Icon, IconButton, IconName, MenuTrigger, OverlayMotion,
+    Scrollbar, TerminalCaretIndicator, TextInputEvent, TextInputView, Theme, UiSize, UiTone,
+    blend_hsla, hex_hsla, render_rotating_chevron, tooltip_text,
 };
 
 use super::ShellOverlayState;
@@ -97,36 +97,15 @@ impl Render for DraggedSidebarPillPreview {
                 .into_any_element(),
         };
 
-        let mut pill = div()
-            .flex()
-            .items_center()
-            .gap(px(6.0))
-            .px(px(10.0))
-            .py(px(5.0))
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(theme.accent_border)
-            .bg(theme.bg_popover)
-            .shadow(theme.shadow_popover.clone())
-            .child(leading_icon)
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(px(12.5))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.fg_primary)
-                    .child(self.title.clone()),
-            );
+        let mut pill = DragPreviewPill::new(self.title.clone())
+            .leading(leading_icon)
+            .cursor_offset(self.cursor_offset);
 
         if let Some(max_w) = self.max_width {
-            pill = pill.max_w(max_w);
+            pill = pill.max_width(max_w);
         }
 
-        div()
-            .pl(self.cursor_offset.x + px(12.0))
-            .pt(self.cursor_offset.y + px(8.0))
-            .child(pill)
+        pill
     }
 }
 
