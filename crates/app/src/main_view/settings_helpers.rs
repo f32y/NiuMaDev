@@ -2,20 +2,28 @@
 //! boolean preference rows, file/directory pickers, provider model warm-up, and inline footers.
 
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, AppContext, AsyncApp, ClickEvent, Context, Entity, FileDialogFilter,
     Focusable, Hsla, InteractiveElement, IntoElement, ParentElement, PathPromptOptions, Pixels,
     SharedString, Styled, Subscription, WeakEntity, Window, div, px,
 };
-use nmd_chat_ui::{ProviderIcon, ProviderLogo};
+use nmd_chat_ui::{
+    OTHER_OPTION_SENTINEL, PromptSubagentContext, ProviderIcon, ProviderLogo, QuestionCardHandlers,
+    QuestionDisclosureState, QuestionDraftState, render_permission_card, render_question_card,
+    render_url_card,
+};
 use nmd_i18n::{UiLocale, translate_in_app};
+use nmd_protocol::chat::{
+    PermissionDecision, PermissionPrompt, QuestionPrompt, UrlDecision, UrlPrompt,
+};
 use nmd_protocol::id::ProviderId;
 use nmd_protocol::provider::{ProviderKind, ProviderStatusState};
 use nmd_protocol::terminal::TerminalPreferencesPatch;
 use nmd_ui::{
-    Button, Disableable, Icon, IconName, ModalDialog, SegmentOption, SegmentedControl, SettingRow,
-    TextInputView, Theme, ToastTone, ToggleSwitch, UiSize,
+    AnimatedDisclosureSet, Button, Disableable, Icon, IconName, ModalDialog, SegmentOption,
+    SegmentedControl, SettingRow, TextInputView, Theme, ToastTone, ToggleSwitch, UiSize,
 };
 
 use super::ShellOverlayState;
@@ -61,6 +69,23 @@ pub(super) trait OverlayToastExt {
     ) {
         self.toast(ToastTone::Error, title, detail, cx);
     }
+
+    fn toast_async(
+        &self,
+        tone: ToastTone,
+        title: impl Into<SharedString>,
+        detail: Option<SharedString>,
+        cx: &mut AsyncApp,
+    );
+
+    fn toast_err_async(
+        &self,
+        title: impl Into<SharedString>,
+        detail: Option<SharedString>,
+        cx: &mut AsyncApp,
+    ) {
+        self.toast_async(ToastTone::Error, title, detail, cx);
+    }
 }
 
 impl OverlayToastExt for Entity<ShellOverlayState> {
@@ -74,6 +99,50 @@ impl OverlayToastExt for Entity<ShellOverlayState> {
         let title = title.into();
 
         self.update(cx, |overlays, cx| {
+            overlays.push_toast(tone, title, detail, cx);
+        });
+    }
+
+    fn toast_async(
+        &self,
+        tone: ToastTone,
+        title: impl Into<SharedString>,
+        detail: Option<SharedString>,
+        cx: &mut AsyncApp,
+    ) {
+        let title = title.into();
+
+        self.update(cx, |overlays, cx| {
+            overlays.push_toast(tone, title, detail, cx);
+        });
+    }
+}
+
+impl OverlayToastExt for WeakEntity<ShellOverlayState> {
+    fn toast(
+        &self,
+        tone: ToastTone,
+        title: impl Into<SharedString>,
+        detail: Option<SharedString>,
+        cx: &mut App,
+    ) {
+        let title = title.into();
+
+        let _ = self.update(cx, |overlays, cx| {
+            overlays.push_toast(tone, title, detail, cx);
+        });
+    }
+
+    fn toast_async(
+        &self,
+        tone: ToastTone,
+        title: impl Into<SharedString>,
+        detail: Option<SharedString>,
+        cx: &mut AsyncApp,
+    ) {
+        let title = title.into();
+
+        let _ = self.update(cx, |overlays, cx| {
             overlays.push_toast(tone, title, detail, cx);
         });
     }
@@ -433,4 +502,173 @@ pub(super) fn picker_modal_dialog(
     }
 
     dialog
+}
+
+/// View host interface shared between `ComposerView` and `SubagentSheet` for rendering
+/// interactive permission, question, and URL elicitation prompt cards.
+pub(super) trait PromptCardHost: Sized + 'static {
+    fn question_draft(&self) -> Option<&QuestionDraftState>;
+    fn question_disclosure(&self) -> &AnimatedDisclosureSet;
+    fn is_permission_submitting(&self, request_id: &str) -> bool;
+    fn is_url_submitting(&self, request_id: &str) -> bool;
+    fn submit_permission(
+        &mut self,
+        request_id: String,
+        decision: PermissionDecision,
+        cx: &mut Context<Self>,
+    );
+    fn submit_url(&mut self, request_id: String, decision: UrlDecision, cx: &mut Context<Self>);
+    fn pick_question_choice(
+        &mut self,
+        field_id: &str,
+        option_id: String,
+        option_index: usize,
+        cx: &mut Context<Self>,
+    );
+    fn set_question_step(&mut self, next_step: usize, cx: &mut Context<Self>);
+    fn set_question_collapsed(&mut self, collapsed: bool, cx: &mut Context<Self>);
+    fn confirm_question_step(&mut self, cx: &mut Context<Self>);
+    fn cancel_question_prompt(&mut self, cx: &mut Context<Self>);
+    fn copy_question_code(&mut self, code: SharedString, cx: &mut Context<Self>);
+    fn on_question_height_change(&mut self, _height: Pixels, _cx: &mut Context<Self>) {}
+}
+
+/// Builds the ordered stack of permission, question, and URL elicitation cards for a
+/// `PromptCardHost` view.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn build_prompt_cards<'a, V: PromptCardHost>(
+    host: &V,
+    permissions: impl IntoIterator<Item = &'a PermissionPrompt>,
+    active_question: Option<&QuestionPrompt>,
+    total_questions: usize,
+    urls: impl IntoIterator<Item = &'a UrlPrompt>,
+    disclosure_key: &'static str,
+    subagent_ctx: &PromptSubagentContext,
+    track_height: bool,
+    cx: &Context<V>,
+) -> Vec<AnyElement> {
+    let mut cards = Vec::new();
+    let entity = cx.entity().clone();
+
+    for prompt in permissions {
+        let entity = entity.clone();
+        let submitting = host.is_permission_submitting(&prompt.permission_request_id);
+
+        cards.push(render_permission_card(
+            prompt,
+            submitting,
+            Rc::new(move |request_id, decision, _window, cx| {
+                entity.update(cx, |this, cx| {
+                    this.submit_permission(request_id, decision, cx);
+                });
+            }),
+            subagent_ctx,
+            cx,
+        ));
+    }
+
+    if let Some(prompt) = active_question
+        && let Some(draft) = host.question_draft()
+    {
+        let key = SharedString::from(disclosure_key);
+        let disclosure_set = host.question_disclosure();
+        let disclosure = QuestionDisclosureState {
+            open: disclosure_set.is_open(&key),
+            mounted: disclosure_set.is_mounted(&key),
+            initial_open: disclosure_set.initial_open(&key),
+        };
+
+        let on_height_change: Rc<dyn Fn(Pixels, &mut Window, &mut App)> = if track_height {
+            let weak = cx.weak_entity();
+            Rc::new(move |height, _window, cx| {
+                let weak = weak.clone();
+                cx.defer(move |cx| {
+                    let _ = weak.update(cx, |this, cx| {
+                        this.on_question_height_change(height, cx);
+                    });
+                });
+            })
+        } else {
+            Rc::new(|_height, _window, _cx| {})
+        };
+
+        let handlers = QuestionCardHandlers {
+            on_pick_choice: {
+                let entity = entity.clone();
+                Rc::new(move |field_id, option_id, option_index, window, cx| {
+                    let is_other = option_id == OTHER_OPTION_SENTINEL;
+                    entity.update(cx, |this, cx| {
+                        this.pick_question_choice(&field_id, option_id, option_index, cx);
+                        if is_other
+                            && let Some(handle) = this
+                                .question_draft()
+                                .and_then(|draft| draft.other_input_focus_handle(&field_id, cx))
+                        {
+                            window.focus(&handle, cx);
+                        }
+                    });
+                })
+            },
+            on_set_step: {
+                let entity = entity.clone();
+                Rc::new(move |next_step, _window, cx| {
+                    entity.update(cx, |this, cx| this.set_question_step(next_step, cx));
+                })
+            },
+            on_set_collapsed: {
+                let entity = entity.clone();
+                Rc::new(move |collapsed, _window, cx| {
+                    entity.update(cx, |this, cx| this.set_question_collapsed(collapsed, cx));
+                })
+            },
+            on_height_change,
+            on_confirm_step: {
+                let entity = entity.clone();
+                Rc::new(move |_window, cx| {
+                    entity.update(cx, |this, cx| this.confirm_question_step(cx));
+                })
+            },
+            on_cancel: {
+                let entity = entity.clone();
+                Rc::new(move |_window, cx| {
+                    entity.update(cx, |this, cx| this.cancel_question_prompt(cx));
+                })
+            },
+            on_copy_code: {
+                let entity = entity.clone();
+                Rc::new(move |code, _window, cx| {
+                    entity.update(cx, |this, cx| this.copy_question_code(code, cx));
+                })
+            },
+        };
+
+        cards.push(render_question_card(
+            prompt,
+            total_questions,
+            draft,
+            disclosure,
+            handlers,
+            subagent_ctx,
+            cx,
+        ));
+    }
+
+    for prompt in urls {
+        let entity = entity.clone();
+        let submitting = host.is_url_submitting(&prompt.elicitation_request_id);
+
+        cards.push(render_url_card(
+            prompt,
+            submitting,
+            Rc::new(move |request_id, decision, _window, cx| {
+                entity.update(cx, |this, cx| {
+                    this.submit_url(request_id, decision, cx);
+                });
+            }),
+            subagent_ctx,
+            cx,
+        ));
+    }
+
+    cards
 }

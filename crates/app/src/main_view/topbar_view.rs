@@ -3,7 +3,6 @@
 
 use std::cell::Cell;
 use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
 use std::{env, fs};
 
 use anyhow::{Context as _, Result};
@@ -25,10 +24,12 @@ use nmd_ui::{
     UiTone, tooltip_text,
 };
 
+use super::settings_helpers::OverlayToastExt;
 use super::{SIDEBAR_SPRING, ShellOverlayState};
 use crate::app_store::{
     ActiveSurface, AppStore, TerminalRuntimeState, TopbarSlice, display_chat_title,
 };
+use crate::runtime_bridge::now_ms;
 use crate::shortcuts::{
     ACTION_NAV_BACK, ACTION_NAV_FORWARD, ACTION_NAV_QUICK_SEARCH, ACTION_NAV_TOGGLE_SIDEBAR,
     ACTION_TERMINAL_TOGGLE_DRAWER, shortcut_display_label,
@@ -273,14 +274,8 @@ impl TopbarView {
             if let Err(err) = self.store.update(cx, |store, cx| {
                 store.rename_terminal(&terminal_id, custom, cx)
             }) {
-                self.overlays.update(cx, |overlays, cx| {
-                    overlays.push_toast(
-                        ToastTone::Error,
-                        "Rename failed",
-                        Some(err.to_string().into()),
-                        cx,
-                    );
-                });
+                self.overlays
+                    .toast_err("Rename failed", Some(err.to_string().into()), cx);
             }
 
             cx.notify();
@@ -305,19 +300,12 @@ impl TopbarView {
         let trimmed = value.trim();
         let custom = (!trimmed.is_empty()).then_some(trimmed);
 
-        let result = self
+        if let Err(err) = self
             .store
-            .update(cx, |store, cx| store.rename_chat(&chat_id, custom, cx));
-
-        if let Err(err) = result {
-            self.overlays.update(cx, |overlays, cx| {
-                overlays.push_toast(
-                    ToastTone::Error,
-                    "Rename failed",
-                    Some(err.to_string().into()),
-                    cx,
-                );
-            });
+            .update(cx, |store, cx| store.rename_chat(&chat_id, custom, cx))
+        {
+            self.overlays
+                .toast_err("Rename failed", Some(err.to_string().into()), cx);
         }
 
         cx.notify();
@@ -386,25 +374,13 @@ impl TopbarView {
         match self.build_chat_markdown_export(chat_id, cx) {
             Ok((markdown, _, _)) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(markdown));
-
-                self.overlays.update(cx, |overlays, cx| {
-                    overlays.push_toast(
-                        ToastTone::Success,
-                        tr!(cx, "chat.copied_markdown_toast"),
-                        None,
-                        cx,
-                    );
-                });
+                let title = tr!(cx, "chat.copied_markdown_toast");
+                self.overlays.toast_ok(title, None, cx);
             }
             Err(err) => {
-                self.overlays.update(cx, |overlays, cx| {
-                    overlays.push_toast(
-                        ToastTone::Error,
-                        tr!(cx, "chat.export_failed"),
-                        Some(SharedString::from(err.to_string())),
-                        cx,
-                    );
-                });
+                let title = tr!(cx, "chat.export_failed");
+                self.overlays
+                    .toast_err(title, Some(SharedString::from(err.to_string())), cx);
             }
         }
     }
@@ -414,15 +390,9 @@ impl TopbarView {
             match self.build_chat_markdown_export(chat_id, cx) {
                 Ok(bundle) => bundle,
                 Err(err) => {
-                    self.overlays.update(cx, |overlays, cx| {
-                        overlays.push_toast(
-                            ToastTone::Error,
-                            tr!(cx, "chat.export_failed"),
-                            Some(SharedString::from(err.to_string())),
-                            cx,
-                        );
-                    });
-
+                    let title = tr!(cx, "chat.export_failed");
+                    self.overlays
+                        .toast_err(title, Some(SharedString::from(err.to_string())), cx);
                     return;
                 }
             };
@@ -1383,12 +1353,6 @@ fn resolve_export_directory(workspace_root: Option<&str>, cwd: Option<&str>) -> 
     }
 
     env::temp_dir()
-}
-
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |duration| duration.as_millis() as u64)
 }
 
 fn tooltip_for_action(

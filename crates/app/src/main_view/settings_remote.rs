@@ -1,7 +1,7 @@
 //! Settings › Remote Access panel: host config, LAN/Bonjour, Cloudflare Relay, vector QR pairing,
 //! and paired mobile devices management.
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -25,6 +25,7 @@ use qrcode::{Color, QrCode};
 use super::ShellOverlayState;
 use super::settings_helpers::OverlayToastExt;
 use crate::app_store::AppStore;
+use crate::runtime_bridge::now_ms;
 
 const QR_QUIET_ZONE_MODULES: usize = 4;
 
@@ -982,11 +983,4 @@ fn platform_display(platform: RemoteDevicePlatform) -> &'static str {
         RemoteDevicePlatform::Web => "Web",
         RemoteDevicePlatform::Other => "Device",
     }
-}
-
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
 }

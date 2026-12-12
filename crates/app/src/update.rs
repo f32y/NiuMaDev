@@ -282,6 +282,67 @@ impl UpdaterController {
         cx.notify();
     }
 
+    fn begin_op(&mut self, status: AppUpdateStatus, dismiss_reset: bool) -> u64 {
+        self.active_op_seq = self.active_op_seq.saturating_add(1);
+        self.waiting_for_idle = false;
+        self.clear_error();
+        if dismiss_reset {
+            self.dismissed_card_key = None;
+        }
+        self.state.status = status;
+        self.active_op_seq
+    }
+
+    fn clear_error(&mut self) {
+        self.error_kind = None;
+        self.show_error_in_card = false;
+        self.state.error_message = None;
+    }
+
+    fn set_generic_error(
+        &mut self,
+        message: impl Into<String>,
+        show_in_card: bool,
+        reset_dismissed: bool,
+    ) {
+        self.state.status = AppUpdateStatus::Error;
+        self.state.progress = None;
+        self.state.error_message = Some(message.into());
+        self.error_kind = Some(UpdateErrorKind::Generic);
+        self.show_error_in_card = show_in_card;
+        if reset_dismissed {
+            self.dismissed_card_key = None;
+        }
+    }
+
+    fn spawn_op<T, E, Fut, MapJoin, OnDone>(
+        &mut self,
+        op_seq: u64,
+        cx: &mut Context<Self>,
+        fut: Fut,
+        map_join_err: MapJoin,
+        on_done: OnDone,
+    ) where
+        T: Send + 'static,
+        E: Send + 'static,
+        Fut: std::future::Future<Output = Result<T, E>> + Send + 'static,
+        MapJoin: FnOnce(tokio::task::JoinError) -> E + 'static,
+        OnDone: FnOnce(&mut Self, Result<T, E>, &mut Context<Self>) + 'static,
+    {
+        let tokio_task = Tokio::spawn(cx, fut);
+        self._op_task = Some(cx.spawn(async move |this, cx| {
+            let result = match tokio_task.await {
+                Ok(res) => res,
+                Err(err) => Err(map_join_err(err)),
+            };
+            let _ = this.update(cx, |controller, cx| {
+                if controller.active_op_seq == op_seq {
+                    on_done(controller, result, cx);
+                }
+            });
+        }));
+    }
+
     /// Starts an update check (`manual = true` surfaces errors in the floating card and opens
     /// Sparkle's native dialog on macOS).
     pub fn check_for_updates(&mut self, manual: bool, cx: &mut Context<Self>) {
@@ -302,21 +363,8 @@ impl UpdaterController {
             return;
         }
 
-        self.active_op_seq = self.active_op_seq.saturating_add(1);
-
-        let op_seq = self.active_op_seq;
-
-        self.waiting_for_idle = false;
-        self.error_kind = None;
-        self.show_error_in_card = false;
-        self.state.status = AppUpdateStatus::Checking;
+        let op_seq = self.begin_op(AppUpdateStatus::Checking, manual);
         self.state.progress = None;
-        self.state.error_message = None;
-
-        if manual {
-            self.dismissed_card_key = None;
-        }
-
         cx.notify();
 
         let feed_base_url = self.config.feed_base_url.clone();
@@ -324,21 +372,14 @@ impl UpdaterController {
         let current_version = self.config.current_version.clone();
         let target_key = self.config.target_key.clone();
 
-        let tokio_task = Tokio::spawn(cx, async move {
-            check_for_update(&feed_base_url, channel, &current_version, &target_key).await
-        });
-
-        self._op_task = Some(cx.spawn(async move |this, cx| {
-            let result = match tokio_task.await {
-                Ok(res) => res,
-                Err(err) => Err(UpdaterError::Network(format!("update check failed: {err}"))),
-            };
-
-            let _ = this.update(cx, |controller, cx| {
-                if controller.active_op_seq != op_seq {
-                    return;
-                }
-
+        self.spawn_op(
+            op_seq,
+            cx,
+            async move {
+                check_for_update(&feed_base_url, channel, &current_version, &target_key).await
+            },
+            |err| UpdaterError::Network(format!("update check failed: {err}")),
+            move |controller, result, cx| {
                 controller.state.checked_at_ms = Some(now_ms());
 
                 match result {
@@ -347,9 +388,7 @@ impl UpdaterController {
                         controller.downloaded_archive = None;
                         controller.state.release = None;
                         controller.state.status = AppUpdateStatus::UpToDate;
-                        controller.state.error_message = None;
-                        controller.error_kind = None;
-                        controller.show_error_in_card = false;
+                        controller.clear_error();
                     }
                     Ok(CheckOutcome::Available(update)) => {
                         let update = *update;
@@ -369,9 +408,7 @@ impl UpdaterController {
 
                         controller.state.release = Some(update.release.clone());
                         controller.available_update = Some(update);
-                        controller.state.error_message = None;
-                        controller.error_kind = None;
-                        controller.show_error_in_card = false;
+                        controller.clear_error();
 
                         if same_downloaded {
                             controller.state.status = AppUpdateStatus::Downloaded;
@@ -382,17 +419,13 @@ impl UpdaterController {
                     }
                     Err(err) => {
                         warn!(?err, manual, "update check failed");
-
-                        controller.state.status = AppUpdateStatus::Error;
-                        controller.state.error_message = Some(err.to_string());
-                        controller.error_kind = Some(UpdateErrorKind::Generic);
-                        controller.show_error_in_card = manual;
+                        controller.set_generic_error(err.to_string(), manual, false);
                     }
                 }
 
                 cx.notify();
-            });
-        }));
+            },
+        );
     }
 
     /// Downloads and SHA-256 verifies the available update archive after checking install
@@ -421,20 +454,12 @@ impl UpdaterController {
             return;
         }
 
-        self.active_op_seq = self.active_op_seq.saturating_add(1);
-
-        let op_seq = self.active_op_seq;
+        let op_seq = self.begin_op(AppUpdateStatus::Downloading, true);
 
         let cancel = Arc::new(AtomicBool::new(false));
         let cancel_for_task = Arc::clone(&cancel);
 
         self.cancel_download = Some(cancel);
-        self.waiting_for_idle = false;
-        self.error_kind = None;
-        self.show_error_in_card = false;
-        self.dismissed_card_key = None;
-        self.state.status = AppUpdateStatus::Downloading;
-        self.state.error_message = None;
 
         self.state.progress = Some(UpdateDownloadProgress {
             percent: 0.0,
@@ -476,34 +501,25 @@ impl UpdaterController {
         let current_version = self.config.current_version.clone();
         let updates_dir = self.config.updates_dir.clone();
 
-        let tokio_task = Tokio::spawn(cx, async move {
-            download_and_verify(
-                &feed_base_url,
-                channel,
-                &current_version,
-                &update,
-                &updates_dir,
-                cancel_for_task,
-                move |progress| {
-                    let _ = progress_tx.send(progress);
-                },
-            )
-            .await
-        });
-
-        self._op_task = Some(cx.spawn(async move |this, cx| {
-            let result = match tokio_task.await {
-                Ok(res) => res,
-                Err(err) => Err(UpdaterError::Network(format!(
-                    "download task failed: {err}"
-                ))),
-            };
-
-            let _ = this.update(cx, |controller, cx| {
-                if controller.active_op_seq != op_seq {
-                    return;
-                }
-
+        self.spawn_op(
+            op_seq,
+            cx,
+            async move {
+                download_and_verify(
+                    &feed_base_url,
+                    channel,
+                    &current_version,
+                    &update,
+                    &updates_dir,
+                    cancel_for_task,
+                    move |progress| {
+                        let _ = progress_tx.send(progress);
+                    },
+                )
+                .await
+            },
+            |err| UpdaterError::Network(format!("download task failed: {err}")),
+            |controller, result, cx| {
                 controller.cancel_download = None;
                 controller._progress_task = None;
 
@@ -518,38 +534,31 @@ impl UpdaterController {
                         controller.downloaded_archive = Some(outcome.archive_path);
                         controller.state.status = AppUpdateStatus::Downloaded;
                         controller.state.progress = None;
-                        controller.state.error_message = None;
-                        controller.error_kind = None;
-                        controller.show_error_in_card = false;
+                        controller.clear_error();
                         controller.dismissed_card_key = None;
                     }
                     Err(UpdaterError::Cancelled) => {
-                        controller.state.status = if controller.available_update.is_some() {
-                            AppUpdateStatus::Available
-                        } else {
-                            AppUpdateStatus::Idle
-                        };
-
-                        controller.state.progress = None;
-                        controller.state.error_message = None;
-                        controller.error_kind = None;
-                        controller.show_error_in_card = false;
+                        controller.reset_cancelled_download_state();
                     }
                     Err(err) => {
                         warn!(?err, "update download failed");
-
-                        controller.state.status = AppUpdateStatus::Error;
-                        controller.state.progress = None;
-                        controller.state.error_message = Some(err.to_string());
-                        controller.error_kind = Some(UpdateErrorKind::Generic);
-                        controller.show_error_in_card = true;
-                        controller.dismissed_card_key = None;
+                        controller.set_generic_error(err.to_string(), true, true);
                     }
                 }
 
                 cx.notify();
-            });
-        }));
+            },
+        );
+    }
+
+    fn reset_cancelled_download_state(&mut self) {
+        self.state.status = if self.available_update.is_some() {
+            AppUpdateStatus::Available
+        } else {
+            AppUpdateStatus::Idle
+        };
+        self.state.progress = None;
+        self.clear_error();
     }
 
     pub fn cancel_download(&mut self, cx: &mut Context<Self>) {
@@ -564,18 +573,7 @@ impl UpdaterController {
         self.active_op_seq = self.active_op_seq.saturating_add(1);
         self._op_task = None;
         self._progress_task = None;
-
-        self.state.status = if self.available_update.is_some() {
-            AppUpdateStatus::Available
-        } else {
-            AppUpdateStatus::Idle
-        };
-
-        self.state.progress = None;
-        self.state.error_message = None;
-        self.error_kind = None;
-        self.show_error_in_card = false;
-
+        self.reset_cancelled_download_state();
         cx.notify();
     }
 
@@ -618,11 +616,7 @@ impl UpdaterController {
         }
 
         let Some(archive_path) = self.downloaded_archive.clone() else {
-            self.state.status = AppUpdateStatus::Error;
-            self.state.error_message = Some("Downloaded update file is missing.".to_string());
-            self.error_kind = Some(UpdateErrorKind::Generic);
-            self.show_error_in_card = true;
-
+            self.set_generic_error("Downloaded update file is missing.", true, false);
             cx.notify();
 
             return;
@@ -640,72 +634,48 @@ impl UpdaterController {
             return;
         }
 
-        self.active_op_seq = self.active_op_seq.saturating_add(1);
-
-        let op_seq = self.active_op_seq;
-
-        self.waiting_for_idle = false;
-        self.error_kind = None;
-        self.show_error_in_card = false;
-        self.dismissed_card_key = None;
-        self.state.status = AppUpdateStatus::Installing;
-        self.state.error_message = None;
-
+        let op_seq = self.begin_op(AppUpdateStatus::Installing, true);
         cx.notify();
 
         let staging_dir = self.config.updates_dir.join("staging");
         let install_hook = self.config.install_hook.clone();
         let quit_on_install = self.config.quit_on_install;
 
-        let tokio_task = Tokio::spawn(cx, async move {
-            spawn_blocking(move || {
-                if let Some(hook) = install_hook {
-                    return hook(&archive_path, &install_dir);
-                }
-
-                run_platform_install(&archive_path, &staging_dir, &install_dir)
-            })
-            .await
-            .map_err(|err| InstallError::Unpack(format!("install task panicked: {err}")))?
-        });
-
-        self._op_task = Some(cx.spawn(async move |this, cx| {
-            let result = match tokio_task.await {
-                Ok(res) => res,
-                Err(err) => Err(InstallError::Unpack(format!("install task failed: {err}"))),
-            };
-
-            let _ = this.update(cx, |controller, cx| {
-                if controller.active_op_seq != op_seq {
-                    return;
-                }
-
-                match result {
-                    Ok(()) => {
-                        info!("update applied successfully; exiting for relaunch");
-
-                        if quit_on_install {
-                            cx.quit();
-                        }
+        self.spawn_op(
+            op_seq,
+            cx,
+            async move {
+                spawn_blocking(move || {
+                    if let Some(hook) = install_hook {
+                        return hook(&archive_path, &install_dir);
                     }
-                    Err(err) => {
-                        warn!(?err, "update installation failed");
 
-                        if err.is_not_writable() {
-                            controller.set_not_writable_error(cx);
-                        } else {
-                            controller.state.status = AppUpdateStatus::Error;
-                            controller.state.error_message = Some(err.to_string());
-                            controller.error_kind = Some(UpdateErrorKind::Generic);
-                            controller.show_error_in_card = true;
-                            controller.dismissed_card_key = None;
+                    run_platform_install(&archive_path, &staging_dir, &install_dir)
+                })
+                .await
+                .map_err(|err| InstallError::Unpack(format!("install task panicked: {err}")))?
+            },
+            |err| InstallError::Unpack(format!("install task failed: {err}")),
+            move |controller, result, cx| match result {
+                Ok(()) => {
+                    info!("update applied successfully; exiting for relaunch");
 
-                            cx.notify();
-                        }
+                    if quit_on_install {
+                        cx.quit();
                     }
                 }
-            });
-        }));
+                Err(err) => {
+                    warn!(?err, "update installation failed");
+
+                    if err.is_not_writable() {
+                        controller.set_not_writable_error(cx);
+                    } else {
+                        controller.set_generic_error(err.to_string(), true, true);
+                        cx.notify();
+                    }
+                }
+            },
+        );
     }
 
     fn handle_store_changed(&mut self, store: &Entity<AppStore>, cx: &mut Context<Self>) {

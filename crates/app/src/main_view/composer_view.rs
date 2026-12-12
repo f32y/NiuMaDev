@@ -53,6 +53,7 @@ use super::clipboard_media::{
     clipboard_has_attachable_media, fallback_file_reference, inspect_external_path,
     prepare_image_bytes_for_attachment,
 };
+use super::settings_helpers::{PromptCardHost, build_prompt_cards};
 use crate::app_store::{AppStore, ComposerPrefsSlice};
 use crate::runtime_bridge::{RuntimeBridge, now_ms};
 use crate::shortcuts::send_shortcut_label;
@@ -60,13 +61,12 @@ use nmd_chat_ui::{
     AuthRequiredCardHandlers, ClientCommandCapabilities, ClientCommandDescriptions,
     ClientSlashCommand, CompletionItem, CompletionPopupState, CompletionTrigger,
     MAX_COMPLETION_ITEMS, MergedSlashCommand, OTHER_OPTION_SENTINEL, PromptSubagentContext,
-    QuestionCardHandlers, QuestionDisclosureState, QuestionDraftState, QuestionInputCallbackEvent,
-    detect_completion_trigger, effective_choice_options, estimate_auth_required_card_height,
-    estimate_prompt_stack_height, filter_merged_slash_commands, filter_skill_commands,
-    format_mention_replacement, format_skill_replacement, is_immediate_builtin_command,
-    is_safe_http_url, merge_slash_commands, parse_client_command, render_auth_required_card,
-    render_completion_popup, render_permission_card, render_plan_bar, render_question_card,
-    render_url_card, resolve_auth_required_guidance,
+    QuestionDraftState, QuestionInputCallbackEvent, detect_completion_trigger,
+    effective_choice_options, estimate_auth_required_card_height, estimate_prompt_stack_height,
+    filter_merged_slash_commands, filter_skill_commands, format_mention_replacement,
+    format_skill_replacement, is_immediate_builtin_command, is_safe_http_url, merge_slash_commands,
+    parse_client_command, render_auth_required_card, render_completion_popup, render_plan_bar,
+    resolve_auth_required_guidance,
 };
 
 #[derive(Clone, Debug)]
@@ -2885,10 +2885,7 @@ impl ComposerView {
     }
 
     fn render_prompt_cards_stack(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let mut cards = Vec::new();
-
         let entity_open_subagent = cx.entity().clone();
-
         let subagent_ctx = PromptSubagentContext {
             hide_pill: false,
             on_open_subagent: Some(Rc::new(move |subagent_id, _window, cx| {
@@ -2898,127 +2895,17 @@ impl ComposerView {
             })),
         };
 
-        for prompt in &self.session.pending_permissions {
-            let entity = cx.entity().clone();
-
-            let submitting = self
-                .submitting_permissions
-                .contains(&prompt.permission_request_id);
-
-            cards.push(render_permission_card(
-                prompt,
-                submitting,
-                Rc::new(move |request_id, decision, _window, cx| {
-                    entity.update(cx, |this, cx| {
-                        this.submit_permission_decision(request_id, decision, cx);
-                    });
-                }),
-                &subagent_ctx,
-                cx,
-            ));
-        }
-
-        if let Some(prompt) = self.session.pending_questions.first()
-            && let Some(draft) = &self.question_draft
-        {
-            let entity_pick = cx.entity().clone();
-            let entity_step = cx.entity().clone();
-            let entity_collapse = cx.entity().clone();
-            let entity_confirm = cx.entity().clone();
-            let entity_cancel = cx.entity().clone();
-            let entity_copy = cx.entity().clone();
-            let weak_height = cx.weak_entity();
-            let disclosure_key = SharedString::from(QUESTION_DISCLOSURE_KEY);
-
-            let disclosure = QuestionDisclosureState {
-                open: self.question_disclosure.is_open(&disclosure_key),
-                mounted: self.question_disclosure.is_mounted(&disclosure_key),
-                initial_open: self.question_disclosure.initial_open(&disclosure_key),
-            };
-
-            let handlers = QuestionCardHandlers {
-                on_pick_choice: Rc::new(move |field_id, option_id, option_index, window, cx| {
-                    let is_other = option_id == OTHER_OPTION_SENTINEL;
-
-                    entity_pick.update(cx, |this, cx| {
-                        this.pick_question_choice(&field_id, option_id, option_index, cx);
-
-                        if is_other
-                            && let Some(handle) = this
-                                .question_draft
-                                .as_ref()
-                                .and_then(|draft| draft.other_input_focus_handle(&field_id, cx))
-                        {
-                            window.focus(&handle, cx);
-                        }
-                    });
-                }),
-                on_set_step: Rc::new(move |next_step, _window, cx| {
-                    entity_step.update(cx, |this, cx| {
-                        this.set_question_step(next_step, cx);
-                    });
-                }),
-                on_set_collapsed: Rc::new(move |collapsed, _window, cx| {
-                    entity_collapse.update(cx, |this, cx| {
-                        this.set_question_collapsed(collapsed, cx);
-                    });
-                }),
-                on_height_change: Rc::new(move |height, _window, cx| {
-                    let weak = weak_height.clone();
-
-                    cx.defer(move |cx| {
-                        let _ = weak.update(cx, |this, cx| {
-                            this.update_question_body_height(height, cx);
-                        });
-                    });
-                }),
-                on_confirm_step: Rc::new(move |_window, cx| {
-                    entity_confirm.update(cx, |this, cx| {
-                        this.confirm_question_step(cx);
-                    });
-                }),
-                on_cancel: Rc::new(move |_window, cx| {
-                    entity_cancel.update(cx, |this, cx| {
-                        this.cancel_question_prompt(cx);
-                    });
-                }),
-                on_copy_code: Rc::new(move |code, _window, cx| {
-                    entity_copy.update(cx, |_this, cx| {
-                        cx.emit(ComposerEvent::CopySnippet(code));
-                    });
-                }),
-            };
-
-            cards.push(render_question_card(
-                prompt,
-                self.session.pending_questions.len(),
-                draft,
-                disclosure,
-                handlers,
-                &subagent_ctx,
-                cx,
-            ));
-        }
-
-        for prompt in &self.session.pending_url_elicitations {
-            let entity = cx.entity().clone();
-
-            let submitting = self
-                .submitting_urls
-                .contains(&prompt.elicitation_request_id);
-
-            cards.push(render_url_card(
-                prompt,
-                submitting,
-                Rc::new(move |request_id, decision, _window, cx| {
-                    entity.update(cx, |this, cx| {
-                        this.submit_url_decision(request_id, decision, cx);
-                    });
-                }),
-                &subagent_ctx,
-                cx,
-            ));
-        }
+        let cards = build_prompt_cards(
+            self,
+            &self.session.pending_permissions,
+            self.session.pending_questions.first(),
+            self.session.pending_questions.len(),
+            &self.session.pending_url_elicitations,
+            QUESTION_DISCLOSURE_KEY,
+            &subagent_ctx,
+            true,
+            cx,
+        );
 
         if cards.is_empty() {
             return None;
@@ -5041,6 +4928,71 @@ impl ComposerView {
         }
 
         Some(root.into_any_element())
+    }
+}
+
+impl PromptCardHost for ComposerView {
+    fn question_draft(&self) -> Option<&QuestionDraftState> {
+        self.question_draft.as_ref()
+    }
+
+    fn question_disclosure(&self) -> &AnimatedDisclosureSet {
+        &self.question_disclosure
+    }
+
+    fn is_permission_submitting(&self, request_id: &str) -> bool {
+        self.submitting_permissions.contains(request_id)
+    }
+
+    fn is_url_submitting(&self, request_id: &str) -> bool {
+        self.submitting_urls.contains(request_id)
+    }
+
+    fn submit_permission(
+        &mut self,
+        request_id: String,
+        decision: PermissionDecision,
+        cx: &mut Context<Self>,
+    ) {
+        self.submit_permission_decision(request_id, decision, cx);
+    }
+
+    fn submit_url(&mut self, request_id: String, decision: UrlDecision, cx: &mut Context<Self>) {
+        self.submit_url_decision(request_id, decision, cx);
+    }
+
+    fn pick_question_choice(
+        &mut self,
+        field_id: &str,
+        option_id: String,
+        option_index: usize,
+        cx: &mut Context<Self>,
+    ) {
+        ComposerView::pick_question_choice(self, field_id, option_id, option_index, cx);
+    }
+
+    fn set_question_step(&mut self, next_step: usize, cx: &mut Context<Self>) {
+        ComposerView::set_question_step(self, next_step, cx);
+    }
+
+    fn set_question_collapsed(&mut self, collapsed: bool, cx: &mut Context<Self>) {
+        ComposerView::set_question_collapsed(self, collapsed, cx);
+    }
+
+    fn confirm_question_step(&mut self, cx: &mut Context<Self>) {
+        ComposerView::confirm_question_step(self, cx);
+    }
+
+    fn cancel_question_prompt(&mut self, cx: &mut Context<Self>) {
+        ComposerView::cancel_question_prompt(self, cx);
+    }
+
+    fn copy_question_code(&mut self, code: SharedString, cx: &mut Context<Self>) {
+        cx.emit(ComposerEvent::CopySnippet(code));
+    }
+
+    fn on_question_height_change(&mut self, height: Pixels, cx: &mut Context<Self>) {
+        self.update_question_body_height(height, cx);
     }
 }
 

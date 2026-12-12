@@ -66,6 +66,7 @@ use tokio::sync::{broadcast, mpsc};
 use tracing::warn;
 
 use super::composer_view::{ComposerEvent, ComposerSessionState, ComposerView};
+use super::settings_helpers::OverlayToastExt;
 use super::status_bar::StatusBar;
 use super::subagent_sheet::{SubagentSheet, SubagentSheetEvent, SubagentSheetInit};
 use super::terminal_panes::{
@@ -1102,14 +1103,11 @@ impl WorkspaceView {
             .update(cx, |store, cx| store.close_chat_tab(&chat_id, cx));
 
         if let Err(err) = result {
-            self.overlays.update(cx, |overlays, cx| {
-                overlays.push_toast(
-                    ToastTone::Error,
-                    "Failed to close tab",
-                    Some(SharedString::from(err.to_string())),
-                    cx,
-                );
-            });
+            self.overlays.toast_err(
+                "Failed to close tab",
+                Some(SharedString::from(err.to_string())),
+                cx,
+            );
         }
     }
 
@@ -1432,14 +1430,11 @@ impl WorkspaceView {
                 (true, Some(task), has_unloaded_history, Some(title))
             }
             Err(err) => {
-                self.overlays.update(cx, |overlays, cx| {
-                    overlays.push_toast(
-                        ToastTone::Error,
-                        "Failed to load conversation",
-                        Some(SharedString::from(err.to_string())),
-                        cx,
-                    );
-                });
+                self.overlays.toast_err(
+                    "Failed to load conversation",
+                    Some(SharedString::from(err.to_string())),
+                    cx,
+                );
 
                 (false, None, false, None)
             }
@@ -1602,9 +1597,8 @@ impl WorkspaceView {
             ChatViewEvent::CopyText(text) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
 
-                self.overlays.update(cx, |overlays, cx| {
-                    overlays.push_toast(ToastTone::Success, tr!(cx, "chat.copied"), None, cx);
-                });
+                let msg = tr!(cx, "chat.copied");
+                self.overlays.toast_ok(msg, None, cx);
             }
             ChatViewEvent::QuoteSelection(text) => {
                 let text = text.clone();
@@ -1630,27 +1624,14 @@ impl WorkspaceView {
                         }
                     });
 
-                    overlays.update(cx, |overlays, cx| {
-                        overlays.push_toast(
-                            ToastTone::Success,
-                            tr!(cx, "chat.quoted_to_input"),
-                            None,
-                            cx,
-                        );
-                    });
+                    let msg = tr!(cx, "chat.quoted_to_input");
+                    overlays.toast_ok(msg, None, cx);
                 }
             }
             ChatViewEvent::AddFileReference(raw_path) => {
                 let Some(workspace) = self.last_slice.active_workspace.clone() else {
-                    self.overlays.update(cx, |overlays, cx| {
-                        overlays.push_toast(
-                            ToastTone::Warning,
-                            tr!(cx, "chat.reference_not_found"),
-                            None,
-                            cx,
-                        );
-                    });
-
+                    let msg = tr!(cx, "chat.reference_not_found");
+                    self.overlays.toast_warn(msg, None, cx);
                     return;
                 };
 
@@ -1661,15 +1642,10 @@ impl WorkspaceView {
 
                 bridge.resolve_workspace_file_ref(workspace, raw_path, cx, move |resolved, cx| {
                     let Some(file_ref) = resolved else {
-                        overlays.update(cx, |overlays, cx| {
-                            overlays.push_toast(
-                                ToastTone::Warning,
-                                tr!(cx, "chat.reference_not_found"),
-                                None,
-                                cx,
-                            );
+                        cx.update(|cx| {
+                            let msg = tr!(cx, "chat.reference_not_found");
+                            overlays.toast_warn(msg, None, cx);
                         });
-
                         return;
                     };
 
@@ -1694,18 +1670,13 @@ impl WorkspaceView {
                         })
                     };
 
-                    overlays.update(cx, |overlays, cx| {
+                    cx.update(|cx| {
                         if added {
                             let title = tr!(cx, "chat.added_reference", path = rel_path.as_str());
-
-                            overlays.push_toast(ToastTone::Success, title, None, cx);
+                            overlays.toast_ok(title, None, cx);
                         } else {
-                            overlays.push_toast(
-                                ToastTone::Info,
-                                tr!(cx, "chat.reference_exists"),
-                                None,
-                                cx,
-                            );
+                            let msg = tr!(cx, "chat.reference_exists");
+                            overlays.toast_info(msg, None, cx);
                         }
                     });
                 });
@@ -2108,14 +2079,9 @@ impl WorkspaceView {
                         }
                     }
                     Err(err) => {
-                        self.overlays.update(cx, |overlays, cx| {
-                            overlays.push_toast(
-                                ToastTone::Error,
-                                tr!(cx, "terminal.create_failed"),
-                                Some(err.to_string().into()),
-                                cx,
-                            );
-                        });
+                        let msg = tr!(cx, "terminal.create_failed");
+                        self.overlays
+                            .toast_err(msg, Some(err.to_string().into()), cx);
                     }
                 }
             }
@@ -2266,9 +2232,7 @@ impl WorkspaceView {
                 self.handle_client_slash_command(command, window, cx);
             }
             ComposerEvent::AttachmentError { title, detail } => {
-                self.overlays.update(cx, |overlays, cx| {
-                    overlays.push_toast(ToastTone::Warning, title.clone(), detail.clone(), cx);
-                });
+                self.overlays.toast_warn(title.clone(), detail.clone(), cx);
             }
             ComposerEvent::CancelTurn => {
                 let Some(chat_id) = self.active_chat_id.clone() else {
@@ -2284,14 +2248,11 @@ impl WorkspaceView {
 
                 bridge.cancel_turn(chat_id, cx, move |result, async_cx| {
                     if let Err(err) = result {
-                        let _ = overlays.update(async_cx, |overlays, cx| {
-                            overlays.push_toast(
-                                ToastTone::Error,
-                                "Failed to stop turn",
-                                Some(SharedString::from(err)),
-                                cx,
-                            );
-                        });
+                        overlays.toast_err_async(
+                            "Failed to stop turn",
+                            Some(SharedString::from(err)),
+                            async_cx,
+                        );
                     }
                 });
             }
@@ -2318,14 +2279,11 @@ impl WorkspaceView {
                         }
                     }
                     Err(err) => {
-                        self.overlays.update(cx, |overlays, cx| {
-                            overlays.push_toast(
-                                ToastTone::Error,
-                                "Could not switch provider",
-                                Some(SharedString::from(err.to_string())),
-                                cx,
-                            );
-                        });
+                        self.overlays.toast_err(
+                            "Could not switch provider",
+                            Some(SharedString::from(err.to_string())),
+                            cx,
+                        );
                     }
                 }
             }
@@ -2387,14 +2345,11 @@ impl WorkspaceView {
                     cx,
                     move |result, async_cx| {
                         if let Err(err) = result {
-                            let _ = overlays.update(async_cx, |overlays, cx| {
-                                overlays.push_toast(
-                                    ToastTone::Error,
-                                    "Failed to update option",
-                                    Some(SharedString::from(err)),
-                                    cx,
-                                );
-                            });
+                            overlays.toast_err_async(
+                                "Failed to update option",
+                                Some(SharedString::from(err)),
+                                async_cx,
+                            );
                         }
                     },
                 );
@@ -2427,14 +2382,11 @@ impl WorkspaceView {
                     cx,
                     move |result, async_cx| {
                         if let Err(err) = result {
-                            let _ = overlays.update(async_cx, |overlays, cx| {
-                                overlays.push_toast(
-                                    ToastTone::Error,
-                                    "Failed to switch mode",
-                                    Some(SharedString::from(err)),
-                                    cx,
-                                );
-                            });
+                            overlays.toast_err_async(
+                                "Failed to switch mode",
+                                Some(SharedString::from(err)),
+                                async_cx,
+                            );
                         }
                     },
                 );
@@ -2472,14 +2424,11 @@ impl WorkspaceView {
                         cx,
                     )
                 {
-                    self.overlays.update(cx, |overlays, cx| {
-                        overlays.push_toast(
-                            ToastTone::Error,
-                            "Failed to update queued message state",
-                            Some(SharedString::from(err.to_string())),
-                            cx,
-                        );
-                    });
+                    self.overlays.toast_err(
+                        "Failed to update queued message state",
+                        Some(SharedString::from(err.to_string())),
+                        cx,
+                    );
                 }
             }
             ComposerEvent::UpdateQueuedPrompt {
@@ -2498,14 +2447,11 @@ impl WorkspaceView {
                         cx,
                     )
                 {
-                    self.overlays.update(cx, |overlays, cx| {
-                        overlays.push_toast(
-                            ToastTone::Error,
-                            "Failed to save queued message",
-                            Some(SharedString::from(err.to_string())),
-                            cx,
-                        );
-                    });
+                    self.overlays.toast_err(
+                        "Failed to save queued message",
+                        Some(SharedString::from(err.to_string())),
+                        cx,
+                    );
                 }
             }
             ComposerEvent::MoveQueuedPrompt { item_id, delta } => {
@@ -2530,14 +2476,11 @@ impl WorkspaceView {
                     cx,
                     move |result, async_cx| {
                         if let Err(err) = result {
-                            let _ = overlays.update(async_cx, |overlays, cx| {
-                                overlays.push_toast(
-                                    ToastTone::Error,
-                                    "Failed to send queued message",
-                                    Some(SharedString::from(err)),
-                                    cx,
-                                );
-                            });
+                            overlays.toast_err_async(
+                                "Failed to send queued message",
+                                Some(SharedString::from(err)),
+                                async_cx,
+                            );
                         }
                     },
                 );
@@ -2546,119 +2489,48 @@ impl WorkspaceView {
                 if let Some(chat_id) = &self.active_chat_id
                     && let Err(err) = self.store.read(cx).bridge().resume_queue(chat_id, cx)
                 {
-                    self.overlays.update(cx, |overlays, cx| {
-                        overlays.push_toast(
-                            ToastTone::Error,
-                            "Failed to resume queue",
-                            Some(SharedString::from(err.to_string())),
-                            cx,
-                        );
-                    });
+                    self.overlays.toast_err(
+                        "Failed to resume queue",
+                        Some(SharedString::from(err.to_string())),
+                        cx,
+                    );
                 }
             }
             ComposerEvent::RespondPermission {
                 request_id,
                 decision,
             } => {
-                let result = self.active_chat_id.as_ref().map(|chat_id| {
-                    self.store.read(cx).bridge().respond_permission(
-                        chat_id,
-                        request_id,
-                        decision.clone(),
-                    )
-                });
-
-                match result {
-                    Some(Ok(())) => {}
-                    Some(Err(err)) => {
-                        self.composer.update(cx, |composer, cx| {
-                            composer.clear_permission_submitting(request_id, cx);
-                        });
-
-                        self.overlays.update(cx, |overlays, cx| {
-                            overlays.push_toast(
-                                ToastTone::Error,
-                                "Failed to submit approval",
-                                Some(SharedString::from(err.to_string())),
-                                cx,
-                            );
-                        });
-                    }
-                    None => {
-                        self.composer.update(cx, |composer, cx| {
-                            composer.clear_permission_submitting(request_id, cx);
-                        });
-                    }
-                }
+                self.dispatch_permission_response(
+                    self.active_chat_id.clone(),
+                    request_id,
+                    decision,
+                    true,
+                    cx,
+                );
             }
             ComposerEvent::RespondQuestion {
                 request_id,
                 decision,
             } => {
-                let result = self.active_chat_id.as_ref().map(|chat_id| {
-                    self.store.read(cx).bridge().respond_question(
-                        chat_id,
-                        request_id,
-                        decision.clone(),
-                    )
-                });
-
-                match result {
-                    Some(Ok(())) => {}
-                    Some(Err(err)) => {
-                        self.composer.update(cx, |composer, cx| {
-                            composer.clear_question_submitting(request_id, cx);
-                        });
-
-                        self.overlays.update(cx, |overlays, cx| {
-                            overlays.push_toast(
-                                ToastTone::Error,
-                                "Failed to submit response",
-                                Some(SharedString::from(err.to_string())),
-                                cx,
-                            );
-                        });
-                    }
-                    None => {
-                        self.composer.update(cx, |composer, cx| {
-                            composer.clear_question_submitting(request_id, cx);
-                        });
-                    }
-                }
+                self.dispatch_question_response(
+                    self.active_chat_id.clone(),
+                    request_id,
+                    decision,
+                    true,
+                    cx,
+                );
             }
             ComposerEvent::RespondUrl {
                 request_id,
                 decision,
             } => {
-                let result = self.active_chat_id.as_ref().map(|chat_id| {
-                    self.store
-                        .read(cx)
-                        .bridge()
-                        .respond_url(chat_id, request_id, *decision)
-                });
-
-                match result {
-                    Some(Ok(())) => {}
-                    Some(Err(err)) => {
-                        self.composer.update(cx, |composer, cx| {
-                            composer.clear_url_submitting(request_id, cx);
-                        });
-
-                        self.overlays.update(cx, |overlays, cx| {
-                            overlays.push_toast(
-                                ToastTone::Error,
-                                "Failed to respond to link request",
-                                Some(SharedString::from(err.to_string())),
-                                cx,
-                            );
-                        });
-                    }
-                    None => {
-                        self.composer.update(cx, |composer, cx| {
-                            composer.clear_url_submitting(request_id, cx);
-                        });
-                    }
-                }
+                self.dispatch_url_response(
+                    self.active_chat_id.clone(),
+                    request_id,
+                    *decision,
+                    true,
+                    cx,
+                );
             }
             ComposerEvent::ReconnectAuth => {
                 self.reconnect_active_chat_after_auth(cx);
@@ -2671,21 +2543,15 @@ impl WorkspaceView {
             ComposerEvent::CopyAuthCommand(command) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(command.clone()));
 
-                self.overlays.update(cx, |overlays, cx| {
-                    overlays.push_toast(
-                        ToastTone::Success,
-                        tr!(cx, "auth_required.command_copied"),
-                        Some(SharedString::from(command.clone())),
-                        cx,
-                    );
-                });
+                let msg = tr!(cx, "auth_required.command_copied");
+                self.overlays
+                    .toast_ok(msg, Some(SharedString::from(command.clone())), cx);
             }
             ComposerEvent::CopySnippet(snippet) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(snippet.to_string()));
 
-                self.overlays.update(cx, |overlays, cx| {
-                    overlays.push_toast(ToastTone::Success, tr!(cx, "chat.copied"), None, cx);
-                });
+                let msg = tr!(cx, "chat.copied");
+                self.overlays.toast_ok(msg, None, cx);
             }
             ComposerEvent::OpenImageLightbox(request) => {
                 let request = request.clone();
@@ -2743,14 +2609,9 @@ impl WorkspaceView {
                         window.focus(&focus_handle, cx);
                     }
                     Err(err) => {
-                        self.overlays.update(cx, |overlays, cx| {
-                            overlays.push_toast(
-                                ToastTone::Error,
-                                tr!(cx, "composer.reset_failed"),
-                                Some(SharedString::from(err.to_string())),
-                                cx,
-                            );
-                        });
+                        let msg = tr!(cx, "composer.reset_failed");
+                        self.overlays
+                            .toast_err(msg, Some(SharedString::from(err.to_string())), cx);
                     }
                 }
             }
@@ -2773,14 +2634,9 @@ impl WorkspaceView {
                         window.focus(&focus_handle, cx);
                     }
                     Err(err) => {
-                        self.overlays.update(cx, |overlays, cx| {
-                            overlays.push_toast(
-                                ToastTone::Error,
-                                tr!(cx, "composer.fork_failed"),
-                                Some(SharedString::from(err.to_string())),
-                                cx,
-                            );
-                        });
+                        let msg = tr!(cx, "composer.fork_failed");
+                        self.overlays
+                            .toast_err(msg, Some(SharedString::from(err.to_string())), cx);
                     }
                 }
             }
@@ -2847,10 +2703,7 @@ impl WorkspaceView {
         };
 
         let Some(provider) = provider else {
-            self.overlays.update(cx, |overlays, cx| {
-                overlays.push_toast(ToastTone::Error, "No provider configured", None, cx);
-            });
-
+            self.overlays.toast_err("No provider configured", None, cx);
             return;
         };
 
@@ -3124,10 +2977,7 @@ impl WorkspaceView {
         };
 
         let Some(provider) = provider else {
-            self.overlays.update(cx, |overlays, cx| {
-                overlays.push_toast(ToastTone::Error, "No provider configured", None, cx);
-            });
-
+            self.overlays.toast_err("No provider configured", None, cx);
             return;
         };
 
@@ -3209,14 +3059,8 @@ impl WorkspaceView {
                                     this.sync_composer_for_active_chat(cx);
                                 }
 
-                                this.overlays.update(cx, |overlays, cx| {
-                                    overlays.push_toast(
-                                        ToastTone::Success,
-                                        tr!(cx, "auth_required.reconnected_toast"),
-                                        None,
-                                        cx,
-                                    );
-                                });
+                                let msg = tr!(cx, "auth_required.reconnected_toast");
+                                this.overlays.toast_ok(msg, None, cx);
                             }
                         }
                         Err(err) => {
@@ -3251,14 +3095,12 @@ impl WorkspaceView {
                             }
 
                             if !err.is_auth_required {
-                                this.overlays.update(cx, |overlays, cx| {
-                                    overlays.push_toast(
-                                        ToastTone::Error,
-                                        tr!(cx, "auth_required.reconnect_failed"),
-                                        Some(SharedString::from(err.message)),
-                                        cx,
-                                    );
-                                });
+                                let msg = tr!(cx, "auth_required.reconnect_failed");
+                                this.overlays.toast_err(
+                                    msg,
+                                    Some(SharedString::from(err.message)),
+                                    cx,
+                                );
                             }
                         }
                     }
@@ -3344,14 +3186,11 @@ impl WorkspaceView {
                             store.update_chat_phase(&chat_id_for_err, ChatPhase::Error, cx);
                         });
 
-                        let _ = overlays.update(async_cx, |overlays, cx| {
-                            overlays.push_toast(
-                                ToastTone::Error,
-                                "Failed to send message",
-                                Some(SharedString::from(err.message)),
-                                cx,
-                            );
-                        });
+                        overlays.toast_err_async(
+                            "Failed to send message",
+                            Some(SharedString::from(err.message)),
+                            async_cx,
+                        );
                     }
                 }
             },
@@ -3642,14 +3481,8 @@ impl WorkspaceView {
                     });
 
                     if let Err(err) = result {
-                        overlays_start_term.update(cx, |overlays, cx| {
-                            overlays.push_toast(
-                                ToastTone::Error,
-                                tr!(cx, "terminal.new"),
-                                Some(err.to_string().into()),
-                                cx,
-                            );
-                        });
+                        let msg = tr!(cx, "terminal.new");
+                        overlays_start_term.toast_err(msg, Some(err.to_string().into()), cx);
                     }
                 });
 
@@ -3714,14 +3547,12 @@ impl WorkspaceView {
                                     });
 
                                     if let Err(err) = result {
-                                        overlays_item.update(cx, |overlays, cx| {
-                                            overlays.push_toast(
-                                                ToastTone::Error,
-                                                tr!(cx, "terminal.new"),
-                                                Some(err.to_string().into()),
-                                                cx,
-                                            );
-                                        });
+                                        let msg = tr!(cx, "terminal.new");
+                                        overlays_item.toast_err(
+                                            msg,
+                                            Some(err.to_string().into()),
+                                            cx,
+                                        );
                                     }
                                 },
                             )
@@ -3750,14 +3581,12 @@ impl WorkspaceView {
                                     });
 
                                     if let Err(err) = result {
-                                        overlays_item.update(cx, |overlays, cx| {
-                                            overlays.push_toast(
-                                                ToastTone::Error,
-                                                tr!(cx, "terminal.new"),
-                                                Some(err.to_string().into()),
-                                                cx,
-                                            );
-                                        });
+                                        let msg = tr!(cx, "terminal.new");
+                                        overlays_item.toast_err(
+                                            msg,
+                                            Some(err.to_string().into()),
+                                            cx,
+                                        );
                                     }
                                 },
                             )
@@ -3826,14 +3655,11 @@ impl WorkspaceView {
                                     });
 
                                     if let Err(err) = result {
-                                        overlays_start_chat.update(cx, |overlays, cx| {
-                                            overlays.push_toast(
-                                                ToastTone::Error,
-                                                "Could not start conversation",
-                                                Some(err.to_string().into()),
-                                                cx,
-                                            );
-                                        });
+                                        overlays_start_chat.toast_err(
+                                            "Could not start conversation",
+                                            Some(err.to_string().into()),
+                                            cx,
+                                        );
                                     }
                                 }),
                         ),
@@ -3905,14 +3731,8 @@ impl WorkspaceView {
                                 });
 
                                 if let Ok(true) = result {
-                                    overlays_activate.update(cx, |overlays, cx| {
-                                        overlays.push_toast(
-                                            ToastTone::Success,
-                                            tr!(cx, "workspace.activated"),
-                                            None,
-                                            cx,
-                                        );
-                                    });
+                                    let msg = tr!(cx, "workspace.activated");
+                                    overlays_activate.toast_ok(msg, None, cx);
                                 }
                             }),
                     );
@@ -3963,25 +3783,42 @@ impl WorkspaceView {
             .child(content.child(actions))
     }
 
-    fn render_hibernated(
+    #[allow(clippy::too_many_arguments)]
+    fn render_hibernated_card(
         &self,
-        chat: &ChatSummary,
+        card_debug: &'static str,
+        icon: IconName,
+        title: SharedString,
+        display_title: SharedString,
+        subtitle: SharedString,
+        primary_badge: Option<String>,
         workspace: Option<&WorkspaceConfig>,
+        resume_id: &'static str,
+        resume_debug: Option<&'static str>,
+        resume_label: SharedString,
+        on_resume: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+        close_id: &'static str,
+        close_debug: Option<&'static str>,
+        close_label: SharedString,
+        on_close: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let theme = cx.theme();
-        let chat_id_resume = chat.chat_id.clone();
-        let chat_id_close = chat.chat_id.clone();
-        let display_title = display_chat_title(&chat.title, cx);
-        let title_for_close = display_title.to_string();
-        let store_resume = self.store.clone();
-        let this_close = cx.entity().clone();
+        let mut resume_btn = Button::new(resume_id, resume_label)
+            .primary()
+            .icon(IconName::Play)
+            .on_click(on_resume);
+        if let Some(sel) = resume_debug {
+            resume_btn = resume_btn.debug_selector(move || sel.to_string());
+        }
 
-        let provider_label = self
-            .last_slice
-            .provider_name
-            .clone()
-            .unwrap_or_else(|| chat.provider_kind.as_str().to_string());
+        let mut close_btn = Button::new(close_id, close_label)
+            .outline()
+            .icon(IconName::X)
+            .on_click(on_close);
+        if let Some(sel) = close_debug {
+            close_btn = close_btn.debug_selector(move || sel.to_string());
+        }
 
         div()
             .flex()
@@ -3992,7 +3829,7 @@ impl WorkspaceView {
             .p(px(28.0))
             .child(
                 div()
-                    .debug_selector(|| "hibernated-chat-card".to_string())
+                    .debug_selector(move || card_debug.to_string())
                     .w_full()
                     .max_w(px(460.0))
                     .child(
@@ -4011,7 +3848,7 @@ impl WorkspaceView {
                                         .rounded_full()
                                         .bg(theme.bg_control)
                                         .child(
-                                            Icon::new(IconName::Moon)
+                                            Icon::new(icon)
                                                 .size(px(20.0))
                                                 .color(theme.fg_secondary),
                                         ),
@@ -4027,7 +3864,7 @@ impl WorkspaceView {
                                                 .text_size(px(16.0))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(theme.fg_primary)
-                                                .child(tr!(cx, "chat.hibernated_title")),
+                                                .child(title),
                                         )
                                         .child(
                                             div()
@@ -4039,7 +3876,7 @@ impl WorkspaceView {
                                             div()
                                                 .text_size(px(12.0))
                                                 .text_color(theme.fg_muted)
-                                                .child(tr!(cx, "chat.hibernated_subtitle")),
+                                                .child(subtitle),
                                         ),
                                 )
                                 .child(
@@ -4047,7 +3884,9 @@ impl WorkspaceView {
                                         .flex()
                                         .items_center()
                                         .gap(px(8.0))
-                                        .child(Badge::new(provider_label).tone(UiTone::Neutral))
+                                        .when_some(primary_badge, |row, label| {
+                                            row.child(Badge::new(label).tone(UiTone::Neutral))
+                                        })
                                         .when_some(workspace, |row, ws| {
                                             row.child(
                                                 Badge::new(ws.name.clone()).tone(UiTone::Neutral),
@@ -4059,53 +3898,58 @@ impl WorkspaceView {
                                         .flex()
                                         .items_center()
                                         .gap(px(8.0))
-                                        .child(
-                                            div()
-                                                .debug_selector(|| {
-                                                    "hibernated-resume-btn".to_string()
-                                                })
-                                                .child(
-                                                    Button::new(
-                                                        "hibernated-resume-btn",
-                                                        tr!(cx, "chat.resume"),
-                                                    )
-                                                    .primary()
-                                                    .icon(IconName::Play)
-                                                    .on_click(move |_event, _window, cx| {
-                                                        store_resume.update(cx, |store, cx| {
-                                                            store.resume_chat(&chat_id_resume, cx);
-                                                        });
-                                                    }),
-                                                ),
-                                        )
-                                        .child(
-                                            div()
-                                                .debug_selector(|| {
-                                                    "hibernated-close-btn".to_string()
-                                                })
-                                                .child(
-                                                    Button::new(
-                                                        "hibernated-close-btn",
-                                                        tr!(cx, "chat.close_tab"),
-                                                    )
-                                                    .outline()
-                                                    .icon(IconName::X)
-                                                    .on_click(move |_event, _window, cx| {
-                                                        let chat_id = chat_id_close.clone();
-                                                        let title = title_for_close.clone();
-
-                                                        this_close.update(cx, |this, cx| {
-                                                            this.request_close_hibernated_chat(
-                                                                chat_id, title, cx,
-                                                            );
-                                                        });
-                                                    }),
-                                                ),
-                                        ),
+                                        .child(resume_btn)
+                                        .child(close_btn),
                                 ),
                         ),
                     ),
             )
+    }
+
+    fn render_hibernated(
+        &self,
+        chat: &ChatSummary,
+        workspace: Option<&WorkspaceConfig>,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let chat_id_resume = chat.chat_id.clone();
+        let chat_id_close = chat.chat_id.clone();
+        let display_title = display_chat_title(&chat.title, cx);
+        let title_for_close = display_title.to_string();
+        let store_resume = self.store.clone();
+        let this_close = cx.entity().clone();
+        let provider_label = self
+            .last_slice
+            .provider_name
+            .clone()
+            .unwrap_or_else(|| chat.provider_kind.as_str().to_string());
+
+        self.render_hibernated_card(
+            "hibernated-chat-card",
+            IconName::Moon,
+            tr!(cx, "chat.hibernated_title"),
+            display_title,
+            tr!(cx, "chat.hibernated_subtitle"),
+            Some(provider_label),
+            workspace,
+            "hibernated-resume-btn",
+            Some("hibernated-resume-btn"),
+            tr!(cx, "chat.resume"),
+            move |_event, _window, cx| {
+                store_resume.update(cx, |store, cx| store.resume_chat(&chat_id_resume, cx));
+            },
+            "hibernated-close-btn",
+            Some("hibernated-close-btn"),
+            tr!(cx, "chat.close_tab"),
+            move |_event, _window, cx| {
+                let chat_id = chat_id_close.clone();
+                let title = title_for_close.clone();
+                this_close.update(cx, |this, cx| {
+                    this.request_close_hibernated_chat(chat_id, title, cx);
+                });
+            },
+            cx,
+        )
     }
 
     fn check_external_sync_in_background(&mut self, force: bool, cx: &mut Context<Self>) {
@@ -4195,24 +4039,13 @@ impl WorkspaceView {
                             this.sync_composer_for_active_chat(cx);
                         }
 
-                        this.overlays.update(cx, |overlays, cx| {
-                            overlays.push_toast(
-                                ToastTone::Success,
-                                tr!(cx, "external_sessions.toast_reloaded"),
-                                None,
-                                cx,
-                            );
-                        });
+                        let msg = tr!(cx, "external_sessions.toast_reloaded");
+                        this.overlays.toast_ok(msg, None, cx);
                     }
                     Err(err) => {
-                        this.overlays.update(cx, |overlays, cx| {
-                            overlays.push_toast(
-                                ToastTone::Error,
-                                tr!(cx, "external_sessions.toast_reload_failed"),
-                                Some(SharedString::from(err)),
-                                cx,
-                            );
-                        });
+                        let msg = tr!(cx, "external_sessions.toast_reload_failed");
+                        this.overlays
+                            .toast_err(msg, Some(SharedString::from(err)), cx);
                     }
                 }
 
@@ -4662,14 +4495,9 @@ impl WorkspaceView {
                             );
                         });
 
-                        this.overlays.update(cx, |overlays, cx| {
-                            overlays.push_toast(
-                                ToastTone::Error,
-                                tr!(cx, "terminal.spawn_failed"),
-                                Some(SharedString::from(msg)),
-                                cx,
-                            );
-                        });
+                        let msg_title = tr!(cx, "terminal.spawn_failed");
+                        this.overlays
+                            .toast_err(msg_title, Some(SharedString::from(msg)), cx);
 
                         this.sync_drawer_pane(cx);
 
@@ -4877,14 +4705,9 @@ impl WorkspaceView {
                 });
 
                 if let Err(err) = result {
-                    self.overlays.update(cx, |overlays, cx| {
-                        overlays.push_toast(
-                            ToastTone::Error,
-                            tr!(cx, "terminal.promote_failed"),
-                            Some(err.to_string().into()),
-                            cx,
-                        );
-                    });
+                    let msg = tr!(cx, "terminal.promote_failed");
+                    self.overlays
+                        .toast_err(msg, Some(err.to_string().into()), cx);
                 }
             }
             TerminalDrawerAction::Clear(term_id) => {
@@ -4908,14 +4731,8 @@ impl WorkspaceView {
                     .update(cx, |store, cx| store.close_chat_drawer(&chat_id, cx));
 
                 if let Err(err) = result {
-                    self.overlays.update(cx, |overlays, cx| {
-                        overlays.push_toast(
-                            ToastTone::Error,
-                            "Close failed",
-                            Some(err.to_string().into()),
-                            cx,
-                        );
-                    });
+                    self.overlays
+                        .toast_err("Close failed", Some(err.to_string().into()), cx);
                 }
             }
         }
@@ -5013,25 +4830,13 @@ impl WorkspaceView {
                         });
                     });
 
-                    self.overlays.update(cx, |overlays, cx| {
-                        overlays.push_toast(
-                            ToastTone::Success,
-                            tr!(cx, "terminal.ask_agent_inserted_toast"),
-                            None,
-                            cx,
-                        );
-                    });
+                    let msg = tr!(cx, "terminal.ask_agent_inserted_toast");
+                    self.overlays.toast_ok(msg, None, cx);
                 } else {
                     cx.write_to_clipboard(ClipboardItem::new_string(markdown));
 
-                    self.overlays.update(cx, |overlays, cx| {
-                        overlays.push_toast(
-                            ToastTone::Info,
-                            tr!(cx, "terminal.ask_agent_copied_toast"),
-                            None,
-                            cx,
-                        );
-                    });
+                    let msg = tr!(cx, "terminal.ask_agent_copied_toast");
+                    self.overlays.toast_info(msg, None, cx);
                 }
             }
             TerminalPaneEvent::ZoomIn => {
@@ -5089,9 +4894,7 @@ impl WorkspaceView {
                 let title = title.clone();
                 let detail = (!body.is_empty()).then(|| SharedString::from(body.clone()));
 
-                self.overlays.update(cx, |overlays, cx| {
-                    overlays.push_toast(ToastTone::Info, title, detail, cx);
-                });
+                self.overlays.toast_info(title, detail, cx);
             }
             TerminalPaneEvent::Bell
             | TerminalPaneEvent::ProgressReport(_)
@@ -5120,14 +4923,8 @@ impl WorkspaceView {
             .update(cx, |store, cx| store.close_terminal_tab(&terminal_id, cx));
 
         if let Err(err) = result {
-            self.overlays.update(cx, |overlays, cx| {
-                overlays.push_toast(
-                    ToastTone::Error,
-                    "Close failed",
-                    Some(err.to_string().into()),
-                    cx,
-                );
-            });
+            self.overlays
+                .toast_err("Close failed", Some(err.to_string().into()), cx);
         }
     }
 
@@ -5227,148 +5024,51 @@ impl WorkspaceView {
         workspace: Option<&WorkspaceConfig>,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let theme = cx.theme();
         let term_id_resume = term.id.clone();
         let term_id_close = term.id.clone();
         let profiles = self.store.read(cx).merged_terminal_profiles();
         let fallback_title = tr!(cx, "terminal.default_title");
         let display_title = term.display_title(&profiles, &fallback_title);
         let title_for_close = display_title.clone();
-
         let profile_label =
-            find_terminal_profile(&profiles, term.profile_id.as_ref().map(|id| id.as_str())).map(
-                |profile| {
-                    (
-                        profile.name.clone(),
-                        terminal_profile_icon(Some(profile.icon)),
-                    )
-                },
-            );
-
+            find_terminal_profile(&profiles, term.profile_id.as_deref()).map(|profile| {
+                (
+                    profile.name.clone(),
+                    terminal_profile_icon(Some(profile.icon)),
+                )
+            });
+        let icon = profile_label
+            .as_ref()
+            .map_or(IconName::Terminal, |(_, icon)| *icon);
         let store_resume = self.store.clone();
         let this_close = cx.entity().clone();
 
-        div()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .size_full()
-            .p(px(28.0))
-            .child(
-                div()
-                    .debug_selector(|| "hibernated-terminal-card".to_string())
-                    .w_full()
-                    .max_w(px(460.0))
-                    .child(
-                        Card::new().padding(24.0).child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .items_center()
-                                .gap(px(14.0))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .size(px(44.0))
-                                        .rounded_full()
-                                        .bg(theme.bg_control)
-                                        .child(
-                                            Icon::new(
-                                                profile_label
-                                                    .as_ref()
-                                                    .map_or(IconName::Terminal, |(_, icon)| *icon),
-                                            )
-                                            .size(px(20.0))
-                                            .color(theme.fg_secondary),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .items_center()
-                                        .gap(px(4.0))
-                                        .child(
-                                            div()
-                                                .text_size(px(16.0))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(theme.fg_primary)
-                                                .child(tr!(cx, "terminal.hibernated_title")),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(13.0))
-                                                .text_color(theme.fg_secondary)
-                                                .child(display_title),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(12.0))
-                                                .text_color(theme.fg_muted)
-                                                .child(tr!(cx, "terminal.hibernated_subtitle")),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(8.0))
-                                        .when_some(profile_label, |row, (name, _)| {
-                                            row.child(Badge::new(name).tone(UiTone::Neutral))
-                                        })
-                                        .when_some(workspace, |row, ws| {
-                                            row.child(
-                                                Badge::new(ws.name.clone()).tone(UiTone::Neutral),
-                                            )
-                                        }),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(8.0))
-                                        .child(
-                                            Button::new(
-                                                "hibernated-terminal-resume-btn",
-                                                tr!(cx, "terminal.resume"),
-                                            )
-                                            .primary()
-                                            .icon(IconName::Play)
-                                            .on_click(
-                                                move |_event, _window, cx| {
-                                                    store_resume.update(cx, |store, cx| {
-                                                        store.resume_terminal(&term_id_resume, cx);
-                                                    });
-                                                },
-                                            ),
-                                        )
-                                        .child(
-                                            Button::new(
-                                                "hibernated-terminal-close-btn",
-                                                tr!(cx, "terminal.close_tab"),
-                                            )
-                                            .outline()
-                                            .icon(IconName::X)
-                                            .on_click(
-                                                move |_event, _window, cx| {
-                                                    let term_id = term_id_close.clone();
-                                                    let title = title_for_close.clone();
-
-                                                    this_close.update(cx, |this, cx| {
-                                                        this.request_close_hibernated_terminal(
-                                                            term_id, title, cx,
-                                                        );
-                                                    });
-                                                },
-                                            ),
-                                        ),
-                                ),
-                        ),
-                    ),
-            )
+        self.render_hibernated_card(
+            "hibernated-terminal-card",
+            icon,
+            tr!(cx, "terminal.hibernated_title"),
+            SharedString::from(display_title),
+            tr!(cx, "terminal.hibernated_subtitle"),
+            profile_label.map(|(name, _)| name),
+            workspace,
+            "hibernated-terminal-resume-btn",
+            None,
+            tr!(cx, "terminal.resume"),
+            move |_event, _window, cx| {
+                store_resume.update(cx, |store, cx| store.resume_terminal(&term_id_resume, cx));
+            },
+            "hibernated-terminal-close-btn",
+            None,
+            tr!(cx, "terminal.close_tab"),
+            move |_event, _window, cx| {
+                let term_id = term_id_close.clone();
+                let title = title_for_close.clone();
+                this_close.update(cx, |this, cx| {
+                    this.request_close_hibernated_terminal(term_id, title, cx);
+                });
+            },
+            cx,
+        )
     }
 
     fn render_active_chat(
@@ -5707,41 +5407,113 @@ impl WorkspaceView {
                     });
                 }
 
-                match outcome {
-                    Ok(SubagentStopOutcome::Stopped) => {
-                        this.overlays.update(cx, |overlays, cx| {
-                            overlays.push_toast(
-                                ToastTone::Info,
-                                tr!(cx, "subagent.stopped_toast"),
-                                None,
-                                cx,
-                            );
-                        });
-                    }
-                    Ok(SubagentStopOutcome::NotRunning) => {}
-                    Ok(SubagentStopOutcome::Unsupported) => {
-                        this.overlays.update(cx, |overlays, cx| {
-                            overlays.push_toast(
-                                ToastTone::Warning,
-                                tr!(cx, "subagent.stop_unsupported_toast"),
-                                None,
-                                cx,
-                            );
-                        });
-                    }
-                    Err(err) => {
-                        this.overlays.update(cx, |overlays, cx| {
-                            overlays.push_toast(
-                                ToastTone::Error,
-                                tr!(cx, "subagent.stop_failed_toast"),
-                                Some(SharedString::from(err)),
-                                cx,
-                            );
-                        });
-                    }
-                }
+                this.toast_stop_outcome(
+                    outcome,
+                    ToastTone::Info,
+                    tr!(cx, "subagent.stopped_toast"),
+                    tr!(cx, "subagent.stop_unsupported_toast"),
+                    tr!(cx, "subagent.stop_failed_toast"),
+                    cx,
+                );
             });
         });
+    }
+
+    fn dispatch_permission_response(
+        &self,
+        chat_id: Option<ChatId>,
+        request_id: &str,
+        decision: &nmd_protocol::chat::PermissionDecision,
+        from_composer: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let result = chat_id.as_ref().map(|id| {
+            self.store
+                .read(cx)
+                .bridge()
+                .respond_permission(id, request_id, decision.clone())
+        });
+        self.finish_prompt_response(
+            result,
+            "Failed to submit approval",
+            from_composer,
+            |composer, cx| composer.clear_permission_submitting(request_id, cx),
+            |sheet, cx| sheet.clear_permission_submitting(request_id, cx),
+            cx,
+        );
+    }
+
+    fn dispatch_question_response(
+        &self,
+        chat_id: Option<ChatId>,
+        request_id: &str,
+        decision: &nmd_protocol::chat::QuestionDecision,
+        from_composer: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let result = chat_id.as_ref().map(|id| {
+            self.store
+                .read(cx)
+                .bridge()
+                .respond_question(id, request_id, decision.clone())
+        });
+        self.finish_prompt_response(
+            result,
+            "Failed to submit response",
+            from_composer,
+            |composer, cx| composer.clear_question_submitting(request_id, cx),
+            |sheet, cx| sheet.clear_question_submitting(request_id, cx),
+            cx,
+        );
+    }
+
+    fn dispatch_url_response(
+        &self,
+        chat_id: Option<ChatId>,
+        request_id: &str,
+        decision: nmd_protocol::chat::UrlDecision,
+        from_composer: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let result = chat_id.as_ref().map(|id| {
+            self.store
+                .read(cx)
+                .bridge()
+                .respond_url(id, request_id, decision)
+        });
+        self.finish_prompt_response(
+            result,
+            "Failed to respond to link request",
+            from_composer,
+            |composer, cx| composer.clear_url_submitting(request_id, cx),
+            |sheet, cx| sheet.clear_url_submitting(request_id, cx),
+            cx,
+        );
+    }
+
+    fn finish_prompt_response(
+        &self,
+        result: Option<anyhow::Result<()>>,
+        err_title: &'static str,
+        from_composer: bool,
+        clear_composer: impl FnOnce(&mut ComposerView, &mut Context<ComposerView>),
+        clear_sheet: impl FnOnce(&mut SubagentSheet, &mut Context<SubagentSheet>),
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(result, Some(Ok(()))) {
+            return;
+        }
+
+        if from_composer {
+            self.composer.update(cx, clear_composer);
+        } else if let Some((_, sheet, _)) = &self.subagent_sheet {
+            sheet.clone().update(cx, clear_sheet);
+        }
+
+        if let Some(Err(err)) = result {
+            self.overlays
+                .toast_err(err_title, Some(SharedString::from(err.to_string())), cx);
+        }
     }
 
     fn handle_subagent_sheet_event(
@@ -5775,124 +5547,32 @@ impl WorkspaceView {
             SubagentSheetEvent::StopBackgroundTask(task_id) => {
                 self.stop_background_task_for_chat(chat_id, task_id.clone(), cx);
             }
-            SubagentSheetEvent::CopyText(text) => {
-                self.handle_chat_view_event(&ChatViewEvent::CopyText(text.clone()), cx);
-            }
-            SubagentSheetEvent::QuoteSelection(text) => {
-                self.close_subagent_sheet(true, false, cx);
-                self.handle_chat_view_event(&ChatViewEvent::QuoteSelection(text.clone()), cx);
-            }
-            SubagentSheetEvent::SendToTerminal(command) => {
-                self.close_subagent_sheet(true, false, cx);
-                self.handle_chat_view_event(&ChatViewEvent::SendToTerminal(command.clone()), cx);
-            }
-            SubagentSheetEvent::AddFileReference(path) => {
-                self.handle_chat_view_event(&ChatViewEvent::AddFileReference(path.clone()), cx);
-            }
-            SubagentSheetEvent::OpenUrl(url) => {
-                self.handle_chat_view_event(&ChatViewEvent::OpenUrl(url.clone()), cx);
-            }
-            SubagentSheetEvent::OpenFile(path) => {
-                self.handle_chat_view_event(&ChatViewEvent::OpenFile(path.clone()), cx);
-            }
-            SubagentSheetEvent::RevealFile(path) => {
-                self.handle_chat_view_event(&ChatViewEvent::RevealFile(path.clone()), cx);
-            }
-            SubagentSheetEvent::OpenImageLightbox(req) => {
-                self.handle_chat_view_event(&ChatViewEvent::OpenImageLightbox(req.clone()), cx);
-            }
-            SubagentSheetEvent::OpenMermaidLightbox(req) => {
-                self.handle_chat_view_event(&ChatViewEvent::OpenMermaidLightbox(req.clone()), cx);
+            SubagentSheetEvent::ChatEvent(chat_event) => {
+                if matches!(
+                    chat_event.as_ref(),
+                    ChatViewEvent::QuoteSelection(_) | ChatViewEvent::SendToTerminal(_)
+                ) {
+                    self.close_subagent_sheet(true, false, cx);
+                }
+                self.handle_chat_view_event(chat_event, cx);
             }
             SubagentSheetEvent::RespondPermission {
                 request_id,
                 decision,
             } => {
-                let result = self.store.read(cx).bridge().respond_permission(
-                    &chat_id,
-                    request_id,
-                    decision.clone(),
-                );
-
-                if let Err(err) = result {
-                    if let Some((_, sheet, _)) = &self.subagent_sheet {
-                        let sheet = sheet.clone();
-                        let req = request_id.clone();
-
-                        sheet.update(cx, |sheet, cx| {
-                            sheet.clear_permission_submitting(&req, cx);
-                        });
-                    }
-
-                    self.overlays.update(cx, |overlays, cx| {
-                        overlays.push_toast(
-                            ToastTone::Error,
-                            "Failed to submit approval",
-                            Some(SharedString::from(err.to_string())),
-                            cx,
-                        );
-                    });
-                }
+                self.dispatch_permission_response(Some(chat_id), request_id, decision, false, cx);
             }
             SubagentSheetEvent::RespondQuestion {
                 request_id,
                 decision,
             } => {
-                let result = self.store.read(cx).bridge().respond_question(
-                    &chat_id,
-                    request_id,
-                    decision.clone(),
-                );
-
-                if let Err(err) = result {
-                    if let Some((_, sheet, _)) = &self.subagent_sheet {
-                        let sheet = sheet.clone();
-                        let req = request_id.clone();
-
-                        sheet.update(cx, |sheet, cx| {
-                            sheet.clear_question_submitting(&req, cx);
-                        });
-                    }
-
-                    self.overlays.update(cx, |overlays, cx| {
-                        overlays.push_toast(
-                            ToastTone::Error,
-                            "Failed to submit response",
-                            Some(SharedString::from(err.to_string())),
-                            cx,
-                        );
-                    });
-                }
+                self.dispatch_question_response(Some(chat_id), request_id, decision, false, cx);
             }
             SubagentSheetEvent::RespondUrl {
                 request_id,
                 decision,
             } => {
-                let result = self
-                    .store
-                    .read(cx)
-                    .bridge()
-                    .respond_url(&chat_id, request_id, *decision);
-
-                if let Err(err) = result {
-                    if let Some((_, sheet, _)) = &self.subagent_sheet {
-                        let sheet = sheet.clone();
-                        let req = request_id.clone();
-
-                        sheet.update(cx, |sheet, cx| {
-                            sheet.clear_url_submitting(&req, cx);
-                        });
-                    }
-
-                    self.overlays.update(cx, |overlays, cx| {
-                        overlays.push_toast(
-                            ToastTone::Error,
-                            "Failed to respond to link request",
-                            Some(SharedString::from(err.to_string())),
-                            cx,
-                        );
-                    });
-                }
+                self.dispatch_url_response(Some(chat_id), request_id, *decision, false, cx);
             }
         }
     }
@@ -6068,14 +5748,8 @@ impl WorkspaceView {
             BackgroundTaskSheetEvent::CopyCommand(cmd) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(cmd.to_string()));
 
-                self.overlays.update(cx, |overlays, cx| {
-                    overlays.push_toast(
-                        ToastTone::Success,
-                        tr!(cx, "background_task.command_copied"),
-                        None,
-                        cx,
-                    );
-                });
+                let msg = tr!(cx, "background_task.command_copied");
+                self.overlays.toast_ok(msg, None, cx);
             }
         }
     }
@@ -6102,41 +5776,40 @@ impl WorkspaceView {
                     });
                 }
 
-                match outcome {
-                    Ok(SubagentStopOutcome::Stopped) => {
-                        this.overlays.update(cx, |overlays, cx| {
-                            overlays.push_toast(
-                                ToastTone::Success,
-                                tr!(cx, "background_task.stopped_toast"),
-                                None,
-                                cx,
-                            );
-                        });
-                    }
-                    Ok(SubagentStopOutcome::Unsupported) => {
-                        this.overlays.update(cx, |overlays, cx| {
-                            overlays.push_toast(
-                                ToastTone::Warning,
-                                tr!(cx, "background_task.stop_unsupported_toast"),
-                                None,
-                                cx,
-                            );
-                        });
-                    }
-                    Ok(SubagentStopOutcome::NotRunning) => {}
-                    Err(err) => {
-                        this.overlays.update(cx, |overlays, cx| {
-                            overlays.push_toast(
-                                ToastTone::Error,
-                                tr!(cx, "background_task.cancel"),
-                                Some(err.into()),
-                                cx,
-                            );
-                        });
-                    }
-                }
+                this.toast_stop_outcome(
+                    outcome,
+                    ToastTone::Success,
+                    tr!(cx, "background_task.stopped_toast"),
+                    tr!(cx, "background_task.stop_unsupported_toast"),
+                    tr!(cx, "background_task.cancel"),
+                    cx,
+                );
             });
         });
+    }
+
+    fn toast_stop_outcome(
+        &self,
+        outcome: Result<SubagentStopOutcome, String>,
+        stopped_tone: ToastTone,
+        stopped_msg: SharedString,
+        unsupported_msg: SharedString,
+        failed_msg: SharedString,
+        cx: &mut Context<Self>,
+    ) {
+        match outcome {
+            Ok(SubagentStopOutcome::Stopped) => {
+                self.overlays.toast(stopped_tone, stopped_msg, None, cx);
+            }
+            Ok(SubagentStopOutcome::NotRunning) => {}
+            Ok(SubagentStopOutcome::Unsupported) => {
+                self.overlays.toast_warn(unsupported_msg, None, cx);
+            }
+            Err(err) => {
+                self.overlays
+                    .toast_err(failed_msg, Some(SharedString::from(err)), cx);
+            }
+        }
     }
 
     fn toggle_running_panel(&mut self, cx: &mut Context<Self>) {
@@ -6466,14 +6139,8 @@ impl Render for WorkspaceView {
                         cx.write_to_clipboard(ClipboardItem::new_string(content));
 
                         entity_copy.update(cx, |this, cx| {
-                            this.overlays.update(cx, |overlays, cx| {
-                                overlays.push_toast(
-                                    ToastTone::Success,
-                                    tr!(cx, "prompt.trust_copied_toast"),
-                                    None,
-                                    cx,
-                                );
-                            });
+                            let msg = tr!(cx, "prompt.trust_copied_toast");
+                            this.overlays.toast_ok(msg, None, cx);
                         });
                     }),
                     on_approve: Rc::new(move |mode, _window, cx| {

@@ -2,8 +2,7 @@
 //! navigating nested subagent trees, and answering subagent-scoped approvals.
 
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use gpui::{
     AnyElement, App, AppContext, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
@@ -11,9 +10,8 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, div, px,
 };
 use nmd_chat_ui::{
-    ChatView, ChatViewEvent, ImageByteLoader, ImageLightboxRequest, MermaidLightboxRequest,
-    format_compact_tokens, format_subagent_elapsed, subagent_status_colors,
-    subagent_status_icon_for, subagent_status_label,
+    ChatView, ChatViewEvent, ImageByteLoader, format_compact_tokens, format_subagent_elapsed,
+    subagent_status_colors, subagent_status_icon_for, subagent_status_label,
 };
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::{
@@ -31,13 +29,12 @@ use nmd_ui::{
 use tokio::sync::broadcast;
 use tokio::sync::broadcast::error::RecvError;
 
+use super::settings_helpers::{PromptCardHost, build_prompt_cards};
 use crate::runtime_bridge::{
-    DEFAULT_HISTORY_TAIL_SIZE, HISTORY_PAGE_SIZE, OpenedSubagent, RuntimeBridge,
+    DEFAULT_HISTORY_TAIL_SIZE, HISTORY_PAGE_SIZE, OpenedSubagent, RuntimeBridge, now_ms,
 };
 use nmd_chat_ui::{
-    OTHER_OPTION_SENTINEL, PromptSubagentContext, QuestionCardHandlers, QuestionDisclosureState,
-    QuestionDraftState, QuestionInputCallbackEvent, is_safe_http_url, render_permission_card,
-    render_question_card, render_url_card,
+    PromptSubagentContext, QuestionDraftState, QuestionInputCallbackEvent, is_safe_http_url,
 };
 
 const MAX_SWITCHER_DEPTH: usize = 8;
@@ -55,15 +52,7 @@ pub(crate) enum SubagentSheetEvent {
     StopSubagent(SubagentId),
     OpenBackgroundTask(BackgroundTaskId),
     StopBackgroundTask(BackgroundTaskId),
-    CopyText(SharedString),
-    QuoteSelection(SharedString),
-    SendToTerminal(SharedString),
-    AddFileReference(SharedString),
-    OpenUrl(SharedString),
-    OpenFile(SharedString),
-    RevealFile(SharedString),
-    OpenImageLightbox(ImageLightboxRequest),
-    OpenMermaidLightbox(MermaidLightboxRequest),
+    ChatEvent(Box<ChatViewEvent>),
     RespondPermission {
         request_id: String,
         decision: PermissionDecision,
@@ -548,26 +537,16 @@ impl SubagentSheet {
 
     fn handle_chat_view_event(&mut self, event: &ChatViewEvent, cx: &mut Context<Self>) {
         match event {
-            ChatViewEvent::CopyText(text) => cx.emit(SubagentSheetEvent::CopyText(text.clone())),
-            ChatViewEvent::QuoteSelection(text) => {
-                cx.emit(SubagentSheetEvent::QuoteSelection(text.clone()))
-            }
-            ChatViewEvent::SendToTerminal(command) => {
-                cx.emit(SubagentSheetEvent::SendToTerminal(command.clone()))
-            }
-            ChatViewEvent::AddFileReference(path) => {
-                cx.emit(SubagentSheetEvent::AddFileReference(path.clone()))
-            }
-            ChatViewEvent::OpenUrl(url) => cx.emit(SubagentSheetEvent::OpenUrl(url.clone())),
-            ChatViewEvent::OpenFile(path) => cx.emit(SubagentSheetEvent::OpenFile(path.clone())),
-            ChatViewEvent::RevealFile(path) => {
-                cx.emit(SubagentSheetEvent::RevealFile(path.clone()))
-            }
-            ChatViewEvent::OpenImageLightbox(req) => {
-                cx.emit(SubagentSheetEvent::OpenImageLightbox(req.clone()))
-            }
-            ChatViewEvent::OpenMermaidLightbox(req) => {
-                cx.emit(SubagentSheetEvent::OpenMermaidLightbox(req.clone()))
+            ChatViewEvent::CopyText(_)
+            | ChatViewEvent::QuoteSelection(_)
+            | ChatViewEvent::SendToTerminal(_)
+            | ChatViewEvent::AddFileReference(_)
+            | ChatViewEvent::OpenUrl(_)
+            | ChatViewEvent::OpenFile(_)
+            | ChatViewEvent::RevealFile(_)
+            | ChatViewEvent::OpenImageLightbox(_)
+            | ChatViewEvent::OpenMermaidLightbox(_) => {
+                cx.emit(SubagentSheetEvent::ChatEvent(Box::new(event.clone())));
             }
             ChatViewEvent::OpenSubagent { subagent_id, .. } => {
                 self.switch_subagent(subagent_id.clone(), cx);
@@ -986,37 +965,25 @@ impl SubagentSheet {
     }
 
     fn cross_agent_needs_you(&self, cx: &App) -> Option<NeedsYouAlert> {
-        for perm in &self.pending_permissions {
-            if perm.subagent_id.as_ref() != Some(&self.active_subagent_id) {
-                return Some(self.build_needs_you_alert(
-                    perm.subagent_id.as_ref(),
-                    perm.subagent_label.as_deref(),
-                    cx,
-                ));
-            }
-        }
+        let targets = self
+            .pending_permissions
+            .iter()
+            .map(|p| (p.subagent_id.as_ref(), p.subagent_label.as_deref()))
+            .chain(
+                self.pending_questions
+                    .iter()
+                    .map(|q| (q.subagent_id.as_ref(), q.subagent_label.as_deref())),
+            )
+            .chain(
+                self.pending_url_elicitations
+                    .iter()
+                    .map(|u| (u.subagent_id.as_ref(), u.subagent_label.as_deref())),
+            );
 
-        for question in &self.pending_questions {
-            if question.subagent_id.as_ref() != Some(&self.active_subagent_id) {
-                return Some(self.build_needs_you_alert(
-                    question.subagent_id.as_ref(),
-                    question.subagent_label.as_deref(),
-                    cx,
-                ));
-            }
-        }
-
-        for url in &self.pending_url_elicitations {
-            if url.subagent_id.as_ref() != Some(&self.active_subagent_id) {
-                return Some(self.build_needs_you_alert(
-                    url.subagent_id.as_ref(),
-                    url.subagent_label.as_deref(),
-                    cx,
-                ));
-            }
-        }
-
-        None
+        targets
+            .into_iter()
+            .find(|(id, _)| *id != Some(&self.active_subagent_id))
+            .map(|(id, label)| self.build_needs_you_alert(id, label, cx))
     }
 
     fn build_needs_you_alert(
@@ -1666,79 +1633,64 @@ impl SubagentSheet {
 
                     if let Some(opt_id) = approve_option {
                         let req_id = req_id_approve.clone();
+                        let sub_id = item.subagent_id.clone();
 
                         actions = actions.child(
-                            div()
-                                .debug_selector({
-                                    let id = item.subagent_id.clone();
+                            Button::new(
+                                SharedString::from(format!(
+                                    "tree-approve-{}",
+                                    perm.permission_request_id
+                                )),
+                                tr!(cx, "subagent.tree_approve"),
+                            )
+                            .debug_selector(move || {
+                                format!("subagent-tree-approve:{}", sub_id.as_str())
+                            })
+                            .primary()
+                            .size(UiSize::Xs)
+                            .disabled(submitting)
+                            .on_click(cx.listener(
+                                move |this, _ev: &ClickEvent, _window, cx| {
+                                    cx.stop_propagation();
 
-                                    move || format!("subagent-tree-approve:{}", id.as_str())
-                                })
-                                .child(
-                                    Button::new(
-                                        SharedString::from(format!(
-                                            "tree-approve-{}",
-                                            perm.permission_request_id
-                                        )),
-                                        tr!(cx, "subagent.tree_approve"),
-                                    )
-                                    .primary()
-                                    .size(UiSize::Xs)
-                                    .disabled(submitting)
-                                    .on_click(cx.listener(
-                                        move |this, _ev: &ClickEvent, _window, cx| {
-                                            cx.stop_propagation();
-
-                                            this.submit_permission_decision(
-                                                req_id.clone(),
-                                                PermissionDecision::Selected {
-                                                    option_id: opt_id.clone(),
-                                                },
-                                                cx,
-                                            );
+                                    this.submit_permission_decision(
+                                        req_id.clone(),
+                                        PermissionDecision::Selected {
+                                            option_id: opt_id.clone(),
                                         },
-                                    )),
-                                ),
+                                        cx,
+                                    );
+                                },
+                            )),
                         );
                     }
 
+                    let deny_sub_id = item.subagent_id.clone();
                     actions = actions.child(
-                        div()
-                            .debug_selector({
-                                let id = item.subagent_id.clone();
+                        Button::new(
+                            SharedString::from(format!("tree-deny-{}", perm.permission_request_id)),
+                            tr!(cx, "subagent.tree_deny"),
+                        )
+                        .debug_selector(move || {
+                            format!("subagent-tree-deny:{}", deny_sub_id.as_str())
+                        })
+                        .danger()
+                        .size(UiSize::Xs)
+                        .disabled(submitting)
+                        .on_click(cx.listener(
+                            move |this, _ev: &ClickEvent, _window, cx| {
+                                cx.stop_propagation();
 
-                                move || format!("subagent-tree-deny:{}", id.as_str())
-                            })
-                            .child(
-                                Button::new(
-                                    SharedString::from(format!(
-                                        "tree-deny-{}",
-                                        perm.permission_request_id
-                                    )),
-                                    tr!(cx, "subagent.tree_deny"),
-                                )
-                                .danger()
-                                .size(UiSize::Xs)
-                                .disabled(submitting)
-                                .on_click(cx.listener(
-                                    move |this, _ev: &ClickEvent, _window, cx| {
-                                        cx.stop_propagation();
-
-                                        let decision = match &deny_option {
-                                            Some(opt_id) => PermissionDecision::Selected {
-                                                option_id: opt_id.clone(),
-                                            },
-                                            None => PermissionDecision::Cancelled,
-                                        };
-
-                                        this.submit_permission_decision(
-                                            req_id_deny.clone(),
-                                            decision,
-                                            cx,
-                                        );
+                                let decision = match &deny_option {
+                                    Some(opt_id) => PermissionDecision::Selected {
+                                        option_id: opt_id.clone(),
                                     },
-                                )),
-                            ),
+                                    None => PermissionDecision::Cancelled,
+                                };
+
+                                this.submit_permission_decision(req_id_deny.clone(), decision, cx);
+                            },
+                        )),
                     );
 
                     node_block = node_block.child(
@@ -1824,139 +1776,31 @@ impl SubagentSheet {
     }
 
     fn render_scoped_prompts(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let mut cards = Vec::new();
-
         let hidden_pill_ctx = PromptSubagentContext {
             hide_pill: true,
             on_open_subagent: None,
         };
-
-        for prompt in self
-            .pending_permissions
-            .iter()
-            .filter(|item| item.subagent_id.as_ref() == Some(&self.active_subagent_id))
-        {
-            let entity = cx.entity().clone();
-
-            let submitting = self
-                .submitting_permissions
-                .contains(&prompt.permission_request_id);
-
-            cards.push(render_permission_card(
-                prompt,
-                submitting,
-                Rc::new(move |request_id, decision, _window, cx| {
-                    entity.update(cx, |this, cx| {
-                        this.submit_permission_decision(request_id, decision, cx);
-                    });
-                }),
-                &hidden_pill_ctx,
-                cx,
-            ));
-        }
-
         let scoped_questions_count = self
             .pending_questions
             .iter()
             .filter(|item| item.subagent_id.as_ref() == Some(&self.active_subagent_id))
             .count();
 
-        if let Some(prompt) = self.scoped_question()
-            && let Some(draft) = &self.question_draft
-        {
-            let entity_pick = cx.entity().clone();
-            let entity_step = cx.entity().clone();
-            let entity_collapse = cx.entity().clone();
-            let entity_confirm = cx.entity().clone();
-            let entity_cancel = cx.entity().clone();
-            let entity_copy = cx.entity().clone();
-            let key = SharedString::from(QUESTION_DISCLOSURE_KEY);
-
-            let disclosure = QuestionDisclosureState {
-                open: self.question_disclosure.is_open(&key),
-                mounted: self.question_disclosure.is_mounted(&key),
-                initial_open: self.question_disclosure.initial_open(&key),
-            };
-
-            let handlers = QuestionCardHandlers {
-                on_pick_choice: Rc::new(move |field_id, option_id, option_index, window, cx| {
-                    let is_other = option_id == OTHER_OPTION_SENTINEL;
-
-                    entity_pick.update(cx, |this, cx| {
-                        this.pick_question_choice(&field_id, option_id, option_index, cx);
-
-                        if is_other
-                            && let Some(handle) = this
-                                .question_draft
-                                .as_ref()
-                                .and_then(|draft| draft.other_input_focus_handle(&field_id, cx))
-                        {
-                            window.focus(&handle, cx);
-                        }
-                    });
-                }),
-                on_set_step: Rc::new(move |next_step, _window, cx| {
-                    entity_step.update(cx, |this, cx| {
-                        this.set_question_step(next_step, cx);
-                    });
-                }),
-                on_set_collapsed: Rc::new(move |collapsed, _window, cx| {
-                    entity_collapse.update(cx, |this, cx| {
-                        this.set_question_collapsed(collapsed, cx);
-                    });
-                }),
-                on_height_change: Rc::new(|_height, _window, _cx| {}),
-                on_confirm_step: Rc::new(move |_window, cx| {
-                    entity_confirm.update(cx, |this, cx| {
-                        this.confirm_question_step(cx);
-                    });
-                }),
-                on_cancel: Rc::new(move |_window, cx| {
-                    entity_cancel.update(cx, |this, cx| {
-                        this.cancel_question_prompt(cx);
-                    });
-                }),
-                on_copy_code: Rc::new(move |code, _window, cx| {
-                    entity_copy.update(cx, |_this, cx| {
-                        cx.emit(SubagentSheetEvent::CopyText(code));
-                    });
-                }),
-            };
-
-            cards.push(render_question_card(
-                prompt,
-                scoped_questions_count,
-                draft,
-                disclosure,
-                handlers,
-                &hidden_pill_ctx,
-                cx,
-            ));
-        }
-
-        for prompt in self
-            .pending_url_elicitations
-            .iter()
-            .filter(|item| item.subagent_id.as_ref() == Some(&self.active_subagent_id))
-        {
-            let entity = cx.entity().clone();
-
-            let submitting = self
-                .submitting_urls
-                .contains(&prompt.elicitation_request_id);
-
-            cards.push(render_url_card(
-                prompt,
-                submitting,
-                Rc::new(move |request_id, decision, _window, cx| {
-                    entity.update(cx, |this, cx| {
-                        this.submit_url_decision(request_id, decision, cx);
-                    });
-                }),
-                &hidden_pill_ctx,
-                cx,
-            ));
-        }
+        let cards = build_prompt_cards(
+            self,
+            self.pending_permissions
+                .iter()
+                .filter(|item| item.subagent_id.as_ref() == Some(&self.active_subagent_id)),
+            self.scoped_question(),
+            scoped_questions_count,
+            self.pending_url_elicitations
+                .iter()
+                .filter(|item| item.subagent_id.as_ref() == Some(&self.active_subagent_id)),
+            QUESTION_DISCLOSURE_KEY,
+            &hidden_pill_ctx,
+            false,
+            cx,
+        );
 
         if cards.is_empty() {
             return None;
@@ -1982,6 +1826,69 @@ impl SubagentSheet {
                 .children(cards)
                 .into_any_element(),
         )
+    }
+}
+
+impl PromptCardHost for SubagentSheet {
+    fn question_draft(&self) -> Option<&QuestionDraftState> {
+        self.question_draft.as_ref()
+    }
+
+    fn question_disclosure(&self) -> &AnimatedDisclosureSet {
+        &self.question_disclosure
+    }
+
+    fn is_permission_submitting(&self, request_id: &str) -> bool {
+        self.submitting_permissions.contains(request_id)
+    }
+
+    fn is_url_submitting(&self, request_id: &str) -> bool {
+        self.submitting_urls.contains(request_id)
+    }
+
+    fn submit_permission(
+        &mut self,
+        request_id: String,
+        decision: PermissionDecision,
+        cx: &mut Context<Self>,
+    ) {
+        self.submit_permission_decision(request_id, decision, cx);
+    }
+
+    fn submit_url(&mut self, request_id: String, decision: UrlDecision, cx: &mut Context<Self>) {
+        self.submit_url_decision(request_id, decision, cx);
+    }
+
+    fn pick_question_choice(
+        &mut self,
+        field_id: &str,
+        option_id: String,
+        option_index: usize,
+        cx: &mut Context<Self>,
+    ) {
+        SubagentSheet::pick_question_choice(self, field_id, option_id, option_index, cx);
+    }
+
+    fn set_question_step(&mut self, next_step: usize, cx: &mut Context<Self>) {
+        SubagentSheet::set_question_step(self, next_step, cx);
+    }
+
+    fn set_question_collapsed(&mut self, collapsed: bool, cx: &mut Context<Self>) {
+        SubagentSheet::set_question_collapsed(self, collapsed, cx);
+    }
+
+    fn confirm_question_step(&mut self, cx: &mut Context<Self>) {
+        SubagentSheet::confirm_question_step(self, cx);
+    }
+
+    fn cancel_question_prompt(&mut self, cx: &mut Context<Self>) {
+        SubagentSheet::cancel_question_prompt(self, cx);
+    }
+
+    fn copy_question_code(&mut self, code: SharedString, cx: &mut Context<Self>) {
+        cx.emit(SubagentSheetEvent::ChatEvent(Box::new(
+            ChatViewEvent::CopyText(code),
+        )));
     }
 }
 
@@ -2250,12 +2157,6 @@ fn visit_subagent_tree<'a>(
             visit_subagent_tree(child, depth + 1, children_by_parent, visited, out);
         }
     }
-}
-
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |duration| duration.as_millis() as u64)
 }
 
 #[cfg(test)]
