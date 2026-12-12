@@ -1,5 +1,11 @@
 pub use crate::config::{
-    TerminalActionLabels, TerminalConfig, TerminalTheme, terminal_profile_icon,
+    TerminalActionLabels, TerminalConfig, TerminalDrawerLabels, TerminalTheme,
+    build_terminal_config, build_terminal_theme, resolve_terminal_color_scheme,
+    terminal_profile_icon,
+};
+pub use crate::drawer::{
+    TERMINAL_DRAWER_HEADER_HEIGHT, TerminalDrawerAction, TerminalDrawerPane, TerminalHeaderState,
+    TerminalHeaderStatus, render_terminal_spawning_placeholder, render_terminal_status_badges,
 };
 pub use crate::pane::{TerminalPane, TerminalPaneEvent, create_wake_hook};
 pub use nmd_terminal::{WakeReceiver, WakeSignal};
@@ -7,6 +13,7 @@ pub use nmd_terminal::{WakeReceiver, WakeSignal};
 mod block_list;
 mod config;
 mod display_line;
+mod drawer;
 mod elements;
 mod frame_cache;
 mod graphics;

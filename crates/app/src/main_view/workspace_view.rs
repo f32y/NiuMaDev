@@ -75,7 +75,8 @@ use super::status_bar::StatusBar;
 use super::subagent_sheet::{SubagentSheet, SubagentSheetEvent, SubagentSheetInit};
 use super::terminal_panes::{
     TerminalDrawerAction, TerminalDrawerPane, build_terminal_action_labels, build_terminal_config,
-    build_terminal_theme, resolve_profile_for_terminal,
+    build_terminal_drawer_labels, build_terminal_header_state, build_terminal_theme,
+    resolve_profile_for_terminal,
 };
 use super::{INSET_MARGIN, ShellOverlayState, TerminalControlCommand};
 use crate::app_store::{
@@ -4504,26 +4505,17 @@ impl WorkspaceView {
 
             let spawn_error = self.terminal_spawn_errors.get(&drawer.id).cloned();
 
+            let header = build_terminal_header_state(&drawer, display_title, profile_icon, cx);
+            let labels = build_terminal_drawer_labels(cx);
+
             self.terminal_drawer_pane.update(cx, |pane, cx| {
-                pane.sync(
-                    Some(drawer.clone()),
-                    display_title,
-                    profile_icon,
-                    hosted_pane,
-                    spawn_error,
-                    cx,
-                );
+                pane.sync(Some(header), labels, hosted_pane, spawn_error, cx);
             });
         } else {
+            let labels = build_terminal_drawer_labels(cx);
+
             self.terminal_drawer_pane.update(cx, |pane, cx| {
-                pane.sync(
-                    None,
-                    SharedString::new_static("Terminal"),
-                    None,
-                    None,
-                    None,
-                    cx,
-                );
+                pane.sync(None, labels, None, None, cx);
             });
         }
     }

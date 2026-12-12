@@ -1,13 +1,15 @@
 use std::path::PathBuf;
 
 use gpui::{FontFallbacks, Hsla, Rgba, SharedString, hsla, rgb};
+use nmd_protocol::id::TerminalProfileId;
 use nmd_protocol::terminal::{
-    TERMINAL_FONT_SIZE_DEFAULT, TERMINAL_LINE_HEIGHT_DEFAULT, TerminalColorScheme,
-    TerminalProfileIcon, TerminalPromptPosition,
+    TERMINAL_COLOR_SCHEME_FOLLOW_APP, TERMINAL_FONT_SIZE_DEFAULT, TERMINAL_LINE_HEIGHT_DEFAULT,
+    TerminalColorScheme, TerminalPreferences, TerminalProfile, TerminalProfileIcon,
+    TerminalPromptPosition,
 };
 use nmd_protocol::terminal_theme::builtin_terminal_color_schemes;
 use nmd_protocol::theme::ThemeAppearance;
-use nmd_terminal::{CursorShape, Rgb, TerminalPalette};
+use nmd_terminal::{CursorShape, Rgb, TerminalPalette, find_terminal_profile};
 use nmd_ui::{IconName, Theme, default_font_fallbacks, default_mono_font_family};
 
 /// Pure value-type display configuration for `TerminalPane`.
@@ -206,6 +208,119 @@ impl Default for TerminalActionLabels {
             select_all: SharedString::new_static("Select All"),
         }
     }
+}
+
+/// Host-provided labels for the bottom `TerminalDrawerPane` so `nmd_terminal_ui` stays
+/// decoupled from application i18n bundles.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TerminalDrawerLabels {
+    pub promote_to_tab: SharedString,
+    pub clear: SharedString,
+    pub restart: SharedString,
+    pub minimize_drawer: SharedString,
+    pub close_drawer: SharedString,
+    pub spawning: SharedString,
+}
+
+impl Default for TerminalDrawerLabels {
+    fn default() -> Self {
+        Self {
+            promote_to_tab: SharedString::new_static("Promote to Tab"),
+            clear: SharedString::new_static("Clear"),
+            restart: SharedString::new_static("Restart"),
+            minimize_drawer: SharedString::new_static("Minimize"),
+            close_drawer: SharedString::new_static("Close"),
+            spawning: SharedString::new_static("Starting terminal..."),
+        }
+    }
+}
+
+/// Resolves the effective `TerminalColorScheme` for `profile_id` and active UI appearance.
+/// Returns `None` when `"follow-theme"` is active so `TerminalTheme::from_ui_theme` derives
+/// colors directly from the active app `Theme`.
+pub fn resolve_terminal_color_scheme(
+    prefs: &TerminalPreferences,
+    profiles: &[TerminalProfile],
+    profile_id: Option<&TerminalProfileId>,
+    appearance: ThemeAppearance,
+) -> Option<TerminalColorScheme> {
+    let profile_scheme_id =
+        find_terminal_profile(profiles, profile_id.map(TerminalProfileId::as_str))
+            .and_then(|profile| profile.color_scheme_id.as_deref())
+            .map(str::trim)
+            .filter(|id| !id.is_empty());
+
+    let slot_id = profile_scheme_id.unwrap_or(match appearance {
+        ThemeAppearance::Light => prefs.light_scheme_id.as_str(),
+        ThemeAppearance::Dark => prefs.dark_scheme_id.as_str(),
+    });
+
+    if slot_id.is_empty()
+        || slot_id.eq_ignore_ascii_case(TERMINAL_COLOR_SCHEME_FOLLOW_APP)
+        || slot_id.eq_ignore_ascii_case("follow-theme")
+    {
+        return None;
+    }
+
+    prefs
+        .color_schemes
+        .iter()
+        .find(|scheme| scheme.id == slot_id)
+        .or_else(|| {
+            builtin_terminal_color_schemes()
+                .iter()
+                .find(|scheme| scheme.id == slot_id)
+        })
+        .cloned()
+}
+
+/// Builds a pure value-type `TerminalConfig` from `TerminalPreferences`, fallback monospace font,
+/// and optional workspace root directory.
+pub fn build_terminal_config(
+    prefs: &TerminalPreferences,
+    default_mono_font: &SharedString,
+    workspace_root: Option<&str>,
+) -> TerminalConfig {
+    let font_family = prefs
+        .font_family
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(|name| SharedString::from(name.to_string()))
+        .unwrap_or_else(|| default_mono_font.clone());
+
+    TerminalConfig {
+        font_family,
+        font_fallbacks: default_font_fallbacks(),
+        font_size: f32::from(prefs.font_size),
+        line_height: prefs.line_height,
+        prompt_position: prefs.prompt_position,
+        command_blocks: prefs.command_blocks,
+        option_as_meta: prefs.option_as_meta,
+        cursor_shape: CursorShape::Block,
+        workspace_root: workspace_root
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .map(PathBuf::from),
+    }
+}
+
+/// Builds a resolved `TerminalTheme` honoring profile override -> appearance slot -> follow-theme.
+pub fn build_terminal_theme(
+    prefs: &TerminalPreferences,
+    profiles: &[TerminalProfile],
+    profile_id: Option<&TerminalProfileId>,
+    ui_theme: &Theme,
+) -> TerminalTheme {
+    let appearance = if ui_theme.is_dark() {
+        ThemeAppearance::Dark
+    } else {
+        ThemeAppearance::Light
+    };
+
+    let scheme = resolve_terminal_color_scheme(prefs, profiles, profile_id, appearance);
+
+    TerminalTheme::from_ui_theme(ui_theme, scheme.as_ref())
 }
 
 /// Maps a persisted `TerminalProfileIcon` onto a bundled Lucide `IconName`.
