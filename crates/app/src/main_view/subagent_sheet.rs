@@ -6,14 +6,14 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, AppContext, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Task, Window, div, px,
+    IntoElement, KeyDownEvent, ParentElement, Render, SharedString, Styled, Subscription, Task,
+    Window, div, px,
 };
 use nmd_chat_ui::{
-    ChatView, ChatViewEvent, ImageByteLoader, PromptSubagentContext, QuestionDraftState,
-    QuestionInputCallbackEvent, SubagentHeaderHandlers, SubagentHeaderProps, SubagentMetadataBar,
+    ChatView, ChatViewEvent, ImageByteLoader, PromptCardsPanel, PromptCardsPanelEvent,
+    PromptCardsPanelStyle, SubagentHeaderHandlers, SubagentHeaderProps, SubagentMetadataBar,
     SubagentSwitcherHandlers, SubagentSwitcherProps, SubagentTreeGroup, display_subagent_label,
-    is_safe_http_url, render_cross_agent_needs_you_banner, render_subagent_sheet_header,
+    render_cross_agent_needs_you_banner, render_subagent_sheet_header,
     render_subagent_tree_switcher,
 };
 use nmd_i18n::{UiLocale, tr};
@@ -24,16 +24,13 @@ use nmd_protocol::chat::{
 use nmd_protocol::id::{BackgroundTaskId, ChatId, SubagentId};
 use nmd_protocol::state::{ChatWidthPreference, FrameRateLimit};
 use nmd_runtime::SubagentStreamHandle;
-use nmd_ui::{ActiveTheme, AnimatedDisclosureSet, BottomSheet, DotPulseSpinner, Theme};
+use nmd_ui::{ActiveTheme, BottomSheet, DotPulseSpinner, Theme};
 use tokio::sync::broadcast;
 use tokio::sync::broadcast::error::RecvError;
 
-use super::settings_helpers::{PromptCardHost, build_prompt_cards};
 use crate::runtime_bridge::{
     DEFAULT_HISTORY_TAIL_SIZE, HISTORY_PAGE_SIZE, OpenedSubagent, RuntimeBridge,
 };
-
-const QUESTION_DISCLOSURE_KEY: &str = "subagent-sheet-question";
 
 #[derive(Clone, Debug)]
 pub(crate) enum SubagentSheetEvent {
@@ -97,10 +94,7 @@ pub(crate) struct SubagentSheet {
     pending_permissions: Vec<PermissionPrompt>,
     pending_questions: Vec<QuestionPrompt>,
     pending_url_elicitations: Vec<UrlPrompt>,
-    submitting_permissions: HashSet<String>,
-    submitting_urls: HashSet<String>,
-    question_draft: Option<QuestionDraftState>,
-    question_disclosure: AnimatedDisclosureSet,
+    prompt_cards: Entity<PromptCardsPanel>,
     chat_view: Entity<ChatView>,
     metadata_bar: Entity<SubagentMetadataBar>,
     stream_handle: Option<SubagentStreamHandle>,
@@ -163,6 +157,41 @@ impl SubagentSheet {
         let metadata_bar =
             cx.new(|cx| SubagentMetadataBar::new(initial_summary.clone(), window_visible, cx));
 
+        let prompt_cards =
+            cx.new(|cx| PromptCardsPanel::new(PromptCardsPanelStyle::SubagentSheet, cx));
+        let prompt_cards_sub =
+            cx.subscribe(&prompt_cards, |_this, _panel, event, cx| match event {
+                PromptCardsPanelEvent::RespondPermission {
+                    request_id,
+                    decision,
+                } => cx.emit(SubagentSheetEvent::RespondPermission {
+                    request_id: request_id.clone(),
+                    decision: decision.clone(),
+                }),
+                PromptCardsPanelEvent::RespondQuestion {
+                    request_id,
+                    decision,
+                } => cx.emit(SubagentSheetEvent::RespondQuestion {
+                    request_id: request_id.clone(),
+                    decision: decision.clone(),
+                }),
+                PromptCardsPanelEvent::RespondUrl {
+                    request_id,
+                    decision,
+                } => cx.emit(SubagentSheetEvent::RespondUrl {
+                    request_id: request_id.clone(),
+                    decision: *decision,
+                }),
+                PromptCardsPanelEvent::CopyCode(code) => {
+                    cx.emit(SubagentSheetEvent::ChatEvent(Box::new(
+                        ChatViewEvent::CopyText(code.clone()),
+                    )));
+                }
+                PromptCardsPanelEvent::InvalidUrl { .. }
+                | PromptCardsPanelEvent::OpenSubagent(_)
+                | PromptCardsPanelEvent::HeightChanged => {}
+            });
+
         let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
         let locale_sub = cx.observe_global::<UiLocale>(|_this, cx| cx.notify());
         let focus_handle = cx.focus_handle();
@@ -176,10 +205,7 @@ impl SubagentSheet {
             pending_permissions: init.pending_permissions,
             pending_questions: init.pending_questions,
             pending_url_elicitations: init.pending_url_elicitations,
-            submitting_permissions: HashSet::new(),
-            submitting_urls: HashSet::new(),
-            question_draft: None,
-            question_disclosure: AnimatedDisclosureSet::new(),
+            prompt_cards,
             chat_view,
             metadata_bar,
             stream_handle: None,
@@ -191,10 +217,10 @@ impl SubagentSheet {
             expanded_tree_sections: HashSet::new(),
             window_visible,
             focus_handle,
-            _subscriptions: vec![chat_sub, theme_sub, locale_sub],
+            _subscriptions: vec![chat_sub, prompt_cards_sub, theme_sub, locale_sub],
         };
 
-        sheet.sync_question_draft(cx);
+        sheet.sync_prompt_cards(cx);
         sheet.open_target(init.subagent_id, false, cx);
 
         sheet
@@ -269,49 +295,32 @@ impl SubagentSheet {
         }
 
         self.all_subagents = all_subagents;
-
-        self.submitting_permissions.retain(|req_id| {
-            pending_permissions
-                .iter()
-                .any(|item| &item.permission_request_id == req_id)
-        });
-
-        self.submitting_urls.retain(|req_id| {
-            pending_url_elicitations
-                .iter()
-                .any(|item| &item.elicitation_request_id == req_id)
-        });
-
         self.pending_permissions = pending_permissions;
         self.pending_questions = pending_questions;
         self.pending_url_elicitations = pending_url_elicitations;
 
-        self.sync_question_draft(cx);
+        self.sync_prompt_cards(cx);
         self.sync_metadata_bar(cx);
 
         cx.notify();
     }
 
     pub(crate) fn clear_permission_submitting(&mut self, request_id: &str, cx: &mut Context<Self>) {
-        if self.submitting_permissions.remove(request_id) {
-            cx.notify();
-        }
+        self.prompt_cards.update(cx, |panel, cx| {
+            panel.clear_permission_submitting(request_id, cx);
+        });
     }
 
     pub(crate) fn clear_question_submitting(&mut self, request_id: &str, cx: &mut Context<Self>) {
-        if let Some(draft) = self.question_draft.as_mut()
-            && draft.request_id() == request_id
-        {
-            draft.set_submitting(false);
-
-            cx.notify();
-        }
+        self.prompt_cards.update(cx, |panel, cx| {
+            panel.clear_question_submitting(request_id, cx);
+        });
     }
 
     pub(crate) fn clear_url_submitting(&mut self, request_id: &str, cx: &mut Context<Self>) {
-        if self.submitting_urls.remove(request_id) {
-            cx.notify();
-        }
+        self.prompt_cards.update(cx, |panel, cx| {
+            panel.clear_url_submitting(request_id, cx);
+        });
     }
 
     pub(crate) fn mark_stop_finished(&mut self, cx: &mut Context<Self>) {
@@ -344,7 +353,7 @@ impl SubagentSheet {
             self.summary = placeholder_summary(subagent_id.clone());
         }
 
-        self.sync_question_draft(cx);
+        self.sync_prompt_cards(cx);
         self.sync_metadata_bar(cx);
 
         if emit_changed {
@@ -405,7 +414,7 @@ impl SubagentSheet {
         self.stream_handle = Some(opened.handle);
         self.stream_task = receiver.map(|rx| self.spawn_stream_pump(generation, rx, cx));
 
-        self.sync_question_draft(cx);
+        self.sync_prompt_cards(cx);
         self.sync_metadata_bar(cx);
 
         cx.notify();
@@ -524,7 +533,7 @@ impl SubagentSheet {
         }
 
         if summary_changed {
-            self.sync_question_draft(cx);
+            self.sync_prompt_cards(cx);
             self.sync_metadata_bar(cx);
 
             cx.notify();
@@ -668,245 +677,29 @@ impl SubagentSheet {
         });
     }
 
-    fn scoped_question(&self) -> Option<&QuestionPrompt> {
-        self.pending_questions
+    fn sync_prompt_cards(&self, cx: &mut Context<Self>) {
+        let permissions: Vec<PermissionPrompt> = self
+            .pending_permissions
             .iter()
-            .find(|prompt| prompt.subagent_id.as_ref() == Some(&self.active_subagent_id))
-    }
+            .filter(|item| item.subagent_id.as_ref() == Some(&self.active_subagent_id))
+            .cloned()
+            .collect();
+        let questions: Vec<QuestionPrompt> = self
+            .pending_questions
+            .iter()
+            .filter(|item| item.subagent_id.as_ref() == Some(&self.active_subagent_id))
+            .cloned()
+            .collect();
+        let urls: Vec<UrlPrompt> = self
+            .pending_url_elicitations
+            .iter()
+            .filter(|item| item.subagent_id.as_ref() == Some(&self.active_subagent_id))
+            .cloned()
+            .collect();
 
-    fn sync_question_draft(&mut self, cx: &mut Context<Self>) {
-        let Some(prompt) = self.scoped_question().cloned() else {
-            self.question_draft = None;
-
-            return;
-        };
-
-        let same_request = self
-            .question_draft
-            .as_ref()
-            .is_some_and(|draft| draft.request_id() == prompt.question_request_id);
-
-        if same_request {
-            return;
-        }
-
-        let draft = QuestionDraftState::new(&prompt, Self::handle_question_input_event, cx);
-
-        self.question_draft = Some(draft);
-
-        self.question_disclosure
-            .open_immediately(SharedString::from(QUESTION_DISCLOSURE_KEY));
-    }
-
-    fn handle_question_input_event(
-        &mut self,
-        event: QuestionInputCallbackEvent,
-        cx: &mut Context<Self>,
-    ) {
-        match event {
-            QuestionInputCallbackEvent::OtherChanged { field_id, text } => {
-                if let Some(draft) = self.question_draft.as_mut() {
-                    draft.on_other_text_changed(&field_id, text.as_ref());
-                }
-
-                cx.notify();
-            }
-            QuestionInputCallbackEvent::TextChanged => cx.notify(),
-            QuestionInputCallbackEvent::Submit => self.confirm_question_step(cx),
-            QuestionInputCallbackEvent::Escape => self.set_question_collapsed(true, cx),
-        }
-    }
-
-    fn pick_question_choice(
-        &mut self,
-        field_id: &str,
-        option_id: String,
-        option_index: usize,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(prompt) = self.scoped_question().cloned() else {
-            return;
-        };
-
-        let Some(field) = prompt.questions.iter().find(|f| f.id == field_id) else {
-            return;
-        };
-
-        let Some(draft) = self.question_draft.as_mut() else {
-            return;
-        };
-
-        if draft.is_submitting() {
-            return;
-        }
-
-        let _ = draft.pick_choice(field, option_id, option_index);
-
-        cx.notify();
-    }
-
-    fn set_question_step(&mut self, next_step: usize, cx: &mut Context<Self>) {
-        let Some(prompt) = self.scoped_question() else {
-            return;
-        };
-
-        let total = prompt.questions.len();
-
-        if let Some(draft) = self.question_draft.as_mut()
-            && !draft.is_submitting()
-        {
-            draft.set_step_index(next_step, total);
-
-            cx.notify();
-        }
-    }
-
-    fn set_question_collapsed(&mut self, collapsed: bool, cx: &mut Context<Self>) {
-        let Some(draft) = self.question_draft.as_mut() else {
-            return;
-        };
-
-        if draft.is_collapsed() == collapsed {
-            return;
-        }
-
-        draft.set_collapsed(collapsed);
-
-        let key = SharedString::from(QUESTION_DISCLOSURE_KEY);
-
-        self.question_disclosure.set_open(
-            key,
-            !collapsed,
-            |this| &mut this.question_disclosure,
-            |_this, _key, cx| cx.notify(),
-            cx,
-        );
-
-        cx.notify();
-    }
-
-    fn confirm_question_step(&mut self, cx: &mut Context<Self>) {
-        let Some(prompt) = self.scoped_question().cloned() else {
-            return;
-        };
-
-        let total = prompt.questions.len();
-
-        let Some(draft) = self.question_draft.as_ref() else {
-            return;
-        };
-
-        if draft.is_submitting() {
-            return;
-        }
-
-        let current_step = draft.safe_step_index(total);
-
-        if current_step + 1 < total {
-            self.set_question_step(current_step + 1, cx);
-
-            return;
-        }
-
-        if !draft.can_submit(&prompt, cx) {
-            if let Some(invalid_idx) = draft.find_first_invalid_index(&prompt, cx) {
-                self.set_question_step(invalid_idx, cx);
-            }
-
-            return;
-        }
-
-        let answers = draft.build_answers(&prompt, cx);
-        let request_id = prompt.question_request_id;
-
-        if let Some(draft_mut) = self.question_draft.as_mut() {
-            draft_mut.set_submitting(true);
-        }
-
-        cx.emit(SubagentSheetEvent::RespondQuestion {
-            request_id,
-            decision: QuestionDecision::Accepted { answers },
+        self.prompt_cards.update(cx, |panel, cx| {
+            panel.sync(permissions, questions, urls, cx);
         });
-
-        cx.notify();
-    }
-
-    fn cancel_question_prompt(&mut self, cx: &mut Context<Self>) {
-        let Some(prompt) = self.scoped_question().cloned() else {
-            return;
-        };
-
-        let Some(draft) = self.question_draft.as_mut() else {
-            return;
-        };
-
-        if draft.is_submitting() {
-            return;
-        }
-
-        draft.set_submitting(true);
-
-        cx.emit(SubagentSheetEvent::RespondQuestion {
-            request_id: prompt.question_request_id,
-            decision: QuestionDecision::Cancelled,
-        });
-
-        cx.notify();
-    }
-
-    fn submit_permission_decision(
-        &mut self,
-        request_id: String,
-        decision: PermissionDecision,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.submitting_permissions.insert(request_id.clone()) {
-            return;
-        }
-
-        cx.emit(SubagentSheetEvent::RespondPermission {
-            request_id,
-            decision,
-        });
-
-        cx.notify();
-    }
-
-    fn submit_url_decision(
-        &mut self,
-        request_id: String,
-        decision: UrlDecision,
-        cx: &mut Context<Self>,
-    ) {
-        if self.submitting_urls.contains(&request_id) {
-            return;
-        }
-
-        if decision == UrlDecision::Accepted {
-            let Some(prompt) = self
-                .pending_url_elicitations
-                .iter()
-                .find(|entry| entry.elicitation_request_id == request_id)
-                .cloned()
-            else {
-                return;
-            };
-
-            if !is_safe_http_url(&prompt.url) {
-                return;
-            }
-
-            cx.open_url(&prompt.url);
-        }
-
-        self.submitting_urls.insert(request_id.clone());
-
-        cx.emit(SubagentSheetEvent::RespondUrl {
-            request_id,
-            decision,
-        });
-
-        cx.notify();
     }
 
     fn handle_key_down(
@@ -1073,7 +866,7 @@ impl SubagentSheet {
                 pending_permissions: &self.pending_permissions,
                 pending_questions: &self.pending_questions,
                 pending_url_elicitations: &self.pending_url_elicitations,
-                submitting_permissions: &self.submitting_permissions,
+                submitting_permissions: self.prompt_cards.read(cx).submitting_permissions(),
                 expanded_tree_sections: &self.expanded_tree_sections,
             },
             SubagentSwitcherHandlers {
@@ -1089,7 +882,9 @@ impl SubagentSheet {
                 }),
                 on_permission_decision: Rc::new(move |req_id, decision, _window, cx| {
                     let _ = weak_perm.update(cx, |this, cx| {
-                        this.submit_permission_decision(req_id, decision, cx);
+                        this.prompt_cards.update(cx, |panel, cx| {
+                            panel.submit_permission(req_id, decision, cx);
+                        });
                     });
                 }),
                 on_expand_section: Rc::new(move |group_kind, _window, cx| {
@@ -1101,122 +896,6 @@ impl SubagentSheet {
             },
             cx,
         )
-    }
-
-    fn render_scoped_prompts(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let hidden_pill_ctx = PromptSubagentContext {
-            hide_pill: true,
-            on_open_subagent: None,
-        };
-        let scoped_questions_count = self
-            .pending_questions
-            .iter()
-            .filter(|item| item.subagent_id.as_ref() == Some(&self.active_subagent_id))
-            .count();
-
-        let cards = build_prompt_cards(
-            self,
-            self.pending_permissions
-                .iter()
-                .filter(|item| item.subagent_id.as_ref() == Some(&self.active_subagent_id)),
-            self.scoped_question(),
-            scoped_questions_count,
-            self.pending_url_elicitations
-                .iter()
-                .filter(|item| item.subagent_id.as_ref() == Some(&self.active_subagent_id)),
-            QUESTION_DISCLOSURE_KEY,
-            &hidden_pill_ctx,
-            false,
-            cx,
-        );
-
-        if cards.is_empty() {
-            return None;
-        }
-
-        let theme = cx.theme();
-
-        Some(
-            div()
-                .debug_selector(|| "subagent-sheet-prompts-slot".to_string())
-                .flex()
-                .flex_col()
-                .gap(px(8.0))
-                .w_full()
-                .max_h(px(300.0))
-                .id("subagent-sheet-prompts-scroll")
-                .overflow_y_scroll()
-                .px(px(14.0))
-                .py(px(10.0))
-                .border_t_1()
-                .border_color(theme.border_subtle)
-                .bg(theme.bg_canvas)
-                .children(cards)
-                .into_any_element(),
-        )
-    }
-}
-
-impl PromptCardHost for SubagentSheet {
-    fn question_draft(&self) -> Option<&QuestionDraftState> {
-        self.question_draft.as_ref()
-    }
-
-    fn question_disclosure(&self) -> &AnimatedDisclosureSet {
-        &self.question_disclosure
-    }
-
-    fn is_permission_submitting(&self, request_id: &str) -> bool {
-        self.submitting_permissions.contains(request_id)
-    }
-
-    fn is_url_submitting(&self, request_id: &str) -> bool {
-        self.submitting_urls.contains(request_id)
-    }
-
-    fn submit_permission(
-        &mut self,
-        request_id: String,
-        decision: PermissionDecision,
-        cx: &mut Context<Self>,
-    ) {
-        self.submit_permission_decision(request_id, decision, cx);
-    }
-
-    fn submit_url(&mut self, request_id: String, decision: UrlDecision, cx: &mut Context<Self>) {
-        self.submit_url_decision(request_id, decision, cx);
-    }
-
-    fn pick_question_choice(
-        &mut self,
-        field_id: &str,
-        option_id: String,
-        option_index: usize,
-        cx: &mut Context<Self>,
-    ) {
-        SubagentSheet::pick_question_choice(self, field_id, option_id, option_index, cx);
-    }
-
-    fn set_question_step(&mut self, next_step: usize, cx: &mut Context<Self>) {
-        SubagentSheet::set_question_step(self, next_step, cx);
-    }
-
-    fn set_question_collapsed(&mut self, collapsed: bool, cx: &mut Context<Self>) {
-        SubagentSheet::set_question_collapsed(self, collapsed, cx);
-    }
-
-    fn confirm_question_step(&mut self, cx: &mut Context<Self>) {
-        SubagentSheet::confirm_question_step(self, cx);
-    }
-
-    fn cancel_question_prompt(&mut self, cx: &mut Context<Self>) {
-        SubagentSheet::cancel_question_prompt(self, cx);
-    }
-
-    fn copy_question_code(&mut self, code: SharedString, cx: &mut Context<Self>) {
-        cx.emit(SubagentSheetEvent::ChatEvent(Box::new(
-            ChatViewEvent::CopyText(code),
-        )));
     }
 }
 
@@ -1271,7 +950,7 @@ impl Render for SubagentSheet {
             .cross_agent_needs_you(cx)
             .map(|alert| self.render_needs_you_banner(alert, cx));
 
-        let scoped_prompts = self.render_scoped_prompts(cx);
+        let has_scoped_prompts = !self.prompt_cards.read(cx).is_empty();
 
         let switcher_dropdown = self
             .switcher_open
@@ -1309,8 +988,8 @@ impl Render for SubagentSheet {
 
         drawer = drawer.child(body);
 
-        if let Some(prompts) = scoped_prompts {
-            drawer = drawer.child(prompts);
+        if has_scoped_prompts {
+            drawer = drawer.child(self.prompt_cards.clone());
         }
 
         if let Some(dropdown) = switcher_dropdown {

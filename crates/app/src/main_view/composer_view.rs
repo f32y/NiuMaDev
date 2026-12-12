@@ -51,7 +51,6 @@ use super::clipboard_media::{
     clipboard_has_attachable_media, fallback_file_reference, inspect_external_path,
     prepare_image_bytes_for_attachment,
 };
-use super::settings_helpers::{PromptCardHost, build_prompt_cards};
 use crate::app_store::{AppStore, ComposerPrefsSlice};
 use crate::runtime_bridge::{RuntimeBridge, now_ms};
 use crate::shortcuts::send_shortcut_label;
@@ -62,14 +61,13 @@ use nmd_chat_ui::{
     AttachmentStripHandlers, AttachmentThumbnailRef, AuthRequiredCardHandlers,
     ClientCommandCapabilities, ClientCommandDescriptions, ClientSlashCommand, CompletionItem,
     CompletionPopupState, CompletionTrigger, MAX_COMPLETION_ITEMS, MergedSlashCommand,
-    ModelOptionsPicker, ModelOptionsPickerEvent, OTHER_OPTION_SENTINEL, PromptSubagentContext,
-    QuestionDraftState, QuestionInputCallbackEvent, QueuedPromptsPanel, QueuedPromptsPanelEvent,
-    VISIBLE_QUEUE_ROWS, detect_completion_trigger, effective_choice_options,
-    estimate_auth_required_card_height, estimate_prompt_stack_height, filter_merged_slash_commands,
-    filter_skill_commands, format_mention_replacement, format_skill_replacement,
-    is_immediate_builtin_command, is_safe_http_url, merge_slash_commands, parse_client_command,
-    render_attachment_strip, render_auth_required_card, render_completion_popup, render_plan_bar,
-    resolve_auth_required_guidance,
+    ModelOptionsPicker, ModelOptionsPickerEvent, PromptCardsPanel, PromptCardsPanelEvent,
+    PromptCardsPanelStyle, QueuedPromptsPanel, QueuedPromptsPanelEvent, VISIBLE_QUEUE_ROWS,
+    detect_completion_trigger, estimate_auth_required_card_height, estimate_prompt_stack_height,
+    filter_merged_slash_commands, filter_skill_commands, format_mention_replacement,
+    format_skill_replacement, is_immediate_builtin_command, merge_slash_commands,
+    parse_client_command, render_attachment_strip, render_auth_required_card,
+    render_completion_popup, render_plan_bar, resolve_auth_required_guidance,
 };
 
 #[derive(Clone, Debug)]
@@ -235,14 +233,7 @@ enum ActiveDropdown {
     Mode,
 }
 
-enum QuestionFocusRequest {
-    Auto,
-    Explicit,
-    OtherInput(String),
-}
-
 const PLAN_DISCLOSURE_KEY: &str = "composer-plan";
-const QUESTION_DISCLOSURE_KEY: &str = "composer-question";
 
 /// Independent floating composer pane isolated from streaming text updates.
 pub(crate) struct ComposerView {
@@ -265,12 +256,7 @@ pub(crate) struct ComposerView {
     suppress_next_completion_refresh: bool,
     dropdown: AnimatedPresence<ActiveDropdown>,
     model_picker: Entity<ModelOptionsPicker>,
-    question_draft: Option<QuestionDraftState>,
-    question_disclosure: AnimatedDisclosureSet,
-    question_body_height_px: Option<f32>,
-    pending_question_focus: Option<QuestionFocusRequest>,
-    submitting_permissions: HashSet<String>,
-    submitting_urls: HashSet<String>,
+    prompt_cards: Entity<PromptCardsPanel>,
     plan_disclosure: AnimatedDisclosureSet,
     plan_steps_height_px: f32,
     cache_clock_ms: u64,
@@ -365,6 +351,46 @@ impl ComposerView {
                 }
             },
         );
+
+        let prompt_cards = cx.new(|cx| PromptCardsPanel::new(PromptCardsPanelStyle::Composer, cx));
+        let prompt_cards_sub = cx.subscribe(&prompt_cards, |this, _panel, event, cx| match event {
+            PromptCardsPanelEvent::RespondPermission {
+                request_id,
+                decision,
+            } => cx.emit(ComposerEvent::RespondPermission {
+                request_id: request_id.clone(),
+                decision: decision.clone(),
+            }),
+            PromptCardsPanelEvent::RespondQuestion {
+                request_id,
+                decision,
+            } => cx.emit(ComposerEvent::RespondQuestion {
+                request_id: request_id.clone(),
+                decision: decision.clone(),
+            }),
+            PromptCardsPanelEvent::RespondUrl {
+                request_id,
+                decision,
+            } => cx.emit(ComposerEvent::RespondUrl {
+                request_id: request_id.clone(),
+                decision: *decision,
+            }),
+            PromptCardsPanelEvent::InvalidUrl { title, detail } => {
+                cx.emit(ComposerEvent::AttachmentError {
+                    title: title.clone(),
+                    detail: Some(detail.clone()),
+                });
+            }
+            PromptCardsPanelEvent::OpenSubagent(subagent_id) => {
+                cx.emit(ComposerEvent::OpenSubagent(subagent_id.clone()));
+            }
+            PromptCardsPanelEvent::CopyCode(code) => {
+                cx.emit(ComposerEvent::CopySnippet(code.clone()));
+            }
+            PromptCardsPanelEvent::HeightChanged => {
+                this.report_height_if_changed(cx);
+            }
+        });
 
         let input_sub =
             cx.subscribe_in(
@@ -541,12 +567,7 @@ impl ComposerView {
             suppress_next_completion_refresh: false,
             dropdown: AnimatedPresence::closed(),
             model_picker,
-            question_draft: None,
-            question_disclosure: AnimatedDisclosureSet::default_open(),
-            question_body_height_px: None,
-            pending_question_focus: None,
-            submitting_permissions: HashSet::new(),
-            submitting_urls: HashSet::new(),
+            prompt_cards,
             plan_disclosure: AnimatedDisclosureSet::new(),
             plan_steps_height_px: 0.0,
             cache_clock_ms: now_ms(),
@@ -561,6 +582,7 @@ impl ComposerView {
                 area_sub,
                 model_picker_sub,
                 queued_panel_sub,
+                prompt_cards_sub,
                 store_sub,
                 theme_sub,
                 locale_sub,
@@ -691,10 +713,10 @@ impl ComposerView {
     }
 
     pub fn desired_height(&self, cx: &App) -> Pixels {
-        let question_collapsed = self
-            .question_draft
-            .as_ref()
-            .is_some_and(QuestionDraftState::is_collapsed);
+        let (question_collapsed, question_body_height_px) = {
+            let panel = self.prompt_cards.read(cx);
+            (panel.question_collapsed(), panel.question_body_height_px())
+        };
 
         let (show_all_queued, expanded_queued_ids) = {
             let panel = self.queued_panel.read(cx);
@@ -705,7 +727,7 @@ impl ComposerView {
             self.input.read(cx).desired_height(),
             &self.session,
             question_collapsed,
-            self.question_body_height_px,
+            question_body_height_px,
             self.active_provider(),
             self.plan_steps_height_px,
             self.attachments.len(),
@@ -1323,7 +1345,7 @@ impl ComposerView {
                 self.close_dropdown(None, cx);
             }
 
-            self.sync_question_draft(cx);
+            self.sync_prompt_cards(cx);
 
             if self.session.plan.is_empty() || !self.session.plan_docked {
                 self.plan_disclosure.clear();
@@ -2173,387 +2195,14 @@ impl ComposerView {
         )
     }
 
-    fn sync_question_draft(&mut self, cx: &mut Context<Self>) {
-        self.submitting_permissions.retain(|id| {
-            self.session
-                .pending_permissions
-                .iter()
-                .any(|prompt| &prompt.permission_request_id == id)
+    fn sync_prompt_cards(&self, cx: &mut Context<Self>) {
+        let permissions = self.session.pending_permissions.clone();
+        let questions = self.session.pending_questions.clone();
+        let urls = self.session.pending_url_elicitations.clone();
+
+        self.prompt_cards.update(cx, |panel, cx| {
+            panel.sync(permissions, questions, urls, cx);
         });
-
-        self.submitting_urls.retain(|id| {
-            self.session
-                .pending_url_elicitations
-                .iter()
-                .any(|prompt| &prompt.elicitation_request_id == id)
-        });
-
-        match self.session.pending_questions.first() {
-            Some(prompt) => {
-                let needs_init = self
-                    .question_draft
-                    .as_ref()
-                    .is_none_or(|draft| draft.request_id() != prompt.question_request_id);
-
-                if needs_init {
-                    self.question_draft = Some(QuestionDraftState::new(
-                        prompt,
-                        Self::handle_question_input_event,
-                        cx,
-                    ));
-
-                    self.question_disclosure.clear();
-
-                    self.question_body_height_px = None;
-                    self.pending_question_focus = Some(QuestionFocusRequest::Auto);
-                }
-            }
-            None => {
-                self.question_draft = None;
-
-                self.question_disclosure.clear();
-
-                self.question_body_height_px = None;
-                self.pending_question_focus = None;
-            }
-        }
-    }
-
-    fn handle_question_input_event(
-        &mut self,
-        event: QuestionInputCallbackEvent,
-        cx: &mut Context<Self>,
-    ) {
-        match event {
-            QuestionInputCallbackEvent::OtherChanged { field_id, text } => {
-                if let Some(draft) = self.question_draft.as_mut() {
-                    draft.on_other_text_changed(&field_id, text.as_ref());
-                }
-
-                cx.notify();
-            }
-            QuestionInputCallbackEvent::TextChanged => {
-                if let Some(draft) = self.question_draft.as_mut() {
-                    draft.clear_auto_advance();
-                }
-
-                cx.notify();
-            }
-            QuestionInputCallbackEvent::Submit => {
-                self.confirm_question_step(cx);
-            }
-            QuestionInputCallbackEvent::Escape => {
-                self.set_question_collapsed(true, cx);
-            }
-        }
-    }
-
-    fn pick_question_choice(
-        &mut self,
-        field_id: &str,
-        option_id: String,
-        option_index: usize,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(prompt) = self.session.pending_questions.first().cloned() else {
-            return;
-        };
-
-        let Some(field) = prompt
-            .questions
-            .iter()
-            .find(|entry| entry.id == field_id)
-            .cloned()
-        else {
-            return;
-        };
-
-        let Some(draft) = self.question_draft.as_mut() else {
-            return;
-        };
-
-        if draft.is_submitting() {
-            return;
-        }
-
-        let is_other = option_id == OTHER_OPTION_SENTINEL;
-        let should_auto_advance = draft.pick_choice(&field, option_id, option_index);
-
-        if should_auto_advance {
-            let total = prompt.questions.len();
-
-            let delay_ms = if total <= 1 { 140 } else { 180 };
-
-            let expected_req_id = prompt.question_request_id.clone();
-            let expected_step = draft.safe_step_index(total);
-
-            let task = cx.spawn(async move |this, cx| {
-                cx.background_executor()
-                    .timer(Duration::from_millis(delay_ms))
-                    .await;
-
-                let _ = this.update(cx, |this, cx| {
-                    this.complete_question_auto_advance(&expected_req_id, expected_step, cx);
-                });
-            });
-
-            draft.set_auto_advance_task(task);
-        }
-
-        if is_other {
-            self.pending_question_focus = Some(QuestionFocusRequest::OtherInput(field.id));
-        } else {
-            self.pending_question_focus = Some(QuestionFocusRequest::Explicit);
-        }
-
-        cx.notify();
-    }
-
-    fn complete_question_auto_advance(
-        &mut self,
-        expected_req_id: &str,
-        expected_step: usize,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(prompt) = self.session.pending_questions.first() else {
-            return;
-        };
-
-        if prompt.question_request_id != expected_req_id {
-            return;
-        }
-
-        let total = prompt.questions.len();
-
-        let Some(draft) = self.question_draft.as_mut() else {
-            return;
-        };
-
-        if draft.is_collapsed()
-            || draft.is_submitting()
-            || draft.safe_step_index(total) != expected_step
-        {
-            return;
-        }
-
-        draft.clear_auto_advance();
-
-        if expected_step + 1 < total {
-            draft.set_step_index(expected_step + 1, total);
-
-            self.pending_question_focus = Some(QuestionFocusRequest::Explicit);
-
-            self.report_height_if_changed(cx);
-
-            cx.notify();
-        } else {
-            self.submit_or_jump_invalid_question(cx);
-        }
-    }
-
-    fn confirm_question_step(&mut self, cx: &mut Context<Self>) {
-        let Some(prompt) = self.session.pending_questions.first().cloned() else {
-            return;
-        };
-
-        let total = prompt.questions.len();
-
-        let (step, submitting, step_valid) = {
-            let Some(draft) = self.question_draft.as_ref() else {
-                return;
-            };
-
-            let step = draft.safe_step_index(total);
-
-            let Some(field) = prompt.questions.get(step) else {
-                return;
-            };
-
-            (
-                step,
-                draft.is_submitting(),
-                draft.validate_field(field, cx).valid,
-            )
-        };
-
-        if submitting {
-            return;
-        }
-
-        if let Some(draft) = self.question_draft.as_mut() {
-            draft.clear_auto_advance();
-        }
-
-        if !step_valid {
-            cx.notify();
-
-            return;
-        }
-
-        if step + 1 < total {
-            if let Some(draft) = self.question_draft.as_mut() {
-                draft.set_step_index(step + 1, total);
-            }
-
-            self.pending_question_focus = Some(QuestionFocusRequest::Explicit);
-
-            self.report_height_if_changed(cx);
-
-            cx.notify();
-        } else {
-            self.submit_or_jump_invalid_question(cx);
-        }
-    }
-
-    fn submit_or_jump_invalid_question(&mut self, cx: &mut Context<Self>) {
-        let Some(prompt) = self.session.pending_questions.first().cloned() else {
-            return;
-        };
-
-        let first_invalid = {
-            let Some(draft) = self.question_draft.as_ref() else {
-                return;
-            };
-
-            if draft.is_submitting() {
-                return;
-            }
-
-            draft.find_first_invalid_index(&prompt, cx)
-        };
-
-        if let Some(invalid_idx) = first_invalid {
-            if let Some(draft) = self.question_draft.as_mut() {
-                draft.set_step_index(invalid_idx, prompt.questions.len());
-            }
-
-            self.pending_question_focus = Some(QuestionFocusRequest::Explicit);
-
-            self.report_height_if_changed(cx);
-
-            cx.notify();
-
-            return;
-        }
-
-        let answers = {
-            let Some(draft) = self.question_draft.as_ref() else {
-                return;
-            };
-
-            draft.build_answers(&prompt, cx)
-        };
-
-        if let Some(draft) = self.question_draft.as_mut() {
-            draft.set_submitting(true);
-        }
-
-        cx.emit(ComposerEvent::RespondQuestion {
-            request_id: prompt.question_request_id,
-            decision: QuestionDecision::Accepted { answers },
-        });
-
-        cx.notify();
-    }
-
-    fn cancel_question_prompt(&mut self, cx: &mut Context<Self>) {
-        let Some(prompt) = self.session.pending_questions.first() else {
-            return;
-        };
-
-        let request_id = prompt.question_request_id.clone();
-
-        let Some(draft) = self.question_draft.as_mut() else {
-            return;
-        };
-
-        if draft.is_submitting() {
-            return;
-        }
-
-        draft.set_submitting(true);
-
-        cx.emit(ComposerEvent::RespondQuestion {
-            request_id,
-            decision: QuestionDecision::Cancelled,
-        });
-
-        cx.notify();
-    }
-
-    fn set_question_step(&mut self, next_step: usize, cx: &mut Context<Self>) {
-        let Some(prompt) = self.session.pending_questions.first() else {
-            return;
-        };
-
-        let total = prompt.questions.len();
-
-        let Some(draft) = self.question_draft.as_mut() else {
-            return;
-        };
-
-        if draft.is_submitting() {
-            return;
-        }
-
-        draft.set_step_index(next_step, total);
-
-        self.pending_question_focus = Some(QuestionFocusRequest::Explicit);
-
-        self.report_height_if_changed(cx);
-
-        cx.notify();
-    }
-
-    fn set_question_collapsed(&mut self, collapsed: bool, cx: &mut Context<Self>) {
-        let Some(draft) = self.question_draft.as_mut() else {
-            return;
-        };
-
-        if draft.is_collapsed() == collapsed {
-            return;
-        }
-
-        draft.set_collapsed(collapsed);
-
-        let key = SharedString::from(QUESTION_DISCLOSURE_KEY);
-
-        self.question_disclosure.set_open(
-            key.clone(),
-            !collapsed,
-            |this| &mut this.question_disclosure,
-            |this, _key, cx| {
-                this.question_body_height_px = Some(0.0);
-
-                this.report_height_if_changed(cx);
-            },
-            cx,
-        );
-
-        if !self.question_disclosure.is_mounted(&key) {
-            self.question_body_height_px = Some(0.0);
-        }
-
-        if !collapsed {
-            self.pending_question_focus = Some(QuestionFocusRequest::Explicit);
-        }
-
-        self.report_height_if_changed(cx);
-
-        cx.notify();
-    }
-
-    fn update_question_body_height(&mut self, height: Pixels, cx: &mut Context<Self>) {
-        let next = f32::from(height).max(0.0);
-
-        if self
-            .question_body_height_px
-            .is_none_or(|prev| (prev - next).abs() > 0.5)
-        {
-            self.question_body_height_px = Some(next);
-
-            self.report_height_if_changed(cx);
-        }
     }
 
     /// Handles window-level shortcuts (`1-9`, `Enter`, `Esc`) for the expanded `QuestionCard`
@@ -2564,170 +2213,28 @@ impl ComposerView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if event.is_held {
-            return false;
-        }
-
-        let mods = &event.keystroke.modifiers;
-
-        if mods.control || mods.alt || mods.platform || mods.function || mods.shift {
-            return false;
-        }
-
-        let Some(prompt) = self.session.pending_questions.first().cloned() else {
-            return false;
-        };
-
-        let Some(draft) = self.question_draft.as_ref() else {
-            return false;
-        };
-
-        if draft.is_collapsed() || draft.is_submitting() {
-            return false;
-        }
-
-        if self.input.focus_handle(cx).is_focused(window) || draft.is_any_input_focused(window, cx)
-        {
-            return false;
-        }
-
-        let total = prompt.questions.len();
-        let step = draft.safe_step_index(total);
-
-        let Some(active_field) = prompt.questions.get(step) else {
-            return false;
-        };
-
-        match event.keystroke.key.as_str() {
-            "escape" => {
-                self.set_question_collapsed(true, cx);
-
-                true
-            }
-            "enter" => {
-                if draft.validate_field(active_field, cx).valid {
-                    self.confirm_question_step(cx);
-
-                    true
-                } else {
-                    false
-                }
-            }
-            key if key.len() == 1 => {
-                let Some(digit) = key.chars().next().and_then(|ch| ch.to_digit(10)) else {
-                    return false;
-                };
-
-                if !(1..=9).contains(&digit) {
-                    return false;
-                }
-
-                let idx = (digit - 1) as usize;
-                let options = effective_choice_options(active_field, cx);
-
-                if let Some(option) = options.get(idx) {
-                    self.pick_question_choice(&active_field.id, option.id.clone(), idx, cx);
-
-                    true
-                } else if active_field.allow_other && idx == options.len() {
-                    self.pick_question_choice(
-                        &active_field.id,
-                        OTHER_OPTION_SENTINEL.to_string(),
-                        idx,
-                        cx,
-                    );
-
-                    true
-                } else {
-                    false
-                }
-            }
-            _ => false,
-        }
-    }
-
-    fn submit_permission_decision(
-        &mut self,
-        request_id: String,
-        decision: PermissionDecision,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.submitting_permissions.insert(request_id.clone()) {
-            return;
-        }
-
-        cx.emit(ComposerEvent::RespondPermission {
-            request_id,
-            decision,
-        });
-
-        cx.notify();
-    }
-
-    fn submit_url_decision(
-        &mut self,
-        request_id: String,
-        decision: UrlDecision,
-        cx: &mut Context<Self>,
-    ) {
-        if self.submitting_urls.contains(&request_id) {
-            return;
-        }
-
-        if decision == UrlDecision::Accepted {
-            let Some(prompt) = self
-                .session
-                .pending_url_elicitations
-                .iter()
-                .find(|entry| entry.elicitation_request_id == request_id)
-                .cloned()
-            else {
-                return;
-            };
-
-            if !is_safe_http_url(&prompt.url) {
-                cx.emit(ComposerEvent::AttachmentError {
-                    title: tr!(cx, "prompt.unable_to_open_link"),
-                    detail: Some(SharedString::from(prompt.url)),
-                });
-
-                return;
-            }
-
-            cx.open_url(&prompt.url);
-        }
-
-        self.submitting_urls.insert(request_id.clone());
-
-        cx.emit(ComposerEvent::RespondUrl {
-            request_id,
-            decision,
-        });
-
-        cx.notify();
+        let host_input_focused = self.input.focus_handle(cx).is_focused(window);
+        self.prompt_cards.update(cx, |panel, cx| {
+            panel.handle_question_key_down(event, host_input_focused, window, cx)
+        })
     }
 
     pub(crate) fn clear_permission_submitting(&mut self, request_id: &str, cx: &mut Context<Self>) {
-        if self.submitting_permissions.remove(request_id) {
-            cx.notify();
-        }
+        self.prompt_cards.update(cx, |panel, cx| {
+            panel.clear_permission_submitting(request_id, cx);
+        });
     }
 
     pub(crate) fn clear_question_submitting(&mut self, request_id: &str, cx: &mut Context<Self>) {
-        if let Some(draft) = self.question_draft.as_mut()
-            && draft.request_id() == request_id
-            && draft.is_submitting()
-        {
-            draft.set_submitting(false);
-
-            cx.notify();
-        }
+        self.prompt_cards.update(cx, |panel, cx| {
+            panel.clear_question_submitting(request_id, cx);
+        });
     }
 
     pub(crate) fn clear_url_submitting(&mut self, request_id: &str, cx: &mut Context<Self>) {
-        if self.submitting_urls.remove(request_id) {
-            cx.notify();
-        }
+        self.prompt_cards.update(cx, |panel, cx| {
+            panel.clear_url_submitting(request_id, cx);
+        });
     }
 
     fn toggle_plan_expanded(&mut self, cx: &mut Context<Self>) {
@@ -2764,59 +2271,6 @@ impl ComposerView {
 
             self.report_height_if_changed(cx);
         }
-    }
-
-    fn render_prompt_cards_stack(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let entity_open_subagent = cx.entity().clone();
-        let subagent_ctx = PromptSubagentContext {
-            hide_pill: false,
-            on_open_subagent: Some(Rc::new(move |subagent_id, _window, cx| {
-                entity_open_subagent.update(cx, |_this, cx| {
-                    cx.emit(ComposerEvent::OpenSubagent(subagent_id));
-                });
-            })),
-        };
-
-        let cards = build_prompt_cards(
-            self,
-            &self.session.pending_permissions,
-            self.session.pending_questions.first(),
-            self.session.pending_questions.len(),
-            &self.session.pending_url_elicitations,
-            QUESTION_DISCLOSURE_KEY,
-            &subagent_ctx,
-            true,
-            cx,
-        );
-
-        if cards.is_empty() {
-            return None;
-        }
-
-        if cards.len() == 1 {
-            return Some(
-                div()
-                    .w_full()
-                    .mb(px(8.0))
-                    .children(cards)
-                    .into_any_element(),
-            );
-        }
-
-        Some(
-            div()
-                .id("prompt-cards-stack")
-                .debug_selector(|| "prompt-cards-stack".to_string())
-                .flex()
-                .flex_col()
-                .gap(px(8.0))
-                .w_full()
-                .mb(px(8.0))
-                .max_h(px(360.0))
-                .overflow_y_scroll()
-                .children(cards)
-                .into_any_element(),
-        )
     }
 
     pub fn submit_current(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -3374,99 +2828,15 @@ impl ComposerView {
     }
 }
 
-impl PromptCardHost for ComposerView {
-    fn question_draft(&self) -> Option<&QuestionDraftState> {
-        self.question_draft.as_ref()
-    }
-
-    fn question_disclosure(&self) -> &AnimatedDisclosureSet {
-        &self.question_disclosure
-    }
-
-    fn is_permission_submitting(&self, request_id: &str) -> bool {
-        self.submitting_permissions.contains(request_id)
-    }
-
-    fn is_url_submitting(&self, request_id: &str) -> bool {
-        self.submitting_urls.contains(request_id)
-    }
-
-    fn submit_permission(
-        &mut self,
-        request_id: String,
-        decision: PermissionDecision,
-        cx: &mut Context<Self>,
-    ) {
-        self.submit_permission_decision(request_id, decision, cx);
-    }
-
-    fn submit_url(&mut self, request_id: String, decision: UrlDecision, cx: &mut Context<Self>) {
-        self.submit_url_decision(request_id, decision, cx);
-    }
-
-    fn pick_question_choice(
-        &mut self,
-        field_id: &str,
-        option_id: String,
-        option_index: usize,
-        cx: &mut Context<Self>,
-    ) {
-        ComposerView::pick_question_choice(self, field_id, option_id, option_index, cx);
-    }
-
-    fn set_question_step(&mut self, next_step: usize, cx: &mut Context<Self>) {
-        ComposerView::set_question_step(self, next_step, cx);
-    }
-
-    fn set_question_collapsed(&mut self, collapsed: bool, cx: &mut Context<Self>) {
-        ComposerView::set_question_collapsed(self, collapsed, cx);
-    }
-
-    fn confirm_question_step(&mut self, cx: &mut Context<Self>) {
-        ComposerView::confirm_question_step(self, cx);
-    }
-
-    fn cancel_question_prompt(&mut self, cx: &mut Context<Self>) {
-        ComposerView::cancel_question_prompt(self, cx);
-    }
-
-    fn copy_question_code(&mut self, code: SharedString, cx: &mut Context<Self>) {
-        cx.emit(ComposerEvent::CopySnippet(code));
-    }
-
-    fn on_question_height_change(&mut self, height: Pixels, cx: &mut Context<Self>) {
-        self.update_question_body_height(height, cx);
-    }
-}
-
 impl Render for ComposerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.render_count.set(self.render_count.get() + 1);
 
-        if let Some(focus_request) = self.pending_question_focus.take()
-            && let Some(prompt) = self.session.pending_questions.first()
-            && let Some(draft) = &self.question_draft
-            && !draft.is_collapsed()
-        {
-            let target_handle = match focus_request {
-                QuestionFocusRequest::Explicit => Some(draft.active_focus_handle(prompt, cx)),
-                QuestionFocusRequest::OtherInput(field_id) => {
-                    draft.other_input_focus_handle(&field_id, cx)
-                }
-                QuestionFocusRequest::Auto => {
-                    let should_auto = self.input.read(cx).is_empty()
-                        && (self.input.focus_handle(cx).is_focused(window)
-                            || window.focused(cx).is_none()
-                            || draft.focus_handle().contains_focused(window, cx));
-
-                    should_auto.then(|| draft.active_focus_handle(prompt, cx))
-                }
-            };
-
-            if let Some(handle) = target_handle {
-                window.focus(&handle, cx);
-            }
-        }
+        let host_input_empty = self.input.read(cx).is_empty();
+        let host_input_focus = self.input.focus_handle(cx);
+        self.prompt_cards.update(cx, |panel, cx| {
+            panel.apply_pending_focus(host_input_empty, Some(&host_input_focus), window, cx);
+        });
 
         let theme = cx.theme();
         let is_focused = self.input.focus_handle(cx).is_focused(window);
@@ -3746,8 +3116,8 @@ impl Render for ComposerView {
             ChatWidthPreference::Full => {}
         }
 
-        if let Some(prompt_stack) = self.render_prompt_cards_stack(cx) {
-            column = column.child(prompt_stack);
+        if !self.prompt_cards.read(cx).is_empty() {
+            column = column.child(self.prompt_cards.clone());
         }
 
         let plan_key = SharedString::from(PLAN_DISCLOSURE_KEY);

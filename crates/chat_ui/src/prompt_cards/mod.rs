@@ -2,6 +2,7 @@
 //! `AuthRequired` recovery guidance, and the `WorkspaceTrust` repository-script approval modal.
 
 mod auth_required;
+mod panel;
 mod permission;
 mod question_card;
 mod question_state;
@@ -28,6 +29,7 @@ pub use self::auth_required::{
     AuthRequiredCardHandlers, AuthRequiredGuidance, estimate_auth_required_card_height,
     render_auth_required_card, resolve_auth_required_guidance,
 };
+pub use self::panel::{PromptCardsPanel, PromptCardsPanelEvent, PromptCardsPanelStyle};
 pub use self::permission::render_permission_card;
 pub use self::question_card::{
     QuestionCardHandlers, QuestionDisclosureState, render_question_card,
