@@ -1,0 +1,1222 @@
+//! Workspace chat selection, lifecycle mutations, external sync updates, and phase notifications.
+
+use std::collections::HashSet;
+
+use anyhow::{Context as _, Result, bail};
+use gpui::Context;
+use nmd_i18n::tr;
+use nmd_protocol::chat::ChatPhase;
+use nmd_protocol::id::{ChatId, ProviderId, TerminalId, WorkspaceId};
+use nmd_protocol::state::DesktopUiStatePatch;
+use nmd_protocol::terminal::TerminalPlacement;
+use nmd_protocol::workspace::{ChatLifecycle, ExternalChatSyncState, ExternalChatSyncStatus};
+use nmd_storage::records::ChatRecord;
+
+use super::AppStore;
+use super::models::{
+    ActiveSurface, ChatActivitySummary, ChatSummary, TerminalSummary, WorkspaceTabRef,
+    chat_tab_order_key, display_chat_title, terminal_tab_order_key,
+};
+use crate::notifications::{
+    DesktopNotification, DesktopNotificationKind, PhaseNotificationInput,
+    evaluate_phase_notification,
+};
+#[cfg(not(test))]
+use crate::notifications::{dismiss_os_notification, submit_os_notification};
+use crate::runtime_bridge::now_ms;
+
+impl AppStore {
+    pub(super) fn persist_active_selection(&self, include_sidebar_layout: bool) {
+        self.persist_desktop_ui(DesktopUiStatePatch {
+            active_workspace_id: Some(self.active_workspace_id.clone()),
+            active_chat_id: Some(self.active_chat_id.clone()),
+            active_terminal_id: Some(self.active_terminal_id.clone()),
+            collapsed_workspace_ids: include_sidebar_layout
+                .then(|| self.collapsed_workspaces.iter().cloned().collect()),
+            workspace_tab_order: include_sidebar_layout.then(|| self.workspace_tab_order.clone()),
+            ..DesktopUiStatePatch::default()
+        });
+    }
+
+    pub fn select_workspace(&mut self, workspace_id: &WorkspaceId, cx: &mut Context<Self>) {
+        if !self.workspaces.iter().any(|ws| &ws.id == workspace_id) {
+            return;
+        }
+
+        let first_tab = self.workspace_tabs(workspace_id).into_iter().next();
+
+        self.active_workspace_id = Some(workspace_id.clone());
+        self.active_surface = ActiveSurface::Workspace;
+
+        match first_tab {
+            Some(WorkspaceTabRef::Chat(chat_id)) => {
+                self.active_chat_id = Some(chat_id.clone());
+                self.active_terminal_id = None;
+                self.last_evicted_chat_id = self.background_views.touch(chat_id);
+
+                self.clear_foreground_chat_unread();
+            }
+            Some(WorkspaceTabRef::Terminal(term_id)) => {
+                self.active_chat_id = None;
+                self.active_terminal_id = Some(term_id);
+            }
+            None => {
+                self.active_chat_id = None;
+                self.active_terminal_id = None;
+            }
+        }
+
+        self.nav_history.push(self.current_nav_target());
+        self.persist_active_selection(false);
+        self.notify_if_visible(cx);
+    }
+
+    pub fn select_chat(&mut self, chat_id: &ChatId, cx: &mut Context<Self>) {
+        let Some(workspace_id) = self
+            .chats
+            .iter()
+            .find(|chat| &chat.chat_id == chat_id)
+            .map(|chat| chat.workspace_id.clone())
+        else {
+            return;
+        };
+
+        let same_target = self.active_surface == ActiveSurface::Workspace
+            && self.active_chat_id.as_ref() == Some(chat_id)
+            && self.active_terminal_id.is_none();
+
+        if same_target {
+            self.mark_chat_read(chat_id, cx);
+
+            return;
+        }
+
+        self.active_workspace_id = Some(workspace_id);
+        self.active_chat_id = Some(chat_id.clone());
+        self.active_terminal_id = None;
+        self.active_surface = ActiveSurface::Workspace;
+        self.last_evicted_chat_id = self.background_views.touch(chat_id.clone());
+
+        if let Some(chat) = self.chats.iter_mut().find(|c| &c.chat_id == chat_id) {
+            chat.activity.has_unread = false;
+        }
+
+        #[cfg(not(test))]
+        dismiss_os_notification(chat_id);
+
+        self.nav_history.push(self.current_nav_target());
+        self.persist_active_selection(false);
+        self.notify_if_visible(cx);
+    }
+
+    pub fn create_chat(
+        &mut self,
+        workspace_id: Option<WorkspaceId>,
+        provider_id: Option<ProviderId>,
+        title: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Result<ChatSummary> {
+        let workspace = workspace_id
+            .as_ref()
+            .and_then(|id| self.workspaces.iter().find(|ws| &ws.id == id))
+            .or_else(|| self.active_workspace())
+            .or_else(|| self.workspaces.first())
+            .cloned()
+            .context("add a workspace before creating a conversation")?;
+
+        let provider = provider_id
+            .as_ref()
+            .and_then(|id| self.provider_by_id(id))
+            .or_else(|| self.default_provider_for_workspace(&workspace))
+            .cloned()
+            .context("no provider configured")?;
+
+        let record = self.bridge.create_local_chat(
+            &workspace.id,
+            &provider,
+            workspace.root_path.clone(),
+            title,
+        )?;
+
+        let summary = ChatSummary::from(record);
+
+        self.chats.insert(0, summary.clone());
+        self.collapsed_workspaces.remove(&workspace.id);
+        self.prepend_workspace_tab_key(&workspace.id, chat_tab_order_key(&summary.chat_id));
+
+        self.active_workspace_id = Some(workspace.id);
+        self.active_chat_id = Some(summary.chat_id.clone());
+        self.active_terminal_id = None;
+        self.active_surface = ActiveSurface::Workspace;
+        self.last_evicted_chat_id = self.background_views.touch(summary.chat_id.clone());
+
+        self.nav_history.push(self.current_nav_target());
+        self.persist_active_selection(true);
+        self.notify_if_visible(cx);
+
+        Ok(summary)
+    }
+
+    pub fn rename_chat(
+        &mut self,
+        chat_id: &ChatId,
+        raw_title: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let updated = self.bridge.rename_chat(chat_id, raw_title)?;
+
+        let Some(record) = updated else {
+            bail!("conversation not found");
+        };
+
+        if let Some(slot) = self.chats.iter_mut().find(|chat| &chat.chat_id == chat_id) {
+            slot.title = record.effective_title().to_string();
+            slot.updated_at_ms = record.updated_at_ms;
+        }
+
+        self.notify_if_visible(cx);
+
+        Ok(())
+    }
+
+    pub fn fork_chat(
+        &mut self,
+        source_chat_id: &ChatId,
+        cx: &mut Context<Self>,
+    ) -> Result<ChatSummary> {
+        self.fork_chat_from_turn(source_chat_id, None, cx)
+    }
+
+    pub fn fork_chat_from_turn(
+        &mut self,
+        source_chat_id: &ChatId,
+        up_to_turn: Option<u32>,
+        cx: &mut Context<Self>,
+    ) -> Result<ChatSummary> {
+        let forked = self
+            .bridge
+            .fork_local_chat(source_chat_id, None, up_to_turn)?;
+
+        let summary = ChatSummary::from(forked);
+
+        self.chats.insert(0, summary.clone());
+        self.collapsed_workspaces.remove(&summary.workspace_id);
+        self.prepend_workspace_tab_key(&summary.workspace_id, chat_tab_order_key(&summary.chat_id));
+
+        self.active_workspace_id = Some(summary.workspace_id.clone());
+        self.active_chat_id = Some(summary.chat_id.clone());
+        self.active_terminal_id = None;
+        self.active_surface = ActiveSurface::Workspace;
+        self.last_evicted_chat_id = self.background_views.touch(summary.chat_id.clone());
+
+        self.nav_history.push(self.current_nav_target());
+
+        self.persist_desktop_ui(DesktopUiStatePatch {
+            active_workspace_id: Some(Some(summary.workspace_id.clone())),
+            active_chat_id: Some(Some(summary.chat_id.clone())),
+            active_terminal_id: Some(None),
+            collapsed_workspace_ids: Some(self.collapsed_workspaces.iter().cloned().collect()),
+            workspace_tab_order: Some(self.workspace_tab_order.clone()),
+            ..DesktopUiStatePatch::default()
+        });
+
+        self.notify_if_visible(cx);
+
+        Ok(summary)
+    }
+
+    pub fn hibernate_chat(&mut self, chat_id: &ChatId, cx: &mut Context<Self>) {
+        self.bridge.hibernate_chat(chat_id, cx);
+        self.background_views.remove(chat_id);
+
+        let mut changed = false;
+
+        if let Some(chat) = self.chats.iter_mut().find(|chat| &chat.chat_id == chat_id)
+            && (!chat.hibernated || chat.phase != ChatPhase::Idle)
+        {
+            chat.hibernated = true;
+            chat.phase = ChatPhase::Idle;
+            changed = true;
+        }
+
+        // Hibernating a chat also hibernates its bound terminal drawer while preserving `open`.
+        if self.hibernate_chat_drawer_inner(chat_id) {
+            changed = true;
+        }
+
+        if changed {
+            self.notify_if_visible(cx);
+        }
+    }
+
+    pub fn resume_chat(&mut self, chat_id: &ChatId, cx: &mut Context<Self>) {
+        let mut found_workspace = None;
+
+        let saved_options = self.bridge.chat_saved_options(chat_id);
+
+        if let Some(chat) = self.chats.iter_mut().find(|chat| &chat.chat_id == chat_id) {
+            chat.hibernated = false;
+
+            if let Some((last_mode_id, last_model_id, last_thought_level)) = saved_options {
+                chat.last_mode_id = last_mode_id;
+                chat.last_model_id = last_model_id;
+                chat.last_thought_level = last_thought_level;
+            }
+
+            found_workspace = Some(chat.workspace_id.clone());
+        }
+
+        let Some(workspace_id) = found_workspace else {
+            return;
+        };
+
+        self.bridge.mark_chat_resumed(chat_id);
+        self.resume_chat_drawer_inner(chat_id);
+
+        self.active_workspace_id = Some(workspace_id.clone());
+        self.active_chat_id = Some(chat_id.clone());
+        self.active_terminal_id = None;
+        self.active_surface = ActiveSurface::Workspace;
+        self.last_evicted_chat_id = self.background_views.touch(chat_id.clone());
+
+        if let Some(chat) = self.chats.iter_mut().find(|c| &c.chat_id == chat_id) {
+            chat.activity.has_unread = false;
+        }
+
+        self.persist_desktop_ui(DesktopUiStatePatch {
+            active_workspace_id: Some(Some(workspace_id)),
+            active_chat_id: Some(Some(chat_id.clone())),
+            active_terminal_id: Some(None),
+            ..DesktopUiStatePatch::default()
+        });
+
+        self.notify_if_visible(cx);
+    }
+
+    /// Resets a conversation in place inside the sidebar tab list, preserving tab order,
+    /// provider, and any bound bottom terminal drawer (zero PTY restart).
+    pub fn reset_chat(&mut self, chat_id: &ChatId, cx: &mut Context<Self>) -> Result<ChatSummary> {
+        let provider = self
+            .chats
+            .iter()
+            .find(|chat| &chat.chat_id == chat_id)
+            .and_then(|chat| self.provider_by_id(&chat.provider_id))
+            .or_else(|| self.default_provider())
+            .cloned()
+            .context("no provider configured")?;
+
+        let record = self.bridge.reset_local_chat(chat_id, &provider, cx)?;
+        let summary = ChatSummary::from(record);
+
+        if let Some(pos) = self.chats.iter().position(|chat| &chat.chat_id == chat_id) {
+            self.chats[pos] = summary.clone();
+        } else {
+            self.chats.insert(0, summary.clone());
+        }
+
+        // Preserve any bound bottom terminal drawer across `/new` and `/clear` resets.
+        let _ = self.bridge.rebind_chat_drawer(chat_id, &summary.chat_id);
+
+        for term in &mut self.terminals {
+            if let TerminalPlacement::ChatDrawer {
+                chat_id: bound_id, ..
+            } = &mut term.placement
+                && bound_id == chat_id
+            {
+                *bound_id = summary.chat_id.clone();
+                term.updated_at_ms = now_ms();
+            }
+        }
+
+        self.replace_workspace_tab_key(
+            &summary.workspace_id,
+            &chat_tab_order_key(chat_id),
+            chat_tab_order_key(&summary.chat_id),
+        );
+
+        self.background_views.remove(chat_id);
+        self.nav_history.replace_chat(chat_id, &summary.chat_id);
+        self.sync_workspace_tab_order_for(&summary.workspace_id);
+
+        if self.active_chat_id.as_ref() == Some(chat_id)
+            || (self.active_chat_id.is_none() && self.active_terminal_id.is_none())
+        {
+            self.active_workspace_id = Some(summary.workspace_id.clone());
+            self.active_chat_id = Some(summary.chat_id.clone());
+            self.active_terminal_id = None;
+            self.active_surface = ActiveSurface::Workspace;
+            self.last_evicted_chat_id = self.background_views.touch(summary.chat_id.clone());
+        }
+
+        self.persist_desktop_ui(DesktopUiStatePatch {
+            active_workspace_id: Some(self.active_workspace_id.clone()),
+            active_chat_id: Some(self.active_chat_id.clone()),
+            active_terminal_id: Some(self.active_terminal_id.clone()),
+            workspace_tab_order: Some(self.workspace_tab_order.clone()),
+            ..DesktopUiStatePatch::default()
+        });
+
+        self.notify_if_visible(cx);
+
+        Ok(summary)
+    }
+
+    pub fn hibernate_workspace_chats(
+        &mut self,
+        workspace_id: &WorkspaceId,
+        cx: &mut Context<Self>,
+    ) -> usize {
+        let target_ids: Vec<ChatId> = self
+            .chats
+            .iter()
+            .filter(|chat| &chat.workspace_id == workspace_id && !chat.hibernated)
+            .map(|chat| chat.chat_id.clone())
+            .collect();
+
+        let target_term_ids: Vec<TerminalId> = self
+            .terminals
+            .iter()
+            .filter(|term| &term.workspace_id == workspace_id && !term.hibernated)
+            .map(|term| term.id.clone())
+            .collect();
+
+        if target_ids.is_empty() && target_term_ids.is_empty() {
+            return 0;
+        }
+
+        for chat_id in &target_ids {
+            self.bridge.hibernate_chat(chat_id, cx);
+            self.background_views.remove(chat_id);
+
+            if let Some(chat) = self.chats.iter_mut().find(|chat| &chat.chat_id == chat_id) {
+                chat.hibernated = true;
+                chat.phase = ChatPhase::Idle;
+            }
+        }
+
+        let mut hibernated_tabs = target_ids.len();
+
+        for term_id in &target_term_ids {
+            let is_tab = self
+                .terminals
+                .iter()
+                .find(|term| &term.id == term_id)
+                .is_some_and(TerminalSummary::is_workspace_tab);
+
+            self.hibernate_terminal_inner(term_id);
+
+            if is_tab {
+                hibernated_tabs += 1;
+            }
+        }
+
+        self.notify_if_visible(cx);
+
+        hibernated_tabs
+    }
+
+    pub fn close_chat_tab(&mut self, chat_id: &ChatId, cx: &mut Context<Self>) -> Result<()> {
+        self.bridge.close_chat_tab(chat_id, cx)?;
+        self.remove_open_chat_from_shell(chat_id);
+
+        self.persist_desktop_ui(DesktopUiStatePatch {
+            active_workspace_id: Some(self.active_workspace_id.clone()),
+            active_chat_id: Some(self.active_chat_id.clone()),
+            workspace_tab_order: Some(self.workspace_tab_order.clone()),
+            ..DesktopUiStatePatch::default()
+        });
+
+        self.notify_if_visible(cx);
+
+        Ok(())
+    }
+
+    pub fn close_workspace_tabs(
+        &mut self,
+        workspace_id: &WorkspaceId,
+        cx: &mut Context<Self>,
+    ) -> Result<usize> {
+        let target_ids: Vec<ChatId> = self
+            .chats
+            .iter()
+            .filter(|chat| &chat.workspace_id == workspace_id)
+            .map(|chat| chat.chat_id.clone())
+            .collect();
+
+        let target_term_ids: Vec<TerminalId> = self
+            .terminals
+            .iter()
+            .filter(|term| &term.workspace_id == workspace_id && term.is_workspace_tab())
+            .map(|term| term.id.clone())
+            .collect();
+
+        if target_ids.is_empty() && target_term_ids.is_empty() {
+            return Ok(0);
+        }
+
+        for chat_id in &target_ids {
+            self.bridge.close_chat_tab(chat_id, cx)?;
+            self.remove_open_chat_from_shell(chat_id);
+        }
+
+        for term_id in &target_term_ids {
+            self.remove_terminal_from_shell(term_id)?;
+        }
+
+        self.persist_desktop_ui(DesktopUiStatePatch {
+            active_workspace_id: Some(self.active_workspace_id.clone()),
+            active_chat_id: Some(self.active_chat_id.clone()),
+            active_terminal_id: Some(self.active_terminal_id.clone()),
+            workspace_tab_order: Some(self.workspace_tab_order.clone()),
+            ..DesktopUiStatePatch::default()
+        });
+
+        self.notify_if_visible(cx);
+
+        Ok(target_ids.len() + target_term_ids.len())
+    }
+
+    pub fn archive_chat(&mut self, chat_id: &ChatId, cx: &mut Context<Self>) -> Result<()> {
+        self.bridge.archive_chat(chat_id, cx)?;
+        self.remove_open_chat_from_shell(chat_id);
+
+        self.persist_desktop_ui(DesktopUiStatePatch {
+            active_workspace_id: Some(self.active_workspace_id.clone()),
+            active_chat_id: Some(self.active_chat_id.clone()),
+            workspace_tab_order: Some(self.workspace_tab_order.clone()),
+            ..DesktopUiStatePatch::default()
+        });
+
+        self.notify_if_visible(cx);
+
+        Ok(())
+    }
+
+    /// Activates an existing open chat or reopens a previously closed/archived conversation from SQLite.
+    pub fn reopen_chat_from_history(
+        &mut self,
+        chat_id: &ChatId,
+        cx: &mut Context<Self>,
+    ) -> Result<ChatSummary> {
+        if let Some(existing) = self
+            .chats
+            .iter()
+            .find(|chat| &chat.chat_id == chat_id)
+            .cloned()
+        {
+            if existing.hibernated {
+                self.resume_chat(chat_id, cx);
+            } else {
+                self.select_chat(chat_id, cx);
+            }
+
+            return Ok(existing);
+        }
+
+        let record = self
+            .bridge
+            .reopen_chat_tab(chat_id)?
+            .context("conversation not found")?;
+
+        let summary = ChatSummary::from(record);
+
+        self.chats.insert(0, summary.clone());
+        self.collapsed_workspaces.remove(&summary.workspace_id);
+        self.prepend_workspace_tab_key(&summary.workspace_id, chat_tab_order_key(&summary.chat_id));
+
+        self.active_workspace_id = Some(summary.workspace_id.clone());
+        self.active_chat_id = Some(summary.chat_id.clone());
+        self.active_terminal_id = None;
+        self.active_surface = ActiveSurface::Workspace;
+        self.last_evicted_chat_id = self.background_views.touch(summary.chat_id.clone());
+
+        self.nav_history.push(self.current_nav_target());
+
+        self.persist_desktop_ui(DesktopUiStatePatch {
+            active_workspace_id: Some(Some(summary.workspace_id.clone())),
+            active_chat_id: Some(Some(summary.chat_id.clone())),
+            active_terminal_id: Some(None),
+            collapsed_workspace_ids: Some(self.collapsed_workspaces.iter().cloned().collect()),
+            workspace_tab_order: Some(self.workspace_tab_order.clone()),
+            ..DesktopUiStatePatch::default()
+        });
+
+        self.notify_if_visible(cx);
+
+        Ok(summary)
+    }
+
+    pub fn delete_chat(&mut self, chat_id: &ChatId, cx: &mut Context<Self>) -> Result<()> {
+        self.bridge.delete_chat_record(chat_id, cx)?;
+        self.remove_open_chat_from_shell(chat_id);
+
+        self.persist_desktop_ui(DesktopUiStatePatch {
+            active_workspace_id: Some(self.active_workspace_id.clone()),
+            active_chat_id: Some(self.active_chat_id.clone()),
+            workspace_tab_order: Some(self.workspace_tab_order.clone()),
+            ..DesktopUiStatePatch::default()
+        });
+
+        self.notify_if_visible(cx);
+
+        Ok(())
+    }
+
+    pub fn set_chat_external_update(
+        &mut self,
+        chat_id: &ChatId,
+        has_update: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(chat) = self.chats.iter_mut().find(|chat| &chat.chat_id == chat_id) else {
+            return;
+        };
+
+        if chat.has_external_update == has_update {
+            return;
+        }
+
+        chat.has_external_update = has_update;
+
+        self.notify_if_visible(cx);
+    }
+
+    pub fn external_sync_status(&self, chat_id: &ChatId) -> Option<&ExternalChatSyncStatus> {
+        self.external_sync_statuses.get(chat_id)
+    }
+
+    pub fn open_awake_chat_ids(&self) -> Vec<ChatId> {
+        self.chats
+            .iter()
+            .filter(|chat| !chat.hibernated)
+            .map(|chat| chat.chat_id.clone())
+            .collect()
+    }
+
+    /// Merges background External Sync disk status checks into store state with diff guarding.
+    pub fn apply_external_sync_statuses(
+        &mut self,
+        statuses: Vec<ExternalChatSyncStatus>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.preferences.monitor_external_session_changes {
+            return;
+        }
+
+        let mut changed = false;
+
+        for status in statuses {
+            let chat_id = status.chat_id.clone();
+            let has_update = status.status == ExternalChatSyncState::Modified;
+
+            let prev = self.external_sync_statuses.get(&chat_id);
+
+            if prev != Some(&status) {
+                self.external_sync_statuses.insert(chat_id.clone(), status);
+
+                changed = true;
+            }
+
+            if let Some(chat) = self.chats.iter_mut().find(|chat| chat.chat_id == chat_id)
+                && chat.has_external_update != has_update
+            {
+                chat.has_external_update = has_update;
+                changed = true;
+            }
+        }
+
+        if changed {
+            self.notify_if_visible(cx);
+        }
+    }
+
+    /// Clears a stale `Modified` external sync banner and sidebar dot when a local turn starts.
+    pub fn clear_external_sync_modified(&mut self, chat_id: &ChatId, cx: &mut Context<Self>) {
+        let mut changed = false;
+
+        if let Some(status) = self.external_sync_statuses.get_mut(chat_id)
+            && status.status == ExternalChatSyncState::Modified
+        {
+            status.status = ExternalChatSyncState::UpToDate;
+            status.size_delta_bytes = Some(0);
+            changed = true;
+        }
+
+        if let Some(chat) = self.chats.iter_mut().find(|chat| &chat.chat_id == chat_id)
+            && chat.has_external_update
+        {
+            chat.has_external_update = false;
+            changed = true;
+        }
+
+        if changed {
+            self.notify_if_visible(cx);
+        }
+    }
+
+    /// Integrates open external chat records into the shell list and optionally activates one.
+    pub fn integrate_imported_chats(
+        &mut self,
+        records: Vec<ChatRecord>,
+        activate_chat_id: Option<&ChatId>,
+        cx: &mut Context<Self>,
+    ) {
+        let open_records: Vec<ChatRecord> = records
+            .into_iter()
+            .filter(|record| record.lifecycle == ChatLifecycle::Open)
+            .collect();
+
+        if open_records.is_empty() && activate_chat_id.is_none() {
+            return;
+        }
+
+        let mut affected_workspaces = HashSet::new();
+
+        for record in open_records {
+            let summary = ChatSummary::from(record);
+
+            affected_workspaces.insert(summary.workspace_id.clone());
+            self.external_sync_statuses.remove(&summary.chat_id);
+
+            if let Some(existing) = self
+                .chats
+                .iter_mut()
+                .find(|chat| chat.chat_id == summary.chat_id)
+            {
+                existing.title = summary.title;
+                existing.provider_id = summary.provider_id;
+                existing.provider_kind = summary.provider_kind;
+                existing.hibernated = summary.hibernated;
+                existing.has_external_update = false;
+                existing.updated_at_ms = summary.updated_at_ms;
+            } else {
+                self.collapsed_workspaces.remove(&summary.workspace_id);
+                self.chats.insert(0, summary);
+            }
+        }
+
+        for ws_id in affected_workspaces {
+            self.sync_workspace_tab_order_for(&ws_id);
+        }
+
+        if let Some(target_id) = activate_chat_id
+            && let Some(target) = self
+                .chats
+                .iter()
+                .find(|chat| &chat.chat_id == target_id)
+                .cloned()
+        {
+            self.collapsed_workspaces.remove(&target.workspace_id);
+
+            self.active_workspace_id = Some(target.workspace_id.clone());
+            self.active_chat_id = Some(target.chat_id.clone());
+            self.active_terminal_id = None;
+            self.active_surface = ActiveSurface::Workspace;
+            self.last_evicted_chat_id = self.background_views.touch(target.chat_id.clone());
+
+            self.nav_history.push(self.current_nav_target());
+        }
+
+        self.persist_desktop_ui(DesktopUiStatePatch {
+            active_workspace_id: Some(self.active_workspace_id.clone()),
+            active_chat_id: Some(self.active_chat_id.clone()),
+            active_terminal_id: Some(self.active_terminal_id.clone()),
+            collapsed_workspace_ids: Some(self.collapsed_workspaces.iter().cloned().collect()),
+            workspace_tab_order: Some(self.workspace_tab_order.clone()),
+            ..DesktopUiStatePatch::default()
+        });
+
+        self.notify_if_visible(cx);
+    }
+
+    pub(super) fn remove_open_chat_from_shell(&mut self, chat_id: &ChatId) {
+        let workspace_id = self
+            .chats
+            .iter()
+            .find(|chat| &chat.chat_id == chat_id)
+            .map(|chat| chat.workspace_id.clone());
+
+        // Destroy any bound terminal drawer when a chat tab is closed, archived, or deleted.
+        let drawer_ids: Vec<TerminalId> = self
+            .terminals
+            .iter()
+            .filter(|term| term.drawer_chat_id() == Some(chat_id))
+            .map(|term| term.id.clone())
+            .collect();
+
+        for drawer_id in drawer_ids {
+            if let Some(registry) = self.bridge.terminal_registry() {
+                registry.remove_and_shutdown(&drawer_id);
+            }
+
+            let _ = self.bridge.delete_terminal(&drawer_id);
+
+            self.terminals.retain(|term| term.id != drawer_id);
+        }
+
+        self.chats.retain(|chat| &chat.chat_id != chat_id);
+        self.external_sync_statuses.remove(chat_id);
+        self.background_views.remove(chat_id);
+        self.nav_history.remove_chat(chat_id);
+
+        if let Some(ws_id) = &workspace_id {
+            self.sync_workspace_tab_order_for(ws_id);
+        }
+
+        if self.active_chat_id.as_ref() == Some(chat_id) {
+            self.select_replacement_tab_after_close(workspace_id.as_ref());
+        }
+    }
+
+    pub(super) fn prepend_workspace_tab_key(&mut self, workspace_id: &WorkspaceId, key: String) {
+        let entry = self
+            .workspace_tab_order
+            .entry(workspace_id.clone())
+            .or_default();
+
+        entry.retain(|item| item != &key);
+        entry.insert(0, key);
+        self.sync_workspace_tab_order_for(workspace_id);
+    }
+
+    pub(super) fn replace_workspace_tab_key(
+        &mut self,
+        workspace_id: &WorkspaceId,
+        old_key: &str,
+        new_key: String,
+    ) {
+        if let Some(entries) = self.workspace_tab_order.get_mut(workspace_id)
+            && let Some(slot) = entries.iter_mut().find(|item| item.as_str() == old_key)
+        {
+            *slot = new_key;
+        }
+    }
+
+    pub(super) fn sync_workspace_tab_order_for(&mut self, workspace_id: &WorkspaceId) {
+        let valid_chat_keys: Vec<String> = self
+            .chats
+            .iter()
+            .filter(|chat| &chat.workspace_id == workspace_id)
+            .map(|chat| chat_tab_order_key(&chat.chat_id))
+            .collect();
+
+        let valid_term_keys: Vec<String> = self
+            .terminals
+            .iter()
+            .filter(|term| &term.workspace_id == workspace_id && term.is_workspace_tab())
+            .map(|term| terminal_tab_order_key(&term.id))
+            .collect();
+
+        let valid_set: HashSet<&str> = valid_chat_keys
+            .iter()
+            .chain(valid_term_keys.iter())
+            .map(String::as_str)
+            .collect();
+
+        let existing = self
+            .workspace_tab_order
+            .get(workspace_id)
+            .cloned()
+            .unwrap_or_default();
+
+        let mut next_order: Vec<String> = Vec::with_capacity(valid_set.len());
+        let mut seen: HashSet<String> = HashSet::new();
+
+        for item in existing {
+            let normalized = match WorkspaceTabRef::parse_order_key(&item) {
+                WorkspaceTabRef::Chat(id) => chat_tab_order_key(&id),
+                WorkspaceTabRef::Terminal(id) => terminal_tab_order_key(&id),
+            };
+
+            if valid_set.contains(normalized.as_str()) && seen.insert(normalized.clone()) {
+                next_order.push(normalized);
+            }
+        }
+
+        for key in valid_chat_keys.into_iter().chain(valid_term_keys) {
+            if seen.insert(key.clone()) {
+                next_order.push(key);
+            }
+        }
+
+        if next_order.is_empty() {
+            self.workspace_tab_order.remove(workspace_id);
+        } else {
+            self.workspace_tab_order
+                .insert(workspace_id.clone(), next_order);
+        }
+    }
+
+    pub(super) fn select_replacement_tab_after_close(
+        &mut self,
+        preferred_workspace: Option<&WorkspaceId>,
+    ) {
+        let replacement = preferred_workspace
+            .and_then(|ws_id| {
+                self.workspace_tabs(ws_id)
+                    .into_iter()
+                    .next()
+                    .map(|t| (ws_id.clone(), t))
+            })
+            .or_else(|| {
+                self.workspaces.iter().find_map(|ws| {
+                    self.workspace_tabs(&ws.id)
+                        .into_iter()
+                        .next()
+                        .map(|t| (ws.id.clone(), t))
+                })
+            });
+
+        match replacement {
+            Some((ws_id, WorkspaceTabRef::Chat(chat_id))) => {
+                self.active_workspace_id = Some(ws_id);
+                self.active_chat_id = Some(chat_id.clone());
+                self.active_terminal_id = None;
+                self.last_evicted_chat_id = self.background_views.touch(chat_id);
+
+                self.clear_foreground_chat_unread();
+            }
+            Some((ws_id, WorkspaceTabRef::Terminal(term_id))) => {
+                self.active_workspace_id = Some(ws_id);
+                self.active_chat_id = None;
+                self.active_terminal_id = Some(term_id);
+            }
+            None => {
+                self.active_chat_id = None;
+                self.active_terminal_id = None;
+            }
+        }
+    }
+
+    /// Reorders any mixed Chat or Terminal tab within `workspace_id`.
+    pub fn reorder_workspace_tab(
+        &mut self,
+        workspace_id: &WorkspaceId,
+        source: &WorkspaceTabRef,
+        target: &WorkspaceTabRef,
+        cx: &mut Context<Self>,
+    ) {
+        if source == target {
+            return;
+        }
+
+        self.sync_workspace_tab_order_for(workspace_id);
+
+        let src_key = source.order_key();
+        let dst_key = target.order_key();
+
+        let Some(entries) = self.workspace_tab_order.get_mut(workspace_id) else {
+            return;
+        };
+
+        let Some(src_idx) = entries.iter().position(|entry| entry == &src_key) else {
+            return;
+        };
+
+        let Some(dst_idx) = entries.iter().position(|entry| entry == &dst_key) else {
+            return;
+        };
+
+        let moved = entries.remove(src_idx);
+
+        entries.insert(dst_idx, moved);
+
+        // Keep `self.chats` relative order aligned with the mixed tab order for this workspace.
+        let ordered_chats: Vec<ChatId> = entries
+            .iter()
+            .filter_map(|raw| match WorkspaceTabRef::parse_order_key(raw) {
+                WorkspaceTabRef::Chat(id) => Some(id),
+                WorkspaceTabRef::Terminal(_) => None,
+            })
+            .collect();
+
+        let slot_indices: Vec<usize> = self
+            .chats
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, chat)| (&chat.workspace_id == workspace_id).then_some(idx))
+            .collect();
+
+        if slot_indices.len() == ordered_chats.len() {
+            let mut reordered: Vec<ChatSummary> = Vec::with_capacity(slot_indices.len());
+
+            for id in &ordered_chats {
+                if let Some(chat) = self.chats.iter().find(|c| &c.chat_id == id) {
+                    reordered.push(chat.clone());
+                }
+            }
+
+            if reordered.len() == slot_indices.len() {
+                for (slot_idx, chat) in slot_indices.into_iter().zip(reordered) {
+                    self.chats[slot_idx] = chat;
+                }
+            }
+        }
+
+        self.persist_desktop_ui(DesktopUiStatePatch {
+            workspace_tab_order: Some(self.workspace_tab_order.clone()),
+            ..DesktopUiStatePatch::default()
+        });
+
+        self.notify_if_visible(cx);
+    }
+
+    pub fn update_chat_phase(
+        &mut self,
+        chat_id: &ChatId,
+        phase: ChatPhase,
+        cx: &mut Context<Self>,
+    ) {
+        self.update_chat_phase_with_approval_subagent(chat_id, phase, None, cx);
+    }
+
+    pub fn update_chat_phase_with_approval_subagent(
+        &mut self,
+        chat_id: &ChatId,
+        phase: ChatPhase,
+        approval_subagent_label: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(chat) = self.chats.iter_mut().find(|chat| &chat.chat_id == chat_id) else {
+            return;
+        };
+
+        if chat.phase == phase {
+            return;
+        }
+
+        let prev_phase = chat.phase;
+        let raw_title = chat.title.clone();
+        let latest_preview = chat.activity.latest_preview.clone();
+        let pending_blocker_title = chat.activity.pending_blocker_title.clone();
+
+        chat.phase = phase;
+
+        let is_foreground_chat = self.window_visible
+            && self.window_active
+            && self.active_surface == ActiveSurface::Workspace
+            && self.active_terminal_id.is_none()
+            && self.active_chat_id.as_ref() == Some(chat_id);
+
+        if !is_foreground_chat
+            && matches!(
+                prev_phase,
+                ChatPhase::Prompting | ChatPhase::AwaitingPermission
+            )
+            && phase == ChatPhase::Ready
+        {
+            chat.activity.has_unread = true;
+        }
+
+        if let Some(kind) = evaluate_phase_notification(PhaseNotificationInput {
+            prev_phase,
+            next_phase: phase,
+            is_foreground_chat,
+            notify_on_turn_complete: self.preferences.notify_on_turn_complete,
+            notify_on_approval: self.preferences.notify_on_approval,
+        }) {
+            let chat_title = display_chat_title(&raw_title, cx);
+            let show_output = self.preferences.notify_show_output_preview;
+
+            let (title, body) = match kind {
+                DesktopNotificationKind::TurnComplete => {
+                    let preview = show_output
+                        .then_some(latest_preview.as_deref())
+                        .flatten()
+                        .map(str::trim)
+                        .filter(|text| !text.is_empty());
+
+                    if let Some(preview) = preview {
+                        (
+                            format!(
+                                "{chat_title} · {}",
+                                tr!(cx, "settings.notify_turn_complete_title")
+                            ),
+                            preview.to_string(),
+                        )
+                    } else {
+                        (
+                            tr!(cx, "settings.notify_turn_complete_title").to_string(),
+                            tr!(cx, "settings.notify_turn_complete_body", chat = chat_title)
+                                .to_string(),
+                        )
+                    }
+                }
+                DesktopNotificationKind::ApprovalNeeded => {
+                    let detail = show_output
+                        .then_some(pending_blocker_title.as_deref())
+                        .flatten()
+                        .map(str::trim)
+                        .filter(|text| !text.is_empty());
+
+                    let (title, base_body) = if let Some(detail) = detail {
+                        (
+                            format!(
+                                "{chat_title} · {}",
+                                tr!(cx, "settings.notify_approval_title")
+                            ),
+                            detail.to_string(),
+                        )
+                    } else {
+                        (
+                            tr!(cx, "settings.notify_approval_title").to_string(),
+                            tr!(cx, "settings.notify_approval_body", chat = chat_title).to_string(),
+                        )
+                    };
+
+                    let body = approval_subagent_label
+                        .map(str::trim)
+                        .filter(|label| !label.is_empty())
+                        .map_or(base_body.clone(), |label| format!("[{label}] {base_body}"));
+
+                    (title, body)
+                }
+            };
+
+            self.dispatch_desktop_notification(
+                DesktopNotification {
+                    kind,
+                    chat_id: Some(chat_id.clone()),
+                    title,
+                    body,
+                },
+                cx,
+            );
+        }
+
+        self.notify_if_visible(cx);
+    }
+
+    /// Updates a chat's aggregated live activity (subagents, background tasks, plan progress,
+    /// pending blockers, latest preview) while preserving unread state.
+    pub fn sync_chat_activity(
+        &mut self,
+        chat_id: &ChatId,
+        mut activity: ChatActivitySummary,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(chat) = self.chats.iter_mut().find(|c| &c.chat_id == chat_id) else {
+            return;
+        };
+
+        // Preserve unread flag until cleared via `mark_chat_read` or `select_chat`.
+        activity.has_unread = chat.activity.has_unread || activity.has_unread;
+
+        if chat.activity == activity {
+            return;
+        }
+
+        chat.activity = activity;
+
+        self.notify_if_visible(cx);
+    }
+
+    /// Clears the unread indicator on `chat_id`.
+    pub fn mark_chat_read(&mut self, chat_id: &ChatId, cx: &mut Context<Self>) {
+        #[cfg(not(test))]
+        dismiss_os_notification(chat_id);
+
+        let Some(chat) = self.chats.iter_mut().find(|c| &c.chat_id == chat_id) else {
+            return;
+        };
+
+        if !chat.activity.has_unread {
+            return;
+        }
+
+        chat.activity.has_unread = false;
+
+        self.notify_if_visible(cx);
+    }
+
+    pub(super) fn dispatch_desktop_notification(
+        &self,
+        notification: DesktopNotification,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(sink) = self.notification_sink.clone() {
+            sink(notification);
+
+            return;
+        }
+
+        #[cfg(not(test))]
+        {
+            let _ = cx;
+
+            submit_os_notification(notification);
+        }
+
+        #[cfg(test)]
+        let _ = (notification, cx);
+    }
+
+    pub fn sync_chat_title(&mut self, chat_id: &ChatId, title: String, cx: &mut Context<Self>) {
+        let trimmed = title.trim();
+
+        let Some(chat) = self.chats.iter_mut().find(|chat| &chat.chat_id == chat_id) else {
+            return;
+        };
+
+        if chat.title == trimmed {
+            return;
+        }
+
+        chat.title = trimmed.to_string();
+
+        self.notify_if_visible(cx);
+    }
+
+    /// Advances a chat's last-activity timestamp monotonically when newer user prompts or agent
+    /// replies arrive so sidebar tabs, feed cards, and quick search reflect live recency.
+    pub fn sync_chat_updated_at(
+        &mut self,
+        chat_id: &ChatId,
+        updated_at_ms: u64,
+        cx: &mut Context<Self>,
+    ) {
+        if updated_at_ms == 0 {
+            return;
+        }
+
+        let Some(chat) = self.chats.iter_mut().find(|chat| &chat.chat_id == chat_id) else {
+            return;
+        };
+
+        if updated_at_ms <= chat.updated_at_ms {
+            return;
+        }
+
+        chat.updated_at_ms = updated_at_ms;
+
+        self.notify_if_visible(cx);
+    }
+
+    pub fn switch_chat_provider(
+        &mut self,
+        chat_id: &ChatId,
+        provider_id: &ProviderId,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let Some(provider) = self.provider_by_id(provider_id).cloned() else {
+            bail!("provider not found");
+        };
+
+        self.bridge.update_chat_provider(chat_id, &provider)?;
+
+        let provider_kind = provider.kind();
+
+        if let Some(chat) = self.chats.iter_mut().find(|chat| &chat.chat_id == chat_id) {
+            chat.provider_id = provider.id;
+            chat.provider_kind = provider_kind;
+            chat.last_mode_id = None;
+            chat.last_model_id = None;
+            chat.last_thought_level = None;
+            chat.updated_at_ms = now_ms();
+        }
+
+        self.notify_if_visible(cx);
+
+        Ok(())
+    }
+}

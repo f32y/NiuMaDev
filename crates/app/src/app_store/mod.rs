@@ -1,0 +1,1310 @@
+//! Narrow desktop shell state store coordinating workspaces, chat summaries, navigation history,
+//! background view LRU eviction, and persisted preferences.
+
+mod chats;
+mod models;
+mod settings;
+mod slices;
+mod terminals;
+mod theme_locale;
+
+pub use self::models::{
+    ActiveSurface, BackgroundViewLru, ChatActivitySummary, ChatSummary,
+    MAX_CACHED_BACKGROUND_VIEWS, NavHistory, NavTarget, SIDEBAR_DEFAULT_WIDTH, SIDEBAR_MAX_WIDTH,
+    SIDEBAR_MIN_WIDTH, TerminalRuntimeState, TerminalSummary, WorkspaceTabRef, clamp_sidebar_width,
+    display_chat_title, format_relative_time, is_chat_busy, next_relative_time_refresh_delay_ms,
+    resolve_workspace_tabs,
+};
+pub use self::slices::{
+    ActiveContentSlice, ComposerPrefsSlice, ShellLayoutSlice, SidebarProviderSummary, SidebarSlice,
+    StatusBarPrefsSlice, TopbarSlice,
+};
+pub use self::theme_locale::{
+    detect_os_system_locale, parse_locale_tag, sync_ui_labels, text_rendering_mode_for_antialiasing,
+};
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::Path;
+use std::time::Duration;
+
+use anyhow::{Result, bail};
+use gpui::{App, Context, SharedString, Task, WindowAppearance};
+use nmd_i18n::UiLocale;
+use nmd_protocol::id::{ChatId, ProviderId, TerminalId, WorkspaceId};
+use nmd_protocol::mcp::McpServerConfig;
+use nmd_protocol::provider::{
+    DiscoveredProviderModel, ProviderConfig, ProviderEnvVar, ProviderStatusSnapshot,
+};
+use nmd_protocol::state::{
+    AppPreferences, AppPreferencesPatch, DesktopUiStatePatch, FrameRateLimit, LocalePreference,
+    PersistedWindowBounds, ResolvedLocale, ThemePreference,
+};
+use nmd_protocol::terminal::TerminalProfile;
+use nmd_protocol::theme::{CustomThemeFile, ThemeAppearance, builtin_themes};
+use nmd_protocol::workspace::{ExternalChatSyncStatus, WorkspaceConfig};
+use nmd_storage::records::RepoScriptTrustRecord;
+use nmd_terminal::{merge_profiles, resolve_effective_default_profile};
+use nmd_ui::{
+    MotionConfig, ThemeContrast, TypographyScale, is_dark_window, resolve_default_mono_font_family,
+    resolve_default_ui_font_family,
+};
+use uuid::Uuid;
+
+use self::models::{
+    apply_workspace_tab_order, clamp_terminal_drawer_height, normalize_workspace_path_key,
+};
+use self::theme_locale::{
+    contrast_from_preference, initial_system_locale, resolve_theme_from_file,
+};
+use crate::menus::refresh_app_menus;
+use crate::notifications::DesktopNotificationSink;
+#[cfg(not(test))]
+use crate::notifications::dismiss_os_notification;
+use crate::runtime_bridge::{HydratedShellState, RuntimeBridge, now_ms};
+use crate::shortcuts::apply_keybindings;
+
+/// Top-level GPUI metadata store backing the desktop shell.
+pub struct AppStore {
+    bridge: RuntimeBridge,
+    workspaces: Vec<WorkspaceConfig>,
+    providers: Vec<ProviderConfig>,
+    global_env: Vec<ProviderEnvVar>,
+    provider_model_caches: BTreeMap<ProviderId, Vec<DiscoveredProviderModel>>,
+    refreshing_model_providers: HashSet<ProviderId>,
+    provider_statuses: BTreeMap<ProviderId, ProviderStatusSnapshot>,
+    providers_last_checked_ms: Option<u64>,
+    providers_revision: u64,
+    chats: Vec<ChatSummary>,
+    terminals: Vec<TerminalSummary>,
+    detected_terminal_profiles: Vec<TerminalProfile>,
+    terminal_prefs_revision: u64,
+    external_sync_statuses: HashMap<ChatId, ExternalChatSyncStatus>,
+    collapsed_workspaces: HashSet<WorkspaceId>,
+    workspace_tab_order: BTreeMap<WorkspaceId, Vec<String>>,
+    active_workspace_id: Option<WorkspaceId>,
+    active_chat_id: Option<ChatId>,
+    active_terminal_id: Option<TerminalId>,
+    terminal_drawer_height: u32,
+    active_surface: ActiveSurface,
+    sidebar_open: bool,
+    sidebar_width: f32,
+    nav_history: NavHistory,
+    background_views: BackgroundViewLru,
+    last_evicted_chat_id: Option<ChatId>,
+    preferences: AppPreferences,
+    custom_themes: Vec<CustomThemeFile>,
+    mcp_servers: Vec<McpServerConfig>,
+    repo_script_trusts: Vec<RepoScriptTrustRecord>,
+    system_appearance: WindowAppearance,
+    system_locale: ResolvedLocale,
+    window_bounds: Option<PersistedWindowBounds>,
+    onboarding_completed: bool,
+    contrast: ThemeContrast,
+    default_ui_font_family: SharedString,
+    default_mono_font_family: SharedString,
+    runtime_ready: bool,
+    runtime_error: Option<String>,
+    window_visible: bool,
+    window_active: bool,
+    display_refresh_interval: Option<Duration>,
+    notification_sink: Option<DesktopNotificationSink>,
+    /// Monotonic counter incremented on every non-layout-drag store mutation so observers can
+    /// skip expensive slice projections during 120Hz sidebar/drawer live drags in O(1).
+    data_revision: u64,
+    sidebar_width_revision: u64,
+    drawer_height_revision: u64,
+    pending_terminal_meta_writes: HashMap<TerminalId, (String, String, String)>,
+    terminal_meta_flush_task: Option<Task<()>>,
+}
+
+impl AppStore {
+    pub fn hydrate(
+        bridge: RuntimeBridge,
+        hydrated: HydratedShellState,
+        system_appearance: WindowAppearance,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let workspaces = hydrated.workspaces;
+        let providers = hydrated.providers;
+        let global_env = hydrated.global_env;
+        let provider_model_caches = hydrated.provider_model_caches;
+
+        let mut chats: Vec<ChatSummary> =
+            hydrated.chats.into_iter().map(ChatSummary::from).collect();
+
+        let terminals: Vec<TerminalSummary> = hydrated
+            .terminals
+            .into_iter()
+            .map(TerminalSummary::from)
+            .collect();
+
+        let ui_state = hydrated.persisted_app_state.desktop_ui;
+        let preferences = hydrated.persisted_app_state.preferences;
+        let custom_themes = hydrated.custom_themes;
+        let mcp_servers = hydrated.mcp_servers;
+        let repo_script_trusts = hydrated.repo_script_trusts;
+
+        let sidebar_open = !ui_state.sidebar_collapsed;
+
+        let sidebar_width = clamp_sidebar_width(ui_state.sidebar_width as f32);
+        let terminal_drawer_height = clamp_terminal_drawer_height(ui_state.terminal_drawer_height);
+        let window_bounds = ui_state.window_bounds;
+
+        let has_existing_user_data =
+            !workspaces.is_empty() || !chats.is_empty() || !provider_model_caches.is_empty();
+
+        let onboarding_completed = ui_state.onboarding_completed || has_existing_user_data;
+
+        let should_persist_legacy_onboarding =
+            !ui_state.onboarding_completed && has_existing_user_data;
+
+        let collapsed_workspaces: HashSet<WorkspaceId> =
+            ui_state.collapsed_workspace_ids.into_iter().collect();
+
+        let mut workspace_tab_order = ui_state.workspace_tab_order;
+
+        apply_workspace_tab_order(
+            &mut chats,
+            &terminals,
+            &workspaces,
+            &mut workspace_tab_order,
+        );
+
+        let active_terminal_id = ui_state.active_terminal_id.filter(|id| {
+            terminals
+                .iter()
+                .any(|term| &term.id == id && term.is_workspace_tab())
+        });
+
+        let active_chat_id = if active_terminal_id.is_some() {
+            None
+        } else {
+            ui_state
+                .active_chat_id
+                .filter(|id| chats.iter().any(|chat| &chat.chat_id == id))
+                .or_else(|| chats.first().map(|chat| chat.chat_id.clone()))
+        };
+
+        let active_workspace_id = active_terminal_id
+            .as_ref()
+            .and_then(|term_id| {
+                terminals
+                    .iter()
+                    .find(|term| &term.id == term_id)
+                    .map(|term| term.workspace_id.clone())
+            })
+            .or_else(|| {
+                active_chat_id.as_ref().and_then(|chat_id| {
+                    chats
+                        .iter()
+                        .find(|chat| &chat.chat_id == chat_id)
+                        .map(|chat| chat.workspace_id.clone())
+                })
+            })
+            .or_else(|| {
+                ui_state
+                    .active_workspace_id
+                    .filter(|id| workspaces.iter().any(|ws| &ws.id == id))
+            })
+            .or_else(|| workspaces.first().map(|ws| ws.id.clone()));
+
+        let initial_target = NavTarget {
+            surface: ActiveSurface::Workspace,
+            workspace_id: active_workspace_id.clone(),
+            chat_id: active_chat_id.clone(),
+            terminal_id: active_terminal_id.clone(),
+        };
+
+        let mut background_views = BackgroundViewLru::default();
+
+        if let Some(chat_id) = &active_chat_id
+            && chats
+                .iter()
+                .any(|chat| &chat.chat_id == chat_id && !chat.hibernated)
+        {
+            background_views.touch(chat_id.clone());
+        }
+
+        let installed_fonts = cx.text_system().all_font_names();
+        let default_ui_font_family = resolve_default_ui_font_family(&installed_fonts);
+        let default_mono_font_family = resolve_default_mono_font_family(&installed_fonts);
+
+        let initial_contrast = contrast_from_preference(preferences.theme_contrast);
+
+        let store = Self {
+            bridge,
+            workspaces,
+            providers,
+            global_env,
+            provider_model_caches,
+            refreshing_model_providers: HashSet::new(),
+            provider_statuses: BTreeMap::new(),
+            providers_last_checked_ms: None,
+            providers_revision: 0,
+            chats,
+            terminals,
+            detected_terminal_profiles: Vec::new(),
+            terminal_prefs_revision: 0,
+            external_sync_statuses: HashMap::new(),
+            collapsed_workspaces,
+            workspace_tab_order,
+            active_workspace_id,
+            active_chat_id,
+            active_terminal_id,
+            terminal_drawer_height,
+            active_surface: ActiveSurface::Workspace,
+            sidebar_open,
+            sidebar_width,
+            nav_history: NavHistory::new(initial_target),
+            background_views,
+            last_evicted_chat_id: None,
+            preferences,
+            custom_themes,
+            mcp_servers,
+            repo_script_trusts,
+            system_appearance,
+            system_locale: initial_system_locale(),
+            window_bounds,
+            onboarding_completed,
+            contrast: initial_contrast,
+            default_ui_font_family,
+            default_mono_font_family,
+            runtime_ready: false,
+            runtime_error: None,
+            window_visible: true,
+            window_active: true,
+            display_refresh_interval: None,
+            notification_sink: None,
+            data_revision: 0,
+            sidebar_width_revision: 0,
+            drawer_height_revision: 0,
+            pending_terminal_meta_writes: HashMap::new(),
+            terminal_meta_flush_task: None,
+        };
+
+        store.apply_theme(cx);
+        store.apply_locale(cx);
+        store.sync_stream_coalesce();
+
+        if should_persist_legacy_onboarding {
+            store.persist_desktop_ui(DesktopUiStatePatch {
+                onboarding_completed: Some(true),
+                ..DesktopUiStatePatch::default()
+            });
+        }
+
+        apply_keybindings(&store.preferences.keybindings, cx);
+
+        cx.set_reduce_motion(store.preferences.reduce_motion);
+
+        store
+    }
+
+    pub fn bridge(&self) -> &RuntimeBridge {
+        &self.bridge
+    }
+
+    /// Monotonic revision incremented on every non-live-drag mutation to `AppStore`.
+    pub fn data_revision(&self) -> u64 {
+        self.data_revision
+    }
+
+    /// Monotonic revision incremented on live sidebar width drags.
+    pub fn sidebar_width_revision(&self) -> u64 {
+        self.sidebar_width_revision
+    }
+
+    /// Monotonic revision incremented on live terminal drawer height drags.
+    pub fn drawer_height_revision(&self) -> u64 {
+        self.drawer_height_revision
+    }
+
+    /// Monotonic revision incremented whenever terminal preferences change.
+    pub fn terminal_prefs_revision(&self) -> u64 {
+        self.terminal_prefs_revision
+    }
+
+    pub fn workspaces(&self) -> &[WorkspaceConfig] {
+        &self.workspaces
+    }
+
+    pub fn providers(&self) -> &[ProviderConfig] {
+        &self.providers
+    }
+
+    pub fn global_env(&self) -> &[ProviderEnvVar] {
+        &self.global_env
+    }
+
+    pub fn provider_model_caches(&self) -> &BTreeMap<ProviderId, Vec<DiscoveredProviderModel>> {
+        &self.provider_model_caches
+    }
+
+    pub fn provider_models(&self, provider_id: &ProviderId) -> &[DiscoveredProviderModel] {
+        self.provider_model_caches
+            .get(provider_id)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
+    pub fn is_provider_models_refreshing(&self, provider_id: &ProviderId) -> bool {
+        self.refreshing_model_providers.contains(provider_id)
+    }
+
+    pub fn onboarding_completed(&self) -> bool {
+        self.onboarding_completed
+    }
+
+    pub fn should_show_onboarding_on_startup(&self) -> bool {
+        !self.onboarding_completed
+    }
+
+    pub fn set_onboarding_completed(&mut self, completed: bool, cx: &mut Context<Self>) {
+        if self.onboarding_completed == completed {
+            return;
+        }
+
+        self.onboarding_completed = completed;
+
+        self.persist_desktop_ui(DesktopUiStatePatch {
+            onboarding_completed: Some(completed),
+            ..DesktopUiStatePatch::default()
+        });
+
+        self.notify_if_visible(cx);
+    }
+
+    pub fn provider_statuses(&self) -> &BTreeMap<ProviderId, ProviderStatusSnapshot> {
+        &self.provider_statuses
+    }
+
+    pub fn provider_status(&self, provider_id: &ProviderId) -> Option<&ProviderStatusSnapshot> {
+        self.provider_statuses.get(provider_id)
+    }
+
+    pub fn providers_last_checked_ms(&self) -> Option<u64> {
+        self.providers_last_checked_ms
+    }
+
+    pub fn default_provider_id(&self) -> &ProviderId {
+        &self.preferences.default_provider_id
+    }
+
+    pub fn chats(&self) -> &[ChatSummary] {
+        &self.chats
+    }
+
+    pub fn active_workspace_id(&self) -> Option<&WorkspaceId> {
+        self.active_workspace_id.as_ref()
+    }
+
+    pub fn active_chat_id(&self) -> Option<&ChatId> {
+        self.active_chat_id.as_ref()
+    }
+
+    pub fn active_surface(&self) -> ActiveSurface {
+        self.active_surface
+    }
+
+    pub fn sidebar_open(&self) -> bool {
+        self.sidebar_open
+    }
+
+    pub fn sidebar_width(&self) -> f32 {
+        self.sidebar_width
+    }
+
+    pub fn preferences(&self) -> &AppPreferences {
+        &self.preferences
+    }
+
+    pub fn custom_themes(&self) -> &[CustomThemeFile] {
+        &self.custom_themes
+    }
+
+    pub fn mcp_servers(&self) -> &[McpServerConfig] {
+        &self.mcp_servers
+    }
+
+    pub fn repo_script_trusts(&self) -> &[RepoScriptTrustRecord] {
+        &self.repo_script_trusts
+    }
+
+    pub fn repo_script_trust_for(
+        &self,
+        workspace_id: &WorkspaceId,
+    ) -> Option<&RepoScriptTrustRecord> {
+        self.repo_script_trusts
+            .iter()
+            .find(|record| &record.workspace_id == workspace_id)
+    }
+
+    pub fn is_window_visible(&self) -> bool {
+        self.window_visible
+    }
+
+    pub fn display_refresh_interval(&self) -> Option<Duration> {
+        self.display_refresh_interval
+    }
+
+    pub fn frame_rate_limit(&self) -> FrameRateLimit {
+        self.preferences.frame_rate_limit
+    }
+
+    pub fn contrast(&self) -> ThemeContrast {
+        self.contrast
+    }
+
+    pub fn runtime_ready(&self) -> bool {
+        self.runtime_ready
+    }
+
+    pub fn runtime_error(&self) -> Option<&str> {
+        self.runtime_error.as_deref()
+    }
+
+    pub fn last_evicted_chat_id(&self) -> Option<&ChatId> {
+        self.last_evicted_chat_id.as_ref()
+    }
+
+    pub fn background_views(&self) -> &BackgroundViewLru {
+        &self.background_views
+    }
+
+    pub fn active_workspace(&self) -> Option<&WorkspaceConfig> {
+        let id = self.active_workspace_id.as_ref()?;
+
+        self.workspaces.iter().find(|ws| &ws.id == id)
+    }
+
+    pub fn active_chat(&self) -> Option<&ChatSummary> {
+        let id = self.active_chat_id.as_ref()?;
+
+        self.chats.iter().find(|chat| &chat.chat_id == id)
+    }
+
+    pub fn default_provider_for_workspace(
+        &self,
+        workspace: &WorkspaceConfig,
+    ) -> Option<&ProviderConfig> {
+        let preferred_id = workspace
+            .default_provider_id
+            .as_ref()
+            .unwrap_or(&self.preferences.default_provider_id);
+
+        self.providers
+            .iter()
+            .find(|provider| provider.enabled && &provider.id == preferred_id)
+            .or_else(|| self.providers.iter().find(|provider| provider.enabled))
+            .or_else(|| self.providers.first())
+    }
+
+    pub fn default_provider(&self) -> Option<&ProviderConfig> {
+        if let Some(workspace) = self.active_workspace() {
+            return self.default_provider_for_workspace(workspace);
+        }
+
+        self.providers
+            .iter()
+            .find(|provider| {
+                provider.enabled && provider.id == self.preferences.default_provider_id
+            })
+            .or_else(|| self.providers.iter().find(|provider| provider.enabled))
+            .or_else(|| self.providers.first())
+    }
+
+    pub fn is_chat_id_busy(&self, chat_id: &ChatId) -> bool {
+        self.chats
+            .iter()
+            .find(|chat| &chat.chat_id == chat_id)
+            .is_some_and(is_chat_busy)
+    }
+
+    pub fn busy_chat_count_in_workspace(&self, workspace_id: &WorkspaceId) -> usize {
+        self.chats
+            .iter()
+            .filter(|chat| &chat.workspace_id == workspace_id && is_chat_busy(chat))
+            .count()
+    }
+
+    pub fn busy_terminal_count_in_workspace(&self, workspace_id: &WorkspaceId) -> usize {
+        self.terminals
+            .iter()
+            .filter(|term| &term.workspace_id == workspace_id && term.is_busy_or_spawning())
+            .count()
+    }
+
+    pub fn busy_tab_count_in_workspace(&self, workspace_id: &WorkspaceId) -> usize {
+        self.busy_chat_count_in_workspace(workspace_id)
+            + self.busy_terminal_count_in_workspace(workspace_id)
+    }
+
+    pub fn open_chat_count_in_workspace(&self, workspace_id: &WorkspaceId) -> usize {
+        self.chats
+            .iter()
+            .filter(|chat| &chat.workspace_id == workspace_id)
+            .count()
+    }
+
+    pub fn open_tab_count_in_workspace(&self, workspace_id: &WorkspaceId) -> usize {
+        self.open_chat_count_in_workspace(workspace_id)
+            + self
+                .terminals
+                .iter()
+                .filter(|term| &term.workspace_id == workspace_id && term.is_workspace_tab())
+                .count()
+    }
+
+    pub fn non_hibernated_chat_count_in_workspace(&self, workspace_id: &WorkspaceId) -> usize {
+        self.chats
+            .iter()
+            .filter(|chat| &chat.workspace_id == workspace_id && !chat.hibernated)
+            .count()
+    }
+
+    pub fn non_hibernated_tab_count_in_workspace(&self, workspace_id: &WorkspaceId) -> usize {
+        self.non_hibernated_chat_count_in_workspace(workspace_id)
+            + self
+                .terminals
+                .iter()
+                .filter(|term| {
+                    &term.workspace_id == workspace_id
+                        && term.is_workspace_tab()
+                        && !term.hibernated
+                })
+                .count()
+    }
+
+    pub fn terminals(&self) -> &[TerminalSummary] {
+        &self.terminals
+    }
+
+    pub fn terminal_by_id(&self, id: &TerminalId) -> Option<&TerminalSummary> {
+        self.terminals.iter().find(|term| &term.id == id)
+    }
+
+    pub fn active_terminal_id(&self) -> Option<&TerminalId> {
+        self.active_terminal_id.as_ref()
+    }
+
+    pub fn active_terminal(&self) -> Option<&TerminalSummary> {
+        let id = self.active_terminal_id.as_ref()?;
+
+        self.terminals
+            .iter()
+            .find(|term| &term.id == id && term.is_workspace_tab())
+    }
+
+    pub fn chat_drawer(&self, chat_id: &ChatId) -> Option<&TerminalSummary> {
+        self.terminals
+            .iter()
+            .find(|term| term.drawer_chat_id() == Some(chat_id))
+    }
+
+    pub fn terminal_drawer_height(&self) -> u32 {
+        self.terminal_drawer_height
+    }
+
+    pub fn detected_terminal_profiles(&self) -> &[TerminalProfile] {
+        &self.detected_terminal_profiles
+    }
+
+    pub fn merged_terminal_profiles(&self) -> Vec<TerminalProfile> {
+        merge_profiles(
+            &self.detected_terminal_profiles,
+            &self.preferences.terminal.profiles,
+        )
+    }
+
+    pub fn effective_default_terminal_profile(&self) -> Option<TerminalProfile> {
+        let merged = self.merged_terminal_profiles();
+
+        resolve_effective_default_profile(
+            &merged,
+            self.preferences.terminal.default_profile_id.as_ref(),
+        )
+        .cloned()
+    }
+
+    /// Returns mixed Chat + standalone Terminal tabs for `workspace_id` in sidebar display order.
+    pub fn workspace_tabs(&self, workspace_id: &WorkspaceId) -> Vec<WorkspaceTabRef> {
+        resolve_workspace_tabs(
+            workspace_id,
+            &self.workspace_tab_order,
+            &self.chats,
+            &self.terminals,
+        )
+    }
+
+    pub fn workspace_tab_order(&self) -> &BTreeMap<WorkspaceId, Vec<String>> {
+        &self.workspace_tab_order
+    }
+
+    pub fn provider_by_id(&self, id: &ProviderId) -> Option<&ProviderConfig> {
+        self.providers.iter().find(|provider| &provider.id == id)
+    }
+
+    pub fn is_workspace_collapsed(&self, workspace_id: &WorkspaceId) -> bool {
+        self.collapsed_workspaces.contains(workspace_id)
+    }
+
+    #[cfg(test)]
+    pub fn can_go_back(&self) -> bool {
+        self.nav_history.can_go_back()
+    }
+
+    #[cfg(test)]
+    pub fn can_go_forward(&self) -> bool {
+        self.nav_history.can_go_forward()
+    }
+
+    pub fn mark_runtime_ready(&mut self, outcome: Result<(), String>, cx: &mut Context<Self>) {
+        match outcome {
+            Ok(()) => {
+                self.runtime_ready = true;
+                self.runtime_error = None;
+            }
+            Err(message) => {
+                self.runtime_ready = false;
+                self.runtime_error = Some(message);
+            }
+        }
+
+        self.notify_if_visible(cx);
+    }
+
+    pub fn set_window_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if self.window_visible == visible {
+            return;
+        }
+
+        self.window_visible = visible;
+
+        self.sync_stream_coalesce();
+
+        if visible {
+            self.clear_foreground_chat_unread();
+
+            cx.notify();
+        }
+    }
+
+    pub fn set_window_active(&mut self, active: bool, cx: &mut Context<Self>) {
+        self.window_active = active;
+
+        if active && self.clear_foreground_chat_unread() {
+            self.notify_if_visible(cx);
+        }
+    }
+
+    fn clear_foreground_chat_unread(&mut self) -> bool {
+        if !self.window_visible
+            || !self.window_active
+            || self.active_surface != ActiveSurface::Workspace
+            || self.active_terminal_id.is_some()
+        {
+            return false;
+        }
+
+        let Some(active_chat_id) = self.active_chat_id.as_ref() else {
+            return false;
+        };
+
+        #[cfg(not(test))]
+        dismiss_os_notification(active_chat_id);
+
+        let Some(chat) = self
+            .chats
+            .iter_mut()
+            .find(|chat| &chat.chat_id == active_chat_id)
+        else {
+            return false;
+        };
+
+        if !chat.activity.has_unread {
+            return false;
+        }
+
+        chat.activity.has_unread = false;
+
+        true
+    }
+
+    #[cfg(test)]
+    pub fn set_notification_sink_for_test(&mut self, sink: Option<DesktopNotificationSink>) {
+        self.notification_sink = sink;
+    }
+
+    pub fn set_display_refresh_interval(
+        &mut self,
+        interval: Option<Duration>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.display_refresh_interval == interval {
+            return;
+        }
+
+        self.display_refresh_interval = interval;
+
+        self.sync_stream_coalesce();
+        self.notify_if_visible(cx);
+    }
+
+    fn sync_stream_coalesce(&self) {
+        let coalesce_ms = self
+            .preferences
+            .frame_rate_limit
+            .effective_coalesce_ms(self.window_visible, self.display_refresh_interval);
+
+        self.bridge.set_stream_coalesce_ms(coalesce_ms);
+    }
+
+    pub fn set_system_appearance(&mut self, appearance: WindowAppearance, cx: &mut Context<Self>) {
+        if self.system_appearance == appearance {
+            return;
+        }
+
+        self.system_appearance = appearance;
+
+        self.apply_theme(cx);
+        self.notify_if_visible(cx);
+    }
+
+    pub fn resolved_appearance(&self) -> ThemeAppearance {
+        match self.preferences.theme {
+            ThemePreference::System => {
+                if is_dark_window(self.system_appearance) {
+                    ThemeAppearance::Dark
+                } else {
+                    ThemeAppearance::Light
+                }
+            }
+            ThemePreference::Light => ThemeAppearance::Light,
+            ThemePreference::Dark => ThemeAppearance::Dark,
+        }
+    }
+
+    pub fn resolved_locale(&self) -> ResolvedLocale {
+        match self.preferences.locale {
+            LocalePreference::System => self.system_locale,
+            LocalePreference::En => ResolvedLocale::En,
+            LocalePreference::ZhCn => ResolvedLocale::ZhCn,
+        }
+    }
+
+    pub fn busy_chat_count(&self) -> usize {
+        self.chats.iter().filter(|chat| is_chat_busy(chat)).count()
+    }
+
+    pub fn busy_terminal_count(&self) -> usize {
+        self.terminals
+            .iter()
+            .filter(|term| term.is_busy_or_spawning())
+            .count()
+    }
+
+    pub fn busy_tab_count(&self) -> usize {
+        self.busy_chat_count() + self.busy_terminal_count()
+    }
+
+    pub fn set_window_bounds(&mut self, bounds: PersistedWindowBounds) {
+        if self.window_bounds == Some(bounds) {
+            return;
+        }
+
+        self.window_bounds = Some(bounds);
+
+        self.persist_desktop_ui(DesktopUiStatePatch {
+            window_bounds: Some(Some(bounds)),
+            ..DesktopUiStatePatch::default()
+        });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_system_locale_for_test(
+        &mut self,
+        locale: ResolvedLocale,
+        cx: &mut Context<Self>,
+    ) {
+        self.system_locale = locale;
+
+        self.apply_locale(cx);
+        self.notify_if_visible(cx);
+    }
+
+    pub fn apply_theme(&self, cx: &mut App) {
+        let appearance = self.resolved_appearance();
+
+        let theme_id = match appearance {
+            ThemeAppearance::Light => self.preferences.light_theme_id.as_str(),
+            ThemeAppearance::Dark => self.preferences.dark_theme_id.as_str(),
+        };
+
+        let builtins = builtin_themes();
+
+        let selected = self
+            .custom_themes
+            .iter()
+            .find(|theme| theme.id.as_str() == theme_id)
+            .or_else(|| builtins.iter().find(|theme| theme.id.as_str() == theme_id))
+            .unwrap_or(&builtins[0]);
+
+        let motion = MotionConfig::new(self.preferences.reduce_motion);
+
+        let typography = TypographyScale::new(
+            self.preferences.font_size,
+            self.preferences.transcript_font_size,
+            self.preferences.terminal.font_size,
+            self.preferences.terminal.line_height,
+        );
+
+        let resolved = resolve_theme_from_file(
+            selected,
+            appearance,
+            self.contrast,
+            self.preferences.accent_color.as_deref(),
+            self.preferences.diff_palette,
+            motion,
+            typography,
+        )
+        .with_default_font_families(
+            self.default_ui_font_family.clone(),
+            self.default_mono_font_family.clone(),
+        )
+        .with_ui_font_family(self.preferences.ui_font_family.as_deref())
+        .with_mono_font_family(self.preferences.mono_font_family.as_deref())
+        .with_chat_font_family(self.preferences.chat_font_family.as_deref())
+        .with_code_theme(Some(self.preferences.code_theme.as_str()));
+
+        cx.set_text_rendering_mode(text_rendering_mode_for_antialiasing(
+            self.preferences.font_antialiasing,
+        ));
+
+        cx.set_global(resolved);
+    }
+
+    pub fn default_ui_font_family(&self) -> &SharedString {
+        &self.default_ui_font_family
+    }
+
+    pub fn default_mono_font_family(&self) -> &SharedString {
+        &self.default_mono_font_family
+    }
+
+    pub fn apply_locale(&self, cx: &mut App) {
+        UiLocale::set(cx, self.resolved_locale());
+        sync_ui_labels(cx);
+        refresh_app_menus(cx);
+    }
+
+    pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.sidebar_open = !self.sidebar_open;
+
+        self.persist_desktop_ui(DesktopUiStatePatch {
+            sidebar_collapsed: Some(!self.sidebar_open),
+            ..DesktopUiStatePatch::default()
+        });
+
+        self.notify_if_visible(cx);
+    }
+
+    pub fn set_sidebar_width_live(&mut self, width: f32, cx: &mut Context<Self>) {
+        let clamped = clamp_sidebar_width(width);
+
+        if (self.sidebar_width - clamped).abs() < 0.5 {
+            return;
+        }
+
+        self.sidebar_width = clamped;
+        self.sidebar_width_revision = self.sidebar_width_revision.wrapping_add(1);
+
+        self.notify_layout_only_if_visible(cx);
+    }
+
+    pub fn commit_sidebar_width(&mut self, width: f32, cx: &mut Context<Self>) {
+        let clamped = clamp_sidebar_width(width);
+
+        self.sidebar_width = clamped;
+        self.sidebar_width_revision = self.sidebar_width_revision.wrapping_add(1);
+
+        self.persist_desktop_ui(DesktopUiStatePatch {
+            sidebar_width: Some(clamped.round() as u32),
+            ..DesktopUiStatePatch::default()
+        });
+
+        self.notify_layout_only_if_visible(cx);
+    }
+
+    pub fn toggle_workspace_collapsed(
+        &mut self,
+        workspace_id: &WorkspaceId,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.collapsed_workspaces.remove(workspace_id) {
+            self.collapsed_workspaces.insert(workspace_id.clone());
+        }
+
+        let collapsed_ids: Vec<WorkspaceId> = self.collapsed_workspaces.iter().cloned().collect();
+
+        self.persist_desktop_ui(DesktopUiStatePatch {
+            collapsed_workspace_ids: Some(collapsed_ids),
+            ..DesktopUiStatePatch::default()
+        });
+
+        self.notify_if_visible(cx);
+    }
+
+    pub fn set_surface(&mut self, surface: ActiveSurface, cx: &mut Context<Self>) {
+        if self.active_surface == surface {
+            return;
+        }
+
+        self.active_surface = surface;
+
+        if surface == ActiveSurface::Workspace {
+            self.clear_foreground_chat_unread();
+        }
+
+        self.nav_history.push(self.current_nav_target());
+        self.notify_if_visible(cx);
+    }
+
+    pub fn open_directory_from_shell(
+        &mut self,
+        path: &Path,
+        cx: &mut Context<Self>,
+    ) -> Result<WorkspaceConfig> {
+        let normalized_target = normalize_workspace_path_key(&path.to_string_lossy());
+
+        if let Some(existing) = self
+            .workspaces
+            .iter()
+            .find(|ws| normalize_workspace_path_key(&ws.root_path) == normalized_target)
+            .cloned()
+        {
+            self.select_workspace(&existing.id, cx);
+
+            return Ok(existing);
+        }
+
+        self.add_workspace_with_mode(path.to_string_lossy().into_owned(), None, true, cx)
+    }
+
+    pub fn activate_workspace(
+        &mut self,
+        workspace_id: &WorkspaceId,
+        cx: &mut Context<Self>,
+    ) -> Result<bool> {
+        let Some(index) = self.workspaces.iter().position(|ws| &ws.id == workspace_id) else {
+            bail!("workspace not found");
+        };
+
+        if !self.workspaces[index].temporary {
+            return Ok(false);
+        }
+
+        let now = now_ms();
+
+        self.bridge.activate_workspace(workspace_id, now)?;
+
+        self.workspaces[index].temporary = false;
+        self.workspaces[index].updated_at_ms = now;
+
+        self.notify_if_visible(cx);
+
+        Ok(true)
+    }
+
+    pub fn add_workspace(
+        &mut self,
+        raw_root_path: String,
+        raw_name: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Result<WorkspaceConfig> {
+        self.add_workspace_with_mode(raw_root_path, raw_name, false, cx)
+    }
+
+    fn add_workspace_with_mode(
+        &mut self,
+        raw_root_path: String,
+        raw_name: Option<String>,
+        temporary: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<WorkspaceConfig> {
+        let trimmed_path = raw_root_path.trim().to_string();
+
+        if trimmed_path.is_empty() {
+            bail!("workspace path must not be empty");
+        }
+
+        let normalized_target = normalize_workspace_path_key(&trimmed_path);
+
+        if let Some(existing_idx) = self
+            .workspaces
+            .iter()
+            .position(|ws| normalize_workspace_path_key(&ws.root_path) == normalized_target)
+        {
+            let existing_id = self.workspaces[existing_idx].id.clone();
+
+            if !temporary && self.workspaces[existing_idx].temporary {
+                let now = now_ms();
+
+                self.bridge.activate_workspace(&existing_id, now)?;
+
+                self.workspaces[existing_idx].temporary = false;
+                self.workspaces[existing_idx].updated_at_ms = now;
+            }
+
+            let existing = self.workspaces[existing_idx].clone();
+
+            self.select_workspace(&existing.id, cx);
+
+            return Ok(existing);
+        }
+
+        let derived_name = raw_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                Path::new(&trimmed_path)
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .filter(|name| !name.trim().is_empty())
+                    .unwrap_or("Workspace")
+                    .to_string()
+            });
+
+        let now = now_ms();
+
+        let workspace = WorkspaceConfig {
+            id: WorkspaceId::from(Uuid::new_v4().to_string()),
+            name: derived_name,
+            root_path: trimmed_path,
+            additional_dirs: Vec::new(),
+            trust_policy: None,
+            default_provider_id: None,
+            temporary,
+            created_at_ms: now,
+            updated_at_ms: now,
+        };
+
+        self.bridge.upsert_workspace(&workspace)?;
+        self.workspaces.push(workspace.clone());
+
+        self.active_workspace_id = Some(workspace.id.clone());
+        self.active_chat_id = None;
+        self.active_terminal_id = None;
+        self.active_surface = ActiveSurface::Workspace;
+
+        self.nav_history.push(self.current_nav_target());
+
+        self.persist_desktop_ui(DesktopUiStatePatch {
+            active_workspace_id: Some(Some(workspace.id.clone())),
+            active_chat_id: Some(None),
+            active_terminal_id: Some(None),
+            ..DesktopUiStatePatch::default()
+        });
+
+        self.notify_if_visible(cx);
+
+        Ok(workspace)
+    }
+
+    pub fn delete_workspace(
+        &mut self,
+        workspace_id: &WorkspaceId,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let removed_terminal_ids: Vec<TerminalId> = self
+            .terminals
+            .iter()
+            .filter(|term| &term.workspace_id == workspace_id)
+            .map(|term| term.id.clone())
+            .collect();
+
+        if let Some(registry) = self.bridge.terminal_registry() {
+            for term_id in &removed_terminal_ids {
+                registry.remove_and_shutdown(term_id);
+            }
+        }
+
+        let deleted_chat_ids = self.bridge.delete_workspace(workspace_id)?;
+
+        self.workspaces.retain(|ws| &ws.id != workspace_id);
+        self.collapsed_workspaces.remove(workspace_id);
+        self.workspace_tab_order.remove(workspace_id);
+
+        self.repo_script_trusts
+            .retain(|record| &record.workspace_id != workspace_id);
+
+        self.chats.retain(|chat| &chat.workspace_id != workspace_id);
+
+        self.terminals
+            .retain(|term| &term.workspace_id != workspace_id);
+
+        for chat_id in &deleted_chat_ids {
+            self.background_views.remove(chat_id);
+            self.nav_history.remove_chat(chat_id);
+        }
+
+        for term_id in &removed_terminal_ids {
+            self.nav_history.remove_terminal(term_id);
+        }
+
+        self.nav_history.remove_workspace(workspace_id);
+
+        if self.active_workspace_id.as_ref() == Some(workspace_id) {
+            self.active_workspace_id = self.workspaces.first().map(|ws| ws.id.clone());
+            self.active_terminal_id = None;
+
+            self.active_chat_id = self.active_workspace_id.as_ref().and_then(|ws_id| {
+                self.chats
+                    .iter()
+                    .find(|chat| &chat.workspace_id == ws_id)
+                    .map(|chat| chat.chat_id.clone())
+            });
+
+            if self.active_chat_id.is_none() {
+                self.active_terminal_id = self.active_workspace_id.as_ref().and_then(|ws_id| {
+                    self.terminals
+                        .iter()
+                        .find(|term| &term.workspace_id == ws_id && term.is_workspace_tab())
+                        .map(|term| term.id.clone())
+                });
+            }
+        }
+
+        self.persist_desktop_ui(DesktopUiStatePatch {
+            active_workspace_id: Some(self.active_workspace_id.clone()),
+            active_chat_id: Some(self.active_chat_id.clone()),
+            active_terminal_id: Some(self.active_terminal_id.clone()),
+            collapsed_workspace_ids: Some(self.collapsed_workspaces.iter().cloned().collect()),
+            workspace_tab_order: Some(self.workspace_tab_order.clone()),
+            ..DesktopUiStatePatch::default()
+        });
+
+        self.notify_if_visible(cx);
+
+        Ok(())
+    }
+
+    pub fn reorder_workspace(
+        &mut self,
+        source_id: &WorkspaceId,
+        target_id: &WorkspaceId,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        if source_id == target_id {
+            return Ok(());
+        }
+
+        let Some(src_idx) = self.workspaces.iter().position(|ws| &ws.id == source_id) else {
+            return Ok(());
+        };
+
+        let Some(dst_idx) = self.workspaces.iter().position(|ws| &ws.id == target_id) else {
+            return Ok(());
+        };
+
+        let moved = self.workspaces.remove(src_idx);
+
+        self.workspaces.insert(dst_idx, moved);
+
+        let ordered_ids: Vec<WorkspaceId> =
+            self.workspaces.iter().map(|ws| ws.id.clone()).collect();
+
+        self.bridge.reorder_workspaces(&ordered_ids)?;
+
+        self.notify_if_visible(cx);
+
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub fn reorder_chat_in_workspace(
+        &mut self,
+        workspace_id: &WorkspaceId,
+        source_chat_id: &ChatId,
+        target_chat_id: &ChatId,
+        cx: &mut Context<Self>,
+    ) {
+        self.reorder_workspace_tab(
+            workspace_id,
+            &WorkspaceTabRef::Chat(source_chat_id.clone()),
+            &WorkspaceTabRef::Chat(target_chat_id.clone()),
+            cx,
+        );
+    }
+
+    fn apply_nav_target(&mut self, target: NavTarget, cx: &mut Context<Self>) {
+        self.active_surface = target.surface;
+
+        if let Some(ws_id) = target.workspace_id
+            && self.workspaces.iter().any(|ws| ws.id == ws_id)
+        {
+            self.active_workspace_id = Some(ws_id);
+        }
+
+        self.active_terminal_id = target.terminal_id.filter(|id| {
+            self.terminals
+                .iter()
+                .any(|term| &term.id == id && term.is_workspace_tab())
+        });
+
+        self.active_chat_id = if self.active_terminal_id.is_some() {
+            None
+        } else {
+            target
+                .chat_id
+                .filter(|id| self.chats.iter().any(|chat| &chat.chat_id == id))
+        };
+
+        if let Some(chat_id) = &self.active_chat_id {
+            self.last_evicted_chat_id = self.background_views.touch(chat_id.clone());
+
+            self.clear_foreground_chat_unread();
+        }
+
+        self.persist_desktop_ui(DesktopUiStatePatch {
+            active_workspace_id: Some(self.active_workspace_id.clone()),
+            active_chat_id: Some(self.active_chat_id.clone()),
+            active_terminal_id: Some(self.active_terminal_id.clone()),
+            ..DesktopUiStatePatch::default()
+        });
+
+        self.notify_if_visible(cx);
+    }
+
+    fn current_nav_target(&self) -> NavTarget {
+        NavTarget {
+            surface: self.active_surface,
+            workspace_id: self.active_workspace_id.clone(),
+            chat_id: self.active_chat_id.clone(),
+            terminal_id: self.active_terminal_id.clone(),
+        }
+    }
+
+    fn persist_preferences(&self, patch: AppPreferencesPatch) {
+        let _ = self.bridge.patch_app_state(Some(patch), None);
+    }
+
+    fn persist_desktop_ui(&self, patch: DesktopUiStatePatch) {
+        let _ = self.bridge.patch_app_state(None, Some(patch));
+    }
+
+    fn notify_if_visible(&mut self, cx: &mut Context<Self>) {
+        self.data_revision = self.data_revision.wrapping_add(1);
+
+        if self.window_visible {
+            cx.notify();
+        }
+    }
+
+    fn notify_layout_only_if_visible(&self, cx: &mut Context<Self>) {
+        if self.window_visible {
+            cx.notify();
+        }
+    }
+}
