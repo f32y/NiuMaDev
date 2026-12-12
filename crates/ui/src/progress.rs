@@ -59,51 +59,6 @@ impl RenderOnce for ProgressBar {
     }
 }
 
-/// 18px circular vector progress ring for context window usage.
-/// Shifts to `warn` at >= 65% and `danger` at >= 85%.
-#[derive(IntoElement)]
-pub struct ContextUsageRing {
-    ratio: f32,
-    size: f32,
-    stroke_width: f32,
-}
-
-impl ContextUsageRing {
-    pub fn new(ratio: f32) -> Self {
-        Self {
-            ratio: ratio.clamp(0.0, 1.0),
-            size: 18.0,
-            stroke_width: 2.0,
-        }
-    }
-
-    pub fn size(mut self, size: f32) -> Self {
-        self.size = size.max(10.0);
-
-        self
-    }
-}
-
-impl RenderOnce for ContextUsageRing {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = cx.theme();
-
-        let fill_color = if self.ratio >= 0.85 {
-            theme.danger
-        } else if self.ratio >= 0.65 {
-            theme.warn
-        } else {
-            theme.accent
-        };
-
-        ProgressRing::new(self.ratio)
-            .size(self.size)
-            .stroke_width(self.stroke_width)
-            .color(fill_color)
-            .track_color(theme.border_strong)
-    }
-}
-
 /// Compact circular progress ring using a translucent track and solid progress arc.
 #[derive(IntoElement)]
 pub struct ProgressRing {

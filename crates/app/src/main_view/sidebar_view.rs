@@ -14,15 +14,16 @@ use gpui::{
     SpringConfig, StatefulInteractiveElement, Styled, Subscription, Task, Window, canvas, div,
     hsla, linear_color_stop, linear_gradient, point, px, svg,
 };
+use nmd_chat_ui::{AgentStatusIcon, AgentVisualStatus, resolve_agent_visual_status};
 use nmd_protocol::chat::ChatPhase;
 use nmd_protocol::id::{ChatId, ProviderId, TerminalId, TerminalProfileId, WorkspaceId};
 use nmd_protocol::workspace::WorkspaceConfig;
 use nmd_ui::{
-    ActiveTheme, AgentStatusIcon, AgentVisualStatus, AnimatedDisclosureSet, AnimatedPresence,
-    Badge, CollapsibleReveal, ContextMenu, ContextMenuItem, Icon, IconButton, IconName,
-    MenuTrigger, OverlayMotion, ProviderIcon, ProviderLogo, Scrollbar, TerminalCaretIndicator,
-    TextInputEvent, TextInputView, Theme, ToastTone, UiLocale, UiSize, UiTone, blend_hsla,
-    hex_hsla, render_rotating_chevron, resolve_agent_visual_status, tooltip_text, tr,
+    ActiveTheme, AnimatedDisclosureSet, AnimatedPresence, Badge, CollapsibleReveal, ContextMenu,
+    ContextMenuItem, Icon, IconButton, IconName, MenuTrigger, OverlayMotion, ProviderIcon,
+    ProviderLogo, Scrollbar, TerminalCaretIndicator, TextInputEvent, TextInputView, Theme,
+    ToastTone, UiLocale, UiSize, UiTone, blend_hsla, hex_hsla, render_rotating_chevron,
+    tooltip_text, tr,
 };
 
 use super::ShellOverlayState;

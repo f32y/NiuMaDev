@@ -35,7 +35,7 @@ pub use crate::overlay_transition::{
 };
 pub use crate::pane_slot::PaneSlot;
 pub use crate::popover_menu::{MenuTrigger, PopoverMenu};
-pub use crate::progress::{ContextUsageRing, ProgressBar, ProgressRing};
+pub use crate::progress::{ProgressBar, ProgressRing};
 pub use crate::radio::Radio;
 pub use crate::resizable_split::{ResizableSplit, SplitAxis, SplitDirection};
 pub use crate::scrollbar::Scrollbar;
@@ -45,10 +45,10 @@ pub use crate::setting_group::{SettingGroup, SettingRow};
 pub use crate::shimmer::ShimmerText;
 pub use crate::slider::Slider;
 pub use crate::status_indicator::{
-    AgentDotSpinner, AgentStatusIcon, AgentVisualStatus, AnimationClock, DOT_SPINNER_PERIOD_MS,
-    PING_DOT_PERIOD_MS, STATUS_INDICATOR_MAX_FPS, TERMINAL_CARET_PERIOD_MS, TerminalCaretIndicator,
-    UnreadPingDot, compute_dot_spinner_opacities, compute_terminal_caret_opacity,
-    dot_spinner_geometry, render_status_dot_ring, resolve_agent_visual_status,
+    AnimationClock, DOT_SPINNER_PERIOD_MS, DotPulseSpinner, PING_DOT_PERIOD_MS,
+    STATUS_INDICATOR_MAX_FPS, TERMINAL_CARET_PERIOD_MS, TerminalCaretIndicator, UnreadPingDot,
+    compute_dot_spinner_opacities, compute_terminal_caret_opacity, dot_spinner_geometry,
+    render_status_dot_ring,
 };
 pub use crate::styled_ext::{Disableable, Selectable, UiSize, UiTone};
 pub use crate::text_area::{TextAreaEvent, TextAreaSnapshot, TextAreaView};

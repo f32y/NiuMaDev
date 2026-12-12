@@ -11,7 +11,7 @@ use gpui::{
 };
 use nmd_protocol::id::ChatId;
 use nmd_ui::{
-    ActiveTheme, AgentDotSpinner, Button, Icon, IconName, ProgressBar, ProviderIcon, ProviderLogo,
+    ActiveTheme, Button, DotPulseSpinner, Icon, IconName, ProgressBar, ProviderIcon, ProviderLogo,
     ShimmerText, SurfaceRim, UiSize, UiTone, render_status_dot_ring, tr,
 };
 
@@ -340,7 +340,7 @@ impl RenderOnce for FeedTaskCard {
                     .gap(px(6.0))
                     .min_w_0()
                     .child(
-                        AgentDotSpinner::new((self.id.clone(), "working-spinner"))
+                        DotPulseSpinner::new((self.id.clone(), "working-spinner"))
                             .size(px(12.0))
                             .color(theme.accent),
                     )
@@ -766,7 +766,7 @@ fn render_feed_status_pill(card_id: &ElementId, status: FeedCardStatus, cx: &App
             theme.accent,
             tr!(cx, "feed.status_working"),
             Some(
-                AgentDotSpinner::new((card_id.clone(), "pill-dots"))
+                DotPulseSpinner::new((card_id.clone(), "pill-dots"))
                     .size(px(10.0))
                     .color(theme.accent)
                     .into_any_element(),

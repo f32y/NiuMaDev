@@ -10,10 +10,11 @@ use gpui::{
 use nmd_protocol::chat::{SubagentStatus, SubagentSummary};
 use nmd_protocol::id::SubagentId;
 use nmd_ui::{
-    ActiveTheme, AgentStatusIcon, AgentVisualStatus, AnimatedDisclosureSet, CollapsibleReveal,
-    Icon, IconName, ShimmerText, SurfaceRim, Theme, render_rotating_chevron,
-    resolve_agent_visual_status, tooltip_text, tr,
+    ActiveTheme, AnimatedDisclosureSet, CollapsibleReveal, Icon, IconName, ShimmerText, SurfaceRim,
+    Theme, render_rotating_chevron, tooltip_text, tr,
 };
+
+use crate::agent_status::{AgentStatusIcon, AgentVisualStatus, resolve_agent_visual_status};
 
 use crate::grouper::{SubagentEntry, SubagentGroupRow, format_elapsed_duration};
 use crate::markdown::{MarkdownPendingRequests, MarkdownRenderContext, render_markdown_blocks};

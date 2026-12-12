@@ -7,8 +7,6 @@ use gpui::{
     RenderOnce, StrokeOptions, Styled, Window, canvas, div, point, px,
 };
 
-use crate::assets::IconName;
-use crate::icon::Icon;
 use crate::theme::ActiveTheme;
 
 /// Global cycle period for the 2x2 clockwise dot-chase spinner (`1400ms`).
@@ -36,7 +34,7 @@ const DOT_PHASE_OFFSETS: [f32; 4] = [0.0, 0.75, 0.25, 0.50];
 static GLOBAL_ANIMATION_EPOCH: LazyLock<Instant> = LazyLock::new(Instant::now);
 
 /// Process-wide shared animation clock keeping cycle timing aligned across every mounted
-/// `AgentDotSpinner`, `TerminalCaretIndicator`, `UnreadPingDot`, and `ShimmerText`.
+/// `DotPulseSpinner`, `TerminalCaretIndicator`, `UnreadPingDot`, and `ShimmerText`.
 pub struct AnimationClock;
 
 impl AnimationClock {
@@ -70,7 +68,7 @@ impl AnimationClock {
     }
 }
 
-/// Computes `(dot_diameter_px, gap_px)` for an `AgentDotSpinner` of `size_px`.
+/// Computes `(dot_diameter_px, gap_px)` for a `DotPulseSpinner` of `size_px`.
 pub fn dot_spinner_geometry(size_px: f32) -> (f32, f32) {
     let dot = (size_px / 4.0).round().max(3.0);
     let gap = (size_px / 8.0).round().max(2.0);
@@ -117,14 +115,14 @@ pub fn compute_terminal_caret_opacity(global_phase: f32) -> f32 {
 /// Falls back to static `0.8` opacity dots with zero frame scheduling when `!active` or
 /// `App::reduce_motion` is enabled.
 #[derive(IntoElement)]
-pub struct AgentDotSpinner {
+pub struct DotPulseSpinner {
     id: ElementId,
     size: Pixels,
     color: Option<Hsla>,
     active: bool,
 }
 
-impl AgentDotSpinner {
+impl DotPulseSpinner {
     pub fn new(id: impl Into<ElementId>) -> Self {
         Self {
             id: id.into(),
@@ -153,7 +151,7 @@ impl AgentDotSpinner {
     }
 }
 
-impl RenderOnce for AgentDotSpinner {
+impl RenderOnce for DotPulseSpinner {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let color = self.color.unwrap_or(cx.theme().fg_secondary);
         let size_px = f32::from(self.size).max(8.0);
@@ -444,180 +442,6 @@ impl RenderOnce for UnreadPingDot {
     }
 }
 
-/// Unified visual state for sessions, subagents, and background tasks.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum AgentVisualStatus {
-    /// Highest priority: awaiting user approval, question response, or URL confirmation.
-    PendingInteraction { icon: IconName },
-    /// Running background shell / workflow / monitor work (`>_` blinking caret).
-    BackgroundWorking,
-    /// Active LLM generation or subagent execution (2x2 dot-grid chase).
-    Loading,
-    /// Completed in background with unread output (layered accent dot).
-    Unread,
-    /// Settled successfully.
-    Completed,
-    /// Settled with error.
-    Failed,
-    /// Stopped by user.
-    Stopped,
-    /// Cancelled before completion.
-    Cancelled,
-    /// Idle fallback with optional glyph.
-    Idle { icon: Option<IconName> },
-}
-
-/// Resolves `AgentVisualStatus` using the strict WebUI precedence order:
-/// `PendingInteraction > BackgroundWorking > Loading > Unread > terminal/idle`.
-pub fn resolve_agent_visual_status(
-    pending_interaction_icon: Option<IconName>,
-    is_background_working: bool,
-    is_loading: bool,
-    is_unread: bool,
-    idle_fallback: AgentVisualStatus,
-) -> AgentVisualStatus {
-    if let Some(icon) = pending_interaction_icon {
-        return AgentVisualStatus::PendingInteraction { icon };
-    }
-
-    if is_background_working {
-        return AgentVisualStatus::BackgroundWorking;
-    }
-
-    if is_loading {
-        return AgentVisualStatus::Loading;
-    }
-
-    if is_unread {
-        return AgentVisualStatus::Unread;
-    }
-
-    idle_fallback
-}
-
-/// Renders the canonical status glyph for an `AgentVisualStatus`.
-#[derive(IntoElement)]
-pub struct AgentStatusIcon {
-    id: ElementId,
-    status: AgentVisualStatus,
-    size: Pixels,
-    color: Option<Hsla>,
-    active: bool,
-}
-
-impl AgentStatusIcon {
-    pub fn new(id: impl Into<ElementId>, status: AgentVisualStatus) -> Self {
-        Self {
-            id: id.into(),
-            status,
-            size: px(14.0),
-            color: None,
-            active: true,
-        }
-    }
-
-    pub fn size(mut self, size: Pixels) -> Self {
-        self.size = size;
-
-        self
-    }
-
-    pub fn color(mut self, color: Hsla) -> Self {
-        self.color = Some(color);
-
-        self
-    }
-
-    pub fn active(mut self, active: bool) -> Self {
-        self.active = active;
-
-        self
-    }
-}
-
-impl RenderOnce for AgentStatusIcon {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = cx.theme();
-        let size_px = f32::from(self.size).max(10.0);
-
-        match self.status {
-            AgentVisualStatus::PendingInteraction { icon } => {
-                let icon_color = self.color.unwrap_or(theme.warn);
-                let ping_size = (size_px * 0.36).clamp(4.0, 6.0);
-
-                div()
-                    .relative()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(size_px))
-                    .flex_shrink_0()
-                    .child(Icon::new(icon).size(px(size_px)).color(icon_color))
-                    .child(
-                        div()
-                            .absolute()
-                            .top(px(-ping_size * 0.65))
-                            .right(px(-ping_size * 0.65))
-                            .child(
-                                UnreadPingDot::new((self.id, "ping"))
-                                    .size(px(ping_size))
-                                    .color(theme.warn)
-                                    .animate(self.active),
-                            ),
-                    )
-                    .into_any_element()
-            }
-            AgentVisualStatus::BackgroundWorking => TerminalCaretIndicator::new(self.id)
-                .size(self.size)
-                .color(self.color.unwrap_or(theme.accent))
-                .active(self.active)
-                .into_any_element(),
-            AgentVisualStatus::Loading => AgentDotSpinner::new(self.id)
-                .size(self.size)
-                .color(self.color.unwrap_or(theme.accent))
-                .active(self.active)
-                .into_any_element(),
-            AgentVisualStatus::Unread => {
-                let accent = self.color.unwrap_or(theme.accent);
-                let core = (size_px * 0.44).clamp(5.0, 7.5);
-                let ring = (core * 1.9).min(size_px);
-
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(size_px))
-                    .flex_shrink_0()
-                    .child(render_status_dot_ring(accent, px(ring)))
-                    .into_any_element()
-            }
-            AgentVisualStatus::Completed => Icon::new(IconName::CircleCheck)
-                .size(self.size)
-                .color(self.color.unwrap_or(theme.ok))
-                .into_any_element(),
-            AgentVisualStatus::Failed => Icon::new(IconName::CircleAlert)
-                .size(self.size)
-                .color(self.color.unwrap_or(theme.danger))
-                .into_any_element(),
-            AgentVisualStatus::Stopped => Icon::new(IconName::Square)
-                .size(self.size)
-                .color(self.color.unwrap_or(theme.fg_muted))
-                .into_any_element(),
-            AgentVisualStatus::Cancelled => Icon::new(IconName::X)
-                .size(self.size)
-                .color(self.color.unwrap_or(theme.fg_muted))
-                .into_any_element(),
-            AgentVisualStatus::Idle { icon } => match icon {
-                Some(name) => Icon::new(name)
-                    .size(self.size)
-                    .color(self.color.unwrap_or(theme.fg_muted))
-                    .into_any_element(),
-                None => div().size(self.size).flex_shrink_0().into_any_element(),
-            },
-        }
-    }
-}
-
 /// Helper converting an optional `AnyElement` for callers that need dynamic sizing.
 pub fn render_status_dot_ring(color: Hsla, size: Pixels) -> AnyElement {
     let size_px = f32::from(size).max(8.0);
@@ -704,34 +528,6 @@ mod tests {
         assert!(
             (AnimationClock::cycle_phase_at(Duration::from_millis(2_100), period) - 0.5).abs()
                 < 1e-4
-        );
-    }
-
-    #[test]
-    fn agent_visual_status_enforces_strict_precedence() {
-        let idle = AgentVisualStatus::Completed;
-
-        assert_eq!(
-            resolve_agent_visual_status(Some(IconName::Shield), true, true, true, idle),
-            AgentVisualStatus::PendingInteraction {
-                icon: IconName::Shield
-            }
-        );
-        assert_eq!(
-            resolve_agent_visual_status(None, true, true, true, idle),
-            AgentVisualStatus::BackgroundWorking
-        );
-        assert_eq!(
-            resolve_agent_visual_status(None, false, true, true, idle),
-            AgentVisualStatus::Loading
-        );
-        assert_eq!(
-            resolve_agent_visual_status(None, false, false, true, idle),
-            AgentVisualStatus::Unread
-        );
-        assert_eq!(
-            resolve_agent_visual_status(None, false, false, false, idle),
-            AgentVisualStatus::Completed
         );
     }
 }

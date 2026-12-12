@@ -15,7 +15,9 @@ use gpui::{
     ParentElement, PathPromptOptions, Pixels, Render, SharedString, StatefulInteractiveElement,
     Styled, StyledImage, Subscription, Task, Window, anchored, deferred, div, img, point, px,
 };
-use nmd_chat_ui::{ImageGalleryItem, ImageLightboxRequest, ImageSourceRef, format_quote_block};
+use nmd_chat_ui::{
+    ContextUsageRing, ImageGalleryItem, ImageLightboxRequest, ImageSourceRef, format_quote_block,
+};
 use nmd_protocol::chat::{
     BlobRef, ChatConfigOption, ChatConfigOptionType, ChatPhase, ConfigSelectOption, ContextUsage,
     FileReference, FileReferenceKind, PermissionDecision, PermissionPrompt, PlanStep,
@@ -33,11 +35,11 @@ use nmd_storage::blob_store::{
     MAX_ATTACHMENTS_PER_MESSAGE, MAX_IMAGE_BLOB_BYTES, normalize_image_media_type,
 };
 use nmd_ui::{
-    ActiveTheme, AnimatedDisclosureSet, AnimatedPresence, Badge, ContextUsageRing, Disableable,
-    Icon, IconName, OVERLAY_PRIORITY_SELECT, OverlayMotion, ProviderIcon, ProviderLogo,
-    SegmentOption, SegmentedControl, Select, SelectAlign, SelectOption, Spinner, SubmitShortcut,
-    SurfaceRim, TextAreaEvent, TextAreaSnapshot, TextAreaView, TextInputEvent, TextInputView,
-    Theme, ToggleSwitch, UiLocale, UiTone, overlay_surface_transition, tooltip_text, tr,
+    ActiveTheme, AnimatedDisclosureSet, AnimatedPresence, Badge, Disableable, Icon, IconName,
+    OVERLAY_PRIORITY_SELECT, OverlayMotion, ProviderIcon, ProviderLogo, SegmentOption,
+    SegmentedControl, Select, SelectAlign, SelectOption, Spinner, SubmitShortcut, SurfaceRim,
+    TextAreaEvent, TextAreaSnapshot, TextAreaView, TextInputEvent, TextInputView, Theme,
+    ToggleSwitch, UiLocale, UiTone, overlay_surface_transition, tooltip_text, tr,
 };
 
 use super::cache_expiry::{

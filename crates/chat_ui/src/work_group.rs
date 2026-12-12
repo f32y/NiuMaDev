@@ -9,7 +9,7 @@ use gpui::{
 };
 use nmd_protocol::chat::{ToolCallKind, ToolCallStatus, ToolDiffChangeKind, TurnOutcome};
 use nmd_ui::{
-    ActiveTheme, AgentDotSpinner, AnimatedDisclosureSet, CollapsibleReveal, Icon, IconName,
+    ActiveTheme, AnimatedDisclosureSet, CollapsibleReveal, DotPulseSpinner, Icon, IconName,
     ShimmerText, Theme, render_rotating_chevron, tr,
 };
 
@@ -434,7 +434,7 @@ fn render_work_step(
 
             let status_icon: AnyElement = match status {
                 ToolCallStatus::Pending | ToolCallStatus::InProgress => {
-                    AgentDotSpinner::new(SharedString::from(format!("{id}-cmd-dots")))
+                    DotPulseSpinner::new(SharedString::from(format!("{id}-cmd-dots")))
                         .size(px(12.0))
                         .color(theme.fg_muted)
                         .into_any_element()
@@ -636,7 +636,7 @@ fn render_work_step(
 
             if matches!(status, ToolCallStatus::Pending | ToolCallStatus::InProgress) {
                 row = row.child(
-                    AgentDotSpinner::new(SharedString::from(format!("{id}-read-dots")))
+                    DotPulseSpinner::new(SharedString::from(format!("{id}-read-dots")))
                         .size(px(12.0))
                         .color(theme.fg_muted),
                 );
@@ -733,7 +733,7 @@ fn render_work_step(
 
             if matches!(status, ToolCallStatus::Pending | ToolCallStatus::InProgress) {
                 left = left.child(
-                    AgentDotSpinner::new(SharedString::from(format!("{id}-edit-dots")))
+                    DotPulseSpinner::new(SharedString::from(format!("{id}-edit-dots")))
                         .size(px(12.0))
                         .color(theme.fg_muted),
                 );
@@ -884,7 +884,7 @@ fn render_work_step(
 
             if matches!(status, ToolCallStatus::Pending | ToolCallStatus::InProgress) {
                 row = row.child(
-                    AgentDotSpinner::new(SharedString::from(format!("{id}-tool-dots")))
+                    DotPulseSpinner::new(SharedString::from(format!("{id}-tool-dots")))
                         .size(px(12.0))
                         .color(theme.fg_muted),
                 );

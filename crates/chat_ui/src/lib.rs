@@ -1,3 +1,6 @@
+pub use crate::agent_status::{
+    AgentStatusIcon, AgentVisualStatus, ContextUsageRing, resolve_agent_visual_status,
+};
 pub use crate::artifact_card::{
     ArtifactActionHandler, ArtifactCardVariant, PlanArtifactCard, PlanArtifactCardData,
 };
@@ -105,6 +108,7 @@ pub use crate::subagent_card::{
     subagent_status_colors, subagent_status_icon_for, subagent_status_label,
 };
 
+pub mod agent_status;
 pub mod artifact_card;
 pub mod background_task_card;
 pub(crate) mod cache_util;

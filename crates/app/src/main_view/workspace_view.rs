@@ -55,8 +55,8 @@ use nmd_terminal_ui::{
     WakeReceiver, WakeSignal, create_wake_hook,
 };
 use nmd_ui::{
-    ActiveTheme, AgentDotSpinner, AnimatedDisclosureSet, AnimatedPresence, Badge, Button, Card,
-    CollapsibleReveal, ContextMenuItem, Disableable, EdgeFadeMask, Icon, IconName, InsetCanvas,
+    ActiveTheme, AnimatedDisclosureSet, AnimatedPresence, Badge, Button, Card, CollapsibleReveal,
+    ContextMenuItem, Disableable, DotPulseSpinner, EdgeFadeMask, Icon, IconName, InsetCanvas,
     OVERLAY_PRIORITY_POPOVER, OverlayMotion, PaneSlot, PopoverMenu, ResizableSplit, ShimmerText,
     SplitDirection, SurfaceRim, TerminalCaretIndicator, Theme, ToastTone, UiLocale, UiSize, UiTone,
     render_rotating_chevron, tooltip_text, tr,
@@ -6216,7 +6216,7 @@ impl WorkspaceView {
                 .color(theme.accent)
                 .into_any_element()
         } else {
-            AgentDotSpinner::new("running-tray-dots")
+            DotPulseSpinner::new("running-tray-dots")
                 .size(px(13.5))
                 .color(theme.accent)
                 .into_any_element()

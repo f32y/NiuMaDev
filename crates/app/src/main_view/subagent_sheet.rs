@@ -25,7 +25,7 @@ use nmd_protocol::id::{BackgroundTaskId, ChatId, SubagentId};
 use nmd_protocol::state::{ChatWidthPreference, FrameRateLimit};
 use nmd_runtime::SubagentStreamHandle;
 use nmd_ui::{
-    ActiveTheme, AgentDotSpinner, AnimatedDisclosureSet, Badge, Button, Disableable, Icon,
+    ActiveTheme, AnimatedDisclosureSet, Badge, Button, Disableable, DotPulseSpinner, Icon,
     IconName, Theme, UiLocale, UiSize, UiTone, blend_hsla, tooltip_text, tr,
 };
 use tokio::sync::broadcast;
@@ -2006,7 +2006,7 @@ impl Render for SubagentSheet {
                 .text_size(px(13.0))
                 .text_color(fg_muted)
                 .child(
-                    AgentDotSpinner::new("subagent-sheet-loading-dots")
+                    DotPulseSpinner::new("subagent-sheet-loading-dots")
                         .size(px(15.0))
                         .color(accent),
                 )

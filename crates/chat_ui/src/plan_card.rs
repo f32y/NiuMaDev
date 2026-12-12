@@ -9,7 +9,7 @@ use gpui::{
 };
 use nmd_protocol::chat::{PlanStep, PlanStepStatus};
 use nmd_ui::{
-    ActiveTheme, AgentDotSpinner, CollapsibleReveal, Icon, IconName, ProgressRing,
+    ActiveTheme, CollapsibleReveal, DotPulseSpinner, Icon, IconName, ProgressRing,
     render_rotating_chevron, tr,
 };
 
@@ -35,7 +35,7 @@ pub fn render_plan_dots_indicator(
     color: Hsla,
     _cx: &App,
 ) -> AnyElement {
-    AgentDotSpinner::new(id)
+    DotPulseSpinner::new(id)
         .size(px(PLAN_STEP_ICON_SIZE_PX))
         .color(color)
         .active(active)

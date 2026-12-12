@@ -5,22 +5,22 @@ use gpui::{
 };
 use gpui_tokio::Tokio;
 use nmd_chat_ui::{
-    ArtifactCardVariant, FeedBlockerPreview, FeedCardData, FeedCardStatus, FeedPlanPreview,
-    FeedTaskCard, FeedWorkingProgress, PlanArtifactCard, PlanArtifactCardData,
+    AgentStatusIcon, AgentVisualStatus, ArtifactCardVariant, ContextUsageRing, FeedBlockerPreview,
+    FeedCardData, FeedCardStatus, FeedPlanPreview, FeedTaskCard, FeedWorkingProgress,
+    PlanArtifactCard, PlanArtifactCardData,
 };
 use nmd_protocol::chat::{ArtifactKind, ArtifactStatus};
 use nmd_protocol::id::ChatId;
 use nmd_protocol::state::SendShortcut;
 use nmd_ui::{
-    ActiveTheme, AgentDotSpinner, AgentStatusIcon, AgentVisualStatus, AnimatedPresence, Badge,
-    Banner, Button, Card, Checkbox, Chip, Collapsible, ColorSwatchPill, ConfirmDialog, ContextMenu,
-    ContextMenuItem, ContextUsageRing, Disableable, IconButton, IconName, InsetCanvas, Kbd,
-    MenuTrigger, ModalDialog, OverlayMotion, ProgressBar, ProviderIcon, ProviderLogo, Radio,
-    Scrollbar, SegmentOption, SegmentedControl, Select, SelectAlign, SelectOption, SettingGroup,
-    SettingRow, ShimmerText, Slider, Spinner, StatusDot, SubmitShortcut, SurfaceRim,
-    TerminalCaretIndicator, TextAreaView, TextInputEvent, TextInputView, Theme, ToastQueue,
-    ToastTone, ToastViewport, ToggleSwitch, UiLocale, UiTone, tooltip_text, tooltip_with_shortcut,
-    tr,
+    ActiveTheme, AnimatedPresence, Badge, Banner, Button, Card, Checkbox, Chip, Collapsible,
+    ColorSwatchPill, ConfirmDialog, ContextMenu, ContextMenuItem, Disableable, DotPulseSpinner,
+    IconButton, IconName, InsetCanvas, Kbd, MenuTrigger, ModalDialog, OverlayMotion, ProgressBar,
+    ProviderIcon, ProviderLogo, Radio, Scrollbar, SegmentOption, SegmentedControl, Select,
+    SelectAlign, SelectOption, SettingGroup, SettingRow, ShimmerText, Slider, Spinner, StatusDot,
+    SubmitShortcut, SurfaceRim, TerminalCaretIndicator, TextAreaView, TextInputEvent,
+    TextInputView, Theme, ToastQueue, ToastTone, ToastViewport, ToggleSwitch, UiLocale, UiTone,
+    tooltip_text, tooltip_with_shortcut, tr,
 };
 
 use super::INSET_MARGIN;
@@ -561,8 +561,8 @@ impl ContentView {
                                     .flex()
                                     .items_center()
                                     .gap(px(6.0))
-                                    .child(AgentDotSpinner::new("gal-dots-12").size(px(12.0)).color(theme.accent))
-                                    .child(AgentDotSpinner::new("gal-dots-16").size(px(16.0)).color(theme.accent))
+                                    .child(DotPulseSpinner::new("gal-dots-12").size(px(12.0)).color(theme.accent))
+                                    .child(DotPulseSpinner::new("gal-dots-16").size(px(16.0)).color(theme.accent))
                                     .child(
                                         ShimmerText::new("gal-shimmer-sync", "2x2 Dot Chase (1400ms synced)")
                                             .active(true)
