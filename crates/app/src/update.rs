@@ -104,13 +104,6 @@ pub struct UpdaterController {
 }
 
 impl UpdaterController {
-    pub fn new(store: Entity<AppStore>, cx: &mut Context<Self>) -> Self {
-        let data_dir = store.read(cx).bridge().data_dir().map(Path::to_path_buf);
-        let config = UpdaterRuntimeConfig::for_app(data_dir.as_deref());
-
-        Self::new_with_config(store, config, cx)
-    }
-
     pub fn new_with_config(
         store: Entity<AppStore>,
         config: UpdaterRuntimeConfig,

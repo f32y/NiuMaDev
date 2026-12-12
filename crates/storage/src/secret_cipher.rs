@@ -646,16 +646,8 @@ impl SecretCipher {
         Self::new(&create_ephemeral_secret_key())
     }
 
-    pub fn encrypt(&self, plaintext: &str) -> Result<Vec<u8>, StorageError> {
-        self.encrypt_bytes_with_aad(plaintext.as_bytes(), b"")
-    }
-
     pub fn encrypt_with_aad(&self, plaintext: &str, aad: &[u8]) -> Result<Vec<u8>, StorageError> {
         self.encrypt_bytes_with_aad(plaintext.as_bytes(), aad)
-    }
-
-    pub fn encrypt_bytes(&self, plaintext: &[u8]) -> Result<Vec<u8>, StorageError> {
-        self.encrypt_bytes_with_aad(plaintext, b"")
     }
 
     pub fn encrypt_bytes_with_aad(
@@ -682,18 +674,10 @@ impl SecretCipher {
         Ok(output)
     }
 
-    pub fn decrypt(&self, payload: &[u8]) -> Option<String> {
-        self.decrypt_with_aad(payload, b"")
-    }
-
     pub fn decrypt_with_aad(&self, payload: &[u8], aad: &[u8]) -> Option<String> {
         let bytes = self.decrypt_bytes_with_aad(payload, aad)?;
 
         String::from_utf8(bytes).ok()
-    }
-
-    pub fn decrypt_bytes(&self, payload: &[u8]) -> Option<Vec<u8>> {
-        self.decrypt_bytes_with_aad(payload, b"")
     }
 
     pub fn decrypt_bytes_with_aad(&self, payload: &[u8], aad: &[u8]) -> Option<Vec<u8>> {
@@ -1129,7 +1113,7 @@ mod tests {
             Some("sk-secret-123".to_string())
         );
         assert_eq!(cipher.decrypt_with_aad(&ciphertext, aad_b.as_bytes()), None);
-        assert_eq!(cipher.decrypt(&ciphertext), None);
+        assert_eq!(cipher.decrypt_with_aad(&ciphertext, b""), None);
     }
 
     #[test]

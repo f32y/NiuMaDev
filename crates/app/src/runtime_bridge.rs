@@ -69,12 +69,12 @@ use nmd_runtime::provider_ops::{
 };
 use nmd_runtime::thought_level_memory::{ModelThoughtLevelMemory, is_thought_level_option};
 use nmd_runtime::workspace::{
-    DiscoveredExternalMcp, GitBranchReader, McpImportConflictStrategy, McpImportReport,
-    ParsedMcpImport, WORKSPACE_PRETRUST_TARGET_KEY, WorkspaceFileIndex, WorkspaceFileSearchResult,
-    WorkspaceTrustEnvOptions, approve_workspace_scripts_and_pre_trust,
-    discover_external_mcp_configs, import_mcp_servers_into_db, prepare_workspace_pre_trust,
-    read_git_branch_for_dir, resolve_agent_trust_preset, should_pre_trust_workspace,
-    sort_mcp_servers, validate_mcp_http_url,
+    DiscoveredExternalMcp, McpImportConflictStrategy, McpImportReport, ParsedMcpImport,
+    WORKSPACE_PRETRUST_TARGET_KEY, WorkspaceFileSearchResult, WorkspaceTrustEnvOptions,
+    approve_workspace_scripts_and_pre_trust, discover_external_mcp_configs,
+    import_mcp_servers_into_db, prepare_workspace_pre_trust, read_git_branch_for_dir,
+    resolve_agent_trust_preset, should_pre_trust_workspace, sort_mcp_servers,
+    validate_mcp_http_url,
 };
 use nmd_runtime::{
     DEFAULT_COALESCE_MS, SubagentStreamHandle, load_background_task_output_blocking,
@@ -429,10 +429,6 @@ impl RuntimeBridge {
         self.inner.runtime_error.lock().clone()
     }
 
-    pub fn file_index(&self) -> &WorkspaceFileIndex {
-        self.inner.runtime.file_index()
-    }
-
     pub fn blob_store(&self) -> &Arc<BlobStore> {
         &self.inner.blobs
     }
@@ -512,10 +508,6 @@ impl RuntimeBridge {
             on_result(resolved, cx);
         })
         .detach();
-    }
-
-    pub fn git_branch(&self) -> &GitBranchReader {
-        self.inner.runtime.git_branch()
     }
 
     /// Starts async background services (`BuiltinMcpServer`, `RemoteHostService`) on Tokio
@@ -687,12 +679,6 @@ impl RuntimeBridge {
             .db
             .lock()
             .delete_repo_script_trust(workspace_id, Some(WORKSPACE_PRETRUST_TARGET_KEY))?)
-    }
-
-    pub fn list_mcp_servers(&self) -> Result<Vec<McpServerConfig>> {
-        Ok(sort_mcp_servers(
-            &self.inner.db.lock().list_mcp_servers(&self.inner.cipher)?,
-        ))
     }
 
     pub fn upsert_mcp_server(&self, server: &McpServerConfig) -> Result<()> {
@@ -1739,10 +1725,6 @@ impl RuntimeBridge {
             chat_kind: Some(ChatKind::Main),
             parent_chat_id: None,
         })?)
-    }
-
-    pub fn reopen_chat_record(&self, chat_id: &ChatId) -> Result<Option<ChatRecord>> {
-        Ok(self.inner.db.lock().reopen_chat_tab(chat_id, now_ms())?)
     }
 
     #[cfg(test)]
@@ -3214,12 +3196,6 @@ impl RuntimeBridge {
         .detach();
     }
 
-    pub fn set_external_sync_monitoring_enabled(&self, enabled: bool) {
-        self.inner
-            .runtime
-            .set_external_sync_monitoring_enabled(enabled);
-    }
-
     pub fn patch_app_state(
         &self,
         preferences_patch: Option<AppPreferencesPatch>,
@@ -3243,10 +3219,6 @@ impl RuntimeBridge {
             .get_transcript_slice(chat_id, &TranscriptSliceFilter::default())?;
 
         Ok(slice.items)
-    }
-
-    pub fn load_history_tail(&self, chat_id: &ChatId, page_size: usize) -> Result<TranscriptPage> {
-        Ok(self.inner.runtime.load_history_tail(chat_id, page_size)?)
     }
 
     pub fn load_history_page(

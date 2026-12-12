@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use nmd_protocol::id::DeviceId;
-use nmd_protocol::remote::{RemotePushEnvironment, RemotePushKind};
+use nmd_protocol::remote::RemotePushKind;
 use nmd_remote_core::{build_bounded_push_payload, derive_collapse_id, seal_push_payload};
 use nmd_runtime::app_runtime::AppRuntime;
 use nmd_runtime::host_events::{HostAttentionEvent, HostEvent};
@@ -338,11 +338,6 @@ fn clear_invalid_push_registration(runtime: &AppRuntime, device_id: &DeviceId) {
             push_key_enc: None,
             push_kinds: Vec::new(),
         });
-}
-
-#[allow(dead_code)]
-fn _assert_env_str(env: RemotePushEnvironment) -> &'static str {
-    env.as_str()
 }
 
 #[cfg(test)]

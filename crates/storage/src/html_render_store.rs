@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::UNIX_EPOCH;
 use std::{fs, process};
 
 use nmd_protocol::id::{HtmlRenderId, is_valid_sha256_hex};
@@ -35,12 +35,6 @@ pub struct HtmlRenderPutResult {
 
 fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
-}
-
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |duration| duration.as_millis() as u64)
 }
 
 fn file_mtime_ms(path: &Path) -> u64 {
@@ -172,14 +166,6 @@ impl HtmlRenderStore {
             .join(format!("{}.html", render_id.as_str()));
 
         fs::remove_file(file_path).is_ok()
-    }
-
-    pub fn prune_unreferenced(
-        &self,
-        referenced_ids: &HashSet<HtmlRenderId>,
-        min_age_ms: u64,
-    ) -> HtmlRenderPruneResult {
-        self.prune_unreferenced_at(referenced_ids, min_age_ms, now_ms())
     }
 
     pub fn prune_unreferenced_at(

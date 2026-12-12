@@ -85,7 +85,7 @@ use nmd_protocol::terminal::{
 
 use crate::ghostty::block::BlockSetLifetime;
 use crate::ghostty::callbacks::{Callbacks, install_callbacks, register_png_decoder};
-use crate::ghostty::format::{format_terminal, full_state_extra};
+use crate::ghostty::format::format_terminal;
 use crate::ghostty::grid_read::{read_grid_ref_row, row_is_blank};
 use crate::ghostty::kitty::{KittyState, set_kitty_storage_limit};
 use crate::ghostty::paste::paste_into_terminal;
@@ -773,10 +773,6 @@ impl GhosttyTerminal {
         })
     }
 
-    pub fn set_kitty_storage_limit(&mut self, bytes: u64) {
-        set_kitty_storage_limit(self.terminal, bytes);
-    }
-
     pub fn kitty_image_exists(&self, image_id: u32) -> bool {
         let mut graphics: VtKittyGraphics = ptr::null_mut();
 
@@ -867,17 +863,6 @@ impl GhosttyTerminal {
         sel.rectangle = rectangle;
 
         self.format_text(Some(&sel), unwrap, trim)
-    }
-
-    pub fn format_vt_state(&mut self) -> VtResult<Vec<u8>> {
-        format_terminal(
-            self.terminal,
-            VtFormatterFormat::VT,
-            full_state_extra(),
-            None,
-            false,
-            false,
-        )
     }
 
     /// Captures the visible viewport incrementally (skipping clean rows),

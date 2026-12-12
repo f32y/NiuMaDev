@@ -70,13 +70,6 @@ impl LogGuard {
     pub fn log_path(&self) -> &Path {
         &self.log_path
     }
-
-    /// Waits until all log records queued before this call have been written and flushed to disk.
-    pub fn flush(&self) {
-        if let Some(writer) = &self.writer {
-            writer.flush_sync();
-        }
-    }
 }
 
 impl Drop for LogGuard {

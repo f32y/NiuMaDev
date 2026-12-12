@@ -862,14 +862,6 @@ impl DshProcessPool {
         })
     }
 
-    pub fn acquire(
-        &self,
-        key: DshPoolKey,
-        mcp_servers: Vec<McpServerConfig>,
-    ) -> Arc<DshSharedServer> {
-        self.acquire_with_debug_log(key, mcp_servers, None)
-    }
-
     pub fn acquire_with_debug_log(
         &self,
         key: DshPoolKey,

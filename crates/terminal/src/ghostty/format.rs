@@ -2,7 +2,6 @@ use std::{ptr, slice};
 
 use libghostty_vt_sys::{
     Formatter as VtFormatter, FormatterFormat as VtFormatterFormat,
-    FormatterScreenExtra as VtFormatterScreenExtra,
     FormatterTerminalExtra as VtFormatterTerminalExtra,
     FormatterTerminalOptions as VtFormatterTerminalOptions, Selection as VtSelection,
     Terminal as VtTerminal, ghostty_formatter_format_alloc, ghostty_formatter_free,
@@ -10,29 +9,6 @@ use libghostty_vt_sys::{
 };
 
 use crate::ghostty::error::{VtError, VtResult};
-
-pub(crate) fn full_state_extra() -> VtFormatterTerminalExtra {
-    let mut screen = vt_sized!(VtFormatterScreenExtra);
-
-    screen.cursor = true;
-    screen.style = true;
-    screen.hyperlink = true;
-    screen.protection = true;
-    screen.kitty_keyboard = true;
-    screen.charsets = true;
-
-    let mut extra = vt_sized!(VtFormatterTerminalExtra);
-
-    extra.palette = true;
-    extra.modes = true;
-    extra.scrolling_region = true;
-    extra.tabstops = true;
-    extra.pwd = true;
-    extra.keyboard = true;
-    extra.screen = screen;
-
-    extra
-}
 
 pub(crate) fn format_terminal(
     terminal: VtTerminal,

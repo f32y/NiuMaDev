@@ -23,9 +23,7 @@ use nmd_protocol::provider::{
     ProviderConfig, ProviderEnvVar, ProviderKind, ProviderModelSettings, ProviderOptions,
     ProviderStatusSnapshot,
 };
-use nmd_protocol::state::{
-    AppPreferencesPatch, DesktopUiStatePatch, PatchedAppState, PersistedAppState,
-};
+use nmd_protocol::state::{AppPreferencesPatch, DesktopUiStatePatch, PatchedAppState};
 use nmd_protocol::workspace::{
     ChatKind, ChatLifecycle, ExternalChatSyncState, ExternalChatSyncStatus, WorkspaceConfig,
 };
@@ -1073,12 +1071,6 @@ impl AppRuntime {
         Ok(redacted)
     }
 
-    pub fn list_provider_model_caches(
-        &self,
-    ) -> Result<BTreeMap<ProviderId, Vec<DiscoveredProviderModel>>, RuntimeError> {
-        Ok(self.db.lock().list_provider_model_caches()?)
-    }
-
     pub async fn invalidate_provider_pools(&self, provider_id: Option<&ProviderId>) {
         self.client_factory
             .invalidate_provider_pools(provider_id)
@@ -1337,10 +1329,6 @@ impl AppRuntime {
         }
 
         Ok(defaults)
-    }
-
-    pub fn get_persisted_app_state(&self) -> Result<PersistedAppState, RuntimeError> {
-        Ok(self.db.lock().get_persisted_app_state()?)
     }
 
     pub fn patch_app_state(
@@ -3780,15 +3768,6 @@ pub fn rename_chat_in_db(
 /// Duplicates a persisted chat record and its transcript prefix up to an optional `up_to_turn`
 /// boundary inside SQLite, attaching both native-fork metadata (when non-truncated) and a bounded
 /// context handoff digest fallback for the branched chat.
-pub fn fork_local_chat_in_db(
-    db: &SqliteDatabase,
-    source_chat_id: &ChatId,
-    title: Option<String>,
-    up_to_turn: Option<u32>,
-) -> Result<ChatRecord, RuntimeError> {
-    fork_local_chat_in_db_with_options(db, source_chat_id, title, up_to_turn, true)
-}
-
 fn fork_local_chat_in_db_with_options(
     db: &SqliteDatabase,
     source_chat_id: &ChatId,

@@ -105,11 +105,6 @@ pub fn translate_shared_args_for(
     translate_template_args(translate_for(locale, key), args)
 }
 
-/// Looks up a static translation key for the current process locale and replaces `%{name}` placeholders.
-pub fn translate_shared_args(key: &'static str, args: &[(&str, &str)]) -> SharedString {
-    translate_template_args(t!(key), args)
-}
-
 /// Looks up a static translation key for the current process locale and replaces `%{name}`
 /// placeholders directly from `Display` values without temporary per-argument `String`/`Vec` allocations.
 pub fn translate_shared_display_args(
@@ -213,11 +208,6 @@ fn interpolate_template(template: &str, args: &[(&str, &str)]) -> String {
 /// Looks up a static translation key for the active GPUI `UiLocale` as a `SharedString`.
 pub fn translate_in_app(cx: &App, key: &'static str) -> SharedString {
     translate_shared_for(cx.ui_locale(), key)
-}
-
-/// Looks up a static translation key for the active GPUI `UiLocale` and replaces `%{name}` tokens.
-pub fn translate_in_app_args(cx: &App, key: &'static str, args: &[(&str, &str)]) -> SharedString {
-    translate_shared_args_for(cx.ui_locale(), key, args)
 }
 
 /// Translates a key from the workspace locale table into a GPUI `SharedString`.

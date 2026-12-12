@@ -320,10 +320,6 @@ impl RemoteHostService {
         self.inner.transport.lock().bound_lan_wt_addr
     }
 
-    pub fn subscribe_status(&self) -> broadcast::Receiver<RemoteHostStatus> {
-        self.inner.status_tx.subscribe()
-    }
-
     /// Returns the current desktop status snapshot for Settings › Remote.
     pub fn status(&self) -> RemoteHostStatus {
         let cfg = self.load_stored_config();
