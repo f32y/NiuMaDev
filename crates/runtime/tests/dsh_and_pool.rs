@@ -1,9 +1,12 @@
+mod common;
+
 use std::collections::{BTreeMap, HashMap};
+use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
-use std::{fs, io};
 
+use common::{wait_for_permission, wait_for_phase, wait_for_question, wait_for_turns};
 use nmd_protocol::chat::{
     BackgroundTaskStatus, ChatPhase, NoticeKind, QueuePauseReason, SlashCommandKind,
     ToolCallStatus, TranscriptItem, TurnOutcome,
@@ -12,12 +15,9 @@ use nmd_protocol::error::DomainErrorCode;
 use nmd_protocol::id::{ExternalChatId, McpServerId, ProviderId, WorkspaceId};
 use nmd_protocol::mcp::{McpKeyValueEntry, McpServerConfig, McpServerScope, McpTransportConfig};
 use nmd_protocol::provider::{DshProviderOptions, ProviderConfig, ProviderEnvVar, ProviderOptions};
-use nmd_protocol::workspace::WorkspaceConfig;
-use nmd_runtime::active_chat::ActiveChat;
 use nmd_runtime::agent_client::{AgentClient, BoxFuture, PermissionDecision, QuestionDecision};
 use nmd_runtime::app_runtime::{
-    AppRuntime, AppRuntimeConfig, CreateChatRequest, DefaultAgentClientFactory, ForkChatRequest,
-    ResumeChatRequest,
+    AppRuntime, CreateChatRequest, DefaultAgentClientFactory, ForkChatRequest, ResumeChatRequest,
 };
 use nmd_runtime::builtin_mcp::{HTML_RENDER_MCP_SERVER_NAME, post_mcp_loopback_request};
 use nmd_runtime::dsh::normalize::{
@@ -29,9 +29,6 @@ use nmd_runtime::dsh::{
     parse_http_url,
 };
 use nmd_runtime::error::RuntimeError;
-use nmd_storage::blob_store::BlobStore;
-use nmd_storage::database::SqliteDatabase;
-use nmd_storage::html_render_store::HtmlRenderStore;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -1519,95 +1516,23 @@ async fn setup_dsh_runtime(
     Arc<DshProcessPool>,
     Arc<AppRuntime>,
 ) {
-    let dir = TempDir::new().expect("temp dir");
-    let workspace_dir = dir.path().join("workspace");
-
-    fs::create_dir_all(&workspace_dir).expect("create workspace");
-
-    let db = Arc::new(Mutex::new(
-        SqliteDatabase::open(dir.path().join("nmd.sqlite")).expect("open db"),
-    ));
-
-    let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("open blobs"));
-
-    let html_renders =
-        Arc::new(HtmlRenderStore::open(dir.path().join("html")).expect("open html renders"));
-
-    let workspace_id = WorkspaceId::from("ws-dsh");
-    let cwd = workspace_dir.to_string_lossy().to_string();
-
-    db.lock()
-        .upsert_provider(&make_dsh_provider("dsh", "", true, Vec::new()), 1)
-        .expect("seed dsh provider");
-
-    db.lock()
-        .upsert_workspace(
-            &WorkspaceConfig {
-                id: workspace_id.clone(),
-                name: "DSH Workspace".to_string(),
-                root_path: cwd.clone(),
-                additional_dirs: Vec::new(),
-                trust_policy: None,
-                default_provider_id: Some(ProviderId::from("dsh")),
-                temporary: false,
-                created_at_ms: 1,
-                updated_at_ms: 1,
-            },
-            None,
-        )
-        .expect("insert workspace");
-
     let connector = Arc::new(FakeDshConnector { state });
     let pool = DshProcessPool::with_options(connector, idle_shutdown, Duration::from_secs(10));
     let factory = Arc::new(DefaultAgentClientFactory::with_dsh_pool(Arc::clone(&pool)));
+    let provider = make_dsh_provider("dsh", "", true, Vec::new());
 
-    let mut config = AppRuntimeConfig::new(db, blobs, html_renders);
+    let env = common::start_runtime_env(
+        "ws-dsh",
+        "DSH Workspace",
+        Some("dsh"),
+        Some(&provider),
+        factory,
+        5,
+    )
+    .await;
 
-    config.coalesce_ms = 5;
-    config.client_factory = Some(factory);
-
-    let runtime = AppRuntime::start(config).await.expect("start runtime");
-
-    (dir, workspace_id, cwd, pool, runtime)
-}
-
-async fn wait_for_phase(chat: &Arc<ActiveChat>, target: ChatPhase, limit: Duration) {
-    let deadline = Instant::now() + limit;
-
-    while Instant::now() < deadline {
-        if chat.phase() == target {
-            return;
-        }
-
-        sleep(Duration::from_millis(10)).await;
-    }
-
-    panic!(
-        "timed out waiting for phase {target:?}, last phase={:?}",
-        chat.phase()
-    );
-}
-
-async fn wait_for_turns(chat: &Arc<ActiveChat>, expected: usize, limit: Duration) {
-    let deadline = Instant::now() + limit;
-
-    while Instant::now() < deadline {
-        let (snap, _) = chat.attach(None);
-
-        let count = snap
-            .items
-            .iter()
-            .filter(|item| matches!(item, TranscriptItem::TurnStatus(_)))
-            .count();
-
-        if count >= expected {
-            return;
-        }
-
-        sleep(Duration::from_millis(10)).await;
-    }
-
-    panic!("timed out waiting for {expected} completed turns");
+    let cwd = env.workspace_dir.to_string_lossy().to_string();
+    (env.temp, env.workspace_id, cwd, pool, env.runtime)
 }
 
 #[test]
@@ -2772,41 +2697,4 @@ async fn dsh_session_title_projection_updates_and_syncs_manual_rename() {
     );
 
     runtime.shutdown().await;
-}
-
-async fn wait_for_permission(chat: &Arc<ActiveChat>) -> String {
-    let deadline = Instant::now() + Duration::from_secs(5);
-
-    while Instant::now() < deadline {
-        let (snap, _) = chat.attach(None);
-
-        if let Some(prompt) = snap.slots.pending_permissions.first() {
-            return prompt.permission_request_id.clone();
-        }
-
-        sleep(Duration::from_millis(10)).await;
-    }
-
-    panic!("timed out waiting for pending permission prompt");
-}
-
-async fn wait_for_question(chat: &Arc<ActiveChat>) -> String {
-    let deadline = Instant::now() + Duration::from_secs(5);
-
-    while Instant::now() < deadline {
-        let (snap, _) = chat.attach(None);
-
-        if let Some(prompt) = snap
-            .slots
-            .pending_questions
-            .as_ref()
-            .and_then(|list| list.first())
-        {
-            return prompt.question_request_id.clone();
-        }
-
-        sleep(Duration::from_millis(10)).await;
-    }
-
-    panic!("timed out waiting for pending question prompt");
 }

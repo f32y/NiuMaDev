@@ -1,3 +1,5 @@
+mod common;
+
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::PathBuf;
@@ -22,8 +24,8 @@ use nmd_runtime::agent_client::{
     BoxFuture, ClientEvent, PermissionDecision, QuestionDecision, SharedAgentClient,
 };
 use nmd_runtime::app_runtime::{
-    AgentClientFactory, AppRuntime, AppRuntimeConfig, ClientSpawnRequest, CreateChatRequest,
-    ForkChatRequest, ResumeChatRequest,
+    AgentClientFactory, AppRuntime, ClientSpawnRequest, CreateChatRequest, ForkChatRequest,
+    ResumeChatRequest,
 };
 use nmd_runtime::builtin_mcp::{
     BuiltinMcpGrant, BuiltinMcpServer, HTML_RENDER_MCP_SERVER_NAME, HTML_RENDER_TOOL_NAME,
@@ -37,8 +39,6 @@ use nmd_runtime::managed_process::{
 };
 use nmd_runtime::prompt_queue::{MAX_QUEUED_PROMPTS, PromptQueue};
 use nmd_runtime::view_publisher::{ViewPublisher, ViewPublisherConfig};
-use nmd_storage::blob_store::BlobStore;
-use nmd_storage::database::SqliteDatabase;
 use nmd_storage::html_render_store::HtmlRenderStore;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
@@ -51,6 +51,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::time::{Instant, sleep, timeout};
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 
+#[derive(Default)]
 struct FakeAgentState {
     next_session_num: u32,
     mcp_endpoints: HashMap<String, (String, String)>,
@@ -70,17 +71,9 @@ impl FakeAgentState {
     fn new() -> Self {
         Self {
             next_session_num: 1,
-            mcp_endpoints: HashMap::new(),
-            cancel_waiters: HashMap::new(),
-            last_mode: None,
-            last_config: None,
             supports_fork: true,
             supports_additional_dirs: true,
-            fail_fork: false,
-            fork_requests: Vec::new(),
-            new_session_additional_dirs: Vec::new(),
-            resume_session_additional_dirs: Vec::new(),
-            fork_session_additional_dirs: Vec::new(),
+            ..Self::default()
         }
     }
 }
@@ -739,45 +732,7 @@ struct TestHarness {
 }
 
 async fn setup_test_harness(coalesce_ms: u64) -> TestHarness {
-    let temp = TempDir::new().expect("temp dir");
-    let workspace_dir = temp.path().join("workspace");
-
-    fs::create_dir_all(&workspace_dir).expect("create workspace");
-
-    let db = SqliteDatabase::open(temp.path().join("nmd.sqlite")).expect("open sqlite");
-    let workspace_id = WorkspaceId::from("ws-1");
-
-    db.upsert_workspace(
-        &WorkspaceConfig {
-            id: workspace_id.clone(),
-            name: "Test Workspace".to_string(),
-            root_path: workspace_dir.to_string_lossy().to_string(),
-            additional_dirs: Vec::new(),
-            trust_policy: None,
-            default_provider_id: None,
-            temporary: false,
-            created_at_ms: 1,
-            updated_at_ms: 1,
-        },
-        None,
-    )
-    .expect("insert workspace");
-
-    let blobs = Arc::new(BlobStore::open(temp.path().join("blobs")).expect("open blob store"));
-
-    let html_renders = Arc::new(
-        HtmlRenderStore::open(temp.path().join("html-renders")).expect("open html render store"),
-    );
-
     let (factory, agent_state) = InMemoryAcpFactory::new();
-
-    let mut config =
-        AppRuntimeConfig::new(Arc::new(Mutex::new(db)), blobs, Arc::clone(&html_renders));
-
-    config.coalesce_ms = coalesce_ms;
-    config.client_factory = Some(factory);
-
-    let runtime = AppRuntime::start(config).await.expect("start runtime");
 
     let provider = ProviderConfig {
         id: ProviderId::from("antigravity"),
@@ -788,11 +743,7 @@ async fn setup_test_harness(coalesce_ms: u64) -> TestHarness {
         is_builtin: true,
         options: ProviderOptions::Antigravity(AntigravityProviderOptions {
             binary_path: "agy".to_string(),
-            allow_bypass_permissions: false,
-            auto_allow_mcp_in_auto_mode: false,
-            extra_args: Vec::new(),
-            debug_log: false,
-            custom_api: None,
+            ..AntigravityProviderOptions::default()
         }),
         env: Vec::new(),
         models: None,
@@ -800,57 +751,33 @@ async fn setup_test_harness(coalesce_ms: u64) -> TestHarness {
         sort_order: 0,
     };
 
-    runtime.upsert_provider(&provider).expect("seed provider");
+    let env = common::start_runtime_env(
+        "ws-1",
+        "Test Workspace",
+        None,
+        Some(&provider),
+        factory,
+        coalesce_ms,
+    )
+    .await;
 
     TestHarness {
-        _temp: temp,
-        runtime,
-        html_renders,
-        workspace_id,
-        workspace_dir,
+        _temp: env.temp,
+        runtime: env.runtime,
+        html_renders: env.html_renders,
+        workspace_id: env.workspace_id,
+        workspace_dir: env.workspace_dir,
         provider,
         agent_state,
     }
 }
 
 async fn wait_until_phase(chat: &Arc<ActiveChat>, target: ChatPhase) {
-    let deadline = Instant::now() + Duration::from_secs(5);
-
-    while Instant::now() < deadline {
-        if chat.phase() == target {
-            return;
-        }
-
-        sleep(Duration::from_millis(10)).await;
-    }
-
-    panic!(
-        "timed out waiting for phase {:?}, got {:?}",
-        target,
-        chat.phase()
-    );
+    common::wait_for_phase(chat, target, common::DEFAULT_WAIT).await;
 }
 
 async fn wait_for_turn_count(chat: &Arc<ActiveChat>, expected_turn_statuses: usize) {
-    let deadline = Instant::now() + Duration::from_secs(5);
-
-    while Instant::now() < deadline {
-        let (snap, _) = chat.attach(None);
-
-        let count = snap
-            .items
-            .iter()
-            .filter(|item| matches!(item, TranscriptItem::TurnStatus(_)))
-            .count();
-
-        if count >= expected_turn_statuses {
-            return;
-        }
-
-        sleep(Duration::from_millis(10)).await;
-    }
-
-    panic!("timed out waiting for {expected_turn_statuses} completed turns");
+    common::wait_for_turns(chat, expected_turn_statuses, common::DEFAULT_WAIT).await;
 }
 
 #[tokio::test]

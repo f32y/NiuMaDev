@@ -1,5 +1,6 @@
+mod common;
+
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -18,8 +19,8 @@ use nmd_runtime::agent_client::{
     UrlDecision,
 };
 use nmd_runtime::app_runtime::{
-    AgentClientFactory, AppRuntime, AppRuntimeConfig, ClientSpawnRequest, CreateChatRequest,
-    ForkChatRequest, ResumeChatRequest, RewindRuntimeRequest,
+    AgentClientFactory, AppRuntime, ClientSpawnRequest, CreateChatRequest, ForkChatRequest,
+    ResumeChatRequest, RewindRuntimeRequest,
 };
 use nmd_runtime::claude::{ClaudeClient, ClaudeStreamConnector, ConnectedClaudeStreams};
 use nmd_runtime::error::RuntimeError;
@@ -28,8 +29,6 @@ use nmd_runtime::stdio_transport::{
     WriteCancelOutcome,
 };
 use nmd_storage::blob_store::{BlobStore, MAX_ATTACHMENTS_PER_MESSAGE, MAX_IMAGE_BLOB_BYTES};
-use nmd_storage::database::SqliteDatabase;
-use nmd_storage::html_render_store::HtmlRenderStore;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -37,6 +36,7 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{Instant, sleep, timeout};
 
+#[derive(Default)]
 struct FakeClaudeState {
     spawned_args: Vec<Vec<String>>,
     received_interrupts: usize,
@@ -61,24 +61,8 @@ struct FakeClaudeState {
 impl FakeClaudeState {
     fn new() -> Self {
         Self {
-            spawned_args: Vec::new(),
-            received_interrupts: 0,
-            last_permission_reply: None,
-            last_ask_reply: None,
-            last_elicitation_reply: None,
-            last_user_image_base64_len: None,
-            last_user_has_references: false,
-            reject_next_model: None,
-            interrupt_tx: None,
-            permission_waiters: BTreeMap::new(),
             next_message_seq: 1,
-            rewind_file_requests: Vec::new(),
-            init_commands_override: None,
-            system_init_slash_commands: None,
-            system_init_skills: None,
-            enable_title_generation: false,
-            title_generation_requests: Vec::new(),
-            rename_session_requests: Vec::new(),
+            ..Self::default()
         }
     }
 }
@@ -886,48 +870,10 @@ struct ClaudeHarness {
 }
 
 async fn setup_claude_harness() -> ClaudeHarness {
-    let temp = TempDir::new().expect("temp dir");
-    let workspace_dir = temp.path().join("workspace");
-
-    fs::create_dir_all(&workspace_dir).expect("create workspace");
-
-    let db = SqliteDatabase::open(temp.path().join("nmd.sqlite")).expect("open sqlite");
-    let workspace_id = WorkspaceId::from("ws-claude");
-
-    db.upsert_workspace(
-        &WorkspaceConfig {
-            id: workspace_id.clone(),
-            name: "Claude Workspace".to_string(),
-            root_path: workspace_dir.to_string_lossy().to_string(),
-            additional_dirs: Vec::new(),
-            trust_policy: None,
-            default_provider_id: None,
-            temporary: false,
-            created_at_ms: 1,
-            updated_at_ms: 1,
-        },
-        None,
-    )
-    .expect("upsert workspace");
-
-    let blobs = Arc::new(BlobStore::open(temp.path().join("blobs")).expect("open blobs"));
-
-    let html_renders =
-        Arc::new(HtmlRenderStore::open(temp.path().join("html-renders")).expect("open renders"));
-
     let state = Arc::new(Mutex::new(FakeClaudeState::new()));
-
     let factory: Arc<dyn AgentClientFactory> = Arc::new(InMemoryClaudeFactory {
         state: Arc::clone(&state),
     });
-
-    let mut config =
-        AppRuntimeConfig::new(Arc::new(Mutex::new(db)), Arc::clone(&blobs), html_renders);
-
-    config.coalesce_ms = 0;
-    config.client_factory = Some(factory);
-
-    let runtime = AppRuntime::start(config).await.expect("start runtime");
 
     let provider = ProviderConfig {
         id: ProviderId::from("claude"),
@@ -938,11 +884,8 @@ async fn setup_claude_harness() -> ClaudeHarness {
         is_builtin: true,
         options: ProviderOptions::Claude(ClaudeProviderOptions {
             binary_path: "claude".to_string(),
-            config_dir: String::new(),
             allow_bypass_permissions: true,
-            extra_args: Vec::new(),
-            debug_log: false,
-            custom_api: None,
+            ..ClaudeProviderOptions::default()
         }),
         env: Vec::new(),
         models: None,
@@ -950,57 +893,33 @@ async fn setup_claude_harness() -> ClaudeHarness {
         sort_order: 1,
     };
 
-    runtime.upsert_provider(&provider).expect("seed provider");
+    let env = common::start_runtime_env(
+        "ws-claude",
+        "Claude Workspace",
+        None,
+        Some(&provider),
+        factory,
+        0,
+    )
+    .await;
 
     ClaudeHarness {
-        _temp: temp,
-        runtime,
-        blobs,
-        workspace_id,
-        workspace_dir,
+        _temp: env.temp,
+        runtime: env.runtime,
+        blobs: env.blobs,
+        workspace_id: env.workspace_id,
+        workspace_dir: env.workspace_dir,
         provider,
         state,
     }
 }
 
 async fn wait_for_turns(chat: &Arc<ActiveChat>, expected: usize) {
-    let deadline = Instant::now() + Duration::from_secs(5);
-
-    while Instant::now() < deadline {
-        let (snap, _) = chat.attach(None);
-
-        let count = snap
-            .items
-            .iter()
-            .filter(|item| matches!(item, TranscriptItem::TurnStatus(_)))
-            .count();
-
-        if count >= expected {
-            return;
-        }
-
-        sleep(Duration::from_millis(10)).await;
-    }
-
-    panic!("timed out waiting for {expected} completed turns");
+    common::wait_for_turns(chat, expected, common::DEFAULT_WAIT).await;
 }
 
 async fn wait_until_phase(chat: &Arc<ActiveChat>, expected: ChatPhase) {
-    let deadline = Instant::now() + Duration::from_secs(5);
-
-    while Instant::now() < deadline {
-        if chat.phase() == expected {
-            return;
-        }
-
-        sleep(Duration::from_millis(10)).await;
-    }
-
-    panic!(
-        "timed out waiting for {:?}, got {:?}",
-        expected,
-        chat.phase()
-    );
+    common::wait_for_phase(chat, expected, common::DEFAULT_WAIT).await;
 }
 
 #[tokio::test]

@@ -1,9 +1,14 @@
+mod common;
+
 use std::collections::{BTreeMap, HashMap};
-use std::fs;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
+use common::{
+    wait_for_permission, wait_for_permission_ne, wait_for_phase, wait_for_question, wait_for_turns,
+    wait_for_url,
+};
 use nmd_protocol::chat::{
     ChatPhase, QueuePauseReason, RewindScope, SlashCommandKind, ToolCallStatus, ToolDiffChangeKind,
     TranscriptItem, TurnOutcome,
@@ -1235,100 +1240,26 @@ async fn setup_codex_runtime(
     Arc<CodexProcessPool>,
     Arc<AppRuntime>,
 ) {
-    let dir = TempDir::new().expect("temp dir");
-    let workspace_dir = dir.path().join("workspace");
-
-    fs::create_dir_all(&workspace_dir).expect("create workspace");
-
-    let db = Arc::new(Mutex::new(
-        SqliteDatabase::open(dir.path().join("nmd.sqlite")).expect("open db"),
-    ));
-
-    let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("open blobs"));
-
-    let html_renders =
-        Arc::new(HtmlRenderStore::open(dir.path().join("html")).expect("open html renders"));
-
-    let workspace_id = WorkspaceId::from("ws-codex");
-    let cwd = workspace_dir.to_string_lossy().to_string();
-
-    db.lock()
-        .upsert_provider(&make_codex_provider("codex", "", true, Vec::new()), 1)
-        .expect("seed codex provider");
-
-    db.lock()
-        .upsert_workspace(
-            &WorkspaceConfig {
-                id: workspace_id.clone(),
-                name: "Codex Workspace".to_string(),
-                root_path: cwd.clone(),
-                additional_dirs: Vec::new(),
-                trust_policy: None,
-                default_provider_id: Some(ProviderId::from("codex")),
-                temporary: false,
-                created_at_ms: 1,
-                updated_at_ms: 1,
-            },
-            None,
-        )
-        .expect("insert workspace");
-
     let connector = Arc::new(FakeCodexConnector { state });
-
     let pool =
         CodexProcessPool::with_options(connector, idle_shutdown, StdioTransportConfig::default());
-
     let factory = Arc::new(DefaultAgentClientFactory::with_codex_pool(Arc::clone(
         &pool,
     )));
+    let provider = make_codex_provider("codex", "", true, Vec::new());
 
-    let mut config = AppRuntimeConfig::new(db, blobs, html_renders);
+    let env = common::start_runtime_env(
+        "ws-codex",
+        "Codex Workspace",
+        Some("codex"),
+        Some(&provider),
+        factory,
+        5,
+    )
+    .await;
 
-    config.coalesce_ms = 5;
-    config.client_factory = Some(factory);
-
-    let runtime = AppRuntime::start(config).await.expect("start runtime");
-
-    (dir, workspace_id, cwd, pool, runtime)
-}
-
-async fn wait_for_phase(chat: &Arc<ActiveChat>, target: ChatPhase, limit: Duration) {
-    let deadline = Instant::now() + limit;
-
-    while Instant::now() < deadline {
-        if chat.phase() == target {
-            return;
-        }
-
-        sleep(Duration::from_millis(10)).await;
-    }
-
-    panic!(
-        "timed out waiting for phase {target:?}, last phase={:?}",
-        chat.phase()
-    );
-}
-
-async fn wait_for_turns(chat: &Arc<ActiveChat>, expected: usize, limit: Duration) {
-    let deadline = Instant::now() + limit;
-
-    while Instant::now() < deadline {
-        let (snap, _) = chat.attach(None);
-
-        let count = snap
-            .items
-            .iter()
-            .filter(|item| matches!(item, TranscriptItem::TurnStatus(_)))
-            .count();
-
-        if count >= expected {
-            return;
-        }
-
-        sleep(Duration::from_millis(10)).await;
-    }
-
-    panic!("timed out waiting for {expected} completed turns");
+    let cwd = env.workspace_dir.to_string_lossy().to_string();
+    (env.temp, env.workspace_id, cwd, pool, env.runtime)
 }
 
 #[tokio::test]
@@ -2286,82 +2217,6 @@ async fn codex_oversized_prompt_and_missing_resume_isolate_shared_server() {
     client_a.close().await;
     client_b.close().await;
     pool.shutdown().await;
-}
-
-async fn wait_for_permission(chat: &Arc<ActiveChat>) -> String {
-    let deadline = Instant::now() + Duration::from_secs(5);
-
-    while Instant::now() < deadline {
-        let (snap, _) = chat.attach(None);
-
-        if let Some(prompt) = snap.slots.pending_permissions.first() {
-            return prompt.permission_request_id.clone();
-        }
-
-        sleep(Duration::from_millis(10)).await;
-    }
-
-    panic!("timed out waiting for pending permission prompt");
-}
-
-async fn wait_for_permission_ne(chat: &Arc<ActiveChat>, previous_id: &str) -> String {
-    let deadline = Instant::now() + Duration::from_secs(5);
-
-    while Instant::now() < deadline {
-        let (snap, _) = chat.attach(None);
-
-        if let Some(prompt) = snap.slots.pending_permissions.first()
-            && prompt.permission_request_id != previous_id
-        {
-            return prompt.permission_request_id.clone();
-        }
-
-        sleep(Duration::from_millis(10)).await;
-    }
-
-    panic!("timed out waiting for next permission prompt");
-}
-
-async fn wait_for_question(chat: &Arc<ActiveChat>) -> String {
-    let deadline = Instant::now() + Duration::from_secs(5);
-
-    while Instant::now() < deadline {
-        let (snap, _) = chat.attach(None);
-
-        if let Some(prompt) = snap
-            .slots
-            .pending_questions
-            .as_ref()
-            .and_then(|list| list.first())
-        {
-            return prompt.question_request_id.clone();
-        }
-
-        sleep(Duration::from_millis(10)).await;
-    }
-
-    panic!("timed out waiting for pending question prompt");
-}
-
-async fn wait_for_url(chat: &Arc<ActiveChat>) -> String {
-    let deadline = Instant::now() + Duration::from_secs(5);
-
-    while Instant::now() < deadline {
-        let (snap, _) = chat.attach(None);
-
-        if let Some(prompt) = snap
-            .slots
-            .pending_url_elicitations
-            .as_ref()
-            .and_then(|list| list.first())
-        {
-            return prompt.elicitation_request_id.clone();
-        }
-
-        sleep(Duration::from_millis(10)).await;
-    }
-
-    panic!("timed out waiting for pending url prompt");
 }
 
 #[tokio::test]
