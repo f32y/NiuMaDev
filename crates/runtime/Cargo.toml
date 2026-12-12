@@ -27,7 +27,6 @@ http.workspace = true
 http-body-util.workspace = true
 hyper = { workspace = true, features = ["http1", "server"] }
 hyper-util = { workspace = true, features = ["tokio"] }
-imara-diff.workspace = true
 nmd_process.workspace = true
 nmd_protocol.workspace = true
 nmd_storage.workspace = true

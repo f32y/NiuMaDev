@@ -5,15 +5,14 @@ use std::collections::VecDeque;
 use std::collections::hash_map::DefaultHasher;
 use std::fmt::Write as _;
 use std::hash::{Hash, Hasher};
-use std::iter::Copied;
-use std::ops::Range;
 use std::path::Path;
-use std::slice;
 use std::sync::{Arc, LazyLock};
 
 use gpui::{Hsla, SharedString};
-use imara_diff::{Algorithm, Diff, InternedInput, TokenSource};
 use nmd_protocol::chat::{PrecomputedToolDiff, ToolDiff, ToolDiffChangeKind};
+use nmd_protocol::diff::{
+    DIFF_CONTEXT_LINES, compute_histogram_hunks, infer_diff_change_kind, split_diff_lines,
+};
 use nmd_protocol::path::{
     short_display_path as protocol_short_display_path,
     split_display_file_path as protocol_split_display_file_path,
@@ -25,7 +24,6 @@ use rustc_hash::FxHashMap;
 pub const INITIAL_VISIBLE_DIFF_LINES: usize = 160;
 pub const DIFF_CACHE_CAPACITY: usize = 128;
 
-const DIFF_CONTEXT_LINES: usize = 3;
 const MAX_STORED_DIFF_LINES: usize = 2_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -435,20 +433,14 @@ fn compute_tool_diff_uncached(diff: &ToolDiff, content_hash: u64) -> FileDiffSum
     let old_lines: Vec<&str> = diff
         .old_text
         .as_deref()
-        .map(split_lines)
+        .map(split_diff_lines)
         .unwrap_or_default();
 
-    let new_lines: Vec<&str> = split_lines(&diff.new_text);
+    let new_lines: Vec<&str> = split_diff_lines(&diff.new_text);
 
-    let change_kind = diff.change_kind.unwrap_or_else(|| {
-        if diff.old_text.as_deref().is_none_or(str::is_empty) && !new_lines.is_empty() {
-            ToolDiffChangeKind::Added
-        } else if !old_lines.is_empty() && new_lines.is_empty() {
-            ToolDiffChangeKind::Deleted
-        } else {
-            ToolDiffChangeKind::Edited
-        }
-    });
+    let change_kind = diff
+        .change_kind
+        .unwrap_or_else(|| infer_diff_change_kind(diff.old_text.as_deref(), &diff.new_text));
 
     let (added, deleted, preview_lines, lines_truncated) =
         compute_histogram_diff(&old_lines, &new_lines);
@@ -573,83 +565,14 @@ fn materialize_precomputed_summary(diff: &ToolDiff, pre: &PrecomputedToolDiff) -
     }
 }
 
-fn split_lines(text: &str) -> Vec<&str> {
-    if text.is_empty() {
-        return Vec::new();
-    }
-
-    text.lines().collect()
-}
-
-struct StrSliceSource<'a>(&'a [&'a str]);
-
-impl<'a> TokenSource for StrSliceSource<'a> {
-    type Token = &'a str;
-
-    type Tokenizer = Copied<slice::Iter<'a, &'a str>>;
-
-    fn tokenize(&self) -> Self::Tokenizer {
-        self.0.iter().copied()
-    }
-
-    fn estimate_tokens(&self) -> u32 {
-        self.0.len().min(u32::MAX as usize) as u32
-    }
-}
-
-struct RawHunk {
-    before: Range<usize>,
-    after: Range<usize>,
-}
-
 fn compute_histogram_diff(
     old_lines: &[&str],
     new_lines: &[&str],
 ) -> (usize, usize, Vec<DiffPreviewLine>, bool) {
-    let input = InternedInput::new(StrSliceSource(old_lines), StrSliceSource(new_lines));
+    let computed = compute_histogram_hunks(old_lines, new_lines, DIFF_CONTEXT_LINES);
 
-    let mut diff = Diff::compute(Algorithm::Histogram, &input);
-
-    diff.postprocess_lines(&input);
-
-    let raw_hunks: Vec<RawHunk> = diff
-        .hunks()
-        .map(|hunk| RawHunk {
-            before: hunk.before.start as usize..hunk.before.end as usize,
-            after: hunk.after.start as usize..hunk.after.end as usize,
-        })
-        .collect();
-
-    let mut total_added = 0usize;
-    let mut total_deleted = 0usize;
-
-    for hunk in &raw_hunks {
-        total_deleted += hunk.before.len();
-        total_added += hunk.after.len();
-    }
-
-    if raw_hunks.is_empty() {
+    if computed.groups.is_empty() {
         return (0, 0, Vec::new(), false);
-    }
-
-    // Group adjacent hunks whose unchanged gap fits within double the context window.
-    let mut groups: Vec<Vec<usize>> = Vec::new();
-
-    for (idx, hunk) in raw_hunks.iter().enumerate() {
-        if let Some(last_group) = groups.last_mut()
-            && let Some(&prev_idx) = last_group.last()
-        {
-            let prev = &raw_hunks[prev_idx];
-            let gap = hunk.before.start.saturating_sub(prev.before.end);
-
-            if gap <= DIFF_CONTEXT_LINES * 2 {
-                last_group.push(idx);
-
-                continue;
-            }
-        }
-
-        groups.push(vec![idx]);
     }
 
     let mut preview = Vec::new();
@@ -663,51 +586,22 @@ fn compute_histogram_diff(
         }
     };
 
-    let mut prev_old_end = 0usize;
-
-    for (group_idx, group) in groups.iter().enumerate() {
-        let first = &raw_hunks[group[0]];
-        let last = &raw_hunks[*group.last().expect("non-empty hunk group")];
-
-        let group_old_start = first.before.start.saturating_sub(DIFF_CONTEXT_LINES);
-        let group_new_start = first.after.start.saturating_sub(DIFF_CONTEXT_LINES);
-        let group_old_end = (last.before.end + DIFF_CONTEXT_LINES).min(old_lines.len());
-        let group_new_end = (last.after.end + DIFF_CONTEXT_LINES).min(new_lines.len());
-
-        let omitted = group_old_start.saturating_sub(prev_old_end);
-
-        if group_idx > 0 || omitted > 0 {
-            let old_count = group_old_end.saturating_sub(group_old_start);
-            let new_count = group_new_end.saturating_sub(group_new_start);
-
-            let header_old_start = if old_count == 0 {
-                group_old_start
-            } else {
-                group_old_start + 1
-            };
-
-            let header_new_start = if new_count == 0 {
-                group_new_start
-            } else {
-                group_new_start + 1
-            };
-
+    for (group_idx, group) in computed.groups.iter().enumerate() {
+        if group_idx > 0 || group.omitted_before > 0 {
             push_line(DiffPreviewLine {
                 old_line: None,
                 new_line: None,
-                kind: DiffLineKind::HunkSeparator { omitted },
-                text: SharedString::from(format!(
-                    "@@ -{header_old_start},{old_count} +{header_new_start},{new_count} @@"
-                )),
+                kind: DiffLineKind::HunkSeparator {
+                    omitted: group.omitted_before,
+                },
+                text: SharedString::from(group.format_header()),
             });
         }
 
-        let mut old_cursor = group_old_start;
-        let mut new_cursor = group_new_start;
+        let mut old_cursor = group.old_start;
+        let mut new_cursor = group.new_start;
 
-        for &hunk_idx in group {
-            let hunk = &raw_hunks[hunk_idx];
-
+        for hunk in &group.changes {
             while old_cursor < hunk.before.start && new_cursor < hunk.after.start {
                 push_line(DiffPreviewLine {
                     old_line: Some(old_cursor + 1),
@@ -742,7 +636,7 @@ fn compute_histogram_diff(
             new_cursor = hunk.after.end;
         }
 
-        while old_cursor < group_old_end && new_cursor < group_new_end {
+        while old_cursor < group.old_end && new_cursor < group.new_end {
             push_line(DiffPreviewLine {
                 old_line: Some(old_cursor + 1),
                 new_line: Some(new_cursor + 1),
@@ -753,11 +647,14 @@ fn compute_histogram_diff(
             old_cursor += 1;
             new_cursor += 1;
         }
-
-        prev_old_end = group_old_end;
     }
 
-    (total_added, total_deleted, preview, truncated)
+    (
+        computed.total_added,
+        computed.total_deleted,
+        preview,
+        truncated,
+    )
 }
 
 #[cfg(test)]

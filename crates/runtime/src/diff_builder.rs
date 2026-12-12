@@ -1,19 +1,13 @@
 //! Precomputes compact unified diff hunks in the runtime before diffs are persisted or published.
 
-use std::iter::Copied;
-use std::ops::Range;
-use std::slice;
-
-use imara_diff::{Algorithm, Diff, InternedInput, TokenSource};
 use nmd_protocol::chat::{PrecomputedToolDiff, ToolDiff, ToolDiffChangeKind, ToolDiffHunk};
+pub use nmd_protocol::diff::DIFF_CONTEXT_LINES;
+use nmd_protocol::diff::{compute_histogram_hunks, infer_diff_change_kind, split_diff_lines};
 use nmd_protocol::format::{FNV_OFFSET_BASIS, fnv_mix};
 use nmd_protocol::path::normalize_local_path;
 
 /// Upper bound per side on raw file input fed into `imara-diff` to prevent OOM on huge blobs.
 pub const MAX_RAW_DIFF_INPUT_BYTES: usize = 16 * 1024 * 1024;
-
-/// Context lines retained around each changed hunk.
-pub const DIFF_CONTEXT_LINES: usize = 3;
 
 /// Maximum number of preview lines stored across all precomputed hunks for one file.
 pub const MAX_PRECOMPUTED_DIFF_LINES: usize = 4_000;
@@ -25,27 +19,6 @@ const MAX_PRECOMPUTED_LINE_BYTES: usize = 16 * 1024;
 const BINARY_SNIFF_BYTES: usize = 8 * 1024;
 const FALLBACK_HASH_PREFIX_BYTES: usize = 4 * 1024;
 
-struct StrSliceSource<'a>(&'a [&'a str]);
-
-impl<'a> TokenSource for StrSliceSource<'a> {
-    type Token = &'a str;
-
-    type Tokenizer = Copied<slice::Iter<'a, &'a str>>;
-
-    fn tokenize(&self) -> Self::Tokenizer {
-        self.0.iter().copied()
-    }
-
-    fn estimate_tokens(&self) -> u32 {
-        self.0.len().min(u32::MAX as usize) as u32
-    }
-}
-
-struct RawHunk {
-    before: Range<usize>,
-    after: Range<usize>,
-}
-
 /// Computes `imara-diff` hunks from full `raw_old` and `raw_new` file contents and stores only the
 /// bounded hunks on the returned `ToolDiff`, dropping raw file bodies.
 pub fn build_precomputed_tool_diff(
@@ -56,15 +29,8 @@ pub fn build_precomputed_tool_diff(
     upstream_truncated: bool,
 ) -> ToolDiff {
     let path = normalize_local_path(&path);
-
-    let inferred_kind = match raw_old {
-        None => ToolDiffChangeKind::Added,
-        Some("") if !raw_new.is_empty() => ToolDiffChangeKind::Added,
-        Some(old) if !old.is_empty() && raw_new.is_empty() => ToolDiffChangeKind::Deleted,
-        _ => ToolDiffChangeKind::Edited,
-    };
-
-    let change_kind = explicit_change_kind.unwrap_or(inferred_kind);
+    let change_kind =
+        explicit_change_kind.unwrap_or_else(|| infer_diff_change_kind(raw_old, raw_new));
 
     let old_too_large = raw_old.is_some_and(|val| val.len() > MAX_RAW_DIFF_INPUT_BYTES);
     let new_too_large = raw_new.len() > MAX_RAW_DIFF_INPUT_BYTES;
@@ -88,8 +54,8 @@ pub fn build_precomputed_tool_diff(
         };
     }
 
-    let old_lines = raw_old.map(split_lines).unwrap_or_default();
-    let new_lines = split_lines(raw_new);
+    let old_lines = raw_old.map(split_diff_lines).unwrap_or_default();
+    let new_lines = split_diff_lines(raw_new);
 
     let (total_added, total_deleted, hunks, hunks_truncated) =
         compute_hunks(&old_lines, &new_lines);
@@ -208,14 +174,6 @@ pub fn build_precomputed_unified_diff(
     }
 }
 
-fn split_lines(text: &str) -> Vec<&str> {
-    if text.is_empty() {
-        return Vec::new();
-    }
-
-    text.lines().collect()
-}
-
 fn looks_binary(text: &str) -> bool {
     text.as_bytes()
         .iter()
@@ -231,91 +189,26 @@ fn compute_hunks(
     old_lines: &[&str],
     new_lines: &[&str],
 ) -> (usize, usize, Vec<ToolDiffHunk>, bool) {
-    let input = InternedInput::new(StrSliceSource(old_lines), StrSliceSource(new_lines));
+    let computed = compute_histogram_hunks(old_lines, new_lines, DIFF_CONTEXT_LINES);
 
-    let mut diff = Diff::compute(Algorithm::Histogram, &input);
-
-    diff.postprocess_lines(&input);
-
-    let raw_hunks: Vec<RawHunk> = diff
-        .hunks()
-        .map(|hunk| RawHunk {
-            before: hunk.before.start as usize..hunk.before.end as usize,
-            after: hunk.after.start as usize..hunk.after.end as usize,
-        })
-        .collect();
-
-    let mut total_added = 0usize;
-    let mut total_deleted = 0usize;
-
-    for hunk in &raw_hunks {
-        total_deleted += hunk.before.len();
-        total_added += hunk.after.len();
-    }
-
-    if raw_hunks.is_empty() {
+    if computed.groups.is_empty() {
         return (0, 0, Vec::new(), false);
     }
 
-    // Group adjacent hunks whose unchanged gap fits within double the context window.
-    let mut groups: Vec<Vec<usize>> = Vec::new();
-
-    for (idx, hunk) in raw_hunks.iter().enumerate() {
-        if let Some(last_group) = groups.last_mut()
-            && let Some(&prev_idx) = last_group.last()
-        {
-            let prev = &raw_hunks[prev_idx];
-            let gap = hunk.before.start.saturating_sub(prev.before.end);
-
-            if gap <= DIFF_CONTEXT_LINES * 2 {
-                last_group.push(idx);
-
-                continue;
-            }
-        }
-
-        groups.push(vec![idx]);
-    }
-
-    let mut hunks = Vec::with_capacity(groups.len());
+    let mut hunks = Vec::with_capacity(computed.groups.len());
     let mut stored_lines = 0usize;
     let mut stored_bytes = 0usize;
     let mut truncated = false;
-    let mut prev_old_end = 0usize;
 
-    for (group_idx, group) in groups.iter().enumerate() {
-        let first = &raw_hunks[group[0]];
-        let last = &raw_hunks[*group.last().expect("non-empty hunk group")];
-
-        let group_old_start = first.before.start.saturating_sub(DIFF_CONTEXT_LINES);
-        let group_new_start = first.after.start.saturating_sub(DIFF_CONTEXT_LINES);
-        let group_old_end = (last.before.end + DIFF_CONTEXT_LINES).min(old_lines.len());
-        let group_new_end = (last.after.end + DIFF_CONTEXT_LINES).min(new_lines.len());
-
-        let omitted = group_old_start.saturating_sub(prev_old_end);
-        let old_count = group_old_end.saturating_sub(group_old_start);
-        let new_count = group_new_end.saturating_sub(group_new_start);
-
-        let header_old_start = if old_count == 0 {
-            group_old_start
-        } else {
-            group_old_start + 1
-        };
-
-        let header_new_start = if new_count == 0 {
-            group_new_start
-        } else {
-            group_new_start + 1
-        };
-
-        let needs_separator = group_idx > 0 || omitted > 0;
+    for (group_idx, group) in computed.groups.iter().enumerate() {
+        let (header_old_start, old_count, header_new_start, new_count) = group.header_coords();
+        let needs_separator = group_idx > 0 || group.omitted_before > 0;
 
         if needs_separator {
             if stored_lines >= MAX_PRECOMPUTED_DIFF_LINES
                 || stored_bytes >= MAX_PRECOMPUTED_DIFF_BYTES
             {
                 truncated = true;
-
                 break;
             }
 
@@ -323,14 +216,12 @@ fn compute_hunks(
         }
 
         let mut hunk_lines = Vec::new();
-        let mut old_cursor = group_old_start;
-        let mut new_cursor = group_new_start;
+        let mut old_cursor = group.old_start;
+        let mut new_cursor = group.new_start;
         let mut budget_hit = false;
 
         'group_body: {
-            for &hunk_idx in group {
-                let hunk = &raw_hunks[hunk_idx];
-
+            for hunk in &group.changes {
                 while old_cursor < hunk.before.start && new_cursor < hunk.after.start {
                     if !push_prefixed_line(
                         ' ',
@@ -341,7 +232,6 @@ fn compute_hunks(
                         &mut truncated,
                     ) {
                         budget_hit = true;
-
                         break 'group_body;
                     }
 
@@ -359,7 +249,6 @@ fn compute_hunks(
                         &mut truncated,
                     ) {
                         budget_hit = true;
-
                         break 'group_body;
                     }
                 }
@@ -374,7 +263,6 @@ fn compute_hunks(
                         &mut truncated,
                     ) {
                         budget_hit = true;
-
                         break 'group_body;
                     }
                 }
@@ -383,7 +271,7 @@ fn compute_hunks(
                 new_cursor = hunk.after.end;
             }
 
-            while old_cursor < group_old_end && new_cursor < group_new_end {
+            while old_cursor < group.old_end && new_cursor < group.new_end {
                 if !push_prefixed_line(
                     ' ',
                     old_lines[old_cursor],
@@ -393,7 +281,6 @@ fn compute_hunks(
                     &mut truncated,
                 ) {
                     budget_hit = true;
-
                     break 'group_body;
                 }
 
@@ -408,19 +295,22 @@ fn compute_hunks(
                 old_count: clamp_u32(old_count),
                 new_start: clamp_u32(header_new_start),
                 new_count: clamp_u32(new_count),
-                omitted_before: clamp_u32(omitted),
+                omitted_before: clamp_u32(group.omitted_before),
                 lines: hunk_lines,
             });
         }
-
-        prev_old_end = group_old_end;
 
         if budget_hit {
             break;
         }
     }
 
-    (total_added, total_deleted, hunks, truncated)
+    (
+        computed.total_added,
+        computed.total_deleted,
+        hunks,
+        truncated,
+    )
 }
 
 fn parse_unified_diff_hunks(raw_diff: &str) -> Option<(usize, usize, Vec<ToolDiffHunk>, bool)> {

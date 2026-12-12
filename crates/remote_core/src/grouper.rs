@@ -1,17 +1,17 @@
 use std::collections::HashMap;
 use std::fmt::Write;
-use std::iter::Copied;
-use std::{mem, slice};
+use std::mem;
 
-use imara_diff::{Algorithm, Diff, InternedInput, TokenSource};
 use nmd_protocol::chat::{
     ArtifactItem, AssistantMessageItem, BackgroundTaskItem, NoticeItem, PrecomputedToolDiff,
     QuestionAnswerItem, SubagentItem, ThoughtItem, ToolCallItem, ToolCallKind, ToolCallStatus,
     ToolDiff, ToolDiffChangeKind, TranscriptItem, TurnStatusItem, UserMessageItem,
 };
+use nmd_protocol::diff::{
+    DIFF_CONTEXT_LINES, compute_histogram_hunks, infer_diff_change_kind, split_diff_lines,
+};
 
 const MAX_DISPLAY_DIFF_LINES: usize = 800;
-const DIFF_CONTEXT_LINES: usize = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DiffLineKind {
@@ -657,16 +657,8 @@ fn normalize_diff_key(path: &str) -> String {
 }
 
 fn infer_change_kind(diff: &ToolDiff) -> ToolDiffChangeKind {
-    if let Some(kind) = diff.change_kind {
-        return kind;
-    }
-
-    match diff.old_text.as_deref() {
-        None => ToolDiffChangeKind::Added,
-        Some("") if !diff.new_text.is_empty() => ToolDiffChangeKind::Added,
-        Some(old) if !old.is_empty() && diff.new_text.is_empty() => ToolDiffChangeKind::Deleted,
-        _ => ToolDiffChangeKind::Edited,
-    }
+    diff.change_kind
+        .unwrap_or_else(|| infer_diff_change_kind(diff.old_text.as_deref(), &diff.new_text))
 }
 
 fn merge_change_kind(first: ToolDiffChangeKind, next: ToolDiffChangeKind) -> ToolDiffChangeKind {
@@ -699,22 +691,6 @@ fn diff_line_counts(diff: &ToolDiff) -> (u32, u32) {
     (added, deleted)
 }
 
-struct StrSliceSource<'a>(&'a [&'a str]);
-
-impl<'a> TokenSource for StrSliceSource<'a> {
-    type Token = &'a str;
-
-    type Tokenizer = Copied<slice::Iter<'a, &'a str>>;
-
-    fn tokenize(&self) -> Self::Tokenizer {
-        self.0.iter().copied()
-    }
-
-    fn estimate_tokens(&self) -> u32 {
-        self.0.len().min(u32::MAX as usize) as u32
-    }
-}
-
 /// Converts a `ToolDiff` into render-ready unified lines, preferring host precomputed hunks.
 pub fn compute_diff_lines(diff: &ToolDiff) -> Vec<DiffLine> {
     if let Some(pre) = &diff.precomputed
@@ -726,80 +702,33 @@ pub fn compute_diff_lines(diff: &ToolDiff) -> Vec<DiffLine> {
     let old_lines: Vec<&str> = diff
         .old_text
         .as_deref()
-        .map(split_lines)
+        .map(split_diff_lines)
         .unwrap_or_default();
+    let new_lines: Vec<&str> = split_diff_lines(&diff.new_text);
 
-    let new_lines: Vec<&str> = split_lines(&diff.new_text);
-
-    if old_lines.is_empty() && new_lines.is_empty() {
-        return Vec::new();
-    }
-
-    let input = InternedInput::new(StrSliceSource(&old_lines), StrSliceSource(&new_lines));
-
-    let mut computed = Diff::compute(Algorithm::Histogram, &input);
-
-    computed.postprocess_lines(&input);
-
-    let mut hunks: Vec<(usize, usize, usize, usize)> = Vec::new();
-
-    for hunk in computed.hunks() {
-        let before_start = (hunk.before.start as usize).saturating_sub(DIFF_CONTEXT_LINES);
-        let before_end = (hunk.before.end as usize + DIFF_CONTEXT_LINES).min(old_lines.len());
-        let after_start = (hunk.after.start as usize).saturating_sub(DIFF_CONTEXT_LINES);
-        let after_end = (hunk.after.end as usize + DIFF_CONTEXT_LINES).min(new_lines.len());
-
-        if let Some(prev) = hunks.last_mut()
-            && before_start <= prev.1
-        {
-            prev.1 = prev.1.max(before_end);
-            prev.3 = prev.3.max(after_end);
-        } else {
-            hunks.push((before_start, before_end, after_start, after_end));
-        }
-    }
-
+    let computed = compute_histogram_hunks(&old_lines, &new_lines, DIFF_CONTEXT_LINES);
     let mut out = Vec::new();
 
-    for (hunk_idx, (b_start, b_end, a_start, a_end)) in hunks.into_iter().enumerate() {
+    for (group_idx, group) in computed.groups.iter().enumerate() {
         if out.len() >= MAX_DISPLAY_DIFF_LINES {
             break;
         }
 
-        if hunk_idx > 0 {
+        if group_idx > 0 {
             out.push(DiffLine {
                 kind: DiffLineKind::Gap,
                 old_line: None,
                 new_line: None,
-                text: format!(
-                    "@@ -{},{} +{},{} @@",
-                    b_start + 1,
-                    b_end.saturating_sub(b_start),
-                    a_start + 1,
-                    a_end.saturating_sub(a_start)
-                ),
+                text: group.format_header(),
             });
         }
 
-        let mut old_cursor = b_start;
-        let mut new_cursor = a_start;
+        let mut old_cursor = group.old_start;
+        let mut new_cursor = group.new_start;
 
-        for change in computed.hunks() {
-            let cb_start = change.before.start as usize;
-            let cb_end = change.before.end as usize;
-            let ca_start = change.after.start as usize;
-            let ca_end = change.after.end as usize;
-
-            if cb_end <= b_start && ca_end <= a_start {
-                continue;
-            }
-
-            if cb_start >= b_end && ca_start >= a_end {
-                break;
-            }
-
-            while old_cursor < cb_start
-                && new_cursor < ca_start
+        for change in &group.changes {
+            while old_cursor < change.before.start
+                && new_cursor < change.after.start
                 && out.len() < MAX_DISPLAY_DIFF_LINES
             {
                 out.push(DiffLine {
@@ -813,7 +742,7 @@ pub fn compute_diff_lines(diff: &ToolDiff) -> Vec<DiffLine> {
                 new_cursor += 1;
             }
 
-            while old_cursor < cb_end && out.len() < MAX_DISPLAY_DIFF_LINES {
+            while old_cursor < change.before.end && out.len() < MAX_DISPLAY_DIFF_LINES {
                 out.push(DiffLine {
                     kind: DiffLineKind::Deleted,
                     old_line: Some((old_cursor + 1) as u32),
@@ -824,7 +753,7 @@ pub fn compute_diff_lines(diff: &ToolDiff) -> Vec<DiffLine> {
                 old_cursor += 1;
             }
 
-            while new_cursor < ca_end && out.len() < MAX_DISPLAY_DIFF_LINES {
+            while new_cursor < change.after.end && out.len() < MAX_DISPLAY_DIFF_LINES {
                 out.push(DiffLine {
                     kind: DiffLineKind::Added,
                     old_line: None,
@@ -836,7 +765,10 @@ pub fn compute_diff_lines(diff: &ToolDiff) -> Vec<DiffLine> {
             }
         }
 
-        while old_cursor < b_end && new_cursor < a_end && out.len() < MAX_DISPLAY_DIFF_LINES {
+        while old_cursor < group.old_end
+            && new_cursor < group.new_end
+            && out.len() < MAX_DISPLAY_DIFF_LINES
+        {
             out.push(DiffLine {
                 kind: DiffLineKind::Context,
                 old_line: Some((old_cursor + 1) as u32),
@@ -949,16 +881,6 @@ pub fn format_unified_patch(diff: &ToolDiff) -> String {
     }
 
     out
-}
-
-fn split_lines(text: &str) -> Vec<&str> {
-    if text.is_empty() {
-        return Vec::new();
-    }
-
-    text.split('\n')
-        .map(|line| line.strip_suffix('\r').unwrap_or(line))
-        .collect()
 }
 
 #[cfg(test)]

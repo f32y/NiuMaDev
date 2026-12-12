@@ -17,7 +17,6 @@ base64.workspace = true
 chrono.workspace = true
 gpui.workspace = true
 image.workspace = true
-imara-diff.workspace = true
 merman.workspace = true
 nmd_i18n.workspace = true
 nmd_protocol.workspace = true

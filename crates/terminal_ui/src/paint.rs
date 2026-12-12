@@ -805,56 +805,31 @@ fn paint_block_element(ch: char, x: f32, y: f32, w: f32, h: f32, color: Hsla, wi
 }
 
 fn paint_powerline(ch: char, x: f32, y: f32, w: f32, h: f32, color: Hsla, window: &mut Window) {
-    let mid_y = y + h * 0.5;
+    let (filled, points_right) = match ch {
+        '\u{E0B0}' => (true, true),
+        '\u{E0B1}' => (false, true),
+        '\u{E0B2}' => (true, false),
+        '\u{E0B3}' => (false, false),
+        _ => return,
+    };
 
-    match ch {
-        '\u{E0B0}' => {
-            let mut builder = PathBuilder::fill();
+    let (base_x, tip_x) = if points_right { (x, x + w) } else { (x + w, x) };
+    let mut builder = if filled {
+        PathBuilder::fill()
+    } else {
+        PathBuilder::stroke(px(1.2))
+    };
 
-            builder.move_to(point(px(x), px(y)));
-            builder.line_to(point(px(x + w), px(mid_y)));
-            builder.line_to(point(px(x), px(y + h)));
-            builder.close();
+    builder.move_to(point(px(base_x), px(y)));
+    builder.line_to(point(px(tip_x), px(y + h * 0.5)));
+    builder.line_to(point(px(base_x), px(y + h)));
 
-            if let Ok(path) = builder.build() {
-                window.paint_path(path, color);
-            }
-        }
-        '\u{E0B1}' => {
-            let mut builder = PathBuilder::stroke(px(1.2));
+    if filled {
+        builder.close();
+    }
 
-            builder.move_to(point(px(x), px(y)));
-            builder.line_to(point(px(x + w), px(mid_y)));
-            builder.line_to(point(px(x), px(y + h)));
-
-            if let Ok(path) = builder.build() {
-                window.paint_path(path, color);
-            }
-        }
-        '\u{E0B2}' => {
-            let mut builder = PathBuilder::fill();
-
-            builder.move_to(point(px(x + w), px(y)));
-            builder.line_to(point(px(x), px(mid_y)));
-            builder.line_to(point(px(x + w), px(y + h)));
-            builder.close();
-
-            if let Ok(path) = builder.build() {
-                window.paint_path(path, color);
-            }
-        }
-        '\u{E0B3}' => {
-            let mut builder = PathBuilder::stroke(px(1.2));
-
-            builder.move_to(point(px(x + w), px(y)));
-            builder.line_to(point(px(x), px(mid_y)));
-            builder.line_to(point(px(x + w), px(y + h)));
-
-            if let Ok(path) = builder.build() {
-                window.paint_path(path, color);
-            }
-        }
-        _ => {}
+    if let Ok(path) = builder.build() {
+        window.paint_path(path, color);
     }
 }
 
@@ -880,299 +855,137 @@ fn paint_box_drawing(
     let cy = snap(y + h * 0.5, scale);
 
     // Rounded corners U+256D..=U+2570.
-    if matches!(ch, '\u{256D}'..='\u{2570}') {
+    if let Some((start_x, end_y)) = match ch {
+        '\u{256D}' => Some((x + w, y + h)),
+        '\u{256E}' => Some((x, y + h)),
+        '\u{256F}' => Some((x, y)),
+        '\u{2570}' => Some((x + w, y)),
+        _ => None,
+    } {
         let mut builder = PathBuilder::stroke(px(light));
-
-        match ch {
-            '\u{256D}' => {
-                builder.move_to(point(px(x + w), px(cy)));
-                builder.curve_to(point(px(cx), px(y + h)), point(px(cx), px(cy)));
-            }
-            '\u{256E}' => {
-                builder.move_to(point(px(x), px(cy)));
-                builder.curve_to(point(px(cx), px(y + h)), point(px(cx), px(cy)));
-            }
-            '\u{256F}' => {
-                builder.move_to(point(px(x), px(cy)));
-                builder.curve_to(point(px(cx), px(y)), point(px(cx), px(cy)));
-            }
-            '\u{2570}' => {
-                builder.move_to(point(px(x + w), px(cy)));
-                builder.curve_to(point(px(cx), px(y)), point(px(cx), px(cy)));
-            }
-            _ => {}
-        }
-
+        builder.move_to(point(px(start_x), px(cy)));
+        builder.curve_to(point(px(cx), px(end_y)), point(px(cx), px(cy)));
         if let Ok(path) = builder.build() {
             window.paint_path(path, color);
         }
-
         return;
     }
 
     // Diagonals U+2571..=U+2573.
     if matches!(ch, '\u{2571}'..='\u{2573}') {
         let mut builder = PathBuilder::stroke(px(light));
-
         if matches!(ch, '\u{2571}' | '\u{2573}') {
             builder.move_to(point(px(x + w), px(y)));
             builder.line_to(point(px(x), px(y + h)));
         }
-
         if matches!(ch, '\u{2572}' | '\u{2573}') {
             builder.move_to(point(px(x), px(y)));
             builder.line_to(point(px(x + w), px(y + h)));
         }
-
         if let Ok(path) = builder.build() {
             window.paint_path(path, color);
         }
-
         return;
     }
 
-    // Dashed horizontal/vertical lines.
-    match ch {
-        '\u{2504}' | '\u{2505}' | '\u{2508}' | '\u{2509}' | '\u{254C}' | '\u{254D}' => {
-            let thick = if matches!(ch, '\u{2505}' | '\u{2509}' | '\u{254D}') {
-                heavy
+    // Dashed horizontal/vertical lines: (horizontal, count, is_heavy).
+    if let Some((horizontal, count, is_heavy)) = match ch {
+        '\u{254C}' | '\u{254D}' => Some((true, 2, ch == '\u{254D}')),
+        '\u{2504}' | '\u{2505}' => Some((true, 3, ch == '\u{2505}')),
+        '\u{2508}' | '\u{2509}' => Some((true, 4, ch == '\u{2509}')),
+        '\u{254E}' | '\u{254F}' => Some((false, 2, ch == '\u{254F}')),
+        '\u{2506}' | '\u{2507}' => Some((false, 3, ch == '\u{2507}')),
+        '\u{250A}' | '\u{250B}' => Some((false, 4, ch == '\u{250B}')),
+        _ => None,
+    } {
+        let thick = if is_heavy { heavy } else { light };
+        let step = (if horizontal { w } else { h }) / count as f32;
+        for i in 0..count {
+            let offset = i as f32 * step;
+            let (rx, ry, rw, rh) = if horizontal {
+                (x + offset, cy - thick * 0.5, step * 0.6, thick)
             } else {
-                light
+                (cx - thick * 0.5, y + offset, thick, step * 0.6)
             };
-
-            let count = match ch {
-                '\u{254C}' | '\u{254D}' => 2,
-                '\u{2504}' | '\u{2505}' => 3,
-                _ => 4,
-            };
-
-            let step = w / count as f32;
-
-            for i in 0..count {
-                fill_rect(
-                    x + i as f32 * step,
-                    cy - thick * 0.5,
-                    step * 0.6,
-                    thick,
-                    color,
-                    window,
-                );
-            }
-
-            return;
+            fill_rect(rx, ry, rw, rh, color, window);
         }
-        '\u{2506}' | '\u{2507}' | '\u{250A}' | '\u{250B}' | '\u{254E}' | '\u{254F}' => {
-            let thick = if matches!(ch, '\u{2507}' | '\u{250B}' | '\u{254F}') {
-                heavy
-            } else {
-                light
-            };
-
-            let count = match ch {
-                '\u{254E}' | '\u{254F}' => 2,
-                '\u{2506}' | '\u{2507}' => 3,
-                _ => 4,
-            };
-
-            let step = h / count as f32;
-
-            for i in 0..count {
-                fill_rect(
-                    cx - thick * 0.5,
-                    y + i as f32 * step,
-                    thick,
-                    step * 0.6,
-                    color,
-                    window,
-                );
-            }
-
-            return;
-        }
-        _ => {}
+        return;
     }
 
     let (up, right, down, left) = box_arms(ch);
-
-    let draw_h = |arm: Arm, x0: f32, x1: f32, window: &mut Window| match arm {
-        Arm::None => {}
-        Arm::Light => fill_rect(x0, cy - light * 0.5, x1 - x0, light, color, window),
-        Arm::Heavy => fill_rect(x0, cy - heavy * 0.5, x1 - x0, heavy, color, window),
-        Arm::Double => {
-            fill_rect(
-                x0,
-                cy - gap * 0.5 - light * 0.5,
-                x1 - x0,
-                light,
-                color,
-                window,
-            );
-
-            fill_rect(
-                x0,
-                cy + gap * 0.5 - light * 0.5,
-                x1 - x0,
-                light,
-                color,
-                window,
-            );
+    let draw_arm = |arm: Arm, horizontal: bool, start: f32, end: f32, window: &mut Window| {
+        let len = end - start;
+        let center = if horizontal { cy } else { cx };
+        let paint_band = |offset: f32, thick: f32, window: &mut Window| {
+            let (rx, ry, rw, rh) = if horizontal {
+                (start, center + offset - thick * 0.5, len, thick)
+            } else {
+                (center + offset - thick * 0.5, start, thick, len)
+            };
+            fill_rect(rx, ry, rw, rh, color, window);
+        };
+        match arm {
+            Arm::None => {}
+            Arm::Light => paint_band(0.0, light, window),
+            Arm::Heavy => paint_band(0.0, heavy, window),
+            Arm::Double => {
+                paint_band(-gap * 0.5, light, window);
+                paint_band(gap * 0.5, light, window);
+            }
         }
     };
 
-    let draw_v = |arm: Arm, y0: f32, y1: f32, window: &mut Window| match arm {
-        Arm::None => {}
-        Arm::Light => fill_rect(cx - light * 0.5, y0, light, y1 - y0, color, window),
-        Arm::Heavy => fill_rect(cx - heavy * 0.5, y0, heavy, y1 - y0, color, window),
-        Arm::Double => {
-            fill_rect(
-                cx - gap * 0.5 - light * 0.5,
-                y0,
-                light,
-                y1 - y0,
-                color,
-                window,
-            );
-
-            fill_rect(
-                cx + gap * 0.5 - light * 0.5,
-                y0,
-                light,
-                y1 - y0,
-                color,
-                window,
-            );
-        }
-    };
-
-    let center_pad = if matches!(up, Arm::Heavy)
-        || matches!(down, Arm::Heavy)
-        || matches!(left, Arm::Heavy)
-        || matches!(right, Arm::Heavy)
-    {
+    let center_pad = if [up, down, left, right].contains(&Arm::Heavy) {
         heavy * 0.5
     } else {
         light * 0.5
     };
 
-    draw_h(left, x, cx + center_pad, window);
-    draw_h(right, cx - center_pad, x + w, window);
-    draw_v(up, y, cy + center_pad, window);
-    draw_v(down, cy - center_pad, y + h, window);
+    draw_arm(left, true, x, cx + center_pad, window);
+    draw_arm(right, true, cx - center_pad, x + w, window);
+    draw_arm(up, false, y, cy + center_pad, window);
+    draw_arm(down, false, cy - center_pad, y + h, window);
 }
 
-fn box_arms(ch: char) -> (Arm, Arm, Arm, Arm) {
-    use Arm::{Double as D, Heavy as H, Light as L, None as N};
+/// Compact 4-byte-per-glyph table `(up, right, down, left)` for `U+2500..=U+257F` (`.`=None, `L`=Light, `H`=Heavy, `D`=Double).
+const BOX_ARMS_TABLE: &[u8; 512] = concat!(
+    ".L.L.H.HL.L.H.H.................", // 0x00..0x07
+    ".................LL..HL..LH..HH.", // 0x08..0x0F
+    "..LL..LH..HL..HHLL..LH..HL..HH..", // 0x10..0x17
+    "L..LL..HH..LH..HLLL.LHL.HLL.LLH.", // 0x18..0x1F
+    "HLH.HHL.LHH.HHH.L.LLL.LHH.LLL.HL", // 0x20..0x27
+    "H.HLH.LHL.HHH.HH.LLL.LLH.HLL.HLH", // 0x28..0x2F
+    ".LHL.LHH.HHL.HHHLL.LLL.HLH.LLH.H", // 0x30..0x37
+    "HL.LHL.HHH.LHH.HLLLLLLLHLHLLLHLH", // 0x38..0x3F
+    "HLLLLLHLHLHLHLLHHHLLLLHHLHHLHHLH", // 0x40..0x47
+    "LHHHHLHHHHHLHHHH................", // 0x48..0x4F
+    ".D.DD.D..DL..LD..DD...LD..DL..DD", // 0x50..0x57
+    "LD..DL..DD..L..DD..LD..DLDL.DLD.", // 0x58..0x5F
+    "DDD.L.LDD.DLD.DD.DLD.LDL.DDDLD.D", // 0x60..0x67
+    "DL.LDD.DLDLDDLDLDDDD............", // 0x68..0x6F
+    "...................LL....L....L.", // 0x70..0x77
+    "...HH....H....H..H.LL.H..L.HH.L.", // 0x78..0x7F
+)
+.as_bytes()
+.first_chunk::<512>()
+.unwrap();
 
-    match ch {
-        '\u{2500}' => (N, L, N, L),
-        '\u{2501}' => (N, H, N, H),
-        '\u{2502}' => (L, N, L, N),
-        '\u{2503}' => (H, N, H, N),
-        '\u{250C}' => (N, L, L, N),
-        '\u{250D}' => (N, H, L, N),
-        '\u{250E}' => (N, L, H, N),
-        '\u{250F}' => (N, H, H, N),
-        '\u{2510}' => (N, N, L, L),
-        '\u{2511}' => (N, N, L, H),
-        '\u{2512}' => (N, N, H, L),
-        '\u{2513}' => (N, N, H, H),
-        '\u{2514}' => (L, L, N, N),
-        '\u{2515}' => (L, H, N, N),
-        '\u{2516}' => (H, L, N, N),
-        '\u{2517}' => (H, H, N, N),
-        '\u{2518}' => (L, N, N, L),
-        '\u{2519}' => (L, N, N, H),
-        '\u{251A}' => (H, N, N, L),
-        '\u{251B}' => (H, N, N, H),
-        '\u{251C}' => (L, L, L, N),
-        '\u{251D}' => (L, H, L, N),
-        '\u{251E}' => (H, L, L, N),
-        '\u{251F}' => (L, L, H, N),
-        '\u{2520}' => (H, L, H, N),
-        '\u{2521}' => (H, H, L, N),
-        '\u{2522}' => (L, H, H, N),
-        '\u{2523}' => (H, H, H, N),
-        '\u{2524}' => (L, N, L, L),
-        '\u{2525}' => (L, N, L, H),
-        '\u{2526}' => (H, N, L, L),
-        '\u{2527}' => (L, N, H, L),
-        '\u{2528}' => (H, N, H, L),
-        '\u{2529}' => (H, N, L, H),
-        '\u{252A}' => (L, N, H, H),
-        '\u{252B}' => (H, N, H, H),
-        '\u{252C}' => (N, L, L, L),
-        '\u{252D}' => (N, L, L, H),
-        '\u{252E}' => (N, H, L, L),
-        '\u{252F}' => (N, H, L, H),
-        '\u{2530}' => (N, L, H, L),
-        '\u{2531}' => (N, L, H, H),
-        '\u{2532}' => (N, H, H, L),
-        '\u{2533}' => (N, H, H, H),
-        '\u{2534}' => (L, L, N, L),
-        '\u{2535}' => (L, L, N, H),
-        '\u{2536}' => (L, H, N, L),
-        '\u{2537}' => (L, H, N, H),
-        '\u{2538}' => (H, L, N, L),
-        '\u{2539}' => (H, L, N, H),
-        '\u{253A}' => (H, H, N, L),
-        '\u{253B}' => (H, H, N, H),
-        '\u{253C}' => (L, L, L, L),
-        '\u{253D}' => (L, L, L, H),
-        '\u{253E}' => (L, H, L, L),
-        '\u{253F}' => (L, H, L, H),
-        '\u{2540}' => (H, L, L, L),
-        '\u{2541}' => (L, L, H, L),
-        '\u{2542}' => (H, L, H, L),
-        '\u{2543}' => (H, L, L, H),
-        '\u{2544}' => (H, H, L, L),
-        '\u{2545}' => (L, L, H, H),
-        '\u{2546}' => (L, H, H, L),
-        '\u{2547}' => (H, H, L, H),
-        '\u{2548}' => (L, H, H, H),
-        '\u{2549}' => (H, L, H, H),
-        '\u{254A}' => (H, H, H, L),
-        '\u{254B}' => (H, H, H, H),
-        '\u{2550}' => (N, D, N, D),
-        '\u{2551}' => (D, N, D, N),
-        '\u{2552}' => (N, D, L, N),
-        '\u{2553}' => (N, L, D, N),
-        '\u{2554}' => (N, D, D, N),
-        '\u{2555}' => (N, N, L, D),
-        '\u{2556}' => (N, N, D, L),
-        '\u{2557}' => (N, N, D, D),
-        '\u{2558}' => (L, D, N, N),
-        '\u{2559}' => (D, L, N, N),
-        '\u{255A}' => (D, D, N, N),
-        '\u{255B}' => (L, N, N, D),
-        '\u{255C}' => (D, N, N, L),
-        '\u{255D}' => (D, N, N, D),
-        '\u{255E}' => (L, D, L, N),
-        '\u{255F}' => (D, L, D, N),
-        '\u{2560}' => (D, D, D, N),
-        '\u{2561}' => (L, N, L, D),
-        '\u{2562}' => (D, N, D, L),
-        '\u{2563}' => (D, N, D, D),
-        '\u{2564}' => (N, D, L, D),
-        '\u{2565}' => (N, L, D, L),
-        '\u{2566}' => (N, D, D, D),
-        '\u{2567}' => (L, D, N, D),
-        '\u{2568}' => (D, L, N, L),
-        '\u{2569}' => (D, D, N, D),
-        '\u{256A}' => (L, D, L, D),
-        '\u{256B}' => (D, L, D, L),
-        '\u{256C}' => (D, D, D, D),
-        '\u{2574}' => (N, N, N, L),
-        '\u{2575}' => (L, N, N, N),
-        '\u{2576}' => (N, L, N, N),
-        '\u{2577}' => (N, N, L, N),
-        '\u{2578}' => (N, N, N, H),
-        '\u{2579}' => (H, N, N, N),
-        '\u{257A}' => (N, H, N, N),
-        '\u{257B}' => (N, N, H, N),
-        '\u{257C}' => (N, H, N, L),
-        '\u{257D}' => (L, N, H, N),
-        '\u{257E}' => (N, L, N, H),
-        '\u{257F}' => (H, N, L, N),
-        _ => (N, N, N, N),
+fn box_arms(ch: char) -> (Arm, Arm, Arm, Arm) {
+    let idx = (ch as u32).wrapping_sub(0x2500) as usize;
+    if idx >= 128 {
+        return (Arm::None, Arm::None, Arm::None, Arm::None);
     }
+    let decode = |b: u8| match b {
+        b'L' => Arm::Light,
+        b'H' => Arm::Heavy,
+        b'D' => Arm::Double,
+        _ => Arm::None,
+    };
+    let o = idx * 4;
+    (
+        decode(BOX_ARMS_TABLE[o]),
+        decode(BOX_ARMS_TABLE[o + 1]),
+        decode(BOX_ARMS_TABLE[o + 2]),
+        decode(BOX_ARMS_TABLE[o + 3]),
+    )
 }

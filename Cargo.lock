@@ -4646,7 +4646,6 @@ dependencies = [
  "chrono",
  "gpui",
  "image",
- "imara-diff",
  "merman",
  "nmd_i18n",
  "nmd_protocol",
@@ -4710,6 +4709,7 @@ dependencies = [
 name = "nmd_protocol"
 version = "3.0.56"
 dependencies = [
+ "imara-diff",
  "serde",
  "serde_json",
  "smol_str",
@@ -4757,7 +4757,6 @@ dependencies = [
  "getrandom 0.2.17",
  "getrandom 0.3.4",
  "getrandom 0.4.3",
- "imara-diff",
  "nmd_protocol",
  "percent-encoding",
  "serde",
@@ -4783,7 +4782,6 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
- "imara-diff",
  "libc",
  "nmd_process",
  "nmd_protocol",
