@@ -12,6 +12,7 @@ workspace = true
 aes-gcm.workspace = true
 hex.workspace = true
 nmd_protocol.workspace = true
+parking_lot.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true

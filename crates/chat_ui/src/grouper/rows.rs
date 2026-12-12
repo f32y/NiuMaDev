@@ -185,6 +185,7 @@ pub struct BackgroundTaskGroupRow {
 #[derive(Clone, Debug)]
 pub struct ArtifactRow {
     pub key: SharedString,
+    pub item_id: TranscriptItemId,
     pub turn: u32,
     pub artifact_id: SharedString,
     pub artifact_kind: ArtifactKind,

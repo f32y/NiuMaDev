@@ -1,3 +1,4 @@
+use std::ops::Range;
 use std::path::PathBuf;
 
 use nmd_protocol::chat::{
@@ -237,4 +238,103 @@ pub struct RemoteDevicePushUpdate {
     pub push_environment: Option<RemotePushEnvironment>,
     pub push_key_enc: Option<Vec<u8>>,
     pub push_kinds: Vec<RemotePushKind>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum GlobalSearchScope {
+    #[default]
+    Conversations,
+    All,
+    Workspaces,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SearchMatchSource {
+    Recent,
+    Title,
+    Content,
+    Both,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HighlightedText {
+    pub text: String,
+    pub match_ranges: Vec<Range<usize>>,
+}
+
+impl HighlightedText {
+    pub fn plain(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            match_ranges: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GlobalSearchQuery {
+    pub raw_query: String,
+    pub scope: GlobalSearchScope,
+    pub workspace_id: Option<WorkspaceId>,
+    pub provider_id: Option<ProviderId>,
+    pub include_closed: bool,
+    pub include_archived: bool,
+    pub include_tool_outputs: bool,
+    pub titles_only: bool,
+    pub limit: usize,
+}
+
+impl Default for GlobalSearchQuery {
+    fn default() -> Self {
+        Self {
+            raw_query: String::new(),
+            scope: GlobalSearchScope::Conversations,
+            workspace_id: None,
+            provider_id: None,
+            include_closed: true,
+            include_archived: true,
+            include_tool_outputs: false,
+            titles_only: false,
+            limit: 50,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConversationSearchHit {
+    pub chat_id: ChatId,
+    pub workspace_id: WorkspaceId,
+    pub workspace_name: String,
+    pub provider_id: Option<ProviderId>,
+    pub provider_kind: ProviderKind,
+    pub lifecycle: ChatLifecycle,
+    pub title: HighlightedText,
+    pub snippet: Option<HighlightedText>,
+    pub matched_item_id: Option<TranscriptItemId>,
+    pub matched_seq: Option<i64>,
+    pub matched_turn: Option<u32>,
+    pub match_source: SearchMatchSource,
+    pub content_match_count: usize,
+    pub updated_at_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkspaceSearchHit {
+    pub workspace_id: WorkspaceId,
+    pub name: HighlightedText,
+    pub root_path: HighlightedText,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GlobalSearchResponse {
+    pub conversations: Vec<ConversationSearchHit>,
+    pub workspaces: Vec<WorkspaceSearchHit>,
+    pub indexing_in_progress: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SearchBackfillProgress {
+    pub indexed_docs: usize,
+    pub remaining_items: usize,
+    pub done: bool,
 }

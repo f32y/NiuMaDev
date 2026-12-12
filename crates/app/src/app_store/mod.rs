@@ -30,7 +30,7 @@ use std::time::Duration;
 use anyhow::{Result, bail};
 use gpui::{App, Context, SharedString, Task, WindowAppearance};
 use nmd_i18n::UiLocale;
-use nmd_protocol::id::{ChatId, ProviderId, TerminalId, WorkspaceId};
+use nmd_protocol::id::{ChatId, ProviderId, TerminalId, TranscriptItemId, WorkspaceId};
 use nmd_protocol::mcp::McpServerConfig;
 use nmd_protocol::provider::{
     DiscoveredProviderModel, ProviderConfig, ProviderEnvVar, ProviderStatusSnapshot,
@@ -62,6 +62,15 @@ use crate::notifications::DesktopNotificationSink;
 use crate::notifications::dismiss_os_notification;
 use crate::runtime_bridge::{HydratedShellState, RuntimeBridge, now_ms};
 use crate::shortcuts::apply_keybindings;
+
+/// Deferred scroll target queued when opening a conversation from global content search.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingChatJump {
+    pub chat_id: ChatId,
+    pub item_id: TranscriptItemId,
+    pub seq: Option<i64>,
+    pub turn: Option<u32>,
+}
 
 /// Top-level GPUI metadata store backing the desktop shell.
 pub struct AppStore {
@@ -115,6 +124,8 @@ pub struct AppStore {
 
     sidebar_width_revision: u64,
     drawer_height_revision: u64,
+    pending_chat_jump: Option<PendingChatJump>,
+    pending_jump_revision: u64,
     pending_terminal_meta_writes: HashMap<TerminalId, (String, String, String)>,
     terminal_meta_flush_task: Option<Task<()>>,
 }
@@ -280,6 +291,8 @@ impl AppStore {
             data_revision: 0,
             sidebar_width_revision: 0,
             drawer_height_revision: 0,
+            pending_chat_jump: None,
+            pending_jump_revision: 0,
             pending_terminal_meta_writes: HashMap::new(),
             terminal_meta_flush_task: None,
         };
@@ -304,6 +317,39 @@ impl AppStore {
 
     pub fn bridge(&self) -> &RuntimeBridge {
         &self.bridge
+    }
+
+    /// Stores a deferred transcript jump target without emitting an extra notification, allowing
+    /// callers to combine chat activation and jump queuing inside a single `store.update`.
+    pub fn queue_chat_jump(
+        &mut self,
+        chat_id: ChatId,
+        item_id: TranscriptItemId,
+        seq: Option<i64>,
+        turn: Option<u32>,
+    ) {
+        self.pending_chat_jump = Some(PendingChatJump {
+            chat_id,
+            item_id,
+            seq,
+            turn,
+        });
+
+        self.pending_jump_revision = self.pending_jump_revision.wrapping_add(1);
+    }
+
+    /// Consumes the pending jump request if it targets `chat_id`.
+    pub fn take_pending_chat_jump(&mut self, chat_id: &ChatId) -> Option<PendingChatJump> {
+        let matches = self
+            .pending_chat_jump
+            .as_ref()
+            .is_some_and(|pending| &pending.chat_id == chat_id);
+
+        if matches {
+            self.pending_chat_jump.take()
+        } else {
+            None
+        }
     }
 
     /// Monotonic revision incremented on every non-live-drag mutation to `AppStore`.

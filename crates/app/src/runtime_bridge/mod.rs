@@ -16,7 +16,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use std::{env, fs};
 
 use anyhow::{Context as _, Result};
@@ -54,11 +54,13 @@ use nmd_runtime::workspace::{
 use nmd_runtime::{DEFAULT_COALESCE_MS, SubagentStreamHandle};
 use nmd_storage::blob_store::{BlobPruneResult, BlobStore, BlobStoreStats};
 use nmd_storage::database::SqliteDatabase;
+use nmd_storage::database::search::SearchReader;
 use nmd_storage::database::workspaces::TemporaryWorkspacePurge;
+use nmd_storage::error::StorageError;
 use nmd_storage::html_render_store::HtmlRenderStore;
 use nmd_storage::records::{
-    ChatListFilter, ChatRecord, RepoScriptTrustRecord, StorageStats, TranscriptPage,
-    TranscriptSliceFilter,
+    ChatListFilter, ChatRecord, GlobalSearchQuery, GlobalSearchResponse, RepoScriptTrustRecord,
+    StorageStats, TranscriptPage, TranscriptSliceFilter,
 };
 use nmd_storage::secret_cipher::{
     SecretCipher, load_or_create_secret_key, redact_custom_api_for_client,
@@ -69,6 +71,8 @@ use nmd_terminal::TerminalRuntimeRegistry;
 use parking_lot::Mutex;
 use tokio::runtime::Handle as TokioHandle;
 use tokio::sync::{Mutex as AsyncMutex, broadcast};
+use tokio::task::spawn_blocking;
+use tokio::time::sleep;
 use tracing::warn;
 
 pub const DEFAULT_HISTORY_TAIL_SIZE: usize = 100;
@@ -151,6 +155,8 @@ struct RuntimeBridgeInner {
     data_dir: Option<PathBuf>,
     trust_agent_home: Option<PathBuf>,
     db: Arc<Mutex<SqliteDatabase>>,
+    search_reader: Option<Arc<SearchReader>>,
+    search_backfill_started: AtomicBool,
     blobs: Arc<BlobStore>,
     themes: Arc<ThemeStore>,
     cipher: Arc<SecretCipher>,
@@ -334,6 +340,15 @@ impl RuntimeBridge {
         cipher: Arc<SecretCipher>,
         client_factory: Option<Arc<dyn AgentClientFactory>>,
     ) -> Result<Self> {
+        let search_reader = db.db_path().and_then(|path| match SearchReader::open(path) {
+            Ok(reader) => Some(Arc::new(reader)),
+            Err(error) => {
+                warn!(path = %path.display(), %error, "failed to open dedicated WAL search reader; falling back to shared DB");
+
+                None
+            }
+        });
+
         let db = Arc::new(Mutex::new(db));
         let blobs = Arc::new(blobs);
         let html_renders = Arc::new(html_renders);
@@ -360,6 +375,8 @@ impl RuntimeBridge {
                 data_dir,
                 trust_agent_home,
                 db,
+                search_reader,
+                search_backfill_started: AtomicBool::new(false),
                 blobs,
                 themes: Arc::new(themes),
                 cipher,
@@ -548,6 +565,99 @@ impl RuntimeBridge {
         );
     }
 
+    /// Runs a synchronous global search directly against SQLite (used by tests and fallback paths).
+    pub fn global_search_sync(&self, query: &GlobalSearchQuery) -> Result<GlobalSearchResponse> {
+        if let Some(reader) = &self.inner.search_reader {
+            return Ok(reader.search(query)?);
+        }
+
+        Ok(self.inner.db.lock().global_search(query)?)
+    }
+
+    /// Executes a global conversation/workspace full-text search on a background thread using a
+    /// dedicated WAL read-only connection when backed by a file database, cancelling any previous
+    /// in-flight search query first.
+    pub fn global_search(
+        &self,
+        query: GlobalSearchQuery,
+        cx: &mut App,
+        on_result: impl FnOnce(Result<GlobalSearchResponse, String>, &mut AsyncApp) + 'static,
+    ) {
+        let reader = self.inner.search_reader.clone();
+
+        if let Some(r) = &reader {
+            r.interrupt();
+        }
+
+        let db = Arc::clone(&self.inner.db);
+
+        spawn_bg(
+            cx,
+            move || {
+                let res = if let Some(reader) = reader {
+                    reader.search(&query)
+                } else {
+                    db.lock().global_search(&query)
+                };
+
+                res.map_err(|err| err.to_string())
+            },
+            on_result,
+        );
+    }
+
+    /// Starts the one-time background incremental search-index backfill for pre-v8 databases.
+    pub fn start_search_index_backfill(&self, cx: &App) {
+        if self
+            .inner
+            .search_backfill_started
+            .swap(true, Ordering::AcqRel)
+        {
+            return;
+        }
+
+        let db = Arc::clone(&self.inner.db);
+
+        Tokio::spawn(cx, async move {
+            const BACKFILL_BATCH_SIZE: usize = 40;
+
+            loop {
+                let db_step = Arc::clone(&db);
+
+                let step_result = spawn_blocking(move || {
+                    let guard = db_step.lock();
+
+                    if !guard.is_search_index_backfill_pending()? {
+                        return Ok(true);
+                    }
+
+                    let progress = guard.backfill_search_index_batch(BACKFILL_BATCH_SIZE)?;
+
+                    Ok::<bool, StorageError>(progress.done)
+                })
+                .await;
+
+                match step_result {
+                    Ok(Ok(true)) => break,
+                    Ok(Ok(false)) => {
+                        sleep(Duration::from_millis(35)).await;
+                    }
+                    Ok(Err(error)) => {
+                        warn!(%error, "background search index backfill failed");
+
+                        break;
+                    }
+                    Err(error) => {
+                        warn!(%error, "background search index backfill task aborted");
+
+                        break;
+                    }
+                }
+            }
+        })
+        .detach();
+    }
+
     /// Starts async background services (`BuiltinMcpServer`, `RemoteHostService`) on Tokio
     /// without blocking initial window paint.
     pub fn boot_async_runtime(
@@ -555,6 +665,8 @@ impl RuntimeBridge {
         cx: &mut App,
         on_finished: impl FnOnce(Result<(), String>, &mut AsyncApp) + 'static,
     ) {
+        self.start_search_index_backfill(cx);
+
         let bridge = self.clone();
         let runtime = Arc::clone(&self.inner.runtime);
         let in_memory_mode = self.inner.data_dir.is_none();

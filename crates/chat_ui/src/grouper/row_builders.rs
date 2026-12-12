@@ -335,6 +335,7 @@ pub(super) fn build_or_reuse_artifact_row(
     reuse_or_build(key, hasher.finish(), prev_by_key, |key| {
         PreparedRow::Artifact(ArtifactRow {
             key: key.clone(),
+            item_id: artifact.id.clone(),
             turn: artifact.turn,
             artifact_id: SharedString::from(artifact.artifact_id.clone()),
             artifact_kind: artifact.artifact_kind,

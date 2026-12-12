@@ -915,6 +915,53 @@ impl WorkspaceView {
                 self.schedule_focus_composer(cx);
                 self.check_external_sync_in_background(true, cx);
             }
+
+            if let Some(jump) = self
+                .store
+                .update(cx, |store, _| store.take_pending_chat_jump(&chat_id))
+            {
+                let jumped = pane.update(cx, |pane, cx| {
+                    pane.jump_to_search_hit(&jump.item_id, jump.turn, cx)
+                });
+
+                if !jumped && let Some(target_seq) = jump.seq.filter(|&seq| seq >= 0) {
+                    let before_index = pane.read(cx).cursor().start_index;
+                    let target_seq_usize = target_seq as usize;
+
+                    if target_seq_usize < before_index {
+                        let bridge = self.store.read(cx).bridge().clone();
+                        let target_chat = chat_id.clone();
+                        let target_item_id = jump.item_id.clone();
+                        let target_turn = jump.turn;
+                        let pane_weak = pane.downgrade();
+
+                        let bg_task = cx.background_spawn(async move {
+                            bridge.load_history_through_seq(
+                                &target_chat,
+                                before_index,
+                                target_seq_usize,
+                            )
+                        });
+
+                        self.minimap_jump_task = Some(cx.spawn(async move |_this, cx| {
+                            if let Ok(page) = bg_task.await {
+                                let start_index = page.cursor_start_index();
+
+                                let _ = pane_weak.update(cx, |pane, cx| {
+                                    pane.prepend_history_page(
+                                        page.items,
+                                        start_index,
+                                        page.total_items,
+                                        cx,
+                                    );
+
+                                    pane.jump_to_search_hit(&target_item_id, target_turn, cx);
+                                });
+                            }
+                        }));
+                    }
+                }
+            }
         }
 
         let has_pending_external_update = self

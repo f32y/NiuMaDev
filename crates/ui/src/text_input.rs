@@ -45,6 +45,7 @@ pub struct TextInputView {
     height: Pixels,
     search_style: bool,
     inline_style: bool,
+    borderless_style: bool,
     pill: bool,
     masked: bool,
     disabled: bool,
@@ -76,6 +77,7 @@ impl TextInputView {
             height: px(32.0),
             search_style: false,
             inline_style: false,
+            borderless_style: false,
             pill: true,
             masked: false,
             disabled: false,
@@ -128,8 +130,20 @@ impl TextInputView {
     pub fn inline(mut self) -> Self {
         self.inline_style = true;
         self.search_style = false;
+        self.borderless_style = false;
         self.pill = false;
         self.height = px(26.0);
+
+        self
+    }
+
+    /// Configures a transparent, borderless full-width input suitable for command palettes.
+    pub fn borderless(mut self) -> Self {
+        self.borderless_style = true;
+        self.search_style = false;
+        self.inline_style = false;
+        self.pill = false;
+        self.height = px(32.0);
 
         self
     }
@@ -717,7 +731,9 @@ impl Render for TextInputView {
         let is_focused = self.focus_handle.is_focused(window);
         let has_content = !self.buffer.is_empty();
 
-        let bg = if self.search_style || self.inline_style {
+        let bg = if self.borderless_style {
+            gpui::transparent_black()
+        } else if self.search_style || self.inline_style {
             theme.bg_control
         } else {
             theme.bg_panel
@@ -729,7 +745,9 @@ impl Render for TextInputView {
             theme.border_strong
         };
 
-        let horizontal_padding = if self.inline_style {
+        let horizontal_padding = if self.borderless_style {
+            px(4.0)
+        } else if self.inline_style {
             px(6.0)
         } else if self.suffix.is_some() {
             px(9.0)
@@ -760,7 +778,9 @@ impl Render for TextInputView {
         )
         .on_action(cx.listener(Self::submit));
 
-        if self.inline_style {
+        if self.borderless_style {
+            container = container.w_full().min_w_0().text_size(px(14.0));
+        } else if self.inline_style {
             container = container
                 .min_w_0()
                 .max_w_full()

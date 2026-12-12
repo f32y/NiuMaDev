@@ -8,6 +8,7 @@ use rusqlite::types::Value as SqlValue;
 use rusqlite::{OptionalExtension, Result as SqliteResult, Row, params, params_from_iter};
 use tracing::warn;
 
+use super::search::delete_search_docs_for_chat;
 use super::{SqliteDatabase, i64_to_u64, now_ms, parse_validated_array_json, u64_to_i64};
 use crate::error::StorageError;
 use crate::records::{ChatDeleteOptions, ChatListFilter, ChatRecord, ChatRecordPatch};
@@ -579,6 +580,10 @@ impl SqliteDatabase {
                     u64_to_i64(deleted_at_ms),
                 ])?;
             }
+
+            // Delete search docs before deleting the chat row because SQLite
+            // ON DELETE CASCADE does not invoke AFTER DELETE triggers on child tables.
+            delete_search_docs_for_chat(&self.conn, chat_id)?;
 
             let mut delete_stmt = self
                 .conn

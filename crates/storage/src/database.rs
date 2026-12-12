@@ -5,6 +5,7 @@ pub mod external_cache;
 pub mod mcp;
 pub mod providers;
 pub mod remote;
+pub mod search;
 pub mod subagents;
 pub mod terminals;
 pub mod transcripts;
@@ -256,6 +257,8 @@ impl SqliteDatabase {
 
     pub fn clear_transcript_cache(&self) -> Result<usize, StorageError> {
         let changes = self.savepoint(|| {
+            search::delete_all_search_docs(&self.conn)?;
+
             let mut stmt = self.conn.prepare_cached("DELETE FROM transcript_items")?;
 
             let deleted = stmt.execute([])?;

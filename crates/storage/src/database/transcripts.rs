@@ -9,6 +9,10 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
 use tracing::warn;
 
+use super::search::{
+    copy_search_docs_prefix, delete_search_docs_for_chat, delete_search_docs_from_seq,
+    upsert_search_doc_for_item,
+};
 use super::{SqliteDatabase, i64_to_u64, u64_to_i64};
 use crate::error::StorageError;
 use crate::records::{TranscriptPage, TranscriptSlice, TranscriptSliceFilter};
@@ -231,6 +235,8 @@ impl SqliteDatabase {
                 &sanitized,
             )?;
 
+            upsert_search_doc_for_item(&self.conn, chat_id, seq, &sanitized)?;
+
             Ok(())
         })
     }
@@ -281,6 +287,8 @@ impl SqliteDatabase {
                     &seq.to_string(),
                     &sanitized,
                 )?;
+
+                upsert_search_doc_for_item(&self.conn, chat_id, seq, &sanitized)?;
             }
 
             Ok(())
@@ -296,6 +304,8 @@ impl SqliteDatabase {
             self.conn
                 .prepare_cached("DELETE FROM transcript_items WHERE chat_id = ?1")?
                 .execute([chat_id.as_str()])?;
+
+            delete_search_docs_for_chat(&self.conn, chat_id)?;
 
             self.conn
                 .prepare_cached(
@@ -332,6 +342,8 @@ impl SqliteDatabase {
                     &seq.to_string(),
                     &sanitized,
                 )?;
+
+                upsert_search_doc_for_item(&self.conn, chat_id, seq, &sanitized)?;
             }
 
             Ok(())
@@ -389,6 +401,8 @@ impl SqliteDatabase {
                     )?
                     .execute(params![chat_id.as_str(), from_seq_i64])?;
 
+                delete_search_docs_from_seq(&self.conn, chat_id, from_seq_i64)?;
+
                 self.conn
                     .prepare_cached(
                         "DELETE FROM transcript_media_refs
@@ -439,6 +453,8 @@ impl SqliteDatabase {
                         &seq_key,
                         &sanitized,
                     )?;
+
+                    upsert_search_doc_for_item(&self.conn, chat_id, *seq, &sanitized)?;
                 }
             }
 
@@ -458,6 +474,8 @@ impl SqliteDatabase {
                 .conn
                 .prepare_cached("DELETE FROM transcript_items WHERE chat_id = ?1 AND seq >= ?2")?
                 .execute(params![chat_id.as_str(), from_seq])?;
+
+            delete_search_docs_from_seq(&self.conn, chat_id, from_seq)?;
 
             self.conn
                 .prepare_cached(
@@ -516,6 +534,13 @@ impl SqliteDatabase {
                 MEDIA_SOURCE_TRANSCRIPT,
                 max_seq_inclusive
             ])?;
+
+            copy_search_docs_prefix(
+                &self.conn,
+                source_chat_id,
+                target_chat_id,
+                max_seq_inclusive,
+            )?;
 
             Ok(copied)
         })

@@ -36,7 +36,7 @@ use smallvec::SmallVec;
 
 use self::callbacks::ChatRowCallbacks;
 use self::row_renderer::render_fork_banner;
-use crate::grouper::{ForkBannerInfo, PreparedRow, TranscriptGrouper};
+use crate::grouper::{ForkBannerInfo, PreparedRow, TranscriptGrouper, WorkStep};
 use crate::highlight::dispatch_highlight_requests;
 use crate::image_cache::{
     ImageByteLoader, ImageLightboxRequest, dispatch_image_requests,
@@ -828,6 +828,87 @@ impl ChatView {
         };
 
         self.jump_to_turn_row(turn_index, row_index, cx);
+
+        true
+    }
+
+    /// Scrolls smoothly to any loaded transcript item (user message, assistant reply, artifact,
+    /// notice, Q&A receipt, subagent, background task, thought, or tool call inside a work group).
+    /// Returns `false` if the target item is not yet inside the loaded transcript window.
+    pub fn jump_to_search_hit(
+        &mut self,
+        item_id: &TranscriptItemId,
+        hint_turn: Option<u32>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.jump_to_item_id(item_id, cx) {
+            return true;
+        }
+
+        let target_id_str = item_id.as_str();
+        let notice_key = format!("notice-{target_id_str}");
+        let qa_key = format!("qa-{target_id_str}");
+
+        let direct_row_index = self
+            .grouper
+            .rows()
+            .iter()
+            .position(|row| match row.as_ref() {
+                PreparedRow::UserMessage(r) => &r.item_id == item_id,
+                PreparedRow::AssistantMarkdown(r) => &r.item_id == item_id,
+                PreparedRow::Artifact(r) => &r.item_id == item_id,
+                PreparedRow::Notice(r) => r.key.as_ref() == notice_key,
+                PreparedRow::QuestionAnswer(r) => r.key.as_ref() == qa_key,
+                PreparedRow::SubagentGroup(r) => r.entries.iter().any(|e| &e.item_id == item_id),
+                PreparedRow::BackgroundTaskGroup(r) => {
+                    r.entries.iter().any(|e| &e.item_id == item_id)
+                }
+                PreparedRow::WorkGroup(r) => r.semantic_groups.iter().any(|g| {
+                    g.steps.iter().any(|step| match step {
+                        WorkStep::Thought { item_id: id, .. } => id == item_id,
+                        _ => false,
+                    })
+                }),
+                _ => false,
+            });
+
+        let resolved_row_index = direct_row_index.or_else(|| {
+            // Confirm the item is present in the loaded window before falling back to its turn.
+            let loaded_item = self.items.iter().find(|item| item.id() == item_id)?;
+            let target_turn = hint_turn.unwrap_or_else(|| loaded_item.turn());
+
+            // Prefer the WorkGroup row for tool/thought/plan hits in that turn, then any row in that turn.
+            self.grouper
+                .rows()
+                .iter()
+                .position(|row| matches!(row.as_ref(), PreparedRow::WorkGroup(r) if r.turn == target_turn))
+                .or_else(|| {
+                    self.grouper.rows().iter().position(|row| match row.as_ref() {
+                        PreparedRow::AssistantMarkdown(r) => r.turn == target_turn,
+                        PreparedRow::UserMessage(r) => r.turn == target_turn,
+                        PreparedRow::Notice(r) => r.turn == target_turn,
+                        PreparedRow::QuestionAnswer(r) => r.turn == target_turn,
+                        PreparedRow::Artifact(r) => r.turn == target_turn,
+                        PreparedRow::SubagentGroup(r) => r.turn == target_turn,
+                        PreparedRow::BackgroundTaskGroup(r) => r.turn == target_turn,
+                        _ => false,
+                    })
+                })
+        });
+
+        let Some(row_index) = resolved_row_index else {
+            return false;
+        };
+
+        self.pinned_jump_turn = None;
+        self.scrolling_to_bottom = false;
+
+        self.list_state.scroll_to_smooth(ListOffset {
+            item_ix: row_index,
+            offset_in_item: px(0.0),
+        });
+
+        cx.notify();
 
         true
     }

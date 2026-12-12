@@ -4823,6 +4823,7 @@ dependencies = [
  "aes-gcm",
  "hex",
  "nmd_protocol",
+ "parking_lot",
  "rusqlite",
  "serde",
  "serde_json",

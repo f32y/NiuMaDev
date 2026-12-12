@@ -2,7 +2,9 @@ use rusqlite::Connection;
 
 use crate::error::StorageError;
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 7;
+pub const CURRENT_SCHEMA_VERSION: u32 = 8;
+
+pub const SEARCH_INDEX_BACKFILL_STATE_KEY: &str = "search_index_backfill_v1";
 
 const REQUIRED_CORE_TABLES: &[&str] = &[
     "providers",
@@ -16,6 +18,8 @@ const REQUIRED_CORE_TABLES: &[&str] = &[
     "chats",
     "deleted_chats",
     "transcript_items",
+    "transcript_search_docs",
+    "transcript_search_fts",
     "transcript_media_refs",
     "chat_drafts",
     "chat_subagents",
@@ -379,6 +383,86 @@ CREATE TABLE remote_paired_devices (
 
 CREATE INDEX idx_remote_devices_last_seen
   ON remote_paired_devices(last_seen_at_ms DESC, paired_at_ms DESC);
+
+CREATE TABLE transcript_search_docs (
+  doc_id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  chat_id        TEXT NOT NULL REFERENCES chats(chat_id) ON DELETE CASCADE,
+  seq            INTEGER NOT NULL,
+  item_id        TEXT NOT NULL,
+  turn           INTEGER NOT NULL DEFAULT 0,
+  kind           TEXT NOT NULL,
+  tier           INTEGER NOT NULL DEFAULT 0 CHECK (tier IN (0, 1)),
+  search_text    TEXT NOT NULL,
+  created_at_ms  INTEGER NOT NULL,
+  UNIQUE(chat_id, seq)
+);
+
+CREATE INDEX idx_search_docs_chat_tier_seq
+  ON transcript_search_docs(chat_id, tier, seq DESC);
+
+CREATE VIRTUAL TABLE transcript_search_fts USING fts5(
+  search_text,
+  content='transcript_search_docs',
+  content_rowid='doc_id',
+  tokenize='trigram'
+);
+
+CREATE TRIGGER trg_search_docs_ai AFTER INSERT ON transcript_search_docs BEGIN
+  INSERT INTO transcript_search_fts(rowid, search_text) VALUES (new.doc_id, new.search_text);
+END;
+
+CREATE TRIGGER trg_search_docs_ad AFTER DELETE ON transcript_search_docs BEGIN
+  INSERT INTO transcript_search_fts(transcript_search_fts, rowid, search_text)
+    VALUES ('delete', old.doc_id, old.search_text);
+END;
+
+CREATE TRIGGER trg_search_docs_au AFTER UPDATE OF search_text ON transcript_search_docs
+WHEN old.search_text != new.search_text BEGIN
+  INSERT INTO transcript_search_fts(transcript_search_fts, rowid, search_text)
+    VALUES ('delete', old.doc_id, old.search_text);
+  INSERT INTO transcript_search_fts(rowid, search_text) VALUES (new.doc_id, new.search_text);
+END;
+"#;
+
+const V7_TO_V8_MIGRATION_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS transcript_search_docs (
+  doc_id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  chat_id        TEXT NOT NULL REFERENCES chats(chat_id) ON DELETE CASCADE,
+  seq            INTEGER NOT NULL,
+  item_id        TEXT NOT NULL,
+  turn           INTEGER NOT NULL DEFAULT 0,
+  kind           TEXT NOT NULL,
+  tier           INTEGER NOT NULL DEFAULT 0 CHECK (tier IN (0, 1)),
+  search_text    TEXT NOT NULL,
+  created_at_ms  INTEGER NOT NULL,
+  UNIQUE(chat_id, seq)
+);
+
+CREATE INDEX IF NOT EXISTS idx_search_docs_chat_tier_seq
+  ON transcript_search_docs(chat_id, tier, seq DESC);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS transcript_search_fts USING fts5(
+  search_text,
+  content='transcript_search_docs',
+  content_rowid='doc_id',
+  tokenize='trigram'
+);
+
+CREATE TRIGGER IF NOT EXISTS trg_search_docs_ai AFTER INSERT ON transcript_search_docs BEGIN
+  INSERT INTO transcript_search_fts(rowid, search_text) VALUES (new.doc_id, new.search_text);
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_search_docs_ad AFTER DELETE ON transcript_search_docs BEGIN
+  INSERT INTO transcript_search_fts(transcript_search_fts, rowid, search_text)
+    VALUES ('delete', old.doc_id, old.search_text);
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_search_docs_au AFTER UPDATE OF search_text ON transcript_search_docs
+WHEN old.search_text != new.search_text BEGIN
+  INSERT INTO transcript_search_fts(transcript_search_fts, rowid, search_text)
+    VALUES ('delete', old.doc_id, old.search_text);
+  INSERT INTO transcript_search_fts(rowid, search_text) VALUES (new.doc_id, new.search_text);
+END;
 "#;
 
 const V2_TO_V3_MIGRATION_SQL: &str = r#"
@@ -467,8 +551,9 @@ pub fn run_migrations(conn: &Connection) -> Result<(), StorageError> {
             apply_v3_to_v4_migration(conn)?;
             apply_v4_to_v5_migration(conn)?;
             apply_v5_to_v6_migration(conn)?;
+            apply_v6_to_v7_migration(conn)?;
 
-            apply_v6_to_v7_migration(conn)
+            apply_v7_to_v8_migration(conn)
         });
     }
 
@@ -478,8 +563,9 @@ pub fn run_migrations(conn: &Connection) -> Result<(), StorageError> {
             apply_v3_to_v4_migration(conn)?;
             apply_v4_to_v5_migration(conn)?;
             apply_v5_to_v6_migration(conn)?;
+            apply_v6_to_v7_migration(conn)?;
 
-            apply_v6_to_v7_migration(conn)
+            apply_v7_to_v8_migration(conn)
         });
     }
 
@@ -488,8 +574,9 @@ pub fn run_migrations(conn: &Connection) -> Result<(), StorageError> {
             apply_v3_to_v4_migration(conn)?;
             apply_v4_to_v5_migration(conn)?;
             apply_v5_to_v6_migration(conn)?;
+            apply_v6_to_v7_migration(conn)?;
 
-            apply_v6_to_v7_migration(conn)
+            apply_v7_to_v8_migration(conn)
         });
     }
 
@@ -497,21 +584,31 @@ pub fn run_migrations(conn: &Connection) -> Result<(), StorageError> {
         return run_transaction(conn, |conn| {
             apply_v4_to_v5_migration(conn)?;
             apply_v5_to_v6_migration(conn)?;
+            apply_v6_to_v7_migration(conn)?;
 
-            apply_v6_to_v7_migration(conn)
+            apply_v7_to_v8_migration(conn)
         });
     }
 
     if current == 5 {
         return run_transaction(conn, |conn| {
             apply_v5_to_v6_migration(conn)?;
+            apply_v6_to_v7_migration(conn)?;
 
-            apply_v6_to_v7_migration(conn)
+            apply_v7_to_v8_migration(conn)
         });
     }
 
     if current == 6 {
-        return run_transaction(conn, apply_v6_to_v7_migration);
+        return run_transaction(conn, |conn| {
+            apply_v6_to_v7_migration(conn)?;
+
+            apply_v7_to_v8_migration(conn)
+        });
+    }
+
+    if current == 7 {
+        return run_transaction(conn, apply_v7_to_v8_migration);
     }
 
     if current != 0 {
@@ -705,6 +802,28 @@ fn apply_v6_to_v7_migration(conn: &Connection) -> Result<(), StorageError> {
             "ALTER TABLE workspaces ADD COLUMN temporary INTEGER NOT NULL DEFAULT 0 CHECK (temporary IN (0, 1));",
         )?;
     }
+
+    conn.pragma_update(None, "user_version", 7_i64)?;
+
+    Ok(())
+}
+
+fn apply_v7_to_v8_migration(conn: &Connection) -> Result<(), StorageError> {
+    conn.execute_batch(V7_TO_V8_MIGRATION_SQL)?;
+
+    let existing_items: i64 =
+        conn.query_row("SELECT COUNT(*) FROM transcript_items", [], |row| {
+            row.get(0)
+        })?;
+
+    let backfill_done = if existing_items > 0 { "false" } else { "true" };
+
+    conn.execute(
+        "INSERT INTO app_state (key, value_json, updated_at_ms)
+         VALUES (?1, ?2, 0)
+         ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
+        rusqlite::params![SEARCH_INDEX_BACKFILL_STATE_KEY, backfill_done],
+    )?;
 
     conn.pragma_update(None, "user_version", i64::from(CURRENT_SCHEMA_VERSION))?;
 

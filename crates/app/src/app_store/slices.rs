@@ -103,6 +103,7 @@ pub struct ActiveContentSlice {
     pub runtime_ready: bool,
     pub runtime_error: Option<String>,
     pub cached_background_views: usize,
+    pub pending_jump_revision: u64,
 }
 
 /// Narrow projection observed by `ComposerView` for user input preferences and provider list.
@@ -279,6 +280,7 @@ impl AppStore {
             runtime_ready: self.runtime_ready,
             runtime_error: self.runtime_error.clone(),
             cached_background_views: self.background_views.len(),
+            pending_jump_revision: self.pending_jump_revision,
         }
     }
 

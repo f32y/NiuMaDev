@@ -88,6 +88,10 @@ impl AppStore {
         if same_target {
             self.mark_chat_read(chat_id, cx);
 
+            if self.pending_chat_jump.is_some() {
+                self.notify_if_visible(cx);
+            }
+
             return;
         }
 

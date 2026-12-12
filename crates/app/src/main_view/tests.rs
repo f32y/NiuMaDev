@@ -829,6 +829,167 @@ async fn quick_search_dialog_renders_centered_filters_and_selects_match(cx: &mut
 }
 
 #[gpui::test]
+async fn quick_search_dialog_searches_transcript_content_filters_and_reopens_archived(
+    cx: &mut TestAppContext,
+) {
+    use nmd_protocol::chat::{AssistantMessageItem, UserMessageItem};
+    use nmd_protocol::id::TranscriptItemId;
+    use nmd_storage::records::GlobalSearchScope;
+
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+
+    init_test_app(cx);
+
+    let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
+
+    let (store, overlays, quick_search) = view.read_with(visual_cx, |main_view, _| {
+        (
+            main_view.store().clone(),
+            main_view.overlays().clone(),
+            main_view.quick_search().clone(),
+        )
+    });
+
+    let (_chat_open, chat_archived) = store.update(visual_cx, |store, cx| {
+        let ws = store
+            .add_workspace(
+                "/tmp/global-search-repo".to_string(),
+                Some("NiuMaDev".to_string()),
+                cx,
+            )
+            .expect("add workspace");
+
+        let c_open = store
+            .create_chat(
+                Some(ws.id.clone()),
+                None,
+                Some("GPUI UI Review".to_string()),
+                cx,
+            )
+            .expect("create open chat");
+
+        let c_archived = store
+            .create_chat(Some(ws.id), None, Some("iOS App 检查".to_string()), cx)
+            .expect("create archived chat");
+
+        store
+            .archive_chat(&c_archived.chat_id, cx)
+            .expect("archive second chat");
+
+        (c_open, c_archived)
+    });
+
+    {
+        let db = bridge.db_for_test();
+        let guard = db.lock();
+
+        guard
+            .append_transcript_items(
+                &chat_archived.chat_id,
+                0,
+                &[
+                    TranscriptItem::UserMessage(Box::new(UserMessageItem {
+                        id: TranscriptItemId::from("u-arch-1"),
+                        turn: 1,
+                        text: "修复 macOS 测试编译警告".to_string(),
+                        attachments: Vec::new(),
+                        references: None,
+                        created_at_ms: 2_001,
+                    })),
+                    TranscriptItem::AssistantMessage(Box::new(AssistantMessageItem {
+                        id: TranscriptItemId::from("a-arch-1"),
+                        turn: 1,
+                        text: "UniFFI 核心 + SwiftUI + TestFlight 打包脚本验证通过。".to_string(),
+                        images: None,
+                        streaming: false,
+                        created_at_ms: 2_002,
+                    })),
+                ],
+            )
+            .expect("seed archived transcript");
+    }
+
+    overlays.update(visual_cx, |overlays, cx| {
+        overlays.open_quick_search(cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    // 1. Substring content match ("test" hits "TestFlight" inside archived chat) with highlight ranges
+    quick_search.update_in(visual_cx, |dialog, window, cx| {
+        dialog.set_query_for_test("test", window, cx);
+
+        assert_eq!(dialog.match_count(cx), 1);
+
+        let hit = &dialog.response_for_test().conversations[0];
+
+        assert_eq!(hit.chat_id, chat_archived.chat_id);
+        assert_eq!(hit.lifecycle, ChatLifecycle::Archived);
+        assert_eq!(
+            hit.matched_item_id,
+            Some(TranscriptItemId::from("a-arch-1"))
+        );
+
+        let snippet = hit.snippet.as_ref().expect("content snippet");
+
+        assert!(!snippet.match_ranges.is_empty());
+        assert_eq!(&snippet.text[snippet.match_ranges[0].clone()], "Test");
+    });
+
+    // 2. Two-character Chinese content query ("修复") matches the user message
+    quick_search.update_in(visual_cx, |dialog, window, cx| {
+        dialog.set_query_for_test("修复", window, cx);
+
+        assert_eq!(dialog.match_count(cx), 1);
+        assert_eq!(
+            dialog.response_for_test().conversations[0].matched_item_id,
+            Some(TranscriptItemId::from("u-arch-1"))
+        );
+    });
+
+    // 3. Filtering out archived or enabling titles_only excludes the archived content hit
+    quick_search.update_in(visual_cx, |dialog, _window, cx| {
+        dialog.set_filters_for_test(true, false, false, false, cx);
+
+        assert_eq!(dialog.match_count(cx), 0);
+
+        dialog.set_filters_for_test(true, true, true, false, cx);
+
+        assert_eq!(dialog.match_count(cx), 0);
+
+        dialog.set_filters_for_test(true, true, false, false, cx);
+
+        assert_eq!(dialog.match_count(cx), 1);
+    });
+
+    // 4. Switching scope to Workspaces searches workspaces instead of conversations
+    quick_search.update_in(visual_cx, |dialog, window, cx| {
+        dialog.set_scope_for_test(GlobalSearchScope::Workspaces, cx);
+        dialog.set_query_for_test("NiuMaDev", window, cx);
+
+        assert_eq!(dialog.response_for_test().workspaces.len(), 1);
+        assert!(dialog.response_for_test().conversations.is_empty());
+
+        dialog.set_scope_for_test(GlobalSearchScope::Conversations, cx);
+        dialog.set_query_for_test("TestFlight", window, cx);
+
+        assert_eq!(dialog.match_count(cx), 1);
+
+        // Activating the archived hit reopens it and switches active chat
+        dialog.activate_selected(cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        store.read_with(visual_cx, |store, _| store.active_chat_id().cloned()),
+        Some(chat_archived.chat_id)
+    );
+    assert!(!overlays.read_with(visual_cx, |overlays, _| overlays.is_quick_search_open()));
+}
+
+#[gpui::test]
 async fn sidebar_toggle_animates_width_smoothly_and_respects_reduce_motion(
     cx: &mut TestAppContext,
 ) {

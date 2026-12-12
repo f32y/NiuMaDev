@@ -5267,3 +5267,57 @@ fn context_compacted_and_interrupted_render_as_unified_dividers_without_breaking
     assert!(selected.contains("Reply after compaction"));
     assert!(!selected.contains("Conversation compacted"));
 }
+
+#[gpui::test]
+async fn jump_to_search_hit_resolves_user_assistant_and_notice_rows(cx: &mut TestAppContext) {
+    let (chat_id, pane, visual_cx) = mount_chat_view(cx, "chat-search-jump", "NiuMaDev");
+
+    let items = vec![
+        user_item("u-1", 1, "Initial question about search", 1_000),
+        assistant_item(
+            "a-1",
+            1,
+            "Detailed answer mentioning TestFlight",
+            false,
+            1_100,
+        ),
+        TranscriptItem::Notice(Box::new(NoticeItem {
+            id: TranscriptItemId::from("n-1"),
+            turn: 1,
+            level: NoticeLevel::Info,
+            notice_kind: NoticeKind::General,
+            message: "Build notice warning".to_string(),
+            created_at_ms: 1_200,
+        })),
+    ];
+
+    pane.update(visual_cx, |pane, cx| {
+        pane.apply_snapshot(
+            ChatSnapshot {
+                chat_id: chat_id.clone(),
+                cursor: ViewCursor {
+                    revision: 1,
+                    start_index: 0,
+                    end_index: items.len(),
+                    total_items: items.len(),
+                },
+                items,
+                slots: ViewSlots {
+                    phase: ChatPhase::Ready,
+                    title: "Search Jump".to_string(),
+                    ..ViewSlots::default()
+                },
+            },
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    pane.update(visual_cx, |pane, cx| {
+        assert!(pane.jump_to_search_hit(&TranscriptItemId::from("u-1"), Some(1), cx));
+        assert!(pane.jump_to_search_hit(&TranscriptItemId::from("a-1"), Some(1), cx));
+        assert!(pane.jump_to_search_hit(&TranscriptItemId::from("n-1"), Some(1), cx));
+        assert!(!pane.jump_to_search_hit(&TranscriptItemId::from("missing-item"), Some(99), cx));
+    });
+}

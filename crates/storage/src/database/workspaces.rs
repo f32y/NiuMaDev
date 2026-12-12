@@ -5,6 +5,9 @@ use nmd_protocol::trust::{RepoScriptFileDigest, WorkspaceTrustPolicy};
 use nmd_protocol::workspace::WorkspaceConfig;
 use rusqlite::{OptionalExtension, Result as SqliteResult, Row, params};
 
+use super::search::{
+    delete_search_docs_for_temporary_workspaces, delete_search_docs_for_workspace,
+};
 use super::{
     SqliteDatabase, i64_to_u64, parse_string_array_json, parse_validated_array_json, u64_to_i64,
 };
@@ -281,6 +284,9 @@ impl SqliteDatabase {
         let chat_ids = self.savepoint(|| {
             let chat_ids = self.list_workspace_chat_ids(workspace_id)?;
 
+            // Purge child search docs first so FTS5 delete triggers run before CASCADE.
+            delete_search_docs_for_workspace(&self.conn, workspace_id)?;
+
             let mut statement = self
                 .conn
                 .prepare_cached("DELETE FROM workspaces WHERE id = ?1")?;
@@ -365,6 +371,8 @@ impl SqliteDatabase {
 
                 rows.collect::<Result<Vec<_>, _>>()?
             };
+
+            delete_search_docs_for_temporary_workspaces(&self.conn)?;
 
             self.conn
                 .execute("DELETE FROM workspaces WHERE temporary = 1", [])?;
