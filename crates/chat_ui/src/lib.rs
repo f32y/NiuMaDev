@@ -35,6 +35,10 @@ pub use crate::diff_stats::{
     compute_tool_diff_summary, diff_cache_stats,
 };
 pub use crate::diff_summary::format_exact_timestamp;
+pub use crate::external_sync_banner::{
+    ExternalSyncActionFn, ExternalSyncBannerHandlers, format_byte_delta,
+    render_external_sync_banner,
+};
 pub use crate::feed_card::{
     FEED_CARD_COMPLETE_UNDO_MS, FeedBlockerPreview, FeedCardAction, FeedCardData, FeedCardStatus,
     FeedPlanPreview, FeedTaskCard, FeedWorkingProgress,
@@ -92,8 +96,9 @@ pub use crate::queued_prompts_panel::{
     QueuedPromptsPanel, QueuedPromptsPanelEvent, VISIBLE_QUEUE_ROWS, is_queued_item_expandable,
 };
 pub use crate::running_items_tray::{
-    RunningItemsTrayData, RunningItemsTrayHandlers, TrayBackgroundTaskHandler, TraySubagentHandler,
-    TrayToggleHandler, render_running_items_tray,
+    RunningItemsTrayData, RunningItemsTrayEvent, RunningItemsTrayHandlers, RunningItemsTrayView,
+    TrayBackgroundTaskHandler, TraySubagentHandler, TrayToggleHandler, render_running_items_tray,
+    running_tray_fingerprint,
 };
 pub use crate::selection::format_quote_block;
 pub use crate::status_metrics::{
@@ -129,6 +134,7 @@ mod diff_body;
 mod diff_card;
 mod diff_stats;
 mod diff_summary;
+mod external_sync_banner;
 mod feed_card;
 mod grouper;
 mod highlight;

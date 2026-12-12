@@ -2,25 +2,28 @@
 //! above the composer, including quick stop/inspect actions and an overflow popover.
 
 use std::collections::HashSet;
+use std::hash::{Hash, Hasher};
 use std::rc::Rc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::{
-    Anchor, AnyElement, App, ClickEvent, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, point, px,
+    Anchor, AnyElement, App, ClickEvent, Context, Empty, EventEmitter, FontWeight,
+    InteractiveElement, IntoElement, MouseButton, ParentElement, Render, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, point, px,
 };
 use nmd_i18n::tr;
-use nmd_protocol::chat::{BackgroundTask, SubagentSummary};
-use nmd_protocol::id::{BackgroundTaskId, SubagentId};
+use nmd_protocol::chat::{BackgroundTask, SubagentSummary, ViewSlots};
+use nmd_protocol::id::{BackgroundTaskId, ChatId, SubagentId};
 use nmd_protocol::state::{CHAT_WIDTH_COMFORTABLE_PX, CHAT_WIDTH_WIDE_PX, ChatWidthPreference};
 use nmd_ui::{
-    ActiveTheme, Badge, Button, CollapsibleReveal, DotPulseSpinner, EdgeFadeMask, Icon, IconName,
-    OVERLAY_PRIORITY_POPOVER, PopoverMenu, ShimmerText, SurfaceRim, TerminalCaretIndicator, UiSize,
-    UiTone, render_rotating_chevron, tooltip_text,
+    ActiveTheme, AnimatedDisclosureSet, Badge, Button, CollapsibleReveal, DotPulseSpinner,
+    EdgeFadeMask, Icon, IconName, OVERLAY_PRIORITY_POPOVER, PopoverMenu, ShimmerText, SurfaceRim,
+    TerminalCaretIndicator, UiSize, UiTone, render_rotating_chevron, tooltip_text,
 };
 
 use crate::{
     background_task_status_icon, format_background_task_elapsed, format_subagent_elapsed,
-    subagent_status_icon_for,
+    is_background_task_active, subagent_status_icon_for,
 };
 
 pub type TrayToggleHandler = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -767,4 +770,293 @@ fn render_running_items_popover_content(
     }
 
     card.into_any_element()
+}
+
+/// Events emitted by [`RunningItemsTrayView`] when the user inspects or stops a running item.
+#[derive(Clone, Debug)]
+pub enum RunningItemsTrayEvent {
+    OpenSubagent {
+        chat_id: ChatId,
+        subagent_id: SubagentId,
+    },
+    StopSubagent {
+        chat_id: ChatId,
+        subagent_id: SubagentId,
+    },
+    OpenBackgroundTask {
+        chat_id: ChatId,
+        task_id: BackgroundTaskId,
+    },
+    StopBackgroundTask {
+        chat_id: ChatId,
+        task_id: BackgroundTaskId,
+    },
+}
+
+/// Redraw-isolated GPUI view hosting the docked running subagents / background tasks tray.
+///
+/// Owns its own disclosure animation and content fingerprint so subagent operation ticks
+/// and tray expand/collapse clicks only repaint the tray rather than the surrounding workspace.
+pub struct RunningItemsTrayView {
+    chat_id: Option<ChatId>,
+    active_subagents: Vec<SubagentSummary>,
+    active_tasks: Vec<BackgroundTask>,
+    attention_subagents: HashSet<SubagentId>,
+    chat_width: ChatWidthPreference,
+    main_idle: bool,
+    fingerprint: Option<u64>,
+    panel_disclosure: AnimatedDisclosureSet,
+}
+
+impl EventEmitter<RunningItemsTrayEvent> for RunningItemsTrayView {}
+
+impl RunningItemsTrayView {
+    pub fn new(chat_width: ChatWidthPreference) -> Self {
+        Self {
+            chat_id: None,
+            active_subagents: Vec::new(),
+            active_tasks: Vec::new(),
+            attention_subagents: HashSet::new(),
+            chat_width,
+            main_idle: true,
+            fingerprint: None,
+            panel_disclosure: AnimatedDisclosureSet::new(),
+        }
+    }
+
+    pub fn set_chat_width(&mut self, chat_width: ChatWidthPreference, cx: &mut Context<Self>) {
+        if self.chat_width == chat_width {
+            return;
+        }
+        self.chat_width = chat_width;
+        if self.fingerprint.is_some() {
+            cx.notify();
+        }
+    }
+
+    pub fn clear(&mut self, cx: &mut Context<Self>) {
+        if self.fingerprint.is_none() && self.chat_id.is_none() {
+            return;
+        }
+        self.chat_id = None;
+        self.active_subagents.clear();
+        self.active_tasks.clear();
+        self.attention_subagents.clear();
+        self.main_idle = true;
+        self.fingerprint = None;
+        cx.notify();
+    }
+
+    /// Synchronizes the tray from the active chat's [`ViewSlots`], skipping redraws when
+    /// the tray fingerprint and chat width are unchanged.
+    pub fn sync_from_slots(
+        &mut self,
+        chat_id: &ChatId,
+        slots: &ViewSlots,
+        subagents_docked: bool,
+        chat_width: ChatWidthPreference,
+        cx: &mut Context<Self>,
+    ) {
+        let next_fp = running_tray_fingerprint(slots, subagents_docked);
+        let width_changed = self.chat_width != chat_width;
+        let chat_changed = self.chat_id.as_ref() != Some(chat_id);
+
+        if next_fp == self.fingerprint && !chat_changed && (!width_changed || next_fp.is_none()) {
+            self.chat_width = chat_width;
+            return;
+        }
+
+        self.chat_width = chat_width;
+        self.fingerprint = next_fp;
+
+        if next_fp.is_none() {
+            self.chat_id = Some(chat_id.clone());
+            self.active_subagents.clear();
+            self.active_tasks.clear();
+            self.attention_subagents.clear();
+            self.main_idle = !slots.phase.is_working();
+            cx.notify();
+            return;
+        }
+
+        self.chat_id = Some(chat_id.clone());
+        self.active_subagents = if subagents_docked {
+            slots
+                .subagents
+                .as_deref()
+                .unwrap_or(&[])
+                .iter()
+                .filter(|item| item.status.is_active())
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        self.active_tasks = slots
+            .background_tasks
+            .as_deref()
+            .unwrap_or(&[])
+            .iter()
+            .filter(|task| is_background_task_active(task.status))
+            .cloned()
+            .collect();
+
+        self.attention_subagents = slots
+            .pending_permissions
+            .iter()
+            .filter_map(|p| p.subagent_id.clone())
+            .chain(
+                slots
+                    .pending_questions
+                    .as_deref()
+                    .unwrap_or(&[])
+                    .iter()
+                    .filter_map(|q| q.subagent_id.clone()),
+            )
+            .collect();
+
+        self.main_idle = !slots.phase.is_working();
+        cx.notify();
+    }
+
+    fn toggle_panel(&mut self, cx: &mut Context<Self>) {
+        let key = SharedString::new_static("running-items-panel");
+        self.panel_disclosure.toggle(
+            key,
+            |this: &mut Self| &mut this.panel_disclosure,
+            |_this, _key, _cx| {},
+            cx,
+        );
+        cx.notify();
+    }
+}
+
+impl Render for RunningItemsTrayView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(chat_id) = self.chat_id.clone() else {
+            return Empty.into_any_element();
+        };
+
+        if self.active_subagents.is_empty() && self.active_tasks.is_empty() {
+            return Empty.into_any_element();
+        }
+
+        let panel_key = SharedString::new_static("running-items-panel");
+        let entity_toggle = cx.entity().clone();
+        let entity_open_sa = cx.entity().clone();
+        let entity_stop_sa = cx.entity().clone();
+        let entity_open_bg = cx.entity().clone();
+        let entity_stop_bg = cx.entity().clone();
+        let chat_open_sa = chat_id.clone();
+        let chat_stop_sa = chat_id.clone();
+        let chat_open_bg = chat_id.clone();
+        let chat_stop_bg = chat_id;
+
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+
+        render_running_items_tray(
+            RunningItemsTrayData {
+                active_subagents: &self.active_subagents,
+                active_tasks: &self.active_tasks,
+                attention_subagents: &self.attention_subagents,
+                chat_width: self.chat_width,
+                main_idle: self.main_idle,
+                panel_open: self.panel_disclosure.is_open(&panel_key),
+                panel_mounted: self.panel_disclosure.is_mounted(&panel_key),
+                panel_initial_open: self.panel_disclosure.initial_open(&panel_key),
+                now_ms,
+            },
+            RunningItemsTrayHandlers {
+                on_toggle_panel: Rc::new(move |_window, cx| {
+                    entity_toggle.update(cx, |this, cx| this.toggle_panel(cx));
+                }),
+                on_open_subagent: Rc::new(move |subagent_id, _window, cx| {
+                    let chat_id = chat_open_sa.clone();
+                    entity_open_sa.update(cx, |_this, cx| {
+                        cx.emit(RunningItemsTrayEvent::OpenSubagent {
+                            chat_id,
+                            subagent_id,
+                        });
+                    });
+                }),
+                on_stop_subagent: Rc::new(move |subagent_id, _window, cx| {
+                    let chat_id = chat_stop_sa.clone();
+                    entity_stop_sa.update(cx, |_this, cx| {
+                        cx.emit(RunningItemsTrayEvent::StopSubagent {
+                            chat_id,
+                            subagent_id,
+                        });
+                    });
+                }),
+                on_open_background_task: Rc::new(move |task_id, _window, cx| {
+                    let chat_id = chat_open_bg.clone();
+                    entity_open_bg.update(cx, |_this, cx| {
+                        cx.emit(RunningItemsTrayEvent::OpenBackgroundTask { chat_id, task_id });
+                    });
+                }),
+                on_stop_background_task: Rc::new(move |task_id, _window, cx| {
+                    let chat_id = chat_stop_bg.clone();
+                    entity_stop_bg.update(cx, |_this, cx| {
+                        cx.emit(RunningItemsTrayEvent::StopBackgroundTask { chat_id, task_id });
+                    });
+                }),
+            },
+            cx,
+        )
+    }
+}
+
+/// Computes a lightweight fingerprint of the docked `RunningItemsTray` state, returning `None`
+/// when the tray is hidden.
+pub fn running_tray_fingerprint(slots: &ViewSlots, subagents_docked: bool) -> Option<u64> {
+    let subagents = slots.subagents.as_deref().unwrap_or(&[]);
+    let tasks = slots.background_tasks.as_deref().unwrap_or(&[]);
+
+    let has_active_subagents = subagents_docked && subagents.iter().any(|s| s.status.is_active());
+    let has_active_tasks = tasks.iter().any(|t| is_background_task_active(t.status));
+
+    if !has_active_subagents && !has_active_tasks {
+        return None;
+    }
+
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let main_idle = !slots.phase.is_working();
+    main_idle.hash(&mut hasher);
+    subagents_docked.hash(&mut hasher);
+
+    if has_active_subagents {
+        for s in subagents.iter().filter(|s| s.status.is_active()) {
+            s.subagent_id.hash(&mut hasher);
+            s.label.hash(&mut hasher);
+            s.agent_type.hash(&mut hasher);
+            if let Some(op) = &s.current_operation {
+                op.tool_name.hash(&mut hasher);
+                op.summary.hash(&mut hasher);
+            }
+            s.status.hash(&mut hasher);
+        }
+    }
+
+    if has_active_tasks {
+        for t in tasks.iter().filter(|t| is_background_task_active(t.status)) {
+            t.task_id.hash(&mut hasher);
+            t.label.hash(&mut hasher);
+            t.command.hash(&mut hasher);
+            t.status.hash(&mut hasher);
+        }
+    }
+
+    for p in &slots.pending_permissions {
+        p.subagent_id.hash(&mut hasher);
+    }
+
+    for q in slots.pending_questions.as_deref().unwrap_or(&[]) {
+        q.subagent_id.hash(&mut hasher);
+    }
+
+    Some(hasher.finish())
 }
