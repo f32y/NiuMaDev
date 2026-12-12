@@ -17,6 +17,7 @@ use nmd_protocol::terminal::{
 };
 use nmd_protocol::terminal_theme::list_all_terminal_color_schemes;
 use nmd_terminal::{detect_terminal_profiles, format_args, parse_args, resolve_default_shell};
+use nmd_terminal_ui::terminal_profile_icon;
 use nmd_ui::{
     ActiveTheme, Badge, Button, Disableable, Icon, IconButton, IconName, OVERLAY_PRIORITY_DIALOG,
     Scrollbar, SegmentOption, SegmentedControl, Select, SelectAlign, SelectOption, SettingGroup,
@@ -26,7 +27,6 @@ use uuid::Uuid;
 
 use super::ShellOverlayState;
 use crate::app_store::AppStore;
-use crate::terminal_format::terminal_profile_icon;
 
 const TERMINAL_SETTINGS_SELECT_PRIORITY: usize = OVERLAY_PRIORITY_DIALOG + 5;
 

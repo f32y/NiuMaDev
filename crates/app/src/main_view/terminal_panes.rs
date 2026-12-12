@@ -16,15 +16,16 @@ use nmd_protocol::terminal::{
 };
 use nmd_protocol::terminal_theme::builtin_terminal_color_schemes;
 use nmd_protocol::theme::ThemeAppearance;
-use nmd_terminal::CursorShape;
-use nmd_terminal_ui::{TerminalActionLabels, TerminalConfig, TerminalPane, TerminalTheme};
+use nmd_terminal::{CursorShape, find_terminal_profile};
+use nmd_terminal_ui::{
+    TerminalActionLabels, TerminalConfig, TerminalPane, TerminalTheme, terminal_profile_icon,
+};
 use nmd_ui::{
     ActiveTheme, Badge, Icon, IconName, TerminalCaretIndicator, Theme, UiTone,
     default_font_fallbacks, tooltip_text,
 };
 
 use crate::app_store::{AppStore, TerminalRuntimeState, TerminalSummary};
-use crate::terminal_format::{find_terminal_profile, terminal_profile_icon};
 
 pub const TERMINAL_DRAWER_HEADER_HEIGHT: f32 = 32.0;
 

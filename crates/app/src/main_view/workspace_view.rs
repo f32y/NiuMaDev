@@ -50,10 +50,13 @@ use nmd_protocol::workspace::{
 use nmd_runtime::provider_ops::{
     apply_pending_option_overlay, apply_provider_model_curation, build_prestart_config_options,
 };
-use nmd_terminal::{LinkTarget, PtySize, SessionConfig, TerminalEvent, TerminalSession};
+use nmd_terminal::{
+    LinkTarget, PtySize, SessionConfig, TerminalEvent, TerminalSession, find_terminal_profile,
+    format_terminal_context_for_agent,
+};
 use nmd_terminal_ui::{
     TerminalActionLabels, TerminalConfig, TerminalPane, TerminalPaneEvent, TerminalTheme,
-    WakeReceiver, WakeSignal, create_wake_hook,
+    WakeReceiver, WakeSignal, create_wake_hook, terminal_profile_icon,
 };
 use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, AnimatedPresence, Badge, Button, Card, CollapsibleReveal,
@@ -82,9 +85,6 @@ use crate::app_store::{
     TerminalSummary, display_chat_title,
 };
 use crate::runtime_bridge::{AttachedChat, DEFAULT_HISTORY_TAIL_SIZE, HISTORY_PAGE_SIZE, now_ms};
-use crate::terminal_format::{
-    find_terminal_profile, format_terminal_context_for_agent, terminal_profile_icon,
-};
 
 const STATUS_BAR_SLOT_HEIGHT: f32 = 34.0;
 const BUSY_GIT_BRANCH_POLL_INTERVAL: Duration = Duration::from_secs(6);

@@ -21,6 +21,8 @@ use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::ChatPhase;
 use nmd_protocol::id::{ChatId, ProviderId, TerminalId, TerminalProfileId, WorkspaceId};
 use nmd_protocol::workspace::WorkspaceConfig;
+use nmd_terminal::find_terminal_profile;
+use nmd_terminal_ui::terminal_profile_icon;
 use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, AnimatedPresence, Badge, CollapsibleReveal, ContextMenu,
     ContextMenuItem, Icon, IconButton, IconName, MenuTrigger, OverlayMotion, Scrollbar,
@@ -35,7 +37,6 @@ use crate::app_store::{
     format_relative_time, is_chat_busy, next_relative_time_refresh_delay_ms,
 };
 use crate::runtime_bridge::now_ms;
-use crate::terminal_format::{find_terminal_profile, terminal_profile_icon};
 
 #[derive(Clone, Debug)]
 struct DraggedWorkspace {

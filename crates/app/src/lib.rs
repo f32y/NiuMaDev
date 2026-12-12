@@ -16,9 +16,6 @@ pub use crate::logging::{
     logs_dir_for, prev_log_file_name, rotate_and_open_log_file,
 };
 pub use crate::main_view::MainView;
-pub use crate::markdown_export::{
-    ChatExportMetadata, format_chat_as_markdown, sanitize_export_filename,
-};
 pub use crate::menus::{build_app_menus, refresh_app_menus, register_app_actions};
 pub use crate::notifications::{
     APP_NOTIFICATION_IDENTITY, DesktopNotification, DesktopNotificationKind,
@@ -52,6 +49,7 @@ pub use crate::window::{
     WINDOWS_CAPTION_BUTTON_WIDTH, capture_window_bounds, main_window_options,
     main_window_options_with_saved_bounds, open_main_window, resolve_window_bounds,
 };
+pub use nmd_chat_ui::{ChatExportMetadata, format_chat_as_markdown, sanitize_export_filename};
 
 pub mod update;
 
@@ -60,14 +58,12 @@ mod cli;
 mod ipc;
 mod logging;
 mod main_view;
-mod markdown_export;
 mod memory;
 mod menus;
 mod notifications;
 mod runtime_bridge;
 mod shell_integration;
 mod shortcuts;
-mod terminal_format;
 mod window;
 
 use std::borrow::Cow;

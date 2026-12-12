@@ -36,6 +36,9 @@ pub use crate::markdown::{
     MarkdownBlock, MarkdownPendingRequests, MarkdownRenderContext, parse_markdown_blocks,
     render_markdown_blocks,
 };
+pub use crate::markdown_export::{
+    ChatExportMetadata, format_chat_as_markdown, sanitize_export_filename,
+};
 pub use crate::mermaid::{
     MermaidLightboxRequest, clear_mermaid_cache, flush_pending_mermaid_gpu_drops,
 };
@@ -69,6 +72,7 @@ mod highlight;
 mod image_cache;
 mod lightbox;
 mod markdown;
+mod markdown_export;
 mod mermaid;
 mod minimap;
 mod plan_card;

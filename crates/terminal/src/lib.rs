@@ -3,6 +3,10 @@ pub use crate::activity::{
     RESIZE_SUPPRESS_WINDOW, STARTUP_GRACE, TYPING_ECHO_WINDOW,
 };
 pub use crate::blocks::{BlockEntry, BlockEvent, BlockMeta, BlockStore};
+pub use crate::format::{
+    find_terminal_profile, format_terminal_context_for_agent, normalize_terminal_cwd,
+    resolve_terminal_display_title,
+};
 pub use crate::frame::{FrameStore, PublishedFrame};
 pub use crate::ghostty::{
     BlockHandle, BlockPlacement, BlockReader, BlockRef, CellFlags, CellStyle, CellText, CellWide,
@@ -43,6 +47,7 @@ pub use crate::termio::{TerminalEvent, WakeHook};
 
 pub mod activity;
 pub mod blocks;
+pub mod format;
 pub mod frame;
 pub mod ghostty;
 pub mod links;

@@ -15,8 +15,10 @@ use gpui::{
 };
 #[cfg(target_os = "windows")]
 use gpui::{Hsla, Rgba, svg};
+use nmd_chat_ui::{ChatExportMetadata, format_chat_as_markdown, sanitize_export_filename};
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::id::{ChatId, TerminalId};
+use nmd_terminal_ui::terminal_profile_icon;
 use nmd_ui::{
     ActiveTheme, Badge, ContextMenuItem, Disableable, Icon, IconButton, IconName, PopoverMenu,
     TerminalCaretIndicator, TextInputEvent, TextInputView, Theme, ToastTone, TooltipView, UiSize,
@@ -27,14 +29,10 @@ use super::{SIDEBAR_SPRING, ShellOverlayState};
 use crate::app_store::{
     ActiveSurface, AppStore, TerminalRuntimeState, TopbarSlice, display_chat_title,
 };
-use crate::markdown_export::{
-    ChatExportMetadata, format_chat_as_markdown, sanitize_export_filename,
-};
 use crate::shortcuts::{
     ACTION_NAV_BACK, ACTION_NAV_FORWARD, ACTION_NAV_QUICK_SEARCH, ACTION_NAV_TOGGLE_SIDEBAR,
     ACTION_TERMINAL_TOGGLE_DRAWER, shortcut_display_label,
 };
-use crate::terminal_format::terminal_profile_icon;
 use crate::window::MACOS_TITLEBAR_LEFT_INSET;
 #[cfg(target_os = "windows")]
 use crate::window::WINDOWS_CAPTION_BUTTON_WIDTH;

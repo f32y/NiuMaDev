@@ -3,12 +3,12 @@ use std::path::PathBuf;
 use gpui::{FontFallbacks, Hsla, Rgba, SharedString, hsla, rgb};
 use nmd_protocol::terminal::{
     TERMINAL_FONT_SIZE_DEFAULT, TERMINAL_LINE_HEIGHT_DEFAULT, TerminalColorScheme,
-    TerminalPromptPosition,
+    TerminalProfileIcon, TerminalPromptPosition,
 };
 use nmd_protocol::terminal_theme::builtin_terminal_color_schemes;
 use nmd_protocol::theme::ThemeAppearance;
 use nmd_terminal::{CursorShape, Rgb, TerminalPalette};
-use nmd_ui::{Theme, default_font_fallbacks, default_mono_font_family};
+use nmd_ui::{IconName, Theme, default_font_fallbacks, default_mono_font_family};
 
 /// Pure value-type display configuration for `TerminalPane`.
 #[derive(Clone, Debug, PartialEq)]
@@ -205,6 +205,21 @@ impl Default for TerminalActionLabels {
             find: SharedString::new_static("Find"),
             select_all: SharedString::new_static("Select All"),
         }
+    }
+}
+
+/// Maps a persisted `TerminalProfileIcon` onto a bundled Lucide `IconName`.
+pub fn terminal_profile_icon(icon: Option<TerminalProfileIcon>) -> IconName {
+    match icon.unwrap_or(TerminalProfileIcon::Terminal) {
+        TerminalProfileIcon::Terminal => IconName::Terminal,
+        TerminalProfileIcon::Powershell => IconName::SquareTerminal,
+        TerminalProfileIcon::Cmd => IconName::Monitor,
+        TerminalProfileIcon::Bash => IconName::Code2,
+        TerminalProfileIcon::Zsh => IconName::Command,
+        TerminalProfileIcon::Fish => IconName::Sparkles,
+        TerminalProfileIcon::Wsl => IconName::Box,
+        TerminalProfileIcon::Ssh => IconName::Globe,
+        TerminalProfileIcon::Custom => IconName::Wrench,
     }
 }
 

@@ -1,4 +1,6 @@
-pub use crate::config::{TerminalActionLabels, TerminalConfig, TerminalTheme};
+pub use crate::config::{
+    TerminalActionLabels, TerminalConfig, TerminalTheme, terminal_profile_icon,
+};
 pub use crate::pane::{TerminalPane, TerminalPaneEvent, create_wake_hook};
 pub use crate::wake::{WakeReceiver, WakeSignal};
 

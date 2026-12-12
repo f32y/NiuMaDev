@@ -60,7 +60,7 @@ use crate::notifications::{
 use crate::notifications::{dismiss_os_notification, submit_os_notification};
 use crate::runtime_bridge::{HydratedShellState, RuntimeBridge, now_ms};
 use crate::shortcuts::{apply_keybindings, normalize_shortcut_spec};
-use crate::terminal_format::{find_terminal_profile, resolve_terminal_display_title};
+use nmd_terminal::{find_terminal_profile, resolve_terminal_display_title};
 
 pub const SIDEBAR_DEFAULT_WIDTH: f32 = 240.0;
 pub const SIDEBAR_MIN_WIDTH: f32 = 200.0;

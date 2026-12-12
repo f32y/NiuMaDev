@@ -3,7 +3,7 @@
 
 use std::fmt::Write as _;
 
-use nmd_chat_ui::{compute_tool_diff_summary, format_compact_tokens, format_elapsed_duration};
+use crate::{compute_tool_diff_summary, format_compact_tokens, format_elapsed_duration};
 use nmd_protocol::chat::{
     NoticeKind, NoticeLevel, QuestionAnswerOutcome, SubagentItem, SubagentStatus, ToolCallItem,
     ToolCallStatus, TranscriptItem,

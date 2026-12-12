@@ -1,10 +1,10 @@
-//! Terminal-to-Agent Markdown formatting, profile icon resolution, and display title helpers.
+//! Headless terminal formatting helpers: CWD normalization, Agent Markdown context export,
+//! display title resolution, and profile lookup.
 
 use std::path::Path;
 
 use nmd_protocol::path::normalize_osc7_cwd;
-use nmd_protocol::terminal::{TerminalProfile, TerminalProfileIcon};
-use nmd_ui::IconName;
+use nmd_protocol::terminal::TerminalProfile;
 
 const MAX_ASK_AGENT_CHARS: usize = 12_000;
 const ASK_AGENT_HEAD_CHARS: usize = 3_000;
@@ -84,7 +84,7 @@ fn truncate_terminal_output(text: &str) -> String {
 }
 
 /// Resolves display title priority:
-/// `custom_title -> OSC title -> profile name -> shell basename -> "Terminal"`.
+/// `custom_title -> OSC title -> profile name -> shell basename -> fallback`.
 pub fn resolve_terminal_display_title(
     custom_title: Option<&str>,
     osc_title: &str,
@@ -109,31 +109,22 @@ pub fn resolve_terminal_display_title(
     let shell_trimmed = shell.trim();
 
     if !shell_trimmed.is_empty() {
-        let base = Path::new(shell_trimmed)
+        let file_name = shell_trimmed
+            .rsplit(['/', '\\'])
+            .next()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(shell_trimmed);
+
+        let base = Path::new(file_name)
             .file_stem()
             .and_then(|s| s.to_str())
             .filter(|s| !s.is_empty())
-            .unwrap_or(shell_trimmed);
+            .unwrap_or(file_name);
 
         return base.to_string();
     }
 
     fallback.to_string()
-}
-
-/// Maps a persisted `TerminalProfileIcon` onto a bundled Lucide `IconName`.
-pub fn terminal_profile_icon(icon: Option<TerminalProfileIcon>) -> IconName {
-    match icon.unwrap_or(TerminalProfileIcon::Terminal) {
-        TerminalProfileIcon::Terminal => IconName::Terminal,
-        TerminalProfileIcon::Powershell => IconName::SquareTerminal,
-        TerminalProfileIcon::Cmd => IconName::Monitor,
-        TerminalProfileIcon::Bash => IconName::Code2,
-        TerminalProfileIcon::Zsh => IconName::Command,
-        TerminalProfileIcon::Fish => IconName::Sparkles,
-        TerminalProfileIcon::Wsl => IconName::Box,
-        TerminalProfileIcon::Ssh => IconName::Globe,
-        TerminalProfileIcon::Custom => IconName::Wrench,
-    }
 }
 
 /// Finds a profile by ID in the merged catalog.
