@@ -1,13 +1,6 @@
 //! Narrow desktop shell state store coordinating workspaces, chat summaries, navigation history,
 //! background view LRU eviction, and persisted preferences.
 
-mod chats;
-mod models;
-mod settings;
-mod slices;
-mod terminals;
-mod theme_locale;
-
 pub use self::models::{
     ActiveSurface, BackgroundViewLru, ChatActivitySummary, ChatSummary,
     MAX_CACHED_BACKGROUND_VIEWS, NavHistory, NavTarget, SIDEBAR_DEFAULT_WIDTH, SIDEBAR_MAX_WIDTH,
@@ -22,6 +15,13 @@ pub use self::slices::{
 pub use self::theme_locale::{
     detect_os_system_locale, parse_locale_tag, sync_ui_labels, text_rendering_mode_for_antialiasing,
 };
+
+mod chats;
+mod models;
+mod settings;
+mod slices;
+mod terminals;
+mod theme_locale;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
@@ -108,9 +108,11 @@ pub struct AppStore {
     window_active: bool,
     display_refresh_interval: Option<Duration>,
     notification_sink: Option<DesktopNotificationSink>,
+
     /// Monotonic counter incremented on every non-layout-drag store mutation so observers can
     /// skip expensive slice projections during 120Hz sidebar/drawer live drags in O(1).
     data_revision: u64,
+
     sidebar_width_revision: u64,
     drawer_height_revision: u64,
     pending_terminal_meta_writes: HashMap<TerminalId, (String, String, String)>,

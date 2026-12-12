@@ -2,20 +2,24 @@
 
 use std::rc::Rc;
 
-use gpui::{App, SharedString, WeakEntity, Window};
+use gpui::{App, Context, SharedString, WeakEntity, Window};
 use nmd_protocol::id::{BackgroundTaskId, SubagentId};
 
+use super::{ChatView, ChatViewEvent};
 use crate::image_cache::ImageOpenHandler;
 use crate::mermaid::MermaidLightboxRequest;
 
-use super::{ChatView, ChatViewEvent};
-
 type SharedStringHandler = Rc<dyn Fn(SharedString, &mut Window, &mut App)>;
+
 type TurnHandler = Rc<dyn Fn(u32, &mut Window, &mut App)>;
+
 type SubagentIdHandler = Rc<dyn Fn(SubagentId, &mut Window, &mut App)>;
+
 type BackgroundTaskIdHandler = Rc<dyn Fn(BackgroundTaskId, &mut Window, &mut App)>;
+
 type BackgroundTaskToggleHandler =
     Rc<dyn Fn(SharedString, SharedString, BackgroundTaskId, bool, &mut Window, &mut App)>;
+
 type MermaidOpenHandler = Rc<dyn Fn(MermaidLightboxRequest, &mut Window, &mut App)>;
 
 /// Reusable row callbacks constructed once in `ChatView::new` using `WeakEntity<ChatView>`,
@@ -48,11 +52,14 @@ pub(super) struct ChatRowCallbacks {
     pub(super) on_stop_background_task: BackgroundTaskIdHandler,
 }
 
+type ValueHandler<T> = Rc<dyn Fn(T, &mut Window, &mut App)>;
+
 fn cb_emit<T: 'static>(
     weak: &WeakEntity<ChatView>,
     make_event: fn(T) -> ChatViewEvent,
-) -> Rc<dyn Fn(T, &mut Window, &mut App)> {
+) -> ValueHandler<T> {
     let weak = weak.clone();
+
     Rc::new(move |value, _window, cx| {
         let _ = weak.update(cx, |_this, cx| cx.emit(make_event(value)));
     })
@@ -60,9 +67,10 @@ fn cb_emit<T: 'static>(
 
 fn cb_update<T: 'static>(
     weak: &WeakEntity<ChatView>,
-    f: impl Fn(&mut ChatView, T, &mut gpui::Context<ChatView>) + 'static,
-) -> Rc<dyn Fn(T, &mut Window, &mut App)> {
+    f: impl Fn(&mut ChatView, T, &mut Context<ChatView>) + 'static,
+) -> ValueHandler<T> {
     let weak = weak.clone();
+
     Rc::new(move |value, _window, cx| {
         let _ = weak.update(cx, |this, cx| f(this, value, cx));
     })
@@ -72,6 +80,7 @@ impl ChatRowCallbacks {
     pub(super) fn new(weak: WeakEntity<ChatView>) -> Self {
         let on_toggle_background_task_entry: BackgroundTaskToggleHandler = {
             let weak = weak.clone();
+
             Rc::new(
                 move |entry_key, row_key, task_id, needs_lazy_load, _window, cx| {
                     let _ = weak.update(cx, |this, cx| {
@@ -108,6 +117,7 @@ impl ChatRowCallbacks {
             on_fork_turn: cb_update(&weak, |this, turn, cx| {
                 let preview = this.turn_reply_preview(turn);
                 let is_latest_turn = this.is_latest_turn(turn);
+
                 cx.emit(ChatViewEvent::ForkTurn {
                     chat_id: this.chat_id.clone(),
                     turn,

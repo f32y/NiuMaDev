@@ -306,6 +306,7 @@ impl Element for TransformSurface {
         };
 
         let opacity = self.opacity.clamp(0.0, 1.0);
+
         let is_identity = (self.scale - 1.0).abs() <= 1e-4
             && f32::from(self.offset.x).abs() <= 1e-3
             && f32::from(self.offset.y).abs() <= 1e-3
@@ -313,6 +314,7 @@ impl Element for TransformSurface {
 
         if is_identity {
             child.paint(window, cx);
+
             return;
         }
 

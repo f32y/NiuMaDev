@@ -420,6 +420,7 @@ pub fn build_dsh_config_options(snapshot: &DshConfigSnapshot) -> Vec<ChatConfigO
         } else {
             current_mode.clone()
         };
+
         mode_choices.insert(0, ConfigSelectOption::new(current_mode.clone(), label));
     }
 

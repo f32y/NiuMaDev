@@ -9,6 +9,7 @@ use tempfile::TempDir;
 use tokio::time::sleep;
 
 use super::MainView;
+use crate::app_store::sync_ui_labels;
 use crate::runtime_bridge::RuntimeBridge;
 
 pub(super) fn init_test_app(cx: &mut TestAppContext) {
@@ -18,7 +19,7 @@ pub(super) fn init_test_app(cx: &mut TestAppContext) {
         gpui_tokio::init(cx);
         nmd_ui::init(cx, WindowAppearance::Light);
         nmd_i18n::UiLocale::init(cx, ResolvedLocale::En);
-        crate::app_store::sync_ui_labels(cx);
+        sync_ui_labels(cx);
     });
 }
 
@@ -34,7 +35,9 @@ pub(super) fn mount_main_view(
     cx: &mut TestAppContext,
 ) -> (Entity<MainView>, &mut VisualTestContext) {
     let (view, visual_cx) = mount_main_view_raw(bridge, cx);
+
     visual_cx.run_until_parked();
+
     (view, visual_cx)
 }
 
@@ -49,8 +52,11 @@ pub(super) fn boot_main_view(
 ) {
     let temp_dir = TempDir::new().expect("temp data dir");
     let bridge = RuntimeBridge::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
+
     init_test_app(cx);
+
     let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
+
     (temp_dir, bridge, view, visual_cx)
 }
 
@@ -58,6 +64,7 @@ pub(super) fn click_debug(visual_cx: &mut VisualTestContext, selector: &'static 
     let bounds = visual_cx
         .debug_bounds(selector)
         .unwrap_or_else(|| panic!("expected debug selector `{selector}` to be rendered"));
+
     visual_cx.simulate_click(bounds.center(), Modifiers::none());
     visual_cx.run_until_parked();
 }
@@ -66,6 +73,7 @@ pub(super) fn click_debug_no_park(visual_cx: &mut VisualTestContext, selector: &
     let bounds = visual_cx
         .debug_bounds(selector)
         .unwrap_or_else(|| panic!("expected debug selector `{selector}` to be rendered"));
+
     visual_cx.simulate_click(bounds.center(), Modifiers::none());
 }
 

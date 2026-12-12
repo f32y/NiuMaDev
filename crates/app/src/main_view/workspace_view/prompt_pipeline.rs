@@ -74,6 +74,7 @@ impl WorkspaceView {
 
         let Some(provider) = provider else {
             self.overlays.toast_err("No provider configured", None, cx);
+
             return;
         };
 
@@ -348,6 +349,7 @@ impl WorkspaceView {
 
         let Some(provider) = provider else {
             self.overlays.toast_err("No provider configured", None, cx);
+
             return;
         };
 
@@ -430,6 +432,7 @@ impl WorkspaceView {
                                 }
 
                                 let msg = tr!(cx, "auth_required.reconnected_toast");
+
                                 this.overlays.toast_ok(msg, None, cx);
                             }
                         }
@@ -466,6 +469,7 @@ impl WorkspaceView {
 
                             if !err.is_auth_required {
                                 let msg = tr!(cx, "auth_required.reconnect_failed");
+
                                 this.overlays.toast_err(
                                     msg,
                                     Some(SharedString::from(err.message)),

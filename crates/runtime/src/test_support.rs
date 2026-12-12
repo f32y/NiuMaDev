@@ -329,6 +329,7 @@ where
         Result<(SharedAgentClient, mpsc::UnboundedReceiver<ClientEvent>), RuntimeError>,
     > {
         let result = (self.0)(request);
+
         Box::pin(async move { result })
     }
 }
@@ -356,6 +357,7 @@ where
 {
     fn_client_factory(move |_request| {
         let (tx, rx) = mpsc::unbounded_channel();
+
         Ok((Arc::new(f(tx)) as SharedAgentClient, rx))
     })
 }

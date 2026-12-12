@@ -123,6 +123,7 @@ impl AppRuntime {
         Ok(merged)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn spawn_and_init_chat_client(
         &self,
         chat_id: &ChatId,
@@ -144,6 +145,7 @@ impl AppRuntime {
     > {
         let (env_overrides, unset_env) = self.resolve_provider_env(provider)?;
         let additional_dirs = self.resolve_workspace_additional_dirs(workspace_id, cwd)?;
+
         let merged_mcp = self
             .prepare_chat_mcp_servers(
                 provider,
@@ -174,9 +176,11 @@ impl AppRuntime {
             Ok(pair) => pair,
             Err(error) => {
                 self.revoke_mcp_chat(chat_id);
+
                 if record_resume_auth {
                     self.record_resume_auth_failure(chat_id, &error);
                 }
+
                 return Err(error);
             }
         };
@@ -186,6 +190,7 @@ impl AppRuntime {
             Err(error) => {
                 self.abort_client_setup(&client, chat_id, record_resume_auth.then_some(&error))
                     .await;
+
                 return Err(error);
             }
         };
@@ -201,6 +206,7 @@ impl AppRuntime {
     ) {
         client.close().await;
         self.revoke_mcp_chat(chat_id);
+
         if let Some(error) = resume_auth_error {
             self.record_resume_auth_failure(chat_id, error);
         }
@@ -245,6 +251,7 @@ impl AppRuntime {
         request: CreateChatRequest,
     ) -> Result<Arc<ActiveChat>, RuntimeError> {
         let chat_id = ChatId::from(Uuid::new_v4().to_string());
+
         let (client, events_rx, init_outcome, additional_dirs, merged_mcp) = self
             .spawn_and_init_chat_client(
                 &chat_id,
@@ -264,6 +271,7 @@ impl AppRuntime {
             Ok(started) => started,
             Err(error) => {
                 self.abort_client_setup(&client, &chat_id, None).await;
+
                 return Err(error);
             }
         };
@@ -305,8 +313,10 @@ impl AppRuntime {
         };
 
         let upsert_result = self.db.lock().upsert_chat(&record);
+
         if let Err(error) = upsert_result {
             self.abort_client_setup(&client, &chat_id, None).await;
+
             return Err(RuntimeError::Storage(error));
         }
 
@@ -425,6 +435,7 @@ impl AppRuntime {
                     Err(error) if error.code() == DomainErrorCode::AuthRequired => {
                         self.abort_client_setup(&client, &request.chat_id, Some(&error))
                             .await;
+
                         return Err(error);
                     }
                     Err(error) => {
@@ -446,6 +457,7 @@ impl AppRuntime {
                                     Some(&start_error),
                                 )
                                 .await;
+
                                 return Err(start_error);
                             }
                         }
@@ -460,6 +472,7 @@ impl AppRuntime {
                     Err(error) => {
                         self.abort_client_setup(&client, &request.chat_id, Some(&error))
                             .await;
+
                         return Err(error);
                     }
                 }
@@ -500,6 +513,7 @@ impl AppRuntime {
                 Err(error) if error.code() == DomainErrorCode::AuthRequired => {
                     self.abort_client_setup(&client, &request.chat_id, Some(&error))
                         .await;
+
                     return Err(error);
                 }
                 Err(error) => {
@@ -517,6 +531,7 @@ impl AppRuntime {
                         Err(start_error) => {
                             self.abort_client_setup(&client, &request.chat_id, Some(&start_error))
                                 .await;
+
                             return Err(start_error);
                         }
                     };

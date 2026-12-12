@@ -18,6 +18,7 @@ impl WorkspaceView {
                 cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
 
                 let msg = tr!(cx, "chat.copied");
+
                 self.overlays.toast_ok(msg, None, cx);
             }
             ChatViewEvent::QuoteSelection(text) => {
@@ -45,13 +46,16 @@ impl WorkspaceView {
                     });
 
                     let msg = tr!(cx, "chat.quoted_to_input");
+
                     overlays.toast_ok(msg, None, cx);
                 }
             }
             ChatViewEvent::AddFileReference(raw_path) => {
                 let Some(workspace) = self.last_slice.active_workspace.clone() else {
                     let msg = tr!(cx, "chat.reference_not_found");
+
                     self.overlays.toast_warn(msg, None, cx);
+
                     return;
                 };
 
@@ -64,8 +68,10 @@ impl WorkspaceView {
                     let Some(file_ref) = resolved else {
                         cx.update(|cx| {
                             let msg = tr!(cx, "chat.reference_not_found");
+
                             overlays.toast_warn(msg, None, cx);
                         });
+
                         return;
                     };
 
@@ -93,9 +99,11 @@ impl WorkspaceView {
                     cx.update(|cx| {
                         if added {
                             let title = tr!(cx, "chat.added_reference", path = rel_path.as_str());
+
                             overlays.toast_ok(title, None, cx);
                         } else {
                             let msg = tr!(cx, "chat.reference_exists");
+
                             overlays.toast_info(msg, None, cx);
                         }
                     });
@@ -441,6 +449,7 @@ impl WorkspaceView {
                         .cached_views
                         .get(chat_id)
                         .is_some_and(|entry| entry.pane.read(cx).is_subagents_docked());
+
                     let chat_width = self.last_slice.chat_width;
 
                     self.running_items_tray.update(cx, |tray, cx| {
@@ -472,8 +481,10 @@ impl WorkspaceView {
                 {
                     let (slots, subagents_docked) = {
                         let pane_ref = entry.pane.read(cx);
+
                         (pane_ref.slots().clone(), pane_ref.is_subagents_docked())
                     };
+
                     let chat_width = self.last_slice.chat_width;
 
                     self.running_items_tray.update(cx, |tray, cx| {
@@ -518,6 +529,7 @@ impl WorkspaceView {
                     }
                     Err(err) => {
                         let msg = tr!(cx, "terminal.create_failed");
+
                         self.overlays
                             .toast_err(msg, Some(err.to_string().into()), cx);
                     }
@@ -982,6 +994,7 @@ impl WorkspaceView {
                 cx.write_to_clipboard(ClipboardItem::new_string(command.clone()));
 
                 let msg = tr!(cx, "auth_required.command_copied");
+
                 self.overlays
                     .toast_ok(msg, Some(SharedString::from(command.clone())), cx);
             }
@@ -989,6 +1002,7 @@ impl WorkspaceView {
                 cx.write_to_clipboard(ClipboardItem::new_string(snippet.to_string()));
 
                 let msg = tr!(cx, "chat.copied");
+
                 self.overlays.toast_ok(msg, None, cx);
             }
             ComposerEvent::OpenImageLightbox(request) => {
@@ -1048,6 +1062,7 @@ impl WorkspaceView {
                     }
                     Err(err) => {
                         let msg = tr!(cx, "composer.reset_failed");
+
                         self.overlays
                             .toast_err(msg, Some(SharedString::from(err.to_string())), cx);
                     }
@@ -1073,6 +1088,7 @@ impl WorkspaceView {
                     }
                     Err(err) => {
                         let msg = tr!(cx, "composer.fork_failed");
+
                         self.overlays
                             .toast_err(msg, Some(SharedString::from(err.to_string())), cx);
                     }

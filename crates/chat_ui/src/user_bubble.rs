@@ -200,6 +200,7 @@ pub fn render_user_bubble(
 
                     if let Some(handler) = on_copy.as_ref().map(Rc::clone) {
                         let copy_text = copy_text.clone();
+
                         copy_item = copy_item.with_on_click(move |_event, window, cx| {
                             handler(copy_text.clone(), window, cx);
                         });

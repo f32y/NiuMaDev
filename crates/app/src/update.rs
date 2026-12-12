@@ -2,6 +2,7 @@
 //! JSON/zip updater on Windows/Linux), background check scheduling, and restart-when-idle state.
 
 use std::env;
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -24,7 +25,7 @@ use nmd_updater::{
     is_install_dir_writable, resolve_feed_base_url,
 };
 use tokio::sync::mpsc;
-use tokio::task::spawn_blocking;
+use tokio::task::{JoinError, spawn_blocking};
 use tracing::{info, warn};
 
 use crate::app_store::AppStore;
@@ -285,11 +286,15 @@ impl UpdaterController {
     fn begin_op(&mut self, status: AppUpdateStatus, dismiss_reset: bool) -> u64 {
         self.active_op_seq = self.active_op_seq.saturating_add(1);
         self.waiting_for_idle = false;
+
         self.clear_error();
+
         if dismiss_reset {
             self.dismissed_card_key = None;
         }
+
         self.state.status = status;
+
         self.active_op_seq
     }
 
@@ -310,6 +315,7 @@ impl UpdaterController {
         self.state.error_message = Some(message.into());
         self.error_kind = Some(UpdateErrorKind::Generic);
         self.show_error_in_card = show_in_card;
+
         if reset_dismissed {
             self.dismissed_card_key = None;
         }
@@ -325,16 +331,18 @@ impl UpdaterController {
     ) where
         T: Send + 'static,
         E: Send + 'static,
-        Fut: std::future::Future<Output = Result<T, E>> + Send + 'static,
-        MapJoin: FnOnce(tokio::task::JoinError) -> E + 'static,
+        Fut: Future<Output = Result<T, E>> + Send + 'static,
+        MapJoin: FnOnce(JoinError) -> E + 'static,
         OnDone: FnOnce(&mut Self, Result<T, E>, &mut Context<Self>) + 'static,
     {
         let tokio_task = Tokio::spawn(cx, fut);
+
         self._op_task = Some(cx.spawn(async move |this, cx| {
             let result = match tokio_task.await {
                 Ok(res) => res,
                 Err(err) => Err(map_join_err(err)),
             };
+
             let _ = this.update(cx, |controller, cx| {
                 if controller.active_op_seq == op_seq {
                     on_done(controller, result, cx);
@@ -364,7 +372,9 @@ impl UpdaterController {
         }
 
         let op_seq = self.begin_op(AppUpdateStatus::Checking, manual);
+
         self.state.progress = None;
+
         cx.notify();
 
         let feed_base_url = self.config.feed_base_url.clone();
@@ -388,6 +398,7 @@ impl UpdaterController {
                         controller.downloaded_archive = None;
                         controller.state.release = None;
                         controller.state.status = AppUpdateStatus::UpToDate;
+
                         controller.clear_error();
                     }
                     Ok(CheckOutcome::Available(update)) => {
@@ -408,6 +419,7 @@ impl UpdaterController {
 
                         controller.state.release = Some(update.release.clone());
                         controller.available_update = Some(update);
+
                         controller.clear_error();
 
                         if same_downloaded {
@@ -419,6 +431,7 @@ impl UpdaterController {
                     }
                     Err(err) => {
                         warn!(?err, manual, "update check failed");
+
                         controller.set_generic_error(err.to_string(), manual, false);
                     }
                 }
@@ -478,6 +491,7 @@ impl UpdaterController {
 
             while let Some(progress) = progress_rx.recv().await {
                 let now = Instant::now();
+
                 let should_notify = progress.percent >= 100.0
                     || (progress.percent - last_notified_percent).abs() >= 1.0
                     || now.duration_since(last_notified_at) >= Duration::from_millis(100);
@@ -495,6 +509,7 @@ impl UpdaterController {
                         if should_notify {
                             last_notified_at = now;
                             last_notified_percent = progress.percent;
+
                             cx.notify();
                         }
 
@@ -546,7 +561,9 @@ impl UpdaterController {
                         controller.downloaded_archive = Some(outcome.archive_path);
                         controller.state.status = AppUpdateStatus::Downloaded;
                         controller.state.progress = None;
+
                         controller.clear_error();
+
                         controller.dismissed_card_key = None;
                     }
                     Err(UpdaterError::Cancelled) => {
@@ -554,6 +571,7 @@ impl UpdaterController {
                     }
                     Err(err) => {
                         warn!(?err, "update download failed");
+
                         controller.set_generic_error(err.to_string(), true, true);
                     }
                 }
@@ -569,7 +587,9 @@ impl UpdaterController {
         } else {
             AppUpdateStatus::Idle
         };
+
         self.state.progress = None;
+
         self.clear_error();
     }
 
@@ -585,7 +605,9 @@ impl UpdaterController {
         self.active_op_seq = self.active_op_seq.saturating_add(1);
         self._op_task = None;
         self._progress_task = None;
+
         self.reset_cancelled_download_state();
+
         cx.notify();
     }
 
@@ -629,6 +651,7 @@ impl UpdaterController {
 
         let Some(archive_path) = self.downloaded_archive.clone() else {
             self.set_generic_error("Downloaded update file is missing.", true, false);
+
             cx.notify();
 
             return;
@@ -647,6 +670,7 @@ impl UpdaterController {
         }
 
         let op_seq = self.begin_op(AppUpdateStatus::Installing, true);
+
         cx.notify();
 
         let staging_dir = self.config.updates_dir.join("staging");
@@ -683,6 +707,7 @@ impl UpdaterController {
                         controller.set_not_writable_error(cx);
                     } else {
                         controller.set_generic_error(err.to_string(), true, true);
+
                         cx.notify();
                     }
                 }

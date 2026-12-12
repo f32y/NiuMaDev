@@ -1,9 +1,10 @@
 //! JSON render-payload projection shared by remote clients (`nmd_mobile`, `nmd_web_core`).
 //!
-//! Produces identical camelCase/snake_case wire payloads for windowed chat replicas,
+//! Produces identical camelCase/snake_case JSON payloads for windowed chat replicas,
 //! subagent transcripts, and unified line-level tool diffs.
 
 use std::borrow::Cow;
+use std::mem;
 
 use nmd_protocol::chat::{
     ChatPhase, ToolDiff, ViewSlots, fold_optional_freeform_fields,
@@ -45,7 +46,7 @@ pub struct ChatRenderPayload<'a> {
     pub rows: Vec<GroupedRowPayload>,
 }
 
-/// Wire representation of one grouped transcript row.
+/// Serialized representation of one grouped transcript row.
 #[derive(Serialize)]
 #[serde(
     tag = "kind",
@@ -110,7 +111,7 @@ pub enum GroupedRowPayload {
     },
 }
 
-/// Wire representation of a per-file diff summary inside a turn rollup.
+/// Serialized representation of a per-file diff summary inside a turn rollup.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FileDiffSummaryPayload {
@@ -140,7 +141,7 @@ pub struct DiffLinePayload {
     pub text: String,
 }
 
-/// Returns the active streaming turn number for a replica, if its chat phase is in-flight.
+/// Returns the active streaming turn number for a replica while its chat is in-flight.
 pub fn active_turn_for_replica(replica: &ChatViewReplica) -> Option<u32> {
     if matches!(
         replica.slots().phase,
@@ -165,7 +166,7 @@ pub fn normalize_view_slots<'a>(slots: &'a ViewSlots) -> Cow<'a, ViewSlots> {
 
     if let Some(questions) = normalized.pending_questions.as_mut() {
         for prompt in questions {
-            let existing = std::mem::take(&mut prompt.questions);
+            let existing = mem::take(&mut prompt.questions);
 
             prompt.questions = fold_optional_freeform_fields(existing);
         }
@@ -268,7 +269,7 @@ pub fn compute_diff_payload_json(diff_json: &str) -> Result<String, DiffPayloadE
     .map_err(DiffPayloadError::Serialize)
 }
 
-/// Converts a computed [`DiffLine`] into its wire [`DiffLinePayload`].
+/// Converts a computed [`DiffLine`] into its serialized [`DiffLinePayload`].
 pub fn to_diff_line_payload(line: DiffLine) -> DiffLinePayload {
     let kind = match line.kind {
         DiffLineKind::Context => "context",

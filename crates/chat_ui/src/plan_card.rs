@@ -29,8 +29,10 @@ pub const PLAN_STEP_LINE_HEIGHT_PX: f32 = 20.0;
 const PLAN_CHIP_RING_SIZE_PX: f32 = 12.0;
 const PLAN_BAR_HEADER_HEIGHT_PX: f32 = 40.0;
 const PLAN_BAR_MARGIN_BOTTOM_PX: f32 = 6.0;
+
 pub(crate) const PLAN_BAR_COLLAPSED_CHROME_HEIGHT_PX: f32 =
     PLAN_BAR_HEADER_HEIGHT_PX + 2.0 + PLAN_BAR_MARGIN_BOTTOM_PX;
+
 const PLAN_BAR_STEPS_MAX_HEIGHT_PX: f32 = 220.0;
 
 pub type PlanToggleFn = Rc<dyn Fn(&mut Window, &mut App)>;

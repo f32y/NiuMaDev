@@ -1137,10 +1137,12 @@ async fn background_poller_and_task_rebind_settle_antigravity_turn_to_ready() {
                 };
 
                 let _ = events_tx.send(ClientEvent::BackgroundTaskUpserted(make_task("tc-prov-1")));
+
                 let _ = events_tx.send(ClientEvent::BackgroundTaskRebound {
                     from_task_id: BackgroundTaskId::from("tc-prov-1"),
                     to_task_id: BackgroundTaskId::from("conv-poll/task-5"),
                 });
+
                 let _ = events_tx.send(ClientEvent::BackgroundTaskUpserted(make_task(
                     "conv-poll/task-5",
                 )));
@@ -2701,7 +2703,9 @@ async fn turn_status_persists_completed_plan_and_clears_slot_on_next_turn() {
 
             let turn_num = {
                 let mut count = self.prompts.lock();
+
                 *count += 1;
+
                 *count
             };
 
@@ -2902,7 +2906,9 @@ async fn completed_turn_promotes_trailing_in_progress_plan_step_in_slot_and_snap
 
             let turn_num = {
                 let mut count = self.prompts.lock();
+
                 *count += 1;
+
                 *count
             };
 
@@ -3186,6 +3192,7 @@ async fn sync_provider_updates_identity_and_model_switch_serializes_before_turn(
             _submission: PromptSubmission,
         ) -> BoxFuture<'_, Result<PromptOutcome, RuntimeError>> {
             let model_now = self.active_model.lock().clone();
+
             self.prompt_models_seen.lock().push(model_now);
 
             Box::pin(async {
@@ -3210,6 +3217,7 @@ async fn sync_provider_updates_identity_and_model_switch_serializes_before_turn(
                 if config_id == "model" {
                     entered.notify_one();
                     release.notified().await;
+
                     *active_model.lock() = value.clone();
                 }
 
@@ -3424,6 +3432,7 @@ async fn cancelling_subagent_history_load_releases_in_flight_slot_and_non_tokio_
             Box::pin(async move {
                 if call_idx == 0 {
                     entered.notify_one();
+
                     pending::<()>().await;
                 }
 

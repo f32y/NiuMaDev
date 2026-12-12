@@ -122,12 +122,15 @@ fn mount_chat_view<'a>(
     workspace_name: &str,
 ) -> (ChatId, Entity<ChatView>, &'a mut VisualTestContext) {
     init_chat_ui_test(cx);
+
     let chat_id = ChatId::from(chat_id_str);
     let cid = chat_id.clone();
     let ws = workspace_name.to_string();
+
     let (pane, visual_cx) = cx.add_window_view(move |_window, cx| {
         ChatView::new(cid, ws, ChatWidthPreference::Comfortable, cx)
     });
+
     (chat_id, pane, visual_cx)
 }
 
@@ -135,6 +138,7 @@ fn click_debug(visual_cx: &mut VisualTestContext, selector: &'static str) {
     let bounds = visual_cx
         .debug_bounds(selector)
         .unwrap_or_else(|| panic!("expected debug selector `{selector}` to be rendered"));
+
     visual_cx.simulate_click(bounds.center(), Modifiers::none());
     visual_cx.run_until_parked();
 }

@@ -1,9 +1,10 @@
+pub use nmd_terminal::{
+    HoveredLink, ViewportMode, bottom_slack, resolve_viewport_mode, used_live_rows,
+};
+
 use gpui::{
     Bounds, Font, FontFeatures, FontStyle, FontWeight, Pixels, Point, SharedString, TextRun,
     Window, hsla, point, px, size,
-};
-pub use nmd_terminal::{
-    HoveredLink, ViewportMode, bottom_slack, resolve_viewport_mode, used_live_rows,
 };
 use nmd_terminal::{PtySize, PublishedFrame, SelectionPoint};
 

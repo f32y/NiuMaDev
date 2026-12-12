@@ -152,10 +152,12 @@ pub(super) fn enum_segmented_control<T: Copy + PartialEq + 'static>(
         .iter()
         .position(|(value, _)| *value == current)
         .unwrap_or(0);
+
     let options: Vec<SegmentOption> = items
         .iter()
         .map(|(_, label)| SegmentOption::text(label.clone()))
         .collect();
+
     let values: Vec<T> = items.iter().map(|(value, _)| *value).collect();
 
     SegmentedControl::new(id, options, selected).on_select(move |&index, window, cx| {
@@ -176,6 +178,7 @@ pub(super) fn pref_toggle_row(
     setter: fn(&mut AppStore, bool, &mut Context<AppStore>),
 ) -> SettingRow {
     let store = store.clone();
+
     let toggle = ToggleSwitch::new(id, checked).on_toggle(move |&checked, _window, cx| {
         store.update(cx, |store, cx| setter(store, checked, cx));
     });
@@ -233,7 +236,9 @@ pub(super) fn patch_terminal_prefs(
     configure: impl FnOnce(&mut TerminalPreferencesPatch),
 ) {
     let mut patch = TerminalPreferencesPatch::default();
+
     configure(&mut patch);
+
     store.update(cx, |store, cx| store.patch_terminal_preferences(patch, cx));
 }
 
@@ -365,6 +370,7 @@ pub(super) fn wrap_selection_index(current: usize, count: usize, delta: isize) -
     }
 
     let clamped = current.min(count - 1) as isize;
+
     (clamped + delta).rem_euclid(count as isize) as usize
 }
 
@@ -381,9 +387,12 @@ pub(super) fn new_search_input_with_locale<V: 'static>(
     });
 
     let input_for_locale = search_input.clone();
+
     let locale_sub = cx.observe_global::<UiLocale>(move |_this, cx| {
         let placeholder = translate_in_app(cx, placeholder_key);
+
         input_for_locale.update(cx, |input, cx| input.set_placeholder(placeholder, cx));
+
         cx.notify();
     });
 
@@ -398,7 +407,9 @@ pub(super) fn reset_and_focus_search_input(
 ) {
     input.update(cx, |input, cx| {
         input.clear(window, cx);
+
         let handle = input.focus_handle(cx);
+
         window.focus(&handle, cx);
     });
 }

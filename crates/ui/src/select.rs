@@ -10,6 +10,7 @@ use crate::assets::IconName;
 use crate::icon::Icon;
 use crate::overlay_host::OVERLAY_PRIORITY_SELECT;
 use crate::overlay_transition::{OverlayMotion, overlay_surface_transition};
+use crate::popover_menu::popover_surface_div;
 use crate::styled_ext::Disableable;
 use crate::theme::ActiveTheme;
 
@@ -375,11 +376,13 @@ impl RenderOnce for Select {
             } else {
                 theme.fg_muted
             };
+
             let svg_color = if self.disabled {
                 theme.fg_muted
             } else {
                 theme.fg_primary
             };
+
             trigger_left = trigger_left.child(leading.render(
                 px(13.0),
                 px(14.0),
@@ -441,7 +444,7 @@ impl RenderOnce for Select {
 
             let row_hover_bg = theme.bg_control;
 
-            let mut menu = crate::popover_menu::popover_surface_div(theme)
+            let mut menu = popover_surface_div(theme)
                 .flex()
                 .flex_col()
                 .gap(px(2.0))
@@ -505,6 +508,7 @@ impl RenderOnce for Select {
                     } else {
                         theme.fg_muted
                     };
+
                     content = content.child(leading.render(
                         px(14.0),
                         px(15.0),

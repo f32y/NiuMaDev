@@ -1797,7 +1797,7 @@ fn auto_hide_scrollbar_fades_on_scroll_and_hover_with_timeout(cx: &mut TestAppCo
 
     visual_cx.run_until_parked();
 
-    // Even mid-fade, pacing uses a single deduplicated timer rather than busy-waiting on_next_frame.
+    // Even mid-fade, pacing uses a single deduplicated timer instead of busy-waiting on_next_frame.
     assert_eq!(
         visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
         0

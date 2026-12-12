@@ -1270,14 +1270,18 @@ private extension ToolCallPayload {
         let meaningfulTitle = Self.meaningfulTitle(title: title)
         let inputSummary = Self.extractInputSummary(inputText)
         let firstLoc = locations.first
+
         let locName: String? = firstLoc.map {
             let base = Self.shortDisplayPath($0.path)
+
             return locations.count > 1 ? "\(base) (+\(locations.count - 1))" : base
         }
+
         let lineHint = locations.count == 1 ? firstLoc?.line.map { "#L\($0)" } : nil
 
         if let diffs, let firstDiff = diffs.first {
             let change = firstDiff.changeKind?.lowercased()
+
             let verb: String = switch change {
             case "added": tr("Created")
             case "deleted": tr("Deleted")
@@ -1298,13 +1302,14 @@ private extension ToolCallPayload {
                     stripPrefixes: ["Read ", "Reading ", "View ", "Viewing ", "Open ", "Analyze ", "Analyzed "]
                 )
             }
-            let target = locName ?? cleanedTitle ?? inputSummary ?? tr("tool.fallback.file")
-            return ToolDisplayPresentation(verb: tr("Analyzed"), target: target, lineHint: lineHint)
 
+            let target = locName ?? cleanedTitle ?? inputSummary ?? tr("tool.fallback.file")
+
+            return ToolDisplayPresentation(verb: tr("Analyzed"), target: target, lineHint: lineHint)
         case .execute:
             let target = meaningfulTitle ?? inputSummary ?? tr("command")
-            return ToolDisplayPresentation(verb: tr("Ran"), target: target, lineHint: nil)
 
+            return ToolDisplayPresentation(verb: tr("Ran"), target: target, lineHint: nil)
         case .edit:
             let cleanedTitle = meaningfulTitle.map {
                 Self.cleanPathTarget(
@@ -1312,36 +1317,41 @@ private extension ToolCallPayload {
                     stripPrefixes: ["Edit ", "Edited ", "Editing ", "Write ", "Writing ", "Update ", "Modify "]
                 )
             }
-            let target = locName ?? cleanedTitle ?? inputSummary ?? tr("tool.fallback.file")
-            return ToolDisplayPresentation(verb: tr("Edited"), target: target, lineHint: lineHint)
 
+            let target = locName ?? cleanedTitle ?? inputSummary ?? tr("tool.fallback.file")
+
+            return ToolDisplayPresentation(verb: tr("Edited"), target: target, lineHint: lineHint)
         case .delete:
             let cleanedTitle = meaningfulTitle.map {
                 Self.cleanPathTarget($0, stripPrefixes: ["Delete ", "Deleted ", "Remove ", "Removed "])
             }
-            let target = locName ?? cleanedTitle ?? inputSummary ?? tr("tool.fallback.file")
-            return ToolDisplayPresentation(verb: tr("Deleted"), target: target, lineHint: nil)
 
+            let target = locName ?? cleanedTitle ?? inputSummary ?? tr("tool.fallback.file")
+
+            return ToolDisplayPresentation(verb: tr("Deleted"), target: target, lineHint: nil)
         case .move:
             let cleanedTitle = meaningfulTitle.map {
                 Self.cleanPathTarget($0, stripPrefixes: ["Move ", "Moved ", "Rename ", "Renamed "])
             }
-            let target = locName ?? cleanedTitle ?? inputSummary ?? tr("tool.fallback.file")
-            return ToolDisplayPresentation(verb: tr("Moved"), target: target, lineHint: nil)
 
+            let target = locName ?? cleanedTitle ?? inputSummary ?? tr("tool.fallback.file")
+
+            return ToolDisplayPresentation(verb: tr("Moved"), target: target, lineHint: nil)
         case .search:
             let target = meaningfulTitle ?? inputSummary ?? locName ?? tr("workspace")
-            return ToolDisplayPresentation(verb: tr("Searched"), target: target, lineHint: nil)
 
+            return ToolDisplayPresentation(verb: tr("Searched"), target: target, lineHint: nil)
         case .fetch:
             let target = meaningfulTitle ?? inputSummary ?? tr("resource")
-            return ToolDisplayPresentation(verb: tr("Fetched"), target: target, lineHint: nil)
 
+            return ToolDisplayPresentation(verb: tr("Fetched"), target: target, lineHint: nil)
         case .other:
             let fallbackName = name
                 .trimmingCharacters(in: .whitespacesAndNewlines)
                 .replacingOccurrences(of: "_", with: " ")
+
             let target = meaningfulTitle ?? inputSummary ?? locName ?? (fallbackName.isEmpty ? tr("tool") : fallbackName)
+
             return ToolDisplayPresentation(verb: tr("Called"), target: target, lineHint: lineHint)
         }
     }
@@ -1386,6 +1396,7 @@ private extension ToolCallPayload {
 
                 if !remainder.isEmpty {
                     cleaned = remainder
+
                     break
                 }
             }
@@ -1428,6 +1439,7 @@ private extension ToolCallPayload {
 
                     if !compact.isEmpty {
                         let display = pathKeys.contains(key) ? shortDisplayPath(compact) : compact
+
                         return truncate(display, maxChars: 100)
                     }
                 }
@@ -1451,6 +1463,7 @@ private extension ToolCallPayload {
 
     private static func shortDisplayPath(_ path: String) -> String {
         let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+
         let components = trimmed
             .replacingOccurrences(of: "\\", with: "/")
             .split(separator: "/")

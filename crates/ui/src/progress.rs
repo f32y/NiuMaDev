@@ -118,8 +118,10 @@ impl ProgressRing {
 impl RenderOnce for ProgressRing {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let fill_color = self.color.unwrap_or_else(|| {
-            if let Some((warn, danger)) = self.threshold_tones {
+
+        let fill_color = self
+            .color
+            .unwrap_or(if let Some((warn, danger)) = self.threshold_tones {
                 if self.ratio >= danger {
                     theme.danger
                 } else if self.ratio >= warn {
@@ -129,8 +131,8 @@ impl RenderOnce for ProgressRing {
                 }
             } else {
                 theme.fg_muted
-            }
-        });
+            });
+
         let track_color = self.track_color.unwrap_or_else(|| fill_color.opacity(0.25));
         let ratio = self.ratio;
         let stroke_width = self.stroke_width;

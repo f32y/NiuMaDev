@@ -469,8 +469,11 @@ fn compute_dangling_delimiter_suffix(tail: &str) -> String {
         if bytes[idx..].starts_with(b"**") {
             let next_byte = bytes.get(idx + 2).copied();
             let prev_byte = idx.checked_sub(1).and_then(|p| bytes.get(p).copied());
+
             toggle_dangling_delim(&mut open_delims, "**", prev_byte, next_byte);
+
             idx += 2;
+
             continue;
         }
 
@@ -483,18 +486,23 @@ fn compute_dangling_delimiter_suffix(tail: &str) -> String {
             if !is_bullet {
                 let next_byte = bytes.get(idx + 1).copied();
                 let prev_byte = idx.checked_sub(1).and_then(|p| bytes.get(p).copied());
+
                 toggle_dangling_delim(&mut open_delims, "*", prev_byte, next_byte);
             }
 
             idx += 1;
+
             continue;
         }
 
         if bytes[idx..].starts_with(b"~~") {
             let next_byte = bytes.get(idx + 2).copied();
             let prev_byte = idx.checked_sub(1).and_then(|p| bytes.get(p).copied());
+
             toggle_dangling_delim(&mut open_delims, "~~", prev_byte, next_byte);
+
             idx += 2;
+
             continue;
         }
 
@@ -572,9 +580,11 @@ pub(super) fn build_collapsed_code_preview(code: &str, line_count: usize) -> Opt
 
     if !code.contains('\r') {
         let mut lines_seen = 0usize;
+
         for (idx, byte) in code.bytes().enumerate() {
             if byte == b'\n' {
                 lines_seen += 1;
+
                 if lines_seen == INITIAL_VISIBLE_CODE_LINES {
                     return Some(SharedString::from(code[..idx].to_string()));
                 }
@@ -602,14 +612,17 @@ pub(crate) fn build_streaming_code_tail_preview(
     }
 
     let trimmed = code.strip_suffix('\n').unwrap_or(code);
+
     let mut newlines_seen = 0usize;
     let mut start_idx = 0usize;
 
     for (idx, &byte) in trimmed.as_bytes().iter().enumerate().rev() {
         if byte == b'\n' {
             newlines_seen += 1;
+
             if newlines_seen == INITIAL_VISIBLE_CODE_LINES {
                 start_idx = idx + 1;
+
                 break;
             }
         }
@@ -906,6 +919,7 @@ fn trim_autolink_trailing(text: &str, start: usize, mut end: usize) -> usize {
 
 fn has_unmatched_closing(bytes: &[u8], open: u8, close: u8) -> bool {
     let mut balance = 0isize;
+
     for &b in bytes {
         if b == open {
             balance += 1;
@@ -913,6 +927,7 @@ fn has_unmatched_closing(bytes: &[u8], open: u8, close: u8) -> bool {
             balance -= 1;
         }
     }
+
     balance < 0
 }
 
@@ -1202,6 +1217,7 @@ fn parse_complete_gfm(source: &str) -> Vec<MarkdownBlock> {
                         let line_count = count_code_lines(&code);
                         let collapsed_preview = build_collapsed_code_preview(&code, line_count);
                         let content_digest = ContentDigest::of_str(&code);
+
                         let collapsed_digest =
                             collapsed_preview.as_deref().map(ContentDigest::of_str);
 
@@ -1622,6 +1638,7 @@ fn compute_table_column_min_widths(
         }
 
         let width = (max_units.clamp(6.0, 28.0) * 8.2 + 24.0).clamp(88.0, 250.0);
+
         *slot = width.to_bits();
     }
 

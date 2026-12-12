@@ -1,3 +1,4 @@
+use std::mem;
 use std::sync::Arc;
 
 use parking_lot::Mutex;
@@ -112,7 +113,8 @@ impl FrameStore {
 
     pub fn publish(&self, frame: Arc<PublishedFrame>) {
         // Drop the previous frame outside the mutex so heap deallocation never blocks readers.
-        let previous = std::mem::replace(&mut *self.current.lock(), frame);
+        let previous = mem::replace(&mut *self.current.lock(), frame);
+
         drop(previous);
     }
 }

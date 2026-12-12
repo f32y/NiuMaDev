@@ -390,6 +390,7 @@ impl ProvidersSettingsPanel {
 
         if let Some(list) = self.env_list_mut(target) {
             list.rows.push(row);
+
             if preset_name.is_some() {
                 list.dirty = true;
             }
@@ -419,11 +420,13 @@ impl ProvidersSettingsPanel {
         let Some(selected_index) = self.env_list(target).map(|l| l.selected_preset_index) else {
             return;
         };
+
         let presets = match target {
             EnvEditorTarget::Provider => {
                 let Some(draft) = &self.provider_draft else {
                     return;
                 };
+
                 quick_add_env_presets(Some(draft.base.kind()))
             }
             EnvEditorTarget::Global => quick_add_env_presets(None),

@@ -15,7 +15,7 @@ use nmd_storage::records::StoredWebTransportCert;
 use nmd_storage::secret_cipher::SecretCipher;
 use sha2::{Digest, Sha256};
 use tokio::sync::{mpsc, watch};
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, yield_now};
 use tokio::time::timeout;
 use tracing::debug;
 use wtransport::endpoint::endpoint_side;
@@ -370,7 +370,7 @@ impl LanWebTransportServer {
             drop(endpoint);
         }
 
-        tokio::task::yield_now().await;
+        yield_now().await;
     }
 }
 

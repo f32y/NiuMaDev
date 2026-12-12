@@ -115,6 +115,7 @@ define_svg_enum!(
 
 /// Embedded geometric SVG primitives used by GPU-animated indicators (`TimedTransformation`).
 pub(crate) const PRIMITIVE_DOT_CIRCLE_SVG: &str = "primitives/dot-circle.svg";
+
 pub(crate) const PRIMITIVE_TERMINAL_CHEVRON_SVG: &str = "primitives/terminal-chevron.svg";
 pub(crate) const PRIMITIVE_TERMINAL_CARET_SVG: &str = "primitives/terminal-caret.svg";
 

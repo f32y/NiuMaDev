@@ -1,5 +1,6 @@
 //! Snapshot/patch ingestion, streaming frame pacing, optimistic turns, minimap sync, and caches.
 
+use std::mem;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -14,14 +15,13 @@ use nmd_protocol::state::{ChatWidthPreference, FrameRateLimit};
 use nmd_ui::ActiveTheme;
 use rustc_hash::FxHashSet;
 
-use crate::grouper::{GrouperUpdate, PendingStatusInput, PreparedRow};
-use crate::minimap::{derive_loaded_minimap_turns, merge_outline_with_loaded_turns};
-use crate::stream_fade::StreamFadeItemState;
-
 use super::{
     ChatView, ChatViewEvent, MessageActionTarget, PatchApplySummary, latest_message_action_index,
     now_ms,
 };
+use crate::grouper::{GrouperUpdate, PendingStatusInput, PreparedRow};
+use crate::minimap::{derive_loaded_minimap_turns, merge_outline_with_loaded_turns};
+use crate::stream_fade::StreamFadeItemState;
 
 impl ChatView {
     pub(super) fn clear_pinned_jump(&mut self) {
@@ -168,10 +168,13 @@ impl ChatView {
         let rows = self.grouper.rows();
 
         self.rows_generation = self.rows_generation.wrapping_add(1);
+
         self.cached_row_index_by_key.clear();
         self.cached_row_index_by_key.reserve(rows.len());
         self.cached_turns_with_footer.clear();
+
         self.cached_inline_plan_row_index = None;
+
         self.cached_active_subagent_row_indices.clear();
 
         for (idx, row) in rows.iter().enumerate() {
@@ -558,7 +561,7 @@ impl ChatView {
     pub(super) fn reconcile_rows(&mut self) -> GrouperUpdate {
         self.reconcile_count.set(self.reconcile_count.get() + 1);
 
-        let fast_tail_only = std::mem::take(&mut self.tail_assistant_delta_only);
+        let fast_tail_only = mem::take(&mut self.tail_assistant_delta_only);
 
         if fast_tail_only
             && let Some(TranscriptItem::AssistantMessage(msg)) = self.items.last()
@@ -610,10 +613,13 @@ impl ChatView {
         self.cursor = snapshot.cursor;
         self.items = snapshot.items;
         self.slots = snapshot.slots;
+
         self.rebuild_attention_subagents();
+
         self.optimistic_previous_phase = None;
         self.hovered_message_row = None;
         self.loading_older_history = false;
+
         self.loading_bg_task_outputs.clear();
 
         if !self.bg_task_outputs.is_empty() {
@@ -631,6 +637,7 @@ impl ChatView {
         }
 
         self.clear_deferred_stream_flush(true);
+
         self.last_stream_reconcile_at = None;
 
         self.stream_fade_items.clear();
@@ -738,8 +745,10 @@ impl ChatView {
         let mut metrics_changed = false;
         let mut minimap_turns_dirty = false;
         let mut batch_activity_at_ms: Option<u64> = None;
+
         let mut batch_tail_assistant_only =
             !self.deferred_rows_dirty || self.tail_assistant_delta_only;
+
         let mut touched_tail_assistant = false;
 
         let fade_now = cx.background_executor().now();
@@ -773,6 +782,7 @@ impl ChatView {
                         let mut appended_stream = false;
 
                         let last_idx = self.items.len().checked_sub(1);
+
                         if let Some((idx, item)) = self
                             .items
                             .iter_mut()
@@ -821,6 +831,7 @@ impl ChatView {
                     }
                     ViewOp::SetStreaming { item_id, streaming } => {
                         batch_tail_assistant_only = false;
+
                         let mut changed_stream_state = false;
 
                         if let Some(item) = self
@@ -866,6 +877,7 @@ impl ChatView {
                         items,
                     } => {
                         batch_tail_assistant_only = false;
+
                         if *from_index >= self.cursor.start_index {
                             let local_start =
                                 (*from_index - self.cursor.start_index).min(self.items.len());
@@ -1041,6 +1053,7 @@ impl ChatView {
 
         if needs_row_reconcile {
             self.deferred_rows_dirty = true;
+
             self.tail_assistant_delta_only = batch_tail_assistant_only
                 && touched_tail_assistant
                 && !summary.phase_changed
@@ -1291,7 +1304,9 @@ impl ChatView {
             ViewSlotPatch::PendingPermissions(perms) => {
                 if self.slots.pending_permissions != *perms {
                     self.slots.pending_permissions = perms.clone();
+
                     self.rebuild_attention_subagents();
+
                     summary.items_changed = true;
                     summary.composer_slots_changed = true;
                 }
@@ -1301,7 +1316,9 @@ impl ChatView {
 
                 if self.slots.pending_questions != next {
                     self.slots.pending_questions = next;
+
                     self.rebuild_attention_subagents();
+
                     summary.items_changed = true;
                     summary.composer_slots_changed = true;
                 }
@@ -1311,7 +1328,9 @@ impl ChatView {
 
                 if self.slots.pending_url_elicitations != next {
                     self.slots.pending_url_elicitations = next;
+
                     self.rebuild_attention_subagents();
+
                     summary.items_changed = true;
                     summary.composer_slots_changed = true;
                 }
@@ -1336,6 +1355,7 @@ impl ChatView {
             }
             ViewSlotPatch::SupportsImages(supported) => {
                 let next = Some(*supported);
+
                 if self.slots.supports_images != next {
                     self.slots.supports_images = next;
                     summary.composer_slots_changed = true;
@@ -1357,6 +1377,7 @@ impl ChatView {
             }
             ViewSlotPatch::SteeringMode(mode) => {
                 let next = Some(*mode);
+
                 if self.slots.steering_mode != next {
                     self.slots.steering_mode = next;
                     summary.composer_slots_changed = true;
@@ -1373,6 +1394,7 @@ impl ChatView {
             }
             ViewSlotPatch::Subagents(subagents) => {
                 let next = Some(subagents.clone());
+
                 if self.slots.subagents != next {
                     self.slots.subagents = next;
                     summary.composer_slots_changed = true;
@@ -1380,6 +1402,7 @@ impl ChatView {
             }
             ViewSlotPatch::BackgroundTasks(tasks) => {
                 let next = Some(tasks.clone());
+
                 if self.slots.background_tasks != next {
                     self.slots.background_tasks = next;
                     summary.composer_slots_changed = true;

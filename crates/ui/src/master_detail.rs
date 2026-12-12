@@ -8,6 +8,7 @@ use crate::scroll_area::ScrollArea;
 use crate::theme::ActiveTheme;
 
 type DetailMouseDownHandler = Box<dyn Fn(&MouseDownEvent, &mut Window, &mut App) + 'static>;
+
 type DebugSelectorFn = Box<dyn Fn() -> String + 'static>;
 
 /// Reusable two-column master-detail workspace layout: optional top toolbar,
@@ -155,7 +156,7 @@ impl RenderOnce for MasterDetailLayout {
             ScrollArea::new(self.rail_scroll_id, self.rail_scroll).child(self.rail_content);
 
         if let Some(selector) = self.rail_debug_selector {
-            rail_scroll_area = rail_scroll_area.debug_selector(move || selector());
+            rail_scroll_area = rail_scroll_area.debug_selector(selector);
         }
 
         let rail = div()
@@ -215,7 +216,7 @@ impl RenderOnce for MasterDetailLayout {
         let mut root = div().id(self.id).flex().flex_col().min_w_0().min_h_0();
 
         if let Some(selector) = self.debug_selector {
-            root = root.debug_selector(move || selector());
+            root = root.debug_selector(selector);
         }
 
         if self.bordered_card {

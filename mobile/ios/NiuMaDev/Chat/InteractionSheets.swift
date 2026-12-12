@@ -507,11 +507,14 @@ struct QuestionSheet: View {
                 }
             case "multi_select":
                 var chosen = field.options.map(\.id).filter { multiValues[field.id]?.contains($0) == true }
+
                 let otherOn = multiOtherEnabled[field.id] == true
                     || !(otherTextValues[field.id] ?? "").isEmpty
+
                 let other = otherOn
                     ? (otherTextValues[field.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                     : ""
+
                 var separateOtherWritten = false
 
                 if !other.isEmpty {

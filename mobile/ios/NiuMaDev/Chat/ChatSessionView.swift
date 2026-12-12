@@ -332,6 +332,7 @@ struct ChatSessionView: View {
 
     private var dockedPlanBar: some View {
         let completed = slots.plan.filter { $0.status == "completed" }.count
+
         let activeStep = slots.plan.first { $0.status == "in_progress" }
             ?? slots.plan.first { $0.status != "completed" }
 
@@ -538,6 +539,7 @@ struct ChatSessionView: View {
                         .onAppear {
                             isNearBottom = true
                             hasUserScrolledUp = false
+
                             scrollToBottom(proxy: proxy, animated: false)
                         }
                         .onChange(of: session.state.revision) { _, _ in
@@ -566,6 +568,7 @@ struct ChatSessionView: View {
                         if !isNearBottom {
                             ScrollToBottomButton {
                                 isNearBottom = true
+
                                 scrollToBottom(proxy: proxy, animated: true)
                             }
                             .padding(.bottom, 12)

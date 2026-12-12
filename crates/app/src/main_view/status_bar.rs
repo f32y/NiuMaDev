@@ -48,6 +48,7 @@ impl StatusBar {
     pub fn new(store: Entity<AppStore>, window_visible: bool, cx: &mut Context<Self>) -> Self {
         let (prefs, last_data_revision) = {
             let s = store.read(cx);
+
             (s.status_bar_prefs_slice(), s.data_revision())
         };
 
@@ -60,6 +61,7 @@ impl StatusBar {
             }
 
             this.last_data_revision = data_rev;
+
             let next = s.status_bar_prefs_slice();
 
             if this.prefs != next {

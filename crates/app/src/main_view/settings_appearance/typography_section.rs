@@ -50,6 +50,7 @@ impl FontSlot {
 
     fn read_pref(self, store: &AppStore) -> Option<String> {
         let prefs = store.preferences();
+
         match self {
             Self::Ui => prefs.ui_font_family.clone(),
             Self::Mono => prefs.mono_font_family.clone(),
@@ -120,6 +121,7 @@ impl FontSizeSlot {
 
     fn read_pref(self, store: &AppStore) -> f32 {
         let prefs = store.preferences();
+
         match self {
             Self::Chat => prefs.font_size,
             Self::Transcript => prefs.transcript_font_size,
@@ -160,6 +162,7 @@ impl TypographySection {
     ) -> Self {
         let (initial_fonts, initial_sizes, default_ui_label, default_mono_label) = {
             let store_ref = store.read(cx);
+
             (
                 FontSlot::ALL.map(|slot| slot.read_pref(store_ref)),
                 FontSizeSlot::ALL.map(|slot| slot.read_pref(store_ref)),
@@ -171,6 +174,7 @@ impl TypographySection {
         let font_sizes: [FontSizeSlotState; 2] = FontSizeSlot::ALL.map(|slot| {
             let initial = initial_sizes[slot.index()];
             let (_, _, _, default) = slot.bounds();
+
             let input = cx.new(|cx| {
                 TextInputView::new(cx)
                     .rounded_rect()
@@ -179,6 +183,7 @@ impl TypographySection {
                     .placeholder(format_font_size(slot, default))
                     .value(format_font_size(slot, initial))
             });
+
             FontSizeSlotState {
                 input,
                 blur_sub: None,
@@ -190,12 +195,14 @@ impl TypographySection {
             let initial = initial_fonts[slot.index()].clone().map(SharedString::from);
             let ui_label = default_ui_label.clone();
             let mono_label = default_mono_label.clone();
+
             let select = cx.new(|cx| {
                 let base = FontSelect::new(slot.select_id(), initial, cx)
                     .align(SelectAlign::Right)
                     .min_width(px(176.0))
                     .menu_width(px(284.0))
                     .priority(APPEARANCE_SELECT_PRIORITY);
+
                 match slot {
                     FontSlot::Ui => base
                         .preset(FontSelectPreset::Ui)
@@ -206,6 +213,7 @@ impl TypographySection {
                     FontSlot::Chat => base,
                 }
             });
+
             FontSlotState {
                 select,
                 preview_override: None,
@@ -216,6 +224,7 @@ impl TypographySection {
             if !this.overlays.read(cx).is_settings_open() {
                 return;
             }
+
             this.sync_from_store(&store, cx);
         });
 
@@ -228,6 +237,7 @@ impl TypographySection {
                     TextInputEvent::Changed(value) => {
                         if let Some(size) = parse_live_font_size_input(slot, value) {
                             this.font_sizes[slot.index()].last_synced = size;
+
                             this.store
                                 .update(cx, |store, cx| slot.write_pref(store, size, cx));
                         }
@@ -235,7 +245,9 @@ impl TypographySection {
                     TextInputEvent::Submit(_) => this.commit_font_size_input(slot, cx),
                     TextInputEvent::Escape => {
                         this.revert_font_size_input(slot, cx);
+
                         this.pending_restore_focus = true;
+
                         cx.notify();
                     }
                 },
@@ -248,14 +260,17 @@ impl TypographySection {
                 move |this, _picker, event: &FontSelectEvent, cx| match event {
                     FontSelectEvent::Select(family) => {
                         this.fonts[slot.index()].preview_override = None;
+
                         this.store.update(cx, |store, cx| {
                             slot.write_pref(store, family.as_deref(), cx)
                         });
                     }
                     FontSelectEvent::PreviewChanged(preview) => {
                         let slot_state = &mut this.fonts[slot.index()];
+
                         if slot_state.preview_override != *preview {
                             slot_state.preview_override = preview.clone();
+
                             cx.notify();
                         }
                     }
@@ -268,6 +283,7 @@ impl TypographySection {
                                         .update(cx, |picker, cx| picker.close(cx));
                                 }
                             }
+
                             cx.emit(TypographySectionEvent::FontSelectOpened);
                             cx.notify();
                         }
@@ -293,6 +309,7 @@ impl TypographySection {
     pub(super) fn sync_from_store(&mut self, store: &Entity<AppStore>, cx: &mut Context<Self>) {
         let (target_fonts, target_sizes) = {
             let store_ref = store.read(cx);
+
             (
                 FontSlot::ALL.map(|slot| slot.read_pref(store_ref).map(SharedString::from)),
                 FontSizeSlot::ALL.map(|slot| slot.read_pref(store_ref)),
@@ -302,9 +319,12 @@ impl TypographySection {
         for slot in FontSizeSlot::ALL {
             let size = target_sizes[slot.index()];
             let state = &mut self.font_sizes[slot.index()];
+
             if (state.last_synced - size).abs() >= f32::EPSILON {
                 state.last_synced = size;
+
                 let expected = format_font_size(slot, size);
+
                 if state.input.read(cx).text().trim() != expected {
                     state
                         .input
@@ -347,9 +367,11 @@ impl TypographySection {
         }
 
         let mut had_preview = false;
+
         for font in &mut self.fonts {
             font.select
                 .update(cx, |picker, cx| picker.close_immediately(cx));
+
             had_preview |= font.preview_override.take().is_some();
         }
 
@@ -366,11 +388,15 @@ impl TypographySection {
         for font in &mut self.fonts {
             if font.select.read(cx).is_open() {
                 font.select.update(cx, |picker, cx| picker.close(cx));
+
                 font.preview_override = None;
+
                 cx.notify();
+
                 return true;
             }
         }
+
         false
     }
 
@@ -378,11 +404,13 @@ impl TypographySection {
         let state = &mut self.font_sizes[slot.index()];
         let raw = state.input.read(cx).text().to_string();
         let current = slot.read_pref(self.store.read(cx));
+
         let target = parse_raw_font_size(&raw)
             .map(|value| slot.clamp(value))
             .unwrap_or(current);
 
         state.last_synced = target;
+
         let normalized = format_font_size(slot, target);
 
         if state.input.read(cx).text() != normalized {
@@ -400,7 +428,9 @@ impl TypographySection {
     fn revert_font_size_input(&mut self, slot: FontSizeSlot, cx: &mut Context<Self>) {
         let current = slot.read_pref(self.store.read(cx));
         let state = &mut self.font_sizes[slot.index()];
+
         state.last_synced = current;
+
         let text = format_font_size(slot, current);
 
         if state.input.read(cx).text() != text {
@@ -412,11 +442,15 @@ impl TypographySection {
 
     fn set_font_size_value(&mut self, slot: FontSizeSlot, target: f32, cx: &mut Context<Self>) {
         let state = &mut self.font_sizes[slot.index()];
+
         state.last_synced = target;
+
         let normalized = format_font_size(slot, target);
+
         state
             .input
             .update(cx, |input, cx| input.set_value(&normalized, cx));
+
         self.store
             .update(cx, |store, cx| slot.write_pref(store, target, cx));
     }
@@ -425,6 +459,7 @@ impl TypographySection {
         let current = slot.read_pref(self.store.read(cx));
         let (_, _, step, _) = slot.bounds();
         let next = slot.clamp(f64::from(current) + f64::from(steps) * f64::from(step));
+
         self.set_font_size_value(slot, next, cx);
     }
 
@@ -485,6 +520,7 @@ impl TypographySection {
         let default_mono_font = self.store.read(cx).default_mono_font_family().clone();
 
         let font_size_ctrl = self.render_font_size_stepper(FontSizeSlot::Chat, font_size, cx);
+
         let transcript_font_size_ctrl =
             self.render_font_size_stepper(FontSizeSlot::Transcript, transcript_font_size, cx);
 
@@ -726,6 +762,7 @@ impl Render for TypographySection {
                     .input
                     .read(cx)
                     .focus_handle(cx);
+
                 self.font_sizes[slot.index()].blur_sub =
                     Some(cx.on_blur(&input_focus, window, move |this, _window, cx| {
                         this.commit_font_size_input(slot, cx);
@@ -735,6 +772,7 @@ impl Render for TypographySection {
 
         if self.pending_restore_focus {
             self.pending_restore_focus = false;
+
             window.focus(&self.focus_handle, cx);
         }
 

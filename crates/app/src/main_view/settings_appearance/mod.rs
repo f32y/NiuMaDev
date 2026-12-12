@@ -34,7 +34,7 @@ use super::settings_helpers::{OverlayToastExt, enum_segmented_control};
 use super::settings_terminal_appearance::TerminalAppearanceSection;
 use crate::app_store::AppStore;
 
-pub(self) const APPEARANCE_SELECT_PRIORITY: usize = OVERLAY_PRIORITY_DIALOG + 5;
+const APPEARANCE_SELECT_PRIORITY: usize = OVERLAY_PRIORITY_DIALOG + 5;
 
 const ACCENT_PRESETS: &[(&str, &str)] = &[
     ("#2F75C3", "settings.accent_cobalt"),
@@ -88,9 +88,12 @@ impl AppearanceSettingsPanel {
 
         let custom_themes =
             cx.new(|cx| CustomThemesSection::new(store.clone(), overlays.clone(), cx));
+
         let typography = cx.new(|cx| TypographySection::new(store.clone(), overlays.clone(), cx));
+
         let terminal_appearance =
             cx.new(|cx| TerminalAppearanceSection::new(store.clone(), overlays.clone(), cx));
+
         let status_bar =
             cx.new(|cx| StatusBarEditorSection::new(store.clone(), overlays.clone(), cx));
 
@@ -101,6 +104,7 @@ impl AppearanceSettingsPanel {
             if !this.overlays.read(cx).is_settings_open() {
                 return;
             }
+
             this.sync_from_store(&store, cx);
         });
 
@@ -108,6 +112,7 @@ impl AppearanceSettingsPanel {
             TextInputEvent::Submit(_) => this.apply_custom_accent(cx),
             TextInputEvent::Escape => {
                 this.custom_accent_open = false;
+
                 cx.notify();
             }
             TextInputEvent::Changed(_) => cx.notify(),
@@ -147,6 +152,7 @@ impl AppearanceSettingsPanel {
 
         if self.last_synced_accent != accent {
             self.last_synced_accent = accent.clone();
+
             self.accent_hex_input.update(cx, |input, cx| {
                 input.set_value(accent.as_deref().unwrap_or(""), cx);
             });
@@ -159,7 +165,9 @@ impl AppearanceSettingsPanel {
         ensure_system_fonts_loaded(cx, false);
 
         let store = self.store.clone();
+
         self.sync_from_store(&store, cx);
+
         self.typography
             .update(cx, |section, cx| section.sync_from_store(&store, cx));
     }
@@ -192,14 +200,17 @@ impl AppearanceSettingsPanel {
     pub fn close_transient_popovers(&mut self, cx: &mut Context<Self>) {
         self.typography
             .update(cx, |section, cx| section.close_transient_popovers(cx));
+
         self.custom_themes
             .update(cx, |section, cx| section.close_transient_popovers(cx));
+
         self.terminal_appearance
             .update(cx, |section, cx| section.close_transient_popovers(cx));
 
         if self.open_select.is_some() || self.custom_accent_open {
             self.open_select = None;
             self.custom_accent_open = false;
+
             cx.notify();
         }
     }
@@ -222,12 +233,15 @@ impl AppearanceSettingsPanel {
 
         if self.open_select.take().is_some() {
             cx.notify();
+
             return true;
         }
 
         if self.custom_accent_open {
             self.custom_accent_open = false;
+
             cx.notify();
+
             return true;
         }
 
@@ -249,6 +263,7 @@ impl AppearanceSettingsPanel {
         }
 
         self.open_select = target;
+
         cx.notify();
     }
 
@@ -275,7 +290,9 @@ impl AppearanceSettingsPanel {
         }))
         .on_select(cx.listener(move |this, &index: &usize, window, cx| {
             this.open_select = None;
+
             on_select(this, index, window, cx);
+
             cx.notify();
         }))
     }
@@ -303,6 +320,7 @@ impl AppearanceSettingsPanel {
 
         if parse_css_color(&normalized).is_none() {
             let title = tr!(cx, "settings.accent_invalid_title");
+
             self.overlays
                 .toast_warn(title, Some(SharedString::from(normalized)), cx);
 
@@ -337,11 +355,15 @@ impl AppearanceSettingsPanel {
         let mut push_theme = |file: &CustomThemeFile, label: SharedString| {
             let (light_l, light_r) =
                 theme_split_swatch(file, ThemeAppearance::Light, theme.bg_canvas, theme.accent);
+
             let (dark_l, dark_r) =
                 theme_split_swatch(file, ThemeAppearance::Dark, theme.accent, theme.bg_panel);
+
             theme_ids.push(file.id.clone());
+
             light_theme_options
                 .push(SelectOption::new(label.clone()).leading_split_color(light_l, light_r));
+
             dark_theme_options.push(SelectOption::new(label).leading_split_color(dark_l, dark_r));
         };
 
@@ -351,6 +373,7 @@ impl AppearanceSettingsPanel {
                 "grove" => tr!(cx, "settings.preset_grove"),
                 _ => tr!(cx, "settings.preset_default"),
             };
+
             push_theme(builtin, label);
         }
 
@@ -509,15 +532,19 @@ impl AppearanceSettingsPanel {
                 move |this, index, window, cx| {
                     if index == 0 {
                         this.custom_accent_open = false;
+
                         this.store
                             .update(cx, |store, cx| store.set_accent_color(None, cx));
                     } else if let Some(&(hex, _)) = ACCENT_PRESETS.get(index - 1) {
                         this.custom_accent_open = false;
+
                         this.store
                             .update(cx, |store, cx| store.set_accent_color(Some(hex), cx));
                     } else {
                         this.custom_accent_open = true;
+
                         let focus_handle = this.accent_hex_input.read(cx).focus_handle(cx);
+
                         window.focus(&focus_handle, cx);
                     }
                 },

@@ -9,8 +9,8 @@ use nmd_protocol::id::{
     BackgroundTaskId, BlobId, ChatId, DeviceId, HtmlRenderId, ProviderId, SubagentId, WorkspaceId,
 };
 use nmd_protocol::remote::{
-    RemoteChatSummary, RemoteCommand, RemoteEvent, RemoteFeedEntry, RemoteHostInfo,
-    RemoteProviderSummary, RemoteWorkspaceSummary,
+    RemoteChatSummary, RemoteCommand, RemoteDevicePlatform, RemoteEvent, RemoteFeedEntry,
+    RemoteHostInfo, RemoteProviderSummary, RemoteWorkspaceSummary,
 };
 use nmd_remote::{
     ClientHostEvent, ClientIdentityMeta, ClientSecretStore, HostConnectionState, NetworkPreference,
@@ -86,9 +86,7 @@ impl MobileCore {
 
         let identity = ClientIdentityMeta {
             device_name,
-            platform: nmd_protocol::remote::RemoteDevicePlatform::parse(
-                &platform.to_ascii_lowercase(),
-            ),
+            platform: RemoteDevicePlatform::parse(&platform.to_ascii_lowercase()),
             app_version,
         };
 
@@ -525,6 +523,7 @@ impl MobileCore {
     pub fn delete_chat(&self, host_id: String, chat_id: String) -> Result<(), MobileError> {
         let hid = DeviceId::from(host_id);
         let cid = ChatId::from(chat_id);
+
         self.host_request_by_id(
             &hid,
             RemoteCommand::ChatDelete {
@@ -618,6 +617,7 @@ impl MobileCore {
         bytes: Vec<u8>,
     ) -> Result<String, MobileError> {
         let client = self.require_client(&DeviceId::from(host_id))?;
+
         let blob_ref = self
             .runtime
             .block_on(client.upload_blob(media_type, bytes))?;
@@ -633,6 +633,7 @@ impl MobileCore {
         blob_id: String,
     ) -> Result<BlobDownloadResult, MobileError> {
         let client = self.require_client(&DeviceId::from(host_id))?;
+
         let (bytes, meta) = self
             .runtime
             .block_on(client.download_blob(BlobId::from(blob_id)))?;
@@ -649,6 +650,7 @@ impl MobileCore {
         render_id: String,
     ) -> Result<String, MobileError> {
         let client = self.require_client(&DeviceId::from(host_id))?;
+
         let (bytes, _) = self
             .runtime
             .block_on(client.download_html_render(HtmlRenderId::from(render_id)))?;
@@ -724,6 +726,7 @@ impl MobileCore {
         command: RemoteCommand,
     ) -> Result<serde_json::Value, MobileError> {
         let client = self.require_client(host_id)?;
+
         Ok(self.runtime.block_on(client.request(command))?)
     }
 
@@ -737,6 +740,7 @@ impl MobileCore {
 
     fn host_unit(&self, host_id: String, command: RemoteCommand) -> Result<(), MobileError> {
         self.host_request(host_id, command)?;
+
         Ok(())
     }
 
@@ -747,7 +751,9 @@ impl MobileCore {
     ) -> Result<(), MobileError> {
         let hid = DeviceId::from(host_id);
         let client = self.require_client(&hid)?;
+
         self.runtime.block_on(client.request(command))?;
+
         spawn_refresh_feed_on(
             self.runtime.handle(),
             &self.state,
@@ -755,6 +761,7 @@ impl MobileCore {
             hid,
             client,
         );
+
         Ok(())
     }
 

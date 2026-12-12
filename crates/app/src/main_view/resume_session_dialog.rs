@@ -76,11 +76,14 @@ impl ResumeSessionDialog {
             );
 
         let mut last_data_revision = store.read(cx).data_revision();
+
         let store_sub = cx.observe(&store, move |this, store, cx| {
             let rev = store.read(cx).data_revision();
+
             if rev == last_data_revision {
                 return;
             }
+
             last_data_revision = rev;
 
             if this.was_open {
@@ -130,10 +133,15 @@ impl ResumeSessionDialog {
         cx: &mut Context<Self>,
     ) {
         self.workspace_id = Some(workspace_id);
+
         self.query.clear();
+
         self.selected_index = 0;
+
         self.reload_entries(cx);
+
         reset_and_focus_search_input(&self.search_input, window, cx);
+
         cx.notify();
     }
 
@@ -160,6 +168,7 @@ impl ResumeSessionDialog {
                     record.provider_id.as_ref(),
                     record.provider_kind,
                 );
+
                 let is_active = active_chat_id.as_ref() == Some(&record.chat_id);
                 let title = display_chat_title(record.effective_title(), cx).to_string();
 
@@ -204,6 +213,7 @@ impl ResumeSessionDialog {
             .filter(|entry| {
                 let title = entry.title.to_ascii_lowercase();
                 let provider = entry.provider_name.to_ascii_lowercase();
+
                 let status = chat_lifecycle_badge_label(entry.lifecycle, entry.is_active, cx)
                     .to_ascii_lowercase();
 
@@ -263,6 +273,7 @@ impl ResumeSessionDialog {
             }
             Err(err) => {
                 let title = tr!(cx, "resume.restore_failed");
+
                 self.overlays
                     .toast_err(title, Some(SharedString::from(err.to_string())), cx);
             }
@@ -271,7 +282,9 @@ impl ResumeSessionDialog {
 
     fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
         let count = self.filtered_entries(cx).len();
+
         self.selected_index = wrap_selection_index(self.selected_index, count, delta);
+
         cx.notify();
     }
 }

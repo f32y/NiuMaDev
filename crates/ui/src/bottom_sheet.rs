@@ -10,8 +10,11 @@ use crate::card::SurfaceRim;
 use crate::theme::ActiveTheme;
 
 type CloseHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+
 type KeyDownHandler = Rc<dyn Fn(&KeyDownEvent, &mut Window, &mut App)>;
+
 type PanelClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
 type DebugSelectorFn = Box<dyn Fn() -> String + 'static>;
 
 /// Anchored bottom drawer overlay with a translucent backdrop, specular top rim,
@@ -158,7 +161,7 @@ impl RenderOnce for BottomSheet {
             });
 
         if let Some(selector) = self.panel_debug_selector {
-            panel = panel.debug_selector(move || selector());
+            panel = panel.debug_selector(selector);
         }
 
         if let Some(min_h) = self.min_height {
@@ -187,7 +190,7 @@ impl RenderOnce for BottomSheet {
             .bg(theme.backdrop_dialog);
 
         if let Some(selector) = self.backdrop_debug_selector {
-            backdrop = backdrop.debug_selector(move || selector());
+            backdrop = backdrop.debug_selector(selector);
         }
 
         if let Some(pt) = self.backdrop_pt {

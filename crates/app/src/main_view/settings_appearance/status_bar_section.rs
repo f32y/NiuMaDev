@@ -6,7 +6,9 @@ use gpui::{
     StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
 use nmd_i18n::{UiLocale, tr};
-use nmd_protocol::state::{StatusBarItemConfig, StatusBarItemId, normalize_status_bar_items};
+use nmd_protocol::state::{
+    DEFAULT_STATUS_BAR_ITEMS, StatusBarItemConfig, StatusBarItemId, normalize_status_bar_items,
+};
 use nmd_ui::{ActiveTheme, Button, Icon, IconName, SettingGroup, Theme, UiSize};
 
 use super::super::ShellOverlayState;
@@ -82,8 +84,10 @@ impl StatusBarEditorSection {
             if !this.overlays.read(cx).is_settings_open() {
                 return;
             }
+
             cx.notify();
         });
+
         let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
         let locale_sub = cx.observe_global::<UiLocale>(|_this, cx| cx.notify());
 
@@ -525,10 +529,7 @@ impl StatusBarEditorSection {
                         .icon(IconName::RotateCcw)
                         .on_click(move |_event, _window, cx| {
                             store_reset.update(cx, |store, cx| {
-                                store.set_status_bar_items(
-                                    nmd_protocol::state::DEFAULT_STATUS_BAR_ITEMS.to_vec(),
-                                    cx,
-                                );
+                                store.set_status_bar_items(DEFAULT_STATUS_BAR_ITEMS.to_vec(), cx);
                             });
                         }),
                     ),

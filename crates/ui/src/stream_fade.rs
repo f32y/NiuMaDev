@@ -477,6 +477,7 @@ fn snap_wave_split_point(text: &str, min_bound: usize, max_bound: usize, approx:
     // Latin words keep natural kerning while CJK and long identifiers split cleanly at chars.
     let search_start =
         text.floor_char_boundary(clamped.saturating_sub(10).max(min_bound).min(text.len()));
+
     let search_end = text.ceil_char_boundary((clamped + 10).min(max_bound).min(text.len()));
 
     let mut best_ws: Option<(usize, usize)> = None;

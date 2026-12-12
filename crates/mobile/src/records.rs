@@ -347,8 +347,11 @@ pub struct BlobDownloadResult {
 }
 
 mirror_uniffi_enum!(PromptIntent => PromptSubmitIntent { Auto, Queue, Steer });
+
 mirror_uniffi_enum!(ArtifactAction => ArtifactReviewAction { Approve, Dismiss });
+
 mirror_uniffi_enum!(UrlAction => UrlElicitationAction { Accept, Decline, Cancel });
+
 mirror_uniffi_enum!(RewindScopeKind => RewindScope {
     ConversationOnly,
     FilesOnly,

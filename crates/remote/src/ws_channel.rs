@@ -1,5 +1,6 @@
 //! Noise-encrypted multiplexed WebSocket channel shared by host and client transports.
 
+use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -160,14 +161,17 @@ trait RawChannelSocket: Send + 'static {
     fn send_binary_raw(
         &mut self,
         bytes: Vec<u8>,
-    ) -> impl std::future::Future<Output = Result<(), RemoteTransportError>> + Send;
+    ) -> impl Future<Output = Result<(), RemoteTransportError>> + Send;
+
     fn send_close_raw(
         &mut self,
         code: u16,
         reason: &str,
-    ) -> impl std::future::Future<Output = Result<(), RemoteTransportError>> + Send;
-    fn send_pong_raw(&mut self, data: Vec<u8>) -> impl std::future::Future<Output = ()> + Send;
-    fn recv_raw_event(&mut self) -> impl std::future::Future<Output = RawChannelEvent> + Send;
+    ) -> impl Future<Output = Result<(), RemoteTransportError>> + Send;
+
+    fn send_pong_raw(&mut self, data: Vec<u8>) -> impl Future<Output = ()> + Send;
+
+    fn recv_raw_event(&mut self) -> impl Future<Output = RawChannelEvent> + Send;
 }
 
 impl<S> RawChannelSocket for WebSocketStream<S>
@@ -208,6 +212,7 @@ async fn encrypt_and_send_raw<S: RawChannelSocket>(
 
     for plain in frames {
         let ciphertext = transport.encrypt(&plain)?;
+
         sock.send_binary_raw(ciphertext).await?;
     }
 
@@ -219,6 +224,7 @@ fn spawn_encrypted_socket<S: RawChannelSocket>(
     mut transport: NoiseTransport,
 ) -> (EncryptedChannel, EncryptedChannelRx) {
     let (out_tx, mut out_rx) = mpsc::channel::<OutboundPacket>(OUTBOUND_QUEUE_CAP);
+
     let (in_tx, in_rx) = mpsc::channel::<ChannelInbound>(OUTBOUND_QUEUE_CAP);
 
     tokio::spawn(async move {
@@ -229,17 +235,20 @@ fn spawn_encrypted_socket<S: RawChannelSocket>(
 
         let close_reason = loop {
             let now = Instant::now();
+
             let next_timer = if let Some(sent_at) = ping_sent_at {
                 sent_at + KEEPALIVE_PONG_TIMEOUT
             } else {
                 last_activity + KEEPALIVE_IDLE
             };
+
             let wait = next_timer.saturating_duration_since(now);
 
             tokio::select! {
                 _ = sleep(wait) => {
                     if ping_sent_at.is_some() {
                         let _ = sock.send_close_raw(WS_CLOSE_KEEPALIVE_TIMEOUT, "keepalive timeout").await;
+
                         break ChannelCloseReason::KeepaliveTimeout;
                     }
 
@@ -261,12 +270,15 @@ fn spawn_encrypted_socket<S: RawChannelSocket>(
                             match encode_binary_chunks(transfer_id, &bytes) {
                                 Ok(chunks) => {
                                     let mut failed = None;
+
                                     for chunk in chunks {
                                         if let Err(err) = encrypt_and_send_raw(&mut sock, &mut transport, 0, FrameKind::BinaryChunk, &chunk).await {
                                             failed = Some(err);
+
                                             break;
                                         }
                                     }
+
                                     if let Some(err) = failed {
                                         break ChannelCloseReason::Transport(err.to_string());
                                     }
@@ -278,10 +290,12 @@ fn spawn_encrypted_socket<S: RawChannelSocket>(
                         }
                         Some(OutboundPacket::Close(code, reason)) => {
                             let _ = sock.send_close_raw(code, &reason).await;
+
                             break ChannelCloseReason::Normal;
                         }
                         None => {
                             let _ = sock.send_close_raw(1000, "closed").await;
+
                             break ChannelCloseReason::Normal;
                         }
                     }
@@ -296,6 +310,7 @@ fn spawn_encrypted_socket<S: RawChannelSocket>(
                                 Ok(pt) => pt,
                                 Err(err) => {
                                     let _ = sock.send_close_raw(1002, "decrypt failed").await;
+
                                     break ChannelCloseReason::ProtocolError(err.to_string());
                                 }
                             };
@@ -304,6 +319,7 @@ fn spawn_encrypted_socket<S: RawChannelSocket>(
                                 Ok(frame) => frame,
                                 Err(err) => {
                                     let _ = sock.send_close_raw(1002, "bad frame").await;
+
                                     break ChannelCloseReason::ProtocolError(err.to_string());
                                 }
                             };
@@ -313,12 +329,14 @@ fn spawn_encrypted_socket<S: RawChannelSocket>(
                                 Ok(None) => continue,
                                 Err(err) => {
                                     let _ = sock.send_close_raw(1002, "reassembly failed").await;
+
                                     break ChannelCloseReason::ProtocolError(err.to_string());
                                 }
                             };
 
                             if stream != 0 {
                                 let _ = sock.send_close_raw(1002, "unexpected stream").await;
+
                                 break ChannelCloseReason::ProtocolError(format!("unexpected stream {stream}"));
                             }
 
@@ -340,6 +358,7 @@ fn spawn_encrypted_socket<S: RawChannelSocket>(
                                         }
                                         Err(err) => {
                                             let _ = sock.send_close_raw(1002, "invalid control json").await;
+
                                             break ChannelCloseReason::ProtocolError(err.to_string());
                                         }
                                     }
@@ -354,6 +373,7 @@ fn spawn_encrypted_socket<S: RawChannelSocket>(
                                         Ok(None) => {}
                                         Err(err) => {
                                             let _ = sock.send_close_raw(1002, "bad binary chunk").await;
+
                                             break ChannelCloseReason::ProtocolError(err.to_string());
                                         }
                                     }
@@ -362,6 +382,7 @@ fn spawn_encrypted_socket<S: RawChannelSocket>(
                         }
                         RawChannelEvent::Ping(data) => {
                             last_activity = Instant::now();
+
                             sock.send_pong_raw(data).await;
                         }
                         RawChannelEvent::Pong => {
@@ -371,6 +392,7 @@ fn spawn_encrypted_socket<S: RawChannelSocket>(
                         RawChannelEvent::Close(reason) => break reason,
                         RawChannelEvent::Text => {
                             let _ = sock.send_close_raw(1002, "unexpected text frame").await;
+
                             break ChannelCloseReason::ProtocolError("unexpected text frame".into());
                         }
                         RawChannelEvent::Ignore => {}

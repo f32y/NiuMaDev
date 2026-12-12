@@ -33,7 +33,7 @@ use parking_lot::Mutex;
 use rustc_hash::FxHashMap;
 use serde_json::{Map, Value};
 
-use crate::cache_util::{BoundedGpuCache, FNV_OFFSET_BASIS, GpuCacheEntry, fnv_mix};
+use crate::cache_util::{BoundedGpuCache, ContentDigest, FNV_OFFSET_BASIS, GpuCacheEntry, fnv_mix};
 
 pub const MAX_MERMAID_SOURCE_BYTES: usize = 64 * 1024;
 pub const MAX_MERMAID_CACHE_ENTRIES: usize = 64;
@@ -468,16 +468,12 @@ static MERMAID_CACHE: LazyLock<Mutex<MermaidCacheState>> =
 
 #[cfg(test)]
 pub fn compute_mermaid_cache_key(source: &str, theme_fingerprint: u64) -> MermaidCacheKey {
-    compute_mermaid_cache_key_with_digest(
-        source,
-        crate::cache_util::ContentDigest::of_str(source),
-        theme_fingerprint,
-    )
+    compute_mermaid_cache_key_with_digest(source, ContentDigest::of_str(source), theme_fingerprint)
 }
 
 pub(crate) fn compute_mermaid_cache_key_with_digest(
     source: &str,
-    digest: crate::cache_util::ContentDigest,
+    digest: ContentDigest,
     theme_fingerprint: u64,
 ) -> MermaidCacheKey {
     MermaidCacheKey {
@@ -537,7 +533,7 @@ pub fn clear_mermaid_cache_without_app() {
 /// into `pending` without running any parsing on the UI thread.
 pub(crate) fn peek_or_queue_mermaid(
     source: &SharedString,
-    digest: Option<crate::cache_util::ContentDigest>,
+    digest: Option<ContentDigest>,
     theme: &Theme,
     pending: &mut Vec<MermaidRenderRequest>,
 ) -> Option<MermaidCacheEntry> {
@@ -549,7 +545,7 @@ pub(crate) fn peek_or_queue_mermaid(
     }
 
     let fingerprint = compute_mermaid_theme_fingerprint(theme);
-    let digest = digest.unwrap_or_else(|| crate::cache_util::ContentDigest::of_str(source));
+    let digest = digest.unwrap_or_else(|| ContentDigest::of_str(source));
     let key = compute_mermaid_cache_key_with_digest(source, digest, fingerprint);
 
     match MERMAID_CACHE.lock().peek_status(&key) {
@@ -583,6 +579,7 @@ pub fn dispatch_mermaid_requests<T: 'static>(
     }
 
     let svg_renderer = cx.svg_renderer();
+
     let workers_to_spawn = {
         let mut cache = MERMAID_CACHE.lock();
 
@@ -599,6 +596,7 @@ pub fn dispatch_mermaid_requests<T: 'static>(
             let weak_for_job = entity.clone();
 
             cache.in_flight.insert(req.key, control.clone());
+
             cache.pending_queue.push_back(QueuedMermaidJob {
                 req,
                 control,
@@ -613,7 +611,9 @@ pub fn dispatch_mermaid_requests<T: 'static>(
 
         let target_workers = cache.pending_queue.len().min(MAX_CONCURRENT_MERMAID_JOBS);
         let to_spawn = target_workers.saturating_sub(cache.active_workers);
+
         cache.active_workers += to_spawn;
+
         to_spawn
     };
 
@@ -635,6 +635,7 @@ pub fn dispatch_mermaid_requests<T: 'static>(
                         Some(job) => Some(job),
                         None => {
                             cache.active_workers = cache.active_workers.saturating_sub(1);
+
                             None
                         }
                     }
@@ -650,6 +651,7 @@ pub fn dispatch_mermaid_requests<T: 'static>(
                     svg_renderer,
                     notify,
                 } = job;
+
                 let key = req.key;
 
                 let entry = bg_exec
@@ -668,6 +670,7 @@ pub fn dispatch_mermaid_requests<T: 'static>(
 
                 let retired = {
                     let mut cache = MERMAID_CACHE.lock();
+
                     let still_tracked = cache.in_flight.remove(&key).is_some();
 
                     if still_tracked {

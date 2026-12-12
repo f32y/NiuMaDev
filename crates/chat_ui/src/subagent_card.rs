@@ -1,5 +1,7 @@
 //! Inline subagent run cards and collapsible multi-subagent group cards.
 
+pub use nmd_protocol::format::format_compact_tokens;
+
 use std::collections::HashSet;
 use std::rc::Rc;
 
@@ -16,7 +18,6 @@ use nmd_ui::{
 };
 
 use crate::agent_status::{AgentStatusIcon, AgentVisualStatus, resolve_agent_visual_status};
-
 use crate::grouper::{SubagentEntry, SubagentGroupRow, format_elapsed_duration};
 use crate::markdown::{MarkdownPendingRequests, MarkdownRenderContext, render_markdown_blocks};
 
@@ -46,8 +47,6 @@ pub struct SubagentCardRenderContext<'a> {
     pub on_toggle_mermaid_code: Option<SubagentToggleHandler>,
     pub on_open_url: Option<SubagentTextHandler>,
 }
-
-pub use nmd_protocol::format::format_compact_tokens;
 
 /// Formats a subagent's live or settled elapsed duration, hiding settled durations under 100ms.
 pub fn format_subagent_elapsed(summary: &SubagentSummary, now_ms: u64) -> Option<SharedString> {

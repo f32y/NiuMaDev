@@ -2,6 +2,7 @@
 //! above the composer, including quick stop/inspect actions and an overflow popover.
 
 use std::collections::HashSet;
+use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -27,7 +28,9 @@ use crate::{
 };
 
 pub type TrayToggleHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+
 pub type TraySubagentHandler = Rc<dyn Fn(SubagentId, &mut Window, &mut App)>;
+
 pub type TrayBackgroundTaskHandler = Rc<dyn Fn(BackgroundTaskId, &mut Window, &mut App)>;
 
 /// Display data for [`render_running_items_tray`].
@@ -170,6 +173,7 @@ pub fn render_running_items_tray(
                 .icon(IconName::Square)
                 .on_click(move |_ev, window, cx| {
                     cx.stop_propagation();
+
                     on_stop(stop_id.clone(), window, cx);
                 }),
         );
@@ -187,6 +191,7 @@ pub fn render_running_items_tray(
                 .icon(IconName::PanelBottom)
                 .on_click(move |_ev, window, cx| {
                     cx.stop_propagation();
+
                     on_open(view_id.clone(), window, cx);
                 }),
         );
@@ -204,6 +209,7 @@ pub fn render_running_items_tray(
             .icon(IconName::Terminal)
             .on_click(move |_ev, window, cx| {
                 cx.stop_propagation();
+
                 on_open(view_task.clone(), window, cx);
             }),
         );
@@ -382,14 +388,16 @@ pub fn render_running_items_tray(
         .into_any_element()
 }
 
+type BoxedWindowAction = Box<dyn Fn(&mut Window, &mut App)>;
+
 struct RunningItemSpec {
     row_id: SharedString,
     icon: AnyElement,
     label: SharedString,
     mono_label: bool,
     elapsed: Option<SharedString>,
-    on_open: Box<dyn Fn(&mut Window, &mut App)>,
-    stop: Option<(SharedString, Box<dyn Fn(&mut Window, &mut App)>)>,
+    on_open: BoxedWindowAction,
+    stop: Option<(SharedString, BoxedWindowAction)>,
 }
 
 fn subagent_row_label(sub: &SubagentSummary, cx: &App) -> SharedString {
@@ -411,6 +419,7 @@ fn task_row_label(task: &BackgroundTask) -> SharedString {
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_subagent_spec(
     sub: &SubagentSummary,
     row_prefix: &str,
@@ -425,9 +434,11 @@ fn build_subagent_spec(
     let id_str = sub.subagent_id.as_str();
     let open_id = sub.subagent_id.clone();
     let on_open = Rc::clone(&handlers.on_open_subagent);
+
     let stop = (include_stop && sub.can_stop).then(|| {
         let stop_id = sub.subagent_id.clone();
         let on_stop = Rc::clone(&handlers.on_stop_subagent);
+
         (
             tr!(cx, "subagent.stop"),
             Box::new(move |window: &mut Window, cx: &mut App| on_stop(stop_id.clone(), window, cx))
@@ -466,9 +477,11 @@ fn build_task_spec(
     let id_str = task.task_id.as_str();
     let open_id = task.task_id.clone();
     let on_open = Rc::clone(&handlers.on_open_background_task);
+
     let stop = (include_stop && task.can_stop == Some(true)).then(|| {
         let stop_id = task.task_id.clone();
         let on_stop = Rc::clone(&handlers.on_stop_background_task);
+
         (
             tr!(cx, "background_task.cancel"),
             Box::new(move |window: &mut Window, cx: &mut App| on_stop(stop_id.clone(), window, cx))
@@ -500,12 +513,14 @@ fn build_task_spec(
 
 fn render_item_label(label: SharedString, mono: bool, cx: &App) -> AnyElement {
     let theme = cx.theme();
+
     let mut el = div()
         .min_w_0()
         .flex_1()
         .truncate()
         .text_color(theme.fg_primary)
         .child(label);
+
     if mono {
         el = el
             .font_family(theme.mono_font_family.clone())
@@ -513,6 +528,7 @@ fn render_item_label(label: SharedString, mono: bool, cx: &App) -> AnyElement {
     } else {
         el = el.text_size(px(12.0));
     }
+
     el.into_any_element()
 }
 
@@ -523,6 +539,7 @@ fn render_expanded_item_row(spec: RunningItemSpec, cx: &App) -> AnyElement {
     let row_group = spec.row_id;
 
     let mut right = div().flex().items_center().gap(px(6.0)).flex_shrink_0();
+
     if let Some(el) = spec.elapsed {
         right = right.child(
             div()
@@ -531,9 +548,11 @@ fn render_expanded_item_row(spec: RunningItemSpec, cx: &App) -> AnyElement {
                 .child(el),
         );
     }
+
     if let Some((stop_tip, on_stop)) = spec.stop {
         let danger = theme.danger;
         let danger_soft = theme.danger_soft;
+
         right = right.child(
             div()
                 .id(SharedString::from(format!("{row_group}-stop")))
@@ -550,6 +569,7 @@ fn render_expanded_item_row(spec: RunningItemSpec, cx: &App) -> AnyElement {
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(move |_ev: &ClickEvent, window, cx| {
                     cx.stop_propagation();
+
                     on_stop(window, cx);
                 })
                 .child(Icon::new(IconName::Square).size(px(11.0)).color(danger)),
@@ -557,6 +577,7 @@ fn render_expanded_item_row(spec: RunningItemSpec, cx: &App) -> AnyElement {
     }
 
     let on_open = spec.on_open;
+
     div()
         .id(SharedString::from(format!("{row_group}-btn")))
         .group(row_group.clone())
@@ -664,6 +685,7 @@ fn render_running_items_expanded_list(
             true,
             cx,
         );
+
         list = list.child(render_expanded_item_row(spec, cx));
     }
 
@@ -677,6 +699,7 @@ fn render_running_items_expanded_list(
             true,
             cx,
         );
+
         list = list.child(render_expanded_item_row(spec, cx));
     }
 
@@ -685,6 +708,7 @@ fn render_running_items_expanded_list(
 
 fn render_popover_section_header(title: SharedString, count: usize, cx: &App) -> AnyElement {
     let theme = cx.theme();
+
     div()
         .flex()
         .items_center()
@@ -740,6 +764,7 @@ fn render_running_items_popover_content(
                 false,
                 cx,
             );
+
             card = card.child(render_popover_item_row(spec, cx));
         }
     }
@@ -765,6 +790,7 @@ fn render_running_items_popover_content(
                 false,
                 cx,
             );
+
             card = card.child(render_popover_item_row(spec, cx));
         }
     }
@@ -796,7 +822,7 @@ pub enum RunningItemsTrayEvent {
 /// Redraw-isolated GPUI view hosting the docked running subagents / background tasks tray.
 ///
 /// Owns its own disclosure animation and content fingerprint so subagent operation ticks
-/// and tray expand/collapse clicks only repaint the tray rather than the surrounding workspace.
+/// and tray expand/collapse clicks only repaint the tray instead of the surrounding workspace.
 pub struct RunningItemsTrayView {
     chat_id: Option<ChatId>,
     active_subagents: Vec<SubagentSummary>,
@@ -828,7 +854,9 @@ impl RunningItemsTrayView {
         if self.chat_width == chat_width {
             return;
         }
+
         self.chat_width = chat_width;
+
         if self.fingerprint.is_some() {
             cx.notify();
         }
@@ -838,12 +866,16 @@ impl RunningItemsTrayView {
         if self.fingerprint.is_none() && self.chat_id.is_none() {
             return;
         }
+
         self.chat_id = None;
+
         self.active_subagents.clear();
         self.active_tasks.clear();
         self.attention_subagents.clear();
+
         self.main_idle = true;
         self.fingerprint = None;
+
         cx.notify();
     }
 
@@ -863,6 +895,7 @@ impl RunningItemsTrayView {
 
         if next_fp == self.fingerprint && !chat_changed && (!width_changed || next_fp.is_none()) {
             self.chat_width = chat_width;
+
             return;
         }
 
@@ -871,15 +904,20 @@ impl RunningItemsTrayView {
 
         if next_fp.is_none() {
             self.chat_id = Some(chat_id.clone());
+
             self.active_subagents.clear();
             self.active_tasks.clear();
             self.attention_subagents.clear();
+
             self.main_idle = !slots.phase.is_working();
+
             cx.notify();
+
             return;
         }
 
         self.chat_id = Some(chat_id.clone());
+
         self.active_subagents = if subagents_docked {
             slots
                 .subagents
@@ -917,17 +955,20 @@ impl RunningItemsTrayView {
             .collect();
 
         self.main_idle = !slots.phase.is_working();
+
         cx.notify();
     }
 
     fn toggle_panel(&mut self, cx: &mut Context<Self>) {
         let key = SharedString::new_static("running-items-panel");
+
         self.panel_disclosure.toggle(
             key,
             |this: &mut Self| &mut this.panel_disclosure,
             |_this, _key, _cx| {},
             cx,
         );
+
         cx.notify();
     }
 }
@@ -976,6 +1017,7 @@ impl Render for RunningItemsTrayView {
                 }),
                 on_open_subagent: Rc::new(move |subagent_id, _window, cx| {
                     let chat_id = chat_open_sa.clone();
+
                     entity_open_sa.update(cx, |_this, cx| {
                         cx.emit(RunningItemsTrayEvent::OpenSubagent {
                             chat_id,
@@ -985,6 +1027,7 @@ impl Render for RunningItemsTrayView {
                 }),
                 on_stop_subagent: Rc::new(move |subagent_id, _window, cx| {
                     let chat_id = chat_stop_sa.clone();
+
                     entity_stop_sa.update(cx, |_this, cx| {
                         cx.emit(RunningItemsTrayEvent::StopSubagent {
                             chat_id,
@@ -994,12 +1037,14 @@ impl Render for RunningItemsTrayView {
                 }),
                 on_open_background_task: Rc::new(move |task_id, _window, cx| {
                     let chat_id = chat_open_bg.clone();
+
                     entity_open_bg.update(cx, |_this, cx| {
                         cx.emit(RunningItemsTrayEvent::OpenBackgroundTask { chat_id, task_id });
                     });
                 }),
                 on_stop_background_task: Rc::new(move |task_id, _window, cx| {
                     let chat_id = chat_stop_bg.clone();
+
                     entity_stop_bg.update(cx, |_this, cx| {
                         cx.emit(RunningItemsTrayEvent::StopBackgroundTask { chat_id, task_id });
                     });
@@ -1023,8 +1068,10 @@ pub fn running_tray_fingerprint(slots: &ViewSlots, subagents_docked: bool) -> Op
         return None;
     }
 
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let mut hasher = DefaultHasher::new();
+
     let main_idle = !slots.phase.is_working();
+
     main_idle.hash(&mut hasher);
     subagents_docked.hash(&mut hasher);
 
@@ -1033,10 +1080,12 @@ pub fn running_tray_fingerprint(slots: &ViewSlots, subagents_docked: bool) -> Op
             s.subagent_id.hash(&mut hasher);
             s.label.hash(&mut hasher);
             s.agent_type.hash(&mut hasher);
+
             if let Some(op) = &s.current_operation {
                 op.tool_name.hash(&mut hasher);
                 op.summary.hash(&mut hasher);
             }
+
             s.status.hash(&mut hasher);
         }
     }

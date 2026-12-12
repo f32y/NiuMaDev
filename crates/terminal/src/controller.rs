@@ -1,17 +1,17 @@
 use std::sync::Arc;
 
+use rustc_hash::FxHashMap;
+use smallvec::SmallVec;
+
+use crate::viewport::HoveredLink;
 use crate::{
     BlockReader, BlockStore, MouseAction, MouseButton, MouseEventInput, PublishedFrame,
     SearchCache, SearchMatch, SearchMatchLocation, SearchOptions, SelectionMode, SelectionPoint,
     SelectionRange, SelectionSurface, TerminalKey, TerminalModes, TerminalModifiers,
     expand_logical_line, expand_word,
 };
-use rustc_hash::FxHashMap;
-use smallvec::SmallVec;
 
 pub type SearchMatchIndex = FxHashMap<SearchMatchLocation, SmallVec<[(u16, u16, usize); 2]>>;
-
-use crate::viewport::HoveredLink;
 
 const EDGE_AUTOSCROLL_MARGIN_PX: f32 = 24.0;
 
@@ -58,6 +58,7 @@ pub struct SelectionDragState {
 impl Default for SelectionDragState {
     fn default() -> Self {
         let origin = SelectionPoint::new(0, 0);
+
         Self {
             active: false,
             mode: SelectionMode::Char,
@@ -150,6 +151,7 @@ impl PaneController {
     pub fn take_key_release(&mut self, key: TerminalKey) -> bool {
         if let Some(ix) = self.pressed_keys.iter().position(|k| *k == key) {
             self.pressed_keys.swap_remove(ix);
+
             true
         } else {
             false
@@ -399,6 +401,7 @@ impl PaneController {
         self.find.open = false;
 
         self.find.matches.clear();
+
         self.find.match_index = Arc::default();
 
         self.find.active_index = None;
@@ -436,6 +439,7 @@ impl PaneController {
 
         if self.find.query.is_empty() {
             self.find.matches.clear();
+
             self.find.match_index = Arc::default();
 
             self.find.active_index = None;
@@ -511,12 +515,11 @@ impl PaneController {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use crate::{
         CellStyle, CellText, CellWide, RowMeta, SelectionLine, SnapshotRow, TerminalCell,
         TerminalPalette, extract_selected_text,
     };
-
-    use super::*;
 
     struct VecSurface(Vec<SelectionLine>);
 

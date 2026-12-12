@@ -107,8 +107,11 @@ impl QuickSearchDialog {
 
     pub fn reset_and_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.query.clear();
+
         self.selected_index = 0;
+
         reset_and_focus_search_input(&self.search_input, window, cx);
+
         cx.notify();
     }
 
@@ -167,7 +170,9 @@ impl QuickSearchDialog {
 
     fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
         let count = self.collect_results(cx).len();
+
         self.selected_index = wrap_selection_index(self.selected_index, count, delta);
+
         cx.notify();
     }
 

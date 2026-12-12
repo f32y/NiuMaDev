@@ -94,8 +94,11 @@ macro_rules! pref_setter {
 
 impl AppStore {
     pref_setter!(pub fn set_confirm_before_close_tab(enabled: bool) -> confirm_before_close_tab);
+
     pref_setter!(pub fn set_confirm_before_close_window(enabled: bool) -> confirm_before_close_window);
+
     pref_setter!(pub fn set_auto_check_updates(enabled: bool) -> auto_check_updates);
+
     pref_setter!(pub fn set_update_channel(channel: UpdateChannel) -> update_channel);
 
     pub fn go_back(&mut self, cx: &mut Context<Self>) -> bool {
@@ -183,6 +186,7 @@ impl AppStore {
     }
 
     pref_setter!(pub fn set_diff_palette(palette: DiffPalettePreference) -> diff_palette, after: Self::apply_theme);
+
     pref_setter!(pub fn set_locale_preference(locale: LocalePreference) -> locale, after: Self::apply_locale);
 
     pub fn toggle_locale(&mut self, cx: &mut Context<Self>) {
@@ -195,12 +199,19 @@ impl AppStore {
     }
 
     pref_setter!(pub fn set_send_shortcut(shortcut: SendShortcut) -> send_shortcut);
+
     pref_setter!(pub fn set_busy_submit_behavior(behavior: BusySubmitBehavior) -> busy_submit_behavior);
+
     pref_setter!(pub fn set_codex_merge_skills_in_slash(enabled: bool) -> codex_merge_skills_in_slash);
+
     pref_setter!(pub fn set_notify_on_turn_complete(enabled: bool) -> notify_on_turn_complete);
+
     pref_setter!(pub fn set_notify_on_approval(enabled: bool) -> notify_on_approval);
+
     pref_setter!(pub fn set_notify_show_output_preview(enabled: bool) -> notify_show_output_preview);
+
     pref_setter!(pub fn set_notify_mobile_push(enabled: bool) -> notify_mobile_push);
+
     pref_setter!(pub fn set_auto_pre_trust_workspaces(enabled: bool) -> auto_pre_trust_workspaces);
 
     pub fn set_monitor_external_session_changes(&mut self, enabled: bool, cx: &mut Context<Self>) {
@@ -230,16 +241,24 @@ impl AppStore {
         cx.set_reduce_motion(this.preferences.reduce_motion);
         this.apply_theme(cx);
     });
+
     pref_setter!(clone pub fn set_light_theme_id(theme_id: ThemeId) -> light_theme_id, after: Self::apply_theme);
+
     pref_setter!(clone pub fn set_dark_theme_id(theme_id: ThemeId) -> dark_theme_id, after: Self::apply_theme);
+
     pref_setter!(font_size pub fn set_chat_font_size -> font_size, clamp: clamp_chat_font_size);
+
     pref_setter!(font_size pub fn set_transcript_font_size -> transcript_font_size, clamp: clamp_transcript_font_size);
+
     pref_setter!(font_family pub fn set_ui_font_family -> ui_font_family);
+
     pref_setter!(font_family pub fn set_mono_font_family -> mono_font_family);
+
     pref_setter!(pub fn set_font_antialiasing(mode: FontAntialiasing) -> font_antialiasing, after: |this: &mut Self, cx: &mut Context<Self>| {
         this.apply_theme(cx);
         cx.refresh_windows();
     });
+
     pref_setter!(font_family pub fn set_chat_font_family -> chat_font_family);
 
     pub fn set_code_theme(&mut self, code_theme: &str, cx: &mut Context<Self>) {
@@ -578,6 +597,7 @@ impl AppStore {
     pref_setter!(pub fn set_frame_rate_limit(limit: FrameRateLimit) -> frame_rate_limit, after: |this: &mut Self, _: &mut Context<Self>| {
         this.sync_stream_coalesce();
     });
+
     pref_setter!(pub fn set_chat_width(width: ChatWidthPreference) -> chat_width);
 
     pub fn set_status_bar_items(

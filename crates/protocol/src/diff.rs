@@ -53,11 +53,13 @@ impl GroupedDiffHunk {
     pub fn header_coords(&self) -> (usize, usize, usize, usize) {
         let old_count = self.old_end.saturating_sub(self.old_start);
         let new_count = self.new_end.saturating_sub(self.new_start);
+
         let header_old_start = if old_count == 0 {
             self.old_start
         } else {
             self.old_start + 1
         };
+
         let header_new_start = if new_count == 0 {
             self.new_start
         } else {
@@ -70,6 +72,7 @@ impl GroupedDiffHunk {
     /// Formats the `@@ -a,b +c,d @@` unified diff hunk header.
     pub fn format_header(&self) -> String {
         let (os, oc, ns, nc) = self.header_coords();
+
         format!("@@ -{os},{oc} +{ns},{nc} @@")
     }
 }
@@ -110,7 +113,9 @@ pub fn compute_histogram_hunks(
     }
 
     let input = InternedInput::new(StrSliceSource(old_lines), StrSliceSource(new_lines));
+
     let mut diff = Diff::compute(Algorithm::Histogram, &input);
+
     diff.postprocess_lines(&input);
 
     let raw_hunks: Vec<DiffHunkRange> = diff
@@ -141,6 +146,7 @@ pub fn compute_histogram_hunks(
             && hunk.before.start.saturating_sub(prev.before.end) <= context_lines * 2
         {
             last_group.push(hunk);
+
             continue;
         }
 

@@ -272,6 +272,7 @@ impl WorkspacesSettingsPanel {
 
         if next_name.is_empty() {
             let title = tr!(cx, "settings.workspace_name_required");
+
             self.overlays.toast_warn(title, None, cx);
 
             return;
@@ -306,6 +307,7 @@ impl WorkspacesSettingsPanel {
             }
             Err(err) => {
                 let title = tr!(cx, "settings.workspace_update_failed");
+
                 self.overlays
                     .toast_err(title, Some(SharedString::from(err.to_string())), cx);
             }
@@ -336,6 +338,7 @@ impl WorkspacesSettingsPanel {
             .update(cx, |store, cx| store.update_workspace(workspace, cx))
         {
             let title = tr!(cx, "settings.workspace_update_failed");
+
             self.overlays
                 .toast_err(title, Some(SharedString::from(err.to_string())), cx);
         }
@@ -354,7 +357,7 @@ impl WorkspacesSettingsPanel {
             move |_this, path, cx| {
                 let dir_str = path.display().to_string();
 
-                let _ = cx.update(|cx| {
+                cx.update(|cx| {
                     let Some(mut workspace) = store
                         .read(cx)
                         .workspaces()
@@ -371,6 +374,7 @@ impl WorkspacesSettingsPanel {
                         store.update(cx, |store, cx| store.update_workspace(workspace, cx))
                     {
                         let title = tr!(cx, "settings.workspace_update_failed");
+
                         overlays.toast_err(title, Some(SharedString::from(err.to_string())), cx);
                     }
                 });
@@ -692,6 +696,7 @@ impl WorkspacesSettingsPanel {
 
                         if let Ok(true) = result {
                             let title = tr!(cx, "workspace.activated");
+
                             overlays_activate.toast_ok(title, None, cx);
                         }
                     }),
@@ -901,10 +906,12 @@ impl WorkspacesSettingsPanel {
                             match res {
                                 Ok(_) => {
                                     let title = tr!(cx, "settings.trust_revoked");
+
                                     this.overlays.toast_info(title, None, cx);
                                 }
                                 Err(err) => {
                                     let title = tr!(cx, "settings.workspace_update_failed");
+
                                     this.overlays.toast_err(
                                         title,
                                         Some(SharedString::from(err.to_string())),
@@ -922,6 +929,7 @@ impl WorkspacesSettingsPanel {
         };
 
         let entity_for_trust = cx.entity().downgrade();
+
         let security_group = SettingGroup::new()
             .title(tr!(cx, "settings.workspace_section_security"))
             .row(
@@ -942,6 +950,7 @@ impl WorkspacesSettingsPanel {
                         trust_policy,
                         move |policy, _window, cx| {
                             let ws_id = ws_for_trust.clone();
+
                             let _ = entity_for_trust.update(cx, |this, cx| {
                                 this.mutate_workspace(&ws_id, cx, |target| {
                                     target.trust_policy = Some(policy);

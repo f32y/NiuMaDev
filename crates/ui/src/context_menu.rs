@@ -11,7 +11,7 @@ use crate::icon::Icon;
 use crate::labels::ActiveUiLabels;
 use crate::overlay_host::OVERLAY_PRIORITY_CONTEXT_MENU;
 use crate::overlay_transition::{OverlayMotion, overlay_surface_transition};
-use crate::popover_menu::popover_motion_params;
+use crate::popover_menu::{popover_motion_params, popover_surface_div};
 use crate::theme::ActiveTheme;
 
 type ActionHandler = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -300,7 +300,7 @@ impl RenderOnce for ContextMenu {
         let hover_bg = theme.bg_control;
         let danger_hover_bg = theme.danger_soft;
 
-        let mut menu = crate::popover_menu::popover_surface_div(theme)
+        let mut menu = popover_surface_div(theme)
             .flex()
             .flex_col()
             .gap(px(2.0))

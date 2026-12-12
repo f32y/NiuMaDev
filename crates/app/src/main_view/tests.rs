@@ -42,9 +42,10 @@ use nmd_protocol::provider::{
     PromptCacheTtl, ProviderApiConfig, ProviderConfig, ProviderKind, ProviderOptions,
 };
 use nmd_protocol::state::{
-    AppUpdateStatus, BusySubmitBehavior, ChatWidthPreference, FontAntialiasing, FrameRateLimit,
-    HIDDEN_PUBLISHER_COALESCE_MS, LocalePreference, PersistedWindowBounds, ResolvedLocale,
-    StatusBarItemConfig, StatusBarItemId, ThemePreference, UpdateChannel,
+    AppUpdateStatus, BusySubmitBehavior, ChatWidthPreference, DEFAULT_STATUS_BAR_ITEMS,
+    FontAntialiasing, FrameRateLimit, HIDDEN_PUBLISHER_COALESCE_MS, LocalePreference,
+    PersistedWindowBounds, ResolvedLocale, StatusBarItemConfig, StatusBarItemId, ThemePreference,
+    UpdateChannel,
 };
 use nmd_protocol::terminal::{
     TerminalPreferencesPatch, TerminalProfile, TerminalProfileIcon, TerminalProfileSource,
@@ -2567,8 +2568,11 @@ impl TestAgentClient for MockCaptureClient {
 
         Box::pin(async move {
             let reply = format!("Reply to: {}", submission.text);
+
             captured.lock().push(submission);
+
             let _ = tx.send(ClientEvent::AssistantTextDelta { delta: reply });
+
             sleep(Duration::from_millis(15)).await;
 
             Ok(PromptOutcome {
@@ -4634,6 +4638,7 @@ async fn new_chat_shows_prestart_selectors_queues_options_and_locks_mode_while_w
 
     let call_log_for_factory = Arc::clone(&call_log);
     let turn_release_for_factory = Arc::new(Mutex::new(Some(release_rx)));
+
     let factory = simple_client_factory(move |events_tx| RecordingPrestartClient {
         events_tx,
         call_log: Arc::clone(&call_log_for_factory),
@@ -5546,6 +5551,7 @@ async fn fork_from_historical_turn_confirms_truncates_and_sends_handoff_context(
     .await;
 
     click_debug_no_park(visual_cx, "turn-fork:turn-footer-1");
+
     visual_cx.run_until_parked();
 
     let cancel_bounds = visual_cx
@@ -5806,6 +5812,7 @@ async fn rewind_turn_ui_gates_by_capability_selects_scope_truncates_and_prefills
             request: RewindChatRequest,
         ) -> BoxFuture<'_, Result<RewindChatOutcome, RuntimeError>> {
             self.rewinds.lock().push(request);
+
             Box::pin(async { Ok(RewindChatOutcome::default()) })
         }
     }
@@ -5819,11 +5826,13 @@ async fn rewind_turn_ui_gates_by_capability_selects_scope_truncates_and_prefills
 
     let factory = fn_client_factory(move |request| {
         let (events_tx, rx) = unbounded_channel();
+
         let client: SharedAgentClient = Arc::new(MockRewindClient {
             events_tx,
             rewinds: Arc::clone(&rewinds_for_factory),
             supports_rewind: request.provider.kind() == ProviderKind::Claude,
         });
+
         Ok((client, rx))
     });
 
@@ -6109,6 +6118,7 @@ async fn queued_prompts_full_controls_edit_reorder_pause_overflow_and_steer(
 
                 if submission.text == "hold_turn" {
                     let (cancel_tx, cancel_rx) = oneshot::channel();
+
                     *cancel_signal.lock() = Some(cancel_tx);
 
                     let _ = tx.send(ClientEvent::AssistantTextDelta {
@@ -6644,6 +6654,7 @@ async fn topbar_more_menu_markdown_copy_and_file_export(cx: &mut TestAppContext)
 
     // 1. Open Topbar More Menu -> Copy as Markdown -> verify clipboard content.
     click_debug_no_park(visual_cx, "topbar-more-menu-trigger");
+
     visual_cx.run_until_parked();
 
     assert!(visual_cx.debug_bounds("topbar-rename-chat").is_some());
@@ -6972,6 +6983,7 @@ async fn auth_required_card_copy_command_settings_deep_link_and_reconnect(cx: &m
 
     let factory = simple_client_factory(move |events_tx| {
         spawn_count_for_factory.fetch_add(1, Ordering::SeqCst);
+
         AuthRecoveryClient {
             events_tx,
             fail_prompt: Arc::clone(&fail_prompt_for_factory),
@@ -7236,6 +7248,7 @@ async fn auth_required_during_startup_resume_shows_card_and_retries_prompt(
 
     let factory = simple_client_factory(move |events_tx| {
         spawn_count_for_factory.fetch_add(1, Ordering::SeqCst);
+
         StartupAuthClient {
             events_tx,
             fail_initialize: Arc::clone(&fail_initialize_for_factory),
@@ -8291,7 +8304,7 @@ async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
     );
 
     store.update(visual_cx, |store, cx| {
-        store.set_status_bar_items(nmd_protocol::state::DEFAULT_STATUS_BAR_ITEMS.to_vec(), cx);
+        store.set_status_bar_items(DEFAULT_STATUS_BAR_ITEMS.to_vec(), cx);
     });
 
     assert_eq!(
@@ -11078,6 +11091,7 @@ async fn composer_model_picker_search_keyboard_nav_and_descriptions(cx: &mut Tes
     visual_cx.run_until_parked();
 
     click_debug_no_park(visual_cx, "composer-model-select");
+
     visual_cx.run_until_parked();
 
     assert!(visual_cx.debug_bounds("composer-model-popover").is_some());
@@ -12393,6 +12407,7 @@ async fn sidebar_new_tab_menu_and_workspace_default_provider_resolution(cx: &mut
     visual_cx.run_until_parked();
 
     click_debug_no_park(visual_cx, plus_b_sel);
+
     visual_cx.run_until_parked();
 
     click_debug(visual_cx, "sidebar-new-tab-manage-terminals");
@@ -12667,6 +12682,7 @@ async fn sidebar_workspace_context_menu_rename_settings_history_and_bulk_actions
 
     // 4. Close All Tabs moves open chats out of the sidebar; Project History can reopen them.
     click_debug_no_park(visual_cx, ws_more_sel);
+
     visual_cx.run_until_parked();
 
     click_debug(visual_cx, "sidebar-ws-menu-close-all");
@@ -13020,7 +13036,9 @@ async fn hibernated_chat_persists_across_restart_closes_and_resumes_with_backgro
 
     let factory = simple_client_factory(move |events_tx| {
         spawn_count_for_factory.fetch_add(1, Ordering::SeqCst);
+
         let should_pause = pause_next_for_factory.load(Ordering::SeqCst);
+
         PausedWarmClient {
             events_tx,
             startup_barrier: should_pause.then(|| Arc::clone(&barrier_for_factory)),
@@ -14823,6 +14841,7 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
 
     // 2. Toggle All folders -> unrelated session appears; toggle back off.
     click_debug_no_park(visual_cx, "external-sessions-all-folders-toggle");
+
     visual_cx.run_until_parked();
 
     assert!(
@@ -15362,7 +15381,9 @@ impl TestAgentClient for ScriptedSubagentClient {
 
         Box::pin(async move {
             let (release_tx, release_rx) = oneshot::channel();
+
             *state.turn_release.lock() = Some(release_tx);
+
             let _ = release_rx.await;
 
             Ok(PromptOutcome {
@@ -15396,6 +15417,7 @@ impl TestAgentClient for ScriptedSubagentClient {
 
         Box::pin(async move {
             state.stopped_subagents.lock().push(subagent_id);
+
             Ok(SubagentStopOutcome::Stopped)
         })
     }
@@ -15415,12 +15437,14 @@ async fn subagent_end_to_end_live_stream_rebind_nesting_needs_you_stop_and_dorma
         turn_release: Mutex::new(None),
         stopped_subagents: Mutex::new(Vec::new()),
     });
+
     let state_for_factory = Arc::clone(&state);
 
     let bridge = RuntimeBridge::open_in_memory_with_factory(
         data_dir.path(),
         Some(simple_client_factory(move |tx| {
             *state_for_factory.events_tx.lock() = Some(tx);
+
             ScriptedSubagentClient {
                 state: Arc::clone(&state_for_factory),
             }
@@ -16114,6 +16138,7 @@ async fn antigravity_startup_and_resume_preserve_provider_defaults_and_saved_opt
     ];
 
     let call_log_for_factory = Arc::clone(&call_log);
+
     let factory = simple_client_factory(move |events_tx| AntigravityDefaultsClient {
         events_tx,
         call_log: Arc::clone(&call_log_for_factory),
@@ -16675,6 +16700,7 @@ async fn antigravity_live_resume_and_working_turn_do_not_trigger_false_external_
 
             Box::pin(async move {
                 let (release_tx, release_rx) = oneshot::channel();
+
                 *turn_release.lock() = Some(release_tx);
 
                 let pad = "w".repeat(2200);
@@ -19255,6 +19281,7 @@ async fn live_composer_mouse_click_model_switch_updates_backend_and_turn_after_p
             _submission: PromptSubmission,
         ) -> BoxFuture<'_, Result<PromptOutcome, RuntimeError>> {
             let active_model = self.current_model.lock().clone();
+
             self.prompt_models.lock().push(active_model);
 
             Box::pin(async {
@@ -19282,6 +19309,7 @@ async fn live_composer_mouse_click_model_switch_updates_backend_and_turn_after_p
             }
 
             let options = self.build_options();
+
             Box::pin(async move { Ok(options) })
         }
     }
@@ -19312,7 +19340,9 @@ async fn live_composer_mouse_click_model_switch_updates_backend_and_turn_after_p
 
     let factory = fn_client_factory(move |request| {
         se.lock().push(request.env_overrides.clone());
+
         let (_tx, rx) = mpsc::unbounded_channel();
+
         let client: SharedAgentClient = Arc::new(LiveModelTrackingClient {
             current_model: Arc::clone(&cm),
             current_effort: Arc::clone(&ce),
@@ -19320,6 +19350,7 @@ async fn live_composer_mouse_click_model_switch_updates_backend_and_turn_after_p
             config_calls: Arc::clone(&cc),
             models: seven_models.clone(),
         });
+
         Ok((client, rx))
     });
 

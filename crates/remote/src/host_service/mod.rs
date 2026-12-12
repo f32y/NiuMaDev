@@ -22,7 +22,7 @@ use nmd_runtime::app_runtime::AppRuntime;
 use nmd_runtime::host_events::HostEvent;
 use parking_lot::Mutex;
 use serde_json::Value;
-use tokio::sync::{broadcast, mpsc, watch};
+use tokio::sync::{Mutex as AsyncMutex, broadcast, mpsc, watch};
 use tokio::time::sleep;
 
 use self::config::load_or_create_host_identity;
@@ -77,7 +77,7 @@ struct HostInner {
     allow_mdns: bool,
     pairing: Mutex<PairingSessionManager>,
     clients: Mutex<HashMap<DeviceId, Vec<ConnectedClient>>>,
-    reconcile_lock: tokio::sync::Mutex<()>,
+    reconcile_lock: AsyncMutex<()>,
     transport: Mutex<ActiveHostTransport>,
     unread_chats: Mutex<HashSet<ChatId>>,
     next_conn_id: AtomicU64,
@@ -141,7 +141,7 @@ impl RemoteHostService {
             allow_mdns,
             pairing: Mutex::new(PairingSessionManager::default()),
             clients: Mutex::new(HashMap::new()),
-            reconcile_lock: tokio::sync::Mutex::new(()),
+            reconcile_lock: AsyncMutex::new(()),
             transport: Mutex::new(ActiveHostTransport {
                 lan_server: None,
                 lan_wt_server: None,
@@ -354,16 +354,20 @@ impl RemoteHostService {
         bytes: Vec<u8>,
     ) -> Result<Value, RemoteError> {
         let transfer_id = self.inner.next_transfer_id.fetch_add(1, Ordering::Relaxed);
+
         let meta = RemoteBinaryTransferMeta {
             transfer_id,
             media_type,
             byte_length: bytes.len() as u64,
             title: None,
         };
+
         let ch = channel.clone();
+
         tokio::spawn(async move {
             let _ = ch.send_binary_transfer(transfer_id, bytes).await;
         });
+
         to_json_value(meta)
     }
 

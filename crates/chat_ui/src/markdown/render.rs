@@ -14,6 +14,12 @@ use gpui::{
 use nmd_i18n::tr;
 use nmd_ui::{ActiveTheme, Icon, IconName, Spinner, Theme, tooltip_text};
 
+use super::parser::{build_collapsed_code_preview, build_streaming_code_tail_preview};
+use super::{
+    FootnoteItem, INITIAL_VISIBLE_CODE_LINES, INITIAL_VISIBLE_TABLE_ROWS, InlineSpanKind,
+    MarkdownBlock, StyledSpans, TableAlignment, blockquote_child_block_idx,
+    footnote_child_block_idx, list_item_child_block_idx,
+};
 use crate::cache_util::ContentDigest;
 use crate::highlight::{HighlightRequest, peek_or_queue_code_highlight_with_digest};
 use crate::image_cache::{
@@ -26,13 +32,6 @@ use crate::mermaid::{
 };
 use crate::selection::SelectionRenderContext;
 use crate::stream_fade::{StreamFadeParams, StreamFadeSpec};
-
-use super::parser::{build_collapsed_code_preview, build_streaming_code_tail_preview};
-use super::{
-    FootnoteItem, INITIAL_VISIBLE_CODE_LINES, INITIAL_VISIBLE_TABLE_ROWS, InlineSpanKind,
-    MarkdownBlock, StyledSpans, TableAlignment, blockquote_child_block_idx,
-    footnote_child_block_idx, list_item_child_block_idx,
-};
 
 pub type CodeBlockActionHandler = Rc<dyn Fn(SharedString, &mut Window, &mut App)>;
 
@@ -1107,6 +1106,7 @@ fn render_mermaid_fallback_block(
 ) -> AnyElement {
     let block_key = SharedString::from(format!("{}-mermaid-{block_idx}", ctx.row_key));
     let fallback_debug = format!("{}-mermaid-fallback-{block_idx}", ctx.row_key);
+
     let copy_btn = render_code_copy_button(
         SharedString::from(format!("{block_key}-fallback-copy")),
         code.clone(),
@@ -1313,6 +1313,7 @@ fn render_code_body_section(
     } else {
         0
     };
+
     let streaming_hidden_lines = if !is_closed && line_count > INITIAL_VISIBLE_CODE_LINES {
         line_count - INITIAL_VISIBLE_CODE_LINES
     } else {
@@ -1326,11 +1327,13 @@ fn render_code_body_section(
         } else {
             let preview =
                 build_collapsed_code_preview(code, line_count).unwrap_or_else(|| code.clone());
+
             (preview, None)
         }
     } else if streaming_hidden_lines > 0 {
         let tail =
             build_streaming_code_tail_preview(code, line_count).unwrap_or_else(|| code.clone());
+
         (tail, None)
     } else {
         (code.clone(), is_closed.then_some(content_digest))
@@ -1474,15 +1477,18 @@ fn render_table(
         .iter()
         .map(|&bits| f32::from_bits(bits))
         .sum();
+
     let table_id = SharedString::from(format!("{}-table-scroll-{block_idx}", ctx.row_key));
     let table_key = SharedString::from(format!("{}-table-{block_idx}", ctx.row_key));
     let debug_id = table_key.clone();
     let is_expanded = ctx.expanded_code_blocks.contains(&table_key);
+
     let hidden_rows = if !is_expanded && rows.len() > INITIAL_VISIBLE_TABLE_ROWS {
         rows.len() - INITIAL_VISIBLE_TABLE_ROWS
     } else {
         0
     };
+
     let visible_rows = if hidden_rows > 0 {
         &rows[..INITIAL_VISIBLE_TABLE_ROWS]
     } else {
@@ -1501,6 +1507,7 @@ fn render_table(
 
         for (col_idx, cell) in headers.iter().enumerate() {
             let align = alignments.get(col_idx).copied().unwrap_or_default();
+
             let min_w = col_min_widths_bits
                 .get(col_idx)
                 .map_or(88.0, |&bits| f32::from_bits(bits));
@@ -1546,6 +1553,7 @@ fn render_table(
 
         for (col_idx, cell) in row.iter().enumerate() {
             let align = alignments.get(col_idx).copied().unwrap_or_default();
+
             let min_w = col_min_widths_bits
                 .get(col_idx)
                 .map_or(88.0, |&bits| f32::from_bits(bits));

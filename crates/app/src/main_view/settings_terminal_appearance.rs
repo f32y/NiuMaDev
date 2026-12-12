@@ -21,6 +21,7 @@ use nmd_protocol::terminal_theme::{
     parse_terminal_color_scheme_import,
 };
 use nmd_protocol::theme::ThemeAppearance;
+use nmd_terminal_ui::resolve_terminal_color_scheme;
 use nmd_ui::{
     ActiveTheme, Badge, Button, FontSelect, FontSelectEvent, FontSelectPreset, IconButton,
     IconName, OVERLAY_PRIORITY_DIALOG, SegmentOption, SegmentedControl, Select, SelectAlign,
@@ -32,7 +33,6 @@ use uuid::Uuid;
 use super::ShellOverlayState;
 use super::settings_helpers::patch_terminal_prefs;
 use crate::app_store::AppStore;
-use nmd_terminal_ui::resolve_terminal_color_scheme;
 
 const TERMINAL_APPEARANCE_SELECT_PRIORITY: usize = OVERLAY_PRIORITY_DIALOG + 6;
 const TERMINAL_LINE_HEIGHT_STEP: f32 = 0.05;
@@ -257,12 +257,15 @@ impl TerminalAppearanceSection {
         });
 
         let mut last_terminal_prefs_revision = store.read(cx).terminal_prefs_revision();
+
         let store_sub = cx.observe(&store, move |this, store, cx| {
             let s = store.read(cx);
             let rev = s.terminal_prefs_revision();
+
             if rev == last_terminal_prefs_revision {
                 return;
             }
+
             last_terminal_prefs_revision = rev;
 
             let target_font = s
@@ -980,6 +983,7 @@ impl TerminalAppearanceSection {
         let all_schemes = list_all_terminal_color_schemes(&prefs.color_schemes);
 
         let mut scheme_ids = vec![TERMINAL_COLOR_SCHEME_FOLLOW_APP.to_string()];
+
         let mut scheme_options = vec![
             SelectOption::new(tr!(cx, "terminal_appearance.follow_app_theme"))
                 .leading_split_color(theme.bg_canvas, theme.fg_primary),
@@ -988,6 +992,7 @@ impl TerminalAppearanceSection {
         for scheme in &all_schemes {
             let bg = parse_css_color(&scheme.background).unwrap_or(theme.bg_canvas);
             let fg = parse_css_color(&scheme.foreground).unwrap_or(theme.fg_primary);
+
             scheme_ids.push(scheme.id.clone());
             scheme_options.push(SelectOption::new(scheme.name.clone()).leading_split_color(bg, fg));
         }
@@ -998,17 +1003,20 @@ impl TerminalAppearanceSection {
                                    options: Vec<SelectOption>,
                                    ids: Vec<String>| {
             let selected_idx = ids.iter().position(|s| s == selected_id).unwrap_or(0);
+
             Select::new(id, options, selected_idx, self.open_select == Some(slot))
                 .align(SelectAlign::Right)
                 .min_width(px(196.0))
                 .priority(TERMINAL_APPEARANCE_SELECT_PRIORITY)
                 .on_open_change(cx.listener(move |this, open: &bool, _window, cx| {
                     this.open_select = (*open).then_some(slot);
+
                     cx.notify();
                 }))
                 .on_select(cx.listener(move |this, idx: &usize, _window, cx| {
                     if let Some(scheme_id) = ids.get(*idx).cloned() {
                         this.open_select = None;
+
                         patch_terminal_prefs(&this.store, cx, |p| match slot {
                             OpenSchemeSelect::Light => p.light_scheme_id = Some(scheme_id),
                             OpenSchemeSelect::Dark => p.dark_scheme_id = Some(scheme_id),
@@ -1024,6 +1032,7 @@ impl TerminalAppearanceSection {
             scheme_options.clone(),
             scheme_ids.clone(),
         );
+
         let dark_select = build_scheme_select(
             "settings-terminal-dark-scheme",
             OpenSchemeSelect::Dark,

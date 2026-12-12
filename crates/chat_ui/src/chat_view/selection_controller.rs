@@ -1,5 +1,6 @@
 //! Mouse/keyboard text selection, drag auto-scroll, link menus, and smart path resolution.
 
+use std::mem;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -10,16 +11,15 @@ use gpui::{
 use nmd_protocol::path::{is_local_absolute_path, normalize_local_path, relative_path_within_root};
 use nmd_ui::is_primary_modifier;
 
+use super::{
+    AUTO_SCROLL_EDGE_PX, AUTO_SCROLL_STEP_PX, CachedSelectionSnapshot, ChatView, ChatViewEvent,
+    DRAG_SELECTION_THRESHOLD_PX,
+};
 use crate::selection::{
     DetectedTarget, TranscriptSelection, classify_markdown_href, compute_range_rects,
     detect_target_from_selection, extract_selected_text,
 };
 use crate::selection_menu::{LinkMenuState, SelectionMenuCallbacks};
-
-use super::{
-    AUTO_SCROLL_EDGE_PX, AUTO_SCROLL_STEP_PX, CachedSelectionSnapshot, ChatView, ChatViewEvent,
-    DRAG_SELECTION_THRESHOLD_PX,
-};
 
 impl ChatView {
     pub fn selection(&self) -> Option<&TranscriptSelection> {
@@ -455,6 +455,7 @@ impl ChatView {
                         }
 
                         this.list_state.scroll_by(delta);
+
                         let _ = this.update_drag_focus(pointer, cx);
 
                         true
@@ -476,7 +477,7 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) {
         let origin = self.drag_origin.take();
-        let primary_modifier = std::mem::take(&mut self.drag_primary_modifier) || primary_modifier;
+        let primary_modifier = mem::take(&mut self.drag_primary_modifier) || primary_modifier;
 
         self.dragging_selection = false;
 
@@ -569,10 +570,12 @@ impl ChatView {
 
         let raw_text = self.selected_text();
         let detected = detect_target_from_selection(&raw_text);
+
         let in_shell_block = self
             .selection_registry
             .borrow()
             .selection_in_shell_code_block(selection);
+
         let selected_text = SharedString::from(raw_text);
 
         *self.cached_selection_snapshot.borrow_mut() = Some(CachedSelectionSnapshot {

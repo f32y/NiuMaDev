@@ -47,6 +47,7 @@ pub struct SessionConfig {
     pub kitty_storage_limit_bytes: usize,
     pub visible: bool,
     pub wake: Option<WakeHook>,
+
     /// When `true` and `wake` is attached, `TerminalEvent::FrameReady` is signaled exclusively
     /// through `wake` instead of also pushing onto the unbounded `event_tx` channel.
     pub suppress_frame_ready_events: bool,

@@ -239,7 +239,9 @@ impl RemoteSettingsPanel {
         cx: &mut Context<Self>,
     ) {
         let mut patch = RemoteHostConfigPatch::default();
+
         configure(&mut patch);
+
         self.apply_patch(patch, cx);
     }
 
@@ -256,6 +258,7 @@ impl RemoteSettingsPanel {
 
         let Ok(port) = raw.parse::<u16>() else {
             self.overlays.toast_err("Invalid port (1–65535)", None, cx);
+
             return;
         };
 
@@ -278,6 +281,7 @@ impl RemoteSettingsPanel {
 
     fn save_web_app_url(&mut self, cx: &mut Context<Self>) {
         let raw = self.web_app_url_input.read(cx).text().trim().to_string();
+
         self.patch_remote(
             |p| p.web_app_url = Some((!raw.is_empty()).then_some(raw)),
             cx,

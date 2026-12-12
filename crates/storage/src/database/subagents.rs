@@ -562,6 +562,7 @@ impl SqliteDatabase {
         page_size: usize,
     ) -> Result<TranscriptPage, StorageError> {
         let total_items = self.count_subagent_items(chat_id, subagent_id)?;
+
         build_keyset_page(
             total_items,
             page_size,
@@ -572,10 +573,12 @@ impl SqliteDatabase {
                      ORDER BY seq DESC
                      LIMIT ?3",
                 )?;
+
                 let mapped = stmt.query_map(
                     params![chat_id.as_str(), subagent_id.as_str(), fetch_limit],
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )?;
+
                 mapped.collect::<Result<Vec<_>, _>>().map_err(Into::into)
             },
             |rows| decode_subagent_items(chat_id, subagent_id, rows),
@@ -590,6 +593,7 @@ impl SqliteDatabase {
         page_size: usize,
     ) -> Result<TranscriptPage, StorageError> {
         let total_items = self.count_subagent_items(chat_id, subagent_id)?;
+
         build_keyset_page(
             total_items,
             page_size,
@@ -600,6 +604,7 @@ impl SqliteDatabase {
                      ORDER BY seq DESC
                      LIMIT ?4",
                 )?;
+
                 let mapped = stmt.query_map(
                     params![
                         chat_id.as_str(),
@@ -609,6 +614,7 @@ impl SqliteDatabase {
                     ],
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )?;
+
                 mapped.collect::<Result<Vec<_>, _>>().map_err(Into::into)
             },
             |rows| decode_subagent_items(chat_id, subagent_id, rows),

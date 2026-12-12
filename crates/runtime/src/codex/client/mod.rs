@@ -309,6 +309,7 @@ impl CodexClient {
 
         let (workspace_roots, mut params) =
             self.build_base_thread_params(&cwd, &additional_dirs, &mcp_servers);
+
         let is_resume = method == "thread/resume";
 
         if let Some((ref ext_id, exclude_turns)) = source_thread {
@@ -316,6 +317,7 @@ impl CodexClient {
                 "threadId".to_string(),
                 Value::String(ext_id.as_str().to_string()),
             );
+
             params.insert("excludeTurns".to_string(), Value::Bool(exclude_turns));
         } else if let Some(model) = self.state.lock().config.current_model.clone() {
             params.insert("model".to_string(), Value::String(model));
@@ -340,6 +342,7 @@ impl CodexClient {
         };
 
         let skills_cwd = cwd.clone();
+
         let (config_options, downgraded_bypass) =
             self.bind_thread(&thread_id, cwd, workspace_roots, &response, is_resume);
 
@@ -349,6 +352,7 @@ impl CodexClient {
                     .sync_mode_to_thread(&thread_id, CODEX_DEFAULT_MODE_ID)
                     .await;
             }
+
             if let Some(name) = response
                 .get("thread")
                 .and_then(|thread| thread.get("name"))

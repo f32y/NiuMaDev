@@ -10,10 +10,10 @@ pub mod terminals;
 pub mod transcripts;
 pub mod workspaces;
 
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+use std::{fs, io};
 
 use rusqlite::Connection;
 use serde::de::DeserializeOwned;
@@ -280,15 +280,16 @@ impl SqliteDatabase {
 
 fn sqlite_sidecar_path(db_path: &Path, suffix: &str) -> PathBuf {
     let mut os = db_path.as_os_str().to_os_string();
+
     os.push(suffix);
 
     PathBuf::from(os)
 }
 
-fn remove_file_if_exists(path: &Path) -> std::io::Result<()> {
+fn remove_file_if_exists(path: &Path) -> io::Result<()> {
     match fs::remove_file(path) {
         Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error),
     }
 }

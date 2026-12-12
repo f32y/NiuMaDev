@@ -1,18 +1,16 @@
 //! Unit and integration tests for `RuntimeBridge` startup option reconciliation and SQLite migration.
 
-use nmd_protocol::chat::BackgroundTask;
+use nmd_protocol::chat::{BackgroundTask, ChatConfigOptionType, ConfigSelectOption};
 use nmd_protocol::id::{BackgroundTaskId, ExternalChatId};
-use nmd_runtime::load_background_task_output_blocking;
-use nmd_storage::records::ChatRecordPatch;
-
-use super::session_startup::*;
-use super::*;
-
-use nmd_protocol::chat::{ChatConfigOptionType, ConfigSelectOption};
 use nmd_protocol::provider::{
     AcpProviderOptions, AntigravityProviderOptions, ProviderModelSettings, ProviderOptions,
 };
+use nmd_runtime::load_background_task_output_blocking;
+use nmd_storage::records::ChatRecordPatch;
 use tempfile::TempDir;
+
+use super::session_startup::*;
+use super::*;
 
 fn sample_antigravity_live_options() -> Vec<ChatConfigOption> {
     vec![
@@ -368,6 +366,7 @@ async fn startup_model_switch_failure_aborts_explicit_and_default_models_but_tol
 
     let reject_error_for_factory = Arc::clone(&reject_error);
     let model_calls_for_factory = Arc::clone(&model_calls);
+
     config.client_factory = Some(simple_client_factory(move |_tx| RejectingModelClient {
         reject_error: Arc::clone(&reject_error_for_factory),
         model_calls: Arc::clone(&model_calls_for_factory),
@@ -576,6 +575,7 @@ fn open_at_creates_nmd_sqlite() {
     let fresh_bridge = RuntimeBridge::open_at(fresh_dir.path().to_path_buf()).expect("open");
 
     assert!(fresh_dir.path().join(DATABASE_FILE_NAME).is_file());
+
     drop(fresh_bridge);
 }
 
@@ -586,6 +586,7 @@ fn open_at_migrates_legacy_niumadev_sqlite() {
 
     {
         let db = SqliteDatabase::open(&legacy_path).expect("open legacy db");
+
         db.upsert_workspace(
             &WorkspaceConfig {
                 id: WorkspaceId::from("ws-legacy"),
@@ -609,6 +610,7 @@ fn open_at_migrates_legacy_niumadev_sqlite() {
     assert!(!legacy_path.exists());
 
     let state = bridge.hydrate_initial_state().expect("hydrate shell state");
+
     assert!(
         state
             .workspaces
@@ -628,6 +630,7 @@ fn open_at_keeps_existing_nmd_sqlite_when_legacy_also_exists() {
         (&current_path, "ws-current", "Current Workspace"),
     ] {
         let db = SqliteDatabase::open(path).expect("open db");
+
         db.upsert_workspace(
             &WorkspaceConfig {
                 id: WorkspaceId::from(ws_id),
@@ -651,10 +654,12 @@ fn open_at_keeps_existing_nmd_sqlite_when_legacy_also_exists() {
     assert!(legacy_path.is_file());
 
     let state = bridge.hydrate_initial_state().expect("hydrate shell state");
+
     let ws_ids: Vec<String> = state
         .workspaces
         .iter()
         .map(|ws| ws.id.to_string())
         .collect();
+
     assert_eq!(ws_ids, vec!["ws-current"]);
 }

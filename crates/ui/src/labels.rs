@@ -16,13 +16,16 @@ pub struct UiLabels {
     pub menu_select_all: SharedString,
     pub font_search_placeholder: SharedString,
     pub font_system_default: SharedString,
+
     /// Template containing `%{name}` placeholder, e.g. `"Default (%{name})"`.
     pub font_default_with_name: SharedString,
+
     pub font_refresh: SharedString,
     pub font_no_results: SharedString,
     pub font_loading: SharedString,
     pub font_not_installed: SharedString,
     pub font_group_recommended: SharedString,
+
     /// Template containing `%{count}` placeholder, e.g. `"System Fonts (%{count})"`.
     pub font_group_all: SharedString,
 }

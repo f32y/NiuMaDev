@@ -14,6 +14,7 @@ use crate::icon::{Icon, Spinner};
 use crate::labels::{ActiveUiLabels, UiLabels};
 use crate::overlay_host::OVERLAY_PRIORITY_SELECT;
 use crate::overlay_transition::{AnimatedPresence, OverlayMotion, overlay_surface_transition};
+use crate::popover_menu::popover_surface_div;
 use crate::scrollbar::Scrollbar;
 use crate::select::SelectAlign;
 use crate::styled_ext::{Disableable, UiSize};
@@ -684,6 +685,7 @@ impl FontSelect {
         }
 
         let step: isize = if delta >= 0 { 1 } else { -1 };
+
         let mut remaining = delta.unsigned_abs().max(1);
 
         let mut cursor = match self.highlighted_row {
@@ -1103,7 +1105,7 @@ impl Render for FontSelect {
                 viewport.into_any_element()
             };
 
-            let mut menu = crate::popover_menu::popover_surface_div(theme)
+            let mut menu = popover_surface_div(theme)
                 .flex()
                 .flex_col()
                 .w(self.menu_width)
@@ -1231,6 +1233,7 @@ fn build_font_picker_rows(
 
     if needle.is_empty() {
         let labels = cx.ui_labels();
+
         let mut rows = Vec::new();
 
         rows.push(FontPickerRow::Option {
@@ -1299,6 +1302,7 @@ fn build_font_picker_rows(
     }
 
     let labels = cx.ui_labels();
+
     let mut rows = Vec::new();
 
     if system_default_label.to_lowercase().contains(&needle) || "system default".contains(&needle) {

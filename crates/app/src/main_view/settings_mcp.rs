@@ -135,6 +135,7 @@ impl McpSettingsPanel {
                 cx.notify();
             }
         }));
+
         subscriptions.push(cx.observe_global::<Theme>(|_this, cx| cx.notify()));
         subscriptions.push(cx.observe_global::<UiLocale>(|_this, cx| cx.notify()));
 
@@ -241,10 +242,12 @@ impl McpSettingsPanel {
             self.editing_id = Some(server.id.clone());
             self.editor_enabled = server.enabled;
             self.editor_scope = server.scope;
+
             self.editor_workspace_id = server
                 .workspace_id
                 .clone()
                 .or_else(|| self.store.read(cx).active_workspace_id().cloned());
+
             self.editor_transport = server.transport.kind();
 
             match &server.transport {
@@ -274,11 +277,13 @@ impl McpSettingsPanel {
                     self.store.read(cx).active_workspace_id().cloned(),
                 ),
             };
+
             self.editing_id = None;
             self.editor_enabled = true;
             self.editor_scope = scope;
             self.editor_workspace_id = default_ws;
             self.editor_transport = McpServerTransport::Stdio;
+
             (
                 String::new(),
                 String::new(),
@@ -290,17 +295,23 @@ impl McpSettingsPanel {
 
         self.editor_name_input
             .update(cx, |i, cx| i.set_value(name, cx));
+
         self.editor_command_input
             .update(cx, |i, cx| i.set_value(cmd, cx));
+
         self.editor_args_input
             .update(cx, |i, cx| i.set_value(args, cx));
+
         self.editor_url_input
             .update(cx, |i, cx| i.set_value(url, cx));
+
         self.editor_kv_input
             .update(cx, |i, cx| i.set_text_and_emit(kv, None, cx));
 
         let focus_handle = self.editor_name_input.read(cx).focus_handle(cx);
+
         window.focus(&focus_handle, cx);
+
         cx.notify();
     }
 
@@ -359,6 +370,7 @@ impl McpSettingsPanel {
                 self.editor_error = None;
 
                 let title = tr!(cx, "mcp.saved_toast", name = saved.name.as_str());
+
                 self.overlays.toast_ok(title, None, cx);
 
                 cx.notify();
@@ -402,6 +414,7 @@ impl McpSettingsPanel {
         cx: &mut Context<Self>,
     ) {
         let strategy = self.import_strategy;
+
         let res = self.store.update(cx, |store, cx| {
             store.import_mcp_servers(incoming, strategy, cx)
         });
@@ -411,6 +424,7 @@ impl McpSettingsPanel {
                 if close_drawer {
                     self.import_error = None;
                     self.import_open = false;
+
                     self.import_json_input
                         .update(cx, |i, cx| i.set_text_and_emit("", None, cx));
                 }
@@ -422,6 +436,7 @@ impl McpSettingsPanel {
                     updated = report.updated_count,
                     skipped = report.skipped_count
                 );
+
                 self.overlays.toast_ok(title, None, cx);
             }
             Err(err) => {
@@ -455,6 +470,7 @@ impl McpSettingsPanel {
             Ok(parsed) => self.apply_import(parsed, true, cx),
             Err(err) => {
                 self.import_error = Some(SharedString::from(err.user_message()));
+
                 cx.notify();
             }
         }
@@ -489,6 +505,7 @@ impl McpSettingsPanel {
                     move |scope, _window, cx| {
                         let _ = entity_scope.update(cx, |this, cx| {
                             this.editor_scope = scope;
+
                             if scope == McpServerScope::Workspace
                                 && this.editor_workspace_id.is_none()
                             {
@@ -499,6 +516,7 @@ impl McpSettingsPanel {
                                     .first()
                                     .map(|ws| ws.id.clone());
                             }
+
                             cx.notify();
                         });
                     },
@@ -561,6 +579,7 @@ impl McpSettingsPanel {
                 move |transport, _window, cx| {
                     let _ = entity_transport.update(cx, |this, cx| {
                         this.editor_transport = transport;
+
                         cx.notify();
                     });
                 },
@@ -610,6 +629,7 @@ impl McpSettingsPanel {
             cx.listener(|this, _event, _window, cx| {
                 this.editor_open = false;
                 this.editor_error = None;
+
                 cx.notify();
             }),
             "mcp-editor-save",
@@ -719,6 +739,7 @@ impl McpSettingsPanel {
             cx.listener(|this, _event, _window, cx| {
                 this.import_open = false;
                 this.import_error = None;
+
                 cx.notify();
             }),
             "mcp-import-json-submit",
@@ -747,6 +768,7 @@ impl McpSettingsPanel {
                     move |strategy, _window, cx| {
                         let _ = entity_strategy.update(cx, |this, cx| {
                             this.import_strategy = strategy;
+
                             cx.notify();
                         });
                     },
@@ -867,6 +889,7 @@ impl McpSettingsPanel {
 
                                 if matches!(res, Ok(true)) {
                                     let title = tr!(cx, "mcp.approvals_cleared_toast");
+
                                     this.overlays.toast_info(title, None, cx);
 
                                     cx.notify();
@@ -944,6 +967,7 @@ impl McpSettingsPanel {
                                                     "mcp.approval_revoked_toast",
                                                     name = server_name.as_str()
                                                 );
+
                                                 this.overlays.toast_info(title, None, cx);
 
                                                 cx.notify();
@@ -1017,6 +1041,7 @@ impl Render for McpSettingsPanel {
                     s.scope == McpServerScope::Workspace && s.workspace_id.as_ref() == Some(&ws.id)
                 })
                 .count();
+
             filter_items.push((
                 ("mcp-filter-ws", ws_idx).into(),
                 format!("{} ({ws_count})", ws.name),
@@ -1025,16 +1050,20 @@ impl Render for McpSettingsPanel {
         }
 
         let mut scope_pills = div().flex().items_center().flex_wrap().gap(px(6.0));
+
         for (btn_id, label, filter) in filter_items {
             let btn = Button::new(btn_id, label).size(UiSize::Xs);
+
             let btn = if self.scope_filter == filter {
                 btn.primary()
             } else {
                 btn.secondary()
             };
+
             scope_pills =
                 scope_pills.child(btn.on_click(cx.listener(move |this, _event, _window, cx| {
                     this.scope_filter = filter.clone();
+
                     cx.notify();
                 })));
         }
@@ -1269,6 +1298,7 @@ impl Render for McpSettingsPanel {
 
                                 let title =
                                     tr!(cx, "mcp.deleted_toast", name = name_for_delete.as_str());
+
                                 this.overlays.toast_info(title, None, cx);
                             }
                         })),

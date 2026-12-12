@@ -8,6 +8,7 @@ use nmd_protocol::chat::{
     ArtifactItem, BackgroundTaskItem, NoticeItem, QuestionAnswerItem, SubagentItem, TranscriptItem,
     UserMessageItem, normalize_question_receipt_entries,
 };
+use nmd_protocol::format::format_elapsed_duration_ms;
 use nmd_protocol::id::TranscriptItemId;
 
 use super::rows::{
@@ -348,7 +349,5 @@ pub(super) fn build_or_reuse_artifact_row(
 
 /// Formats an elapsed duration in compact human form (`<1s`, `14s`, `3m`, `1h 12m`).
 pub(crate) fn format_elapsed_duration(duration_ms: u64) -> SharedString {
-    SharedString::from(nmd_protocol::format::format_elapsed_duration_ms(
-        duration_ms,
-    ))
+    SharedString::from(format_elapsed_duration_ms(duration_ms))
 }

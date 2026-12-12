@@ -116,11 +116,13 @@ impl ConfigSelectOption {
 
     pub fn with_description(mut self, description: impl Into<String>) -> Self {
         self.description = Some(description.into());
+
         self
     }
 
     pub fn with_optional_description(mut self, description: Option<String>) -> Self {
         self.description = description;
+
         self
     }
 }
@@ -157,6 +159,7 @@ impl ChatConfigOption {
         options: Vec<ConfigSelectOption>,
     ) -> Self {
         let id = id.into();
+
         Self {
             category: Some(id.clone()),
             id,

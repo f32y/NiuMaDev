@@ -1,6 +1,6 @@
 #![cfg(all(feature = "host", feature = "client"))]
 
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, TcpListener};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -500,11 +500,14 @@ async fn reconcile_transports_preserves_and_cleanly_rebinds_configured_lan_port(
     .unwrap();
 
     let port_a = {
-        let sock = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let sock = TcpListener::bind("127.0.0.1:0").unwrap();
+
         sock.local_addr().unwrap().port()
     };
+
     let port_b = {
-        let sock = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let sock = TcpListener::bind("127.0.0.1:0").unwrap();
+
         sock.local_addr().unwrap().port()
     };
 
@@ -570,6 +573,7 @@ async fn reconcile_transports_preserves_and_cleanly_rebinds_configured_lan_port(
     })
     .await
     .unwrap();
+
     assert_eq!(host.bound_lan_addr().map(|a| a.port()), Some(port_b));
     assert_eq!(host.bound_lan_wt_addr().map(|a| a.port()), Some(port_b));
 
@@ -579,6 +583,7 @@ async fn reconcile_transports_preserves_and_cleanly_rebinds_configured_lan_port(
     })
     .await
     .unwrap();
+
     assert_eq!(host.bound_lan_addr().map(|a| a.port()), Some(port_a));
     assert_eq!(host.bound_lan_wt_addr().map(|a| a.port()), Some(port_a));
 

@@ -198,6 +198,7 @@ impl TextInputView {
 
     pub fn set_value(&mut self, value: impl AsRef<str>, cx: &mut Context<Self>) {
         let next = value.as_ref();
+
         let unchanged = self.buffer.text() == next
             && self.buffer.marked_range().is_none()
             && self.buffer.selected_range() == (next.len()..next.len())
@@ -268,6 +269,7 @@ impl TextInputView {
         window: &mut Window,
     ) -> Rc<ShapedLine> {
         let is_empty = self.buffer.is_empty();
+
         let key = InputShapeKey {
             content_revision: self.buffer.content_revision(),
             masked: self.masked,
@@ -310,6 +312,7 @@ impl TextInputView {
         };
 
         let runs = build_text_runs(display_text.len(), base_run, marked.as_ref());
+
         let line = Rc::new(
             window
                 .text_system()
@@ -535,6 +538,7 @@ impl Element for SingleLineTextElement {
                 move |known_dimensions, available_space, window, cx| {
                     let theme = cx.theme();
                     let input = input_entity.read(cx);
+
                     let color = if input.buffer.is_empty() {
                         theme.fg_muted
                     } else {
@@ -598,7 +602,9 @@ impl Element for SingleLineTextElement {
 
         let style = window.text_style();
         let font_size = style.font_size.to_pixels(window.rem_size());
+
         let color = if is_empty { placeholder_fg } else { text_fg };
+
         let line = input.shaped_line(style.font(), font_size, color, window);
 
         let cursor_x = if is_empty {

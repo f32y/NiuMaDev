@@ -269,7 +269,9 @@ impl DshClient {
         if let Err(error) = self.attach_follow_stream(&session_id).await {
             self.server
                 .unregister_session(&session_id, self.subscriber_id);
+
             self.state.lock().active_session_id = None;
+
             return Err(error);
         }
 
@@ -704,6 +706,7 @@ impl AgentClient for DshClient {
                 .map_err(|err| err.to_runtime_error())?;
 
             let session_id = extract_dsh_session_id(&created, "session/create")?;
+
             self.finish_attach_session(session_id, false).await
         })
     }
@@ -727,6 +730,7 @@ impl AgentClient for DshClient {
     ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
         Box::pin(async move {
             self.require_initialized()?;
+
             self.finish_attach_session(external_chat_id.as_str().to_string(), true)
                 .await
         })
@@ -756,6 +760,7 @@ impl AgentClient for DshClient {
                 .map_err(|err| err.to_runtime_error())?;
 
             let session_id = extract_dsh_session_id(&forked, "session/fork")?;
+
             self.finish_attach_session(session_id, false).await
         })
     }

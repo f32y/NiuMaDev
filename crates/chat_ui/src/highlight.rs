@@ -25,6 +25,7 @@ use syntect::parsing::{SyntaxReference, SyntaxSet};
 use two_face::syntax;
 use two_face::theme::{self, EmbeddedLazyThemeSet, EmbeddedThemeName};
 
+use crate::cache_util::{ContentDigest, FNV_OFFSET_BASIS, fnv_mix};
 use crate::diff_stats::{DiffLineKind, DiffPreviewLine, FileDiffSummary};
 
 pub const MAX_HIGHLIGHT_LINE_BYTES: usize = 4 * 1024;
@@ -563,7 +564,7 @@ pub fn peek_or_queue_code_highlight(
 pub(crate) fn peek_or_queue_code_highlight_with_digest(
     language: Option<&SharedString>,
     code: &SharedString,
-    digest: Option<crate::cache_util::ContentDigest>,
+    digest: Option<ContentDigest>,
     is_closed: bool,
     theme: &Theme,
     pending: &mut Vec<HighlightRequest>,
@@ -827,6 +828,7 @@ fn spawn_highlight_batch(requests: Vec<HighlightRequest>, cx: &App) -> Option<Ta
                     theme,
                 } => {
                     let count = lines.len().min(line_limit);
+
                     let highlighted =
                         engine.highlight_diff_slice(&lines[..count], language.as_ref(), theme);
 
@@ -862,11 +864,11 @@ fn spawn_highlight_batch(requests: Vec<HighlightRequest>, cx: &App) -> Option<Ta
 fn make_code_key_with_digest(
     language: &str,
     code: &str,
-    digest: Option<crate::cache_util::ContentDigest>,
+    digest: Option<ContentDigest>,
     theme: EmbeddedThemeName,
 ) -> HighlightCacheKey {
     let norm = normalize_language_token(language).unwrap_or(language);
-    let digest = digest.unwrap_or_else(|| crate::cache_util::ContentDigest::of_str(code));
+    let digest = digest.unwrap_or_else(|| ContentDigest::of_str(code));
 
     let mut sip = DefaultHasher::new();
 
@@ -875,11 +877,11 @@ fn make_code_key_with_digest(
     digest.sip_hash.hash(&mut sip);
     theme.hash(&mut sip);
 
-    let mut fnv = crate::cache_util::FNV_OFFSET_BASIS;
+    let mut fnv = FNV_OFFSET_BASIS;
 
-    crate::cache_util::fnv_mix(&mut fnv, norm.as_bytes());
-    crate::cache_util::fnv_mix(&mut fnv, &[0xff]);
-    crate::cache_util::fnv_mix(&mut fnv, &digest.fnv_hash.to_le_bytes());
+    fnv_mix(&mut fnv, norm.as_bytes());
+    fnv_mix(&mut fnv, &[0xff]);
+    fnv_mix(&mut fnv, &digest.fnv_hash.to_le_bytes());
 
     HighlightCacheKey {
         kind: CacheKind::Code,

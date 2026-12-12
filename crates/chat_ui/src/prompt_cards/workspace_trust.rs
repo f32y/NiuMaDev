@@ -7,6 +7,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, div, px,
 };
 use nmd_i18n::tr;
+use nmd_protocol::format::format_byte_size;
 use nmd_protocol::trust::{InspectedRepoScriptFile, RepoScriptApprovalMode, RepoScriptFileStatus};
 use nmd_ui::{
     ActiveTheme, Badge, Button, IconName, ModalDialog, OVERLAY_PRIORITY_DIALOG, UiSize, UiTone,
@@ -268,7 +269,7 @@ pub fn render_workspace_trust_modal(
             );
 
         if file.truncated {
-            let size_label = nmd_protocol::format::format_byte_size(file.byte_size);
+            let size_label = format_byte_size(file.byte_size);
 
             preview_box = preview_box.child(
                 div()

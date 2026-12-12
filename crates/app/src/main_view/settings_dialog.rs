@@ -1,6 +1,7 @@
 //! Two-column modal Settings dialog backed by persisted `AppPreferences`, specialized section
 //! panels, and runtime/storage diagnostics.
 
+use std::fmt::Display;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -13,6 +14,7 @@ use gpui::{
 };
 use nmd_i18n::{UiLocale, tr};
 use nmd_profiling::memory::{MemorySnapshot, read_process_memory};
+use nmd_protocol::format::format_iec_bytes;
 use nmd_protocol::state::{BusySubmitBehavior, FrameRateLimit, SendShortcut};
 use nmd_ui::{
     ActiveTheme, Badge, Button, Icon, IconButton, IconName, Kbd, ModalDialog,
@@ -435,6 +437,7 @@ impl SettingsDialog {
         self.close_all_transient_popovers(cx);
 
         self.section = section;
+
         self.activate_section_panel(section, cx);
 
         cx.notify();
@@ -519,6 +522,7 @@ impl SettingsDialog {
 
     fn refresh_diagnostics(&mut self, cx: &mut Context<Self>) {
         self.memory_snapshot = read_process_memory();
+
         let bridge = self.store.read(cx).bridge().clone();
 
         cx.spawn(async move |this, cx| {
@@ -529,6 +533,7 @@ impl SettingsDialog {
 
             let _ = this.update(cx, |this, cx| {
                 this.storage_snapshot = snapshot;
+
                 cx.notify();
             });
         })
@@ -543,7 +548,7 @@ impl SettingsDialog {
         self.refresh_diagnostics(cx);
     }
 
-    fn run_maintenance_action<T, E: std::fmt::Display>(
+    fn run_maintenance_action<T, E: Display>(
         &mut self,
         result: Result<T, E>,
         ok_title: impl FnOnce(T, &App) -> SharedString,
@@ -552,7 +557,9 @@ impl SettingsDialog {
         match result {
             Ok(value) => {
                 self.refresh_diagnostics(cx);
+
                 let title = ok_title(value, cx);
+
                 self.overlays.toast_ok(title, None, cx);
             }
             Err(err) => {
@@ -567,6 +574,7 @@ impl SettingsDialog {
 
     fn clear_transcript_cache(&mut self, cx: &mut Context<Self>) {
         let res = self.store.read(cx).bridge().clear_transcript_cache();
+
         self.run_maintenance_action(
             res,
             |cleared, cx| tr!(cx, "settings.cleared_transcript_cache", count = cleared),
@@ -576,6 +584,7 @@ impl SettingsDialog {
 
     fn clear_deleted_tombstones(&mut self, cx: &mut Context<Self>) {
         let res = self.store.read(cx).bridge().clear_deleted_tombstones();
+
         self.run_maintenance_action(
             res,
             |cleared, cx| tr!(cx, "settings.cleared_tombstones", count = cleared),
@@ -585,10 +594,12 @@ impl SettingsDialog {
 
     fn prune_orphan_blobs(&mut self, cx: &mut Context<Self>) {
         let res = self.store.read(cx).bridge().prune_orphan_blobs();
+
         self.run_maintenance_action(
             res,
             |result, cx| {
-                let freed = nmd_protocol::format::format_iec_bytes(result.freed_bytes);
+                let freed = format_iec_bytes(result.freed_bytes);
+
                 tr!(
                     cx,
                     "settings.pruned_blobs",
@@ -953,7 +964,7 @@ impl SettingsDialog {
         if let Some(snapshot) = &self.storage_snapshot {
             let db_size = snapshot.db.db_size_bytes.map_or_else(
                 || tr!(cx, "settings.in_memory").to_string(),
-                nmd_protocol::format::format_iec_bytes,
+                format_iec_bytes,
             );
 
             let chats_summary = format!(
@@ -964,7 +975,7 @@ impl SettingsDialog {
             let blobs_summary = format!(
                 "{} ({})",
                 snapshot.blobs.count,
-                nmd_protocol::format::format_iec_bytes(snapshot.blobs.total_bytes)
+                format_iec_bytes(snapshot.blobs.total_bytes)
             );
 
             storage_group = storage_group
@@ -1066,10 +1077,8 @@ impl SettingsDialog {
                 )
                 .row(
                     SettingRow::new(tr!(cx, "settings.diagnostics_terminal_blocks")).control(
-                        Badge::new(nmd_protocol::format::format_iec_bytes(
-                            snapshot.terminal_blocks_bytes as u64,
-                        ))
-                        .tone(UiTone::Neutral),
+                        Badge::new(format_iec_bytes(snapshot.terminal_blocks_bytes as u64))
+                            .tone(UiTone::Neutral),
                     ),
                 );
         }

@@ -116,9 +116,11 @@ pub(super) fn append_command_output_tail(entry: &mut String, delta: &str) -> Str
 
     if entry.len() > MAX_COMMAND_OUTPUT_TAIL_BYTES {
         let mut cut = entry.len() - MAX_COMMAND_OUTPUT_TAIL_BYTES;
+
         while !entry.is_char_boundary(cut) {
             cut += 1;
         }
+
         entry.drain(..cut);
     }
 
@@ -149,6 +151,7 @@ pub(super) fn handle_codex_item_notification(
             {
                 {
                     let mut guard = state.lock();
+
                     if let Some(tid) = child_tid {
                         if let Some(item_id) = params.get("itemId").and_then(Value::as_str) {
                             guard
@@ -159,17 +162,20 @@ pub(super) fn handle_codex_item_notification(
                         }
                     } else {
                         guard.last_compaction = None;
+
                         if let Some(item_id) = params.get("itemId").and_then(Value::as_str) {
                             guard.streamed_agent_items.insert(item_id.to_string());
                         }
                     }
                 }
+
                 emit_transcript_event(
                     events_tx,
                     target,
                     TranscriptEvent::AssistantTextDelta(delta.to_string()),
                 );
             }
+
             true
         }
         "item/reasoning/summaryTextDelta" | "item/reasoning/textDelta" => {
@@ -178,6 +184,7 @@ pub(super) fn handle_codex_item_notification(
             {
                 {
                     let mut guard = state.lock();
+
                     if let Some(tid) = child_tid {
                         if let Some(item_id) = params.get("itemId").and_then(Value::as_str) {
                             guard
@@ -188,17 +195,20 @@ pub(super) fn handle_codex_item_notification(
                         }
                     } else {
                         guard.last_compaction = None;
+
                         if let Some(item_id) = params.get("itemId").and_then(Value::as_str) {
                             guard.streamed_reasoning_items.insert(item_id.to_string());
                         }
                     }
                 }
+
                 emit_transcript_event(
                     events_tx,
                     target,
                     TranscriptEvent::ThoughtTextDelta(delta.to_string()),
                 );
             }
+
             true
         }
         "item/commandExecution/outputDelta" => {
@@ -209,6 +219,7 @@ pub(super) fn handle_codex_item_notification(
             {
                 let updated_tail = {
                     let mut guard = state.lock();
+
                     let entry = if let Some(tid) = child_tid {
                         guard
                             .child_command_output_tails
@@ -220,6 +231,7 @@ pub(super) fn handle_codex_item_notification(
                             .entry(item_id.to_string())
                             .or_default()
                     };
+
                     append_command_output_tail(entry, delta)
                 };
 
@@ -236,11 +248,13 @@ pub(super) fn handle_codex_item_notification(
                     }),
                 );
             }
+
             true
         }
         "item/started" => {
             if let Some(item) = params.get("item").and_then(Value::as_object) {
                 let item_type = item.get("type").and_then(Value::as_str).unwrap_or("");
+
                 if is_codex_subagent_item_type(item_type) {
                     emit_codex_collab_deltas(
                         server,
@@ -255,15 +269,18 @@ pub(super) fn handle_codex_item_notification(
                     if child_tid.is_none() {
                         state.lock().last_compaction = None;
                     }
+
                     emit_transcript_event(events_tx, target, event);
                 }
             }
+
             true
         }
         "item/completed" => {
             let Some(item) = params.get("item").and_then(Value::as_object) else {
                 return true;
             };
+
             let item_id = item.get("id").and_then(Value::as_str).unwrap_or("");
             let item_type = item.get("type").and_then(Value::as_str).unwrap_or("");
 
@@ -277,6 +294,7 @@ pub(super) fn handle_codex_item_notification(
                     host_thread_id,
                     child_tid.map(SubagentId::from),
                 );
+
                 return true;
             }
 
@@ -295,6 +313,7 @@ pub(super) fn handle_codex_item_notification(
                 "agentMessage" => {
                     let already_streamed = {
                         let mut guard = state.lock();
+
                         if let Some(tid) = child_tid {
                             guard
                                 .child_streamed_agent_items
@@ -302,9 +321,11 @@ pub(super) fn handle_codex_item_notification(
                                 .is_some_and(|set| set.contains(item_id))
                         } else {
                             guard.last_compaction = None;
+
                             guard.streamed_agent_items.contains(item_id)
                         }
                     };
+
                     if !already_streamed
                         && let Some(text) = item.get("text").and_then(Value::as_str)
                         && !text.is_empty()
@@ -315,6 +336,7 @@ pub(super) fn handle_codex_item_notification(
                             TranscriptEvent::AssistantTextDelta(text.to_string()),
                         );
                     }
+
                     for image in extract_inline_images_from_value(item.get("content")) {
                         emit_transcript_event(
                             events_tx,
@@ -326,6 +348,7 @@ pub(super) fn handle_codex_item_notification(
                 "reasoning" => {
                     let already_streamed = {
                         let mut guard = state.lock();
+
                         if let Some(tid) = child_tid {
                             guard
                                 .child_streamed_reasoning_items
@@ -333,11 +356,14 @@ pub(super) fn handle_codex_item_notification(
                                 .is_some_and(|set| set.contains(item_id))
                         } else {
                             guard.last_compaction = None;
+
                             guard.streamed_reasoning_items.contains(item_id)
                         }
                     };
+
                     if !already_streamed {
                         let text = extract_reasoning_item_text(item);
+
                         if !text.is_empty() {
                             emit_transcript_event(
                                 events_tx,
@@ -350,20 +376,24 @@ pub(super) fn handle_codex_item_notification(
                 _ => {
                     let buffered = {
                         let mut guard = state.lock();
+
                         if let Some(tid) = child_tid {
                             guard
                                 .child_command_output_tails
                                 .remove(&format!("{tid}:{item_id}"))
                         } else {
                             guard.last_compaction = None;
+
                             guard.command_output_tails.remove(item_id)
                         }
                     };
+
                     if let Some(event) = normalize_codex_item_completed_event(item, buffered) {
                         emit_transcript_event(events_tx, target, event);
                     }
                 }
             }
+
             true
         }
         _ => false,

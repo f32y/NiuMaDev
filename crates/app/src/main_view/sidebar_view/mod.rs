@@ -7,8 +7,6 @@ mod context_menus;
 mod rows;
 mod section_header;
 
-use self::section_header::{WorkspacesHeaderEvent, WorkspacesSectionHeader};
-
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::time::Duration;
@@ -28,6 +26,7 @@ use nmd_ui::{
     blend_hsla, hex_hsla, tooltip_text,
 };
 
+use self::section_header::{WorkspacesHeaderEvent, WorkspacesSectionHeader};
 use super::ShellOverlayState;
 use crate::app_store::{
     ActiveSurface, AppStore, SidebarSlice, WorkspaceTabRef, is_chat_busy,
@@ -207,6 +206,7 @@ impl SidebarView {
     ) -> Self {
         let (last_slice, last_data_revision) = {
             let s = store.read(cx);
+
             (s.sidebar_slice(), s.data_revision())
         };
 
@@ -227,6 +227,7 @@ impl SidebarView {
             }
 
             this.last_data_revision = data_rev;
+
             let next = s.sidebar_slice();
 
             if this.last_slice != next {
@@ -255,6 +256,7 @@ impl SidebarView {
                 }
 
                 this.last_slice = next;
+
                 this.rebuild_workspace_indices();
 
                 this.sync_relative_time_timer(cx);
@@ -289,8 +291,10 @@ impl SidebarView {
         let window_visible = store.read(cx).is_window_visible();
 
         let mut disclosures = AnimatedDisclosureSet::default_open();
+
         let workspaces_header =
             cx.new(|cx| WorkspacesSectionHeader::new(overlays.clone(), true, cx));
+
         let header_sub = cx.subscribe_in(
             &workspaces_header,
             window,
@@ -302,13 +306,17 @@ impl SidebarView {
                         |_, _, _| {},
                         cx,
                     );
+
                     this.workspaces_header.update(cx, |hdr, cx| {
                         hdr.set_section_open(now_open, cx);
                     });
+
                     if !now_open && this.editing_target.is_some() {
                         this.cancel_rename(window, cx);
                     }
+
                     this.sync_relative_time_timer(cx);
+
                     cx.notify();
                 }
             },
@@ -354,20 +362,25 @@ impl SidebarView {
     fn rebuild_workspace_indices(&mut self) {
         self.chat_index_by_id.clear();
         self.chat_index_by_id.reserve(self.last_slice.chats.len());
+
         for (idx, chat) in self.last_slice.chats.iter().enumerate() {
             self.chat_index_by_id.insert(chat.chat_id.clone(), idx);
         }
 
         self.terminal_index_by_id.clear();
+
         self.terminal_index_by_id
             .reserve(self.last_slice.terminals.len());
+
         for (idx, term) in self.last_slice.terminals.iter().enumerate() {
             self.terminal_index_by_id.insert(term.id.clone(), idx);
         }
 
         self.resolved_workspace_tabs.clear();
+
         self.resolved_workspace_tabs
             .reserve(self.last_slice.workspaces.len());
+
         for workspace in &self.last_slice.workspaces {
             let tabs = resolve_workspace_tabs(
                 &workspace.id,
@@ -375,6 +388,7 @@ impl SidebarView {
                 &self.last_slice.chats,
                 &self.last_slice.terminals,
             );
+
             self.resolved_workspace_tabs
                 .insert(workspace.id.clone(), tabs);
         }

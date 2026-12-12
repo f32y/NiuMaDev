@@ -69,6 +69,7 @@ impl ScrollbarState {
 
             let _ = this.update(cx, |state, cx| {
                 state.fade_task = None;
+
                 App::notify(cx, view_id);
             });
         }));
@@ -432,17 +433,17 @@ impl Scrollbar {
 impl RenderOnce for Scrollbar {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
+
         let (color_idle, color_hover, color_active) = self.thumb_colors.unwrap_or((
             theme.scrollbar_thumb,
             theme.scrollbar_thumb_hover,
             theme.scrollbar_thumb_active,
         ));
+
         let auto_hide_delay = self.auto_hide_delay;
         let scroll_viewport_override = self.scroll_viewport_bounds;
 
-        let state_id = self
-            .id
-            .unwrap_or_else(|| ElementId::CodeLocation(*self.caller));
+        let state_id = self.id.unwrap_or(ElementId::CodeLocation(*self.caller));
 
         let state = window.use_keyed_state(state_id, cx, |_, _| {
             ScrollbarState::new(auto_hide_delay.is_some())
@@ -589,6 +590,7 @@ impl RenderOnce for Scrollbar {
 
                 if let Some(delay) = auto_hide_delay {
                     let state_scroll = state.clone();
+
                     let viewport_bounds =
                         scroll_viewport_override.unwrap_or_else(|| target.viewport_bounds(bounds));
 
@@ -596,6 +598,7 @@ impl RenderOnce for Scrollbar {
                         move |event: &ScrollEvent, offset, phase, _window, cx| {
                             let translated =
                                 Bounds::new(viewport_bounds.origin + offset, viewport_bounds.size);
+
                             if phase != DispatchPhase::Capture
                                 || !translated.contains(&event.position)
                             {

@@ -64,7 +64,9 @@ impl WorkspaceTrustModalHost {
 
     pub(super) fn open(&mut self, pending: PendingTrustApproval, cx: &mut Context<Self>) {
         self.selected_file_index = 0;
+
         self.pending.open(pending, cx);
+
         cx.notify();
     }
 
@@ -118,13 +120,16 @@ impl Render for WorkspaceTrustModalHost {
                 on_select_file: Rc::new(move |idx, _window, cx| {
                     entity_select.update(cx, |this, cx| {
                         this.selected_file_index = idx;
+
                         cx.notify();
                     });
                 }),
                 on_copy_file: Rc::new(move |content, _window, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(content));
+
                     entity_copy.update(cx, |this, cx| {
                         let msg = tr!(cx, "prompt.trust_copied_toast");
+
                         this.overlays.toast_ok(msg, None, cx);
                     });
                 }),

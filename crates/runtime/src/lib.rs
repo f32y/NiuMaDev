@@ -17,10 +17,6 @@ pub mod login_env;
 pub mod provider_ops;
 pub mod thought_level_memory;
 pub mod workspace;
-
-#[cfg(any(test, feature = "test-support"))]
-#[doc(hidden)]
-pub mod test_support;
 // Internal drivers and transport layers exposed only for integration tests under `tests/`.
 #[doc(hidden)]
 pub mod acp;
@@ -54,3 +50,7 @@ pub(crate) mod normalize_common;
 pub(crate) mod subagent_coordinator;
 pub(crate) mod time;
 pub(crate) mod transcript_reducer;
+
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub mod test_support;

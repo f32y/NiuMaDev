@@ -43,6 +43,7 @@ impl AboutSettingsPanel {
                 cx.notify();
             }
         });
+
         let updater_sub = cx.observe(&updater, |this, _updater, cx| {
             if this.overlays.read(cx).is_settings_open() {
                 cx.notify();
@@ -521,6 +522,7 @@ impl AboutSettingsPanel {
         cx: &App,
     ) -> AnyElement {
         let updater = self.updater.clone();
+
         let updater_btn = |id: &'static str,
                            label: SharedString,
                            selector: Option<&'static str>,
@@ -530,32 +532,41 @@ impl AboutSettingsPanel {
                            action: fn(&mut UpdaterController, &mut Context<UpdaterController>)|
          -> AnyElement {
             let u = updater.clone();
+
             let mut btn = Button::new(id, label).size(UiSize::Xs).disabled(disabled);
+
             btn = if primary {
                 btn.primary()
             } else {
                 btn.secondary()
             };
+
             if let Some(ic) = icon {
                 btn = btn.icon(ic);
             }
+
             if let Some(sel) = selector {
                 btn = btn.debug_selector(move || sel.to_string());
             }
+
             btn.on_click(move |_event, _window, cx| {
-                u.update(cx, |controller, cx| action(controller, cx));
+                u.update(cx, action);
             })
             .into_any_element()
         };
+
         let url_btn =
             |id: &'static str, label: SharedString, ghost: bool, url: String| -> AnyElement {
                 let btn = Button::new(id, label)
                     .size(UiSize::Xs)
                     .icon(IconName::ExternalLink);
+
                 let btn = if ghost { btn.ghost() } else { btn.secondary() };
+
                 btn.on_click(move |_event, _window, cx| cx.open_url(&url))
                     .into_any_element()
             };
+
         let loading_btn = |id: &'static str, label: SharedString| -> AnyElement {
             Button::new(id, label)
                 .size(UiSize::Xs)
@@ -564,6 +575,7 @@ impl AboutSettingsPanel {
                 .disabled(true)
                 .into_any_element()
         };
+
         let check_now = |controller: &mut UpdaterController,
                          cx: &mut Context<UpdaterController>| {
             controller.check_for_updates(true, cx);
@@ -640,6 +652,7 @@ impl AboutSettingsPanel {
             ),
             AppUpdateStatus::Downloaded if waiting_for_idle => {
                 let u_cancel = updater.clone();
+
                 div()
                     .flex()
                     .items_center()
@@ -700,6 +713,7 @@ impl AboutSettingsPanel {
             }
             AppUpdateStatus::Error => {
                 let mut row = div().flex().items_center().gap(px(6.0));
+
                 if !is_not_writable {
                     row = row.child(url_btn(
                         "about-error-manual-btn",
@@ -708,6 +722,7 @@ impl AboutSettingsPanel {
                         release_page_url,
                     ));
                 }
+
                 row.child(updater_btn(
                     "about-retry-btn",
                     tr!(cx, "updates.retry"),

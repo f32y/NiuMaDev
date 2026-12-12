@@ -55,6 +55,7 @@ impl WorkspacesSectionHeader {
     pub(super) fn set_section_open(&mut self, open: bool, cx: &mut Context<Self>) {
         if self.section_open != open {
             self.section_open = open;
+
             cx.notify();
         }
     }
@@ -63,6 +64,7 @@ impl WorkspacesSectionHeader {
         if self.hovered || self.mouse_exited_window {
             self.hovered = false;
             self.mouse_exited_window = false;
+
             cx.notify();
         }
     }
@@ -76,7 +78,9 @@ impl WorkspacesSectionHeader {
         if self.hovered == hovered {
             return;
         }
+
         self.hovered = hovered;
+
         cx.notify();
     }
 }
@@ -166,6 +170,7 @@ impl Render for WorkspacesSectionHeader {
                         if state.mouse_exited_window || state.hovered != hovered {
                             entity_move.update(cx, |this, cx| {
                                 this.mouse_exited_window = false;
+
                                 this.set_hovered(hovered, cx);
                             });
                         }
@@ -185,6 +190,7 @@ impl Render for WorkspacesSectionHeader {
                         if !state.mouse_exited_window || state.hovered {
                             entity_exit.update(cx, |this, cx| {
                                 this.mouse_exited_window = true;
+
                                 this.set_hovered(false, cx);
                             });
                         }
@@ -234,6 +240,7 @@ impl Render for WorkspacesSectionHeader {
                         MouseButton::Left,
                         cx.listener(|_this, _event, window, cx| {
                             window.prevent_default();
+
                             cx.emit(WorkspacesHeaderEvent::ToggleSection);
                         }),
                     )

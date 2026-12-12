@@ -34,6 +34,8 @@ use nmd_ui::{
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
+use self::callbacks::ChatRowCallbacks;
+use self::row_renderer::render_fork_banner;
 use crate::grouper::{ForkBannerInfo, PreparedRow, TranscriptGrouper};
 use crate::highlight::dispatch_highlight_requests;
 use crate::image_cache::{
@@ -50,9 +52,6 @@ use crate::selection_menu::{
     render_selection_menu,
 };
 use crate::stream_fade::{STREAM_FADE_SETTLE_GRACE_MS, StreamFadeItemState};
-
-use callbacks::ChatRowCallbacks;
-use row_renderer::render_fork_banner;
 
 pub const HISTORY_PREFETCH_THRESHOLD_PX: f32 = 800.0;
 const LIST_OVERDRAW_PX: f32 = 400.0;
@@ -330,13 +329,14 @@ impl ChatView {
                     );
 
                     // Only trigger a ChatView re-render for dock tracking when the plan card or
-                    // an active subagent row is actually inside the visible range; when strictly
+                    // an active subagent row is inside the visible range; when strictly
                     // outside `visible_range`, update the docked flag directly without re-rendering
                     // on every scroll tick across the rest of the transcript.
                     if let Some(plan_idx) = this.cached_inline_plan_row_index {
                         if visible_range.contains(&plan_idx) {
                             let strictly_interior =
                                 plan_idx > visible_range.start && plan_idx + 1 < visible_range.end;
+
                             if strictly_interior {
                                 if this.plan_docked {
                                     this.set_plan_docked(false, cx);
@@ -521,6 +521,7 @@ impl ChatView {
 
         if !visible {
             self.clear_deferred_stream_flush(false);
+
             self.elapsed_ticker = None;
 
             self.stream_fade_items.clear();
@@ -593,6 +594,7 @@ impl ChatView {
 
     fn rebuild_attention_subagents(&mut self) {
         self.attention_subagents.clear();
+
         self.attention_subagents.extend(
             self.slots
                 .pending_permissions

@@ -353,6 +353,7 @@ impl Element for SegmentedTrackElement {
                     });
 
                     let mut just_started = false;
+
                     if state.selected_index != selected_index {
                         just_started = !state.animating;
                         state.selected_index = selected_index;

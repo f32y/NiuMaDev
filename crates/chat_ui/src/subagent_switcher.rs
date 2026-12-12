@@ -330,6 +330,7 @@ pub fn render_subagent_tree_switcher(
 
                 let deny_sub_id = item.subagent_id.clone();
                 let on_deny = Rc::clone(&handlers.on_permission_decision);
+
                 actions = actions.child(
                     Button::new(
                         SharedString::from(format!("tree-deny-{}", perm.permission_request_id)),
@@ -598,15 +599,19 @@ mod tests {
     #[test]
     fn group_subagent_tree_partitions_attention_working_completed_and_cancelled() {
         let mut att = mk_summary("sa-att", None, "Needs approval");
+
         att.status = SubagentStatus::Running;
 
         let mut work = mk_summary("sa-work", None, "Working");
+
         work.status = SubagentStatus::Running;
 
         let mut done = mk_summary("sa-done", None, "Completed");
+
         done.status = SubagentStatus::Completed;
 
         let mut stopped = mk_summary("sa-stop", None, "Stopped");
+
         stopped.status = SubagentStatus::Stopped;
 
         let items = vec![done, stopped, work, att];

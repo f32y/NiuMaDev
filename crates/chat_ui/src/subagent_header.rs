@@ -15,6 +15,7 @@ use nmd_ui::{ActiveTheme, Button, Disableable, Icon, IconName, UiSize, blend_hsl
 use crate::subagent_card::subagent_status_icon_for;
 
 pub type SubagentActionFn = Rc<dyn Fn(&mut Window, &mut App)>;
+
 pub type SubagentSelectFn = Rc<dyn Fn(SubagentId, &mut Window, &mut App)>;
 
 pub struct SubagentHeaderProps<'a> {

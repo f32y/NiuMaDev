@@ -308,12 +308,15 @@ impl RemoteHostService {
             RemoteCommand::ChatArchive { chat_id } => {
                 rt.archive_chat(&chat_id).await;
                 self.broadcast_chat_summary(&chat_id);
+
                 ok_json()
             }
             RemoteCommand::ChatUnarchive { chat_id } => {
                 rt.set_chat_lifecycle(&chat_id, ChatLifecycle::Open)
                     .map_err(runtime_err)?;
+
                 self.broadcast_chat_summary(&chat_id);
+
                 ok_json()
             }
             RemoteCommand::ChatDelete { chat_id } => {
@@ -391,6 +394,7 @@ impl RemoteHostService {
             RemoteCommand::ChatMarkRead { chat_id } => {
                 self.inner.unread_chats.lock().remove(&chat_id);
                 self.broadcast_chat_summary(&chat_id);
+
                 ok_json()
             }
             RemoteCommand::PromptSubmit {
@@ -539,6 +543,7 @@ impl RemoteHostService {
                     Some(id) => PermissionDecision::Selected { option_id: id },
                     None => PermissionDecision::Cancelled,
                 };
+
                 map_prompt_response(rt.respond_permission(&chat_id, &request_id, decision))
             }
             RemoteCommand::QuestionRespond {
@@ -550,6 +555,7 @@ impl RemoteHostService {
                     Some(map) => QuestionDecision::Accepted { answers: map },
                     None => QuestionDecision::Cancelled,
                 };
+
                 map_prompt_response(rt.respond_question(&chat_id, &request_id, decision))
             }
             RemoteCommand::UrlElicitationRespond {
@@ -562,6 +568,7 @@ impl RemoteHostService {
                     UrlElicitationAction::Decline => UrlDecision::Declined,
                     UrlElicitationAction::Cancel => UrlDecision::Cancelled,
                 };
+
                 map_prompt_response(rt.respond_url(&chat_id, &request_id, decision))
             }
             RemoteCommand::ArtifactReview {

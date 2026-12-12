@@ -1,16 +1,16 @@
 //! Top-level async runtime facade coordinating SQLite storage, active chat sessions,
 //! providers, workspaces, MCP approvals, and host lifecycle events.
 
-mod external_sync;
-mod fork;
-mod providers;
-mod sessions;
-
 pub use self::fork::rename_chat_in_db;
 pub use self::providers::default_builtin_providers;
 pub use crate::client_factory::{
     AgentClientFactory, ClientSpawnRequest, DefaultAgentClientFactory,
 };
+
+mod external_sync;
+mod fork;
+mod providers;
+mod sessions;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -61,7 +61,7 @@ use crate::time::now_ms;
 use crate::view_publisher::{DEFAULT_COALESCE_MS, DEFAULT_PAGE_SIZE, ViewPublisherConfig};
 use crate::workspace::{GitBranchReader, WorkspaceFileIndex, resolve_effective_mcp_servers};
 
-pub(self) const MAX_HYDRATED_TRANSCRIPT_ITEMS: usize = 50_000;
+const MAX_HYDRATED_TRANSCRIPT_ITEMS: usize = 50_000;
 
 pub struct AppRuntimeConfig {
     pub db: Arc<Mutex<SqliteDatabase>>,

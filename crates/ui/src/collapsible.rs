@@ -143,6 +143,7 @@ impl AnimatedDisclosureSet {
             match self.entries.entry(key) {
                 Entry::Occupied(mut occupied) => {
                     let entry = occupied.get_mut();
+
                     entry.open = true;
                     entry.mounted = true;
                     entry.animate_enter = false;
@@ -302,6 +303,7 @@ impl AnimatedDisclosureSet {
             match self.entries.entry(key.clone()) {
                 Entry::Occupied(mut occupied) => {
                     let entry = occupied.get_mut();
+
                     entry.open = false;
                     entry.mounted = false;
                     entry.animate_enter = false;

@@ -1,12 +1,13 @@
 //! Antigravity ACP background task observer state machine.
 
+pub use self::session_log::read_antigravity_session_notification_texts;
+
 mod classify;
 mod parser;
 mod session_log;
+
 #[cfg(test)]
 mod tests;
-
-pub use self::session_log::read_antigravity_session_notification_texts;
 
 use std::collections::{HashMap, HashSet};
 

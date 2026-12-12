@@ -21,6 +21,8 @@ use nmd_ui::{Theme, hex_hsla};
 use parking_lot::Mutex;
 use rustc_hash::FxHashMap;
 
+use crate::cache_util::{FNV_OFFSET_BASIS, fnv_mix};
+
 pub const INITIAL_VISIBLE_DIFF_LINES: usize = 160;
 pub const DIFF_CACHE_CAPACITY: usize = 128;
 
@@ -297,20 +299,20 @@ impl DiffCacheKey {
         diff.change_kind.hash(&mut sip);
         diff.truncated.hash(&mut sip);
 
-        let mut fnv = crate::cache_util::FNV_OFFSET_BASIS;
+        let mut fnv = FNV_OFFSET_BASIS;
 
-        crate::cache_util::fnv_mix(&mut fnv, diff.path.as_bytes());
-        crate::cache_util::fnv_mix(&mut fnv, &[0xff]);
+        fnv_mix(&mut fnv, diff.path.as_bytes());
+        fnv_mix(&mut fnv, &[0xff]);
 
         if let Some(old) = &diff.old_text {
-            crate::cache_util::fnv_mix(&mut fnv, &[1]);
-            crate::cache_util::fnv_mix(&mut fnv, old.as_bytes());
+            fnv_mix(&mut fnv, &[1]);
+            fnv_mix(&mut fnv, old.as_bytes());
         } else {
-            crate::cache_util::fnv_mix(&mut fnv, &[0]);
+            fnv_mix(&mut fnv, &[0]);
         }
 
-        crate::cache_util::fnv_mix(&mut fnv, &[0xfe]);
-        crate::cache_util::fnv_mix(&mut fnv, diff.new_text.as_bytes());
+        fnv_mix(&mut fnv, &[0xfe]);
+        fnv_mix(&mut fnv, diff.new_text.as_bytes());
 
         Self {
             sip_hash: sip.finish(),
@@ -337,6 +339,7 @@ impl SharedDiffCache {
     fn get(&mut self, key: &DiffCacheKey) -> Option<FileDiffSummary> {
         if let Some(summary) = self.entries.get(key) {
             let hit = summary.clone();
+
             self.hits = self.hits.saturating_add(1);
 
             if self.order.back() != Some(key)
@@ -355,10 +358,10 @@ impl SharedDiffCache {
     }
 
     fn insert(&mut self, key: DiffCacheKey, summary: FileDiffSummary) {
-        if self.entries.insert(key, summary).is_some() {
-            if let Some(pos) = self.order.iter().position(|existing| existing == &key) {
-                self.order.remove(pos);
-            }
+        if self.entries.insert(key, summary).is_some()
+            && let Some(pos) = self.order.iter().position(|existing| existing == &key)
+        {
+            self.order.remove(pos);
         }
 
         self.order.push_back(key);

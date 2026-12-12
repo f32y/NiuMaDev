@@ -5,11 +5,13 @@ mod chat_ops;
 mod external_sessions;
 mod providers_mcp;
 mod session_startup;
-#[cfg(test)]
-mod tests;
 mod workspace_trust;
 
+#[cfg(test)]
+mod tests;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -171,15 +173,17 @@ struct RuntimeBridgeInner {
 fn spawn_tokio_result<T: Send + 'static>(
     cx: &mut App,
     join_err_label: &'static str,
-    fut: impl std::future::Future<Output = Result<T, String>> + Send + 'static,
+    fut: impl Future<Output = Result<T, String>> + Send + 'static,
     on_result: impl FnOnce(Result<T, String>, &mut AsyncApp) + 'static,
 ) {
     let task = Tokio::spawn(cx, fut);
+
     cx.spawn(async move |cx| {
         let outcome = match task.await {
             Ok(res) => res,
             Err(err) => Err(format!("{join_err_label}: {err}")),
         };
+
         on_result(outcome, cx);
     })
     .detach();
@@ -187,10 +191,11 @@ fn spawn_tokio_result<T: Send + 'static>(
 
 fn spawn_tokio_opt<T: Send + 'static>(
     cx: &mut App,
-    fut: impl std::future::Future<Output = Option<T>> + Send + 'static,
+    fut: impl Future<Output = Option<T>> + Send + 'static,
     on_result: impl FnOnce(Option<T>, &mut AsyncApp) + 'static,
 ) {
     let task = Tokio::spawn(cx, fut);
+
     cx.spawn(async move |cx| {
         on_result(task.await.ok().flatten(), cx);
     })
@@ -199,11 +204,12 @@ fn spawn_tokio_opt<T: Send + 'static>(
 
 fn spawn_tokio_or_else<T: Send + 'static>(
     cx: &mut App,
-    fut: impl std::future::Future<Output = T> + Send + 'static,
+    fut: impl Future<Output = T> + Send + 'static,
     fallback: impl FnOnce() -> T + 'static,
     on_result: impl FnOnce(T, &mut AsyncApp) + 'static,
 ) {
     let task = Tokio::spawn(cx, fut);
+
     cx.spawn(async move |cx| {
         on_result(task.await.unwrap_or_else(|_| fallback()), cx);
     })
@@ -216,6 +222,7 @@ fn spawn_bg<T: Send + 'static>(
     on_result: impl FnOnce(T, &mut AsyncApp) + 'static,
 ) {
     let task = cx.background_executor().spawn(async move { work() });
+
     cx.spawn(async move |cx| {
         on_result(task.await, cx);
     })
@@ -395,6 +402,7 @@ impl RuntimeBridge {
 
     fn invalidate_provider_pools_async(&self, provider_id: Option<ProviderId>, cx: &App) {
         let runtime = Arc::clone(&self.inner.runtime);
+
         Tokio::spawn(cx, async move {
             runtime
                 .invalidate_provider_pools(provider_id.as_ref())
@@ -506,6 +514,7 @@ impl RuntimeBridge {
         on_result: impl FnOnce(WorkspaceFileSearchResult, &mut AsyncApp) + 'static,
     ) {
         let runtime = Arc::clone(&self.inner.runtime);
+
         spawn_tokio_or_else(
             cx,
             async move { runtime.file_index().search(&workspace, &query, limit).await },
@@ -526,6 +535,7 @@ impl RuntimeBridge {
         on_result: impl FnOnce(Option<FileReference>, &mut AsyncApp) + 'static,
     ) {
         let runtime = Arc::clone(&self.inner.runtime);
+
         spawn_tokio_opt(
             cx,
             async move {

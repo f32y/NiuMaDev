@@ -171,6 +171,7 @@ impl SettingRow {
 impl RenderOnce for SettingRow {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
+
         let (pad_x, pad_y) = if self.compact {
             (12.0, 9.0)
         } else {

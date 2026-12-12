@@ -43,6 +43,7 @@ impl AppStore {
         cwd: String,
     ) -> TerminalRecord {
         let merged = self.merged_terminal_profiles();
+
         let profile = profile_id
             .and_then(|id| merged.iter().find(|p| &p.id == id))
             .or_else(|| {
@@ -90,6 +91,7 @@ impl AppStore {
             .context("add a workspace before opening a terminal")?;
 
         let merged = self.merged_terminal_profiles();
+
         let profile = profile_id
             .as_ref()
             .and_then(|id| merged.iter().find(|p| &p.id == id))
@@ -552,6 +554,7 @@ impl AppStore {
         let clamped = clamp_terminal_drawer_height(height_px);
 
         let changed = self.terminal_drawer_height != clamped;
+
         self.terminal_drawer_height = clamped;
         self.drawer_height_revision = self.drawer_height_revision.wrapping_add(1);
 
@@ -673,8 +676,10 @@ impl AppStore {
         term.updated_at_ms = now_ms();
 
         let pending_entry = (term.title.clone(), term.cwd.clone(), term.shell.clone());
+
         self.pending_terminal_meta_writes
             .insert(terminal_id.clone(), pending_entry);
+
         self.schedule_terminal_meta_flush(cx);
 
         self.notify_if_visible(cx);

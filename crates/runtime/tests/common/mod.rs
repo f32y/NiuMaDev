@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use nmd_protocol::chat::{ChatPhase, TranscriptItem};
+use nmd_protocol::chat::{ChatPhase, TranscriptItem, ViewSlots};
 use nmd_protocol::id::{ProviderId, WorkspaceId};
 use nmd_protocol::provider::ProviderConfig;
 use nmd_protocol::workspace::WorkspaceConfig;
@@ -39,16 +39,20 @@ pub async fn start_runtime_env(
 ) -> RuntimeTestEnv {
     let temp = TempDir::new().expect("temp dir");
     let workspace_dir = temp.path().join("workspace");
+
     fs::create_dir_all(&workspace_dir).expect("create workspace");
 
     let db = Arc::new(Mutex::new(
         SqliteDatabase::open(temp.path().join("nmd.sqlite")).expect("open sqlite"),
     ));
+
     let blobs = Arc::new(BlobStore::open(temp.path().join("blobs")).expect("open blobs"));
+
     let html_renders =
         Arc::new(HtmlRenderStore::open(temp.path().join("html-renders")).expect("open renders"));
 
     let workspace_id = WorkspaceId::from(workspace_id);
+
     if let Some(provider) = seed_provider {
         db.lock()
             .upsert_provider(provider, provider.sort_order.into())
@@ -73,6 +77,7 @@ pub async fn start_runtime_env(
         .expect("upsert workspace");
 
     let mut config = AppRuntimeConfig::new(db, Arc::clone(&blobs), Arc::clone(&html_renders));
+
     config.coalesce_ms = coalesce_ms;
     config.client_factory = Some(factory);
 
@@ -90,12 +95,15 @@ pub async fn start_runtime_env(
 
 pub async fn wait_for_phase(chat: &Arc<ActiveChat>, target: ChatPhase, limit: Duration) {
     let deadline = Instant::now() + limit;
+
     while Instant::now() < deadline {
         if chat.phase() == target {
             return;
         }
+
         sleep(Duration::from_millis(10)).await;
     }
+
     panic!(
         "timed out waiting for phase {target:?}, last phase={:?}",
         chat.phase()
@@ -104,34 +112,43 @@ pub async fn wait_for_phase(chat: &Arc<ActiveChat>, target: ChatPhase, limit: Du
 
 pub async fn wait_for_turns(chat: &Arc<ActiveChat>, expected: usize, limit: Duration) {
     let deadline = Instant::now() + limit;
+
     while Instant::now() < deadline {
         let (snap, _) = chat.attach(None);
+
         let count = snap
             .items
             .iter()
             .filter(|item| matches!(item, TranscriptItem::TurnStatus(_)))
             .count();
+
         if count >= expected {
             return;
         }
+
         sleep(Duration::from_millis(10)).await;
     }
+
     panic!("timed out waiting for {expected} completed turns");
 }
 
 async fn wait_for_slot<T>(
     chat: &Arc<ActiveChat>,
     label: &str,
-    mut extract: impl FnMut(&nmd_protocol::chat::ViewSlots) -> Option<T>,
+    mut extract: impl FnMut(&ViewSlots) -> Option<T>,
 ) -> T {
     let deadline = Instant::now() + DEFAULT_WAIT;
+
     while Instant::now() < deadline {
         let (snap, _) = chat.attach(None);
+
         if let Some(value) = extract(&snap.slots) {
             return value;
         }
+
         sleep(Duration::from_millis(10)).await;
     }
+
     panic!("timed out waiting for {label}");
 }
 

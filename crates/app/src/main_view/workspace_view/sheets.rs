@@ -7,7 +7,10 @@ use nmd_chat_ui::{
     BackgroundTaskOutputLoader, BackgroundTaskSheet, BackgroundTaskSheetEvent, ChatViewEvent,
 };
 use nmd_i18n::tr;
-use nmd_protocol::chat::{BackgroundTask, SubagentStopOutcome, TranscriptItem};
+use nmd_protocol::chat::{
+    BackgroundTask, PermissionDecision, QuestionDecision, SubagentStopOutcome, TranscriptItem,
+    UrlDecision,
+};
 use nmd_protocol::id::{BackgroundTaskId, ChatId, SubagentId};
 use nmd_protocol::state::ChatWidthPreference;
 use nmd_ui::ToastTone;
@@ -218,7 +221,7 @@ impl WorkspaceView {
         &self,
         chat_id: Option<ChatId>,
         request_id: &str,
-        decision: &nmd_protocol::chat::PermissionDecision,
+        decision: &PermissionDecision,
         from_composer: bool,
         cx: &mut Context<Self>,
     ) {
@@ -228,6 +231,7 @@ impl WorkspaceView {
                 .bridge()
                 .respond_permission(id, request_id, decision.clone())
         });
+
         self.finish_prompt_response(
             result,
             "Failed to submit approval",
@@ -242,7 +246,7 @@ impl WorkspaceView {
         &self,
         chat_id: Option<ChatId>,
         request_id: &str,
-        decision: &nmd_protocol::chat::QuestionDecision,
+        decision: &QuestionDecision,
         from_composer: bool,
         cx: &mut Context<Self>,
     ) {
@@ -252,6 +256,7 @@ impl WorkspaceView {
                 .bridge()
                 .respond_question(id, request_id, decision.clone())
         });
+
         self.finish_prompt_response(
             result,
             "Failed to submit response",
@@ -266,7 +271,7 @@ impl WorkspaceView {
         &self,
         chat_id: Option<ChatId>,
         request_id: &str,
-        decision: nmd_protocol::chat::UrlDecision,
+        decision: UrlDecision,
         from_composer: bool,
         cx: &mut Context<Self>,
     ) {
@@ -276,6 +281,7 @@ impl WorkspaceView {
                 .bridge()
                 .respond_url(id, request_id, decision)
         });
+
         self.finish_prompt_response(
             result,
             "Failed to respond to link request",
@@ -349,6 +355,7 @@ impl WorkspaceView {
                 ) {
                     self.close_subagent_sheet(true, false, cx);
                 }
+
                 self.handle_chat_view_event(chat_event, cx);
             }
             SubagentSheetEvent::RespondPermission {
@@ -503,10 +510,12 @@ impl WorkspaceView {
         }
 
         let bridge = self.store.read(cx).bridge().clone();
+
         let output_loader: BackgroundTaskOutputLoader =
             Rc::new(move |chat_id, task, cx, on_loaded| {
                 bridge.read_background_task_output(chat_id, task, cx, on_loaded);
             });
+
         let window_visible = self.window_visible;
         let event_chat_id = chat_id.clone();
 
@@ -544,6 +553,7 @@ impl WorkspaceView {
                 cx.write_to_clipboard(ClipboardItem::new_string(cmd.to_string()));
 
                 let msg = tr!(cx, "background_task.command_copied");
+
                 self.overlays.toast_ok(msg, None, cx);
             }
         }

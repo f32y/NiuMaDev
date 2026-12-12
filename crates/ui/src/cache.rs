@@ -52,6 +52,7 @@ where
     fn rotate_if_full(&mut self) {
         if self.current.len() >= self.gen_limit {
             self.previous.clear();
+
             mem::swap(&mut self.current, &mut self.previous);
         }
     }
@@ -59,6 +60,7 @@ where
     /// Inserts `value` into the active generation, rotating if full, and returns a reference.
     pub fn insert(&mut self, key: K, value: V) -> &V {
         self.rotate_if_full();
+
         self.current.entry(key).insert_entry(value).into_mut()
     }
 
@@ -69,6 +71,7 @@ where
                 Entry::Occupied(entry) => Some(entry.into_mut()),
                 Entry::Vacant(entry) => {
                     let promoted = self.previous.remove(entry.key())?;
+
                     Some(entry.insert(promoted))
                 }
             };
@@ -89,6 +92,7 @@ where
     pub fn get_or_insert_with(&mut self, key: K, build: impl FnOnce() -> V) -> &V {
         if self.current.len() < self.gen_limit {
             let previous = &mut self.previous;
+
             return self
                 .current
                 .entry(key)
@@ -104,6 +108,7 @@ where
         }
 
         let value = build();
+
         self.insert(key, value)
     }
 
@@ -124,8 +129,10 @@ where
                             .remove(entry.key())
                             .filter(&matches)
                             .unwrap_or_else(build);
+
                         entry.insert(replacement);
                     }
+
                     entry.into_mut()
                 }
                 Entry::Vacant(entry) => {
@@ -134,6 +141,7 @@ where
                         .remove(entry.key())
                         .filter(&matches)
                         .unwrap_or_else(build);
+
                     entry.insert(value)
                 }
             };
@@ -150,6 +158,7 @@ where
         }
 
         let value = build();
+
         self.insert(key, value)
     }
 }
@@ -277,6 +286,7 @@ where
         }
 
         self.order.clear();
+
         self.total_gpu_bytes = 0;
     }
 
@@ -292,6 +302,7 @@ mod tests {
     #[test]
     fn two_gen_cache_promotes_warm_hits_across_rotations() {
         let mut cache = TwoGenCache::new(2);
+
         assert_eq!(*cache.get_or_insert_with(1, || "a"), "a");
         assert_eq!(*cache.get_or_insert_with(2, || "b"), "b");
         // Inserts 3 -> rotates {1, 2} into previous.
@@ -320,12 +331,16 @@ mod tests {
     #[test]
     fn bounded_gpu_cache_get_lru_protects_hot_entries_from_eviction() {
         let mut cache = BoundedGpuCache::new(2, 1024);
+
         cache.insert(1u64, TestGpuEntry(10));
         cache.insert(2u64, TestGpuEntry(10));
+
         // Touch key 1 so key 2 becomes the least-recently-used entry.
         assert_eq!(cache.get_lru(&1), Some(TestGpuEntry(10)));
+
         // Inserting key 3 should evict key 2, keeping hot key 1.
         cache.insert(3u64, TestGpuEntry(10));
+
         assert_eq!(cache.peek(&2), None);
         assert_eq!(cache.peek(&1), Some(TestGpuEntry(10)));
         assert_eq!(cache.peek(&3), Some(TestGpuEntry(10)));

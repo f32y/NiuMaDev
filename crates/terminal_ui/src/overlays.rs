@@ -27,8 +27,10 @@ pub fn render_block_action_pill(
     cx: &mut Context<TerminalPane>,
 ) -> Option<AnyElement> {
     let block_id = chrome.block_id?;
+
     let (hover_bg, fg, icon_fg, border_strong, bg_popover, shadow_popover) = {
         let t = cx.theme();
+
         (
             t.bg_control,
             t.fg_primary,
@@ -38,6 +40,7 @@ pub fn render_block_action_pill(
             t.shadow_popover.clone(),
         )
     };
+
     let pill_top = (chrome.top - pane_top + 24.0).max(8.0);
 
     let make_button = |id: &'static str,

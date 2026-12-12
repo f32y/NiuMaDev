@@ -7,10 +7,9 @@ use gpui::{Context, SharedString};
 use nmd_protocol::id::BackgroundTaskId;
 use nmd_ui::AnimatedDisclosureSet;
 
+use super::{ChatView, ChatViewEvent};
 use crate::diff_summary::INITIAL_VISIBLE_DIFF_FILES;
 use crate::grouper::{GrouperUpdate, PreparedRow};
-
-use super::{ChatView, ChatViewEvent};
 
 impl ChatView {
     pub(super) fn toggle_disclosure_entry(
@@ -28,16 +27,19 @@ impl ChatView {
         let on_unmount: fn(&mut Self, &SharedString, &mut Context<Self>) = if by_prefix {
             |this, id, _cx| {
                 this.rows_generation = this.rows_generation.wrapping_add(1);
+
                 this.remeasure_row_by_prefix(id);
             }
         } else {
             |this, id, _cx| {
                 this.rows_generation = this.rows_generation.wrapping_add(1);
+
                 this.remeasure_row_by_key(id);
             }
         };
 
         self.rows_generation = self.rows_generation.wrapping_add(1);
+
         accessor(self).toggle(key.clone(), accessor, on_unmount, cx);
 
         if by_prefix {
@@ -70,6 +72,7 @@ impl ChatView {
         }
 
         self.rows_generation = self.rows_generation.wrapping_add(1);
+
         self.remeasure_row_by_prefix(&key);
 
         cx.emit(ChatViewEvent::FocusComposer);

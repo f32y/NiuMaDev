@@ -1,12 +1,13 @@
 //! Incremental transcript grouping and reference reconciliation for `ListState`.
 
+pub use self::rows::*;
+
+pub(crate) use self::row_builders::format_elapsed_duration;
+
 mod plan_placement;
 mod row_builders;
 mod rows;
 mod work_group;
-
-pub(crate) use self::row_builders::format_elapsed_duration;
-pub use self::rows::*;
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -142,6 +143,7 @@ impl TranscriptGrouper {
         }
 
         let mut tail_idx = self.cached.len();
+
         while tail_idx > 0 {
             match self.cached[tail_idx - 1].row.as_ref() {
                 PreparedRow::PendingStatus(_) | PreparedRow::PlanCard(_) => {
@@ -156,6 +158,7 @@ impl TranscriptGrouper {
         }
 
         let target_idx = tail_idx - 1;
+
         let matches_tail = matches!(
             self.cached[target_idx].row.as_ref(),
             PreparedRow::AssistantMarkdown(prev) if prev.item_id == msg.id && prev.streaming
@@ -174,6 +177,7 @@ impl TranscriptGrouper {
 
         let (blocks, stable_block_count) =
             self.parse_streaming_assistant_blocks(&msg.id, &msg.text);
+
         let row = Arc::new(PreparedRow::AssistantMarkdown(AssistantRow {
             key: key.clone(),
             item_id: msg.id.clone(),
@@ -191,6 +195,7 @@ impl TranscriptGrouper {
             fingerprint: fp,
             row: Arc::clone(&row),
         };
+
         self.rows[target_idx] = row;
 
         Some(GrouperUpdate::Remeasure(target_idx..target_idx + 1))
@@ -222,6 +227,7 @@ impl TranscriptGrouper {
 
         for (idx, item) in items.iter().enumerate() {
             let turn = item.turn();
+
             match item {
                 TranscriptItem::TurnStatus(status) => {
                     turn_outcomes.insert(status.turn, status.status);
@@ -338,6 +344,7 @@ impl TranscriptGrouper {
             }
 
             diffs.len().hash(&mut hasher);
+
             for diff in diffs.iter() {
                 hash_tool_diff_identity(diff, &mut hasher);
             }
@@ -351,8 +358,10 @@ impl TranscriptGrouper {
 
                 for diff in diffs.iter() {
                     let summary = compute_tool_diff_summary(diff);
+
                     total_added += summary.added;
                     total_deleted += summary.deleted;
+
                     files.push(summary);
                 }
 
@@ -805,11 +814,13 @@ impl TranscriptGrouper {
 
                 let parsed: Vec<Arc<MarkdownBlock>> = if let Some(mut cache) = cached_prefix {
                     let tail = &msg.text[cache.stable_prefix_len..];
+
                     if !tail.is_empty() {
                         cache
                             .prefix_blocks
                             .extend(parse_markdown_blocks(tail, false).into_iter().map(Arc::new));
                     }
+
                     cache.prefix_blocks
                 } else {
                     if self
@@ -825,6 +836,7 @@ impl TranscriptGrouper {
                         .map(Arc::new)
                         .collect()
                 };
+
                 let count = parsed.len();
 
                 (parsed, count)

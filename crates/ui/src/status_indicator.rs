@@ -25,8 +25,10 @@ pub const STATUS_INDICATOR_MAX_FPS: f32 = 30.0;
 
 const DOT_MIN_OPACITY: f32 = 0.20;
 const DOT_MAX_OPACITY: f32 = 1.0;
+
 #[cfg(test)]
 const DOT_PEAK_FRACTION: f32 = 0.30;
+
 const DOT_REDUCED_OPACITY: f32 = 0.80;
 
 // Staggered cycle offsets matching CSS negative animation delays
@@ -61,7 +63,7 @@ impl AnimationClock {
     }
 
     /// Returns the delay until the next quantized `interval` boundary on the shared animation
-    /// clock so concurrent animated widgets in the same window wake in lockstep instead of
+    /// clock so concurrent animated widgets in the same window wake together instead of
     /// staggering independent timers.
     pub fn delay_until_next_tick(interval: Duration) -> Duration {
         let interval_nanos = interval.as_nanos();
@@ -176,7 +178,7 @@ impl RenderOnce for DotPulseSpinner {
         let step = dot_px + gap_px;
 
         // Animate the 2x2 dot grid purely inside GPUI's scene animator (zero Rust re-renders,
-        // zero `PaneSlot` cache invalidations) using anti-phase diagonal pairs.
+        // zero `PaneSlot` cache invalidations) using alternating diagonal pairs.
         let phase_a = TimedTransformation::new(period)
             .from(Transformation::alpha(DOT_MIN_OPACITY))
             .to(Transformation::alpha(DOT_MAX_OPACITY))
@@ -227,10 +229,13 @@ fn render_dot_grid(
         |_bounds, _window, _cx| {},
         move |bounds, _, window, _cx| {
             let grid_extent = dot_px * 2.0 + gap_px;
+
             let origin_x =
                 f32::from(bounds.left()) + (f32::from(bounds.size.width) - grid_extent) * 0.5;
+
             let origin_y =
                 f32::from(bounds.top()) + (f32::from(bounds.size.height) - grid_extent) * 0.5;
+
             let step = dot_px + gap_px;
             let radius = gpui::Corners::all(px(dot_px * 0.5));
             let dot_size = gpui::size(px(dot_px), px(dot_px));

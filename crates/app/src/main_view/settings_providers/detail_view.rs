@@ -979,6 +979,7 @@ impl ProvidersSettingsPanel {
             ProvidersSubmodal::ConfirmReset { provider_id, name }
             | ProvidersSubmodal::ConfirmDelete { provider_id, name } => {
                 let is_delete = matches!(submodal, ProvidersSubmodal::ConfirmDelete { .. });
+
                 let (dialog_id, title, message, confirm_label) = if is_delete {
                     (
                         "confirm-delete-provider",
@@ -1002,6 +1003,7 @@ impl ProvidersSettingsPanel {
                         tr!(cx, "providers_page.reset_default"),
                     )
                 };
+
                 let id_confirm = provider_id.clone();
                 let entity_cancel = cx.entity().clone();
                 let entity_confirm = cx.entity().clone();
@@ -1014,11 +1016,13 @@ impl ProvidersSettingsPanel {
                         .on_cancel(move |_window, cx| {
                             entity_cancel.update(cx, |this, cx| {
                                 this.submodal = None;
+
                                 cx.notify();
                             });
                         })
                         .on_confirm(move |_window, cx| {
                             let id = id_confirm.clone();
+
                             entity_confirm.update(cx, |this, cx| {
                                 if is_delete {
                                     this.confirm_delete_provider(id, cx);

@@ -251,6 +251,7 @@ impl BackgroundTaskSheet {
     ) {
         let total_bytes: usize = snapshot.chunks.iter().map(|c| c.text.len()).sum();
         let last_chunk_len = snapshot.chunks.last().map_or(0, |c| c.text.len());
+
         let sig = (
             snapshot.chunks.len(),
             total_bytes,
@@ -331,8 +332,10 @@ impl BackgroundTaskSheet {
                         this.refresh_output(cx);
 
                         let elapsed_secs = now_ms().saturating_sub(this.task.started_at_ms) / 1_000;
+
                         if elapsed_secs != this.last_polled_elapsed_secs {
                             this.last_polled_elapsed_secs = elapsed_secs;
+
                             cx.notify();
                         }
 
@@ -361,12 +364,14 @@ impl BackgroundTaskSheet {
 
         let lang = SharedString::new_static("bash");
         let code = SharedString::from(command.to_string());
+
         let mut pending: Vec<HighlightRequest> = Vec::new();
 
         if let Some(runs) =
             peek_or_queue_code_highlight(Some(&lang), &code, true, theme, &mut pending)
         {
             self.command_highlights = Some((command.to_string(), Arc::clone(&runs)));
+
             return Some(runs);
         }
 

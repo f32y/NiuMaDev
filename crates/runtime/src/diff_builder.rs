@@ -1,7 +1,8 @@
 //! Precomputes compact unified diff hunks in the runtime before diffs are persisted or published.
 
-use nmd_protocol::chat::{PrecomputedToolDiff, ToolDiff, ToolDiffChangeKind, ToolDiffHunk};
 pub use nmd_protocol::diff::DIFF_CONTEXT_LINES;
+
+use nmd_protocol::chat::{PrecomputedToolDiff, ToolDiff, ToolDiffChangeKind, ToolDiffHunk};
 use nmd_protocol::diff::{compute_histogram_hunks, infer_diff_change_kind, split_diff_lines};
 use nmd_protocol::format::{FNV_OFFSET_BASIS, fnv_mix};
 use nmd_protocol::path::normalize_local_path;
@@ -29,6 +30,7 @@ pub fn build_precomputed_tool_diff(
     upstream_truncated: bool,
 ) -> ToolDiff {
     let path = normalize_local_path(&path);
+
     let change_kind =
         explicit_change_kind.unwrap_or_else(|| infer_diff_change_kind(raw_old, raw_new));
 
@@ -209,6 +211,7 @@ fn compute_hunks(
                 || stored_bytes >= MAX_PRECOMPUTED_DIFF_BYTES
             {
                 truncated = true;
+
                 break;
             }
 
@@ -232,6 +235,7 @@ fn compute_hunks(
                         &mut truncated,
                     ) {
                         budget_hit = true;
+
                         break 'group_body;
                     }
 
@@ -249,6 +253,7 @@ fn compute_hunks(
                         &mut truncated,
                     ) {
                         budget_hit = true;
+
                         break 'group_body;
                     }
                 }
@@ -263,6 +268,7 @@ fn compute_hunks(
                         &mut truncated,
                     ) {
                         budget_hit = true;
+
                         break 'group_body;
                     }
                 }
@@ -281,6 +287,7 @@ fn compute_hunks(
                     &mut truncated,
                 ) {
                     budget_hit = true;
+
                     break 'group_body;
                 }
 

@@ -98,6 +98,7 @@ impl ComposerView {
         }
 
         let now = now_ms();
+
         let prev_expired = self
             .evaluate_cache_expiry_at(self.cache_clock_ms)
             .is_some_and(|eval| eval.expired);
@@ -155,6 +156,7 @@ impl ComposerView {
         let expiry = self
             .evaluate_cache_expiry_at(self.cache_clock_ms)
             .filter(|eval| eval.expired)?;
+
         let theme = cx.theme();
         let elapsed = format_elapsed_cache_duration(expiry.elapsed_ms, cx);
         let ttl = format_cache_minutes_label(expiry.ttl_minutes, cx);

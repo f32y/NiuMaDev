@@ -54,6 +54,7 @@ const SHELL_CODE_LANGUAGES: &[&str] = &[
 /// Returns `true` when a Markdown fenced code block language tag represents a shell command.
 pub fn is_shell_code_language(lang: &str) -> bool {
     let trimmed = lang.trim();
+
     SHELL_CODE_LANGUAGES
         .iter()
         .any(|candidate| trimmed.eq_ignore_ascii_case(candidate))
@@ -515,7 +516,7 @@ impl<'a> SelectionRenderContext<'a> {
     pub fn wrap_streaming_text_shared(
         &self,
         text: SharedString,
-        base_highlights: Option<std::sync::Arc<Vec<(Range<usize>, HighlightStyle)>>>,
+        base_highlights: Option<SharedHighlightSpans>,
         links: Vec<(Range<usize>, SharedString)>,
         code_language: Option<SharedString>,
         stream_fade: Option<StreamFadeSpec>,
@@ -569,6 +570,7 @@ impl<'a> SelectionRenderContext<'a> {
                     StyledText::new(text.clone()).with_highlights(arc.iter().cloned())
                 }
             };
+
             (styled, None)
         };
 
@@ -592,9 +594,11 @@ impl<'a> SelectionRenderContext<'a> {
     }
 }
 
+pub type SharedHighlightSpans = Arc<Vec<(Range<usize>, HighlightStyle)>>;
+
 enum HighlightSource {
     Owned(Vec<(Range<usize>, HighlightStyle)>),
-    Shared(std::sync::Arc<Vec<(Range<usize>, HighlightStyle)>>),
+    Shared(SharedHighlightSpans),
 }
 
 impl From<Vec<(Range<usize>, HighlightStyle)>> for HighlightSource {
@@ -1072,6 +1076,7 @@ pub fn extract_selected_text(
             let slice_start = piece
                 .text
                 .floor_char_boundary(range.start.min(piece.text.len()));
+
             let slice_end = piece
                 .text
                 .floor_char_boundary(range.end.min(piece.text.len()));
@@ -1290,6 +1295,7 @@ fn collect_markdown_block_pieces(
         MarkdownBlock::Table { headers, rows, .. } => {
             let table_key = SharedString::from(format!("{row_key}-table-{block_idx}"));
             let is_expanded = expanded_code_blocks.contains(&table_key);
+
             let visible_rows = if !is_expanded && rows.len() > INITIAL_VISIBLE_TABLE_ROWS {
                 &rows[..INITIAL_VISIBLE_TABLE_ROWS]
             } else {
@@ -1650,6 +1656,7 @@ fn looks_like_local_path(base_path: &str, has_location: bool) -> bool {
     if base_path.starts_with('/') && !base_path.starts_with("//") {
         let mut count = 0usize;
         let mut last = "";
+
         for seg in base_path.split('/').filter(|s| !s.is_empty()) {
             count += 1;
             last = seg;
@@ -1667,9 +1674,11 @@ fn looks_like_local_path(base_path: &str, has_location: bool) -> bool {
         let mut count = 0usize;
         let mut last = "";
         let mut all_numeric = true;
+
         for seg in base_path.split(['/', '\\']).filter(|s| !s.is_empty()) {
             count += 1;
             last = seg;
+
             if all_numeric && !seg.bytes().all(|b| b.is_ascii_digit()) {
                 all_numeric = false;
             }
@@ -1861,6 +1870,7 @@ mod tests {
         }));
 
         let md = "First paragraph.\n\n```rust\nfn foo() {}\n```\n\nClosing note.";
+
         let blocks = parse_markdown_blocks(md, false)
             .into_iter()
             .map(Arc::new)

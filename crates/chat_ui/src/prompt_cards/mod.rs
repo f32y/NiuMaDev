@@ -1,6 +1,25 @@
 //! Agent interactive approval cards (`PermissionPrompt`, `QuestionPrompt`, `UrlPrompt`),
 //! `AuthRequired` recovery guidance, and the `WorkspaceTrust` repository-script approval modal.
 
+pub use self::auth_required::{
+    AuthRequiredCardHandlers, AuthRequiredGuidance, estimate_auth_required_card_height,
+    render_auth_required_card, resolve_auth_required_guidance,
+};
+pub use self::panel::{PromptCardsPanel, PromptCardsPanelEvent, PromptCardsPanelStyle};
+pub use self::permission::render_permission_card;
+pub use self::question_card::{
+    QuestionCardHandlers, QuestionDisclosureState, render_question_card,
+};
+pub use self::question_state::{
+    QuestionDraftState, QuestionFieldValidation, QuestionInputCallbackEvent,
+    effective_choice_options,
+};
+pub use self::url_card::{is_safe_http_url, render_url_card};
+pub use self::workspace_trust::{
+    TrustModalHandlers, WorkspaceTrustModalData, render_workspace_trust_modal,
+};
+pub use crate::plan_card::{PlanHeightChangeFn, PlanToggleFn, render_plan_bar};
+
 mod auth_required;
 mod panel;
 mod permission;
@@ -24,25 +43,6 @@ use nmd_protocol::trust::RepoScriptApprovalMode;
 use nmd_ui::{Icon, IconName, SurfaceRim, Theme, blend_hsla};
 
 use crate::plan_card::PLAN_BAR_COLLAPSED_CHROME_HEIGHT_PX;
-
-pub use self::auth_required::{
-    AuthRequiredCardHandlers, AuthRequiredGuidance, estimate_auth_required_card_height,
-    render_auth_required_card, resolve_auth_required_guidance,
-};
-pub use self::panel::{PromptCardsPanel, PromptCardsPanelEvent, PromptCardsPanelStyle};
-pub use self::permission::render_permission_card;
-pub use self::question_card::{
-    QuestionCardHandlers, QuestionDisclosureState, render_question_card,
-};
-pub use self::question_state::{
-    QuestionDraftState, QuestionFieldValidation, QuestionInputCallbackEvent,
-    effective_choice_options,
-};
-pub use self::url_card::{is_safe_http_url, render_url_card};
-pub use self::workspace_trust::{
-    TrustModalHandlers, WorkspaceTrustModalData, render_workspace_trust_modal,
-};
-pub use crate::plan_card::{PlanHeightChangeFn, PlanToggleFn, render_plan_bar};
 
 pub(super) const MAX_PREVIEW_CHARS: usize = 1200;
 pub const OTHER_OPTION_SENTINEL: &str = "__nmt_other__";

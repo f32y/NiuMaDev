@@ -32,6 +32,7 @@ impl AddWorkspaceDialog {
     ) -> Self {
         let path_input =
             cx.new(|cx| TextInputView::new(cx).placeholder(tr!(cx, "workspace.path_placeholder")));
+
         let name_input =
             cx.new(|cx| TextInputView::new(cx).placeholder(tr!(cx, "workspace.name_placeholder")));
 
@@ -51,13 +52,17 @@ impl AddWorkspaceDialog {
         });
 
         let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
+
         let locale_sub = cx.observe_global::<UiLocale>(|this, cx| {
             let path_ph = tr!(cx, "workspace.path_placeholder");
             let name_ph = tr!(cx, "workspace.name_placeholder");
+
             this.path_input
                 .update(cx, |i, cx| i.set_placeholder(path_ph, cx));
+
             this.name_input
                 .update(cx, |i, cx| i.set_placeholder(name_ph, cx));
+
             cx.notify();
         });
 
@@ -74,19 +79,24 @@ impl AddWorkspaceDialog {
     pub(crate) fn set_open(&mut self, open: bool, cx: &mut Context<Self>) {
         if self.open != open {
             self.open = open;
+
             cx.notify();
         }
     }
 
     pub(crate) fn focus_on_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open = true;
+
         let handle = self.path_input.focus_handle(cx);
+
         window.focus(&handle, cx);
+
         cx.notify();
     }
 
     fn browse_directory(&self, window: &mut Window, cx: &mut Context<Self>) {
         let prompt = tr!(cx, "workspace.add");
+
         let receiver = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -101,15 +111,19 @@ impl AddWorkspaceDialog {
             let Ok(Ok(Some(paths))) = receiver.await else {
                 return;
             };
+
             let Some(chosen) = paths.into_iter().next() else {
                 return;
             };
 
             let display = chosen.to_string_lossy().into_owned();
+
             let _ = cx.update(|window, cx| {
                 path_input.update(cx, |input, cx| {
                     input.set_text(display, window, cx);
+
                     let handle = input.focus_handle(cx);
+
                     window.focus(&handle, cx);
                 });
             });
@@ -130,11 +144,13 @@ impl AddWorkspaceDialog {
             Ok(workspace) => {
                 self.path_input
                     .update(cx, |input, cx| input.clear(window, cx));
+
                 self.name_input
                     .update(cx, |input, cx| input.clear(window, cx));
 
                 self.overlays.update(cx, |overlays, cx| {
                     overlays.dismiss_dialogs(cx);
+
                     overlays.push_toast(
                         ToastTone::Success,
                         tr!(cx, "workspace.added_toast"),
@@ -145,6 +161,7 @@ impl AddWorkspaceDialog {
             }
             Err(err) => {
                 let title = tr!(cx, "workspace.invalid_toast");
+
                 self.overlays
                     .toast_err(title, Some(SharedString::from(err.to_string())), cx);
             }

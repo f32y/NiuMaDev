@@ -5,6 +5,7 @@ final class NiuMaDevUITests: XCTestCase {
 
     override func setUpWithError() throws {
         continueAfterFailure = false
+
         try? FileManager.default.createDirectory(
             atPath: shotDir,
             withIntermediateDirectories: true
@@ -17,6 +18,7 @@ final class NiuMaDevUITests: XCTestCase {
 
         attachment.name = name
         attachment.lifetime = .keepAlways
+
         add(attachment)
 
         let path = "\(shotDir)/\(name).png"
@@ -33,6 +35,7 @@ final class NiuMaDevUITests: XCTestCase {
         let settingsBtn = app.buttons["Settings"].firstMatch
 
         XCTAssertTrue(settingsBtn.waitForExistence(timeout: 10), "Settings toolbar button should exist")
+
         settingsBtn.tap()
 
         let fontSizeLabel = app.staticTexts["Transcript Font Size"].firstMatch
@@ -48,6 +51,7 @@ final class NiuMaDevUITests: XCTestCase {
         let stepper = app.steppers["settings.fontSizeStepper"].firstMatch
 
         XCTAssertTrue(stepper.waitForExistence(timeout: 3), "Font size stepper should exist")
+
         stepper.buttons.element(boundBy: 1).tap()
         stepper.buttons.element(boundBy: 1).tap()
 
@@ -93,6 +97,7 @@ final class NiuMaDevUITests: XCTestCase {
                 pairCta.tap()
             } else {
                 XCTAssertTrue(pairToolbar.waitForExistence(timeout: 5), "Pair button should exist")
+
                 pairToolbar.tap()
             }
 
@@ -112,6 +117,7 @@ final class NiuMaDevUITests: XCTestCase {
             let submitBtn = app.buttons["pairing.submitButton"].firstMatch
 
             XCTAssertTrue(submitBtn.waitForExistence(timeout: 3))
+
             submitBtn.tap()
         }
 
@@ -131,6 +137,7 @@ final class NiuMaDevUITests: XCTestCase {
         let archiveToggle = app.buttons["hosts.archiveToggle"].firstMatch
 
         XCTAssertTrue(archiveToggle.waitForExistence(timeout: 5), "Archive toggle button should appear")
+
         archiveToggle.tap()
 
         XCTAssertTrue(app.staticTexts["Archived Scratch"].waitForExistence(timeout: 5), "Archived chat should appear when toggled on")
@@ -142,6 +149,7 @@ final class NiuMaDevUITests: XCTestCase {
         let showcaseRow = app.staticTexts["iOS Sync Showcase"].firstMatch
 
         XCTAssertTrue(showcaseRow.waitForExistence(timeout: 5))
+
         showcaseRow.tap()
 
         let mcpTool = app.staticTexts["Search GitHub issues"].firstMatch
@@ -172,6 +180,7 @@ final class NiuMaDevUITests: XCTestCase {
         let planCard = app.staticTexts["Plan: 3/3 completed"].firstMatch
 
         XCTAssertTrue(planCard.waitForExistence(timeout: 5), "Settled turn plan card should render")
+
         planCard.tap()
 
         XCTAssertTrue(app.staticTexts["Verify live on iOS Simulator"].waitForExistence(timeout: 5), "Expanded plan steps should render")

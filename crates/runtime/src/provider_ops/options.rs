@@ -730,6 +730,7 @@ pub fn apply_provider_model_curation(
         let existing_idx = curated_options
             .iter()
             .position(ChatConfigOption::is_thought_level);
+
         let native_thought = existing_idx.map(|idx| curated_options[idx].clone());
 
         let native_current = native_thought

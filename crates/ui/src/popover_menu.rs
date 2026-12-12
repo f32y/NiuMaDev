@@ -19,7 +19,7 @@ use gpui::{
 use crate::context_menu::{ContextMenu, ContextMenuItem};
 use crate::overlay_host::OVERLAY_PRIORITY_CONTEXT_MENU;
 use crate::overlay_transition::{AnimatedPresence, OverlayMotion, overlay_surface_transition};
-use crate::theme::ActiveTheme;
+use crate::theme::{ActiveTheme, Theme};
 
 type TriggerOpenHandler = Rc<dyn Fn(Bounds<Pixels>, &mut Window, &mut App)>;
 
@@ -138,6 +138,7 @@ impl Element for MenuTrigger {
                     if !open && let Some(handler) = &on_open {
                         let translated =
                             Bounds::new(hitbox.bounds.origin + offset, hitbox.bounds.size);
+
                         handler(translated, window, cx);
                     }
                 }
@@ -397,7 +398,7 @@ impl RenderOnce for PopoverMenu {
     }
 }
 
-pub(crate) fn popover_surface_div(theme: &crate::theme::Theme) -> gpui::Div {
+pub(crate) fn popover_surface_div(theme: &Theme) -> gpui::Div {
     div()
         .rounded(px(12.0))
         .border_1()

@@ -2,6 +2,8 @@
 
 use std::ops::Range;
 
+use nmd_protocol::format::format_subsec_duration;
+
 use crate::{BlockEntry, BlockStore};
 
 /// Vertical padding above and below each block item, measured in cell rows.
@@ -82,6 +84,7 @@ impl BlockListMirror {
         match plan_list_reconcile(self.item_count, evicted_delta, item_count) {
             ListReconcile::Reset => {
                 ops.push(ListOp::Reset(item_count));
+
                 was_reset = true;
             }
             ListReconcile::Patch {
@@ -124,11 +127,13 @@ impl BlockListMirror {
                             && prev.evicted_items == next_key.evicted_items
                             && prev.last_item_px_bits == next_key.last_item_px_bits
                     });
+
                     let start = if live_only {
                         store_len.min(item_count)
                     } else {
                         store_len.saturating_sub(1)
                     };
+
                     ops.push(ListOp::Remeasure(start..item_count));
                 }
                 RemeasureScope::None => {}
@@ -242,7 +247,7 @@ pub fn format_block_header_text(entry: &BlockEntry) -> Option<String> {
         .started_at
         .zip(entry.meta.ended_at)
         .and_then(|(start, end)| end.duration_since(start).ok())
-        .map(nmd_protocol::format::format_subsec_duration);
+        .map(format_subsec_duration);
 
     let status = match (entry.meta.exit_code, duration) {
         (Some(0), Some(dur)) => format!("✓ {dur}"),

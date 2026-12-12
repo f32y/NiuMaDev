@@ -1,3 +1,5 @@
+pub(crate) use crate::delegate_text_buffer_ime_methods;
+
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -198,6 +200,7 @@ impl TextBuffer {
         if text_changed {
             self.content = cleaned.into_owned();
             self.marked_range = None;
+
             self.bump_revision();
         }
 
@@ -229,6 +232,7 @@ impl TextBuffer {
         self.marked_range = None;
         self.undo_stack = snapshot.undo_stack;
         self.redo_stack = snapshot.redo_stack;
+
         self.bump_revision();
     }
 
@@ -243,6 +247,7 @@ impl TextBuffer {
         self.selected_range = 0..0;
         self.selection_reversed = false;
         self.marked_range = None;
+
         self.bump_revision();
 
         true
@@ -278,9 +283,11 @@ impl TextBuffer {
     pub fn select_word_at(&mut self, offset: usize) {
         let clamped = self.content.floor_char_boundary(offset);
         let line_start = self.content[..clamped].rfind('\n').map_or(0, |idx| idx + 1);
+
         let line_end = self.content[clamped..]
             .find('\n')
             .map_or(self.content.len(), |rel| clamped + rel);
+
         let local_offset = clamped - line_start;
 
         for (rel_start, word) in self.content[line_start..line_end].split_word_bound_indices() {
@@ -410,6 +417,7 @@ impl TextBuffer {
     pub fn range_to_utf16(&self, range: &Range<usize>) -> Range<usize> {
         if self.is_ascii {
             let len = self.content.len();
+
             return range.start.min(len)..range.end.min(len);
         }
 
@@ -421,6 +429,7 @@ impl TextBuffer {
         }
 
         let start_utf16 = self.offset_to_utf16(start_byte);
+
         let delta_utf16: usize = self.content[start_byte..end_byte]
             .chars()
             .map(char::len_utf16)
@@ -432,6 +441,7 @@ impl TextBuffer {
     pub fn range_from_utf16(&self, range_utf16: &Range<usize>) -> Range<usize> {
         if self.is_ascii {
             let len = self.content.len();
+
             return range_utf16.start.min(len)..range_utf16.end.min(len);
         }
 
@@ -442,6 +452,7 @@ impl TextBuffer {
 
         let start_byte = self.offset_from_utf16(range_utf16.start);
         let remaining_utf16 = range_utf16.end - range_utf16.start;
+
         let mut end_byte = start_byte;
         let mut utf16_seen = 0;
 
@@ -504,6 +515,7 @@ impl TextBuffer {
         self.selected_range = cursor..cursor;
         self.selection_reversed = false;
         self.marked_range = None;
+
         self.bump_revision();
 
         true
@@ -696,6 +708,7 @@ impl TextBuffer {
         self.selected_range = snapshot.selected_range;
         self.selection_reversed = snapshot.selection_reversed;
         self.marked_range = None;
+
         self.bump_revision();
     }
 
@@ -859,6 +872,8 @@ pub fn bind_input_keys(cx: &mut App) {
     cx.bind_keys(bindings);
 }
 
+#[doc(hidden)]
+#[macro_export]
 macro_rules! delegate_text_buffer_ime_methods {
     () => {
         fn text_for_range(
@@ -938,8 +953,6 @@ macro_rules! delegate_text_buffer_ime_methods {
     };
 }
 
-pub(crate) use delegate_text_buffer_ime_methods;
-
 fn sanitize_text(raw: &str, multiline: bool) -> Cow<'_, str> {
     let has_cr = raw.contains('\r');
     let has_lf = !multiline && raw.contains('\n');
@@ -972,22 +985,35 @@ fn sanitize_text(raw: &str, multiline: bool) -> Cow<'_, str> {
 /// `TextInputView` and `TextAreaView`.
 pub(crate) trait EditableTextView: EventEmitter<TextInputEvent> + Sized + 'static {
     fn buffer(&self) -> &TextBuffer;
+
     fn buffer_mut(&mut self) -> &mut TextBuffer;
+
     fn focus_handle_ref(&self) -> &FocusHandle;
+
     fn is_disabled(&self) -> bool;
+
     fn is_masked(&self) -> bool {
         false
     }
+
     fn context_menu_pos_mut(&mut self) -> &mut Option<Point<Pixels>>;
+
     fn context_menu_epoch_mut(&mut self) -> &mut u64;
+
     fn is_selecting_mut(&mut self) -> &mut bool;
+
     fn has_last_bounds(&self) -> bool;
+
     fn index_for_mouse_position(&self, position: Point<Pixels>) -> usize;
+
     fn paste_from_clipboard_impl(&mut self, window: &mut Window, cx: &mut Context<Self>);
 
     fn after_cursor_move(&mut self, _scroll: bool, _cx: &mut Context<Self>) {}
+
     fn after_selection_extend(&mut self) {}
+
     fn after_line_or_word_delete(&mut self) {}
+
     fn before_open_context_menu(&mut self, _cx: &Context<Self>) {}
 
     fn emit_text_change(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -1045,17 +1071,21 @@ pub(crate) trait EditableTextView: EventEmitter<TextInputEvent> + Sized + 'stati
         cx: &mut Context<Self>,
     ) {
         *self.context_menu_pos_mut() = None;
+
         self.buffer_mut().move_to(offset);
         self.after_cursor_move(reset_goal_x, cx);
         window.notify_text_selection_changed(self.focus_handle_ref());
+
         cx.notify();
     }
 
     fn extend_selection_to(&mut self, offset: usize, window: &mut Window, cx: &mut Context<Self>) {
         *self.context_menu_pos_mut() = None;
+
         self.buffer_mut().select_to(offset);
         self.after_selection_extend();
         window.notify_text_selection_changed(self.focus_handle_ref());
+
         cx.notify();
     }
 
@@ -1070,6 +1100,7 @@ pub(crate) trait EditableTextView: EventEmitter<TextInputEvent> + Sized + 'stati
             if after_line_or_word_delete {
                 self.after_line_or_word_delete();
             }
+
             self.emit_text_change(window, cx);
         }
     }
@@ -1081,6 +1112,7 @@ pub(crate) trait EditableTextView: EventEmitter<TextInputEvent> + Sized + 'stati
         } else {
             self.buffer().selected_range().start
         };
+
         self.move_cursor_to(target, false, window, cx);
     }
 
@@ -1090,6 +1122,7 @@ pub(crate) trait EditableTextView: EventEmitter<TextInputEvent> + Sized + 'stati
         } else {
             self.buffer().selected_range().end
         };
+
         self.move_cursor_to(target, false, window, cx);
     }
 
@@ -1102,6 +1135,7 @@ pub(crate) trait EditableTextView: EventEmitter<TextInputEvent> + Sized + 'stati
         let target = self
             .buffer()
             .previous_word_start(self.buffer().selected_range().start);
+
         self.move_cursor_to(target, true, window, cx);
     }
 
@@ -1114,6 +1148,7 @@ pub(crate) trait EditableTextView: EventEmitter<TextInputEvent> + Sized + 'stati
         let target = self
             .buffer()
             .next_word_end(self.buffer().selected_range().end);
+
         self.move_cursor_to(target, true, window, cx);
     }
 
@@ -1128,6 +1163,7 @@ pub(crate) trait EditableTextView: EventEmitter<TextInputEvent> + Sized + 'stati
 
     fn action_move_to_end(&mut self, _: &MoveToEnd, window: &mut Window, cx: &mut Context<Self>) {
         let len = self.buffer().len();
+
         self.move_cursor_to(len, true, window, cx);
     }
 
@@ -1135,11 +1171,13 @@ pub(crate) trait EditableTextView: EventEmitter<TextInputEvent> + Sized + 'stati
         let target = self
             .buffer()
             .line_start_offset(self.buffer().cursor_offset());
+
         self.move_cursor_to(target, true, window, cx);
     }
 
     fn action_end(&mut self, _: &End, window: &mut Window, cx: &mut Context<Self>) {
         let target = self.buffer().line_end_offset(self.buffer().cursor_offset());
+
         self.move_cursor_to(target, true, window, cx);
     }
 
@@ -1147,6 +1185,7 @@ pub(crate) trait EditableTextView: EventEmitter<TextInputEvent> + Sized + 'stati
         let target = self
             .buffer()
             .previous_boundary(self.buffer().cursor_offset());
+
         self.extend_selection_to(target, window, cx);
     }
 
@@ -1157,6 +1196,7 @@ pub(crate) trait EditableTextView: EventEmitter<TextInputEvent> + Sized + 'stati
         cx: &mut Context<Self>,
     ) {
         let target = self.buffer().next_boundary(self.buffer().cursor_offset());
+
         self.extend_selection_to(target, window, cx);
     }
 
@@ -1169,6 +1209,7 @@ pub(crate) trait EditableTextView: EventEmitter<TextInputEvent> + Sized + 'stati
         let target = self
             .buffer()
             .line_start_offset(self.buffer().cursor_offset());
+
         self.extend_selection_to(target, window, cx);
     }
 
@@ -1179,6 +1220,7 @@ pub(crate) trait EditableTextView: EventEmitter<TextInputEvent> + Sized + 'stati
         cx: &mut Context<Self>,
     ) {
         let target = self.buffer().line_end_offset(self.buffer().cursor_offset());
+
         self.extend_selection_to(target, window, cx);
     }
 
@@ -1191,6 +1233,7 @@ pub(crate) trait EditableTextView: EventEmitter<TextInputEvent> + Sized + 'stati
         let target = self
             .buffer()
             .previous_word_start(self.buffer().cursor_offset());
+
         self.extend_selection_to(target, window, cx);
     }
 
@@ -1201,6 +1244,7 @@ pub(crate) trait EditableTextView: EventEmitter<TextInputEvent> + Sized + 'stati
         cx: &mut Context<Self>,
     ) {
         let target = self.buffer().next_word_end(self.buffer().cursor_offset());
+
         self.extend_selection_to(target, window, cx);
     }
 
@@ -1220,11 +1264,13 @@ pub(crate) trait EditableTextView: EventEmitter<TextInputEvent> + Sized + 'stati
         cx: &mut Context<Self>,
     ) {
         let len = self.buffer().len();
+
         self.extend_selection_to(len, window, cx);
     }
 
     fn action_select_all(&mut self, _: &SelectAll, window: &mut Window, cx: &mut Context<Self>) {
         *self.context_menu_pos_mut() = None;
+
         self.select_all_text_impl(window, cx);
     }
 

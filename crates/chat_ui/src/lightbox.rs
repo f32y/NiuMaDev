@@ -17,6 +17,7 @@ use gpui::{
     Styled, StyledImage, Task, Window, canvas, div, img, px,
 };
 use nmd_i18n::tr;
+use nmd_protocol::format::format_byte_size;
 use nmd_ui::{
     ActiveTheme, Icon, IconButton, IconName, OverlayMotion, Spinner, Theme, UiSize,
     overlay_backdrop_transition, overlay_surface_transition, tooltip_text,
@@ -706,7 +707,7 @@ impl Render for ImageLightboxView {
         let meta_text = match &self.loaded {
             LightboxLoadState::Ready(asset) => {
                 let dims = format!("{}×{}", asset.natural_width, asset.natural_height);
-                let size_str = nmd_protocol::format::format_byte_size(asset.byte_length);
+                let size_str = format_byte_size(asset.byte_length);
 
                 Some(SharedString::from(format!("{dims} · {size_str}")))
             }
@@ -1174,6 +1175,7 @@ fn render_nav_arrow_btn(
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let hover_bg = theme.bg_control_hover;
+
     let mut btn = div()
         .id(id)
         .debug_selector(move || id.to_string())

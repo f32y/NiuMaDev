@@ -51,6 +51,7 @@ pub fn used_live_rows(frame: &PublishedFrame) -> usize {
 
         if has_content {
             last_non_empty = index;
+
             break;
         }
     }

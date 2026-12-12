@@ -64,6 +64,7 @@ impl RuntimeBridge {
                 }
 
                 commit_external_scan_cache_updates(&db.lock(), &cache_updates);
+
                 candidates
             },
             on_result,
@@ -86,9 +87,11 @@ impl RuntimeBridge {
             let Some(runtime) = runtime else {
                 return current_candidates;
             };
+
             let remote = runtime
                 .list_remote_external_chats(&providers, workspace.root_path.clone())
                 .await;
+
             merge_remote_external_chats(current_candidates, remote, &db.lock(), &workspace)
         });
 
@@ -182,6 +185,7 @@ impl RuntimeBridge {
                             } else {
                                 batch.imported_chat_ids.push(outcome.chat_id);
                             }
+
                             records.push(record);
                         }
                         Err(err) => {
@@ -235,8 +239,10 @@ impl RuntimeBridge {
             cx,
             move || {
                 let check_now = now_ms();
+
                 let records: Vec<ChatRecord> = {
                     let guard = db.lock();
+
                     chat_ids
                         .into_iter()
                         .filter_map(|chat_id| guard.get_chat(&chat_id).ok().flatten())
@@ -269,6 +275,7 @@ impl RuntimeBridge {
         + 'static,
     ) {
         let runtime = Arc::clone(&self.inner.runtime);
+
         let mcp_servers = self
             .inner
             .db
@@ -297,6 +304,7 @@ impl RuntimeBridge {
         on_result: impl FnOnce(Result<Option<ExternalChatSyncStatus>, String>, &mut AsyncApp) + 'static,
     ) {
         let db = Arc::clone(&self.inner.db);
+
         spawn_bg(
             cx,
             move || dismiss_chat_external_sync(&db.lock(), &chat_id).map_err(|err| err.to_string()),

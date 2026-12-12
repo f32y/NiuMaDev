@@ -7,6 +7,7 @@ use gpui::SharedString;
 use nmd_protocol::chat::{
     PlanStep, ThoughtItem, ToolCallItem, ToolCallKind, ToolCallStatus, TranscriptItem, TurnOutcome,
 };
+use nmd_protocol::path::short_display_path as protocol_short_display_path;
 use rustc_hash::FxHashSet;
 
 use super::rows::{PreparedRow, SemanticWorkGroup, WorkGroupRow, WorkStep};
@@ -268,7 +269,7 @@ fn compact_tool_label(tool: &ToolCallItem) -> String {
     }
 
     if let Some(loc) = tool.locations.first() {
-        return nmd_protocol::path::short_display_path(&loc.path);
+        return protocol_short_display_path(&loc.path);
     }
 
     tool.name.clone()

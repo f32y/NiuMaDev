@@ -130,12 +130,14 @@ impl WorkspaceView {
     ) -> Self {
         let (last_slice, last_data_revision, last_drawer_height_revision) = {
             let s = store.read(cx);
+
             (
                 s.active_content_slice(),
                 s.data_revision(),
                 s.drawer_height_revision(),
             )
         };
+
         let last_terminal_prefs_revision = last_slice.terminal_prefs_revision;
         let window_handle = window.window_handle();
         let window_visible = window.is_visible();
@@ -154,6 +156,7 @@ impl WorkspaceView {
         let store_sub = cx.observe(&store, |this, store, cx| {
             let (data_rev, drawer_rev, live_drawer_height) = {
                 let s = store.read(cx);
+
                 (
                     s.data_revision(),
                     s.drawer_height_revision(),
@@ -167,6 +170,7 @@ impl WorkspaceView {
 
                     if this.last_slice.terminal_drawer_height != live_drawer_height {
                         this.last_slice.terminal_drawer_height = live_drawer_height;
+
                         cx.notify();
                     }
                 }
@@ -276,6 +280,7 @@ impl WorkspaceView {
 
         let trust_modal_sub = cx.subscribe(&trust_modal, |this, _modal, event, cx| {
             this.trust_modal_open = false;
+
             this.resolve_workspace_trust(
                 event.pending.clone(),
                 event.approval,

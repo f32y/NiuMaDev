@@ -31,7 +31,9 @@ impl SubagentMetadataBar {
             window_visible,
             elapsed_ticker: None,
         };
+
         bar.sync_elapsed_ticker(cx);
+
         bar
     }
 
@@ -47,7 +49,9 @@ impl SubagentMetadataBar {
 
         self.summary = summary;
         self.window_visible = window_visible;
+
         self.sync_elapsed_ticker(cx);
+
         cx.notify();
     }
 
@@ -58,6 +62,7 @@ impl SubagentMetadataBar {
     fn sync_elapsed_ticker(&mut self, cx: &mut Context<Self>) {
         if !self.should_tick_elapsed() {
             self.elapsed_ticker = None;
+
             return;
         }
 
@@ -73,10 +78,12 @@ impl SubagentMetadataBar {
                     .update(cx, |this, cx| {
                         if !this.should_tick_elapsed() {
                             this.elapsed_ticker = None;
+
                             return false;
                         }
 
                         cx.notify();
+
                         true
                     })
                     .unwrap_or(false);

@@ -270,6 +270,7 @@ fn unix_fallback_path_dirs(home: Option<&Path>, platform: &str) -> Vec<PathBuf> 
                     .join("Antigravity")
                     .join("bin"),
             );
+
             dirs.push(home.join("Library").join("pnpm"));
             dirs.push(home.join("Library").join("pnpm").join("bin"));
         } else {
@@ -584,6 +585,7 @@ mod tests {
         let existing_custom = temp.path().join("custom-first");
         let local_bin = temp.path().join(".local").join("bin");
         let agy_bin = temp.path().join(".gemini").join("antigravity").join("bin");
+
         let app_support_agy = temp
             .path()
             .join("Library")
@@ -607,6 +609,7 @@ mod tests {
             "HOME".to_string(),
             temp.path().to_string_lossy().into_owned(),
         );
+
         env_map.insert("PATH".to_string(), initial_path);
 
         augment_unix_fallback_path(&mut env_map, "macos");

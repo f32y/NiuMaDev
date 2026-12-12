@@ -1,3 +1,4 @@
+use std::array;
 use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
@@ -36,7 +37,7 @@ use crate::graphics::{GenerationStore, ImageReleases, ReleaseQueue};
 use crate::overlays::{
     BlockPillAction, render_block_action_pill, render_find_bar, render_terminal_context_menu,
 };
-use crate::viewport::{HoveredLink, ViewportMode, resolve_viewport_mode};
+use crate::viewport::{HitTestResult, HoveredLink, ViewportMode, resolve_viewport_mode};
 use crate::{
     Clear, Copy, Find, NextBlock, Paste, PrevBlock, SelectAll, SendShiftTab, SendTab, ZoomIn,
     ZoomOut, ZoomReset,
@@ -210,6 +211,7 @@ impl TerminalPane {
         let event_task = cx.spawn(async move |weak, cx| {
             while let Some(first) = events.recv().await {
                 let mut batch = vec![first];
+
                 while let Ok(next) = events.try_recv() {
                     batch.push(next);
                 }
@@ -440,11 +442,14 @@ impl TerminalPane {
     pub fn clear_terminal(&mut self, cx: &mut Context<Self>) {
         self.controller.clear_selection();
         self.controller.search_cache.clear();
+
         {
             let mut state = self.render_state.borrow_mut();
+
             state.frozen_images.clear();
             state.frozen_rows.clear();
         }
+
         self.session.clear();
         self.list_state.scroll_to_end();
 
@@ -511,6 +516,7 @@ impl TerminalPane {
     pub(crate) fn find_next(&mut self, cx: &mut Context<Self>) {
         let refreshed = if self.controller.find.dirty {
             self.refresh_find_results();
+
             true
         } else {
             false
@@ -518,6 +524,7 @@ impl TerminalPane {
 
         if let Some(matched) = self.controller.find_next() {
             self.reveal_search_match(matched);
+
             cx.notify();
         } else if refreshed {
             cx.notify();
@@ -527,6 +534,7 @@ impl TerminalPane {
     pub(crate) fn find_prev(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let refreshed = if self.controller.find.dirty {
             self.refresh_find_results();
+
             true
         } else {
             false
@@ -534,6 +542,7 @@ impl TerminalPane {
 
         if let Some(matched) = self.controller.find_prev() {
             self.reveal_search_match(matched);
+
             cx.notify();
         } else if refreshed {
             cx.notify();
@@ -705,8 +714,10 @@ impl TerminalPane {
             }
             TerminalEvent::BlocksChanged => {
                 self.controller.last_link_probe = None;
+
                 let needs_prune = {
                     let state = self.render_state.borrow();
+
                     !state.frozen_images.is_empty() || !state.frozen_rows.is_empty()
                 };
 
@@ -792,6 +803,7 @@ impl TerminalPane {
             || {
                 let frame = self.session.latest_frame();
                 let max_off = frame.scrollbar.total.saturating_sub(frame.scrollbar.len);
+
                 frame.scrollbar.offset < max_off
             };
 
@@ -802,12 +814,14 @@ impl TerminalPane {
 
     fn handle_blur(&mut self, cx: &mut Context<Self>) {
         let was_focused = self.focused;
+
         self.focused = false;
 
         self.controller.clear_pressed_keys();
 
         if was_focused {
             self.session.send_focus(false);
+
             cx.notify();
         }
     }
@@ -836,7 +850,9 @@ impl TerminalPane {
         let focus_sub = cx.on_focus(&self.focus_handle, window, |this, _window, cx| {
             if !this.focused {
                 this.focused = true;
+
                 this.session.send_focus(true);
+
                 cx.notify();
             }
         });
@@ -1122,6 +1138,7 @@ impl TerminalPane {
 
         if self.controller.drag.active {
             let prev_selection = self.controller.selection;
+
             let mut scrolled = false;
 
             let hit = self
@@ -1148,6 +1165,7 @@ impl TerminalPane {
             // Edge auto-scroll while dragging outside the viewport bounds.
             let auto_scroll_ctx = {
                 let state = self.render_state.borrow();
+
                 state
                     .hit_map
                     .pane_bounds
@@ -1223,6 +1241,7 @@ impl TerminalPane {
                 .borrow()
                 .hit_map
                 .hit_test(event.position, false);
+
             let probe = hit.map(|h| (h.point, h.block_id, frame.revision));
 
             if probe != self.controller.last_link_probe {
@@ -1298,8 +1317,10 @@ impl TerminalPane {
         cx: &mut Context<Self>,
     ) {
         let frame = self.session.latest_frame();
+
         let (mode, cell) = {
             let state = self.render_state.borrow();
+
             (state.hit_map.mode, state.last_cell)
         };
 
@@ -1403,7 +1424,7 @@ impl TerminalPane {
 
     fn resolve_link_at_hit(
         &self,
-        hit: crate::viewport::HitTestResult,
+        hit: HitTestResult,
         frame: &PublishedFrame,
     ) -> Option<HoveredLink> {
         const LINK_WRAP_WINDOW: i64 = 8;
@@ -1423,7 +1444,7 @@ impl TerminalPane {
                 let base_row = hit.local_row as i64;
                 let row_count = entry.rows as i64;
 
-                std::array::from_fn(|slot| {
+                array::from_fn(|slot| {
                     let delta = slot as i64 - LINK_WRAP_WINDOW;
                     let target = base_row + delta;
 
@@ -1443,6 +1464,7 @@ impl TerminalPane {
 
             resolve_link(hit.point.col as usize, workspace_root, |delta| {
                 let slot = usize::try_from(delta + LINK_WRAP_WINDOW).ok()?;
+
                 window_rows.get(slot)?.clone()
             })?
         } else {
@@ -1682,6 +1704,7 @@ impl Render for TerminalPane {
 
             if self.controller.find.dirty {
                 let reader = self.session.block_reader();
+
                 self.controller.refresh_find(&blocks, reader, &frame);
             }
 
@@ -1693,6 +1716,7 @@ impl Render for TerminalPane {
 
             let (catalog, live_rows, list_ops) = if mode == ViewportMode::BlockList {
                 let live_rows = live_rows_for_block_list(&frame);
+
                 let ops = self
                     .block_list_mirror
                     .sync(&blocks, frame.cols, cell_h, live_rows);
@@ -1701,7 +1725,9 @@ impl Render for TerminalPane {
                     Some(existing) if existing.matches(&blocks) => Rc::clone(existing),
                     _ => {
                         let fresh = Rc::new(BlockCatalogSnapshot::from_store(&blocks));
+
                         self.cached_block_catalog = Some(Rc::clone(&fresh));
+
                         fresh
                     }
                 };
@@ -1712,6 +1738,7 @@ impl Render for TerminalPane {
             };
 
             let active = blocks.active_command().is_some();
+
             let hovered_has_command = hovered_id.is_some_and(|id| {
                 blocks
                     .find_by_id(id)

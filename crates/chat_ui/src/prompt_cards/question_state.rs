@@ -11,9 +11,8 @@ use nmd_protocol::chat::{QuestionField, QuestionFieldKind, QuestionOption, Quest
 use nmd_ui::{SubmitShortcut, TextAreaView, TextInputEvent, TextInputView};
 use serde_json::{Number, Value};
 
-use crate::{MarkdownBlock, parse_markdown_blocks};
-
 use super::OTHER_OPTION_SENTINEL;
+use crate::{MarkdownBlock, parse_markdown_blocks};
 
 /// Events forwarded from embedded inputs inside `QuestionDraftState` to `ComposerView`.
 #[derive(Clone, Debug)]
@@ -699,17 +698,21 @@ impl QuestionDraftState {
             answered: false,
             error: None,
         };
+
         let mut answered_count = 0usize;
         let mut all_valid = true;
 
         for (idx, field) in prompt.questions.iter().enumerate() {
             let v = self.validate_field(field, cx);
+
             if v.answered {
                 answered_count += 1;
             }
+
             if !v.valid {
                 all_valid = false;
             }
+
             if idx == active_index {
                 active_validation = v;
             }

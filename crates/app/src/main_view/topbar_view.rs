@@ -69,6 +69,7 @@ impl TopbarView {
     ) -> Self {
         let (last_slice, last_data_revision, last_sidebar_width_revision) = {
             let s = store.read(cx);
+
             (
                 s.topbar_slice(),
                 s.data_revision(),
@@ -397,11 +398,14 @@ impl TopbarView {
         match self.build_chat_markdown_export(chat_id, cx) {
             Ok((markdown, _, _)) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(markdown));
+
                 let title = tr!(cx, "chat.copied_markdown_toast");
+
                 self.overlays.toast_ok(title, None, cx);
             }
             Err(err) => {
                 let title = tr!(cx, "chat.export_failed");
+
                 self.overlays
                     .toast_err(title, Some(SharedString::from(err.to_string())), cx);
             }
@@ -414,8 +418,10 @@ impl TopbarView {
                 Ok(bundle) => bundle,
                 Err(err) => {
                     let title = tr!(cx, "chat.export_failed");
+
                     self.overlays
                         .toast_err(title, Some(SharedString::from(err.to_string())), cx);
+
                     return;
                 }
             };

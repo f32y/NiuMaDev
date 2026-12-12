@@ -820,6 +820,7 @@ impl RuntimeBridge {
         on_result: impl FnOnce(Result<(), String>, &mut AsyncApp) + 'static,
     ) {
         let runtime = self.runtime();
+
         spawn_tokio_result(
             cx,
             "Cancel task failed",
@@ -827,6 +828,7 @@ impl RuntimeBridge {
                 let Some(runtime) = runtime else {
                     return Ok(());
                 };
+
                 runtime
                     .cancel_turn(&chat_id)
                     .await
@@ -848,6 +850,7 @@ impl RuntimeBridge {
         on_result: impl FnOnce(Result<RewindRuntimeOutcome, String>, &mut AsyncApp) + 'static,
     ) {
         let runtime = self.runtime();
+
         spawn_tokio_result(
             cx,
             "Rewind task failed",
@@ -855,9 +858,11 @@ impl RuntimeBridge {
                 let Some(runtime) = runtime else {
                     return Err("Runtime is still starting".to_string());
                 };
+
                 let mcp_servers = runtime
                     .effective_mcp_servers(&workspace_id)
                     .unwrap_or_default();
+
                 runtime
                     .rewind_chat(RewindRuntimeRequest {
                         chat_id,
@@ -892,15 +897,19 @@ impl RuntimeBridge {
                 let Some(runtime) = runtime else {
                     return Err("Runtime is still starting".to_string());
                 };
+
                 let _start_guard = start_lock.lock().await;
+
                 if !runtime.is_chat_live(&chat_id) {
                     pending_options_map
                         .lock()
                         .entry(chat_id)
                         .or_default()
                         .set_mode(mode_id);
+
                     return Ok(());
                 }
+
                 runtime
                     .set_mode(&chat_id, mode_id)
                     .await
@@ -929,7 +938,9 @@ impl RuntimeBridge {
                 let Some(runtime) = runtime else {
                     return Err("Runtime is still starting".to_string());
                 };
+
                 let _start_guard = start_lock.lock().await;
+
                 if !runtime.is_chat_live(&chat_id) {
                     debug!(
                         chat_id = chat_id.as_str(),
@@ -937,19 +948,23 @@ impl RuntimeBridge {
                         value = value.as_str(),
                         "set_config_option deferred to pending_options (chat not live)"
                     );
+
                     pending_options_map
                         .lock()
                         .entry(chat_id)
                         .or_default()
                         .set_config_option(config_id, value);
+
                     return Ok(());
                 }
+
                 debug!(
                     chat_id = chat_id.as_str(),
                     config_id = config_id.as_str(),
                     value = value.as_str(),
                     "dispatching live set_config_option"
                 );
+
                 runtime
                     .set_config_option(&chat_id, config_id.clone(), value.clone())
                     .await
@@ -961,6 +976,7 @@ impl RuntimeBridge {
                             error = %err,
                             "live set_config_option failed"
                         );
+
                         err.to_string()
                     })
             },
@@ -1048,6 +1064,7 @@ impl RuntimeBridge {
         on_result: impl FnOnce(Result<(), String>, &mut AsyncApp) + 'static,
     ) {
         let runtime = self.runtime();
+
         spawn_tokio_result(
             cx,
             "Steer queued prompt task failed",
@@ -1055,6 +1072,7 @@ impl RuntimeBridge {
                 let Some(rt) = runtime else {
                     return Err("Chat is not running".to_string());
                 };
+
                 rt.steer_queued_prompt(&chat_id, &item_id)
                     .await
                     .map_err(|err| err.to_string())
@@ -1114,6 +1132,7 @@ impl RuntimeBridge {
         on_result: impl FnOnce(Option<OpenedSubagent>, &mut AsyncApp) + 'static,
     ) {
         let runtime = Arc::clone(&self.inner.runtime);
+
         spawn_tokio_opt(
             cx,
             async move {
@@ -1135,6 +1154,7 @@ impl RuntimeBridge {
         on_result: impl FnOnce(Option<ChatSnapshot>, &mut AsyncApp) + 'static,
     ) {
         let runtime = Arc::clone(&self.inner.runtime);
+
         spawn_tokio_opt(
             cx,
             async move { runtime.load_subagent_page(&chat_id, &subagent_id, before_index, page_size) },
@@ -1150,6 +1170,7 @@ impl RuntimeBridge {
         on_result: impl FnOnce(Result<SubagentStopOutcome, String>, &mut AsyncApp) + 'static,
     ) {
         let runtime = self.runtime();
+
         spawn_tokio_result(
             cx,
             "Stop subagent task failed",
@@ -1157,6 +1178,7 @@ impl RuntimeBridge {
                 let Some(runtime) = runtime else {
                     return Ok(SubagentStopOutcome::NotRunning);
                 };
+
                 runtime
                     .stop_subagent(&chat_id, subagent_id)
                     .await
@@ -1174,6 +1196,7 @@ impl RuntimeBridge {
         on_result: impl FnOnce(Result<SubagentStopOutcome, String>, &mut AsyncApp) + 'static,
     ) {
         let runtime = self.runtime();
+
         spawn_tokio_result(
             cx,
             "Stop background task failed",
@@ -1181,6 +1204,7 @@ impl RuntimeBridge {
                 let Some(runtime) = runtime else {
                     return Ok(SubagentStopOutcome::NotRunning);
                 };
+
                 runtime
                     .stop_background_task(&chat_id, task_id)
                     .await
@@ -1201,6 +1225,7 @@ impl RuntimeBridge {
         on_loaded: impl FnOnce(BackgroundTaskOutputSnapshot, &mut AsyncApp) + 'static,
     ) {
         let db = Arc::clone(&self.inner.db);
+
         spawn_bg(
             cx,
             move || {
@@ -1210,6 +1235,7 @@ impl RuntimeBridge {
                     .ok()
                     .flatten()
                     .map(|chat| chat.external_chat_id.as_str().to_string());
+
                 load_background_task_output_blocking(chat_id, task, external_chat_id.as_deref())
             },
             on_loaded,

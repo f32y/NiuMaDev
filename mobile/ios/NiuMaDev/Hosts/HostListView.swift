@@ -247,6 +247,7 @@ struct HostListView: View {
 
     private func respondPermission(entry: FeedEntryRecord, requestId: String, optionId: String?) {
         busyEntryIds.insert(entry.id)
+
         actionError = nil
 
         Task {
@@ -269,6 +270,7 @@ struct HostListView: View {
 
     private func reviewArtifact(entry: FeedEntryRecord, artifactId: String, action: ArtifactAction) {
         busyEntryIds.insert(entry.id)
+
         actionError = nil
 
         Task {

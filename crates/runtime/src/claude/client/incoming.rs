@@ -414,10 +414,12 @@ pub(super) fn handle_stream_event(
     message: &Value,
 ) {
     let parent_tool_use_id = message.get("parent_tool_use_id").and_then(Value::as_str);
+
     let route = core
         .lock()
         .subagents
         .resolve_parent_route(parent_tool_use_id);
+
     let Some(target) = resolve_claude_target(&route) else {
         return;
     };
@@ -429,6 +431,7 @@ pub(super) fn handle_stream_event(
     match event.get("type").and_then(Value::as_str).unwrap_or("") {
         "message_start" => {
             let msg_obj = event.get("message").and_then(Value::as_object);
+
             let msg_id = msg_obj
                 .and_then(|obj| obj.get("id"))
                 .and_then(Value::as_str)
@@ -437,15 +440,19 @@ pub(super) fn handle_stream_event(
             match target {
                 TranscriptTarget::Main => {
                     let msg_usage = msg_obj.and_then(|obj| obj.get("usage"));
+
                     let metrics_sample = extract_claude_turn_usage_metrics(
                         TurnUsageMetricsScope::Step,
                         msg_id.as_deref(),
                         msg_usage,
                         None,
                     );
+
                     let usage = {
                         let mut guard = core.lock();
+
                         guard.stream_tracker.stream.current_message_id = msg_id;
+
                         extract_claude_context_usage(
                             msg_usage,
                             None,
@@ -453,9 +460,11 @@ pub(super) fn handle_stream_event(
                             guard.stream_tracker.known_window_tokens,
                         )
                     };
+
                     if let Some(usage) = usage {
                         let _ = events_tx.send(ClientEvent::UsageUpdated(usage));
                     }
+
                     if let Some(sample) = metrics_sample {
                         let _ = events_tx.send(ClientEvent::TurnUsageMetrics(sample));
                     }
@@ -464,16 +473,20 @@ pub(super) fn handle_stream_event(
                     let raw_model = msg_obj
                         .and_then(|obj| obj.get("model"))
                         .and_then(Value::as_str);
+
                     let model_event = {
                         let mut guard = core.lock();
+
                         guard
                             .subagents
                             .child_stream_mut(subagent_id)
                             .current_message_id = msg_id;
+
                         guard
                             .subagents
                             .observe_subagent_model(subagent_id, raw_model)
                     };
+
                     if let Some(ev) = model_event {
                         let _ = events_tx.send(ev);
                     }
@@ -491,6 +504,7 @@ pub(super) fn handle_stream_event(
                         && !text.is_empty()
                     {
                         stream_for_target_mut(&mut core.lock(), target).record_streamed_text();
+
                         emit_transcript_event(
                             events_tx,
                             target,
@@ -503,6 +517,7 @@ pub(super) fn handle_stream_event(
                         && !thinking.is_empty()
                     {
                         stream_for_target_mut(&mut core.lock(), target).record_streamed_thinking();
+
                         emit_transcript_event(
                             events_tx,
                             target,
@@ -524,7 +539,9 @@ pub(super) fn handle_stream_event(
                     let Some(tool_id) = block.get("id").and_then(Value::as_str) else {
                         return;
                     };
+
                     let tool_name = block.get("name").and_then(Value::as_str).unwrap_or("tool");
+
                     let parent_subagent = match target {
                         TranscriptTarget::Main => None,
                         TranscriptTarget::Subagent { subagent_id, .. } => Some(subagent_id.clone()),
@@ -532,11 +549,13 @@ pub(super) fn handle_stream_event(
 
                     {
                         let mut guard = core.lock();
+
                         if let TranscriptTarget::Subagent { subagent_id, .. } = target {
                             guard
                                 .subagents
                                 .record_child_tool_owner(tool_id, subagent_id);
                         }
+
                         stream_for_target_mut(&mut guard, target)
                             .tool_names_by_id
                             .insert(tool_id.to_string(), tool_name.to_string());
@@ -545,6 +564,7 @@ pub(super) fn handle_stream_event(
                             guard
                                 .subagents
                                 .on_subagent_tool_use_started(tool_id, parent_subagent);
+
                             return;
                         }
 
@@ -581,6 +601,7 @@ pub(super) fn handle_stream_event(
                         && !text.is_empty()
                     {
                         stream_for_target_mut(&mut core.lock(), target).record_streamed_text();
+
                         emit_transcript_event(
                             events_tx,
                             target,
@@ -593,6 +614,7 @@ pub(super) fn handle_stream_event(
                         && !thinking.is_empty()
                     {
                         stream_for_target_mut(&mut core.lock(), target).record_streamed_thinking();
+
                         emit_transcript_event(
                             events_tx,
                             target,
@@ -622,13 +644,16 @@ pub(super) fn handle_assistant_message(
     message: &Value,
 ) {
     let parent_tool_use_id = message.get("parent_tool_use_id").and_then(Value::as_str);
+
     let route = core
         .lock()
         .subagents
         .resolve_parent_route(parent_tool_use_id);
+
     let Some(target) = resolve_claude_target(&route) else {
         return;
     };
+
     let is_main = matches!(target, TranscriptTarget::Main);
 
     if is_main {
@@ -652,12 +677,14 @@ pub(super) fn handle_assistant_message(
         {
             let detail =
                 extract_assistant_text_blocks(message).unwrap_or_else(|| err_str.to_string());
+
             let message_model = message
                 .get("message")
                 .and_then(|inner| inner.get("model"))
                 .and_then(Value::as_str);
 
             let mut guard = core.lock();
+
             tracing::warn!(
                 session_id = guard.session_id.as_str(),
                 current_model = ?guard.config.current_model,
@@ -666,10 +693,13 @@ pub(super) fn handle_assistant_message(
                 detail = detail.as_str(),
                 "received Claude assistant error message"
             );
+
             if is_claude_auth_error(err_str) || is_claude_auth_error(&detail) {
                 guard.stream_tracker.last_auth_error = Some(detail.clone());
             }
+
             guard.stream_tracker.last_assistant_error = Some(detail);
+
             return;
         }
     }
@@ -677,10 +707,12 @@ pub(super) fn handle_assistant_message(
     let Some(inner) = message.get("message").and_then(Value::as_object) else {
         return;
     };
+
     let msg_id = inner.get("id").and_then(Value::as_str).unwrap_or("");
 
     let (streamed_text_count, streamed_thinking_count, usage, model_event) = {
         let mut guard = core.lock();
+
         let (usage, model_ev) = match target {
             TranscriptTarget::Main => (
                 extract_claude_context_usage(
@@ -699,7 +731,9 @@ pub(super) fn handle_assistant_message(
                 ),
             ),
         };
+
         let stream = stream_for_target_mut(&mut guard, target);
+
         (
             stream
                 .streamed_text_by_msg
@@ -719,9 +753,11 @@ pub(super) fn handle_assistant_message(
     if let Some(usage) = usage {
         let _ = events_tx.send(ClientEvent::UsageUpdated(usage));
     }
+
     if let Some(ev) = model_event {
         let _ = events_tx.send(ev);
     }
+
     if is_main
         && let Some(sample) = extract_claude_turn_usage_metrics(
             TurnUsageMetricsScope::Step,
@@ -780,8 +816,10 @@ pub(super) fn handle_assistant_message(
                 let Some(tool_id) = obj.get("id").and_then(Value::as_str) else {
                     continue;
                 };
+
                 let tool_name = obj.get("name").and_then(Value::as_str).unwrap_or("tool");
                 let input = obj.get("input");
+
                 let parent_subagent = match target {
                     TranscriptTarget::Main => None,
                     TranscriptTarget::Subagent { subagent_id, .. } => Some(subagent_id.clone()),
@@ -790,9 +828,11 @@ pub(super) fn handle_assistant_message(
                 if is_claude_subagent_tool_name(tool_name) {
                     let sub_events = {
                         let mut guard = core.lock();
+
                         stream_for_target_mut(&mut guard, target)
                             .tool_names_by_id
                             .insert(tool_id.to_string(), tool_name.to_string());
+
                         guard.subagents.on_subagent_tool_use_complete(
                             tool_id,
                             input,
@@ -800,9 +840,11 @@ pub(super) fn handle_assistant_message(
                             now_ms(),
                         )
                     };
+
                     for ev in sub_events {
                         let _ = events_tx.send(ev);
                     }
+
                     continue;
                 }
 
@@ -817,15 +859,19 @@ pub(super) fn handle_assistant_message(
 
                 let already_announced = {
                     let mut guard = core.lock();
+
                     if let TranscriptTarget::Subagent { subagent_id, .. } = target {
                         guard
                             .subagents
                             .record_child_tool_owner(tool_id, subagent_id);
                     }
+
                     let stream = stream_for_target_mut(&mut guard, target);
+
                     stream
                         .tool_names_by_id
                         .insert(tool_id.to_string(), tool_name.to_string());
+
                     !stream.announced_tool_ids.insert(tool_id.to_string())
                 };
 
@@ -850,6 +896,7 @@ pub(super) fn handle_assistant_message(
                         input_text,
                     }
                 };
+
                 emit_transcript_event(events_tx, target, event);
             }
             _ => {}
@@ -863,13 +910,16 @@ pub(super) fn handle_user_message(
     message: &Value,
 ) {
     let parent_tool_use_id = message.get("parent_tool_use_id").and_then(Value::as_str);
+
     let route = core
         .lock()
         .subagents
         .resolve_parent_route(parent_tool_use_id);
+
     let Some(target) = resolve_claude_target(&route) else {
         return;
     };
+
     let is_main = matches!(target, TranscriptTarget::Main);
 
     let tool_use_result = message.get("tool_use_result");
@@ -881,6 +931,7 @@ pub(super) fn handle_user_message(
                 .iter()
                 .any(|block| block.get("type").and_then(Value::as_str) == Some("tool_result"))
         });
+
         if !has_tool_result
             && tool_use_result.is_none_or(Value::is_null)
             && let Some(uuid) = message
@@ -904,9 +955,11 @@ pub(super) fn handle_user_message(
         let Some(obj) = block.as_object() else {
             continue;
         };
+
         if obj.get("type").and_then(Value::as_str) != Some("tool_result") {
             continue;
         }
+
         let Some(tool_id) = obj.get("tool_use_id").and_then(Value::as_str) else {
             continue;
         };
@@ -915,6 +968,7 @@ pub(super) fn handle_user_message(
             .tool_names_by_id
             .remove(tool_id)
             .unwrap_or_else(|| "tool".to_string());
+
         let is_error = obj
             .get("is_error")
             .and_then(Value::as_bool)
@@ -928,9 +982,11 @@ pub(super) fn handle_user_message(
                 tool_use_result,
                 now_ms(),
             );
+
             for ev in sub_events {
                 let _ = events_tx.send(ev);
             }
+
             continue;
         }
 
@@ -939,6 +995,7 @@ pub(super) fn handle_user_message(
         }
 
         let extracted = extract_claude_tool_output(&tool_name, obj.get("content"), tool_use_result);
+
         emit_transcript_event(
             events_tx,
             target,

@@ -309,6 +309,7 @@ pub fn resolve_active_turn_index(query: &ActiveTurnQuery<'_>) -> Option<usize> {
             {
                 sorted = false;
             }
+
             turn_spans.push((turn_idx, top, bottom));
         }
     }
@@ -577,9 +578,12 @@ pub fn compute_minimap_bars(
         (rail_height / (expanded_count - 1) as f32).max(MIN_EXPANDED_PITCH_PX)
     };
 
+    type BarCoord = (usize, bool, f32, f32, bool);
+
     // First compute every bar's exact Y coordinate so we can identify the single closest hovered bar.
-    let mut bar_coords: SmallVec<[(usize, bool, f32, f32, bool); MINIMAP_EXPANDED_MAX_BARS]> =
+    let mut bar_coords: SmallVec<[BarCoord; MINIMAP_EXPANDED_MAX_BARS]> =
         SmallVec::with_capacity(expanded_count);
+
     let mut major_cursor = 0usize;
 
     for slot_index in 0..expanded_count {
@@ -810,7 +814,9 @@ impl MinimapView {
 
         self.sync = MinimapSyncState::default();
         self.hovered = false;
+
         self.pointer_y.set(None);
+
         self.hovered_turn_index = None;
         self.dragging = false;
         self.pending_jump_item_id = None;
@@ -846,6 +852,7 @@ impl MinimapView {
         );
 
         let visible_bar_count = layout.bars.iter().filter(|bar| bar.opacity > 0.02).count();
+
         let active_bar_count = layout
             .bars
             .iter()
@@ -885,6 +892,7 @@ impl MinimapView {
 
         if !is_hovered {
             self.pointer_y.set(None);
+
             self.hovered_turn_index = None;
             self.dragging = false;
         }
@@ -946,7 +954,9 @@ impl MinimapView {
 
         self.hovered = true;
         self.dragging = true;
+
         self.pointer_y.set(Some(window_y));
+
         self.hovered_turn_index = next_turn;
 
         if let Some(turn_index) = next_turn {
@@ -1307,6 +1317,7 @@ impl Element for MinimapTrackElement {
         cx: &mut App,
     ) -> Self::PrepaintState {
         let pointer_target = self.pointer_y.get();
+
         let target_expand = if self.hovered { 1.0 } else { 0.0 };
 
         let target_wave = if self.hovered && pointer_target.is_some() {

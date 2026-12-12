@@ -87,6 +87,7 @@ pub(crate) enum ParsedMcpElicitation {
 /// Codex protocol adapters.
 pub(crate) fn parse_mcp_elicitation_request(obj: &Map<String, Value>) -> ParsedMcpElicitation {
     let mode = obj.get("mode").and_then(Value::as_str).unwrap_or("form");
+
     let message = obj
         .get("message")
         .and_then(Value::as_str)
@@ -135,6 +136,7 @@ pub(crate) fn parse_mcp_elicitation_request(obj: &Map<String, Value>) -> ParsedM
     };
 
     let fields = parse_json_schema_form_fields(schema);
+
     if fields.is_empty() {
         return ParsedMcpElicitation::Unsupported;
     }

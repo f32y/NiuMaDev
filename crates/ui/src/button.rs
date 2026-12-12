@@ -158,36 +158,43 @@ impl Button {
 
     pub fn warning(mut self) -> Self {
         self.common.variant = ButtonVariant::Warning;
+
         self
     }
 
     pub fn danger(mut self) -> Self {
         self.common.variant = ButtonVariant::Danger;
+
         self
     }
 
     pub fn pill(mut self) -> Self {
         self.pill = true;
+
         self
     }
 
     pub fn rounded_rect(mut self) -> Self {
         self.pill = false;
+
         self
     }
 
     pub fn icon(mut self, icon: IconName) -> Self {
         self.leading_icon = Some(icon);
+
         self
     }
 
     pub fn trailing_icon(mut self, icon: IconName) -> Self {
         self.trailing_icon = Some(icon);
+
         self
     }
 
     pub fn loading(mut self, loading: bool) -> Self {
         self.loading = loading;
+
         self
     }
 }
@@ -264,11 +271,13 @@ impl IconButton {
 
     pub fn icon_color(mut self, color: Hsla) -> Self {
         self.icon_color = Some(color);
+
         self
     }
 
     pub fn rounded_full(mut self) -> Self {
         self.rounded_full = true;
+
         self
     }
 }
@@ -324,7 +333,7 @@ fn apply_button_chrome(
     tooltip: Option<TooltipBuilder>,
 ) -> gpui::Stateful<gpui::Div> {
     if let Some(selector) = debug_selector {
-        element = element.debug_selector(move || selector());
+        element = element.debug_selector(selector);
     }
 
     element = element.bg(style.bg);

@@ -29,6 +29,7 @@ impl WakeSignal {
     pub fn signal(&self) -> bool {
         if !self.pending.swap(true, Ordering::AcqRel) {
             let _ = self.tx.unbounded_send(());
+
             true
         } else {
             false

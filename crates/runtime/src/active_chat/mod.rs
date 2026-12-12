@@ -1,6 +1,10 @@
 //! Single-lock live chat session coordinator (`ChatCore` + `ActiveChat`) managing turn lifecycle,
 //! reactive settle, view publishing, subagent/background task tracking, and storage checkpointing.
 
+pub use nmd_protocol::chat::{RewindRuntimeOutcome, RewoundPromptDraft};
+
+pub use self::background_tasks::dismiss_superseded_artifact_reviews;
+
 mod background_tasks;
 mod checkpoint;
 mod config;
@@ -11,11 +15,9 @@ mod interactions;
 mod queue;
 mod rewind;
 mod subagents;
+
 #[cfg(test)]
 mod tests;
-
-pub use self::background_tasks::dismiss_superseded_artifact_reviews;
-pub use nmd_protocol::chat::{RewindRuntimeOutcome, RewoundPromptDraft};
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};

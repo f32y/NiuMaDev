@@ -159,6 +159,7 @@ impl SubagentSheet {
 
         let prompt_cards =
             cx.new(|cx| PromptCardsPanel::new(PromptCardsPanelStyle::SubagentSheet, cx));
+
         let prompt_cards_sub =
             cx.subscribe(&prompt_cards, |_this, _panel, event, cx| match event {
                 PromptCardsPanelEvent::RespondPermission {
@@ -672,6 +673,7 @@ impl SubagentSheet {
     fn sync_metadata_bar(&self, cx: &mut Context<Self>) {
         let summary = self.summary.clone();
         let visible = self.window_visible;
+
         self.metadata_bar.update(cx, |bar, cx| {
             bar.set_state(summary, visible, cx);
         });
@@ -684,12 +686,14 @@ impl SubagentSheet {
             .filter(|item| item.subagent_id.as_ref() == Some(&self.active_subagent_id))
             .cloned()
             .collect();
+
         let questions: Vec<QuestionPrompt> = self
             .pending_questions
             .iter()
             .filter(|item| item.subagent_id.as_ref() == Some(&self.active_subagent_id))
             .cloned()
             .collect();
+
         let urls: Vec<UrlPrompt> = self
             .pending_url_elicitations
             .iter()
@@ -798,6 +802,7 @@ impl SubagentSheet {
                 on_toggle_switcher: Rc::new(move |_window, cx| {
                     let _ = weak_toggle.update(cx, |this, cx| {
                         this.switcher_open = !this.switcher_open;
+
                         cx.notify();
                     });
                 }),
@@ -805,6 +810,7 @@ impl SubagentSheet {
                     let _ = weak_stop.update(cx, |this, cx| {
                         if !this.stopping {
                             this.stopping = true;
+
                             cx.emit(SubagentSheetEvent::StopSubagent(stop_id));
                             cx.notify();
                         }
@@ -828,6 +834,7 @@ impl SubagentSheet {
             alert.label,
             Rc::new(move |_window, cx| {
                 let target = target.clone();
+
                 let _ = weak.update(cx, |this, cx| match target {
                     NeedsYouTarget::Main => cx.emit(SubagentSheetEvent::Close),
                     NeedsYouTarget::Subagent(other_id) => {
@@ -890,6 +897,7 @@ impl SubagentSheet {
                 on_expand_section: Rc::new(move |group_kind, _window, cx| {
                     let _ = weak_expand.update(cx, |this, cx| {
                         this.expanded_tree_sections.insert(group_kind);
+
                         cx.notify();
                     });
                 }),

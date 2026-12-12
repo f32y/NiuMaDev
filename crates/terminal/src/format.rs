@@ -179,7 +179,7 @@ mod tests {
             "PowerShell"
         );
         assert_eq!(
-            resolve_terminal_display_title(None, "", None, "C:\\bin\\pwsh.exe", "Terminal"),
+            resolve_terminal_display_title(None, "", None, "C:\\tools\\pwsh.exe", "Terminal"),
             "pwsh"
         );
         assert_eq!(

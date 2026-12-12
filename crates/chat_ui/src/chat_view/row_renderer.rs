@@ -14,6 +14,7 @@ use nmd_protocol::chat::{
 };
 use nmd_ui::{ActiveTheme, Divider, Icon, IconName, ShimmerText};
 
+use super::{ChatView, ChatViewEvent, MessageActionTarget, chat_max_width_px};
 use crate::artifact_card::{
     ArtifactActionHandler, ArtifactCardVariant, PlanArtifactCard, PlanArtifactCardData,
 };
@@ -35,8 +36,6 @@ use crate::stream_fade::StreamFadeLookup;
 use crate::subagent_card::{SubagentCardRenderContext, render_subagent_group_row};
 use crate::user_bubble::{UserBubbleRenderContext, render_user_bubble};
 use crate::work_group::{WorkGroupRenderContext, render_work_group};
-
-use super::{ChatView, ChatViewEvent, MessageActionTarget, chat_max_width_px};
 
 impl ChatView {
     #[allow(clippy::too_many_arguments)]
@@ -128,6 +127,7 @@ impl ChatView {
 
                     Rc::new(move |turn, _window: &mut Window, cx: &mut App| {
                         let chat_id = chat_id.clone();
+
                         let preview = format_assistant_reply_preview(user_text.as_ref(), 160)
                             .map(SharedString::from);
 
@@ -463,6 +463,7 @@ impl ChatView {
         let mut wrapper = div().w_full().px(px(24.0)).child(column_el);
 
         let record_plan_card = matches!(row.as_ref(), PreparedRow::PlanCard(_));
+
         let record_active_subagent = !self.compact_subagent_mode
             && matches!(
                 row.as_ref(),
@@ -472,6 +473,7 @@ impl ChatView {
                         .iter()
                         .any(|entry| entry.summary.status.is_active())
             );
+
         let record_minimap_row = self.minimap_turns.len() >= MINIMAP_MIN_TURNS;
 
         if record_plan_card || record_active_subagent || record_minimap_row {

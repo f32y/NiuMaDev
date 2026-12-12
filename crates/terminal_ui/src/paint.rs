@@ -12,7 +12,7 @@ use nmd_terminal::{
 use crate::block_list::BlockChrome;
 use crate::config::{TerminalTheme, rgb_to_hsla};
 use crate::display_line::{DecorationSpan, DisplayLine, ShapedLineCache, VectorGlyph};
-use crate::graphics::{FrozenImageCache, GenerationStore, expanded_full_bounds};
+use crate::graphics::{FrozenImageCache, GenerationStore, ImageGeneration, expanded_full_bounds};
 use crate::viewport::{BLOCK_ACCENT_WIDTH_PX, HoveredLink};
 
 /// Kitty graphics z-index painting pass.
@@ -403,7 +403,7 @@ pub fn paint_live_kitty_layer(
 }
 
 fn paint_source_cropped_generation(
-    generation: &crate::graphics::ImageGeneration,
+    generation: &ImageGeneration,
     dest_rect: [f32; 4],
     source_x: u32,
     source_y: u32,
@@ -435,7 +435,7 @@ fn paint_source_cropped_generation(
 }
 
 fn paint_cropped_generation(
-    generation: &crate::graphics::ImageGeneration,
+    generation: &ImageGeneration,
     dest_rect: [f32; 4],
     uv_rect: [f32; 4],
     window: &mut Window,
@@ -814,6 +814,7 @@ fn paint_powerline(ch: char, x: f32, y: f32, w: f32, h: f32, color: Hsla, window
     };
 
     let (base_x, tip_x) = if points_right { (x, x + w) } else { (x + w, x) };
+
     let mut builder = if filled {
         PathBuilder::fill()
     } else {
@@ -863,28 +864,35 @@ fn paint_box_drawing(
         _ => None,
     } {
         let mut builder = PathBuilder::stroke(px(light));
+
         builder.move_to(point(px(start_x), px(cy)));
         builder.curve_to(point(px(cx), px(end_y)), point(px(cx), px(cy)));
+
         if let Ok(path) = builder.build() {
             window.paint_path(path, color);
         }
+
         return;
     }
 
     // Diagonals U+2571..=U+2573.
     if matches!(ch, '\u{2571}'..='\u{2573}') {
         let mut builder = PathBuilder::stroke(px(light));
+
         if matches!(ch, '\u{2571}' | '\u{2573}') {
             builder.move_to(point(px(x + w), px(y)));
             builder.line_to(point(px(x), px(y + h)));
         }
+
         if matches!(ch, '\u{2572}' | '\u{2573}') {
             builder.move_to(point(px(x), px(y)));
             builder.line_to(point(px(x + w), px(y + h)));
         }
+
         if let Ok(path) = builder.build() {
             window.paint_path(path, color);
         }
+
         return;
     }
 
@@ -899,31 +907,41 @@ fn paint_box_drawing(
         _ => None,
     } {
         let thick = if is_heavy { heavy } else { light };
+
         let step = (if horizontal { w } else { h }) / count as f32;
+
         for i in 0..count {
             let offset = i as f32 * step;
+
             let (rx, ry, rw, rh) = if horizontal {
                 (x + offset, cy - thick * 0.5, step * 0.6, thick)
             } else {
                 (cx - thick * 0.5, y + offset, thick, step * 0.6)
             };
+
             fill_rect(rx, ry, rw, rh, color, window);
         }
+
         return;
     }
 
     let (up, right, down, left) = box_arms(ch);
+
     let draw_arm = |arm: Arm, horizontal: bool, start: f32, end: f32, window: &mut Window| {
         let len = end - start;
+
         let center = if horizontal { cy } else { cx };
+
         let paint_band = |offset: f32, thick: f32, window: &mut Window| {
             let (rx, ry, rw, rh) = if horizontal {
                 (start, center + offset - thick * 0.5, len, thick)
             } else {
                 (center + offset - thick * 0.5, start, thick, len)
             };
+
             fill_rect(rx, ry, rw, rh, color, window);
         };
+
         match arm {
             Arm::None => {}
             Arm::Light => paint_band(0.0, light, window),
@@ -972,16 +990,20 @@ const BOX_ARMS_TABLE: &[u8; 512] = concat!(
 
 fn box_arms(ch: char) -> (Arm, Arm, Arm, Arm) {
     let idx = (ch as u32).wrapping_sub(0x2500) as usize;
+
     if idx >= 128 {
         return (Arm::None, Arm::None, Arm::None, Arm::None);
     }
+
     let decode = |b: u8| match b {
         b'L' => Arm::Light,
         b'H' => Arm::Heavy,
         b'D' => Arm::Double,
         _ => Arm::None,
     };
+
     let o = idx * 4;
+
     (
         decode(BOX_ARMS_TABLE[o]),
         decode(BOX_ARMS_TABLE[o + 1]),

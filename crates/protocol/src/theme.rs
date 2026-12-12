@@ -447,6 +447,7 @@ struct BuiltinVariantSpec {
 impl BuiltinVariantSpec {
     fn build(&self) -> ThemeVariantConfig {
         let s = |v: &str| Some(v.to_string());
+
         ThemeVariantConfig {
             colors: ThemeColorPalette {
                 bg_app: self.bg_app.to_string(),

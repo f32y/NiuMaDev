@@ -1,5 +1,7 @@
 //! Desktop application entry point and root window view.
 
+pub use nmd_chat_ui::{ChatExportMetadata, format_chat_as_markdown, sanitize_export_filename};
+
 pub use crate::app_store::{
     ActiveSurface, AppStore, BackgroundViewLru, ChatActivitySummary, ChatSummary,
     MAX_CACHED_BACKGROUND_VIEWS, NavHistory, NavTarget, SIDEBAR_DEFAULT_WIDTH, SIDEBAR_MAX_WIDTH,
@@ -49,7 +51,6 @@ pub use crate::window::{
     WINDOWS_CAPTION_BUTTON_WIDTH, capture_window_bounds, main_window_options_with_saved_bounds,
     open_main_window, resolve_window_bounds,
 };
-pub use nmd_chat_ui::{ChatExportMetadata, format_chat_as_markdown, sanitize_export_filename};
 
 pub mod update;
 

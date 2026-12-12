@@ -329,7 +329,7 @@ fn normalizes_explicit_and_tool_call_plan_artifacts() {
             "kind": "edit",
             "status": "completed",
             "rawInput": {
-                "Path": "C:/brain/implementation_plan.md",
+                "Path": "C:/tmp/brain/implementation_plan.md",
                 "ArtifactMetadata": {
                     "UserFacing": true,
                     "RequestFeedback": true,

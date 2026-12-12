@@ -57,6 +57,7 @@ impl Badge {
 impl RenderOnce for Badge {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let (bg, fg) = self.tone.soft_colors(cx.theme());
+
         let (px_val, py_val, text_sz, icon_sz) = if self.compact {
             (6.0, 1.0, 10.5, 10.5)
         } else {

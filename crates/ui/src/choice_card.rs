@@ -9,6 +9,7 @@ use crate::styled_ext::{Disableable, Selectable};
 use crate::theme::ActiveTheme;
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+
 type DebugSelectorFn = Box<dyn Fn() -> String + 'static>;
 
 /// Selectable single-choice or multi-choice card with radio/checkbox indicator,
@@ -220,7 +221,7 @@ impl RenderOnce for ChoiceCard {
             .child(header);
 
         if let Some(selector) = self.debug_selector {
-            card = card.debug_selector(move || selector());
+            card = card.debug_selector(selector);
         }
 
         if let Some(footer) = self.footer {

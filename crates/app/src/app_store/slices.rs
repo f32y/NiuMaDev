@@ -141,6 +141,7 @@ impl AppStore {
                 let merged_profiles = self.merged_terminal_profiles();
 
                 let title = term.display_title(&merged_profiles, "Terminal");
+
                 let icon = find_terminal_profile(&merged_profiles, term.profile_id.as_deref())
                     .map(|profile| profile.icon);
 

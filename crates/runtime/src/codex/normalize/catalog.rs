@@ -277,6 +277,7 @@ pub fn build_codex_config_options(snapshot: &CodexConfigSnapshot) -> Vec<ChatCon
         ));
 
         let active_model = matched_model.or(fallback_model);
+
         let supported_efforts: &[String] = active_model
             .map(|m| m.supported_efforts.as_slice())
             .unwrap_or(&[]);

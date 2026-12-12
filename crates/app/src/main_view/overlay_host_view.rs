@@ -95,8 +95,10 @@ impl ShellOverlayHostView {
 
         let store_sub = cx.observe(&store, |this, store, cx| {
             let busy_count = store.read(cx).busy_chat_count();
+
             if this.last_busy_chat_count != busy_count {
                 this.last_busy_chat_count = busy_count;
+
                 if this.updater.read(cx).should_show_floating_card() {
                     cx.notify();
                 }
@@ -105,8 +107,10 @@ impl ShellOverlayHostView {
 
         let updater_sub = cx.observe(&updater, |this, updater, cx| {
             let shown = updater.read(cx).should_show_floating_card();
+
             if shown || this.last_updater_card_shown {
                 this.last_updater_card_shown = shown;
+
                 cx.notify();
             }
         });
@@ -114,10 +118,12 @@ impl ShellOverlayHostView {
         let overlay_sub = cx.observe_in(&overlays, window, |this, overlays, window, cx| {
             let (open_dialog, lightbox_mounted, confirm_open) = {
                 let state = overlays.read(cx);
+
                 let open_dialog = state
                     .active_dialog
                     .current()
                     .and_then(|(dialog, open)| open.then(|| dialog.clone()));
+
                 (
                     open_dialog,
                     state.is_image_lightbox_mounted(),
@@ -132,6 +138,7 @@ impl ShellOverlayHostView {
                     this.image_lightbox
                         .update(cx, |lightbox, cx| lightbox.set_open(false, cx));
                 }
+
                 if this.last_open_dialog == Some(ActiveDialogKind::AddWorkspace) {
                     this.add_workspace
                         .update(cx, |dialog, cx| dialog.set_open(false, cx));
@@ -166,7 +173,9 @@ impl ShellOverlayHostView {
                         ActiveDialog::ImageLightbox(payload) => {
                             this.image_lightbox
                                 .update(cx, |lb, cx| lb.open_payload(payload, cx));
+
                             let handle = this.image_lightbox.focus_handle(cx);
+
                             window.focus(&handle, cx);
                         }
                     }
@@ -203,14 +212,17 @@ impl ShellOverlayHostView {
             }
             ImageLightboxEvent::CopySuccess => {
                 let title = tr!(cx, "lightbox.image_copied");
+
                 this.overlays.toast_ok(title, None, cx);
             }
             ImageLightboxEvent::SourceCopied => {
                 let title = tr!(cx, "lightbox.source_copied");
+
                 this.overlays.toast_ok(title, None, cx);
             }
             ImageLightboxEvent::CopyFailed(err) => {
                 let title = tr!(cx, "lightbox.image_copy_failed");
+
                 this.overlays.toast_err(title, Some(err.clone()), cx);
             }
             ImageLightboxEvent::OpenFile(path) => cx.open_with_system(path),
@@ -224,6 +236,7 @@ impl ShellOverlayHostView {
 
         let (initial_dialog, initial_lightbox_mounted, initial_confirm_open) = {
             let state = overlays.read(cx);
+
             (
                 state
                     .active_dialog
@@ -273,6 +286,7 @@ impl Render for ShellOverlayHostView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let overlays_ref = self.overlays.read(cx);
         let toasts = overlays_ref.toasts.clone();
+
         let active_dialog = overlays_ref
             .active_dialog
             .current()

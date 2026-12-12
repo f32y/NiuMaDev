@@ -1,6 +1,9 @@
 //! Single declarative cross-platform shortcut registry driving GPUI keymaps, native menus,
 //! and platform-formatted UI hints from one source of truth.
 
+/// Normalizes persisted shortcuts (`mod+shift+o`, `secondary-k`, `mod+-`) to GPUI's syntax.
+pub use nmd_ui::{format_shortcut_for_os, keystroke_to_shortcut_spec, normalize_shortcut_spec};
+
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
@@ -482,9 +485,6 @@ pub fn send_shortcut_label(shortcut: SendShortcut, cx: &App) -> SharedString {
             .unwrap_or_else(|| SharedString::new_static("Ctrl+Enter")),
     }
 }
-
-/// Normalizes persisted shortcuts (`mod+shift+o`, `secondary-k`, `mod+-`) to GPUI's syntax.
-pub use nmd_ui::{format_shortcut_for_os, keystroke_to_shortcut_spec, normalize_shortcut_spec};
 
 /// Finds actions whose effective resolved shortcut matches at least one other action on `os`.
 pub fn find_shortcut_conflicts(

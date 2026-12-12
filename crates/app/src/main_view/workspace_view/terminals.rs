@@ -156,7 +156,7 @@ impl WorkspaceView {
 
             let spawn_error = self.terminal_spawn_errors.get(&drawer.id).cloned();
 
-            let header = build_terminal_header_state(&drawer, display_title, profile_icon, cx);
+            let header = build_terminal_header_state(drawer, display_title, profile_icon, cx);
             let labels = build_terminal_drawer_labels(cx);
 
             self.terminal_drawer_pane.update(cx, |pane, cx| {
@@ -224,6 +224,7 @@ impl WorkspaceView {
             let registry = bridge.ensure_terminal_registry(cx);
             let data_dir = bridge.data_dir().map(PathBuf::from);
             let profiles = store.merged_terminal_profiles();
+
             let profile = nmd_terminal::find_terminal_profile(
                 &profiles,
                 summary.profile_id.as_deref().map(str::as_ref),
@@ -343,6 +344,7 @@ impl WorkspaceView {
                         });
 
                         let msg_title = tr!(cx, "terminal.spawn_failed");
+
                         this.overlays
                             .toast_err(msg_title, Some(SharedString::from(msg)), cx);
 
@@ -553,6 +555,7 @@ impl WorkspaceView {
 
                 if let Err(err) = result {
                     let msg = tr!(cx, "terminal.promote_failed");
+
                     self.overlays
                         .toast_err(msg, Some(err.to_string().into()), cx);
                 }
@@ -678,11 +681,13 @@ impl WorkspaceView {
                     });
 
                     let msg = tr!(cx, "terminal.ask_agent_inserted_toast");
+
                     self.overlays.toast_ok(msg, None, cx);
                 } else {
                     cx.write_to_clipboard(ClipboardItem::new_string(markdown));
 
                     let msg = tr!(cx, "terminal.ask_agent_copied_toast");
+
                     self.overlays.toast_info(msg, None, cx);
                 }
             }
@@ -847,6 +852,7 @@ impl WorkspaceView {
         let fallback_title = tr!(cx, "terminal.default_title");
         let display_title = term.display_title(&profiles, &fallback_title);
         let title_for_close = display_title.clone();
+
         let profile_label =
             find_terminal_profile(&profiles, term.profile_id.as_deref()).map(|profile| {
                 (
@@ -854,9 +860,11 @@ impl WorkspaceView {
                     terminal_profile_icon(Some(profile.icon)),
                 )
             });
+
         let icon = profile_label
             .as_ref()
             .map_or(IconName::Terminal, |(_, icon)| *icon);
+
         let store_resume = self.store.clone();
         let this_close = cx.entity().clone();
 
@@ -880,6 +888,7 @@ impl WorkspaceView {
             move |_event, _window, cx| {
                 let term_id = term_id_close.clone();
                 let title = title_for_close.clone();
+
                 this_close.update(cx, |this, cx| {
                     this.request_close_hibernated_terminal(term_id, title, cx);
                 });

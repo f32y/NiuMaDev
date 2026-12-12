@@ -1,6 +1,8 @@
 //! Thin `AppStore` and `nmd_i18n` adapters bridging desktop state onto `nmd_terminal_ui`
 //! configuration builders and `TerminalDrawerPane`.
 
+pub use nmd_terminal_ui::{TerminalDrawerAction, TerminalDrawerPane};
+
 use gpui::{App, SharedString};
 use nmd_i18n::tr;
 use nmd_protocol::id::TerminalProfileId;
@@ -9,7 +11,6 @@ use nmd_terminal_ui::{
     TerminalActionLabels, TerminalConfig, TerminalDrawerLabels, TerminalHeaderState,
     TerminalHeaderStatus, TerminalTheme,
 };
-pub use nmd_terminal_ui::{TerminalDrawerAction, TerminalDrawerPane};
 use nmd_ui::Theme;
 
 use crate::app_store::{AppStore, TerminalRuntimeState, TerminalSummary};

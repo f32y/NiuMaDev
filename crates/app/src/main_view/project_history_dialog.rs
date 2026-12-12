@@ -87,11 +87,14 @@ impl ProjectHistoryDialog {
             );
 
         let mut last_data_revision = store.read(cx).data_revision();
+
         let store_sub = cx.observe(&store, move |this, store, cx| {
             let rev = store.read(cx).data_revision();
+
             if rev == last_data_revision {
                 return;
             }
+
             last_data_revision = rev;
 
             if this.was_open {
@@ -151,10 +154,15 @@ impl ProjectHistoryDialog {
         cx: &mut Context<Self>,
     ) {
         self.workspace_id = Some(workspace_id);
+
         self.query.clear();
+
         self.filter = HistoryFilter::All;
+
         self.reload_records(cx);
+
         reset_and_focus_search_input(&self.search_input, window, cx);
+
         cx.notify();
     }
 
@@ -301,6 +309,7 @@ impl Render for ProjectHistoryDialog {
         let total_count = self.records.len();
 
         let entity = cx.entity().downgrade();
+
         let filter_bar = enum_segmented_control(
             "project-history-filter",
             &[
@@ -314,6 +323,7 @@ impl Render for ProjectHistoryDialog {
                 let _ = entity.update(cx, |this, cx| {
                     if this.filter != next {
                         this.filter = next;
+
                         cx.notify();
                     }
                 });
@@ -468,6 +478,7 @@ impl Render for ProjectHistoryDialog {
                                 )
                                 .debug_selector({
                                     let id = record.chat_id.clone();
+
                                     move || format!("project-history-open:{}", id.as_str())
                                 })
                                 .size(UiSize::Xs)

@@ -413,6 +413,7 @@ pub(super) fn spawn_child_follow_stream(
                             && let Some(event) = parse_dsh_stream_frame(inner, |seq| {
                                 if !streamed_seqs.contains(&seq) {
                                     streamed_seqs.push_back(seq);
+
                                     while streamed_seqs.len() > MAX_STREAMED_MESSAGE_SEQS {
                                         streamed_seqs.pop_front();
                                     }
@@ -553,7 +554,9 @@ pub(super) fn handle_child_session_event(
         }
         "assistant/message" => {
             let already_streamed = streamed_seqs.contains(&seq);
+
             let mut text_parts = Vec::new();
+
             let target = TranscriptTarget::Subagent {
                 subagent_id,
                 parent_subagent_id: parent_subagent_id.as_ref(),

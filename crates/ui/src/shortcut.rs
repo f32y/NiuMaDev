@@ -279,24 +279,28 @@ mod tests {
     #[test]
     fn keystroke_capture_rejects_bare_modifiers_and_normalizes_portable_specs() {
         let bare = Keystroke::parse_with_os("shift", OperatingSystem::Mac).unwrap();
+
         assert_eq!(
             keystroke_to_shortcut_spec(&bare, OperatingSystem::Mac),
             None
         );
 
         let mac_cmd_k = Keystroke::parse_with_os("cmd-k", OperatingSystem::Mac).unwrap();
+
         assert_eq!(
             keystroke_to_shortcut_spec(&mac_cmd_k, OperatingSystem::Mac).as_deref(),
             Some("secondary-k")
         );
 
         let win_ctrl_k = Keystroke::parse_with_os("ctrl-k", OperatingSystem::Windows).unwrap();
+
         assert_eq!(
             keystroke_to_shortcut_spec(&win_ctrl_k, OperatingSystem::Windows).as_deref(),
             Some("secondary-k")
         );
 
         let f5 = Keystroke::parse_with_os("f5", OperatingSystem::Linux).unwrap();
+
         assert_eq!(
             keystroke_to_shortcut_spec(&f5, OperatingSystem::Linux).as_deref(),
             Some("f5")

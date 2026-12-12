@@ -441,36 +441,45 @@ impl Theme {
         let contrast = spec.contrast;
         let is_dark = appearance == ThemeMode::Dark;
         let pick = |dark: Hsla, light: Hsla| if is_dark { dark } else { light };
+
         let parse_or = |raw: Option<&str>, dark: Hsla, light: Hsla| {
             raw.and_then(parse_css_color)
                 .unwrap_or_else(|| pick(dark, light))
         };
+
         let shadow = |y: f32, blur: f32, spread: f32, color: Hsla| {
             let s = BoxShadow::new(px(0.0), px(y), color).blur_radius(px(blur));
+
             if spread != 0.0 {
                 s.spread_radius(px(spread))
             } else {
                 s
             }
         };
+
         let dark_s = |a: f32| hsla(0.0, 0.0, 0.0, a);
         let ink_s = |a: f32| rgba_hsla(10, 10, 12, a);
 
         let colors = spec.colors;
         let bg_frame = parse_or(colors.bg_frame, hex_hsla(0x070708), hex_hsla(0xf8f8f9));
         let bg_canvas = parse_or(colors.bg_canvas, hex_hsla(0x131317), hex_hsla(0xffffff));
+
         let bg_control = parse_or(
             colors.bg_control,
             rgba_hsla(255, 255, 255, 0.075),
             ink_s(0.06),
         );
+
         let fg_primary = parse_or(colors.fg_primary, hex_hsla(0xffffff), hex_hsla(0x0a0a0c));
+
         let mut fg_muted = parse_or(colors.fg_muted, hex_hsla(0x87888f), hex_hsla(0x71717a));
+
         let mut border_subtle = parse_or(
             colors.border_subtle,
             rgba_hsla(255, 255, 255, 0.08),
             ink_s(0.07),
         );
+
         let mut border_strong = parse_or(
             colors.border_strong,
             rgba_hsla(255, 255, 255, 0.13),
@@ -480,21 +489,26 @@ impl Theme {
         if contrast == ThemeContrast::Strong {
             border_subtle =
                 blend_hsla(border_subtle, fg_primary, if is_dark { 0.12 } else { 0.08 });
+
             border_strong =
                 blend_hsla(border_strong, fg_primary, if is_dark { 0.18 } else { 0.14 });
+
             fg_muted = blend_hsla(fg_muted, fg_primary, 0.22);
         }
 
         let fg_secondary = blend_hsla(fg_primary, fg_muted, 0.50);
+
         let bg_popover = pick(
             blend_hsla(bg_canvas, hex_hsla(0xffffff), 0.05),
             hex_hsla(0xffffff),
         );
+
         let accent = spec
             .accent_override
             .and_then(parse_css_color)
             .or_else(|| colors.accent.and_then(parse_css_color))
             .unwrap_or_else(|| pick(hex_hsla(0x2f71e3), hex_hsla(0x2f75c3)));
+
         let accent_fg = if spec.accent_override.is_some() {
             contrast_foreground(accent)
         } else {
@@ -503,23 +517,28 @@ impl Theme {
                 .and_then(parse_css_color)
                 .unwrap_or_else(|| contrast_foreground(accent))
         };
+
         let accent_soft = colors
             .accent_soft
             .and_then(parse_css_color)
             .unwrap_or_else(|| accent.opacity(if is_dark { 0.16 } else { 0.09 }));
+
         let accent_border = accent.opacity(if is_dark { 0.45 } else { 0.38 });
         let accent_hover = blend_hsla(accent, pick(hex_hsla(0xffffff), hex_hsla(0x000000)), 0.10);
 
         let bg_control_hover =
             blend_hsla(bg_control, fg_primary, if is_dark { 0.06 } else { 0.04 });
+
         let bg_control_active = pick(
             blend_hsla(bg_canvas, hex_hsla(0xffffff), 0.11),
             hex_hsla(0xffffff),
         );
+
         let bg_code = colors
             .bg_code
             .and_then(parse_css_color)
             .unwrap_or_else(|| blend_hsla(bg_canvas, fg_primary, 0.04));
+
         let bg_inline_code = bg_control;
 
         let ok = parse_or(colors.ok, hex_hsla(0x22c55e), hex_hsla(0x16a34a));
@@ -535,15 +554,18 @@ impl Theme {
 
         let surface_specular_top = rgba_hsla(255, 255, 255, if is_dark { 0.08 } else { 0.92 });
         let surface_specular_top_focus = rgba_hsla(255, 255, 255, if is_dark { 0.12 } else { 1.0 });
+
         let hairline_alpha = if contrast == ThemeContrast::Strong {
             0.16
         } else {
             0.10
         };
+
         let surface_hairline = pick(
             rgba_hsla(255, 255, 255, hairline_alpha),
             rgba_hsla(0, 0, 0, hairline_alpha),
         );
+
         let button_bevel_top = rgba_hsla(255, 255, 255, if is_dark { 0.28 } else { 0.32 });
         let button_bevel_bottom = rgba_hsla(0, 0, 0, if is_dark { 0.16 } else { 0.125 });
 
@@ -558,6 +580,7 @@ impl Theme {
                 shadow(1.0, 2.0, 0.0, ink_s(0.04)),
             ]
         };
+
         let shadow_glass = if is_dark {
             vec![
                 shadow(20.0, 44.0, -12.0, dark_s(0.375)),
@@ -569,6 +592,7 @@ impl Theme {
                 shadow(2.0, 6.0, -1.0, ink_s(0.025)),
             ]
         };
+
         let shadow_composer_card = if is_dark {
             vec![
                 shadow(2.0, 10.0, -2.0, dark_s(0.30)),
@@ -580,6 +604,7 @@ impl Theme {
                 shadow(1.0, 2.0, 0.0, ink_s(0.035)),
             ]
         };
+
         let shadow_send_button = if is_dark {
             vec![
                 shadow(1.0, 2.0, 0.0, dark_s(0.38)),
@@ -591,6 +616,7 @@ impl Theme {
                 shadow(4.0, 10.0, -2.0, ink_s(0.07)),
             ]
         };
+
         let shadow_chip = if is_dark {
             vec![
                 shadow(4.0, 12.0, -4.0, dark_s(0.50)),
@@ -602,12 +628,14 @@ impl Theme {
                 shadow(1.0, 2.0, 0.0, rgba_hsla(16, 24, 40, 0.06)),
             ]
         };
+
         let shadow_button = vec![shadow(
             1.0,
             2.0,
             0.0,
             dark_s(if is_dark { 0.28 } else { 0.05 }),
         )];
+
         let shadow_pill = if is_dark {
             vec![shadow(1.0, 3.0, 0.0, dark_s(0.35))]
         } else {
@@ -616,6 +644,7 @@ impl Theme {
                 shadow(0.5, 1.0, 0.0, dark_s(0.04)),
             ]
         };
+
         let shadow_popover = if is_dark {
             vec![
                 shadow(12.0, 30.0, -6.0, dark_s(0.48)),
@@ -627,6 +656,7 @@ impl Theme {
                 shadow(2.0, 6.0, 0.0, ink_s(0.05)),
             ]
         };
+
         let shadow_dialog = if is_dark {
             vec![
                 shadow(18.0, 44.0, -8.0, dark_s(0.56)),

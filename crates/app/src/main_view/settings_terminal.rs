@@ -137,7 +137,9 @@ impl ProfileDraft {
         });
 
         let id = self.next_env_row_id;
+
         self.next_env_row_id += 1;
+
         self.env_rows.push(EnvDraftRow {
             id,
             key_input,
@@ -349,6 +351,7 @@ impl TerminalSettingsPanel {
 
     fn append_and_select_profile(&mut self, profile: TerminalProfile, cx: &mut Context<Self>) {
         let mut profiles = self.store.read(cx).preferences().terminal.profiles.clone();
+
         profiles.push(profile.clone());
 
         patch_terminal_prefs(&self.store, cx, |p| p.profiles = Some(profiles));
@@ -634,6 +637,7 @@ impl TerminalSettingsPanel {
             cx,
             move |_this, path, cx| {
                 let text = path.to_string_lossy().into_owned();
+
                 input.update(cx, |input, cx| input.set_value(text, cx));
             },
         );
@@ -641,6 +645,7 @@ impl TerminalSettingsPanel {
 
     fn browse_command_path(&self, cx: &mut Context<Self>) {
         let input = self.draft.as_ref().map(|d| d.command_input.clone());
+
         self.browse_path_into_input(
             input,
             true,
@@ -651,6 +656,7 @@ impl TerminalSettingsPanel {
 
     fn browse_starting_directory(&self, cx: &mut Context<Self>) {
         let input = self.draft.as_ref().map(|d| d.cwd_input.clone());
+
         self.browse_path_into_input(input, false, tr!(cx, "terminal_settings.profile_cwd"), cx);
     }
 

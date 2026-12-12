@@ -108,8 +108,10 @@ pub struct TextAreaView {
     capture_navigation_keys: bool,
     paste_interceptor: Option<PasteInterceptor>,
     last_paragraphs: Rc<Vec<ParagraphLayout>>,
+
     /// 2-slot width cache so Taffy intrinsic-width probing does not thrash definite-width shaping.
     shaped_cache: RefCell<[Option<CachedTextAreaLayout>; 2]>,
+
     last_bounds: Option<Bounds<Pixels>>,
     measured_content_height: Pixels,
     is_selecting: bool,
@@ -976,6 +978,7 @@ impl Element for MultiLineTextElement {
         let mask_bounds = window.content_mask().bounds;
         let visible_top = (mask_bounds.top() - bounds.top()).max(px(0.0));
         let visible_bottom = mask_bounds.bottom() - bounds.top();
+
         let first_visible = prepaint
             .paragraphs
             .partition_point(|para| para.y_offset + para.height <= visible_top);
@@ -1125,6 +1128,7 @@ fn shape_paragraphs(
     let is_empty = view.buffer.is_empty();
     let style = window.text_style();
     let font = style.font();
+
     let color = if is_empty {
         theme.fg_muted
     } else {
@@ -1149,6 +1153,7 @@ fn shape_paragraphs(
 
     {
         let cache = view.shaped_cache.borrow();
+
         for slot in cache.iter().flatten() {
             if slot.key == key {
                 return Rc::clone(&slot.paragraphs);
@@ -1211,7 +1216,9 @@ fn shape_paragraphs(
 
     {
         let mut cache = view.shaped_cache.borrow_mut();
+
         cache[1] = cache[0].take();
+
         cache[0] = Some(CachedTextAreaLayout {
             key,
             paragraphs: Rc::clone(&paragraphs),
@@ -1227,6 +1234,7 @@ fn position_for_byte_index(
     line_height: Pixels,
 ) -> Option<Point<Pixels>> {
     let idx = paragraphs.partition_point(|para| para.byte_end < byte_index);
+
     if let Some(para) = paragraphs.get(idx)
         && byte_index >= para.byte_start
         && byte_index <= para.byte_end
@@ -1262,6 +1270,7 @@ fn index_for_local_point(
     }
 
     let idx = paragraphs.partition_point(|para| para.y_offset + para.height <= local.y);
+
     if let Some(para) = paragraphs.get(idx) {
         let para_local = point(local.x.max(px(0.0)), (local.y - para.y_offset).max(px(0.0)));
 

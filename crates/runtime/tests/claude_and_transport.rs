@@ -871,6 +871,7 @@ struct ClaudeHarness {
 
 async fn setup_claude_harness() -> ClaudeHarness {
     let state = Arc::new(Mutex::new(FakeClaudeState::new()));
+
     let factory: Arc<dyn AgentClientFactory> = Arc::new(InMemoryClaudeFactory {
         state: Arc::clone(&state),
     });

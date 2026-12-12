@@ -1,6 +1,8 @@
 //! Root window view composed of flat parallel `PaneSlot` islands, a resizable sidebar split,
 //! and an isolated `ShellOverlayHostView` overlay layer.
 
+pub(crate) use self::shell_overlays::{ShellOverlayState, TerminalControlCommand};
+
 mod add_workspace_dialog;
 mod cache_expiry;
 mod clipboard_media;
@@ -73,7 +75,6 @@ use self::quick_search_dialog::QuickSearchDialog;
 use self::resume_session_dialog::ResumeSessionDialog;
 use self::settings_dialog::SettingsDialog;
 use self::settings_helpers::OverlayToastExt;
-pub(crate) use self::shell_overlays::{ShellOverlayState, TerminalControlCommand};
 use self::sidebar_view::SidebarView;
 use self::topbar_view::TopbarView;
 use self::workspace_view::WorkspaceView;
@@ -240,6 +241,7 @@ impl MainView {
                 }
 
                 this.layout_slice = next;
+
                 cx.notify();
             }
         });
@@ -694,6 +696,7 @@ impl MainView {
         if self.store.read(cx).workspaces().is_empty() {
             self.overlays
                 .update(cx, |overlays, cx| overlays.open_add_workspace(cx));
+
             return;
         }
 
@@ -701,6 +704,7 @@ impl MainView {
             store.create_terminal_tab(None, None, None, cx)
         }) {
             let title = tr!(cx, "terminal.spawn_failed_toast");
+
             self.overlays
                 .toast_err(title, Some(SharedString::from(err.to_string())), cx);
         }
@@ -722,6 +726,7 @@ impl MainView {
             .update(cx, |store, cx| store.toggle_chat_drawer(&chat_id, cx))
         {
             let title = tr!(cx, "terminal.spawn_failed_toast");
+
             self.overlays
                 .toast_err(title, Some(SharedString::from(err.to_string())), cx);
         }
@@ -1061,6 +1066,7 @@ impl Render for MainView {
             }))
             .on_action(cx.listener(|this, _: &ImportSessions, _window, cx| {
                 let active_ws = this.store.read(cx).active_workspace_id().cloned();
+
                 this.overlays
                     .update(cx, |o, cx| o.open_external_sessions_settings(active_ws, cx));
             }))

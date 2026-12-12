@@ -1,16 +1,18 @@
 //! ACP session update, config option, usage, plan, and command normalization.
 
-mod artifacts;
-mod interactions;
-#[cfg(test)]
-mod tests;
-mod tools;
-
-pub(crate) use self::interactions::extract_mcp_target_from_session_update;
 pub use self::interactions::{
     NormalizedElicitation, build_permission_response, build_question_elicitation_response,
     build_url_elicitation_response, normalize_elicitation_request, normalize_permission_request,
 };
+
+pub(crate) use self::interactions::extract_mcp_target_from_session_update;
+
+mod artifacts;
+mod interactions;
+mod tools;
+
+#[cfg(test)]
+mod tests;
 
 use agent_client_protocol::v1::schema as acp;
 use nmd_protocol::chat::{

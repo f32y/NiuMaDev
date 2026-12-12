@@ -63,7 +63,9 @@ impl SearchCache {
         if self.cached_query != query || self.cached_options != options {
             self.cached_query.clear();
             self.cached_query.push_str(query);
+
             self.cached_options = options;
+
             self.block_matches.clear();
         }
 
@@ -72,6 +74,7 @@ impl SearchCache {
         } else {
             query.to_lowercase()
         };
+
         let needle_chars: Vec<char> = if options.case_sensitive || needle.is_ascii() {
             Vec::new()
         } else {
@@ -247,6 +250,7 @@ fn find_row_matches(
         while idx + pat.len() <= hay.len() {
             if hay[idx..idx + pat.len()].eq_ignore_ascii_case(pat) {
                 let start_col = line.byte_to_col.get(idx).copied().unwrap_or(0);
+
                 let end_col = line
                     .byte_to_col
                     .get(idx + pat.len())
@@ -271,8 +275,10 @@ fn find_row_matches(
     // Case-insensitive Unicode search maps char offsets back to byte indices in `line.text`
     // so Unicode case-folding length differences never panic on byte slicing.
     let owned_needle_chars;
+
     let needle_chars = if needle_chars.is_empty() {
         owned_needle_chars = needle.chars().collect::<Vec<_>>();
+
         owned_needle_chars.as_slice()
     } else {
         needle_chars

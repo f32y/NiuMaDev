@@ -65,6 +65,7 @@ pub(super) fn resolve_theme_from_file(
     };
 
     let colors = &variant.colors;
+
     let bg_frame = if parse_css_color(&colors.bg_sidebar).is_some() {
         Some(colors.bg_sidebar.as_str())
     } else {

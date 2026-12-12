@@ -4,7 +4,6 @@ use nmd_protocol::chat::{BackgroundTaskKind, BackgroundTaskStatus, ToolCallKind,
 use serde_json::{Map, Value};
 
 use crate::agent_client::ClientEvent;
-
 use crate::mcp_approvals::{extract_mcp_target_from_acp_fields, parse_mcp_tool_name};
 
 pub(super) fn is_active_status(status: BackgroundTaskStatus) -> bool {

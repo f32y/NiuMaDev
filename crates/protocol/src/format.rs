@@ -4,6 +4,7 @@ use std::time::Duration;
 
 /// 64-bit FNV-1a offset basis.
 pub const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+
 const FNV_PRIME: u64 = 0x0100_0000_01b3;
 
 /// Mixes `bytes` into an ongoing 64-bit FNV-1a hash state.
@@ -17,7 +18,9 @@ pub fn fnv_mix(state: &mut u64, bytes: &[u8]) {
 /// Computes a 64-bit FNV-1a hash of `bytes`.
 pub fn fnv_hash(bytes: &[u8]) -> u64 {
     let mut state = FNV_OFFSET_BASIS;
+
     fnv_mix(&mut state, bytes);
+
     state
 }
 
@@ -121,6 +124,7 @@ pub fn truncate_chars(text: &str, max_chars: usize) -> String {
     for (count, (idx, _)) in text.char_indices().enumerate() {
         if count == max_chars {
             end = idx;
+
             break;
         }
     }

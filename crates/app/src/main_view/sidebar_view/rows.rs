@@ -551,6 +551,7 @@ impl SidebarView {
         if is_editing {
             let edit_id = SharedString::from(format!("{kind_prefix}-row-edit-{raw_id}"));
             let edit_dbg = format!("{kind_prefix}-row-edit:{raw_id}");
+
             return div()
                 .id(edit_id)
                 .debug_selector(move || edit_dbg.clone())
@@ -600,11 +601,13 @@ impl SidebarView {
 
         let base_action_fg = theme.fg_muted;
         let hover_action_fg = theme.fg_primary;
+
         let actions_fade = linear_gradient(
             90.0,
             linear_color_stop(action_surface.opacity(0.0), 0.0),
             linear_color_stop(action_surface, 0.34),
         );
+
         let action_btn_group =
             SharedString::from(format!("{kind_prefix}-{action_slug}-btn-{raw_id}"));
 
@@ -664,7 +667,9 @@ impl SidebarView {
                 if dragged.workspace_id != ws_drag_over || dragged.tab == tab_drag_over {
                     return style;
                 }
+
                 let highlighted = style.bg(drop_bg);
+
                 if dragged.index < tab_index {
                     highlighted.border_b_2().border_color(drop_border)
                 } else {
@@ -753,10 +758,13 @@ impl SidebarView {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let theme = cx.theme();
+
         let is_selected = self.last_slice.active_surface == ActiveSurface::Workspace
             && self.last_slice.active_chat_id.as_ref() == Some(&chat.chat_id);
+
         let is_editing =
             self.editing_target.as_ref() == Some(&SidebarInlineEdit::Chat(chat.chat_id.clone()));
+
         let is_menu_open = self.open_chat_menu_id() == Some(&chat.chat_id);
         let row_group = SharedString::from(format!("chat-row-{}", chat.chat_id.as_str()));
 
@@ -767,13 +775,16 @@ impl SidebarView {
         } else {
             theme.fg_secondary
         };
+
         let hover_title_fg = theme.fg_primary;
 
         let provider_meta = self.provider_meta(&chat.provider_id);
+
         let provider_logo = ProviderLogo::resolve(
             Some(chat.provider_kind),
             provider_meta.map(|meta| meta.icon.as_str()),
         );
+
         let provider_accent = provider_meta.and_then(|meta| meta.accent_color.clone());
 
         let display_title = display_chat_title(&chat.title, cx);
@@ -796,6 +807,7 @@ impl SidebarView {
 
         if chat.parent_chat_id.is_some() {
             let fork_id = chat.chat_id.clone();
+
             title_cluster = title_cluster.child(
                 div()
                     .id(SharedString::from(format!(
@@ -814,6 +826,7 @@ impl SidebarView {
         }
 
         let title_dbg_id = chat.chat_id.clone();
+
         title_cluster = title_cluster.child(
             div()
                 .debug_selector(move || format!("chat-row-title:{}", title_dbg_id.as_str()))
@@ -830,6 +843,7 @@ impl SidebarView {
 
         if chat.has_external_update {
             let ext_id = chat.chat_id.clone();
+
             title_cluster = title_cluster.child(
                 div()
                     .id(SharedString::from(format!(
@@ -872,13 +886,16 @@ impl SidebarView {
                 if event.click_count >= 2 {
                     cx.stop_propagation();
                     this.start_rename(chat_id_left.clone(), &title_left, window, cx);
+
                     return;
                 }
+
                 this.store
                     .update(cx, |store, cx| store.select_chat(&chat_id_left, cx));
             },
             move |this, event, _window, cx| {
                 cx.stop_propagation();
+
                 this.context_menu.open(
                     SidebarContextMenu::Chat {
                         chat_id: chat_id_right.clone(),
@@ -907,10 +924,13 @@ impl SidebarView {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let theme = cx.theme();
+
         let is_selected = self.last_slice.active_surface == ActiveSurface::Workspace
             && self.last_slice.active_terminal_id.as_ref() == Some(&term.id);
+
         let is_editing =
             self.editing_target.as_ref() == Some(&SidebarInlineEdit::Terminal(term.id.clone()));
+
         let is_menu_open = self.open_terminal_menu_id() == Some(&term.id);
         let row_group = SharedString::from(format!("terminal-row-{}", term.id.as_str()));
 
@@ -921,6 +941,7 @@ impl SidebarView {
         } else {
             theme.fg_secondary
         };
+
         let hover_title_fg = theme.fg_primary;
 
         let profile_icon_key = find_terminal_profile(
@@ -928,13 +949,16 @@ impl SidebarView {
             term.profile_id.as_deref(),
         )
         .map(|profile| profile.icon);
+
         let icon_name = terminal_profile_icon(profile_icon_key);
         let fallback_title = tr!(cx, "terminal.default_title");
         let display_title = term.display_title(&self.last_slice.terminal_profiles, &fallback_title);
+
         let title_for_rename = term
             .custom_title
             .clone()
             .unwrap_or_else(|| display_title.clone());
+
         let relative = format_relative_time(term.updated_at_ms, current_ms);
         let tab_ref = WorkspaceTabRef::Terminal(term.id.clone());
 
@@ -947,6 +971,7 @@ impl SidebarView {
         };
 
         let title_dbg_id = term.id.clone();
+
         let title_cluster = div()
             .flex()
             .items_center()
@@ -1002,13 +1027,16 @@ impl SidebarView {
                 if event.click_count >= 2 {
                     cx.stop_propagation();
                     this.start_terminal_rename(term_id_left.clone(), &title_for_rename, window, cx);
+
                     return;
                 }
+
                 this.store
                     .update(cx, |store, cx| store.select_terminal(&term_id_left, cx));
             },
             move |this, event, _window, cx| {
                 cx.stop_propagation();
+
                 this.context_menu.open(
                     SidebarContextMenu::Terminal {
                         terminal_id: term_id_right.clone(),

@@ -1,15 +1,16 @@
 //! DSH protocol normalization across launch config, catalogs, tools, waterfall prompts, and stream updates.
 
-mod catalog;
-mod launch;
-mod tools;
-mod waterfall;
+pub use nmd_protocol::provider::DSH_DEFAULT_COMMAND;
 
 pub use self::catalog::*;
 pub use self::launch::*;
 pub use self::tools::*;
 pub use self::waterfall::*;
-pub use nmd_protocol::provider::DSH_DEFAULT_COMMAND;
+
+mod catalog;
+mod launch;
+mod tools;
+mod waterfall;
 
 use std::collections::HashSet;
 

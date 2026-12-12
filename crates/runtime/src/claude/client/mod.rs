@@ -1,10 +1,10 @@
 //! Claude Code CLI agent client managing subprocess lifecycle, control requests, and streaming turns.
 
+pub use self::connector::{ClaudeLaunchConfig, ClaudeStreamConnector, ConnectedClaudeStreams};
+
 mod connector;
 mod control;
 mod incoming;
-
-pub use self::connector::{ClaudeLaunchConfig, ClaudeStreamConnector, ConnectedClaudeStreams};
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;

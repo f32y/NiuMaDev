@@ -102,11 +102,15 @@ pub(super) fn build_keyset_page(
     }
 
     let safe_limit = page_size.max(1);
+
     let mut rows = fetch_rows((safe_limit + 1) as i64)?;
+
     let has_more_before = rows.len() > safe_limit;
+
     if has_more_before {
         rows.truncate(safe_limit);
     }
+
     rows.reverse();
 
     let first_seq = rows.first().map(|(seq, _)| *seq);
@@ -557,6 +561,7 @@ impl SqliteDatabase {
         page_size: usize,
     ) -> Result<TranscriptPage, StorageError> {
         let total_items = self.count_chat_transcript_items(chat_id)?;
+
         build_keyset_page(
             total_items,
             page_size,
@@ -567,9 +572,11 @@ impl SqliteDatabase {
                      ORDER BY seq DESC
                      LIMIT ?2",
                 )?;
+
                 let mapped = stmt.query_map(params![chat_id.as_str(), fetch_limit], |row| {
                     Ok((row.get(0)?, row.get(1)?))
                 })?;
+
                 mapped.collect::<Result<Vec<_>, _>>().map_err(Into::into)
             },
             |rows| decode_transcript_rows(chat_id, rows),
@@ -583,6 +590,7 @@ impl SqliteDatabase {
         page_size: usize,
     ) -> Result<TranscriptPage, StorageError> {
         let total_items = self.count_chat_transcript_items(chat_id)?;
+
         build_keyset_page(
             total_items,
             page_size,
@@ -593,10 +601,12 @@ impl SqliteDatabase {
                      ORDER BY seq DESC
                      LIMIT ?3",
                 )?;
+
                 let mapped = stmt
                     .query_map(params![chat_id.as_str(), before_seq, fetch_limit], |row| {
                         Ok((row.get(0)?, row.get(1)?))
                     })?;
+
                 mapped.collect::<Result<Vec<_>, _>>().map_err(Into::into)
             },
             |rows| decode_transcript_rows(chat_id, rows),

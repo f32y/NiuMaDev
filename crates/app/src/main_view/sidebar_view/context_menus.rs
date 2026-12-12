@@ -92,6 +92,7 @@ impl SidebarView {
         cx: &Context<Self>,
     ) -> ContextMenuItem {
         let entity = cx.entity().clone();
+
         ContextMenuItem::action(label, move |window, cx| {
             entity.update(cx, |this, cx| handler(this, window, cx));
         })
@@ -111,6 +112,7 @@ impl SidebarView {
                 anchor,
             } => {
                 let is_hibernated = *hibernated;
+
                 let (hib_label, hib_icon) = if is_hibernated {
                     (tr!(cx, "chat.resume"), IconName::Play)
                 } else {
@@ -229,7 +231,9 @@ impl SidebarView {
                     .find(|t| &t.id == terminal_id)
                     .and_then(|t| t.custom_title.clone())
                     .unwrap_or_else(|| display_title.clone());
+
                 let is_hibernated = *hibernated;
+
                 let (hib_label, hib_icon) = if is_hibernated {
                     (tr!(cx, "terminal.resume"), IconName::Play)
                 } else {
@@ -256,6 +260,7 @@ impl SidebarView {
                         "sidebar-terminal-menu-restart",
                         {
                             let id = terminal_id.clone();
+
                             move |this, _window, cx| {
                                 this.overlays.update(cx, |overlays, cx| {
                                     overlays.request_terminal_restart(id.clone(), cx);
@@ -273,6 +278,7 @@ impl SidebarView {
                     {
                         let id = terminal_id.clone();
                         let title = display_title.clone();
+
                         move |this, _window, cx| {
                             this.request_hibernate_or_resume_terminal(
                                 id.clone(),
@@ -284,7 +290,9 @@ impl SidebarView {
                     },
                     cx,
                 ));
+
                 items.push(ContextMenuItem::Separator);
+
                 items.push(
                     self.menu_item(
                         tr!(cx, "terminal.close_tab"),
@@ -293,6 +301,7 @@ impl SidebarView {
                         {
                             let id = terminal_id.clone();
                             let title = display_title.clone();
+
                             move |this, _window, cx| {
                                 this.request_close_terminal(id.clone(), title.clone(), cx);
                             }
@@ -354,17 +363,20 @@ impl SidebarView {
                         "sidebar-ws-menu-activate",
                         {
                             let id = workspace_id.clone();
+
                             move |this, _window, cx| match this
                                 .store
                                 .update(cx, |store, cx| store.activate_workspace(&id, cx))
                             {
                                 Ok(true) => {
                                     let title = tr!(cx, "workspace.activated");
+
                                     this.overlays.toast_ok(title, None, cx);
                                 }
                                 Ok(false) => {}
                                 Err(err) => {
                                     let title = tr!(cx, "workspace.activate");
+
                                     this.overlays.toast_err(
                                         title,
                                         Some(err.to_string().into()),
@@ -375,10 +387,12 @@ impl SidebarView {
                         },
                         cx,
                     ));
+
                     items.push(ContextMenuItem::Separator);
                 }
 
                 let ws_root_open = root_path.clone();
+
                 items.extend([
                     self.menu_item(
                         tr!(cx, "nav.new_chat"),
@@ -386,6 +400,7 @@ impl SidebarView {
                         "sidebar-ws-menu-new-chat",
                         {
                             let id = workspace_id.clone();
+
                             move |this, _window, cx| {
                                 this.create_chat_or_prompt_workspace(Some(id.clone()), None, cx);
                             }
@@ -398,6 +413,7 @@ impl SidebarView {
                         "sidebar-ws-menu-new-terminal",
                         {
                             let id = workspace_id.clone();
+
                             move |this, _window, cx| {
                                 this.create_terminal_or_prompt_workspace(
                                     Some(id.clone()),
@@ -414,6 +430,7 @@ impl SidebarView {
                         "sidebar-ws-menu-history",
                         {
                             let id = workspace_id.clone();
+
                             move |this, _window, cx| {
                                 this.overlays.update(cx, |overlays, cx| {
                                     overlays.open_project_history(id.clone(), cx);
@@ -435,9 +452,12 @@ impl SidebarView {
                         "sidebar-ws-menu-copy-path",
                         {
                             let root = root_path.clone();
+
                             move |this, _window, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(root.clone()));
+
                                 let title = tr!(cx, "workspace.path_copied");
+
                                 this.overlays.toast_ok(title, None, cx);
                             }
                         },
@@ -450,6 +470,7 @@ impl SidebarView {
                         {
                             let id = workspace_id.clone();
                             let ws_name = name.clone();
+
                             move |this, window, cx| {
                                 this.start_workspace_rename(id.clone(), &ws_name, window, cx);
                             }
@@ -462,6 +483,7 @@ impl SidebarView {
                         "sidebar-ws-menu-settings",
                         {
                             let id = workspace_id.clone();
+
                             move |this, _window, cx| {
                                 this.overlays.update(cx, |overlays, cx| {
                                     overlays.open_workspace_settings(id.clone(), cx);
@@ -478,6 +500,7 @@ impl SidebarView {
                         {
                             let id = workspace_id.clone();
                             let ws_name = name.clone();
+
                             move |this, _window, cx| {
                                 this.request_hibernate_workspace_chats(
                                     id.clone(),
@@ -496,6 +519,7 @@ impl SidebarView {
                         {
                             let id = workspace_id.clone();
                             let ws_name = name.clone();
+
                             move |this, _window, cx| {
                                 this.request_close_workspace_tabs(id.clone(), ws_name.clone(), cx);
                             }
@@ -511,6 +535,7 @@ impl SidebarView {
                         {
                             let id = workspace_id.clone();
                             let ws_name = name.clone();
+
                             move |this, _window, cx| {
                                 this.overlays.update(cx, |overlays, cx| {
                                     overlays.confirm_delete_workspace(
@@ -566,6 +591,7 @@ impl SidebarView {
                 if let Some(profile) = default_profile {
                     let ws_id_term = workspace_id.clone();
                     let profile_id = profile.id.clone();
+
                     items.push(
                         self.menu_item(
                             profile.name.clone(),
@@ -584,6 +610,7 @@ impl SidebarView {
                     );
                 } else {
                     let ws_id_term = workspace_id.clone();
+
                     items.push(self.menu_item(
                         tr!(cx, "terminal.default_title"),
                         IconName::Terminal,
@@ -600,6 +627,7 @@ impl SidebarView {
                 }
 
                 items.push(ContextMenuItem::Separator);
+
                 items.push(self.menu_item(
                     tr!(cx, "workspace.manage_terminal_profiles"),
                     IconName::Settings,

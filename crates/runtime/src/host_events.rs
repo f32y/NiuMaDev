@@ -141,6 +141,7 @@ pub(crate) fn spawn_chat_event_observer(
         .map(|art| art.artifact_id.clone());
 
     let mut last_error = initial_snapshot.slots.last_error.clone();
+
     let mut latest_assistant_text =
         extract_latest_assistant_text_opt(&initial_snapshot.items).unwrap_or_default();
 

@@ -3,10 +3,10 @@
 //! Without `--cfg enable_profiling`, allocation instrumentation compiles down
 //! to direct calls with zero runtime sampling state.
 
+pub use self::allocation::{enabled, set_enabled};
+
 pub mod allocation;
 pub mod memory;
-
-pub use allocation::{enabled, set_enabled};
 
 /// Reports whether this binary was compiled with `--cfg enable_profiling`.
 #[inline(always)]

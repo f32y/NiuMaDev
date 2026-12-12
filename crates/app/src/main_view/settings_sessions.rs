@@ -1202,6 +1202,7 @@ impl ExternalSessionsSettingsPanel {
                 } else {
                     idle_label
                 };
+
                 let btn = Button::new(btn_id, label)
                     .size(UiSize::Xs)
                     .disabled(self.importing)
@@ -1209,6 +1210,7 @@ impl ExternalSessionsSettingsPanel {
                     .on_click(cx.listener(move |this, _ev, _window, cx| {
                         this.run_batch_import(selected_only, cx);
                     }));
+
                 if selected_only {
                     btn.primary().into_any_element()
                 } else {

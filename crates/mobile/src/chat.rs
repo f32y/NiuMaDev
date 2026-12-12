@@ -325,6 +325,7 @@ impl ChatSessionHandle {
 
     fn send_unit(&self, command: RemoteCommand) -> Result<(), MobileError> {
         self.request_value(command)?;
+
         Ok(())
     }
 
@@ -571,6 +572,7 @@ impl ChatSessionHandle {
         references_json: String,
     ) -> Result<(), MobileError> {
         let attachments: Vec<BlobRef> = serde_json::from_str(&attachments_json).unwrap_or_default();
+
         let references: Vec<FileReference> =
             serde_json::from_str(&references_json).unwrap_or_default();
 

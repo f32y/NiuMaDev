@@ -1,14 +1,14 @@
 //! Codex item lifecycle, plan, usage, diff, and tool result normalization.
 
-mod catalog;
-mod interactions;
-mod skills;
-mod subagent;
-
 pub use self::catalog::*;
 pub use self::interactions::*;
 pub use self::skills::*;
 pub use self::subagent::*;
+
+mod catalog;
+mod interactions;
+mod skills;
+mod subagent;
 
 use nmd_protocol::chat::{
     ContextUsage, PlanStep, PlanStepStatus, ToolCallKind, ToolCallStatus, ToolDiff,

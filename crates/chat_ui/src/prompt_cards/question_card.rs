@@ -15,8 +15,6 @@ use nmd_ui::{
     IconButton, IconName, TextInputView, Theme, UiSize, UiTone, blend_hsla,
 };
 
-use crate::{MarkdownPendingRequests, MarkdownRenderContext, render_markdown_blocks};
-
 use super::question_state::{
     QuestionDraftState, QuestionFieldDraft, effective_choice_options, parse_boolean_option_id,
 };
@@ -25,6 +23,7 @@ use super::{
     ChoicePickFn, CollapsedToggleFn, CopyCodeFn, OTHER_OPTION_SENTINEL, PlanHeightChangeFn,
     PromptSubagentContext, StepSelectFn, WindowActionFn, prompt_card_shell, render_subagent_pill,
 };
+use crate::{MarkdownPendingRequests, MarkdownRenderContext, render_markdown_blocks};
 
 /// Animated disclosure visibility state for `QuestionPromptCard`'s collapsible body.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,6 +91,7 @@ pub fn render_question_card(
 
     let (active_validation, answered_count, all_valid) =
         draft.summarize_validation(prompt, safe_index, cx);
+
     let is_last = safe_index + 1 >= total;
 
     let preview_title = active_field
@@ -775,6 +775,7 @@ fn render_choice_indicator(is_multi: bool, is_selected: bool, theme: &Theme) -> 
 
     if is_selected {
         el = el.border_color(theme.accent).bg(theme.accent);
+
         if is_multi {
             el = el.child(
                 Icon::new(IconName::Check)
@@ -858,8 +859,9 @@ fn render_choice_row_shell(
             .child(format!("{}", idx + 1));
 
         if let Some(sel) = kbd_debug_selector {
-            kbd = kbd.debug_selector(move || sel());
+            kbd = kbd.debug_selector(sel);
         }
+
         row = row.child(kbd);
     }
 
@@ -973,6 +975,7 @@ fn render_inline_other_box(
     let theme = cx.theme();
 
     let mut input_wrap = div().w_full().min_w_0().child(input.clone());
+
     if is_multi && is_selected {
         input_wrap = input_wrap.on_mouse_down(MouseButton::Left, |_event, _window, cx| {
             cx.stop_propagation();

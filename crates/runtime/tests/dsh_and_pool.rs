@@ -37,6 +37,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep, timeout};
+use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
 
 const TEST_COOKIE: &str = "dsh-auth-test=secret-token-42";
 
@@ -309,8 +310,7 @@ async fn handle_fake_http_connection(
             return;
         };
 
-        let accept =
-            tokio_tungstenite::tungstenite::handshake::derive_accept_key(ws_key.as_bytes());
+        let accept = derive_accept_key(ws_key.as_bytes());
 
         let upgrade = format!(
             "HTTP/1.1 101 Switching Protocols\r\n\
@@ -1532,6 +1532,7 @@ async fn setup_dsh_runtime(
     .await;
 
     let cwd = env.workspace_dir.to_string_lossy().to_string();
+
     (env.temp, env.workspace_id, cwd, pool, env.runtime)
 }
 
@@ -1539,7 +1540,7 @@ async fn setup_dsh_runtime(
 fn dsh_patch_yaml_and_http_ws_primitives() {
     // Official RFC 6455 Section 1.3 Sec-WebSocket-Accept vector.
     assert_eq!(
-        tokio_tungstenite::tungstenite::handshake::derive_accept_key(b"dGhlIHNhbXBsZSBub25jZQ=="),
+        derive_accept_key(b"dGhlIHNhbXBsZSBub25jZQ=="),
         "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
     );
 

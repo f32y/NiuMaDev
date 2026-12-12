@@ -409,6 +409,7 @@ impl RenderOnce for Banner {
         let theme = cx.theme();
 
         let (bg, tone_fg) = self.tone.soft_colors(theme);
+
         let fg = if self.tone == UiTone::Neutral {
             theme.fg_primary
         } else {
@@ -489,7 +490,7 @@ enum DividerCenter {
     },
 }
 
-/// 1px hairline divider, optionally carrying a centered muted text label or bordered pill.
+/// 1px hairline divider, optionally showing a centered muted text label or bordered pill.
 #[derive(IntoElement)]
 pub struct Divider {
     vertical: bool,
@@ -685,6 +686,7 @@ impl RenderOnce for EmptyState {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let (icon_bg, icon_fg) = UiTone::Neutral.soft_colors(theme);
+
         let (pad, gap, circle_sz, icon_sz, title_sz) = if self.compact {
             (16.0, 6.0, 30.0, 15.0, 13.0)
         } else {

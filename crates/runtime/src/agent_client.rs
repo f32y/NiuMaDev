@@ -14,7 +14,7 @@ use nmd_protocol::chat::{
 use nmd_protocol::id::{BackgroundTaskId, ExternalChatId, SubagentId, ToolCallId};
 use nmd_protocol::mcp::McpServerConfig;
 use serde_json::{Map, Value};
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 
 use crate::error::RuntimeError;
 
@@ -504,7 +504,7 @@ pub enum TranscriptTarget<'a> {
 
 /// Emits a `TranscriptEvent` to either the main chat event stream or a subagent transcript stream.
 pub fn emit_transcript_event(
-    events_tx: &tokio::sync::mpsc::UnboundedSender<ClientEvent>,
+    events_tx: &mpsc::UnboundedSender<ClientEvent>,
     target: TranscriptTarget<'_>,
     event: TranscriptEvent,
 ) {

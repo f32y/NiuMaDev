@@ -98,6 +98,7 @@ impl Default for DiffShapedLineCache {
 }
 
 impl DiffShapedLineCache {
+    #[allow(clippy::too_many_arguments)]
     fn get_or_shape_code(
         &mut self,
         key: DiffShapedLineKey,
@@ -110,6 +111,7 @@ impl DiffShapedLineCache {
     ) -> &ShapedLine {
         self.code.get_or_insert_with(key, || {
             let display_text = cap_code_line_text(text);
+
             let runs =
                 build_code_text_runs(display_text.as_ref(), highlights, base_font, default_fg);
 
@@ -196,6 +198,7 @@ impl DiffShapedLineCache {
         self.code.clear();
         self.gutter.clear();
         self.separators.clear();
+
         self.markers = [None, None];
     }
 
@@ -520,6 +523,7 @@ impl Element for DiffBodyElement {
             let flush_divider_run = |start: &mut Option<f32>, end_y: f32, window: &mut Window| {
                 if let Some(top_y) = start.take() {
                     let h = end_y - top_y;
+
                     if h > 0.5 {
                         window.paint_quad(fill(
                             Bounds::new(point(px(divider_x), px(top_y)), size(px(1.0), px(h))),
@@ -743,6 +747,7 @@ impl Element for DiffBodyElement {
 
             let final_y =
                 origin_y + DIFF_BODY_PADDING_Y_PX + row_range.end as f32 * DIFF_ROW_HEIGHT_PX;
+
             flush_divider_run(&mut divider_run_start, final_y, window);
 
             // Pass 2: paint visible code lines under one shared horizontal clip mask.

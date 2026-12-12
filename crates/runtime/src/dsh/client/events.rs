@@ -517,10 +517,12 @@ pub(super) fn parse_dsh_stream_frame(
     match frame.get("type").and_then(Value::as_str) {
         Some("chunk") => {
             let chunk = frame.get("chunk").and_then(Value::as_object)?;
+
             let delta = chunk
                 .get("text")
                 .and_then(Value::as_str)
                 .filter(|val| !val.is_empty())?;
+
             match chunk.get("type").and_then(Value::as_str) {
                 Some("text-delta") => Some(TranscriptEvent::AssistantTextDelta(delta.to_string())),
                 Some("reasoning-delta") => {
@@ -537,6 +539,7 @@ pub(super) fn parse_dsh_stream_frame(
             {
                 on_committed_seq(seq);
             }
+
             None
         }
         _ => None,
@@ -561,6 +564,7 @@ pub(super) fn dsh_assistant_message_events(
         let Some(obj) = block.as_object() else {
             continue;
         };
+
         let block_type = obj.get("type").and_then(Value::as_str);
 
         if let Some(image) = extract_inline_image_from_block(Some(block)) {
@@ -575,6 +579,7 @@ pub(super) fn dsh_assistant_message_events(
             if block_type == Some("text") {
                 on_text(text);
             }
+
             if emit_transcript {
                 if block_type == Some("reasoning") {
                     on_event(TranscriptEvent::ThoughtTextDelta(text.to_string()));
@@ -591,6 +596,7 @@ pub(super) fn parse_dsh_tool_call_data(data: Option<&Value>) -> Option<ParsedDsh
     let call_id = obj.get("callId").and_then(Value::as_str)?;
     let name = obj.get("name").and_then(Value::as_str)?;
     let raw_args = obj.get("arguments").and_then(Value::as_str).unwrap_or("");
+
     Some(normalize_dsh_tool_call(call_id, name, raw_args))
 }
 
@@ -613,6 +619,7 @@ pub(super) fn dsh_tool_result_event(
     let data_val = data?;
     let cached_name = extract_dsh_tool_result_call_id(data_val).and_then(|cid| lookup_name(&cid));
     let patch = extract_dsh_tool_result_patch(data_val, cached_name.as_deref())?;
+
     Some(TranscriptEvent::ToolCallUpdated(ToolCallUpdateData {
         tool_call_id: ToolCallId::from(patch.tool_call_id),
         name: cached_name,
@@ -703,6 +710,7 @@ pub(super) fn handle_session_event(
                 let is_subagent_tool = is_dsh_subagent_tool_name(&parsed.name);
 
                 state.lock().cache_tool_call(parsed.clone());
+
                 emit_transcript_event(
                     events_tx,
                     TranscriptTarget::Main,

@@ -66,6 +66,7 @@ pub fn format_integer_grouped(value: u64) -> String {
     }
 
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+
     let len = digits.len();
 
     for (idx, ch) in digits.chars().enumerate() {

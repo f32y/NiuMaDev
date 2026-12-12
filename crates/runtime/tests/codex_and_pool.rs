@@ -1241,11 +1241,14 @@ async fn setup_codex_runtime(
     Arc<AppRuntime>,
 ) {
     let connector = Arc::new(FakeCodexConnector { state });
+
     let pool =
         CodexProcessPool::with_options(connector, idle_shutdown, StdioTransportConfig::default());
+
     let factory = Arc::new(DefaultAgentClientFactory::with_codex_pool(Arc::clone(
         &pool,
     )));
+
     let provider = make_codex_provider("codex", "", true, Vec::new());
 
     let env = common::start_runtime_env(
@@ -1259,6 +1262,7 @@ async fn setup_codex_runtime(
     .await;
 
     let cwd = env.workspace_dir.to_string_lossy().to_string();
+
     (env.temp, env.workspace_id, cwd, pool, env.runtime)
 }
 

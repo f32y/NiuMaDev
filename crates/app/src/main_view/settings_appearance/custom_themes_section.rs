@@ -69,8 +69,10 @@ impl CustomThemesSection {
             if !this.overlays.read(cx).is_settings_open() {
                 return;
             }
+
             cx.notify();
         });
+
         let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
         let locale_sub = cx.observe_global::<UiLocale>(|_this, cx| cx.notify());
 
@@ -88,6 +90,7 @@ impl CustomThemesSection {
         if self.theme_json_open {
             self.theme_json_open = false;
             self.theme_json_error = None;
+
             cx.notify();
         }
     }
@@ -100,9 +103,12 @@ impl CustomThemesSection {
         if self.theme_json_open {
             self.theme_json_open = false;
             self.theme_json_error = None;
+
             cx.notify();
+
             return true;
         }
+
         false
     }
 
@@ -123,19 +129,21 @@ impl CustomThemesSection {
                 let raw = match fs::read_to_string(&path) {
                     Ok(content) => content,
                     Err(err) => {
-                        let _ = cx.update(|cx| {
+                        cx.update(|cx| {
                             let title = tr!(cx, "settings.custom_theme_import_failed");
+
                             overlays.toast_err(
                                 title,
                                 Some(SharedString::from(err.to_string())),
                                 cx,
                             );
                         });
+
                         return;
                     }
                 };
 
-                let _ = cx.update(|cx| {
+                cx.update(|cx| {
                     match store.update(cx, |store, cx| store.import_custom_theme(&raw, cx)) {
                         Ok(theme) => {
                             let title = tr!(
@@ -143,10 +151,12 @@ impl CustomThemesSection {
                                 "settings.custom_theme_imported",
                                 name = theme.name.as_str()
                             );
+
                             overlays.toast_ok(title, None, cx);
                         }
                         Err(err) => {
                             let title = tr!(cx, "settings.custom_theme_import_failed");
+
                             overlays.toast_err(
                                 title,
                                 Some(SharedString::from(err.to_string())),
@@ -188,6 +198,7 @@ impl CustomThemesSection {
                     "settings.custom_theme_imported",
                     name = theme.name.as_str()
                 );
+
                 self.overlays.toast_ok(title, None, cx);
 
                 cx.notify();
@@ -251,6 +262,7 @@ impl CustomThemesSection {
                     ));
 
                     let title = tr!(cx, "settings.custom_theme_template_copied");
+
                     this.overlays.toast_ok(title, None, cx);
                 })),
             )
@@ -381,11 +393,13 @@ impl CustomThemesSection {
                                                 "settings.custom_theme_deleted",
                                                 name = theme_name.as_str()
                                             );
+
                                             this.overlays.toast_info(title, None, cx);
                                         }
                                         Err(err) => {
                                             let title =
                                                 tr!(cx, "settings.custom_theme_delete_failed");
+
                                             this.overlays.toast_err(
                                                 title,
                                                 Some(SharedString::from(err.to_string())),

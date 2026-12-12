@@ -199,6 +199,7 @@ impl BlockCatalogSnapshot {
 
     pub fn from_store(blocks: &BlockStore) -> Self {
         let entries = blocks.entries().to_vec();
+
         let mut line_offsets = Vec::with_capacity(entries.len());
         let mut headers = Vec::with_capacity(entries.len());
         let mut acc = 0usize;
@@ -206,6 +207,7 @@ impl BlockCatalogSnapshot {
         for entry in &entries {
             line_offsets.push(acc);
             headers.push(nmd_terminal::format_block_header_text(entry).map(SharedString::from));
+
             acc += entry.rows;
         }
 
@@ -347,6 +349,7 @@ impl Element for TerminalGridElement {
         window.paint_quad(fill(bounds, canvas_bg));
 
         let mut state = self.input.render_state.borrow_mut();
+
         let generations = self.input.generations.borrow();
 
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
@@ -520,6 +523,7 @@ impl Element for BlockListElement {
         // 1. Paint full-width 1px separators before the masked list without cloning `hit_map.chrome`.
         {
             let state = self.input.render_state.borrow();
+
             paint_block_separators(&state.hit_map.chrome, bounds, theme, window);
         }
 
@@ -550,6 +554,7 @@ impl Element for BlockListElement {
         // 3. Paint full-width 4px status accent bars and cached top-right block headers outside list clip.
         {
             let mut state = self.input.render_state.borrow_mut();
+
             let state_ref = &mut *state;
 
             paint_block_chrome_foreground(
@@ -765,6 +770,7 @@ impl Element for BlockListItemElement {
             // Serve visible immutable frozen rows from cache; acquire the BlockRef lazily only on miss.
             let mut built_rows: Vec<(usize, DisplayLine)> =
                 Vec::with_capacity(prepaint.visible_row_range.len());
+
             let mut acquired = None;
 
             for local_row in prepaint.visible_row_range.clone() {

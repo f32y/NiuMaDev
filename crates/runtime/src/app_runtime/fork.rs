@@ -100,6 +100,7 @@ impl AppRuntime {
         };
 
         let new_chat_id = ChatId::from(Uuid::new_v4().to_string());
+
         let (client, events_rx, init_outcome, additional_dirs, merged_mcp) = self
             .spawn_and_init_chat_client(
                 &new_chat_id,
@@ -150,6 +151,7 @@ impl AppRuntime {
                         error = %error,
                         "native fork failed; falling back to fresh session with handoff digest"
                     );
+
                     client
                         .start_chat(source_record.cwd.clone(), additional_dirs, merged_mcp)
                         .await
@@ -165,6 +167,7 @@ impl AppRuntime {
             Ok(pair) => pair,
             Err(error) => {
                 self.abort_client_setup(&client, &new_chat_id, None).await;
+
                 return Err(error);
             }
         };
@@ -238,6 +241,7 @@ impl AppRuntime {
             Ok(page) => page.items,
             Err(error) => {
                 self.abort_client_setup(&client, &new_chat_id, None).await;
+
                 return Err(RuntimeError::Storage(error));
             }
         };

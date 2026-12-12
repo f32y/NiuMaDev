@@ -109,7 +109,7 @@ impl RenderOnce for ScrollArea {
             .track_scroll(&self.handle);
 
         if let Some(selector) = self.debug_selector {
-            scroller = scroller.debug_selector(move || selector());
+            scroller = scroller.debug_selector(selector);
         }
 
         if let Some(p) = self.padding {

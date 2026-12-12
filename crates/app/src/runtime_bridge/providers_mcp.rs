@@ -348,6 +348,7 @@ impl RuntimeBridge {
                     error: Some(err),
                     discovered_models: None,
                 });
+
                 on_result(snapshot, cx);
             },
         );
@@ -426,6 +427,7 @@ impl RuntimeBridge {
         on_result: impl FnOnce(Vec<ProviderStatusSnapshot>, &mut AsyncApp) + 'static,
     ) {
         let runtime = Arc::clone(&self.inner.runtime);
+
         spawn_tokio_or_else(
             cx,
             async move { runtime.probe_all_providers().await.unwrap_or_default() },
@@ -442,6 +444,7 @@ impl RuntimeBridge {
         on_result: impl FnOnce(Option<ProviderStatusSnapshot>, &mut AsyncApp) + 'static,
     ) {
         let runtime = Arc::clone(&self.inner.runtime);
+
         spawn_tokio_opt(
             cx,
             async move { runtime.probe_provider(&provider_id).await.ok() },
@@ -461,6 +464,7 @@ impl RuntimeBridge {
                 on_result(Err("Runtime is still starting".to_string()), cx);
             })
             .detach();
+
             return;
         };
 

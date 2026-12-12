@@ -5,9 +5,10 @@
 
 #![cfg(not(target_os = "ios"))]
 
-use std::io::Write;
+use std::io::{self, Write};
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
+use std::{env, fs};
 
 use nmd_protocol::chat::{
     AssistantMessageItem, NoticeItem, NoticeKind, NoticeLevel, PlanStep, PlanStepStatus,
@@ -25,22 +26,26 @@ use nmd_storage::database::SqliteDatabase;
 use nmd_storage::html_render_store::HtmlRenderStore;
 use parking_lot::Mutex;
 use tempfile::tempdir;
+use tokio::signal;
 
 #[tokio::main]
 async fn main() {
-    let port: u16 = std::env::var("NMD_SIM_PORT")
+    let port: u16 = env::var("NMD_SIM_PORT")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(47495);
 
-    let uri_file = std::env::var("NMD_SIM_URI_FILE")
-        .unwrap_or_else(|_| "/tmp/nmd-sim-host-uri.txt".to_string());
+    let uri_file =
+        env::var("NMD_SIM_URI_FILE").unwrap_or_else(|_| "/tmp/nmd-sim-host-uri.txt".to_string());
 
     let dir = tempdir().expect("tempdir");
+
     let db = Arc::new(Mutex::new(
         SqliteDatabase::open_in_memory().expect("in-memory sqlite"),
     ));
+
     let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blobs"));
+
     let html_renders =
         Arc::new(HtmlRenderStore::open(dir.path().join("html")).expect("html renders"));
 
@@ -82,6 +87,7 @@ async fn main() {
     runtime
         .upsert_workspace(&main_ws, Some(0))
         .expect("upsert main workspace");
+
     runtime
         .upsert_workspace(&temp_ws, Some(1))
         .expect("upsert temp workspace");
@@ -255,18 +261,20 @@ async fn main() {
     .expect("configure remote host");
 
     let pairing = host.start_pairing().expect("start pairing");
+
     let web_url = pairing
         .web_pairing_url
         .clone()
         .unwrap_or_else(|| pairing.pairing_uri.clone());
 
-    std::fs::write(&uri_file, &web_url).expect("write pairing uri file");
+    fs::write(&uri_file, &web_url).expect("write pairing uri file");
 
     println!("PAIRING_URI={web_url}");
     println!("NATIVE_URI={}", pairing.pairing_uri);
-    let _ = std::io::stdout().flush();
 
-    let _ = tokio::signal::ctrl_c().await;
+    let _ = io::stdout().flush();
+
+    let _ = signal::ctrl_c().await;
 
     host.shutdown();
 }

@@ -1,10 +1,10 @@
 //! Shared cache and content-fingerprinting re-exports for `nmd_chat_ui`.
 
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
-
 pub(crate) use nmd_protocol::format::{FNV_OFFSET_BASIS, fnv_hash, fnv_mix};
 pub(crate) use nmd_ui::{BoundedGpuCache, GpuCacheEntry};
+
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 
 /// Precomputed dual 64-bit content fingerprint (SipHash + FNV-1a) stored on immutable blocks so
 /// per-frame cache lookups in `render()` avoid re-hashing up to 128 KiB of code or Mermaid text.
@@ -22,6 +22,7 @@ impl ContentDigest {
 
     pub fn of_str(text: &str) -> Self {
         let mut sip = DefaultHasher::new();
+
         text.hash(&mut sip);
 
         Self {

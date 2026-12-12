@@ -333,72 +333,92 @@ impl SqliteDatabase {
         if let Some(v) = &patch.provider_id {
             push_set!("provider_id", opt_text_value(v.as_deref()));
         }
+
         if let Some(v) = &patch.title {
             push_set!("title", SqlValue::Text(v.clone()));
         }
+
         if let Some(v) = &patch.custom_title {
             push_set!("custom_title", opt_text_value(v.as_deref()));
         }
+
         if let Some(v) = patch.lifecycle {
             push_set!("lifecycle", SqlValue::Text(v.as_str().to_string()));
         }
+
         if let Some(v) = patch.hibernated {
             push_set!("hibernated", SqlValue::Integer(i64::from(v)));
         }
+
         if let Some(v) = patch.chat_kind {
             push_set!("chat_kind", SqlValue::Text(v.as_str().to_string()));
         }
+
         if let Some(v) = &patch.parent_chat_id {
             push_set!("parent_chat_id", opt_text_value(v.as_deref()));
         }
+
         if let Some(v) = patch.forked_from_turn {
             push_set!("forked_from_turn", opt_int_value(v.map(i64::from)));
         }
+
         if let Some(v) = &patch.forked_from_item_id {
             push_set!("forked_from_item_id", opt_text_value(v.as_deref()));
         }
+
         if let Some(v) = &patch.pending_handoff_text {
             push_set!("pending_handoff_text", opt_text_value(v.as_deref()));
         }
+
         if let Some(v) = patch.tab_order {
             push_set!("tab_order", SqlValue::Integer(v));
         }
+
         if let Some(v) = &patch.last_mode_id {
             push_set!("last_mode_id", opt_text_value(v.as_deref()));
         }
+
         if let Some(v) = &patch.last_model_id {
             push_set!("last_model_id", opt_text_value(v.as_deref()));
         }
+
         if let Some(v) = &patch.last_thought_level {
             push_set!("last_thought_level", opt_text_value(v.as_deref()));
         }
+
         if let Some(usage) = patch.usage {
             push_set!(
                 "usage_used_tokens",
                 opt_int_value(usage.map(|u| u64_to_i64(u.used_tokens)))
             );
+
             push_set!(
                 "usage_window_tokens",
                 opt_int_value(usage.map(|u| u64_to_i64(u.window_tokens)))
             );
         }
+
         if let Some(plan) = &patch.plan {
             let plan_json = if plan.is_empty() {
                 SqlValue::Null
             } else {
                 SqlValue::Text(serde_json::to_string(plan)?)
             };
+
             push_set!("plan_json", plan_json);
         }
+
         if let Some(v) = &patch.backend_meta {
             push_set!(
                 "backend_meta_json",
                 SqlValue::Text(serde_json::to_string(v)?)
             );
         }
+
         if let Some(v) = patch.updated_at_ms {
             push_set!("updated_at_ms", SqlValue::Integer(u64_to_i64(v)));
         }
+
         if let Some(v) = patch.archived_at_ms {
             push_set!("archived_at_ms", opt_int_value(v.map(u64_to_i64)));
         }

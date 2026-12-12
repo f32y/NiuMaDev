@@ -156,6 +156,7 @@ pub fn group_transcript(items: &[TranscriptItem], active_turn: Option<u32>) -> V
                     {
                         if work_turn != Some(tool.turn) {
                             flush_work(&mut rows, &mut work_buf, &mut work_turn, &mut work_focus);
+
                             work_turn = Some(tool.turn);
                         }
 
@@ -316,6 +317,7 @@ fn flush_work(
             WorkStep::Thought(t) => {
                 if t.streaming {
                     is_streaming = true;
+
                     active_preview =
                         extract_thought_headline(&t.text).or_else(|| Some("Thinking…".to_string()));
                 } else {
@@ -601,6 +603,7 @@ fn summarize_input_text(input: &str) -> Option<String> {
         .lines()
         .map(str::trim)
         .find(|line| !line.is_empty())?;
+
     let compact = first_line.split_whitespace().collect::<Vec<_>>().join(" ");
 
     if compact.is_empty() {
@@ -704,9 +707,11 @@ pub fn compute_diff_lines(diff: &ToolDiff) -> Vec<DiffLine> {
         .as_deref()
         .map(split_diff_lines)
         .unwrap_or_default();
+
     let new_lines: Vec<&str> = split_diff_lines(&diff.new_text);
 
     let computed = compute_histogram_hunks(&old_lines, &new_lines, DIFF_CONTEXT_LINES);
+
     let mut out = Vec::new();
 
     for (group_idx, group) in computed.groups.iter().enumerate() {
@@ -1010,6 +1015,7 @@ mod tests {
         let rows = group_transcript(&items, Some(1));
 
         assert_eq!(rows.len(), 1);
+
         let GroupedRow::WorkGroup(wg) = &rows[0] else {
             panic!("expected work group");
         };

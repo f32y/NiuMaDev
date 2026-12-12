@@ -758,6 +758,7 @@ pub(crate) fn find_antigravity_brain_log(roots: &[PathBuf], id: &str) -> Option<
 
         for filename in ["transcript.jsonl", "transcript_full.jsonl"] {
             let candidate = logs_dir.join(filename);
+
             if candidate.is_file() {
                 return Some(candidate);
             }

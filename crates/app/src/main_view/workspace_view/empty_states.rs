@@ -89,6 +89,7 @@ impl WorkspaceView {
 
                     if let Err(err) = result {
                         let msg = tr!(cx, "terminal.new");
+
                         overlays_start_term.toast_err(msg, Some(err.to_string().into()), cx);
                     }
                 });
@@ -155,6 +156,7 @@ impl WorkspaceView {
 
                                     if let Err(err) = result {
                                         let msg = tr!(cx, "terminal.new");
+
                                         overlays_item.toast_err(
                                             msg,
                                             Some(err.to_string().into()),
@@ -189,6 +191,7 @@ impl WorkspaceView {
 
                                     if let Err(err) = result {
                                         let msg = tr!(cx, "terminal.new");
+
                                         overlays_item.toast_err(
                                             msg,
                                             Some(err.to_string().into()),
@@ -339,6 +342,7 @@ impl WorkspaceView {
 
                                 if let Ok(true) = result {
                                     let msg = tr!(cx, "workspace.activated");
+
                                     overlays_activate.toast_ok(msg, None, cx);
                                 }
                             }),
@@ -414,6 +418,7 @@ impl WorkspaceView {
             .primary()
             .icon(IconName::Play)
             .on_click(on_resume);
+
         if let Some(sel) = resume_debug {
             resume_btn = resume_btn.debug_selector(move || sel.to_string());
         }
@@ -422,6 +427,7 @@ impl WorkspaceView {
             .outline()
             .icon(IconName::X)
             .on_click(on_close);
+
         if let Some(sel) = close_debug {
             close_btn = close_btn.debug_selector(move || sel.to_string());
         }
@@ -436,6 +442,7 @@ impl WorkspaceView {
         if let Some(label) = primary_badge {
             card = card.badge(label);
         }
+
         if let Some(ws) = workspace {
             card = card.badge(ws.name.clone());
         }
@@ -455,6 +462,7 @@ impl WorkspaceView {
         let title_for_close = display_title.to_string();
         let store_resume = self.store.clone();
         let this_close = cx.entity().clone();
+
         let provider_label = self
             .last_slice
             .provider_name
@@ -481,6 +489,7 @@ impl WorkspaceView {
             move |_event, _window, cx| {
                 let chat_id = chat_id_close.clone();
                 let title = title_for_close.clone();
+
                 this_close.update(cx, |this, cx| {
                     this.request_close_hibernated_chat(chat_id, title, cx);
                 });
@@ -581,10 +590,12 @@ impl WorkspaceView {
                         }
 
                         let msg = tr!(cx, "external_sessions.toast_reloaded");
+
                         this.overlays.toast_ok(msg, None, cx);
                     }
                     Err(err) => {
                         let msg = tr!(cx, "external_sessions.toast_reload_failed");
+
                         this.overlays
                             .toast_err(msg, Some(SharedString::from(err)), cx);
                     }

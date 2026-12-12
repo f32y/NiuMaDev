@@ -76,6 +76,7 @@ pub fn render_selection_menu(
     let min_top = f32::from(viewport_bounds.top()) + 8.0;
 
     let anchor_corner = Anchor::TopLeft;
+
     let (menu_top, anim_offset_y) = if above_top >= min_top {
         (above_top, px(4.0))
     } else {
@@ -331,7 +332,7 @@ pub fn render_link_menu(
             "link-menu-open-file",
             IconName::FileCode,
             tr!(cx, "chat.open_file"),
-            Some(SharedString::from(shortcut_hint)),
+            Some(shortcut_hint),
             callbacks.on_open_default,
             cx,
         ));
@@ -404,7 +405,7 @@ pub fn render_link_menu(
                 "link-menu-open-external",
                 icon,
                 open_label,
-                Some(SharedString::from(shortcut_hint)),
+                Some(shortcut_hint),
                 callbacks.on_open_default,
                 cx,
             ))

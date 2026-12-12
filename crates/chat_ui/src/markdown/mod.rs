@@ -1,5 +1,11 @@
 //! Streaming-tolerant GFM Markdown block parser and GPUI block renderer.
 
+pub use self::parser::{find_stable_markdown_split, parse_markdown_blocks};
+pub use self::render::{MarkdownPendingRequests, MarkdownRenderContext, render_markdown_blocks};
+
+pub(crate) use self::parser::build_streaming_code_tail_preview;
+pub(crate) use self::render::render_markdown_block_iter;
+
 mod parser;
 mod render;
 
@@ -8,11 +14,6 @@ use std::ops::Range;
 use gpui::SharedString;
 
 use crate::cache_util::ContentDigest;
-
-pub(crate) use parser::build_streaming_code_tail_preview;
-pub use parser::{find_stable_markdown_split, parse_markdown_blocks};
-pub(crate) use render::render_markdown_block_iter;
-pub use render::{MarkdownPendingRequests, MarkdownRenderContext, render_markdown_blocks};
 
 pub const INITIAL_VISIBLE_CODE_LINES: usize = 160;
 pub const INITIAL_VISIBLE_TABLE_ROWS: usize = 40;
@@ -132,9 +133,10 @@ pub(crate) const fn footnote_child_block_idx(
 
 #[cfg(test)]
 mod tests {
+    use nmd_ui::Theme;
+
     use super::render::build_span_highlights;
     use super::*;
-    use nmd_ui::Theme;
 
     #[test]
     fn markdown_parser_extracts_standalone_and_inline_images() {
@@ -423,23 +425,30 @@ mod tests {
             .map(|i| format!("line {i}"))
             .collect::<Vec<_>>()
             .join("\n");
+
         assert!(build_streaming_code_tail_preview(&short, INITIAL_VISIBLE_CODE_LINES).is_none());
 
         let total = INITIAL_VISIBLE_CODE_LINES + 25;
+
         let long: String = (1..=total)
             .map(|i| format!("line {i}"))
             .collect::<Vec<_>>()
             .join("\n");
+
         let tail = build_streaming_code_tail_preview(&long, total).expect("tail slice");
         let tail_lines: Vec<&str> = tail.lines().collect();
+
         assert_eq!(tail_lines.len(), INITIAL_VISIBLE_CODE_LINES);
         assert_eq!(tail_lines.first().copied(), Some("line 26"));
         assert_eq!(tail_lines.last().copied(), Some("line 185"));
 
         let long_trailing_nl = format!("{long}\n");
+
         let tail_nl = build_streaming_code_tail_preview(&long_trailing_nl, total)
             .expect("tail slice with trailing newline");
+
         let tail_nl_lines: Vec<&str> = tail_nl.lines().collect();
+
         assert_eq!(tail_nl_lines.len(), INITIAL_VISIBLE_CODE_LINES);
         assert_eq!(tail_nl_lines.first().copied(), Some("line 26"));
         assert_eq!(tail_nl_lines.last().copied(), Some("line 185"));

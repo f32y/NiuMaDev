@@ -362,6 +362,7 @@ pub(super) async fn send_remote_event(channel: &EncryptedChannel, event: RemoteE
     let msg = RemoteControlMessage::Event {
         event: Box::new(event),
     };
+
     channel.send_control_async(&msg).await.is_ok()
 }
 
@@ -417,6 +418,7 @@ pub(super) fn spawn_subagent_forwarder(
                     to_subagent_id,
                 }) if from_subagent_id == active_id => {
                     active_id = to_subagent_id.clone();
+
                     RemoteEvent::SubagentRebound {
                         chat_id: chat_id.clone(),
                         old_id: from_subagent_id,

@@ -655,7 +655,9 @@ fn truncate_inline_output(text: &SharedString, cx: &App) -> SharedString {
 
     let omitted = total_lines - MAX_INLINE_OUTPUT_LINES;
     let prefix = tr!(cx, "background_task.earlier_lines_omitted", count = omitted);
+
     let mut out = String::with_capacity(prefix.len() + 1 + text.len().min(8192));
+
     out.push_str(&prefix);
 
     for line in text.lines().skip(omitted) {

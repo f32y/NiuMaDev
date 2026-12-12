@@ -148,7 +148,7 @@ impl HoverActionBar {
         self
     }
 
-    /// Defers item construction until the bar is actually visible or fading out, avoiding
+    /// Defers item construction until the bar is visible or fading out, avoiding
     /// closure and timestamp allocations on every hidden row per frame.
     pub fn items_lazy(mut self, builder: impl Fn() -> Vec<HoverActionItem> + 'static) -> Self {
         self.items_builder = Some(Box::new(builder));

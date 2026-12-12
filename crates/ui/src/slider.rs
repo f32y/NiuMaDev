@@ -216,6 +216,7 @@ impl RenderOnce for Slider {
 
                     let (dragging, last_value) = {
                         let state = drag_move.read(cx);
+
                         (state.dragging, state.last_value)
                     };
 

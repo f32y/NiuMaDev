@@ -234,6 +234,7 @@ impl ShellOverlayState {
     pub fn set_confirm_dont_ask_again(&mut self, checked: bool, cx: &mut Context<Self>) {
         if self.confirm_dont_ask_again != checked {
             self.confirm_dont_ask_again = checked;
+
             cx.notify();
         }
     }
@@ -268,6 +269,7 @@ impl ShellOverlayState {
 
     fn next_request_seq(&mut self) -> u64 {
         self.settings_request_seq = self.settings_request_seq.wrapping_add(1);
+
         self.settings_request_seq
     }
 
@@ -291,13 +293,17 @@ impl ShellOverlayState {
         }
 
         let seq = self.next_request_seq();
+
         self.settings_terminal_request = Some(seq);
+
         self.open_dialog(ActiveDialog::Settings, false, cx);
     }
 
     fn request_terminal_command(&mut self, cmd: TerminalControlCommand, cx: &mut Context<Self>) {
         let seq = self.next_request_seq();
+
         self.terminal_command_request = Some((seq, cmd));
+
         cx.notify();
     }
 
@@ -372,7 +378,9 @@ impl ShellOverlayState {
         }
 
         let seq = self.next_request_seq();
+
         self.settings_provider_request = Some((seq, provider_id));
+
         self.open_dialog(ActiveDialog::Settings, false, cx);
     }
 
@@ -382,7 +390,9 @@ impl ShellOverlayState {
         }
 
         let seq = self.next_request_seq();
+
         self.settings_workspace_request = Some((seq, workspace_id));
+
         self.open_dialog(ActiveDialog::Settings, false, cx);
     }
 
@@ -396,7 +406,9 @@ impl ShellOverlayState {
         }
 
         let seq = self.next_request_seq();
+
         self.settings_sessions_request = Some((seq, workspace_id));
+
         self.open_dialog(ActiveDialog::Settings, false, cx);
     }
 
@@ -457,6 +469,7 @@ impl ShellOverlayState {
         }
 
         self.confirm_dont_ask_again = false;
+
         self.confirm_delete.open(target, cx);
     }
 
@@ -683,6 +696,7 @@ impl ShellOverlayState {
     pub fn set_rewind_scope(&mut self, scope: RewindScope, cx: &mut Context<Self>) {
         if self.rewind_scope != scope {
             self.rewind_scope = scope;
+
             cx.notify();
         }
     }

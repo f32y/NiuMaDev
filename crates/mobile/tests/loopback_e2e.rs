@@ -3,6 +3,7 @@
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use nmd_mobile::{ChatObserver, CoreObserver, HostStatusKind, MobileCore};
@@ -23,6 +24,7 @@ use nmd_storage::html_render_store::HtmlRenderStore;
 use parking_lot::Mutex;
 use serde_json::Value;
 use tempfile::tempdir;
+use tokio::runtime::Builder as TokioBuilder;
 
 struct CountingCoreObserver {
     changes: Arc<AtomicUsize>,
@@ -60,7 +62,7 @@ fn wait_until(timeout: Duration, mut pred: impl FnMut() -> bool) -> bool {
             return true;
         }
 
-        std::thread::sleep(Duration::from_millis(25));
+        thread::sleep(Duration::from_millis(25));
     }
 
     pred()
@@ -73,7 +75,7 @@ fn mobile_core_e2e_web_pairing_temporary_ws_archive_delete_and_recent_transcript
     let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).unwrap());
     let html_renders = Arc::new(HtmlRenderStore::open(dir.path().join("html")).unwrap());
 
-    let host_rt = tokio::runtime::Builder::new_multi_thread()
+    let host_rt = TokioBuilder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()
@@ -271,6 +273,7 @@ fn mobile_core_e2e_web_pairing_temporary_ws_archive_delete_and_recent_transcript
             assert!(status.enabled);
 
             let pairing = host.start_pairing().unwrap();
+
             let web_url = pairing
                 .web_pairing_url
                 .expect("web pairing URL should be generated");
@@ -324,6 +327,7 @@ fn mobile_core_e2e_web_pairing_temporary_ws_archive_delete_and_recent_transcript
     assert!(!main_ws.temporary);
 
     let chats = core.chats(host_id.clone());
+
     let archived_summary = chats
         .iter()
         .find(|c| c.chat_id == archived_chat_id.as_str())
@@ -395,13 +399,14 @@ fn mobile_core_e2e_web_pairing_temporary_ws_archive_delete_and_recent_transcript
     let payload: Value = serde_json::from_str(&session.render_state_json()).unwrap();
     let rows = payload["rows"].as_array().unwrap();
 
-    // Verify ToolCall.inputText survived full host -> wire -> replica -> mobile JSON pipeline.
+    // Verify ToolCall.inputText survived full host -> transport -> replica -> mobile JSON pipeline.
     let has_mcp_input = rows.iter().any(|row| {
         row["kind"] == "single_tool_call"
             && row["item"]["inputText"]
                 .as_str()
                 .is_some_and(|s| s.contains("ios companion"))
     });
+
     assert!(
         has_mcp_input,
         "expected ToolCall inputText in rows: {rows:?}"
@@ -412,7 +417,9 @@ fn mobile_core_e2e_web_pairing_temporary_ws_archive_delete_and_recent_transcript
         .iter()
         .find(|row| row["kind"] == "question_answer")
         .expect("expected question_answer row");
+
     let qa_entries = qa_row["item"]["entries"].as_array().unwrap();
+
     assert_eq!(qa_entries.len(), 1);
     assert_eq!(
         qa_entries[0]["answer"],
@@ -423,6 +430,7 @@ fn mobile_core_e2e_web_pairing_temporary_ws_archive_delete_and_recent_transcript
     let has_compact_notice = rows
         .iter()
         .any(|row| row["kind"] == "notice" && row["item"]["noticeKind"] == "context_compacted");
+
     assert!(has_compact_notice, "expected context_compacted notice");
 
     // Verify TurnStatus settled plan and interrupted (cancelled) row.
@@ -432,11 +440,13 @@ fn mobile_core_e2e_web_pairing_temporary_ws_archive_delete_and_recent_transcript
                 .as_array()
                 .is_some_and(|steps| steps.len() == 2)
     });
+
     assert!(has_settled_plan, "expected settled plan in TurnStatus");
 
     let has_interrupted = rows
         .iter()
         .any(|row| row["kind"] == "turn_status" && row["item"]["status"] == "cancelled");
+
     assert!(has_interrupted, "expected cancelled TurnStatus row");
 
     session.detach();
@@ -444,6 +454,7 @@ fn mobile_core_e2e_web_pairing_temporary_ws_archive_delete_and_recent_transcript
 
     host_rt.block_on(async move {
         host.shutdown();
+
         drop(runtime);
     });
 }

@@ -1,14 +1,15 @@
 //! Floating composer card with frameless auto-growing IME textarea, `@` file mention and `/`
 //! slash command completion popups, image/file attachments, live selectors, and queued prompts.
 
+#[cfg(test)]
+pub(crate) use nmd_chat_ui::{filter_model_options, is_queued_item_expandable};
+
+pub(crate) use self::layout::{compute_composer_height_with_prompt_state, is_full_access_mode};
+
 mod attachments;
 mod banners;
 mod completion;
 mod layout;
-
-use self::attachments::image_format_from_media_type;
-use self::layout::{composer_placeholder, map_submit_shortcut, partition_config_options};
-pub(crate) use self::layout::{compute_composer_height_with_prompt_state, is_full_access_mode};
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -30,14 +31,13 @@ use nmd_chat_ui::{
     format_quote_block, parse_client_command, render_auth_required_card, render_completion_popup,
     render_plan_bar, resolve_auth_required_guidance,
 };
-#[cfg(test)]
-pub(crate) use nmd_chat_ui::{filter_model_options, is_queued_item_expandable};
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::{
     BlobRef, ChatConfigOption, ChatPhase, ContextUsage, FileReference, PermissionDecision,
     PermissionPrompt, PlanStep, QuestionDecision, QuestionPrompt, QueuePauseReason,
     QueuedPromptItem, RewoundPromptDraft, SlashCommand, UrlDecision, UrlPrompt, ViewSlots,
 };
+use nmd_protocol::format::format_compact_tokens;
 use nmd_protocol::id::{ChatId, ProviderId, SubagentId};
 use nmd_protocol::provider::{ProviderConfig, ProviderKind};
 use nmd_protocol::state::{
@@ -52,6 +52,8 @@ use nmd_ui::{
     tooltip_text,
 };
 
+use self::attachments::image_format_from_media_type;
+use self::layout::{composer_placeholder, map_submit_shortcut, partition_config_options};
 use super::clipboard_media::clipboard_has_attachable_media;
 use crate::app_store::{AppStore, ComposerPrefsSlice};
 use crate::runtime_bridge::{RuntimeBridge, now_ms};
@@ -262,6 +264,7 @@ impl ComposerView {
     pub fn new(store: Entity<AppStore>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (bridge, prefs, providers, last_data_revision) = {
             let s = store.read(cx);
+
             (
                 s.bridge().clone(),
                 s.composer_prefs_slice(),
@@ -269,6 +272,7 @@ impl ComposerView {
                 s.data_revision(),
             )
         };
+
         let placeholder = composer_placeholder(prefs.send_shortcut, cx);
         let shortcut = map_submit_shortcut(prefs.send_shortcut);
 
@@ -283,6 +287,7 @@ impl ComposerView {
         });
 
         let model_picker = cx.new(|cx| ModelOptionsPicker::new(window, cx));
+
         let model_picker_sub = cx.subscribe_in(
             &model_picker,
             window,
@@ -311,6 +316,7 @@ impl ComposerView {
         );
 
         let queued_panel = cx.new(QueuedPromptsPanel::new);
+
         let queued_panel_sub = cx.subscribe_in(
             &queued_panel,
             window,
@@ -340,6 +346,7 @@ impl ComposerView {
         );
 
         let prompt_cards = cx.new(|cx| PromptCardsPanel::new(PromptCardsPanelStyle::Composer, cx));
+
         let prompt_cards_sub = cx.subscribe(&prompt_cards, |this, _panel, event, cx| match event {
             PromptCardsPanelEvent::RespondPermission {
                 request_id,
@@ -392,6 +399,7 @@ impl ComposerView {
                         this.report_height_if_changed(cx);
 
                         let has_text = !text.trim().is_empty();
+
                         let is_client_command =
                             parse_client_command(text.as_ref(), this.client_command_capabilities())
                                 .is_some();
@@ -462,6 +470,7 @@ impl ComposerView {
             }
 
             this.last_data_revision = data_rev;
+
             let next = s.composer_prefs_slice();
 
             if this.prefs != next {
@@ -581,11 +590,13 @@ impl ComposerView {
     pub fn desired_height(&self, cx: &App) -> Pixels {
         let (question_collapsed, question_body_height_px) = {
             let panel = self.prompt_cards.read(cx);
+
             (panel.question_collapsed(), panel.question_body_height_px())
         };
 
         let (show_all_queued, expanded_queued_ids) = {
             let panel = self.queued_panel.read(cx);
+
             (panel.show_all(), panel.expanded_ids())
         };
 
@@ -754,6 +765,7 @@ impl ComposerView {
         }
 
         let previous_id = self.editing_queued_id.replace(item_id.clone());
+
         self.sync_queued_panel(cx);
 
         cx.emit(ComposerEvent::SetQueuedPromptEditing {
@@ -817,6 +829,7 @@ impl ComposerView {
         let references = self.references.clone();
 
         self.editing_queued_id = None;
+
         self.sync_queued_panel(cx);
 
         self.restore_stashed_draft(window, cx);
@@ -1273,6 +1286,7 @@ impl ComposerView {
         cx: &mut Context<Self>,
     ) -> bool {
         let host_input_focused = self.input.focus_handle(cx).is_focused(window);
+
         self.prompt_cards.update(cx, |panel, cx| {
             panel.handle_question_key_down(event, host_input_focused, window, cx)
         })
@@ -1544,6 +1558,7 @@ impl ComposerView {
             self.model_picker.update(cx, |picker, cx| {
                 picker.close(None, cx);
             });
+
             self.dropdown.open(target, cx);
         } else if self
             .dropdown
@@ -1573,6 +1588,7 @@ impl Render for ComposerView {
 
         let host_input_empty = self.input.read(cx).is_empty();
         let host_input_focus = self.input.focus_handle(cx);
+
         self.prompt_cards.update(cx, |panel, cx| {
             panel.apply_pending_focus(host_input_empty, Some(&host_input_focus), window, cx);
         });
@@ -1580,7 +1596,9 @@ impl Render for ComposerView {
         let theme = cx.theme();
         let is_focused = self.input.focus_handle(cx).is_focused(window);
         let has_text = !self.input.read(cx).text().trim().is_empty();
+
         self.last_input_has_text = has_text;
+
         let has_content = has_text || !self.attachments.is_empty() || !self.references.is_empty();
         let running = self.is_running();
 
@@ -1664,8 +1682,8 @@ impl Render for ComposerView {
             let tip = tr!(
                 cx,
                 "composer.context_usage",
-                used = nmd_protocol::format::format_compact_tokens(usage.used_tokens),
-                window = nmd_protocol::format::format_compact_tokens(usage.window_tokens),
+                used = format_compact_tokens(usage.used_tokens),
+                window = format_compact_tokens(usage.window_tokens),
                 percent = percent
             );
 
@@ -1736,6 +1754,7 @@ impl Render for ComposerView {
                 self.client_command_capabilities(),
             )
             .is_some();
+
             self.last_input_is_client_command = is_client_command;
 
             let (tip, action_icon) = if is_editing_queued {

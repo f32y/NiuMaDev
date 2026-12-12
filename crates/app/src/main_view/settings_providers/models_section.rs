@@ -584,6 +584,7 @@ impl ProvidersSettingsPanel {
                 } else {
                     (theme.accent_soft, theme.accent)
                 };
+
                 name_and_id =
                     name_and_id.child(mini_pill(bg, fg, tr!(cx, "providers_page.custom_badge")));
             }

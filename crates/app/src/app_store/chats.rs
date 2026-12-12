@@ -1,4 +1,4 @@
-//! Workspace chat selection, lifecycle mutations, external sync updates, and phase notifications.
+//! Workspace chat selection, lifecycle mutations, external sync updates, and state notifications.
 
 use std::collections::HashSet;
 

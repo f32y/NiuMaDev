@@ -440,6 +440,7 @@ pub fn dispatch_image_requests<T: 'static>(
                         loader_clone.as_ref(),
                         &svg_clone,
                     );
+
                     (key, entry)
                 }));
             }
@@ -449,6 +450,7 @@ pub fn dispatch_image_requests<T: 'static>(
             }
 
             let mut decoded_batch = Vec::with_capacity(batch_tasks.len());
+
             for task in batch_tasks {
                 decoded_batch.push(task.await);
             }
@@ -458,6 +460,7 @@ pub fn dispatch_image_requests<T: 'static>(
 
                 for (key, entry) in decoded_batch {
                     let still_tracked = cache.in_flight.remove(&key);
+
                     if still_tracked {
                         cache.cache.insert(key, entry);
                     } else if let Some(image) = entry.into_render_image() {
@@ -1419,7 +1422,9 @@ mod tests {
 
         assert_eq!(decoded.natural_width, 1024);
         assert_eq!(decoded.natural_height, 512);
+
         let size = decoded.render_image.size(0);
+
         assert_eq!(i32::from(size.width), 512);
         assert_eq!(i32::from(size.height), 256);
         assert_eq!(decoded.gpu_bytes, 512 * 256 * 4);

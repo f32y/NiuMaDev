@@ -1,6 +1,8 @@
 //! Confirmation dialogs (13 destructive/workflow confirmation flows) and the interactive
 //! `RewindScope` modal rendered inside `ShellOverlayHostView`.
 
+use std::fmt::Display;
+
 use gpui::{
     App, AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement,
     SharedString, Styled, Window, div, px,
@@ -22,6 +24,7 @@ use crate::app_store::AppStore;
 use crate::runtime_bridge::RuntimeBridge;
 
 impl ShellOverlayHostView {
+    #[allow(clippy::too_many_arguments)]
     fn build_confirm_dialog(
         &self,
         id: &'static str,
@@ -37,6 +40,7 @@ impl ShellOverlayHostView {
         cx: &Context<Self>,
     ) -> ConfirmDialog {
         let overlays_cancel = self.overlays.clone();
+
         let mut confirm = ConfirmDialog::new(id, title, message)
             .open(is_open)
             .confirm_label(confirm_label)
@@ -58,6 +62,7 @@ impl ShellOverlayHostView {
         if show_dont_ask_again {
             let dont_ask_again = self.overlays.read(cx).confirm_dont_ask_again();
             let overlays_check = self.overlays.clone();
+
             confirm = confirm.checkbox(
                 tr!(cx, "confirm.dont_ask_again"),
                 dont_ask_again,
@@ -96,6 +101,7 @@ impl ShellOverlayHostView {
                     focus,
                     move |_window, cx| {
                         let res = store.update(cx, |s, cx| s.delete_chat(&chat_id, cx));
+
                         finish_confirm_result(&overlays, res, None, "Delete failed", cx);
                     },
                     cx,
@@ -114,6 +120,7 @@ impl ShellOverlayHostView {
                     focus,
                     move |_window, cx| {
                         let res = store.update(cx, |s, cx| s.delete_workspace(&workspace_id, cx));
+
                         finish_confirm_result(&overlays, res, None, "Remove failed", cx);
                     },
                     cx,
@@ -151,6 +158,7 @@ impl ShellOverlayHostView {
                     move |_window, cx| {
                         let res = store.update(cx, |s, cx| s.archive_chat(&chat_id, cx));
                         let ok = tr!(cx, "chat.archived_toast");
+
                         finish_confirm_result(&overlays, res, Some(ok), "Archive failed", cx);
                     },
                     cx,
@@ -166,11 +174,13 @@ impl ShellOverlayHostView {
                 } else {
                     tr!(cx, "confirm.close_chat_message", title = title)
                 };
+
                 let tone = if is_busy {
                     ConfirmTone::Warning
                 } else {
                     ConfirmTone::Neutral
                 };
+
                 self.build_confirm_dialog(
                     "confirm-close-chat",
                     tr!(cx, "confirm.close_chat_title"),
@@ -183,12 +193,15 @@ impl ShellOverlayHostView {
                     focus,
                     move |_window, cx| {
                         let skip = !is_busy && overlays.read(cx).confirm_dont_ask_again();
+
                         let res = store.update(cx, |s, cx| {
                             if skip {
                                 s.set_confirm_before_close_tab(false, cx);
                             }
+
                             s.close_chat_tab(&chat_id, cx)
                         });
+
                         finish_confirm_result(&overlays, res, None, "Close failed", cx);
                     },
                     cx,
@@ -205,11 +218,13 @@ impl ShellOverlayHostView {
                 } else {
                     tr!(cx, "confirm.close_terminal_message", title = title)
                 };
+
                 let tone = if is_busy {
                     ConfirmTone::Danger
                 } else {
                     ConfirmTone::Neutral
                 };
+
                 self.build_confirm_dialog(
                     "confirm-close-terminal",
                     tr!(cx, "confirm.close_terminal_title"),
@@ -222,12 +237,15 @@ impl ShellOverlayHostView {
                     focus,
                     move |_window, cx| {
                         let skip = !is_busy && overlays.read(cx).confirm_dont_ask_again();
+
                         let res = store.update(cx, |s, cx| {
                             if skip {
                                 s.set_confirm_before_close_tab(false, cx);
                             }
+
                             s.close_terminal_tab(&terminal_id, cx)
                         });
+
                         finish_confirm_result(&overlays, res, None, "Close failed", cx);
                     },
                     cx,
@@ -270,8 +288,10 @@ impl ShellOverlayHostView {
                     move |_window, cx| {
                         let count = store
                             .update(cx, |s, cx| s.hibernate_workspace_chats(&workspace_id, cx));
+
                         overlays.update(cx, |o, cx| {
                             o.dismiss_confirm(cx);
+
                             if count > 0 {
                                 o.push_toast(
                                     ToastTone::Success,
@@ -301,11 +321,13 @@ impl ShellOverlayHostView {
                 } else {
                     tr!(cx, "confirm.close_all_message", count = tab_count)
                 };
+
                 let tone = if busy_count > 0 {
                     ConfirmTone::Warning
                 } else {
                     ConfirmTone::Neutral
                 };
+
                 self.build_confirm_dialog(
                     "confirm-close-workspace-tabs",
                     tr!(cx, "confirm.close_all_title", name = name),
@@ -318,17 +340,21 @@ impl ShellOverlayHostView {
                     focus,
                     move |_window, cx| {
                         let skip = busy_count == 0 && overlays.read(cx).confirm_dont_ask_again();
+
                         let res = store.update(cx, |s, cx| {
                             if skip {
                                 s.set_confirm_before_close_tab(false, cx);
                             }
+
                             s.close_workspace_tabs(&workspace_id, cx)
                         });
+
                         let ok = res
                             .as_ref()
                             .ok()
                             .filter(|&&count| count > 0)
                             .map(|&count| tr!(cx, "workspace.closed_all_toast", count = count));
+
                         finish_confirm_result(&overlays, res, ok, "Close failed", cx);
                     },
                     cx,
@@ -340,6 +366,7 @@ impl ShellOverlayHostView {
                 quit_app,
             } => {
                 let this_close = cx.entity().clone();
+
                 let (title, message, confirm_label) = match (quit_app, busy_count > 0) {
                     (true, true) => (
                         tr!(cx, "confirm.quit_app_title"),
@@ -362,11 +389,13 @@ impl ShellOverlayHostView {
                         tr!(cx, "confirm.close_window_confirm"),
                     ),
                 };
+
                 let tone = if busy_count > 0 {
                     ConfirmTone::Warning
                 } else {
                     ConfirmTone::Neutral
                 };
+
                 self.build_confirm_dialog(
                     "confirm-close-window",
                     title,
@@ -381,9 +410,12 @@ impl ShellOverlayHostView {
                         if busy_count == 0 && overlays.read(cx).confirm_dont_ask_again() {
                             store.update(cx, |s, cx| s.set_confirm_before_close_window(false, cx));
                         }
+
                         overlays.update(cx, |o, cx| o.dismiss_confirm(cx));
+
                         this_close.update(cx, |this, cx| {
                             let _ = window;
+
                             this.emit_confirmed_window_close(quit_app, cx);
                         });
                     },
@@ -398,11 +430,13 @@ impl ShellOverlayHostView {
                 is_latest_turn,
             } => {
                 let workspace_focus = self.workspace_view.clone();
+
                 let message = if is_latest_turn {
                     tr!(cx, "confirm.fork_turn_latest_message", turn = turn)
                 } else {
                     tr!(cx, "confirm.fork_turn_truncated_message", turn = turn)
                 };
+
                 self.build_confirm_dialog(
                     "confirm-fork-turn",
                     tr!(cx, "confirm.fork_turn_title", turn = turn),
@@ -416,11 +450,15 @@ impl ShellOverlayHostView {
                     move |window, cx| {
                         let res = store
                             .update(cx, |s, cx| s.fork_chat_from_turn(&chat_id, Some(turn), cx));
+
                         let ok = res.is_ok();
                         let ok_toast = tr!(cx, "chat.forked_toast", turn = turn);
+
                         finish_confirm_result(&overlays, res, Some(ok_toast), "Fork failed", cx);
+
                         if ok {
                             let handle = workspace_focus.read(cx).composer_focus_handle(cx);
+
                             window.focus(&handle, cx);
                         }
                     },
@@ -445,6 +483,7 @@ impl ShellOverlayHostView {
                         resolve_rewind_context(&store, &chat_id, cx)
                     else {
                         let title = tr!(cx, "chat.rewind_failed");
+
                         overlays.toast_err(
                             title,
                             Some(SharedString::new_static(
@@ -452,6 +491,7 @@ impl ShellOverlayHostView {
                             )),
                             cx,
                         );
+
                         return;
                     };
 
@@ -473,14 +513,17 @@ impl ShellOverlayHostView {
                                         workspace_done.update(cx, |workspace, cx| {
                                             workspace.load_rewound_draft(&draft, window, cx);
                                         });
+
                                         let handle =
                                             workspace_done.read(cx).composer_focus_handle(cx);
+
                                         window.focus(&handle, cx);
                                     });
                                 }
 
                                 overlays_done.update(cx, |o, cx| {
                                     let msg = format_rewind_success_toast(&outcome, cx);
+
                                     o.push_toast(ToastTone::Success, msg, None, cx);
                                 });
                             }
@@ -514,6 +557,7 @@ impl ShellOverlayHostView {
                     let scope = capabilities
                         .default_scope()
                         .unwrap_or(RewindScope::ConversationOnly);
+
                     self.build_confirm_dialog(
                         "confirm-rewind-turn",
                         tr!(cx, "confirm.rewind_turn_title", turn = turn),
@@ -566,6 +610,7 @@ impl ShellOverlayHostView {
                     None,
                     move |window, cx| {
                         overlays.update(cx, |o, cx| o.dismiss_confirm(cx));
+
                         workspace_send.update(cx, |workspace, cx| {
                             workspace.submit_prompt_for_active_chat(
                                 Some(&chat_id),
@@ -582,7 +627,9 @@ impl ShellOverlayHostView {
                 )
                 .on_cancel(move |window, cx| {
                     overlays_cancel.update(cx, |o, cx| o.dismiss_confirm(cx));
+
                     let handle = workspace_cancel.read(cx).composer_focus_handle(cx);
+
                     window.focus(&handle, cx);
                 })
                 .into_any_element()
@@ -591,7 +638,7 @@ impl ShellOverlayHostView {
     }
 }
 
-fn finish_confirm_result<T, E: std::fmt::Display>(
+fn finish_confirm_result<T, E: Display>(
     overlays: &Entity<ShellOverlayState>,
     result: Result<T, E>,
     ok_toast: Option<SharedString>,

@@ -41,6 +41,7 @@ fn schedule_shimmer_view_tick(window: &mut Window, cx: &App) {
     let view_id = window.current_view();
 
     let already_scheduled = SHIMMER_VIEW_TICKS.with(|ticks| ticks.borrow().contains_key(&view_id));
+
     if already_scheduled {
         return;
     }
@@ -49,8 +50,11 @@ fn schedule_shimmer_view_tick(window: &mut Window, cx: &App) {
 
     let task = window.spawn(cx, async move |cx| {
         let _clear = ClearShimmerTickOnDrop(view_id);
+
         cx.background_executor().timer(delay).await;
+
         drop(_clear);
+
         let _ = cx.update(move |_, cx| cx.notify(view_id));
     });
 
@@ -236,6 +240,7 @@ impl Element for ShimmerLineElement {
                             cache.line_height,
                             cache.char_count,
                         );
+
                         return (res, cache);
                     }
                     Some(cache) => cache.scratch_runs,
@@ -244,6 +249,7 @@ impl Element for ShimmerLineElement {
 
                 let (layout, line_height) = shape_fresh(window);
                 let char_count = text.chars().count();
+
                 let cache = ShimmerLineCache {
                     text: text.clone(),
                     char_count,
@@ -259,6 +265,7 @@ impl Element for ShimmerLineElement {
             })
         } else {
             let (layout, line_height) = shape_fresh(window);
+
             (layout, line_height, text.chars().count())
         };
 
@@ -300,6 +307,7 @@ impl Element for ShimmerLineElement {
 
         if self.animate {
             let phase = AnimationClock::cycle_phase(Duration::from_millis(SHIMMER_DURATION_MS));
+
             schedule_shimmer_view_tick(window, cx);
 
             if let Some(global_id) = id {
@@ -335,6 +343,7 @@ impl Element for ShimmerLineElement {
 
                     // Fallback if element state was absent (should not occur after request_layout).
                     let mut runs = Vec::with_capacity(24);
+
                     fill_shimmer_decorations_with_count(
                         text,
                         char_count,
@@ -343,6 +352,7 @@ impl Element for ShimmerLineElement {
                         highlight_color,
                         &mut runs,
                     );
+
                     let _ = layout.paint(
                         bounds.origin,
                         line_height,
@@ -369,6 +379,7 @@ impl Element for ShimmerLineElement {
                 });
             } else {
                 let mut runs = Vec::with_capacity(24);
+
                 fill_shimmer_decorations_with_count(
                     &self.text,
                     *char_count,
@@ -418,6 +429,7 @@ fn build_shimmer_decorations(
     highlight_color: Hsla,
 ) -> Vec<DecorationRun> {
     let mut runs = Vec::with_capacity(24);
+
     fill_shimmer_decorations_with_count(
         text,
         text.chars().count(),
@@ -426,6 +438,7 @@ fn build_shimmer_decorations(
         highlight_color,
         &mut runs,
     );
+
     runs
 }
 

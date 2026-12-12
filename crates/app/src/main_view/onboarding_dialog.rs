@@ -1134,6 +1134,7 @@ impl OnboardingDialog {
 
     fn render_harness_list(&self, rows: &[&HarnessRowState], cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
+
         let mut list = div()
             .flex()
             .flex_col()

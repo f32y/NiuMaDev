@@ -10,6 +10,7 @@ use gpui::{
     Window, div, px, relative,
 };
 use nmd_i18n::tr;
+use nmd_protocol::format::truncate_chars;
 use nmd_protocol::id::ChatId;
 use nmd_ui::{
     ActiveTheme, Button, DotPulseSpinner, Icon, IconName, ProgressBar, ShimmerText, SurfaceRim,
@@ -278,7 +279,7 @@ impl RenderOnce for FeedTaskCard {
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            let truncated = nmd_protocol::format::truncate_chars(preview, 180);
+            let truncated = truncate_chars(preview, 180);
 
             inner = inner.child(
                 div()
@@ -393,7 +394,7 @@ impl RenderOnce for FeedTaskCard {
                         .text_ellipsis()
                         .text_size(px(11.5))
                         .text_color(theme.fg_muted)
-                        .child(nmd_protocol::format::truncate_chars(summary, 110)),
+                        .child(truncate_chars(summary, 110)),
                 );
             }
 
@@ -518,7 +519,7 @@ impl RenderOnce for FeedTaskCard {
                         .font_family(theme.mono_font_family.clone())
                         .text_size(px(11.5))
                         .text_color(theme.fg_secondary)
-                        .child(nmd_protocol::format::truncate_chars(detail, 120)),
+                        .child(truncate_chars(detail, 120)),
                 );
             }
 

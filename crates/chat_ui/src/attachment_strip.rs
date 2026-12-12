@@ -70,6 +70,7 @@ pub fn render_attachment_strip(
                 .tooltip(tooltip_text(thumb_label))
                 .on_click(move |_event: &ClickEvent, window, cx| {
                     cx.stop_propagation();
+
                     on_open(idx, window, cx);
                 })
                 .child(if let Some(preview) = attachment.preview {
@@ -112,6 +113,7 @@ pub fn render_attachment_strip(
                         })
                         .on_click(move |_event: &ClickEvent, window, cx| {
                             cx.stop_propagation();
+
                             on_remove(idx, window, cx);
                         })
                         .child(
@@ -174,6 +176,7 @@ pub fn render_attachment_strip(
                         .hover(move |s| s.bg(hover_bg))
                         .on_click(move |_event: &ClickEvent, window, cx| {
                             cx.stop_propagation();
+
                             on_remove_ref(idx, window, cx);
                         })
                         .child(Icon::new(IconName::X).size(px(10.5)).color(theme.fg_muted)),

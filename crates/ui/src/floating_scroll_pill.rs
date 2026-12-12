@@ -10,6 +10,7 @@ use crate::icon::Icon;
 use crate::theme::{ActiveTheme, blend_hsla};
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+
 type DebugSelectorFn = Box<dyn Fn() -> String + 'static>;
 
 /// Bottom-centered floating glass pill button for jumping back to the latest item in a feed or log.
@@ -74,7 +75,9 @@ impl FloatingScrollPill {
 impl RenderOnce for FloatingScrollPill {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
+
         let mut surface = theme.bg_popover;
+
         surface.a = 1.0;
 
         let mut hover_bg = blend_hsla(
@@ -82,12 +85,16 @@ impl RenderOnce for FloatingScrollPill {
             theme.fg_primary,
             if theme.is_dark() { 0.08 } else { 0.04 },
         );
+
         hover_bg.a = 1.0;
 
         let radius = self.height * 0.5;
         let compact = self.height <= px(28.0);
+
         let text_size = if compact { px(11.5) } else { px(12.0) };
+
         let icon_size = if compact { px(12.0) } else { px(13.0) };
+
         let gap = if compact { px(5.0) } else { px(6.0) };
 
         let mut pill = div()
@@ -115,7 +122,7 @@ impl RenderOnce for FloatingScrollPill {
             });
 
         if let Some(selector) = self.debug_selector {
-            pill = pill.debug_selector(move || selector());
+            pill = pill.debug_selector(selector);
         }
 
         if let Some(handler) = self.on_click {

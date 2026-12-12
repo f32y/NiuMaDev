@@ -54,7 +54,7 @@ fn antigravity_observer_tracks_explicit_background_task_and_settlement() {
                 "sessionUpdate": "tool_call_update",
                 "toolCallId": "tc-1",
                 "status": "completed",
-                "rawOutput": "Tool is running as a background task with task id: conv-1/task-854\nTask logs are available at: C:/brain/conv-1/.system_generated/tasks/task-854.log"
+                "rawOutput": "Tool is running as a background task with task id: conv-1/task-854\nTask logs are available at: C:/tmp/brain/conv-1/.system_generated/tasks/task-854.log"
             }
         }),
         false,
@@ -363,7 +363,7 @@ fn antigravity_observer_ignores_non_background_tools_with_code_and_bg_phrases() 
                 "title": "Read main.js",
                 "kind": "read",
                 "status": "in_progress",
-                "rawInput": { "Path": "C:/project/main.js" }
+                "rawInput": { "Path": "C:/projects/main.js" }
             }
         }),
         false,
@@ -377,7 +377,7 @@ fn antigravity_observer_ignores_non_background_tools_with_code_and_bg_phrases() 
                 "sessionUpdate": "tool_call_update",
                 "toolCallId": "tc-read-mainjs",
                 "status": "completed",
-                "rawOutput": "const x={taskId:e,label:\"running in the background\"};\nTool is running as a background task with task id: conv-1/task-854\nTask logs are available at: C:/brain/conv-1/.system_generated/tasks/task-854.log"
+                "rawOutput": "const x={taskId:e,label:\"running in the background\"};\nTool is running as a background task with task id: conv-1/task-854\nTask logs are available at: C:/tmp/brain/conv-1/.system_generated/tasks/task-854.log"
             }
         }),
         false,

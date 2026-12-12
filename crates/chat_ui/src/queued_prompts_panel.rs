@@ -115,8 +115,10 @@ impl QueuedPromptsPanel {
         self.cancelling = cancelling;
 
         let prev_expanded_len = self.expanded_ids.len();
+
         self.expanded_ids
             .retain(|id| self.items.iter().any(|item| &item.id == id));
+
         if self.expanded_ids.len() != prev_expanded_len {
             changed = true;
         }
@@ -133,7 +135,9 @@ impl QueuedPromptsPanel {
     pub fn reset_for_chat_switch(&mut self, cx: &mut Context<Self>) {
         if self.show_all || !self.expanded_ids.is_empty() {
             self.show_all = false;
+
             self.expanded_ids.clear();
+
             cx.notify();
         }
     }
@@ -164,6 +168,7 @@ impl QueuedPromptsPanel {
         }
 
         let delta = target_idx as isize - current_from as isize;
+
         cx.emit(QueuedPromptsPanelEvent::Move {
             item_id: dragged_id.to_string(),
             delta,
@@ -459,6 +464,7 @@ impl Render for QueuedPromptsPanel {
 
             if expandable {
                 let expand_id = item.id.clone();
+
                 let (expand_icon, tip) = if is_expanded {
                     (IconName::ChevronUp, collapse_tip.clone())
                 } else {
@@ -557,6 +563,7 @@ impl Render for QueuedPromptsPanel {
             }
 
             let edit_id = item.id.clone();
+
             let edit_icon_color = if is_editing {
                 theme.accent
             } else {
@@ -585,6 +592,7 @@ impl Render for QueuedPromptsPanel {
 
             let can_steer = !is_editing && !cancelling;
             let steer_id = item.id.clone();
+
             let row_steer_tip = if idx == 0 {
                 first_steer_tip.clone()
             } else {
@@ -646,6 +654,7 @@ impl Render for QueuedPromptsPanel {
             } else {
                 theme.bg_control
             };
+
             let row_border = if is_editing {
                 theme.accent
             } else {
@@ -755,6 +764,7 @@ impl Render for QueuedPromptsPanel {
 
         if count > VISIBLE_QUEUE_ROWS {
             let hidden = count.saturating_sub(VISIBLE_QUEUE_ROWS);
+
             let (toggle_icon, toggle_label) = if self.show_all {
                 (IconName::ChevronUp, tr!(cx, "composer.queued_show_fewer"))
             } else {
@@ -781,6 +791,7 @@ impl Render for QueuedPromptsPanel {
                     .hover(move |s| s.bg(hover_bg))
                     .on_click(cx.listener(|this, _event: &ClickEvent, _window, cx| {
                         this.show_all = !this.show_all;
+
                         cx.emit(QueuedPromptsPanelEvent::HeightChanged);
                         cx.notify();
                     }))

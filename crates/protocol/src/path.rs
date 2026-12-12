@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-/// Strips a leading `/` or `\` before a Windows drive letter (such as `/C:/foo` -> `C:/foo`)
+/// Strips a leading `/` or `\` before a Windows drive letter (such as `/C:/tmp/foo` -> `C:/tmp/foo`)
 /// while leaving POSIX paths (`/tmp/foo`) and UNC paths (`//server/share`) untouched.
 pub fn strip_windows_drive_leading_slash(path: &str) -> &str {
     let bytes = path.as_bytes();
@@ -416,8 +416,8 @@ mod tests {
         assert_eq!(parse_file_uri_to_local_path("file://c滚/文件"), None);
         assert_eq!(normalize_local_path("横向滚动"), "横向滚动");
         assert_eq!(
-            normalize_local_path("file:///C:/中文目录/测试.rs"),
-            "C:/中文目录/测试.rs"
+            normalize_local_path("file:///C:/tmp/中文目录/测试.rs"),
+            "C:/tmp/中文目录/测试.rs"
         );
     }
 }

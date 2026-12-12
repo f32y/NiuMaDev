@@ -154,6 +154,7 @@ impl RemoteHostService {
                 None
             } else {
                 transport.bound_lan_addr = None;
+
                 transport.lan_server.take()
             };
 
@@ -161,6 +162,7 @@ impl RemoteHostService {
                 None
             } else {
                 transport.bound_lan_wt_addr = None;
+
                 transport.lan_wt_server.take()
             };
 
@@ -293,11 +295,13 @@ impl RemoteHostService {
             None
         };
 
-        let mut new_relay: Option<(
+        type StartedRelay = (
             RelayHostClient,
             (String, String, String),
             watch::Receiver<RelayRuntimeStatus>,
-        )> = None;
+        );
+
+        let mut new_relay: Option<StartedRelay> = None;
 
         if !keep_relay && let Some((relay_url, access_key, host_token)) = desired_relay {
             let (relay_status_tx, relay_status_rx) = watch::channel(RelayRuntimeStatus {

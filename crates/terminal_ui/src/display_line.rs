@@ -16,6 +16,7 @@ const SHAPED_LINE_CACHE_GENERATION_LIMIT: usize = SHAPED_LINE_CACHE_CAPACITY / 2
 const HEADER_CACHE_LIMIT: usize = 64;
 
 type ShapedLineCacheKey = (u64, u32, u32);
+
 type HeaderCacheKey = (SharedString, u32, u32, u32, u32);
 
 /// Contiguous run of characters sharing foreground and SGR text decoration.
@@ -226,7 +227,9 @@ pub fn build_display_line(
         }
 
         let raw_text = cell.text.as_str();
+
         let mut raw_chars = raw_text.chars();
+
         let first_char = raw_chars.next();
         let is_kitty_placeholder = first_char == Some(PLACEHOLDER);
 
@@ -267,12 +270,14 @@ pub fn build_display_line(
 
         let underline = cell.style.underline;
         let overline = flags.contains(CellFlags::OVERLINE);
-        // Route single, curly (wavy), and dashed underlines — including custom SGR 58 colors —
+
+        // Route single, curly (wavy), and dashed underlines (including custom SGR 58 colors)
         // directly through GPUI's GPU underline shader instead of CPU `PathBuilder` tessellation.
         let native_gpu_underline = matches!(
             underline,
             UnderlineStyle::Single | UnderlineStyle::Curly | UnderlineStyle::Dashed
         );
+
         let custom_underline = if native_gpu_underline {
             UnderlineStyle::None
         } else {

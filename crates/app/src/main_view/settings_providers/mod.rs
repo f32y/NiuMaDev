@@ -213,6 +213,7 @@ impl ProvidersSettingsPanel {
     /// Triggered when `Settings -> Agent -> Providers` becomes visible.
     pub fn on_activated(&mut self, cx: &mut Context<Self>) {
         let store = self.store.clone();
+
         self.sync_after_store_change(&store, cx);
 
         if !self.has_probed_once && !self.probing_all {
@@ -1222,6 +1223,7 @@ impl ProvidersSettingsPanel {
         if let Some(input) = input {
             input.update(cx, |view, cx| {
                 view.clear(window, cx);
+
                 EntityInputHandler::replace_text_in_range(view, None, value, window, cx);
             });
         }
@@ -1238,6 +1240,7 @@ impl ProvidersSettingsPanel {
             .provider_draft
             .as_ref()
             .map(|d| d.api_endpoint_input.clone());
+
         Self::replace_input_for_test(input, value, window, cx);
     }
 
@@ -1252,6 +1255,7 @@ impl ProvidersSettingsPanel {
             .provider_draft
             .as_ref()
             .map(|d| d.api_key_input.clone());
+
         Self::replace_input_for_test(input, value, window, cx);
     }
 
@@ -1263,6 +1267,7 @@ impl ProvidersSettingsPanel {
         cx: &mut Context<Self>,
     ) {
         let input = self.provider_draft.as_ref().map(|d| d.binary_input.clone());
+
         Self::replace_input_for_test(input, value, window, cx);
     }
 
@@ -1274,6 +1279,7 @@ impl ProvidersSettingsPanel {
         cx: &mut Context<Self>,
     ) {
         let input = self.provider_draft.as_ref().map(|d| d.name_input.clone());
+
         Self::replace_input_for_test(input, value, window, cx);
     }
 
@@ -1292,6 +1298,7 @@ impl ProvidersSettingsPanel {
             .iter()
             .find(|row| row.name_input.read(cx).text().trim() == var_name)
             .map(|row| row.value_input.clone());
+
         Self::replace_input_for_test(target, value, window, cx);
     }
 
