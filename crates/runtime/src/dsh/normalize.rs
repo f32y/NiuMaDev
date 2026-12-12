@@ -1753,7 +1753,6 @@ pub fn normalize_dsh_job_view(raw: &Value) -> Option<BackgroundTask> {
     Some(BackgroundTask {
         task_id: BackgroundTaskId::from(task_id),
         group_id: "default".to_string(),
-        turn: 0,
         task_kind: kind,
         label: obj
             .get("label")
@@ -1762,13 +1761,9 @@ pub fn normalize_dsh_job_view(raw: &Value) -> Option<BackgroundTask> {
             .filter(|v| !v.is_empty())
             .unwrap_or("Background job")
             .to_string(),
-        command: None,
-        cwd: None,
         status,
         started_at_ms,
         settled_at_ms,
-        duration_ms: None,
-        exit_code: None,
         progress: obj
             .get("progress")
             .and_then(Value::as_str)
@@ -1777,11 +1772,6 @@ pub fn normalize_dsh_job_view(raw: &Value) -> Option<BackgroundTask> {
             .map(str::to_string),
         summary,
         error,
-        output_preview: None,
-        output_file: None,
-        resource_links: None,
-        parent_tool_call_id: None,
-        parent_subagent_id: None,
         can_stop: Some(is_active),
         has_output: Some(
             is_active
@@ -1791,7 +1781,7 @@ pub fn normalize_dsh_job_view(raw: &Value) -> Option<BackgroundTask> {
                     .and_then(Value::as_u64)
                     .is_some_and(|total| total > 0),
         ),
-        is_daemon: None,
+        ..BackgroundTask::default()
     })
 }
 

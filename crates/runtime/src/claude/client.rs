@@ -2104,11 +2104,8 @@ fn handle_task_system_event(
     let _ = events_tx.send(ClientEvent::BackgroundTaskUpserted(BackgroundTask {
         task_id: BackgroundTaskId::from(task_id),
         group_id: "default".to_string(),
-        turn: 0,
         task_kind: BackgroundTaskKind::Command,
         label,
-        command: None,
-        cwd: None,
         status,
         started_at_ms: now,
         settled_at_ms: matches!(
@@ -2118,8 +2115,6 @@ fn handle_task_system_event(
                 | BackgroundTaskStatus::Stopped
         )
         .then_some(now),
-        duration_ms: None,
-        exit_code: None,
         progress: message
             .get("summary")
             .and_then(Value::as_str)
@@ -2128,21 +2123,17 @@ fn handle_task_system_event(
             .get("summary")
             .and_then(Value::as_str)
             .map(str::to_string),
-        error: None,
-        output_preview: None,
         output_file: message
             .get("output_file")
             .and_then(Value::as_str)
             .map(str::to_string),
-        resource_links: None,
         parent_tool_call_id: message
             .get("tool_use_id")
             .and_then(Value::as_str)
             .map(ToolCallId::from),
-        parent_subagent_id: None,
         can_stop: Some(status == BackgroundTaskStatus::Running),
         has_output: Some(message.get("output_file").is_some()),
-        is_daemon: None,
+        ..BackgroundTask::default()
     }));
 }
 

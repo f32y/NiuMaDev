@@ -298,6 +298,81 @@ impl CodexClient {
         (workspace_roots, params)
     }
 
+    async fn open_thread_session(
+        &self,
+        method: &str,
+        source_thread: Option<(ExternalChatId, bool)>,
+        cwd: String,
+        additional_dirs: Vec<String>,
+        mcp_servers: Vec<McpServerConfig>,
+    ) -> Result<ChatSessionStart, RuntimeError> {
+        self.require_initialized()?;
+
+        let (workspace_roots, mut params) =
+            self.build_base_thread_params(&cwd, &additional_dirs, &mcp_servers);
+        let is_resume = method == "thread/resume";
+
+        if let Some((ref ext_id, exclude_turns)) = source_thread {
+            params.insert(
+                "threadId".to_string(),
+                Value::String(ext_id.as_str().to_string()),
+            );
+            params.insert("excludeTurns".to_string(), Value::Bool(exclude_turns));
+        } else if let Some(model) = self.state.lock().config.current_model.clone() {
+            params.insert("model".to_string(), Value::String(model));
+        }
+
+        let response = self
+            .server
+            .request(method, Value::Object(params))
+            .await
+            .map_err(|error| match &source_thread {
+                Some((ext_id, _)) if is_resume => map_codex_resume_error(ext_id.as_str(), error),
+                _ => map_codex_error(error),
+            })?;
+
+        let thread_id = match extract_response_thread_id(&response) {
+            Ok(id) => id,
+            Err(_) if is_resume => source_thread
+                .as_ref()
+                .map(|(id, _)| id.as_str().to_string())
+                .unwrap_or_default(),
+            Err(err) => return Err(err),
+        };
+
+        let skills_cwd = cwd.clone();
+        let (config_options, downgraded_bypass) =
+            self.bind_thread(&thread_id, cwd, workspace_roots, &response, is_resume);
+
+        if is_resume {
+            if downgraded_bypass {
+                let _ = self
+                    .sync_mode_to_thread(&thread_id, CODEX_DEFAULT_MODE_ID)
+                    .await;
+            }
+            if let Some(name) = response
+                .get("thread")
+                .and_then(|thread| thread.get("name"))
+                .and_then(Value::as_str)
+                .map(normalize_chat_title)
+                .filter(|val| !val.is_empty())
+            {
+                let _ = self.events_tx.send(ClientEvent::SessionInfoUpdated {
+                    title: Some(name),
+                    updated_at_ms: None,
+                });
+            }
+        }
+
+        let commands = self.fetch_workspace_skills(&skills_cwd).await;
+
+        Ok(ChatSessionStart {
+            external_chat_id: ExternalChatId::from(thread_id),
+            config_options,
+            commands,
+        })
+    }
+
     async fn fetch_workspace_skills(&self, cwd: &str) -> Vec<SlashCommand> {
         let trimmed = cwd.trim();
 
@@ -688,34 +763,8 @@ impl AgentClient for CodexClient {
         mcp_servers: Vec<McpServerConfig>,
     ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
         Box::pin(async move {
-            self.require_initialized()?;
-
-            let (workspace_roots, mut params) =
-                self.build_base_thread_params(&cwd, &additional_dirs, &mcp_servers);
-
-            if let Some(model) = self.state.lock().config.current_model.clone() {
-                params.insert("model".to_string(), Value::String(model));
-            }
-
-            let response = self
-                .server
-                .request("thread/start", Value::Object(params))
+            self.open_thread_session("thread/start", None, cwd, additional_dirs, mcp_servers)
                 .await
-                .map_err(map_codex_error)?;
-
-            let thread_id = extract_response_thread_id(&response)?;
-            let skills_cwd = cwd.clone();
-
-            let (config_options, _) =
-                self.bind_thread(&thread_id, cwd, workspace_roots, &response, false);
-
-            let commands = self.fetch_workspace_skills(&skills_cwd).await;
-
-            Ok(ChatSessionStart {
-                external_chat_id: ExternalChatId::from(thread_id),
-                config_options,
-                commands,
-            })
         })
     }
 
@@ -737,58 +786,14 @@ impl AgentClient for CodexClient {
         mcp_servers: Vec<McpServerConfig>,
     ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
         Box::pin(async move {
-            self.require_initialized()?;
-
-            let (workspace_roots, mut params) =
-                self.build_base_thread_params(&cwd, &additional_dirs, &mcp_servers);
-
-            params.insert(
-                "threadId".to_string(),
-                Value::String(external_chat_id.as_str().to_string()),
-            );
-
-            params.insert("excludeTurns".to_string(), Value::Bool(false));
-
-            let response = self
-                .server
-                .request("thread/resume", Value::Object(params))
-                .await
-                .map_err(|error| map_codex_resume_error(external_chat_id.as_str(), error))?;
-
-            let thread_id = extract_response_thread_id(&response)
-                .unwrap_or_else(|_| external_chat_id.as_str().to_string());
-
-            let skills_cwd = cwd.clone();
-
-            let (config_options, downgraded_bypass) =
-                self.bind_thread(&thread_id, cwd, workspace_roots, &response, true);
-
-            if downgraded_bypass {
-                let _ = self
-                    .sync_mode_to_thread(&thread_id, CODEX_DEFAULT_MODE_ID)
-                    .await;
-            }
-
-            if let Some(name) = response
-                .get("thread")
-                .and_then(|thread| thread.get("name"))
-                .and_then(Value::as_str)
-                .map(normalize_chat_title)
-                .filter(|val| !val.is_empty())
-            {
-                let _ = self.events_tx.send(ClientEvent::SessionInfoUpdated {
-                    title: Some(name),
-                    updated_at_ms: None,
-                });
-            }
-
-            let commands = self.fetch_workspace_skills(&skills_cwd).await;
-
-            Ok(ChatSessionStart {
-                external_chat_id: ExternalChatId::from(thread_id),
-                config_options,
-                commands,
-            })
+            self.open_thread_session(
+                "thread/resume",
+                Some((external_chat_id, false)),
+                cwd,
+                additional_dirs,
+                mcp_servers,
+            )
+            .await
         })
     }
 
@@ -800,37 +805,14 @@ impl AgentClient for CodexClient {
         mcp_servers: Vec<McpServerConfig>,
     ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
         Box::pin(async move {
-            self.require_initialized()?;
-
-            let (workspace_roots, mut params) =
-                self.build_base_thread_params(&cwd, &additional_dirs, &mcp_servers);
-
-            params.insert(
-                "threadId".to_string(),
-                Value::String(source_external_chat_id.as_str().to_string()),
-            );
-
-            params.insert("excludeTurns".to_string(), Value::Bool(true));
-
-            let response = self
-                .server
-                .request("thread/fork", Value::Object(params))
-                .await
-                .map_err(map_codex_error)?;
-
-            let thread_id = extract_response_thread_id(&response)?;
-            let skills_cwd = cwd.clone();
-
-            let (config_options, _) =
-                self.bind_thread(&thread_id, cwd, workspace_roots, &response, false);
-
-            let commands = self.fetch_workspace_skills(&skills_cwd).await;
-
-            Ok(ChatSessionStart {
-                external_chat_id: ExternalChatId::from(thread_id),
-                config_options,
-                commands,
-            })
+            self.open_thread_session(
+                "thread/fork",
+                Some((source_external_chat_id, true)),
+                cwd,
+                additional_dirs,
+                mcp_servers,
+            )
+            .await
         })
     }
 

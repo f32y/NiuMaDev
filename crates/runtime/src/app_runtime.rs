@@ -47,8 +47,8 @@ use uuid::Uuid;
 use crate::acp::{AcpClient, AcpDialect, AcpLaunchConfig};
 use crate::active_chat::{ActiveChat, ActiveChatInit, RewindRuntimeOutcome};
 use crate::agent_client::{
-    BoxFuture, ClientCapabilities, ClientEvent, PermissionDecision, QuestionDecision,
-    SharedAgentClient, UrlDecision, build_workspace_roots, normalize_chat_title,
+    BoxFuture, ClientCapabilities, ClientEvent, InitializeOutcome, PermissionDecision,
+    QuestionDecision, SharedAgentClient, UrlDecision, build_workspace_roots, normalize_chat_title,
     sanitize_additional_dirs,
 };
 use crate::background_task_output::load_background_task_output_blocking;
@@ -1667,34 +1667,45 @@ impl AppRuntime {
         Ok(merged)
     }
 
-    pub async fn create_chat(
+    async fn spawn_and_init_chat_client(
         &self,
-        request: CreateChatRequest,
-    ) -> Result<Arc<ActiveChat>, RuntimeError> {
-        let chat_id = ChatId::from(Uuid::new_v4().to_string());
-        let (env_overrides, unset_env) = self.resolve_provider_env(&request.provider)?;
-
-        let additional_dirs =
-            self.resolve_workspace_additional_dirs(&request.workspace_id, &request.cwd)?;
-
+        chat_id: &ChatId,
+        workspace_id: &WorkspaceId,
+        cwd: &str,
+        provider: &ProviderConfig,
+        allow_html_file_read: bool,
+        mcp_servers: Vec<McpServerConfig>,
+        record_resume_auth: bool,
+    ) -> Result<
+        (
+            SharedAgentClient,
+            mpsc::UnboundedReceiver<ClientEvent>,
+            InitializeOutcome,
+            Vec<String>,
+            Vec<McpServerConfig>,
+        ),
+        RuntimeError,
+    > {
+        let (env_overrides, unset_env) = self.resolve_provider_env(provider)?;
+        let additional_dirs = self.resolve_workspace_additional_dirs(workspace_id, cwd)?;
         let merged_mcp = self
             .prepare_chat_mcp_servers(
-                &request.provider,
-                &chat_id,
-                &request.cwd,
+                provider,
+                chat_id,
+                cwd,
                 &additional_dirs,
-                request.allow_html_file_read,
-                request.mcp_servers,
+                allow_html_file_read,
+                mcp_servers,
             )
             .await?;
 
-        let debug_log_path = self.resolve_debug_log_path(&request.provider);
+        let debug_log_path = self.resolve_debug_log_path(provider);
 
-        let spawned = self
+        let (client, events_rx) = match self
             .client_factory
             .spawn_client(ClientSpawnRequest {
-                provider: request.provider.clone(),
-                cwd: PathBuf::from(&request.cwd),
+                provider: provider.clone(),
+                cwd: PathBuf::from(cwd),
                 additional_dirs: additional_dirs.clone(),
                 env_overrides,
                 unset_env,
@@ -1702,13 +1713,14 @@ impl AppRuntime {
                 mcp_bridge_binary: self.mcp_bridge_binary.clone(),
                 debug_log_path,
             })
-            .await;
-
-        let (client, events_rx) = match spawned {
+            .await
+        {
             Ok(pair) => pair,
             Err(error) => {
-                self.revoke_mcp_chat(&chat_id);
-
+                self.revoke_mcp_chat(chat_id);
+                if record_resume_auth {
+                    self.record_resume_auth_failure(chat_id, &error);
+                }
                 return Err(error);
             }
         };
@@ -1716,12 +1728,78 @@ impl AppRuntime {
         let init_outcome = match client.initialize().await {
             Ok(outcome) => outcome,
             Err(error) => {
-                client.close().await;
-                self.revoke_mcp_chat(&chat_id);
-
+                self.abort_client_setup(&client, chat_id, record_resume_auth.then_some(&error))
+                    .await;
                 return Err(error);
             }
         };
+
+        Ok((client, events_rx, init_outcome, additional_dirs, merged_mcp))
+    }
+
+    async fn abort_client_setup(
+        &self,
+        client: &SharedAgentClient,
+        chat_id: &ChatId,
+        resume_auth_error: Option<&RuntimeError>,
+    ) {
+        client.close().await;
+        self.revoke_mcp_chat(chat_id);
+        if let Some(error) = resume_auth_error {
+            self.record_resume_auth_failure(chat_id, error);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn open_and_register_active_chat(
+        &self,
+        chat_id: ChatId,
+        record: ChatRecord,
+        initial_items: Vec<TranscriptItem>,
+        initial_slots: ViewSlots,
+        capabilities: ClientCapabilities,
+        client: SharedAgentClient,
+        events_rx: mpsc::UnboundedReceiver<ClientEvent>,
+        provider: &ProviderConfig,
+        monitoring_enabled: bool,
+    ) -> Arc<ActiveChat> {
+        let active = ActiveChat::open(ActiveChatInit {
+            record,
+            initial_items,
+            initial_slots,
+            capabilities,
+            client: Some(client),
+            events_rx: Some(events_rx),
+            publisher_config: self.publisher_config(),
+            db: Arc::clone(&self.db),
+            blobs: Arc::clone(&self.blobs),
+            thought_level_memory: Some(Arc::clone(&self.thought_level_memory)),
+            mcp_approvals: Some(Arc::clone(&self.mcp_approvals)),
+            auto_allow_mcp_in_auto_mode: provider_auto_allow_mcp_in_auto_mode(provider),
+        });
+
+        active.set_external_sync_monitoring_enabled(monitoring_enabled);
+        self.register_active_chat(chat_id, Arc::clone(&active));
+
+        active
+    }
+
+    pub async fn create_chat(
+        &self,
+        request: CreateChatRequest,
+    ) -> Result<Arc<ActiveChat>, RuntimeError> {
+        let chat_id = ChatId::from(Uuid::new_v4().to_string());
+        let (client, events_rx, init_outcome, additional_dirs, merged_mcp) = self
+            .spawn_and_init_chat_client(
+                &chat_id,
+                &request.workspace_id,
+                &request.cwd,
+                &request.provider,
+                request.allow_html_file_read,
+                request.mcp_servers,
+                false,
+            )
+            .await?;
 
         let session_start = match client
             .start_chat(request.cwd.clone(), additional_dirs, merged_mcp)
@@ -1729,9 +1807,7 @@ impl AppRuntime {
         {
             Ok(started) => started,
             Err(error) => {
-                client.close().await;
-                self.revoke_mcp_chat(&chat_id);
-
+                self.abort_client_setup(&client, &chat_id, None).await;
                 return Err(error);
             }
         };
@@ -1773,11 +1849,8 @@ impl AppRuntime {
         };
 
         let upsert_result = self.db.lock().upsert_chat(&record);
-
         if let Err(error) = upsert_result {
-            client.close().await;
-            self.revoke_mcp_chat(&chat_id);
-
+            self.abort_client_setup(&client, &chat_id, None).await;
             return Err(RuntimeError::Storage(error));
         }
 
@@ -1796,26 +1869,17 @@ impl AppRuntime {
             ..ViewSlots::default()
         };
 
-        let active = ActiveChat::open(ActiveChatInit {
+        Ok(self.open_and_register_active_chat(
+            chat_id,
             record,
-            initial_items: Vec::new(),
+            Vec::new(),
             initial_slots,
-            capabilities: init_outcome.capabilities,
-            client: Some(client),
-            events_rx: Some(events_rx),
-            publisher_config: self.publisher_config(),
-            db: Arc::clone(&self.db),
-            blobs: Arc::clone(&self.blobs),
-            thought_level_memory: Some(Arc::clone(&self.thought_level_memory)),
-            mcp_approvals: Some(Arc::clone(&self.mcp_approvals)),
-            auto_allow_mcp_in_auto_mode: provider_auto_allow_mcp_in_auto_mode(&request.provider),
-        });
-
-        active.set_external_sync_monitoring_enabled(self.is_external_sync_monitoring_enabled());
-
-        self.register_active_chat(chat_id, Arc::clone(&active));
-
-        Ok(active)
+            init_outcome.capabilities,
+            client,
+            events_rx,
+            &request.provider,
+            self.is_external_sync_monitoring_enabled(),
+        ))
     }
 
     pub async fn resume_chat(
@@ -1852,57 +1916,17 @@ impl AppRuntime {
             (record, page.items)
         };
 
-        let (env_overrides, unset_env) = self.resolve_provider_env(&request.provider)?;
-
-        let additional_dirs =
-            self.resolve_workspace_additional_dirs(&record.workspace_id, &record.cwd)?;
-
-        let merged_mcp = self
-            .prepare_chat_mcp_servers(
-                &request.provider,
+        let (client, events_rx, init_outcome, additional_dirs, merged_mcp) = self
+            .spawn_and_init_chat_client(
                 &request.chat_id,
+                &record.workspace_id,
                 &record.cwd,
-                &additional_dirs,
+                &request.provider,
                 request.allow_html_file_read,
                 request.mcp_servers,
+                true,
             )
             .await?;
-
-        let debug_log_path = self.resolve_debug_log_path(&request.provider);
-
-        let (client, events_rx) = match self
-            .client_factory
-            .spawn_client(ClientSpawnRequest {
-                provider: request.provider.clone(),
-                cwd: PathBuf::from(&record.cwd),
-                additional_dirs: additional_dirs.clone(),
-                env_overrides,
-                unset_env,
-                mcp_servers: merged_mcp.clone(),
-                mcp_bridge_binary: self.mcp_bridge_binary.clone(),
-                debug_log_path,
-            })
-            .await
-        {
-            Ok(pair) => pair,
-            Err(error) => {
-                self.revoke_mcp_chat(&request.chat_id);
-                self.record_resume_auth_failure(&request.chat_id, &error);
-
-                return Err(error);
-            }
-        };
-
-        let init_outcome = match client.initialize().await {
-            Ok(outcome) => outcome,
-            Err(error) => {
-                client.close().await;
-                self.revoke_mcp_chat(&request.chat_id);
-                self.record_resume_auth_failure(&request.chat_id, &error);
-
-                return Err(error);
-            }
-        };
 
         let is_local_placeholder = record.external_chat_id.as_str().starts_with("local-");
         let monitoring_enabled = self.is_external_sync_monitoring_enabled();
@@ -1943,10 +1967,8 @@ impl AppRuntime {
                 {
                     Ok(started) => (started, true, None),
                     Err(error) if error.code() == DomainErrorCode::AuthRequired => {
-                        client.close().await;
-                        self.revoke_mcp_chat(&request.chat_id);
-                        self.record_resume_auth_failure(&request.chat_id, &error);
-
+                        self.abort_client_setup(&client, &request.chat_id, Some(&error))
+                            .await;
                         return Err(error);
                     }
                     Err(error) => {
@@ -1962,10 +1984,12 @@ impl AppRuntime {
                         {
                             Ok(fallback) => (fallback, false, None),
                             Err(start_error) => {
-                                client.close().await;
-                                self.revoke_mcp_chat(&request.chat_id);
-                                self.record_resume_auth_failure(&request.chat_id, &start_error);
-
+                                self.abort_client_setup(
+                                    &client,
+                                    &request.chat_id,
+                                    Some(&start_error),
+                                )
+                                .await;
                                 return Err(start_error);
                             }
                         }
@@ -1978,10 +2002,8 @@ impl AppRuntime {
                 {
                     Ok(started) => (started, false, None),
                     Err(error) => {
-                        client.close().await;
-                        self.revoke_mcp_chat(&request.chat_id);
-                        self.record_resume_auth_failure(&request.chat_id, &error);
-
+                        self.abort_client_setup(&client, &request.chat_id, Some(&error))
+                            .await;
                         return Err(error);
                     }
                 }
@@ -2020,10 +2042,8 @@ impl AppRuntime {
             let (started, fallback_handoff) = match resume_attempt {
                 Ok(started) => (started, None),
                 Err(error) if error.code() == DomainErrorCode::AuthRequired => {
-                    client.close().await;
-                    self.revoke_mcp_chat(&request.chat_id);
-                    self.record_resume_auth_failure(&request.chat_id, &error);
-
+                    self.abort_client_setup(&client, &request.chat_id, Some(&error))
+                        .await;
                     return Err(error);
                 }
                 Err(error) => {
@@ -2039,10 +2059,8 @@ impl AppRuntime {
                     {
                         Ok(fallback) => fallback,
                         Err(start_error) => {
-                            client.close().await;
-                            self.revoke_mcp_chat(&request.chat_id);
-                            self.record_resume_auth_failure(&request.chat_id, &start_error);
-
+                            self.abort_client_setup(&client, &request.chat_id, Some(&start_error))
+                                .await;
                             return Err(start_error);
                         }
                     };
@@ -2173,29 +2191,23 @@ impl AppRuntime {
             ..ViewSlots::default()
         };
 
-        let active = ActiveChat::open(ActiveChatInit {
-            record: updated_record,
-            initial_items: persisted_items,
+        let active = self.open_and_register_active_chat(
+            request.chat_id,
+            updated_record,
+            persisted_items,
             initial_slots,
-            capabilities: init_outcome.capabilities,
-            client: Some(client),
-            events_rx: Some(events_rx),
-            publisher_config: self.publisher_config(),
-            db: Arc::clone(&self.db),
-            blobs: Arc::clone(&self.blobs),
-            thought_level_memory: Some(Arc::clone(&self.thought_level_memory)),
-            mcp_approvals: Some(Arc::clone(&self.mcp_approvals)),
-            auto_allow_mcp_in_auto_mode: provider_auto_allow_mcp_in_auto_mode(&request.provider),
-        });
+            init_outcome.capabilities,
+            client,
+            events_rx,
+            &request.provider,
+            monitoring_enabled,
+        );
 
-        active.set_external_sync_monitoring_enabled(monitoring_enabled);
         active.set_allow_local_external_watermark_sync(allow_watermark_sync);
 
         if external_was_up_to_date {
             active.record_local_external_write_and_followup(true);
         }
-
-        self.register_active_chat(request.chat_id, Arc::clone(&active));
 
         Ok(active)
     }
@@ -2279,55 +2291,17 @@ impl AppRuntime {
         };
 
         let new_chat_id = ChatId::from(Uuid::new_v4().to_string());
-        let (env_overrides, unset_env) = self.resolve_provider_env(&request.provider)?;
-
-        let additional_dirs = self
-            .resolve_workspace_additional_dirs(&source_record.workspace_id, &source_record.cwd)?;
-
-        let merged_mcp = self
-            .prepare_chat_mcp_servers(
-                &request.provider,
+        let (client, events_rx, init_outcome, additional_dirs, merged_mcp) = self
+            .spawn_and_init_chat_client(
                 &new_chat_id,
+                &source_record.workspace_id,
                 &source_record.cwd,
-                &additional_dirs,
+                &request.provider,
                 request.allow_html_file_read,
                 request.mcp_servers,
+                false,
             )
             .await?;
-
-        let debug_log_path = self.resolve_debug_log_path(&request.provider);
-
-        let (client, events_rx) = match self
-            .client_factory
-            .spawn_client(ClientSpawnRequest {
-                provider: request.provider.clone(),
-                cwd: PathBuf::from(&source_record.cwd),
-                additional_dirs: additional_dirs.clone(),
-                env_overrides,
-                unset_env,
-                mcp_servers: merged_mcp.clone(),
-                mcp_bridge_binary: self.mcp_bridge_binary.clone(),
-                debug_log_path,
-            })
-            .await
-        {
-            Ok(pair) => pair,
-            Err(error) => {
-                self.revoke_mcp_chat(&new_chat_id);
-
-                return Err(error);
-            }
-        };
-
-        let init_outcome = match client.initialize().await {
-            Ok(outcome) => outcome,
-            Err(error) => {
-                client.close().await;
-                self.revoke_mcp_chat(&new_chat_id);
-
-                return Err(error);
-            }
-        };
 
         let max_seq_i64 = match request.max_seq_inclusive {
             Some(seq) => seq as i64,
@@ -2350,7 +2324,7 @@ impl AppRuntime {
             && source_record.provider_kind == request.provider.kind()
             && init_outcome.capabilities.supports_fork;
 
-        let (session_start, used_native_fork) = if can_try_native_fork {
+        let (session_start, used_native_fork) = match if can_try_native_fork {
             match client
                 .fork_chat(
                     source_record.external_chat_id.clone(),
@@ -2360,40 +2334,29 @@ impl AppRuntime {
                 )
                 .await
             {
-                Ok(started) => (started, true),
+                Ok(started) => Ok((started, true)),
                 Err(error) => {
                     warn!(
                         source_chat_id = request.source_chat_id.as_str(),
                         error = %error,
                         "native fork failed; falling back to fresh session with handoff digest"
                     );
-
-                    match client
+                    client
                         .start_chat(source_record.cwd.clone(), additional_dirs, merged_mcp)
                         .await
-                    {
-                        Ok(fallback) => (fallback, false),
-                        Err(start_error) => {
-                            client.close().await;
-                            self.revoke_mcp_chat(&new_chat_id);
-
-                            return Err(start_error);
-                        }
-                    }
+                        .map(|fallback| (fallback, false))
                 }
             }
         } else {
-            match client
+            client
                 .start_chat(source_record.cwd.clone(), additional_dirs, merged_mcp)
                 .await
-            {
-                Ok(started) => (started, false),
-                Err(error) => {
-                    client.close().await;
-                    self.revoke_mcp_chat(&new_chat_id);
-
-                    return Err(error);
-                }
+                .map(|started| (started, false))
+        } {
+            Ok(pair) => pair,
+            Err(error) => {
+                self.abort_client_setup(&client, &new_chat_id, None).await;
+                return Err(error);
             }
         };
 
@@ -2465,9 +2428,7 @@ impl AppRuntime {
         let copied_items = match fork_result {
             Ok(page) => page.items,
             Err(error) => {
-                client.close().await;
-                self.revoke_mcp_chat(&new_chat_id);
-
+                self.abort_client_setup(&client, &new_chat_id, None).await;
                 return Err(RuntimeError::Storage(error));
             }
         };
@@ -2505,26 +2466,17 @@ impl AppRuntime {
             ..ViewSlots::default()
         };
 
-        let active = ActiveChat::open(ActiveChatInit {
-            record: fork_record,
-            initial_items: copied_items,
+        Ok(self.open_and_register_active_chat(
+            new_chat_id,
+            fork_record,
+            copied_items,
             initial_slots,
-            capabilities: init_outcome.capabilities,
-            client: Some(client),
-            events_rx: Some(events_rx),
-            publisher_config: self.publisher_config(),
-            db: Arc::clone(&self.db),
-            blobs: Arc::clone(&self.blobs),
-            thought_level_memory: Some(Arc::clone(&self.thought_level_memory)),
-            mcp_approvals: Some(Arc::clone(&self.mcp_approvals)),
-            auto_allow_mcp_in_auto_mode: provider_auto_allow_mcp_in_auto_mode(&request.provider),
-        });
-
-        active.set_external_sync_monitoring_enabled(self.is_external_sync_monitoring_enabled());
-
-        self.register_active_chat(new_chat_id, Arc::clone(&active));
-
-        Ok(active)
+            init_outcome.capabilities,
+            client,
+            events_rx,
+            &request.provider,
+            self.is_external_sync_monitoring_enabled(),
+        ))
     }
 
     pub fn attach_chat(

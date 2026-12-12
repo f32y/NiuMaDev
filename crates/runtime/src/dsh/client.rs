@@ -257,6 +257,39 @@ impl DshClient {
             .register_session(session_id.to_string(), self.subscriber_id);
     }
 
+    async fn finish_attach_session(
+        &self,
+        session_id: String,
+        discover_subagents: bool,
+    ) -> Result<ChatSessionStart, RuntimeError> {
+        self.bind_session_route(&session_id);
+
+        if let Err(error) = self.attach_follow_stream(&session_id).await {
+            self.server
+                .unregister_session(&session_id, self.subscriber_id);
+            self.state.lock().active_session_id = None;
+            return Err(error);
+        }
+
+        let commands = self.fetch_commands_and_skills(&session_id).await;
+        let config_options = build_dsh_config_options(&self.state.lock().config);
+
+        if discover_subagents {
+            schedule_subagent_discovery(
+                &self.server,
+                self.subscriber_id,
+                &self.state,
+                &self.events_tx,
+            );
+        }
+
+        Ok(ChatSessionStart {
+            external_chat_id: ExternalChatId::from(session_id),
+            config_options,
+            commands,
+        })
+    }
+
     async fn attach_follow_stream(&self, session_id: &str) -> Result<(), RuntimeError> {
         if let Some(old) = self.follow_stream.lock().take() {
             old.cancel();
@@ -668,33 +701,8 @@ impl AgentClient for DshClient {
                 .await
                 .map_err(|err| err.to_runtime_error())?;
 
-            let session_id = created
-                .get("sessionId")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|v| !v.is_empty())
-                .ok_or_else(|| RuntimeError::internal("DSH session/create missing sessionId"))?
-                .to_string();
-
-            self.bind_session_route(&session_id);
-
-            if let Err(error) = self.attach_follow_stream(&session_id).await {
-                self.server
-                    .unregister_session(&session_id, self.subscriber_id);
-
-                self.state.lock().active_session_id = None;
-
-                return Err(error);
-            }
-
-            let commands = self.fetch_commands_and_skills(&session_id).await;
-            let config_options = build_dsh_config_options(&self.state.lock().config);
-
-            Ok(ChatSessionStart {
-                external_chat_id: ExternalChatId::from(session_id),
-                config_options,
-                commands,
-            })
+            let session_id = extract_dsh_session_id(&created, "session/create")?;
+            self.finish_attach_session(session_id, false).await
         })
     }
 
@@ -717,35 +725,8 @@ impl AgentClient for DshClient {
     ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
         Box::pin(async move {
             self.require_initialized()?;
-
-            let session_id = external_chat_id.as_str().to_string();
-
-            self.bind_session_route(&session_id);
-
-            if let Err(error) = self.attach_follow_stream(&session_id).await {
-                self.server
-                    .unregister_session(&session_id, self.subscriber_id);
-
-                self.state.lock().active_session_id = None;
-
-                return Err(error);
-            }
-
-            let commands = self.fetch_commands_and_skills(&session_id).await;
-            let config_options = build_dsh_config_options(&self.state.lock().config);
-
-            schedule_subagent_discovery(
-                &self.server,
-                self.subscriber_id,
-                &self.state,
-                &self.events_tx,
-            );
-
-            Ok(ChatSessionStart {
-                external_chat_id: ExternalChatId::from(session_id),
-                config_options,
-                commands,
-            })
+            self.finish_attach_session(external_chat_id.as_str().to_string(), true)
+                .await
         })
     }
 
@@ -772,33 +753,8 @@ impl AgentClient for DshClient {
                 .await
                 .map_err(|err| err.to_runtime_error())?;
 
-            let session_id = forked
-                .get("sessionId")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|v| !v.is_empty())
-                .ok_or_else(|| RuntimeError::internal("DSH session/fork missing sessionId"))?
-                .to_string();
-
-            self.bind_session_route(&session_id);
-
-            if let Err(error) = self.attach_follow_stream(&session_id).await {
-                self.server
-                    .unregister_session(&session_id, self.subscriber_id);
-
-                self.state.lock().active_session_id = None;
-
-                return Err(error);
-            }
-
-            let commands = self.fetch_commands_and_skills(&session_id).await;
-            let config_options = build_dsh_config_options(&self.state.lock().config);
-
-            Ok(ChatSessionStart {
-                external_chat_id: ExternalChatId::from(session_id),
-                config_options,
-                commands,
-            })
+            let session_id = extract_dsh_session_id(&forked, "session/fork")?;
+            self.finish_attach_session(session_id, false).await
         })
     }
 
@@ -1835,6 +1791,16 @@ fn handle_live_follow_frame(
     }
 }
 
+fn extract_dsh_session_id(response: &Value, method: &str) -> Result<String, RuntimeError> {
+    response
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| RuntimeError::internal(format!("DSH {method} missing sessionId")))
+}
+
 fn parse_dsh_stream_frame(
     frame: &Map<String, Value>,
     on_committed_seq: impl FnOnce(i64),
@@ -2087,21 +2053,15 @@ fn handle_session_event(
                 let task = BackgroundTask {
                     task_id: BackgroundTaskId::from(job_id),
                     group_id: "default".to_string(),
-                    turn: 0,
                     task_kind: BackgroundTaskKind::Command,
                     label: obj
                         .get("label")
                         .and_then(Value::as_str)
                         .unwrap_or("Background job")
                         .to_string(),
-                    command: None,
-                    cwd: None,
                     status,
                     started_at_ms: obj.get("startedAt").and_then(Value::as_u64).unwrap_or(0),
                     settled_at_ms: obj.get("finishedAt").and_then(Value::as_u64),
-                    duration_ms: None,
-                    exit_code: None,
-                    progress: None,
                     summary: obj
                         .get("detail")
                         .and_then(Value::as_str)
@@ -2112,14 +2072,9 @@ fn handle_session_event(
                         .and_then(Value::as_str)
                         .filter(|_| status == BackgroundTaskStatus::Failed)
                         .map(str::to_string),
-                    output_preview: None,
-                    output_file: None,
-                    resource_links: None,
-                    parent_tool_call_id: None,
-                    parent_subagent_id: None,
                     can_stop: Some(is_active),
                     has_output: Some(true),
-                    is_daemon: None,
+                    ..BackgroundTask::default()
                 };
 
                 let _ = events_tx.send(ClientEvent::BackgroundTaskUpserted(task));
