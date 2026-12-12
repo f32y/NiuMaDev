@@ -23,8 +23,9 @@ use rustc_hash::FxHashMap;
 
 use crate::grouper::{PreparedRow, WorkStep};
 use crate::markdown::{
-    INITIAL_VISIBLE_CODE_LINES, ListItemBlock, MarkdownBlock, blockquote_child_block_idx,
-    footnote_child_block_idx, list_item_child_block_idx,
+    INITIAL_VISIBLE_CODE_LINES, INITIAL_VISIBLE_TABLE_ROWS, ListItemBlock, MarkdownBlock,
+    blockquote_child_block_idx, build_streaming_code_tail_preview, footnote_child_block_idx,
+    list_item_child_block_idx,
 };
 use crate::stream_fade::{
     StreamFadeConfig, StreamFadeElementState, StreamFadeSpec, apply_stream_fade_to_highlights,
@@ -1251,6 +1252,9 @@ fn collect_markdown_block_pieces(
 
                         SharedString::from(truncated)
                     })
+                } else if !*is_closed && *line_count > INITIAL_VISIBLE_CODE_LINES {
+                    build_streaming_code_tail_preview(code, *line_count)
+                        .unwrap_or_else(|| code.clone())
                 } else {
                     code.clone()
                 };
@@ -1284,6 +1288,14 @@ fn collect_markdown_block_pieces(
             }
         }
         MarkdownBlock::Table { headers, rows, .. } => {
+            let table_key = SharedString::from(format!("{row_key}-table-{block_idx}"));
+            let is_expanded = expanded_code_blocks.contains(&table_key);
+            let visible_rows = if !is_expanded && rows.len() > INITIAL_VISIBLE_TABLE_ROWS {
+                &rows[..INITIAL_VISIBLE_TABLE_ROWS]
+            } else {
+                rows.as_slice()
+            };
+
             for (col_idx, header) in headers.iter().enumerate() {
                 out.push(RowTextPiece {
                     text: header.text.clone(),
@@ -1291,7 +1303,7 @@ fn collect_markdown_block_pieces(
                 });
             }
 
-            for row in rows {
+            for row in visible_rows {
                 for (col_idx, cell) in row.iter().enumerate() {
                     out.push(RowTextPiece {
                         text: cell.text.clone(),

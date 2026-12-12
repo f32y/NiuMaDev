@@ -3,6 +3,7 @@
 //! full workspace & conversation context menus, inline renaming, and Settings footer.
 
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
 
@@ -212,6 +213,9 @@ pub(crate) struct SidebarView {
     overlays: Entity<ShellOverlayState>,
     last_slice: SidebarSlice,
     last_data_revision: u64,
+    resolved_workspace_tabs: HashMap<WorkspaceId, Vec<WorkspaceTabRef>>,
+    chat_index_by_id: HashMap<ChatId, usize>,
+    terminal_index_by_id: HashMap<TerminalId, usize>,
     scroll_handle: ScrollHandle,
     disclosures: AnimatedDisclosureSet,
     editing_target: Option<SidebarInlineEdit>,
@@ -282,6 +286,7 @@ impl SidebarView {
                 }
 
                 this.last_slice = next;
+                this.rebuild_workspace_indices();
 
                 this.sync_relative_time_timer(cx);
 
@@ -325,6 +330,9 @@ impl SidebarView {
             overlays,
             last_slice,
             last_data_revision,
+            resolved_workspace_tabs: HashMap::new(),
+            chat_index_by_id: HashMap::new(),
+            terminal_index_by_id: HashMap::new(),
             scroll_handle: ScrollHandle::new(),
             disclosures,
             editing_target: None,
@@ -344,9 +352,39 @@ impl SidebarView {
             ],
         };
 
+        view.rebuild_workspace_indices();
         view.sync_relative_time_timer(cx);
 
         view
+    }
+
+    fn rebuild_workspace_indices(&mut self) {
+        self.chat_index_by_id.clear();
+        self.chat_index_by_id.reserve(self.last_slice.chats.len());
+        for (idx, chat) in self.last_slice.chats.iter().enumerate() {
+            self.chat_index_by_id.insert(chat.chat_id.clone(), idx);
+        }
+
+        self.terminal_index_by_id.clear();
+        self.terminal_index_by_id
+            .reserve(self.last_slice.terminals.len());
+        for (idx, term) in self.last_slice.terminals.iter().enumerate() {
+            self.terminal_index_by_id.insert(term.id.clone(), idx);
+        }
+
+        self.resolved_workspace_tabs.clear();
+        self.resolved_workspace_tabs
+            .reserve(self.last_slice.workspaces.len());
+        for workspace in &self.last_slice.workspaces {
+            let tabs = resolve_workspace_tabs(
+                &workspace.id,
+                &self.last_slice.workspace_tab_order,
+                &self.last_slice.chats,
+                &self.last_slice.terminals,
+            );
+            self.resolved_workspace_tabs
+                .insert(workspace.id.clone(), tabs);
+        }
     }
 
     fn sync_workspace_disclosures(&mut self, next: &SidebarSlice, cx: &mut Context<Self>) {
@@ -1638,11 +1676,8 @@ impl SidebarView {
             for (tab_index, tab) in tabs.iter().enumerate() {
                 match tab {
                     WorkspaceTabRef::Chat(chat_id) => {
-                        if let Some(chat) = self
-                            .last_slice
-                            .chats
-                            .iter()
-                            .find(|chat| &chat.chat_id == chat_id)
+                        if let Some(&chat_idx) = self.chat_index_by_id.get(chat_id)
+                            && let Some(chat) = self.last_slice.chats.get(chat_idx)
                         {
                             body = body.child(
                                 self.render_chat_row(chat, tab_index, current_ms, palette, cx),
@@ -1650,11 +1685,8 @@ impl SidebarView {
                         }
                     }
                     WorkspaceTabRef::Terminal(term_id) => {
-                        if let Some(term) = self
-                            .last_slice
-                            .terminals
-                            .iter()
-                            .find(|term| &term.id == term_id)
+                        if let Some(&term_idx) = self.terminal_index_by_id.get(term_id)
+                            && let Some(term) = self.last_slice.terminals.get(term_idx)
                         {
                             body = body.child(
                                 self.render_terminal_row(term, tab_index, current_ms, palette, cx),
@@ -2809,15 +2841,14 @@ impl Render for SidebarView {
                         .iter()
                         .any(|id| id == &workspace.id);
 
-                    let ws_tabs = resolve_workspace_tabs(
-                        &workspace.id,
-                        &self.last_slice.workspace_tab_order,
-                        &self.last_slice.chats,
-                        &self.last_slice.terminals,
-                    );
+                    let ws_tabs = self
+                        .resolved_workspace_tabs
+                        .get(&workspace.id)
+                        .map(Vec::as_slice)
+                        .unwrap_or(&[]);
 
                     section_body = section_body.child(self.render_workspace_group(
-                        workspace, ws_index, &ws_tabs, collapsed, current_ms, &palette, cx,
+                        workspace, ws_index, ws_tabs, collapsed, current_ms, &palette, cx,
                     ));
                 }
             }

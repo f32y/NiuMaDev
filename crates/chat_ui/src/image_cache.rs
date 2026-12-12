@@ -265,8 +265,8 @@ impl ImageCacheState {
         }
     }
 
-    fn peek_status(&self, key: &ImageCacheKey) -> ImagePeek {
-        if let Some(entry) = self.cache.peek(key) {
+    fn peek_status(&mut self, key: &ImageCacheKey) -> ImagePeek {
+        if let Some(entry) = self.cache.get_lru(key) {
             ImagePeek::Hit(entry)
         } else if self.in_flight.contains(key) {
             ImagePeek::InFlight

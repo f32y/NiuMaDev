@@ -334,6 +334,8 @@ pub(crate) struct ComposerView {
     cache_expiry_task: Option<Task<()>>,
     window_visible: bool,
     last_reported_height: Pixels,
+    last_input_has_text: bool,
+    last_input_is_client_command: bool,
     render_count: Cell<usize>,
     _subscriptions: Vec<Subscription>,
 }
@@ -404,11 +406,23 @@ impl ComposerView {
                     TextInputEvent::Submit(text) => {
                         this.handle_submit_text_with_steer(text.as_ref(), Some(window), None, cx);
                     }
-                    TextInputEvent::Changed(_) => {
+                    TextInputEvent::Changed(text) => {
                         this.refresh_completion_trigger(cx);
                         this.report_height_if_changed(cx);
 
-                        cx.notify();
+                        let has_text = !text.trim().is_empty();
+                        let is_client_command =
+                            parse_client_command(text.as_ref(), this.client_command_capabilities())
+                                .is_some();
+
+                        if has_text != this.last_input_has_text
+                            || is_client_command != this.last_input_is_client_command
+                        {
+                            this.last_input_has_text = has_text;
+                            this.last_input_is_client_command = is_client_command;
+
+                            cx.notify();
+                        }
                     }
                     TextInputEvent::Escape => {
                         if this.completion.is_some() {
@@ -580,6 +594,8 @@ impl ComposerView {
             cache_expiry_task: None,
             window_visible: window.is_visible(),
             last_reported_height: initial_height,
+            last_input_has_text: false,
+            last_input_is_client_command: false,
             render_count: Cell::new(0),
             _subscriptions: vec![
                 input_sub,
@@ -5050,6 +5066,7 @@ impl Render for ComposerView {
         let theme = cx.theme();
         let is_focused = self.input.focus_handle(cx).is_focused(window);
         let has_text = !self.input.read(cx).text().trim().is_empty();
+        self.last_input_has_text = has_text;
         let has_content = has_text || !self.attachments.is_empty() || !self.references.is_empty();
         let running = self.is_running();
 
@@ -5207,6 +5224,7 @@ impl Render for ComposerView {
                 self.client_command_capabilities(),
             )
             .is_some();
+            self.last_input_is_client_command = is_client_command;
 
             let (tip, action_icon) = if is_editing_queued {
                 (tr!(cx, "composer.editing_queued_save"), IconName::Check)

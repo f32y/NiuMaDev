@@ -9,11 +9,13 @@ use gpui::SharedString;
 
 use crate::cache_util::ContentDigest;
 
+pub(crate) use parser::build_streaming_code_tail_preview;
 pub use parser::{find_stable_markdown_split, parse_markdown_blocks};
 pub(crate) use render::render_markdown_block_iter;
 pub use render::{MarkdownPendingRequests, MarkdownRenderContext, render_markdown_blocks};
 
 pub const INITIAL_VISIBLE_CODE_LINES: usize = 160;
+pub const INITIAL_VISIBLE_TABLE_ROWS: usize = 40;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InlineSpanKind {
@@ -413,5 +415,33 @@ mod tests {
             &items[1].blocks[0],
             MarkdownBlock::Paragraph(s) if s.text.as_ref() == "Second note."
         ));
+    }
+
+    #[test]
+    fn streaming_code_tail_preview_keeps_last_initial_visible_lines() {
+        let short: String = (1..=INITIAL_VISIBLE_CODE_LINES)
+            .map(|i| format!("line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(build_streaming_code_tail_preview(&short, INITIAL_VISIBLE_CODE_LINES).is_none());
+
+        let total = INITIAL_VISIBLE_CODE_LINES + 25;
+        let long: String = (1..=total)
+            .map(|i| format!("line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let tail = build_streaming_code_tail_preview(&long, total).expect("tail slice");
+        let tail_lines: Vec<&str> = tail.lines().collect();
+        assert_eq!(tail_lines.len(), INITIAL_VISIBLE_CODE_LINES);
+        assert_eq!(tail_lines.first().copied(), Some("line 26"));
+        assert_eq!(tail_lines.last().copied(), Some("line 185"));
+
+        let long_trailing_nl = format!("{long}\n");
+        let tail_nl = build_streaming_code_tail_preview(&long_trailing_nl, total)
+            .expect("tail slice with trailing newline");
+        let tail_nl_lines: Vec<&str> = tail_nl.lines().collect();
+        assert_eq!(tail_nl_lines.len(), INITIAL_VISIBLE_CODE_LINES);
+        assert_eq!(tail_nl_lines.first().copied(), Some("line 26"));
+        assert_eq!(tail_nl_lines.last().copied(), Some("line 185"));
     }
 }

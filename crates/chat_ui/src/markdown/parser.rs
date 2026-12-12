@@ -591,6 +591,37 @@ pub(super) fn build_collapsed_code_preview(code: &str, line_count: usize) -> Opt
     Some(SharedString::from(truncated))
 }
 
+/// Slices the trailing `INITIAL_VISIBLE_CODE_LINES` lines from an unclosed streaming code block
+/// via a reverse byte scan, avoiding per-frame layout of thousands of streaming code lines.
+pub(crate) fn build_streaming_code_tail_preview(
+    code: &str,
+    line_count: usize,
+) -> Option<SharedString> {
+    if line_count <= INITIAL_VISIBLE_CODE_LINES {
+        return None;
+    }
+
+    let trimmed = code.strip_suffix('\n').unwrap_or(code);
+    let mut newlines_seen = 0usize;
+    let mut start_idx = 0usize;
+
+    for (idx, &byte) in trimmed.as_bytes().iter().enumerate().rev() {
+        if byte == b'\n' {
+            newlines_seen += 1;
+            if newlines_seen == INITIAL_VISIBLE_CODE_LINES {
+                start_idx = idx + 1;
+                break;
+            }
+        }
+    }
+
+    if start_idx == 0 {
+        return None;
+    }
+
+    Some(SharedString::from(code[start_idx..].to_string()))
+}
+
 #[derive(Default)]
 struct InlineBuilder {
     text: String,

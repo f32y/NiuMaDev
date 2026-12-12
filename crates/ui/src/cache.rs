@@ -162,7 +162,7 @@ pub trait GpuCacheEntry {
     fn into_render_image(self) -> Option<Arc<RenderImage>>;
 }
 
-/// Entry- and byte-bounded FIFO cache that queues evicted `Arc<RenderImage>` handles for
+/// Entry- and byte-bounded LRU cache that queues evicted `Arc<RenderImage>` handles for
 /// foreground `cx.drop_image(...)` cleanup.
 pub struct BoundedGpuCache<K, V> {
     entries: FxHashMap<K, V>,
@@ -211,6 +211,20 @@ where
 
     pub fn peek(&self, key: &K) -> Option<V> {
         self.entries.get(key).cloned()
+    }
+
+    /// Looks up `key` and promotes it to the most-recently-used position in the eviction queue.
+    pub fn get_lru(&mut self, key: &K) -> Option<V> {
+        let value = self.entries.get(key)?.clone();
+
+        if self.order.back() != Some(key)
+            && let Some(pos) = self.order.iter().position(|existing| existing == key)
+        {
+            self.order.remove(pos);
+            self.order.push_back(*key);
+        }
+
+        Some(value)
     }
 
     pub fn queue_gpu_drop(&mut self, image: Arc<RenderImage>) {
@@ -288,5 +302,32 @@ mod tests {
         assert_eq!(*cache.get_or_insert_with(4, || "d"), "d");
         assert_eq!(cache.get_promoted(2), None);
         assert_eq!(cache.get_promoted(1), Some(&"a"));
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    struct TestGpuEntry(usize);
+
+    impl GpuCacheEntry for TestGpuEntry {
+        fn estimated_gpu_bytes(&self) -> usize {
+            self.0
+        }
+
+        fn into_render_image(self) -> Option<Arc<RenderImage>> {
+            None
+        }
+    }
+
+    #[test]
+    fn bounded_gpu_cache_get_lru_protects_hot_entries_from_eviction() {
+        let mut cache = BoundedGpuCache::new(2, 1024);
+        cache.insert(1u64, TestGpuEntry(10));
+        cache.insert(2u64, TestGpuEntry(10));
+        // Touch key 1 so key 2 becomes the least-recently-used entry.
+        assert_eq!(cache.get_lru(&1), Some(TestGpuEntry(10)));
+        // Inserting key 3 should evict key 2, keeping hot key 1.
+        cache.insert(3u64, TestGpuEntry(10));
+        assert_eq!(cache.peek(&2), None);
+        assert_eq!(cache.peek(&1), Some(TestGpuEntry(10)));
+        assert_eq!(cache.peek(&3), Some(TestGpuEntry(10)));
     }
 }

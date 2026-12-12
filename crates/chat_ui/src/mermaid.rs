@@ -443,8 +443,8 @@ impl MermaidCacheState {
         }
     }
 
-    fn peek_status(&self, key: &MermaidCacheKey) -> MermaidPeek {
-        if let Some(entry) = self.cache.peek(key) {
+    fn peek_status(&mut self, key: &MermaidCacheKey) -> MermaidPeek {
+        if let Some(entry) = self.cache.get_lru(key) {
             MermaidPeek::Hit(entry)
         } else if self.in_flight.contains_key(key) {
             MermaidPeek::InFlight

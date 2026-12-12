@@ -27,11 +27,11 @@ use crate::mermaid::{
 use crate::selection::SelectionRenderContext;
 use crate::stream_fade::{StreamFadeParams, StreamFadeSpec};
 
-use super::parser::build_collapsed_code_preview;
+use super::parser::{build_collapsed_code_preview, build_streaming_code_tail_preview};
 use super::{
-    FootnoteItem, INITIAL_VISIBLE_CODE_LINES, InlineSpanKind, MarkdownBlock, StyledSpans,
-    TableAlignment, blockquote_child_block_idx, footnote_child_block_idx,
-    list_item_child_block_idx,
+    FootnoteItem, INITIAL_VISIBLE_CODE_LINES, INITIAL_VISIBLE_TABLE_ROWS, InlineSpanKind,
+    MarkdownBlock, StyledSpans, TableAlignment, blockquote_child_block_idx,
+    footnote_child_block_idx, list_item_child_block_idx,
 };
 
 pub type CodeBlockActionHandler = Rc<dyn Fn(SharedString, &mut Window, &mut App)>;
@@ -296,6 +296,7 @@ fn render_markdown_block(
             fade,
             ctx,
             theme,
+            cx,
         ),
         MarkdownBlock::Image { alt, src, href } => render_markdown_image(
             alt,
@@ -1312,6 +1313,11 @@ fn render_code_body_section(
     } else {
         0
     };
+    let streaming_hidden_lines = if !is_closed && line_count > INITIAL_VISIBLE_CODE_LINES {
+        line_count - INITIAL_VISIBLE_CODE_LINES
+    } else {
+        0
+    };
 
     let (visible_code, visible_digest): (SharedString, Option<ContentDigest>) = if hidden_lines > 0
     {
@@ -1322,6 +1328,10 @@ fn render_code_body_section(
                 build_collapsed_code_preview(code, line_count).unwrap_or_else(|| code.clone());
             (preview, None)
         }
+    } else if streaming_hidden_lines > 0 {
+        let tail =
+            build_streaming_code_tail_preview(code, line_count).unwrap_or_else(|| code.clone());
+        (tail, None)
     } else {
         (code.clone(), is_closed.then_some(content_digest))
     };
@@ -1335,7 +1345,9 @@ fn render_code_body_section(
         pending_highlights,
     );
 
-    let code_fade = (hidden_lines == 0).then_some(fade).flatten();
+    let code_fade = (hidden_lines == 0 && streaming_hidden_lines == 0)
+        .then_some(fade)
+        .flatten();
 
     let code_body_el: AnyElement = if let Some(sel_ctx) = ctx.selection {
         sel_ctx
@@ -1357,7 +1369,7 @@ fn render_code_body_section(
         StyledText::new(visible_code).into_any_element()
     };
 
-    let body = div()
+    let scroll_body = div()
         .id(SharedString::from(format!(
             "{block_key}-{scroll_id_suffix}"
         )))
@@ -1375,8 +1387,34 @@ fn render_code_body_section(
                 .line_height(px(code_font_size * 1.55))
                 .text_color(theme.fg_primary)
                 .child(code_body_el),
-        )
-        .into_any_element();
+        );
+
+    let body = if streaming_hidden_lines > 0 {
+        div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .child(
+                div()
+                    .w_full()
+                    .px(px(12.0))
+                    .py(px(5.0))
+                    .border_b_1()
+                    .border_color(theme.border_subtle)
+                    .bg(theme.bg_code)
+                    .text_size(px(11.0))
+                    .text_color(theme.fg_muted)
+                    .child(tr!(
+                        cx,
+                        "background_task.earlier_lines_omitted",
+                        count = streaming_hidden_lines
+                    )),
+            )
+            .child(scroll_body)
+            .into_any_element()
+    } else {
+        scroll_body.into_any_element()
+    };
 
     let footer = if hidden_lines > 0
         || (is_closed && is_expanded && line_count > INITIAL_VISIBLE_CODE_LINES)
@@ -1430,13 +1468,26 @@ fn render_table(
     fade: Option<StreamFadeParams>,
     ctx: &MarkdownRenderContext<'_>,
     theme: &Theme,
+    cx: &App,
 ) -> AnyElement {
     let total_min_w: f32 = col_min_widths_bits
         .iter()
         .map(|&bits| f32::from_bits(bits))
         .sum();
     let table_id = SharedString::from(format!("{}-table-scroll-{block_idx}", ctx.row_key));
-    let debug_id = SharedString::from(format!("{}-table-{block_idx}", ctx.row_key));
+    let table_key = SharedString::from(format!("{}-table-{block_idx}", ctx.row_key));
+    let debug_id = table_key.clone();
+    let is_expanded = ctx.expanded_code_blocks.contains(&table_key);
+    let hidden_rows = if !is_expanded && rows.len() > INITIAL_VISIBLE_TABLE_ROWS {
+        rows.len() - INITIAL_VISIBLE_TABLE_ROWS
+    } else {
+        0
+    };
+    let visible_rows = if hidden_rows > 0 {
+        &rows[..INITIAL_VISIBLE_TABLE_ROWS]
+    } else {
+        rows
+    };
 
     let mut inner = div().flex().flex_col().w_full().min_w(px(total_min_w));
 
@@ -1482,7 +1533,7 @@ fn render_table(
         inner = inner.child(header_row);
     }
 
-    for (row_idx, row) in rows.iter().enumerate() {
+    for (row_idx, row) in visible_rows.iter().enumerate() {
         let mut row_el = div().flex().w_full();
 
         if row_idx > 0 {
@@ -1525,18 +1576,61 @@ fn render_table(
         inner = inner.child(row_el);
     }
 
-    div()
+    let scroll_el = div()
         .id(table_id)
+        .w_full()
+        .overflow_x_scroll()
+        .restrict_scroll_to_axis()
+        .child(inner);
+
+    let mut card = div()
         .debug_selector(move || debug_id.to_string())
+        .flex()
+        .flex_col()
         .w_full()
         .rounded(px(10.0))
         .border_1()
         .border_color(theme.border_subtle)
         .bg(theme.bg_panel)
-        .overflow_x_scroll()
-        .restrict_scroll_to_axis()
-        .child(inner)
-        .into_any_element()
+        .overflow_hidden()
+        .child(scroll_el);
+
+    if hidden_rows > 0 || (is_expanded && rows.len() > INITIAL_VISIBLE_TABLE_ROWS) {
+        let toggle_label = if hidden_rows > 0 {
+            tr!(cx, "chat.show_more_lines", count = hidden_rows)
+        } else {
+            tr!(cx, "chat.collapse_output")
+        };
+
+        let toggle_key = table_key.clone();
+        let footer_hover_bg = theme.bg_control;
+
+        let mut footer_el = div()
+            .id(SharedString::from(format!("{table_key}-expand")))
+            .flex()
+            .items_center()
+            .justify_center()
+            .h(px(30.0))
+            .rounded_b(px(9.0))
+            .border_t_1()
+            .border_color(theme.border_subtle)
+            .text_size(px(12.0))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(theme.fg_secondary)
+            .cursor_pointer()
+            .hover(move |s| s.bg(footer_hover_bg))
+            .child(toggle_label);
+
+        if let Some(on_toggle) = ctx.on_toggle_code_expand.as_ref().map(Rc::clone) {
+            footer_el = footer_el.on_click(move |_event: &ClickEvent, window, cx| {
+                on_toggle(toggle_key.clone(), window, cx);
+            });
+        }
+
+        card = card.child(footer_el);
+    }
+
+    card.into_any_element()
 }
 
 fn render_footnotes(
