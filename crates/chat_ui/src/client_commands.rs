@@ -8,7 +8,7 @@ use nmd_protocol::chat::SlashCommand;
 
 /// Runtime capability flags controlling which client-side built-in slash commands are active.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct ClientCommandCapabilities {
+pub struct ClientCommandCapabilities {
     pub allow_reset: bool,
     pub allow_fork: bool,
     pub allow_resume: bool,
@@ -17,20 +17,20 @@ pub(crate) struct ClientCommandCapabilities {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ResetCommandKind {
+pub enum ResetCommandKind {
     New,
     Clear,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SideCommandKind {
+pub enum SideCommandKind {
     Btw,
     Side,
 }
 
 /// Parsed client-side built-in slash command ready for local execution.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum ClientSlashCommand {
+pub enum ClientSlashCommand {
     Reset(ResetCommandKind),
     Fork,
     Resume,
@@ -43,14 +43,14 @@ pub(crate) enum ClientSlashCommand {
 
 /// Resolved slash command entry distinguishing client built-ins from agent commands.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct MergedSlashCommand {
+pub struct MergedSlashCommand {
     pub command: SlashCommand,
     pub is_builtin: bool,
 }
 
 /// Localized descriptions for built-in slash commands.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct ClientCommandDescriptions {
+pub struct ClientCommandDescriptions {
     pub new: String,
     pub clear: String,
     pub fork: String,
@@ -76,7 +76,7 @@ impl ClientCommandDescriptions {
 
 /// Returns true when confirming this built-in command with Enter or click should run immediately
 /// instead of inserting a trailing space for arguments.
-pub(crate) fn is_immediate_builtin_command(name: &str) -> bool {
+pub fn is_immediate_builtin_command(name: &str) -> bool {
     let normalized = name.trim().trim_start_matches('/').to_ascii_lowercase();
 
     matches!(
@@ -86,7 +86,7 @@ pub(crate) fn is_immediate_builtin_command(name: &str) -> bool {
 }
 
 /// Parses a composer draft into a built-in client slash command when enabled by `caps`.
-pub(crate) fn parse_client_command(
+pub fn parse_client_command(
     raw: &str,
     caps: ClientCommandCapabilities,
 ) -> Option<ClientSlashCommand> {
@@ -127,7 +127,7 @@ pub(crate) fn parse_client_command(
 }
 
 /// Merges active client built-in commands ahead of agent commands, deduplicating by lowercase name.
-pub(crate) fn merge_slash_commands(
+pub fn merge_slash_commands(
     agent_commands: &[SlashCommand],
     caps: ClientCommandCapabilities,
     descriptions: &ClientCommandDescriptions,

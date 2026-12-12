@@ -2,18 +2,16 @@
 //! (collapsible `3lh -> 40vh`) and virtualized, line-numbered, auto-scrolling output logs.
 
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, EventEmitter, FocusHandle, Focusable, FollowMode,
-    FontWeight, HighlightStyle, InteractiveElement, IntoElement, KeyDownEvent, ListAlignment,
-    ListState, MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement,
-    Styled, StyledText, Subscription, Task, Window, div, list, px, relative,
-};
-use nmd_chat_ui::{
-    background_task_status_icon, background_task_status_label, format_background_task_elapsed,
-    highlight_code_blocking, is_background_task_active, resolve_syntax_theme,
+    AnyElement, App, AsyncApp, ClickEvent, Context, EventEmitter, FocusHandle, Focusable,
+    FollowMode, FontWeight, HighlightStyle, InteractiveElement, IntoElement, KeyDownEvent,
+    ListAlignment, ListState, MouseButton, ParentElement, Render, SharedString,
+    StatefulInteractiveElement, Styled, StyledText, Subscription, Task, Window, div, list, px,
+    relative,
 };
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::{
@@ -25,13 +23,26 @@ use nmd_ui::{
     UiTone, tooltip_text,
 };
 
-use crate::runtime_bridge::RuntimeBridge;
+use crate::{
+    background_task_status_icon, background_task_status_label, format_background_task_elapsed,
+    highlight_code_blocking, is_background_task_active, resolve_syntax_theme,
+};
 
 const COLLAPSED_COMMAND_HEIGHT_PX: f32 = 64.0;
 const LOG_POLL_INTERVAL_MS: u64 = 500;
 
+/// Host-supplied callback for asynchronously loading a background task's current output snapshot.
+pub type BackgroundTaskOutputLoader = Rc<
+    dyn Fn(
+        ChatId,
+        BackgroundTask,
+        &mut App,
+        Box<dyn FnOnce(BackgroundTaskOutputSnapshot, &mut AsyncApp) + 'static>,
+    ),
+>;
+
 #[derive(Clone, Debug)]
-pub(crate) enum BackgroundTaskSheetEvent {
+pub enum BackgroundTaskSheetEvent {
     Close,
     StopTask(BackgroundTaskId),
     CopyCommand(SharedString),
@@ -46,8 +57,8 @@ struct LogLine {
 
 type HighlightRuns = Arc<Vec<(Range<usize>, HighlightStyle)>>;
 
-pub(crate) struct BackgroundTaskSheet {
-    bridge: RuntimeBridge,
+pub struct BackgroundTaskSheet {
+    output_loader: BackgroundTaskOutputLoader,
     chat_id: ChatId,
     task: BackgroundTask,
     lines: Arc<Vec<LogLine>>,
@@ -72,8 +83,8 @@ impl Focusable for BackgroundTaskSheet {
 }
 
 impl BackgroundTaskSheet {
-    pub(crate) fn new(
-        bridge: RuntimeBridge,
+    pub fn new(
+        output_loader: BackgroundTaskOutputLoader,
         chat_id: ChatId,
         task: BackgroundTask,
         window_visible: bool,
@@ -118,7 +129,7 @@ impl BackgroundTaskSheet {
         let focus_handle = cx.focus_handle();
 
         let mut sheet = Self {
-            bridge,
+            output_loader,
             chat_id,
             task,
             lines: Arc::new(Vec::new()),
@@ -140,11 +151,11 @@ impl BackgroundTaskSheet {
         sheet
     }
 
-    pub(crate) fn task_id(&self) -> &BackgroundTaskId {
+    pub fn task_id(&self) -> &BackgroundTaskId {
         &self.task.task_id
     }
 
-    pub(crate) fn set_window_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+    pub fn set_window_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
         if self.window_visible == visible {
             return;
         }
@@ -154,7 +165,7 @@ impl BackgroundTaskSheet {
         self.sync_poll_task(cx);
     }
 
-    pub(crate) fn sync_task(&mut self, task: BackgroundTask, cx: &mut Context<Self>) {
+    pub fn sync_task(&mut self, task: BackgroundTask, cx: &mut Context<Self>) {
         let changed_command = self.task.command != task.command;
         let was_active = is_background_task_active(self.task.status);
         let now_active = is_background_task_active(task.status);
@@ -177,7 +188,7 @@ impl BackgroundTaskSheet {
         cx.notify();
     }
 
-    pub(crate) fn switch_task(&mut self, task: BackgroundTask, cx: &mut Context<Self>) {
+    pub fn switch_task(&mut self, task: BackgroundTask, cx: &mut Context<Self>) {
         if self.task.task_id == task.task_id {
             self.sync_task(task, cx);
 
@@ -201,7 +212,7 @@ impl BackgroundTaskSheet {
         cx.notify();
     }
 
-    pub(crate) fn mark_stop_finished(&mut self, cx: &mut Context<Self>) {
+    pub fn mark_stop_finished(&mut self, cx: &mut Context<Self>) {
         if self.stopping {
             self.stopping = false;
 
@@ -213,17 +224,17 @@ impl BackgroundTaskSheet {
         let weak = cx.weak_entity();
         let target_id = self.task.task_id.clone();
 
-        self.bridge.read_background_task_output(
+        (self.output_loader)(
             self.chat_id.clone(),
             self.task.clone(),
             cx,
-            move |snapshot, async_cx| {
+            Box::new(move |snapshot, async_cx| {
                 let _ = weak.update(async_cx, |this, cx| {
                     if this.task.task_id == target_id {
                         this.apply_output_snapshot(snapshot, cx);
                     }
                 });
-            },
+            }),
         );
     }
 

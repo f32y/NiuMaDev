@@ -6,7 +6,22 @@ pub use crate::background_task_card::{
     background_task_status_icon, background_task_status_label, format_background_task_elapsed,
     is_background_task_active,
 };
+pub use crate::background_task_sheet::{
+    BackgroundTaskOutputLoader, BackgroundTaskSheet, BackgroundTaskSheetEvent,
+};
 pub use crate::chat_view::{ChatView, ChatViewEvent, MessageActionTarget};
+pub use crate::client_commands::{
+    ClientCommandCapabilities, ClientCommandDescriptions, ClientSlashCommand, MergedSlashCommand,
+    ResetCommandKind, SideCommandKind, is_immediate_builtin_command, merge_slash_commands,
+    parse_client_command,
+};
+pub use crate::completion_popup::{
+    CompletionDismissFn, CompletionHoverFn, CompletionItem, CompletionPopupState,
+    CompletionSelectFn, CompletionTrigger, MAX_COMPLETION_ITEMS, detect_completion_trigger,
+    filter_merged_slash_commands, filter_skill_commands, filter_slash_commands,
+    format_mention_replacement, format_mention_token, format_skill_replacement,
+    render_completion_popup,
+};
 pub use crate::diff_body::{clear_diff_shaped_line_cache, diff_shaped_line_cache_len};
 pub use crate::diff_stats::{
     DIFF_CACHE_CAPACITY, DiffLineKind, INITIAL_VISIBLE_DIFF_LINES, clear_diff_cache,
@@ -71,8 +86,11 @@ pub use crate::subagent_card::{
 mod agent_status;
 mod artifact_card;
 mod background_task_card;
+mod background_task_sheet;
 mod cache_util;
 mod chat_view;
+mod client_commands;
+mod completion_popup;
 mod diff_body;
 mod diff_card;
 mod diff_stats;

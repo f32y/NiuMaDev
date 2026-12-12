@@ -12,19 +12,19 @@ use nmd_i18n::tr;
 use nmd_protocol::chat::{FileReference, FileReferenceKind, SlashCommand, SlashCommandKind};
 use nmd_ui::{ActiveTheme, Icon, IconName, OVERLAY_PRIORITY_POPOVER};
 
-use super::client_commands::MergedSlashCommand;
+use crate::client_commands::MergedSlashCommand;
 
-pub(crate) const MAX_COMPLETION_ITEMS: usize = 12;
+pub const MAX_COMPLETION_ITEMS: usize = 12;
 
-pub(crate) type CompletionSelectFn = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+pub type CompletionSelectFn = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 
-pub(crate) type CompletionHoverFn = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+pub type CompletionHoverFn = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 
-pub(crate) type CompletionDismissFn = Rc<dyn Fn(&mut Window, &mut App)>;
+pub type CompletionDismissFn = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// Active inline completion trigger detected around the composer cursor.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum CompletionTrigger {
+pub enum CompletionTrigger {
     Mention { range: Range<usize>, query: String },
     Slash { range: Range<usize>, query: String },
     Skill { range: Range<usize>, query: String },
@@ -54,7 +54,7 @@ impl CompletionTrigger {
 
 /// One candidate row inside the completion popup.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum CompletionItem {
+pub enum CompletionItem {
     File(FileReference),
     Command {
         command: SlashCommand,
@@ -64,7 +64,7 @@ pub(crate) enum CompletionItem {
 
 /// Live state for the currently open `@` or `/` completion popup.
 #[derive(Clone, Debug)]
-pub(crate) struct CompletionPopupState {
+pub struct CompletionPopupState {
     pub trigger: CompletionTrigger,
     pub items: Vec<CompletionItem>,
     pub selected_index: usize,
@@ -115,10 +115,7 @@ impl CompletionPopupState {
 }
 
 /// Detects an active `/` slash command, `@` file mention, or `$` skill trigger ending at `cursor_byte`.
-pub(crate) fn detect_completion_trigger(
-    text: &str,
-    cursor_byte: usize,
-) -> Option<CompletionTrigger> {
+pub fn detect_completion_trigger(text: &str, cursor_byte: usize) -> Option<CompletionTrigger> {
     let cursor = clamp_char_boundary(text, cursor_byte);
     let before = &text[..cursor];
 
@@ -193,7 +190,7 @@ fn find_inline_sigil_trigger(
 /// Computes the byte range and replacement string for confirming a `$skill` trigger.
 ///
 /// Inserts `$skill-name ` while avoiding a duplicate space when followed by `' '`.
-pub(crate) fn format_skill_replacement(
+pub fn format_skill_replacement(
     text: &str,
     range: Range<usize>,
     skill_name: &str,
@@ -214,7 +211,7 @@ pub(crate) fn format_skill_replacement(
 }
 
 /// Filters and ranks skills by exact name, prefix, name substring, and description substring.
-pub(crate) fn filter_skill_commands(
+pub fn filter_skill_commands(
     skills: &[SlashCommand],
     query: &str,
     limit: usize,
@@ -263,7 +260,7 @@ pub(crate) fn filter_skill_commands(
 }
 
 /// Formats a workspace-relative path as an inline `@mention` token, quoting paths with whitespace.
-pub(crate) fn format_mention_token(relative_path: &str) -> String {
+pub fn format_mention_token(relative_path: &str) -> String {
     if relative_path.chars().any(char::is_whitespace) {
         format!("@\"{relative_path}\"")
     } else {
@@ -275,7 +272,7 @@ pub(crate) fn format_mention_token(relative_path: &str) -> String {
 ///
 /// Preserves the inline `@path` token followed by a single space without duplicating an
 /// immediately following space.
-pub(crate) fn format_mention_replacement(
+pub fn format_mention_replacement(
     text: &str,
     range: Range<usize>,
     relative_path: &str,
@@ -295,7 +292,7 @@ pub(crate) fn format_mention_replacement(
 }
 
 /// Filters and ranks merged built-in and agent slash commands by prefix, name, and description.
-pub(crate) fn filter_merged_slash_commands(
+pub fn filter_merged_slash_commands(
     commands: &[MergedSlashCommand],
     query: &str,
     limit: usize,
@@ -342,8 +339,7 @@ pub(crate) fn filter_merged_slash_commands(
 }
 
 /// Filters and ranks slash commands by prefix, name substring, and description substring.
-#[cfg(test)]
-pub(crate) fn filter_slash_commands(
+pub fn filter_slash_commands(
     commands: &[SlashCommand],
     query: &str,
     limit: usize,
@@ -378,7 +374,7 @@ pub(crate) fn filter_slash_commands(
 }
 
 /// Renders an upward-anchored floating completion sheet directly above the composer card.
-pub(crate) fn render_completion_popup(
+pub fn render_completion_popup(
     state: &CompletionPopupState,
     on_select: CompletionSelectFn,
     on_hover: CompletionHoverFn,

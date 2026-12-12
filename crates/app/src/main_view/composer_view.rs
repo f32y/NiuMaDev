@@ -48,29 +48,25 @@ use super::cache_expiry::{
     CacheExpiryEvaluation, evaluate_cache_expiry, format_cache_minutes_label,
     format_elapsed_cache_duration, next_cache_timer_delay_ms,
 };
-use super::client_commands::{
-    ClientCommandCapabilities, ClientCommandDescriptions, ClientSlashCommand, MergedSlashCommand,
-    is_immediate_builtin_command, merge_slash_commands, parse_client_command,
-};
 use super::clipboard_media::{
     ClipboardMediaAction, ExternalPathOutcome, PrepareImageError, classify_clipboard_item,
     clipboard_has_attachable_media, fallback_file_reference, inspect_external_path,
     prepare_image_bytes_for_attachment,
 };
-use super::completion_popup::{
-    CompletionItem, CompletionPopupState, CompletionTrigger, MAX_COMPLETION_ITEMS,
-    detect_completion_trigger, filter_merged_slash_commands, filter_skill_commands,
-    format_mention_replacement, format_skill_replacement, render_completion_popup,
-};
 use crate::app_store::{AppStore, ComposerPrefsSlice};
 use crate::runtime_bridge::{RuntimeBridge, now_ms};
 use crate::shortcuts::send_shortcut_label;
 use nmd_chat_ui::{
-    AuthRequiredCardHandlers, OTHER_OPTION_SENTINEL, PromptSubagentContext, QuestionCardHandlers,
-    QuestionDisclosureState, QuestionDraftState, QuestionInputCallbackEvent,
-    effective_choice_options, estimate_auth_required_card_height, estimate_prompt_stack_height,
-    is_safe_http_url, render_auth_required_card, render_permission_card, render_plan_bar,
-    render_question_card, render_url_card, resolve_auth_required_guidance,
+    AuthRequiredCardHandlers, ClientCommandCapabilities, ClientCommandDescriptions,
+    ClientSlashCommand, CompletionItem, CompletionPopupState, CompletionTrigger,
+    MAX_COMPLETION_ITEMS, MergedSlashCommand, OTHER_OPTION_SENTINEL, PromptSubagentContext,
+    QuestionCardHandlers, QuestionDisclosureState, QuestionDraftState, QuestionInputCallbackEvent,
+    detect_completion_trigger, effective_choice_options, estimate_auth_required_card_height,
+    estimate_prompt_stack_height, filter_merged_slash_commands, filter_skill_commands,
+    format_mention_replacement, format_skill_replacement, is_immediate_builtin_command,
+    is_safe_http_url, merge_slash_commands, parse_client_command, render_auth_required_card,
+    render_completion_popup, render_permission_card, render_plan_bar, render_question_card,
+    render_url_card, resolve_auth_required_guidance,
 };
 
 #[derive(Clone, Debug)]

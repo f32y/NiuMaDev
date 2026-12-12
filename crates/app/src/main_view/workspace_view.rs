@@ -17,10 +17,11 @@ use gpui::{
     StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity, Window, div, point, px,
 };
 use nmd_chat_ui::{
-    ChatView, ChatViewEvent, ForkBannerInfo, MINIMAP_OVERLAY_WIDTH_PX, MinimapEvent, MinimapView,
-    background_task_status_icon, flush_pending_image_gpu_drops, flush_pending_mermaid_gpu_drops,
-    format_background_task_elapsed, format_subagent_elapsed, is_background_task_active,
-    subagent_status_icon_for,
+    BackgroundTaskOutputLoader, BackgroundTaskSheet, BackgroundTaskSheetEvent, ChatView,
+    ChatViewEvent, ClientSlashCommand, ForkBannerInfo, MINIMAP_OVERLAY_WIDTH_PX, MinimapEvent,
+    MinimapView, background_task_status_icon, flush_pending_image_gpu_drops,
+    flush_pending_mermaid_gpu_drops, format_background_task_elapsed, format_subagent_elapsed,
+    is_background_task_active, subagent_status_icon_for,
 };
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::{
@@ -69,8 +70,6 @@ use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 use tokio::sync::{broadcast, mpsc};
 use tracing::warn;
 
-use super::background_task_sheet::{BackgroundTaskSheet, BackgroundTaskSheetEvent};
-use super::client_commands::ClientSlashCommand;
 use super::composer_view::{ComposerEvent, ComposerSessionState, ComposerView};
 use super::status_bar::StatusBar;
 use super::subagent_sheet::{SubagentSheet, SubagentSheetEvent, SubagentSheetInit};
@@ -6060,11 +6059,16 @@ impl WorkspaceView {
         }
 
         let bridge = self.store.read(cx).bridge().clone();
+        let output_loader: BackgroundTaskOutputLoader =
+            Rc::new(move |chat_id, task, cx, on_loaded| {
+                bridge.read_background_task_output(chat_id, task, cx, on_loaded);
+            });
         let window_visible = self.window_visible;
         let event_chat_id = chat_id.clone();
 
-        let sheet = cx
-            .new(|cx| BackgroundTaskSheet::new(bridge, chat_id.clone(), task, window_visible, cx));
+        let sheet = cx.new(|cx| {
+            BackgroundTaskSheet::new(output_loader, chat_id.clone(), task, window_visible, cx)
+        });
 
         let sub = cx.subscribe(&sheet, move |this, _sheet, event, cx| {
             this.handle_background_task_sheet_event(event_chat_id.clone(), event, cx);

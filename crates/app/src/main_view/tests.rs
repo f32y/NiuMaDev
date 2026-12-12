@@ -16,7 +16,9 @@ use gpui::{
 use gpui_tokio::Tokio;
 use image::{ImageBuffer, ImageFormat as RasterImageFormat, Rgba};
 use nmd_chat_ui::{
-    MINIMAP_RESTING_MAX_BARS, MessageActionTarget, PreparedRow, clear_mermaid_cache,
+    CompletionTrigger, MINIMAP_RESTING_MAX_BARS, MessageActionTarget, PreparedRow,
+    clear_mermaid_cache, detect_completion_trigger, filter_slash_commands,
+    resolve_auth_required_guidance,
 };
 use nmd_i18n::ActiveLocale;
 use nmd_protocol::chat::{
@@ -86,9 +88,6 @@ use crate::app_store::{
     next_relative_time_refresh_delay_ms, parse_locale_tag,
 };
 use crate::main_view::MainView;
-use crate::main_view::completion_popup::{
-    CompletionTrigger, detect_completion_trigger, filter_slash_commands,
-};
 use crate::main_view::composer_view::{
     ComposerEvent, ComposerSessionState, compute_composer_height, filter_model_options,
     is_queued_item_expandable,
@@ -109,7 +108,6 @@ use crate::window::{
 };
 #[cfg(target_os = "windows")]
 use crate::window::{TITLEBAR_HEIGHT, WINDOWS_CAPTION_BUTTON_WIDTH};
-use nmd_chat_ui::resolve_auth_required_guidance;
 
 fn init_test_app(cx: &mut TestAppContext) {
     cx.background_executor.allow_parking();
