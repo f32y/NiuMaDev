@@ -224,17 +224,6 @@ pub struct RemoteActivePairing {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct RemoteConfig {
-    pub enabled: bool,
-    pub device_name: String,
-    pub lan_enabled: bool,
-    pub lan_port: u16,
-    pub lan_announce: bool,
-    pub relay_url: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct RemoteHostStatus {
     pub enabled: bool,
     pub host_id: DeviceId,

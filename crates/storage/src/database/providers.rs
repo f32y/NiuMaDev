@@ -282,19 +282,6 @@ impl SqliteDatabase {
         Ok(())
     }
 
-    pub fn delete_provider_model_cache(
-        &self,
-        provider_id: &ProviderId,
-    ) -> Result<(), StorageError> {
-        let mut statement = self
-            .conn
-            .prepare_cached("DELETE FROM provider_model_cache WHERE provider_id = ?1")?;
-
-        statement.execute([provider_id.as_str()])?;
-
-        Ok(())
-    }
-
     pub fn get_global_env(&self) -> Result<Vec<ProviderEnvVar>, StorageError> {
         let mut statement = self
             .conn
@@ -363,14 +350,6 @@ impl SqliteDatabase {
 
             Ok(())
         })
-    }
-
-    pub fn delete_global_secrets(&self) -> Result<(), StorageError> {
-        self.conn
-            .prepare_cached("DELETE FROM global_secrets")?
-            .execute([])?;
-
-        Ok(())
     }
 
     pub fn list_provider_secrets(

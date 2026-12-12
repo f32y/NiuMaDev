@@ -111,7 +111,6 @@ pub struct SettingRow {
     title: SharedString,
     description: Option<SharedString>,
     leading_icon: Option<AnyElement>,
-    title_badges: Vec<AnyElement>,
     header_action: Option<AnyElement>,
     control: Option<AnyElement>,
     stacked: bool,
@@ -124,7 +123,6 @@ impl SettingRow {
             title: title.into(),
             description: None,
             leading_icon: None,
-            title_badges: Vec::new(),
             header_action: None,
             control: None,
             stacked: false,
@@ -140,12 +138,6 @@ impl SettingRow {
 
     pub fn leading_icon(mut self, icon: impl IntoElement) -> Self {
         self.leading_icon = Some(icon.into_any_element());
-
-        self
-    }
-
-    pub fn title_badge(mut self, badge: impl IntoElement) -> Self {
-        self.title_badges.push(badge.into_any_element());
 
         self
     }
@@ -185,17 +177,13 @@ impl RenderOnce for SettingRow {
             (16.0, 13.0)
         };
 
-        let mut title_line = div().flex().flex_wrap().items_center().gap(px(6.0)).child(
+        let title_line = div().flex().flex_wrap().items_center().gap(px(6.0)).child(
             div()
                 .text_size(px(if self.compact { 13.0 } else { 13.5 }))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.fg_primary)
                 .child(self.title),
         );
-
-        for badge in self.title_badges {
-            title_line = title_line.child(badge);
-        }
 
         let mut labels = div()
             .flex()

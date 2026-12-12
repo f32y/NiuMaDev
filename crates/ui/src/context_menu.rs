@@ -3,7 +3,7 @@ use std::rc::Rc;
 use gpui::{
     Anchor, App, Bounds, FontWeight, InteractiveElement, IntoElement, Modifiers, MouseButton,
     ParentElement, Pixels, Point, RenderOnce, SharedString, Styled, Window, anchored, deferred,
-    div, point, px, svg,
+    div, point, px,
 };
 
 use crate::assets::IconName;
@@ -112,7 +112,6 @@ pub(crate) fn build_text_edit_context_menu(
 #[derive(Clone, Debug)]
 pub enum ContextMenuIcon {
     Lucide(IconName),
-    SvgPath(SharedString),
 }
 
 pub enum ContextMenuItem {
@@ -162,14 +161,6 @@ impl ContextMenuItem {
     pub fn with_icon(mut self, icon: IconName) -> Self {
         if let Self::Action { icon: slot, .. } = &mut self {
             *slot = Some(ContextMenuIcon::Lucide(icon));
-        }
-
-        self
-    }
-
-    pub fn with_svg_icon(mut self, path: impl Into<SharedString>) -> Self {
-        if let Self::Action { icon: slot, .. } = &mut self {
-            *slot = Some(ContextMenuIcon::SvgPath(path.into()));
         }
 
         self
@@ -379,22 +370,8 @@ impl RenderOnce for ContextMenu {
 
                     let mut left = div().flex().items_center().gap(px(8.0)).min_w_0();
 
-                    if let Some(leading) = icon {
-                        match leading {
-                            ContextMenuIcon::Lucide(icon_name) => {
-                                left = left
-                                    .child(Icon::new(icon_name).size(px(14.0)).color(icon_color));
-                            }
-                            ContextMenuIcon::SvgPath(path) => {
-                                left = left.child(
-                                    svg()
-                                        .path(path)
-                                        .size(px(14.0))
-                                        .flex_shrink_0()
-                                        .text_color(fg),
-                                );
-                            }
-                        }
+                    if let Some(ContextMenuIcon::Lucide(icon_name)) = icon {
+                        left = left.child(Icon::new(icon_name).size(px(14.0)).color(icon_color));
                     }
 
                     left = left.child(div().text_size(px(13.0)).text_color(fg).child(label));

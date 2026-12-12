@@ -32,20 +32,6 @@ impl ColorSwatchPill {
         }
     }
 
-    pub fn from_hsla(
-        id: impl Into<ElementId>,
-        color: Hsla,
-        hex_label: impl Into<SharedString>,
-    ) -> Self {
-        Self {
-            id: id.into(),
-            color,
-            hex_label: hex_label.into(),
-            selected: false,
-            on_click: None,
-        }
-    }
-
     pub fn on_click(
         mut self,
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,

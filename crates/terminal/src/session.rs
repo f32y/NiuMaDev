@@ -12,15 +12,15 @@ use nmd_protocol::terminal::{
 };
 use parking_lot::{Mutex, RwLock};
 use tokio::runtime::Handle as TokioHandle;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::mpsc;
 
 use crate::blocks::BlockStore;
 use crate::frame::{FrameStore, PublishedFrame};
 use crate::ghostty::{
     BlockReader, CursorShape, GhosttyTerminal, KeyInput, MouseEventInput, OptionAsAlt,
-    PasteOutcome, TerminalInitConfig, TerminalModes, TerminalPalette, VtError, VtResult,
+    TerminalInitConfig, TerminalModes, TerminalPalette,
 };
-use crate::profiles::{ProfileCatalog, is_powershell_command};
+use crate::profiles::is_powershell_command;
 use crate::pty::{
     AsyncPty, ProcessTree, PtySize, PtySpawnOptions, USES_CONPTY, resolve_cwd,
     resolve_default_shell, spawn_pty,
@@ -279,33 +279,7 @@ impl TerminalSession {
             text,
             from_clipboard,
             allow_unsafe,
-            reply: None,
         });
-    }
-
-    pub async fn paste_text_checked(
-        &self,
-        text: String,
-        from_clipboard: bool,
-        allow_unsafe: bool,
-    ) -> PasteOutcome {
-        let (tx, rx) = oneshot::channel();
-
-        if self
-            .inner
-            .cmd_tx
-            .send(TermioCmd::Paste {
-                text,
-                from_clipboard,
-                allow_unsafe,
-                reply: Some(tx),
-            })
-            .is_err()
-        {
-            return PasteOutcome::Failed(VtError::IoError);
-        }
-
-        rx.await.unwrap_or(PasteOutcome::Failed(VtError::IoError))
     }
 
     pub fn resize(&self, size: PtySize) {
@@ -344,38 +318,6 @@ impl TerminalSession {
         let _ = self.inner.cmd_tx.send(TermioCmd::Clear);
     }
 
-    pub async fn query_screen_range(
-        &self,
-        start: (u16, u32),
-        end: (u16, u32),
-        rectangle: bool,
-    ) -> VtResult<String> {
-        let (tx, rx) = oneshot::channel();
-
-        self.inner
-            .cmd_tx
-            .send(TermioCmd::QueryScreenRange {
-                start,
-                end,
-                rectangle,
-                reply: tx,
-            })
-            .map_err(|_| VtError::IoError)?;
-
-        rx.await.unwrap_or(Err(VtError::IoError))
-    }
-
-    pub async fn query_plain_text(&self) -> VtResult<String> {
-        let (tx, rx) = oneshot::channel();
-
-        self.inner
-            .cmd_tx
-            .send(TermioCmd::QueryPlainText { reply: tx })
-            .map_err(|_| VtError::IoError)?;
-
-        rx.await.unwrap_or(Err(VtError::IoError))
-    }
-
     pub fn shutdown(&self) {
         let _ = self.inner.cmd_tx.send(TermioCmd::Shutdown);
     }
@@ -388,7 +330,6 @@ pub struct TerminalRuntimeRegistry {
     sessions: Mutex<HashMap<TerminalId, TerminalSession>>,
     spawn_tokens: Mutex<HashMap<TerminalId, u64>>,
     next_token: AtomicU64,
-    profiles: ProfileCatalog,
 }
 
 impl TerminalRuntimeRegistry {
@@ -398,12 +339,7 @@ impl TerminalRuntimeRegistry {
             sessions: Mutex::new(HashMap::new()),
             spawn_tokens: Mutex::new(HashMap::new()),
             next_token: AtomicU64::new(1),
-            profiles: ProfileCatalog::new(),
         }
-    }
-
-    pub fn profile_catalog(&self) -> &ProfileCatalog {
-        &self.profiles
     }
 
     /// Reserves a monotonic spawn token for `id`. If `cancel_or_remove` or a

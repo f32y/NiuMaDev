@@ -666,14 +666,6 @@ impl Collapsible {
         self
     }
 
-    pub fn body_lazy(mut self, build: impl FnOnce() -> AnyElement) -> Self {
-        if self.open {
-            self.body = Some(build());
-        }
-
-        self
-    }
-
     pub fn on_toggle(
         mut self,
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,

@@ -5,10 +5,12 @@ use std::time::{Duration, Instant};
 
 use futures::{SinkExt, StreamExt};
 use nmd_protocol::remote::{RemoteClientHello, RemoteControlMessage, RemoteHostHello};
+#[cfg(feature = "host")]
+use nmd_remote_core::negotiate_preface;
 use nmd_remote_core::{
     BinaryTransferAssembler, DeviceKey, FrameKind, FrameReassembler, NoiseHandshake,
     NoiseTransport, Preface, PrefaceKind, build_noise_prologue, decode_frame, encode_binary_chunks,
-    encode_frames, negotiate_preface,
+    encode_frames,
 };
 use tokio::io::{AsyncRead, AsyncWrite};
 #[cfg(feature = "host")]
@@ -525,46 +527,6 @@ where
 pub struct NegotiatedHostPreface {
     pub kind: PrefaceKind,
     pub prologue: Vec<u8>,
-}
-
-/// Runs the host half of the 7-byte preface negotiation.
-pub async fn host_negotiate_preface<S>(
-    ws: &mut WebSocketStream<S>,
-) -> Result<NegotiatedHostPreface, RemoteTransportError>
-where
-    S: AsyncRead + AsyncWrite + Unpin,
-{
-    timeout(HANDSHAKE_TIMEOUT, async {
-        let offer_raw = read_binary_msg(ws, false).await?;
-        let offer = Preface::decode(&offer_raw)?;
-
-        let answer = match negotiate_preface(offer) {
-            Ok(answer) => answer,
-            Err(err) => {
-                let rejected = Preface::rejected().encode();
-                let _ = ws.send(Message::Binary(rejected.to_vec().into())).await;
-                let _ = send_ws_close(ws, WS_CLOSE_VERSION_MISMATCH, "version mismatch").await;
-
-                return Err(RemoteTransportError::Core(err));
-            }
-        };
-
-        let offer_bytes = offer.encode();
-        let answer_bytes = answer.encode();
-
-        ws.send(Message::Binary(answer_bytes.to_vec().into()))
-            .await
-            .map_err(|err| RemoteTransportError::WebSocket(err.to_string()))?;
-
-        let prologue = build_noise_prologue(offer.kind, &offer_bytes, &answer_bytes)?;
-
-        Ok(NegotiatedHostPreface {
-            kind: offer.kind,
-            prologue,
-        })
-    })
-    .await
-    .map_err(|_| RemoteTransportError::HandshakeTimeout)?
 }
 
 #[cfg(feature = "host")]

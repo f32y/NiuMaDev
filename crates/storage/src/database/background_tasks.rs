@@ -189,16 +189,6 @@ impl SqliteDatabase {
             .map_err(StorageError::from)
     }
 
-    pub fn delete_chat_background_tasks(&self, chat_id: &ChatId) -> Result<(), StorageError> {
-        let mut statement = self
-            .conn
-            .prepare_cached("DELETE FROM chat_background_tasks WHERE chat_id = ?1")?;
-
-        statement.execute([chat_id.as_str()])?;
-
-        Ok(())
-    }
-
     pub(super) fn clear_all_background_tasks(&self) -> Result<(), StorageError> {
         self.conn
             .prepare_cached("DELETE FROM chat_background_tasks")?

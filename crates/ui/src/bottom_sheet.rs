@@ -19,7 +19,6 @@ type DebugSelectorFn = Box<dyn Fn() -> String + 'static>;
 #[derive(IntoElement)]
 pub struct BottomSheet {
     id: SharedString,
-    height_fraction: f32,
     min_height: Option<Pixels>,
     backdrop_px: Pixels,
     backdrop_pt: Option<Pixels>,
@@ -37,7 +36,6 @@ impl BottomSheet {
     pub fn new(id: impl Into<SharedString>) -> Self {
         Self {
             id: id.into(),
-            height_fraction: 0.84,
             min_height: None,
             backdrop_px: px(16.0),
             backdrop_pt: None,
@@ -50,12 +48,6 @@ impl BottomSheet {
             on_panel_click: None,
             children: Vec::new(),
         }
-    }
-
-    pub fn height_fraction(mut self, fraction: f32) -> Self {
-        self.height_fraction = fraction.clamp(0.2, 0.98);
-
-        self
     }
 
     pub fn min_height(mut self, min_height: Pixels) -> Self {
@@ -146,7 +138,7 @@ impl RenderOnce for BottomSheet {
             .flex()
             .flex_col()
             .w_full()
-            .h(relative(self.height_fraction))
+            .h(relative(0.84))
             .rounded_t(px(14.0))
             .border_t_1()
             .border_x_1()

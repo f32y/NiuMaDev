@@ -161,16 +161,6 @@ impl SqliteDatabase {
         self.write_app_state_value(key, value, updated_at_ms)
     }
 
-    pub fn delete_app_state_key(&self, key: &str) -> Result<bool, StorageError> {
-        let mut statement = self
-            .conn
-            .prepare_cached("DELETE FROM app_state WHERE key = ?1")?;
-
-        let changes = statement.execute([key])?;
-
-        Ok(changes > 0)
-    }
-
     pub fn get_preferences(&self) -> Result<AppPreferences, StorageError> {
         self.read_merged_app_state(PREFERENCES_STATE_KEY, create_default_preferences())
     }
@@ -238,19 +228,6 @@ impl SqliteDatabase {
             preferences: self.get_preferences()?,
             desktop_ui: self.get_desktop_ui_state()?,
             drafts: self.list_drafts()?,
-        })
-    }
-
-    pub fn set_persisted_app_state(
-        &self,
-        state: &PersistedAppState,
-        updated_at_ms: u64,
-    ) -> Result<(), StorageError> {
-        self.savepoint(|| {
-            self.set_preferences(&state.preferences, updated_at_ms)?;
-            self.set_desktop_ui_state(&state.desktop_ui, updated_at_ms)?;
-
-            Ok(())
         })
     }
 

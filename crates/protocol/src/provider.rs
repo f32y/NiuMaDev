@@ -46,10 +46,6 @@ impl ProviderKind {
             _ => None,
         }
     }
-
-    pub fn supports_quota(self) -> bool {
-        matches!(self, Self::Antigravity | Self::Claude | Self::Codex)
-    }
 }
 
 pub fn is_valid_provider_env_name(name: &str) -> bool {

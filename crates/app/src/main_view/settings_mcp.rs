@@ -2,7 +2,6 @@
 //! live executable/endpoint verification, auto-discovery, and JSON config import.
 
 use std::collections::{HashMap, HashSet};
-use std::mem;
 
 use gpui::{
     AnyElement, AppContext, Context, Entity, Focusable, FontWeight, InteractiveElement,
@@ -14,6 +13,7 @@ use nmd_protocol::mcp::{
     McpKeyValueEntry, McpServerApproval, McpServerConfig, McpServerScope, McpServerTransport,
     McpTransportConfig, normalize_mcp_server_key,
 };
+use nmd_runtime::provider_ops::{format_shell_args, parse_shell_args};
 use nmd_runtime::workspace::{
     DiscoveredExternalMcp, ExternalMcpSource, McpImportConflictStrategy, ParsedMcpImport,
     parse_mcp_config_json,
@@ -1524,49 +1524,6 @@ fn discovered_source_label(source: ExternalMcpSource) -> &'static str {
         ExternalMcpSource::CodexWorkspace => "Codex (.codex/config.toml)",
         ExternalMcpSource::CustomJson => "Custom JSON",
     }
-}
-
-fn parse_shell_args(raw: &str) -> Vec<String> {
-    let mut args = Vec::new();
-    let mut current = String::new();
-    let mut quote: Option<char> = None;
-
-    for ch in raw.chars() {
-        match quote {
-            Some(q) if ch == q => {
-                quote = None;
-            }
-            Some(_) => current.push(ch),
-            None if ch == '\'' || ch == '"' => {
-                quote = Some(ch);
-            }
-            None if ch.is_whitespace() => {
-                if !current.is_empty() {
-                    args.push(mem::take(&mut current));
-                }
-            }
-            None => current.push(ch),
-        }
-    }
-
-    if !current.is_empty() {
-        args.push(current);
-    }
-
-    args
-}
-
-fn format_shell_args(args: &[String]) -> String {
-    args.iter()
-        .map(|arg| {
-            if arg.chars().any(char::is_whitespace) {
-                format!("\"{arg}\"")
-            } else {
-                arg.clone()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 
 fn parse_kv_lines(raw: &str, allow_colon: bool) -> Vec<McpKeyValueEntry> {

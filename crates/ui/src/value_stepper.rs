@@ -77,14 +77,6 @@ impl ValueStepper {
         self
     }
 
-    pub fn value_width(mut self, width: Pixels) -> Self {
-        if let StepperCenter::Label { width: slot, .. } = &mut self.center {
-            *slot = width;
-        }
-
-        self
-    }
-
     pub fn decrement_disabled(mut self, disabled: bool) -> Self {
         self.decrement_disabled = disabled;
 

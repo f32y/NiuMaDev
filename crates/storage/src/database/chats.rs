@@ -594,61 +594,6 @@ impl SqliteDatabase {
         })
     }
 
-    pub fn delete_workspace_chats(
-        &self,
-        workspace_id: &WorkspaceId,
-        record_tombstones: bool,
-        deleted_at_ms: u64,
-    ) -> Result<Vec<ChatId>, StorageError> {
-        let deleted = self.savepoint(|| {
-            let rows: Vec<(String, String, String)> = {
-                let mut statement = self.conn.prepare_cached(
-                    "SELECT chat_id, provider_kind, external_chat_id
-                     FROM chats
-                     WHERE workspace_id = ?1",
-                )?;
-
-                let mapped = statement.query_map([workspace_id.as_str()], |row| {
-                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-                })?;
-
-                mapped.collect::<Result<Vec<_>, _>>()?
-            };
-
-            if record_tombstones {
-                let mut tombstone = self.conn.prepare_cached(UPSERT_TOMBSTONE_SQL)?;
-
-                let deleted_at = u64_to_i64(deleted_at_ms);
-
-                for (chat_id, provider_kind, external_chat_id) in &rows {
-                    if !provider_kind.is_empty() {
-                        tombstone.execute(params![
-                            provider_kind,
-                            external_chat_id,
-                            chat_id,
-                            deleted_at,
-                        ])?;
-                    }
-                }
-            }
-
-            let mut delete_stmt = self
-                .conn
-                .prepare_cached("DELETE FROM chats WHERE workspace_id = ?1")?;
-
-            delete_stmt.execute([workspace_id.as_str()])?;
-
-            Ok(rows
-                .into_iter()
-                .map(|(chat_id, _, _)| ChatId::from(chat_id))
-                .collect())
-        })?;
-
-        self.incremental_vacuum(200);
-
-        Ok(deleted)
-    }
-
     pub fn list_deleted_tombstones(
         &self,
     ) -> Result<HashSet<(ProviderKind, ExternalChatId)>, StorageError> {

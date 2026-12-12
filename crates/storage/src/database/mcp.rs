@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use nmd_protocol::id::{McpServerId, WorkspaceId};
 use nmd_protocol::mcp::{McpKeyValueEntry, McpServerConfig, McpServerScope, McpTransportConfig};
-use rusqlite::{OptionalExtension, params};
+use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
@@ -281,60 +281,6 @@ impl SqliteDatabase {
         }
 
         Ok(servers)
-    }
-
-    pub fn get_mcp_server(
-        &self,
-        server_id: &McpServerId,
-        cipher: &SecretCipher,
-    ) -> Result<Option<McpServerConfig>, StorageError> {
-        let raw_row: Option<RawMcpServerRow> = {
-            let mut statement = self.conn.prepare_cached(
-                "SELECT id, name, scope, workspace_id, config_json, enabled, updated_at_ms
-                 FROM mcp_servers
-                 WHERE id = ?1",
-            )?;
-
-            statement
-                .query_row([server_id.as_str()], |row| {
-                    Ok(RawMcpServerRow {
-                        id: row.get(0)?,
-                        name: row.get(1)?,
-                        scope: row.get(2)?,
-                        workspace_id: row.get(3)?,
-                        config_json: row.get(4)?,
-                        enabled: row.get(5)?,
-                        updated_at_ms: row.get(6)?,
-                    })
-                })
-                .optional()?
-        };
-
-        let Some(raw) = raw_row else {
-            return Ok(None);
-        };
-
-        let mut encrypted_map = BTreeMap::new();
-
-        {
-            let mut statement = self.conn.prepare_cached(
-                "SELECT entry_kind, entry_name, ciphertext
-                 FROM mcp_secrets
-                 WHERE server_id = ?1",
-            )?;
-
-            let mut rows = statement.query([server_id.as_str()])?;
-
-            while let Some(row) = rows.next()? {
-                let entry_kind: String = row.get(0)?;
-                let entry_name: String = row.get(1)?;
-                let ciphertext: Vec<u8> = row.get(2)?;
-
-                encrypted_map.insert((entry_kind, entry_name), ciphertext);
-            }
-        }
-
-        Ok(assemble_mcp_server(raw, &encrypted_map, cipher))
     }
 
     pub fn upsert_mcp_server(

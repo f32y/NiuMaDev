@@ -61,19 +61,19 @@ use libghostty_vt_sys::{
     ColorRgb as VtColorRgb, FormatterFormat as VtFormatterFormat,
     FormatterTerminalExtra as VtFormatterTerminalExtra, GridRef as VtGridRef,
     KITTY_KEY_DISAMBIGUATE, KITTY_KEY_REPORT_ALL, KITTY_KEY_REPORT_ALTERNATES,
-    KITTY_KEY_REPORT_ASSOCIATED, KITTY_KEY_REPORT_EVENTS, KittyGraphics as VtKittyGraphics,
-    Point as VtPoint, PointCoordinate as VtPointCoordinate, PointTag as VtPointTag,
-    PointValue as VtPointValue, Result as VtResultCode, Selection as VtSelection,
-    String as VtString, Terminal as VtTerminal, TerminalCursorStyle as VtTerminalCursorStyle,
-    TerminalData as VtTerminalData, TerminalModeConfig as VtTerminalModeConfig,
-    TerminalOption as VtTerminalOption, TerminalScrollViewport as VtTerminalScrollViewport,
+    KITTY_KEY_REPORT_ASSOCIATED, KITTY_KEY_REPORT_EVENTS, Point as VtPoint,
+    PointCoordinate as VtPointCoordinate, PointTag as VtPointTag, PointValue as VtPointValue,
+    Result as VtResultCode, Selection as VtSelection, String as VtString, Terminal as VtTerminal,
+    TerminalCursorStyle as VtTerminalCursorStyle, TerminalData as VtTerminalData,
+    TerminalModeConfig as VtTerminalModeConfig, TerminalOption as VtTerminalOption,
+    TerminalScrollViewport as VtTerminalScrollViewport,
     TerminalScrollViewportTag as VtTerminalScrollViewportTag,
     TerminalScrollViewportValue as VtTerminalScrollViewportValue,
-    TerminalScrollbar as VtTerminalScrollbar, ghostty_kitty_graphics_image,
-    ghostty_terminal_block_at, ghostty_terminal_block_count, ghostty_terminal_block_row_count,
-    ghostty_terminal_blocks_bytes, ghostty_terminal_clear_blocks, ghostty_terminal_finish_block,
-    ghostty_terminal_free, ghostty_terminal_get, ghostty_terminal_grid_ref, ghostty_terminal_new,
-    ghostty_terminal_point_from_grid_ref, ghostty_terminal_remove_block, ghostty_terminal_resize,
+    TerminalScrollbar as VtTerminalScrollbar, ghostty_terminal_block_at,
+    ghostty_terminal_block_count, ghostty_terminal_block_row_count, ghostty_terminal_blocks_bytes,
+    ghostty_terminal_clear_blocks, ghostty_terminal_finish_block, ghostty_terminal_free,
+    ghostty_terminal_get, ghostty_terminal_grid_ref, ghostty_terminal_new,
+    ghostty_terminal_point_from_grid_ref, ghostty_terminal_resize,
     ghostty_terminal_scroll_viewport, ghostty_terminal_set, ghostty_terminal_vt_write,
     sized as vt_sized,
 };
@@ -86,7 +86,7 @@ use nmd_protocol::terminal::{
 use crate::ghostty::block::BlockSetLifetime;
 use crate::ghostty::callbacks::{Callbacks, install_callbacks, register_png_decoder};
 use crate::ghostty::format::format_terminal;
-use crate::ghostty::grid_read::{read_grid_ref_row, row_is_blank};
+use crate::ghostty::grid_read::row_is_blank;
 use crate::ghostty::kitty::{KittyState, set_kitty_storage_limit};
 use crate::ghostty::paste::paste_into_terminal;
 use crate::ghostty::render_extract::RenderStateReader;
@@ -640,18 +640,6 @@ impl GhosttyTerminal {
         self.scroll_viewport_raw(VtTerminalScrollViewportTag::BOTTOM, 0);
     }
 
-    pub fn scroll_viewport_top(&mut self) {
-        if self.override_stale {
-            self.update_scrollbar_override();
-        }
-
-        if self.scrollbar_override.is_some() {
-            return;
-        }
-
-        self.scroll_viewport_raw(VtTerminalScrollViewportTag::TOP, 0);
-    }
-
     fn scroll_viewport_raw(&mut self, tag: VtTerminalScrollViewportTag::Type, delta: isize) {
         let behavior = VtTerminalScrollViewport {
             tag,
@@ -735,10 +723,6 @@ impl GhosttyTerminal {
         unsafe { ghostty_terminal_clear_blocks(self.terminal) }
     }
 
-    pub fn remove_block(&mut self, handle: BlockHandle) -> bool {
-        (unsafe { ghostty_terminal_remove_block(self.terminal, handle) }) == VtResultCode::SUCCESS
-    }
-
     pub fn block_count(&self) -> usize {
         unsafe { ghostty_terminal_block_count(self.terminal) }
     }
@@ -761,31 +745,6 @@ impl GhosttyTerminal {
 
     pub fn blocks_bytes(&self) -> usize {
         unsafe { ghostty_terminal_blocks_bytes(self.terminal) }
-    }
-
-    pub fn set_block_budget_bytes(&mut self, bytes: usize) -> VtResult<()> {
-        VtError::from_code(unsafe {
-            ghostty_terminal_set(
-                self.terminal,
-                VtTerminalOption::BLOCK_BUDGET_BYTES,
-                (&bytes as *const usize).cast(),
-            )
-        })
-    }
-
-    pub fn kitty_image_exists(&self, image_id: u32) -> bool {
-        let mut graphics: VtKittyGraphics = ptr::null_mut();
-
-        let have = unsafe {
-            ghostty_terminal_get(
-                self.terminal,
-                VtTerminalData::KITTY_GRAPHICS,
-                (&mut graphics as *mut VtKittyGraphics).cast(),
-            )
-        } == VtResultCode::SUCCESS
-            && !graphics.is_null();
-
-        have && !unsafe { ghostty_kitty_graphics_image(graphics, image_id) }.is_null()
     }
 
     pub fn block_placements(&mut self, handle: BlockHandle) -> Vec<BlockPlacement> {
@@ -818,16 +777,6 @@ impl GhosttyTerminal {
         found.then_some(out.y)
     }
 
-    pub fn read_screen_row(&self, row: u32, palette: &RawPalette) -> VtResult<Option<SnapshotRow>> {
-        let grid_ref = match self.grid_ref_at(VtPointTag::SCREEN, 0, row) {
-            Ok(grid_ref) => grid_ref,
-            Err(VtError::InvalidValue | VtError::NoValue) => return Ok(None),
-            Err(err) => return Err(err),
-        };
-
-        read_grid_ref_row(grid_ref, self.cols, palette, 0).map(Some)
-    }
-
     pub fn format_text(
         &mut self,
         selection: Option<&VtSelection>,
@@ -843,26 +792,6 @@ impl GhosttyTerminal {
             trim,
         )
         .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-    }
-
-    pub fn format_screen_range(
-        &mut self,
-        start: (u16, u32),
-        end: (u16, u32),
-        rectangle: bool,
-        unwrap: bool,
-        trim: bool,
-    ) -> VtResult<String> {
-        let start_ref = self.grid_ref_at(VtPointTag::SCREEN, start.0, start.1)?;
-        let end_ref = self.grid_ref_at(VtPointTag::SCREEN, end.0, end.1)?;
-
-        let mut sel = vt_sized!(VtSelection);
-
-        sel.start = start_ref;
-        sel.end = end_ref;
-        sel.rectangle = rectangle;
-
-        self.format_text(Some(&sel), unwrap, trim)
     }
 
     /// Captures the visible viewport incrementally (skipping clean rows),

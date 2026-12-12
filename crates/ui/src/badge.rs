@@ -1,6 +1,5 @@
 use gpui::{
-    AnyElement, App, ClickEvent, ElementId, FontWeight, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled,
+    AnyElement, App, FontWeight, IntoElement, ParentElement, RenderOnce, SharedString, Styled,
     Window, div, px,
 };
 
@@ -8,8 +7,6 @@ use crate::assets::IconName;
 use crate::icon::Icon;
 use crate::styled_ext::UiTone;
 use crate::theme::ActiveTheme;
-
-type ChipRemoveHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
 /// Compact pill status badge using semantic surface tints.
 #[derive(IntoElement)]
@@ -96,8 +93,6 @@ pub struct Chip {
     icon: Option<IconName>,
     accent: bool,
     bordered: bool,
-    proportional: bool,
-    remove: Option<(ElementId, ChipRemoveHandler)>,
 }
 
 impl Chip {
@@ -107,8 +102,6 @@ impl Chip {
             icon: None,
             accent: false,
             bordered: false,
-            proportional: false,
-            remove: None,
         }
     }
 
@@ -118,8 +111,6 @@ impl Chip {
             icon: Some(IconName::FileCode),
             accent: true,
             bordered: false,
-            proportional: false,
-            remove: None,
         }
     }
 
@@ -131,22 +122,6 @@ impl Chip {
 
     pub fn bordered(mut self) -> Self {
         self.bordered = true;
-
-        self
-    }
-
-    pub fn proportional(mut self) -> Self {
-        self.proportional = true;
-
-        self
-    }
-
-    pub fn on_remove(
-        mut self,
-        id: impl Into<ElementId>,
-        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.remove = Some((id.into(), Box::new(handler)));
 
         self
     }
@@ -172,11 +147,8 @@ impl RenderOnce for Chip {
             .bg(theme.bg_inline_code)
             .text_size(px(12.0))
             .text_color(fg)
-            .flex_shrink_0();
-
-        if !self.proportional {
-            chip = chip.font_family(theme.mono_font_family.clone());
-        }
+            .flex_shrink_0()
+            .font_family(theme.mono_font_family.clone());
 
         if self.bordered {
             chip = chip.border_1().border_color(theme.border_subtle);
@@ -186,35 +158,7 @@ impl RenderOnce for Chip {
             chip = chip.child(Icon::new(icon).size(px(12.0)).color(fg));
         }
 
-        chip = chip.child(self.label);
-
-        if let Some((remove_id, on_remove)) = self.remove {
-            let hover_bg = theme.bg_control_hover;
-            let muted = theme.fg_muted;
-
-            chip = chip.child(
-                div()
-                    .id(remove_id)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(16.0))
-                    .rounded_full()
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(hover_bg))
-                    .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
-                        cx.stop_propagation();
-                    })
-                    .on_click(move |event, window, cx| {
-                        cx.stop_propagation();
-
-                        on_remove(event, window, cx);
-                    })
-                    .child(Icon::new(IconName::X).size(px(10.0)).color(muted)),
-            );
-        }
-
-        chip
+        chip.child(self.label)
     }
 }
 

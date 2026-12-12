@@ -91,16 +91,6 @@ pub fn cleanup_startup_update(data_dir: Option<&Path>) {
     }
 }
 
-/// Runs startup update settlement before opening any desktop windows.
-///
-/// On Windows, waits for a predecessor PID passed via `--await-exit`, removes `.nmt-previous`
-/// backup files from the installation directory, and clears completed update archives under
-/// `<data_dir>/updates`.
-pub fn settle_startup_update(data_dir: Option<&Path>) {
-    wait_for_startup_predecessor();
-    cleanup_startup_update(data_dir);
-}
-
 #[cfg(test)]
 mod tests {
     use super::{AWAIT_EXIT_FLAG, parse_await_exit_pid};

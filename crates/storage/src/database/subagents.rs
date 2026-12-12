@@ -192,23 +192,6 @@ impl SqliteDatabase {
             .map_err(StorageError::from)
     }
 
-    pub fn delete_chat_subagents(&self, chat_id: &ChatId) -> Result<(), StorageError> {
-        self.savepoint(|| {
-            self.conn
-                .prepare_cached("DELETE FROM chat_subagents WHERE chat_id = ?1")?
-                .execute([chat_id.as_str()])?;
-
-            self.conn
-                .prepare_cached(
-                    "DELETE FROM transcript_media_refs
-                     WHERE chat_id = ?1 AND source_kind = ?2",
-                )?
-                .execute(params![chat_id.as_str(), MEDIA_SOURCE_SUBAGENT])?;
-
-            Ok(())
-        })
-    }
-
     pub(super) fn clear_all_subagents(&self) -> Result<(), StorageError> {
         self.conn
             .prepare_cached("DELETE FROM chat_subagents")?

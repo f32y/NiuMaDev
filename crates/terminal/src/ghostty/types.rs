@@ -369,14 +369,6 @@ impl SnapshotRow {
 
         out
     }
-
-    /// Looks up the sparse cell at column `col`, if present.
-    pub fn cell_at(&self, col: u16) -> Option<&TerminalCell> {
-        self.cells
-            .binary_search_by_key(&col, |cell| cell.col)
-            .ok()
-            .map(|idx| &self.cells[idx])
-    }
 }
 
 /// Visual cursor style controlled by DECSCUSR and host defaults.

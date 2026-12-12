@@ -21,7 +21,7 @@ use serde_json::{Map, Value};
 use tracing::warn;
 
 use crate::error::StorageError;
-use crate::migrations::{CURRENT_SCHEMA_VERSION, get_schema_version, run_migrations};
+use crate::migrations::{get_schema_version, run_migrations};
 use crate::records::StorageStats;
 
 static SAVEPOINT_COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -70,10 +70,6 @@ impl SqliteDatabase {
 
     pub fn schema_version(&self) -> Result<u32, StorageError> {
         get_schema_version(&self.conn)
-    }
-
-    pub fn expected_schema_version() -> u32 {
-        CURRENT_SCHEMA_VERSION
     }
 
     pub fn connection(&self) -> &Connection {

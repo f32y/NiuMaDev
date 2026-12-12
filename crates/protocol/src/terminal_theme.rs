@@ -10,25 +10,6 @@ use crate::terminal::{
 };
 use crate::theme::ThemeAppearance;
 
-pub const TERMINAL_ANSI_COLOR_KEYS: &[&str] = &[
-    "black",
-    "red",
-    "green",
-    "yellow",
-    "blue",
-    "purple",
-    "cyan",
-    "white",
-    "brightBlack",
-    "brightRed",
-    "brightGreen",
-    "brightYellow",
-    "brightBlue",
-    "brightPurple",
-    "brightCyan",
-    "brightWhite",
-];
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TerminalColorSchemeImportFormat {
     WindowsTerminal,

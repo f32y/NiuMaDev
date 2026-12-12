@@ -11,7 +11,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use parking_lot::RwLock;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::mpsc;
 use tokio::task::{spawn_blocking, yield_now};
 use tokio::time::{Instant, sleep_until, timeout};
 use tracing::{error, warn};
@@ -21,8 +21,8 @@ use crate::blocks::{BlockEntry, BlockEvent, BlockMeta, BlockStore};
 use crate::frame::{FrameStore, PublishedFrame};
 use crate::ghostty::{
     BlockHandle, BlockPlacement, ClipboardKind, CursorShape, GhosttyTerminal, ImageDelta, KeyInput,
-    MouseEventInput, OptionAsAlt, PasteOutcome, ProgressReport, TerminalModes, TerminalPalette,
-    VtResult, encode_focus, mode,
+    MouseEventInput, OptionAsAlt, ProgressReport, TerminalModes, TerminalPalette, encode_focus,
+    mode,
 };
 use crate::osc133::{CommandCapture, CommandStart, PromptSniffer, SnifferMark};
 use crate::pty::{AsyncPty, PowerShellCompatibility, PtySize};
@@ -74,7 +74,6 @@ pub(crate) enum TermioCmd {
         text: String,
         from_clipboard: bool,
         allow_unsafe: bool,
-        reply: Option<oneshot::Sender<PasteOutcome>>,
     },
     Resize(PtySize),
     ScrollDelta(isize),
@@ -85,15 +84,6 @@ pub(crate) enum TermioCmd {
     SetCursorShape(CursorShape),
     SetCommandBlocks(bool),
     Clear,
-    QueryScreenRange {
-        start: (u16, u32),
-        end: (u16, u32),
-        rectangle: bool,
-        reply: oneshot::Sender<VtResult<String>>,
-    },
-    QueryPlainText {
-        reply: oneshot::Sender<VtResult<String>>,
-    },
     Shutdown,
 }
 
@@ -767,18 +757,13 @@ impl<P: AsyncPty> Termio<P> {
                     text,
                     from_clipboard,
                     allow_unsafe,
-                    reply,
                 } => {
-                    let outcome = self.ghostty.paste(&text, from_clipboard, allow_unsafe);
+                    let _ = self.ghostty.paste(&text, from_clipboard, allow_unsafe);
                     let encoded = self.ghostty.take_pty_writes();
 
                     if !encoded.is_empty() {
                         self.activity.on_input(&encoded, Instant::now());
                         writes.push(Cow::Owned(encoded));
-                    }
-
-                    if let Some(tx) = reply {
-                        let _ = tx.send(outcome);
                     }
                 }
                 TermioCmd::Resize(size) => {
@@ -843,22 +828,6 @@ impl<P: AsyncPty> Termio<P> {
 
                     writes.push(Cow::Borrowed(b"\x0c"));
                     self.publish_command();
-                }
-                TermioCmd::QueryScreenRange {
-                    start,
-                    end,
-                    rectangle,
-                    reply,
-                } => {
-                    let result = self
-                        .ghostty
-                        .format_screen_range(start, end, rectangle, true, true);
-
-                    let _ = reply.send(result);
-                }
-                TermioCmd::QueryPlainText { reply } => {
-                    let result = self.ghostty.format_text(None, true, true);
-                    let _ = reply.send(result);
                 }
                 TermioCmd::Shutdown => return Step::Shutdown,
             }

@@ -123,14 +123,6 @@ impl FrameRateLimit {
         Self::Fps30,
     ];
 
-    pub fn resolve_effective(self, on_battery: bool) -> Self {
-        if on_battery && matches!(self, Self::Vsync | Self::Fps144 | Self::Fps120) {
-            Self::Fps60
-        } else {
-            self
-        }
-    }
-
     pub fn frame_interval(self, display_refresh_interval: Option<Duration>) -> Duration {
         match self {
             Self::Vsync => display_refresh_interval
@@ -140,16 +132,6 @@ impl FrameRateLimit {
             Self::Fps120 => Duration::from_micros(8_333),
             Self::Fps60 => Duration::from_micros(16_667),
             Self::Fps30 => Duration::from_micros(33_333),
-        }
-    }
-
-    pub fn publisher_coalesce_ms(self) -> u64 {
-        match self {
-            Self::Vsync => 8,
-            Self::Fps144 => 6,
-            Self::Fps120 => 8,
-            Self::Fps60 => 16,
-            Self::Fps30 => 33,
         }
     }
 

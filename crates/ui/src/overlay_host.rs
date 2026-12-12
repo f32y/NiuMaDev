@@ -85,26 +85,6 @@ impl OverlayHost {
 
         self
     }
-
-    pub fn maybe_mount<E: IntoElement>(mut self, layer: OverlayLayer, element: Option<E>) -> Self {
-        if let Some(el) = element {
-            self = self.mount(layer, el);
-        }
-
-        self
-    }
-
-    pub fn maybe_mount_deferred<E: IntoElement>(
-        mut self,
-        layer: OverlayLayer,
-        element: Option<E>,
-    ) -> Self {
-        if let Some(el) = element {
-            self = self.mount_deferred(layer, el);
-        }
-
-        self
-    }
 }
 
 impl RenderOnce for OverlayHost {

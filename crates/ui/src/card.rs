@@ -621,7 +621,6 @@ impl RenderOnce for Divider {
 #[derive(IntoElement)]
 pub struct EmptyState {
     icon: IconName,
-    icon_tone: UiTone,
     title: SharedString,
     subtitle: Option<SharedString>,
     description: Option<SharedString>,
@@ -635,7 +634,6 @@ impl EmptyState {
     pub fn new(icon: IconName, title: impl Into<SharedString>) -> Self {
         Self {
             icon,
-            icon_tone: UiTone::Neutral,
             title: title.into(),
             subtitle: None,
             description: None,
@@ -644,12 +642,6 @@ impl EmptyState {
             card: false,
             compact: false,
         }
-    }
-
-    pub fn icon_tone(mut self, tone: UiTone) -> Self {
-        self.icon_tone = tone;
-
-        self
     }
 
     pub fn subtitle(mut self, subtitle: impl Into<SharedString>) -> Self {
@@ -692,7 +684,7 @@ impl EmptyState {
 impl RenderOnce for EmptyState {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let (icon_bg, icon_fg) = self.icon_tone.soft_colors(theme);
+        let (icon_bg, icon_fg) = UiTone::Neutral.soft_colors(theme);
         let (pad, gap, circle_sz, icon_sz, title_sz) = if self.compact {
             (16.0, 6.0, 30.0, 15.0, 13.0)
         } else {

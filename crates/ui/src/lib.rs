@@ -24,7 +24,6 @@ pub use crate::font_select::{
 };
 pub use crate::hover_action_bar::{ACTION_FADE_SPRING, HoverActionBar, HoverActionItem};
 pub use crate::icon::{Icon, Spinner};
-pub use crate::inline_edit::InlineEditFrame;
 pub use crate::labels::UiLabels;
 pub use crate::master_detail::{MasterDetailLayout, RailSectionLabel};
 pub use crate::modal::{ConfirmDialog, ConfirmTone, ModalDialog};
@@ -100,7 +99,6 @@ mod floating_scroll_pill;
 mod font_select;
 mod hover_action_bar;
 mod icon;
-mod inline_edit;
 mod labels;
 mod master_detail;
 mod modal;

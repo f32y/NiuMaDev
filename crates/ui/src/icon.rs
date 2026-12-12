@@ -57,7 +57,6 @@ impl RenderOnce for Icon {
 pub struct Spinner {
     size: Pixels,
     color: Option<Hsla>,
-    period_ms: u64,
 }
 
 impl Spinner {
@@ -65,7 +64,6 @@ impl Spinner {
         Self {
             size: px(14.0),
             color: None,
-            period_ms: 900,
         }
     }
 
@@ -77,12 +75,6 @@ impl Spinner {
 
     pub fn color(mut self, color: Hsla) -> Self {
         self.color = Some(color);
-
-        self
-    }
-
-    pub fn period_ms(mut self, period_ms: u64) -> Self {
-        self.period_ms = period_ms.max(120);
 
         self
     }
@@ -104,7 +96,7 @@ impl RenderOnce for Spinner {
             .flex_shrink_0()
             .text_color(color)
             .with_timed_transformation(TimedTransformation::rotation(
-                Duration::from_millis(self.period_ms),
+                Duration::from_millis(900),
                 Transformation::default(),
             ))
     }

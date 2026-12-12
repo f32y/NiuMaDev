@@ -486,20 +486,6 @@ impl FontSelect {
         self
     }
 
-    pub fn set_default_font_name(&mut self, name: Option<SharedString>, cx: &mut Context<Self>) {
-        if self.default_font_name == name {
-            return;
-        }
-
-        self.default_font_name = name;
-
-        if self.open_presence.is_mounted() {
-            self.rebuild_rows(cx);
-        }
-
-        cx.notify();
-    }
-
     pub fn min_width(mut self, width: Pixels) -> Self {
         self.min_width = width;
 

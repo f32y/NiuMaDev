@@ -252,23 +252,6 @@ impl BlockRef {
             .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
     }
 
-    /// Exports the full block as styled VT sequences with soft wraps rejoined.
-    pub fn format_vt(&self) -> VtResult<Vec<u8>> {
-        let rows = self.row_count();
-
-        if rows == 0 {
-            return Ok(Vec::new());
-        }
-
-        self.format_alloc(
-            (0, 0),
-            (rows - 1, self.cols.saturating_sub(1)),
-            true,
-            false,
-            true,
-        )
-    }
-
     fn format_alloc(
         &self,
         tl: (usize, u16),
