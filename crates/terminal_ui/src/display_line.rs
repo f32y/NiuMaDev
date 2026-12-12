@@ -26,6 +26,7 @@ pub struct StyleRun {
     pub bold: bool,
     pub italic: bool,
     pub underline: UnderlineStyle,
+    pub underline_color: Option<Rgb>,
     pub strikethrough: bool,
 }
 
@@ -116,7 +117,8 @@ pub fn build_display_line(
     cursor_block_col: Option<u16>,
     cursor_fg_bg: (Rgb, Rgb),
 ) -> DisplayLine {
-    let mut text = String::with_capacity(cols as usize);
+    // Spaces are emitted as 2-byte UTF-8 NBSP (`\u{00A0}`), so reserve `cols * 2` upfront.
+    let mut text = String::with_capacity(cols as usize * 2);
     let mut runs: Vec<StyleRun> = Vec::new();
     let mut backgrounds: Vec<BgCell> = Vec::new();
     let mut vector_glyphs: Vec<VectorGlyph> = Vec::new();
@@ -162,6 +164,7 @@ pub fn build_display_line(
         bold: false,
         italic: false,
         underline: UnderlineStyle::None,
+        underline_color: None,
         strikethrough: false,
     };
 
@@ -216,7 +219,9 @@ pub fn build_display_line(
             bg = Some(cursor_fg_bg.1);
         }
 
-        if let Some(bg_color) = bg {
+        if let Some(bg_color) = bg
+            && (bg_color != default_bg || cursor_block_col == Some(cell.col))
+        {
             push_bg(&mut backgrounds, cell.col, width, bg_color);
         }
 
@@ -262,9 +267,13 @@ pub fn build_display_line(
 
         let underline = cell.style.underline;
         let overline = flags.contains(CellFlags::OVERLINE);
-        let native_single_underline =
-            underline == UnderlineStyle::Single && cell.style.underline_color.is_none();
-        let custom_underline = if native_single_underline {
+        // Route single, curly (wavy), and dashed underlines — including custom SGR 58 colors —
+        // directly through GPUI's GPU underline shader instead of CPU `PathBuilder` tessellation.
+        let native_gpu_underline = matches!(
+            underline,
+            UnderlineStyle::Single | UnderlineStyle::Curly | UnderlineStyle::Dashed
+        );
+        let custom_underline = if native_gpu_underline {
             UnderlineStyle::None
         } else {
             underline
@@ -295,7 +304,7 @@ pub fn build_display_line(
 
         let strikethrough = flags.contains(CellFlags::STRIKETHROUGH);
 
-        if native_single_underline || strikethrough {
+        if native_gpu_underline || strikethrough {
             has_visible_text = true;
         }
 
@@ -304,12 +313,15 @@ pub fn build_display_line(
             fg,
             bold: flags.contains(CellFlags::BOLD),
             italic: flags.contains(CellFlags::ITALIC),
-            // Simple single underlines without custom SGR 58 color are drawn by GPUI
-            // text shaping; styled/colored underlines paint via `decorations` in `paint.rs`.
-            underline: if native_single_underline {
-                UnderlineStyle::Single
+            underline: if native_gpu_underline {
+                underline
             } else {
                 UnderlineStyle::None
+            },
+            underline_color: if native_gpu_underline {
+                cell.style.underline_color
+            } else {
+                None
             },
             strikethrough,
         };
@@ -462,12 +474,15 @@ fn build_gpui_runs(line: &DisplayLine, base: &TextRun) -> Vec<TextRun> {
                 text_run.font.style = FontStyle::Italic;
             }
 
-            if run.underline == UnderlineStyle::Single {
+            if matches!(
+                run.underline,
+                UnderlineStyle::Single | UnderlineStyle::Curly | UnderlineStyle::Dashed
+            ) {
                 text_run.underline = Some(GpuiUnderlineStyle {
                     thickness: px(1.0),
-                    color: None,
-                    wavy: false,
-                    dashed: false,
+                    color: run.underline_color.map(|c| rgb(rgb_to_u32(c)).into()),
+                    wavy: run.underline == UnderlineStyle::Curly,
+                    dashed: run.underline == UnderlineStyle::Dashed,
                 });
             }
 

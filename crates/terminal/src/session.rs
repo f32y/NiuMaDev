@@ -47,6 +47,9 @@ pub struct SessionConfig {
     pub kitty_storage_limit_bytes: usize,
     pub visible: bool,
     pub wake: Option<WakeHook>,
+    /// When `true` and `wake` is attached, `TerminalEvent::FrameReady` is signaled exclusively
+    /// through `wake` instead of also pushing onto the unbounded `event_tx` channel.
+    pub suppress_frame_ready_events: bool,
 }
 
 impl Default for SessionConfig {
@@ -68,6 +71,7 @@ impl Default for SessionConfig {
             kitty_storage_limit_bytes: TERMINAL_KITTY_STORAGE_LIMIT_BYTES,
             visible: true,
             wake: None,
+            suppress_frame_ready_events: false,
         }
     }
 }
@@ -196,6 +200,7 @@ impl TerminalSession {
             cmd_rx,
             event_tx,
             wake: config.wake,
+            suppress_frame_ready_events: config.suppress_frame_ready_events,
             command_blocks: config.command_blocks,
             powershell_compat,
             visible: config.visible,

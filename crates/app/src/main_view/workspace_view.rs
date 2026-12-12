@@ -4478,6 +4478,7 @@ impl WorkspaceView {
             data_dir,
             visible: true,
             wake: Some(wake_hook),
+            suppress_frame_ready_events: true,
             ..SessionConfig::default()
         };
 

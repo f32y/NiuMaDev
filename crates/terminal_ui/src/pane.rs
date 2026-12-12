@@ -205,11 +205,19 @@ impl TerminalPane {
 
         let mut tasks = Vec::new();
 
-        // Pump host/lifecycle/image events from the `Termio` actor onto the GPUI foreground thread.
+        // Pump host/lifecycle/image events from the `Termio` actor onto the GPUI foreground thread,
+        // draining any queued burst inside a single entity update.
         let event_task = cx.spawn(async move |weak, cx| {
-            while let Some(event) = events.recv().await {
+            while let Some(first) = events.recv().await {
+                let mut batch = vec![first];
+                while let Ok(next) = events.try_recv() {
+                    batch.push(next);
+                }
+
                 let updated = weak.update(cx, |this, cx| {
-                    this.handle_terminal_event(event, cx);
+                    for event in batch {
+                        this.handle_terminal_event(event, cx);
+                    }
                 });
 
                 if updated.is_err() {
@@ -1122,10 +1130,19 @@ impl TerminalPane {
                 .hit_map
                 .hit_test(event.position, true);
 
-            if let Some(hit) = hit {
-                with_selection_surface!(self, &frame, |surface| {
-                    self.controller.update_selection_drag(surface, hit.point);
-                });
+            if let Some(hit) = hit
+                && self.controller.drag.last_point != Some(hit.point)
+            {
+                if matches!(
+                    self.controller.drag.mode,
+                    nmd_terminal::SelectionMode::Char | nmd_terminal::SelectionMode::Block
+                ) {
+                    self.controller.update_simple_selection_drag(hit.point);
+                } else {
+                    with_selection_surface!(self, &frame, |surface| {
+                        self.controller.update_selection_drag(surface, hit.point);
+                    });
+                }
             }
 
             // Edge auto-scroll while dragging outside the viewport bounds.
@@ -1201,20 +1218,35 @@ impl TerminalPane {
         }
 
         if nmd_ui::is_primary_modifier(event.modifiers) {
-            let probe = self
+            let hit = self
                 .render_state
                 .borrow()
                 .hit_map
-                .hit_test(event.position, false)
-                .map(|hit| (hit.point, hit.block_id, frame.revision));
+                .hit_test(event.position, false);
+            let probe = hit.map(|h| (h.point, h.block_id, frame.revision));
 
             if probe != self.controller.last_link_probe {
                 self.controller.last_link_probe = probe;
-                let next_link = self.resolve_link_at_point(event.position, &frame);
 
-                if self.controller.hovered_link != next_link {
-                    self.controller.hovered_link = next_link;
-                    changed = true;
+                // Short-circuit when sweeping across columns already covered by the resolved link
+                // on an immutable frozen block (or same live frame revision).
+                let stays_on_resolved_link = hit.is_some_and(|h| {
+                    self.controller.hovered_link.as_ref().is_some_and(|link| {
+                        link.segments.iter().any(|&(line, col, cols)| {
+                            line == h.point.line
+                                && h.point.col >= col
+                                && h.point.col < col.saturating_add(cols)
+                        })
+                    })
+                });
+
+                if !stays_on_resolved_link {
+                    let next_link = hit.and_then(|h| self.resolve_link_at_hit(h, &frame));
+
+                    if self.controller.hovered_link != next_link {
+                        self.controller.hovered_link = next_link;
+                        changed = true;
+                    }
                 }
             }
         } else {
@@ -1366,32 +1398,52 @@ impl TerminalPane {
             .hit_map
             .hit_test(position, false)?;
 
+        self.resolve_link_at_hit(hit, frame)
+    }
+
+    fn resolve_link_at_hit(
+        &self,
+        hit: crate::viewport::HitTestResult,
+        frame: &PublishedFrame,
+    ) -> Option<HoveredLink> {
+        const LINK_WRAP_WINDOW: i64 = 8;
+
         let workspace_root = self.config.workspace_root.as_deref();
 
         let resolved = if let Some(block_id) = hit.block_id {
-            let blocks = self.session.block_store().read();
-            let reader = self.session.block_reader();
-            let palette = reader.palette();
-            let entry = blocks.find_by_id(block_id)?;
-            let block_ref = reader.acquire(entry.handle)?;
-            let cols = block_ref.cols();
-            let base_row = hit.local_row as i64;
-            let row_count = entry.rows as i64;
+            // Snapshot only the small wrapped-line window from the frozen block and release
+            // `BlockRef` + `block_store().read()` BEFORE running filesystem `is_file()` probes.
+            let window_rows: [Option<RowLinkInput>; 17] = {
+                let blocks = self.session.block_store().read();
+                let reader = self.session.block_reader();
+                let palette = reader.palette();
+                let entry = blocks.find_by_id(block_id)?;
+                let block_ref = reader.acquire(entry.handle)?;
+                let cols = block_ref.cols();
+                let base_row = hit.local_row as i64;
+                let row_count = entry.rows as i64;
+
+                std::array::from_fn(|slot| {
+                    let delta = slot as i64 - LINK_WRAP_WINDOW;
+                    let target = base_row + delta;
+
+                    if target < 0 || target >= row_count {
+                        return None;
+                    }
+
+                    let snap = block_ref.read_row(target as usize, &palette).ok()??;
+
+                    Some(RowLinkInput {
+                        text: snap.plain_text(cols),
+                        wrapped: snap.meta.wrapped,
+                        hyperlinks: snap.meta.hyperlinks,
+                    })
+                })
+            };
 
             resolve_link(hit.point.col as usize, workspace_root, |delta| {
-                let target = base_row + delta;
-
-                if target < 0 || target >= row_count {
-                    return None;
-                }
-
-                let snap = block_ref.read_row(target as usize, &palette).ok()??;
-
-                Some(RowLinkInput {
-                    text: snap.plain_text(cols),
-                    wrapped: snap.meta.wrapped,
-                    hyperlinks: snap.meta.hyperlinks,
-                })
+                let slot = usize::try_from(delta + LINK_WRAP_WINDOW).ok()?;
+                window_rows.get(slot)?.clone()
             })?
         } else {
             let base_row = hit.local_row as i64;

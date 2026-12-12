@@ -30,8 +30,7 @@ use crate::pty::{AsyncPty, PowerShellCompatibility, PtySize};
 const READ_BUFFER_SIZE: usize = 64 * 1024;
 const MAX_READ_BATCH: usize = 64 * 1024;
 const MAX_WRITE_BATCH: usize = 64 * 1024;
-const SNAPSHOT_MIN_INTERVAL: Duration = Duration::from_millis(5);
-const HIDDEN_SNAPSHOT_INTERVAL: Duration = Duration::from_millis(120);
+const SNAPSHOT_MIN_INTERVAL: Duration = Duration::from_millis(8);
 const SYNC_OUTPUT_TIMEOUT: Duration = Duration::from_millis(100);
 const BLOCK_BOUNDARY_CLEAR: &[u8] = b"\x1b[2J\x1b[3J\x1b[H";
 
@@ -185,6 +184,7 @@ pub(crate) struct TermioInit<P: AsyncPty> {
     pub cmd_rx: mpsc::UnboundedReceiver<TermioCmd>,
     pub event_tx: mpsc::UnboundedSender<TerminalEvent>,
     pub wake: Option<WakeHook>,
+    pub suppress_frame_ready_events: bool,
     pub command_blocks: bool,
     pub powershell_compat: bool,
     pub visible: bool,
@@ -201,6 +201,7 @@ pub(crate) struct Termio<P: AsyncPty> {
     cmd_rx: mpsc::UnboundedReceiver<TermioCmd>,
     event_tx: mpsc::UnboundedSender<TerminalEvent>,
     wake: Option<WakeHook>,
+    suppress_frame_ready_events: bool,
     pending_commands: VecDeque<(TermioCmd, Option<Instant>)>,
     pending_resize: Option<ResizeInFlight>,
     ps_compat: PowerShellCompatibility,
@@ -236,6 +237,7 @@ impl<P: AsyncPty> Termio<P> {
             cmd_rx: init.cmd_rx,
             event_tx: init.event_tx,
             wake: init.wake,
+            suppress_frame_ready_events: init.suppress_frame_ready_events,
             pending_commands: VecDeque::new(),
             pending_resize: None,
             ps_compat: PowerShellCompatibility::new(init.powershell_compat),
@@ -496,17 +498,14 @@ impl<P: AsyncPty> Termio<P> {
     }
 
     fn flush_engine_state(&mut self, reason: FlushReason) -> io::Result<()> {
-        let min_interval = if self.visible {
-            SNAPSHOT_MIN_INTERVAL
-        } else {
-            HIDDEN_SNAPSHOT_INTERVAL
-        };
-
         let capture_due = match reason {
             FlushReason::Command | FlushReason::Exit => true,
-            FlushReason::Output => self
-                .last_snapshot_at
-                .is_none_or(|at| at.elapsed() >= min_interval),
+            FlushReason::Output => {
+                self.visible
+                    && self
+                        .last_snapshot_at
+                        .is_none_or(|at| at.elapsed() >= SNAPSHOT_MIN_INTERVAL)
+            }
         };
 
         let pwd = self.ghostty.take_pwd_change();
@@ -650,6 +649,33 @@ impl<P: AsyncPty> Termio<P> {
                     } else {
                         self.pending_commands
                             .push_back((TermioCmd::Resize(size), None));
+                    }
+                }
+                TermioCmd::ScrollDelta(delta) => {
+                    if let Some((TermioCmd::ScrollDelta(prev), _)) =
+                        self.pending_commands.back_mut()
+                    {
+                        *prev = prev.saturating_add(delta);
+                    } else {
+                        self.pending_commands
+                            .push_back((TermioCmd::ScrollDelta(delta), None));
+                    }
+                }
+                TermioCmd::ScrollTo(offset) => {
+                    if let Some((TermioCmd::ScrollTo(prev), _)) = self.pending_commands.back_mut() {
+                        *prev = offset;
+                    } else {
+                        self.pending_commands
+                            .push_back((TermioCmd::ScrollTo(offset), None));
+                    }
+                }
+                TermioCmd::ScrollToBottom => {
+                    if !matches!(
+                        self.pending_commands.back(),
+                        Some((TermioCmd::ScrollToBottom, _))
+                    ) {
+                        self.pending_commands
+                            .push_back((TermioCmd::ScrollToBottom, None));
                     }
                 }
                 TermioCmd::Input(bytes) => {
@@ -873,21 +899,15 @@ impl<P: AsyncPty> Termio<P> {
     }
 
     fn pending_snapshot_deadline(&self) -> Option<Instant> {
-        if !self.snapshot_pending {
+        if !self.snapshot_pending || !self.visible {
             return None;
         }
-
-        let interval = if self.visible {
-            SNAPSHOT_MIN_INTERVAL
-        } else {
-            HIDDEN_SNAPSHOT_INTERVAL
-        };
 
         Some(match self.sync_output_started_at {
             Some(started) => started + SYNC_OUTPUT_TIMEOUT,
             None => self
                 .last_snapshot_at
-                .map_or_else(Instant::now, |at| at + interval),
+                .map_or_else(Instant::now, |at| at + SNAPSHOT_MIN_INTERVAL),
         })
     }
 
@@ -930,13 +950,15 @@ impl<P: AsyncPty> Termio<P> {
     fn emit(&self, event: TerminalEvent) {
         let is_frame = matches!(event, TerminalEvent::FrameReady);
 
-        let _ = self.event_tx.send(event);
-
-        // Only wake the coalescing UI content signal on actual frame publishes, not on
-        // non-visual metadata events (TitleChanged/CwdChanged/BusyChanged/Bell/etc.).
         if is_frame && let Some(wake) = &self.wake {
             wake();
+
+            if self.suppress_frame_ready_events {
+                return;
+            }
         }
+
+        let _ = self.event_tx.send(event);
     }
 }
 

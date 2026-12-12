@@ -119,7 +119,17 @@ impl BlockListMirror {
             match plan_remeasure(self.last_measure_key, next_key) {
                 RemeasureScope::All => ops.push(ListOp::RemeasureAll),
                 RemeasureScope::Tail => {
-                    ops.push(ListOp::Remeasure(store_len.saturating_sub(1)..item_count));
+                    let live_only = self.last_measure_key.is_some_and(|prev| {
+                        prev.store_len == next_key.store_len
+                            && prev.evicted_items == next_key.evicted_items
+                            && prev.last_item_px_bits == next_key.last_item_px_bits
+                    });
+                    let start = if live_only {
+                        store_len.min(item_count)
+                    } else {
+                        store_len.saturating_sub(1)
+                    };
+                    ops.push(ListOp::Remeasure(start..item_count));
                 }
                 RemeasureScope::None => {}
             }

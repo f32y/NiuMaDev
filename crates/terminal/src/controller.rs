@@ -51,14 +51,19 @@ pub struct SelectionDragState {
     pub active: bool,
     pub mode: SelectionMode,
     pub anchor: SelectionPoint,
+    pub anchor_range: SelectionRange,
+    pub last_point: Option<SelectionPoint>,
 }
 
 impl Default for SelectionDragState {
     fn default() -> Self {
+        let origin = SelectionPoint::new(0, 0);
         Self {
             active: false,
             mode: SelectionMode::Char,
-            anchor: SelectionPoint::new(0, 0),
+            anchor: origin,
+            anchor_range: SelectionRange::new(origin, origin, SelectionMode::Char),
+            last_point: None,
         }
     }
 }
@@ -186,6 +191,8 @@ impl PaneController {
             active: true,
             mode,
             anchor: range.anchor,
+            anchor_range: range,
+            last_point: Some(point),
         };
 
         // Single click delays visual highlight until pointer moves, whereas
@@ -197,18 +204,33 @@ impl PaneController {
         }
     }
 
+    /// Updates character or block drag selection without acquiring a `SelectionSurface`.
+    pub fn update_simple_selection_drag(&mut self, point: SelectionPoint) {
+        if !self.drag.active
+            || !matches!(self.drag.mode, SelectionMode::Char | SelectionMode::Block)
+            || self.drag.last_point == Some(point)
+        {
+            return;
+        }
+
+        self.drag.last_point = Some(point);
+        self.selection = Some(SelectionRange::new(self.drag.anchor, point, self.drag.mode));
+    }
+
     pub fn update_selection_drag(
         &mut self,
         surface: &impl SelectionSurface,
         point: SelectionPoint,
     ) {
-        if !self.drag.active {
+        if !self.drag.active || self.drag.last_point == Some(point) {
             return;
         }
 
+        self.drag.last_point = Some(point);
+
         let range = match self.drag.mode {
             SelectionMode::Word => {
-                let anchor_word = expand_word(surface, self.drag.anchor);
+                let anchor_word = self.drag.anchor_range;
                 let focus_word = expand_word(surface, point);
 
                 if point >= self.drag.anchor {
@@ -218,7 +240,7 @@ impl PaneController {
                 }
             }
             SelectionMode::Line => {
-                let anchor_line = expand_logical_line(surface, self.drag.anchor);
+                let anchor_line = self.drag.anchor_range;
                 let focus_line = expand_logical_line(surface, point);
 
                 if point >= self.drag.anchor {
@@ -237,6 +259,7 @@ impl PaneController {
 
     pub fn finish_selection_drag(&mut self) {
         self.drag.active = false;
+        self.drag.last_point = None;
     }
 
     pub fn select_all(&mut self, surface: &impl SelectionSurface) {
