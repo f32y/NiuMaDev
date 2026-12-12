@@ -16,7 +16,7 @@ use nmd_profiling::memory::{MemorySnapshot, read_process_memory};
 use nmd_protocol::state::{BusySubmitBehavior, FrameRateLimit, SendShortcut};
 use nmd_ui::{
     ActiveTheme, Badge, Button, Icon, IconButton, IconName, Kbd, ModalDialog,
-    OVERLAY_PRIORITY_DIALOG, Scrollbar, SegmentOption, SegmentedControl, Select, SelectAlign,
+    OVERLAY_PRIORITY_DIALOG, ScrollArea, SegmentOption, SegmentedControl, Select, SelectAlign,
     SelectOption, SettingGroup, SettingRow, Theme, ToastTone, ToggleSwitch, UiSize, UiTone,
     ensure_system_fonts_loaded,
 };
@@ -1406,22 +1406,10 @@ impl Render for SettingsDialog {
                 | SettingsSection::Workspaces => div().into_any_element(),
             };
 
-            div()
-                .relative()
-                .flex_1()
-                .min_w_0()
-                .min_h_0()
-                .child(
-                    div()
-                        .id("settings-modal-scroll")
-                        .size_full()
-                        .overflow_y_scroll()
-                        .track_scroll(&self.scroll_handle)
-                        .px(px(24.0))
-                        .py(px(20.0))
-                        .child(section_body),
-                )
-                .child(Scrollbar::vertical(self.scroll_handle.clone()))
+            ScrollArea::new("settings-modal-scroll", self.scroll_handle.clone())
+                .px(px(24.0))
+                .py(px(20.0))
+                .child(section_body)
                 .into_any_element()
         };
 

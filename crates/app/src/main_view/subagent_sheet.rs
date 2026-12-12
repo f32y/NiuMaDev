@@ -9,7 +9,6 @@ use gpui::{
     AnyElement, App, AppContext, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
     FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Render,
     SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, div, px,
-    relative,
 };
 use nmd_chat_ui::{
     ChatView, ChatViewEvent, ImageByteLoader, ImageLightboxRequest, MermaidLightboxRequest,
@@ -26,8 +25,8 @@ use nmd_protocol::id::{BackgroundTaskId, ChatId, SubagentId};
 use nmd_protocol::state::{ChatWidthPreference, FrameRateLimit};
 use nmd_runtime::SubagentStreamHandle;
 use nmd_ui::{
-    ActiveTheme, AnimatedDisclosureSet, Badge, Button, Disableable, DotPulseSpinner, Icon,
-    IconName, Theme, UiSize, UiTone, blend_hsla, tooltip_text,
+    ActiveTheme, AnimatedDisclosureSet, Badge, BottomSheet, Button, Disableable, DotPulseSpinner,
+    Icon, IconName, Theme, UiSize, UiTone, blend_hsla, tooltip_text,
 };
 use tokio::sync::broadcast;
 use tokio::sync::broadcast::error::RecvError;
@@ -1990,10 +1989,6 @@ impl Render for SubagentSheet {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let fg_muted = cx.theme().fg_muted;
         let accent = cx.theme().accent;
-        let border_strong = cx.theme().border_strong;
-        let bg_canvas = cx.theme().bg_canvas;
-        let shadow_dialog = cx.theme().shadow_dialog.clone();
-        let backdrop_dialog = cx.theme().backdrop_dialog;
         let has_rows = self.chat_view.read(cx).row_count() > 0;
 
         let body: AnyElement = if self.loading && !has_rows {
@@ -2047,35 +2042,29 @@ impl Render for SubagentSheet {
             .switcher_open
             .then(|| self.render_switcher_dropdown(cx));
 
-        let mut drawer = div()
-            .id("subagent-sheet-drawer")
-            .debug_selector(|| "subagent-sheet-drawer".to_string())
-            .occlude()
-            .relative()
-            .flex()
-            .flex_col()
-            .w_full()
-            .h(relative(0.84))
-            .min_h(px(280.0))
-            .rounded_t(px(14.0))
-            .border_t_1()
-            .border_x_1()
-            .border_color(border_strong)
-            .bg(bg_canvas)
-            .shadow(shadow_dialog)
-            .overflow_hidden()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                cx.stop_propagation();
-            })
-            .on_click(cx.listener(|this, _ev: &ClickEvent, _window, cx| {
-                cx.stop_propagation();
+        let weak_close = cx.weak_entity();
 
+        let mut drawer = BottomSheet::new("subagent-sheet")
+            .min_height(px(280.0))
+            .backdrop_px(px(12.0))
+            .backdrop_pt(px(12.0))
+            .specular_top(false)
+            .focus_handle(self.focus_handle.clone())
+            .panel_debug_selector(|| "subagent-sheet-drawer".to_string())
+            .backdrop_debug_selector(|| "subagent-sheet-backdrop".to_string())
+            .on_key_down(cx.listener(Self::handle_key_down))
+            .on_panel_click(cx.listener(|this, _ev: &ClickEvent, _window, cx| {
                 if this.switcher_open {
                     this.switcher_open = false;
 
                     cx.notify();
                 }
             }))
+            .on_close(move |_window, cx| {
+                let _ = weak_close.update(cx, |_this, cx| {
+                    cx.emit(SubagentSheetEvent::Close);
+                });
+            })
             .child(header)
             .child(metadata_bar);
 
@@ -2093,23 +2082,7 @@ impl Render for SubagentSheet {
             drawer = drawer.child(dropdown);
         }
 
-        div()
-            .id("subagent-sheet-backdrop")
-            .debug_selector(|| "subagent-sheet-backdrop".to_string())
-            .track_focus(&self.focus_handle)
-            .on_key_down(cx.listener(Self::handle_key_down))
-            .absolute()
-            .inset_0()
-            .flex()
-            .flex_col()
-            .justify_end()
-            .px(px(12.0))
-            .pt(px(12.0))
-            .bg(backdrop_dialog)
-            .on_click(cx.listener(|_this, _ev: &ClickEvent, _window, cx| {
-                cx.emit(SubagentSheetEvent::Close);
-            }))
-            .child(drawer)
+        drawer
     }
 }
 

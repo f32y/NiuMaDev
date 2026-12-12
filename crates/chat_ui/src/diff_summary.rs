@@ -5,15 +5,14 @@ use std::rc::Rc;
 
 use chrono::{DateTime, Datelike, Local};
 use gpui::{
-    AnimationExt, AnimationPhase, AnyElement, App, ClickEvent, FontWeight, InteractiveElement,
-    IntoElement, ParentElement, SharedString, SpringAnimation, SpringConfig,
-    StatefulInteractiveElement, Styled, Window, div, px, svg,
+    AnyElement, App, ClickEvent, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 use nmd_i18n::tr;
 use nmd_protocol::chat::ToolDiffChangeKind;
 use nmd_ui::{
-    ActiveTheme, AnimatedDisclosureSet, CollapsibleReveal, Icon, IconName, Theme,
-    render_rotating_chevron, tooltip_text,
+    ActiveTheme, AnimatedDisclosureSet, CollapsibleReveal, HoverActionBar, HoverActionItem, Icon,
+    IconName, Theme, render_rotating_chevron,
 };
 
 use crate::diff_card::{
@@ -25,9 +24,6 @@ use crate::highlight::HighlightRequest;
 
 /// Maximum number of file rows shown inside an expanded turn diff card before pagination.
 pub const INITIAL_VISIBLE_DIFF_FILES: usize = 20;
-
-/// Critically damped spring curve shared by message action bar fade-in and fade-out transitions.
-pub(crate) const ACTION_FADE_SPRING: SpringConfig = SpringConfig::new(780.0, 56.0, 1.0);
 
 pub type KeyToggleHandler = Rc<dyn Fn(SharedString, &mut Window, &mut App)>;
 
@@ -433,132 +429,55 @@ fn render_diff_summary_card(
 fn render_micro_action_row(
     row: &TurnFooterRow,
     ctx: &TurnFooterRenderContext<'_>,
-    theme: &Theme,
+    _theme: &Theme,
     cx: &App,
 ) -> AnyElement {
-    let hover_bg = theme.bg_control;
-    let hover_fg = theme.fg_primary;
-    let fg_muted = theme.fg_muted;
-    let copy_text = row.copy_text.clone();
-    let copy_tooltip = tr!(cx, "chat.copy");
-    let fork_tooltip = tr!(cx, "chat.fork");
-    let ended_at_ms = row.ended_at_ms;
-    let now_ms = ctx.now_ms;
     let row_key = row.key.clone();
-    let turn = row.turn;
-    let show_actions = ctx.show_actions;
-    let on_copy = ctx.on_copy.as_ref().map(Rc::clone);
-    let on_fork = ctx.on_fork.as_ref().map(Rc::clone);
+    let mut bar = HoverActionBar::new(format!("{row_key}-action-fade"), ctx.show_actions)
+        .height(px(24.0))
+        .my(px(4.0))
+        .debug_selector(format!("turn-actions:{row_key}"));
 
-    div()
-        .h(px(24.0))
-        .mt(px(4.0))
-        .mb(px(4.0))
-        .with_spring(
-            SharedString::from(format!("{row_key}-action-fade")),
-            SpringAnimation::new(ACTION_FADE_SPRING)
-                .to(show_actions)
-                .with_epsilon(0.01),
-            move |slot, phase: AnimationPhase| {
-                let alpha = phase.0.clamp(0.0, 1.0);
+    if !row.copy_text.is_empty() {
+        let mut copy_item = HoverActionItem::button(
+            format!("{row_key}-copy"),
+            IconName::Copy,
+            tr!(cx, "chat.copy"),
+        );
 
-                if !show_actions && alpha <= 0.01 {
-                    return slot;
-                }
+        if let Some(on_copy) = ctx.on_copy.as_ref().map(Rc::clone) {
+            let copy_text = row.copy_text.clone();
 
-                let mut actions = div()
-                    .debug_selector({
-                        let key = row_key.clone();
+            copy_item = copy_item.with_on_click(move |_event, window, cx| {
+                on_copy(copy_text.clone(), window, cx);
+            });
+        }
 
-                        move || format!("turn-actions:{key}")
-                    })
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .h_full()
-                    .opacity(alpha);
+        bar = bar.item(copy_item);
+    }
 
-                if !copy_text.is_empty() {
-                    let copy_group = SharedString::from(format!("{row_key}-copy-btn"));
+    let mut fork_item = HoverActionItem::button(
+        format!("{row_key}-fork"),
+        IconName::GitFork,
+        tr!(cx, "chat.fork"),
+    )
+    .with_debug_selector(format!("turn-fork:{row_key}"));
 
-                    let mut copy_btn = div()
-                        .id(SharedString::from(format!("{row_key}-copy")))
-                        .group(copy_group.clone())
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .size(px(22.0))
-                        .rounded(px(6.0))
-                        .opacity(0.55)
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(hover_bg).opacity(1.0))
-                        .tooltip(tooltip_text(copy_tooltip))
-                        .child(
-                            svg()
-                                .path(IconName::Copy.path())
-                                .size(px(13.5))
-                                .flex_shrink_0()
-                                .text_color(fg_muted)
-                                .group_hover(copy_group, move |s| s.text_color(hover_fg)),
-                        );
+    if let Some(on_fork) = ctx.on_fork.as_ref().map(Rc::clone) {
+        let turn = row.turn;
 
-                    if let Some(on_copy) = on_copy {
-                        copy_btn = copy_btn.on_click(move |_event: &ClickEvent, window, cx| {
-                            on_copy(copy_text.clone(), window, cx);
-                        });
-                    }
+        fork_item = fork_item.with_on_click(move |_event, window, cx| {
+            on_fork(turn, window, cx);
+        });
+    }
 
-                    actions = actions.child(copy_btn);
-                }
+    bar = bar.item(fork_item);
 
-                let fork_group = SharedString::from(format!("{row_key}-fork-btn"));
-                let fork_selector_key = row_key.clone();
+    if let Some(timestamp) = format_exact_timestamp(row.ended_at_ms, ctx.now_ms) {
+        bar = bar.item(HoverActionItem::label(timestamp).with_margin_left(px(2.0)));
+    }
 
-                let mut fork_btn = div()
-                    .id(SharedString::from(format!("{row_key}-fork")))
-                    .debug_selector(move || format!("turn-fork:{fork_selector_key}"))
-                    .group(fork_group.clone())
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(22.0))
-                    .rounded(px(6.0))
-                    .opacity(0.55)
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(hover_bg).opacity(1.0))
-                    .tooltip(tooltip_text(fork_tooltip))
-                    .child(
-                        svg()
-                            .path(IconName::GitFork.path())
-                            .size(px(13.5))
-                            .flex_shrink_0()
-                            .text_color(fg_muted)
-                            .group_hover(fork_group, move |s| s.text_color(hover_fg)),
-                    );
-
-                if let Some(on_fork) = on_fork {
-                    fork_btn = fork_btn.on_click(move |_event: &ClickEvent, window, cx| {
-                        on_fork(turn, window, cx);
-                    });
-                }
-
-                actions = actions.child(fork_btn);
-
-                if let Some(timestamp) = format_exact_timestamp(ended_at_ms, now_ms) {
-                    actions = actions.child(
-                        div()
-                            .ml(px(2.0))
-                            .text_size(px(12.0))
-                            .text_color(fg_muted)
-                            .opacity(0.65)
-                            .child(timestamp),
-                    );
-                }
-
-                slot.child(actions)
-            },
-        )
-        .into_any_element()
+    bar.into_any_element()
 }
 
 /// Formats a Unix millisecond timestamp into an exact local wall-clock string.

@@ -1,5 +1,6 @@
 pub use crate::assets::{IconName, UiAssets};
 pub use crate::badge::{Badge, Chip, Kbd, StatusDot};
+pub use crate::bottom_sheet::BottomSheet;
 pub use crate::button::{Button, ButtonVariant, IconButton};
 pub use crate::cache::{BoundedGpuCache, GpuCacheEntry, TwoGenCache};
 pub use crate::card::{
@@ -14,10 +15,13 @@ pub use crate::color_swatch::ColorSwatchPill;
 pub use crate::context_menu::{
     ContextMenu, ContextMenuIcon, ContextMenuItem, is_primary_modifier, primary_shortcut_label,
 };
+pub use crate::find_bar::FindBar;
+pub use crate::floating_scroll_pill::FloatingScrollPill;
 pub use crate::font_select::{
     FontSelect, FontSelectEvent, FontSelectPreset, ensure_system_fonts_loaded,
     set_system_font_catalog,
 };
+pub use crate::hover_action_bar::{ACTION_FADE_SPRING, HoverActionBar, HoverActionItem};
 pub use crate::icon::{Icon, Spinner};
 pub use crate::labels::UiLabels;
 pub use crate::modal::{ConfirmDialog, ConfirmTone, ModalDialog};
@@ -34,6 +38,7 @@ pub use crate::popover_menu::{MenuTrigger, PopoverMenu};
 pub use crate::progress::{ProgressBar, ProgressRing};
 pub use crate::radio::Radio;
 pub use crate::resizable_split::{ResizableSplit, SplitAxis, SplitDirection};
+pub use crate::scroll_area::ScrollArea;
 pub use crate::scrollbar::Scrollbar;
 pub use crate::segmented_control::{SegmentOption, SegmentedControl};
 pub use crate::select::{Select, SelectAlign, SelectOption};
@@ -66,6 +71,7 @@ pub use crate::value_stepper::ValueStepper;
 
 mod assets;
 mod badge;
+mod bottom_sheet;
 mod button;
 mod cache;
 mod card;
@@ -73,7 +79,10 @@ mod checkbox;
 mod collapsible;
 mod color_swatch;
 mod context_menu;
+mod find_bar;
+mod floating_scroll_pill;
 mod font_select;
+mod hover_action_bar;
 mod icon;
 mod labels;
 mod modal;
@@ -84,6 +93,7 @@ mod popover_menu;
 mod progress;
 mod radio;
 mod resizable_split;
+mod scroll_area;
 mod scrollbar;
 mod segmented_control;
 mod select;

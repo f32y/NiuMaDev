@@ -9,8 +9,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, App, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
-    Window, div, px,
+    Render, ScrollHandle, SharedString, Styled, Subscription, Task, Window, div, px,
 };
 use nmd_chat_ui::{
     FEED_CARD_COMPLETE_UNDO_MS, FeedBlockerPreview, FeedCardAction, FeedCardData, FeedCardStatus,
@@ -21,7 +20,7 @@ use nmd_protocol::chat::{ChatPhase, PermissionDecision};
 use nmd_protocol::id::ChatId;
 use nmd_protocol::path::local_path_to_native_path_buf;
 use nmd_ui::{
-    ActiveTheme, Badge, EmptyState, Icon, IconName, InsetCanvas, Scrollbar, Theme, UiTone,
+    ActiveTheme, Badge, EmptyState, Icon, IconName, InsetCanvas, ScrollArea, Theme, UiTone,
 };
 
 use super::INSET_MARGIN;
@@ -664,23 +663,10 @@ impl Render for FeedView {
             .pb(px(INSET_MARGIN))
             .child(
                 InsetCanvas::new().child(
-                    div()
-                        .relative()
-                        .flex_1()
-                        .min_w_0()
-                        .min_h_0()
-                        .size_full()
-                        .child(
-                            div()
-                                .id("feed-view-scroll")
-                                .size_full()
-                                .overflow_y_scroll()
-                                .track_scroll(&self.scroll_handle)
-                                .px(px(28.0))
-                                .py(px(24.0))
-                                .child(div().flex().justify_center().w_full().child(column)),
-                        )
-                        .child(Scrollbar::vertical(self.scroll_handle.clone())),
+                    ScrollArea::new("feed-view-scroll", self.scroll_handle.clone())
+                        .px(px(28.0))
+                        .py(px(24.0))
+                        .child(div().flex().justify_center().w_full().child(column)),
                 ),
             )
     }

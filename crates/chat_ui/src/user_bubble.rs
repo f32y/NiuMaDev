@@ -3,14 +3,13 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnimationExt, AnimationPhase, AnyElement, App, ClickEvent, FontWeight, InteractiveElement,
-    IntoElement, ParentElement, SharedString, SpringAnimation, StatefulInteractiveElement, Styled,
-    StyledText, Window, div, px, relative, svg,
+    AnyElement, App, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, StyledText, Window, div, px, relative,
 };
 use nmd_i18n::tr;
-use nmd_ui::{ActiveTheme, IconName, SurfaceRim, tooltip_text};
+use nmd_ui::{ActiveTheme, HoverActionBar, HoverActionItem, IconName, SurfaceRim};
 
-use crate::diff_summary::{ACTION_FADE_SPRING, format_exact_timestamp};
+use crate::diff_summary::format_exact_timestamp;
 use crate::grouper::UserRow;
 use crate::image_cache::{
     ImageDecodeRequest, ImageGalleryItem, ImageOpenHandler, render_image_thumbnail_strip,
@@ -50,9 +49,6 @@ pub fn render_user_bubble(
 
     let chat_size = theme.typography.chat_font_size;
     let chat_line_height = px(chat_size * theme.typography.chat_line_height);
-    let hover_bg = theme.bg_control;
-    let hover_fg = theme.fg_primary;
-    let fg_muted = theme.fg_muted;
     let copy_text = row.text.clone();
     let row_key = row.key.clone();
 
@@ -168,117 +164,44 @@ pub fn render_user_bubble(
         let copy_tooltip = tr!(cx, "chat.copy");
         let rewind_tooltip = tr!(cx, "chat.rewind");
 
-        let action_row = div()
-            .flex()
-            .items_center()
-            .justify_end()
-            .h(px(22.0))
+        let mut action_bar = HoverActionBar::new(format!("{row_key}-action-fade"), show_actions)
+            .height(px(22.0))
+            .align_end()
             .pr(px(6.0))
-            .with_spring(
-                SharedString::from(format!("{row_key}-action-fade")),
-                SpringAnimation::new(ACTION_FADE_SPRING)
-                    .to(show_actions)
-                    .with_epsilon(0.01),
-                move |slot, phase: AnimationPhase| {
-                    let alpha = phase.0.clamp(0.0, 1.0);
+            .debug_selector(format!("user-actions:{row_key}"));
 
-                    if !show_actions && alpha <= 0.01 {
-                        return slot;
-                    }
+        if let Some(timestamp) = format_exact_timestamp(created_at_ms, now_ms) {
+            action_bar = action_bar.item(HoverActionItem::label(timestamp));
+        }
 
-                    let mut actions = div()
-                        .debug_selector({
-                            let key = row_key.clone();
-
-                            move || format!("user-actions:{key}")
-                        })
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .h_full()
-                        .opacity(alpha);
-
-                    if let Some(timestamp) = format_exact_timestamp(created_at_ms, now_ms) {
-                        actions = actions.child(
-                            div()
-                                .text_size(px(12.0))
-                                .text_color(fg_muted)
-                                .opacity(0.65)
-                                .whitespace_nowrap()
-                                .child(timestamp),
-                        );
-                    }
-
-                    if let Some(handler) = on_rewind.clone() {
-                        let btn_group = SharedString::from(format!("{row_key}-rewind-btn"));
-
-                        let rewind_button = div()
-                            .id(SharedString::from(format!("{row_key}-rewind")))
-                            .debug_selector(move || format!("user-rewind:turn-{turn}"))
-                            .group(btn_group.clone())
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .size(px(22.0))
-                            .rounded(px(6.0))
-                            .opacity(0.55)
-                            .hover(move |s| s.bg(hover_bg).opacity(1.0))
-                            .cursor_pointer()
-                            .tooltip(tooltip_text(rewind_tooltip.clone()))
-                            .on_click(move |_event: &ClickEvent, window, cx| {
-                                handler(turn, window, cx);
-                            })
-                            .child(
-                                svg()
-                                    .path(IconName::RotateCcw.path())
-                                    .size(px(13.5))
-                                    .flex_shrink_0()
-                                    .text_color(fg_muted)
-                                    .group_hover(btn_group, move |s| s.text_color(hover_fg)),
-                            );
-
-                        actions = actions.child(rewind_button);
-                    }
-
-                    if has_copy {
-                        let btn_group = SharedString::from(format!("{row_key}-copy-btn"));
-
-                        let mut copy_button = div()
-                            .id(SharedString::from(format!("{row_key}-copy")))
-                            .group(btn_group.clone())
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .size(px(22.0))
-                            .rounded(px(6.0))
-                            .opacity(0.55)
-                            .hover(move |s| s.bg(hover_bg).opacity(1.0))
-                            .cursor_pointer()
-                            .tooltip(tooltip_text(copy_tooltip.clone()))
-                            .child(
-                                svg()
-                                    .path(IconName::Copy.path())
-                                    .size(px(13.5))
-                                    .flex_shrink_0()
-                                    .text_color(fg_muted)
-                                    .group_hover(btn_group, move |s| s.text_color(hover_fg)),
-                            );
-
-                        if let Some(handler) = on_copy.clone() {
-                            copy_button =
-                                copy_button.on_click(move |_event: &ClickEvent, window, cx| {
-                                    handler(copy_text.clone(), window, cx);
-                                });
-                        }
-
-                        actions = actions.child(copy_button);
-                    }
-
-                    slot.child(actions)
-                },
+        if let Some(handler) = on_rewind {
+            action_bar = action_bar.item(
+                HoverActionItem::button(
+                    format!("{row_key}-rewind"),
+                    IconName::RotateCcw,
+                    rewind_tooltip,
+                )
+                .with_debug_selector(format!("user-rewind:turn-{turn}"))
+                .with_on_click(move |_event, window, cx| {
+                    handler(turn, window, cx);
+                }),
             );
+        }
 
-        column = column.child(action_row);
+        if has_copy {
+            let mut copy_item =
+                HoverActionItem::button(format!("{row_key}-copy"), IconName::Copy, copy_tooltip);
+
+            if let Some(handler) = on_copy {
+                copy_item = copy_item.with_on_click(move |_event, window, cx| {
+                    handler(copy_text.clone(), window, cx);
+                });
+            }
+
+            action_bar = action_bar.item(copy_item);
+        }
+
+        column = column.child(action_bar);
     }
 
     div()

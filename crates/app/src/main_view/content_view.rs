@@ -1,7 +1,7 @@
 use gpui::{
     Anchor, AnyElement, AppContext, Bounds, Context, Entity, FontWeight, InteractiveElement,
     IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render, ScrollHandle,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, div, point, px,
+    SharedString, Styled, Subscription, Task, Window, div, point, px,
 };
 use gpui_tokio::Tokio;
 use nmd_chat_ui::{
@@ -17,7 +17,7 @@ use nmd_ui::{
     ActiveTheme, AnimatedPresence, Badge, Banner, Button, Card, Checkbox, Chip, Collapsible,
     ColorSwatchPill, ConfirmDialog, ContextMenu, ContextMenuItem, Disableable, DotPulseSpinner,
     IconButton, IconName, InsetCanvas, Kbd, MenuTrigger, ModalDialog, OverlayMotion, ProgressBar,
-    Radio, Scrollbar, SegmentOption, SegmentedControl, Select, SelectAlign, SelectOption,
+    Radio, ScrollArea, SegmentOption, SegmentedControl, Select, SelectAlign, SelectOption,
     SettingGroup, SettingRow, ShimmerText, Slider, Spinner, StatusDot, SubmitShortcut, SurfaceRim,
     TerminalCaretIndicator, TextAreaView, TextInputEvent, TextInputView, Theme, ToastQueue,
     ToastTone, ToastViewport, ToggleSwitch, UiTone, tooltip_text, tooltip_with_shortcut,
@@ -1120,26 +1120,10 @@ impl Render for ContentView {
             .pb(px(INSET_MARGIN))
             .child(
                 InsetCanvas::new().child(
-                    div()
-                        .relative()
-                        .flex()
-                        .flex_1()
-                        .size_full()
-                        .min_h_0()
-                        .child(
-                            div()
-                                .id("main-canvas-scroll")
-                                .track_scroll(&self.scroll_handle)
-                                .flex()
-                                .flex_col()
-                                .items_center()
-                                .size_full()
-                                .overflow_y_scroll()
-                                .px(px(28.0))
-                                .py(px(28.0))
-                                .child(inner),
-                        )
-                        .child(Scrollbar::vertical(self.scroll_handle.clone())),
+                    ScrollArea::new("main-canvas-scroll", self.scroll_handle.clone())
+                        .px(px(28.0))
+                        .py(px(28.0))
+                        .child(div().flex().flex_col().items_center().w_full().child(inner)),
                 ),
             )
             .child(ToastViewport::new(self.toasts.clone()));

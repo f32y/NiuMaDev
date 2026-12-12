@@ -8,10 +8,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::{
     AnyElement, App, AsyncApp, ClickEvent, Context, EventEmitter, FocusHandle, Focusable,
-    FollowMode, FontWeight, HighlightStyle, InteractiveElement, IntoElement, KeyDownEvent,
-    ListAlignment, ListState, MouseButton, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, StyledText, Subscription, Task, Window, div, list, px,
-    relative,
+    FollowMode, FontWeight, HighlightStyle, InteractiveElement, IntoElement, ListAlignment,
+    ListState, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, StyledText,
+    Subscription, Task, Window, div, list, px,
 };
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::{
@@ -19,8 +18,8 @@ use nmd_protocol::chat::{
 };
 use nmd_protocol::id::{BackgroundTaskId, ChatId};
 use nmd_ui::{
-    ActiveTheme, Badge, Button, Disableable, Icon, IconName, Scrollbar, SurfaceRim, Theme, UiSize,
-    UiTone, tooltip_text,
+    ActiveTheme, Badge, Banner, BottomSheet, Button, Disableable, FloatingScrollPill, Icon,
+    IconName, Scrollbar, Theme, UiSize, UiTone, tooltip_text,
 };
 
 use crate::{
@@ -695,92 +694,36 @@ impl Render for BackgroundTaskSheet {
                 .child(Scrollbar::for_list(self.list_state.clone()));
 
             if self.show_jump_bottom {
-                let hover_bg = theme.bg_control_hover;
-
                 log_wrap = log_wrap.child(
-                    div()
-                        .absolute()
-                        .bottom(px(12.0))
-                        .left_0()
-                        .right_0()
-                        .flex()
-                        .justify_center()
-                        .child(
-                            div()
-                                .id("bgtask-jump-latest")
-                                .relative()
-                                .occlude()
-                                .flex()
-                                .items_center()
-                                .gap(px(5.0))
-                                .h(px(28.0))
-                                .px(px(12.0))
-                                .rounded_full()
-                                .border_1()
-                                .border_color(theme.border_strong)
-                                .bg(theme.bg_popover)
-                                .shadow(theme.shadow_glass.clone())
-                                .text_size(px(11.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.fg_primary)
-                                .cursor_pointer()
-                                .hover(move |s| s.bg(hover_bg))
-                                .on_click(cx.listener(|this, _ev, _window, cx| {
-                                    this.list_state.set_follow_mode(FollowMode::Tail);
-                                    this.list_state.scroll_to_end();
+                    FloatingScrollPill::new(
+                        "bgtask-jump-latest",
+                        tr!(cx, "background_task.follow_tail"),
+                    )
+                    .height(px(28.0))
+                    .on_click(cx.listener(|this, _ev, _window, cx| {
+                        this.list_state.set_follow_mode(FollowMode::Tail);
+                        this.list_state.scroll_to_end();
 
-                                    this.show_jump_bottom = false;
+                        this.show_jump_bottom = false;
 
-                                    cx.notify();
-                                }))
-                                .child(SurfaceRim::specular_top(
-                                    px(14.0),
-                                    theme.surface_specular_top,
-                                ))
-                                .child(
-                                    Icon::new(IconName::ArrowDown)
-                                        .size(px(12.0))
-                                        .color(theme.fg_secondary),
-                                )
-                                .child(tr!(cx, "background_task.follow_tail")),
-                        ),
+                        cx.notify();
+                    })),
                 );
             }
 
             log_wrap.into_any_element()
         };
 
-        let mut sheet = div()
-            .id("background-task-sheet-panel")
-            .debug_selector(|| "background-task-sheet".to_string())
-            .relative()
-            .occlude()
-            .track_focus(&self.focus_handle)
-            .on_key_down(cx.listener(|_this, event: &KeyDownEvent, _window, cx| {
-                if event.keystroke.key == "escape" {
-                    cx.stop_propagation();
+        let weak_close = cx.weak_entity();
 
+        let mut sheet = BottomSheet::new("background-task-sheet")
+            .focus_handle(self.focus_handle.clone())
+            .panel_debug_selector(|| "background-task-sheet".to_string())
+            .on_close(move |_window, cx| {
+                let _ = weak_close.update(cx, |_this, cx| {
                     cx.emit(BackgroundTaskSheetEvent::Close);
-                }
-            }))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(|_, _, cx| cx.stop_propagation())
-            .flex()
-            .flex_col()
-            .w_full()
-            .h(relative(0.84))
-            .rounded_t(px(14.0))
-            .border_t_1()
-            .border_l_1()
-            .border_r_1()
-            .border_color(theme.border_strong)
-            .bg(theme.bg_canvas)
-            .shadow(theme.shadow_dialog.clone())
-            .overflow_hidden()
-            .child(SurfaceRim::specular_top(
-                px(14.0),
-                theme.surface_specular_top,
-            ))
+                });
+            })
             .child(header);
 
         if let Some(cmd_el) = command_section {
@@ -789,33 +732,12 @@ impl Render for BackgroundTaskSheet {
 
         if self.truncated {
             sheet = sheet.child(
-                div()
-                    .w_full()
-                    .px(px(14.0))
-                    .py(px(4.0))
-                    .border_b_1()
-                    .border_color(theme.border_subtle)
-                    .bg(theme.warn_soft.opacity(0.45))
-                    .text_size(px(11.0))
-                    .text_color(theme.warn)
-                    .child(tr!(cx, "background_task.truncated_hint")),
+                Banner::new(UiTone::Warn, tr!(cx, "background_task.truncated_hint"))
+                    .compact()
+                    .flat(),
             );
         }
 
-        sheet = sheet.child(log_body);
-
-        div()
-            .id("background-task-sheet-backdrop")
-            .absolute()
-            .inset_0()
-            .flex()
-            .flex_col()
-            .justify_end()
-            .bg(theme.backdrop_dialog)
-            .px(px(16.0))
-            .on_click(cx.listener(|_this, _ev: &ClickEvent, _window, cx| {
-                cx.emit(BackgroundTaskSheetEvent::Close);
-            }))
-            .child(sheet)
+        sheet.child(log_body)
     }
 }

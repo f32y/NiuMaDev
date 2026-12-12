@@ -14,10 +14,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui::{
     AnyWindowHandle, App, Bounds, ClickEvent, Context, EventEmitter, FocusHandle, Focusable,
-    FollowMode, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, ListAlignment,
-    ListOffset, ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement, Pixels, Point, Render, ScrollDelta, ScrollEvent, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Task, Window, canvas, div, list, px,
+    FollowMode, InteractiveElement, IntoElement, KeyDownEvent, ListAlignment, ListOffset,
+    ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
+    Point, Render, ScrollDelta, ScrollEvent, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Task, Window, canvas, div, list, px,
 };
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::{
@@ -29,8 +29,7 @@ use nmd_protocol::state::{
     CHAT_WIDTH_COMFORTABLE_PX, CHAT_WIDTH_WIDE_PX, ChatWidthPreference, FrameRateLimit,
 };
 use nmd_ui::{
-    ActiveTheme, AnimatedDisclosureSet, EdgeFadeMask, Icon, IconName, Scrollbar, Spinner,
-    SurfaceRim, Theme, blend_hsla,
+    ActiveTheme, AnimatedDisclosureSet, EdgeFadeMask, FloatingScrollPill, Scrollbar, Spinner, Theme,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
@@ -1264,67 +1263,14 @@ impl Render for ChatView {
         }
 
         if self.show_scroll_to_bottom {
-            let mut btn_surface = theme.bg_popover;
-
-            btn_surface.a = 1.0;
-
-            let mut hover_bg = blend_hsla(
-                btn_surface,
-                theme.fg_primary,
-                if theme.is_dark() { 0.08 } else { 0.04 },
-            );
-
-            hover_bg.a = 1.0;
-
             container = container.child(
-                div()
-                    .absolute()
-                    .bottom(px(12.0))
-                    .left_0()
-                    .right_0()
-                    .flex()
-                    .justify_center()
-                    .child(
-                        div()
-                            .id("chat-scroll-to-bottom")
-                            .debug_selector(|| "chat-scroll-to-bottom".to_string())
-                            .relative()
-                            .occlude()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .gap(px(6.0))
-                            .h(px(30.0))
-                            .px(px(12.0))
-                            .rounded_full()
-                            .border_1()
-                            .border_color(theme.border_strong)
-                            .bg(btn_surface)
-                            .shadow(theme.shadow_glass.clone())
-                            .text_size(px(12.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.fg_primary)
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(hover_bg))
-                            .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
-                                cx.stop_propagation();
-                            })
-                            .on_click(cx.listener(|this, _event: &ClickEvent, _window, cx| {
-                                this.scroll_to_bottom(cx);
+                FloatingScrollPill::new("chat-scroll-to-bottom", tr!(cx, "chat.scroll_to_bottom"))
+                    .debug_selector(|| "chat-scroll-to-bottom".to_string())
+                    .on_click(cx.listener(|this, _event: &ClickEvent, _window, cx| {
+                        this.scroll_to_bottom(cx);
 
-                                cx.emit(ChatViewEvent::FocusComposer);
-                            }))
-                            .child(SurfaceRim::specular_top(
-                                px(15.0),
-                                theme.surface_specular_top,
-                            ))
-                            .child(
-                                Icon::new(IconName::ArrowDown)
-                                    .size(px(13.0))
-                                    .color(theme.fg_secondary),
-                            )
-                            .child(tr!(cx, "chat.scroll_to_bottom")),
-                    ),
+                        cx.emit(ChatViewEvent::FocusComposer);
+                    })),
             );
         }
 

@@ -1,11 +1,8 @@
-use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, Context, Entity, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Pixels, Point, SharedString, StatefulInteractiveElement, Styled, div, px,
+    AnyElement, Context, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    Pixels, Point, SharedString, StatefulInteractiveElement, Styled, div, px,
 };
-use nmd_ui::{
-    ActiveTheme, ContextMenu, ContextMenuItem, Icon, IconName, TextInputView, tooltip_text,
-};
+use nmd_ui::{ActiveTheme, ContextMenu, ContextMenuItem, FindBar, Icon, IconName, TextInputView};
 
 use crate::block_list::BlockChrome;
 use crate::config::TerminalActionLabels;
@@ -145,19 +142,6 @@ pub fn render_find_bar(
     labels: &TerminalActionLabels,
     cx: &mut Context<TerminalPane>,
 ) -> AnyElement {
-    let (hover_bg, active_bg, active_fg, muted, border_strong, bg_popover, shadow_popover) = {
-        let t = cx.theme();
-        (
-            t.bg_control,
-            t.accent_soft,
-            t.accent,
-            t.fg_muted,
-            t.border_strong,
-            t.bg_popover,
-            t.shadow_popover.clone(),
-        )
-    };
-
     let counter_text = if query_empty {
         SharedString::new_static("")
     } else if match_count == 0 {
@@ -170,103 +154,22 @@ pub fn render_find_bar(
         ))
     };
 
-    let case_btn = div()
-        .id("terminal-find-case")
-        .flex()
-        .items_center()
-        .justify_center()
-        .px(px(6.0))
-        .h(px(24.0))
-        .rounded(px(6.0))
-        .cursor_pointer()
-        .text_size(px(11.5))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(if case_sensitive { active_fg } else { muted })
-        .when(case_sensitive, |el| el.bg(active_bg))
-        .hover(move |s| s.bg(hover_bg))
-        .tooltip(tooltip_text(labels.match_case.clone()))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(cx.listener(|this, _, window, cx| {
-            cx.stop_propagation();
+    FindBar::new("terminal-find-bar", input.clone())
+        .counter_text(counter_text)
+        .case_sensitive(case_sensitive)
+        .match_case_tooltip(labels.match_case.clone())
+        .on_toggle_case(cx.listener(|this, _, window, cx| {
             this.toggle_find_case(window, cx);
         }))
-        .child("Aa");
-
-    let icon_btn =
-        |id: &'static str,
-         icon: IconName,
-         icon_px: f32,
-         on_click: fn(&mut TerminalPane, &mut gpui::Window, &mut Context<TerminalPane>),
-         cx: &mut Context<TerminalPane>| {
-            div()
-                .id(id)
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(24.0))
-                .rounded(px(6.0))
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover_bg))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    cx.stop_propagation();
-                    on_click(this, window, cx);
-                }))
-                .child(Icon::new(icon).size(px(icon_px)).color(muted))
-        };
-
-    let prev_btn = icon_btn(
-        "terminal-find-prev",
-        IconName::ChevronUp,
-        14.0,
-        TerminalPane::find_prev,
-        cx,
-    );
-    let next_btn = icon_btn(
-        "terminal-find-next",
-        IconName::ChevronDown,
-        14.0,
-        TerminalPane::find_next,
-        cx,
-    );
-    let close_btn = icon_btn(
-        "terminal-find-close",
-        IconName::X,
-        13.0,
-        TerminalPane::close_find,
-        cx,
-    );
-
-    div()
-        .id("terminal-find-bar")
-        .absolute()
-        .top(px(10.0))
-        .right(px(14.0))
-        .flex()
-        .items_center()
-        .gap(px(4.0))
-        .px(px(8.0))
-        .py(px(5.0))
-        .rounded(px(10.0))
-        .border_1()
-        .border_color(border_strong)
-        .bg(bg_popover)
-        .shadow(shadow_popover)
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .child(div().w(px(196.0)).child(input.clone()))
-        .when(!counter_text.is_empty(), |el| {
-            el.child(
-                div()
-                    .px(px(4.0))
-                    .text_size(px(11.0))
-                    .text_color(muted)
-                    .child(counter_text),
-            )
-        })
-        .child(case_btn)
-        .child(prev_btn)
-        .child(next_btn)
-        .child(close_btn)
+        .on_prev(cx.listener(|this, _, window, cx| {
+            this.find_prev(window, cx);
+        }))
+        .on_next(cx.listener(|this, _, window, cx| {
+            this.find_next(window, cx);
+        }))
+        .on_close(cx.listener(|this, _, window, cx| {
+            this.close_find(window, cx);
+        }))
         .into_any_element()
 }
 
