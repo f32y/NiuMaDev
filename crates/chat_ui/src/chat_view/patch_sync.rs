@@ -1298,8 +1298,11 @@ impl ChatView {
                 }
             }
             ViewSlotPatch::SupportsImages(supported) => {
-                self.slots.supports_images = Some(*supported);
-                summary.composer_slots_changed = true;
+                let next = Some(*supported);
+                if self.slots.supports_images != next {
+                    self.slots.supports_images = next;
+                    summary.composer_slots_changed = true;
+                }
             }
             ViewSlotPatch::QueuedPrompts(queued) => {
                 let next = Some(queued.clone());
@@ -1316,8 +1319,11 @@ impl ChatView {
                 }
             }
             ViewSlotPatch::SteeringMode(mode) => {
-                self.slots.steering_mode = Some(*mode);
-                summary.composer_slots_changed = true;
+                let next = Some(*mode);
+                if self.slots.steering_mode != next {
+                    self.slots.steering_mode = next;
+                    summary.composer_slots_changed = true;
+                }
             }
             ViewSlotPatch::ActiveTurnStartedAtMs(started_at) => {
                 self.slots.active_turn_started_at_ms = *started_at;
@@ -1329,16 +1335,24 @@ impl ChatView {
                 }
             }
             ViewSlotPatch::Subagents(subagents) => {
-                self.slots.subagents = Some(subagents.clone());
-                summary.composer_slots_changed = true;
+                let next = Some(subagents.clone());
+                if self.slots.subagents != next {
+                    self.slots.subagents = next;
+                    summary.composer_slots_changed = true;
+                }
             }
             ViewSlotPatch::BackgroundTasks(tasks) => {
-                self.slots.background_tasks = Some(tasks.clone());
-                summary.composer_slots_changed = true;
+                let next = Some(tasks.clone());
+                if self.slots.background_tasks != next {
+                    self.slots.background_tasks = next;
+                    summary.composer_slots_changed = true;
+                }
             }
             ViewSlotPatch::LatestPlanArtifact(artifact) => {
-                self.slots.latest_plan_artifact = artifact.clone();
-                summary.composer_slots_changed = true;
+                if self.slots.latest_plan_artifact != *artifact {
+                    self.slots.latest_plan_artifact = artifact.clone();
+                    summary.composer_slots_changed = true;
+                }
             }
             ViewSlotPatch::CanBackgroundTools(can_bg) => {
                 self.slots.can_background_tools = Some(*can_bg);

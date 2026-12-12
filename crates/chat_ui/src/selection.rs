@@ -502,6 +502,39 @@ impl<'a> SelectionRenderContext<'a> {
         code_language: Option<SharedString>,
         stream_fade: Option<StreamFadeSpec>,
     ) -> SelectableTextElement {
+        self.wrap_streaming_text_inner(
+            text,
+            base_highlights.into(),
+            links,
+            code_language,
+            stream_fade,
+        )
+    }
+
+    pub fn wrap_streaming_text_shared(
+        &self,
+        text: SharedString,
+        base_highlights: Option<std::sync::Arc<Vec<(Range<usize>, HighlightStyle)>>>,
+        links: Vec<(Range<usize>, SharedString)>,
+        code_language: Option<SharedString>,
+        stream_fade: Option<StreamFadeSpec>,
+    ) -> SelectableTextElement {
+        let source = match base_highlights {
+            Some(arc) => HighlightSource::Shared(arc),
+            None => HighlightSource::Owned(Vec::new()),
+        };
+
+        self.wrap_streaming_text_inner(text, source, links, code_language, stream_fade)
+    }
+
+    fn wrap_streaming_text_inner(
+        &self,
+        text: SharedString,
+        base_highlights: HighlightSource,
+        links: Vec<(Range<usize>, SharedString)>,
+        code_language: Option<SharedString>,
+        stream_fade: Option<StreamFadeSpec>,
+    ) -> SelectableTextElement {
         let segment_index = self.next_segment.get();
 
         self.next_segment.set(segment_index + 1);
@@ -522,14 +555,20 @@ impl<'a> SelectionRenderContext<'a> {
         });
 
         let (styled_text, pending_highlights) = if resolved_fade.is_some() {
-            (StyledText::new(text.clone()), Some(base_highlights))
-        } else if base_highlights.is_empty() {
-            (StyledText::new(text.clone()), None)
-        } else {
             (
-                StyledText::new(text.clone()).with_highlights(base_highlights),
-                None,
+                StyledText::new(text.clone()),
+                Some(base_highlights.into_vec()),
             )
+        } else {
+            let styled = match base_highlights {
+                HighlightSource::Owned(v) if v.is_empty() => StyledText::new(text.clone()),
+                HighlightSource::Owned(v) => StyledText::new(text.clone()).with_highlights(v),
+                HighlightSource::Shared(arc) if arc.is_empty() => StyledText::new(text.clone()),
+                HighlightSource::Shared(arc) => {
+                    StyledText::new(text.clone()).with_highlights(arc.iter().cloned())
+                }
+            };
+            (styled, None)
         };
 
         SelectableTextElement {
@@ -548,6 +587,26 @@ impl<'a> SelectionRenderContext<'a> {
             selection_range,
             selection_bg: self.selection_bg,
             registry: Rc::clone(&self.registry),
+        }
+    }
+}
+
+enum HighlightSource {
+    Owned(Vec<(Range<usize>, HighlightStyle)>),
+    Shared(std::sync::Arc<Vec<(Range<usize>, HighlightStyle)>>),
+}
+
+impl From<Vec<(Range<usize>, HighlightStyle)>> for HighlightSource {
+    fn from(v: Vec<(Range<usize>, HighlightStyle)>) -> Self {
+        Self::Owned(v)
+    }
+}
+
+impl HighlightSource {
+    fn into_vec(self) -> Vec<(Range<usize>, HighlightStyle)> {
+        match self {
+            Self::Owned(v) => v,
+            Self::Shared(arc) => arc.as_ref().clone(),
         }
     }
 }

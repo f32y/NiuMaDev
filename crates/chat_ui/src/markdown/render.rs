@@ -14,7 +14,8 @@ use gpui::{
 use nmd_i18n::tr;
 use nmd_ui::{ActiveTheme, Icon, IconName, Spinner, Theme, tooltip_text};
 
-use crate::highlight::{HighlightRequest, peek_or_queue_code_highlight};
+use crate::cache_util::ContentDigest;
+use crate::highlight::{HighlightRequest, peek_or_queue_code_highlight_with_digest};
 use crate::image_cache::{
     ImageDecodeRequest, ImageGalleryItem, ImageOpenHandler, MarkdownImageTarget,
     classify_markdown_image_src, compute_inline_display_size, render_inline_image_gallery,
@@ -79,11 +80,15 @@ pub(crate) fn render_markdown_block_iter<'a>(
     let mut column = div().flex().flex_col().gap(px(8.0)).w_full();
 
     for (idx, block) in blocks.enumerate() {
-        let block_fade = ctx.stream_fade.map(|params| {
-            if idx < ctx.stable_block_count {
-                params.with_animate_initial(false)
+        let block_fade = ctx.stream_fade.and_then(|params| {
+            if idx + 1 < ctx.stable_block_count {
+                // Already-settled prefix blocks before the latest stable boundary no longer need
+                // per-frame StreamFade element state or ID allocation.
+                None
+            } else if idx < ctx.stable_block_count {
+                Some(params.with_animate_initial(false))
             } else {
-                params
+                Some(params)
             }
         });
 
@@ -139,11 +144,15 @@ fn render_markdown_block(
             collapsed_preview,
             line_count,
             is_closed,
+            content_digest,
+            collapsed_digest,
         } => {
             if *is_closed && is_mermaid_language(language.as_ref()) {
                 render_mermaid_block(
                     code,
                     collapsed_preview.as_ref(),
+                    *content_digest,
+                    *collapsed_digest,
                     *line_count,
                     block_idx,
                     ctx,
@@ -156,6 +165,8 @@ fn render_markdown_block(
                     language.as_ref(),
                     code,
                     collapsed_preview.as_ref(),
+                    *content_digest,
+                    *collapsed_digest,
                     *line_count,
                     *is_closed,
                     block_idx,
@@ -732,6 +743,8 @@ fn render_code_block(
     language: Option<&SharedString>,
     code: &SharedString,
     collapsed_preview: Option<&SharedString>,
+    content_digest: ContentDigest,
+    collapsed_digest: Option<ContentDigest>,
     line_count: usize,
     is_closed: bool,
     block_idx: usize,
@@ -760,6 +773,8 @@ fn render_code_block(
         language,
         code,
         collapsed_preview,
+        content_digest,
+        collapsed_digest,
         line_count,
         is_closed,
         block_idx,
@@ -811,6 +826,8 @@ fn render_code_block(
 fn render_mermaid_block(
     code: &SharedString,
     collapsed_preview: Option<&SharedString>,
+    content_digest: ContentDigest,
+    collapsed_digest: Option<ContentDigest>,
     line_count: usize,
     block_idx: usize,
     ctx: &MarkdownRenderContext<'_>,
@@ -824,13 +841,15 @@ fn render_mermaid_block(
     let cache_entry = if show_code {
         None
     } else {
-        peek_or_queue_mermaid(code, theme, pending.mermaid)
+        peek_or_queue_mermaid(code, Some(content_digest), theme, pending.mermaid)
     };
 
     if let Some(MermaidCacheEntry::Failed(reason)) = cache_entry {
         return render_mermaid_fallback_block(
             code,
             collapsed_preview,
+            content_digest,
+            collapsed_digest,
             line_count,
             block_idx,
             reason,
@@ -959,6 +978,8 @@ fn render_mermaid_block(
             Some(&SharedString::from("mermaid")),
             code,
             collapsed_preview,
+            content_digest,
+            collapsed_digest,
             line_count,
             true,
             block_idx,
@@ -1073,6 +1094,8 @@ fn render_mermaid_block(
 fn render_mermaid_fallback_block(
     code: &SharedString,
     collapsed_preview: Option<&SharedString>,
+    content_digest: ContentDigest,
+    collapsed_digest: Option<ContentDigest>,
     line_count: usize,
     block_idx: usize,
     reason: SharedString,
@@ -1096,6 +1119,8 @@ fn render_mermaid_fallback_block(
         Some(&SharedString::from("mermaid")),
         code,
         collapsed_preview,
+        content_digest,
+        collapsed_digest,
         line_count,
         true,
         block_idx,
@@ -1266,6 +1291,8 @@ fn render_code_body_section(
     language: Option<&SharedString>,
     code: &SharedString,
     collapsed_preview: Option<&SharedString>,
+    content_digest: ContentDigest,
+    collapsed_digest: Option<ContentDigest>,
     line_count: usize,
     is_closed: bool,
     block_idx: usize,
@@ -1286,45 +1313,48 @@ fn render_code_body_section(
         0
     };
 
-    let visible_code: SharedString = if hidden_lines > 0 {
-        collapsed_preview
-            .cloned()
-            .or_else(|| build_collapsed_code_preview(code, line_count))
-            .unwrap_or_else(|| code.clone())
+    let (visible_code, visible_digest): (SharedString, Option<ContentDigest>) = if hidden_lines > 0
+    {
+        if let Some(preview) = collapsed_preview {
+            (preview.clone(), collapsed_digest)
+        } else {
+            let preview =
+                build_collapsed_code_preview(code, line_count).unwrap_or_else(|| code.clone());
+            (preview, None)
+        }
     } else {
-        code.clone()
+        (code.clone(), is_closed.then_some(content_digest))
     };
 
-    let highlighted_runs = peek_or_queue_code_highlight(
+    let highlighted_runs = peek_or_queue_code_highlight_with_digest(
         language,
         &visible_code,
+        visible_digest,
         is_closed,
         theme,
         pending_highlights,
     );
 
-    let base_highlights: Vec<(Range<usize>, HighlightStyle)> = highlighted_runs
-        .map(|runs| runs.as_ref().clone())
-        .unwrap_or_default();
-
     let code_fade = (hidden_lines == 0).then_some(fade).flatten();
 
     let code_body_el: AnyElement = if let Some(sel_ctx) = ctx.selection {
         sel_ctx
-            .wrap_streaming_text(
+            .wrap_streaming_text_shared(
                 visible_code,
-                base_highlights,
+                highlighted_runs,
                 Vec::new(),
                 language.cloned(),
                 code_fade.map(StreamFadeSpec::Auto),
             )
             .into_any_element()
-    } else if base_highlights.is_empty() {
-        StyledText::new(visible_code).into_any_element()
-    } else {
+    } else if let Some(runs) = highlighted_runs
+        && !runs.is_empty()
+    {
         StyledText::new(visible_code)
-            .with_highlights(base_highlights)
+            .with_highlights(runs.iter().cloned())
             .into_any_element()
+    } else {
+        StyledText::new(visible_code).into_any_element()
     };
 
     let body = div()

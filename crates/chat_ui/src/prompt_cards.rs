@@ -1084,6 +1084,36 @@ impl QuestionDraftState {
         }
     }
 
+    pub fn summarize_validation(
+        &self,
+        prompt: &QuestionPrompt,
+        active_index: usize,
+        cx: &App,
+    ) -> (QuestionFieldValidation, usize, bool) {
+        let mut active_validation = QuestionFieldValidation {
+            valid: true,
+            answered: false,
+            error: None,
+        };
+        let mut answered_count = 0usize;
+        let mut all_valid = true;
+
+        for (idx, field) in prompt.questions.iter().enumerate() {
+            let v = self.validate_field(field, cx);
+            if v.answered {
+                answered_count += 1;
+            }
+            if !v.valid {
+                all_valid = false;
+            }
+            if idx == active_index {
+                active_validation = v;
+            }
+        }
+
+        (active_validation, answered_count, all_valid)
+    }
+
     pub fn find_first_invalid_index(&self, prompt: &QuestionPrompt, cx: &App) -> Option<usize> {
         prompt
             .questions
@@ -1675,9 +1705,8 @@ pub fn render_question_card(
         return div().into_any_element();
     };
 
-    let active_validation = draft.validate_field(active_field, cx);
-    let answered_count = draft.answered_count(prompt, cx);
-    let all_valid = draft.can_submit(prompt, cx);
+    let (active_validation, answered_count, all_valid) =
+        draft.summarize_validation(prompt, safe_index, cx);
     let is_last = safe_index + 1 >= total;
 
     let preview_title = active_field

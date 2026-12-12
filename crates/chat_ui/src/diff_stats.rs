@@ -336,9 +336,17 @@ struct SharedDiffCache {
 impl SharedDiffCache {
     fn get(&mut self, key: &DiffCacheKey) -> Option<FileDiffSummary> {
         if let Some(summary) = self.entries.get(key) {
+            let hit = summary.clone();
             self.hits = self.hits.saturating_add(1);
 
-            return Some(summary.clone());
+            if self.order.back() != Some(key)
+                && let Some(pos) = self.order.iter().position(|existing| existing == key)
+            {
+                self.order.remove(pos);
+                self.order.push_back(*key);
+            }
+
+            return Some(hit);
         }
 
         self.misses = self.misses.saturating_add(1);

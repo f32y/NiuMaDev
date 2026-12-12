@@ -356,10 +356,19 @@ enum HighlightPeek {
 }
 
 impl HighlightCache {
-    /// Strictly read-only cache peek safe to call during GPUI `render()`.
-    fn peek_status(&self, key: &HighlightCacheKey) -> HighlightPeek {
+    /// Cache lookup safe to call during GPUI `render()`, promoting hot hits in the LRU queue.
+    fn peek_status(&mut self, key: &HighlightCacheKey) -> HighlightPeek {
         if let Some((value, _)) = self.map.get(key) {
-            HighlightPeek::Hit(value.clone())
+            let hit = value.clone();
+
+            if self.order.back() != Some(key)
+                && let Some(pos) = self.order.iter().position(|existing| existing == key)
+            {
+                self.order.remove(pos);
+                self.order.push_back(*key);
+            }
+
+            HighlightPeek::Hit(hit)
         } else if self.in_flight.contains(key) {
             HighlightPeek::InFlight
         } else {
@@ -546,6 +555,19 @@ pub fn peek_or_queue_code_highlight(
     theme: &Theme,
     pending: &mut Vec<HighlightRequest>,
 ) -> Option<HighlightedCode> {
+    peek_or_queue_code_highlight_with_digest(language, code, None, is_closed, theme, pending)
+}
+
+/// Cache lookup for a closed code block using an optional precomputed [`ContentDigest`] to avoid
+/// re-hashing the full source bytes on every render frame.
+pub(crate) fn peek_or_queue_code_highlight_with_digest(
+    language: Option<&SharedString>,
+    code: &SharedString,
+    digest: Option<crate::cache_util::ContentDigest>,
+    is_closed: bool,
+    theme: &Theme,
+    pending: &mut Vec<HighlightRequest>,
+) -> Option<HighlightedCode> {
     if !is_closed || code.is_empty() || code.len() > MAX_HIGHLIGHT_BLOCK_BYTES {
         return None;
     }
@@ -555,7 +577,7 @@ pub fn peek_or_queue_code_highlight(
     normalize_language_token(lang.as_ref())?;
 
     let theme_name = resolve_syntax_theme(theme);
-    let key = make_code_key(lang.as_ref(), code.as_ref(), theme_name);
+    let key = make_code_key_with_digest(lang.as_ref(), code.as_ref(), digest, theme_name);
 
     match HIGHLIGHT_CACHE.lock().peek_status(&key) {
         HighlightPeek::Hit(CachedHighlightValue::Code(runs)) => return Some(runs),
@@ -700,7 +722,7 @@ pub fn highlight_code_blocking(
         return Arc::new(Vec::new());
     }
 
-    let key = make_code_key(language, code, theme_name);
+    let key = make_code_key_with_digest(language, code, None, theme_name);
 
     if let HighlightPeek::Hit(CachedHighlightValue::Code(runs)) =
         HIGHLIGHT_CACHE.lock().peek_status(&key)
@@ -837,21 +859,27 @@ fn spawn_highlight_batch(requests: Vec<HighlightRequest>, cx: &App) -> Option<Ta
     }))
 }
 
-fn make_code_key(language: &str, code: &str, theme: EmbeddedThemeName) -> HighlightCacheKey {
+fn make_code_key_with_digest(
+    language: &str,
+    code: &str,
+    digest: Option<crate::cache_util::ContentDigest>,
+    theme: EmbeddedThemeName,
+) -> HighlightCacheKey {
     let norm = normalize_language_token(language).unwrap_or(language);
+    let digest = digest.unwrap_or_else(|| crate::cache_util::ContentDigest::of_str(code));
 
     let mut sip = DefaultHasher::new();
 
     CacheKind::Code.hash(&mut sip);
     norm.hash(&mut sip);
-    code.hash(&mut sip);
+    digest.sip_hash.hash(&mut sip);
     theme.hash(&mut sip);
 
     let mut fnv = crate::cache_util::FNV_OFFSET_BASIS;
 
     crate::cache_util::fnv_mix(&mut fnv, norm.as_bytes());
     crate::cache_util::fnv_mix(&mut fnv, &[0xff]);
-    crate::cache_util::fnv_mix(&mut fnv, code.as_bytes());
+    crate::cache_util::fnv_mix(&mut fnv, &digest.fnv_hash.to_le_bytes());
 
     HighlightCacheKey {
         kind: CacheKind::Code,

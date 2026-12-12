@@ -996,16 +996,23 @@ pub fn format_command_output_display(text: &SharedString) -> SharedString {
 }
 
 fn format_preview_lines(text: &SharedString, max_lines: usize) -> SharedString {
-    let all_lines: Vec<&str> = text.lines().collect();
+    let mut lines = text.lines();
+    let mut head = String::new();
+    let mut kept = 0usize;
 
-    if all_lines.len() > max_lines {
-        let mut head = all_lines[..max_lines].join("\n");
+    for line in lines.by_ref().take(max_lines) {
+        if kept > 0 {
+            head.push('\n');
+        }
+        head.push_str(line);
+        kept += 1;
+    }
 
-        head.push_str(&format!(
-            "\n... ({} more lines)",
-            all_lines.len() - max_lines
-        ));
+    let remaining = lines.count();
 
+    if remaining > 0 {
+        use std::fmt::Write;
+        let _ = write!(head, "\n... ({remaining} more lines)");
         SharedString::from(head)
     } else {
         text.clone()

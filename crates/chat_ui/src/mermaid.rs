@@ -7,9 +7,8 @@
 //! so Metal sprite atlas memory remains bounded.
 
 use std::collections::VecDeque;
-use std::collections::hash_map::DefaultHasher;
 use std::fmt;
-use std::hash::{Hash, Hasher};
+use std::hash::Hash;
 use std::io::Cursor;
 use std::rc::Rc;
 use std::sync::{Arc, LazyLock};
@@ -467,14 +466,23 @@ impl MermaidCacheState {
 static MERMAID_CACHE: LazyLock<Mutex<MermaidCacheState>> =
     LazyLock::new(|| Mutex::new(MermaidCacheState::new()));
 
+#[cfg(test)]
 pub fn compute_mermaid_cache_key(source: &str, theme_fingerprint: u64) -> MermaidCacheKey {
-    let mut sip = DefaultHasher::new();
+    compute_mermaid_cache_key_with_digest(
+        source,
+        crate::cache_util::ContentDigest::of_str(source),
+        theme_fingerprint,
+    )
+}
 
-    source.hash(&mut sip);
-
+pub(crate) fn compute_mermaid_cache_key_with_digest(
+    source: &str,
+    digest: crate::cache_util::ContentDigest,
+    theme_fingerprint: u64,
+) -> MermaidCacheKey {
     MermaidCacheKey {
-        sip_hash: sip.finish(),
-        fnv_hash: crate::cache_util::fnv_hash(source.as_bytes()),
+        sip_hash: digest.sip_hash,
+        fnv_hash: digest.fnv_hash,
         byte_len: source.len(),
         theme_fingerprint,
     }
@@ -526,9 +534,10 @@ pub fn clear_mermaid_cache_without_app() {
 }
 
 /// Read-only cache lookup used during `render()`. On cache miss, pushes a `MermaidRenderRequest`
-/// into `pending` without mutating LRU state or running any parsing on the UI thread.
-pub fn peek_or_queue_mermaid(
+/// into `pending` without running any parsing on the UI thread.
+pub(crate) fn peek_or_queue_mermaid(
     source: &SharedString,
+    digest: Option<crate::cache_util::ContentDigest>,
     theme: &Theme,
     pending: &mut Vec<MermaidRenderRequest>,
 ) -> Option<MermaidCacheEntry> {
@@ -540,7 +549,8 @@ pub fn peek_or_queue_mermaid(
     }
 
     let fingerprint = compute_mermaid_theme_fingerprint(theme);
-    let key = compute_mermaid_cache_key(source, fingerprint);
+    let digest = digest.unwrap_or_else(|| crate::cache_util::ContentDigest::of_str(source));
+    let key = compute_mermaid_cache_key_with_digest(source, digest, fingerprint);
 
     match MERMAID_CACHE.lock().peek_status(&key) {
         MermaidPeek::Hit(entry) => return Some(entry),

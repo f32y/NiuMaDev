@@ -7,6 +7,8 @@ use std::ops::Range;
 
 use gpui::SharedString;
 
+use crate::cache_util::ContentDigest;
+
 pub use parser::{find_stable_markdown_split, parse_markdown_blocks};
 pub(crate) use render::render_markdown_block_iter;
 pub use render::{MarkdownPendingRequests, MarkdownRenderContext, render_markdown_blocks};
@@ -83,6 +85,8 @@ pub enum MarkdownBlock {
         collapsed_preview: Option<SharedString>,
         line_count: usize,
         is_closed: bool,
+        content_digest: ContentDigest,
+        collapsed_digest: Option<ContentDigest>,
     },
     List {
         ordered_start: Option<u64>,

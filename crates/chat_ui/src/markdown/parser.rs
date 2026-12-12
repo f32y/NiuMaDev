@@ -12,6 +12,7 @@ use super::{
     FootnoteItem, INITIAL_VISIBLE_CODE_LINES, InlineSpanKind, InlineStyleRun, ListItemBlock,
     MarkdownBlock, StyledSpans, TableAlignment,
 };
+use crate::cache_util::ContentDigest;
 
 /// Stable boundary byte offset outside fenced code blocks where preceding Markdown blocks are
 /// complete and can be cached across streaming appends.
@@ -88,6 +89,8 @@ pub fn parse_markdown_blocks(source: &str, streaming: bool) -> Vec<MarkdownBlock
             collapsed_preview: None,
             line_count,
             is_closed: false,
+            content_digest: ContentDigest::ZERO,
+            collapsed_digest: None,
         });
 
         return blocks;
@@ -1167,6 +1170,9 @@ fn parse_complete_gfm(source: &str) -> Vec<MarkdownBlock> {
 
                         let line_count = count_code_lines(&code);
                         let collapsed_preview = build_collapsed_code_preview(&code, line_count);
+                        let content_digest = ContentDigest::of_str(&code);
+                        let collapsed_digest =
+                            collapsed_preview.as_deref().map(ContentDigest::of_str);
 
                         push_block(
                             &mut stack,
@@ -1176,6 +1182,8 @@ fn parse_complete_gfm(source: &str) -> Vec<MarkdownBlock> {
                                 collapsed_preview,
                                 line_count,
                                 is_closed: true,
+                                content_digest,
+                                collapsed_digest,
                             },
                         );
                     }
@@ -1476,6 +1484,8 @@ fn parse_complete_gfm(source: &str) -> Vec<MarkdownBlock> {
                         collapsed_preview: None,
                         line_count,
                         is_closed: false,
+                        content_digest: ContentDigest::ZERO,
+                        collapsed_digest: None,
                     },
                 );
             }

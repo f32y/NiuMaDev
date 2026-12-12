@@ -22,9 +22,12 @@ use nmd_ui::{
     IconName, Scrollbar, Theme, UiSize, UiTone, tooltip_text,
 };
 
+use crate::highlight::{
+    HighlightRequest, dispatch_highlight_requests, peek_or_queue_code_highlight,
+};
 use crate::{
     background_task_status_icon, background_task_status_label, format_background_task_elapsed,
-    highlight_code_blocking, is_background_task_active, resolve_syntax_theme,
+    is_background_task_active,
 };
 
 const COLLAPSED_COMMAND_HEIGHT_PX: f32 = 64.0;
@@ -61,6 +64,8 @@ pub struct BackgroundTaskSheet {
     chat_id: ChatId,
     task: BackgroundTask,
     lines: Arc<Vec<LogLine>>,
+    last_snapshot_sig: Option<(usize, usize, usize, bool)>,
+    last_polled_elapsed_secs: u64,
     truncated: bool,
     command_expanded: bool,
     command_highlights: Option<(String, HighlightRuns)>,
@@ -132,6 +137,8 @@ impl BackgroundTaskSheet {
             chat_id,
             task,
             lines: Arc::new(Vec::new()),
+            last_snapshot_sig: None,
+            last_polled_elapsed_secs: 0,
             truncated: false,
             command_expanded: false,
             command_highlights: None,
@@ -242,6 +249,19 @@ impl BackgroundTaskSheet {
         snapshot: BackgroundTaskOutputSnapshot,
         cx: &mut Context<Self>,
     ) {
+        let total_bytes: usize = snapshot.chunks.iter().map(|c| c.text.len()).sum();
+        let last_chunk_len = snapshot.chunks.last().map_or(0, |c| c.text.len());
+        let sig = (
+            snapshot.chunks.len(),
+            total_bytes,
+            last_chunk_len,
+            snapshot.truncated,
+        );
+
+        if self.last_snapshot_sig == Some(sig) {
+            return;
+        }
+
         let next_lines = flatten_output_lines(&snapshot);
         let prev_len = self.lines.len();
         let next_len = next_lines.len();
@@ -253,6 +273,8 @@ impl BackgroundTaskSheet {
                 .last()
                 .zip(next_lines.last())
                 .is_none_or(|(a, b)| a.text == b.text && a.channel == b.channel);
+
+        self.last_snapshot_sig = Some(sig);
 
         if same_tail && prev_len > 0 {
             return;
@@ -308,7 +330,11 @@ impl BackgroundTaskSheet {
 
                         this.refresh_output(cx);
 
-                        cx.notify();
+                        let elapsed_secs = now_ms().saturating_sub(this.task.started_at_ms) / 1_000;
+                        if elapsed_secs != this.last_polled_elapsed_secs {
+                            this.last_polled_elapsed_secs = elapsed_secs;
+                            cx.notify();
+                        }
 
                         true
                     })
@@ -321,19 +347,34 @@ impl BackgroundTaskSheet {
         }));
     }
 
-    fn ensure_command_highlights(&mut self, command: &str, theme: &Theme) -> HighlightRuns {
+    fn peek_or_queue_command_highlights(
+        &mut self,
+        command: &str,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<HighlightRuns> {
         if let Some((cached_cmd, cached)) = &self.command_highlights
             && cached_cmd == command
         {
-            return Arc::clone(cached);
+            return Some(Arc::clone(cached));
         }
 
-        let syntax_theme = resolve_syntax_theme(theme);
-        let highlighted = highlight_code_blocking("bash", command, syntax_theme);
+        let lang = SharedString::new_static("bash");
+        let code = SharedString::from(command.to_string());
+        let mut pending: Vec<HighlightRequest> = Vec::new();
 
-        self.command_highlights = Some((command.to_string(), Arc::clone(&highlighted)));
+        if let Some(runs) =
+            peek_or_queue_code_highlight(Some(&lang), &code, true, theme, &mut pending)
+        {
+            self.command_highlights = Some((command.to_string(), Arc::clone(&runs)));
+            return Some(runs);
+        }
 
-        highlighted
+        if !pending.is_empty() {
+            dispatch_highlight_requests(pending, cx.weak_entity(), cx);
+        }
+
+        None
     }
 }
 
@@ -526,14 +567,19 @@ impl Render for BackgroundTaskSheet {
             .clone()
             .filter(|c| !c.trim().is_empty())
             .map(|cmd| {
-                let highlights = self.ensure_command_highlights(&cmd, &theme);
+                let highlights = self.peek_or_queue_command_highlights(&cmd, &theme, cx);
                 let is_multiline = cmd.lines().count() > 3 || cmd.chars().count() > 160;
                 let expanded = self.command_expanded;
                 let win_h = f32::from(window.bounds().size.height);
                 let expanded_max_h = (win_h * 0.40).clamp(160.0, 360.0);
 
-                let styled_cmd = StyledText::new(SharedString::from(cmd.clone()))
-                    .with_highlights(highlights.iter().cloned());
+                let styled_cmd = match highlights {
+                    Some(runs) if !runs.is_empty() => {
+                        StyledText::new(SharedString::from(cmd.clone()))
+                            .with_highlights(runs.iter().cloned())
+                    }
+                    _ => StyledText::new(SharedString::from(cmd.clone())),
+                };
 
                 let mut cmd_box = div()
                     .flex()
