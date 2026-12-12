@@ -17,6 +17,7 @@ use nmd_protocol::chat::{PrecomputedToolDiff, ToolDiff, ToolDiffChangeKind};
 use nmd_protocol::path::{normalize_local_path, relative_path_within_root};
 use nmd_ui::{Theme, hex_hsla};
 use parking_lot::Mutex;
+use rustc_hash::FxHashMap;
 
 pub const INITIAL_VISIBLE_DIFF_LINES: usize = 160;
 pub const DIFF_CACHE_CAPACITY: usize = 128;
@@ -325,22 +326,18 @@ impl DiffCacheKey {
 
 #[derive(Default)]
 struct SharedDiffCache {
-    entries: VecDeque<(DiffCacheKey, FileDiffSummary)>,
+    entries: FxHashMap<DiffCacheKey, FileDiffSummary>,
+    order: VecDeque<DiffCacheKey>,
     hits: u64,
     misses: u64,
 }
 
 impl SharedDiffCache {
     fn get(&mut self, key: &DiffCacheKey) -> Option<FileDiffSummary> {
-        if let Some(pos) = self.entries.iter().position(|(k, _)| k == key) {
-            let entry = self.entries.remove(pos)?;
-            let summary = entry.1.clone();
-
-            self.entries.push_back(entry);
-
+        if let Some(summary) = self.entries.get(key) {
             self.hits = self.hits.saturating_add(1);
 
-            return Some(summary);
+            return Some(summary.clone());
         }
 
         self.misses = self.misses.saturating_add(1);
@@ -349,15 +346,21 @@ impl SharedDiffCache {
     }
 
     fn insert(&mut self, key: DiffCacheKey, summary: FileDiffSummary) {
-        if let Some(pos) = self.entries.iter().position(|(k, _)| k == &key) {
-            self.entries.remove(pos);
+        if self.entries.insert(key, summary).is_some() {
+            if let Some(pos) = self.order.iter().position(|existing| existing == &key) {
+                self.order.remove(pos);
+            }
         }
 
-        if self.entries.len() >= DIFF_CACHE_CAPACITY {
-            self.entries.pop_front();
-        }
+        self.order.push_back(key);
 
-        self.entries.push_back((key, summary));
+        while self.entries.len() > DIFF_CACHE_CAPACITY {
+            if let Some(oldest) = self.order.pop_front() {
+                self.entries.remove(&oldest);
+            } else {
+                break;
+            }
+        }
     }
 
     fn stats(&self) -> DiffCacheStats {
@@ -370,6 +373,7 @@ impl SharedDiffCache {
 
     fn clear(&mut self) {
         self.entries.clear();
+        self.order.clear();
 
         self.hits = 0;
         self.misses = 0;

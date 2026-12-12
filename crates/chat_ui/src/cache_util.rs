@@ -1,11 +1,12 @@
 //! Shared cache primitives and content-fingerprinting helpers for `nmd_chat_ui`.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::hash::Hash;
 use std::mem;
 use std::sync::Arc;
 
 use gpui::RenderImage;
+use rustc_hash::FxHashMap;
 
 pub(crate) const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV_PRIME: u64 = 0x0100_0000_01b3;
@@ -33,10 +34,10 @@ pub(crate) trait GpuCacheEntry {
     fn into_render_image(self) -> Option<Arc<RenderImage>>;
 }
 
-/// Entry- and byte-bounded cache that queues evicted `Arc<RenderImage>` handles for
+/// Entry- and byte-bounded FIFO cache that queues evicted `Arc<RenderImage>` handles for
 /// foreground `cx.drop_image(...)` cleanup.
 pub(crate) struct BoundedGpuCache<K, V> {
-    entries: HashMap<K, V>,
+    entries: FxHashMap<K, V>,
     order: VecDeque<K>,
     total_gpu_bytes: usize,
     pending_gpu_drops: Vec<Arc<RenderImage>>,
@@ -51,7 +52,7 @@ where
 {
     pub(crate) fn new(max_entries: usize, max_bytes: usize) -> Self {
         Self {
-            entries: HashMap::new(),
+            entries: FxHashMap::default(),
             order: VecDeque::new(),
             total_gpu_bytes: 0,
             pending_gpu_drops: Vec::new(),

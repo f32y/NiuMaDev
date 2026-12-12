@@ -6,6 +6,7 @@
 //! handles from LRU eviction or cache clears are dropped via `cx.drop_image(...)`
 //! so Metal sprite atlas memory remains bounded.
 
+use std::collections::VecDeque;
 use std::collections::hash_map::DefaultHasher;
 use std::fmt;
 use std::hash::{Hash, Hasher};
@@ -413,9 +414,24 @@ impl GpuCacheEntry for MermaidCacheEntry {
     }
 }
 
+struct QueuedMermaidJob {
+    req: MermaidRenderRequest,
+    control: OperationControl,
+    svg_renderer: SvgRenderer,
+    notify: Box<dyn FnOnce(&mut App) + Send>,
+}
+
+enum MermaidPeek {
+    Hit(MermaidCacheEntry),
+    InFlight,
+    Miss,
+}
+
 struct MermaidCacheState {
     cache: BoundedGpuCache<MermaidCacheKey, MermaidCacheEntry>,
     in_flight: FxHashMap<MermaidCacheKey, OperationControl>,
+    pending_queue: VecDeque<QueuedMermaidJob>,
+    active_workers: usize,
 }
 
 impl MermaidCacheState {
@@ -423,11 +439,19 @@ impl MermaidCacheState {
         Self {
             cache: BoundedGpuCache::new(MAX_MERMAID_CACHE_ENTRIES, MAX_MERMAID_CACHE_BYTES),
             in_flight: FxHashMap::default(),
+            pending_queue: VecDeque::new(),
+            active_workers: 0,
         }
     }
 
-    fn peek(&self, key: &MermaidCacheKey) -> Option<MermaidCacheEntry> {
-        self.cache.peek(key)
+    fn peek_status(&self, key: &MermaidCacheKey) -> MermaidPeek {
+        if let Some(entry) = self.cache.peek(key) {
+            MermaidPeek::Hit(entry)
+        } else if self.in_flight.contains_key(key) {
+            MermaidPeek::InFlight
+        } else {
+            MermaidPeek::Miss
+        }
     }
 
     fn insert(&mut self, key: MermaidCacheKey, entry: MermaidCacheEntry) {
@@ -439,6 +463,7 @@ impl MermaidCacheState {
             control.cancel();
         }
 
+        self.pending_queue.clear();
         self.cache.clear();
     }
 
@@ -525,8 +550,10 @@ pub fn peek_or_queue_mermaid(
     let fingerprint = compute_mermaid_theme_fingerprint(theme);
     let key = compute_mermaid_cache_key(source, fingerprint);
 
-    if let Some(entry) = MERMAID_CACHE.lock().peek(&key) {
-        return Some(entry);
+    match MERMAID_CACHE.lock().peek_status(&key) {
+        MermaidPeek::Hit(entry) => return Some(entry),
+        MermaidPeek::InFlight => return None,
+        MermaidPeek::Miss => {}
     }
 
     if pending.len() < MAX_QUEUED_MERMAID_JOBS && !pending.iter().any(|req| req.key == key) {
@@ -540,8 +567,8 @@ pub fn peek_or_queue_mermaid(
     None
 }
 
-/// Dispatches deduplicated Mermaid render jobs on GPUI's background executor with bounded
-/// concurrency (`MAX_CONCURRENT_MERMAID_JOBS`) and GPU texture cleanup for evicted entries.
+/// Dispatches deduplicated Mermaid render jobs through a process-wide bounded work queue
+/// (`<= MAX_CONCURRENT_MERMAID_JOBS` active background workers) and GPU texture cleanup.
 pub fn dispatch_mermaid_requests<T: 'static>(
     requests: Vec<MermaidRenderRequest>,
     entity: WeakEntity<T>,
@@ -553,9 +580,8 @@ pub fn dispatch_mermaid_requests<T: 'static>(
         return;
     }
 
-    let mut to_run: Vec<(MermaidRenderRequest, OperationControl)> = Vec::new();
-
-    {
+    let svg_renderer = cx.svg_renderer();
+    let workers_to_spawn = {
         let mut cache = MERMAID_CACHE.lock();
 
         for req in requests {
@@ -568,84 +594,100 @@ pub fn dispatch_mermaid_requests<T: 'static>(
             }
 
             let control = OperationControl::new();
+            let weak_for_job = entity.clone();
 
             cache.in_flight.insert(req.key, control.clone());
-            to_run.push((req, control));
+            cache.pending_queue.push_back(QueuedMermaidJob {
+                req,
+                control,
+                svg_renderer: svg_renderer.clone(),
+                notify: Box::new(move |cx: &mut App| {
+                    let _ = weak_for_job.update(cx, |_view, cx| {
+                        cx.notify();
+                    });
+                }),
+            });
         }
-    }
 
-    if to_run.is_empty() {
+        let target_workers = cache.pending_queue.len().min(MAX_CONCURRENT_MERMAID_JOBS);
+        let to_spawn = target_workers.saturating_sub(cache.active_workers);
+        cache.active_workers += to_spawn;
+        to_spawn
+    };
+
+    if workers_to_spawn == 0 {
         return;
     }
 
-    let svg_renderer = cx.svg_renderer();
     let bg_executor = cx.background_executor().clone();
 
-    cx.spawn(async move |cx| {
-        let mut iter = to_run.into_iter();
-        let mut batch_results = Vec::new();
+    for _ in 0..workers_to_spawn {
+        let bg_exec = bg_executor.clone();
 
-        loop {
-            let chunk: Vec<_> = iter.by_ref().take(MAX_CONCURRENT_MERMAID_JOBS).collect();
+        cx.spawn(async move |cx| {
+            loop {
+                let next_job = {
+                    let mut cache = MERMAID_CACHE.lock();
 
-            if chunk.is_empty() {
-                break;
-            }
+                    match cache.pending_queue.pop_front() {
+                        Some(job) => Some(job),
+                        None => {
+                            cache.active_workers = cache.active_workers.saturating_sub(1);
+                            None
+                        }
+                    }
+                };
 
-            let mut tasks = Vec::with_capacity(chunk.len());
+                let Some(job) = next_job else {
+                    break;
+                };
 
-            for (req, control) in chunk {
-                let svg_clone = svg_renderer.clone();
-                let source = req.source.clone();
-                let theme = req.theme.clone();
+                let QueuedMermaidJob {
+                    req,
+                    control,
+                    svg_renderer,
+                    notify,
+                } = job;
                 let key = req.key;
 
-                let task = bg_executor.spawn(async move {
-                    let result = render_mermaid_blocking(&source, &theme, &svg_clone, control);
+                let entry = bg_exec
+                    .spawn(async move {
+                        match render_mermaid_blocking(
+                            &req.source,
+                            &req.theme,
+                            &svg_renderer,
+                            control,
+                        ) {
+                            Ok(diagram) => MermaidCacheEntry::Ready(diagram),
+                            Err(err) => MermaidCacheEntry::Failed(SharedString::from(err)),
+                        }
+                    })
+                    .await;
 
-                    let entry = match result {
-                        Ok(diagram) => MermaidCacheEntry::Ready(diagram),
-                        Err(err) => MermaidCacheEntry::Failed(SharedString::from(err)),
-                    };
+                let retired = {
+                    let mut cache = MERMAID_CACHE.lock();
+                    let still_tracked = cache.in_flight.remove(&key).is_some();
 
-                    (key, entry)
+                    if still_tracked {
+                        cache.insert(key, entry);
+                    } else if let MermaidCacheEntry::Ready(diagram) = entry {
+                        cache.cache.queue_gpu_drop(diagram.render_image);
+                    }
+
+                    cache.take_pending_gpu_drops()
+                };
+
+                cx.update(|cx| {
+                    for render_image in retired {
+                        cx.drop_image(render_image, None);
+                    }
+
+                    notify(cx);
                 });
-
-                tasks.push(task);
             }
-
-            for task in tasks {
-                batch_results.push(task.await);
-            }
-        }
-
-        let retired = {
-            let mut cache = MERMAID_CACHE.lock();
-
-            for (key, entry) in batch_results {
-                let still_tracked = cache.in_flight.remove(&key).is_some();
-
-                if still_tracked {
-                    cache.insert(key, entry);
-                } else if let MermaidCacheEntry::Ready(diagram) = entry {
-                    cache.cache.queue_gpu_drop(diagram.render_image);
-                }
-            }
-
-            cache.take_pending_gpu_drops()
-        };
-
-        cx.update(|cx| {
-            for render_image in retired {
-                cx.drop_image(render_image, None);
-            }
-
-            let _ = entity.update(cx, |_view, cx| {
-                cx.notify();
-            });
-        });
-    })
-    .detach();
+        })
+        .detach();
+    }
 }
 
 /// Renders a Mermaid diagram synchronously to a parsed SVG and Retina `Arc<RenderImage>`.
@@ -739,17 +781,12 @@ pub fn rasterize_mermaid_at_scale(
         .map_err(|err| format!("SVG zoom rasterization failed: {err}"))
 }
 
-/// Renders a cached `ParsedSvg` into PNG bytes composited over its theme background
-/// so clipboard pastes stay readable on any target canvas.
-pub fn rasterize_mermaid_png_for_clipboard(
-    parsed_svg: &ParsedSvg,
+/// Encodes an already-rasterized `RenderImage` into PNG bytes composited over `background_rgba`
+/// without re-rasterizing the source SVG.
+pub fn encode_render_image_png_for_clipboard(
+    render_image: &RenderImage,
     background_rgba: [u8; 4],
-    svg_renderer: &SvgRenderer,
 ) -> Result<GpuiImage, String> {
-    let render_image = svg_renderer
-        .render_parsed(parsed_svg, 1.0)
-        .map_err(|err| format!("SVG rasterization failed: {err}"))?;
-
     let size = render_image.size(0);
     let width = u32::try_from(i32::from(size.width)).unwrap_or(1).max(1);
     let height = u32::try_from(i32::from(size.height)).unwrap_or(1).max(1);
@@ -790,6 +827,21 @@ pub fn rasterize_mermaid_png_for_clipboard(
         GpuiImageFormat::Png,
         png_bytes.into_inner(),
     ))
+}
+
+/// Renders a cached `ParsedSvg` into PNG bytes composited over its theme background
+/// so clipboard pastes stay readable on any target canvas.
+#[cfg(test)]
+pub fn rasterize_mermaid_png_for_clipboard(
+    parsed_svg: &ParsedSvg,
+    background_rgba: [u8; 4],
+    svg_renderer: &SvgRenderer,
+) -> Result<GpuiImage, String> {
+    let render_image = svg_renderer
+        .render_parsed(parsed_svg, 1.0)
+        .map_err(|err| format!("SVG rasterization failed: {err}"))?;
+
+    encode_render_image_png_for_clipboard(&render_image, background_rgba)
 }
 
 fn build_svg_environment(svg_renderer: &SvgRenderer) -> SvgEnvironment {

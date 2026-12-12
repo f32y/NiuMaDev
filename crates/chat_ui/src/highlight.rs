@@ -4,8 +4,8 @@
 //! block or diff card so application startup pays zero syntax-loading overhead. Render passes use
 //! strictly read-only cache peeks and never mutate LRU state or block the UI thread.
 
+use std::collections::VecDeque;
 use std::collections::hash_map::DefaultHasher;
-use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::mem::size_of;
 use std::ops::Range;
@@ -18,6 +18,7 @@ use gpui::{
 };
 use nmd_ui::Theme;
 use parking_lot::Mutex;
+use rustc_hash::{FxHashMap, FxHashSet};
 use syntect::easy::HighlightLines;
 use syntect::highlighting::{FontStyle as SyntectFontStyle, Style as SyntectStyle};
 use syntect::parsing::{SyntaxReference, SyntaxSet};
@@ -261,8 +262,8 @@ impl HighlightEngine {
                         &mut scratch,
                     );
 
-                    // Advance old-side state alongside context lines to stay synchronized.
-                    let _ = highlight_single_diff_line(
+                    // Advance old-side state alongside context lines without building discarded HighlightRuns.
+                    advance_diff_line_state(
                         &mut old_hl,
                         &self.syntax_set,
                         line.text.as_ref(),
@@ -335,18 +336,47 @@ fn highlight_single_diff_line(
     runs
 }
 
+fn advance_diff_line_state(
+    highlighter: &mut HighlightLines<'_>,
+    syntax_set: &SyntaxSet,
+    text: &str,
+    scratch: &mut String,
+) {
+    if text.is_empty() || text.len() > MAX_HIGHLIGHT_LINE_BYTES {
+        return;
+    }
+
+    scratch.clear();
+    scratch.push_str(text);
+    scratch.push('\n');
+
+    let _ = highlighter.highlight_line(scratch.as_str(), syntax_set);
+}
+
 #[derive(Default)]
 struct HighlightCache {
-    map: HashMap<HighlightCacheKey, (CachedHighlightValue, usize)>,
+    map: FxHashMap<HighlightCacheKey, (CachedHighlightValue, usize)>,
     order: VecDeque<HighlightCacheKey>,
     total_bytes: usize,
-    in_flight: HashSet<HighlightCacheKey>,
+    in_flight: FxHashSet<HighlightCacheKey>,
+}
+
+enum HighlightPeek {
+    Hit(CachedHighlightValue),
+    InFlight,
+    Miss,
 }
 
 impl HighlightCache {
     /// Strictly read-only cache peek safe to call during GPUI `render()`.
-    fn peek(&self, key: &HighlightCacheKey) -> Option<CachedHighlightValue> {
-        self.map.get(key).map(|(value, _)| value.clone())
+    fn peek_status(&self, key: &HighlightCacheKey) -> HighlightPeek {
+        if let Some((value, _)) = self.map.get(key) {
+            HighlightPeek::Hit(value.clone())
+        } else if self.in_flight.contains(key) {
+            HighlightPeek::InFlight
+        } else {
+            HighlightPeek::Miss
+        }
     }
 
     fn mark_in_flight(&mut self, key: HighlightCacheKey) -> bool {
@@ -513,6 +543,14 @@ pub fn language_from_path(path: &str) -> Option<SharedString> {
     }
 }
 
+/// Outcome of a whole-diff highlight lookup used by `DiffBodyElement` to avoid running both
+/// whole-diff and chunked highlighting in parallel on the same lines.
+pub enum DiffHighlightLookup {
+    Ready(HighlightedDiffLines),
+    Pending,
+    UseChunked,
+}
+
 /// Read-only cache lookup for a closed code block; populates `pending` on cache miss.
 ///
 /// Unclosed streaming code blocks (`!is_closed`) and oversized blocks (`> 128 KiB`) always stay
@@ -535,16 +573,20 @@ pub fn peek_or_queue_code_highlight(
     let theme_name = resolve_syntax_theme(theme);
     let key = make_code_key(lang.as_ref(), code.as_ref(), theme_name);
 
-    if let Some(CachedHighlightValue::Code(runs)) = HIGHLIGHT_CACHE.lock().peek(&key) {
-        return Some(runs);
+    match HIGHLIGHT_CACHE.lock().peek_status(&key) {
+        HighlightPeek::Hit(CachedHighlightValue::Code(runs)) => return Some(runs),
+        HighlightPeek::Hit(_) | HighlightPeek::InFlight => return None,
+        HighlightPeek::Miss => {}
     }
 
-    pending.push(HighlightRequest::Code {
-        key,
-        language: lang.clone(),
-        code: code.clone(),
-        theme: theme_name,
-    });
+    if !pending.iter().any(|req| req.key() == key) {
+        pending.push(HighlightRequest::Code {
+            key,
+            language: lang.clone(),
+            code: code.clone(),
+            theme: theme_name,
+        });
+    }
 
     None
 }
@@ -555,26 +597,34 @@ pub fn peek_or_queue_diff_highlight(
     line_limit: usize,
     theme: &Theme,
     pending: &mut Vec<HighlightRequest>,
-) -> Option<HighlightedDiffLines> {
+) -> DiffHighlightLookup {
     let count = file.lines.len().min(line_limit);
 
     if count == 0 {
-        return None;
+        return DiffHighlightLookup::Pending;
     }
 
     if count == file.lines.len() && file.total_text_bytes > MAX_HIGHLIGHT_BLOCK_BYTES {
-        return None;
+        return DiffHighlightLookup::UseChunked;
     }
 
-    let lang = language_from_path(file.path.as_ref())?;
+    let Some(lang) = language_from_path(file.path.as_ref()) else {
+        return DiffHighlightLookup::Pending;
+    };
 
-    normalize_language_token(lang.as_ref())?;
+    if normalize_language_token(lang.as_ref()).is_none() {
+        return DiffHighlightLookup::Pending;
+    }
 
     let theme_name = resolve_syntax_theme(theme);
     let key = make_diff_key(lang.as_ref(), file.content_hash, count, theme_name);
 
-    if let Some(CachedHighlightValue::Diff(highlighted)) = HIGHLIGHT_CACHE.lock().peek(&key) {
-        return Some(highlighted);
+    match HIGHLIGHT_CACHE.lock().peek_status(&key) {
+        HighlightPeek::Hit(CachedHighlightValue::Diff(highlighted)) => {
+            return DiffHighlightLookup::Ready(highlighted);
+        }
+        HighlightPeek::Hit(_) | HighlightPeek::InFlight => return DiffHighlightLookup::Pending,
+        HighlightPeek::Miss => {}
     }
 
     if file.total_text_bytes > MAX_HIGHLIGHT_BLOCK_BYTES {
@@ -586,19 +636,21 @@ pub fn peek_or_queue_diff_highlight(
             .sum();
 
         if visible_bytes > MAX_HIGHLIGHT_BLOCK_BYTES {
-            return None;
+            return DiffHighlightLookup::UseChunked;
         }
     }
 
-    pending.push(HighlightRequest::Diff {
-        key,
-        language: lang,
-        lines: Arc::clone(&file.lines),
-        line_limit: count,
-        theme: theme_name,
-    });
+    if !pending.iter().any(|req| req.key() == key) {
+        pending.push(HighlightRequest::Diff {
+            key,
+            language: lang,
+            lines: Arc::clone(&file.lines),
+            line_limit: count,
+            theme: theme_name,
+        });
+    }
 
-    None
+    DiffHighlightLookup::Pending
 }
 
 /// Read-only cache lookup for a bounded viewport chunk (`start_line..end_line`) of an oversized
@@ -624,8 +676,10 @@ pub fn peek_or_queue_diff_chunk_highlight(
 
     let key = make_diff_chunk_key(lang.as_ref(), file.content_hash, start, end, theme_name);
 
-    if let Some(CachedHighlightValue::Diff(highlighted)) = HIGHLIGHT_CACHE.lock().peek(&key) {
-        return Some(highlighted);
+    match HIGHLIGHT_CACHE.lock().peek_status(&key) {
+        HighlightPeek::Hit(CachedHighlightValue::Diff(highlighted)) => return Some(highlighted),
+        HighlightPeek::Hit(_) | HighlightPeek::InFlight => return None,
+        HighlightPeek::Miss => {}
     }
 
     let chunk_bytes: usize = file.lines[start..end]
@@ -637,14 +691,16 @@ pub fn peek_or_queue_diff_chunk_highlight(
         return None;
     }
 
-    pending.push(HighlightRequest::DiffChunk {
-        key,
-        language: lang,
-        lines: Arc::clone(&file.lines),
-        start_line: start,
-        end_line: end,
-        theme: theme_name,
-    });
+    if !pending.iter().any(|req| req.key() == key) {
+        pending.push(HighlightRequest::DiffChunk {
+            key,
+            language: lang,
+            lines: Arc::clone(&file.lines),
+            start_line: start,
+            end_line: end,
+            theme: theme_name,
+        });
+    }
 
     None
 }
@@ -662,7 +718,9 @@ pub fn highlight_code_blocking(
 
     let key = make_code_key(language, code, theme_name);
 
-    if let Some(CachedHighlightValue::Code(runs)) = HIGHLIGHT_CACHE.lock().peek(&key) {
+    if let HighlightPeek::Hit(CachedHighlightValue::Code(runs)) =
+        HIGHLIGHT_CACHE.lock().peek_status(&key)
+    {
         return runs;
     }
 
@@ -948,8 +1006,9 @@ mod tests {
     use two_face::theme::EmbeddedThemeName;
 
     use super::{
-        DIFF_HIGHLIGHT_CHUNK_LINES, MAX_HIGHLIGHT_BLOCK_BYTES, make_diff_chunk_key, make_diff_key,
-        peek_or_queue_diff_chunk_highlight, peek_or_queue_diff_highlight, resolve_syntax_theme,
+        DIFF_HIGHLIGHT_CHUNK_LINES, DiffHighlightLookup, MAX_HIGHLIGHT_BLOCK_BYTES,
+        make_diff_chunk_key, make_diff_key, peek_or_queue_diff_chunk_highlight,
+        peek_or_queue_diff_highlight, resolve_syntax_theme,
     };
     use crate::diff_stats::compute_tool_diff_summary;
 
@@ -1017,15 +1076,19 @@ mod tests {
 
         let mut pending = Vec::new();
 
-        // Full expanded view exceeds the highlight byte cap and skips queueing in O(1).
-        assert!(
-            peek_or_queue_diff_highlight(&summary, summary.lines.len(), &theme, &mut pending)
-                .is_none()
-        );
+        // Full expanded view exceeds the highlight byte cap and delegates to chunked highlighting.
+        assert!(matches!(
+            peek_or_queue_diff_highlight(&summary, summary.lines.len(), &theme, &mut pending),
+            DiffHighlightLookup::UseChunked
+        ));
         assert!(pending.is_empty());
 
-        // Bounded initial preview fits under the byte cap and queues background highlight work.
-        assert!(peek_or_queue_diff_highlight(&summary, 160, &theme, &mut pending).is_none());
+        // Bounded initial preview fits under the byte cap and queues background highlight work
+        // without also triggering chunked highlighting.
+        assert!(matches!(
+            peek_or_queue_diff_highlight(&summary, 160, &theme, &mut pending),
+            DiffHighlightLookup::Pending
+        ));
         assert_eq!(pending.len(), 1);
 
         // Viewport chunk lookup queues only the requested 128-line slice of an oversized diff.

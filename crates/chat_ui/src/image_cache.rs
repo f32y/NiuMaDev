@@ -7,7 +7,6 @@
 //! `Arc<RenderImage>` handles are queued and dropped via `cx.drop_image(...)` so Metal sprite
 //! atlas textures never leak.
 
-use std::collections::HashSet;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::io::Cursor;
@@ -33,6 +32,7 @@ use nmd_protocol::path::{
 };
 use nmd_ui::{ActiveTheme, Icon, IconName, tooltip_text};
 use parking_lot::Mutex;
+use rustc_hash::FxHashSet;
 use smallvec::SmallVec;
 
 use crate::cache_util::{BoundedGpuCache, FNV_OFFSET_BASIS, GpuCacheEntry, fnv_mix};
@@ -40,6 +40,7 @@ use crate::cache_util::{BoundedGpuCache, FNV_OFFSET_BASIS, GpuCacheEntry, fnv_mi
 pub const MAX_IMAGE_CACHE_ENTRIES: usize = 64;
 pub const MAX_IMAGE_CACHE_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_QUEUED_IMAGE_DECODES: usize = 32;
+const MAX_CONCURRENT_IMAGE_DECODES: usize = 4;
 pub const MAX_IMAGE_EDGE_PX: u32 = 8192;
 pub const MAX_IMAGE_TOTAL_PIXELS: u64 = 36_000_000;
 pub const MAX_LOCAL_IMAGE_FILE_BYTES: u64 = 20 * 1024 * 1024;
@@ -244,21 +245,33 @@ impl GpuCacheEntry for ImageCacheEntry {
     }
 }
 
+enum ImagePeek {
+    Hit(ImageCacheEntry),
+    InFlight,
+    Miss,
+}
+
 struct ImageCacheState {
     cache: BoundedGpuCache<ImageCacheKey, ImageCacheEntry>,
-    in_flight: HashSet<ImageCacheKey>,
+    in_flight: FxHashSet<ImageCacheKey>,
 }
 
 impl ImageCacheState {
     fn new() -> Self {
         Self {
             cache: BoundedGpuCache::new(MAX_IMAGE_CACHE_ENTRIES, MAX_IMAGE_CACHE_BYTES),
-            in_flight: HashSet::new(),
+            in_flight: FxHashSet::default(),
         }
     }
 
-    fn peek(&self, key: &ImageCacheKey) -> Option<ImageCacheEntry> {
-        self.cache.peek(key)
+    fn peek_status(&self, key: &ImageCacheKey) -> ImagePeek {
+        if let Some(entry) = self.cache.peek(key) {
+            ImagePeek::Hit(entry)
+        } else if self.in_flight.contains(key) {
+            ImagePeek::InFlight
+        } else {
+            ImagePeek::Miss
+        }
     }
 
     fn insert(&mut self, key: ImageCacheKey, entry: ImageCacheEntry) {
@@ -357,8 +370,10 @@ pub fn peek_or_queue_image(
 ) -> Option<ImageCacheEntry> {
     let key = compute_image_cache_key(source, tier);
 
-    if let Some(entry) = IMAGE_CACHE.lock().peek(&key) {
-        return Some(entry);
+    match IMAGE_CACHE.lock().peek_status(&key) {
+        ImagePeek::Hit(entry) => return Some(entry),
+        ImagePeek::InFlight => return None,
+        ImagePeek::Miss => {}
     }
 
     if pending.len() < MAX_QUEUED_IMAGE_DECODES && !pending.iter().any(|req| req.key == key) {
@@ -372,8 +387,8 @@ pub fn peek_or_queue_image(
     None
 }
 
-/// Dispatches deduplicated image decode jobs on GPUI's background executor and notifies `entity`
-/// on the foreground thread once decoded textures are cached.
+/// Dispatches deduplicated image decode jobs in bounded parallel batches on GPUI's background
+/// executor and notifies `entity` on the foreground thread as each batch completes.
 pub fn dispatch_image_requests<T: 'static>(
     requests: Vec<ImageDecodeRequest>,
     loader: Option<ImageByteLoader>,
@@ -413,43 +428,63 @@ pub fn dispatch_image_requests<T: 'static>(
     let bg_executor = cx.background_executor().clone();
 
     cx.spawn(async move |cx| {
-        let mut decoded_batch = Vec::with_capacity(to_run.len());
+        let mut remaining = to_run.into_iter();
 
-        for req in to_run {
-            let loader_clone = loader.clone();
-            let svg_clone = svg_renderer.clone();
-            let source_clone = req.source.clone();
-            let tier = req.tier;
+        loop {
+            let mut batch_tasks = Vec::with_capacity(MAX_CONCURRENT_IMAGE_DECODES);
 
-            let entry = bg_executor
-                .spawn(async move {
-                    load_and_decode_image(&source_clone, tier, loader_clone.as_ref(), &svg_clone)
-                })
-                .await;
+            for req in remaining.by_ref().take(MAX_CONCURRENT_IMAGE_DECODES) {
+                let loader_clone = loader.clone();
+                let svg_clone = svg_renderer.clone();
+                let source_clone = req.source;
+                let tier = req.tier;
+                let key = req.key;
 
-            decoded_batch.push((req.key, entry));
-        }
-
-        let retired = {
-            let mut cache = IMAGE_CACHE.lock();
-
-            for (key, entry) in decoded_batch {
-                cache.in_flight.remove(&key);
-                cache.insert(key, entry);
+                batch_tasks.push(bg_executor.spawn(async move {
+                    let entry = load_and_decode_image(
+                        &source_clone,
+                        tier,
+                        loader_clone.as_ref(),
+                        &svg_clone,
+                    );
+                    (key, entry)
+                }));
             }
 
-            cache.take_pending_gpu_drops()
-        };
-
-        cx.update(|cx| {
-            for render_image in retired {
-                cx.drop_image(render_image, None);
+            if batch_tasks.is_empty() {
+                break;
             }
 
-            let _ = entity.update(cx, |_view, cx| {
-                cx.notify();
+            let mut decoded_batch = Vec::with_capacity(batch_tasks.len());
+            for task in batch_tasks {
+                decoded_batch.push(task.await);
+            }
+
+            let retired = {
+                let mut cache = IMAGE_CACHE.lock();
+
+                for (key, entry) in decoded_batch {
+                    let still_tracked = cache.in_flight.remove(&key);
+                    if still_tracked {
+                        cache.insert(key, entry);
+                    } else if let Some(image) = entry.into_render_image() {
+                        cache.cache.queue_gpu_drop(image);
+                    }
+                }
+
+                cache.take_pending_gpu_drops()
+            };
+
+            cx.update(|cx| {
+                for render_image in retired {
+                    cx.drop_image(render_image, None);
+                }
+
+                let _ = entity.update(cx, |_view, cx| {
+                    cx.notify();
+                });
             });
-        });
+        }
     })
     .detach();
 }
@@ -793,6 +828,8 @@ pub fn decode_image_bytes_for_tier(
         let width = u32::try_from(i32::from(size.width)).unwrap_or(1).max(1);
         let height = u32::try_from(i32::from(size.height)).unwrap_or(1).max(1);
 
+        validate_image_dimensions(width, height)?;
+
         let gpu_bytes = (width as usize)
             .saturating_mul(height as usize)
             .saturating_mul(4);
@@ -1109,7 +1146,7 @@ pub fn render_image_thumbnail_strip(
 ) -> AnyElement {
     let theme = cx.theme();
     let border_hover = theme.border_strong;
-    let gallery = items.to_vec();
+    let gallery: Rc<[ImageGalleryItem]> = Rc::from(items);
 
     let mut strip = div()
         .flex()
@@ -1181,14 +1218,14 @@ pub fn render_image_thumbnail_strip(
             .child(inner);
 
         if let Some(handler) = on_open_image.cloned() {
-            let gallery_for_click = gallery.clone();
+            let gallery_for_click = Rc::clone(&gallery);
 
             tile = tile.on_click(move |_event: &ClickEvent, window, cx| {
                 cx.stop_propagation();
 
                 handler(
                     ImageLightboxRequest {
-                        images: gallery_for_click.clone(),
+                        images: gallery_for_click.to_vec(),
                         initial_index: index,
                     },
                     window,
@@ -1216,7 +1253,7 @@ pub fn render_inline_image_gallery(
 ) -> AnyElement {
     let theme = cx.theme();
     let border_hover = theme.border_strong;
-    let gallery = items.to_vec();
+    let gallery: Rc<[ImageGalleryItem]> = Rc::from(items);
 
     let mut container = div()
         .flex()
@@ -1262,14 +1299,14 @@ pub fn render_inline_image_gallery(
                     );
 
                 if let Some(handler) = on_open_image.cloned() {
-                    let gallery_for_click = gallery.clone();
+                    let gallery_for_click = Rc::clone(&gallery);
 
                     frame = frame.on_click(move |_event: &ClickEvent, window, cx| {
                         cx.stop_propagation();
 
                         handler(
                             ImageLightboxRequest {
-                                images: gallery_for_click.clone(),
+                                images: gallery_for_click.to_vec(),
                                 initial_index: index,
                             },
                             window,

@@ -52,13 +52,13 @@ pub fn render_diff_card(
         total_lines.min(INITIAL_VISIBLE_DIFF_LINES)
     };
 
-    let highlighted_lines =
+    let highlight_lookup =
         peek_or_queue_diff_highlight(file, visible_limit, theme, pending_highlights);
 
     root = root.child(DiffBodyElement::new(
         file.clone(),
         visible_limit,
-        highlighted_lines,
+        highlight_lookup,
         theme,
     ));
 

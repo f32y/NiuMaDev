@@ -27,7 +27,7 @@ use crate::image_cache::{
     decode_image_for_lightbox, load_gpui_image_for_clipboard,
 };
 use crate::mermaid::{
-    MermaidLightboxRequest, rasterize_mermaid_at_scale, rasterize_mermaid_png_for_clipboard,
+    MermaidLightboxRequest, encode_render_image_png_for_clipboard, rasterize_mermaid_at_scale,
 };
 
 pub const LIGHTBOX_MIN_SCALE: f32 = 0.25;
@@ -624,19 +624,14 @@ impl ImageLightboxView {
 
     fn copy_current_image(&mut self, cx: &mut Context<Self>) {
         if let LightboxLoadState::Mermaid(state) = &self.loaded {
-            let parsed_svg = Arc::clone(&state.parsed_svg);
+            let current_image = Arc::clone(&state.current_image);
             let background_rgba = state.background_rgba;
-            let svg_renderer = cx.svg_renderer();
             let bg = cx.background_executor().clone();
 
             cx.spawn(async move |this, cx| {
                 let result = bg
                     .spawn(async move {
-                        rasterize_mermaid_png_for_clipboard(
-                            &parsed_svg,
-                            background_rgba,
-                            &svg_renderer,
-                        )
+                        encode_render_image_png_for_clipboard(&current_image, background_rgba)
                     })
                     .await;
 
