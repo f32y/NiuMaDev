@@ -633,6 +633,7 @@ def publish(
     *,
     remote: str | None = None,
     dry_run: bool = False,
+    bump_minor: bool = False,
     cargo_check_cmd: Sequence[str] = ("cargo", "check"),
 ) -> PublishResult:
     ensure_clean_main_branch(repo_root)
@@ -657,7 +658,8 @@ def publish(
 
     old_version = read_workspace_package_version(old_toml_text)
     major, minor, patch = parse_semver_xyz(old_version)
-    new_version = f"{major}.{minor}.{patch + commit_count}"
+    new_minor = minor + 1 if bump_minor else minor
+    new_version = f"{major}.{new_minor}.{patch + commit_count}"
     new_tag = f"v{new_version}"
     push_remote = resolve_push_remote(repo_root, remote)
 
@@ -772,11 +774,21 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="store_true",
         help="validate preconditions and print the planned bump without changing files",
     )
+    parser.add_argument(
+        "--bump-minor",
+        action="store_true",
+        help="increment the minor version by 1 while keeping the computed patch (e.g. 3.0.56 -> 3.1.56)",
+    )
     args = parser.parse_args(argv)
 
     try:
         repo_root = resolve_repo_root(Path.cwd())
-        result = publish(repo_root, remote=args.remote, dry_run=args.dry_run)
+        result = publish(
+            repo_root,
+            remote=args.remote,
+            dry_run=args.dry_run,
+            bump_minor=args.bump_minor,
+        )
     except PublishError as exc:
         sys.stderr.write(f"error: {exc}\n")
         return 1
