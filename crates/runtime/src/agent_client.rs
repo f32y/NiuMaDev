@@ -392,7 +392,7 @@ pub struct PromptOutcome {
     pub usage: Option<ContextUsage>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ToolCallUpdateData {
     pub tool_call_id: ToolCallId,
     pub name: Option<String>,
@@ -490,6 +490,60 @@ pub enum TranscriptEvent {
         level: NoticeLevel,
         message: String,
     },
+}
+
+/// Target transcript stream for `emit_transcript_event`.
+#[derive(Clone, Copy, Debug)]
+pub enum TranscriptTarget<'a> {
+    Main,
+    Subagent {
+        subagent_id: &'a SubagentId,
+        parent_subagent_id: Option<&'a SubagentId>,
+    },
+}
+
+/// Emits a `TranscriptEvent` to either the main chat event stream or a subagent transcript stream.
+pub fn emit_transcript_event(
+    events_tx: &tokio::sync::mpsc::UnboundedSender<ClientEvent>,
+    target: TranscriptTarget<'_>,
+    event: TranscriptEvent,
+) {
+    let client_event = match target {
+        TranscriptTarget::Main => match event {
+            TranscriptEvent::AssistantTextDelta(delta) => ClientEvent::AssistantTextDelta { delta },
+            TranscriptEvent::AssistantImage(image) => ClientEvent::AssistantImage(image),
+            TranscriptEvent::ThoughtTextDelta(delta) => ClientEvent::ThoughtTextDelta { delta },
+            TranscriptEvent::ToolCallStarted {
+                tool_call_id,
+                name,
+                title,
+                tool_kind,
+                status,
+                locations,
+                input_text,
+            } => ClientEvent::ToolCallStarted {
+                tool_call_id,
+                name,
+                title,
+                tool_kind,
+                status,
+                locations,
+                input_text,
+            },
+            TranscriptEvent::ToolCallUpdated(update) => ClientEvent::ToolCallUpdated(update),
+            TranscriptEvent::UserMessage { .. } | TranscriptEvent::Notice { .. } => return,
+        },
+        TranscriptTarget::Subagent {
+            subagent_id,
+            parent_subagent_id,
+        } => ClientEvent::SubagentTranscript {
+            subagent_id: subagent_id.clone(),
+            parent_subagent_id: parent_subagent_id.cloned(),
+            event,
+        },
+    };
+
+    let _ = events_tx.send(client_event);
 }
 
 /// Historical transcript payload loaded on demand when inspecting a subagent.

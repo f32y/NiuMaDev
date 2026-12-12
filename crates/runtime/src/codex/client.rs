@@ -16,8 +16,9 @@ use crate::agent_client::{
     AgentClient, BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent, InitializeOutcome,
     ListedExternalChat, LoadedSubagentHistory, PermissionDecision, PromptOutcome, PromptStopReason,
     PromptSubmission, QuestionDecision, RewindChatOutcome, RewindChatRequest, SubagentDelta,
-    ToolCallUpdateData, TranscriptEvent, TurnCheckpointKind, UrlDecision, build_workspace_roots,
-    extract_inline_images_from_value, normalize_chat_title,
+    ToolCallUpdateData, TranscriptEvent, TranscriptTarget, TurnCheckpointKind, UrlDecision,
+    build_workspace_roots, emit_transcript_event, extract_inline_images_from_value,
+    normalize_chat_title,
 };
 use crate::codex::normalize::{
     CODEX_DEFAULT_MODE_ID, CODEX_FULL_ACCESS_UI_MODE, CodexConfigSnapshot,
@@ -1534,36 +1535,263 @@ fn spawn_message_pump(
     })
 }
 
-fn emit_main_transcript_event(
+fn append_command_output_tail(entry: &mut String, delta: &str) -> String {
+    entry.push_str(delta);
+
+    if entry.len() > MAX_COMMAND_OUTPUT_TAIL_BYTES {
+        let mut cut = entry.len() - MAX_COMMAND_OUTPUT_TAIL_BYTES;
+        while !entry.is_char_boundary(cut) {
+            cut += 1;
+        }
+        entry.drain(..cut);
+    }
+
+    entry.clone()
+}
+
+/// Handles `item/*` notifications shared between the main thread and child subagent threads.
+/// Returns `true` when the method was consumed.
+#[allow(clippy::too_many_arguments)]
+fn handle_codex_item_notification(
+    server: &Arc<CodexSharedServer>,
+    state: &Arc<Mutex<CodexClientState>>,
     events_tx: &mpsc::UnboundedSender<ClientEvent>,
-    event: TranscriptEvent,
-) {
-    let client_event = match event {
-        TranscriptEvent::AssistantTextDelta(delta) => ClientEvent::AssistantTextDelta { delta },
-        TranscriptEvent::AssistantImage(image) => ClientEvent::AssistantImage(image),
-        TranscriptEvent::ThoughtTextDelta(delta) => ClientEvent::ThoughtTextDelta { delta },
-        TranscriptEvent::ToolCallStarted {
-            tool_call_id,
-            name,
-            title,
-            tool_kind,
-            status,
-            locations,
-            input_text,
-        } => ClientEvent::ToolCallStarted {
-            tool_call_id,
-            name,
-            title,
-            tool_kind,
-            status,
-            locations,
-            input_text,
-        },
-        TranscriptEvent::ToolCallUpdated(update) => ClientEvent::ToolCallUpdated(update),
-        TranscriptEvent::UserMessage { .. } | TranscriptEvent::Notice { .. } => return,
+    target: TranscriptTarget<'_>,
+    host_thread_id: Option<&str>,
+    method: &str,
+    params: &Value,
+) -> bool {
+    let child_tid = match target {
+        TranscriptTarget::Main => None,
+        TranscriptTarget::Subagent { subagent_id, .. } => Some(subagent_id.as_str()),
     };
 
-    let _ = events_tx.send(client_event);
+    match method {
+        "item/agentMessage/delta" => {
+            if let Some(delta) = params.get("delta").and_then(Value::as_str)
+                && !delta.is_empty()
+            {
+                {
+                    let mut guard = state.lock();
+                    if let Some(tid) = child_tid {
+                        if let Some(item_id) = params.get("itemId").and_then(Value::as_str) {
+                            guard
+                                .child_streamed_agent_items
+                                .entry(tid.to_string())
+                                .or_default()
+                                .insert(item_id.to_string());
+                        }
+                    } else {
+                        guard.last_compaction = None;
+                        if let Some(item_id) = params.get("itemId").and_then(Value::as_str) {
+                            guard.streamed_agent_items.insert(item_id.to_string());
+                        }
+                    }
+                }
+                emit_transcript_event(
+                    events_tx,
+                    target,
+                    TranscriptEvent::AssistantTextDelta(delta.to_string()),
+                );
+            }
+            true
+        }
+        "item/reasoning/summaryTextDelta" | "item/reasoning/textDelta" => {
+            if let Some(delta) = params.get("delta").and_then(Value::as_str)
+                && !delta.is_empty()
+            {
+                {
+                    let mut guard = state.lock();
+                    if let Some(tid) = child_tid {
+                        if let Some(item_id) = params.get("itemId").and_then(Value::as_str) {
+                            guard
+                                .child_streamed_reasoning_items
+                                .entry(tid.to_string())
+                                .or_default()
+                                .insert(item_id.to_string());
+                        }
+                    } else {
+                        guard.last_compaction = None;
+                        if let Some(item_id) = params.get("itemId").and_then(Value::as_str) {
+                            guard.streamed_reasoning_items.insert(item_id.to_string());
+                        }
+                    }
+                }
+                emit_transcript_event(
+                    events_tx,
+                    target,
+                    TranscriptEvent::ThoughtTextDelta(delta.to_string()),
+                );
+            }
+            true
+        }
+        "item/commandExecution/outputDelta" => {
+            if let (Some(item_id), Some(delta)) = (
+                params.get("itemId").and_then(Value::as_str),
+                params.get("delta").and_then(Value::as_str),
+            ) && !delta.is_empty()
+            {
+                let updated_tail = {
+                    let mut guard = state.lock();
+                    let entry = if let Some(tid) = child_tid {
+                        guard
+                            .child_command_output_tails
+                            .entry(format!("{tid}:{item_id}"))
+                            .or_default()
+                    } else {
+                        guard
+                            .command_output_tails
+                            .entry(item_id.to_string())
+                            .or_default()
+                    };
+                    append_command_output_tail(entry, delta)
+                };
+
+                emit_transcript_event(
+                    events_tx,
+                    target,
+                    TranscriptEvent::ToolCallUpdated(ToolCallUpdateData {
+                        tool_call_id: ToolCallId::from(item_id),
+                        name: Some("commandExecution".to_string()),
+                        tool_kind: Some(ToolCallKind::Execute),
+                        status: Some(ToolCallStatus::InProgress),
+                        output_text: Some(updated_tail),
+                        ..ToolCallUpdateData::default()
+                    }),
+                );
+            }
+            true
+        }
+        "item/started" => {
+            if let Some(item) = params.get("item").and_then(Value::as_object) {
+                let item_type = item.get("type").and_then(Value::as_str).unwrap_or("");
+                if is_codex_subagent_item_type(item_type) {
+                    emit_codex_collab_deltas(
+                        server,
+                        state,
+                        events_tx,
+                        item,
+                        false,
+                        host_thread_id,
+                        child_tid.map(SubagentId::from),
+                    );
+                } else if let Some(event) = normalize_codex_item_started_event(item) {
+                    if child_tid.is_none() {
+                        state.lock().last_compaction = None;
+                    }
+                    emit_transcript_event(events_tx, target, event);
+                }
+            }
+            true
+        }
+        "item/completed" => {
+            let Some(item) = params.get("item").and_then(Value::as_object) else {
+                return true;
+            };
+            let item_id = item.get("id").and_then(Value::as_str).unwrap_or("");
+            let item_type = item.get("type").and_then(Value::as_str).unwrap_or("");
+
+            if is_codex_subagent_item_type(item_type) {
+                emit_codex_collab_deltas(
+                    server,
+                    state,
+                    events_tx,
+                    item,
+                    true,
+                    host_thread_id,
+                    child_tid.map(SubagentId::from),
+                );
+                return true;
+            }
+
+            match item_type {
+                "contextCompaction" | "context_compaction" | "compaction"
+                    if child_tid.is_none() =>
+                {
+                    emit_codex_compaction_once(
+                        state,
+                        events_tx,
+                        extract_codex_compaction_turn_id(params),
+                        CodexCompactionSource::ItemCompleted,
+                        extract_codex_compaction_message(item),
+                    );
+                }
+                "agentMessage" => {
+                    let already_streamed = {
+                        let mut guard = state.lock();
+                        if let Some(tid) = child_tid {
+                            guard
+                                .child_streamed_agent_items
+                                .get(tid)
+                                .is_some_and(|set| set.contains(item_id))
+                        } else {
+                            guard.last_compaction = None;
+                            guard.streamed_agent_items.contains(item_id)
+                        }
+                    };
+                    if !already_streamed
+                        && let Some(text) = item.get("text").and_then(Value::as_str)
+                        && !text.is_empty()
+                    {
+                        emit_transcript_event(
+                            events_tx,
+                            target,
+                            TranscriptEvent::AssistantTextDelta(text.to_string()),
+                        );
+                    }
+                    for image in extract_inline_images_from_value(item.get("content")) {
+                        emit_transcript_event(
+                            events_tx,
+                            target,
+                            TranscriptEvent::AssistantImage(image),
+                        );
+                    }
+                }
+                "reasoning" => {
+                    let already_streamed = {
+                        let mut guard = state.lock();
+                        if let Some(tid) = child_tid {
+                            guard
+                                .child_streamed_reasoning_items
+                                .get(tid)
+                                .is_some_and(|set| set.contains(item_id))
+                        } else {
+                            guard.last_compaction = None;
+                            guard.streamed_reasoning_items.contains(item_id)
+                        }
+                    };
+                    if !already_streamed {
+                        let text = extract_reasoning_item_text(item);
+                        if !text.is_empty() {
+                            emit_transcript_event(
+                                events_tx,
+                                target,
+                                TranscriptEvent::ThoughtTextDelta(text),
+                            );
+                        }
+                    }
+                }
+                _ => {
+                    let buffered = {
+                        let mut guard = state.lock();
+                        if let Some(tid) = child_tid {
+                            guard
+                                .child_command_output_tails
+                                .remove(&format!("{tid}:{item_id}"))
+                        } else {
+                            guard.last_compaction = None;
+                            guard.command_output_tails.remove(item_id)
+                        }
+                    };
+                    if let Some(event) = normalize_codex_item_completed_event(item, buffered) {
+                        emit_transcript_event(events_tx, target, event);
+                    }
+                }
+            }
+            true
+        }
+        _ => false,
+    }
 }
 
 fn resolve_child_parent_subagent(
@@ -1602,205 +1830,19 @@ fn handle_notification(
         return;
     }
 
+    if handle_codex_item_notification(
+        server,
+        state,
+        events_tx,
+        TranscriptTarget::Main,
+        active_thread_id.as_deref(),
+        method,
+        params,
+    ) {
+        return;
+    }
+
     match method {
-        "item/agentMessage/delta" => {
-            if let Some(delta) = params.get("delta").and_then(Value::as_str)
-                && !delta.is_empty()
-            {
-                let mut guard = state.lock();
-
-                guard.last_compaction = None;
-
-                if let Some(item_id) = params.get("itemId").and_then(Value::as_str) {
-                    guard.streamed_agent_items.insert(item_id.to_string());
-                }
-
-                drop(guard);
-
-                let _ = events_tx.send(ClientEvent::AssistantTextDelta {
-                    delta: delta.to_string(),
-                });
-            }
-        }
-        "item/reasoning/summaryTextDelta" | "item/reasoning/textDelta" => {
-            if let Some(delta) = params.get("delta").and_then(Value::as_str)
-                && !delta.is_empty()
-            {
-                let mut guard = state.lock();
-
-                guard.last_compaction = None;
-
-                if let Some(item_id) = params.get("itemId").and_then(Value::as_str) {
-                    guard.streamed_reasoning_items.insert(item_id.to_string());
-                }
-
-                drop(guard);
-
-                let _ = events_tx.send(ClientEvent::ThoughtTextDelta {
-                    delta: delta.to_string(),
-                });
-            }
-        }
-        "item/commandExecution/outputDelta" => {
-            if let (Some(item_id), Some(delta)) = (
-                params.get("itemId").and_then(Value::as_str),
-                params.get("delta").and_then(Value::as_str),
-            ) && !delta.is_empty()
-            {
-                let updated_tail = {
-                    let mut guard = state.lock();
-
-                    let entry = guard
-                        .command_output_tails
-                        .entry(item_id.to_string())
-                        .or_default();
-
-                    entry.push_str(delta);
-
-                    if entry.len() > MAX_COMMAND_OUTPUT_TAIL_BYTES {
-                        let mut cut = entry.len() - MAX_COMMAND_OUTPUT_TAIL_BYTES;
-
-                        while !entry.is_char_boundary(cut) {
-                            cut += 1;
-                        }
-
-                        entry.drain(..cut);
-                    }
-
-                    entry.clone()
-                };
-
-                let _ = events_tx.send(ClientEvent::ToolCallUpdated(ToolCallUpdateData {
-                    tool_call_id: ToolCallId::from(item_id),
-                    name: Some("commandExecution".to_string()),
-                    title: None,
-                    tool_kind: Some(ToolCallKind::Execute),
-                    status: Some(ToolCallStatus::InProgress),
-                    locations: Vec::new(),
-                    diffs: Vec::new(),
-                    images: Vec::new(),
-                    input_text: None,
-                    output_text: Some(updated_tail),
-                    exit_code: None,
-                }));
-            }
-        }
-        "item/started" => {
-            let Some(item) = params.get("item").and_then(Value::as_object) else {
-                return;
-            };
-
-            let item_type = item.get("type").and_then(Value::as_str).unwrap_or("");
-
-            if is_codex_subagent_item_type(item_type) {
-                emit_codex_collab_deltas(
-                    server,
-                    state,
-                    events_tx,
-                    item,
-                    false,
-                    active_thread_id.as_deref(),
-                    None,
-                );
-
-                return;
-            }
-
-            if let Some(event) = normalize_codex_item_started_event(item) {
-                state.lock().last_compaction = None;
-
-                emit_main_transcript_event(events_tx, event);
-            }
-        }
-        "item/completed" => {
-            let Some(item) = params.get("item").and_then(Value::as_object) else {
-                return;
-            };
-
-            let item_id = item.get("id").and_then(Value::as_str).unwrap_or("");
-            let item_type = item.get("type").and_then(Value::as_str).unwrap_or("");
-
-            if is_codex_subagent_item_type(item_type) {
-                emit_codex_collab_deltas(
-                    server,
-                    state,
-                    events_tx,
-                    item,
-                    true,
-                    active_thread_id.as_deref(),
-                    None,
-                );
-
-                return;
-            }
-
-            match item_type {
-                "contextCompaction" | "context_compaction" | "compaction" => {
-                    let turn_id = extract_codex_compaction_turn_id(params);
-                    let message = extract_codex_compaction_message(item);
-
-                    emit_codex_compaction_once(
-                        state,
-                        events_tx,
-                        turn_id,
-                        CodexCompactionSource::ItemCompleted,
-                        message,
-                    );
-                }
-                "agentMessage" => {
-                    let already_streamed = {
-                        let mut guard = state.lock();
-
-                        guard.last_compaction = None;
-
-                        guard.streamed_agent_items.contains(item_id)
-                    };
-
-                    if !already_streamed
-                        && let Some(text) = item.get("text").and_then(Value::as_str)
-                        && !text.is_empty()
-                    {
-                        let _ = events_tx.send(ClientEvent::AssistantTextDelta {
-                            delta: text.to_string(),
-                        });
-                    }
-
-                    for image in extract_inline_images_from_value(item.get("content")) {
-                        let _ = events_tx.send(ClientEvent::AssistantImage(image));
-                    }
-                }
-                "reasoning" => {
-                    let already_streamed = {
-                        let mut guard = state.lock();
-
-                        guard.last_compaction = None;
-
-                        guard.streamed_reasoning_items.contains(item_id)
-                    };
-
-                    if !already_streamed {
-                        let text = extract_reasoning_item_text(item);
-
-                        if !text.is_empty() {
-                            let _ = events_tx.send(ClientEvent::ThoughtTextDelta { delta: text });
-                        }
-                    }
-                }
-                _ => {
-                    let buffered = {
-                        let mut guard = state.lock();
-
-                        guard.last_compaction = None;
-
-                        guard.command_output_tails.remove(item_id)
-                    };
-
-                    if let Some(event) = normalize_codex_item_completed_event(item, buffered) {
-                        emit_main_transcript_event(events_tx, event);
-                    }
-                }
-            }
-        }
         "thread/compacted" => {
             let turn_id = extract_codex_compaction_turn_id(params);
 
@@ -2057,6 +2099,21 @@ fn handle_child_thread_notification(
         resolve_child_parent_subagent(&guard, child_tid)
     };
 
+    if handle_codex_item_notification(
+        server,
+        state,
+        events_tx,
+        TranscriptTarget::Subagent {
+            subagent_id: &subagent_id,
+            parent_subagent_id: parent_subagent_id.as_ref(),
+        },
+        Some(child_tid),
+        method,
+        params,
+    ) {
+        return;
+    }
+
     match method {
         "thread/started" => {
             let thread_obj = params.get("thread").and_then(Value::as_object);
@@ -2199,207 +2256,6 @@ fn handle_child_thread_notification(
                     label: Some(name.to_string()),
                     ..SubagentDelta::default()
                 }));
-            }
-        }
-        "item/agentMessage/delta" => {
-            if let Some(delta) = params.get("delta").and_then(Value::as_str)
-                && !delta.is_empty()
-            {
-                if let Some(item_id) = params.get("itemId").and_then(Value::as_str) {
-                    state
-                        .lock()
-                        .child_streamed_agent_items
-                        .entry(child_tid.to_string())
-                        .or_default()
-                        .insert(item_id.to_string());
-                }
-
-                let _ = events_tx.send(ClientEvent::SubagentTranscript {
-                    subagent_id,
-                    parent_subagent_id,
-                    event: TranscriptEvent::AssistantTextDelta(delta.to_string()),
-                });
-            }
-        }
-        "item/reasoning/summaryTextDelta" | "item/reasoning/textDelta" => {
-            if let Some(delta) = params.get("delta").and_then(Value::as_str)
-                && !delta.is_empty()
-            {
-                if let Some(item_id) = params.get("itemId").and_then(Value::as_str) {
-                    state
-                        .lock()
-                        .child_streamed_reasoning_items
-                        .entry(child_tid.to_string())
-                        .or_default()
-                        .insert(item_id.to_string());
-                }
-
-                let _ = events_tx.send(ClientEvent::SubagentTranscript {
-                    subagent_id,
-                    parent_subagent_id,
-                    event: TranscriptEvent::ThoughtTextDelta(delta.to_string()),
-                });
-            }
-        }
-        "item/commandExecution/outputDelta" => {
-            if let (Some(item_id), Some(delta)) = (
-                params.get("itemId").and_then(Value::as_str),
-                params.get("delta").and_then(Value::as_str),
-            ) && !delta.is_empty()
-            {
-                let tail_key = format!("{child_tid}:{item_id}");
-
-                let updated_tail = {
-                    let mut guard = state.lock();
-
-                    let entry = guard
-                        .child_command_output_tails
-                        .entry(tail_key)
-                        .or_default();
-
-                    entry.push_str(delta);
-
-                    if entry.len() > MAX_COMMAND_OUTPUT_TAIL_BYTES {
-                        let mut cut = entry.len() - MAX_COMMAND_OUTPUT_TAIL_BYTES;
-
-                        while !entry.is_char_boundary(cut) {
-                            cut += 1;
-                        }
-
-                        entry.drain(..cut);
-                    }
-
-                    entry.clone()
-                };
-
-                let _ = events_tx.send(ClientEvent::SubagentTranscript {
-                    subagent_id,
-                    parent_subagent_id,
-                    event: TranscriptEvent::ToolCallUpdated(ToolCallUpdateData {
-                        tool_call_id: ToolCallId::from(item_id),
-                        name: Some("commandExecution".to_string()),
-                        title: None,
-                        tool_kind: Some(ToolCallKind::Execute),
-                        status: Some(ToolCallStatus::InProgress),
-                        locations: Vec::new(),
-                        diffs: Vec::new(),
-                        images: Vec::new(),
-                        input_text: None,
-                        output_text: Some(updated_tail),
-                        exit_code: None,
-                    }),
-                });
-            }
-        }
-        "item/started" => {
-            let Some(item) = params.get("item").and_then(Value::as_object) else {
-                return;
-            };
-
-            let item_type = item.get("type").and_then(Value::as_str).unwrap_or("");
-
-            if is_codex_subagent_item_type(item_type) {
-                emit_codex_collab_deltas(
-                    server,
-                    state,
-                    events_tx,
-                    item,
-                    false,
-                    Some(child_tid),
-                    Some(subagent_id),
-                );
-
-                return;
-            }
-
-            if let Some(event) = normalize_codex_item_started_event(item) {
-                let _ = events_tx.send(ClientEvent::SubagentTranscript {
-                    subagent_id,
-                    parent_subagent_id,
-                    event,
-                });
-            }
-        }
-        "item/completed" => {
-            let Some(item) = params.get("item").and_then(Value::as_object) else {
-                return;
-            };
-
-            let item_id = item.get("id").and_then(Value::as_str).unwrap_or("");
-            let item_type = item.get("type").and_then(Value::as_str).unwrap_or("");
-
-            if is_codex_subagent_item_type(item_type) {
-                emit_codex_collab_deltas(
-                    server,
-                    state,
-                    events_tx,
-                    item,
-                    true,
-                    Some(child_tid),
-                    Some(subagent_id),
-                );
-
-                return;
-            }
-
-            match item_type {
-                "agentMessage" => {
-                    let already_streamed = state
-                        .lock()
-                        .child_streamed_agent_items
-                        .get(child_tid)
-                        .is_some_and(|set| set.contains(item_id));
-
-                    if !already_streamed
-                        && let Some(text) = item.get("text").and_then(Value::as_str)
-                        && !text.is_empty()
-                    {
-                        let _ = events_tx.send(ClientEvent::SubagentTranscript {
-                            subagent_id: subagent_id.clone(),
-                            parent_subagent_id: parent_subagent_id.clone(),
-                            event: TranscriptEvent::AssistantTextDelta(text.to_string()),
-                        });
-                    }
-
-                    for image in extract_inline_images_from_value(item.get("content")) {
-                        let _ = events_tx.send(ClientEvent::SubagentTranscript {
-                            subagent_id: subagent_id.clone(),
-                            parent_subagent_id: parent_subagent_id.clone(),
-                            event: TranscriptEvent::AssistantImage(image),
-                        });
-                    }
-                }
-                "reasoning" => {
-                    let already_streamed = state
-                        .lock()
-                        .child_streamed_reasoning_items
-                        .get(child_tid)
-                        .is_some_and(|set| set.contains(item_id));
-
-                    if !already_streamed {
-                        let text = extract_reasoning_item_text(item);
-
-                        if !text.is_empty() {
-                            let _ = events_tx.send(ClientEvent::SubagentTranscript {
-                                subagent_id,
-                                parent_subagent_id,
-                                event: TranscriptEvent::ThoughtTextDelta(text),
-                            });
-                        }
-                    }
-                }
-                _ => {
-                    let tail_key = format!("{child_tid}:{item_id}");
-                    let buffered = state.lock().child_command_output_tails.remove(&tail_key);
-
-                    if let Some(event) = normalize_codex_item_completed_event(item, buffered) {
-                        let _ = events_tx.send(ClientEvent::SubagentTranscript {
-                            subagent_id,
-                            parent_subagent_id,
-                            event,
-                        });
-                    }
-                }
             }
         }
         "error" => {

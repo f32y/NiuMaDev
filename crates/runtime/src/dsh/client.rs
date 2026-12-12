@@ -20,7 +20,8 @@ use crate::agent_client::{
     AgentClient, BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent, InitializeOutcome,
     InlineImageSource, ListedExternalChat, LoadedSubagentHistory, PermissionDecision,
     PromptOutcome, PromptStopReason, PromptSubmission, QuestionDecision, SubagentDelta,
-    ToolCallUpdateData, TranscriptEvent, extract_inline_image_from_block, normalize_chat_title,
+    ToolCallUpdateData, TranscriptEvent, TranscriptTarget, emit_transcript_event,
+    extract_inline_image_from_block, normalize_chat_title,
 };
 use crate::dsh::normalize::{
     DSH_BYPASS_MODE_ID, DSH_CUSTOM_MODE_ID, DSH_DEFAULT_MODE_ID, DSH_DEFAULT_PROVIDER_ID,
@@ -1834,34 +1835,23 @@ fn handle_live_follow_frame(
     }
 }
 
-fn handle_assistant_stream_frame(
-    state: &Arc<Mutex<DshClientState>>,
-    events_tx: &mpsc::UnboundedSender<ClientEvent>,
+fn parse_dsh_stream_frame(
     frame: &Map<String, Value>,
-) {
+    on_committed_seq: impl FnOnce(i64),
+) -> Option<TranscriptEvent> {
     match frame.get("type").and_then(Value::as_str) {
         Some("chunk") => {
-            let Some(chunk) = frame.get("chunk").and_then(Value::as_object) else {
-                return;
-            };
-
-            let chunk_type = chunk.get("type").and_then(Value::as_str);
-
-            let text = chunk
+            let chunk = frame.get("chunk").and_then(Value::as_object)?;
+            let delta = chunk
                 .get("text")
                 .and_then(Value::as_str)
-                .filter(|val| !val.is_empty());
-
-            if let Some(delta) = text {
-                if chunk_type == Some("text-delta") {
-                    let _ = events_tx.send(ClientEvent::AssistantTextDelta {
-                        delta: delta.to_string(),
-                    });
-                } else if chunk_type == Some("reasoning-delta") {
-                    let _ = events_tx.send(ClientEvent::ThoughtTextDelta {
-                        delta: delta.to_string(),
-                    });
+                .filter(|val| !val.is_empty())?;
+            match chunk.get("type").and_then(Value::as_str) {
+                Some("text-delta") => Some(TranscriptEvent::AssistantTextDelta(delta.to_string())),
+                Some("reasoning-delta") => {
+                    Some(TranscriptEvent::ThoughtTextDelta(delta.to_string()))
                 }
+                _ => None,
             }
         }
         Some("end") => {
@@ -1870,10 +1860,104 @@ fn handle_assistant_stream_frame(
                 && outcome.get("eventType").and_then(Value::as_str) == Some("assistant/message")
                 && let Some(seq) = outcome.get("seq").and_then(Value::as_i64)
             {
-                state.lock().record_streamed_seq(seq);
+                on_committed_seq(seq);
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn dsh_assistant_message_events(
+    data: Option<&Value>,
+    emit_transcript: bool,
+    mut on_event: impl FnMut(TranscriptEvent),
+    mut on_text: impl FnMut(&str),
+) {
+    let Some(content) = data
+        .and_then(|d| d.get("message"))
+        .and_then(|m| m.get("content"))
+        .and_then(Value::as_array)
+    else {
+        return;
+    };
+
+    for block in content {
+        let Some(obj) = block.as_object() else {
+            continue;
+        };
+        let block_type = obj.get("type").and_then(Value::as_str);
+
+        if let Some(image) = extract_inline_image_from_block(Some(block)) {
+            if emit_transcript {
+                on_event(TranscriptEvent::AssistantImage(image));
+            }
+        } else if let Some(text) = obj
+            .get("text")
+            .and_then(Value::as_str)
+            .filter(|v| !v.is_empty())
+        {
+            if block_type == Some("text") {
+                on_text(text);
+            }
+            if emit_transcript {
+                if block_type == Some("reasoning") {
+                    on_event(TranscriptEvent::ThoughtTextDelta(text.to_string()));
+                } else if block_type == Some("text") {
+                    on_event(TranscriptEvent::AssistantTextDelta(text.to_string()));
+                }
             }
         }
-        _ => {}
+    }
+}
+
+fn parse_dsh_tool_call_data(data: Option<&Value>) -> Option<ParsedDshToolCall> {
+    let obj = data?.as_object()?;
+    let call_id = obj.get("callId").and_then(Value::as_str)?;
+    let name = obj.get("name").and_then(Value::as_str)?;
+    let raw_args = obj.get("arguments").and_then(Value::as_str).unwrap_or("");
+    Some(normalize_dsh_tool_call(call_id, name, raw_args))
+}
+
+fn dsh_tool_call_started_event(parsed: ParsedDshToolCall) -> TranscriptEvent {
+    TranscriptEvent::ToolCallStarted {
+        tool_call_id: ToolCallId::from(parsed.call_id),
+        name: parsed.name,
+        title: parsed.title,
+        tool_kind: parsed.tool_kind,
+        status: ToolCallStatus::InProgress,
+        locations: parsed.locations,
+        input_text: parsed.input_text,
+    }
+}
+
+fn dsh_tool_result_event(
+    data: Option<&Value>,
+    lookup_name: impl FnOnce(&str) -> Option<String>,
+) -> Option<TranscriptEvent> {
+    let data_val = data?;
+    let cached_name = extract_dsh_tool_result_call_id(data_val).and_then(|cid| lookup_name(&cid));
+    let patch = extract_dsh_tool_result_patch(data_val, cached_name.as_deref())?;
+    Some(TranscriptEvent::ToolCallUpdated(ToolCallUpdateData {
+        tool_call_id: ToolCallId::from(patch.tool_call_id),
+        name: cached_name,
+        status: Some(patch.status),
+        diffs: patch.diffs,
+        images: patch.images,
+        output_text: patch.output_text,
+        exit_code: patch.exit_code,
+        ..ToolCallUpdateData::default()
+    }))
+}
+
+fn handle_assistant_stream_frame(
+    state: &Arc<Mutex<DshClientState>>,
+    events_tx: &mpsc::UnboundedSender<ClientEvent>,
+    frame: &Map<String, Value>,
+) {
+    if let Some(event) = parse_dsh_stream_frame(frame, |seq| state.lock().record_streamed_seq(seq))
+    {
+        emit_transcript_event(events_tx, TranscriptTarget::Main, event);
     }
 }
 
@@ -1928,65 +2012,27 @@ fn handle_session_event(
         "assistant/message" => {
             let already_streamed = state.lock().streamed_message_seqs.contains(&seq);
 
-            if !already_streamed
-                && let Some(content) = data
-                    .and_then(|d| d.get("message"))
-                    .and_then(|m| m.get("content"))
-                    .and_then(Value::as_array)
-            {
-                for block in content {
-                    let Some(obj) = block.as_object() else {
-                        continue;
-                    };
-
-                    let block_type = obj.get("type").and_then(Value::as_str);
-
-                    if let Some(image) = extract_inline_image_from_block(Some(block)) {
-                        let _ = events_tx.send(ClientEvent::AssistantImage(image));
-                    } else if let Some(text) = obj
-                        .get("text")
-                        .and_then(Value::as_str)
-                        .filter(|v| !v.is_empty())
-                    {
-                        if block_type == Some("reasoning") {
-                            let _ = events_tx.send(ClientEvent::ThoughtTextDelta {
-                                delta: text.to_string(),
-                            });
-                        } else if block_type == Some("text") {
-                            let _ = events_tx.send(ClientEvent::AssistantTextDelta {
-                                delta: text.to_string(),
-                            });
-                        }
-                    }
-                }
-            }
+            dsh_assistant_message_events(
+                data,
+                !already_streamed,
+                |ev| emit_transcript_event(events_tx, TranscriptTarget::Main, ev),
+                |_| {},
+            );
 
             if let Some(sample) = data.and_then(extract_dsh_assistant_usage_metrics) {
                 let _ = events_tx.send(ClientEvent::TurnUsageMetrics(sample));
             }
         }
         "tool/call" => {
-            if let Some(obj) = data.and_then(Value::as_object)
-                && let (Some(call_id), Some(name)) = (
-                    obj.get("callId").and_then(Value::as_str),
-                    obj.get("name").and_then(Value::as_str),
-                )
-            {
-                let raw_args = obj.get("arguments").and_then(Value::as_str).unwrap_or("");
-                let parsed = normalize_dsh_tool_call(call_id, name, raw_args);
-                let is_subagent_tool = is_dsh_subagent_tool_name(name);
+            if let Some(parsed) = parse_dsh_tool_call_data(data) {
+                let is_subagent_tool = is_dsh_subagent_tool_name(&parsed.name);
 
                 state.lock().cache_tool_call(parsed.clone());
-
-                let _ = events_tx.send(ClientEvent::ToolCallStarted {
-                    tool_call_id: ToolCallId::from(parsed.call_id),
-                    name: parsed.name,
-                    title: parsed.title,
-                    tool_kind: parsed.tool_kind,
-                    status: ToolCallStatus::InProgress,
-                    locations: parsed.locations,
-                    input_text: parsed.input_text,
-                });
+                emit_transcript_event(
+                    events_tx,
+                    TranscriptTarget::Main,
+                    dsh_tool_call_started_event(parsed),
+                );
 
                 return is_subagent_tool;
             }
@@ -2002,32 +2048,14 @@ fn handle_session_event(
                 return false;
             }
 
-            let Some(data_val) = data else {
-                return false;
-            };
-
-            let cached_name = extract_dsh_tool_result_call_id(data_val).and_then(|cid| {
+            if let Some(ev) = dsh_tool_result_event(data, |cid| {
                 state
                     .lock()
                     .tool_calls_by_id
-                    .get(&cid)
+                    .get(cid)
                     .map(|tc| tc.name.clone())
-            });
-
-            if let Some(patch) = extract_dsh_tool_result_patch(data_val, cached_name.as_deref()) {
-                let _ = events_tx.send(ClientEvent::ToolCallUpdated(ToolCallUpdateData {
-                    tool_call_id: ToolCallId::from(patch.tool_call_id),
-                    name: cached_name,
-                    title: None,
-                    tool_kind: None,
-                    status: Some(patch.status),
-                    locations: Vec::new(),
-                    diffs: patch.diffs,
-                    images: patch.images,
-                    input_text: None,
-                    output_text: patch.output_text,
-                    exit_code: patch.exit_code,
-                }));
+            }) {
+                emit_transcript_event(events_tx, TranscriptTarget::Main, ev);
             }
         }
         "todo/write" => {
@@ -2509,61 +2537,24 @@ fn spawn_child_follow_stream(
                         }
                     }
                     Some("assistant-stream") => {
-                        if let Some(inner) = frame.get("frame").and_then(Value::as_object) {
-                            match inner.get("type").and_then(Value::as_str) {
-                                Some("chunk") => {
-                                    if let Some(chunk) =
-                                        inner.get("chunk").and_then(Value::as_object)
-                                        && let Some(delta) = chunk
-                                            .get("text")
-                                            .and_then(Value::as_str)
-                                            .filter(|val| !val.is_empty())
-                                    {
-                                        let transcript_ev =
-                                            match chunk.get("type").and_then(Value::as_str) {
-                                                Some("text-delta") => {
-                                                    Some(TranscriptEvent::AssistantTextDelta(
-                                                        delta.to_string(),
-                                                    ))
-                                                }
-                                                Some("reasoning-delta") => {
-                                                    Some(TranscriptEvent::ThoughtTextDelta(
-                                                        delta.to_string(),
-                                                    ))
-                                                }
-                                                _ => None,
-                                            };
-
-                                        if let Some(event) = transcript_ev {
-                                            let _ =
-                                                events_tx.send(ClientEvent::SubagentTranscript {
-                                                    subagent_id: subagent_id.clone(),
-                                                    parent_subagent_id: parent_subagent_id.clone(),
-                                                    event,
-                                                });
-                                        }
+                        if let Some(inner) = frame.get("frame").and_then(Value::as_object)
+                            && let Some(event) = parse_dsh_stream_frame(inner, |seq| {
+                                if !streamed_seqs.contains(&seq) {
+                                    streamed_seqs.push_back(seq);
+                                    while streamed_seqs.len() > MAX_STREAMED_MESSAGE_SEQS {
+                                        streamed_seqs.pop_front();
                                     }
                                 }
-                                Some("end") => {
-                                    if let Some(outcome) =
-                                        inner.get("outcome").and_then(Value::as_object)
-                                        && outcome.get("kind").and_then(Value::as_str)
-                                            == Some("committed")
-                                        && outcome.get("eventType").and_then(Value::as_str)
-                                            == Some("assistant/message")
-                                        && let Some(seq) =
-                                            outcome.get("seq").and_then(Value::as_i64)
-                                        && !streamed_seqs.contains(&seq)
-                                    {
-                                        streamed_seqs.push_back(seq);
-
-                                        while streamed_seqs.len() > MAX_STREAMED_MESSAGE_SEQS {
-                                            streamed_seqs.pop_front();
-                                        }
-                                    }
-                                }
-                                _ => {}
-                            }
+                            })
+                        {
+                            emit_transcript_event(
+                                &events_tx,
+                                TranscriptTarget::Subagent {
+                                    subagent_id: &subagent_id,
+                                    parent_subagent_id: parent_subagent_id.as_ref(),
+                                },
+                                event,
+                            );
                         }
                     }
                     Some("event") => {
@@ -2690,56 +2681,18 @@ fn handle_child_session_event(
         }
         "assistant/message" => {
             let already_streamed = streamed_seqs.contains(&seq);
-
             let mut text_parts = Vec::new();
+            let target = TranscriptTarget::Subagent {
+                subagent_id,
+                parent_subagent_id: parent_subagent_id.as_ref(),
+            };
 
-            if let Some(content) = data
-                .and_then(|d| d.get("message"))
-                .and_then(|m| m.get("content"))
-                .and_then(Value::as_array)
-            {
-                for block in content {
-                    let Some(obj) = block.as_object() else {
-                        continue;
-                    };
-
-                    let block_type = obj.get("type").and_then(Value::as_str);
-
-                    if !already_streamed
-                        && let Some(image) = extract_inline_image_from_block(Some(block))
-                    {
-                        let _ = events_tx.send(ClientEvent::SubagentTranscript {
-                            subagent_id: subagent_id.clone(),
-                            parent_subagent_id: parent_subagent_id.clone(),
-                            event: TranscriptEvent::AssistantImage(image),
-                        });
-                    } else if let Some(text) = obj
-                        .get("text")
-                        .and_then(Value::as_str)
-                        .filter(|v| !v.is_empty())
-                    {
-                        if block_type == Some("text") {
-                            text_parts.push(text.to_string());
-                        }
-
-                        if !already_streamed {
-                            if block_type == Some("reasoning") {
-                                let _ = events_tx.send(ClientEvent::SubagentTranscript {
-                                    subagent_id: subagent_id.clone(),
-                                    parent_subagent_id: parent_subagent_id.clone(),
-                                    event: TranscriptEvent::ThoughtTextDelta(text.to_string()),
-                                });
-                            } else if block_type == Some("text") {
-                                let _ = events_tx.send(ClientEvent::SubagentTranscript {
-                                    subagent_id: subagent_id.clone(),
-                                    parent_subagent_id: parent_subagent_id.clone(),
-                                    event: TranscriptEvent::AssistantTextDelta(text.to_string()),
-                                });
-                            }
-                        }
-                    }
-                }
-            }
+            dsh_assistant_message_events(
+                data,
+                !already_streamed,
+                |ev| emit_transcript_event(events_tx, target, ev),
+                |text| text_parts.push(text.to_string()),
+            );
 
             let tokens = data
                 .and_then(extract_dsh_assistant_usage_metrics)
@@ -2766,33 +2719,22 @@ fn handle_child_session_event(
             }
         }
         "tool/call" => {
-            if let Some(obj) = data.and_then(Value::as_object)
-                && let (Some(call_id), Some(name)) = (
-                    obj.get("callId").and_then(Value::as_str),
-                    obj.get("name").and_then(Value::as_str),
-                )
-            {
-                let raw_args = obj.get("arguments").and_then(Value::as_str).unwrap_or("");
-                let parsed = normalize_dsh_tool_call(call_id, name, raw_args);
+            if let Some(parsed) = parse_dsh_tool_call_data(data) {
+                let is_subagent_tool = is_dsh_subagent_tool_name(&parsed.name);
 
                 tool_names.insert(parsed.call_id.clone(), parsed.name.clone());
                 state.lock().cache_tool_call(parsed.clone());
 
-                let _ = events_tx.send(ClientEvent::SubagentTranscript {
-                    subagent_id: subagent_id.clone(),
-                    parent_subagent_id,
-                    event: TranscriptEvent::ToolCallStarted {
-                        tool_call_id: ToolCallId::from(parsed.call_id),
-                        name: parsed.name,
-                        title: parsed.title,
-                        tool_kind: parsed.tool_kind,
-                        status: ToolCallStatus::InProgress,
-                        locations: parsed.locations,
-                        input_text: parsed.input_text,
+                emit_transcript_event(
+                    events_tx,
+                    TranscriptTarget::Subagent {
+                        subagent_id,
+                        parent_subagent_id: parent_subagent_id.as_ref(),
                     },
-                });
+                    dsh_tool_call_started_event(parsed),
+                );
 
-                if is_dsh_subagent_tool_name(name) {
+                if is_subagent_tool {
                     schedule_subagent_discovery(server, subscriber_id, state, events_tx);
                 }
             }
@@ -2808,31 +2750,15 @@ fn handle_child_session_event(
                 return;
             }
 
-            let Some(data_val) = data else {
-                return;
-            };
-
-            let cached_name = extract_dsh_tool_result_call_id(data_val)
-                .and_then(|cid| tool_names.get(&cid).cloned());
-
-            if let Some(patch) = extract_dsh_tool_result_patch(data_val, cached_name.as_deref()) {
-                let _ = events_tx.send(ClientEvent::SubagentTranscript {
-                    subagent_id: subagent_id.clone(),
-                    parent_subagent_id,
-                    event: TranscriptEvent::ToolCallUpdated(ToolCallUpdateData {
-                        tool_call_id: ToolCallId::from(patch.tool_call_id),
-                        name: cached_name,
-                        title: None,
-                        tool_kind: None,
-                        status: Some(patch.status),
-                        locations: Vec::new(),
-                        diffs: patch.diffs,
-                        images: patch.images,
-                        input_text: None,
-                        output_text: patch.output_text,
-                        exit_code: patch.exit_code,
-                    }),
-                });
+            if let Some(ev) = dsh_tool_result_event(data, |cid| tool_names.get(cid).cloned()) {
+                emit_transcript_event(
+                    events_tx,
+                    TranscriptTarget::Subagent {
+                        subagent_id,
+                        parent_subagent_id: parent_subagent_id.as_ref(),
+                    },
+                    ev,
+                );
             }
         }
         _ => {}
@@ -2912,82 +2838,22 @@ fn normalize_dsh_subagent_history(
                 }
             }
             "assistant/message" => {
-                if let Some(content) = data
-                    .and_then(|d| d.get("message"))
-                    .and_then(|m| m.get("content"))
-                    .and_then(Value::as_array)
-                {
-                    for block in content {
-                        let Some(obj) = block.as_object() else {
-                            continue;
-                        };
-
-                        let block_type = obj.get("type").and_then(Value::as_str);
-
-                        if let Some(image) = extract_inline_image_from_block(Some(block)) {
-                            events.push(TranscriptEvent::AssistantImage(image));
-                        } else if let Some(text) = obj
-                            .get("text")
-                            .and_then(Value::as_str)
-                            .filter(|v| !v.is_empty())
-                        {
-                            if block_type == Some("reasoning") {
-                                events.push(TranscriptEvent::ThoughtTextDelta(text.to_string()));
-                            } else if block_type == Some("text") {
-                                last_assistant_text = Some(text.to_string());
-
-                                events.push(TranscriptEvent::AssistantTextDelta(text.to_string()));
-                            }
-                        }
-                    }
-                }
+                dsh_assistant_message_events(
+                    data,
+                    true,
+                    |ev| events.push(ev),
+                    |text| last_assistant_text = Some(text.to_string()),
+                );
             }
             "tool/call" => {
-                if let Some(obj) = data.and_then(Value::as_object)
-                    && let (Some(call_id), Some(name)) = (
-                        obj.get("callId").and_then(Value::as_str),
-                        obj.get("name").and_then(Value::as_str),
-                    )
-                {
-                    let raw_args = obj.get("arguments").and_then(Value::as_str).unwrap_or("");
-                    let parsed = normalize_dsh_tool_call(call_id, name, raw_args);
-
+                if let Some(parsed) = parse_dsh_tool_call_data(data) {
                     tool_names.insert(parsed.call_id.clone(), parsed.name.clone());
-
-                    events.push(TranscriptEvent::ToolCallStarted {
-                        tool_call_id: ToolCallId::from(parsed.call_id),
-                        name: parsed.name,
-                        title: parsed.title,
-                        tool_kind: parsed.tool_kind,
-                        status: ToolCallStatus::InProgress,
-                        locations: parsed.locations,
-                        input_text: parsed.input_text,
-                    });
+                    events.push(dsh_tool_call_started_event(parsed));
                 }
             }
             "tool/result" => {
-                let Some(data_val) = data else {
-                    continue;
-                };
-
-                let cached_name = extract_dsh_tool_result_call_id(data_val)
-                    .and_then(|cid| tool_names.get(&cid).cloned());
-
-                if let Some(patch) = extract_dsh_tool_result_patch(data_val, cached_name.as_deref())
-                {
-                    events.push(TranscriptEvent::ToolCallUpdated(ToolCallUpdateData {
-                        tool_call_id: ToolCallId::from(patch.tool_call_id),
-                        name: cached_name,
-                        title: None,
-                        tool_kind: None,
-                        status: Some(patch.status),
-                        locations: Vec::new(),
-                        diffs: patch.diffs,
-                        images: patch.images,
-                        input_text: None,
-                        output_text: patch.output_text,
-                        exit_code: patch.exit_code,
-                    }));
+                if let Some(ev) = dsh_tool_result_event(data, |cid| tool_names.get(cid).cloned()) {
+                    events.push(ev);
                 }
             }
             _ => {}

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -22,9 +22,9 @@ use crate::agent_client::{
     AgentClient, BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent, InitializeOutcome,
     ListedExternalChat, LoadedSubagentHistory, PermissionDecision, PromptOutcome, PromptStopReason,
     PromptSubmission, QuestionDecision, RewindChatOutcome, RewindChatRequest, ToolCallUpdateData,
-    TranscriptEvent, TurnCheckpointKind, TurnUsageMetricsScope, UrlDecision,
-    extract_inline_image_from_block, normalize_chat_title, provisional_title_from_prompt,
-    sanitize_additional_dirs,
+    TranscriptEvent, TranscriptTarget, TurnCheckpointKind, TurnUsageMetricsScope, UrlDecision,
+    emit_transcript_event, extract_inline_image_from_block, normalize_chat_title,
+    provisional_title_from_prompt, sanitize_additional_dirs,
 };
 use crate::claude::normalize::{
     CLAUDE_DEFAULT_PERMISSION_MODE, ClaudeConfigSnapshot, ClaudeElicitation, ClaudeStartMode,
@@ -42,8 +42,8 @@ use crate::claude::normalize::{
     parse_commands_list_with_kind, parse_discovered_models, replace_claude_commands,
 };
 use crate::claude::subagent_tracker::{
-    ClaudeSubagentTracker, ParentRoute, TaskSystemDecision, is_provisional_subagent_id,
-    load_claude_subagent_history,
+    ChildStreamState, ClaudeSubagentTracker, ParentRoute, TaskSystemDecision,
+    is_provisional_subagent_id, load_claude_subagent_history,
 };
 use crate::error::RuntimeError;
 use crate::interaction_bridge::{PendingInteractionMap, bridge_cancellable_interaction};
@@ -206,11 +206,7 @@ struct ActiveTurnState {
 }
 
 struct StreamTrackerState {
-    current_message_id: Option<String>,
-    streamed_text_by_msg: HashMap<String, usize>,
-    streamed_thinking_by_msg: HashMap<String, usize>,
-    tool_names_by_id: HashMap<String, String>,
-    announced_tool_ids: HashSet<String>,
+    stream: ChildStreamState,
     known_window_tokens: u64,
     last_auth_error: Option<String>,
     last_assistant_error: Option<String>,
@@ -219,11 +215,7 @@ struct StreamTrackerState {
 impl StreamTrackerState {
     fn new() -> Self {
         Self {
-            current_message_id: None,
-            streamed_text_by_msg: HashMap::new(),
-            streamed_thinking_by_msg: HashMap::new(),
-            tool_names_by_id: HashMap::new(),
-            announced_tool_ids: HashSet::new(),
+            stream: ChildStreamState::default(),
             known_window_tokens: DEFAULT_CLAUDE_CONTEXT_WINDOW_TOKENS,
             last_auth_error: None,
             last_assistant_error: None,
@@ -231,13 +223,7 @@ impl StreamTrackerState {
     }
 
     fn reset_turn(&mut self) {
-        self.current_message_id = None;
-
-        self.streamed_text_by_msg.clear();
-        self.streamed_thinking_by_msg.clear();
-        self.tool_names_by_id.clear();
-        self.announced_tool_ids.clear();
-
+        self.stream = ChildStreamState::default();
         self.last_auth_error = None;
         self.last_assistant_error = None;
     }
@@ -2160,241 +2146,102 @@ fn handle_task_system_event(
     }));
 }
 
+fn resolve_claude_target<'a>(route: &'a ParentRoute) -> Option<TranscriptTarget<'a>> {
+    match route {
+        ParentRoute::Excluded => None,
+        ParentRoute::Main => Some(TranscriptTarget::Main),
+        ParentRoute::Subagent {
+            subagent_id,
+            parent_subagent_id,
+        } => Some(TranscriptTarget::Subagent {
+            subagent_id,
+            parent_subagent_id: parent_subagent_id.as_ref(),
+        }),
+    }
+}
+
+fn stream_for_target_mut<'a>(
+    guard: &'a mut ClaudeClientCore,
+    target: TranscriptTarget<'_>,
+) -> &'a mut ChildStreamState {
+    match target {
+        TranscriptTarget::Main => &mut guard.stream_tracker.stream,
+        TranscriptTarget::Subagent { subagent_id, .. } => {
+            guard.subagents.child_stream_mut(subagent_id)
+        }
+    }
+}
+
 fn handle_stream_event(
     core: &Arc<Mutex<ClaudeClientCore>>,
     events_tx: &mpsc::UnboundedSender<ClientEvent>,
     message: &Value,
 ) {
     let parent_tool_use_id = message.get("parent_tool_use_id").and_then(Value::as_str);
-
     let route = core
         .lock()
         .subagents
         .resolve_parent_route(parent_tool_use_id);
-
-    if matches!(route, ParentRoute::Excluded) {
+    let Some(target) = resolve_claude_target(&route) else {
         return;
-    }
+    };
 
     let Some(event) = message.get("event").and_then(Value::as_object) else {
         return;
     };
 
-    let event_type = event.get("type").and_then(Value::as_str).unwrap_or("");
-
-    match route {
-        ParentRoute::Excluded => {}
-        ParentRoute::Subagent {
-            subagent_id,
-            parent_subagent_id,
-        } => {
-            handle_subagent_stream_event(
-                core,
-                events_tx,
-                &subagent_id,
-                parent_subagent_id,
-                event_type,
-                event,
-            );
-        }
-        ParentRoute::Main => match event_type {
-            "message_start" => {
-                let msg_obj = event.get("message").and_then(Value::as_object);
-
-                let msg_id = msg_obj
-                    .and_then(|obj| obj.get("id"))
-                    .and_then(Value::as_str)
-                    .map(str::to_string);
-
-                let msg_usage = msg_obj.and_then(|obj| obj.get("usage"));
-
-                let metrics_sample = extract_claude_turn_usage_metrics(
-                    TurnUsageMetricsScope::Step,
-                    msg_id.as_deref(),
-                    msg_usage,
-                    None,
-                );
-
-                let usage = {
-                    let mut guard = core.lock();
-
-                    guard.stream_tracker.current_message_id = msg_id;
-
-                    let fallback = guard.stream_tracker.known_window_tokens;
-
-                    extract_claude_context_usage(
-                        msg_usage,
-                        None,
-                        guard.config.current_model.as_deref(),
-                        fallback,
-                    )
-                };
-
-                if let Some(usage) = usage {
-                    let _ = events_tx.send(ClientEvent::UsageUpdated(usage));
-                }
-
-                if let Some(sample) = metrics_sample {
-                    let _ = events_tx.send(ClientEvent::TurnUsageMetrics(sample));
-                }
-            }
-            "content_block_start" => {
-                let Some(block) = event.get("content_block").and_then(Value::as_object) else {
-                    return;
-                };
-
-                match block.get("type").and_then(Value::as_str) {
-                    Some("text") => {
-                        if let Some(text) = block.get("text").and_then(Value::as_str)
-                            && !text.is_empty()
-                        {
-                            record_streamed_text(core);
-
-                            let _ = events_tx.send(ClientEvent::AssistantTextDelta {
-                                delta: text.to_string(),
-                            });
-                        }
-                    }
-                    Some("thinking") => {
-                        if let Some(thinking) = block.get("thinking").and_then(Value::as_str)
-                            && !thinking.is_empty()
-                        {
-                            record_streamed_thinking(core);
-
-                            let _ = events_tx.send(ClientEvent::ThoughtTextDelta {
-                                delta: thinking.to_string(),
-                            });
-                        }
-                    }
-                    Some("image") => {
-                        if let Some(image) =
-                            extract_inline_image_from_block(event.get("content_block"))
-                        {
-                            let _ = events_tx.send(ClientEvent::AssistantImage(image));
-                        }
-                    }
-                    Some("tool_use") => {
-                        let Some(tool_id) = block.get("id").and_then(Value::as_str) else {
-                            return;
-                        };
-
-                        let tool_name = block.get("name").and_then(Value::as_str).unwrap_or("tool");
-
-                        {
-                            let mut guard = core.lock();
-
-                            guard
-                                .stream_tracker
-                                .tool_names_by_id
-                                .insert(tool_id.to_string(), tool_name.to_string());
-
-                            if is_claude_subagent_tool_name(tool_name) {
-                                guard.subagents.on_subagent_tool_use_started(tool_id, None);
-
-                                return;
-                            }
-
-                            guard
-                                .stream_tracker
-                                .announced_tool_ids
-                                .insert(tool_id.to_string());
-                        }
-
-                        let _ = events_tx.send(ClientEvent::ToolCallStarted {
-                            tool_call_id: ToolCallId::from(tool_id),
-                            name: tool_name.to_string(),
-                            title: tool_name.to_string(),
-                            tool_kind: classify_claude_tool_kind(tool_name),
-                            status: ToolCallStatus::InProgress,
-                            locations: Vec::new(),
-                            input_text: None,
-                        });
-                    }
-                    _ => {}
-                }
-            }
-            "content_block_delta" => {
-                let Some(delta) = event.get("delta").and_then(Value::as_object) else {
-                    return;
-                };
-
-                match delta.get("type").and_then(Value::as_str) {
-                    Some("text_delta") => {
-                        if let Some(text) = delta.get("text").and_then(Value::as_str)
-                            && !text.is_empty()
-                        {
-                            record_streamed_text(core);
-
-                            let _ = events_tx.send(ClientEvent::AssistantTextDelta {
-                                delta: text.to_string(),
-                            });
-                        }
-                    }
-                    Some("thinking_delta") => {
-                        if let Some(thinking) = delta.get("thinking").and_then(Value::as_str)
-                            && !thinking.is_empty()
-                        {
-                            record_streamed_thinking(core);
-
-                            let _ = events_tx.send(ClientEvent::ThoughtTextDelta {
-                                delta: thinking.to_string(),
-                            });
-                        }
-                    }
-                    Some("input_json_delta") => {
-                        if let Some(partial_json) =
-                            delta.get("partial_json").and_then(Value::as_str)
-                            && !partial_json.is_empty()
-                        {
-                            let _ = events_tx.send(ClientEvent::ToolInputDelta {
-                                delta: partial_json.to_string(),
-                            });
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            _ => {}
-        },
-    }
-}
-
-fn handle_subagent_stream_event(
-    core: &Arc<Mutex<ClaudeClientCore>>,
-    events_tx: &mpsc::UnboundedSender<ClientEvent>,
-    subagent_id: &SubagentId,
-    parent_subagent_id: Option<SubagentId>,
-    event_type: &str,
-    event: &Map<String, Value>,
-) {
-    match event_type {
+    match event.get("type").and_then(Value::as_str).unwrap_or("") {
         "message_start" => {
             let msg_obj = event.get("message").and_then(Value::as_object);
-
             let msg_id = msg_obj
                 .and_then(|obj| obj.get("id"))
                 .and_then(Value::as_str)
                 .map(str::to_string);
 
-            let raw_model = msg_obj
-                .and_then(|obj| obj.get("model"))
-                .and_then(Value::as_str);
-
-            let model_event = {
-                let mut guard = core.lock();
-
-                guard
-                    .subagents
-                    .child_stream_mut(subagent_id)
-                    .current_message_id = msg_id;
-
-                guard
-                    .subagents
-                    .observe_subagent_model(subagent_id, raw_model)
-            };
-
-            if let Some(ev) = model_event {
-                let _ = events_tx.send(ev);
+            match target {
+                TranscriptTarget::Main => {
+                    let msg_usage = msg_obj.and_then(|obj| obj.get("usage"));
+                    let metrics_sample = extract_claude_turn_usage_metrics(
+                        TurnUsageMetricsScope::Step,
+                        msg_id.as_deref(),
+                        msg_usage,
+                        None,
+                    );
+                    let usage = {
+                        let mut guard = core.lock();
+                        guard.stream_tracker.stream.current_message_id = msg_id;
+                        extract_claude_context_usage(
+                            msg_usage,
+                            None,
+                            guard.config.current_model.as_deref(),
+                            guard.stream_tracker.known_window_tokens,
+                        )
+                    };
+                    if let Some(usage) = usage {
+                        let _ = events_tx.send(ClientEvent::UsageUpdated(usage));
+                    }
+                    if let Some(sample) = metrics_sample {
+                        let _ = events_tx.send(ClientEvent::TurnUsageMetrics(sample));
+                    }
+                }
+                TranscriptTarget::Subagent { subagent_id, .. } => {
+                    let raw_model = msg_obj
+                        .and_then(|obj| obj.get("model"))
+                        .and_then(Value::as_str);
+                    let model_event = {
+                        let mut guard = core.lock();
+                        guard
+                            .subagents
+                            .child_stream_mut(subagent_id)
+                            .current_message_id = msg_id;
+                        guard
+                            .subagents
+                            .observe_subagent_model(subagent_id, raw_model)
+                    };
+                    if let Some(ev) = model_event {
+                        let _ = events_tx.send(ev);
+                    }
+                }
             }
         }
         "content_block_start" => {
@@ -2407,83 +2254,73 @@ fn handle_subagent_stream_event(
                     if let Some(text) = block.get("text").and_then(Value::as_str)
                         && !text.is_empty()
                     {
-                        core.lock()
-                            .subagents
-                            .child_stream_mut(subagent_id)
-                            .record_streamed_text();
-
-                        let _ = events_tx.send(ClientEvent::SubagentTranscript {
-                            subagent_id: subagent_id.clone(),
-                            parent_subagent_id,
-                            event: TranscriptEvent::AssistantTextDelta(text.to_string()),
-                        });
+                        stream_for_target_mut(&mut core.lock(), target).record_streamed_text();
+                        emit_transcript_event(
+                            events_tx,
+                            target,
+                            TranscriptEvent::AssistantTextDelta(text.to_string()),
+                        );
                     }
                 }
                 Some("thinking") => {
                     if let Some(thinking) = block.get("thinking").and_then(Value::as_str)
                         && !thinking.is_empty()
                     {
-                        core.lock()
-                            .subagents
-                            .child_stream_mut(subagent_id)
-                            .record_streamed_thinking();
-
-                        let _ = events_tx.send(ClientEvent::SubagentTranscript {
-                            subagent_id: subagent_id.clone(),
-                            parent_subagent_id,
-                            event: TranscriptEvent::ThoughtTextDelta(thinking.to_string()),
-                        });
+                        stream_for_target_mut(&mut core.lock(), target).record_streamed_thinking();
+                        emit_transcript_event(
+                            events_tx,
+                            target,
+                            TranscriptEvent::ThoughtTextDelta(thinking.to_string()),
+                        );
                     }
                 }
                 Some("image") => {
                     if let Some(image) = extract_inline_image_from_block(event.get("content_block"))
                     {
-                        let _ = events_tx.send(ClientEvent::SubagentTranscript {
-                            subagent_id: subagent_id.clone(),
-                            parent_subagent_id,
-                            event: TranscriptEvent::AssistantImage(image),
-                        });
+                        emit_transcript_event(
+                            events_tx,
+                            target,
+                            TranscriptEvent::AssistantImage(image),
+                        );
                     }
                 }
                 Some("tool_use") => {
                     let Some(tool_id) = block.get("id").and_then(Value::as_str) else {
                         return;
                     };
-
                     let tool_name = block.get("name").and_then(Value::as_str).unwrap_or("tool");
+                    let parent_subagent = match target {
+                        TranscriptTarget::Main => None,
+                        TranscriptTarget::Subagent { subagent_id, .. } => Some(subagent_id.clone()),
+                    };
 
                     {
                         let mut guard = core.lock();
-
-                        guard
-                            .subagents
-                            .record_child_tool_owner(tool_id, subagent_id);
-
-                        guard
-                            .subagents
-                            .child_stream_mut(subagent_id)
+                        if let TranscriptTarget::Subagent { subagent_id, .. } = target {
+                            guard
+                                .subagents
+                                .record_child_tool_owner(tool_id, subagent_id);
+                        }
+                        stream_for_target_mut(&mut guard, target)
                             .tool_names_by_id
                             .insert(tool_id.to_string(), tool_name.to_string());
 
                         if is_claude_subagent_tool_name(tool_name) {
                             guard
                                 .subagents
-                                .on_subagent_tool_use_started(tool_id, Some(subagent_id.clone()));
-
+                                .on_subagent_tool_use_started(tool_id, parent_subagent);
                             return;
                         }
 
-                        guard
-                            .subagents
-                            .child_stream_mut(subagent_id)
+                        stream_for_target_mut(&mut guard, target)
                             .announced_tool_ids
                             .insert(tool_id.to_string());
                     }
 
-                    let _ = events_tx.send(ClientEvent::SubagentTranscript {
-                        subagent_id: subagent_id.clone(),
-                        parent_subagent_id,
-                        event: TranscriptEvent::ToolCallStarted {
+                    emit_transcript_event(
+                        events_tx,
+                        target,
+                        TranscriptEvent::ToolCallStarted {
                             tool_call_id: ToolCallId::from(tool_id),
                             name: tool_name.to_string(),
                             title: tool_name.to_string(),
@@ -2492,7 +2329,7 @@ fn handle_subagent_stream_event(
                             locations: Vec::new(),
                             input_text: None,
                         },
-                    });
+                    );
                 }
                 _ => {}
             }
@@ -2507,31 +2344,32 @@ fn handle_subagent_stream_event(
                     if let Some(text) = delta.get("text").and_then(Value::as_str)
                         && !text.is_empty()
                     {
-                        core.lock()
-                            .subagents
-                            .child_stream_mut(subagent_id)
-                            .record_streamed_text();
-
-                        let _ = events_tx.send(ClientEvent::SubagentTranscript {
-                            subagent_id: subagent_id.clone(),
-                            parent_subagent_id,
-                            event: TranscriptEvent::AssistantTextDelta(text.to_string()),
-                        });
+                        stream_for_target_mut(&mut core.lock(), target).record_streamed_text();
+                        emit_transcript_event(
+                            events_tx,
+                            target,
+                            TranscriptEvent::AssistantTextDelta(text.to_string()),
+                        );
                     }
                 }
                 Some("thinking_delta") => {
                     if let Some(thinking) = delta.get("thinking").and_then(Value::as_str)
                         && !thinking.is_empty()
                     {
-                        core.lock()
-                            .subagents
-                            .child_stream_mut(subagent_id)
-                            .record_streamed_thinking();
-
-                        let _ = events_tx.send(ClientEvent::SubagentTranscript {
-                            subagent_id: subagent_id.clone(),
-                            parent_subagent_id,
-                            event: TranscriptEvent::ThoughtTextDelta(thinking.to_string()),
+                        stream_for_target_mut(&mut core.lock(), target).record_streamed_thinking();
+                        emit_transcript_event(
+                            events_tx,
+                            target,
+                            TranscriptEvent::ThoughtTextDelta(thinking.to_string()),
+                        );
+                    }
+                }
+                Some("input_json_delta") if matches!(target, TranscriptTarget::Main) => {
+                    if let Some(partial_json) = delta.get("partial_json").and_then(Value::as_str)
+                        && !partial_json.is_empty()
+                    {
+                        let _ = events_tx.send(ClientEvent::ToolInputDelta {
+                            delta: partial_json.to_string(),
                         });
                     }
                 }
@@ -2548,120 +2386,114 @@ fn handle_assistant_message(
     message: &Value,
 ) {
     let parent_tool_use_id = message.get("parent_tool_use_id").and_then(Value::as_str);
-
     let route = core
         .lock()
         .subagents
         .resolve_parent_route(parent_tool_use_id);
+    let Some(target) = resolve_claude_target(&route) else {
+        return;
+    };
+    let is_main = matches!(target, TranscriptTarget::Main);
 
-    match route {
-        ParentRoute::Excluded => return,
-        ParentRoute::Subagent {
-            subagent_id,
-            parent_subagent_id,
-        } => {
-            handle_subagent_assistant_message(
-                core,
-                events_tx,
-                &subagent_id,
-                parent_subagent_id,
-                message,
+    if is_main {
+        if let Some(uuid) = message
+            .get("uuid")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|val| !val.is_empty())
+        {
+            let _ = events_tx.send(ClientEvent::TurnCheckpointRecorded {
+                kind: TurnCheckpointKind::AssistantMessage,
+                id: uuid.to_string(),
+            });
+        }
+
+        if let Some(err_str) = message
+            .get("error")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|val| !val.is_empty())
+        {
+            let detail =
+                extract_assistant_text_blocks(message).unwrap_or_else(|| err_str.to_string());
+            let message_model = message
+                .get("message")
+                .and_then(|inner| inner.get("model"))
+                .and_then(Value::as_str);
+
+            let mut guard = core.lock();
+            tracing::warn!(
+                session_id = guard.session_id.as_str(),
+                current_model = ?guard.config.current_model,
+                message_model = ?message_model,
+                error_code = err_str,
+                detail = detail.as_str(),
+                "received Claude assistant error message"
             );
-
+            if is_claude_auth_error(err_str) || is_claude_auth_error(&detail) {
+                guard.stream_tracker.last_auth_error = Some(detail.clone());
+            }
+            guard.stream_tracker.last_assistant_error = Some(detail);
             return;
         }
-        ParentRoute::Main => {}
-    }
-
-    if let Some(uuid) = message
-        .get("uuid")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|val| !val.is_empty())
-    {
-        let _ = events_tx.send(ClientEvent::TurnCheckpointRecorded {
-            kind: TurnCheckpointKind::AssistantMessage,
-            id: uuid.to_string(),
-        });
-    }
-
-    if let Some(err_str) = message
-        .get("error")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|val| !val.is_empty())
-    {
-        let content_text = extract_assistant_text_blocks(message);
-        let detail = content_text.unwrap_or_else(|| err_str.to_string());
-
-        let message_model = message
-            .get("message")
-            .and_then(|inner| inner.get("model"))
-            .and_then(Value::as_str);
-
-        let mut guard = core.lock();
-
-        tracing::warn!(
-            session_id = guard.session_id.as_str(),
-            current_model = ?guard.config.current_model,
-            message_model = ?message_model,
-            error_code = err_str,
-            detail = detail.as_str(),
-            "received Claude assistant error message"
-        );
-
-        if is_claude_auth_error(err_str) || is_claude_auth_error(&detail) {
-            guard.stream_tracker.last_auth_error = Some(detail.clone());
-        }
-
-        guard.stream_tracker.last_assistant_error = Some(detail);
-
-        return;
     }
 
     let Some(inner) = message.get("message").and_then(Value::as_object) else {
         return;
     };
-
     let msg_id = inner.get("id").and_then(Value::as_str).unwrap_or("");
 
-    let (streamed_text_count, streamed_thinking_count, usage) = {
-        let guard = core.lock();
-
-        let text_cnt = guard
-            .stream_tracker
-            .streamed_text_by_msg
-            .get(msg_id)
-            .copied()
-            .unwrap_or(0);
-
-        let think_cnt = guard
-            .stream_tracker
-            .streamed_thinking_by_msg
-            .get(msg_id)
-            .copied()
-            .unwrap_or(0);
-
-        let usage = extract_claude_context_usage(
-            inner.get("usage"),
-            None,
-            guard.config.current_model.as_deref(),
-            guard.stream_tracker.known_window_tokens,
-        );
-
-        (text_cnt, think_cnt, usage)
+    let (streamed_text_count, streamed_thinking_count, usage, model_event) = {
+        let mut guard = core.lock();
+        let (usage, model_ev) = match target {
+            TranscriptTarget::Main => (
+                extract_claude_context_usage(
+                    inner.get("usage"),
+                    None,
+                    guard.config.current_model.as_deref(),
+                    guard.stream_tracker.known_window_tokens,
+                ),
+                None,
+            ),
+            TranscriptTarget::Subagent { subagent_id, .. } => (
+                None,
+                guard.subagents.observe_subagent_model(
+                    subagent_id,
+                    inner.get("model").and_then(Value::as_str),
+                ),
+            ),
+        };
+        let stream = stream_for_target_mut(&mut guard, target);
+        (
+            stream
+                .streamed_text_by_msg
+                .get(msg_id)
+                .copied()
+                .unwrap_or(0),
+            stream
+                .streamed_thinking_by_msg
+                .get(msg_id)
+                .copied()
+                .unwrap_or(0),
+            usage,
+            model_ev,
+        )
     };
 
     if let Some(usage) = usage {
         let _ = events_tx.send(ClientEvent::UsageUpdated(usage));
     }
-
-    if let Some(sample) = extract_claude_turn_usage_metrics(
-        TurnUsageMetricsScope::Step,
-        Some(msg_id),
-        inner.get("usage"),
-        None,
-    ) {
+    if let Some(ev) = model_event {
+        let _ = events_tx.send(ev);
+    }
+    if is_main
+        && let Some(sample) = extract_claude_turn_usage_metrics(
+            TurnUsageMetricsScope::Step,
+            Some(msg_id),
+            inner.get("usage"),
+            None,
+        )
+    {
         let _ = events_tx.send(ClientEvent::TurnUsageMetrics(sample));
     }
 
@@ -2680,9 +2512,11 @@ fn handle_assistant_message(
                     && let Some(thinking) = obj.get("thinking").and_then(Value::as_str)
                     && !thinking.is_empty()
                 {
-                    let _ = events_tx.send(ClientEvent::ThoughtTextDelta {
-                        delta: thinking.to_string(),
-                    });
+                    emit_transcript_event(
+                        events_tx,
+                        target,
+                        TranscriptEvent::ThoughtTextDelta(thinking.to_string()),
+                    );
                 }
             }
             Some("text") => {
@@ -2690,49 +2524,53 @@ fn handle_assistant_message(
                     && let Some(text) = obj.get("text").and_then(Value::as_str)
                     && !text.is_empty()
                 {
-                    let _ = events_tx.send(ClientEvent::AssistantTextDelta {
-                        delta: text.to_string(),
-                    });
+                    emit_transcript_event(
+                        events_tx,
+                        target,
+                        TranscriptEvent::AssistantTextDelta(text.to_string()),
+                    );
                 }
             }
             Some("image") => {
                 if let Some(image) = extract_inline_image_from_block(Some(block)) {
-                    let _ = events_tx.send(ClientEvent::AssistantImage(image));
+                    emit_transcript_event(
+                        events_tx,
+                        target,
+                        TranscriptEvent::AssistantImage(image),
+                    );
                 }
             }
             Some("tool_use") => {
                 let Some(tool_id) = obj.get("id").and_then(Value::as_str) else {
                     continue;
                 };
-
                 let tool_name = obj.get("name").and_then(Value::as_str).unwrap_or("tool");
                 let input = obj.get("input");
+                let parent_subagent = match target {
+                    TranscriptTarget::Main => None,
+                    TranscriptTarget::Subagent { subagent_id, .. } => Some(subagent_id.clone()),
+                };
 
                 if is_claude_subagent_tool_name(tool_name) {
                     let sub_events = {
                         let mut guard = core.lock();
-
-                        guard
-                            .stream_tracker
+                        stream_for_target_mut(&mut guard, target)
                             .tool_names_by_id
                             .insert(tool_id.to_string(), tool_name.to_string());
-
                         guard.subagents.on_subagent_tool_use_complete(
                             tool_id,
                             input,
-                            None,
+                            parent_subagent,
                             now_ms(),
                         )
                     };
-
                     for ev in sub_events {
                         let _ = events_tx.send(ev);
                     }
-
                     continue;
                 }
 
-                if let Some(steps) = extract_claude_plan_steps(tool_name, input) {
+                if is_main && let Some(steps) = extract_claude_plan_steps(tool_name, input) {
                     let _ = events_tx.send(ClientEvent::PlanUpdated(steps));
                 }
 
@@ -2743,34 +2581,30 @@ fn handle_assistant_message(
 
                 let already_announced = {
                     let mut guard = core.lock();
-
-                    guard
-                        .stream_tracker
+                    if let TranscriptTarget::Subagent { subagent_id, .. } = target {
+                        guard
+                            .subagents
+                            .record_child_tool_owner(tool_id, subagent_id);
+                    }
+                    let stream = stream_for_target_mut(&mut guard, target);
+                    stream
                         .tool_names_by_id
                         .insert(tool_id.to_string(), tool_name.to_string());
-
-                    !guard
-                        .stream_tracker
-                        .announced_tool_ids
-                        .insert(tool_id.to_string())
+                    !stream.announced_tool_ids.insert(tool_id.to_string())
                 };
 
-                if already_announced {
-                    let _ = events_tx.send(ClientEvent::ToolCallUpdated(ToolCallUpdateData {
+                let event = if already_announced {
+                    TranscriptEvent::ToolCallUpdated(ToolCallUpdateData {
                         tool_call_id: ToolCallId::from(tool_id),
                         name: Some(tool_name.to_string()),
                         title: Some(title),
                         tool_kind: Some(tool_kind),
-                        status: None,
                         locations,
-                        diffs: Vec::new(),
-                        images: Vec::new(),
                         input_text,
-                        output_text: None,
-                        exit_code: None,
-                    }));
+                        ..ToolCallUpdateData::default()
+                    })
                 } else {
-                    let _ = events_tx.send(ClientEvent::ToolCallStarted {
+                    TranscriptEvent::ToolCallStarted {
                         tool_call_id: ToolCallId::from(tool_id),
                         name: tool_name.to_string(),
                         title,
@@ -2778,181 +2612,9 @@ fn handle_assistant_message(
                         status: ToolCallStatus::InProgress,
                         locations,
                         input_text,
-                    });
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-fn handle_subagent_assistant_message(
-    core: &Arc<Mutex<ClaudeClientCore>>,
-    events_tx: &mpsc::UnboundedSender<ClientEvent>,
-    subagent_id: &SubagentId,
-    parent_subagent_id: Option<SubagentId>,
-    message: &Value,
-) {
-    let Some(inner) = message.get("message").and_then(Value::as_object) else {
-        return;
-    };
-
-    let msg_id = inner.get("id").and_then(Value::as_str).unwrap_or("");
-    let raw_model = inner.get("model").and_then(Value::as_str);
-
-    let (streamed_text_count, streamed_thinking_count, model_event) = {
-        let mut guard = core.lock();
-
-        let model_ev = guard
-            .subagents
-            .observe_subagent_model(subagent_id, raw_model);
-
-        let child = guard.subagents.child_stream_mut(subagent_id);
-        let text_cnt = child.streamed_text_by_msg.get(msg_id).copied().unwrap_or(0);
-
-        let think_cnt = child
-            .streamed_thinking_by_msg
-            .get(msg_id)
-            .copied()
-            .unwrap_or(0);
-
-        (text_cnt, think_cnt, model_ev)
-    };
-
-    if let Some(ev) = model_event {
-        let _ = events_tx.send(ev);
-    }
-
-    let Some(content) = inner.get("content").and_then(Value::as_array) else {
-        return;
-    };
-
-    for block in content {
-        let Some(obj) = block.as_object() else {
-            continue;
-        };
-
-        match obj.get("type").and_then(Value::as_str) {
-            Some("thinking") => {
-                if streamed_thinking_count == 0
-                    && let Some(thinking) = obj.get("thinking").and_then(Value::as_str)
-                    && !thinking.is_empty()
-                {
-                    let _ = events_tx.send(ClientEvent::SubagentTranscript {
-                        subagent_id: subagent_id.clone(),
-                        parent_subagent_id: parent_subagent_id.clone(),
-                        event: TranscriptEvent::ThoughtTextDelta(thinking.to_string()),
-                    });
-                }
-            }
-            Some("text") => {
-                if streamed_text_count == 0
-                    && let Some(text) = obj.get("text").and_then(Value::as_str)
-                    && !text.is_empty()
-                {
-                    let _ = events_tx.send(ClientEvent::SubagentTranscript {
-                        subagent_id: subagent_id.clone(),
-                        parent_subagent_id: parent_subagent_id.clone(),
-                        event: TranscriptEvent::AssistantTextDelta(text.to_string()),
-                    });
-                }
-            }
-            Some("image") => {
-                if let Some(image) = extract_inline_image_from_block(Some(block)) {
-                    let _ = events_tx.send(ClientEvent::SubagentTranscript {
-                        subagent_id: subagent_id.clone(),
-                        parent_subagent_id: parent_subagent_id.clone(),
-                        event: TranscriptEvent::AssistantImage(image),
-                    });
-                }
-            }
-            Some("tool_use") => {
-                let Some(tool_id) = obj.get("id").and_then(Value::as_str) else {
-                    continue;
-                };
-
-                let tool_name = obj.get("name").and_then(Value::as_str).unwrap_or("tool");
-                let input = obj.get("input");
-
-                if is_claude_subagent_tool_name(tool_name) {
-                    let sub_events = {
-                        let mut guard = core.lock();
-
-                        guard
-                            .subagents
-                            .child_stream_mut(subagent_id)
-                            .tool_names_by_id
-                            .insert(tool_id.to_string(), tool_name.to_string());
-
-                        guard.subagents.on_subagent_tool_use_complete(
-                            tool_id,
-                            input,
-                            Some(subagent_id.clone()),
-                            now_ms(),
-                        )
-                    };
-
-                    for ev in sub_events {
-                        let _ = events_tx.send(ev);
                     }
-
-                    continue;
-                }
-
-                let title = format_claude_tool_title(tool_name, input);
-                let input_text = extract_claude_tool_input_text(tool_name, input);
-                let locations = extract_claude_tool_locations(input);
-                let tool_kind = classify_claude_tool_kind(tool_name);
-
-                let already_announced = {
-                    let mut guard = core.lock();
-
-                    guard
-                        .subagents
-                        .record_child_tool_owner(tool_id, subagent_id);
-
-                    let child = guard.subagents.child_stream_mut(subagent_id);
-
-                    child
-                        .tool_names_by_id
-                        .insert(tool_id.to_string(), tool_name.to_string());
-
-                    !child.announced_tool_ids.insert(tool_id.to_string())
                 };
-
-                if already_announced {
-                    let _ = events_tx.send(ClientEvent::SubagentTranscript {
-                        subagent_id: subagent_id.clone(),
-                        parent_subagent_id: parent_subagent_id.clone(),
-                        event: TranscriptEvent::ToolCallUpdated(ToolCallUpdateData {
-                            tool_call_id: ToolCallId::from(tool_id),
-                            name: Some(tool_name.to_string()),
-                            title: Some(title),
-                            tool_kind: Some(tool_kind),
-                            status: None,
-                            locations,
-                            diffs: Vec::new(),
-                            images: Vec::new(),
-                            input_text,
-                            output_text: None,
-                            exit_code: None,
-                        }),
-                    });
-                } else {
-                    let _ = events_tx.send(ClientEvent::SubagentTranscript {
-                        subagent_id: subagent_id.clone(),
-                        parent_subagent_id: parent_subagent_id.clone(),
-                        event: TranscriptEvent::ToolCallStarted {
-                            tool_call_id: ToolCallId::from(tool_id),
-                            name: tool_name.to_string(),
-                            title,
-                            tool_kind,
-                            status: ToolCallStatus::InProgress,
-                            locations,
-                            input_text,
-                        },
-                    });
-                }
+                emit_transcript_event(events_tx, target, event);
             }
             _ => {}
         }
@@ -2965,52 +2627,37 @@ fn handle_user_message(
     message: &Value,
 ) {
     let parent_tool_use_id = message.get("parent_tool_use_id").and_then(Value::as_str);
-
     let route = core
         .lock()
         .subagents
         .resolve_parent_route(parent_tool_use_id);
-
-    match route {
-        ParentRoute::Excluded => return,
-        ParentRoute::Subagent {
-            subagent_id,
-            parent_subagent_id,
-        } => {
-            handle_subagent_user_message(
-                core,
-                events_tx,
-                &subagent_id,
-                parent_subagent_id,
-                message,
-            );
-
-            return;
-        }
-        ParentRoute::Main => {}
-    }
+    let Some(target) = resolve_claude_target(&route) else {
+        return;
+    };
+    let is_main = matches!(target, TranscriptTarget::Main);
 
     let tool_use_result = message.get("tool_use_result");
     let content_val = message.get("message").and_then(|msg| msg.get("content"));
 
-    let has_tool_result = content_val.and_then(Value::as_array).is_some_and(|blocks| {
-        blocks
-            .iter()
-            .any(|block| block.get("type").and_then(Value::as_str) == Some("tool_result"))
-    });
-
-    if !has_tool_result
-        && tool_use_result.is_none_or(Value::is_null)
-        && let Some(uuid) = message
-            .get("uuid")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|val| !val.is_empty())
-    {
-        let _ = events_tx.send(ClientEvent::TurnCheckpointRecorded {
-            kind: TurnCheckpointKind::UserMessage,
-            id: uuid.to_string(),
+    if is_main {
+        let has_tool_result = content_val.and_then(Value::as_array).is_some_and(|blocks| {
+            blocks
+                .iter()
+                .any(|block| block.get("type").and_then(Value::as_str) == Some("tool_result"))
         });
+        if !has_tool_result
+            && tool_use_result.is_none_or(Value::is_null)
+            && let Some(uuid) = message
+                .get("uuid")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|val| !val.is_empty())
+        {
+            let _ = events_tx.send(ClientEvent::TurnCheckpointRecorded {
+                kind: TurnCheckpointKind::UserMessage,
+                id: uuid.to_string(),
+            });
+        }
     }
 
     let Some(content) = content_val.and_then(Value::as_array) else {
@@ -3021,22 +2668,17 @@ fn handle_user_message(
         let Some(obj) = block.as_object() else {
             continue;
         };
-
         if obj.get("type").and_then(Value::as_str) != Some("tool_result") {
             continue;
         }
-
         let Some(tool_id) = obj.get("tool_use_id").and_then(Value::as_str) else {
             continue;
         };
 
-        let tool_name = core
-            .lock()
-            .stream_tracker
+        let tool_name = stream_for_target_mut(&mut core.lock(), target)
             .tool_names_by_id
             .remove(tool_id)
             .unwrap_or_else(|| "tool".to_string());
-
         let is_error = obj
             .get("is_error")
             .and_then(Value::as_bool)
@@ -3050,122 +2692,35 @@ fn handle_user_message(
                 tool_use_result,
                 now_ms(),
             );
-
             for ev in sub_events {
                 let _ = events_tx.send(ev);
             }
-
             continue;
         }
 
-        if let Some(steps) = extract_claude_plan_steps(&tool_name, tool_use_result) {
+        if is_main && let Some(steps) = extract_claude_plan_steps(&tool_name, tool_use_result) {
             let _ = events_tx.send(ClientEvent::PlanUpdated(steps));
         }
 
         let extracted = extract_claude_tool_output(&tool_name, obj.get("content"), tool_use_result);
-
-        let _ = events_tx.send(ClientEvent::ToolCallUpdated(ToolCallUpdateData {
-            tool_call_id: ToolCallId::from(tool_id),
-            name: Some(tool_name),
-            title: None,
-            tool_kind: None,
-            status: Some(if is_error {
-                ToolCallStatus::Failed
-            } else {
-                ToolCallStatus::Completed
-            }),
-            locations: Vec::new(),
-            diffs: extracted.diffs,
-            images: extracted.images,
-            input_text: None,
-            output_text: extracted.output_text,
-            exit_code: extracted.exit_code,
-        }));
-    }
-}
-
-fn handle_subagent_user_message(
-    core: &Arc<Mutex<ClaudeClientCore>>,
-    events_tx: &mpsc::UnboundedSender<ClientEvent>,
-    subagent_id: &SubagentId,
-    parent_subagent_id: Option<SubagentId>,
-    message: &Value,
-) {
-    let tool_use_result = message.get("tool_use_result");
-
-    let Some(content) = message
-        .get("message")
-        .and_then(|msg| msg.get("content"))
-        .and_then(Value::as_array)
-    else {
-        return;
-    };
-
-    for block in content {
-        let Some(obj) = block.as_object() else {
-            continue;
-        };
-
-        if obj.get("type").and_then(Value::as_str) != Some("tool_result") {
-            continue;
-        }
-
-        let Some(tool_id) = obj.get("tool_use_id").and_then(Value::as_str) else {
-            continue;
-        };
-
-        let tool_name = core
-            .lock()
-            .subagents
-            .child_stream_mut(subagent_id)
-            .tool_names_by_id
-            .remove(tool_id)
-            .unwrap_or_else(|| "tool".to_string());
-
-        let is_error = obj
-            .get("is_error")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-
-        if is_claude_subagent_tool_name(&tool_name) {
-            let sub_events = core.lock().subagents.on_subagent_tool_result(
-                tool_id,
-                is_error,
-                obj.get("content"),
-                tool_use_result,
-                now_ms(),
-            );
-
-            for ev in sub_events {
-                let _ = events_tx.send(ev);
-            }
-
-            continue;
-        }
-
-        let extracted = extract_claude_tool_output(&tool_name, obj.get("content"), tool_use_result);
-
-        let _ = events_tx.send(ClientEvent::SubagentTranscript {
-            subagent_id: subagent_id.clone(),
-            parent_subagent_id: parent_subagent_id.clone(),
-            event: TranscriptEvent::ToolCallUpdated(ToolCallUpdateData {
+        emit_transcript_event(
+            events_tx,
+            target,
+            TranscriptEvent::ToolCallUpdated(ToolCallUpdateData {
                 tool_call_id: ToolCallId::from(tool_id),
                 name: Some(tool_name),
-                title: None,
-                tool_kind: None,
                 status: Some(if is_error {
                     ToolCallStatus::Failed
                 } else {
                     ToolCallStatus::Completed
                 }),
-                locations: Vec::new(),
                 diffs: extracted.diffs,
                 images: extracted.images,
-                input_text: None,
                 output_text: extracted.output_text,
                 exit_code: extracted.exit_code,
+                ..ToolCallUpdateData::default()
             }),
-        });
+        );
     }
 }
 
@@ -3365,30 +2920,6 @@ fn extract_result_error_text(message: &Value) -> Option<String> {
         .map(str::trim)
         .filter(|val| !val.is_empty())
         .map(str::to_string)
-}
-
-fn record_streamed_text(core: &Arc<Mutex<ClaudeClientCore>>) {
-    let mut guard = core.lock();
-
-    if let Some(msg_id) = guard.stream_tracker.current_message_id.clone() {
-        *guard
-            .stream_tracker
-            .streamed_text_by_msg
-            .entry(msg_id)
-            .or_insert(0) += 1;
-    }
-}
-
-fn record_streamed_thinking(core: &Arc<Mutex<ClaudeClientCore>>) {
-    let mut guard = core.lock();
-
-    if let Some(msg_id) = guard.stream_tracker.current_message_id.clone() {
-        *guard
-            .stream_tracker
-            .streamed_thinking_by_msg
-            .entry(msg_id)
-            .or_insert(0) += 1;
-    }
 }
 
 fn send_control_reply_async(core: &Arc<Mutex<ClaudeClientCore>>, payload: Value) {
