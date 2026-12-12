@@ -16,9 +16,8 @@ type TooltipBuilder = Box<dyn Fn(&mut Window, &mut App) -> AnyView + 'static>;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ButtonVariant {
     Primary,
-    Secondary,
     #[default]
-    Soft,
+    Secondary,
     Outline,
     Ghost,
     Warning,
@@ -29,7 +28,7 @@ pub enum ButtonVariant {
 #[derive(IntoElement)]
 pub struct Button {
     id: ElementId,
-    label: Option<SharedString>,
+    label: SharedString,
     leading_icon: Option<IconName>,
     trailing_icon: Option<IconName>,
     variant: ButtonVariant,
@@ -46,10 +45,10 @@ impl Button {
     pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
         Self {
             id: id.into(),
-            label: Some(label.into()),
+            label: label.into(),
             leading_icon: None,
             trailing_icon: None,
-            variant: ButtonVariant::Soft,
+            variant: ButtonVariant::Secondary,
             size: UiSize::Md,
             pill: true,
             loading: false,
@@ -74,12 +73,6 @@ impl Button {
 
     pub fn secondary(mut self) -> Self {
         self.variant = ButtonVariant::Secondary;
-
-        self
-    }
-
-    pub fn soft(mut self) -> Self {
-        self.variant = ButtonVariant::Soft;
 
         self
     }
@@ -252,9 +245,7 @@ impl RenderOnce for Button {
             element = element.child(Icon::new(icon).size(self.size.icon_size()).color(style.fg));
         }
 
-        if let Some(label) = self.label {
-            element = element.child(label);
-        }
+        element = element.child(self.label);
 
         if let Some(icon) = self.trailing_icon {
             element = element.child(Icon::new(icon).size(self.size.icon_size()).color(style.fg));
@@ -305,8 +296,8 @@ impl IconButton {
         self
     }
 
-    pub fn soft(mut self) -> Self {
-        self.variant = ButtonVariant::Soft;
+    pub fn secondary(mut self) -> Self {
+        self.variant = ButtonVariant::Secondary;
 
         self
     }
@@ -460,7 +451,7 @@ fn resolve_button_colors(
             border: None,
             use_shadow: true,
         },
-        ButtonVariant::Secondary | ButtonVariant::Soft => ResolvedButtonColors {
+        ButtonVariant::Secondary => ResolvedButtonColors {
             bg: if selected {
                 theme.bg_control_hover
             } else {

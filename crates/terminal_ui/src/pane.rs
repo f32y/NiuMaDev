@@ -108,7 +108,6 @@ pub struct TerminalPane {
     find_input: Entity<TextInputView>,
     context_menu: Option<TerminalContextMenuState>,
     context_menu_counter: u64,
-    scrollbar_drag_origin: Option<(f32, f32)>,
     last_alignment: ListAlignment,
     last_cwd: Option<String>,
     visible: bool,
@@ -240,7 +239,6 @@ impl TerminalPane {
             find_input,
             context_menu: None,
             context_menu_counter: 0,
-            scrollbar_drag_origin: None,
             last_alignment: alignment,
             last_cwd: None,
             visible: true,
@@ -649,10 +647,6 @@ impl TerminalPane {
 
         self.controller.touch_scrollbar(Instant::now());
 
-        let current_ratio = self.current_scroll_ratio();
-
-        self.scrollbar_drag_origin = Some((f32::from(position.y), current_ratio));
-
         self.apply_scrollbar_point(position);
 
         cx.notify();
@@ -809,30 +803,6 @@ impl TerminalPane {
         self._tasks.push(task);
     }
 
-    fn current_scroll_ratio(&self) -> f32 {
-        let frame = self.session.latest_frame();
-        let blocks = self.session.block_store().read();
-
-        if self.active_viewport_mode(&frame, &blocks) == ViewportMode::BlockList {
-            let max_y = f32::from(self.list_state.max_offset_for_scrollbar().y);
-
-            if max_y <= 0.0 {
-                1.0
-            } else {
-                (f32::from(self.list_state.scroll_px_offset_for_scrollbar().y) / max_y)
-                    .clamp(0.0, 1.0)
-            }
-        } else {
-            let max_off = frame.scrollbar.total.saturating_sub(frame.scrollbar.len);
-
-            if max_off == 0 {
-                1.0
-            } else {
-                (frame.scrollbar.offset as f32 / max_off as f32).clamp(0.0, 1.0)
-            }
-        }
-    }
-
     fn apply_scrollbar_point(&mut self, position: Point<Pixels>) {
         let bounds = match self.render_state.borrow().hit_map.pane_bounds {
             Some(bounds) => bounds,
@@ -965,11 +935,6 @@ impl TerminalPane {
                 ListOp::Splice(range, count) => self.list_state.splice(range, count),
                 ListOp::RemeasureAll => self.list_state.remeasure(),
                 ListOp::Remeasure(range) => self.list_state.remeasure_items(range),
-                ListOp::ScrollTo(pos) => self.list_state.scroll_to(ListOffset {
-                    item_ix: pos.item_ix,
-                    offset_in_item: px(pos.offset_px),
-                }),
-                ListOp::ScrollToEnd => self.list_state.scroll_to_end(),
             }
         }
     }
@@ -1359,7 +1324,6 @@ impl TerminalPane {
     ) {
         if self.controller.scrollbar_dragging {
             self.controller.scrollbar_dragging = false;
-            self.scrollbar_drag_origin = None;
 
             self.touch_scrollbar(cx);
 

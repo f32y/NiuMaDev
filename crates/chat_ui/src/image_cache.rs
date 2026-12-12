@@ -805,7 +805,7 @@ fn load_raw_image_bytes(
     match source {
         ImageSourceRef::LocalFile { path } => read_local_image_file(Path::new(path.as_ref())),
         ImageSourceRef::Blob { .. } => Err("Blob store unavailable".to_string()),
-        ImageSourceRef::DataUri { uri } => decode_data_uri(uri),
+        ImageSourceRef::DataUri { .. } => unreachable!("handled above"),
     }
 }
 

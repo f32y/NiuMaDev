@@ -1,3 +1,4 @@
+use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, Context, Entity, FontWeight, InteractiveElement, IntoElement, MouseButton,
     MouseDownEvent, ParentElement, Pixels, Point, SharedString, StatefulInteractiveElement, Styled,
@@ -486,14 +487,4 @@ pub fn render_terminal_context_menu(
             });
         })
         .into_any_element()
-}
-
-trait WhenExt: Sized {
-    fn when(self, condition: bool, apply: impl FnOnce(Self) -> Self) -> Self;
-}
-
-impl<T> WhenExt for T {
-    fn when(self, condition: bool, apply: impl FnOnce(Self) -> Self) -> Self {
-        if condition { apply(self) } else { self }
-    }
 }

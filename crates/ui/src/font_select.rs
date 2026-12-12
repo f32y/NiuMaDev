@@ -644,7 +644,7 @@ impl FontSelect {
 
         self.rebuild_rows(cx);
 
-        self.highlighted_row = this_first_selectable(&self.rows);
+        self.highlighted_row = self.first_selectable_row();
 
         cx.notify();
     }
@@ -742,7 +742,7 @@ impl FontSelect {
     }
 
     fn first_selectable_row(&self) -> Option<usize> {
-        this_first_selectable(&self.rows)
+        self.rows.iter().position(FontPickerRow::is_selectable)
     }
 
     fn selected_row_index(&self) -> Option<usize> {
@@ -1171,10 +1171,6 @@ impl Render for FontSelect {
 
         root
     }
-}
-
-fn this_first_selectable(rows: &[FontPickerRow]) -> Option<usize> {
-    rows.iter().position(FontPickerRow::is_selectable)
 }
 
 fn font_option_matches(selected: &Option<SharedString>, candidate: &Option<SharedString>) -> bool {

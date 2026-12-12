@@ -5,7 +5,6 @@ pub use crate::card::{
     Banner, Card, Divider, EdgeFadeDirection, EdgeFadeMask, EmptyState, InsetCanvas, SurfaceRim,
 };
 pub use crate::checkbox::Checkbox;
-pub use crate::choice_card::ChoiceCard;
 pub use crate::collapsible::{
     AnimatedDisclosureSet, Collapsible, CollapsibleMotion, CollapsibleReveal,
     render_rotating_chevron,
@@ -42,7 +41,7 @@ pub use crate::resizable_split::{ResizableSplit, SplitAxis, SplitDirection};
 pub use crate::scrollbar::Scrollbar;
 pub use crate::segmented_control::{SegmentOption, SegmentedControl};
 pub use crate::select::{Select, SelectAlign, SelectOption};
-pub use crate::setting_group::{SettingFooterLink, SettingGroup, SettingRow};
+pub use crate::setting_group::{SettingGroup, SettingRow};
 pub use crate::shimmer::ShimmerText;
 pub use crate::slider::Slider;
 pub use crate::status_indicator::{
@@ -76,7 +75,6 @@ pub mod badge;
 pub mod button;
 pub mod card;
 pub mod checkbox;
-pub mod choice_card;
 pub mod collapsible;
 pub mod color_swatch;
 pub mod context_menu;
@@ -111,10 +109,6 @@ pub mod value_stepper;
 use gpui::{App, WindowAppearance};
 use nmd_protocol::state::ResolvedLocale;
 use rust_i18n::i18n;
-
-// Register locale JSON files in rustc dep-info so every build profile re-expands `i18n!` on edit.
-const _LOCALE_EN_DEP: &str = include_str!("../../../assets/locales/en.json");
-const _LOCALE_ZH_CN_DEP: &str = include_str!("../../../assets/locales/zh-CN.json");
 
 i18n!("../../assets/locales", fallback = "en");
 

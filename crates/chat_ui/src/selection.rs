@@ -395,26 +395,6 @@ impl SelectionRegistry {
 
         union_bounds(&rects)
     }
-
-    /// Returns the shell code block language if the entire selection lies inside a single
-    /// shell code block segment (used for contextual actions).
-    pub fn single_code_block_language(
-        &self,
-        selection: &TranscriptSelection,
-    ) -> Option<SharedString> {
-        let (start, end) = selection.ordered();
-
-        if start.row_index != end.row_index || start.segment_index != end.segment_index {
-            return None;
-        }
-
-        self.segments
-            .iter()
-            .find(|seg| {
-                seg.row_index == start.row_index && seg.id.segment_index == start.segment_index
-            })
-            .and_then(|seg| seg.code_language.clone())
-    }
 }
 
 /// Per-row context threaded through row renderers to allocate monotonic segment indices and
@@ -725,8 +705,8 @@ pub fn compute_range_rects(
         return Vec::new();
     }
 
-    let sel_start = floor_char_boundary(text, byte_range.start.min(text.len()));
-    let sel_end = floor_char_boundary(text, byte_range.end.min(text.len()));
+    let sel_start = text.floor_char_boundary(byte_range.start.min(text.len()));
+    let sel_end = text.floor_char_boundary(byte_range.end.min(text.len()));
 
     if sel_start >= sel_end {
         return Vec::new();
@@ -844,17 +824,7 @@ fn clamped_index_for_position(layout: &TextLayout, text: &str, pos: Point<Pixels
         Ok(ix) | Err(ix) => ix,
     };
 
-    floor_char_boundary(text, raw.min(text.len()))
-}
-
-fn floor_char_boundary(text: &str, mut index: usize) -> usize {
-    index = index.min(text.len());
-
-    while index > 0 && !text.is_char_boundary(index) {
-        index -= 1;
-    }
-
-    index
+    text.floor_char_boundary(raw.min(text.len()))
 }
 
 fn is_word_char(ch: char) -> bool {
@@ -873,7 +843,7 @@ pub fn expand_word_range(text: &str, byte_offset: usize) -> (usize, usize) {
         return (0, 0);
     }
 
-    let offset = floor_char_boundary(text, byte_offset.min(text.len()));
+    let offset = text.floor_char_boundary(byte_offset.min(text.len()));
 
     let pivot_char = text[offset..]
         .chars()
@@ -947,7 +917,7 @@ pub fn expand_line_range(text: &str, byte_offset: usize) -> (usize, usize) {
         return (0, 0);
     }
 
-    let offset = floor_char_boundary(text, byte_offset.min(text.len()));
+    let offset = text.floor_char_boundary(byte_offset.min(text.len()));
     let start = text[..offset].rfind('\n').map_or(0, |pos| pos + 1);
 
     let end = text[offset..]
@@ -1002,8 +972,12 @@ pub fn extract_selected_text(
                 continue;
             };
 
-            let slice_start = floor_char_boundary(piece.text.as_ref(), range.start);
-            let slice_end = floor_char_boundary(piece.text.as_ref(), range.end);
+            let slice_start = piece
+                .text
+                .floor_char_boundary(range.start.min(piece.text.len()));
+            let slice_end = piece
+                .text
+                .floor_char_boundary(range.end.min(piece.text.len()));
 
             if slice_start >= slice_end {
                 continue;
@@ -1454,12 +1428,8 @@ fn parse_local_file_target(candidate: &str, from_href: bool) -> Option<DetectedT
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'.' | b'-'));
 
-            if is_scheme && !is_win_drive && !from_href {
-                // Allow bare filename:line like `main.rs:42` where prefix contains a dot.
-                if !prefix.contains('.') {
-                    return None;
-                }
-            } else if is_scheme && !is_win_drive && from_href && !prefix.contains('.') {
+            // Allow bare filename:line like `main.rs:42` where prefix contains a dot.
+            if is_scheme && !is_win_drive && !prefix.contains('.') {
                 return None;
             }
         }
@@ -1547,25 +1517,17 @@ fn split_location_suffix(input: &str) -> (&str, Option<u32>, Option<u32>) {
 }
 
 fn looks_like_local_path(base_path: &str, has_location: bool) -> bool {
-    if base_path.chars().any(char::is_whitespace) {
-        // Only allow whitespace in Windows drive absolute paths like `C:\My Folder\file.rs`.
-        let is_win_abs = base_path.len() >= 4
-            && base_path.as_bytes()[0].is_ascii_alphabetic()
-            && base_path.as_bytes()[1] == b':'
-            && matches!(base_path.as_bytes()[2], b'\\' | b'/');
-
-        if !is_win_abs {
-            return false;
-        }
-    }
-
-    // Windows absolute path.
-    if base_path.len() >= 4
+    let is_win_abs = base_path.len() >= 4
         && base_path.as_bytes()[0].is_ascii_alphabetic()
         && base_path.as_bytes()[1] == b':'
-        && matches!(base_path.as_bytes()[2], b'\\' | b'/')
-    {
+        && matches!(base_path.as_bytes()[2], b'\\' | b'/');
+
+    if is_win_abs {
         return true;
+    }
+
+    if base_path.chars().any(char::is_whitespace) {
+        return false;
     }
 
     // Dot-relative or home-relative paths (`./README.md`, `../src/lib.rs`, `~/foo`).

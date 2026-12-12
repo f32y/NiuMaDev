@@ -31,8 +31,8 @@ use crate::paint::{
 };
 use crate::pane::TerminalPane;
 use crate::viewport::{
-    CellMetrics, FrozenHitMap, FrozenHitRow, HoveredLink, TERMINAL_PADDING_X, TERMINAL_PADDING_Y,
-    ViewportMode, bottom_slack, terminal_font, used_live_rows,
+    CellMetrics, FrozenHitMap, FrozenHitRow, HoveredLink, TERMINAL_PADDING_X, ViewportMode,
+    bottom_slack, terminal_font, used_live_rows,
 };
 
 /// Mutable rendering caches shared across elements within a single `TerminalPane`
@@ -308,12 +308,6 @@ impl Element for TerminalGridElement {
 
             // Layer 4: Shaped text, procedural vector glyphs, SGR decorations, virtual images.
             for (row_idx, line) in display_lines.iter().enumerate() {
-                let row_matches = collect_live_row_matches(
-                    &self.input.search_matches,
-                    self.input.active_match_index,
-                    row_idx,
-                );
-
                 let params = RowPaintParams {
                     origin_x,
                     origin_y: live_origin_y + row_idx as f32 * cell.height_px,
@@ -324,9 +318,9 @@ impl Element for TerminalGridElement {
                     unified_line: row_idx,
                     base_run: &base_run,
                     theme,
-                    selection: self.input.selection,
+                    selection: None,
                     hovered_link: self.input.hovered_link.as_ref(),
-                    search_matches: &row_matches,
+                    search_matches: &[],
                 };
 
                 paint_row_foreground(line, &mut state_ref.shaped_cache, &params, window, cx);
@@ -412,7 +406,6 @@ struct BlockListFrameSnapshot {
 pub struct BlockListElement {
     input: TerminalPaintInput,
     list_element: AnyElement,
-    snapshot: Rc<BlockListFrameSnapshot>,
 }
 
 impl BlockListElement {
@@ -444,13 +437,12 @@ impl BlockListElement {
         });
 
         let item_input = input.clone();
-        let item_snapshot = Rc::clone(&snapshot);
 
         let list_el = list(list_state, move |item_ix, _window, _cx| {
             BlockListItemElement {
                 item_ix,
                 input: item_input.clone(),
-                snapshot: Rc::clone(&item_snapshot),
+                snapshot: Rc::clone(&snapshot),
             }
             .into_any_element()
         })
@@ -460,7 +452,6 @@ impl BlockListElement {
         Self {
             input,
             list_element: list_el,
-            snapshot,
         }
     }
 }
@@ -626,9 +617,6 @@ impl Element for BlockListElement {
         let font = terminal_font(&self.input.config);
 
         paint_block_chrome_foreground(&chrome_snapshot, bounds, theme, &font, window, cx);
-
-        // Keep `snapshot` alive for the full frame lifetime.
-        let _ = &self.snapshot;
 
         // 4. Register native IME input handler.
         window.handle_input(
@@ -851,12 +839,6 @@ impl Element for BlockListItemElement {
                     continue;
                 };
 
-                let row_matches = collect_live_row_matches(
-                    &self.input.search_matches,
-                    self.input.active_match_index,
-                    local_row,
-                );
-
                 let params = RowPaintParams {
                     origin_x,
                     origin_y: prepaint.content_top + local_row as f32 * cell.height_px,
@@ -867,9 +849,9 @@ impl Element for BlockListItemElement {
                     unified_line: prepaint.unified_line_start + local_row,
                     base_run: &base_run,
                     theme,
-                    selection: self.input.selection,
+                    selection: None,
                     hovered_link: self.input.hovered_link.as_ref(),
-                    search_matches: &row_matches,
+                    search_matches: &[],
                 };
 
                 paint_row_backgrounds(line, &params, window);
@@ -892,12 +874,6 @@ impl Element for BlockListItemElement {
                     continue;
                 };
 
-                let row_matches = collect_live_row_matches(
-                    &self.input.search_matches,
-                    self.input.active_match_index,
-                    local_row,
-                );
-
                 let params = RowPaintParams {
                     origin_x,
                     origin_y: prepaint.content_top + local_row as f32 * cell.height_px,
@@ -908,9 +884,9 @@ impl Element for BlockListItemElement {
                     unified_line: prepaint.unified_line_start + local_row,
                     base_run: &base_run,
                     theme,
-                    selection: self.input.selection,
+                    selection: None,
                     hovered_link: self.input.hovered_link.as_ref(),
-                    search_matches: &row_matches,
+                    search_matches: &[],
                 };
 
                 paint_row_foreground(line, &mut state_ref.shaped_cache, &params, window, cx);
@@ -1023,13 +999,6 @@ impl Element for BlockListItemElement {
             }
 
             for (local_row, line) in &built_rows {
-                let row_matches = collect_frozen_row_matches(
-                    &self.input.search_matches,
-                    self.input.active_match_index,
-                    entry.handle.id,
-                    *local_row,
-                );
-
                 let params = RowPaintParams {
                     origin_x,
                     origin_y: prepaint.content_top + *local_row as f32 * cell.height_px,
@@ -1040,9 +1009,9 @@ impl Element for BlockListItemElement {
                     unified_line: prepaint.unified_line_start + *local_row,
                     base_run: &base_run,
                     theme,
-                    selection: self.input.selection,
+                    selection: None,
                     hovered_link: self.input.hovered_link.as_ref(),
-                    search_matches: &row_matches,
+                    search_matches: &[],
                 };
 
                 paint_row_foreground(line, &mut state_ref.shaped_cache, &params, window, cx);
@@ -1123,9 +1092,4 @@ fn collect_frozen_row_matches(
             _ => None,
         })
         .collect()
-}
-
-/// Keeps `TERMINAL_PADDING_Y` referenced for shared vertical inset alignment across overlays.
-pub const fn overlay_top_inset() -> f32 {
-    TERMINAL_PADDING_Y
 }

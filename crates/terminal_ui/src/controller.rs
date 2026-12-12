@@ -50,7 +50,6 @@ pub struct SelectionDragState {
     pub active: bool,
     pub mode: SelectionMode,
     pub anchor: SelectionPoint,
-    pub last_pointer_y: Option<f32>,
 }
 
 impl Default for SelectionDragState {
@@ -59,7 +58,6 @@ impl Default for SelectionDragState {
             active: false,
             mode: SelectionMode::Char,
             anchor: SelectionPoint::new(0, 0),
-            last_pointer_y: None,
         }
     }
 }
@@ -182,7 +180,6 @@ impl PaneController {
             active: true,
             mode,
             anchor: range.anchor,
-            last_pointer_y: None,
         };
 
         // Single click delays visual highlight until pointer moves, whereas
@@ -234,7 +231,6 @@ impl PaneController {
 
     pub fn finish_selection_drag(&mut self) {
         self.drag.active = false;
-        self.drag.last_pointer_y = None;
     }
 
     pub fn select_all(&mut self, surface: &impl SelectionSurface) {

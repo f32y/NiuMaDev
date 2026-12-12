@@ -14,9 +14,7 @@ pub use crate::diff_body::{
     clear_diff_shaped_line_cache, compute_diff_body_height, compute_gutter_width,
     compute_visible_row_range, diff_shaped_line_cache_len,
 };
-pub use crate::diff_card::{
-    DiffCardRenderContext, DiffCardTextHandler, DiffCardToggleHandler, render_diff_card,
-};
+pub use crate::diff_card::{DiffCardRenderContext, DiffCardToggleHandler, render_diff_card};
 pub use crate::diff_stats::{
     DIFF_CACHE_CAPACITY, DiffCacheStats, DiffLineKind, DiffPreviewLine, FileBadgeTone,
     FileDiffSummary, FileExtBadge, INITIAL_VISIBLE_DIFF_LINES, clear_diff_cache,
@@ -104,7 +102,7 @@ pub use crate::stream_fade::{
 pub use crate::subagent_card::{
     SubagentActionHandler, SubagentCardRenderContext, SubagentTextHandler, SubagentToggleHandler,
     format_compact_tokens, format_subagent_elapsed, render_subagent_group_row,
-    subagent_status_colors, subagent_status_icon, subagent_status_icon_for, subagent_status_label,
+    subagent_status_colors, subagent_status_icon_for, subagent_status_label,
 };
 
 pub mod artifact_card;

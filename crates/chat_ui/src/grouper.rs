@@ -192,7 +192,6 @@ pub struct BackgroundTaskEntry {
     pub output_preview: Option<SharedString>,
     pub output_file: Option<SharedString>,
     pub can_stop: bool,
-    pub is_daemon: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -363,38 +362,13 @@ impl TranscriptGrouper {
         self.rows.get(index)
     }
 
-    pub fn clear(&mut self) {
-        self.cached.clear();
-        self.rows.clear();
-
-        self.stream_cache = None;
-    }
-
     pub fn reconcile(
         &mut self,
         items: &[TranscriptItem],
         plan: &[PlanStep],
         turn_active: bool,
     ) -> GrouperUpdate {
-        self.reconcile_with_pending(items, &[], None, plan, turn_active)
-    }
-
-    pub fn reconcile_with_pending(
-        &mut self,
-        items: &[TranscriptItem],
-        pending_users: &[UserMessageItem],
-        pending_status: Option<&PendingStatusInput>,
-        plan: &[PlanStep],
-        turn_active: bool,
-    ) -> GrouperUpdate {
-        self.reconcile_with_context(
-            items,
-            pending_users,
-            pending_status,
-            plan,
-            turn_active,
-            None,
-        )
+        self.reconcile_with_context(items, &[], None, plan, turn_active, None)
     }
 
     pub fn reconcile_with_context(
@@ -2324,7 +2298,6 @@ fn background_task_entry(task: &BackgroundTaskItem) -> BackgroundTaskEntry {
         output_preview: task.output_preview.clone().map(SharedString::from),
         output_file: task.output_file.clone().map(SharedString::from),
         can_stop: task.can_stop.unwrap_or(false),
-        is_daemon: false,
     }
 }
 

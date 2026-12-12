@@ -18,7 +18,6 @@ struct RowCacheKey {
 /// Unchanged rows skip `LineBuilder` work completely across frames.
 #[derive(Default)]
 pub struct TerminalFrameCache {
-    last_frame: Option<Arc<PublishedFrame>>,
     cached_lines: Vec<DisplayLine>,
     cached_keys: Vec<RowCacheKey>,
     theme_epoch: u64,
@@ -27,10 +26,6 @@ pub struct TerminalFrameCache {
 impl TerminalFrameCache {
     pub fn invalidate_theme(&mut self) {
         self.theme_epoch = self.theme_epoch.wrapping_add(1);
-    }
-
-    pub fn current_frame(&self) -> Option<&Arc<PublishedFrame>> {
-        self.last_frame.as_ref()
     }
 
     /// Synchronizes cached display lines with `frame`, rebuilding only rows whose
@@ -91,8 +86,6 @@ impl TerminalFrameCache {
                 self.cached_keys.push(key);
             }
         }
-
-        self.last_frame = Some(Arc::clone(frame));
 
         &self.cached_lines
     }

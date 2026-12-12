@@ -755,7 +755,7 @@ impl WorkspacesSettingsPanel {
         if ws.temporary {
             header_actions = header_actions.child(
                 Button::new("settings-activate-ws", tr!(cx, "workspace.activate"))
-                    .soft()
+                    .secondary()
                     .size(UiSize::Sm)
                     .icon(IconName::Check)
                     .on_click(move |_event, _window, cx| {

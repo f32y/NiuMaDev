@@ -138,9 +138,6 @@ pub enum ThemeContrast {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MotionConfig {
     pub reduce_motion: bool,
-    pub collapse_ms: u64,
-    pub dialog_ms: u64,
-    pub popover_ms: u64,
     pub stream_fade_ms: u64,
 }
 
@@ -149,17 +146,11 @@ impl MotionConfig {
         if reduce_motion {
             Self {
                 reduce_motion: true,
-                collapse_ms: 0,
-                dialog_ms: 0,
-                popover_ms: 0,
                 stream_fade_ms: 0,
             }
         } else {
             Self {
                 reduce_motion: false,
-                collapse_ms: 180,
-                dialog_ms: 200,
-                popover_ms: 160,
                 stream_fade_ms: 220,
             }
         }

@@ -4670,7 +4670,7 @@ impl ProvidersSettingsPanel {
                                     IconName::Plus,
                                 )
                                 .size(UiSize::Md)
-                                .soft()
+                                .secondary()
                                 .rounded_full()
                                 .disabled(selected_already_added)
                                 .on_click(cx.listener(

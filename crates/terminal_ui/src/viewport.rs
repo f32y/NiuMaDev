@@ -3,7 +3,7 @@ use gpui::{
     Window, hsla, point, px, size,
 };
 use nmd_protocol::terminal::TerminalPromptPosition;
-use nmd_terminal::{LinkTarget, PtySize, PublishedFrame, SearchMatchLocation, SelectionPoint};
+use nmd_terminal::{LinkTarget, PtySize, PublishedFrame, SelectionPoint};
 
 use crate::block_list::BlockChrome;
 use crate::config::TerminalConfig;
@@ -356,22 +356,6 @@ impl FrozenHitMap {
             point(px(x), px(y)),
             size(px(self.cell.width_px), px(self.cell.height_px)),
         ))
-    }
-
-    /// Looks up the painted window Y coordinate of a search match row if currently visible.
-    pub fn row_y_for_location(&self, location: SearchMatchLocation) -> Option<f32> {
-        self.rows
-            .iter()
-            .find(|row| match location {
-                SearchMatchLocation::FrozenBlock {
-                    block_id,
-                    row: target_row,
-                } => row.block_id == Some(block_id) && row.local_row == target_row,
-                SearchMatchLocation::LiveViewport { row: target_row } => {
-                    row.block_id.is_none() && row.local_row == target_row
-                }
-            })
-            .map(|row| row.y_top)
     }
 }
 

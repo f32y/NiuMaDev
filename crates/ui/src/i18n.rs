@@ -47,9 +47,7 @@ impl ActiveLocale for App {
 
 impl UiLocale {
     pub fn init(cx: &mut App, locale: ResolvedLocale) {
-        set_locale(locale_code(locale));
-
-        cx.set_global(Self(locale));
+        Self::set(cx, locale);
     }
 
     pub fn set(cx: &mut App, locale: ResolvedLocale) {

@@ -15,17 +15,11 @@ use crate::highlight::{HighlightRequest, peek_or_queue_diff_highlight};
 
 pub type DiffCardToggleHandler = Rc<dyn Fn(SharedString, &mut Window, &mut App)>;
 
-pub type DiffCardTextHandler = Rc<dyn Fn(SharedString, &mut Window, &mut App)>;
-
 /// Callbacks and expansion state for rendering one `DiffCard`.
 pub struct DiffCardRenderContext {
     pub card_key: SharedString,
     pub expanded_all: bool,
-    pub show_header: bool,
     pub on_toggle_expand_all: Option<DiffCardToggleHandler>,
-    pub on_copy_patch: Option<DiffCardTextHandler>,
-    pub on_open_file: Option<DiffCardTextHandler>,
-    pub on_reveal_file: Option<DiffCardTextHandler>,
 }
 
 /// Renders a unified diff card shared by `TurnDiffSummary` expanded files and `WorkGroup` edits.
@@ -48,101 +42,6 @@ pub fn render_diff_card(
         .flex_col()
         .w_full()
         .bg(theme.bg_code);
-
-    if ctx.show_header {
-        let mut actions = div().flex().items_center().gap(px(2.0)).flex_shrink_0();
-
-        if let Some(on_copy) = ctx.on_copy_patch.as_ref().map(Rc::clone) {
-            let file_for_copy = file.clone();
-            let key = ctx.card_key.clone();
-
-            actions = actions.child(render_diff_action_btn(
-                SharedString::from(format!("{}-copy-patch", ctx.card_key)),
-                move || format!("diff-copy:{key}"),
-                IconName::Copy,
-                tr!(cx, "chat.copy_patch"),
-                theme,
-                move |_event, window, cx| {
-                    let patch = SharedString::from(file_for_copy.to_unified_patch());
-
-                    on_copy(patch, window, cx);
-                },
-            ));
-        }
-
-        if let Some(on_open) = ctx.on_open_file.as_ref().map(Rc::clone) {
-            let path = file.path.clone();
-            let key = ctx.card_key.clone();
-
-            actions = actions.child(render_diff_action_btn(
-                SharedString::from(format!("{}-open-file", ctx.card_key)),
-                move || format!("diff-open:{key}"),
-                IconName::ExternalLink,
-                tr!(cx, "chat.open_file"),
-                theme,
-                move |_event, window, cx| {
-                    on_open(path.clone(), window, cx);
-                },
-            ));
-        }
-
-        if let Some(on_reveal) = ctx.on_reveal_file.as_ref().map(Rc::clone) {
-            let path = file.path.clone();
-            let key = ctx.card_key.clone();
-
-            actions = actions.child(render_diff_action_btn(
-                SharedString::from(format!("{}-reveal-file", ctx.card_key)),
-                move || format!("diff-reveal:{key}"),
-                IconName::Folder,
-                tr!(cx, "chat.reveal_file"),
-                theme,
-                move |_event, window, cx| {
-                    on_reveal(path.clone(), window, cx);
-                },
-            ));
-        }
-
-        let toolbar = div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(8.0))
-            .h(px(30.0))
-            .px(px(10.0))
-            .bg(theme.bg_control)
-            .border_b_1()
-            .border_color(theme.border_subtle)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .min_w_0()
-                    .flex_1()
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .text_size(px(10.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(file.badge.color(theme))
-                            .child(file.badge.label),
-                    )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .font_family(theme.mono_font_family.clone())
-                            .text_size(px(11.5))
-                            .text_color(theme.fg_secondary)
-                            .child(file.path.clone()),
-                    ),
-            )
-            .child(actions);
-
-        root = root.child(toolbar);
-    }
 
     let total_lines = file.lines.len();
 

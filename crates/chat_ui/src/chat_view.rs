@@ -1608,10 +1608,6 @@ impl ChatView {
         self.render_count.get()
     }
 
-    pub fn hovered_message_target(&self) -> Option<&MessageActionTarget> {
-        self.hovered_message_row.as_ref().map(|(_, target)| target)
-    }
-
     pub fn latest_action_row_index(&self) -> Option<usize> {
         latest_message_action_index(self.grouper.rows())
     }

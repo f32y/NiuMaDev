@@ -69,7 +69,6 @@ pub struct Chip {
     label: SharedString,
     icon: Option<IconName>,
     accent: bool,
-    monospace: bool,
 }
 
 impl Chip {
@@ -78,7 +77,6 @@ impl Chip {
             label: label.into(),
             icon: None,
             accent: false,
-            monospace: true,
         }
     }
 
@@ -87,7 +85,6 @@ impl Chip {
             label: label.into(),
             icon: Some(IconName::FileCode),
             accent: true,
-            monospace: true,
         }
     }
 
@@ -118,11 +115,8 @@ impl RenderOnce for Chip {
             .bg(theme.bg_inline_code)
             .text_size(px(12.0))
             .text_color(fg)
+            .font_family(theme.mono_font_family.clone())
             .flex_shrink_0();
-
-        if self.monospace {
-            chip = chip.font_family(theme.mono_font_family.clone());
-        }
 
         if let Some(icon) = self.icon {
             chip = chip.child(Icon::new(icon).size(px(12.0)).color(fg));

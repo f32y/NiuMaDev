@@ -766,13 +766,7 @@ fn sanitize_text(raw: &str, multiline: bool) -> String {
 }
 
 fn clamp_char_boundary(text: &str, offset: usize) -> usize {
-    let mut index = offset.min(text.len());
-
-    while index > 0 && !text.is_char_boundary(index) {
-        index -= 1;
-    }
-
-    index
+    text.floor_char_boundary(offset.min(text.len()))
 }
 
 #[cfg(test)]

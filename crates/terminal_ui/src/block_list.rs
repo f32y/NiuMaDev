@@ -9,13 +9,6 @@ use crate::config::TerminalTheme;
 /// Vertical padding above and below each block item, measured in cell rows.
 pub const ITEM_PAD_ROWS: f32 = 0.4;
 
-/// Pixel position inside a `ListState`.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct ListPosition {
-    pub item_ix: usize,
-    pub offset_px: f32,
-}
-
 /// Incremental list mutation plan emitted by `BlockListMirror::sync`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ListOp {
@@ -23,8 +16,6 @@ pub enum ListOp {
     Splice(Range<usize>, usize),
     RemeasureAll,
     Remeasure(Range<usize>),
-    ScrollTo(ListPosition),
-    ScrollToEnd,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -134,39 +125,6 @@ impl BlockListMirror {
         self.evicted_items = store.evicted_items();
 
         ops
-    }
-
-    pub fn scroll_to_px(
-        store: &BlockStore,
-        live_rows: usize,
-        cell_h: f32,
-        target_px: f32,
-    ) -> ListOp {
-        let mut y = 0.0f32;
-
-        for (ix, entry) in store.entries().iter().enumerate() {
-            let h = block_item_px(entry.rows, cell_h);
-
-            if target_px < y + h {
-                return ListOp::ScrollTo(ListPosition {
-                    item_ix: ix,
-                    offset_px: (target_px - y).max(0.0),
-                });
-            }
-
-            y += h;
-        }
-
-        let live_h = live_item_px(live_rows, cell_h);
-
-        if target_px < y + live_h {
-            ListOp::ScrollTo(ListPosition {
-                item_ix: store.entries().len(),
-                offset_px: (target_px - y).max(0.0),
-            })
-        } else {
-            ListOp::ScrollToEnd
-        }
     }
 }
 

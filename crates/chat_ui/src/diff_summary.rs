@@ -408,11 +408,7 @@ fn render_diff_summary_card(
                 let diff_ctx = DiffCardRenderContext {
                     card_key: file_key.clone(),
                     expanded_all: ctx.expanded_diff_bodies.contains(&file_key),
-                    show_header: false,
                     on_toggle_expand_all: ctx.on_toggle_diff_body.as_ref().map(Rc::clone),
-                    on_copy_patch: None,
-                    on_open_file: None,
-                    on_reveal_file: None,
                 };
 
                 let diff_selector = file_key.clone();

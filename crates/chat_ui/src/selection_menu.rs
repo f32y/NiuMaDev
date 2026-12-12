@@ -78,12 +78,13 @@ pub fn render_selection_menu(
 
     let min_top = f32::from(viewport_bounds.top()) + 8.0;
 
-    let (menu_top, anchor_corner, anim_offset_y) = if above_top >= min_top {
-        (above_top, Anchor::TopLeft, px(4.0))
+    let anchor_corner = Anchor::TopLeft;
+    let (menu_top, anim_offset_y) = if above_top >= min_top {
+        (above_top, px(4.0))
     } else {
         let below_top = f32::from(anchor_bounds.bottom()) + SELECTION_MENU_GAP_PX;
 
-        (below_top, Anchor::TopLeft, px(-4.0))
+        (below_top, px(-4.0))
     };
 
     let has_send_to_terminal = callbacks.on_send_to_terminal.is_some();

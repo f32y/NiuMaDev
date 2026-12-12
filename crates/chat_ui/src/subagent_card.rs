@@ -131,11 +131,6 @@ pub fn subagent_status_icon_for(
     el.into_any_element()
 }
 
-/// Returns the status icon element for a subagent lifecycle status.
-pub fn subagent_status_icon(status: SubagentStatus, size: Pixels, theme: &Theme) -> AnyElement {
-    subagent_status_icon_for("subagent-status-icon", status, false, false, size, theme)
-}
-
 /// Returns the localized status label for a subagent status.
 pub fn subagent_status_label(status: SubagentStatus, cx: &App) -> SharedString {
     match status {

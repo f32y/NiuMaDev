@@ -1,8 +1,7 @@
 pub use crate::block_list::{
-    BlockChrome, BlockListMeasureKey, BlockListMirror, ITEM_PAD_ROWS, ListOp, ListPosition,
-    ListReconcile, RemeasureScope, block_item_px, format_block_header, format_duration,
-    frozen_item_accent, live_item_px, plan_list_reconcile, plan_remeasure, truncate_command,
-    visible_rows,
+    BlockChrome, BlockListMeasureKey, BlockListMirror, ITEM_PAD_ROWS, ListOp, ListReconcile,
+    RemeasureScope, block_item_px, format_block_header, format_duration, frozen_item_accent,
+    live_item_px, plan_list_reconcile, plan_remeasure, truncate_command, visible_rows,
 };
 pub use crate::config::{TerminalActionLabels, TerminalConfig, TerminalTheme};
 pub use crate::controller::{

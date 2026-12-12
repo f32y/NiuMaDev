@@ -3906,7 +3906,7 @@ impl WorkspaceView {
                     .child(Badge::new(tr!(cx, "workspace.temporary_badge")).tone(UiTone::Neutral))
                     .child(
                         Button::new("welcome-activate-workspace", tr!(cx, "workspace.activate"))
-                            .soft()
+                            .secondary()
                             .size(UiSize::Sm)
                             .icon(IconName::Check)
                             .on_click(move |_event, _window, cx| {

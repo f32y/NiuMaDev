@@ -863,11 +863,7 @@ fn render_work_step(
                 let diff_ctx = DiffCardRenderContext {
                     card_key: id.clone(),
                     expanded_all: ctx.expanded_diff_bodies.contains(id),
-                    show_header: false,
                     on_toggle_expand_all: ctx.on_toggle_diff_body.as_ref().map(Rc::clone),
-                    on_copy_patch: None,
-                    on_open_file: None,
-                    on_reveal_file: None,
                 };
 
                 let body = div().w_full().pt(px(4.0)).child(

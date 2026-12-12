@@ -1297,7 +1297,7 @@ impl OnboardingDialog {
                     tr!(cx, "onboarding.default_badge"),
                 )
                 .size(UiSize::Xs)
-                .soft()
+                .secondary()
                 .icon(IconName::Star)
             } else {
                 Button::new(

@@ -690,14 +690,7 @@ struct InlineBuilder {
 
 impl InlineBuilder {
     fn new() -> Self {
-        Self {
-            text: String::new(),
-            runs: Vec::new(),
-            bold_depth: 0,
-            italic_depth: 0,
-            strike_depth: 0,
-            link_stack: Vec::new(),
-        }
+        Self::default()
     }
 
     fn push_text(&mut self, fragment: &str) {
@@ -2773,7 +2766,7 @@ fn render_mermaid_block(
                     .child(tr!(cx, "mermaid.rendering")),
             )
             .into_any_element(),
-        Some(MermaidCacheEntry::Failed(_)) => div().into_any_element(),
+        Some(MermaidCacheEntry::Failed(_)) => unreachable!("handled above"),
     };
 
     div()

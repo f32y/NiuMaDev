@@ -92,10 +92,6 @@ impl DisplayLine {
     pub fn decorations(&self) -> &[DecorationSpan] {
         &self.0.decorations
     }
-
-    pub fn ptr_eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
-    }
 }
 
 /// Returns true for box-drawing (`U+2500..=U+257F`), block elements (`U+2580..=U+259F`),
@@ -257,18 +253,35 @@ pub fn build_display_line(
 
         let underline = cell.style.underline;
         let overline = flags.contains(CellFlags::OVERLINE);
+        let native_single_underline =
+            underline == UnderlineStyle::Single && cell.style.underline_color.is_none();
+        let custom_underline = if native_single_underline {
+            UnderlineStyle::None
+        } else {
+            underline
+        };
 
-        if underline != UnderlineStyle::None || overline {
+        if custom_underline != UnderlineStyle::None || overline {
             let underline_color = cell.style.underline_color.unwrap_or(fg);
 
-            decorations.push(DecorationSpan {
-                start_col: cell.col,
-                end_col: cell.col + width,
-                underline,
-                underline_color,
-                overline,
-                overline_color: fg,
-            });
+            if let Some(last) = decorations.last_mut()
+                && last.end_col == cell.col
+                && last.underline == custom_underline
+                && last.underline_color == underline_color
+                && last.overline == overline
+                && last.overline_color == fg
+            {
+                last.end_col = cell.col + width;
+            } else {
+                decorations.push(DecorationSpan {
+                    start_col: cell.col,
+                    end_col: cell.col + width,
+                    underline: custom_underline,
+                    underline_color,
+                    overline,
+                    overline_color: fg,
+                });
+            }
         }
 
         let run_style = StyleRun {
@@ -277,11 +290,9 @@ pub fn build_display_line(
             bold: flags.contains(CellFlags::BOLD),
             italic: flags.contains(CellFlags::ITALIC),
             faint: flags.contains(CellFlags::FAINT),
-            // Simple single underlines without custom SGR 58 color can be
-            // drawn by GPUI text shaping; styled/colored ones paint in `paint.rs`.
-            underline: if underline == UnderlineStyle::Single
-                && cell.style.underline_color.is_none()
-            {
+            // Simple single underlines without custom SGR 58 color are drawn by GPUI
+            // text shaping; styled/colored underlines paint via `decorations` in `paint.rs`.
+            underline: if native_single_underline {
                 UnderlineStyle::Single
             } else {
                 UnderlineStyle::None

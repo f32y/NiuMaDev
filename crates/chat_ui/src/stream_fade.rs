@@ -103,7 +103,6 @@ pub struct StreamFadeFrame {
 #[derive(Clone, Debug)]
 pub struct StreamFadeElementState {
     total_len: usize,
-    settled_end: usize,
     chunks: Vec<StreamFadeChunk>,
 }
 
@@ -114,7 +113,6 @@ impl StreamFadeElementState {
         if !animate_initial || duration_ms == 0 || len == 0 || len > INITIAL_FADE_MAX_BYTES {
             return Self {
                 total_len: len,
-                settled_end: len,
                 chunks: Vec::new(),
             };
         }
@@ -125,7 +123,6 @@ impl StreamFadeElementState {
 
         Self {
             total_len: len,
-            settled_end: 0,
             chunks,
         }
     }
@@ -137,7 +134,6 @@ impl StreamFadeElementState {
 
         if duration_ms == 0 {
             self.total_len = next_len;
-            self.settled_end = next_len;
 
             self.chunks.clear();
 
@@ -153,13 +149,11 @@ impl StreamFadeElementState {
         } else if next_len > self.total_len {
             self.sanitize_chunk_boundaries(text);
 
-            let delta_start = floor_char_boundary(text, self.total_len);
+            let delta_start = text.floor_char_boundary(self.total_len.min(next_len));
             let delta_len = next_len.saturating_sub(delta_start);
 
             if delta_len > INITIAL_FADE_MAX_BYTES {
                 self.chunks.clear();
-
-                self.settled_end = next_len;
             } else if delta_len > 0 {
                 push_wave_chunks(text, delta_start, next_len, now, &mut self.chunks);
 
@@ -213,26 +207,14 @@ impl StreamFadeElementState {
             return;
         }
 
-        let mut settled_end = self.settled_end;
-
         self.chunks.retain(|chunk| {
-            let expired = now
-                .checked_duration_since(chunk.started_at)
-                .is_some_and(|elapsed| elapsed >= duration);
-
-            if expired {
-                settled_end = settled_end.max(chunk.end);
-            }
-
-            !expired
+            !now.checked_duration_since(chunk.started_at)
+                .is_some_and(|elapsed| elapsed >= duration)
         });
-
-        self.settled_end = settled_end;
     }
 
     fn trim_to_len(&mut self, text: &str, next_len: usize) {
         self.total_len = next_len;
-        self.settled_end = floor_char_boundary(text, self.settled_end.min(next_len));
 
         self.sanitize_chunk_boundaries(text);
     }
@@ -243,8 +225,8 @@ impl StreamFadeElementState {
         let mut prev_end = 0usize;
 
         self.chunks.retain_mut(|chunk| {
-            let start = floor_char_boundary(text, chunk.start.min(len)).max(prev_end);
-            let end = floor_char_boundary(text, chunk.end.min(len));
+            let start = text.floor_char_boundary(chunk.start.min(len)).max(prev_end);
+            let end = text.floor_char_boundary(chunk.end.min(len));
 
             if start >= end {
                 return false;
@@ -264,10 +246,6 @@ impl StreamFadeElementState {
         }
 
         let overflow = self.chunks.len() - MAX_STREAM_FADE_CHUNKS;
-
-        if let Some(last_evicted) = self.chunks.get(overflow - 1) {
-            self.settled_end = self.settled_end.max(last_evicted.end);
-        }
 
         self.chunks.drain(0..overflow);
     }
@@ -343,8 +321,8 @@ pub fn apply_stream_fade_to_highlights(
             }
         }
 
-        let start = floor_char_boundary(text, cursor.min(text_len));
-        let end = floor_char_boundary(text, seg_end.min(text_len));
+        let start = text.floor_char_boundary(cursor.min(text_len));
+        let end = text.floor_char_boundary(seg_end.min(text_len));
 
         if start < end {
             match (base_active, fade_active) {
@@ -423,8 +401,8 @@ fn push_wave_chunks(
     now: Instant,
     out: &mut Vec<StreamFadeChunk>,
 ) {
-    let start = floor_char_boundary(text, start);
-    let end = floor_char_boundary(text, end);
+    let start = text.floor_char_boundary(start.min(text.len()));
+    let end = text.floor_char_boundary(end.min(text.len()));
 
     if start >= end {
         return;
@@ -473,7 +451,7 @@ fn push_wave_chunks(
 }
 
 fn snap_wave_split_point(text: &str, min_bound: usize, max_bound: usize, approx: usize) -> usize {
-    let clamped = floor_char_boundary(text, approx.clamp(min_bound, max_bound));
+    let clamped = text.floor_char_boundary(approx.clamp(min_bound, max_bound).min(text.len()));
 
     if clamped <= min_bound || clamped >= max_bound {
         return clamped;
@@ -481,8 +459,9 @@ fn snap_wave_split_point(text: &str, min_bound: usize, max_bound: usize, approx:
 
     // Prefer splitting right after whitespace or break punctuation within a short window so
     // Latin words keep natural kerning while CJK and long identifiers split cleanly at chars.
-    let search_start = floor_char_boundary(text, clamped.saturating_sub(10).max(min_bound));
-    let search_end = ceil_char_boundary(text, (clamped + 10).min(max_bound));
+    let search_start =
+        text.floor_char_boundary(clamped.saturating_sub(10).max(min_bound).min(text.len()));
+    let search_end = text.ceil_char_boundary((clamped + 10).min(max_bound).min(text.len()));
 
     let mut best_ws: Option<(usize, usize)> = None;
     let mut best_punct: Option<(usize, usize)> = None;
@@ -527,26 +506,6 @@ fn is_soft_break_char(ch: char) -> bool {
             | '；'
             | '：'
     )
-}
-
-fn floor_char_boundary(text: &str, mut index: usize) -> usize {
-    index = index.min(text.len());
-
-    while index > 0 && !text.is_char_boundary(index) {
-        index -= 1;
-    }
-
-    index
-}
-
-fn ceil_char_boundary(text: &str, mut index: usize) -> usize {
-    index = index.min(text.len());
-
-    while index < text.len() && !text.is_char_boundary(index) {
-        index += 1;
-    }
-
-    index
 }
 
 #[cfg(test)]

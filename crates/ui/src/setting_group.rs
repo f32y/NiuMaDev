@@ -1,14 +1,10 @@
 use gpui::{
-    AnyElement, App, ClickEvent, ElementId, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    AnyElement, App, FontWeight, IntoElement, ParentElement, RenderOnce, SharedString, Styled,
+    Window, div, px,
 };
 
-use crate::assets::IconName;
-use crate::icon::Icon;
 use crate::styled_ext::UiSize;
 use crate::theme::ActiveTheme;
-
-type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
 /// Grouped setting card stacking rows separated by delicate 1px hairlines.
 #[derive(IntoElement)]
@@ -225,76 +221,6 @@ impl RenderOnce for SettingRow {
 
         if let Some(control) = self.control {
             row = row.child(div().flex_shrink_0().child(control));
-        }
-
-        row
-    }
-}
-
-/// Subtle footer link row placed at the bottom of a `SettingGroup` (e.g. `Advanced >`).
-#[derive(IntoElement)]
-pub struct SettingFooterLink {
-    id: ElementId,
-    label: SharedString,
-    expanded: bool,
-    on_click: Option<ClickHandler>,
-}
-
-impl SettingFooterLink {
-    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
-        Self {
-            id: id.into(),
-            label: label.into(),
-            expanded: false,
-            on_click: None,
-        }
-    }
-
-    pub fn expanded(mut self, expanded: bool) -> Self {
-        self.expanded = expanded;
-
-        self
-    }
-
-    pub fn on_click(
-        mut self,
-        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.on_click = Some(Box::new(handler));
-
-        self
-    }
-}
-
-impl RenderOnce for SettingFooterLink {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = cx.theme();
-        let hover_fg = theme.fg_primary;
-
-        let chevron = if self.expanded {
-            IconName::ChevronDown
-        } else {
-            IconName::ChevronRight
-        };
-
-        let mut row = div()
-            .id(self.id)
-            .flex()
-            .items_center()
-            .gap(px(4.0))
-            .w_full()
-            .px(px(16.0))
-            .py(px(11.0))
-            .text_size(px(12.5))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(theme.fg_muted)
-            .cursor_pointer()
-            .hover(move |s| s.text_color(hover_fg))
-            .child(self.label)
-            .child(Icon::new(chevron).size(px(12.0)).color(theme.fg_muted));
-
-        if let Some(handler) = self.on_click {
-            row = row.on_click(move |event, window, cx| handler(event, window, cx));
         }
 
         row

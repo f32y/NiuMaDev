@@ -8,8 +8,6 @@ use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 pub enum WakeKind {
     /// Viewport frame damage; coalesced while a prior wakeup is pending.
     Content,
-    /// Host metadata/lifecycle events; bypasses coalescing so hidden tabs still update.
-    HostEvents,
 }
 
 pub type WakeReceiver = UnboundedReceiver<WakeKind>;
@@ -37,12 +35,6 @@ pub fn wake_channel() -> (WakeSignal, WakeReceiver) {
 
 impl WakeSignal {
     pub fn signal(&self, kind: WakeKind) -> bool {
-        if kind == WakeKind::HostEvents {
-            let _ = self.tx.unbounded_send(kind);
-
-            return true;
-        }
-
         if self.queued.swap(true, Ordering::AcqRel) {
             self.resignal.store(true, Ordering::Release);
 
@@ -81,16 +73,5 @@ mod tests {
         signal.mark_delivered();
 
         assert_eq!(rx.try_recv().ok(), Some(WakeKind::Content));
-    }
-
-    #[test]
-    fn host_events_bypass_content_coalescing() {
-        let (signal, mut rx) = wake_channel();
-
-        assert!(signal.signal(WakeKind::Content));
-        assert!(signal.signal(WakeKind::HostEvents));
-
-        assert_eq!(rx.try_recv().ok(), Some(WakeKind::Content));
-        assert_eq!(rx.try_recv().ok(), Some(WakeKind::HostEvents));
     }
 }

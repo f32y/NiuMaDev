@@ -641,7 +641,7 @@ impl RenderOnce for FeedTaskCard {
             {
                 footer_left = footer_left.child(
                     Button::new((self.id.clone(), "pause"), tr!(cx, "feed.action_pause"))
-                        .soft()
+                        .secondary()
                         .size(UiSize::Xs)
                         .icon(IconName::Square)
                         .on_click(move |_ev, window, cx| {

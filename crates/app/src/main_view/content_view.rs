@@ -500,14 +500,18 @@ impl ContentView {
                             )
                             .child(
                                 Button::new("btn-rect", "Review")
-                                    .soft()
+                                    .secondary()
                                     .rounded_rect()
                                     .icon(IconName::FileText),
                             )
-                            .child(Button::new("btn-loading", "Streaming").soft().loading(true))
+                            .child(
+                                Button::new("btn-loading", "Streaming")
+                                    .secondary()
+                                    .loading(true),
+                            )
                             .child(
                                 Button::new("btn-disabled", "Disabled")
-                                    .soft()
+                                    .secondary()
                                     .disabled(true),
                             ),
                     )
@@ -524,7 +528,7 @@ impl ContentView {
                             )
                             .child(
                                 IconButton::new("ib-soft", IconName::Paperclip)
-                                    .soft()
+                                    .secondary()
                                     .tooltip(tooltip_text("Attach image")),
                             )
                             .child(
