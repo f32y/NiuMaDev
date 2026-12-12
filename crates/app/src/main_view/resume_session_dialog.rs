@@ -1,23 +1,24 @@
 //! Modal dialog opened by `/resume` to browse and restore saved conversations in a workspace.
 
 use gpui::{
-    App, AppContext, Context, Entity, Focusable, FontWeight, InteractiveElement, IntoElement,
-    KeyDownEvent, ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement,
-    Styled, Subscription, Window, div, px,
+    App, Context, Entity, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
+    Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
+    div, px,
 };
 use nmd_chat_ui::{
-    ProviderIcon, ProviderLogo, chat_lifecycle_badge_label, chat_lifecycle_badge_tone,
-    chat_lifecycle_sort_rank,
+    ProviderLogo, chat_lifecycle_badge_label, chat_lifecycle_badge_tone, chat_lifecycle_sort_rank,
 };
-use nmd_i18n::{UiLocale, tr};
+use nmd_i18n::tr;
 use nmd_protocol::id::{ChatId, WorkspaceId};
 use nmd_protocol::workspace::ChatLifecycle;
-use nmd_ui::{
-    ActiveTheme, Badge, Icon, IconName, ModalDialog, PickerList, TextInputEvent, TextInputView,
-    Theme, ToastTone,
-};
+use nmd_ui::{ActiveTheme, Badge, PickerList, TextInputEvent, TextInputView, Theme};
 
 use super::ShellOverlayState;
+use super::settings_helpers::{
+    OverlayToastExt, new_search_input_with_locale, picker_empty_state, picker_modal_dialog,
+    provider_leading_icon, reset_and_focus_search_input, resolve_chat_provider_meta,
+    wrap_selection_index,
+};
 use crate::app_store::{AppStore, display_chat_title, format_relative_time};
 use crate::runtime_bridge::now_ms;
 
@@ -51,11 +52,7 @@ impl ResumeSessionDialog {
         overlays: Entity<ShellOverlayState>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let search_input = cx.new(|cx| {
-            TextInputView::new(cx)
-                .search()
-                .placeholder(tr!(cx, "resume.placeholder"))
-        });
+        let (search_input, locale_sub) = new_search_input_with_locale("resume.placeholder", cx);
 
         let input_sub =
             cx.subscribe(
@@ -104,17 +101,6 @@ impl ResumeSessionDialog {
         });
 
         let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
-        let input_for_locale = search_input.clone();
-
-        let locale_sub = cx.observe_global::<UiLocale>(move |_this, cx| {
-            let placeholder = tr!(cx, "resume.placeholder");
-
-            input_for_locale.update(cx, |input, cx| {
-                input.set_placeholder(placeholder, cx);
-            });
-
-            cx.notify();
-        });
 
         Self {
             store,
@@ -137,21 +123,10 @@ impl ResumeSessionDialog {
         cx: &mut Context<Self>,
     ) {
         self.workspace_id = Some(workspace_id);
-
         self.query.clear();
-
         self.selected_index = 0;
-
         self.reload_entries(cx);
-
-        self.search_input.update(cx, |input, cx| {
-            input.clear(window, cx);
-
-            let handle = input.focus_handle(cx);
-
-            window.focus(&handle, cx);
-        });
-
+        reset_and_focus_search_input(&self.search_input, window, cx);
         cx.notify();
     }
 
@@ -173,22 +148,11 @@ impl ResumeSessionDialog {
         let mut rows: Vec<ResumeSessionRow> = records
             .into_iter()
             .map(|record| {
-                let provider = record
-                    .provider_id
-                    .as_ref()
-                    .and_then(|id| store.provider_by_id(id));
-
-                let provider_name = provider
-                    .map(|p| p.name.clone())
-                    .unwrap_or_else(|| record.provider_kind.as_str().to_string());
-
-                let provider_logo = provider
-                    .and_then(|p| {
-                        ProviderLogo::resolve(Some(p.kind()), Some(&p.icon))
-                            .or_else(|| ProviderLogo::resolve(Some(p.kind()), Some(&p.name)))
-                    })
-                    .or_else(|| ProviderLogo::resolve(Some(record.provider_kind), None));
-
+                let (provider_name, provider_logo, _) = resolve_chat_provider_meta(
+                    store,
+                    record.provider_id.as_ref(),
+                    record.provider_kind,
+                );
                 let is_active = active_chat_id.as_ref() == Some(&record.chat_id);
                 let title = display_chat_title(record.effective_title(), cx).to_string();
 
@@ -291,32 +255,16 @@ impl ResumeSessionDialog {
                 });
             }
             Err(err) => {
-                self.overlays.update(cx, |overlays, cx| {
-                    overlays.push_toast(
-                        ToastTone::Error,
-                        tr!(cx, "resume.restore_failed"),
-                        Some(SharedString::from(err.to_string())),
-                        cx,
-                    );
-                });
+                let title = tr!(cx, "resume.restore_failed");
+                self.overlays
+                    .toast_err(title, Some(SharedString::from(err.to_string())), cx);
             }
         }
     }
 
     fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
         let count = self.filtered_entries(cx).len();
-
-        if count == 0 {
-            self.selected_index = 0;
-
-            return;
-        }
-
-        let current = self.selected_index.min(count - 1) as isize;
-        let next = (current + delta).rem_euclid(count as isize) as usize;
-
-        self.selected_index = next;
-
+        self.selected_index = wrap_selection_index(self.selected_index, count, delta);
         cx.notify();
     }
 }
@@ -349,17 +297,12 @@ impl Render for ResumeSessionDialog {
         let mut list = div().flex().flex_col().gap(px(2.0)).pb(px(4.0));
 
         if filtered.is_empty() {
-            list = list.child(
-                div()
-                    .debug_selector(|| "resume-session-empty".to_string())
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .h(px(160.0))
-                    .text_size(px(13.0))
-                    .text_color(theme.fg_muted)
-                    .child(tr!(cx, "resume.empty")),
-            );
+            list = list.child(picker_empty_state(
+                tr!(cx, "resume.empty"),
+                px(160.0),
+                Some("resume-session-empty"),
+                theme,
+            ));
         } else {
             for (index, entry) in filtered.iter().enumerate() {
                 let is_selected = index == selected_index;
@@ -367,17 +310,7 @@ impl Render for ResumeSessionDialog {
                 let status_label = chat_lifecycle_badge_label(entry.lifecycle, entry.is_active, cx);
                 let status_tone = chat_lifecycle_badge_tone(entry.lifecycle, entry.is_active);
                 let relative = format_relative_time(entry.updated_at_ms, current_ms);
-
-                let leading = if let Some(logo) = entry.provider_logo {
-                    ProviderIcon::new(Some(logo))
-                        .size(px(15.0))
-                        .into_any_element()
-                } else {
-                    Icon::new(IconName::Bot)
-                        .size(px(15.0))
-                        .color(theme.fg_muted)
-                        .into_any_element()
-                };
+                let leading = provider_leading_icon(entry.provider_logo, theme.fg_muted, None);
 
                 let row_bg = if is_selected {
                     theme.bg_control
@@ -432,9 +365,7 @@ impl Render for ResumeSessionDialog {
                                             .child(
                                                 div()
                                                     .min_w_0()
-                                                    .overflow_hidden()
-                                                    .whitespace_nowrap()
-                                                    .text_ellipsis()
+                                                    .truncate()
                                                     .text_size(px(13.0))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(theme.fg_primary)
@@ -445,9 +376,7 @@ impl Render for ResumeSessionDialog {
                                     .child(
                                         div()
                                             .min_w_0()
-                                            .overflow_hidden()
-                                            .whitespace_nowrap()
-                                            .text_ellipsis()
+                                            .truncate()
                                             .text_size(px(11.5))
                                             .text_color(theme.fg_muted)
                                             .child(entry.provider_name.clone()),
@@ -503,15 +432,14 @@ impl Render for ResumeSessionDialog {
 
         let is_open = self.overlays.read(cx).is_resume_session_open();
 
-        ModalDialog::new("resume-session-modal")
-            .width(px(540.0))
-            .open(is_open)
-            .title(title)
-            .body(body)
-            .on_close(move |_window, cx| {
-                overlays_close.update(cx, |overlays, cx| {
-                    overlays.dismiss_dialogs(cx);
-                });
-            })
+        picker_modal_dialog(
+            "resume-session-modal",
+            px(540.0),
+            is_open,
+            title,
+            None,
+            body,
+            overlays_close,
+        )
     }
 }

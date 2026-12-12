@@ -4,16 +4,18 @@
 use std::path::PathBuf;
 
 use gpui::{
-    AnyElement, App, AsyncApp, ClickEvent, Context, Entity, FileDialogFilter, InteractiveElement,
-    IntoElement, ParentElement, PathPromptOptions, SharedString, Styled, WeakEntity, Window, div,
-    px,
+    AnyElement, App, AppContext, AsyncApp, ClickEvent, Context, Entity, FileDialogFilter,
+    Focusable, Hsla, InteractiveElement, IntoElement, ParentElement, PathPromptOptions, Pixels,
+    SharedString, Styled, Subscription, WeakEntity, Window, div, px,
 };
+use nmd_chat_ui::{ProviderIcon, ProviderLogo};
+use nmd_i18n::{UiLocale, translate_in_app};
 use nmd_protocol::id::ProviderId;
-use nmd_protocol::provider::ProviderStatusState;
+use nmd_protocol::provider::{ProviderKind, ProviderStatusState};
 use nmd_protocol::terminal::TerminalPreferencesPatch;
 use nmd_ui::{
-    Button, Disableable, SegmentOption, SegmentedControl, SettingRow, Theme, ToastTone,
-    ToggleSwitch, UiSize,
+    Button, Disableable, Icon, IconName, ModalDialog, SegmentOption, SegmentedControl, SettingRow,
+    TextInputView, Theme, ToastTone, ToggleSwitch, UiSize,
 };
 
 use super::ShellOverlayState;
@@ -31,6 +33,24 @@ pub(super) trait OverlayToastExt {
 
     fn toast_ok(&self, title: impl Into<SharedString>, detail: Option<SharedString>, cx: &mut App) {
         self.toast(ToastTone::Success, title, detail, cx);
+    }
+
+    fn toast_info(
+        &self,
+        title: impl Into<SharedString>,
+        detail: Option<SharedString>,
+        cx: &mut App,
+    ) {
+        self.toast(ToastTone::Info, title, detail, cx);
+    }
+
+    fn toast_warn(
+        &self,
+        title: impl Into<SharedString>,
+        detail: Option<SharedString>,
+        cx: &mut App,
+    ) {
+        self.toast(ToastTone::Warning, title, detail, cx);
     }
 
     fn toast_err(
@@ -275,4 +295,142 @@ pub(super) fn inline_drawer_footer(
             ),
     )
     .into_any_element()
+}
+
+/// Wraps a list selection index by `delta` within `0..count` (or `0` when empty).
+pub(super) fn wrap_selection_index(current: usize, count: usize, delta: isize) -> usize {
+    if count == 0 {
+        return 0;
+    }
+
+    let clamped = current.min(count - 1) as isize;
+    (clamped + delta).rem_euclid(count as isize) as usize
+}
+
+/// Creates a search `TextInputView` paired with a `UiLocale` subscription that refreshes its
+/// translated placeholder whenever the active locale changes.
+pub(super) fn new_search_input_with_locale<V: 'static>(
+    placeholder_key: &'static str,
+    cx: &mut Context<V>,
+) -> (Entity<TextInputView>, Subscription) {
+    let search_input = cx.new(|cx| {
+        TextInputView::new(cx)
+            .search()
+            .placeholder(translate_in_app(cx, placeholder_key))
+    });
+
+    let input_for_locale = search_input.clone();
+    let locale_sub = cx.observe_global::<UiLocale>(move |_this, cx| {
+        let placeholder = translate_in_app(cx, placeholder_key);
+        input_for_locale.update(cx, |input, cx| input.set_placeholder(placeholder, cx));
+        cx.notify();
+    });
+
+    (search_input, locale_sub)
+}
+
+/// Clears a search input and moves window focus to it.
+pub(super) fn reset_and_focus_search_input(
+    input: &Entity<TextInputView>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    input.update(cx, |input, cx| {
+        input.clear(window, cx);
+        let handle = input.focus_handle(cx);
+        window.focus(&handle, cx);
+    });
+}
+
+/// Resolves display name, logo, and optional accent color for a chat record's provider.
+pub(super) fn resolve_chat_provider_meta(
+    store: &AppStore,
+    provider_id: Option<&ProviderId>,
+    provider_kind: ProviderKind,
+) -> (String, Option<ProviderLogo>, Option<String>) {
+    let provider = provider_id.and_then(|id| store.provider_by_id(id));
+
+    let name = provider
+        .map(|p| p.name.clone())
+        .unwrap_or_else(|| provider_kind.as_str().to_string());
+
+    let logo = provider
+        .and_then(|p| {
+            ProviderLogo::resolve(Some(p.kind()), Some(&p.icon))
+                .or_else(|| ProviderLogo::resolve(Some(p.kind()), Some(&p.name)))
+        })
+        .or_else(|| ProviderLogo::resolve(Some(provider_kind), None));
+
+    let accent = provider.and_then(|p| p.accent_color.clone());
+
+    (name, logo, accent)
+}
+
+/// Renders a 15px provider icon with `IconName::Bot` fallback when no provider logo is resolved.
+pub(super) fn provider_leading_icon(
+    logo: Option<ProviderLogo>,
+    color: Hsla,
+    accent: Option<&str>,
+) -> AnyElement {
+    if logo.is_some() || accent.is_some() {
+        ProviderIcon::new(logo)
+            .size(px(15.0))
+            .color(color)
+            .accent_css(accent)
+            .into_any_element()
+    } else {
+        Icon::new(IconName::Bot)
+            .size(px(15.0))
+            .color(color)
+            .into_any_element()
+    }
+}
+
+/// Renders a centered muted empty-state placeholder inside a picker modal.
+pub(super) fn picker_empty_state(
+    label: SharedString,
+    height: Pixels,
+    debug_id: Option<&'static str>,
+    theme: &Theme,
+) -> AnyElement {
+    let mut el = div()
+        .flex()
+        .items_center()
+        .justify_center()
+        .h(height)
+        .text_size(px(13.0))
+        .text_color(theme.fg_muted)
+        .child(label);
+
+    if let Some(selector) = debug_id {
+        el = el.debug_selector(move || selector.to_string());
+    }
+
+    el.into_any_element()
+}
+
+/// Builds a standard picker `ModalDialog` wired to dismiss dialogs via `ShellOverlayState`.
+pub(super) fn picker_modal_dialog(
+    id: &'static str,
+    width: Pixels,
+    open: bool,
+    title: SharedString,
+    subtitle: Option<SharedString>,
+    body: impl IntoElement,
+    overlays: Entity<ShellOverlayState>,
+) -> ModalDialog {
+    let mut dialog = ModalDialog::new(id)
+        .width(width)
+        .open(open)
+        .title(title)
+        .body(body)
+        .on_close(move |_window, cx| {
+            overlays.update(cx, |overlays, cx| overlays.dismiss_dialogs(cx));
+        });
+
+    if let Some(sub) = subtitle {
+        dialog = dialog.subtitle(sub);
+    }
+
+    dialog
 }

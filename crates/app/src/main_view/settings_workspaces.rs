@@ -3,8 +3,8 @@
 
 use gpui::{
     AnyElement, AppContext, Context, Entity, Focusable, FontWeight, InteractiveElement,
-    IntoElement, ParentElement, PathPromptOptions, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, point, px,
+    IntoElement, ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement,
+    Styled, Subscription, Window, div, point, px,
 };
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::id::{ProviderId, WorkspaceId};
@@ -12,12 +12,14 @@ use nmd_protocol::trust::WorkspaceTrustPolicy;
 use nmd_protocol::workspace::WorkspaceConfig;
 use nmd_ui::{
     ActiveTheme, Badge, Button, Divider, Icon, IconButton, IconName, MasterDetailLayout,
-    OVERLAY_PRIORITY_DIALOG, RailSectionLabel, SegmentOption, SegmentedControl, Select,
-    SelectAlign, SelectOption, SettingGroup, SettingRow, TextInputEvent, TextInputView, Theme,
-    ToastTone, ToggleSwitch, UiSize, UiTone, tooltip_text,
+    OVERLAY_PRIORITY_DIALOG, RailSectionLabel, Select, SelectAlign, SelectOption, SettingGroup,
+    SettingRow, TextInputEvent, TextInputView, Theme, UiSize, UiTone, tooltip_text,
 };
 
 use super::ShellOverlayState;
+use super::settings_helpers::{
+    OverlayToastExt, enum_segmented_control, pick_single_path, pref_toggle_row,
+};
 use crate::app_store::AppStore;
 
 const WORKSPACES_SELECT_PRIORITY: usize = OVERLAY_PRIORITY_DIALOG + 5;
@@ -265,14 +267,8 @@ impl WorkspacesSettingsPanel {
         let next_name = self.rename_input.read(cx).text().trim().to_string();
 
         if next_name.is_empty() {
-            self.overlays.update(cx, |overlays, cx| {
-                overlays.push_toast(
-                    ToastTone::Warning,
-                    tr!(cx, "settings.workspace_name_required"),
-                    None,
-                    cx,
-                );
-            });
+            let title = tr!(cx, "settings.workspace_name_required");
+            self.overlays.toast_warn(title, None, cx);
 
             return;
         }
@@ -305,14 +301,9 @@ impl WorkspacesSettingsPanel {
                 cx.notify();
             }
             Err(err) => {
-                self.overlays.update(cx, |overlays, cx| {
-                    overlays.push_toast(
-                        ToastTone::Error,
-                        tr!(cx, "settings.workspace_update_failed"),
-                        Some(SharedString::from(err.to_string())),
-                        cx,
-                    );
-                });
+                let title = tr!(cx, "settings.workspace_update_failed");
+                self.overlays
+                    .toast_err(title, Some(SharedString::from(err.to_string())), cx);
             }
         }
     }
@@ -340,65 +331,47 @@ impl WorkspacesSettingsPanel {
             .store
             .update(cx, |store, cx| store.update_workspace(workspace, cx))
         {
-            self.overlays.update(cx, |overlays, cx| {
-                overlays.push_toast(
-                    ToastTone::Error,
-                    tr!(cx, "settings.workspace_update_failed"),
-                    Some(SharedString::from(err.to_string())),
-                    cx,
-                );
-            });
+            let title = tr!(cx, "settings.workspace_update_failed");
+            self.overlays
+                .toast_err(title, Some(SharedString::from(err.to_string())), cx);
         }
     }
 
     fn pick_additional_dir(&mut self, workspace_id: WorkspaceId, cx: &mut Context<Self>) {
-        let prompt = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some(tr!(cx, "settings.workspace_pick_extra_dir")),
-            file_types: Vec::new(),
-        });
-
         let store = self.store.clone();
         let overlays = self.overlays.clone();
 
-        cx.spawn(async move |_this, cx| {
-            let Ok(Ok(Some(paths))) = prompt.await else {
-                return;
-            };
+        pick_single_path(
+            false,
+            true,
+            tr!(cx, "settings.workspace_pick_extra_dir"),
+            Vec::new(),
+            cx,
+            move |_this, path, cx| {
+                let dir_str = path.display().to_string();
 
-            let Some(path) = paths.into_iter().next() else {
-                return;
-            };
+                let _ = cx.update(|cx| {
+                    let Some(mut workspace) = store
+                        .read(cx)
+                        .workspaces()
+                        .iter()
+                        .find(|ws| ws.id == workspace_id)
+                        .cloned()
+                    else {
+                        return;
+                    };
 
-            let dir_str = path.display().to_string();
+                    workspace.additional_dirs.push(dir_str);
 
-            store.update(cx, |store, cx| {
-                let Some(mut workspace) = store
-                    .workspaces()
-                    .iter()
-                    .find(|ws| ws.id == workspace_id)
-                    .cloned()
-                else {
-                    return;
-                };
-
-                workspace.additional_dirs.push(dir_str);
-
-                if let Err(err) = store.update_workspace(workspace, cx) {
-                    overlays.update(cx, |overlays, cx| {
-                        overlays.push_toast(
-                            ToastTone::Error,
-                            tr!(cx, "settings.workspace_update_failed"),
-                            Some(SharedString::from(err.to_string())),
-                            cx,
-                        );
-                    });
-                }
-            });
-        })
-        .detach();
+                    if let Err(err) =
+                        store.update(cx, |store, cx| store.update_workspace(workspace, cx))
+                    {
+                        let title = tr!(cx, "settings.workspace_update_failed");
+                        overlays.toast_err(title, Some(SharedString::from(err.to_string())), cx);
+                    }
+                });
+            },
+        );
     }
 
     fn render_toolbar(&self, workspace_count: usize, cx: &Context<Self>) -> AnyElement {
@@ -442,15 +415,12 @@ impl WorkspacesSettingsPanel {
         let active_workspace_id = store.active_workspace_id().cloned();
         let hover_bg = theme.bg_control_hover;
 
-        let mut list = div().flex().flex_col().gap(px(4.0)).p(px(10.0)).child(
-            div()
-                .px(px(8.0))
-                .pb(px(4.0))
-                .text_size(px(10.5))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.fg_muted)
-                .child(tr!(cx, "settings.workspaces")),
-        );
+        let mut list = div()
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .p(px(10.0))
+            .child(RailSectionLabel::new(tr!(cx, "settings.workspaces")));
 
         if workspaces.is_empty() {
             list = list.child(
@@ -470,9 +440,7 @@ impl WorkspacesSettingsPanel {
                 let mut title_row = div().flex().items_center().gap(px(5.0)).min_w_0().child(
                     div()
                         .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
+                        .truncate()
                         .text_size(px(12.5))
                         .font_weight(if selected {
                             FontWeight::SEMIBOLD
@@ -538,9 +506,7 @@ impl WorkspacesSettingsPanel {
                             .child(
                                 div()
                                     .min_w_0()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
+                                    .truncate()
                                     .text_size(px(11.0))
                                     .text_color(theme.fg_muted)
                                     .child(ws.root_path.clone()),
@@ -590,9 +556,7 @@ impl WorkspacesSettingsPanel {
                         .child(
                             div()
                                 .min_w_0()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
+                                .truncate()
                                 .text_size(px(12.5))
                                 .font_weight(if global_selected {
                                     FontWeight::SEMIBOLD
@@ -672,9 +636,7 @@ impl WorkspacesSettingsPanel {
                     div()
                         .debug_selector(|| "workspace-detail-title".to_string())
                         .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
+                        .truncate()
                         .text_size(px(16.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.fg_primary)
@@ -725,14 +687,8 @@ impl WorkspacesSettingsPanel {
                         });
 
                         if let Ok(true) = result {
-                            overlays_activate.update(cx, |overlays, cx| {
-                                overlays.push_toast(
-                                    ToastTone::Success,
-                                    tr!(cx, "workspace.activated"),
-                                    None,
-                                    cx,
-                                );
-                            });
+                            let title = tr!(cx, "workspace.activated");
+                            overlays_activate.toast_ok(title, None, cx);
                         }
                     }),
             );
@@ -910,11 +866,7 @@ impl WorkspacesSettingsPanel {
             );
 
         // 3. Trust & Security group.
-        let trust_index = match ws.trust_policy {
-            Some(WorkspaceTrustPolicy::AgentAsks) => 1,
-            _ => 0,
-        };
-
+        let trust_policy = ws.trust_policy.unwrap_or(WorkspaceTrustPolicy::PreTrust);
         let ws_for_trust = ws_id.clone();
 
         let trust_ctrl: AnyElement = if let Some(record) = trust_record {
@@ -944,24 +896,16 @@ impl WorkspacesSettingsPanel {
 
                             match res {
                                 Ok(_) => {
-                                    this.overlays.update(cx, |overlays, cx| {
-                                        overlays.push_toast(
-                                            ToastTone::Info,
-                                            tr!(cx, "settings.trust_revoked"),
-                                            None,
-                                            cx,
-                                        );
-                                    });
+                                    let title = tr!(cx, "settings.trust_revoked");
+                                    this.overlays.toast_info(title, None, cx);
                                 }
                                 Err(err) => {
-                                    this.overlays.update(cx, |overlays, cx| {
-                                        overlays.push_toast(
-                                            ToastTone::Error,
-                                            tr!(cx, "settings.workspace_update_failed"),
-                                            Some(SharedString::from(err.to_string())),
-                                            cx,
-                                        );
-                                    });
+                                    let title = tr!(cx, "settings.workspace_update_failed");
+                                    this.overlays.toast_err(
+                                        title,
+                                        Some(SharedString::from(err.to_string())),
+                                        cx,
+                                    );
                                 }
                             }
                         })),
@@ -973,34 +917,34 @@ impl WorkspacesSettingsPanel {
                 .into_any_element()
         };
 
+        let entity_for_trust = cx.entity().downgrade();
         let security_group = SettingGroup::new()
             .title(tr!(cx, "settings.workspace_section_security"))
             .row(
                 SettingRow::new(tr!(cx, "settings.workspace_trust_policy"))
                     .description(tr!(cx, "settings.workspace_trust_policy_desc"))
-                    .control(
-                        SegmentedControl::new(
-                            "settings-ws-trust-policy",
-                            vec![
-                                SegmentOption::text(tr!(cx, "settings.trust_policy_pre_trust")),
-                                SegmentOption::text(tr!(cx, "settings.trust_policy_agent_asks")),
-                            ],
-                            trust_index,
-                        )
-                        .on_select(cx.listener(
-                            move |this, &sel_idx: &usize, _window, cx| {
-                                let policy = if sel_idx == 1 {
-                                    Some(WorkspaceTrustPolicy::AgentAsks)
-                                } else {
-                                    Some(WorkspaceTrustPolicy::PreTrust)
-                                };
-
-                                this.mutate_workspace(&ws_for_trust, cx, |target| {
-                                    target.trust_policy = policy;
+                    .control(enum_segmented_control(
+                        "settings-ws-trust-policy",
+                        &[
+                            (
+                                WorkspaceTrustPolicy::PreTrust,
+                                tr!(cx, "settings.trust_policy_pre_trust"),
+                            ),
+                            (
+                                WorkspaceTrustPolicy::AgentAsks,
+                                tr!(cx, "settings.trust_policy_agent_asks"),
+                            ),
+                        ],
+                        trust_policy,
+                        move |policy, _window, cx| {
+                            let ws_id = ws_for_trust.clone();
+                            let _ = entity_for_trust.update(cx, |this, cx| {
+                                this.mutate_workspace(&ws_id, cx, |target| {
+                                    target.trust_policy = Some(policy);
                                 });
-                            },
-                        )),
-                    ),
+                            });
+                        },
+                    )),
             )
             .row(
                 SettingRow::new(tr!(cx, "settings.workspace_script_trust"))
@@ -1024,7 +968,6 @@ impl WorkspacesSettingsPanel {
         let store = self.store.read(cx);
         let auto_pre_trust = store.preferences().auto_pre_trust_workspaces;
         let has_workspaces = !store.workspaces().is_empty();
-        let store_trust = self.store.clone();
         let overlays_add = self.overlays.clone();
 
         let header = div()
@@ -1054,19 +997,15 @@ impl WorkspacesSettingsPanel {
                     ),
             );
 
-        let global_trust = SettingGroup::new().row(
-            SettingRow::new(tr!(cx, "settings.auto_pre_trust"))
-                .description(tr!(cx, "settings.auto_pre_trust_desc"))
-                .control(
-                    ToggleSwitch::new("settings-ws-auto-pre-trust", auto_pre_trust).on_toggle(
-                        move |&checked, _window, cx| {
-                            store_trust.update(cx, |store, cx| {
-                                store.set_auto_pre_trust_workspaces(checked, cx);
-                            });
-                        },
-                    ),
-                ),
-        );
+        let global_trust = SettingGroup::new().row(pref_toggle_row(
+            "settings-ws-auto-pre-trust",
+            tr!(cx, "settings.auto_pre_trust"),
+            Some(tr!(cx, "settings.auto_pre_trust_desc")),
+            auto_pre_trust,
+            None,
+            &self.store,
+            AppStore::set_auto_pre_trust_workspaces,
+        ));
 
         let mut col = div()
             .flex()

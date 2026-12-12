@@ -1,19 +1,22 @@
 //! Modal quick-search dialog filtering workspaces and conversations with keyboard navigation.
 
 use gpui::{
-    AppContext, Context, Entity, Focusable, FontWeight, InteractiveElement, IntoElement,
-    KeyDownEvent, ParentElement, Render, ScrollHandle, StatefulInteractiveElement, Styled,
-    Subscription, Window, div, px,
+    Context, Entity, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
+    Render, ScrollHandle, StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
-use nmd_chat_ui::{ProviderIcon, ProviderLogo};
-use nmd_i18n::{UiLocale, tr};
+use nmd_chat_ui::ProviderLogo;
+use nmd_i18n::tr;
 use nmd_protocol::id::{ChatId, WorkspaceId};
 use nmd_ui::{
-    ActiveTheme, Icon, IconName, ModalDialog, PickerList, PickerSectionLabel, TextInputEvent,
-    TextInputView, Theme,
+    ActiveTheme, Icon, IconName, PickerList, PickerSectionLabel, TextInputEvent, TextInputView,
+    Theme,
 };
 
 use super::ShellOverlayState;
+use super::settings_helpers::{
+    new_search_input_with_locale, picker_empty_state, picker_modal_dialog, provider_leading_icon,
+    reset_and_focus_search_input, wrap_selection_index,
+};
 use crate::app_store::{AppStore, display_chat_title, format_relative_time};
 use crate::runtime_bridge::now_ms;
 
@@ -49,11 +52,7 @@ impl QuickSearchDialog {
         overlays: Entity<ShellOverlayState>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let search_input = cx.new(|cx| {
-            TextInputView::new(cx)
-                .search()
-                .placeholder(tr!(cx, "search.placeholder"))
-        });
+        let (search_input, locale_sub) = new_search_input_with_locale("search.placeholder", cx);
 
         let input_sub =
             cx.subscribe(
@@ -90,18 +89,6 @@ impl QuickSearchDialog {
 
         let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
 
-        let input_for_locale = search_input.clone();
-
-        let locale_sub = cx.observe_global::<UiLocale>(move |_this, cx| {
-            let placeholder = tr!(cx, "search.placeholder");
-
-            input_for_locale.update(cx, |input, cx| {
-                input.set_placeholder(placeholder, cx);
-            });
-
-            cx.notify();
-        });
-
         Self {
             store,
             overlays,
@@ -116,17 +103,8 @@ impl QuickSearchDialog {
 
     pub fn reset_and_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.query.clear();
-
         self.selected_index = 0;
-
-        self.search_input.update(cx, |input, cx| {
-            input.clear(window, cx);
-
-            let handle = input.focus_handle(cx);
-
-            window.focus(&handle, cx);
-        });
-
+        reset_and_focus_search_input(&self.search_input, window, cx);
         cx.notify();
     }
 
@@ -185,18 +163,7 @@ impl QuickSearchDialog {
 
     fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
         let count = self.collect_results(cx).len();
-
-        if count == 0 {
-            self.selected_index = 0;
-
-            return;
-        }
-
-        let current = self.selected_index.min(count - 1) as isize;
-        let next = (current + delta).rem_euclid(count as isize) as usize;
-
-        self.selected_index = next;
-
+        self.selected_index = wrap_selection_index(self.selected_index, count, delta);
         cx.notify();
     }
 
@@ -275,16 +242,12 @@ impl Render for QuickSearchDialog {
         let mut list = div().flex().flex_col().gap(px(2.0)).pb(px(4.0));
 
         if results.is_empty() {
-            list = list.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .h(px(160.0))
-                    .text_size(px(13.0))
-                    .text_color(theme.fg_muted)
-                    .child(tr!(cx, "search.no_results")),
-            );
+            list = list.child(picker_empty_state(
+                tr!(cx, "search.no_results"),
+                px(160.0),
+                None,
+                theme,
+            ));
         } else {
             for (index, item) in results.iter().enumerate() {
                 if index == 0 && chat_count > 0 {
@@ -304,16 +267,7 @@ impl Render for QuickSearchDialog {
                         .color(theme.fg_muted)
                         .into_any_element(),
                     SearchTarget::Chat(_) => {
-                        if let Some(logo) = item.provider_logo {
-                            ProviderIcon::new(Some(logo))
-                                .size(px(15.0))
-                                .into_any_element()
-                        } else {
-                            Icon::new(IconName::Bot)
-                                .size(px(15.0))
-                                .color(theme.fg_muted)
-                                .into_any_element()
-                        }
+                        provider_leading_icon(item.provider_logo, theme.fg_muted, None)
                     }
                 };
 
@@ -356,9 +310,7 @@ impl Render for QuickSearchDialog {
                                     .child(
                                         div()
                                             .min_w_0()
-                                            .overflow_hidden()
-                                            .whitespace_nowrap()
-                                            .text_ellipsis()
+                                            .truncate()
                                             .text_size(px(13.0))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(theme.fg_primary)
@@ -367,9 +319,7 @@ impl Render for QuickSearchDialog {
                                     .child(
                                         div()
                                             .min_w_0()
-                                            .overflow_hidden()
-                                            .whitespace_nowrap()
-                                            .text_ellipsis()
+                                            .truncate()
                                             .text_size(px(11.5))
                                             .text_color(theme.fg_muted)
                                             .child(item.subtitle.clone()),
@@ -427,15 +377,14 @@ impl Render for QuickSearchDialog {
 
         let is_open = self.overlays.read(cx).is_quick_search_open();
 
-        ModalDialog::new("quick-search-modal")
-            .width(px(540.0))
-            .open(is_open)
-            .title(tr!(cx, "nav.quick_search"))
-            .body(body)
-            .on_close(move |_window, cx| {
-                overlays_close.update(cx, |overlays, cx| {
-                    overlays.dismiss_dialogs(cx);
-                });
-            })
+        picker_modal_dialog(
+            "quick-search-modal",
+            px(540.0),
+            is_open,
+            tr!(cx, "nav.quick_search"),
+            None,
+            body,
+            overlays_close,
+        )
     }
 }

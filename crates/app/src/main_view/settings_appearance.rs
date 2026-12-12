@@ -6,8 +6,8 @@ use std::fs;
 use gpui::{
     AnyElement, App, AppContext, ClipboardItem, Context, DragMoveEvent, Entity, FileDialogFilter,
     FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent,
-    ParentElement, PathPromptOptions, Pixels, Point, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, px,
+    ParentElement, Pixels, Point, Render, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Window, div, px,
 };
 use nmd_chat_ui::CURATED_CODE_THEMES;
 use nmd_i18n::{ActiveLocale, UiLocale, tr, translate_in_app};
@@ -24,13 +24,13 @@ use nmd_protocol::theme::{
 };
 use nmd_ui::{
     ActiveTheme, Button, FontSelect, FontSelectEvent, FontSelectPreset, Icon, IconButton, IconName,
-    OVERLAY_PRIORITY_DIALOG, SegmentOption, SegmentedControl, Select, SelectAlign, SelectOption,
-    SettingGroup, SettingRow, TextAreaView, TextInputEvent, TextInputView, Theme, ThemeContrast,
-    ToastTone, UiSize, ValueStepper, ensure_system_fonts_loaded, parse_css_color,
-    ui_font_display_name,
+    OVERLAY_PRIORITY_DIALOG, Select, SelectAlign, SelectOption, SettingGroup, SettingRow,
+    TextAreaView, TextInputEvent, TextInputView, Theme, ThemeContrast, UiSize, ValueStepper,
+    ensure_system_fonts_loaded, parse_css_color, ui_font_display_name,
 };
 
 use super::ShellOverlayState;
+use super::settings_helpers::{OverlayToastExt, enum_segmented_control, pick_single_path};
 use super::settings_terminal_appearance::TerminalAppearanceSection;
 use crate::app_store::AppStore;
 
@@ -133,6 +133,120 @@ impl Render for DraggedStatusBarChipPreview {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FontSlot {
+    Ui = 0,
+    Mono = 1,
+    Chat = 2,
+}
+
+impl FontSlot {
+    const ALL: [Self; 3] = [Self::Ui, Self::Mono, Self::Chat];
+
+    const fn index(self) -> usize {
+        self as usize
+    }
+
+    const fn select_id(self) -> &'static str {
+        match self {
+            Self::Ui => "settings-ui-font-family-select",
+            Self::Mono => "settings-mono-font-family-select",
+            Self::Chat => "settings-font-family-select",
+        }
+    }
+
+    fn read_pref(self, store: &AppStore) -> Option<String> {
+        let prefs = store.preferences();
+        match self {
+            Self::Ui => prefs.ui_font_family.clone(),
+            Self::Mono => prefs.mono_font_family.clone(),
+            Self::Chat => prefs.chat_font_family.clone(),
+        }
+    }
+
+    fn write_pref(self, store: &mut AppStore, family: Option<&str>, cx: &mut Context<AppStore>) {
+        match self {
+            Self::Ui => store.set_ui_font_family(family, cx),
+            Self::Mono => store.set_mono_font_family(family, cx),
+            Self::Chat => store.set_chat_font_family(family, cx),
+        }
+    }
+}
+
+struct FontSlotState {
+    select: Entity<FontSelect>,
+    preview_override: Option<Option<SharedString>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FontSizeSlot {
+    Chat = 0,
+    Transcript = 1,
+}
+
+impl FontSizeSlot {
+    const ALL: [Self; 2] = [Self::Chat, Self::Transcript];
+
+    const fn index(self) -> usize {
+        self as usize
+    }
+
+    const fn bounds(self) -> (f32, f32, f32, f32) {
+        match self {
+            Self::Chat => (
+                CHAT_FONT_SIZE_MIN,
+                CHAT_FONT_SIZE_MAX,
+                CHAT_FONT_SIZE_STEP,
+                CHAT_FONT_SIZE_DEFAULT,
+            ),
+            Self::Transcript => (
+                TRANSCRIPT_FONT_SIZE_MIN,
+                TRANSCRIPT_FONT_SIZE_MAX,
+                TRANSCRIPT_FONT_SIZE_STEP,
+                TRANSCRIPT_FONT_SIZE_DEFAULT,
+            ),
+        }
+    }
+
+    const fn ids(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Chat => ("settings-font-size", "settings-font-size-input"),
+            Self::Transcript => (
+                "settings-transcript-font-size",
+                "settings-transcript-font-size-input",
+            ),
+        }
+    }
+
+    fn clamp(self, value: f64) -> f32 {
+        match self {
+            Self::Chat => clamp_chat_font_size(value),
+            Self::Transcript => clamp_transcript_font_size(value),
+        }
+    }
+
+    fn read_pref(self, store: &AppStore) -> f32 {
+        let prefs = store.preferences();
+        match self {
+            Self::Chat => prefs.font_size,
+            Self::Transcript => prefs.transcript_font_size,
+        }
+    }
+
+    fn write_pref(self, store: &mut AppStore, size: f32, cx: &mut Context<AppStore>) {
+        match self {
+            Self::Chat => store.set_chat_font_size(size, cx),
+            Self::Transcript => store.set_transcript_font_size(size, cx),
+        }
+    }
+}
+
+struct FontSizeSlotState {
+    input: Entity<TextInputView>,
+    blur_sub: Option<Subscription>,
+    last_synced: f32,
+}
+
 pub(crate) struct AppearanceSettingsPanel {
     store: Entity<AppStore>,
     overlays: Entity<ShellOverlayState>,
@@ -140,23 +254,13 @@ pub(crate) struct AppearanceSettingsPanel {
     open_select: Option<OpenAppearanceSelect>,
     custom_accent_open: bool,
     accent_hex_input: Entity<TextInputView>,
-    font_size_input: Entity<TextInputView>,
-    font_size_blur_sub: Option<Subscription>,
-    transcript_font_size_input: Entity<TextInputView>,
-    transcript_font_size_blur_sub: Option<Subscription>,
+    font_sizes: [FontSizeSlotState; 2],
     pending_restore_focus: bool,
-    ui_font_select: Entity<FontSelect>,
-    mono_font_select: Entity<FontSelect>,
-    font_select: Entity<FontSelect>,
-    ui_font_preview_override: Option<Option<SharedString>>,
-    mono_font_preview_override: Option<Option<SharedString>>,
-    font_preview_override: Option<Option<SharedString>>,
+    fonts: [FontSlotState; 3],
     theme_json_open: bool,
     theme_json_input: Entity<TextAreaView>,
     theme_json_error: Option<SharedString>,
     last_synced_accent: Option<String>,
-    last_synced_font_size: f32,
-    last_synced_transcript_font_size: f32,
     status_bar_active_drag: Option<DraggedStatusBarItem>,
     status_bar_drop_target: Option<StatusBarDropTarget>,
     status_bar_chip_hit_pos: Option<Point<Pixels>>,
@@ -170,26 +274,12 @@ impl AppearanceSettingsPanel {
         overlays: Entity<ShellOverlayState>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (
-            initial_accent,
-            initial_ui_font,
-            initial_mono_font,
-            initial_font,
-            initial_font_size,
-            initial_transcript_font_size,
-            default_ui_label,
-            default_mono_label,
-        ) = {
+        let (initial_accent, initial_fonts, initial_sizes, default_ui_label, default_mono_label) = {
             let store_ref = store.read(cx);
-            let prefs = store_ref.preferences();
-
             (
-                prefs.accent_color.clone(),
-                prefs.ui_font_family.clone(),
-                prefs.mono_font_family.clone(),
-                prefs.chat_font_family.clone(),
-                prefs.font_size,
-                prefs.transcript_font_size,
+                store_ref.preferences().accent_color.clone(),
+                FontSlot::ALL.map(|slot| slot.read_pref(store_ref)),
+                FontSizeSlot::ALL.map(|slot| slot.read_pref(store_ref)),
                 ui_font_display_name(store_ref.default_ui_font_family().as_ref()),
                 store_ref.default_mono_font_family().clone(),
             )
@@ -202,62 +292,48 @@ impl AppearanceSettingsPanel {
                 .value(initial_accent.as_deref().unwrap_or(""))
         });
 
-        let font_size_input = cx.new(|cx| {
-            TextInputView::new(cx)
-                .rounded_rect()
-                .height(UiSize::Sm.height())
-                .suffix("px")
-                .placeholder(format_chat_font_size(CHAT_FONT_SIZE_DEFAULT))
-                .value(format_chat_font_size(initial_font_size))
+        let font_sizes: [FontSizeSlotState; 2] = FontSizeSlot::ALL.map(|slot| {
+            let initial = initial_sizes[slot.index()];
+            let (_, _, _, default) = slot.bounds();
+            let input = cx.new(|cx| {
+                TextInputView::new(cx)
+                    .rounded_rect()
+                    .height(UiSize::Sm.height())
+                    .suffix("px")
+                    .placeholder(format_font_size(slot, default))
+                    .value(format_font_size(slot, initial))
+            });
+            FontSizeSlotState {
+                input,
+                blur_sub: None,
+                last_synced: initial,
+            }
         });
 
-        let transcript_font_size_input = cx.new(|cx| {
-            TextInputView::new(cx)
-                .rounded_rect()
-                .height(UiSize::Sm.height())
-                .suffix("px")
-                .placeholder(format_chat_font_size(TRANSCRIPT_FONT_SIZE_DEFAULT))
-                .value(format_chat_font_size(initial_transcript_font_size))
-        });
-
-        let ui_font_select = cx.new(|cx| {
-            FontSelect::new(
-                "settings-ui-font-family-select",
-                initial_ui_font.map(SharedString::from),
-                cx,
-            )
-            .preset(FontSelectPreset::Ui)
-            .default_font_name(default_ui_label)
-            .align(SelectAlign::Right)
-            .min_width(px(176.0))
-            .menu_width(px(284.0))
-            .priority(APPEARANCE_SELECT_PRIORITY)
-        });
-
-        let mono_font_select = cx.new(|cx| {
-            FontSelect::new(
-                "settings-mono-font-family-select",
-                initial_mono_font.map(SharedString::from),
-                cx,
-            )
-            .preset(FontSelectPreset::Monospace)
-            .default_font_name(default_mono_label)
-            .align(SelectAlign::Right)
-            .min_width(px(176.0))
-            .menu_width(px(284.0))
-            .priority(APPEARANCE_SELECT_PRIORITY)
-        });
-
-        let font_select = cx.new(|cx| {
-            FontSelect::new(
-                "settings-font-family-select",
-                initial_font.map(SharedString::from),
-                cx,
-            )
-            .align(SelectAlign::Right)
-            .min_width(px(176.0))
-            .menu_width(px(284.0))
-            .priority(APPEARANCE_SELECT_PRIORITY)
+        let fonts: [FontSlotState; 3] = FontSlot::ALL.map(|slot| {
+            let initial = initial_fonts[slot.index()].clone().map(SharedString::from);
+            let ui_label = default_ui_label.clone();
+            let mono_label = default_mono_label.clone();
+            let select = cx.new(|cx| {
+                let base = FontSelect::new(slot.select_id(), initial, cx)
+                    .align(SelectAlign::Right)
+                    .min_width(px(176.0))
+                    .menu_width(px(284.0))
+                    .priority(APPEARANCE_SELECT_PRIORITY);
+                match slot {
+                    FontSlot::Ui => base
+                        .preset(FontSelectPreset::Ui)
+                        .default_font_name(ui_label),
+                    FontSlot::Mono => base
+                        .preset(FontSelectPreset::Monospace)
+                        .default_font_name(mono_label),
+                    FontSlot::Chat => base,
+                }
+            });
+            FontSlotState {
+                select,
+                preview_override: None,
+            }
         });
 
         let theme_json_input = cx.new(|cx| {
@@ -268,69 +344,41 @@ impl AppearanceSettingsPanel {
         });
 
         let store_sub = cx.observe(&store, |this, store, cx| {
-            let (accent, ui_font, mono_font, font, font_size, transcript_font_size) = {
-                let prefs = store.read(cx).preferences();
-
+            let (accent, target_fonts, target_sizes) = {
+                let store_ref = store.read(cx);
                 (
-                    prefs.accent_color.clone(),
-                    prefs.ui_font_family.clone(),
-                    prefs.mono_font_family.clone(),
-                    prefs.chat_font_family.clone(),
-                    prefs.font_size,
-                    prefs.transcript_font_size,
+                    store_ref.preferences().accent_color.clone(),
+                    FontSlot::ALL.map(|slot| slot.read_pref(store_ref).map(SharedString::from)),
+                    FontSizeSlot::ALL.map(|slot| slot.read_pref(store_ref)),
                 )
             };
 
             if this.last_synced_accent != accent {
                 this.last_synced_accent = accent.clone();
-
                 this.accent_hex_input.update(cx, |input, cx| {
                     input.set_value(accent.as_deref().unwrap_or(""), cx);
                 });
             }
 
-            if (this.last_synced_font_size - font_size).abs() >= f32::EPSILON {
-                this.last_synced_font_size = font_size;
-
-                let expected = format_chat_font_size(font_size);
-
-                if this.font_size_input.read(cx).text().trim() != expected {
-                    this.font_size_input.update(cx, |input, cx| {
-                        input.set_value(&expected, cx);
-                    });
+            for slot in FontSizeSlot::ALL {
+                let size = target_sizes[slot.index()];
+                let state = &mut this.font_sizes[slot.index()];
+                if (state.last_synced - size).abs() >= f32::EPSILON {
+                    state.last_synced = size;
+                    let expected = format_font_size(slot, size);
+                    if state.input.read(cx).text().trim() != expected {
+                        state
+                            .input
+                            .update(cx, |input, cx| input.set_value(&expected, cx));
+                    }
                 }
             }
 
-            if (this.last_synced_transcript_font_size - transcript_font_size).abs() >= f32::EPSILON
-            {
-                this.last_synced_transcript_font_size = transcript_font_size;
-
-                let expected = format_chat_font_size(transcript_font_size);
-
-                if this.transcript_font_size_input.read(cx).text().trim() != expected {
-                    this.transcript_font_size_input.update(cx, |input, cx| {
-                        input.set_value(&expected, cx);
-                    });
-                }
+            for (slot, target) in FontSlot::ALL.into_iter().zip(target_fonts) {
+                this.fonts[slot.index()]
+                    .select
+                    .update(cx, |picker, cx| picker.set_selected(target, cx));
             }
-
-            let target_ui_font = ui_font.map(SharedString::from);
-
-            this.ui_font_select.update(cx, |picker, cx| {
-                picker.set_selected(target_ui_font, cx);
-            });
-
-            let target_mono_font = mono_font.map(SharedString::from);
-
-            this.mono_font_select.update(cx, |picker, cx| {
-                picker.set_selected(target_mono_font, cx);
-            });
-
-            let target_font = font.map(SharedString::from);
-
-            this.font_select.update(cx, |picker, cx| {
-                picker.set_selected(target_font, cx);
-            });
 
             cx.notify();
         });
@@ -339,160 +387,70 @@ impl AppearanceSettingsPanel {
             TextInputEvent::Submit(_) => this.apply_custom_accent(cx),
             TextInputEvent::Escape => {
                 this.custom_accent_open = false;
-
                 cx.notify();
             }
-            TextInputEvent::Changed(_) => {
-                cx.notify();
-            }
+            TextInputEvent::Changed(_) => cx.notify(),
         });
 
-        let font_size_sub = cx.subscribe(&font_size_input, |this, _input, event, cx| match event {
-            TextInputEvent::Changed(value) => {
-                if let Some(size) = parse_live_font_size_input(value) {
-                    this.last_synced_font_size = size;
+        let mut subscriptions = vec![store_sub, accent_sub];
 
-                    this.store.update(cx, |store, cx| {
-                        store.set_chat_font_size(size, cx);
-                    });
-                }
-            }
-            TextInputEvent::Submit(_) => {
-                this.commit_font_size_input(cx);
-            }
-            TextInputEvent::Escape => {
-                this.revert_font_size_input(cx);
+        for slot in FontSizeSlot::ALL {
+            subscriptions.push(cx.subscribe(
+                &font_sizes[slot.index()].input,
+                move |this, _input, event, cx| match event {
+                    TextInputEvent::Changed(value) => {
+                        if let Some(size) = parse_live_font_size_input(slot, value) {
+                            this.font_sizes[slot.index()].last_synced = size;
+                            this.store
+                                .update(cx, |store, cx| slot.write_pref(store, size, cx));
+                        }
+                    }
+                    TextInputEvent::Submit(_) => this.commit_font_size_input(slot, cx),
+                    TextInputEvent::Escape => {
+                        this.revert_font_size_input(slot, cx);
+                        this.pending_restore_focus = true;
+                        cx.notify();
+                    }
+                },
+            ));
+        }
 
-                this.pending_restore_focus = true;
-
-                cx.notify();
-            }
-        });
-
-        let transcript_font_size_sub = cx.subscribe(
-            &transcript_font_size_input,
-            |this, _input, event, cx| match event {
-                TextInputEvent::Changed(value) => {
-                    if let Some(size) = parse_live_font_size_input(value) {
-                        this.last_synced_transcript_font_size = size;
-
+        for slot in FontSlot::ALL {
+            subscriptions.push(cx.subscribe(
+                &fonts[slot.index()].select,
+                move |this, _picker, event: &FontSelectEvent, cx| match event {
+                    FontSelectEvent::Select(family) => {
+                        this.fonts[slot.index()].preview_override = None;
                         this.store.update(cx, |store, cx| {
-                            store.set_transcript_font_size(size, cx);
+                            slot.write_pref(store, family.as_deref(), cx)
                         });
                     }
-                }
-                TextInputEvent::Submit(_) => {
-                    this.commit_transcript_font_size_input(cx);
-                }
-                TextInputEvent::Escape => {
-                    this.revert_transcript_font_size_input(cx);
-
-                    this.pending_restore_focus = true;
-
-                    cx.notify();
-                }
-            },
-        );
-
-        let ui_font_sub = cx.subscribe(
-            &ui_font_select,
-            |this, _picker, event: &FontSelectEvent, cx| match event {
-                FontSelectEvent::Select(family) => {
-                    this.ui_font_preview_override = None;
-
-                    this.store.update(cx, |store, cx| {
-                        store.set_ui_font_family(family.as_deref(), cx);
-                    });
-                }
-                FontSelectEvent::PreviewChanged(preview) => {
-                    if this.ui_font_preview_override != *preview {
-                        this.ui_font_preview_override = preview.clone();
-
-                        cx.notify();
+                    FontSelectEvent::PreviewChanged(preview) => {
+                        let slot_state = &mut this.fonts[slot.index()];
+                        if slot_state.preview_override != *preview {
+                            slot_state.preview_override = preview.clone();
+                            cx.notify();
+                        }
                     }
-                }
-                FontSelectEvent::OpenChanged(open) => {
-                    if *open {
-                        this.open_select = None;
-
-                        this.mono_font_select
-                            .update(cx, |picker, cx| picker.close(cx));
-
-                        this.font_select.update(cx, |picker, cx| picker.close(cx));
-
-                        cx.notify();
+                    FontSelectEvent::OpenChanged(open) => {
+                        if *open {
+                            this.open_select = None;
+                            for other in FontSlot::ALL {
+                                if other != slot {
+                                    this.fonts[other.index()]
+                                        .select
+                                        .update(cx, |picker, cx| picker.close(cx));
+                                }
+                            }
+                            cx.notify();
+                        }
                     }
-                }
-            },
-        );
+                },
+            ));
+        }
 
-        let mono_font_sub = cx.subscribe(
-            &mono_font_select,
-            |this, _picker, event: &FontSelectEvent, cx| match event {
-                FontSelectEvent::Select(family) => {
-                    this.mono_font_preview_override = None;
-
-                    this.store.update(cx, |store, cx| {
-                        store.set_mono_font_family(family.as_deref(), cx);
-                    });
-                }
-                FontSelectEvent::PreviewChanged(preview) => {
-                    if this.mono_font_preview_override != *preview {
-                        this.mono_font_preview_override = preview.clone();
-
-                        cx.notify();
-                    }
-                }
-                FontSelectEvent::OpenChanged(open) => {
-                    if *open {
-                        this.open_select = None;
-
-                        this.ui_font_select
-                            .update(cx, |picker, cx| picker.close(cx));
-
-                        this.font_select.update(cx, |picker, cx| picker.close(cx));
-
-                        cx.notify();
-                    }
-                }
-            },
-        );
-
-        let font_sub = cx.subscribe(
-            &font_select,
-            |this, _picker, event: &FontSelectEvent, cx| match event {
-                FontSelectEvent::Select(family) => {
-                    this.font_preview_override = None;
-
-                    this.store.update(cx, |store, cx| {
-                        store.set_chat_font_family(family.as_deref(), cx);
-                    });
-                }
-                FontSelectEvent::PreviewChanged(preview) => {
-                    if this.font_preview_override != *preview {
-                        this.font_preview_override = preview.clone();
-
-                        cx.notify();
-                    }
-                }
-                FontSelectEvent::OpenChanged(open) => {
-                    if *open {
-                        this.open_select = None;
-
-                        this.ui_font_select
-                            .update(cx, |picker, cx| picker.close(cx));
-
-                        this.mono_font_select
-                            .update(cx, |picker, cx| picker.close(cx));
-
-                        cx.notify();
-                    }
-                }
-            },
-        );
-
-        let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
-        let locale_sub = cx.observe_global::<UiLocale>(|_this, cx| cx.notify());
+        subscriptions.push(cx.observe_global::<Theme>(|_this, cx| cx.notify()));
+        subscriptions.push(cx.observe_global::<UiLocale>(|_this, cx| cx.notify()));
 
         let terminal_appearance =
             cx.new(|cx| TerminalAppearanceSection::new(store.clone(), overlays.clone(), cx));
@@ -504,38 +462,18 @@ impl AppearanceSettingsPanel {
             open_select: None,
             custom_accent_open: false,
             accent_hex_input,
-            font_size_input,
-            font_size_blur_sub: None,
-            transcript_font_size_input,
-            transcript_font_size_blur_sub: None,
+            font_sizes,
             pending_restore_focus: false,
-            ui_font_select,
-            mono_font_select,
-            font_select,
-            ui_font_preview_override: None,
-            mono_font_preview_override: None,
-            font_preview_override: None,
+            fonts,
             theme_json_open: false,
             theme_json_input,
             theme_json_error: None,
             last_synced_accent: initial_accent,
-            last_synced_font_size: initial_font_size,
-            last_synced_transcript_font_size: initial_transcript_font_size,
             status_bar_active_drag: None,
             status_bar_drop_target: None,
             status_bar_chip_hit_pos: None,
             terminal_appearance,
-            _subscriptions: vec![
-                store_sub,
-                accent_sub,
-                font_size_sub,
-                transcript_font_size_sub,
-                ui_font_sub,
-                mono_font_sub,
-                font_sub,
-                theme_sub,
-                locale_sub,
-            ],
+            _subscriptions: subscriptions,
         }
     }
 
@@ -545,48 +483,43 @@ impl AppearanceSettingsPanel {
 
     #[cfg(test)]
     pub(crate) fn ui_font_select_for_test(&self) -> &Entity<FontSelect> {
-        &self.ui_font_select
+        &self.fonts[FontSlot::Ui.index()].select
     }
 
     #[cfg(test)]
     pub(crate) fn mono_font_select_for_test(&self) -> &Entity<FontSelect> {
-        &self.mono_font_select
+        &self.fonts[FontSlot::Mono.index()].select
     }
 
     #[cfg(test)]
     pub(crate) fn font_select_for_test(&self) -> &Entity<FontSelect> {
-        &self.font_select
+        &self.fonts[FontSlot::Chat.index()].select
     }
 
     #[cfg(test)]
     pub(crate) fn font_size_input_for_test(&self) -> &Entity<TextInputView> {
-        &self.font_size_input
+        &self.font_sizes[FontSizeSlot::Chat.index()].input
     }
 
     #[cfg(test)]
     pub(crate) fn transcript_font_size_input_for_test(&self) -> &Entity<TextInputView> {
-        &self.transcript_font_size_input
+        &self.font_sizes[FontSizeSlot::Transcript.index()].input
     }
 
     pub fn close_transient_popovers(&mut self, cx: &mut Context<Self>) {
-        self.commit_font_size_input(cx);
-        self.commit_transcript_font_size_input(cx);
+        for slot in FontSizeSlot::ALL {
+            self.commit_font_size_input(slot, cx);
+        }
 
-        self.ui_font_select
-            .update(cx, |picker, cx| picker.close_immediately(cx));
-
-        self.mono_font_select
-            .update(cx, |picker, cx| picker.close_immediately(cx));
-
-        self.font_select
-            .update(cx, |picker, cx| picker.close_immediately(cx));
+        let mut had_preview = false;
+        for font in &mut self.fonts {
+            font.select
+                .update(cx, |picker, cx| picker.close_immediately(cx));
+            had_preview |= font.preview_override.take().is_some();
+        }
 
         self.terminal_appearance
             .update(cx, |section, cx| section.close_transient_popovers(cx));
-
-        let had_preview = self.ui_font_preview_override.take().is_some()
-            || self.mono_font_preview_override.take().is_some()
-            || self.font_preview_override.take().is_some();
 
         if self.open_select.is_some()
             || self.custom_accent_open
@@ -598,74 +531,43 @@ impl AppearanceSettingsPanel {
             self.custom_accent_open = false;
             self.theme_json_open = false;
             self.theme_json_error = None;
-
             cx.notify();
         }
     }
 
     pub fn has_active_submodal(&self, cx: &Context<Self>) -> bool {
         self.open_select.is_some()
-            || self.ui_font_select.read(cx).is_open()
-            || self.mono_font_select.read(cx).is_open()
-            || self.font_select.read(cx).is_open()
+            || self.fonts.iter().any(|font| font.select.read(cx).is_open())
             || self.custom_accent_open
             || self.theme_json_open
             || self.terminal_appearance.read(cx).has_active_submodal(cx)
     }
 
     pub fn dismiss_active_submodal(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.ui_font_select.read(cx).is_open() {
-            self.ui_font_select
-                .update(cx, |picker, cx| picker.close(cx));
-
-            self.ui_font_preview_override = None;
-
-            cx.notify();
-
-            return true;
-        }
-
-        if self.mono_font_select.read(cx).is_open() {
-            self.mono_font_select
-                .update(cx, |picker, cx| picker.close(cx));
-
-            self.mono_font_preview_override = None;
-
-            cx.notify();
-
-            return true;
-        }
-
-        if self.font_select.read(cx).is_open() {
-            self.font_select.update(cx, |picker, cx| picker.close(cx));
-
-            self.font_preview_override = None;
-
-            cx.notify();
-
-            return true;
+        for font in &mut self.fonts {
+            if font.select.read(cx).is_open() {
+                font.select.update(cx, |picker, cx| picker.close(cx));
+                font.preview_override = None;
+                cx.notify();
+                return true;
+            }
         }
 
         if self.open_select.take().is_some() {
             cx.notify();
-
             return true;
         }
 
         if self.custom_accent_open {
             self.custom_accent_open = false;
-
             cx.notify();
-
             return true;
         }
 
         if self.theme_json_open {
             self.theme_json_open = false;
             self.theme_json_error = None;
-
             cx.notify();
-
             return true;
         }
 
@@ -675,134 +577,138 @@ impl AppearanceSettingsPanel {
 
     fn set_open_select(&mut self, target: Option<OpenAppearanceSelect>, cx: &mut Context<Self>) {
         if target.is_some() {
-            self.ui_font_select
-                .update(cx, |picker, cx| picker.close(cx));
-
-            self.mono_font_select
-                .update(cx, |picker, cx| picker.close(cx));
-
-            self.font_select.update(cx, |picker, cx| picker.close(cx));
+            for font in &self.fonts {
+                font.select.update(cx, |picker, cx| picker.close(cx));
+            }
         }
 
         self.open_select = target;
-
         cx.notify();
     }
 
-    fn commit_font_size_input(&mut self, cx: &mut Context<Self>) {
-        let raw = self.font_size_input.read(cx).text().to_string();
-        let current = self.store.read(cx).preferences().font_size;
+    fn commit_font_size_input(&mut self, slot: FontSizeSlot, cx: &mut Context<Self>) {
+        let state = &mut self.font_sizes[slot.index()];
+        let raw = state.input.read(cx).text().to_string();
+        let current = slot.read_pref(self.store.read(cx));
         let target = parse_raw_font_size(&raw)
-            .map(clamp_chat_font_size)
+            .map(|value| slot.clamp(value))
             .unwrap_or(current);
 
-        self.last_synced_font_size = target;
+        state.last_synced = target;
+        let normalized = format_font_size(slot, target);
 
-        let normalized = format_chat_font_size(target);
-
-        if self.font_size_input.read(cx).text() != normalized {
-            self.font_size_input.update(cx, |input, cx| {
-                input.set_value(&normalized, cx);
-            });
+        if state.input.read(cx).text() != normalized {
+            state
+                .input
+                .update(cx, |input, cx| input.set_value(&normalized, cx));
         }
 
         if (target - current).abs() >= f32::EPSILON {
-            self.store.update(cx, |store, cx| {
-                store.set_chat_font_size(target, cx);
-            });
+            self.store
+                .update(cx, |store, cx| slot.write_pref(store, target, cx));
         }
     }
 
-    fn revert_font_size_input(&mut self, cx: &mut Context<Self>) {
-        let current = self.store.read(cx).preferences().font_size;
+    fn revert_font_size_input(&mut self, slot: FontSizeSlot, cx: &mut Context<Self>) {
+        let current = slot.read_pref(self.store.read(cx));
+        let state = &mut self.font_sizes[slot.index()];
+        state.last_synced = current;
+        let text = format_font_size(slot, current);
 
-        self.last_synced_font_size = current;
-
-        let text = format_chat_font_size(current);
-
-        if self.font_size_input.read(cx).text() != text {
-            self.font_size_input.update(cx, |input, cx| {
-                input.set_value(&text, cx);
-            });
+        if state.input.read(cx).text() != text {
+            state
+                .input
+                .update(cx, |input, cx| input.set_value(&text, cx));
         }
     }
 
-    fn step_chat_font_size(&mut self, steps: i32, cx: &mut Context<Self>) {
-        let current = self.store.read(cx).preferences().font_size;
-
-        let next = clamp_chat_font_size(
-            f64::from(current) + f64::from(steps) * f64::from(CHAT_FONT_SIZE_STEP),
-        );
-
-        self.last_synced_font_size = next;
-
-        let normalized = format_chat_font_size(next);
-
-        self.font_size_input.update(cx, |input, cx| {
-            input.set_value(&normalized, cx);
-        });
-
-        self.store.update(cx, |store, cx| {
-            store.set_chat_font_size(next, cx);
-        });
+    fn set_font_size_value(&mut self, slot: FontSizeSlot, target: f32, cx: &mut Context<Self>) {
+        let state = &mut self.font_sizes[slot.index()];
+        state.last_synced = target;
+        let normalized = format_font_size(slot, target);
+        state
+            .input
+            .update(cx, |input, cx| input.set_value(&normalized, cx));
+        self.store
+            .update(cx, |store, cx| slot.write_pref(store, target, cx));
     }
 
-    fn commit_transcript_font_size_input(&mut self, cx: &mut Context<Self>) {
-        let raw = self.transcript_font_size_input.read(cx).text().to_string();
-        let current = self.store.read(cx).preferences().transcript_font_size;
-        let target = parse_raw_font_size(&raw)
-            .map(clamp_chat_font_size)
-            .unwrap_or(current);
-
-        self.last_synced_transcript_font_size = target;
-
-        let normalized = format_chat_font_size(target);
-
-        if self.transcript_font_size_input.read(cx).text() != normalized {
-            self.transcript_font_size_input.update(cx, |input, cx| {
-                input.set_value(&normalized, cx);
-            });
-        }
-
-        if (target - current).abs() >= f32::EPSILON {
-            self.store.update(cx, |store, cx| {
-                store.set_transcript_font_size(target, cx);
-            });
-        }
+    fn step_font_size(&mut self, slot: FontSizeSlot, steps: i32, cx: &mut Context<Self>) {
+        let current = slot.read_pref(self.store.read(cx));
+        let (_, _, step, _) = slot.bounds();
+        let next = slot.clamp(f64::from(current) + f64::from(steps) * f64::from(step));
+        self.set_font_size_value(slot, next, cx);
     }
 
-    fn revert_transcript_font_size_input(&mut self, cx: &mut Context<Self>) {
-        let current = self.store.read(cx).preferences().transcript_font_size;
+    fn render_font_size_stepper(
+        &self,
+        slot: FontSizeSlot,
+        value: f32,
+        cx: &Context<Self>,
+    ) -> ValueStepper {
+        let (min, max, _, default) = slot.bounds();
+        let (stepper_id, debug_id) = slot.ids();
 
-        self.last_synced_transcript_font_size = current;
-
-        let text = format_chat_font_size(current);
-
-        if self.transcript_font_size_input.read(cx).text() != text {
-            self.transcript_font_size_input.update(cx, |input, cx| {
-                input.set_value(&text, cx);
-            });
-        }
+        ValueStepper::custom(
+            stepper_id,
+            div()
+                .debug_selector(move || debug_id.to_string())
+                .w(px(80.0))
+                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _window, cx| {
+                    match event.keystroke.key.as_str() {
+                        "up" => {
+                            cx.stop_propagation();
+                            this.step_font_size(slot, 1, cx);
+                        }
+                        "down" => {
+                            cx.stop_propagation();
+                            this.step_font_size(slot, -1, cx);
+                        }
+                        _ => {}
+                    }
+                }))
+                .child(self.font_sizes[slot.index()].input.clone()),
+        )
+        .decrement_disabled(value <= min + f32::EPSILON)
+        .increment_disabled(value >= max - f32::EPSILON)
+        .on_decrement(cx.listener(move |this, _event, _window, cx| {
+            this.step_font_size(slot, -1, cx);
+        }))
+        .on_increment(cx.listener(move |this, _event, _window, cx| {
+            this.step_font_size(slot, 1, cx);
+        }))
+        .show_reset((value - default).abs() > f32::EPSILON)
+        .on_reset(cx.listener(move |this, _event, _window, cx| {
+            this.set_font_size_value(slot, default, cx);
+        }))
     }
 
-    fn step_transcript_font_size(&mut self, steps: i32, cx: &mut Context<Self>) {
-        let current = self.store.read(cx).preferences().transcript_font_size;
-
-        let next = clamp_transcript_font_size(
-            f64::from(current) + f64::from(steps) * f64::from(TRANSCRIPT_FONT_SIZE_STEP),
-        );
-
-        self.last_synced_transcript_font_size = next;
-
-        let normalized = format_chat_font_size(next);
-
-        self.transcript_font_size_input.update(cx, |input, cx| {
-            input.set_value(&normalized, cx);
-        });
-
-        self.store.update(cx, |store, cx| {
-            store.set_transcript_font_size(next, cx);
-        });
+    fn render_appearance_select(
+        &self,
+        id: &'static str,
+        select_kind: OpenAppearanceSelect,
+        options: Vec<SelectOption>,
+        selected_index: usize,
+        on_select: impl Fn(&mut Self, usize, &mut Window, &mut Context<Self>) + 'static,
+        cx: &Context<Self>,
+    ) -> Select {
+        Select::new(
+            id,
+            options,
+            selected_index,
+            self.open_select == Some(select_kind),
+        )
+        .align(SelectAlign::Right)
+        .min_width(px(176.0))
+        .priority(APPEARANCE_SELECT_PRIORITY)
+        .on_open_change(cx.listener(move |this, &open: &bool, _window, cx| {
+            this.set_open_select(open.then_some(select_kind), cx);
+        }))
+        .on_select(cx.listener(move |this, &index: &usize, window, cx| {
+            this.open_select = None;
+            on_select(this, index, window, cx);
+            cx.notify();
+        }))
     }
 
     fn apply_custom_accent(&mut self, cx: &mut Context<Self>) {
@@ -827,14 +733,9 @@ impl AppearanceSettingsPanel {
         };
 
         if parse_css_color(&normalized).is_none() {
-            self.overlays.update(cx, |overlays, cx| {
-                overlays.push_toast(
-                    ToastTone::Warning,
-                    tr!(cx, "settings.accent_invalid_title"),
-                    Some(SharedString::from(normalized)),
-                    cx,
-                );
-            });
+            let title = tr!(cx, "settings.accent_invalid_title");
+            self.overlays
+                .toast_warn(title, Some(SharedString::from(normalized)), cx);
 
             return;
         }
@@ -849,73 +750,56 @@ impl AppearanceSettingsPanel {
     }
 
     fn import_theme_from_file(&mut self, cx: &mut Context<Self>) {
-        let prompt = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(tr!(cx, "settings.custom_theme_pick_file")),
-            file_types: vec![FileDialogFilter {
-                name: SharedString::new_static("Theme JSON"),
-                extensions: vec![SharedString::new_static("json")],
-            }],
-        });
-
         let store = self.store.clone();
         let overlays = self.overlays.clone();
 
-        cx.spawn(async move |_this, cx| {
-            let Ok(Ok(Some(paths))) = prompt.await else {
-                return;
-            };
+        pick_single_path(
+            true,
+            false,
+            tr!(cx, "settings.custom_theme_pick_file"),
+            vec![FileDialogFilter {
+                name: SharedString::new_static("Theme JSON"),
+                extensions: vec![SharedString::new_static("json")],
+            }],
+            cx,
+            move |_this, path, cx| {
+                let raw = match fs::read_to_string(&path) {
+                    Ok(content) => content,
+                    Err(err) => {
+                        let _ = cx.update(|cx| {
+                            let title = tr!(cx, "settings.custom_theme_import_failed");
+                            overlays.toast_err(
+                                title,
+                                Some(SharedString::from(err.to_string())),
+                                cx,
+                            );
+                        });
+                        return;
+                    }
+                };
 
-            let Some(path) = paths.into_iter().next() else {
-                return;
-            };
-
-            let raw = match fs::read_to_string(&path) {
-                Ok(content) => content,
-                Err(err) => {
-                    overlays.update(cx, |overlays, cx| {
-                        overlays.push_toast(
-                            ToastTone::Error,
-                            tr!(cx, "settings.custom_theme_import_failed"),
-                            Some(SharedString::from(err.to_string())),
-                            cx,
-                        );
-                    });
-
-                    return;
-                }
-            };
-
-            store.update(cx, |store, cx| match store.import_custom_theme(&raw, cx) {
-                Ok(theme) => {
-                    overlays.update(cx, |overlays, cx| {
-                        overlays.push_toast(
-                            ToastTone::Success,
-                            tr!(
+                let _ = cx.update(|cx| {
+                    match store.update(cx, |store, cx| store.import_custom_theme(&raw, cx)) {
+                        Ok(theme) => {
+                            let title = tr!(
                                 cx,
                                 "settings.custom_theme_imported",
                                 name = theme.name.as_str()
-                            ),
-                            None,
-                            cx,
-                        );
-                    });
-                }
-                Err(err) => {
-                    overlays.update(cx, |overlays, cx| {
-                        overlays.push_toast(
-                            ToastTone::Error,
-                            tr!(cx, "settings.custom_theme_import_failed"),
-                            Some(SharedString::from(err.to_string())),
-                            cx,
-                        );
-                    });
-                }
-            });
-        })
-        .detach();
+                            );
+                            overlays.toast_ok(title, None, cx);
+                        }
+                        Err(err) => {
+                            let title = tr!(cx, "settings.custom_theme_import_failed");
+                            overlays.toast_err(
+                                title,
+                                Some(SharedString::from(err.to_string())),
+                                cx,
+                            );
+                        }
+                    }
+                });
+            },
+        );
     }
 
     fn import_theme_from_json(&mut self, cx: &mut Context<Self>) {
@@ -942,18 +826,12 @@ impl AppearanceSettingsPanel {
                     input.set_text_and_emit("", None, cx);
                 });
 
-                self.overlays.update(cx, |overlays, cx| {
-                    overlays.push_toast(
-                        ToastTone::Success,
-                        tr!(
-                            cx,
-                            "settings.custom_theme_imported",
-                            name = theme.name.as_str()
-                        ),
-                        None,
-                        cx,
-                    );
-                });
+                let title = tr!(
+                    cx,
+                    "settings.custom_theme_imported",
+                    name = theme.name.as_str()
+                );
+                self.overlays.toast_ok(title, None, cx);
 
                 cx.notify();
             }
@@ -1027,22 +905,9 @@ impl AppearanceSettingsPanel {
         let prefs = store.preferences();
         let custom_themes = store.custom_themes().to_vec();
 
-        let appearance_index = match prefs.theme {
-            ThemePreference::System => 0,
-            ThemePreference::Light => 1,
-            ThemePreference::Dark => 2,
-        };
-
-        let contrast_index = match store.contrast() {
-            ThemeContrast::Default => 0,
-            ThemeContrast::Strong => 1,
-        };
-
-        let locale_index = match prefs.locale {
-            LocalePreference::System => 0,
-            LocalePreference::En => 1,
-            LocalePreference::ZhCn => 2,
-        };
+        let theme_pref = prefs.theme;
+        let contrast = store.contrast();
+        let locale_pref = prefs.locale;
 
         let builtins = builtin_themes();
 
@@ -1050,49 +915,28 @@ impl AppearanceSettingsPanel {
         let mut light_theme_options: Vec<SelectOption> = Vec::new();
         let mut dark_theme_options: Vec<SelectOption> = Vec::new();
 
+        let mut push_theme = |file: &CustomThemeFile, label: SharedString| {
+            let (light_l, light_r) =
+                theme_split_swatch(file, ThemeAppearance::Light, theme.bg_canvas, theme.accent);
+            let (dark_l, dark_r) =
+                theme_split_swatch(file, ThemeAppearance::Dark, theme.accent, theme.bg_panel);
+            theme_ids.push(file.id.clone());
+            light_theme_options
+                .push(SelectOption::new(label.clone()).leading_split_color(light_l, light_r));
+            dark_theme_options.push(SelectOption::new(label).leading_split_color(dark_l, dark_r));
+        };
+
         for builtin in &builtins {
             let label = match builtin.id.as_str() {
                 "ocean" => tr!(cx, "settings.preset_ocean"),
                 "grove" => tr!(cx, "settings.preset_grove"),
                 _ => tr!(cx, "settings.preset_default"),
             };
-
-            let (light_l, light_r) = theme_split_swatch(
-                builtin,
-                ThemeAppearance::Light,
-                theme.bg_canvas,
-                theme.accent,
-            );
-
-            let (dark_l, dark_r) =
-                theme_split_swatch(builtin, ThemeAppearance::Dark, theme.accent, theme.bg_panel);
-
-            theme_ids.push(builtin.id.clone());
-
-            light_theme_options
-                .push(SelectOption::new(label.clone()).leading_split_color(light_l, light_r));
-
-            dark_theme_options.push(SelectOption::new(label).leading_split_color(dark_l, dark_r));
+            push_theme(builtin, label);
         }
 
         for custom in &custom_themes {
-            let (light_l, light_r) = theme_split_swatch(
-                custom,
-                ThemeAppearance::Light,
-                theme.bg_canvas,
-                theme.accent,
-            );
-
-            let (dark_l, dark_r) =
-                theme_split_swatch(custom, ThemeAppearance::Dark, theme.accent, theme.bg_panel);
-
-            theme_ids.push(custom.id.clone());
-
-            light_theme_options
-                .push(SelectOption::new(custom.name.clone()).leading_split_color(light_l, light_r));
-
-            dark_theme_options
-                .push(SelectOption::new(custom.name.clone()).leading_split_color(dark_l, dark_r));
+            push_theme(custom, SharedString::from(custom.name.clone()));
         }
 
         let light_index = theme_ids
@@ -1237,44 +1081,30 @@ impl AppearanceSettingsPanel {
         let store_contrast = self.store.clone();
         let store_locale = self.store.clone();
 
-        let accent_select = Select::new(
-            "settings-accent-select",
-            accent_options,
-            selected_accent_index,
-            self.open_select == Some(OpenAppearanceSelect::AccentColor),
-        )
-        .align(SelectAlign::Right)
-        .min_width(px(176.0))
-        .menu_width(px(236.0))
-        .priority(APPEARANCE_SELECT_PRIORITY)
-        .on_open_change(cx.listener(|this, &open: &bool, _window, cx| {
-            this.set_open_select(open.then_some(OpenAppearanceSelect::AccentColor), cx);
-        }))
-        .on_select(cx.listener(move |this, &index: &usize, window, cx| {
-            this.open_select = None;
-
-            if index == 0 {
-                this.custom_accent_open = false;
-
-                this.store.update(cx, |store, cx| {
-                    store.set_accent_color(None, cx);
-                });
-            } else if let Some(&(hex, _)) = ACCENT_PRESETS.get(index - 1) {
-                this.custom_accent_open = false;
-
-                this.store.update(cx, |store, cx| {
-                    store.set_accent_color(Some(hex), cx);
-                });
-            } else {
-                this.custom_accent_open = true;
-
-                let focus_handle = this.accent_hex_input.read(cx).focus_handle(cx);
-
-                window.focus(&focus_handle, cx);
-            }
-
-            cx.notify();
-        }));
+        let accent_select = self
+            .render_appearance_select(
+                "settings-accent-select",
+                OpenAppearanceSelect::AccentColor,
+                accent_options,
+                selected_accent_index,
+                move |this, index, window, cx| {
+                    if index == 0 {
+                        this.custom_accent_open = false;
+                        this.store
+                            .update(cx, |store, cx| store.set_accent_color(None, cx));
+                    } else if let Some(&(hex, _)) = ACCENT_PRESETS.get(index - 1) {
+                        this.custom_accent_open = false;
+                        this.store
+                            .update(cx, |store, cx| store.set_accent_color(Some(hex), cx));
+                    } else {
+                        this.custom_accent_open = true;
+                        let focus_handle = this.accent_hex_input.read(cx).focus_handle(cx);
+                        window.focus(&focus_handle, cx);
+                    }
+                },
+                cx,
+            )
+            .menu_width(px(236.0));
 
         let mut accent_block = div()
             .flex()
@@ -1336,133 +1166,76 @@ impl AppearanceSettingsPanel {
         SettingGroup::new()
             .title(tr!(cx, "settings.appearance_theme_group"))
             .row(
-                SettingRow::new(tr!(cx, "settings.theme")).control(
-                    SegmentedControl::new(
-                        "settings-appearance-mode",
-                        vec![
-                            SegmentOption::text(tr!(cx, "settings.system_mode")),
-                            SegmentOption::text(tr!(cx, "settings.light_mode")),
-                            SegmentOption::text(tr!(cx, "settings.dark_mode")),
-                        ],
-                        appearance_index,
-                    )
-                    .on_select(move |&index, _window, cx| {
-                        store_appearance.update(cx, |store, cx| {
-                            let next = match index {
-                                1 => ThemePreference::Light,
-                                2 => ThemePreference::Dark,
-                                _ => ThemePreference::System,
-                            };
-
-                            store.set_theme_preference(next, cx);
-                        });
-                    }),
+                SettingRow::new(tr!(cx, "settings.theme")).control(enum_segmented_control(
+                    "settings-appearance-mode",
+                    &[
+                        (ThemePreference::System, tr!(cx, "settings.system_mode")),
+                        (ThemePreference::Light, tr!(cx, "settings.light_mode")),
+                        (ThemePreference::Dark, tr!(cx, "settings.dark_mode")),
+                    ],
+                    theme_pref,
+                    move |next, _window, cx| {
+                        store_appearance
+                            .update(cx, |store, cx| store.set_theme_preference(next, cx));
+                    },
+                )),
+            )
+            .row(SettingRow::new(tr!(cx, "settings.light_theme")).control(
+                self.render_appearance_select(
+                    "settings-light-theme-select",
+                    OpenAppearanceSelect::LightTheme,
+                    light_theme_options,
+                    light_index,
+                    move |this, index, _window, cx| {
+                        if let Some(theme_id) = light_theme_ids.get(index).cloned() {
+                            this.store
+                                .update(cx, |store, cx| store.set_light_theme_id(theme_id, cx));
+                        }
+                    },
+                    cx,
                 ),
+            ))
+            .row(SettingRow::new(tr!(cx, "settings.dark_theme")).control(
+                self.render_appearance_select(
+                    "settings-dark-theme-select",
+                    OpenAppearanceSelect::DarkTheme,
+                    dark_theme_options,
+                    dark_index,
+                    move |this, index, _window, cx| {
+                        if let Some(theme_id) = dark_theme_ids.get(index).cloned() {
+                            this.store
+                                .update(cx, |store, cx| store.set_dark_theme_id(theme_id, cx));
+                        }
+                    },
+                    cx,
+                ),
+            ))
+            .row(
+                SettingRow::new(tr!(cx, "settings.contrast")).control(enum_segmented_control(
+                    "settings-contrast",
+                    &[
+                        (ThemeContrast::Default, tr!(cx, "settings.contrast_default")),
+                        (ThemeContrast::Strong, tr!(cx, "settings.contrast_strong")),
+                    ],
+                    contrast,
+                    move |next, _window, cx| {
+                        store_contrast.update(cx, |store, cx| store.set_contrast(next, cx));
+                    },
+                )),
             )
             .row(
-                SettingRow::new(tr!(cx, "settings.light_theme")).control(
-                    Select::new(
-                        "settings-light-theme-select",
-                        light_theme_options,
-                        light_index,
-                        self.open_select == Some(OpenAppearanceSelect::LightTheme),
-                    )
-                    .align(SelectAlign::Right)
-                    .min_width(px(176.0))
-                    .priority(APPEARANCE_SELECT_PRIORITY)
-                    .on_open_change(cx.listener(|this, &open: &bool, _window, cx| {
-                        this.set_open_select(open.then_some(OpenAppearanceSelect::LightTheme), cx);
-                    }))
-                    .on_select(cx.listener(
-                        move |this, &index: &usize, _window, cx| {
-                            this.open_select = None;
-
-                            if let Some(theme_id) = light_theme_ids.get(index).cloned() {
-                                this.store.update(cx, |store, cx| {
-                                    store.set_light_theme_id(theme_id, cx);
-                                });
-                            }
-
-                            cx.notify();
-                        },
-                    )),
-                ),
-            )
-            .row(
-                SettingRow::new(tr!(cx, "settings.dark_theme")).control(
-                    Select::new(
-                        "settings-dark-theme-select",
-                        dark_theme_options,
-                        dark_index,
-                        self.open_select == Some(OpenAppearanceSelect::DarkTheme),
-                    )
-                    .align(SelectAlign::Right)
-                    .min_width(px(176.0))
-                    .priority(APPEARANCE_SELECT_PRIORITY)
-                    .on_open_change(cx.listener(|this, &open: &bool, _window, cx| {
-                        this.set_open_select(open.then_some(OpenAppearanceSelect::DarkTheme), cx);
-                    }))
-                    .on_select(cx.listener(
-                        move |this, &index: &usize, _window, cx| {
-                            this.open_select = None;
-
-                            if let Some(theme_id) = dark_theme_ids.get(index).cloned() {
-                                this.store.update(cx, |store, cx| {
-                                    store.set_dark_theme_id(theme_id, cx);
-                                });
-                            }
-
-                            cx.notify();
-                        },
-                    )),
-                ),
-            )
-            .row(
-                SettingRow::new(tr!(cx, "settings.contrast")).control(
-                    SegmentedControl::new(
-                        "settings-contrast",
-                        vec![
-                            SegmentOption::text(tr!(cx, "settings.contrast_default")),
-                            SegmentOption::text(tr!(cx, "settings.contrast_strong")),
-                        ],
-                        contrast_index,
-                    )
-                    .on_select(move |&index, _window, cx| {
-                        store_contrast.update(cx, |store, cx| {
-                            let next = if index == 1 {
-                                ThemeContrast::Strong
-                            } else {
-                                ThemeContrast::Default
-                            };
-
-                            store.set_contrast(next, cx);
-                        });
-                    }),
-                ),
-            )
-            .row(
-                SettingRow::new(tr!(cx, "settings.language")).control(
-                    SegmentedControl::new(
-                        "settings-locale",
-                        vec![
-                            SegmentOption::text(tr!(cx, "settings.system_mode")),
-                            SegmentOption::text("English"),
-                            SegmentOption::text("中文"),
-                        ],
-                        locale_index,
-                    )
-                    .on_select(move |&index, _window, cx| {
-                        store_locale.update(cx, |store, cx| {
-                            let next = match index {
-                                1 => LocalePreference::En,
-                                2 => LocalePreference::ZhCn,
-                                _ => LocalePreference::System,
-                            };
-
-                            store.set_locale_preference(next, cx);
-                        });
-                    }),
-                ),
+                SettingRow::new(tr!(cx, "settings.language")).control(enum_segmented_control(
+                    "settings-locale",
+                    &[
+                        (LocalePreference::System, tr!(cx, "settings.system_mode")),
+                        (LocalePreference::En, SharedString::new_static("English")),
+                        (LocalePreference::ZhCn, SharedString::new_static("中文")),
+                    ],
+                    locale_pref,
+                    move |next, _window, cx| {
+                        store_locale.update(cx, |store, cx| store.set_locale_preference(next, cx));
+                    },
+                )),
             )
             .row(
                 div()
@@ -1470,64 +1243,36 @@ impl AppearanceSettingsPanel {
                     .w_full()
                     .child(accent_row),
             )
-            .row(
-                SettingRow::new(tr!(cx, "settings.code_theme")).control(
-                    Select::new(
-                        "settings-code-theme-select",
-                        code_theme_options,
-                        code_theme_index,
-                        self.open_select == Some(OpenAppearanceSelect::CodeTheme),
-                    )
-                    .align(SelectAlign::Right)
-                    .min_width(px(176.0))
-                    .priority(APPEARANCE_SELECT_PRIORITY)
-                    .on_open_change(cx.listener(|this, &open: &bool, _window, cx| {
-                        this.set_open_select(open.then_some(OpenAppearanceSelect::CodeTheme), cx);
-                    }))
-                    .on_select(cx.listener(
-                        move |this, &index: &usize, _window, cx| {
-                            this.open_select = None;
-
-                            if let Some(theme_id) = code_theme_ids.get(index) {
-                                this.store.update(cx, |store, cx| {
-                                    store.set_code_theme(theme_id, cx);
-                                });
-                            }
-
-                            cx.notify();
-                        },
-                    )),
+            .row(SettingRow::new(tr!(cx, "settings.code_theme")).control(
+                self.render_appearance_select(
+                    "settings-code-theme-select",
+                    OpenAppearanceSelect::CodeTheme,
+                    code_theme_options,
+                    code_theme_index,
+                    move |this, index, _window, cx| {
+                        if let Some(theme_id) = code_theme_ids.get(index) {
+                            this.store
+                                .update(cx, |store, cx| store.set_code_theme(theme_id, cx));
+                        }
+                    },
+                    cx,
                 ),
-            )
-            .row(
-                SettingRow::new(tr!(cx, "settings.diff_palette")).control(
-                    Select::new(
-                        "settings-diff-palette-select",
-                        diff_palette_options,
-                        diff_palette_index,
-                        self.open_select == Some(OpenAppearanceSelect::DiffPalette),
-                    )
-                    .align(SelectAlign::Right)
-                    .min_width(px(176.0))
-                    .priority(APPEARANCE_SELECT_PRIORITY)
-                    .on_open_change(cx.listener(|this, &open: &bool, _window, cx| {
-                        this.set_open_select(open.then_some(OpenAppearanceSelect::DiffPalette), cx);
-                    }))
-                    .on_select(cx.listener(
-                        move |this, &index: &usize, _window, cx| {
-                            this.open_select = None;
-
-                            if let Some(&palette) = diff_palettes.get(index) {
-                                this.store.update(cx, |store, cx| {
-                                    store.set_diff_palette(palette, cx);
-                                });
-                            }
-
-                            cx.notify();
-                        },
-                    )),
+            ))
+            .row(SettingRow::new(tr!(cx, "settings.diff_palette")).control(
+                self.render_appearance_select(
+                    "settings-diff-palette-select",
+                    OpenAppearanceSelect::DiffPalette,
+                    diff_palette_options,
+                    diff_palette_index,
+                    move |this, index, _window, cx| {
+                        if let Some(&palette) = diff_palettes.get(index) {
+                            this.store
+                                .update(cx, |store, cx| store.set_diff_palette(palette, cx));
+                        }
+                    },
+                    cx,
                 ),
-            )
+            ))
             .into_any_element()
     }
 
@@ -1581,14 +1326,8 @@ impl AppearanceSettingsPanel {
                         CUSTOM_THEME_TEMPLATE.to_string(),
                     ));
 
-                    this.overlays.update(cx, |overlays, cx| {
-                        overlays.push_toast(
-                            ToastTone::Success,
-                            tr!(cx, "settings.custom_theme_template_copied"),
-                            None,
-                            cx,
-                        );
-                    });
+                    let title = tr!(cx, "settings.custom_theme_template_copied");
+                    this.overlays.toast_ok(title, None, cx);
                 })),
             )
             .child(
@@ -1713,28 +1452,21 @@ impl AppearanceSettingsPanel {
 
                                     match res {
                                         Ok(_) => {
-                                            this.overlays.update(cx, |overlays, cx| {
-                                                overlays.push_toast(
-                                                    ToastTone::Info,
-                                                    tr!(
-                                                        cx,
-                                                        "settings.custom_theme_deleted",
-                                                        name = theme_name.as_str()
-                                                    ),
-                                                    None,
-                                                    cx,
-                                                );
-                                            });
+                                            let title = tr!(
+                                                cx,
+                                                "settings.custom_theme_deleted",
+                                                name = theme_name.as_str()
+                                            );
+                                            this.overlays.toast_info(title, None, cx);
                                         }
                                         Err(err) => {
-                                            this.overlays.update(cx, |overlays, cx| {
-                                                overlays.push_toast(
-                                                    ToastTone::Error,
-                                                    tr!(cx, "settings.custom_theme_delete_failed"),
-                                                    Some(SharedString::from(err.to_string())),
-                                                    cx,
-                                                );
-                                            });
+                                            let title =
+                                                tr!(cx, "settings.custom_theme_delete_failed");
+                                            this.overlays.toast_err(
+                                                title,
+                                                Some(SharedString::from(err.to_string())),
+                                                cx,
+                                            );
                                         }
                                     }
                                 })),
@@ -1756,118 +1488,31 @@ impl AppearanceSettingsPanel {
         let prefs = self.store.read(cx).preferences();
         let font_size = prefs.font_size;
         let transcript_font_size = prefs.transcript_font_size;
-
-        let width_index = match prefs.chat_width {
-            ChatWidthPreference::Comfortable => 0,
-            ChatWidthPreference::Wide => 1,
-            ChatWidthPreference::Full => 2,
-        };
-
-        let antialiasing_index = match prefs.font_antialiasing {
-            FontAntialiasing::Subpixel => 0,
-            FontAntialiasing::Grayscale => 1,
-            FontAntialiasing::Off => 2,
-        };
+        let chat_width = prefs.chat_width;
+        let font_antialiasing = prefs.font_antialiasing;
 
         let store_antialiasing = self.store.clone();
         let store_width = self.store.clone();
         let default_ui_font = self.store.read(cx).default_ui_font_family().clone();
         let default_mono_font = self.store.read(cx).default_mono_font_family().clone();
 
-        let font_size_ctrl = ValueStepper::custom(
-            "settings-font-size",
-            div()
-                .debug_selector(|| "settings-font-size-input".to_string())
-                .w(px(80.0))
-                .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
-                    match event.keystroke.key.as_str() {
-                        "up" => {
-                            cx.stop_propagation();
+        let font_size_ctrl = self.render_font_size_stepper(FontSizeSlot::Chat, font_size, cx);
+        let transcript_font_size_ctrl =
+            self.render_font_size_stepper(FontSizeSlot::Transcript, transcript_font_size, cx);
 
-                            this.step_chat_font_size(1, cx);
-                        }
-                        "down" => {
-                            cx.stop_propagation();
+        let ui_preview = &self.fonts[FontSlot::Ui.index()].preview_override;
+        let mono_preview = &self.fonts[FontSlot::Mono.index()].preview_override;
+        let chat_preview = &self.fonts[FontSlot::Chat.index()].preview_override;
 
-                            this.step_chat_font_size(-1, cx);
-                        }
-                        _ => {}
-                    }
-                }))
-                .child(self.font_size_input.clone()),
-        )
-        .decrement_disabled(font_size <= CHAT_FONT_SIZE_MIN + f32::EPSILON)
-        .increment_disabled(font_size >= CHAT_FONT_SIZE_MAX - f32::EPSILON)
-        .on_decrement(cx.listener(|this, _event, _window, cx| {
-            this.step_chat_font_size(-1, cx);
-        }))
-        .on_increment(cx.listener(|this, _event, _window, cx| {
-            this.step_chat_font_size(1, cx);
-        }))
-        .show_reset((font_size - CHAT_FONT_SIZE_DEFAULT).abs() > f32::EPSILON)
-        .on_reset(cx.listener(|this, _event, _window, cx| {
-            this.last_synced_font_size = CHAT_FONT_SIZE_DEFAULT;
+        let is_live_preview = self
+            .fonts
+            .iter()
+            .any(|font| font.preview_override.is_some());
 
-            this.font_size_input.update(cx, |input, cx| {
-                input.set_value(format_chat_font_size(CHAT_FONT_SIZE_DEFAULT), cx);
-            });
-
-            this.store.update(cx, |store, cx| {
-                store.set_chat_font_size(CHAT_FONT_SIZE_DEFAULT, cx);
-            });
-        }));
-
-        let transcript_font_size_ctrl = ValueStepper::custom(
-            "settings-transcript-font-size",
-            div()
-                .debug_selector(|| "settings-transcript-font-size-input".to_string())
-                .w(px(80.0))
-                .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
-                    match event.keystroke.key.as_str() {
-                        "up" => {
-                            cx.stop_propagation();
-
-                            this.step_transcript_font_size(1, cx);
-                        }
-                        "down" => {
-                            cx.stop_propagation();
-
-                            this.step_transcript_font_size(-1, cx);
-                        }
-                        _ => {}
-                    }
-                }))
-                .child(self.transcript_font_size_input.clone()),
-        )
-        .decrement_disabled(transcript_font_size <= TRANSCRIPT_FONT_SIZE_MIN + f32::EPSILON)
-        .increment_disabled(transcript_font_size >= TRANSCRIPT_FONT_SIZE_MAX - f32::EPSILON)
-        .on_decrement(cx.listener(|this, _event, _window, cx| {
-            this.step_transcript_font_size(-1, cx);
-        }))
-        .on_increment(cx.listener(|this, _event, _window, cx| {
-            this.step_transcript_font_size(1, cx);
-        }))
-        .show_reset((transcript_font_size - TRANSCRIPT_FONT_SIZE_DEFAULT).abs() > f32::EPSILON)
-        .on_reset(cx.listener(|this, _event, _window, cx| {
-            this.last_synced_transcript_font_size = TRANSCRIPT_FONT_SIZE_DEFAULT;
-
-            this.transcript_font_size_input.update(cx, |input, cx| {
-                input.set_value(format_chat_font_size(TRANSCRIPT_FONT_SIZE_DEFAULT), cx);
-            });
-
-            this.store.update(cx, |store, cx| {
-                store.set_transcript_font_size(TRANSCRIPT_FONT_SIZE_DEFAULT, cx);
-            });
-        }));
-
-        let is_live_preview = self.font_preview_override.is_some()
-            || self.ui_font_preview_override.is_some()
-            || self.mono_font_preview_override.is_some();
-
-        let effective_preview_font: SharedString = match &self.font_preview_override {
+        let effective_preview_font: SharedString = match chat_preview {
             Some(Some(family)) => family.clone(),
             Some(None) => theme.ui_font_family.clone(),
-            None => match &self.ui_font_preview_override {
+            None => match ui_preview {
                 Some(Some(family)) => family.clone(),
                 Some(None) => default_ui_font.clone(),
                 None => theme
@@ -1877,39 +1522,38 @@ impl AppearanceSettingsPanel {
             },
         };
 
-        let effective_mono_preview_font: SharedString = match &self.mono_font_preview_override {
+        let effective_mono_preview_font: SharedString = match mono_preview {
             Some(Some(family)) => family.clone(),
             Some(None) => default_mono_font.clone(),
             None => theme.mono_font_family.clone(),
         };
 
-        let preview_font_label: SharedString =
-            if let Some(override_choice) = &self.mono_font_preview_override {
-                override_choice.clone().unwrap_or_else(|| {
-                    cx.t_args(
-                        "settings.font_default_with_name",
-                        &[("name", default_mono_font.as_ref())],
-                    )
-                })
-            } else if let Some(override_choice) = &self.ui_font_preview_override {
-                override_choice.clone().unwrap_or_else(|| {
-                    let display = ui_font_display_name(default_ui_font.as_ref());
+        let preview_font_label: SharedString = if let Some(override_choice) = mono_preview {
+            override_choice.clone().unwrap_or_else(|| {
+                cx.t_args(
+                    "settings.font_default_with_name",
+                    &[("name", default_mono_font.as_ref())],
+                )
+            })
+        } else if let Some(override_choice) = ui_preview {
+            override_choice.clone().unwrap_or_else(|| {
+                let display = ui_font_display_name(default_ui_font.as_ref());
 
-                    cx.t_args(
-                        "settings.font_default_with_name",
-                        &[("name", display.as_ref())],
-                    )
-                })
-            } else if let Some(override_choice) = &self.font_preview_override {
-                override_choice
-                    .clone()
-                    .unwrap_or_else(|| tr!(cx, "settings.font_system_default"))
-            } else {
-                theme
-                    .chat_font_family
-                    .clone()
-                    .unwrap_or_else(|| ui_font_display_name(theme.ui_font_family.as_ref()))
-            };
+                cx.t_args(
+                    "settings.font_default_with_name",
+                    &[("name", display.as_ref())],
+                )
+            })
+        } else if let Some(override_choice) = chat_preview {
+            override_choice
+                .clone()
+                .unwrap_or_else(|| tr!(cx, "settings.font_system_default"))
+        } else {
+            theme
+                .chat_font_family
+                .clone()
+                .unwrap_or_else(|| ui_font_display_name(theme.ui_font_family.as_ref()))
+        };
 
         let mut preview_caption_left = div().flex().items_center().gap(px(6.0)).min_w_0();
 
@@ -1989,7 +1633,10 @@ impl AppearanceSettingsPanel {
                             .text_size(px(11.0))
                             .text_color(theme.fg_muted)
                             .flex_shrink_0()
-                            .child(format!("{} px", format_chat_font_size(font_size))),
+                            .child(format!(
+                                "{} px",
+                                format_font_size(FontSizeSlot::Chat, font_size)
+                            )),
                     ),
             )
             .child(preview_sample)
@@ -2001,7 +1648,7 @@ impl AppearanceSettingsPanel {
             .w_full()
             .child(
                 SettingRow::new(tr!(cx, "settings.chat_font_family"))
-                    .control(self.font_select.clone()),
+                    .control(self.fonts[FontSlot::Chat.index()].select.clone()),
             )
             .child(div().px(px(16.0)).pb(px(12.0)).child(preview_box));
 
@@ -2009,34 +1656,36 @@ impl AppearanceSettingsPanel {
             .title(tr!(cx, "settings.typography_group"))
             .row(
                 SettingRow::new(tr!(cx, "settings.ui_font_family"))
-                    .control(self.ui_font_select.clone()),
+                    .control(self.fonts[FontSlot::Ui.index()].select.clone()),
             )
             .row(
                 SettingRow::new(tr!(cx, "settings.mono_font_family"))
-                    .control(self.mono_font_select.clone()),
+                    .control(self.fonts[FontSlot::Mono.index()].select.clone()),
             )
             .row(
                 SettingRow::new(tr!(cx, "settings.font_antialiasing")).control(
-                    SegmentedControl::new(
+                    enum_segmented_control(
                         "settings-font-antialiasing",
-                        vec![
-                            SegmentOption::text(tr!(cx, "settings.font_antialiasing_subpixel")),
-                            SegmentOption::text(tr!(cx, "settings.font_antialiasing_grayscale")),
-                            SegmentOption::text(tr!(cx, "settings.font_antialiasing_off")),
+                        &[
+                            (
+                                FontAntialiasing::Subpixel,
+                                tr!(cx, "settings.font_antialiasing_subpixel"),
+                            ),
+                            (
+                                FontAntialiasing::Grayscale,
+                                tr!(cx, "settings.font_antialiasing_grayscale"),
+                            ),
+                            (
+                                FontAntialiasing::Off,
+                                tr!(cx, "settings.font_antialiasing_off"),
+                            ),
                         ],
-                        antialiasing_index,
-                    )
-                    .on_select(move |&index, _window, cx| {
-                        store_antialiasing.update(cx, |store, cx| {
-                            let next = match index {
-                                1 => FontAntialiasing::Grayscale,
-                                2 => FontAntialiasing::Off,
-                                _ => FontAntialiasing::Subpixel,
-                            };
-
-                            store.set_font_antialiasing(next, cx);
-                        });
-                    }),
+                        font_antialiasing,
+                        move |next, _window, cx| {
+                            store_antialiasing
+                                .update(cx, |store, cx| store.set_font_antialiasing(next, cx));
+                        },
+                    ),
                 ),
             )
             .row(SettingRow::new(tr!(cx, "settings.chat_font_size")).control(font_size_ctrl))
@@ -2046,28 +1695,27 @@ impl AppearanceSettingsPanel {
             )
             .row(font_family_block)
             .row(
-                SettingRow::new(tr!(cx, "settings.chat_width")).control(
-                    SegmentedControl::new(
-                        "settings-chat-width",
-                        vec![
-                            SegmentOption::text(tr!(cx, "settings.chat_width_comfortable")),
-                            SegmentOption::text(tr!(cx, "settings.chat_width_wide")),
-                            SegmentOption::text(tr!(cx, "settings.chat_width_full")),
-                        ],
-                        width_index,
-                    )
-                    .on_select(move |&index, _window, cx| {
-                        store_width.update(cx, |store, cx| {
-                            let next = match index {
-                                1 => ChatWidthPreference::Wide,
-                                2 => ChatWidthPreference::Full,
-                                _ => ChatWidthPreference::Comfortable,
-                            };
-
-                            store.set_chat_width(next, cx);
-                        });
-                    }),
-                ),
+                SettingRow::new(tr!(cx, "settings.chat_width")).control(enum_segmented_control(
+                    "settings-chat-width",
+                    &[
+                        (
+                            ChatWidthPreference::Comfortable,
+                            tr!(cx, "settings.chat_width_comfortable"),
+                        ),
+                        (
+                            ChatWidthPreference::Wide,
+                            tr!(cx, "settings.chat_width_wide"),
+                        ),
+                        (
+                            ChatWidthPreference::Full,
+                            tr!(cx, "settings.chat_width_full"),
+                        ),
+                    ],
+                    chat_width,
+                    move |next, _window, cx| {
+                        store_width.update(cx, |store, cx| store.set_chat_width(next, cx));
+                    },
+                )),
             )
             .into_any_element()
     }
@@ -2458,22 +2106,17 @@ impl AppearanceSettingsPanel {
 
 impl Render for AppearanceSettingsPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.font_size_blur_sub.is_none() {
-            let input_focus = self.font_size_input.read(cx).focus_handle(cx);
-
-            self.font_size_blur_sub =
-                Some(cx.on_blur(&input_focus, window, |this, _window, cx| {
-                    this.commit_font_size_input(cx);
-                }));
-        }
-
-        if self.transcript_font_size_blur_sub.is_none() {
-            let input_focus = self.transcript_font_size_input.read(cx).focus_handle(cx);
-
-            self.transcript_font_size_blur_sub =
-                Some(cx.on_blur(&input_focus, window, |this, _window, cx| {
-                    this.commit_transcript_font_size_input(cx);
-                }));
+        for slot in FontSizeSlot::ALL {
+            if self.font_sizes[slot.index()].blur_sub.is_none() {
+                let input_focus = self.font_sizes[slot.index()]
+                    .input
+                    .read(cx)
+                    .focus_handle(cx);
+                self.font_sizes[slot.index()].blur_sub =
+                    Some(cx.on_blur(&input_focus, window, move |this, _window, cx| {
+                        this.commit_font_size_input(slot, cx);
+                    }));
+            }
         }
 
         if !cx.has_active_drag() {
@@ -2501,8 +2144,8 @@ impl Render for AppearanceSettingsPanel {
     }
 }
 
-fn format_chat_font_size(size: f32) -> String {
-    let clamped = clamp_chat_font_size(f64::from(size));
+fn format_font_size(slot: FontSizeSlot, size: f32) -> String {
+    let clamped = slot.clamp(f64::from(size));
 
     if (clamped - clamped.round()).abs() < 0.01 {
         format!("{}", clamped.round() as u16)
@@ -2554,7 +2197,7 @@ fn parse_raw_font_size(raw: &str) -> Option<f64> {
     digits.parse::<f64>().ok().filter(|value| value.is_finite())
 }
 
-fn parse_live_font_size_input(raw: &str) -> Option<f32> {
+fn parse_live_font_size_input(slot: FontSizeSlot, raw: &str) -> Option<f32> {
     let stripped = strip_px_suffix(raw);
 
     if stripped.ends_with('.') {
@@ -2562,10 +2205,9 @@ fn parse_live_font_size_input(raw: &str) -> Option<f32> {
     }
 
     let value = parse_raw_font_size(raw)?;
-    let min = f64::from(CHAT_FONT_SIZE_MIN);
-    let max = f64::from(CHAT_FONT_SIZE_MAX);
+    let (min, max, _, _) = slot.bounds();
 
-    if !(min..=max).contains(&value) {
+    if !(f64::from(min)..=f64::from(max)).contains(&value) {
         return None;
     }
 
@@ -2575,7 +2217,7 @@ fn parse_live_font_size_input(raw: &str) -> Option<f32> {
         return None;
     }
 
-    Some(clamp_chat_font_size(value))
+    Some(slot.clamp(value))
 }
 
 fn order_light_dark(a: Hsla, b: Hsla) -> (Hsla, Hsla) {

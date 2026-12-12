@@ -99,37 +99,7 @@ impl ProfileDraft {
                 .value(cwd_val)
         });
 
-        let mut env_rows = Vec::with_capacity(profile.env.len());
-        let mut next_env_row_id = 1u64;
-
-        for (k, v) in &profile.env {
-            let key_val = k.clone();
-            let val_str = v.clone();
-
-            let key_input = cx.new(|cx| {
-                TextInputView::new(cx)
-                    .rounded_rect()
-                    .placeholder(tr!(cx, "terminal_settings.env_key_placeholder"))
-                    .value(key_val)
-            });
-
-            let value_input = cx.new(|cx| {
-                TextInputView::new(cx)
-                    .rounded_rect()
-                    .placeholder(tr!(cx, "terminal_settings.env_value_placeholder"))
-                    .value(val_str)
-            });
-
-            env_rows.push(EnvDraftRow {
-                id: next_env_row_id,
-                key_input,
-                value_input,
-            });
-
-            next_env_row_id += 1;
-        }
-
-        Self {
+        let mut draft = Self {
             profile_id: profile.id.clone(),
             source: profile.source,
             name_input,
@@ -139,34 +109,44 @@ impl ProfileDraft {
             icon: profile.icon,
             color_scheme_id: profile.color_scheme_id.clone(),
             hidden: profile.hidden,
-            env_rows,
-            next_env_row_id,
+            env_rows: Vec::with_capacity(profile.env.len()),
+            next_env_row_id: 1,
             validation_error: None,
+        };
+
+        for (k, v) in &profile.env {
+            draft.push_env_row(k.clone(), v.clone(), cx);
         }
+
+        draft
     }
 
-    fn push_empty_env_row(&mut self, cx: &mut App) {
+    fn push_env_row(&mut self, key: String, value: String, cx: &mut App) {
         let key_input = cx.new(|cx| {
             TextInputView::new(cx)
                 .rounded_rect()
                 .placeholder(tr!(cx, "terminal_settings.env_key_placeholder"))
+                .value(key)
         });
 
         let value_input = cx.new(|cx| {
             TextInputView::new(cx)
                 .rounded_rect()
                 .placeholder(tr!(cx, "terminal_settings.env_value_placeholder"))
+                .value(value)
         });
 
         let id = self.next_env_row_id;
-
         self.next_env_row_id += 1;
-
         self.env_rows.push(EnvDraftRow {
             id,
             key_input,
             value_input,
         });
+    }
+
+    fn push_empty_env_row(&mut self, cx: &mut App) {
+        self.push_env_row(String::new(), String::new(), cx);
     }
 }
 

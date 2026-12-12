@@ -2,22 +2,25 @@
 //! with search, lifecycle filtering, and one-click reopen or permanent deletion.
 
 use gpui::{
-    App, AppContext, Context, Entity, Focusable, FontWeight, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, ParentElement, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, px,
+    App, Context, Entity, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
+    ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Window, div, px,
 };
-use nmd_chat_ui::{ProviderIcon, ProviderLogo};
-use nmd_i18n::{UiLocale, tr};
+use nmd_chat_ui::ProviderIcon;
+use nmd_i18n::tr;
 use nmd_protocol::id::{ChatId, WorkspaceId};
 use nmd_protocol::workspace::ChatLifecycle;
 use nmd_storage::records::ChatRecord;
 use nmd_ui::{
-    ActiveTheme, Badge, Button, Icon, IconButton, IconName, ModalDialog, PickerList, SegmentOption,
-    SegmentedControl, TextInputEvent, TextInputView, Theme, ToastTone, UiSize, UiTone,
-    tooltip_text,
+    ActiveTheme, Badge, Button, Icon, IconButton, IconName, PickerList, TextInputEvent,
+    TextInputView, Theme, ToastTone, UiSize, UiTone, tooltip_text,
 };
 
 use super::ShellOverlayState;
+use super::settings_helpers::{
+    OverlayToastExt, enum_segmented_control, new_search_input_with_locale, picker_modal_dialog,
+    reset_and_focus_search_input, resolve_chat_provider_meta,
+};
 use crate::app_store::{AppStore, display_chat_title, format_relative_time};
 use crate::runtime_bridge::now_ms;
 
@@ -31,8 +34,6 @@ enum HistoryFilter {
 }
 
 impl HistoryFilter {
-    const ALL: [Self; 4] = [Self::All, Self::Open, Self::Closed, Self::Archived];
-
     fn matches(self, lifecycle: ChatLifecycle) -> bool {
         match self {
             Self::All => true,
@@ -62,11 +63,8 @@ impl ProjectHistoryDialog {
         overlays: Entity<ShellOverlayState>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let search_input = cx.new(|cx| {
-            TextInputView::new(cx)
-                .search()
-                .placeholder(tr!(cx, "history.search_placeholder"))
-        });
+        let (search_input, locale_sub) =
+            new_search_input_with_locale("history.search_placeholder", cx);
 
         let input_sub =
             cx.subscribe(
@@ -125,18 +123,6 @@ impl ProjectHistoryDialog {
 
         let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
 
-        let input_for_locale = search_input.clone();
-
-        let locale_sub = cx.observe_global::<UiLocale>(move |_this, cx| {
-            let placeholder = tr!(cx, "history.search_placeholder");
-
-            input_for_locale.update(cx, |input, cx| {
-                input.set_placeholder(placeholder, cx);
-            });
-
-            cx.notify();
-        });
-
         Self {
             store,
             overlays,
@@ -158,21 +144,10 @@ impl ProjectHistoryDialog {
         cx: &mut Context<Self>,
     ) {
         self.workspace_id = Some(workspace_id);
-
         self.query.clear();
-
         self.filter = HistoryFilter::All;
-
         self.reload_records(cx);
-
-        self.search_input.update(cx, |input, cx| {
-            input.clear(window, cx);
-
-            let handle = input.focus_handle(cx);
-
-            window.focus(&handle, cx);
-        });
-
+        reset_and_focus_search_input(&self.search_input, window, cx);
         cx.notify();
     }
 
@@ -286,14 +261,11 @@ impl ProjectHistoryDialog {
                 });
             }
             Err(err) => {
-                self.overlays.update(cx, |overlays, cx| {
-                    overlays.push_toast(
-                        ToastTone::Error,
-                        "Failed to open conversation",
-                        Some(SharedString::from(err.to_string())),
-                        cx,
-                    );
-                });
+                self.overlays.toast_err(
+                    "Failed to open conversation",
+                    Some(SharedString::from(err.to_string())),
+                    cx,
+                );
             }
         }
     }
@@ -321,30 +293,25 @@ impl Render for ProjectHistoryDialog {
         let filtered = self.filtered_records(cx);
         let total_count = self.records.len();
 
-        let filter_index = HistoryFilter::ALL
-            .iter()
-            .position(|&candidate| candidate == self.filter)
-            .unwrap_or(0);
-
-        let filter_bar = SegmentedControl::new(
+        let entity = cx.entity().downgrade();
+        let filter_bar = enum_segmented_control(
             "project-history-filter",
-            vec![
-                SegmentOption::text(tr!(cx, "history.filter_all")),
-                SegmentOption::text(tr!(cx, "history.filter_open")),
-                SegmentOption::text(tr!(cx, "history.filter_closed")),
-                SegmentOption::text(tr!(cx, "history.filter_archived")),
+            &[
+                (HistoryFilter::All, tr!(cx, "history.filter_all")),
+                (HistoryFilter::Open, tr!(cx, "history.filter_open")),
+                (HistoryFilter::Closed, tr!(cx, "history.filter_closed")),
+                (HistoryFilter::Archived, tr!(cx, "history.filter_archived")),
             ],
-            filter_index,
-        )
-        .on_select(cx.listener(|this, &index: &usize, _window, cx| {
-            if let Some(&next) = HistoryFilter::ALL.get(index)
-                && this.filter != next
-            {
-                this.filter = next;
-
-                cx.notify();
-            }
-        }));
+            self.filter,
+            move |next, _window, cx| {
+                let _ = entity.update(cx, |this, cx| {
+                    if this.filter != next {
+                        this.filter = next;
+                        cx.notify();
+                    }
+                });
+            },
+        );
 
         let store_ref = self.store.read(cx);
         let row_hover_bg = theme.bg_control;
@@ -362,22 +329,11 @@ impl Render for ProjectHistoryDialog {
             );
         } else {
             for record in filtered {
-                let provider = record
-                    .provider_id
-                    .as_ref()
-                    .and_then(|id| store_ref.provider_by_id(id));
-
-                let logo_hint = provider
-                    .map(|p| p.icon.as_str())
-                    .or(Some(record.provider_kind.as_str()));
-
-                let accent = provider.and_then(|p| p.accent_color.as_deref());
-
-                let provider_name = provider
-                    .map(|p| p.name.clone())
-                    .unwrap_or_else(|| record.provider_kind.as_str().to_string());
-
-                let logo = ProviderLogo::resolve(Some(record.provider_kind), logo_hint);
+                let (provider_name, logo, accent) = resolve_chat_provider_meta(
+                    store_ref,
+                    record.provider_id.as_ref(),
+                    record.provider_kind,
+                );
 
                 let display_title = display_chat_title(record.effective_title(), cx);
                 let title_for_delete = display_title.to_string();
@@ -421,9 +377,7 @@ impl Render for ProjectHistoryDialog {
                 title_row = title_row.child(
                     div()
                         .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
+                        .truncate()
                         .text_size(px(13.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.fg_primary)
@@ -466,7 +420,7 @@ impl Render for ProjectHistoryDialog {
                                 ProviderIcon::new(logo)
                                     .size(px(15.0))
                                     .color(theme.fg_secondary)
-                                    .accent_css(accent),
+                                    .accent_css(accent.as_deref()),
                             )
                             .child(
                                 div()
@@ -498,32 +452,24 @@ impl Render for ProjectHistoryDialog {
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .child(Badge::new(status_label).tone(status_tone))
                             .child(
-                                div()
-                                    .debug_selector({
-                                        let id = record.chat_id.clone();
-
-                                        move || format!("project-history-open:{}", id.as_str())
-                                    })
-                                    .child(
-                                        Button::new(
-                                            SharedString::from(format!(
-                                                "history-open-{}",
-                                                record.chat_id.as_str()
-                                            )),
-                                            action_label,
-                                        )
-                                        .size(UiSize::Xs)
-                                        .secondary()
-                                        .on_click(
-                                            cx.listener(move |this, _event, _window, cx| {
-                                                this.open_or_reopen_chat(
-                                                    &chat_id_btn,
-                                                    lifecycle,
-                                                    cx,
-                                                );
-                                            }),
-                                        ),
-                                    ),
+                                Button::new(
+                                    SharedString::from(format!(
+                                        "history-open-{}",
+                                        record.chat_id.as_str()
+                                    )),
+                                    action_label,
+                                )
+                                .debug_selector({
+                                    let id = record.chat_id.clone();
+                                    move || format!("project-history-open:{}", id.as_str())
+                                })
+                                .size(UiSize::Xs)
+                                .secondary()
+                                .on_click(cx.listener(
+                                    move |this, _event, _window, cx| {
+                                        this.open_or_reopen_chat(&chat_id_btn, lifecycle, cx);
+                                    },
+                                )),
                             )
                             .child(
                                 IconButton::new(
@@ -565,22 +511,19 @@ impl Render for ProjectHistoryDialog {
             .w_full()
             .child(filter_bar)
             .child(
-                div()
-                    .debug_selector(|| "project-history-import-external-btn".to_string())
-                    .child(
-                        Button::new(
-                            "project-history-import-external",
-                            tr!(cx, "external_sessions.import_from_history"),
-                        )
-                        .size(UiSize::Xs)
-                        .outline()
-                        .icon(IconName::History)
-                        .on_click(move |_ev, _window, cx| {
-                            overlays_import.update(cx, |overlays, cx| {
-                                overlays.open_external_sessions_settings(import_ws_id.clone(), cx);
-                            });
-                        }),
-                    ),
+                Button::new(
+                    "project-history-import-external",
+                    tr!(cx, "external_sessions.import_from_history"),
+                )
+                .debug_selector(|| "project-history-import-external-btn".to_string())
+                .size(UiSize::Xs)
+                .outline()
+                .icon(IconName::History)
+                .on_click(move |_ev, _window, cx| {
+                    overlays_import.update(cx, |overlays, cx| {
+                        overlays.open_external_sessions_settings(import_ws_id.clone(), cx);
+                    });
+                }),
             );
 
         let body = div()
@@ -607,21 +550,19 @@ impl Render for ProjectHistoryDialog {
 
         let overlays_close = self.overlays.clone();
 
-        ModalDialog::new("project-history-modal")
-            .open(is_open)
-            .width(px(600.0))
-            .title(tr!(cx, "history.title"))
-            .subtitle(tr!(
+        picker_modal_dialog(
+            "project-history-modal",
+            px(600.0),
+            is_open,
+            tr!(cx, "history.title"),
+            Some(tr!(
                 cx,
                 "history.subtitle",
                 workspace = workspace_name.as_str(),
                 count = total_count
-            ))
-            .body(body)
-            .on_close(move |_window, cx| {
-                overlays_close.update(cx, |overlays, cx| {
-                    overlays.dismiss_dialogs(cx);
-                });
-            })
+            )),
+            body,
+            overlays_close,
+        )
     }
 }
