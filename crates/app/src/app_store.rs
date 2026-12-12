@@ -561,6 +561,120 @@ pub struct StatusBarPrefsSlice {
     pub chat_width: ChatWidthPreference,
 }
 
+/// Resolves mixed Chat + standalone Terminal tabs for `workspace_id` in sidebar display order.
+pub fn resolve_workspace_tabs(
+    workspace_id: &WorkspaceId,
+    tab_order: &BTreeMap<WorkspaceId, Vec<String>>,
+    chats: &[ChatSummary],
+    terminals: &[TerminalSummary],
+) -> Vec<WorkspaceTabRef> {
+    let mut ordered = Vec::new();
+    let mut seen_chats: HashSet<&ChatId> = HashSet::new();
+    let mut seen_terms: HashSet<&TerminalId> = HashSet::new();
+
+    if let Some(entries) = tab_order.get(workspace_id) {
+        for raw in entries {
+            match WorkspaceTabRef::parse_order_key(raw) {
+                WorkspaceTabRef::Chat(id) => {
+                    if let Some(chat) = chats
+                        .iter()
+                        .find(|c| &c.workspace_id == workspace_id && c.chat_id == id)
+                        && seen_chats.insert(&chat.chat_id)
+                    {
+                        ordered.push(WorkspaceTabRef::Chat(id));
+                    }
+                }
+                WorkspaceTabRef::Terminal(id) => {
+                    if let Some(term) = terminals.iter().find(|t| {
+                        &t.workspace_id == workspace_id && t.is_workspace_tab() && t.id == id
+                    }) && seen_terms.insert(&term.id)
+                    {
+                        ordered.push(WorkspaceTabRef::Terminal(id));
+                    }
+                }
+            }
+        }
+    }
+
+    for chat in chats {
+        if &chat.workspace_id == workspace_id && seen_chats.insert(&chat.chat_id) {
+            ordered.push(WorkspaceTabRef::Chat(chat.chat_id.clone()));
+        }
+    }
+
+    for term in terminals {
+        if &term.workspace_id == workspace_id
+            && term.is_workspace_tab()
+            && seen_terms.insert(&term.id)
+        {
+            ordered.push(WorkspaceTabRef::Terminal(term.id.clone()));
+        }
+    }
+
+    ordered
+}
+
+macro_rules! pref_setter {
+    ($vis:vis fn $name:ident($arg:ident: $ty:ty) -> $field:ident $(, after: $after:expr)? ) => {
+        $vis fn $name(&mut self, $arg: $ty, cx: &mut Context<Self>) {
+            if self.preferences.$field == $arg {
+                return;
+            }
+            self.preferences.$field = $arg;
+            self.persist_preferences(AppPreferencesPatch {
+                $field: Some($arg),
+                ..AppPreferencesPatch::default()
+            });
+            $( ($after)(self, cx); )?
+            self.notify_if_visible(cx);
+        }
+    };
+    (clone $vis:vis fn $name:ident($arg:ident: $ty:ty) -> $field:ident $(, after: $after:expr)? ) => {
+        $vis fn $name(&mut self, $arg: $ty, cx: &mut Context<Self>) {
+            if self.preferences.$field == $arg {
+                return;
+            }
+            self.preferences.$field = $arg.clone();
+            self.persist_preferences(AppPreferencesPatch {
+                $field: Some($arg),
+                ..AppPreferencesPatch::default()
+            });
+            $( ($after)(self, cx); )?
+            self.notify_if_visible(cx);
+        }
+    };
+    (font_family $vis:vis fn $name:ident -> $field:ident) => {
+        $vis fn $name(&mut self, family: Option<&str>, cx: &mut Context<Self>) {
+            let normalized = normalize_font_family_preference(family);
+            if self.preferences.$field == normalized {
+                return;
+            }
+            self.preferences.$field = normalized.clone();
+            self.persist_preferences(AppPreferencesPatch {
+                $field: Some(normalized),
+                ..AppPreferencesPatch::default()
+            });
+            self.apply_theme(cx);
+            self.notify_if_visible(cx);
+        }
+    };
+    (font_size $vis:vis fn $name:ident -> $field:ident, clamp: $clamp:path) => {
+        $vis fn $name(&mut self, size: f32, cx: &mut Context<Self>) {
+            let clamped = $clamp(f64::from(size));
+            if (self.preferences.$field - clamped).abs() < f32::EPSILON {
+                return;
+            }
+            self.preferences.$field = clamped;
+            self.persist_preferences(AppPreferencesPatch {
+                $field: Some(clamped),
+                ..AppPreferencesPatch::default()
+            });
+            self.apply_theme(cx);
+            self.notify_if_visible(cx);
+        }
+    };
+}
+
 /// Top-level GPUI metadata store backing the desktop shell.
 pub struct AppStore {
     bridge: RuntimeBridge,
@@ -1094,51 +1208,12 @@ impl AppStore {
 
     /// Returns mixed Chat + standalone Terminal tabs for `workspace_id` in sidebar display order.
     pub fn workspace_tabs(&self, workspace_id: &WorkspaceId) -> Vec<WorkspaceTabRef> {
-        let mut ordered = Vec::new();
-        let mut seen_chats: HashSet<&ChatId> = HashSet::new();
-        let mut seen_terms: HashSet<&TerminalId> = HashSet::new();
-
-        if let Some(entries) = self.workspace_tab_order.get(workspace_id) {
-            for raw in entries {
-                match WorkspaceTabRef::parse_order_key(raw) {
-                    WorkspaceTabRef::Chat(id) => {
-                        if let Some(chat) = self
-                            .chats
-                            .iter()
-                            .find(|c| &c.workspace_id == workspace_id && c.chat_id == id)
-                            && seen_chats.insert(&chat.chat_id)
-                        {
-                            ordered.push(WorkspaceTabRef::Chat(id));
-                        }
-                    }
-                    WorkspaceTabRef::Terminal(id) => {
-                        if let Some(term) = self.terminals.iter().find(|t| {
-                            &t.workspace_id == workspace_id && t.is_workspace_tab() && t.id == id
-                        }) && seen_terms.insert(&term.id)
-                        {
-                            ordered.push(WorkspaceTabRef::Terminal(id));
-                        }
-                    }
-                }
-            }
-        }
-
-        for chat in &self.chats {
-            if &chat.workspace_id == workspace_id && seen_chats.insert(&chat.chat_id) {
-                ordered.push(WorkspaceTabRef::Chat(chat.chat_id.clone()));
-            }
-        }
-
-        for term in &self.terminals {
-            if &term.workspace_id == workspace_id
-                && term.is_workspace_tab()
-                && seen_terms.insert(&term.id)
-            {
-                ordered.push(WorkspaceTabRef::Terminal(term.id.clone()));
-            }
-        }
-
-        ordered
+        resolve_workspace_tabs(
+            workspace_id,
+            &self.workspace_tab_order,
+            &self.chats,
+            &self.terminals,
+        )
     }
 
     pub fn workspace_tab_order(&self) -> &BTreeMap<WorkspaceId, Vec<String>> {
@@ -1906,6 +1981,18 @@ impl AppStore {
         );
     }
 
+    fn persist_active_selection(&self, include_sidebar_layout: bool) {
+        self.persist_desktop_ui(DesktopUiStatePatch {
+            active_workspace_id: Some(self.active_workspace_id.clone()),
+            active_chat_id: Some(self.active_chat_id.clone()),
+            active_terminal_id: Some(self.active_terminal_id.clone()),
+            collapsed_workspace_ids: include_sidebar_layout
+                .then(|| self.collapsed_workspaces.iter().cloned().collect()),
+            workspace_tab_order: include_sidebar_layout.then(|| self.workspace_tab_order.clone()),
+            ..DesktopUiStatePatch::default()
+        });
+    }
+
     pub fn select_workspace(&mut self, workspace_id: &WorkspaceId, cx: &mut Context<Self>) {
         if !self.workspaces.iter().any(|ws| &ws.id == workspace_id) {
             return;
@@ -1935,14 +2022,7 @@ impl AppStore {
         }
 
         self.nav_history.push(self.current_nav_target());
-
-        self.persist_desktop_ui(DesktopUiStatePatch {
-            active_workspace_id: Some(self.active_workspace_id.clone()),
-            active_chat_id: Some(self.active_chat_id.clone()),
-            active_terminal_id: Some(self.active_terminal_id.clone()),
-            ..DesktopUiStatePatch::default()
-        });
-
+        self.persist_active_selection(false);
         self.notify_if_visible(cx);
     }
 
@@ -1966,7 +2046,7 @@ impl AppStore {
             return;
         }
 
-        self.active_workspace_id = Some(workspace_id.clone());
+        self.active_workspace_id = Some(workspace_id);
         self.active_chat_id = Some(chat_id.clone());
         self.active_terminal_id = None;
         self.active_surface = ActiveSurface::Workspace;
@@ -1980,14 +2060,7 @@ impl AppStore {
         dismiss_os_notification(chat_id);
 
         self.nav_history.push(self.current_nav_target());
-
-        self.persist_desktop_ui(DesktopUiStatePatch {
-            active_workspace_id: Some(Some(workspace_id)),
-            active_chat_id: Some(Some(chat_id.clone())),
-            active_terminal_id: Some(None),
-            ..DesktopUiStatePatch::default()
-        });
-
+        self.persist_active_selection(false);
         self.notify_if_visible(cx);
     }
 
@@ -2026,23 +2099,14 @@ impl AppStore {
         self.collapsed_workspaces.remove(&workspace.id);
         self.prepend_workspace_tab_key(&workspace.id, chat_tab_order_key(&summary.chat_id));
 
-        self.active_workspace_id = Some(workspace.id.clone());
+        self.active_workspace_id = Some(workspace.id);
         self.active_chat_id = Some(summary.chat_id.clone());
         self.active_terminal_id = None;
         self.active_surface = ActiveSurface::Workspace;
         self.last_evicted_chat_id = self.background_views.touch(summary.chat_id.clone());
 
         self.nav_history.push(self.current_nav_target());
-
-        self.persist_desktop_ui(DesktopUiStatePatch {
-            active_workspace_id: Some(Some(workspace.id)),
-            active_chat_id: Some(Some(summary.chat_id.clone())),
-            active_terminal_id: Some(None),
-            collapsed_workspace_ids: Some(self.collapsed_workspaces.iter().cloned().collect()),
-            workspace_tab_order: Some(self.workspace_tab_order.clone()),
-            ..DesktopUiStatePatch::default()
-        });
-
+        self.persist_active_selection(true);
         self.notify_if_visible(cx);
 
         Ok(summary)
@@ -2620,65 +2684,10 @@ impl AppStore {
         self.notify_if_visible(cx);
     }
 
-    pub fn set_confirm_before_close_tab(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        if self.preferences.confirm_before_close_tab == enabled {
-            return;
-        }
-
-        self.preferences.confirm_before_close_tab = enabled;
-
-        self.persist_preferences(AppPreferencesPatch {
-            confirm_before_close_tab: Some(enabled),
-            ..AppPreferencesPatch::default()
-        });
-
-        self.notify_if_visible(cx);
-    }
-
-    pub fn set_confirm_before_close_window(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        if self.preferences.confirm_before_close_window == enabled {
-            return;
-        }
-
-        self.preferences.confirm_before_close_window = enabled;
-
-        self.persist_preferences(AppPreferencesPatch {
-            confirm_before_close_window: Some(enabled),
-            ..AppPreferencesPatch::default()
-        });
-
-        self.notify_if_visible(cx);
-    }
-
-    pub fn set_auto_check_updates(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        if self.preferences.auto_check_updates == enabled {
-            return;
-        }
-
-        self.preferences.auto_check_updates = enabled;
-
-        self.persist_preferences(AppPreferencesPatch {
-            auto_check_updates: Some(enabled),
-            ..AppPreferencesPatch::default()
-        });
-
-        self.notify_if_visible(cx);
-    }
-
-    pub fn set_update_channel(&mut self, channel: UpdateChannel, cx: &mut Context<Self>) {
-        if self.preferences.update_channel == channel {
-            return;
-        }
-
-        self.preferences.update_channel = channel;
-
-        self.persist_preferences(AppPreferencesPatch {
-            update_channel: Some(channel),
-            ..AppPreferencesPatch::default()
-        });
-
-        self.notify_if_visible(cx);
-    }
+    pref_setter!(pub fn set_confirm_before_close_tab(enabled: bool) -> confirm_before_close_tab);
+    pref_setter!(pub fn set_confirm_before_close_window(enabled: bool) -> confirm_before_close_window);
+    pref_setter!(pub fn set_auto_check_updates(enabled: bool) -> auto_check_updates);
+    pref_setter!(pub fn set_update_channel(channel: UpdateChannel) -> update_channel);
 
     fn remove_open_chat_from_shell(&mut self, chat_id: &ChatId) {
         let workspace_id = self
@@ -2923,6 +2932,45 @@ impl AppStore {
         self.notify_if_visible(cx);
     }
 
+    fn build_terminal_record(
+        &self,
+        workspace_id: WorkspaceId,
+        placement: TerminalPlacement,
+        profile_id: Option<&TerminalProfileId>,
+        cwd: String,
+    ) -> TerminalRecord {
+        let merged = self.merged_terminal_profiles();
+        let profile = profile_id
+            .and_then(|id| merged.iter().find(|p| &p.id == id))
+            .or_else(|| {
+                resolve_effective_default_profile(
+                    &merged,
+                    self.preferences.terminal.default_profile_id.as_ref(),
+                )
+            });
+
+        let shell = profile
+            .map(|p| p.command.clone())
+            .filter(|cmd| !cmd.trim().is_empty())
+            .unwrap_or_else(resolve_default_shell);
+
+        let now = now_ms();
+
+        TerminalRecord {
+            id: TerminalId::from(format!("term-{}", Uuid::new_v4())),
+            workspace_id,
+            placement,
+            profile_id: profile.map(|p| p.id.clone()),
+            cwd,
+            shell,
+            title: String::new(),
+            custom_title: None,
+            hibernated: false,
+            created_at_ms: now,
+            updated_at_ms: now,
+        }
+    }
+
     pub fn create_terminal_tab(
         &mut self,
         workspace_id: Option<WorkspaceId>,
@@ -2939,7 +2987,6 @@ impl AppStore {
             .context("add a workspace before opening a terminal")?;
 
         let merged = self.merged_terminal_profiles();
-
         let profile = profile_id
             .as_ref()
             .and_then(|id| merged.iter().find(|p| &p.id == id))
@@ -2948,40 +2995,23 @@ impl AppStore {
                     &merged,
                     self.preferences.terminal.default_profile_id.as_ref(),
                 )
-            })
-            .cloned();
-
-        let shell = profile
-            .as_ref()
-            .map(|p| p.command.clone())
-            .filter(|cmd| !cmd.trim().is_empty())
-            .unwrap_or_else(resolve_default_shell);
+            });
 
         let cwd = cwd_override
             .filter(|c| !c.trim().is_empty())
             .or_else(|| {
                 profile
-                    .as_ref()
                     .and_then(|p| resolve_profile_cwd(p, Some(&workspace.root_path)))
                     .map(|path| path.to_string_lossy().into_owned())
             })
             .unwrap_or_else(|| workspace.root_path.clone());
 
-        let now = now_ms();
-
-        let record = TerminalRecord {
-            id: TerminalId::from(format!("term-{}", Uuid::new_v4())),
-            workspace_id: workspace.id.clone(),
-            placement: TerminalPlacement::WorkspaceTab,
-            profile_id: profile.as_ref().map(|p| p.id.clone()),
+        let record = self.build_terminal_record(
+            workspace.id.clone(),
+            TerminalPlacement::WorkspaceTab,
+            profile_id.as_ref(),
             cwd,
-            shell,
-            title: String::new(),
-            custom_title: None,
-            hibernated: false,
-            created_at_ms: now,
-            updated_at_ms: now,
-        };
+        );
 
         self.bridge.upsert_terminal(&record)?;
 
@@ -2991,22 +3021,13 @@ impl AppStore {
         self.collapsed_workspaces.remove(&workspace.id);
         self.prepend_workspace_tab_key(&workspace.id, terminal_tab_order_key(&summary.id));
 
-        self.active_workspace_id = Some(workspace.id.clone());
+        self.active_workspace_id = Some(workspace.id);
         self.active_chat_id = None;
         self.active_terminal_id = Some(summary.id.clone());
         self.active_surface = ActiveSurface::Workspace;
 
         self.nav_history.push(self.current_nav_target());
-
-        self.persist_desktop_ui(DesktopUiStatePatch {
-            active_workspace_id: Some(Some(workspace.id)),
-            active_chat_id: Some(None),
-            active_terminal_id: Some(Some(summary.id.clone())),
-            collapsed_workspace_ids: Some(self.collapsed_workspaces.iter().cloned().collect()),
-            workspace_tab_order: Some(self.workspace_tab_order.clone()),
-            ..DesktopUiStatePatch::default()
-        });
-
+        self.persist_active_selection(true);
         self.notify_if_visible(cx);
 
         Ok(summary)
@@ -3030,20 +3051,13 @@ impl AppStore {
             return;
         }
 
-        self.active_workspace_id = Some(workspace_id.clone());
+        self.active_workspace_id = Some(workspace_id);
         self.active_chat_id = None;
         self.active_terminal_id = Some(terminal_id.clone());
         self.active_surface = ActiveSurface::Workspace;
 
         self.nav_history.push(self.current_nav_target());
-
-        self.persist_desktop_ui(DesktopUiStatePatch {
-            active_workspace_id: Some(Some(workspace_id)),
-            active_chat_id: Some(None),
-            active_terminal_id: Some(Some(terminal_id.clone())),
-            ..DesktopUiStatePatch::default()
-        });
-
+        self.persist_active_selection(false);
         self.notify_if_visible(cx);
     }
 
@@ -3301,20 +3315,6 @@ impl AppStore {
             .cloned()
             .context("conversation not found")?;
 
-        let merged = self.merged_terminal_profiles();
-
-        let profile = resolve_effective_default_profile(
-            &merged,
-            self.preferences.terminal.default_profile_id.as_ref(),
-        )
-        .cloned();
-
-        let shell = profile
-            .as_ref()
-            .map(|p| p.command.clone())
-            .filter(|cmd| !cmd.trim().is_empty())
-            .unwrap_or_else(resolve_default_shell);
-
         let cwd = if !chat.cwd.trim().is_empty() {
             chat.cwd
         } else {
@@ -3325,24 +3325,15 @@ impl AppStore {
                 .unwrap_or_default()
         };
 
-        let now = now_ms();
-
-        let record = TerminalRecord {
-            id: TerminalId::from(format!("term-{}", Uuid::new_v4())),
-            workspace_id: chat.workspace_id,
-            placement: TerminalPlacement::ChatDrawer {
+        let record = self.build_terminal_record(
+            chat.workspace_id,
+            TerminalPlacement::ChatDrawer {
                 chat_id: chat.chat_id,
                 open: true,
             },
-            profile_id: profile.as_ref().map(|p| p.id.clone()),
+            None,
             cwd,
-            shell,
-            title: String::new(),
-            custom_title: None,
-            hibernated: false,
-            created_at_ms: now,
-            updated_at_ms: now,
-        };
+        );
 
         self.bridge.upsert_terminal(&record)?;
 
@@ -3429,22 +3420,13 @@ impl AppStore {
         self.collapsed_workspaces.remove(&workspace_id);
         self.prepend_workspace_tab_key(&workspace_id, terminal_tab_order_key(terminal_id));
 
-        self.active_workspace_id = Some(workspace_id.clone());
+        self.active_workspace_id = Some(workspace_id);
         self.active_chat_id = None;
         self.active_terminal_id = Some(terminal_id.clone());
         self.active_surface = ActiveSurface::Workspace;
 
         self.nav_history.push(self.current_nav_target());
-
-        self.persist_desktop_ui(DesktopUiStatePatch {
-            active_workspace_id: Some(Some(workspace_id)),
-            active_chat_id: Some(None),
-            active_terminal_id: Some(Some(terminal_id.clone())),
-            collapsed_workspace_ids: Some(self.collapsed_workspaces.iter().cloned().collect()),
-            workspace_tab_order: Some(self.workspace_tab_order.clone()),
-            ..DesktopUiStatePatch::default()
-        });
-
+        self.persist_active_selection(true);
         self.notify_if_visible(cx);
 
         Ok(true)
@@ -3996,21 +3978,7 @@ impl AppStore {
         self.set_theme_preference(next, cx);
     }
 
-    pub fn set_theme_preference(&mut self, preference: ThemePreference, cx: &mut Context<Self>) {
-        if self.preferences.theme == preference {
-            return;
-        }
-
-        self.preferences.theme = preference;
-
-        self.persist_preferences(AppPreferencesPatch {
-            theme: Some(preference),
-            ..AppPreferencesPatch::default()
-        });
-
-        self.apply_theme(cx);
-        self.notify_if_visible(cx);
-    }
+    pref_setter!(pub fn set_theme_preference(preference: ThemePreference) -> theme, after: Self::apply_theme);
 
     pub fn set_theme_id(&mut self, theme_id: &'static str, cx: &mut Context<Self>) {
         let id = ThemeId::from(theme_id);
@@ -4065,37 +4033,8 @@ impl AppStore {
         self.notify_if_visible(cx);
     }
 
-    pub fn set_diff_palette(&mut self, palette: DiffPalettePreference, cx: &mut Context<Self>) {
-        if self.preferences.diff_palette == palette {
-            return;
-        }
-
-        self.preferences.diff_palette = palette;
-
-        self.persist_preferences(AppPreferencesPatch {
-            diff_palette: Some(palette),
-            ..AppPreferencesPatch::default()
-        });
-
-        self.apply_theme(cx);
-        self.notify_if_visible(cx);
-    }
-
-    pub fn set_locale_preference(&mut self, locale: LocalePreference, cx: &mut Context<Self>) {
-        if self.preferences.locale == locale {
-            return;
-        }
-
-        self.preferences.locale = locale;
-
-        self.persist_preferences(AppPreferencesPatch {
-            locale: Some(locale),
-            ..AppPreferencesPatch::default()
-        });
-
-        self.apply_locale(cx);
-        self.notify_if_visible(cx);
-    }
+    pref_setter!(pub fn set_diff_palette(palette: DiffPalettePreference) -> diff_palette, after: Self::apply_theme);
+    pref_setter!(pub fn set_locale_preference(locale: LocalePreference) -> locale, after: Self::apply_locale);
 
     pub fn toggle_locale(&mut self, cx: &mut Context<Self>) {
         let next = match self.resolved_locale() {
@@ -4106,129 +4045,14 @@ impl AppStore {
         self.set_locale_preference(next, cx);
     }
 
-    pub fn set_send_shortcut(&mut self, shortcut: SendShortcut, cx: &mut Context<Self>) {
-        if self.preferences.send_shortcut == shortcut {
-            return;
-        }
-
-        self.preferences.send_shortcut = shortcut;
-
-        self.persist_preferences(AppPreferencesPatch {
-            send_shortcut: Some(shortcut),
-            ..AppPreferencesPatch::default()
-        });
-
-        self.notify_if_visible(cx);
-    }
-
-    pub fn set_busy_submit_behavior(
-        &mut self,
-        behavior: BusySubmitBehavior,
-        cx: &mut Context<Self>,
-    ) {
-        if self.preferences.busy_submit_behavior == behavior {
-            return;
-        }
-
-        self.preferences.busy_submit_behavior = behavior;
-
-        self.persist_preferences(AppPreferencesPatch {
-            busy_submit_behavior: Some(behavior),
-            ..AppPreferencesPatch::default()
-        });
-
-        self.notify_if_visible(cx);
-    }
-
-    pub fn set_codex_merge_skills_in_slash(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        if self.preferences.codex_merge_skills_in_slash == enabled {
-            return;
-        }
-
-        self.preferences.codex_merge_skills_in_slash = enabled;
-
-        self.persist_preferences(AppPreferencesPatch {
-            codex_merge_skills_in_slash: Some(enabled),
-            ..AppPreferencesPatch::default()
-        });
-
-        self.notify_if_visible(cx);
-    }
-
-    pub fn set_notify_on_turn_complete(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        if self.preferences.notify_on_turn_complete == enabled {
-            return;
-        }
-
-        self.preferences.notify_on_turn_complete = enabled;
-
-        self.persist_preferences(AppPreferencesPatch {
-            notify_on_turn_complete: Some(enabled),
-            ..AppPreferencesPatch::default()
-        });
-
-        self.notify_if_visible(cx);
-    }
-
-    pub fn set_notify_on_approval(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        if self.preferences.notify_on_approval == enabled {
-            return;
-        }
-
-        self.preferences.notify_on_approval = enabled;
-
-        self.persist_preferences(AppPreferencesPatch {
-            notify_on_approval: Some(enabled),
-            ..AppPreferencesPatch::default()
-        });
-
-        self.notify_if_visible(cx);
-    }
-
-    pub fn set_notify_show_output_preview(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        if self.preferences.notify_show_output_preview == enabled {
-            return;
-        }
-
-        self.preferences.notify_show_output_preview = enabled;
-
-        self.persist_preferences(AppPreferencesPatch {
-            notify_show_output_preview: Some(enabled),
-            ..AppPreferencesPatch::default()
-        });
-
-        self.notify_if_visible(cx);
-    }
-
-    pub fn set_notify_mobile_push(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        if self.preferences.notify_mobile_push == enabled {
-            return;
-        }
-
-        self.preferences.notify_mobile_push = enabled;
-
-        self.persist_preferences(AppPreferencesPatch {
-            notify_mobile_push: Some(enabled),
-            ..AppPreferencesPatch::default()
-        });
-
-        self.notify_if_visible(cx);
-    }
-
-    pub fn set_auto_pre_trust_workspaces(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        if self.preferences.auto_pre_trust_workspaces == enabled {
-            return;
-        }
-
-        self.preferences.auto_pre_trust_workspaces = enabled;
-
-        self.persist_preferences(AppPreferencesPatch {
-            auto_pre_trust_workspaces: Some(enabled),
-            ..AppPreferencesPatch::default()
-        });
-
-        self.notify_if_visible(cx);
-    }
+    pref_setter!(pub fn set_send_shortcut(shortcut: SendShortcut) -> send_shortcut);
+    pref_setter!(pub fn set_busy_submit_behavior(behavior: BusySubmitBehavior) -> busy_submit_behavior);
+    pref_setter!(pub fn set_codex_merge_skills_in_slash(enabled: bool) -> codex_merge_skills_in_slash);
+    pref_setter!(pub fn set_notify_on_turn_complete(enabled: bool) -> notify_on_turn_complete);
+    pref_setter!(pub fn set_notify_on_approval(enabled: bool) -> notify_on_approval);
+    pref_setter!(pub fn set_notify_show_output_preview(enabled: bool) -> notify_show_output_preview);
+    pref_setter!(pub fn set_notify_mobile_push(enabled: bool) -> notify_mobile_push);
+    pref_setter!(pub fn set_auto_pre_trust_workspaces(enabled: bool) -> auto_pre_trust_workspaces);
 
     pub fn set_monitor_external_session_changes(&mut self, enabled: bool, cx: &mut Context<Self>) {
         if self.preferences.monitor_external_session_changes == enabled {
@@ -4253,162 +4077,21 @@ impl AppStore {
         self.notify_if_visible(cx);
     }
 
-    pub fn set_reduce_motion(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        if self.preferences.reduce_motion == enabled {
-            return;
-        }
-
-        self.preferences.reduce_motion = enabled;
-
-        cx.set_reduce_motion(enabled);
-
-        self.persist_preferences(AppPreferencesPatch {
-            reduce_motion: Some(enabled),
-            ..AppPreferencesPatch::default()
-        });
-
-        self.apply_theme(cx);
-        self.notify_if_visible(cx);
-    }
-
-    pub fn set_light_theme_id(&mut self, theme_id: ThemeId, cx: &mut Context<Self>) {
-        if self.preferences.light_theme_id == theme_id {
-            return;
-        }
-
-        self.preferences.light_theme_id = theme_id.clone();
-
-        self.persist_preferences(AppPreferencesPatch {
-            light_theme_id: Some(theme_id),
-            ..AppPreferencesPatch::default()
-        });
-
-        self.apply_theme(cx);
-        self.notify_if_visible(cx);
-    }
-
-    pub fn set_dark_theme_id(&mut self, theme_id: ThemeId, cx: &mut Context<Self>) {
-        if self.preferences.dark_theme_id == theme_id {
-            return;
-        }
-
-        self.preferences.dark_theme_id = theme_id.clone();
-
-        self.persist_preferences(AppPreferencesPatch {
-            dark_theme_id: Some(theme_id),
-            ..AppPreferencesPatch::default()
-        });
-
-        self.apply_theme(cx);
-        self.notify_if_visible(cx);
-    }
-
-    pub fn set_chat_font_size(&mut self, size: f32, cx: &mut Context<Self>) {
-        let clamped = clamp_chat_font_size(f64::from(size));
-
-        if (self.preferences.font_size - clamped).abs() < f32::EPSILON {
-            return;
-        }
-
-        self.preferences.font_size = clamped;
-
-        self.persist_preferences(AppPreferencesPatch {
-            font_size: Some(clamped),
-            ..AppPreferencesPatch::default()
-        });
-
-        self.apply_theme(cx);
-        self.notify_if_visible(cx);
-    }
-
-    pub fn set_transcript_font_size(&mut self, size: f32, cx: &mut Context<Self>) {
-        let clamped = clamp_transcript_font_size(f64::from(size));
-
-        if (self.preferences.transcript_font_size - clamped).abs() < f32::EPSILON {
-            return;
-        }
-
-        self.preferences.transcript_font_size = clamped;
-
-        self.persist_preferences(AppPreferencesPatch {
-            transcript_font_size: Some(clamped),
-            ..AppPreferencesPatch::default()
-        });
-
-        self.apply_theme(cx);
-        self.notify_if_visible(cx);
-    }
-
-    pub fn set_ui_font_family(&mut self, family: Option<&str>, cx: &mut Context<Self>) {
-        let normalized = normalize_font_family_preference(family);
-
-        if self.preferences.ui_font_family == normalized {
-            return;
-        }
-
-        self.preferences.ui_font_family = normalized.clone();
-
-        self.persist_preferences(AppPreferencesPatch {
-            ui_font_family: Some(normalized),
-            ..AppPreferencesPatch::default()
-        });
-
-        self.apply_theme(cx);
-        self.notify_if_visible(cx);
-    }
-
-    pub fn set_mono_font_family(&mut self, family: Option<&str>, cx: &mut Context<Self>) {
-        let normalized = normalize_font_family_preference(family);
-
-        if self.preferences.mono_font_family == normalized {
-            return;
-        }
-
-        self.preferences.mono_font_family = normalized.clone();
-
-        self.persist_preferences(AppPreferencesPatch {
-            mono_font_family: Some(normalized),
-            ..AppPreferencesPatch::default()
-        });
-
-        self.apply_theme(cx);
-        self.notify_if_visible(cx);
-    }
-
-    pub fn set_font_antialiasing(&mut self, mode: FontAntialiasing, cx: &mut Context<Self>) {
-        if self.preferences.font_antialiasing == mode {
-            return;
-        }
-
-        self.preferences.font_antialiasing = mode;
-
-        self.persist_preferences(AppPreferencesPatch {
-            font_antialiasing: Some(mode),
-            ..AppPreferencesPatch::default()
-        });
-
-        self.apply_theme(cx);
+    pref_setter!(pub fn set_reduce_motion(enabled: bool) -> reduce_motion, after: |this: &mut Self, cx: &mut Context<Self>| {
+        cx.set_reduce_motion(this.preferences.reduce_motion);
+        this.apply_theme(cx);
+    });
+    pref_setter!(clone pub fn set_light_theme_id(theme_id: ThemeId) -> light_theme_id, after: Self::apply_theme);
+    pref_setter!(clone pub fn set_dark_theme_id(theme_id: ThemeId) -> dark_theme_id, after: Self::apply_theme);
+    pref_setter!(font_size pub fn set_chat_font_size -> font_size, clamp: clamp_chat_font_size);
+    pref_setter!(font_size pub fn set_transcript_font_size -> transcript_font_size, clamp: clamp_transcript_font_size);
+    pref_setter!(font_family pub fn set_ui_font_family -> ui_font_family);
+    pref_setter!(font_family pub fn set_mono_font_family -> mono_font_family);
+    pref_setter!(pub fn set_font_antialiasing(mode: FontAntialiasing) -> font_antialiasing, after: |this: &mut Self, cx: &mut Context<Self>| {
+        this.apply_theme(cx);
         cx.refresh_windows();
-        self.notify_if_visible(cx);
-    }
-
-    pub fn set_chat_font_family(&mut self, family: Option<&str>, cx: &mut Context<Self>) {
-        let normalized = normalize_font_family_preference(family);
-
-        if self.preferences.chat_font_family == normalized {
-            return;
-        }
-
-        self.preferences.chat_font_family = normalized.clone();
-
-        self.persist_preferences(AppPreferencesPatch {
-            chat_font_family: Some(normalized),
-            ..AppPreferencesPatch::default()
-        });
-
-        self.apply_theme(cx);
-        self.notify_if_visible(cx);
-    }
+    });
+    pref_setter!(font_family pub fn set_chat_font_family -> chat_font_family);
 
     pub fn set_code_theme(&mut self, code_theme: &str, cx: &mut Context<Self>) {
         let trimmed = code_theme.trim();
@@ -4743,36 +4426,10 @@ impl AppStore {
         Ok(report)
     }
 
-    pub fn set_frame_rate_limit(&mut self, limit: FrameRateLimit, cx: &mut Context<Self>) {
-        if self.preferences.frame_rate_limit == limit {
-            return;
-        }
-
-        self.preferences.frame_rate_limit = limit;
-
-        self.persist_preferences(AppPreferencesPatch {
-            frame_rate_limit: Some(limit),
-            ..AppPreferencesPatch::default()
-        });
-
-        self.sync_stream_coalesce();
-        self.notify_if_visible(cx);
-    }
-
-    pub fn set_chat_width(&mut self, width: ChatWidthPreference, cx: &mut Context<Self>) {
-        if self.preferences.chat_width == width {
-            return;
-        }
-
-        self.preferences.chat_width = width;
-
-        self.persist_preferences(AppPreferencesPatch {
-            chat_width: Some(width),
-            ..AppPreferencesPatch::default()
-        });
-
-        self.notify_if_visible(cx);
-    }
+    pref_setter!(pub fn set_frame_rate_limit(limit: FrameRateLimit) -> frame_rate_limit, after: |this: &mut Self, _: &mut Context<Self>| {
+        this.sync_stream_coalesce();
+    });
+    pref_setter!(pub fn set_chat_width(width: ChatWidthPreference) -> chat_width);
 
     pub fn set_status_bar_items(
         &mut self,

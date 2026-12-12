@@ -35,6 +35,7 @@ use crate::app_store::{
     ActiveSurface, AppStore, ChatSummary, SidebarProviderSummary, SidebarSlice,
     TerminalRuntimeState, TerminalSummary, WorkspaceTabRef, display_chat_title,
     format_relative_time, is_chat_busy, next_relative_time_refresh_delay_ms,
+    resolve_workspace_tabs,
 };
 use crate::runtime_bridge::now_ms;
 
@@ -3221,7 +3222,12 @@ impl Render for SidebarView {
                         .iter()
                         .any(|id| id == &workspace.id);
 
-                    let ws_tabs = workspace_tabs_from_slice(&self.last_slice, &workspace.id);
+                    let ws_tabs = resolve_workspace_tabs(
+                        &workspace.id,
+                        &self.last_slice.workspace_tab_order,
+                        &self.last_slice.chats,
+                        &self.last_slice.terminals,
+                    );
 
                     section_body = section_body.child(self.render_workspace_group(
                         workspace, ws_index, &ws_tabs, collapsed, current_ms, &palette, cx,
@@ -3569,54 +3575,4 @@ fn render_terminal_trailing_status(
         .text_color(theme.fg_muted.opacity(0.75))
         .child(relative_time)
         .into_any_element()
-}
-
-fn workspace_tabs_from_slice(
-    slice: &SidebarSlice,
-    workspace_id: &WorkspaceId,
-) -> Vec<WorkspaceTabRef> {
-    let mut result = Vec::new();
-
-    let mut append_unique = |tab: WorkspaceTabRef| {
-        if !result.contains(&tab) {
-            result.push(tab);
-        }
-    };
-
-    if let Some(ordered) = slice.workspace_tab_order.get(workspace_id) {
-        for raw in ordered {
-            match WorkspaceTabRef::parse_order_key(raw) {
-                WorkspaceTabRef::Chat(id)
-                    if slice
-                        .chats
-                        .iter()
-                        .any(|c| c.chat_id == id && &c.workspace_id == workspace_id) =>
-                {
-                    append_unique(WorkspaceTabRef::Chat(id));
-                }
-                WorkspaceTabRef::Terminal(id)
-                    if slice.terminals.iter().any(|t| {
-                        t.id == id && &t.workspace_id == workspace_id && t.is_workspace_tab()
-                    }) =>
-                {
-                    append_unique(WorkspaceTabRef::Terminal(id));
-                }
-                _ => {}
-            }
-        }
-    }
-
-    for chat in &slice.chats {
-        if &chat.workspace_id == workspace_id {
-            append_unique(WorkspaceTabRef::Chat(chat.chat_id.clone()));
-        }
-    }
-
-    for term in &slice.terminals {
-        if &term.workspace_id == workspace_id && term.is_workspace_tab() {
-            append_unique(WorkspaceTabRef::Terminal(term.id.clone()));
-        }
-    }
-
-    result
 }
