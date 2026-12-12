@@ -1274,13 +1274,7 @@ fn render_lightbox_stage_image(
 }
 
 fn format_byte_size(bytes: u64) -> String {
-    if bytes >= 1024 * 1024 {
-        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
-    } else if bytes >= 1024 {
-        format!("{:.1} KB", bytes as f64 / 1024.0)
-    } else {
-        format!("{bytes} B")
-    }
+    nmd_protocol::format::format_byte_size(bytes)
 }
 
 #[cfg(test)]

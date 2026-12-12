@@ -28,7 +28,8 @@ use nmd_i18n::tr;
 use nmd_protocol::chat::BlobRef;
 use nmd_protocol::id::BlobId;
 use nmd_protocol::path::{
-    is_windows_drive_path, parse_file_uri_to_local_path, strip_windows_drive_leading_slash,
+    is_windows_drive_path, parse_file_uri_to_local_path, percent_decode_bytes,
+    strip_windows_drive_leading_slash,
 };
 use nmd_ui::{ActiveTheme, Icon, IconName, tooltip_text};
 use parking_lot::Mutex;
@@ -1004,41 +1005,6 @@ fn decode_data_uri(uri: &str) -> Result<LoadedImageBytes, String> {
 
 fn parse_file_url_to_path(raw: &str) -> Option<String> {
     parse_file_uri_to_local_path(strip_query_and_fragment(raw.trim()))
-}
-
-fn percent_decode_bytes(input: &str) -> Vec<u8> {
-    let raw = input.as_bytes();
-
-    let mut out = Vec::with_capacity(raw.len());
-    let mut idx = 0;
-
-    while idx < raw.len() {
-        if raw[idx] == b'%'
-            && idx + 2 < raw.len()
-            && let (Some(hi), Some(lo)) = (hex_nibble(raw[idx + 1]), hex_nibble(raw[idx + 2]))
-        {
-            out.push((hi << 4) | lo);
-
-            idx += 3;
-
-            continue;
-        }
-
-        out.push(raw[idx]);
-
-        idx += 1;
-    }
-
-    out
-}
-
-fn hex_nibble(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        b'A'..=b'F' => Some(byte - b'A' + 10),
-        _ => None,
-    }
 }
 
 fn looks_like_svg(bytes: &[u8]) -> bool {

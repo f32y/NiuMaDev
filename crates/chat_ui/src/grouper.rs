@@ -2164,25 +2164,7 @@ fn build_or_reuse_artifact_row(artifact: &ArtifactItem, prev_by_key: &PrevRowsBy
 
 /// Formats an elapsed duration in compact human form (`<1s`, `14s`, `3m`, `1h 12m`).
 pub fn format_elapsed_duration(duration_ms: u64) -> SharedString {
-    let secs = duration_ms / 1000;
-
-    if secs == 0 {
-        SharedString::from("<1s")
-    } else if secs < 60 {
-        SharedString::from(format!("{secs}s"))
-    } else if secs < 3600 {
-        let mins = secs / 60;
-        let rem = secs % 60;
-
-        if rem == 0 || mins >= 5 {
-            SharedString::from(format!("{mins}m"))
-        } else {
-            SharedString::from(format!("{mins}m {rem}s"))
-        }
-    } else {
-        let hours = secs / 3600;
-        let mins = (secs % 3600) / 60;
-
-        SharedString::from(format!("{hours}h {mins}m"))
-    }
+    SharedString::from(nmd_protocol::format::format_elapsed_duration_ms(
+        duration_ms,
+    ))
 }

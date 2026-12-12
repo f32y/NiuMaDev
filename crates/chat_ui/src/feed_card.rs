@@ -811,19 +811,5 @@ fn render_feed_status_pill(card_id: &ElementId, status: FeedCardStatus, cx: &App
 }
 
 fn truncate_chars(text: &str, max_chars: usize) -> String {
-    let mut end = text.len();
-
-    for (count, (idx, _)) in text.char_indices().enumerate() {
-        if count == max_chars {
-            end = idx;
-
-            break;
-        }
-    }
-
-    if end == text.len() {
-        text.to_string()
-    } else {
-        format!("{}…", text[..end].trim_end())
-    }
+    nmd_protocol::format::truncate_chars(text, max_chars)
 }

@@ -276,15 +276,7 @@ pub fn format_block_header(entry: &BlockEntry) -> Option<SharedString> {
 }
 
 pub fn format_duration(duration: Duration) -> String {
-    let secs = duration.as_secs();
-
-    if secs >= 60 {
-        format!("{}m{:02}s", secs / 60, secs % 60)
-    } else if secs >= 1 {
-        format!("{:.1}s", duration.as_secs_f32())
-    } else {
-        format!("{}ms", duration.as_millis())
-    }
+    nmd_protocol::format::format_subsec_duration(duration)
 }
 
 pub fn truncate_command(command: &str, max_chars: usize) -> String {

@@ -14,7 +14,10 @@ use std::sync::{Arc, LazyLock};
 use gpui::{Hsla, SharedString};
 use imara_diff::{Algorithm, Diff, InternedInput, TokenSource};
 use nmd_protocol::chat::{PrecomputedToolDiff, ToolDiff, ToolDiffChangeKind};
-use nmd_protocol::path::{normalize_local_path, relative_path_within_root};
+use nmd_protocol::path::{
+    short_display_path as protocol_short_display_path,
+    split_display_file_path as protocol_split_display_file_path,
+};
 use nmd_ui::{Theme, hex_hsla};
 use parking_lot::Mutex;
 use rustc_hash::FxHashMap;
@@ -394,30 +397,7 @@ pub fn clear_diff_cache() {
 }
 
 pub fn short_display_path(raw: &str) -> SharedString {
-    let normalized = normalize_local_path(raw);
-
-    if normalized.is_empty() {
-        return SharedString::from("file");
-    }
-
-    let path = Path::new(&normalized);
-
-    if let Some(file_name) = path.file_name().and_then(|value| value.to_str()) {
-        if let Some(parent) = path
-            .parent()
-            .and_then(|dir| dir.file_name())
-            .and_then(|value| value.to_str())
-            && !parent.is_empty()
-            && parent != "."
-            && parent != "/"
-        {
-            return SharedString::from(format!("{parent}/{file_name}"));
-        }
-
-        return SharedString::from(file_name.to_string());
-    }
-
-    SharedString::from(normalized)
+    SharedString::from(protocol_short_display_path(raw))
 }
 
 /// Splits a file path into `(basename, optional_dir)` for diff rows, stripping `workspace_root`
@@ -426,27 +406,9 @@ pub fn split_display_file_path(
     raw: &str,
     workspace_root: Option<&str>,
 ) -> (SharedString, Option<SharedString>) {
-    let normalized = normalize_local_path(raw).replace('\\', "/");
+    let (base, dir) = protocol_split_display_file_path(raw, workspace_root);
 
-    if normalized.is_empty() {
-        return (SharedString::from("file"), None);
-    }
-
-    let relative = workspace_root
-        .and_then(|root| relative_path_within_root(&normalized, root))
-        .unwrap_or(normalized);
-
-    let cleaned = relative.strip_prefix("./").unwrap_or(&relative);
-
-    match cleaned.rsplit_once('/') {
-        Some((dir, base)) if !base.is_empty() => {
-            let dir_opt =
-                (!dir.is_empty() && dir != ".").then(|| SharedString::from(dir.to_string()));
-
-            (SharedString::from(base.to_string()), dir_opt)
-        }
-        _ => (SharedString::from(cleaned.to_string()), None),
-    }
+    (SharedString::from(base), dir.map(SharedString::from))
 }
 
 /// Computes (or retrieves from the shared 128-entry LRU cache) the diff line summary and

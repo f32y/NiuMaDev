@@ -1,5 +1,6 @@
 pub mod chat;
 pub mod error;
+pub mod format;
 pub mod id;
 pub mod mcp;
 pub mod path;

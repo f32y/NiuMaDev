@@ -6,6 +6,7 @@ use std::slice;
 
 use imara_diff::{Algorithm, Diff, InternedInput, TokenSource};
 use nmd_protocol::chat::{PrecomputedToolDiff, ToolDiff, ToolDiffChangeKind, ToolDiffHunk};
+use nmd_protocol::format::{FNV_OFFSET_BASIS, fnv_mix};
 use nmd_protocol::path::normalize_local_path;
 
 /// Upper bound per side on raw file input fed into `imara-diff` to prevent OOM on huge blobs.
@@ -23,8 +24,6 @@ pub const MAX_PRECOMPUTED_DIFF_BYTES: usize = 512 * 1024;
 const MAX_PRECOMPUTED_LINE_BYTES: usize = 16 * 1024;
 const BINARY_SNIFF_BYTES: usize = 8 * 1024;
 const FALLBACK_HASH_PREFIX_BYTES: usize = 4 * 1024;
-const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
-const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
 
 struct StrSliceSource<'a>(&'a [&'a str]);
 
@@ -691,13 +690,6 @@ fn change_kind_tag(kind: ToolDiffChangeKind) -> u8 {
         ToolDiffChangeKind::Added => 1,
         ToolDiffChangeKind::Edited => 2,
         ToolDiffChangeKind::Deleted => 3,
-    }
-}
-
-fn fnv_mix(state: &mut u64, bytes: &[u8]) {
-    for &byte in bytes {
-        *state ^= u64::from(byte);
-        *state = state.wrapping_mul(FNV_PRIME);
     }
 }
 

@@ -8,23 +8,7 @@ use std::sync::Arc;
 use gpui::RenderImage;
 use rustc_hash::FxHashMap;
 
-pub(crate) const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
-const FNV_PRIME: u64 = 0x0100_0000_01b3;
-
-pub(crate) fn fnv_mix(state: &mut u64, bytes: &[u8]) {
-    for &byte in bytes {
-        *state ^= u64::from(byte);
-        *state = state.wrapping_mul(FNV_PRIME);
-    }
-}
-
-pub(crate) fn fnv_hash(bytes: &[u8]) -> u64 {
-    let mut state = FNV_OFFSET_BASIS;
-
-    fnv_mix(&mut state, bytes);
-
-    state
-}
+pub(crate) use nmd_protocol::format::{FNV_OFFSET_BASIS, fnv_hash, fnv_mix};
 
 /// Entry stored inside a `BoundedGpuCache` that reports its estimated GPU byte cost and
 /// yields its retired `Arc<RenderImage>` when evicted or overwritten.

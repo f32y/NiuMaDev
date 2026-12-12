@@ -1,6 +1,6 @@
 //! Cross-platform local path and `file://` URI normalization shared across workspace crates.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Strips a leading `/` or `\` before a Windows drive letter (such as `/C:/foo` -> `C:/foo`)
 /// while leaving POSIX paths (`/tmp/foo`) and UNC paths (`//server/share`) untouched.
@@ -207,7 +207,8 @@ fn starts_with_windows_drive_or_encoded(input: &str) -> bool {
         && bytes.get(4).is_none_or(|&b| matches!(b, b'/' | b'\\'))
 }
 
-fn percent_decode_bytes(input: &str) -> Vec<u8> {
+/// Decodes percent-encoded `%XX` byte sequences in `input`, leaving invalid sequences intact.
+pub fn percent_decode_bytes(input: &str) -> Vec<u8> {
     let raw = input.as_bytes();
 
     let mut out = Vec::with_capacity(raw.len());
@@ -239,6 +240,62 @@ fn hex_nibble(byte: u8) -> Option<u8> {
         b'a'..=b'f' => Some(byte - b'a' + 10),
         b'A'..=b'F' => Some(byte - b'A' + 10),
         _ => None,
+    }
+}
+
+/// Returns a short display label (`parent/file` or `file`) for a raw local path.
+pub fn short_display_path(raw: &str) -> String {
+    let normalized = normalize_local_path(raw);
+
+    if normalized.is_empty() {
+        return "file".to_string();
+    }
+
+    let path = Path::new(&normalized);
+
+    if let Some(file_name) = path.file_name().and_then(|value| value.to_str()) {
+        if let Some(parent) = path
+            .parent()
+            .and_then(|dir| dir.file_name())
+            .and_then(|value| value.to_str())
+            && !parent.is_empty()
+            && parent != "."
+            && parent != "/"
+        {
+            return format!("{parent}/{file_name}");
+        }
+
+        return file_name.to_string();
+    }
+
+    normalized
+}
+
+/// Splits a file path into `(basename, optional_dir)`, stripping `workspace_root` when present
+/// and normalizing separators to forward slashes.
+pub fn split_display_file_path(
+    raw: &str,
+    workspace_root: Option<&str>,
+) -> (String, Option<String>) {
+    let normalized = normalize_local_path(raw).replace('\\', "/");
+
+    if normalized.is_empty() {
+        return ("file".to_string(), None);
+    }
+
+    let relative = workspace_root
+        .and_then(|root| relative_path_within_root(&normalized, root))
+        .unwrap_or(normalized);
+
+    let cleaned = relative.strip_prefix("./").unwrap_or(&relative);
+
+    match cleaned.rsplit_once('/') {
+        Some((dir, base)) if !base.is_empty() => {
+            let dir_opt = (!dir.is_empty() && dir != ".").then(|| dir.to_string());
+
+            (base.to_string(), dir_opt)
+        }
+        _ => (cleaned.to_string(), None),
     }
 }
 

@@ -49,27 +49,7 @@ pub struct SubagentCardRenderContext<'a> {
 
 /// Formats token counts in compact notation (`850`, `1.2k`, `150k`, `1.5M`).
 pub fn format_compact_tokens(tokens: u64) -> String {
-    if tokens < 1_000 {
-        format!("{tokens}")
-    } else if tokens < 100_000 {
-        let tenths = (tokens + 50) / 100;
-
-        if tenths.is_multiple_of(10) {
-            format!("{}k", tenths / 10)
-        } else {
-            format!("{}.{}k", tenths / 10, tenths % 10)
-        }
-    } else if tokens < 1_000_000 {
-        format!("{}k", (tokens + 500) / 1_000)
-    } else {
-        let tenths = (tokens + 50_000) / 100_000;
-
-        if tenths.is_multiple_of(10) {
-            format!("{}M", tenths / 10)
-        } else {
-            format!("{}.{}M", tenths / 10, tenths % 10)
-        }
-    }
+    nmd_protocol::format::format_compact_tokens(tokens)
 }
 
 /// Formats a subagent's live or settled elapsed duration, hiding settled durations under 100ms.
