@@ -8,7 +8,8 @@ use gpui::{
 use nmd_i18n::tr;
 use nmd_protocol::state::AppUpdateStatus;
 use nmd_ui::{
-    ActiveTheme, Button, Icon, IconName, OVERLAY_PRIORITY_TOAST, ProgressBar, Spinner, UiSize,
+    ActiveTheme, Button, Icon, IconButton, IconName, OVERLAY_PRIORITY_TOAST, ProgressBar, Spinner,
+    UiSize,
 };
 
 use super::settings_about::format_progress_bytes;
@@ -135,24 +136,17 @@ pub(crate) fn render_update_notification_card(
         let updater_dismiss = updater.clone();
 
         header = header.child(
-            div()
-                .id("update-card-dismiss-btn")
-                .debug_selector(|| "update-card-dismiss".to_string())
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(22.0))
+            IconButton::new("update-card-dismiss-btn", IconName::X)
+                .size(UiSize::Xxs)
+                .ghost()
                 .rounded_full()
-                .cursor_pointer()
-                .hover(|style| style.bg(theme.bg_control_hover))
-                .on_mouse_down(MouseButton::Left, move |_event, _window, cx| {
-                    cx.stop_propagation();
-
+                .stop_propagation()
+                .debug_selector(|| "update-card-dismiss".to_string())
+                .on_click(move |_event, _window, cx| {
                     updater_dismiss.update(cx, |controller, cx| {
                         controller.dismiss_floating_card(cx);
                     });
-                })
-                .child(Icon::new(IconName::X).size(px(12.0)).color(theme.fg_muted)),
+                }),
         );
     }
 

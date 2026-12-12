@@ -4,6 +4,7 @@ use crate::theme::Theme;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum UiSize {
+    Xxs,
     Xs,
     Sm,
     #[default]
@@ -14,6 +15,7 @@ pub enum UiSize {
 impl UiSize {
     pub const fn height(self) -> Pixels {
         match self {
+            Self::Xxs => px(20.0),
             Self::Xs => px(24.0),
             Self::Sm => px(28.0),
             Self::Md => px(32.0),
@@ -23,6 +25,7 @@ impl UiSize {
 
     pub const fn text_size(self) -> Pixels {
         match self {
+            Self::Xxs => px(10.5),
             Self::Xs => px(11.0),
             Self::Sm => px(12.0),
             Self::Md => px(13.0),
@@ -32,6 +35,7 @@ impl UiSize {
 
     pub const fn icon_size(self) -> Pixels {
         match self {
+            Self::Xxs => px(11.0),
             Self::Xs => px(12.0),
             Self::Sm => px(14.0),
             Self::Md => px(15.0),
@@ -41,6 +45,7 @@ impl UiSize {
 
     pub const fn padding_x(self) -> Pixels {
         match self {
+            Self::Xxs => px(8.0),
             Self::Xs => px(10.0),
             Self::Sm => px(12.0),
             Self::Md => px(14.0),

@@ -67,6 +67,7 @@ pub struct ProgressRing {
     stroke_width: f32,
     color: Option<Hsla>,
     track_color: Option<Hsla>,
+    threshold_tones: Option<(f32, f32)>,
 }
 
 impl ProgressRing {
@@ -77,6 +78,7 @@ impl ProgressRing {
             stroke_width: 1.75,
             color: None,
             track_color: None,
+            threshold_tones: None,
         }
     }
 
@@ -103,12 +105,32 @@ impl ProgressRing {
 
         self
     }
+
+    /// Automatically selects `theme.accent`, `theme.warn` (`>= warn`), or `theme.danger` (`>= danger`)
+    /// when no explicit `.color(...)` is provided.
+    pub fn threshold_tones(mut self, warn: f32, danger: f32) -> Self {
+        self.threshold_tones = Some((warn, danger));
+
+        self
+    }
 }
 
 impl RenderOnce for ProgressRing {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let fill_color = self.color.unwrap_or(theme.fg_muted);
+        let fill_color = self.color.unwrap_or_else(|| {
+            if let Some((warn, danger)) = self.threshold_tones {
+                if self.ratio >= danger {
+                    theme.danger
+                } else if self.ratio >= warn {
+                    theme.warn
+                } else {
+                    theme.accent
+                }
+            } else {
+                theme.fg_muted
+            }
+        });
         let track_color = self.track_color.unwrap_or_else(|| fill_color.opacity(0.25));
         let ratio = self.ratio;
         let stroke_width = self.stroke_width;

@@ -19,6 +19,8 @@ use crate::theme::ActiveTheme;
 
 type CloseHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
+type EscapeHandler = Rc<dyn Fn(&mut Window, &mut App) -> bool>;
+
 type CheckboxHandler = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
 
 /// Semantic emphasis for [`ConfirmDialog`] headers, icons, and keyboard default actions.
@@ -38,7 +40,10 @@ pub struct ModalDialog {
     subtitle: Option<SharedString>,
     header_icon: Option<AnyElement>,
     width: Pixels,
+    height: Option<Pixels>,
     max_height: Option<Pixels>,
+    backdrop_padding: Pixels,
+    bleed_body: bool,
     show_close_button: bool,
     dismiss_on_backdrop: bool,
     open: bool,
@@ -47,6 +52,7 @@ pub struct ModalDialog {
     body: Option<AnyElement>,
     footer: Option<AnyElement>,
     on_close: Option<CloseHandler>,
+    on_escape: Option<EscapeHandler>,
     on_enter: Option<CloseHandler>,
 }
 
@@ -58,7 +64,10 @@ impl ModalDialog {
             subtitle: None,
             header_icon: None,
             width: px(520.0),
+            height: None,
             max_height: None,
+            backdrop_padding: px(24.0),
+            bleed_body: false,
             show_close_button: true,
             dismiss_on_backdrop: true,
             open: true,
@@ -67,6 +76,7 @@ impl ModalDialog {
             body: None,
             footer: None,
             on_close: None,
+            on_escape: None,
             on_enter: None,
         }
     }
@@ -95,8 +105,27 @@ impl ModalDialog {
         self
     }
 
+    pub fn height(mut self, height: Pixels) -> Self {
+        self.height = Some(height);
+
+        self
+    }
+
     pub fn max_height(mut self, max_height: Pixels) -> Self {
         self.max_height = Some(max_height);
+
+        self
+    }
+
+    pub fn backdrop_padding(mut self, padding: Pixels) -> Self {
+        self.backdrop_padding = padding;
+
+        self
+    }
+
+    /// Renders the body edge-to-edge without default inner padding (for split/master-detail modals).
+    pub fn bleed_body(mut self) -> Self {
+        self.bleed_body = true;
 
         self
     }
@@ -149,6 +178,13 @@ impl ModalDialog {
         self
     }
 
+    /// Intercepts Escape before `on_close`. Return `true` if a nested submodal consumed the key.
+    pub fn on_escape(mut self, handler: impl Fn(&mut Window, &mut App) -> bool + 'static) -> Self {
+        self.on_escape = Some(Rc::new(handler));
+
+        self
+    }
+
     pub fn on_enter(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_enter = Some(Rc::new(handler));
 
@@ -162,6 +198,7 @@ impl RenderOnce for ModalDialog {
         let on_close_backdrop = self.on_close.as_ref().map(Rc::clone);
         let on_close_btn = self.on_close.as_ref().map(Rc::clone);
         let on_close_key = self.on_close.as_ref().map(Rc::clone);
+        let on_escape_key = self.on_escape.as_ref().map(Rc::clone);
         let on_enter_key = self.on_enter.as_ref().map(Rc::clone);
 
         let debug_card_id = self.id.clone();
@@ -183,6 +220,10 @@ impl RenderOnce for ModalDialog {
             .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
                 cx.stop_propagation();
             });
+
+        if let Some(h) = self.height {
+            card = card.h(h).max_h_full();
+        }
 
         if let Some(max_h) = self.max_height {
             card = card.max_h(max_h);
@@ -249,14 +290,13 @@ impl RenderOnce for ModalDialog {
         }
 
         if let Some(body) = self.body {
-            card = card.child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .px(px(24.0))
-                    .pb(px(20.0))
-                    .child(body),
-            );
+            let mut body_wrap = div().flex().flex_col().flex_1().min_h_0().w_full();
+
+            if !self.bleed_body {
+                body_wrap = body_wrap.px(px(24.0)).pb(px(20.0));
+            }
+
+            card = card.child(body_wrap.child(body));
         }
 
         if let Some(footer) = self.footer {
@@ -289,7 +329,7 @@ impl RenderOnce for ModalDialog {
             .flex()
             .items_center()
             .justify_center()
-            .p(px(24.0))
+            .p(self.backdrop_padding)
             .child(animated_card);
 
         if let Some(handle) = self.focus_handle {
@@ -300,12 +340,22 @@ impl RenderOnce for ModalDialog {
             backdrop = backdrop
                 .occlude()
                 .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                    if event.keystroke.key == "escape"
-                        && let Some(close) = &on_close_key
-                    {
-                        cx.stop_propagation();
+                    if event.keystroke.key == "escape" {
+                        if let Some(on_escape) = &on_escape_key {
+                            cx.stop_propagation();
 
-                        close(window, cx);
+                            if on_escape(window, cx) {
+                                return;
+                            }
+
+                            if let Some(close) = &on_close_key {
+                                close(window, cx);
+                            }
+                        } else if let Some(close) = &on_close_key {
+                            cx.stop_propagation();
+
+                            close(window, cx);
+                        }
                     } else if event.keystroke.key == "enter"
                         && !event.keystroke.modifiers.shift
                         && !event.keystroke.modifiers.control

@@ -8,18 +8,17 @@ use std::time::{Duration, Instant};
 use gpui::point;
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight,
-    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Render,
-    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, deferred,
-    div, px,
+    InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
 use nmd_i18n::{UiLocale, tr};
 use nmd_profiling::memory::{MemorySnapshot, read_process_memory};
 use nmd_protocol::state::{BusySubmitBehavior, FrameRateLimit, SendShortcut};
 use nmd_ui::{
-    ActiveTheme, Badge, Button, Icon, IconButton, IconName, Kbd, OVERLAY_PRIORITY_DIALOG,
-    OverlayMotion, Scrollbar, SegmentOption, SegmentedControl, Select, SelectAlign, SelectOption,
-    SettingGroup, SettingRow, Theme, ToastTone, ToggleSwitch, UiSize, UiTone,
-    ensure_system_fonts_loaded, overlay_backdrop_transition, overlay_surface_transition,
+    ActiveTheme, Badge, Button, Icon, IconButton, IconName, Kbd, ModalDialog,
+    OVERLAY_PRIORITY_DIALOG, Scrollbar, SegmentOption, SegmentedControl, Select, SelectAlign,
+    SelectOption, SettingGroup, SettingRow, Theme, ToastTone, ToggleSwitch, UiSize, UiTone,
+    ensure_system_fonts_loaded,
 };
 #[cfg(windows)]
 use tracing::warn;
@@ -1256,9 +1255,9 @@ impl Render for SettingsDialog {
         let is_open = self.overlays.read(cx).is_settings_open();
         let theme = cx.theme();
         let hover_bg = theme.bg_control_hover;
-        let overlays_backdrop = self.overlays.clone();
+        let overlays_dismiss = self.overlays.clone();
         let overlays_close = self.overlays.clone();
-        let overlays_esc = self.overlays.clone();
+        let self_entity = cx.entity().clone();
 
         let shortcut_key = shortcut_display_label(ACTION_NAV_OPEN_SETTINGS, cx);
 
@@ -1518,115 +1517,70 @@ impl Render for SettingsDialog {
             )
             .child(content_body);
 
-        let card = div()
-            .id("settings-modal-card")
-            .debug_selector(|| "modal-card:settings-modal".to_string())
+        let shell = div()
             .flex()
-            .w(px(980.0))
-            .max_w_full()
-            .h(px(640.0))
-            .max_h_full()
-            .rounded(px(16.0))
-            .border_1()
-            .border_color(theme.border_strong)
-            .bg(theme.bg_panel)
-            .shadow(theme.shadow_dialog.clone())
-            .overflow_hidden()
-            .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
-                cx.stop_propagation();
-            })
+            .size_full()
+            .min_w_0()
+            .min_h_0()
             .child(sidebar)
             .child(content);
 
-        let animated_card = overlay_surface_transition(
-            "settings-modal-card-motion",
-            is_open,
-            OverlayMotion::dialog(),
-            card,
-        );
+        ModalDialog::new("settings-modal")
+            .width(px(980.0))
+            .height(px(640.0))
+            .backdrop_padding(px(28.0))
+            .show_close_button(false)
+            .bleed_body()
+            .priority(OVERLAY_PRIORITY_DIALOG)
+            .focus_handle(self.focus_handle.clone())
+            .open(is_open)
+            .body(shell)
+            .on_escape(move |_window, cx| {
+                self_entity.update(cx, |this, cx| {
+                    if this.frame_rate_select_open {
+                        this.frame_rate_select_open = false;
 
-        let mut backdrop = div()
-            .id("settings-modal-backdrop")
-            .track_focus(&self.focus_handle)
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .p(px(28.0))
-            .child(animated_card);
+                        cx.notify();
 
-        if is_open {
-            backdrop = backdrop
-                .occlude()
-                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _window, cx| {
-                    if event.keystroke.key == "escape" {
-                        cx.stop_propagation();
-
-                        if this.frame_rate_select_open {
-                            this.frame_rate_select_open = false;
-
-                            cx.notify();
-
-                            return;
-                        }
-
-                        let handled = match this.section {
-                            SettingsSection::Appearance => {
-                                this.appearance_panel.update(cx, |panel, cx| {
-                                    panel.has_active_submodal(cx)
-                                        && panel.dismiss_active_submodal(cx)
-                                })
-                            }
-                            SettingsSection::Shortcuts => {
-                                this.shortcuts_panel.update(cx, |panel, cx| {
-                                    panel.has_active_submodal() && panel.dismiss_active_submodal(cx)
-                                })
-                            }
-                            SettingsSection::Workspaces => {
-                                this.workspaces_panel.update(cx, |panel, cx| {
-                                    panel.has_active_submodal() && panel.dismiss_active_submodal(cx)
-                                })
-                            }
-                            SettingsSection::Terminal => {
-                                this.terminal_panel.update(cx, |panel, cx| {
-                                    panel.has_active_submodal() && panel.dismiss_active_submodal(cx)
-                                })
-                            }
-                            SettingsSection::Providers => {
-                                this.providers_panel.update(cx, |panel, cx| {
-                                    panel.has_active_submodal() && panel.dismiss_active_submodal(cx)
-                                })
-                            }
-                            SettingsSection::Mcp => this.mcp_panel.update(cx, |panel, cx| {
-                                panel.has_active_submodal() && panel.dismiss_active_submodal(cx)
-                            }),
-                            _ => false,
-                        };
-
-                        if !handled {
-                            overlays_esc.update(cx, |overlays, cx| {
-                                overlays.dismiss_dialogs(cx);
-                            });
-                        }
+                        return true;
                     }
-                }))
-                .on_mouse_down(MouseButton::Left, move |_event, _window, cx| {
-                    cx.stop_propagation();
 
-                    overlays_backdrop.update(cx, |overlays, cx| {
-                        overlays.dismiss_dialogs(cx);
-                    });
+                    match this.section {
+                        SettingsSection::Appearance => {
+                            this.appearance_panel.update(cx, |panel, cx| {
+                                panel.has_active_submodal(cx) && panel.dismiss_active_submodal(cx)
+                            })
+                        }
+                        SettingsSection::Shortcuts => {
+                            this.shortcuts_panel.update(cx, |panel, cx| {
+                                panel.has_active_submodal() && panel.dismiss_active_submodal(cx)
+                            })
+                        }
+                        SettingsSection::Workspaces => {
+                            this.workspaces_panel.update(cx, |panel, cx| {
+                                panel.has_active_submodal() && panel.dismiss_active_submodal(cx)
+                            })
+                        }
+                        SettingsSection::Terminal => this.terminal_panel.update(cx, |panel, cx| {
+                            panel.has_active_submodal() && panel.dismiss_active_submodal(cx)
+                        }),
+                        SettingsSection::Providers => {
+                            this.providers_panel.update(cx, |panel, cx| {
+                                panel.has_active_submodal() && panel.dismiss_active_submodal(cx)
+                            })
+                        }
+                        SettingsSection::Mcp => this.mcp_panel.update(cx, |panel, cx| {
+                            panel.has_active_submodal() && panel.dismiss_active_submodal(cx)
+                        }),
+                        _ => false,
+                    }
+                })
+            })
+            .on_close(move |_window, cx| {
+                overlays_dismiss.update(cx, |overlays, cx| {
+                    overlays.dismiss_dialogs(cx);
                 });
-        }
-
-        deferred(overlay_backdrop_transition(
-            "settings-modal-backdrop-motion",
-            is_open,
-            theme.backdrop_dialog,
-            backdrop,
-        ))
-        .with_priority(OVERLAY_PRIORITY_DIALOG)
+            })
     }
 }
 

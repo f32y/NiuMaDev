@@ -12,7 +12,7 @@ use nmd_i18n::tr;
 use nmd_protocol::chat::{
     NoticeKind, NoticeLevel, QuestionAnswerOutcome, format_assistant_reply_preview,
 };
-use nmd_ui::{ActiveTheme, Icon, IconName, ShimmerText};
+use nmd_ui::{ActiveTheme, Divider, Icon, IconName, ShimmerText};
 
 use crate::artifact_card::{
     ArtifactActionHandler, ArtifactCardVariant, PlanArtifactCard, PlanArtifactCardData,
@@ -882,67 +882,26 @@ pub(super) fn render_fork_banner(
 }
 
 fn render_fork_boundary(cx: &App) -> AnyElement {
-    let theme = cx.theme();
-
     div()
         .debug_selector(|| "fork-boundary-divider".to_owned())
-        .flex()
-        .items_center()
-        .gap(px(10.0))
         .w_full()
-        .my(px(12.0))
-        .child(div().flex_1().h(px(1.0)).bg(theme.border_subtle))
         .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(5.0))
-                .flex_shrink_0()
-                .px(px(10.0))
-                .py(px(3.0))
-                .rounded_full()
-                .border_1()
-                .border_color(theme.border_subtle)
-                .bg(theme.bg_panel)
-                .text_size(px(11.0))
-                .line_height(px(15.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.fg_muted)
-                .child(
-                    Icon::new(IconName::GitFork)
-                        .size(px(11.5))
-                        .color(theme.accent),
-                )
-                .child(tr!(cx, "chat.branched_here")),
+            Divider::horizontal()
+                .pill_with_accent_icon(IconName::GitFork, tr!(cx, "chat.branched_here"))
+                .margin_y(px(12.0)),
         )
-        .child(div().flex_1().h(px(1.0)).bg(theme.border_subtle))
         .into_any_element()
 }
 
 fn render_transcript_divider(
     debug_selector: String,
     label: impl Into<SharedString>,
-    cx: &App,
+    _cx: &App,
 ) -> AnyElement {
-    let theme = cx.theme();
-
     div()
         .debug_selector(move || debug_selector.clone())
-        .flex()
-        .items_center()
-        .gap(px(10.0))
         .w_full()
-        .my(px(10.0))
-        .child(div().flex_1().h(px(1.0)).bg(theme.border_subtle))
-        .child(
-            div()
-                .flex_shrink_0()
-                .text_size(px(11.5))
-                .line_height(px(16.0))
-                .text_color(theme.fg_muted)
-                .child(label.into()),
-        )
-        .child(div().flex_1().h(px(1.0)).bg(theme.border_subtle))
+        .child(Divider::horizontal().label(label).margin_y(px(10.0)))
         .into_any_element()
 }
 

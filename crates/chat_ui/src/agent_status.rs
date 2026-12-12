@@ -209,21 +209,11 @@ impl ContextUsageRing {
 
 impl RenderOnce for ContextUsageRing {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = cx.theme();
-
-        let fill_color = if self.ratio >= 0.85 {
-            theme.danger
-        } else if self.ratio >= 0.65 {
-            theme.warn
-        } else {
-            theme.accent
-        };
-
         ProgressRing::new(self.ratio)
             .size(self.size)
             .stroke_width(self.stroke_width)
-            .color(fill_color)
-            .track_color(theme.border_strong)
+            .threshold_tones(0.65, 0.85)
+            .track_color(cx.theme().border_strong)
     }
 }
 

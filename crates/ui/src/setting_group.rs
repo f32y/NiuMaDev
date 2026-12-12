@@ -110,9 +110,12 @@ impl RenderOnce for SettingGroup {
 pub struct SettingRow {
     title: SharedString,
     description: Option<SharedString>,
+    leading_icon: Option<AnyElement>,
+    title_badges: Vec<AnyElement>,
     header_action: Option<AnyElement>,
     control: Option<AnyElement>,
     stacked: bool,
+    compact: bool,
 }
 
 impl SettingRow {
@@ -120,14 +123,29 @@ impl SettingRow {
         Self {
             title: title.into(),
             description: None,
+            leading_icon: None,
+            title_badges: Vec::new(),
             header_action: None,
             control: None,
             stacked: false,
+            compact: false,
         }
     }
 
     pub fn description(mut self, description: impl Into<SharedString>) -> Self {
         self.description = Some(description.into());
+
+        self
+    }
+
+    pub fn leading_icon(mut self, icon: impl IntoElement) -> Self {
+        self.leading_icon = Some(icon.into_any_element());
+
+        self
+    }
+
+    pub fn title_badge(mut self, badge: impl IntoElement) -> Self {
+        self.title_badges.push(badge.into_any_element());
 
         self
     }
@@ -150,11 +168,34 @@ impl SettingRow {
 
         self
     }
+
+    pub fn compact(mut self) -> Self {
+        self.compact = true;
+
+        self
+    }
 }
 
 impl RenderOnce for SettingRow {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
+        let (pad_x, pad_y) = if self.compact {
+            (12.0, 9.0)
+        } else {
+            (16.0, 13.0)
+        };
+
+        let mut title_line = div().flex().flex_wrap().items_center().gap(px(6.0)).child(
+            div()
+                .text_size(px(if self.compact { 13.0 } else { 13.5 }))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.fg_primary)
+                .child(self.title),
+        );
+
+        for badge in self.title_badges {
+            title_line = title_line.child(badge);
+        }
 
         let mut labels = div()
             .flex()
@@ -162,22 +203,29 @@ impl RenderOnce for SettingRow {
             .gap(px(3.0))
             .min_w(if self.stacked { px(0.0) } else { px(120.0) })
             .flex_1()
-            .child(
-                div()
-                    .text_size(px(13.5))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.fg_primary)
-                    .child(self.title),
-            );
+            .child(title_line);
 
         if let Some(description) = self.description {
             labels = labels.child(
                 div()
-                    .text_size(px(12.5))
+                    .text_size(px(if self.compact { 12.0 } else { 12.5 }))
                     .text_color(theme.fg_muted)
                     .child(description),
             );
         }
+
+        let label_block = if let Some(icon) = self.leading_icon {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .flex_1()
+                .min_w(if self.stacked { px(0.0) } else { px(120.0) })
+                .child(div().flex_shrink_0().child(icon))
+                .child(labels)
+        } else {
+            labels
+        };
 
         if self.stacked {
             let mut header = div()
@@ -187,7 +235,7 @@ impl RenderOnce for SettingRow {
                 .gap(px(12.0))
                 .w_full()
                 .min_h(UiSize::Xs.height())
-                .child(labels);
+                .child(label_block);
 
             if let Some(action) = self.header_action {
                 header = header.child(div().flex_shrink_0().child(action));
@@ -198,8 +246,8 @@ impl RenderOnce for SettingRow {
                 .flex_col()
                 .gap(px(10.0))
                 .w_full()
-                .px(px(16.0))
-                .py(px(13.0))
+                .px(px(pad_x))
+                .py(px(pad_y))
                 .child(header);
 
             if let Some(control) = self.control {
@@ -215,9 +263,9 @@ impl RenderOnce for SettingRow {
             .justify_between()
             .gap(px(16.0))
             .w_full()
-            .px(px(16.0))
-            .py(px(13.0))
-            .child(labels);
+            .px(px(pad_x))
+            .py(px(pad_y))
+            .child(label_block);
 
         if let Some(control) = self.control {
             row = row.child(div().flex_shrink_0().child(control));

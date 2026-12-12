@@ -1,6 +1,7 @@
 use gpui::{
     AnyView, App, ClickEvent, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement,
-    ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    MouseButton, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled,
+    Window, div, px,
 };
 
 use crate::assets::IconName;
@@ -12,6 +13,8 @@ use crate::theme::{ActiveTheme, Theme};
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
 type TooltipBuilder = Box<dyn Fn(&mut Window, &mut App) -> AnyView + 'static>;
+
+type DebugSelectorFn = Box<dyn Fn() -> String + 'static>;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ButtonVariant {
@@ -37,6 +40,8 @@ pub struct Button {
     loading: bool,
     disabled: bool,
     selected: bool,
+    stop_propagation: bool,
+    debug_selector: Option<DebugSelectorFn>,
     on_click: Option<ClickHandler>,
     tooltip: Option<TooltipBuilder>,
 }
@@ -54,6 +59,8 @@ impl Button {
             loading: false,
             disabled: false,
             selected: false,
+            stop_propagation: false,
+            debug_selector: None,
             on_click: None,
             tooltip: None,
         }
@@ -137,6 +144,18 @@ impl Button {
         self
     }
 
+    pub fn stop_propagation(mut self) -> Self {
+        self.stop_propagation = true;
+
+        self
+    }
+
+    pub fn debug_selector(mut self, selector: impl Fn() -> String + 'static) -> Self {
+        self.debug_selector = Some(Box::new(selector));
+
+        self
+    }
+
     pub fn on_click(
         mut self,
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -195,6 +214,8 @@ impl RenderOnce for Button {
             self.pill,
             self.size.height(),
             inactive,
+            self.stop_propagation,
+            self.debug_selector,
             self.on_click,
             self.tooltip,
         );
@@ -220,11 +241,14 @@ impl RenderOnce for Button {
 pub struct IconButton {
     id: ElementId,
     icon: IconName,
+    icon_color: Option<Hsla>,
     variant: ButtonVariant,
     size: UiSize,
     rounded_full: bool,
     disabled: bool,
     selected: bool,
+    stop_propagation: bool,
+    debug_selector: Option<DebugSelectorFn>,
     on_click: Option<ClickHandler>,
     tooltip: Option<TooltipBuilder>,
 }
@@ -234,14 +258,23 @@ impl IconButton {
         Self {
             id: id.into(),
             icon,
+            icon_color: None,
             variant: ButtonVariant::Ghost,
             size: UiSize::Md,
             rounded_full: false,
             disabled: false,
             selected: false,
+            stop_propagation: false,
+            debug_selector: None,
             on_click: None,
             tooltip: None,
         }
+    }
+
+    pub fn icon_color(mut self, color: Hsla) -> Self {
+        self.icon_color = Some(color);
+
+        self
     }
 
     pub fn variant(mut self, variant: ButtonVariant) -> Self {
@@ -282,6 +315,18 @@ impl IconButton {
 
     pub fn rounded_full(mut self) -> Self {
         self.rounded_full = true;
+
+        self
+    }
+
+    pub fn stop_propagation(mut self) -> Self {
+        self.stop_propagation = true;
+
+        self
+    }
+
+    pub fn debug_selector(mut self, selector: impl Fn() -> String + 'static) -> Self {
+        self.debug_selector = Some(Box::new(selector));
 
         self
     }
@@ -339,6 +384,8 @@ impl RenderOnce for IconButton {
             self.rounded_full,
             side,
             self.disabled,
+            self.stop_propagation,
+            self.debug_selector,
             self.on_click,
             self.tooltip,
         );
@@ -346,7 +393,7 @@ impl RenderOnce for IconButton {
         element.child(
             Icon::new(self.icon)
                 .size(self.size.icon_size())
-                .color(style.fg),
+                .color(self.icon_color.unwrap_or(style.fg)),
         )
     }
 }
@@ -360,9 +407,15 @@ fn apply_button_chrome(
     rounded_full: bool,
     height: gpui::Pixels,
     inactive: bool,
+    stop_propagation: bool,
+    debug_selector: Option<DebugSelectorFn>,
     on_click: Option<ClickHandler>,
     tooltip: Option<TooltipBuilder>,
 ) -> gpui::Stateful<gpui::Div> {
+    if let Some(selector) = debug_selector {
+        element = element.debug_selector(move || selector());
+    }
+
     element = element.bg(style.bg);
 
     let corner_radius = if rounded_full {
@@ -370,9 +423,11 @@ fn apply_button_chrome(
 
         height * 0.5
     } else {
-        element = element.rounded(px(8.0));
+        let radius = if height <= px(24.0) { px(6.0) } else { px(8.0) };
 
-        px(8.0)
+        element = element.rounded(radius);
+
+        radius
     };
 
     if let Some(border) = style.border {
@@ -389,6 +444,12 @@ fn apply_button_chrome(
             ));
     }
 
+    if stop_propagation {
+        element = element.on_mouse_down(MouseButton::Left, |_event, _window, cx| {
+            cx.stop_propagation();
+        });
+    }
+
     if inactive {
         element = element.opacity(0.5);
     } else {
@@ -400,7 +461,13 @@ fn apply_button_chrome(
             .hover(move |s| s.bg(hover_bg).text_color(hover_fg));
 
         if let Some(handler) = on_click {
-            element = element.on_click(move |event, window, cx| handler(event, window, cx));
+            element = element.on_click(move |event, window, cx| {
+                if stop_propagation {
+                    cx.stop_propagation();
+                }
+
+                handler(event, window, cx);
+            });
         }
     }
 

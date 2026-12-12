@@ -5,9 +5,8 @@ use std::cell::Cell;
 use std::path::PathBuf;
 
 use gpui::{
-    App, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
-    div, px,
+    App, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    Render, SharedString, Styled, Subscription, Window, div, px,
 };
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::id::{ChatId, TerminalId, TerminalProfileId};
@@ -21,7 +20,7 @@ use nmd_terminal_ui::{
     TerminalActionLabels, TerminalConfig, TerminalPane, TerminalTheme, terminal_profile_icon,
 };
 use nmd_ui::{
-    ActiveTheme, Badge, Icon, IconName, TerminalCaretIndicator, Theme, UiTone,
+    ActiveTheme, Badge, Icon, IconButton, IconName, TerminalCaretIndicator, Theme, UiSize, UiTone,
     default_font_fallbacks, tooltip_text,
 };
 
@@ -228,32 +227,15 @@ impl TerminalDrawerPane {
         action: TerminalDrawerAction,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let theme = cx.theme();
-        let hover_bg = theme.bg_control;
-        let fg = theme.fg_muted;
-        let hover_fg = theme.fg_primary;
-
-        div()
-            .id(id)
+        IconButton::new(id, icon)
+            .size(UiSize::Xs)
+            .ghost()
+            .stop_propagation()
             .debug_selector(move || id.to_string())
-            .flex()
-            .items_center()
-            .justify_center()
-            .size(px(24.0))
-            .rounded(px(6.0))
-            .cursor_pointer()
-            .text_color(fg)
-            .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
             .tooltip(tooltip_text(tooltip))
-            .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
-                cx.stop_propagation();
-            })
             .on_click(cx.listener(move |_this, _event, _window, cx| {
-                cx.stop_propagation();
-
                 cx.emit(action.clone());
             }))
-            .child(Icon::new(icon).size(px(13.5)).color(fg))
     }
 }
 
