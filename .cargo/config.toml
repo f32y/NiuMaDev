@@ -2,6 +2,9 @@
 rustflags = [
     # Every Apple Silicon Mac supports at least the M1 instruction set.
     "-Ctarget-cpu=apple-m1",
+    # Avoid emitting async unwind tables (uwtable=2), which cause LLVM on arm64 Mach-O
+    # to fall back from compact unwind to DWARF __eh_frame and exceed ld's 16MB limit.
+    "-Cforce-unwind-tables=no",
 ]
 
 [target.'cfg(target_os = "macos")']

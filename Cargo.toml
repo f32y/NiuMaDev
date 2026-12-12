@@ -201,12 +201,9 @@ calloop = { git = "https://github.com/zed-industries/calloop", rev = "3759371fee
 khronos-egl = { git = "https://github.com/zed-industries/khronos-egl", rev = "42214b36347b108fd9630ca6254b96dde59e04fe" }
 
 [profile.dev.package]
+"*" = { opt-level = 3 }
+# Proc-macros use build-override unless explicitly overridden by package name.
 gpui-macros = { opt-level = 3 }
-merman = { opt-level = 3 }
-merman-core = { opt-level = 3 }
-merman-render = { opt-level = 3 }
-taffy = { opt-level = 3 }
-resvg = { opt-level = 3 }
 
 [profile.wasm-release]
 inherits = "release"
