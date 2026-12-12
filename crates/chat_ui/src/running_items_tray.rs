@@ -160,18 +160,15 @@ pub fn render_running_items_tray(
         let on_stop = Rc::clone(&handlers.on_stop_subagent);
 
         actions = actions.child(
-            div()
+            Button::new("active-subagents-stop", tr!(cx, "subagent.stop"))
                 .debug_selector(|| "active-subagents-bar-stop".to_string())
-                .child(
-                    Button::new("active-subagents-stop", tr!(cx, "subagent.stop"))
-                        .size(UiSize::Xs)
-                        .danger()
-                        .icon(IconName::Square)
-                        .on_click(move |_ev, window, cx| {
-                            cx.stop_propagation();
-                            on_stop(stop_id.clone(), window, cx);
-                        }),
-                ),
+                .size(UiSize::Xs)
+                .danger()
+                .icon(IconName::Square)
+                .on_click(move |_ev, window, cx| {
+                    cx.stop_propagation();
+                    on_stop(stop_id.clone(), window, cx);
+                }),
         );
     }
 
@@ -180,18 +177,15 @@ pub fn render_running_items_tray(
         let on_open = Rc::clone(&handlers.on_open_subagent);
 
         actions = actions.child(
-            div()
+            Button::new("active-subagents-view", tr!(cx, "subagent.show"))
                 .debug_selector(|| "active-subagents-bar-view".to_string())
-                .child(
-                    Button::new("active-subagents-view", tr!(cx, "subagent.show"))
-                        .size(UiSize::Xs)
-                        .ghost()
-                        .icon(IconName::PanelBottom)
-                        .on_click(move |_ev, window, cx| {
-                            cx.stop_propagation();
-                            on_open(view_id.clone(), window, cx);
-                        }),
-                ),
+                .size(UiSize::Xs)
+                .ghost()
+                .icon(IconName::PanelBottom)
+                .on_click(move |_ev, window, cx| {
+                    cx.stop_propagation();
+                    on_open(view_id.clone(), window, cx);
+                }),
         );
     } else if let Some(task) = data.active_tasks.last() {
         let view_task = task.task_id.clone();
@@ -385,6 +379,257 @@ pub fn render_running_items_tray(
         .into_any_element()
 }
 
+struct RunningItemSpec {
+    row_id: SharedString,
+    icon: AnyElement,
+    label: SharedString,
+    mono_label: bool,
+    elapsed: Option<SharedString>,
+    on_open: Box<dyn Fn(&mut Window, &mut App)>,
+    stop: Option<(SharedString, Box<dyn Fn(&mut Window, &mut App)>)>,
+}
+
+fn subagent_row_label(sub: &SubagentSummary, cx: &App) -> SharedString {
+    if sub.label.trim().is_empty() {
+        tr!(cx, "subagent.default_label")
+    } else {
+        SharedString::from(sub.label.clone())
+    }
+}
+
+fn task_row_label(task: &BackgroundTask) -> SharedString {
+    SharedString::from(
+        task.command
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(task.label.as_str())
+            .to_string(),
+    )
+}
+
+fn build_subagent_spec(
+    sub: &SubagentSummary,
+    row_prefix: &str,
+    icon_prefix: &str,
+    attention: &HashSet<SubagentId>,
+    now_ms: u64,
+    handlers: &RunningItemsTrayHandlers,
+    include_stop: bool,
+    cx: &App,
+) -> RunningItemSpec {
+    let theme = cx.theme();
+    let id_str = sub.subagent_id.as_str();
+    let open_id = sub.subagent_id.clone();
+    let on_open = Rc::clone(&handlers.on_open_subagent);
+    let stop = (include_stop && sub.can_stop).then(|| {
+        let stop_id = sub.subagent_id.clone();
+        let on_stop = Rc::clone(&handlers.on_stop_subagent);
+        (
+            tr!(cx, "subagent.stop"),
+            Box::new(move |window: &mut Window, cx: &mut App| on_stop(stop_id.clone(), window, cx))
+                as Box<dyn Fn(&mut Window, &mut App)>,
+        )
+    });
+
+    RunningItemSpec {
+        row_id: SharedString::from(format!("{row_prefix}{id_str}")),
+        icon: subagent_status_icon_for(
+            SharedString::from(format!("{icon_prefix}{id_str}")),
+            sub.status,
+            attention.contains(&sub.subagent_id),
+            false,
+            px(12.5),
+            theme,
+        ),
+        label: subagent_row_label(sub, cx),
+        mono_label: false,
+        elapsed: format_subagent_elapsed(sub, now_ms),
+        on_open: Box::new(move |window, cx| on_open(open_id.clone(), window, cx)),
+        stop,
+    }
+}
+
+fn build_task_spec(
+    task: &BackgroundTask,
+    row_prefix: &str,
+    icon_prefix: &str,
+    now_ms: u64,
+    handlers: &RunningItemsTrayHandlers,
+    include_stop: bool,
+    cx: &App,
+) -> RunningItemSpec {
+    let theme = cx.theme();
+    let id_str = task.task_id.as_str();
+    let open_id = task.task_id.clone();
+    let on_open = Rc::clone(&handlers.on_open_background_task);
+    let stop = (include_stop && task.can_stop == Some(true)).then(|| {
+        let stop_id = task.task_id.clone();
+        let on_stop = Rc::clone(&handlers.on_stop_background_task);
+        (
+            tr!(cx, "background_task.cancel"),
+            Box::new(move |window: &mut Window, cx: &mut App| on_stop(stop_id.clone(), window, cx))
+                as Box<dyn Fn(&mut Window, &mut App)>,
+        )
+    });
+
+    RunningItemSpec {
+        row_id: SharedString::from(format!("{row_prefix}{id_str}")),
+        icon: background_task_status_icon(
+            SharedString::from(format!("{icon_prefix}{id_str}")),
+            task.status,
+            px(13.0),
+            theme,
+        ),
+        label: task_row_label(task),
+        mono_label: true,
+        elapsed: format_background_task_elapsed(
+            task.started_at_ms,
+            task.settled_at_ms,
+            task.duration_ms,
+            task.status,
+            now_ms,
+        ),
+        on_open: Box::new(move |window, cx| on_open(open_id.clone(), window, cx)),
+        stop,
+    }
+}
+
+fn render_item_label(label: SharedString, mono: bool, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let mut el = div()
+        .min_w_0()
+        .flex_1()
+        .truncate()
+        .text_color(theme.fg_primary)
+        .child(label);
+    if mono {
+        el = el
+            .font_family(theme.mono_font_family.clone())
+            .text_size(px(11.5));
+    } else {
+        el = el.text_size(px(12.0));
+    }
+    el.into_any_element()
+}
+
+fn render_expanded_item_row(spec: RunningItemSpec, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let surface = theme.bg_panel;
+    let hover_bg = theme.bg_control;
+    let row_group = spec.row_id;
+
+    let mut right = div().flex().items_center().gap(px(6.0)).flex_shrink_0();
+    if let Some(el) = spec.elapsed {
+        right = right.child(
+            div()
+                .text_size(px(11.0))
+                .text_color(theme.fg_muted)
+                .child(el),
+        );
+    }
+    if let Some((stop_tip, on_stop)) = spec.stop {
+        let danger = theme.danger;
+        let danger_soft = theme.danger_soft;
+        right = right.child(
+            div()
+                .id(SharedString::from(format!("{row_group}-stop")))
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(22.0))
+                .rounded(px(6.0))
+                .opacity(0.0)
+                .group_hover(row_group.clone(), |s| s.opacity(1.0))
+                .cursor_pointer()
+                .hover(move |s| s.bg(danger_soft))
+                .tooltip(tooltip_text(stop_tip))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(move |_ev: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    on_stop(window, cx);
+                })
+                .child(Icon::new(IconName::Square).size(px(11.0)).color(danger)),
+        );
+    }
+
+    let on_open = spec.on_open;
+    div()
+        .id(SharedString::from(format!("{row_group}-btn")))
+        .group(row_group.clone())
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
+        .w_full()
+        .px(px(12.0))
+        .py(px(6.0))
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover_bg))
+        .on_click(move |_ev: &ClickEvent, window, cx| on_open(window, cx))
+        .child(
+            div()
+                .relative()
+                .flex()
+                .items_center()
+                .gap(px(7.0))
+                .min_w_0()
+                .flex_1()
+                .overflow_hidden()
+                .child(spec.icon)
+                .child(render_item_label(spec.label, spec.mono_label, cx))
+                .child(
+                    div()
+                        .opacity(0.0)
+                        .group_hover(row_group, |s| s.opacity(1.0))
+                        .child(EdgeFadeMask::right(surface, px(20.0))),
+                ),
+        )
+        .child(right)
+        .into_any_element()
+}
+
+fn render_popover_item_row(spec: RunningItemSpec, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let hover_bg = theme.bg_control_hover;
+    let on_open = spec.on_open;
+
+    let mut row = div()
+        .id(spec.row_id)
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
+        .w_full()
+        .px(px(8.0))
+        .py(px(6.0))
+        .rounded(px(8.0))
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover_bg))
+        .on_click(move |_ev: &ClickEvent, window, cx| on_open(window, cx))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(7.0))
+                .min_w_0()
+                .flex_1()
+                .child(spec.icon)
+                .child(render_item_label(spec.label, spec.mono_label, cx)),
+        );
+
+    if let Some(el) = spec.elapsed {
+        row = row.child(
+            div()
+                .text_size(px(11.0))
+                .text_color(theme.fg_muted)
+                .child(el),
+        );
+    }
+
+    row.into_any_element()
+}
+
 fn render_running_items_expanded_list(
     active_subagents: &[SubagentSummary],
     active_tasks: &[BackgroundTask],
@@ -394,8 +639,6 @@ fn render_running_items_expanded_list(
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
-    let surface = theme.bg_panel;
-    let hover_bg = theme.bg_control;
 
     let mut list = div()
         .id("running-items-tray-list")
@@ -408,231 +651,52 @@ fn render_running_items_expanded_list(
         .border_color(theme.border_subtle);
 
     for sub in active_subagents {
-        let needs_attention = attention_subagents.contains(&sub.subagent_id);
-        let row_group = SharedString::from(format!("running-row-sa-{}", sub.subagent_id.as_str()));
-
-        let label = if sub.label.trim().is_empty() {
-            tr!(cx, "subagent.default_label")
-        } else {
-            SharedString::from(sub.label.clone())
-        };
-
-        let elapsed = format_subagent_elapsed(sub, now_ms);
-        let open_id = sub.subagent_id.clone();
-        let on_open = Rc::clone(&handlers.on_open_subagent);
-
-        let mut right = div().flex().items_center().gap(px(6.0)).flex_shrink_0();
-
-        if let Some(el) = elapsed {
-            right = right.child(
-                div()
-                    .text_size(px(11.0))
-                    .text_color(theme.fg_muted)
-                    .child(el),
-            );
-        }
-
-        if sub.can_stop {
-            let stop_id = sub.subagent_id.clone();
-            let on_stop = Rc::clone(&handlers.on_stop_subagent);
-            let danger = theme.danger;
-            let danger_soft = theme.danger_soft;
-
-            right = right.child(
-                div()
-                    .id(SharedString::from(format!("{row_group}-stop")))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(22.0))
-                    .rounded(px(6.0))
-                    .opacity(0.0)
-                    .group_hover(row_group.clone(), |s| s.opacity(1.0))
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(danger_soft))
-                    .tooltip(tooltip_text(tr!(cx, "subagent.stop")))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(move |_ev: &ClickEvent, window, cx| {
-                        cx.stop_propagation();
-
-                        on_stop(stop_id.clone(), window, cx);
-                    })
-                    .child(Icon::new(IconName::Square).size(px(11.0)).color(danger)),
-            );
-        }
-
-        let row = div()
-            .id(SharedString::from(format!("{row_group}-btn")))
-            .group(row_group.clone())
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(8.0))
-            .w_full()
-            .px(px(12.0))
-            .py(px(6.0))
-            .cursor_pointer()
-            .hover(move |s| s.bg(hover_bg))
-            .on_click(move |_ev: &ClickEvent, window, cx| {
-                on_open(open_id.clone(), window, cx);
-            })
-            .child(
-                div()
-                    .relative()
-                    .flex()
-                    .items_center()
-                    .gap(px(7.0))
-                    .min_w_0()
-                    .flex_1()
-                    .overflow_hidden()
-                    .child(subagent_status_icon_for(
-                        SharedString::from(format!("{row_group}-icon")),
-                        sub.status,
-                        needs_attention,
-                        false,
-                        px(12.5),
-                        theme,
-                    ))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex_1()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .text_size(px(12.0))
-                            .text_color(theme.fg_primary)
-                            .child(label),
-                    )
-                    .child(
-                        div()
-                            .opacity(0.0)
-                            .group_hover(row_group, |s| s.opacity(1.0))
-                            .child(EdgeFadeMask::right(surface, px(20.0))),
-                    ),
-            )
-            .child(right);
-
-        list = list.child(row);
+        let spec = build_subagent_spec(
+            sub,
+            "running-row-sa-",
+            "running-row-sa-icon-",
+            attention_subagents,
+            now_ms,
+            handlers,
+            true,
+            cx,
+        );
+        list = list.child(render_expanded_item_row(spec, cx));
     }
 
     for task in active_tasks {
-        let row_group = SharedString::from(format!("running-row-bg-{}", task.task_id.as_str()));
-
-        let label = task
-            .command
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(task.label.as_str())
-            .to_string();
-
-        let elapsed = format_background_task_elapsed(
-            task.started_at_ms,
-            task.settled_at_ms,
-            task.duration_ms,
-            task.status,
+        let spec = build_task_spec(
+            task,
+            "running-row-bg-",
+            "running-row-bg-icon-",
             now_ms,
+            handlers,
+            true,
+            cx,
         );
-
-        let open_task = task.task_id.clone();
-        let on_open = Rc::clone(&handlers.on_open_background_task);
-
-        let mut right = div().flex().items_center().gap(px(6.0)).flex_shrink_0();
-
-        if let Some(el) = elapsed {
-            right = right.child(
-                div()
-                    .text_size(px(11.0))
-                    .text_color(theme.fg_muted)
-                    .child(el),
-            );
-        }
-
-        if task.can_stop == Some(true) {
-            let stop_task = task.task_id.clone();
-            let on_stop = Rc::clone(&handlers.on_stop_background_task);
-            let danger = theme.danger;
-            let danger_soft = theme.danger_soft;
-
-            right = right.child(
-                div()
-                    .id(SharedString::from(format!("{row_group}-stop")))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(22.0))
-                    .rounded(px(6.0))
-                    .opacity(0.0)
-                    .group_hover(row_group.clone(), |s| s.opacity(1.0))
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(danger_soft))
-                    .tooltip(tooltip_text(tr!(cx, "background_task.cancel")))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(move |_ev: &ClickEvent, window, cx| {
-                        cx.stop_propagation();
-
-                        on_stop(stop_task.clone(), window, cx);
-                    })
-                    .child(Icon::new(IconName::Square).size(px(11.0)).color(danger)),
-            );
-        }
-
-        let row = div()
-            .id(SharedString::from(format!("{row_group}-btn")))
-            .group(row_group.clone())
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(8.0))
-            .w_full()
-            .px(px(12.0))
-            .py(px(6.0))
-            .cursor_pointer()
-            .hover(move |s| s.bg(hover_bg))
-            .on_click(move |_ev: &ClickEvent, window, cx| {
-                on_open(open_task.clone(), window, cx);
-            })
-            .child(
-                div()
-                    .relative()
-                    .flex()
-                    .items_center()
-                    .gap(px(7.0))
-                    .min_w_0()
-                    .flex_1()
-                    .overflow_hidden()
-                    .child(background_task_status_icon(
-                        SharedString::from(format!("{row_group}-icon")),
-                        task.status,
-                        px(13.0),
-                        theme,
-                    ))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex_1()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .font_family(theme.mono_font_family.clone())
-                            .text_size(px(11.5))
-                            .text_color(theme.fg_primary)
-                            .child(label),
-                    )
-                    .child(
-                        div()
-                            .opacity(0.0)
-                            .group_hover(row_group, |s| s.opacity(1.0))
-                            .child(EdgeFadeMask::right(surface, px(20.0))),
-                    ),
-            )
-            .child(right);
-
-        list = list.child(row);
+        list = list.child(render_expanded_item_row(spec, cx));
     }
 
     list.into_any_element()
+}
+
+fn render_popover_section_header(title: SharedString, count: usize, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .px(px(6.0))
+        .py(px(2.0))
+        .child(
+            div()
+                .text_size(px(11.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.fg_muted)
+                .child(title),
+        )
+        .child(Badge::new(count.to_string()).tone(UiTone::Accent))
+        .into_any_element()
 }
 
 fn render_running_items_popover_content(
@@ -644,7 +708,6 @@ fn render_running_items_popover_content(
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
-    let hover_bg = theme.bg_control_hover;
 
     let mut card = div()
         .id("running-items-popover-card")
@@ -657,92 +720,24 @@ fn render_running_items_popover_content(
         .p(px(8.0));
 
     if !active_subagents.is_empty() {
-        card = card.child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .px(px(6.0))
-                .py(px(2.0))
-                .child(
-                    div()
-                        .text_size(px(11.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.fg_muted)
-                        .child(tr!(cx, "background_task.subagents_section")),
-                )
-                .child(Badge::new(active_subagents.len().to_string()).tone(UiTone::Accent)),
-        );
+        card = card.child(render_popover_section_header(
+            tr!(cx, "background_task.subagents_section"),
+            active_subagents.len(),
+            cx,
+        ));
 
         for sub in active_subagents {
-            let needs_attention = attention_subagents.contains(&sub.subagent_id);
-
-            let label = if sub.label.trim().is_empty() {
-                tr!(cx, "subagent.default_label")
-            } else {
-                SharedString::from(sub.label.clone())
-            };
-
-            let elapsed = format_subagent_elapsed(sub, now_ms);
-            let open_id = sub.subagent_id.clone();
-            let on_open = Rc::clone(&handlers.on_open_subagent);
-
-            let mut row = div()
-                .id(SharedString::from(format!(
-                    "pop-subagent-{}",
-                    sub.subagent_id.as_str()
-                )))
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(8.0))
-                .w_full()
-                .px(px(8.0))
-                .py(px(6.0))
-                .rounded(px(8.0))
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover_bg))
-                .on_click(move |_ev: &ClickEvent, window, cx| {
-                    on_open(open_id.clone(), window, cx);
-                })
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(7.0))
-                        .min_w_0()
-                        .flex_1()
-                        .child(subagent_status_icon_for(
-                            SharedString::from(format!("pop-sa-icon-{}", sub.subagent_id.as_str())),
-                            sub.status,
-                            needs_attention,
-                            false,
-                            px(12.5),
-                            theme,
-                        ))
-                        .child(
-                            div()
-                                .min_w_0()
-                                .flex_1()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .text_size(px(12.0))
-                                .text_color(theme.fg_primary)
-                                .child(label),
-                        ),
-                );
-
-            if let Some(el) = elapsed {
-                row = row.child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(theme.fg_muted)
-                        .child(el),
-                );
-            }
-
-            card = card.child(row);
+            let spec = build_subagent_spec(
+                sub,
+                "pop-subagent-",
+                "pop-sa-icon-",
+                attention_subagents,
+                now_ms,
+                handlers,
+                false,
+                cx,
+            );
+            card = card.child(render_popover_item_row(spec, cx));
         }
     }
 
@@ -751,98 +746,23 @@ fn render_running_items_popover_content(
             card = card.child(div().w_full().h(px(1.0)).bg(theme.border_subtle));
         }
 
-        card = card.child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .px(px(6.0))
-                .py(px(2.0))
-                .child(
-                    div()
-                        .text_size(px(11.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.fg_muted)
-                        .child(tr!(cx, "background_task.section_title")),
-                )
-                .child(Badge::new(active_tasks.len().to_string()).tone(UiTone::Accent)),
-        );
+        card = card.child(render_popover_section_header(
+            tr!(cx, "background_task.section_title"),
+            active_tasks.len(),
+            cx,
+        ));
 
         for task in active_tasks {
-            let label = task
-                .command
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(task.label.as_str())
-                .to_string();
-
-            let elapsed = format_background_task_elapsed(
-                task.started_at_ms,
-                task.settled_at_ms,
-                task.duration_ms,
-                task.status,
+            let spec = build_task_spec(
+                task,
+                "pop-bgtask-",
+                "pop-bg-icon-",
                 now_ms,
+                handlers,
+                false,
+                cx,
             );
-
-            let open_task = task.task_id.clone();
-            let on_open = Rc::clone(&handlers.on_open_background_task);
-
-            let mut row = div()
-                .id(SharedString::from(format!(
-                    "pop-bgtask-{}",
-                    task.task_id.as_str()
-                )))
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(8.0))
-                .w_full()
-                .px(px(8.0))
-                .py(px(6.0))
-                .rounded(px(8.0))
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover_bg))
-                .on_click(move |_ev: &ClickEvent, window, cx| {
-                    on_open(open_task.clone(), window, cx);
-                })
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(7.0))
-                        .min_w_0()
-                        .flex_1()
-                        .child(background_task_status_icon(
-                            SharedString::from(format!("pop-bg-icon-{}", task.task_id.as_str())),
-                            task.status,
-                            px(13.0),
-                            theme,
-                        ))
-                        .child(
-                            div()
-                                .min_w_0()
-                                .flex_1()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .font_family(theme.mono_font_family.clone())
-                                .text_size(px(11.5))
-                                .text_color(theme.fg_primary)
-                                .child(label),
-                        ),
-                );
-
-            if let Some(el) = elapsed {
-                row = row.child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(theme.fg_muted)
-                        .child(el),
-                );
-            }
-
-            card = card.child(row);
+            card = card.child(render_popover_item_row(spec, cx));
         }
     }
 

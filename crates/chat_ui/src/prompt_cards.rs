@@ -242,24 +242,11 @@ pub fn render_auth_required_card(
                 .child(Badge::new(guidance.provider_name.clone()).tone(UiTone::Warn)),
         );
 
-    let mut card = div()
+    let mut card = prompt_card_shell(border_color, surface, theme)
         .debug_selector(|| "auth-required-card".to_string())
-        .relative()
-        .flex()
-        .flex_col()
         .gap(px(8.0))
-        .w_full()
         .mb(px(8.0))
         .p(px(12.0))
-        .rounded(px(14.0))
-        .border_1()
-        .border_color(border_color)
-        .bg(surface)
-        .shadow(theme.shadow_glass.clone())
-        .child(SurfaceRim::specular_top(
-            px(14.0),
-            theme.surface_specular_top,
-        ))
         .child(header)
         .child(
             div()
@@ -1279,6 +1266,23 @@ pub struct QuestionCardHandlers {
     pub on_copy_code: CopyCodeFn,
 }
 
+fn prompt_card_shell(border_color: Hsla, surface: Hsla, theme: &Theme) -> gpui::Div {
+    div()
+        .relative()
+        .flex()
+        .flex_col()
+        .w_full()
+        .rounded(px(14.0))
+        .border_1()
+        .border_color(border_color)
+        .bg(surface)
+        .shadow(theme.shadow_glass.clone())
+        .child(SurfaceRim::specular_top(
+            px(14.0),
+            theme.surface_specular_top,
+        ))
+}
+
 fn render_question_chevron(id: SharedString, open: bool, color: Hsla) -> AnyElement {
     let target = if open { 0.0 } else { 1.0 };
 
@@ -1489,23 +1493,10 @@ pub fn render_permission_card(
 
     let card_dbg_id = prompt.permission_request_id.clone();
 
-    let mut card = div()
+    let mut card = prompt_card_shell(border_color, surface, theme)
         .debug_selector(|| "permission-prompt-card".to_string())
-        .relative()
-        .flex()
-        .flex_col()
         .gap(px(8.0))
-        .w_full()
         .p(px(12.0))
-        .rounded(px(14.0))
-        .border_1()
-        .border_color(border_color)
-        .bg(surface)
-        .shadow(theme.shadow_glass.clone())
-        .child(SurfaceRim::specular_top(
-            px(14.0),
-            theme.surface_specular_top,
-        ))
         .child(
             div()
                 .debug_selector(move || format!("permission-card:{card_dbg_id}"))
@@ -1907,7 +1898,7 @@ pub fn render_question_card(
     let card_focus = draft.focus_handle().clone();
     let card_focus_click = card_focus.clone();
 
-    let mut card = div()
+    let mut card = prompt_card_shell(border_color, surface, theme)
         .debug_selector(move || {
             if open {
                 "question-prompt-card".to_string()
@@ -1921,19 +1912,6 @@ pub fn render_question_card(
                 window.focus(&card_focus_click, cx);
             }
         })
-        .relative()
-        .flex()
-        .flex_col()
-        .w_full()
-        .rounded(px(14.0))
-        .border_1()
-        .border_color(border_color)
-        .bg(surface)
-        .shadow(theme.shadow_glass.clone())
-        .child(SurfaceRim::specular_top(
-            px(14.0),
-            theme.surface_specular_top,
-        ))
         .child(header);
 
     if !disclosure.mounted {
@@ -2367,6 +2345,119 @@ fn render_active_question_controls(
     section.into_any_element()
 }
 
+fn render_choice_indicator(is_multi: bool, is_selected: bool, theme: &Theme) -> AnyElement {
+    let mut el = div()
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(16.0))
+        .border_1();
+
+    el = if is_multi {
+        el.rounded(px(4.0))
+    } else {
+        el.rounded_full()
+    };
+
+    if is_selected {
+        el = el.border_color(theme.accent).bg(theme.accent);
+        if is_multi {
+            el = el.child(
+                Icon::new(IconName::Check)
+                    .size(px(11.0))
+                    .color(theme.accent_fg),
+            );
+        } else {
+            el = el.child(div().size(px(6.0)).rounded_full().bg(theme.accent_fg));
+        }
+    } else {
+        el = el
+            .border_color(theme.fg_muted.opacity(0.55))
+            .bg(theme.bg_panel);
+    }
+
+    el.into_any_element()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_choice_row_shell(
+    id: SharedString,
+    debug_selector: impl Fn() -> String + 'static,
+    kbd_debug_selector: Option<Box<dyn Fn() -> String + 'static>>,
+    idx: usize,
+    is_selected: bool,
+    is_multi: bool,
+    submitting: bool,
+    submitting_opacity: f32,
+    content: impl IntoElement,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    theme: &Theme,
+) -> AnyElement {
+    let hover_bg = theme.bg_control;
+    let hover_border = theme.accent.opacity(0.6);
+
+    let mut row = div()
+        .id(id)
+        .debug_selector(debug_selector)
+        .flex()
+        .items_start()
+        .gap(px(10.0))
+        .w_full()
+        .min_w_0()
+        .px(px(10.0))
+        .py(px(8.0))
+        .rounded(px(8.0))
+        .border_1()
+        .child(
+            div()
+                .pt(px(2.0))
+                .flex_shrink_0()
+                .child(render_choice_indicator(is_multi, is_selected, theme)),
+        )
+        .child(content);
+
+    row = if is_selected {
+        row.border_color(theme.accent)
+            .bg(theme.accent_soft.opacity(0.6))
+    } else {
+        row.border_color(theme.border_subtle)
+            .bg(theme.bg_control.opacity(0.4))
+            .hover(move |s| s.border_color(hover_border).bg(hover_bg))
+    };
+
+    if idx < 9 {
+        let mut kbd = div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .flex_shrink_0()
+            .min_w(px(20.0))
+            .h(px(20.0))
+            .px(px(4.0))
+            .rounded(px(5.0))
+            .border_1()
+            .border_color(theme.border_subtle)
+            .bg(theme.bg_panel)
+            .font_family(theme.mono_font_family.clone())
+            .text_size(px(10.5))
+            .text_color(theme.fg_muted)
+            .child(format!("{}", idx + 1));
+
+        if let Some(sel) = kbd_debug_selector {
+            kbd = kbd.debug_selector(move || sel());
+        }
+        row = row.child(kbd);
+    }
+
+    if submitting {
+        row = row.opacity(submitting_opacity);
+    } else {
+        row = row.cursor_pointer().on_click(on_click);
+    }
+
+    row.into_any_element()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_choice_option_card(
     field: &QuestionField,
@@ -2379,54 +2470,6 @@ fn render_choice_option_card(
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
-    let hover_bg = theme.bg_control;
-    let hover_border = theme.accent.opacity(0.6);
-
-    let indicator: AnyElement = if is_multi {
-        let mut box_el = div()
-            .flex()
-            .items_center()
-            .justify_center()
-            .size(px(16.0))
-            .rounded(px(4.0))
-            .border_1();
-
-        if is_selected {
-            box_el = box_el.border_color(theme.accent).bg(theme.accent).child(
-                Icon::new(IconName::Check)
-                    .size(px(11.0))
-                    .color(theme.accent_fg),
-            );
-        } else {
-            box_el = box_el
-                .border_color(theme.fg_muted.opacity(0.55))
-                .bg(theme.bg_panel);
-        }
-
-        box_el.into_any_element()
-    } else {
-        let mut circle = div()
-            .flex()
-            .items_center()
-            .justify_center()
-            .size(px(16.0))
-            .rounded_full()
-            .border_1();
-
-        if is_selected {
-            circle = circle
-                .border_color(theme.accent)
-                .bg(theme.accent)
-                .child(div().size(px(6.0)).rounded_full().bg(theme.accent_fg));
-        } else {
-            circle = circle
-                .border_color(theme.fg_muted.opacity(0.55))
-                .bg(theme.bg_panel);
-        }
-
-        circle.into_any_element()
-    };
-
     let dbg_field = field.id.clone();
     let dbg_opt = option.id.clone();
     let dbg_field_lbl = field.id.clone();
@@ -2482,71 +2525,24 @@ fn render_choice_option_card(
         );
     }
 
-    let mut row = div()
-        .id(SharedString::from(format!(
-            "question-choice-{}-{idx}-{}",
-            field.id, option.id
-        )))
-        .debug_selector(move || format!("question-opt:{dbg_field}:{dbg_opt}"))
-        .flex()
-        .items_start()
-        .gap(px(10.0))
-        .w_full()
-        .min_w_0()
-        .px(px(10.0))
-        .py(px(8.0))
-        .rounded(px(8.0))
-        .border_1()
-        .child(div().pt(px(2.0)).flex_shrink_0().child(indicator))
-        .child(text_col);
+    let field_id = field.id.clone();
+    let opt_id = option.id.clone();
 
-    if is_selected {
-        row = row
-            .border_color(theme.accent)
-            .bg(theme.accent_soft.opacity(0.6));
-    } else {
-        row = row
-            .border_color(theme.border_subtle)
-            .bg(theme.bg_control.opacity(0.4))
-            .hover(move |s| s.border_color(hover_border).bg(hover_bg));
-    }
-
-    if idx < 9 {
-        row = row.child(
-            div()
-                .debug_selector(move || format!("question-opt-kbd:{dbg_field_kbd}:{dbg_opt_kbd}"))
-                .flex()
-                .items_center()
-                .justify_center()
-                .flex_shrink_0()
-                .min_w(px(20.0))
-                .h(px(20.0))
-                .px(px(4.0))
-                .rounded(px(5.0))
-                .border_1()
-                .border_color(theme.border_subtle)
-                .bg(theme.bg_panel)
-                .font_family(theme.mono_font_family.clone())
-                .text_size(px(10.5))
-                .text_color(theme.fg_muted)
-                .child(format!("{}", idx + 1)),
-        );
-    }
-
-    if submitting {
-        row = row.opacity(0.5);
-    } else {
-        let field_id = field.id.clone();
-        let opt_id = option.id.clone();
-
-        row = row
-            .cursor_pointer()
-            .on_click(move |_event: &ClickEvent, window, cx| {
-                on_pick(field_id.clone(), opt_id.clone(), idx, window, cx);
-            });
-    }
-
-    row.into_any_element()
+    render_choice_row_shell(
+        SharedString::from(format!("question-choice-{}-{idx}-{}", field.id, option.id)),
+        move || format!("question-opt:{dbg_field}:{dbg_opt}"),
+        Some(Box::new(move || {
+            format!("question-opt-kbd:{dbg_field_kbd}:{dbg_opt_kbd}")
+        })),
+        idx,
+        is_selected,
+        is_multi,
+        submitting,
+        0.5,
+        text_col,
+        move |_event, window, cx| on_pick(field_id.clone(), opt_id.clone(), idx, window, cx),
+        theme,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2561,56 +2557,8 @@ fn render_inline_other_box(
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
-    let hover_bg = theme.bg_control;
-    let hover_border = theme.accent.opacity(0.6);
-
-    let indicator: AnyElement = if is_multi {
-        let mut box_el = div()
-            .flex()
-            .items_center()
-            .justify_center()
-            .size(px(16.0))
-            .rounded(px(4.0))
-            .border_1();
-
-        if is_selected {
-            box_el = box_el.border_color(theme.accent).bg(theme.accent).child(
-                Icon::new(IconName::Check)
-                    .size(px(11.0))
-                    .color(theme.accent_fg),
-            );
-        } else {
-            box_el = box_el
-                .border_color(theme.fg_muted.opacity(0.55))
-                .bg(theme.bg_panel);
-        }
-
-        box_el.into_any_element()
-    } else {
-        let mut circle = div()
-            .flex()
-            .items_center()
-            .justify_center()
-            .size(px(16.0))
-            .rounded_full()
-            .border_1();
-
-        if is_selected {
-            circle = circle
-                .border_color(theme.accent)
-                .bg(theme.accent)
-                .child(div().size(px(6.0)).rounded_full().bg(theme.accent_fg));
-        } else {
-            circle = circle
-                .border_color(theme.fg_muted.opacity(0.55))
-                .bg(theme.bg_panel);
-        }
-
-        circle.into_any_element()
-    };
 
     let mut input_wrap = div().w_full().min_w_0().child(input.clone());
-
     if is_multi && is_selected {
         input_wrap = input_wrap.on_mouse_down(MouseButton::Left, |_event, _window, cx| {
             cx.stop_propagation();
@@ -2645,72 +2593,29 @@ fn render_inline_other_box(
         )
         .child(input_wrap);
 
-    let mut wrap = div()
-        .id(SharedString::from(format!("question-other-{}", field.id)))
-        .debug_selector(|| "question-other-box".to_string())
-        .flex()
-        .items_start()
-        .gap(px(10.0))
-        .w_full()
-        .min_w_0()
-        .px(px(10.0))
-        .py(px(8.0))
-        .rounded(px(8.0))
-        .border_1()
-        .child(div().pt(px(2.0)).flex_shrink_0().child(indicator))
-        .child(content_col);
+    let field_id = field.id.clone();
 
-    if is_selected {
-        wrap = wrap
-            .border_color(theme.accent)
-            .bg(theme.accent_soft.opacity(0.6));
-    } else {
-        wrap = wrap
-            .border_color(theme.border_subtle)
-            .bg(theme.bg_control.opacity(0.4))
-            .hover(move |s| s.border_color(hover_border).bg(hover_bg));
-    }
-
-    if idx < 9 {
-        wrap = wrap.child(
-            div()
-                .flex()
-                .items_center()
-                .justify_center()
-                .flex_shrink_0()
-                .min_w(px(20.0))
-                .h(px(20.0))
-                .px(px(4.0))
-                .rounded(px(5.0))
-                .border_1()
-                .border_color(theme.border_subtle)
-                .bg(theme.bg_panel)
-                .font_family(theme.mono_font_family.clone())
-                .text_size(px(10.5))
-                .text_color(theme.fg_muted)
-                .child(format!("{}", idx + 1)),
-        );
-    }
-
-    if submitting {
-        wrap = wrap.opacity(0.6);
-    } else {
-        let field_id = field.id.clone();
-
-        wrap = wrap
-            .cursor_pointer()
-            .on_click(move |_event: &ClickEvent, window, cx| {
-                on_pick(
-                    field_id.clone(),
-                    OTHER_OPTION_SENTINEL.to_string(),
-                    idx,
-                    window,
-                    cx,
-                );
-            });
-    }
-
-    wrap.into_any_element()
+    render_choice_row_shell(
+        SharedString::from(format!("question-other-{}", field.id)),
+        || "question-other-box".to_string(),
+        None,
+        idx,
+        is_selected,
+        is_multi,
+        submitting,
+        0.6,
+        content_col,
+        move |_event, window, cx| {
+            on_pick(
+                field_id.clone(),
+                OTHER_OPTION_SENTINEL.to_string(),
+                idx,
+                window,
+                cx,
+            );
+        },
+        theme,
+    )
 }
 
 /// Renders an external URL elicitation approval card (supports stacking multiple pending requests).
@@ -2847,39 +2752,25 @@ pub fn render_url_card(
                 ),
         )
         .child(
-            div().debug_selector(|| "url-accept-btn".to_string()).child(
-                Button::new(
-                    SharedString::from(format!("url-accept-{req_id_key}")),
-                    tr!(cx, "prompt.open_and_allow"),
-                )
-                .trailing_icon(IconName::ExternalLink)
-                .size(UiSize::Sm)
-                .primary()
-                .loading(submitting)
-                .disabled(submitting)
-                .on_click(move |_event, window, cx| {
-                    respond_accept(req_accept.clone(), UrlDecision::Accepted, window, cx);
-                }),
-            ),
+            Button::new(
+                SharedString::from(format!("url-accept-{req_id_key}")),
+                tr!(cx, "prompt.open_and_allow"),
+            )
+            .debug_selector(|| "url-accept-btn".to_string())
+            .trailing_icon(IconName::ExternalLink)
+            .size(UiSize::Sm)
+            .primary()
+            .loading(submitting)
+            .disabled(submitting)
+            .on_click(move |_event, window, cx| {
+                respond_accept(req_accept.clone(), UrlDecision::Accepted, window, cx);
+            }),
         );
 
-    div()
+    prompt_card_shell(border_color, surface, theme)
         .debug_selector(|| "url-prompt-card".to_string())
-        .relative()
-        .flex()
-        .flex_col()
         .gap(px(8.0))
-        .w_full()
         .p(px(12.0))
-        .rounded(px(14.0))
-        .border_1()
-        .border_color(border_color)
-        .bg(surface)
-        .shadow(theme.shadow_glass.clone())
-        .child(SurfaceRim::specular_top(
-            px(14.0),
-            theme.surface_specular_top,
-        ))
         .child(header)
         .child(
             div()
@@ -3392,52 +3283,36 @@ pub fn render_workspace_trust_modal(
         .justify_end()
         .gap(px(8.0))
         .child(
-            div()
+            Button::new("trust-cancel", tr!(cx, "common.cancel"))
                 .debug_selector(|| "trust-cancel-btn".to_string())
-                .child(
-                    Button::new("trust-cancel", tr!(cx, "common.cancel"))
-                        .size(UiSize::Sm)
-                        .ghost()
-                        .on_click(move |_event, window, cx| {
-                            cancel_btn(window, cx);
-                        }),
-                ),
+                .size(UiSize::Sm)
+                .ghost()
+                .on_click(move |_event, window, cx| cancel_btn(window, cx)),
         )
         .child(
-            div()
+            Button::new("trust-without", tr!(cx, "prompt.trust_continue_without"))
                 .debug_selector(|| "trust-without-btn".to_string())
-                .child(
-                    Button::new("trust-without", tr!(cx, "prompt.trust_continue_without"))
-                        .size(UiSize::Sm)
-                        .secondary()
-                        .on_click(move |_event, window, cx| {
-                            continue_btn(window, cx);
-                        }),
-                ),
+                .size(UiSize::Sm)
+                .secondary()
+                .on_click(move |_event, window, cx| continue_btn(window, cx)),
         )
         .child(
-            div()
+            Button::new("trust-always", tr!(cx, "prompt.trust_always"))
                 .debug_selector(|| "trust-always-btn".to_string())
-                .child(
-                    Button::new("trust-always", tr!(cx, "prompt.trust_always"))
-                        .size(UiSize::Sm)
-                        .secondary()
-                        .on_click(move |_event, window, cx| {
-                            approve_always(RepoScriptApprovalMode::Always, window, cx);
-                        }),
-                ),
+                .size(UiSize::Sm)
+                .secondary()
+                .on_click(move |_event, window, cx| {
+                    approve_always(RepoScriptApprovalMode::Always, window, cx);
+                }),
         )
         .child(
-            div()
+            Button::new("trust-approve", tr!(cx, "prompt.trust_approve_hash"))
                 .debug_selector(|| "trust-approve-btn".to_string())
-                .child(
-                    Button::new("trust-approve", tr!(cx, "prompt.trust_approve_hash"))
-                        .size(UiSize::Sm)
-                        .primary()
-                        .on_click(move |_event, window, cx| {
-                            approve_hash(RepoScriptApprovalMode::Hash, window, cx);
-                        }),
-                ),
+                .size(UiSize::Sm)
+                .primary()
+                .on_click(move |_event, window, cx| {
+                    approve_hash(RepoScriptApprovalMode::Hash, window, cx);
+                }),
         );
 
     ModalDialog::new("workspace-trust-modal")
