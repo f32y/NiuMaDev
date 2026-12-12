@@ -2,9 +2,8 @@ use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Animation, AnimationExt, AnyElement, App, Easing, ElementId, Hsla, InteractiveElement,
-    IntoElement, ParentElement, Pixels, RenderOnce, Styled, TimedTransformation, Transformation,
-    Window, div, px, size, svg,
+    AnyElement, App, Easing, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement,
+    Pixels, RenderOnce, Styled, TimedTransformation, Transformation, Window, div, px, size, svg,
 };
 
 use crate::assets::{
@@ -26,12 +25,14 @@ pub const STATUS_INDICATOR_MAX_FPS: f32 = 30.0;
 
 const DOT_MIN_OPACITY: f32 = 0.20;
 const DOT_MAX_OPACITY: f32 = 1.0;
+#[cfg(test)]
 const DOT_PEAK_FRACTION: f32 = 0.30;
 const DOT_REDUCED_OPACITY: f32 = 0.80;
 
 // Staggered cycle offsets matching CSS negative animation delays
 // `[TL: 0s, TR: -1.05s, BL: -0.35s, BR: -0.70s]` over a `1.4s` cycle.
 // Peak moves clockwise every `350ms`: BL (0.05) -> TL (0.30) -> TR (0.55) -> BR (0.80).
+#[cfg(test)]
 const DOT_PHASE_OFFSETS: [f32; 4] = [0.0, 0.75, 0.25, 0.50];
 
 static GLOBAL_ANIMATION_EPOCH: LazyLock<Instant> = LazyLock::new(Instant::now);
@@ -59,6 +60,23 @@ impl AnimationClock {
         (phase as f32).clamp(0.0, 1.0)
     }
 
+    /// Returns the delay until the next quantized `interval` boundary on the shared animation
+    /// clock so concurrent animated widgets in the same window wake in lockstep instead of
+    /// staggering independent timers.
+    pub fn delay_until_next_tick(interval: Duration) -> Duration {
+        let interval_nanos = interval.as_nanos();
+
+        if interval_nanos == 0 {
+            return Duration::ZERO;
+        }
+
+        let elapsed_nanos = GLOBAL_ANIMATION_EPOCH.elapsed().as_nanos();
+        let remainder = elapsed_nanos % interval_nanos;
+        let remaining = interval_nanos - remainder;
+
+        Duration::from_nanos(remaining.min(u64::MAX as u128) as u64)
+    }
+
     /// Smooth cubic ease-in-out curve matching CSS `ease-in-out`.
     pub fn ease_in_out(t: f32) -> f32 {
         let x = t.clamp(0.0, 1.0);
@@ -80,6 +98,7 @@ pub fn dot_spinner_geometry(size_px: f32) -> (f32, f32) {
 }
 
 /// Computes `[top_left, top_right, bottom_left, bottom_right]` dot opacities at `global_phase`.
+#[cfg(test)]
 pub fn compute_dot_spinner_opacities(global_phase: f32) -> [f32; 4] {
     let base = global_phase.rem_euclid(1.0);
 
@@ -152,20 +171,47 @@ impl RenderOnce for DotPulseSpinner {
         }
 
         let period = Duration::from_millis(DOT_SPINNER_PERIOD_MS);
+        let grid_extent = dot_px * 2.0 + gap_px;
+        let origin = ((size_px - grid_extent) * 0.5).max(0.0);
+        let step = dot_px + gap_px;
 
-        let anim = Animation::new(period)
-            .repeat()
+        // Animate the 2x2 dot grid purely inside GPUI's scene animator (zero Rust re-renders,
+        // zero `PaneSlot` cache invalidations) using anti-phase diagonal pairs.
+        let phase_a = TimedTransformation::new(period)
+            .from(Transformation::alpha(DOT_MIN_OPACITY))
+            .to(Transformation::alpha(DOT_MAX_OPACITY))
+            .alternate()
+            .with_alpha_easing(Easing::EaseInOut)
             .with_max_fps(STATUS_INDICATOR_MAX_FPS);
 
-        div()
-            .debug_selector(|| "agent-dot-spinner".to_string())
-            .flex_shrink_0()
-            .with_animation(self.id, anim, move |slot, _delta| {
-                let phase = AnimationClock::cycle_phase(period);
-                let alphas = compute_dot_spinner_opacities(phase);
+        let phase_b = TimedTransformation::new(period)
+            .from(Transformation::alpha(DOT_MAX_OPACITY))
+            .to(Transformation::alpha(DOT_MIN_OPACITY))
+            .alternate()
+            .with_alpha_easing(Easing::EaseInOut)
+            .with_max_fps(STATUS_INDICATOR_MAX_FPS);
 
-                slot.child(render_dot_grid(size_px, dot_px, gap_px, color, alphas))
-            })
+        let dot = |dx: f32, dy: f32, anim: TimedTransformation| {
+            svg()
+                .path(PRIMITIVE_DOT_CIRCLE_SVG)
+                .absolute()
+                .left(px(origin + dx))
+                .top(px(origin + dy))
+                .size(px(dot_px))
+                .text_color(color)
+                .with_timed_transformation(anim)
+        };
+
+        div()
+            .id(self.id)
+            .debug_selector(|| "agent-dot-spinner".to_string())
+            .relative()
+            .size(px(size_px))
+            .flex_shrink_0()
+            .child(dot(0.0, 0.0, phase_a))
+            .child(dot(step, 0.0, phase_b))
+            .child(dot(0.0, step, phase_b))
+            .child(dot(step, step, phase_a))
             .into_any_element()
     }
 }

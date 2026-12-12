@@ -6,6 +6,7 @@ use gpui::{
 };
 
 use crate::assets::IconName;
+use crate::status_indicator::STATUS_INDICATOR_MAX_FPS;
 use crate::theme::ActiveTheme;
 
 /// Monochrome vector icon rendered from the embedded Lucide SVG set.
@@ -95,9 +96,12 @@ impl RenderOnce for Spinner {
             .size(self.size)
             .flex_shrink_0()
             .text_color(color)
-            .with_timed_transformation(TimedTransformation::rotation(
-                Duration::from_millis(900),
-                Transformation::default(),
-            ))
+            .with_timed_transformation(
+                TimedTransformation::rotation(
+                    Duration::from_millis(900),
+                    Transformation::default(),
+                )
+                .with_max_fps(STATUS_INDICATOR_MAX_FPS),
+            )
     }
 }

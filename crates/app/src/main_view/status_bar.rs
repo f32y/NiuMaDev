@@ -220,7 +220,9 @@ impl StatusBar {
                 label_el
                     .with_animation(
                         "status-bar-ttft-pulse",
-                        Animation::new(Duration::from_millis(TTFT_PULSE_PERIOD_MS)).repeat(),
+                        Animation::new(Duration::from_millis(TTFT_PULSE_PERIOD_MS))
+                            .repeat()
+                            .with_max_fps(20.0),
                         move |el, delta| {
                             let wave = ((delta * TAU).cos() + 1.0) * 0.5;
 

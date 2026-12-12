@@ -1831,6 +1831,9 @@ impl Render for TerminalPane {
                 let session = self.session.clone();
                 let pane_bounds = self.render_state.borrow().hit_map.pane_bounds;
 
+                let following_tail = frame.scrollbar.offset.saturating_add(frame.scrollbar.len)
+                    >= frame.scrollbar.total;
+
                 let mut bar = Scrollbar::custom(
                     frame.scrollbar.total as f32,
                     frame.scrollbar.len as f32,
@@ -1839,6 +1842,7 @@ impl Render for TerminalPane {
                         session.scroll_to(target_offset.round().max(0.0) as u64);
                     },
                 )
+                .following_tail(following_tail)
                 .id(("terminal-scrollbar", cx.entity_id()))
                 .thumb_colors(
                     self.theme.scrollbar_thumb,

@@ -39,6 +39,7 @@ struct ScrollbarState {
     last_sample: Option<ScrollSample>,
     hide_deadline: Option<Instant>,
     hide_task: Option<Task<()>>,
+    fade_task: Option<Task<()>>,
 }
 
 impl ScrollbarState {
@@ -52,7 +53,25 @@ impl ScrollbarState {
             last_sample: None,
             hide_deadline: None,
             hide_task: None,
+            fade_task: None,
         }
+    }
+
+    fn schedule_fade_tick(&mut self, view_id: EntityId, cx: &mut Context<Self>) {
+        if self.fade_task.is_some() {
+            return;
+        }
+
+        self.fade_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(AUTO_HIDE_FADE_FRAME_INTERVAL)
+                .await;
+
+            let _ = this.update(cx, |state, cx| {
+                state.fade_task = None;
+                App::notify(cx, view_id);
+            });
+        }));
     }
 
     fn cancel_auto_hide(&mut self) {
@@ -112,6 +131,7 @@ impl ScrollbarState {
             || self.drag_grab_offset_y.is_some()
             || self.revealed_until_timeout
             || self.hide_task.is_some()
+            || self.fade_task.is_some()
             || self.last_sample.is_some()
             || self.last_frame_at.is_some()
             || (self.fade_progress - rest_fade).abs() > 0.001
@@ -123,6 +143,7 @@ impl ScrollbarState {
 
         self.cancel_auto_hide();
 
+        self.fade_task = None;
         self.fade_progress = if auto_hide { 0.0 } else { 1.0 };
         self.last_frame_at = None;
         self.last_sample = None;
@@ -197,6 +218,7 @@ enum ScrollTarget {
         total: f32,
         visible: f32,
         offset: f32,
+        following_tail: bool,
         on_scroll: CustomScrollHandler,
     },
 }
@@ -212,7 +234,8 @@ impl ScrollTarget {
 
     fn is_following_tail(&self) -> bool {
         match self {
-            Self::Handle(_) | Self::Custom { .. } => false,
+            Self::Handle(_) => false,
+            Self::Custom { following_tail, .. } => *following_tail,
             Self::List(list) => list.is_following_tail(),
         }
     }
@@ -282,20 +305,6 @@ impl ScrollTarget {
     }
 }
 
-/// Schedules a paced `on_next_frame` notification (~30fps) so 120Hz displays do not repaint
-/// heavy host views on every display refresh during an auto-hide opacity fade.
-fn schedule_paced_fade_frame(window: &Window, view_id: EntityId, last_frame_at: Instant) {
-    window.on_next_frame(move |window, cx| {
-        let now = cx.background_executor().now();
-
-        if now.saturating_duration_since(last_frame_at) >= AUTO_HIDE_FADE_FRAME_INTERVAL {
-            cx.notify(view_id);
-        } else {
-            schedule_paced_fade_frame(window, view_id, last_frame_at);
-        }
-    });
-}
-
 /// Sleek overlay vertical scrollbar bound to a GPUI `ScrollHandle`, `ListState`, or custom virtual range.
 /// Automatically hides when content fits within the viewport and supports track click, thumb drag,
 /// custom thumb palette overrides, and optional auto-hide fade transitions.
@@ -356,6 +365,7 @@ impl Scrollbar {
                 total,
                 visible,
                 offset,
+                following_tail: false,
                 on_scroll: Rc::new(on_scroll),
             },
             list_vertical_padding: 0.0,
@@ -363,6 +373,20 @@ impl Scrollbar {
             thumb_colors: None,
             scroll_viewport_bounds: None,
         }
+    }
+
+    /// Marks whether a `ScrollTarget::Custom` scrollbar is currently pinned to the tail so
+    /// streaming content growth does not falsely flash the auto-hiding thumb.
+    pub fn following_tail(mut self, following_tail: bool) -> Self {
+        if let ScrollTarget::Custom {
+            following_tail: slot,
+            ..
+        } = &mut self.target
+        {
+            *slot = following_tail;
+        }
+
+        self
     }
 
     /// Overrides the idle, hover, and active thumb colors (for surfaces with an independent palette).
@@ -476,17 +500,17 @@ impl RenderOnce for Scrollbar {
                     size(px(THUMB_WIDTH), px(thumb_height_f32)),
                 );
 
-                let now = cx.background_executor().now();
-                let reduce_motion = cx.reduce_motion();
+                let (is_dragging, is_hovered, opacity) = if let Some(delay) = auto_hide_delay {
+                    let now = cx.background_executor().now();
+                    let reduce_motion = cx.reduce_motion();
 
-                let sample = ScrollSample {
-                    scroll_y: current_scroll_y,
-                    max_scroll_y,
-                    following_tail: target.is_following_tail(),
-                };
+                    let sample = ScrollSample {
+                        scroll_y: current_scroll_y,
+                        max_scroll_y,
+                        following_tail: target.is_following_tail(),
+                    };
 
-                let (is_dragging, is_hovered, opacity, animating) = state.update(cx, |s, cx| {
-                    if let Some(delay) = auto_hide_delay {
+                    state.update(cx, |s, cx| {
                         if let Some(prev) = s.last_sample
                             && is_user_scroll_delta(prev, sample)
                             && !s.hovered
@@ -509,22 +533,23 @@ impl RenderOnce for Scrollbar {
 
                         let (eased, animating) = s.advance_fade(target_opacity, now, reduce_motion);
 
-                        (is_dragging, is_hovered, eased, animating)
-                    } else {
-                        s.last_sample = Some(sample);
+                        if animating {
+                            s.schedule_fade_tick(current_view, cx);
+                        } else {
+                            s.fade_task = None;
+                        }
 
-                        (
-                            s.drag_grab_offset_y.is_some(),
-                            s.hovered || hitbox.is_hovered(window),
-                            1.0,
-                            false,
-                        )
-                    }
-                });
+                        (is_dragging, is_hovered, eased)
+                    })
+                } else {
+                    let s = state.read(cx);
 
-                if animating {
-                    schedule_paced_fade_frame(window, current_view, now);
-                }
+                    (
+                        s.drag_grab_offset_y.is_some(),
+                        s.hovered || hitbox.is_hovered(window),
+                        1.0,
+                    )
+                };
 
                 if opacity > 0.001 {
                     let mut thumb_color = if is_dragging {

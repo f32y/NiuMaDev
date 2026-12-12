@@ -236,7 +236,11 @@ impl FeedView {
                             return false;
                         }
 
-                        cx.notify();
+                        if this.window_visible
+                            && this.store.read(cx).active_surface() == ActiveSurface::Feed
+                        {
+                            cx.notify();
+                        }
 
                         true
                     })

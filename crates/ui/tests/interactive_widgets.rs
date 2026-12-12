@@ -1793,11 +1793,17 @@ fn auto_hide_scrollbar_fades_on_scroll_and_hover_with_timeout(cx: &mut TestAppCo
 
     visual_cx
         .background_executor
-        .advance_clock(Duration::from_millis(600));
+        .advance_clock(Duration::from_millis(300));
 
     visual_cx.run_until_parked();
 
-    advance_frames(visual_cx, 2, 70);
+    // Even mid-fade, pacing uses a single deduplicated timer rather than busy-waiting on_next_frame.
+    assert_eq!(
+        visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
+        0
+    );
+
+    advance_frames(visual_cx, 1, 70);
 
     let mid_fade_out = thumb_alpha(visual_cx).expect("scrollbar should still be fading out");
 
