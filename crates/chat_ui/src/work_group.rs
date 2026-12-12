@@ -1222,28 +1222,17 @@ mod tests {
         CHAT_FONT_SIZE_DEFAULT, TERMINAL_FONT_SIZE_DEFAULT, TERMINAL_LINE_HEIGHT_DEFAULT,
         TRANSCRIPT_FONT_SIZE_DEFAULT, TRANSCRIPT_FONT_SIZE_MAX, TRANSCRIPT_FONT_SIZE_MIN,
     };
-    use nmd_protocol::theme::{DiffPalettePreference, ThemeAppearance, builtin_themes};
-    use nmd_ui::{MotionConfig, Theme, ThemeContrast, TypographyScale};
+    use nmd_ui::{Theme, TypographyScale};
 
     use super::WorkGroupTypography;
 
     fn theme_with_transcript_size(size: f32) -> Theme {
-        let builtins = builtin_themes();
-
-        Theme::resolve(
-            &builtins[0],
-            ThemeAppearance::Light,
-            ThemeContrast::Default,
-            None,
-            DiffPalettePreference::FollowTheme,
-            MotionConfig::default(),
-            TypographyScale::new(
-                CHAT_FONT_SIZE_DEFAULT,
-                size,
-                TERMINAL_FONT_SIZE_DEFAULT,
-                TERMINAL_LINE_HEIGHT_DEFAULT,
-            ),
-        )
+        Theme::default_light().with_typography(TypographyScale::new(
+            CHAT_FONT_SIZE_DEFAULT,
+            size,
+            TERMINAL_FONT_SIZE_DEFAULT,
+            TERMINAL_LINE_HEIGHT_DEFAULT,
+        ))
     }
 
     #[test]

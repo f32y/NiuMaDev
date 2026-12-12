@@ -16,7 +16,6 @@ use gpui::{
     AnyWindowHandle, App, FontStyle, FontWeight, HighlightStyle, Hsla, Rgba, SharedString, Task,
     WeakEntity,
 };
-use nmd_protocol::theme::ThemeAppearance;
 use nmd_ui::Theme;
 use parking_lot::Mutex;
 use syntect::easy::HighlightLines;
@@ -484,13 +483,13 @@ pub fn resolve_syntax_theme(theme: &Theme) -> EmbeddedThemeName {
         return override_name;
     }
 
-    match (theme.id.as_str(), theme.appearance) {
-        ("ocean", ThemeAppearance::Light) => EmbeddedThemeName::CatppuccinLatte,
-        ("ocean", ThemeAppearance::Dark) => EmbeddedThemeName::Nord,
-        ("grove", ThemeAppearance::Light) => EmbeddedThemeName::GruvboxLight,
-        ("grove", ThemeAppearance::Dark) => EmbeddedThemeName::GruvboxDark,
-        (_, ThemeAppearance::Light) => EmbeddedThemeName::Github,
-        (_, ThemeAppearance::Dark) => EmbeddedThemeName::OneHalfDark,
+    match (theme.id.as_ref(), theme.is_dark()) {
+        ("ocean", false) => EmbeddedThemeName::CatppuccinLatte,
+        ("ocean", true) => EmbeddedThemeName::Nord,
+        ("grove", false) => EmbeddedThemeName::GruvboxLight,
+        ("grove", true) => EmbeddedThemeName::GruvboxDark,
+        (_, false) => EmbeddedThemeName::Github,
+        (_, true) => EmbeddedThemeName::OneHalfDark,
     }
 }
 

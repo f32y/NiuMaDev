@@ -9891,7 +9891,7 @@ async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
     visual_cx.update(|_window, cx| {
         let theme = cx.theme();
 
-        assert_eq!(theme.id, ThemeId::from("amber-lab"));
+        assert_eq!(theme.id.as_ref(), "amber-lab");
         assert!((theme.typography.chat_font_size - 18.5).abs() < 0.01);
         assert!((theme.typography.transcript_font_size - 15.5).abs() < 0.01);
         assert_eq!(theme.ui_font_family.as_ref(), "Inter");
@@ -9919,7 +9919,7 @@ async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
     visual_cx.run_until_parked();
 
     visual_cx.update(|_window, cx| {
-        assert_eq!(cx.theme().id, ThemeId::from("ocean"));
+        assert_eq!(cx.theme().id.as_ref(), "ocean");
     });
 
     // Deleting the selected light custom theme falls back to "default".

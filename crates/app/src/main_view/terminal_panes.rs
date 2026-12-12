@@ -112,7 +112,13 @@ pub fn build_terminal_theme(
     profile_id: Option<&TerminalProfileId>,
     ui_theme: &Theme,
 ) -> TerminalTheme {
-    let scheme = resolve_terminal_color_scheme(store, profile_id, ui_theme.appearance);
+    let appearance = if ui_theme.is_dark() {
+        ThemeAppearance::Dark
+    } else {
+        ThemeAppearance::Light
+    };
+
+    let scheme = resolve_terminal_color_scheme(store, profile_id, appearance);
 
     TerminalTheme::from_ui_theme(ui_theme, scheme.as_ref())
 }

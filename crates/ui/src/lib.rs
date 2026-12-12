@@ -59,10 +59,11 @@ pub use crate::text_buffer::{
 pub use crate::text_input::TextInputView;
 pub use crate::theme::{
     ActiveTheme, DEFAULT_FONT_FALLBACKS, DEFAULT_MONO_FONT_CANDIDATES, DEFAULT_UI_FONT_CANDIDATES,
-    DiffThemeColors, MotionConfig, Theme, ThemeContrast, TypographyScale, blend_hsla,
-    contrast_foreground, default_font_fallbacks, default_mono_font_family,
-    default_ui_font_display_name, default_ui_font_family, hex_hsla, is_dark_window,
-    parse_css_color, resolve_default_mono_font_family, resolve_default_ui_font_family, rgba_hsla,
+    DiffPalette, DiffThemeColors, MotionConfig, Theme, ThemeColorSpec, ThemeContrast,
+    ThemeDiffSpec, ThemeMode, ThemeSpec, TypographyScale, blend_hsla, contrast_foreground,
+    default_font_fallbacks, default_mono_font_family, default_ui_font_display_name,
+    default_ui_font_family, hex_hsla, is_dark_window, parse_css_color,
+    resolve_default_mono_font_family, resolve_default_ui_font_family, rgba_hsla,
     ui_font_display_name,
 };
 pub use crate::toast::{MAX_TOASTS, ToastEntry, ToastQueue, ToastTone, ToastViewport};

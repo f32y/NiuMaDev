@@ -4,17 +4,25 @@ use gpui::{
     App, BoxShadow, Font, FontFallbacks, Global, Hsla, Rgba, SharedString, WindowAppearance, font,
     hsla, px,
 };
-use nmd_protocol::id::ThemeId;
-use nmd_protocol::state::{
-    CHAT_FONT_SIZE_DEFAULT, CHAT_FONT_SIZE_MIN, TERMINAL_FONT_SIZE_DEFAULT, TERMINAL_FONT_SIZE_MAX,
-    TERMINAL_FONT_SIZE_MIN, TERMINAL_LINE_HEIGHT_DEFAULT, TERMINAL_LINE_HEIGHT_MAX,
-    TERMINAL_LINE_HEIGHT_MIN, TRANSCRIPT_FONT_SIZE_DEFAULT, clamp_chat_font_size,
-    clamp_transcript_font_size,
-};
-use nmd_protocol::theme::{
-    CustomThemeFile, DiffPalettePreference, ThemeAppearance, ThemeDiffConfig, ThemeVariantConfig,
-    builtin_themes,
-};
+
+const DEFAULT_CHAT_FONT_SIZE: f32 = 14.0;
+const MIN_CHAT_FONT_SIZE: f32 = 10.0;
+const MAX_CHAT_FONT_SIZE: f32 = 24.0;
+const DEFAULT_TRANSCRIPT_FONT_SIZE: f32 = 14.0;
+const DEFAULT_TERMINAL_FONT_SIZE: u8 = 13;
+const MIN_TERMINAL_FONT_SIZE: u8 = 10;
+const MAX_TERMINAL_FONT_SIZE: u8 = 24;
+const DEFAULT_TERMINAL_LINE_HEIGHT: f32 = 1.0;
+const MIN_TERMINAL_LINE_HEIGHT: f32 = 1.0;
+const MAX_TERMINAL_LINE_HEIGHT: f32 = 2.0;
+
+fn snap_half_point(value: f32, default: f32) -> f32 {
+    if !value.is_finite() {
+        return default;
+    }
+
+    ((value * 2.0).round() / 2.0).clamp(MIN_CHAT_FONT_SIZE, MAX_CHAT_FONT_SIZE)
+}
 
 /// Ordered platform default UI font candidates.
 /// Windows prefers `Segoe UI Variable Text` (Win11) and falls back to `Segoe UI` (Win10).
@@ -129,10 +137,72 @@ fn resolve_candidate_font_family(
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ThemeMode {
+    #[default]
+    Light,
+    Dark,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ThemeContrast {
     #[default]
     Default,
     Strong,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum DiffPalette {
+    #[default]
+    FollowTheme,
+    GithubClassic,
+    HighContrast,
+    ColorblindSafe,
+}
+
+/// Optional CSS color overrides passed to [`Theme::from_spec`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ThemeColorSpec<'a> {
+    pub bg_frame: Option<&'a str>,
+    pub bg_canvas: Option<&'a str>,
+    pub bg_control: Option<&'a str>,
+    pub bg_code: Option<&'a str>,
+    pub fg_primary: Option<&'a str>,
+    pub fg_muted: Option<&'a str>,
+    pub border_subtle: Option<&'a str>,
+    pub border_strong: Option<&'a str>,
+    pub accent: Option<&'a str>,
+    pub accent_fg: Option<&'a str>,
+    pub accent_soft: Option<&'a str>,
+    pub ok: Option<&'a str>,
+    pub warn: Option<&'a str>,
+    pub danger: Option<&'a str>,
+}
+
+/// Optional CSS diff color overrides passed to [`Theme::from_spec`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ThemeDiffSpec<'a> {
+    pub add_bg: Option<&'a str>,
+    pub add_gutter: Option<&'a str>,
+    pub add_fg: Option<&'a str>,
+    pub del_bg: Option<&'a str>,
+    pub del_gutter: Option<&'a str>,
+    pub del_fg: Option<&'a str>,
+}
+
+/// Protocol-agnostic input bundle for resolving a complete design-system [`Theme`].
+#[derive(Clone, Copy, Debug)]
+pub struct ThemeSpec<'a> {
+    pub id: &'a str,
+    pub name: &'a str,
+    pub mode: ThemeMode,
+    pub contrast: ThemeContrast,
+    pub colors: ThemeColorSpec<'a>,
+    pub accent_override: Option<&'a str>,
+    pub diff: Option<ThemeDiffSpec<'a>>,
+    pub diff_palette: DiffPalette,
+    pub code_theme: Option<&'a str>,
+    pub motion: MotionConfig,
+    pub typography: TypographyScale,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -180,9 +250,9 @@ impl TypographyScale {
         terminal_font_size: u8,
         terminal_line_height: f32,
     ) -> Self {
-        let chat = clamp_chat_font_size(f64::from(chat_font_size));
-        let transcript = clamp_transcript_font_size(f64::from(transcript_font_size));
-        let code = (chat - 1.0).max(CHAT_FONT_SIZE_MIN);
+        let chat = snap_half_point(chat_font_size, DEFAULT_CHAT_FONT_SIZE);
+        let transcript = snap_half_point(transcript_font_size, DEFAULT_TRANSCRIPT_FONT_SIZE);
+        let code = (chat - 1.0).max(MIN_CHAT_FONT_SIZE);
 
         let line_height = if chat <= 12.0 {
             1.55
@@ -192,10 +262,10 @@ impl TypographyScale {
             1.72
         };
 
-        let term_size = terminal_font_size.clamp(TERMINAL_FONT_SIZE_MIN, TERMINAL_FONT_SIZE_MAX);
+        let term_size = terminal_font_size.clamp(MIN_TERMINAL_FONT_SIZE, MAX_TERMINAL_FONT_SIZE);
 
         let term_line =
-            terminal_line_height.clamp(TERMINAL_LINE_HEIGHT_MIN, TERMINAL_LINE_HEIGHT_MAX);
+            terminal_line_height.clamp(MIN_TERMINAL_LINE_HEIGHT, MAX_TERMINAL_LINE_HEIGHT);
 
         Self {
             chat_font_size: chat,
@@ -211,10 +281,10 @@ impl TypographyScale {
 impl Default for TypographyScale {
     fn default() -> Self {
         Self::new(
-            CHAT_FONT_SIZE_DEFAULT,
-            TRANSCRIPT_FONT_SIZE_DEFAULT,
-            TERMINAL_FONT_SIZE_DEFAULT,
-            TERMINAL_LINE_HEIGHT_DEFAULT,
+            DEFAULT_CHAT_FONT_SIZE,
+            DEFAULT_TRANSCRIPT_FONT_SIZE,
+            DEFAULT_TERMINAL_FONT_SIZE,
+            DEFAULT_TERMINAL_LINE_HEIGHT,
         )
     }
 }
@@ -233,9 +303,9 @@ pub struct DiffThemeColors {
 /// view `render()` methods perform zero string parsing or color blending.
 #[derive(Clone, Debug)]
 pub struct Theme {
-    pub id: ThemeId,
+    pub id: SharedString,
     pub name: String,
-    pub appearance: ThemeAppearance,
+    pub appearance: ThemeMode,
     pub contrast: ThemeContrast,
     pub bg_frame: Hsla,
     pub bg_canvas: Hsla,
@@ -316,66 +386,61 @@ impl Theme {
     }
 
     pub fn default_light() -> Self {
-        Self::default_for_appearance(ThemeAppearance::Light)
+        Self::default_for_mode(ThemeMode::Light)
     }
 
     pub fn default_dark() -> Self {
-        Self::default_for_appearance(ThemeAppearance::Dark)
+        Self::default_for_mode(ThemeMode::Dark)
     }
 
-    fn default_for_appearance(appearance: ThemeAppearance) -> Self {
-        let default_file = builtin_themes()
-            .into_iter()
-            .next()
-            .expect("builtin default theme exists");
+    fn default_for_mode(mode: ThemeMode) -> Self {
+        let is_dark = mode == ThemeMode::Dark;
 
-        Self::resolve(
-            &default_file,
-            appearance,
-            ThemeContrast::Default,
-            None,
-            DiffPalettePreference::FollowTheme,
-            MotionConfig::default(),
-            TypographyScale::default(),
-        )
+        Self::from_spec(ThemeSpec {
+            id: "default",
+            name: "Default",
+            mode,
+            contrast: ThemeContrast::Default,
+            colors: ThemeColorSpec {
+                bg_code: Some(if is_dark { "#101014" } else { "#f6f6f7" }),
+                accent_fg: Some("#ffffff"),
+                ..ThemeColorSpec::default()
+            },
+            accent_override: None,
+            diff: Some(if is_dark {
+                ThemeDiffSpec {
+                    add_bg: Some("rgba(34, 197, 94, 0.13)"),
+                    add_gutter: Some("rgba(34, 197, 94, 0.22)"),
+                    add_fg: Some("#4ade80"),
+                    del_bg: Some("rgba(222, 85, 85, 0.14)"),
+                    del_gutter: Some("rgba(222, 85, 85, 0.24)"),
+                    del_fg: Some("#f87171"),
+                }
+            } else {
+                ThemeDiffSpec {
+                    add_bg: Some("rgba(22, 163, 74, 0.11)"),
+                    add_gutter: Some("rgba(22, 163, 74, 0.18)"),
+                    add_fg: Some("#15803d"),
+                    del_bg: Some("rgba(203, 61, 61, 0.1)"),
+                    del_gutter: Some("rgba(203, 61, 61, 0.17)"),
+                    del_fg: Some("#b91c1c"),
+                }
+            }),
+            diff_palette: DiffPalette::FollowTheme,
+            code_theme: Some(if is_dark {
+                "github-dark"
+            } else {
+                "github-light"
+            }),
+            motion: MotionConfig::default(),
+            typography: TypographyScale::default(),
+        })
     }
 
-    pub fn resolve_builtin(
-        theme_id: &str,
-        appearance: ThemeAppearance,
-        contrast: ThemeContrast,
-        accent_override: Option<&str>,
-        diff_palette: DiffPalettePreference,
-    ) -> Self {
-        let themes = builtin_themes();
-
-        let selected = themes
-            .iter()
-            .find(|theme| theme.id.as_str() == theme_id)
-            .unwrap_or(&themes[0]);
-
-        Self::resolve(
-            selected,
-            appearance,
-            contrast,
-            accent_override,
-            diff_palette,
-            MotionConfig::default(),
-            TypographyScale::default(),
-        )
-    }
-
-    pub fn resolve(
-        file: &CustomThemeFile,
-        appearance: ThemeAppearance,
-        contrast: ThemeContrast,
-        accent_override: Option<&str>,
-        diff_palette: DiffPalettePreference,
-        motion: MotionConfig,
-        typography: TypographyScale,
-    ) -> Self {
-        let variant = pick_variant(file, appearance);
-        let is_dark = appearance == ThemeAppearance::Dark;
+    pub fn from_spec(spec: ThemeSpec<'_>) -> Self {
+        let appearance = spec.mode;
+        let contrast = spec.contrast;
+        let is_dark = appearance == ThemeMode::Dark;
 
         let fallback_frame = if is_dark {
             hex_hsla(0x070708)
@@ -443,37 +508,40 @@ impl Theme {
             hex_hsla(0xcb3d3d)
         };
 
-        let colors = &variant.colors;
+        let colors = spec.colors;
 
-        let bg_frame = parse_css_color(&colors.bg_sidebar)
-            .or_else(|| parse_css_color(&colors.bg_app))
+        let bg_frame = colors
+            .bg_frame
+            .and_then(parse_css_color)
             .unwrap_or(fallback_frame);
 
-        let bg_canvas = parse_css_color(&colors.bg_panel).unwrap_or(fallback_canvas);
+        let bg_canvas = colors
+            .bg_canvas
+            .and_then(parse_css_color)
+            .unwrap_or(fallback_canvas);
 
         let bg_control = colors
-            .bg_elevated
-            .as_deref()
+            .bg_control
             .and_then(parse_css_color)
             .unwrap_or(fallback_control);
 
-        let fg_primary = parse_css_color(&colors.fg_primary).unwrap_or(fallback_fg);
+        let fg_primary = colors
+            .fg_primary
+            .and_then(parse_css_color)
+            .unwrap_or(fallback_fg);
 
         let mut fg_muted = colors
             .fg_muted
-            .as_deref()
             .and_then(parse_css_color)
             .unwrap_or(fallback_muted);
 
         let mut border_subtle = colors
             .border_subtle
-            .as_deref()
             .and_then(parse_css_color)
             .unwrap_or(fallback_border);
 
         let mut border_strong = colors
             .border_strong
-            .as_deref()
             .and_then(parse_css_color)
             .unwrap_or(fallback_border_strong);
 
@@ -495,24 +563,23 @@ impl Theme {
             hex_hsla(0xffffff)
         };
 
-        let accent = accent_override
+        let accent = spec
+            .accent_override
             .and_then(parse_css_color)
-            .or_else(|| parse_css_color(&colors.accent))
+            .or_else(|| colors.accent.and_then(parse_css_color))
             .unwrap_or(fallback_accent);
 
-        let accent_fg = if accent_override.is_some() {
+        let accent_fg = if spec.accent_override.is_some() {
             contrast_foreground(accent)
         } else {
             colors
                 .accent_fg
-                .as_deref()
                 .and_then(parse_css_color)
                 .unwrap_or_else(|| contrast_foreground(accent))
         };
 
         let accent_soft = colors
             .accent_soft
-            .as_deref()
             .and_then(parse_css_color)
             .unwrap_or_else(|| accent.opacity(if is_dark { 0.16 } else { 0.09 }));
 
@@ -533,30 +600,22 @@ impl Theme {
             hex_hsla(0xffffff)
         };
 
-        let bg_code = variant
-            .code
-            .as_ref()
-            .and_then(|code| code.bg.as_deref())
+        let bg_code = colors
+            .bg_code
             .and_then(parse_css_color)
             .unwrap_or_else(|| blend_hsla(bg_canvas, fg_primary, 0.04));
 
         let bg_inline_code = bg_control;
 
-        let ok = colors
-            .ok
-            .as_deref()
-            .and_then(parse_css_color)
-            .unwrap_or(fallback_ok);
+        let ok = colors.ok.and_then(parse_css_color).unwrap_or(fallback_ok);
 
         let warn = colors
             .warn
-            .as_deref()
             .and_then(parse_css_color)
             .unwrap_or(fallback_warn);
 
         let danger = colors
             .danger
-            .as_deref()
             .and_then(parse_css_color)
             .unwrap_or(fallback_danger);
 
@@ -750,11 +809,11 @@ impl Theme {
             ]
         };
 
-        let diff = resolve_diff_colors(variant.diff.as_ref(), diff_palette, appearance);
+        let diff = resolve_diff_colors(spec.diff, spec.diff_palette, appearance);
 
         Self {
-            id: file.id.clone(),
-            name: file.name.clone(),
+            id: SharedString::from(spec.id.to_string()),
+            name: spec.name.to_string(),
             appearance,
             contrast,
             bg_frame,
@@ -803,20 +862,24 @@ impl Theme {
             shadow_popover,
             shadow_dialog,
             diff,
-            motion,
-            typography,
+            motion: spec.motion,
+            typography: spec.typography,
             ui_font_family: SharedString::new_static(default_ui_font_family()),
             mono_font_family: SharedString::new_static(default_mono_font_family()),
             font_fallbacks: default_font_fallbacks(),
             chat_font_family: None,
-            code_theme: variant
-                .code
-                .as_ref()
-                .and_then(|code| code.shiki_theme.as_deref())
+            code_theme: spec
+                .code_theme
                 .map(str::trim)
                 .filter(|value| !value.is_empty() && *value != "follow-theme")
                 .map(|value| SharedString::from(value.to_string())),
         }
+    }
+
+    pub fn with_typography(mut self, typography: TypographyScale) -> Self {
+        self.typography = typography;
+
+        self
     }
 
     pub fn with_default_font_families(
@@ -875,7 +938,7 @@ impl Theme {
     }
 
     pub fn is_dark(&self) -> bool {
-        self.appearance == ThemeAppearance::Dark
+        self.appearance == ThemeMode::Dark
     }
 }
 
@@ -886,29 +949,12 @@ pub fn is_dark_window(appearance: WindowAppearance) -> bool {
     )
 }
 
-fn pick_variant(file: &CustomThemeFile, appearance: ThemeAppearance) -> &ThemeVariantConfig {
-    match appearance {
-        ThemeAppearance::Light => file
-            .variants
-            .light
-            .as_ref()
-            .or(file.variants.dark.as_ref())
-            .expect("theme has at least one variant"),
-        ThemeAppearance::Dark => file
-            .variants
-            .dark
-            .as_ref()
-            .or(file.variants.light.as_ref())
-            .expect("theme has at least one variant"),
-    }
-}
-
 fn resolve_diff_colors(
-    theme_diff: Option<&ThemeDiffConfig>,
-    preference: DiffPalettePreference,
-    appearance: ThemeAppearance,
+    theme_diff: Option<ThemeDiffSpec<'_>>,
+    preference: DiffPalette,
+    appearance: ThemeMode,
 ) -> DiffThemeColors {
-    let is_dark = appearance == ThemeAppearance::Dark;
+    let is_dark = appearance == ThemeMode::Dark;
 
     let classic = if is_dark {
         DiffThemeColors {
@@ -931,8 +977,8 @@ fn resolve_diff_colors(
     };
 
     match preference {
-        DiffPalettePreference::GithubClassic => classic,
-        DiffPalettePreference::HighContrast => {
+        DiffPalette::GithubClassic => classic,
+        DiffPalette::HighContrast => {
             if is_dark {
                 DiffThemeColors {
                     add_bg: rgba_hsla(34, 197, 94, 0.22),
@@ -953,7 +999,7 @@ fn resolve_diff_colors(
                 }
             }
         }
-        DiffPalettePreference::ColorblindSafe => {
+        DiffPalette::ColorblindSafe => {
             if is_dark {
                 DiffThemeColors {
                     add_bg: rgba_hsla(59, 130, 246, 0.18),
@@ -974,7 +1020,7 @@ fn resolve_diff_colors(
                 }
             }
         }
-        DiffPalettePreference::FollowTheme => {
+        DiffPalette::FollowTheme => {
             let Some(diff) = theme_diff else {
                 return classic;
             };
@@ -982,32 +1028,26 @@ fn resolve_diff_colors(
             DiffThemeColors {
                 add_bg: diff
                     .add_bg
-                    .as_deref()
                     .and_then(parse_css_color)
                     .unwrap_or(classic.add_bg),
                 add_gutter: diff
                     .add_gutter
-                    .as_deref()
                     .and_then(parse_css_color)
                     .unwrap_or(classic.add_gutter),
                 add_fg: diff
                     .add_fg
-                    .as_deref()
                     .and_then(parse_css_color)
                     .unwrap_or(classic.add_fg),
                 del_bg: diff
                     .del_bg
-                    .as_deref()
                     .and_then(parse_css_color)
                     .unwrap_or(classic.del_bg),
                 del_gutter: diff
                     .del_gutter
-                    .as_deref()
                     .and_then(parse_css_color)
                     .unwrap_or(classic.del_gutter),
                 del_fg: diff
                     .del_fg
-                    .as_deref()
                     .and_then(parse_css_color)
                     .unwrap_or(classic.del_fg),
             }

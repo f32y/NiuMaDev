@@ -1,9 +1,11 @@
 use std::str;
 
 use gpui::{AssetSource, Rgba};
-use nmd_protocol::theme::{DiffPalettePreference, ThemeAppearance};
 use nmd_ui::assets::{IconName, UiAssets};
-use nmd_ui::theme::{Theme, ThemeContrast, contrast_foreground, hex_hsla, parse_css_color};
+use nmd_ui::theme::{
+    DiffPalette, MotionConfig, Theme, ThemeColorSpec, ThemeContrast, ThemeMode, ThemeSpec,
+    TypographyScale, contrast_foreground, hex_hsla, parse_css_color,
+};
 
 #[test]
 fn all_embedded_svg_assets_load_and_contain_svg_markup() {
@@ -72,34 +74,44 @@ fn contrast_and_builtin_theme_resolution_work_for_light_and_dark() {
     assert!(light_fg.r < 0.1);
     assert!(dark_fg.r > 0.9);
 
-    for theme_id in ["default", "ocean", "grove"] {
-        for appearance in [ThemeAppearance::Light, ThemeAppearance::Dark] {
-            let normal = Theme::resolve_builtin(
-                theme_id,
-                appearance,
-                ThemeContrast::Default,
-                None,
-                DiffPalettePreference::FollowTheme,
-            );
+    for mode in [ThemeMode::Light, ThemeMode::Dark] {
+        let normal = Theme::from_spec(ThemeSpec {
+            id: "default",
+            name: "Default",
+            mode,
+            contrast: ThemeContrast::Default,
+            colors: ThemeColorSpec::default(),
+            accent_override: None,
+            diff: None,
+            diff_palette: DiffPalette::FollowTheme,
+            code_theme: None,
+            motion: MotionConfig::default(),
+            typography: TypographyScale::default(),
+        });
 
-            let strong = Theme::resolve_builtin(
-                theme_id,
-                appearance,
-                ThemeContrast::Strong,
-                Some("#10b981"),
-                DiffPalettePreference::HighContrast,
-            );
+        let strong = Theme::from_spec(ThemeSpec {
+            id: "default",
+            name: "Default",
+            mode,
+            contrast: ThemeContrast::Strong,
+            colors: ThemeColorSpec::default(),
+            accent_override: Some("#10b981"),
+            diff: None,
+            diff_palette: DiffPalette::HighContrast,
+            code_theme: None,
+            motion: MotionConfig::default(),
+            typography: TypographyScale::default(),
+        });
 
-            assert_eq!(normal.id.as_str(), theme_id);
-            assert_eq!(normal.appearance, appearance);
-            assert_ne!(normal.border_subtle, strong.border_subtle);
-            assert_ne!(normal.accent, strong.accent);
-            assert_eq!(normal.shadow_glass.len(), 2);
-            assert_eq!(normal.shadow_composer_card.len(), 2);
-            assert_eq!(normal.shadow_composer_card_focus.len(), 2);
-            assert_eq!(normal.shadow_send_button.len(), 2);
-            assert_eq!(normal.shadow_chip.len(), 2);
-            assert_ne!(normal.surface_hairline, strong.surface_hairline);
-        }
+        assert_eq!(normal.id.as_ref(), "default");
+        assert_eq!(normal.appearance, mode);
+        assert_ne!(normal.border_subtle, strong.border_subtle);
+        assert_ne!(normal.accent, strong.accent);
+        assert_eq!(normal.shadow_glass.len(), 2);
+        assert_eq!(normal.shadow_composer_card.len(), 2);
+        assert_eq!(normal.shadow_composer_card_focus.len(), 2);
+        assert_eq!(normal.shadow_send_button.len(), 2);
+        assert_eq!(normal.shadow_chip.len(), 2);
+        assert_ne!(normal.surface_hairline, strong.surface_hairline);
     }
 }

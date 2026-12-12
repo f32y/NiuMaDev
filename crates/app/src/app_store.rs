@@ -44,7 +44,8 @@ use nmd_terminal::{
     merge_profiles, resolve_default_shell, resolve_effective_default_profile, resolve_profile_cwd,
 };
 use nmd_ui::{
-    MotionConfig, Theme, ThemeContrast, TypographyScale, UiLocale, is_dark_window,
+    DiffPalette, MotionConfig, Theme, ThemeColorSpec, ThemeContrast, ThemeDiffSpec, ThemeMode,
+    ThemeSpec, TypographyScale, UiLocale, is_dark_window, parse_css_color,
     resolve_default_mono_font_family, resolve_default_ui_font_family, tr,
 };
 use uuid::Uuid;
@@ -1524,7 +1525,7 @@ impl AppStore {
             self.preferences.terminal.line_height,
         );
 
-        let resolved = Theme::resolve(
+        let resolved = resolve_theme_from_file(
             selected,
             appearance,
             self.contrast,
@@ -5377,6 +5378,88 @@ pub fn text_rendering_mode_for_antialiasing(mode: FontAntialiasing) -> TextRende
         FontAntialiasing::Grayscale => TextRenderingMode::Grayscale,
         FontAntialiasing::Off => TextRenderingMode::Aliased,
     }
+}
+
+fn resolve_theme_from_file(
+    file: &CustomThemeFile,
+    appearance: ThemeAppearance,
+    contrast: ThemeContrast,
+    accent_override: Option<&str>,
+    diff_palette: DiffPalettePreference,
+    motion: MotionConfig,
+    typography: TypographyScale,
+) -> Theme {
+    let variant = match appearance {
+        ThemeAppearance::Light => file
+            .variants
+            .light
+            .as_ref()
+            .or(file.variants.dark.as_ref())
+            .expect("theme has at least one variant"),
+        ThemeAppearance::Dark => file
+            .variants
+            .dark
+            .as_ref()
+            .or(file.variants.light.as_ref())
+            .expect("theme has at least one variant"),
+    };
+
+    let colors = &variant.colors;
+    let bg_frame = if parse_css_color(&colors.bg_sidebar).is_some() {
+        Some(colors.bg_sidebar.as_str())
+    } else {
+        Some(colors.bg_app.as_str())
+    };
+
+    let mode = match appearance {
+        ThemeAppearance::Light => ThemeMode::Light,
+        ThemeAppearance::Dark => ThemeMode::Dark,
+    };
+
+    let mapped_diff_palette = match diff_palette {
+        DiffPalettePreference::FollowTheme => DiffPalette::FollowTheme,
+        DiffPalettePreference::GithubClassic => DiffPalette::GithubClassic,
+        DiffPalettePreference::HighContrast => DiffPalette::HighContrast,
+        DiffPalettePreference::ColorblindSafe => DiffPalette::ColorblindSafe,
+    };
+
+    let diff = variant.diff.as_ref().map(|d| ThemeDiffSpec {
+        add_bg: d.add_bg.as_deref(),
+        add_gutter: d.add_gutter.as_deref(),
+        add_fg: d.add_fg.as_deref(),
+        del_bg: d.del_bg.as_deref(),
+        del_gutter: d.del_gutter.as_deref(),
+        del_fg: d.del_fg.as_deref(),
+    });
+
+    Theme::from_spec(ThemeSpec {
+        id: file.id.as_str(),
+        name: file.name.as_str(),
+        mode,
+        contrast,
+        colors: ThemeColorSpec {
+            bg_frame,
+            bg_canvas: Some(colors.bg_panel.as_str()),
+            bg_control: colors.bg_elevated.as_deref(),
+            bg_code: variant.code.as_ref().and_then(|c| c.bg.as_deref()),
+            fg_primary: Some(colors.fg_primary.as_str()),
+            fg_muted: colors.fg_muted.as_deref(),
+            border_subtle: colors.border_subtle.as_deref(),
+            border_strong: colors.border_strong.as_deref(),
+            accent: Some(colors.accent.as_str()),
+            accent_fg: colors.accent_fg.as_deref(),
+            accent_soft: colors.accent_soft.as_deref(),
+            ok: colors.ok.as_deref(),
+            warn: colors.warn.as_deref(),
+            danger: colors.danger.as_deref(),
+        },
+        accent_override,
+        diff,
+        diff_palette: mapped_diff_palette,
+        code_theme: variant.code.as_ref().and_then(|c| c.shiki_theme.as_deref()),
+        motion,
+        typography,
+    })
 }
 
 fn contrast_from_preference(pref: ThemeContrastPreference) -> ThemeContrast {

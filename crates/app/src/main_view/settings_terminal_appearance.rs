@@ -458,14 +458,19 @@ impl TerminalAppearanceSection {
         let ui_theme = cx.theme();
         let store_ref = self.store.read(cx);
 
-        if let Some(resolved) = resolve_terminal_color_scheme(store_ref, None, ui_theme.appearance)
-        {
+        let ui_appearance = if ui_theme.is_dark() {
+            ThemeAppearance::Dark
+        } else {
+            ThemeAppearance::Light
+        };
+
+        if let Some(resolved) = resolve_terminal_color_scheme(store_ref, None, ui_appearance) {
             return resolved;
         }
 
         builtin_terminal_color_schemes()
             .iter()
-            .find(|scheme| scheme.appearance == ui_theme.appearance)
+            .find(|scheme| scheme.appearance == ui_appearance)
             .cloned()
             .unwrap_or_else(|| builtin_terminal_color_schemes()[0].clone())
     }

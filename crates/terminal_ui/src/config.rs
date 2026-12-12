@@ -67,7 +67,7 @@ impl TerminalTheme {
     /// Builds a `TerminalTheme` from the active app `Theme` and an optional
     /// resolved `TerminalColorScheme` (`None` derives colors from the app theme).
     pub fn from_ui_theme(ui_theme: &Theme, scheme: Option<&TerminalColorScheme>) -> Self {
-        let is_dark = scheme.map_or(ui_theme.appearance == ThemeAppearance::Dark, |s| {
+        let is_dark = scheme.map_or(ui_theme.is_dark(), |s| {
             s.appearance == ThemeAppearance::Dark
         });
 
