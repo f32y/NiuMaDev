@@ -26,6 +26,8 @@ impl ComposerView {
         self.set_input_completion_active(false, cx);
 
         if self.completion.take().is_some() {
+            self.completion_scroll.scroll_to_item(0);
+
             cx.notify();
         }
     }
@@ -105,7 +107,7 @@ impl ComposerView {
                 }
 
                 let matches: Vec<CompletionItem> =
-                    filter_merged_slash_commands(&available, query, MAX_COMPLETION_ITEMS)
+                    filter_merged_slash_commands(&available, query, available.len())
                         .into_iter()
                         .map(|entry| CompletionItem::Command {
                             command: entry.command,
@@ -113,17 +115,26 @@ impl ComposerView {
                         })
                         .collect();
 
-                let prev_selected = self
+                let same_query = self
                     .completion
                     .as_ref()
-                    .filter(|c| c.trigger.is_slash())
-                    .map_or(0, |c| c.selected_index);
+                    .is_some_and(|c| c.trigger.is_slash() && c.trigger.query() == query.as_str());
+
+                let prev_selected = if same_query {
+                    self.completion.as_ref().map_or(0, |c| c.selected_index)
+                } else {
+                    0
+                };
 
                 let mut popup = CompletionPopupState::new(trigger, matches, false);
 
                 popup.selected_index = prev_selected;
 
                 popup.clamp_selection();
+
+                if !same_query || popup.selected_index != prev_selected {
+                    self.completion_scroll.scroll_to_item(popup.selected_index);
+                }
 
                 self.completion = Some(popup);
 
@@ -141,7 +152,7 @@ impl ComposerView {
                 }
 
                 let matches: Vec<CompletionItem> =
-                    filter_skill_commands(&skills, query, MAX_COMPLETION_ITEMS)
+                    filter_skill_commands(&skills, query, skills.len())
                         .into_iter()
                         .map(|command| CompletionItem::Command {
                             command,
@@ -155,17 +166,26 @@ impl ComposerView {
                     return;
                 }
 
-                let prev_selected = self
+                let same_query = self
                     .completion
                     .as_ref()
-                    .filter(|c| c.trigger.is_skill())
-                    .map_or(0, |c| c.selected_index);
+                    .is_some_and(|c| c.trigger.is_skill() && c.trigger.query() == query.as_str());
+
+                let prev_selected = if same_query {
+                    self.completion.as_ref().map_or(0, |c| c.selected_index)
+                } else {
+                    0
+                };
 
                 let mut popup = CompletionPopupState::new(trigger, matches, false);
 
                 popup.selected_index = prev_selected;
 
                 popup.clamp_selection();
+
+                if !same_query || popup.selected_index != prev_selected {
+                    self.completion_scroll.scroll_to_item(popup.selected_index);
+                }
 
                 self.completion = Some(popup);
 
@@ -194,6 +214,8 @@ impl ComposerView {
                 let expected_gen = self.mention_search_gen;
 
                 self.completion = Some(CompletionPopupState::new(trigger, prev_items, true));
+
+                self.completion_scroll.scroll_to_item(0);
 
                 self.set_input_completion_active(true, cx);
 
@@ -242,6 +264,8 @@ impl ComposerView {
             popup.select_next();
         }
 
+        self.completion_scroll.scroll_to_item(popup.selected_index);
+
         cx.notify();
     }
 
@@ -268,6 +292,8 @@ impl ComposerView {
         let Some(popup) = self.completion.take() else {
             return;
         };
+
+        self.completion_scroll.scroll_to_item(0);
 
         self.mention_search_gen = self.mention_search_gen.wrapping_add(1);
 

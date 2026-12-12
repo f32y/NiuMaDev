@@ -20,8 +20,8 @@ use std::sync::Arc;
 use gpui::{
     App, AppContext, ClickEvent, Context, Entity, EventEmitter, ExternalPaths, FocusHandle,
     Focusable, Image, ImageFormat, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
-    ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    Task, Window, div, px,
+    ParentElement, Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Task, Window, div, px,
 };
 use nmd_chat_ui::{
     AuthRequiredCardHandlers, ClientSlashCommand, CompletionPopupState, ContextUsageRing,
@@ -238,6 +238,7 @@ pub(crate) struct ComposerView {
     stashed_draft: Option<SavedComposerDraft>,
     queued_panel: Entity<QueuedPromptsPanel>,
     completion: Option<CompletionPopupState>,
+    completion_scroll: ScrollHandle,
     mention_search_gen: u64,
     suppress_next_completion_refresh: bool,
     dropdown: AnimatedPresence<ActiveDropdown>,
@@ -549,6 +550,7 @@ impl ComposerView {
             stashed_draft: None,
             queued_panel,
             completion: None,
+            completion_scroll: ScrollHandle::new(),
             mention_search_gen: 0,
             suppress_next_completion_refresh: false,
             dropdown: AnimatedPresence::closed(),
@@ -1951,6 +1953,7 @@ impl Render for ComposerView {
 
             column = column.child(render_completion_popup(
                 completion,
+                &self.completion_scroll,
                 Rc::new(move |idx, window, cx| {
                     entity_select.update(cx, |this, cx| {
                         this.confirm_completion_at(idx, true, window, cx);

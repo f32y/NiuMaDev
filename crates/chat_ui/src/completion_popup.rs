@@ -5,12 +5,12 @@ use std::rc::Rc;
 
 use gpui::{
     Anchor, AnyElement, App, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, anchored, deferred,
-    div, point, px,
+    ParentElement, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window,
+    anchored, deferred, div, point, px,
 };
 use nmd_i18n::tr;
 use nmd_protocol::chat::{FileReference, FileReferenceKind, SlashCommand, SlashCommandKind};
-use nmd_ui::{ActiveTheme, Icon, IconName, OVERLAY_PRIORITY_POPOVER};
+use nmd_ui::{ActiveTheme, Icon, IconName, OVERLAY_PRIORITY_POPOVER, Scrollbar};
 
 use crate::client_commands::MergedSlashCommand;
 
@@ -35,6 +35,14 @@ impl CompletionTrigger {
         match self {
             Self::Mention { range, .. } | Self::Slash { range, .. } | Self::Skill { range, .. } => {
                 range.clone()
+            }
+        }
+    }
+
+    pub fn query(&self) -> &str {
+        match self {
+            Self::Mention { query, .. } | Self::Slash { query, .. } | Self::Skill { query, .. } => {
+                query.as_str()
             }
         }
     }
@@ -376,6 +384,7 @@ pub fn filter_slash_commands(
 /// Renders an upward-anchored floating completion sheet directly above the composer card.
 pub fn render_completion_popup(
     state: &CompletionPopupState,
+    scroll_handle: &ScrollHandle,
     on_select: CompletionSelectFn,
     on_hover: CompletionHoverFn,
     on_dismiss: CompletionDismissFn,
@@ -425,7 +434,8 @@ pub fn render_completion_popup(
         .gap(px(2.0))
         .p(px(5.0))
         .max_h(px(248.0))
-        .overflow_y_scroll();
+        .overflow_y_scroll()
+        .track_scroll(scroll_handle);
 
     if state.items.is_empty() {
         let empty_text = if state.loading && is_mention {
@@ -514,7 +524,13 @@ pub fn render_completion_popup(
             on_dismiss(window, cx);
         })
         .child(header)
-        .child(list);
+        .child(
+            div()
+                .relative()
+                .w_full()
+                .child(list)
+                .child(Scrollbar::vertical(scroll_handle.clone())),
+        );
 
     div()
         .relative()
