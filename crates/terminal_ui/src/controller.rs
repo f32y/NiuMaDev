@@ -1,5 +1,3 @@
-use std::time::{Duration, Instant};
-
 use nmd_terminal::{
     BlockReader, BlockStore, MouseAction, MouseButton, MouseEventInput, PublishedFrame,
     SearchCache, SearchMatch, SearchOptions, SelectionMode, SelectionPoint, SelectionRange,
@@ -10,8 +8,6 @@ use smallvec::SmallVec;
 
 use crate::viewport::HoveredLink;
 
-const SCROLLBAR_FADE_DELAY: Duration = Duration::from_millis(1200);
-const SCROLLBAR_FADE_WINDOW: Duration = Duration::from_millis(300);
 const EDGE_AUTOSCROLL_MARGIN_PX: f32 = 24.0;
 
 /// Guard classification for a `KeyDownEvent` before encoding to the PTY.
@@ -89,13 +85,11 @@ pub struct PaneController {
     pub selection: Option<SelectionRange>,
     pub drag: SelectionDragState,
     pub hovered_link: Option<HoveredLink>,
+    pub last_link_probe: Option<(SelectionPoint, Option<u64>, u64)>,
     pub hovered_block_id: Option<u64>,
     pub find: FindState,
     pub search_cache: SearchCache,
     pressed_keys: SmallVec<[TerminalKey; 8]>,
-    scrollbar_visible_until: Option<Instant>,
-    pub scrollbar_dragging: bool,
-    pub scrollbar_hovered: bool,
     wheel_remainder: f32,
 }
 
@@ -471,32 +465,6 @@ impl PaneController {
         self.find.active_index = Some(prev);
 
         self.find.matches.get(prev).copied()
-    }
-
-    pub fn touch_scrollbar(&mut self, now: Instant) {
-        self.scrollbar_visible_until = Some(now + SCROLLBAR_FADE_DELAY);
-    }
-
-    pub fn scrollbar_opacity(&self, now: Instant) -> f32 {
-        if self.scrollbar_dragging || self.scrollbar_hovered {
-            return 1.0;
-        }
-
-        let Some(until) = self.scrollbar_visible_until else {
-            return 0.0;
-        };
-
-        if now < until {
-            1.0
-        } else {
-            let elapsed = now.saturating_duration_since(until);
-
-            if elapsed >= SCROLLBAR_FADE_WINDOW {
-                0.0
-            } else {
-                1.0 - (elapsed.as_secs_f32() / SCROLLBAR_FADE_WINDOW.as_secs_f32())
-            }
-        }
     }
 }
 

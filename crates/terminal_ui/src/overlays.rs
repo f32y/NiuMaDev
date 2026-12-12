@@ -1,15 +1,14 @@
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, Context, Entity, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, ParentElement, Pixels, Point, SharedString, StatefulInteractiveElement, Styled,
-    div, px,
+    ParentElement, Pixels, Point, SharedString, StatefulInteractiveElement, Styled, div, px,
 };
 use nmd_ui::{
     ActiveTheme, ContextMenu, ContextMenuItem, Icon, IconName, TextInputView, tooltip_text,
 };
 
 use crate::block_list::BlockChrome;
-use crate::config::{TerminalActionLabels, TerminalTheme};
+use crate::config::TerminalActionLabels;
 use crate::pane::TerminalPane;
 
 /// Action triggered from the hovered command-block floating pill.
@@ -19,44 +18,6 @@ pub enum BlockPillAction {
     CopyOutput,
     Rerun,
     AskAgent,
-}
-
-/// Metrics describing the adaptive overlay scrollbar thumb.
-#[derive(Clone, Copy, Debug)]
-pub struct ScrollbarGeometry {
-    pub thumb_top_px: f32,
-    pub thumb_height_px: f32,
-    pub opacity: f32,
-}
-
-impl ScrollbarGeometry {
-    /// Computes thumb size and vertical offset from `(total, visible, offset)` units.
-    pub fn compute(
-        total: f32,
-        visible: f32,
-        offset: f32,
-        track_height_px: f32,
-        opacity: f32,
-    ) -> Option<Self> {
-        if total <= visible + 1.0 || track_height_px <= 24.0 || opacity <= 0.01 {
-            return None;
-        }
-
-        let min_thumb = 28.0f32.min(track_height_px * 0.4);
-
-        let thumb_height_px =
-            ((visible / total) * track_height_px).clamp(min_thumb, track_height_px);
-
-        let max_scroll = (total - visible).max(1.0);
-        let ratio = (offset / max_scroll).clamp(0.0, 1.0);
-        let travel = (track_height_px - thumb_height_px).max(0.0);
-
-        Some(Self {
-            thumb_top_px: ratio * travel,
-            thumb_height_px,
-            opacity,
-        })
-    }
 }
 
 /// Renders the hover action pill anchored to the top-right of the hovered frozen command block.
@@ -296,53 +257,6 @@ pub fn render_find_bar(
         .child(prev_btn)
         .child(next_btn)
         .child(close_btn)
-        .into_any_element()
-}
-
-/// Renders the adaptive light/dark overlay scrollbar track and draggable thumb.
-pub fn render_overlay_scrollbar(
-    geom: ScrollbarGeometry,
-    theme: &TerminalTheme,
-    hovered_or_dragging: bool,
-    cx: &mut Context<TerminalPane>,
-) -> AnyElement {
-    let base_color = if hovered_or_dragging {
-        theme.scrollbar_thumb_hover
-    } else {
-        theme.scrollbar_thumb
-    };
-
-    let thumb_color = base_color.alpha(base_color.a * geom.opacity);
-
-    let thumb_width = if hovered_or_dragging { 7.0 } else { 5.0 };
-
-    div()
-        .id("terminal-overlay-scrollbar")
-        .absolute()
-        .top(px(6.0))
-        .bottom(px(6.0))
-        .right(px(3.0))
-        .w(px(12.0))
-        .on_hover(cx.listener(|this, hovered, _, cx| {
-            this.set_scrollbar_hovered(*hovered, cx);
-        }))
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                cx.stop_propagation();
-                this.start_scrollbar_drag(event.position, window, cx);
-            }),
-        )
-        .child(
-            div()
-                .absolute()
-                .top(px(geom.thumb_top_px))
-                .right(px(1.0))
-                .w(px(thumb_width))
-                .h(px(geom.thumb_height_px))
-                .rounded_full()
-                .bg(thumb_color),
-        )
         .into_any_element()
 }
 

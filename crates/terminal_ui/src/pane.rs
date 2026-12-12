@@ -2,7 +2,6 @@ use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use futures::StreamExt;
 use gpui::{
@@ -11,7 +10,7 @@ use gpui::{
     IntoElement, KeyDownEvent, KeyUpEvent, ListAlignment, ListOffset, ListState, Modifiers,
     MouseButton as GpuiMouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement,
     Pixels, Point, Render, ScrollDelta, ScrollEvent, Styled, Subscription, Task, UTF16Selection,
-    Window, div, point, px,
+    Window, div, px,
 };
 use nmd_protocol::terminal::TerminalPromptPosition;
 use nmd_terminal::{
@@ -21,7 +20,7 @@ use nmd_terminal::{
     TerminalSession, UnifiedSurface, WakeHook, escape_path_for_shell, extract_selected_text,
     format_shell_command_for_input, resolve_link,
 };
-use nmd_ui::{ActiveTheme, TextInputEvent, TextInputView};
+use nmd_ui::{ActiveTheme, Scrollbar, TextInputEvent, TextInputView};
 use parking_lot::Mutex;
 use rustc_hash::FxHashSet;
 use tokio::sync::mpsc;
@@ -35,8 +34,7 @@ use crate::elements::{
 };
 use crate::graphics::{GenerationStore, ImageReleases, ReleaseQueue};
 use crate::overlays::{
-    BlockPillAction, ScrollbarGeometry, render_block_action_pill, render_find_bar,
-    render_overlay_scrollbar, render_terminal_context_menu,
+    BlockPillAction, render_block_action_pill, render_find_bar, render_terminal_context_menu,
 };
 use crate::viewport::{HoveredLink, ViewportMode, resolve_viewport_mode};
 use crate::wake::{WakeReceiver, WakeSignal, wake_channel};
@@ -114,7 +112,6 @@ pub struct TerminalPane {
     dirty_while_hidden: bool,
     focused: bool,
     wake_signal: Option<WakeSignal>,
-    scrollbar_fade_task: Option<Task<()>>,
     _tasks: Vec<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -262,7 +259,6 @@ impl TerminalPane {
             dirty_while_hidden: false,
             focused: false,
             wake_signal: wake_signal_for_pane,
-            scrollbar_fade_task: None,
             _tasks: tasks,
             _subscriptions: subscriptions,
         }
@@ -305,7 +301,7 @@ impl TerminalPane {
 
         self.config = config;
 
-        cx.notify();
+        self.notify_if_visible(cx);
     }
 
     pub fn set_theme(&mut self, theme: TerminalTheme, cx: &mut Context<Self>) {
@@ -318,7 +314,7 @@ impl TerminalPane {
 
         self.theme = theme;
 
-        cx.notify();
+        self.notify_if_visible(cx);
     }
 
     pub fn set_labels(&mut self, labels: TerminalActionLabels, cx: &mut Context<Self>) {
@@ -334,7 +330,7 @@ impl TerminalPane {
 
         self.labels = labels;
 
-        cx.notify();
+        self.notify_if_visible(cx);
     }
 
     pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
@@ -416,11 +412,15 @@ impl TerminalPane {
             return;
         }
 
+        let had_selection = self.controller.selection.is_some();
+        let scrolled = self.scroll_to_bottom_if_needed();
+
         self.controller.clear_selection();
-        self.scroll_to_bottom();
         self.session.paste_text(text, true, true);
 
-        cx.notify();
+        if had_selection || scrolled {
+            cx.notify();
+        }
     }
 
     pub fn clear_terminal(&mut self, cx: &mut Context<Self>) {
@@ -480,7 +480,9 @@ impl TerminalPane {
             input.set_value(&query, cx);
         });
 
-        self.refresh_find_results();
+        if self.controller.find.dirty {
+            self.refresh_find_results();
+        }
 
         cx.notify();
     }
@@ -497,27 +499,35 @@ impl TerminalPane {
     }
 
     fn find_next_without_window(&mut self, cx: &mut Context<Self>) {
-        if self.controller.find.dirty {
+        let refreshed = if self.controller.find.dirty {
             self.refresh_find_results();
-        }
+            true
+        } else {
+            false
+        };
 
         if let Some(matched) = self.controller.find_next() {
             self.reveal_search_match(matched);
+            cx.notify();
+        } else if refreshed {
+            cx.notify();
         }
-
-        cx.notify();
     }
 
     pub(crate) fn find_prev(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.controller.find.dirty {
+        let refreshed = if self.controller.find.dirty {
             self.refresh_find_results();
-        }
+            true
+        } else {
+            false
+        };
 
         if let Some(matched) = self.controller.find_prev() {
             self.reveal_search_match(matched);
+            cx.notify();
+        } else if refreshed {
+            cx.notify();
         }
-
-        cx.notify();
     }
 
     pub fn jump_prev_block(&mut self, cx: &mut Context<Self>) {
@@ -534,8 +544,6 @@ impl TerminalPane {
             item_ix: target,
             offset_in_item: px(0.0),
         });
-
-        self.touch_scrollbar(cx);
 
         cx.notify();
     }
@@ -558,8 +566,6 @@ impl TerminalPane {
                 offset_in_item: px(0.0),
             });
         }
-
-        self.touch_scrollbar(cx);
 
         cx.notify();
     }
@@ -634,33 +640,6 @@ impl TerminalPane {
         }
     }
 
-    pub(crate) fn set_scrollbar_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
-        if self.controller.scrollbar_hovered != hovered {
-            self.controller.scrollbar_hovered = hovered;
-
-            if hovered {
-                self.controller.touch_scrollbar(Instant::now());
-            }
-
-            cx.notify();
-        }
-    }
-
-    pub(crate) fn start_scrollbar_drag(
-        &mut self,
-        position: Point<Pixels>,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.controller.scrollbar_dragging = true;
-
-        self.controller.touch_scrollbar(Instant::now());
-
-        self.apply_scrollbar_point(position);
-
-        cx.notify();
-    }
-
     fn handle_terminal_event(&mut self, event: TerminalEvent, cx: &mut Context<Self>) {
         match event {
             TerminalEvent::FrameReady => {
@@ -703,17 +682,19 @@ impl TerminalPane {
                 self.controller.clear_selection();
 
                 self.controller.hovered_link = None;
+                self.controller.last_link_probe = None;
                 self.controller.hovered_block_id = None;
 
                 self.notify_if_visible(cx);
             }
-            TerminalEvent::PromptBoundaryTrusted(_)
-            | TerminalEvent::PromptStarted
+            TerminalEvent::PromptBoundaryTrusted(_) => {}
+            TerminalEvent::PromptStarted
             | TerminalEvent::CommandStarted(_)
             | TerminalEvent::CommandFinished(_) => {
                 self.notify_if_visible(cx);
             }
             TerminalEvent::BlocksChanged => {
+                self.controller.last_link_probe = None;
                 let needs_prune = {
                     let state = self.render_state.borrow();
                     !state.frozen_images.is_empty() || !state.frozen_rows.is_empty()
@@ -748,7 +729,6 @@ impl TerminalPane {
             }
             TerminalEvent::Exited(code) => {
                 cx.emit(TerminalPaneEvent::Exited(code));
-                self.notify_if_visible(cx);
             }
         }
     }
@@ -804,103 +784,30 @@ impl TerminalPane {
         self.list_state.scroll_to_end();
     }
 
-    fn touch_scrollbar(&mut self, cx: &mut Context<Self>) {
-        self.controller.touch_scrollbar(Instant::now());
-
-        // Dropping any previous fade timer cancels it immediately so only the latest timer runs.
-        self.scrollbar_fade_task = Some(cx.spawn(async move |weak, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(1600))
-                .await;
-
-            let _ = weak.update(cx, |_, cx| {
-                cx.notify();
-            });
-        }));
-    }
-
-    fn apply_scrollbar_point(&mut self, position: Point<Pixels>) -> bool {
-        let (bounds, mode) = {
-            let state = self.render_state.borrow();
-            let Some(bounds) = state.hit_map.pane_bounds else {
-                return false;
+    fn scroll_to_bottom_if_needed(&mut self) -> bool {
+        let was_scrolled_up = !self.list_state.is_following_tail()
+            || !self.list_state.is_scrolled_to_end().unwrap_or(true)
+            || {
+                let frame = self.session.latest_frame();
+                let max_off = frame.scrollbar.total.saturating_sub(frame.scrollbar.len);
+                frame.scrollbar.offset < max_off
             };
-            (bounds, state.hit_map.mode)
-        };
 
-        let track_top = f32::from(bounds.top()) + 6.0;
-        let track_h = (f32::from(bounds.size.height) - 12.0).max(1.0);
-        let ratio = ((f32::from(position.y) - track_top) / track_h).clamp(0.0, 1.0);
+        self.scroll_to_bottom();
 
-        if mode == ViewportMode::BlockList {
-            let max_y = f32::from(self.list_state.max_offset_for_scrollbar().y);
-
-            if max_y > 0.0 {
-                let target_y = ratio * max_y;
-                let prev_y = f32::from(self.list_state.scroll_px_offset_for_scrollbar().y);
-
-                if (target_y - prev_y).abs() >= 0.5 {
-                    self.list_state
-                        .set_offset_from_scrollbar(point(px(0.0), px(target_y)));
-                    return true;
-                }
-            }
-
-            false
-        } else {
-            let frame = self.session.latest_frame();
-            let max_off = frame.scrollbar.total.saturating_sub(frame.scrollbar.len);
-            let target_row = (ratio * max_off as f32).round() as u64;
-
-            if target_row != frame.scrollbar.offset {
-                self.session.scroll_to(target_row);
-                return true;
-            }
-
-            false
-        }
-    }
-
-    fn scrollbar_geometry(
-        &self,
-        mode: ViewportMode,
-        frame: &PublishedFrame,
-    ) -> Option<ScrollbarGeometry> {
-        let opacity = self.controller.scrollbar_opacity(Instant::now());
-        let bounds = self.render_state.borrow().hit_map.pane_bounds?;
-        let track_h = (f32::from(bounds.size.height) - 12.0).max(0.0);
-
-        match mode {
-            ViewportMode::ClassicGrid => ScrollbarGeometry::compute(
-                frame.scrollbar.total as f32,
-                frame.scrollbar.len as f32,
-                frame.scrollbar.offset as f32,
-                track_h,
-                opacity,
-            ),
-            ViewportMode::BlockList => {
-                let max_y = f32::from(self.list_state.max_offset_for_scrollbar().y);
-                let viewport_h = f32::from(bounds.size.height);
-                let offset_y = f32::from(self.list_state.scroll_px_offset_for_scrollbar().y);
-
-                ScrollbarGeometry::compute(
-                    viewport_h + max_y,
-                    viewport_h,
-                    offset_y,
-                    track_h,
-                    opacity,
-                )
-            }
-        }
+        was_scrolled_up
     }
 
     fn handle_blur(&mut self, cx: &mut Context<Self>) {
+        let was_focused = self.focused;
         self.focused = false;
 
         self.controller.clear_pressed_keys();
-        self.session.send_focus(false);
 
-        cx.notify();
+        if was_focused {
+            self.session.send_focus(false);
+            cx.notify();
+        }
     }
 
     fn attach_window_hooks_once(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -925,11 +832,11 @@ impl TerminalPane {
         }
 
         let focus_sub = cx.on_focus(&self.focus_handle, window, |this, _window, cx| {
-            this.focused = true;
-
-            this.session.send_focus(true);
-
-            cx.notify();
+            if !this.focused {
+                this.focused = true;
+                this.session.send_focus(true);
+                cx.notify();
+            }
         });
 
         let blur_sub = cx.on_blur(&self.focus_handle, window, |this, _window, cx| {
@@ -1209,14 +1116,6 @@ impl TerminalPane {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.controller.scrollbar_dragging {
-            if self.apply_scrollbar_point(event.position) {
-                cx.notify();
-            }
-
-            return;
-        }
-
         let frame = self.session.latest_frame();
 
         if self.controller.drag.active {
@@ -1307,15 +1206,29 @@ impl TerminalPane {
             changed = true;
         }
 
-        let next_link = if link_modifier_held(event.modifiers) {
-            self.resolve_link_at_point(event.position, &frame)
-        } else {
-            None
-        };
+        if link_modifier_held(event.modifiers) {
+            let probe = self
+                .render_state
+                .borrow()
+                .hit_map
+                .hit_test(event.position, false)
+                .map(|hit| (hit.point, hit.block_id, frame.revision));
 
-        if self.controller.hovered_link != next_link {
-            self.controller.hovered_link = next_link;
-            changed = true;
+            if probe != self.controller.last_link_probe {
+                self.controller.last_link_probe = probe;
+                let next_link = self.resolve_link_at_point(event.position, &frame);
+
+                if self.controller.hovered_link != next_link {
+                    self.controller.hovered_link = next_link;
+                    changed = true;
+                }
+            }
+        } else {
+            self.controller.last_link_probe = None;
+
+            if self.controller.hovered_link.take().is_some() {
+                changed = true;
+            }
         }
 
         if changed {
@@ -1329,16 +1242,6 @@ impl TerminalPane {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.controller.scrollbar_dragging {
-            self.controller.scrollbar_dragging = false;
-
-            self.touch_scrollbar(cx);
-
-            cx.notify();
-
-            return;
-        }
-
         let frame = self.session.latest_frame();
 
         if PaneController::should_report_mouse(frame.modes, event.modifiers.shift)
@@ -1354,11 +1257,9 @@ impl TerminalPane {
         }
 
         if self.controller.drag.active {
-            let had_selection = self.controller.selection.is_some();
-
             self.controller.finish_selection_drag();
 
-            if had_selection || self.controller.hovered_block_id.is_some() {
+            if self.controller.hovered_block_id.is_some() {
                 cx.notify();
             }
         }
@@ -1375,8 +1276,6 @@ impl TerminalPane {
             let state = self.render_state.borrow();
             (state.hit_map.mode, state.last_cell)
         };
-
-        self.touch_scrollbar(cx);
 
         // In BlockList mode without mouse reporting, GPUI's `List` handles smooth scrolling directly.
         if mode == ViewportMode::BlockList
@@ -1474,11 +1373,11 @@ impl TerminalPane {
             .hit_test(position, false)?;
 
         let workspace_root = self.config.workspace_root.as_deref();
-        let blocks = self.session.block_store().read();
-        let reader = self.session.block_reader();
-        let palette = reader.palette();
 
         let resolved = if let Some(block_id) = hit.block_id {
+            let blocks = self.session.block_store().read();
+            let reader = self.session.block_reader();
+            let palette = reader.palette();
             let entry = blocks.find_by_id(block_id)?;
             let block_ref = reader.acquire(entry.handle)?;
             let cols = block_ref.cols();
@@ -1559,11 +1458,14 @@ impl TerminalPane {
 
         let payload = escaped.join(" ");
 
+        let scrolled = self.scroll_to_bottom_if_needed();
+
         window.focus(&self.focus_handle, cx);
-        self.scroll_to_bottom();
         self.session.paste_text(payload, false, true);
 
-        cx.notify();
+        if scrolled {
+            cx.notify();
+        }
     }
 
     fn send_tab_key(&mut self, shift: bool, cx: &mut Context<Self>) {
@@ -1573,8 +1475,10 @@ impl TerminalPane {
             TerminalModifiers::empty()
         };
 
+        let had_selection = self.controller.selection.is_some();
+        let scrolled = self.scroll_to_bottom_if_needed();
+
         self.controller.clear_selection();
-        self.scroll_to_bottom();
 
         self.session.send_key(
             KeyInput {
@@ -1589,7 +1493,9 @@ impl TerminalPane {
             self.option_as_alt(),
         );
 
-        cx.notify();
+        if had_selection || scrolled {
+            cx.notify();
+        }
     }
 
     fn option_as_alt(&self) -> OptionAsAlt {
@@ -1650,11 +1556,15 @@ impl EntityInputHandler for TerminalPane {
             return;
         }
 
+        let had_selection = self.controller.selection.is_some();
+        let scrolled = self.scroll_to_bottom_if_needed();
+
         self.controller.clear_selection();
-        self.scroll_to_bottom();
         self.session.send_input(new_text.as_bytes().to_vec());
 
-        cx.notify();
+        if had_selection || scrolled {
+            cx.notify();
+        }
     }
 
     fn replace_and_mark_text_in_range(
@@ -1882,12 +1792,45 @@ impl Render for TerminalPane {
             }
         }
 
-        // Overlay 2: Adaptive light/dark overlay scrollbar.
-        if let Some(geom) = self.scrollbar_geometry(mode, &frame) {
-            let hovered = self.controller.scrollbar_hovered || self.controller.scrollbar_dragging;
+        // Overlay 2: Unified adaptive light/dark overlay scrollbar via `nmd_ui::Scrollbar`.
+        let scrollbar = match mode {
+            ViewportMode::BlockList => Scrollbar::for_list(self.list_state.clone())
+                .id(("terminal-scrollbar", cx.entity_id()))
+                .thumb_colors(
+                    self.theme.scrollbar_thumb,
+                    self.theme.scrollbar_thumb_hover,
+                    self.theme.scrollbar_thumb_hover,
+                )
+                .auto_hide(Scrollbar::DEFAULT_AUTO_HIDE_DELAY),
+            ViewportMode::ClassicGrid => {
+                let session = self.session.clone();
+                let pane_bounds = self.render_state.borrow().hit_map.pane_bounds;
 
-            root = root.child(render_overlay_scrollbar(geom, &self.theme, hovered, cx));
-        }
+                let mut bar = Scrollbar::custom(
+                    frame.scrollbar.total as f32,
+                    frame.scrollbar.len as f32,
+                    frame.scrollbar.offset as f32,
+                    move |target_offset, _cx| {
+                        session.scroll_to(target_offset.round().max(0.0) as u64);
+                    },
+                )
+                .id(("terminal-scrollbar", cx.entity_id()))
+                .thumb_colors(
+                    self.theme.scrollbar_thumb,
+                    self.theme.scrollbar_thumb_hover,
+                    self.theme.scrollbar_thumb_hover,
+                )
+                .auto_hide(Scrollbar::DEFAULT_AUTO_HIDE_DELAY);
+
+                if let Some(bounds) = pane_bounds {
+                    bar = bar.scroll_viewport_bounds(bounds);
+                }
+
+                bar
+            }
+        };
+
+        root = root.child(scrollbar);
 
         // Overlay 3: Floating find bar.
         if self.controller.find.open {
