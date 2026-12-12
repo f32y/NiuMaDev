@@ -1,0 +1,140 @@
+//! Workspace repository script inspection and pre-trust approval operations.
+
+use std::collections::BTreeMap;
+use std::env;
+use std::sync::Arc;
+
+use nmd_protocol::provider::ProviderConfig;
+use nmd_protocol::trust::{
+    RepoScriptApprovalMode, RepoScriptFileDigest, WorkspaceTrustApproveResult,
+    WorkspaceTrustPrepareResult,
+};
+use nmd_protocol::workspace::WorkspaceConfig;
+use nmd_runtime::provider_ops::{
+    apply_driver_dir_env, apply_resolved_env, resolve_effective_provider_env,
+};
+use nmd_runtime::workspace::{
+    WORKSPACE_PRETRUST_TARGET_KEY, WorkspaceTrustEnvOptions,
+    approve_workspace_scripts_and_pre_trust, prepare_workspace_pre_trust,
+    resolve_agent_trust_preset, should_pre_trust_workspace,
+};
+
+use super::{RuntimeBridge, now_ms};
+
+impl RuntimeBridge {
+    pub fn should_prepare_workspace_trust(
+        &self,
+        workspace: &WorkspaceConfig,
+        provider: &ProviderConfig,
+        global_auto_pre_trust: bool,
+    ) -> bool {
+        should_pre_trust_workspace(global_auto_pre_trust, workspace.trust_policy)
+            && resolve_agent_trust_preset(provider.kind()).is_some()
+    }
+
+    pub fn prepare_workspace_trust(
+        &self,
+        workspace: &WorkspaceConfig,
+        provider: &ProviderConfig,
+        global_auto_pre_trust: bool,
+    ) -> WorkspaceTrustPrepareResult {
+        let stored_trust = self
+            .inner
+            .db
+            .lock()
+            .get_repo_script_trust(&workspace.id, WORKSPACE_PRETRUST_TARGET_KEY)
+            .ok()
+            .flatten();
+
+        let env_opts = self.trust_env_options_for_provider(provider);
+
+        prepare_workspace_pre_trust(
+            workspace,
+            provider.kind(),
+            global_auto_pre_trust,
+            stored_trust.as_ref(),
+            &env_opts,
+        )
+    }
+
+    pub fn approve_workspace_trust(
+        &self,
+        workspace: &WorkspaceConfig,
+        provider: &ProviderConfig,
+        global_auto_pre_trust: bool,
+        bundle_hash: String,
+        files: Vec<RepoScriptFileDigest>,
+        mode: RepoScriptApprovalMode,
+    ) -> WorkspaceTrustApproveResult {
+        let existing = self
+            .inner
+            .db
+            .lock()
+            .get_repo_script_trust(&workspace.id, WORKSPACE_PRETRUST_TARGET_KEY)
+            .ok()
+            .flatten();
+
+        let env_opts = self.trust_env_options_for_provider(provider);
+        let db = Arc::clone(&self.inner.db);
+
+        approve_workspace_scripts_and_pre_trust(
+            workspace,
+            Some(provider.kind()),
+            global_auto_pre_trust,
+            existing.as_ref(),
+            bundle_hash,
+            files,
+            mode,
+            now_ms(),
+            |record| {
+                let _ = db.lock().upsert_repo_script_trust(record);
+            },
+            &env_opts,
+        )
+    }
+
+    pub(super) fn trust_env_options_for_provider(
+        &self,
+        provider: &ProviderConfig,
+    ) -> WorkspaceTrustEnvOptions {
+        let (agent_home, mut env_map) = if let Some(agent_home) = &self.inner.trust_agent_home {
+            let home_str = agent_home.to_string_lossy().to_string();
+
+            let mut map = BTreeMap::new();
+
+            map.insert("HOME".to_string(), home_str.clone());
+            map.insert("USERPROFILE".to_string(), home_str);
+
+            (Some(agent_home.clone()), map)
+        } else {
+            (None, env::vars().collect())
+        };
+
+        let effective = {
+            let db = self.inner.db.lock();
+
+            let provider_secrets = db.list_provider_secrets(&provider.id).unwrap_or_default();
+
+            let global_env = db.get_global_env().unwrap_or_default();
+
+            let global_secrets = db.list_global_secrets().unwrap_or_default();
+
+            resolve_effective_provider_env(
+                provider,
+                &provider_secrets,
+                &global_env,
+                &global_secrets,
+                &self.inner.cipher,
+            )
+        };
+
+        apply_resolved_env(&mut env_map, &effective);
+
+        apply_driver_dir_env(&mut env_map, &provider.options);
+
+        WorkspaceTrustEnvOptions {
+            agent_home,
+            env: env_map,
+        }
+    }
+}
