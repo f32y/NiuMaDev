@@ -1,0 +1,1443 @@
+//! Snapshot/patch ingestion, streaming frame pacing, optimistic turns, minimap sync, and caches.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use gpui::{AnyWindowHandle, Context, FollowMode, SharedString};
+use nmd_protocol::chat::{
+    BlobRef, ChatPatch, ChatPhase, ChatSnapshot, ChatTurnMetrics, FileReference, TranscriptItem,
+    UserMessageItem, ViewOp, ViewSlotPatch, derive_last_chat_activity_at_ms,
+    format_assistant_reply_preview, transcript_item_activity_at_ms,
+};
+use nmd_protocol::id::{BackgroundTaskId, TranscriptItemId};
+use nmd_protocol::state::{ChatWidthPreference, FrameRateLimit};
+use nmd_ui::ActiveTheme;
+use rustc_hash::FxHashSet;
+
+use crate::grouper::{GrouperUpdate, PendingStatusInput, PreparedRow};
+use crate::minimap::{derive_loaded_minimap_turns, merge_outline_with_loaded_turns};
+use crate::stream_fade::StreamFadeItemState;
+
+use super::{
+    ChatView, ChatViewEvent, MessageActionTarget, PatchApplySummary, latest_message_action_index,
+    now_ms,
+};
+
+impl ChatView {
+    pub(super) fn clear_pinned_jump(&mut self) {
+        self.pinned_jump_turn = None;
+    }
+
+    pub(super) fn emit_minimap_state(&self, cx: &mut Context<Self>) {
+        if self.compact_subagent_mode {
+            return;
+        }
+
+        cx.emit(ChatViewEvent::MinimapChanged {
+            chat_id: self.chat_id.clone(),
+            state: self.minimap_sync_state(),
+        });
+    }
+
+    pub(super) fn rebuild_minimap_turns(&mut self, cx: &mut Context<Self>) {
+        if self.compact_subagent_mode {
+            return;
+        }
+
+        let loaded =
+            derive_loaded_minimap_turns(self.grouper.rows(), &self.items, self.cursor.start_index);
+
+        let merged = merge_outline_with_loaded_turns(
+            &self.outline_entries,
+            &loaded,
+            self.cursor.start_index,
+        );
+
+        let turns_changed = *self.minimap_turns != merged;
+        let prev_len = self.minimap_turns.len();
+
+        if turns_changed {
+            self.minimap_turns = Arc::new(merged);
+
+            if self.minimap_turns.len() > prev_len {
+                self.pinned_jump_turn = None;
+            }
+        }
+
+        let next_active = if self.minimap_turns.is_empty() {
+            None
+        } else if self.list_state.is_following_tail()
+            || self.active_turn_index.is_none()
+            || self.minimap_turns.len() > prev_len
+        {
+            Some(self.minimap_turns.len() - 1)
+        } else {
+            self.active_turn_index
+                .map(|idx| idx.min(self.minimap_turns.len() - 1))
+        };
+
+        let active_changed = self.active_turn_index != next_active;
+
+        self.active_turn_index = next_active;
+
+        if turns_changed || active_changed {
+            self.emit_minimap_state(cx);
+        }
+    }
+
+    pub(super) fn apply_minimap_probe(
+        &mut self,
+        next_active: Option<usize>,
+        left_gutter_px: f32,
+        viewport_height_px: f32,
+        cx: &mut Context<Self>,
+    ) {
+        let active_changed = self.active_turn_index != next_active;
+        let gutter_changed = (self.minimap_left_gutter_px - left_gutter_px).abs() >= 1.0;
+        let height_changed = (self.minimap_viewport_height_px - viewport_height_px).abs() >= 1.0;
+
+        if !active_changed && !gutter_changed && !height_changed {
+            return;
+        }
+
+        self.active_turn_index = next_active;
+        self.minimap_left_gutter_px = left_gutter_px;
+        self.minimap_viewport_height_px = viewport_height_px;
+
+        self.emit_minimap_state(cx);
+    }
+
+    pub(super) fn set_plan_docked(&mut self, docked: bool, cx: &mut Context<Self>) {
+        if self.plan_docked != docked {
+            self.plan_docked = docked;
+
+            cx.emit(ChatViewEvent::PlanDockedChanged {
+                chat_id: self.chat_id.clone(),
+                docked,
+            });
+        }
+    }
+
+    pub(super) fn set_subagents_docked(&mut self, docked: bool, cx: &mut Context<Self>) {
+        if self.compact_subagent_mode {
+            return;
+        }
+
+        if self.subagents_docked != docked {
+            self.subagents_docked = docked;
+
+            cx.emit(ChatViewEvent::SubagentsDockedChanged {
+                chat_id: self.chat_id.clone(),
+                docked,
+            });
+        }
+    }
+
+    pub fn latest_metrics(&self) -> Option<&ChatTurnMetrics> {
+        self.slots.turn_metrics.as_ref()
+    }
+
+    pub fn render_count(&self) -> usize {
+        self.render_count.get()
+    }
+
+    pub fn latest_action_row_index(&self) -> Option<usize> {
+        self.cached_latest_action_row_index
+    }
+
+    pub fn latest_action_target(&self) -> Option<MessageActionTarget> {
+        let idx = self.cached_latest_action_row_index?;
+
+        match self.grouper.get(idx)?.as_ref() {
+            PreparedRow::TurnFooter(footer) => Some(MessageActionTarget::AgentTurn(footer.turn)),
+            _ => None,
+        }
+    }
+
+    pub(super) fn compute_active_action_target(&self) -> Option<MessageActionTarget> {
+        if let Some((_, target)) = &self.hovered_message_row
+            && self.target_has_actions(target)
+        {
+            return Some(target.clone());
+        }
+
+        self.latest_action_target()
+    }
+
+    pub(super) fn refresh_row_index_caches(&mut self) {
+        let rows = self.grouper.rows();
+
+        self.rows_generation = self.rows_generation.wrapping_add(1);
+        self.cached_row_index_by_key.clear();
+        self.cached_row_index_by_key.reserve(rows.len());
+        self.cached_turns_with_footer.clear();
+        self.cached_inline_plan_row_index = None;
+        self.cached_active_subagent_row_indices.clear();
+
+        for (idx, row) in rows.iter().enumerate() {
+            self.cached_row_index_by_key.insert(row.key().clone(), idx);
+
+            match row.as_ref() {
+                PreparedRow::PlanCard(_) if self.cached_inline_plan_row_index.is_none() => {
+                    self.cached_inline_plan_row_index = Some(idx);
+                }
+                PreparedRow::SubagentGroup(group)
+                    if group
+                        .entries
+                        .iter()
+                        .any(|entry| entry.summary.status.is_active()) =>
+                {
+                    self.cached_active_subagent_row_indices.push(idx);
+                }
+                PreparedRow::TurnFooter(footer) => {
+                    self.cached_turns_with_footer.insert(footer.turn);
+                }
+                _ => {}
+            }
+        }
+
+        self.cached_latest_action_row_index = latest_message_action_index(rows);
+        self.cached_active_action_target = self.compute_active_action_target();
+    }
+
+    /// Returns the single message that should display its bottom quick-action bar.
+    ///
+    /// User bubbles only reveal their action bar while hovered. When idle after a completed
+    /// assistant turn, that latest turn footer keeps its bar visible until another row is hovered.
+    pub fn active_action_target(&self) -> Option<MessageActionTarget> {
+        self.cached_active_action_target.clone()
+    }
+
+    pub fn set_message_row_hover(
+        &mut self,
+        row_key: SharedString,
+        target: MessageActionTarget,
+        hovered: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let prev_active = self.cached_active_action_target.clone();
+
+        if hovered {
+            self.hovered_message_row = Some((row_key, target));
+        } else if self
+            .hovered_message_row
+            .as_ref()
+            .is_some_and(|(active_key, _)| active_key == &row_key)
+        {
+            self.hovered_message_row = None;
+        }
+
+        let next_active = self.compute_active_action_target();
+
+        if prev_active != next_active {
+            self.cached_active_action_target = next_active;
+
+            cx.notify();
+        }
+    }
+
+    pub(super) fn clear_hovered_message_row(&mut self, cx: &mut Context<Self>) {
+        if self.hovered_message_row.take().is_none() {
+            return;
+        }
+
+        let next_active = self.compute_active_action_target();
+
+        if self.cached_active_action_target != next_active {
+            self.cached_active_action_target = next_active;
+
+            cx.notify();
+        }
+    }
+
+    pub(super) fn target_has_actions(&self, target: &MessageActionTarget) -> bool {
+        match target {
+            MessageActionTarget::User(key) => self
+                .cached_row_index_by_key
+                .get(key)
+                .and_then(|&idx| self.grouper.get(idx))
+                .is_some_and(|row| {
+                    matches!(
+                        row.as_ref(),
+                        PreparedRow::UserMessage(user)
+                            if !user.text.is_empty() || user.created_at_ms > 0
+                    )
+                }),
+            MessageActionTarget::AgentTurn(turn) => self.cached_turns_with_footer.contains(turn),
+        }
+    }
+
+    pub(super) fn turn_reply_preview(&self, turn: u32) -> Option<SharedString> {
+        let footer_text = self
+            .grouper
+            .rows()
+            .iter()
+            .rev()
+            .find_map(|row| match row.as_ref() {
+                PreparedRow::TurnFooter(footer)
+                    if footer.turn == turn && !footer.copy_text.is_empty() =>
+                {
+                    Some(footer.copy_text.as_ref())
+                }
+                _ => None,
+            })?;
+
+        format_assistant_reply_preview(footer_text, 120).map(SharedString::from)
+    }
+
+    pub(super) fn is_latest_turn(&self, turn: u32) -> bool {
+        let max_item_turn = self
+            .items
+            .iter()
+            .map(TranscriptItem::turn)
+            .max()
+            .unwrap_or(turn);
+
+        let max_pending_turn = self
+            .pending_user_messages
+            .iter()
+            .map(|msg| msg.turn)
+            .max()
+            .unwrap_or(0);
+
+        let max_outline_turn = self
+            .outline_entries
+            .iter()
+            .map(|entry| entry.turn)
+            .max()
+            .unwrap_or(0);
+
+        let latest = max_item_turn.max(max_pending_turn).max(max_outline_turn);
+
+        turn >= latest
+    }
+
+    pub fn set_chat_width(&mut self, width: ChatWidthPreference, cx: &mut Context<Self>) {
+        if self.chat_width != width {
+            self.chat_width = width;
+
+            self.list_state.remeasure();
+
+            cx.notify();
+        }
+    }
+
+    pub fn is_turn_active(&self) -> bool {
+        self.pending_status_label.is_some()
+            || !self.pending_user_messages.is_empty()
+            || matches!(
+                self.slots.phase,
+                ChatPhase::Prompting
+                    | ChatPhase::AwaitingPermission
+                    | ChatPhase::Cancelling
+                    | ChatPhase::Starting
+                    | ChatPhase::Replaying
+            )
+    }
+
+    /// Immediately appends an optimistic user bubble and optional status shimmer so pressing Enter
+    /// shows instant visual feedback while a cold provider CLI boots in the background.
+    pub fn push_optimistic_user_message(
+        &mut self,
+        text: String,
+        status_label: Option<SharedString>,
+        cx: &mut Context<Self>,
+    ) -> TranscriptItemId {
+        self.push_optimistic_user_message_with_extras(
+            text,
+            Vec::new(),
+            Vec::new(),
+            status_label,
+            cx,
+        )
+    }
+
+    /// Appends an optimistic user bubble with optional image attachments and `@file` references.
+    pub fn push_optimistic_user_message_with_extras(
+        &mut self,
+        text: String,
+        attachments: Vec<BlobRef>,
+        references: Vec<FileReference>,
+        status_label: Option<SharedString>,
+        cx: &mut Context<Self>,
+    ) -> TranscriptItemId {
+        self.next_optimistic_seq = self.next_optimistic_seq.saturating_add(1);
+
+        let id = TranscriptItemId::from(format!("optimistic-user-{}", self.next_optimistic_seq));
+        let created_at = now_ms();
+
+        let next_turn = self
+            .items
+            .last()
+            .map_or(1, |item| item.turn().saturating_add(1));
+
+        let references_opt = (!references.is_empty()).then_some(references);
+
+        self.pending_user_messages.push(UserMessageItem {
+            id: id.clone(),
+            turn: next_turn,
+            text,
+            attachments,
+            references: references_opt,
+            created_at_ms: created_at,
+        });
+
+        self.pending_status_label = status_label;
+        self.optimistic_turn_started_at_ms = Some(created_at);
+
+        let next_optimistic_phase = match self.slots.phase {
+            ChatPhase::Idle | ChatPhase::Error | ChatPhase::AuthRequired => {
+                Some(ChatPhase::Starting)
+            }
+            ChatPhase::Ready => Some(ChatPhase::Prompting),
+            _ => None,
+        };
+
+        if let Some(next_phase) = next_optimistic_phase {
+            if self.optimistic_previous_phase.is_none() {
+                self.optimistic_previous_phase = Some(self.slots.phase);
+            }
+
+            self.slots.phase = next_phase;
+        }
+
+        self.clear_deferred_stream_flush(true);
+
+        let update = self.reconcile_rows();
+
+        self.apply_list_update(update, false);
+        self.list_state.set_follow_mode(FollowMode::Tail);
+
+        self.show_scroll_to_bottom = false;
+        self.scrolling_to_bottom = false;
+        self.pinned_jump_turn = None;
+
+        self.reconcile_docked_presence(cx);
+
+        self.rebuild_minimap_turns(cx);
+        self.sync_elapsed_ticker(cx);
+
+        cx.notify();
+
+        id
+    }
+
+    /// Removes a failed optimistic user bubble and clears the pending startup shimmer.
+    pub fn rollback_optimistic_user_message(
+        &mut self,
+        item_id: &TranscriptItemId,
+        cx: &mut Context<Self>,
+    ) {
+        let before = self.pending_user_messages.len();
+
+        self.pending_user_messages
+            .retain(|item| &item.id != item_id);
+
+        let cleared_status = self.pending_status_label.take().is_some();
+
+        if self.pending_user_messages.is_empty() {
+            self.optimistic_turn_started_at_ms = None;
+
+            if let Some(prev_phase) = self.optimistic_previous_phase.take()
+                && matches!(self.slots.phase, ChatPhase::Starting | ChatPhase::Prompting)
+            {
+                self.slots.phase = prev_phase;
+            } else if self.slots.phase == ChatPhase::Starting {
+                self.slots.phase = ChatPhase::Idle;
+            }
+        }
+
+        self.sync_elapsed_ticker(cx);
+
+        if self.pending_user_messages.len() != before || cleared_status {
+            let update = self.reconcile_rows();
+
+            self.apply_list_update(update, false);
+            self.rebuild_minimap_turns(cx);
+
+            cx.notify();
+        }
+    }
+
+    pub(super) fn effective_turn_started_at_ms(&self) -> Option<u64> {
+        self.slots
+            .active_turn_started_at_ms
+            .or(self.optimistic_turn_started_at_ms)
+            .or_else(|| self.items.last().map(TranscriptItem::created_at_ms))
+    }
+
+    pub(super) fn active_pending_status(&self) -> Option<PendingStatusInput> {
+        if !self.is_turn_active() {
+            return None;
+        }
+
+        let waiting_input = self
+            .slots
+            .pending_questions
+            .as_ref()
+            .is_some_and(|list| !list.is_empty())
+            || self
+                .slots
+                .pending_url_elicitations
+                .as_ref()
+                .is_some_and(|list| !list.is_empty());
+
+        let waiting_approval = self.slots.phase == ChatPhase::AwaitingPermission
+            || !self.slots.pending_permissions.is_empty()
+            || waiting_input;
+
+        Some(PendingStatusInput {
+            label: self.pending_status_label.clone(),
+            started_at_ms: self.effective_turn_started_at_ms(),
+            stopping: self.slots.phase == ChatPhase::Cancelling,
+            waiting_approval,
+            waiting_input,
+        })
+    }
+
+    pub(super) fn has_active_subagent_rows(&self) -> bool {
+        !self.cached_active_subagent_row_indices.is_empty()
+    }
+
+    pub(super) fn has_active_subagents(&self) -> bool {
+        self.slots
+            .subagents
+            .as_deref()
+            .is_some_and(|list| list.iter().any(|item| item.status.is_active()))
+            || self.has_active_subagent_rows()
+    }
+
+    pub(super) fn should_tick_elapsed(&self) -> bool {
+        if !self.window_visible {
+            return false;
+        }
+
+        let active_turn = self.is_turn_active()
+            && self.slots.phase != ChatPhase::AwaitingPermission
+            && self.slots.pending_permissions.is_empty();
+
+        active_turn || self.has_active_subagent_rows()
+    }
+
+    pub(super) fn sync_elapsed_ticker(&mut self, cx: &mut Context<Self>) {
+        if !self.should_tick_elapsed() {
+            self.elapsed_ticker = None;
+
+            return;
+        }
+
+        if self.elapsed_ticker.is_some() {
+            return;
+        }
+
+        self.elapsed_ticker = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+
+                let keep_running = this
+                    .update(cx, |this, cx| {
+                        if !this.should_tick_elapsed() {
+                            this.elapsed_ticker = None;
+
+                            return false;
+                        }
+
+                        cx.notify();
+
+                        true
+                    })
+                    .unwrap_or(false);
+
+                if !keep_running {
+                    break;
+                }
+            }
+        }));
+    }
+
+    pub(super) fn reconcile_rows(&mut self) -> GrouperUpdate {
+        self.reconcile_count.set(self.reconcile_count.get() + 1);
+
+        let pending_status = self.active_pending_status();
+
+        let update = self.grouper.reconcile_with_context(
+            &self.items,
+            &self.pending_user_messages,
+            pending_status.as_ref(),
+            &self.slots.plan,
+            self.is_turn_active(),
+            self.fork_info.as_ref(),
+        );
+
+        self.refresh_row_index_caches();
+
+        update
+    }
+
+    pub(super) fn clear_acknowledged_pending(&mut self, arrived_user_text: &str) {
+        if let Some(pos) = self
+            .pending_user_messages
+            .iter()
+            .position(|pending| pending.text.trim() == arrived_user_text.trim())
+        {
+            self.pending_user_messages.remove(pos);
+
+            self.pending_status_label = None;
+        }
+    }
+
+    /// Replaces the pane's transcript and slot state from a fresh `ChatSnapshot`.
+    pub fn apply_snapshot(&mut self, snapshot: ChatSnapshot, cx: &mut Context<Self>) {
+        let prev_phase = self.slots.phase;
+        let prev_title = self.slots.title.clone();
+        let prev_metrics = self.slots.turn_metrics.clone();
+
+        self.cursor = snapshot.cursor;
+        self.items = snapshot.items;
+        self.slots = snapshot.slots;
+        self.rebuild_attention_subagents();
+        self.optimistic_previous_phase = None;
+        self.hovered_message_row = None;
+        self.loading_older_history = false;
+        self.loading_bg_task_outputs.clear();
+
+        if !self.bg_task_outputs.is_empty() {
+            let live_bg_ids: FxHashSet<&BackgroundTaskId> = self
+                .items
+                .iter()
+                .filter_map(|item| match item {
+                    TranscriptItem::BackgroundTask(task) => Some(&task.task_id),
+                    _ => None,
+                })
+                .collect();
+
+            self.bg_task_outputs
+                .retain(|id, _| live_bg_ids.contains(id));
+        }
+
+        self.clear_deferred_stream_flush(true);
+        self.last_stream_reconcile_at = None;
+
+        self.stream_fade_items.clear();
+
+        for item in &self.items {
+            match item {
+                TranscriptItem::AssistantMessage(msg) if msg.streaming => {
+                    self.stream_fade_items.insert(
+                        msg.id.clone(),
+                        StreamFadeItemState::Streaming {
+                            animate_initial: false,
+                        },
+                    );
+                }
+                TranscriptItem::Thought(thought) if thought.streaming => {
+                    self.stream_fade_items.insert(
+                        thought.id.clone(),
+                        StreamFadeItemState::Streaming {
+                            animate_initial: false,
+                        },
+                    );
+                }
+                _ => {}
+            }
+        }
+
+        if !self.pending_user_messages.is_empty() {
+            let recent_texts: Vec<String> = self
+                .items
+                .iter()
+                .rev()
+                .take(4)
+                .filter_map(|item| match item {
+                    TranscriptItem::UserMessage(user) => Some(user.text.clone()),
+                    _ => None,
+                })
+                .collect();
+
+            for text in recent_texts {
+                self.clear_acknowledged_pending(&text);
+            }
+        }
+
+        if !matches!(
+            self.slots.phase,
+            ChatPhase::Idle | ChatPhase::Starting | ChatPhase::Prompting
+        ) {
+            self.pending_status_label = None;
+            self.optimistic_turn_started_at_ms = None;
+        }
+
+        let update = self.reconcile_rows();
+
+        self.apply_list_update(update, true);
+
+        self.selection = None;
+        self.selection_menu_open = false;
+        self.selection_context_menu = None;
+        self.link_menu = None;
+
+        self.list_state.set_follow_mode(FollowMode::Tail);
+
+        self.show_scroll_to_bottom = false;
+        self.scrolling_to_bottom = false;
+        self.pinned_jump_turn = None;
+
+        self.reconcile_docked_presence(cx);
+
+        self.rebuild_minimap_turns(cx);
+        self.sync_elapsed_ticker(cx);
+
+        self.latest_activity_at_ms = derive_last_chat_activity_at_ms(&self.items)
+            .into_iter()
+            .chain(self.slots.active_turn_started_at_ms)
+            .chain(self.slots.last_model_activity_at_ms)
+            .filter(|&ts| ts > 0)
+            .max();
+
+        cx.emit(ChatViewEvent::SlotsChanged {
+            chat_id: self.chat_id.clone(),
+            phase_changed: prev_phase != self.slots.phase,
+            title_changed: prev_title != self.slots.title,
+            composer_slots_changed: true,
+        });
+
+        if prev_metrics != self.slots.turn_metrics {
+            cx.emit(ChatViewEvent::MetricsChanged {
+                chat_id: self.chat_id.clone(),
+                metrics: self.slots.turn_metrics.clone(),
+            });
+        }
+
+        cx.notify();
+    }
+
+    /// Applies a coalesced batch of `ChatPatch` messages in a single frame with at most one `cx.notify()`.
+    pub fn apply_patches_batch(
+        &mut self,
+        patches: &[ChatPatch],
+        cx: &mut Context<Self>,
+    ) -> PatchApplySummary {
+        let mut summary = PatchApplySummary::default();
+        let mut turn_settled = false;
+        let mut user_message_arrived = false;
+        let mut metrics_changed = false;
+        let mut minimap_turns_dirty = false;
+        let mut batch_activity_at_ms: Option<u64> = None;
+
+        let fade_now = cx.background_executor().now();
+
+        let fade_duration_ms = if !self.window_visible || cx.reduce_motion() {
+            0
+        } else {
+            cx.theme().motion.stream_fade_ms
+        };
+
+        self.prune_expired_stream_fades(fade_now);
+
+        for patch in patches {
+            if patch.chat_id != self.chat_id {
+                continue;
+            }
+
+            if patch.to_revision <= self.cursor.revision {
+                continue;
+            }
+
+            if patch.from_revision > self.cursor.revision {
+                summary.revision_gap = true;
+
+                break;
+            }
+
+            for op in &patch.ops {
+                match op {
+                    ViewOp::AppendText { item_id, delta } => {
+                        let mut appended_stream = false;
+
+                        if let Some(item) = self
+                            .items
+                            .iter_mut()
+                            .rev()
+                            .find(|candidate| candidate.id() == item_id)
+                        {
+                            match item {
+                                TranscriptItem::AssistantMessage(msg) => {
+                                    msg.text.push_str(delta);
+
+                                    summary.items_changed = true;
+                                    appended_stream = true;
+
+                                    if self
+                                        .minimap_turns
+                                        .last()
+                                        .is_some_and(|turn| turn.assistant_preview.is_none())
+                                        && !delta.trim().is_empty()
+                                    {
+                                        minimap_turns_dirty = true;
+                                    }
+                                }
+                                TranscriptItem::Thought(thought) => {
+                                    thought.text.push_str(delta);
+
+                                    summary.items_changed = true;
+                                    appended_stream = true;
+                                }
+                                _ => {}
+                            }
+                        }
+
+                        if appended_stream {
+                            self.mark_item_streaming(item_id, fade_duration_ms, true);
+                        }
+                    }
+                    ViewOp::SetStreaming { item_id, streaming } => {
+                        let mut changed_stream_state = false;
+
+                        if let Some(item) = self
+                            .items
+                            .iter_mut()
+                            .rev()
+                            .find(|candidate| candidate.id() == item_id)
+                        {
+                            match item {
+                                TranscriptItem::AssistantMessage(msg)
+                                    if msg.streaming != *streaming =>
+                                {
+                                    msg.streaming = *streaming;
+                                    summary.items_changed = true;
+                                    changed_stream_state = true;
+
+                                    if !*streaming {
+                                        minimap_turns_dirty = true;
+                                    }
+                                }
+                                TranscriptItem::Thought(thought)
+                                    if thought.streaming != *streaming =>
+                                {
+                                    thought.streaming = *streaming;
+                                    summary.items_changed = true;
+                                    changed_stream_state = true;
+                                }
+                                _ => {}
+                            }
+                        }
+
+                        if changed_stream_state {
+                            if *streaming {
+                                self.mark_item_streaming(item_id, fade_duration_ms, false);
+                            } else {
+                                self.mark_item_settling(item_id, fade_now, fade_duration_ms);
+                            }
+                        }
+                    }
+                    ViewOp::SpliceItems {
+                        from_index,
+                        delete_count,
+                        items,
+                    } => {
+                        if *from_index >= self.cursor.start_index {
+                            let local_start =
+                                (*from_index - self.cursor.start_index).min(self.items.len());
+
+                            let local_end = (local_start + *delete_count).min(self.items.len());
+
+                            for incoming in items {
+                                let item_ts = transcript_item_activity_at_ms(incoming);
+
+                                if item_ts > 0 {
+                                    batch_activity_at_ms = Some(
+                                        batch_activity_at_ms
+                                            .map_or(item_ts, |prev| prev.max(item_ts)),
+                                    );
+                                }
+
+                                match incoming {
+                                    TranscriptItem::TurnStatus(_) => {
+                                        turn_settled = true;
+                                        self.pending_status_label = None;
+                                        self.optimistic_turn_started_at_ms = None;
+
+                                        self.settle_all_streaming_fades(fade_now, fade_duration_ms);
+                                    }
+                                    TranscriptItem::UserMessage(user) => {
+                                        user_message_arrived = true;
+
+                                        self.clear_acknowledged_pending(&user.text);
+                                    }
+                                    TranscriptItem::AssistantMessage(msg) => {
+                                        self.pending_status_label = None;
+
+                                        if msg.streaming {
+                                            self.mark_item_streaming(
+                                                &msg.id,
+                                                fade_duration_ms,
+                                                false,
+                                            );
+                                        } else {
+                                            self.mark_item_settling(
+                                                &msg.id,
+                                                fade_now,
+                                                fade_duration_ms,
+                                            );
+                                        }
+                                    }
+                                    TranscriptItem::Thought(thought) => {
+                                        self.pending_status_label = None;
+
+                                        if thought.streaming {
+                                            self.mark_item_streaming(
+                                                &thought.id,
+                                                fade_duration_ms,
+                                                false,
+                                            );
+                                        } else {
+                                            self.mark_item_settling(
+                                                &thought.id,
+                                                fade_now,
+                                                fade_duration_ms,
+                                            );
+                                        }
+                                    }
+                                    TranscriptItem::ToolCall(_) => {
+                                        self.pending_status_label = None;
+                                    }
+                                    _ => {}
+                                }
+                            }
+
+                            self.items
+                                .splice(local_start..local_end, items.iter().cloned());
+
+                            self.cursor.end_index = self.cursor.start_index + self.items.len();
+                            self.cursor.total_items = self.cursor.end_index;
+                            summary.items_changed = true;
+                            minimap_turns_dirty = true;
+                        } else if items.is_empty()
+                            && from_index.saturating_add(*delete_count) >= self.cursor.start_index
+                        {
+                            let overlap = from_index
+                                .saturating_add(*delete_count)
+                                .saturating_sub(self.cursor.start_index)
+                                .min(self.items.len());
+
+                            self.items.drain(0..overlap);
+
+                            self.cursor.start_index = *from_index;
+                            self.cursor.end_index = self.cursor.start_index + self.items.len();
+                            self.cursor.total_items = self.cursor.end_index;
+                            summary.items_changed = true;
+                            minimap_turns_dirty = true;
+                        }
+                    }
+                    ViewOp::ReplaceSlot { slot } => {
+                        match slot {
+                            ViewSlotPatch::ActiveTurnStartedAtMs(Some(ts))
+                            | ViewSlotPatch::LastModelActivityAtMs(Some(ts))
+                                if *ts > 0 =>
+                            {
+                                batch_activity_at_ms =
+                                    Some(batch_activity_at_ms.map_or(*ts, |prev| prev.max(*ts)));
+                            }
+                            _ => {}
+                        }
+
+                        self.apply_slot_patch(slot, &mut summary, &mut metrics_changed);
+                    }
+                }
+            }
+
+            self.cursor.revision = patch.to_revision;
+        }
+
+        let mut activity_at_changed = false;
+
+        if let Some(ts) = batch_activity_at_ms
+            && self.latest_activity_at_ms.is_none_or(|prev| ts > prev)
+        {
+            self.latest_activity_at_ms = Some(ts);
+            activity_at_changed = true;
+        }
+
+        if summary.phase_changed
+            || summary.title_changed
+            || summary.composer_slots_changed
+            || activity_at_changed
+        {
+            cx.emit(ChatViewEvent::SlotsChanged {
+                chat_id: self.chat_id.clone(),
+                phase_changed: summary.phase_changed,
+                title_changed: summary.title_changed,
+                composer_slots_changed: summary.composer_slots_changed,
+            });
+        }
+
+        if metrics_changed {
+            cx.emit(ChatViewEvent::MetricsChanged {
+                chat_id: self.chat_id.clone(),
+                metrics: self.slots.turn_metrics.clone(),
+            });
+        }
+
+        if !self.window_visible {
+            if summary.items_changed || summary.phase_changed {
+                self.deferred_rows_dirty = true;
+            }
+
+            if minimap_turns_dirty {
+                self.deferred_minimap_dirty = true;
+            }
+
+            if self.slots.plan.is_empty() || !self.is_turn_active() {
+                self.set_plan_docked(false, cx);
+            }
+
+            if !self.has_active_subagents() {
+                self.set_subagents_docked(false, cx);
+            }
+
+            self.sync_elapsed_ticker(cx);
+
+            return summary;
+        }
+
+        let needs_row_reconcile = summary.items_changed || summary.phase_changed;
+
+        let is_urgent = summary.phase_changed
+            || summary.title_changed
+            || summary.composer_slots_changed
+            || turn_settled
+            || user_message_arrived;
+
+        if needs_row_reconcile {
+            self.deferred_rows_dirty = true;
+        }
+
+        if minimap_turns_dirty {
+            self.deferred_minimap_dirty = true;
+        }
+
+        if is_urgent {
+            self.deferred_flush_task = None;
+
+            if self.deferred_rows_dirty || self.deferred_minimap_dirty {
+                self.flush_deferred_stream_updates(cx);
+            } else if summary.title_changed {
+                cx.notify();
+            }
+        } else if needs_row_reconcile {
+            self.schedule_paced_stream_flush(cx);
+        }
+
+        summary
+    }
+
+    pub(super) fn clear_deferred_stream_flush(&mut self, clear_dirty: bool) {
+        if clear_dirty {
+            self.deferred_rows_dirty = false;
+            self.deferred_minimap_dirty = false;
+        }
+
+        self.deferred_flush_task = None;
+        self.pending_vsync_flush = false;
+        self.vsync_flush_generation = self.vsync_flush_generation.wrapping_add(1);
+    }
+
+    pub(super) fn reconcile_docked_presence(&mut self, cx: &mut Context<Self>) {
+        if self.inline_plan_row_index().is_none() {
+            self.set_plan_docked(false, cx);
+        }
+
+        if !self.has_active_subagents() {
+            self.set_subagents_docked(false, cx);
+        }
+    }
+
+    pub(super) fn flush_deferred_stream_updates(&mut self, cx: &mut Context<Self>) {
+        self.flush_deferred_stream_updates_impl(false, cx);
+    }
+
+    pub(super) fn flush_deferred_stream_updates_impl(
+        &mut self,
+        in_render: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.window_visible {
+            return;
+        }
+
+        let rows_dirty = self.deferred_rows_dirty;
+        let minimap_dirty = self.deferred_minimap_dirty;
+
+        self.clear_deferred_stream_flush(true);
+
+        if !rows_dirty && !minimap_dirty {
+            return;
+        }
+
+        self.last_stream_reconcile_at = Some(cx.background_executor().now());
+
+        if rows_dirty {
+            let update = self.reconcile_rows();
+
+            self.apply_list_update(update, false);
+            self.reconcile_selection_after_rows_changed();
+            self.sync_elapsed_ticker(cx);
+
+            if !in_render {
+                self.reconcile_docked_presence(cx);
+            }
+        }
+
+        if minimap_dirty {
+            if in_render {
+                let weak_self = cx.weak_entity();
+
+                cx.defer(move |cx| {
+                    let _ = weak_self.update(cx, |this, cx| {
+                        this.rebuild_minimap_turns(cx);
+                    });
+                });
+            } else {
+                self.rebuild_minimap_turns(cx);
+            }
+        }
+
+        if !in_render {
+            cx.notify();
+        }
+    }
+
+    pub(super) fn schedule_paced_stream_flush(&mut self, cx: &mut Context<Self>) {
+        let target_interval = self
+            .frame_rate_limit
+            .frame_interval(self.display_refresh_interval);
+
+        let now = cx.background_executor().now();
+
+        let elapsed = self
+            .last_stream_reconcile_at
+            .map(|last| now.saturating_duration_since(last));
+
+        if elapsed.is_none_or(|delta| delta >= target_interval) {
+            self.deferred_flush_task = None;
+
+            self.flush_deferred_stream_updates(cx);
+
+            return;
+        }
+
+        let remaining = target_interval.saturating_sub(elapsed.unwrap_or(Duration::ZERO));
+
+        match self.frame_rate_limit {
+            FrameRateLimit::Vsync => {
+                if let Some(window_handle) = self.render_window {
+                    self.schedule_vsync_flush(window_handle, cx);
+                } else {
+                    self.schedule_interval_flush(remaining, cx);
+                }
+            }
+            _ => {
+                self.schedule_interval_flush(remaining, cx);
+            }
+        }
+    }
+
+    pub(super) fn schedule_interval_flush(&mut self, remaining: Duration, cx: &mut Context<Self>) {
+        if self.deferred_flush_task.is_some() {
+            return;
+        }
+
+        self.deferred_flush_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(remaining).await;
+
+            let _ = this.update(cx, |this, cx| {
+                this.deferred_flush_task = None;
+
+                this.flush_deferred_stream_updates(cx);
+            });
+        }));
+    }
+
+    pub(super) fn schedule_vsync_flush(
+        &mut self,
+        window_handle: AnyWindowHandle,
+        cx: &mut Context<Self>,
+    ) {
+        if self.pending_vsync_flush {
+            return;
+        }
+
+        self.pending_vsync_flush = true;
+        self.vsync_flush_generation = self.vsync_flush_generation.wrapping_add(1);
+
+        let generation = self.vsync_flush_generation;
+        let weak_self = cx.weak_entity();
+
+        let scheduled = window_handle
+            .update(cx, |_root, window, _cx| {
+                window.on_next_frame(move |_window, cx| {
+                    let _ = weak_self.update(cx, |this, cx| {
+                        if this.vsync_flush_generation != generation {
+                            return;
+                        }
+
+                        this.pending_vsync_flush = false;
+
+                        this.flush_deferred_stream_updates(cx);
+                    });
+                });
+            })
+            .is_ok();
+
+        if !scheduled {
+            self.pending_vsync_flush = false;
+
+            self.flush_deferred_stream_updates(cx);
+        }
+    }
+
+    pub(super) fn apply_slot_patch(
+        &mut self,
+        slot: &ViewSlotPatch,
+        summary: &mut PatchApplySummary,
+        metrics_changed: &mut bool,
+    ) {
+        match slot {
+            ViewSlotPatch::Phase(next_phase) => {
+                self.optimistic_previous_phase = None;
+
+                if self.slots.phase != *next_phase {
+                    self.slots.phase = *next_phase;
+                    summary.phase_changed = true;
+                    summary.composer_slots_changed = true;
+
+                    let is_terminal_phase = matches!(
+                        *next_phase,
+                        ChatPhase::Error | ChatPhase::AuthRequired | ChatPhase::Closed
+                    );
+
+                    let is_idle_after_ack =
+                        matches!(*next_phase, ChatPhase::Idle | ChatPhase::Ready)
+                            && self.pending_user_messages.is_empty();
+
+                    if is_terminal_phase || is_idle_after_ack {
+                        self.pending_status_label = None;
+                        self.optimistic_turn_started_at_ms = None;
+                    }
+                }
+            }
+            ViewSlotPatch::Title(next_title) => {
+                if self.slots.title != *next_title {
+                    self.slots.title = next_title.clone();
+                    summary.title_changed = true;
+                }
+            }
+            ViewSlotPatch::ConfigOptions(options) => {
+                if self.slots.config_options != *options {
+                    self.slots.config_options = options.clone();
+                    summary.composer_slots_changed = true;
+                }
+            }
+            ViewSlotPatch::Commands(commands) => {
+                if self.slots.commands != *commands {
+                    self.slots.commands = commands.clone();
+                    summary.composer_slots_changed = true;
+                }
+            }
+            ViewSlotPatch::Plan(plan) => {
+                if self.slots.plan != *plan {
+                    self.slots.plan = plan.clone();
+                    summary.items_changed = true;
+                    summary.composer_slots_changed = true;
+                }
+            }
+            ViewSlotPatch::PendingPermissions(perms) => {
+                if self.slots.pending_permissions != *perms {
+                    self.slots.pending_permissions = perms.clone();
+                    self.rebuild_attention_subagents();
+                    summary.items_changed = true;
+                    summary.composer_slots_changed = true;
+                }
+            }
+            ViewSlotPatch::PendingQuestions(questions) => {
+                let next = Some(questions.clone());
+
+                if self.slots.pending_questions != next {
+                    self.slots.pending_questions = next;
+                    self.rebuild_attention_subagents();
+                    summary.items_changed = true;
+                    summary.composer_slots_changed = true;
+                }
+            }
+            ViewSlotPatch::PendingUrlElicitations(urls) => {
+                let next = Some(urls.clone());
+
+                if self.slots.pending_url_elicitations != next {
+                    self.slots.pending_url_elicitations = next;
+                    self.rebuild_attention_subagents();
+                    summary.items_changed = true;
+                    summary.composer_slots_changed = true;
+                }
+            }
+            ViewSlotPatch::Usage(usage) => {
+                if self.slots.usage != *usage {
+                    self.slots.usage = *usage;
+                    summary.composer_slots_changed = true;
+                }
+            }
+            ViewSlotPatch::TurnMetrics(metrics) => {
+                if self.slots.turn_metrics != *metrics {
+                    self.slots.turn_metrics = metrics.clone();
+                    *metrics_changed = true;
+                }
+            }
+            ViewSlotPatch::LastError(err) => {
+                if self.slots.last_error != *err {
+                    self.slots.last_error = err.clone();
+                    summary.composer_slots_changed = true;
+                }
+            }
+            ViewSlotPatch::SupportsImages(supported) => {
+                self.slots.supports_images = Some(*supported);
+                summary.composer_slots_changed = true;
+            }
+            ViewSlotPatch::QueuedPrompts(queued) => {
+                let next = Some(queued.clone());
+
+                if self.slots.queued_prompts != next {
+                    self.slots.queued_prompts = next;
+                    summary.composer_slots_changed = true;
+                }
+            }
+            ViewSlotPatch::QueuePausedReason(reason) => {
+                if self.slots.queue_paused_reason != *reason {
+                    self.slots.queue_paused_reason = *reason;
+                    summary.composer_slots_changed = true;
+                }
+            }
+            ViewSlotPatch::SteeringMode(mode) => {
+                self.slots.steering_mode = Some(*mode);
+                summary.composer_slots_changed = true;
+            }
+            ViewSlotPatch::ActiveTurnStartedAtMs(started_at) => {
+                self.slots.active_turn_started_at_ms = *started_at;
+            }
+            ViewSlotPatch::LastModelActivityAtMs(ts) => {
+                if self.slots.last_model_activity_at_ms != *ts {
+                    self.slots.last_model_activity_at_ms = *ts;
+                    summary.composer_slots_changed = true;
+                }
+            }
+            ViewSlotPatch::Subagents(subagents) => {
+                self.slots.subagents = Some(subagents.clone());
+                summary.composer_slots_changed = true;
+            }
+            ViewSlotPatch::BackgroundTasks(tasks) => {
+                self.slots.background_tasks = Some(tasks.clone());
+                summary.composer_slots_changed = true;
+            }
+            ViewSlotPatch::LatestPlanArtifact(artifact) => {
+                self.slots.latest_plan_artifact = artifact.clone();
+                summary.composer_slots_changed = true;
+            }
+            ViewSlotPatch::CanBackgroundTools(can_bg) => {
+                self.slots.can_background_tools = Some(*can_bg);
+            }
+            ViewSlotPatch::RewindCapabilities(caps) => {
+                let next = Some(*caps);
+
+                if self.slots.rewind_capabilities != next {
+                    self.slots.rewind_capabilities = next;
+                    summary.items_changed = true;
+                }
+            }
+        }
+    }
+
+    /// Prepends an older SQLite transcript page while preserving the reader's visual position.
+    pub fn prepend_history_page(
+        &mut self,
+        older_items: Vec<TranscriptItem>,
+        new_start_index: usize,
+        total_items: usize,
+        cx: &mut Context<Self>,
+    ) {
+        self.loading_older_history = false;
+
+        if older_items.is_empty() || new_start_index >= self.cursor.start_index {
+            self.cursor.start_index = self.cursor.start_index.min(new_start_index);
+
+            cx.notify();
+
+            return;
+        }
+
+        // Freeze scroll anchor before prepending rows so the viewport never jumps upward.
+        self.list_state.freeze_scroll_position();
+
+        let mut merged = Vec::with_capacity(older_items.len() + self.items.len());
+
+        merged.extend(older_items);
+        merged.append(&mut self.items);
+
+        self.items = merged;
+        self.cursor.start_index = new_start_index;
+        self.cursor.total_items = total_items.max(self.cursor.start_index + self.items.len());
+
+        let update = self.reconcile_rows();
+
+        self.apply_list_update(update, false);
+        self.reconcile_selection_after_rows_changed();
+        self.rebuild_minimap_turns(cx);
+
+        cx.notify();
+    }
+
+    pub fn mark_history_load_failed(&mut self, cx: &mut Context<Self>) {
+        if self.loading_older_history {
+            self.loading_older_history = false;
+
+            cx.notify();
+        }
+    }
+
+    pub fn scroll_to_bottom(&mut self, cx: &mut Context<Self>) {
+        self.pinned_jump_turn = None;
+        self.scrolling_to_bottom = true;
+
+        self.list_state.scroll_to_end_smooth();
+
+        self.show_scroll_to_bottom = false;
+
+        cx.notify();
+    }
+
+    pub(super) fn reconcile_scroll_chrome(
+        &mut self,
+        raw_show_button: bool,
+        scrollbar_dragging: bool,
+        scroll_top_px: f32,
+    ) -> bool {
+        let mut changed = false;
+
+        if !raw_show_button || scrollbar_dragging {
+            self.scrolling_to_bottom = false;
+        }
+
+        let next_top_fade = scroll_top_px > 2.0;
+
+        if self.show_top_fade != next_top_fade {
+            self.show_top_fade = next_top_fade;
+            changed = true;
+        }
+
+        let next_show_button = raw_show_button && !self.scrolling_to_bottom;
+
+        if self.show_scroll_to_bottom != next_show_button {
+            self.show_scroll_to_bottom = next_show_button;
+            changed = true;
+        }
+
+        changed
+    }
+}

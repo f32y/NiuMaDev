@@ -1,0 +1,413 @@
+//! Streaming-tolerant GFM Markdown block parser and GPUI block renderer.
+
+mod parser;
+mod render;
+
+use std::ops::Range;
+
+use gpui::SharedString;
+
+pub use parser::{find_stable_markdown_split, parse_markdown_blocks};
+pub(crate) use render::render_markdown_block_iter;
+pub use render::{MarkdownPendingRequests, MarkdownRenderContext, render_markdown_blocks};
+
+pub const INITIAL_VISIBLE_CODE_LINES: usize = 160;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InlineSpanKind {
+    Bold,
+    Italic,
+    BoldItalic,
+    Code,
+    Strikethrough,
+    Link(SharedString),
+    FootnoteRef,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TableAlignment {
+    #[default]
+    Left,
+    Center,
+    Right,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FootnoteItem {
+    pub label: SharedString,
+    pub blocks: Vec<MarkdownBlock>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InlineStyleRun {
+    pub range: Range<usize>,
+    pub kind: InlineSpanKind,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StyledSpans {
+    pub text: SharedString,
+    pub runs: Vec<InlineStyleRun>,
+}
+
+impl StyledSpans {
+    pub fn plain(text: impl Into<SharedString>) -> Self {
+        Self {
+            text: text.into(),
+            runs: Vec::new(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.text.is_empty()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListItemBlock {
+    pub checked: Option<bool>,
+    pub spans: StyledSpans,
+    pub children: Vec<MarkdownBlock>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MarkdownBlock {
+    Heading {
+        level: u8,
+        spans: StyledSpans,
+    },
+    Paragraph(StyledSpans),
+    CodeBlock {
+        language: Option<SharedString>,
+        code: SharedString,
+        collapsed_preview: Option<SharedString>,
+        line_count: usize,
+        is_closed: bool,
+    },
+    List {
+        ordered_start: Option<u64>,
+        items: Vec<ListItemBlock>,
+    },
+    BlockQuote(Vec<MarkdownBlock>),
+    Table {
+        alignments: Vec<TableAlignment>,
+        headers: Vec<StyledSpans>,
+        rows: Vec<Vec<StyledSpans>>,
+        col_min_widths_bits: Vec<u32>,
+    },
+    Image {
+        alt: SharedString,
+        src: SharedString,
+        href: Option<SharedString>,
+    },
+    Footnotes(Vec<FootnoteItem>),
+    ThematicBreak,
+}
+
+pub(crate) const fn blockquote_child_block_idx(block_idx: usize, idx: usize) -> usize {
+    block_idx * 17 + idx + 1
+}
+
+pub(crate) const fn list_item_child_block_idx(
+    block_idx: usize,
+    item_idx: usize,
+    child_idx: usize,
+) -> usize {
+    block_idx * 31 + item_idx * 7 + child_idx + 1
+}
+
+pub(crate) const fn footnote_child_block_idx(
+    block_idx: usize,
+    item_idx: usize,
+    child_idx: usize,
+) -> usize {
+    block_idx * 41 + item_idx * 11 + child_idx + 1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::render::build_span_highlights;
+    use super::*;
+    use nmd_ui::Theme;
+
+    #[test]
+    fn markdown_parser_extracts_standalone_and_inline_images() {
+        let source = "Intro line\n\n![Architecture](./docs/arch.png)\n\nBefore ![Remote](https://example.com/pic.png) after";
+        let blocks = parse_markdown_blocks(source, false);
+
+        assert!(blocks.iter().any(|b| matches!(
+            b,
+            MarkdownBlock::Image { alt, src, href: None }
+                if alt.as_ref() == "Architecture" && src.as_ref() == "./docs/arch.png"
+        )));
+
+        assert!(blocks.iter().any(|b| matches!(
+            b,
+            MarkdownBlock::Image { alt, src, href: None }
+                if alt.as_ref() == "Remote" && src.as_ref() == "https://example.com/pic.png"
+        )));
+
+        assert!(blocks.iter().any(|b| matches!(
+            b,
+            MarkdownBlock::Paragraph(spans) if spans.text.contains("Before")
+        )));
+    }
+
+    #[test]
+    fn linked_inline_code_and_overlapping_highlights_merge_without_overlap() {
+        let source =
+            "Open [`chat_view.rs`](file:///repo/chat_view.rs) and **[docs](https://example.com)**";
+
+        let blocks = parse_markdown_blocks(source, false);
+
+        let MarkdownBlock::Paragraph(spans) = &blocks[0] else {
+            panic!("expected paragraph");
+        };
+
+        let code_range = spans
+            .runs
+            .iter()
+            .find_map(|run| matches!(run.kind, InlineSpanKind::Code).then(|| run.range.clone()))
+            .expect("inline code run");
+
+        assert_eq!(&spans.text[code_range.clone()], "chat_view.rs");
+
+        assert!(spans.runs.iter().any(|run| {
+            run.range == code_range
+                && matches!(&run.kind, InlineSpanKind::Link(url) if url.as_ref() == "file:///repo/chat_view.rs")
+        }));
+
+        let theme = Theme::default_dark();
+        let highlights = build_span_highlights(spans, &theme);
+
+        for pair in highlights.windows(2) {
+            assert!(
+                pair[0].0.end <= pair[1].0.start,
+                "merged highlights must stay strictly non-overlapping"
+            );
+        }
+
+        let merged_code = highlights
+            .iter()
+            .find(|(range, _)| *range == code_range)
+            .map(|(_, style)| *style)
+            .expect("merged style for linked code");
+
+        assert_eq!(merged_code.background_color, Some(theme.bg_inline_code));
+        assert_eq!(merged_code.color, Some(theme.accent));
+        assert!(merged_code.underline.is_some());
+    }
+
+    #[test]
+    fn table_preserves_alignments_pads_short_rows_and_converts_cell_images() {
+        let source = "| Name | Status | Count |\n| :--- | :---: | ---: |\n| Alpha | [![CI](https://img.example.com/ci.svg)](https://ci.example.com) | 42 |\n| Beta |";
+        let blocks = parse_markdown_blocks(source, false);
+
+        let MarkdownBlock::Table {
+            alignments,
+            headers,
+            rows,
+            ..
+        } = &blocks[0]
+        else {
+            panic!("expected table");
+        };
+
+        assert_eq!(
+            alignments,
+            &vec![
+                TableAlignment::Left,
+                TableAlignment::Center,
+                TableAlignment::Right,
+            ]
+        );
+        assert_eq!(headers.len(), 3);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1].len(), 3);
+        assert_eq!(rows[0][1].text.as_ref(), "CI");
+        assert!(rows[0][1].runs.iter().any(|run| {
+            matches!(&run.kind, InlineSpanKind::Link(url) if url.as_ref() == "https://ci.example.com")
+        }));
+    }
+
+    #[test]
+    fn streaming_closes_dangling_links_images_emphasis_and_backticks() {
+        let partial_link = parse_markdown_blocks("See [API docs](https://docs.rs/gpui", true);
+
+        let MarkdownBlock::Paragraph(spans) = &partial_link[0] else {
+            panic!("expected paragraph");
+        };
+
+        assert_eq!(spans.text.as_ref(), "See API docs");
+        assert!(
+            !spans
+                .runs
+                .iter()
+                .any(|run| matches!(run.kind, InlineSpanKind::Link(_)))
+        );
+
+        let partial_code_link =
+            parse_markdown_blocks("Open [`markdown.rs`](file:///c:/Projects", true);
+
+        let MarkdownBlock::Paragraph(code_spans) = &partial_code_link[0] else {
+            panic!("expected paragraph");
+        };
+
+        assert_eq!(code_spans.text.as_ref(), "Open markdown.rs");
+        assert!(
+            code_spans
+                .runs
+                .iter()
+                .any(|run| matches!(run.kind, InlineSpanKind::Code))
+        );
+
+        let partial_img = parse_markdown_blocks("Before ![arch](./docs/ar", true);
+
+        assert!(
+            !partial_img
+                .iter()
+                .any(|b| matches!(b, MarkdownBlock::Image { .. }))
+        );
+
+        let nested_delim = parse_markdown_blocks("Try **bold and *italic", true);
+
+        let MarkdownBlock::Paragraph(nested_spans) = &nested_delim[0] else {
+            panic!("expected paragraph");
+        };
+
+        assert_eq!(nested_spans.text.as_ref(), "Try bold and italic");
+        assert!(
+            nested_spans
+                .runs
+                .iter()
+                .any(|run| matches!(run.kind, InlineSpanKind::BoldItalic))
+        );
+
+        let multi_tick = parse_markdown_blocks("Use ``code with `tick", true);
+
+        let MarkdownBlock::Paragraph(tick_spans) = &multi_tick[0] else {
+            panic!("expected paragraph");
+        };
+
+        assert!(
+            tick_spans
+                .runs
+                .iter()
+                .any(|run| matches!(run.kind, InlineSpanKind::Code))
+        );
+
+        let escaped = parse_markdown_blocks("Keep \\*literal and 2 * 3 = 6", true);
+
+        let MarkdownBlock::Paragraph(escaped_spans) = &escaped[0] else {
+            panic!("expected paragraph");
+        };
+
+        assert!(
+            !escaped_spans
+                .runs
+                .iter()
+                .any(|run| matches!(run.kind, InlineSpanKind::Italic))
+        );
+    }
+
+    #[test]
+    fn linked_images_preserve_href_and_surrounding_link_text() {
+        let source = "[![Diagram](./docs/arch.png)](https://example.com/spec)\n\n[See ![Pic](https://example.com/p.png) details](https://example.com/post)";
+        let blocks = parse_markdown_blocks(source, false);
+
+        assert!(blocks.iter().any(|b| matches!(
+            b,
+            MarkdownBlock::Image { alt, src, href }
+                if alt.as_ref() == "Diagram"
+                    && src.as_ref() == "./docs/arch.png"
+                    && href.as_deref() == Some("https://example.com/spec")
+        )));
+
+        assert!(blocks.iter().any(|b| matches!(
+            b,
+            MarkdownBlock::Image { src, href, .. }
+                if src.as_ref() == "https://example.com/p.png"
+                    && href.as_deref() == Some("https://example.com/post")
+        )));
+
+        assert!(blocks.iter().any(|b| match b {
+            MarkdownBlock::Paragraph(spans) if spans.text.contains("details") => {
+                spans.runs.iter().any(|run| {
+                    matches!(&run.kind, InlineSpanKind::Link(url) if url.as_ref() == "https://example.com/post")
+                })
+            }
+            _ => false,
+        }));
+    }
+
+    #[test]
+    fn gfm_autolinks_bare_urls_and_skips_code_and_existing_links() {
+        let source = "Visit https://example.com/a, (https://en.wikipedia.org/wiki/Rust_(lang))! Also www.rust-lang.org/learn，以及 http://localhost:8080/api；跳过 `https://skip.me`。";
+        let blocks = parse_markdown_blocks(source, false);
+
+        let MarkdownBlock::Paragraph(spans) = &blocks[0] else {
+            panic!("expected paragraph");
+        };
+
+        let links: Vec<(&str, &str)> = spans
+            .runs
+            .iter()
+            .filter_map(|run| match &run.kind {
+                InlineSpanKind::Link(href) => Some((&spans.text[run.range.clone()], href.as_ref())),
+                _ => None,
+            })
+            .collect();
+
+        assert_eq!(
+            links,
+            vec![
+                ("https://example.com/a", "https://example.com/a"),
+                (
+                    "https://en.wikipedia.org/wiki/Rust_(lang)",
+                    "https://en.wikipedia.org/wiki/Rust_(lang)"
+                ),
+                ("www.rust-lang.org/learn", "https://www.rust-lang.org/learn"),
+                ("http://localhost:8080/api", "http://localhost:8080/api"),
+            ]
+        );
+    }
+
+    #[test]
+    fn footnotes_assign_consistent_ordinals_and_collect_definitions() {
+        let source =
+            "Claim one[^alpha] and two[^beta].\n\n[^beta]: Second note.\n[^alpha]: First note.";
+
+        let blocks = parse_markdown_blocks(source, false);
+
+        let MarkdownBlock::Paragraph(spans) = &blocks[0] else {
+            panic!("expected paragraph");
+        };
+
+        assert_eq!(spans.text.as_ref(), "Claim one[1] and two[2].");
+        assert_eq!(
+            spans
+                .runs
+                .iter()
+                .filter(|run| matches!(run.kind, InlineSpanKind::FootnoteRef))
+                .count(),
+            2
+        );
+
+        let MarkdownBlock::Footnotes(items) = blocks.last().expect("footnotes block") else {
+            panic!("expected footnotes block");
+        };
+
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].label.as_ref(), "1");
+        assert_eq!(items[1].label.as_ref(), "2");
+
+        assert!(matches!(
+            &items[0].blocks[0],
+            MarkdownBlock::Paragraph(s) if s.text.as_ref() == "First note."
+        ));
+        assert!(matches!(
+            &items[1].blocks[0],
+            MarkdownBlock::Paragraph(s) if s.text.as_ref() == "Second note."
+        ));
+    }
+}

@@ -1,0 +1,1587 @@
+//! Virtualized conversation transcript pane backed by a single GPUI `ListState`.
+
+mod callbacks;
+mod disclosures;
+mod patch_sync;
+mod row_renderer;
+mod selection_controller;
+
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use gpui::{
+    AnyWindowHandle, App, Bounds, ClickEvent, Context, EventEmitter, FocusHandle, Focusable,
+    FollowMode, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, ListAlignment,
+    ListOffset, ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement, Pixels, Point, Render, ScrollDelta, ScrollEvent, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Task, Window, canvas, div, list, px,
+};
+use nmd_i18n::{UiLocale, tr};
+use nmd_protocol::chat::{
+    ChatPhase, ChatTurnMetrics, OutlineEntry, RewindCapabilities, TranscriptItem, UserMessageItem,
+    ViewCursor, ViewSlots, format_assistant_reply_preview,
+};
+use nmd_protocol::id::{BackgroundTaskId, ChatId, SubagentId, TranscriptItemId};
+use nmd_protocol::state::{
+    CHAT_WIDTH_COMFORTABLE_PX, CHAT_WIDTH_WIDE_PX, ChatWidthPreference, FrameRateLimit,
+};
+use nmd_ui::{
+    ActiveTheme, AnimatedDisclosureSet, EdgeFadeMask, Icon, IconName, Scrollbar, Spinner,
+    SurfaceRim, Theme, blend_hsla,
+};
+use rustc_hash::{FxHashMap, FxHashSet};
+use smallvec::SmallVec;
+
+use crate::grouper::{ForkBannerInfo, PreparedRow, TranscriptGrouper};
+use crate::highlight::dispatch_highlight_requests;
+use crate::image_cache::{
+    ImageByteLoader, ImageLightboxRequest, dispatch_image_requests,
+    resolve_local_image_gallery_item,
+};
+use crate::mermaid::{MermaidLightboxRequest, dispatch_mermaid_requests};
+use crate::minimap::{
+    ActiveTurnQuery, MINIMAP_MIN_TURNS, MinimapSyncState, MinimapTurn, resolve_active_turn_index,
+};
+use crate::selection::{DetectedTarget, SelectionRegistry, TranscriptSelection};
+use crate::selection_menu::{
+    LinkMenuCallbacks, LinkMenuState, render_link_menu, render_selection_context_menu,
+    render_selection_menu,
+};
+use crate::stream_fade::{STREAM_FADE_SETTLE_GRACE_MS, StreamFadeItemState};
+
+use callbacks::ChatRowCallbacks;
+use row_renderer::render_fork_banner;
+
+pub const HISTORY_PREFETCH_THRESHOLD_PX: f32 = 800.0;
+const LIST_OVERDRAW_PX: f32 = 400.0;
+const LIST_PADDING_TOP_PX: f32 = 12.0;
+const LIST_PADDING_BOTTOM_PX: f32 = 20.0;
+const LIST_VERTICAL_PADDING_PX: f32 = LIST_PADDING_TOP_PX + LIST_PADDING_BOTTOM_PX;
+const SCROLL_TO_BOTTOM_THRESHOLD_PX: f32 = LIST_PADDING_BOTTOM_PX + 4.0;
+const DRAG_SELECTION_THRESHOLD_PX: f32 = 3.0;
+const AUTO_SCROLL_EDGE_PX: f32 = 28.0;
+const AUTO_SCROLL_STEP_PX: f32 = 16.0;
+
+#[derive(Clone, Debug)]
+pub enum ChatViewEvent {
+    CopyText(SharedString),
+    QuoteSelection(SharedString),
+    SendToTerminal(SharedString),
+    AddFileReference(SharedString),
+    OpenUrl(SharedString),
+    OpenFile(SharedString),
+    RevealFile(SharedString),
+    OpenImageLightbox(ImageLightboxRequest),
+    OpenMermaidLightbox(MermaidLightboxRequest),
+    OpenParentChat(ChatId),
+    OpenSubagent {
+        chat_id: ChatId,
+        subagent_id: SubagentId,
+    },
+    StopSubagent {
+        chat_id: ChatId,
+        subagent_id: SubagentId,
+    },
+    OpenBackgroundTask {
+        chat_id: ChatId,
+        task_id: BackgroundTaskId,
+    },
+    LoadBackgroundTaskOutput {
+        chat_id: ChatId,
+        task_id: BackgroundTaskId,
+    },
+    StopBackgroundTask {
+        chat_id: ChatId,
+        task_id: BackgroundTaskId,
+    },
+    ProceedArtifact {
+        chat_id: ChatId,
+        artifact_id: SharedString,
+        title: SharedString,
+        path: Option<SharedString>,
+    },
+    OpenArtifact {
+        chat_id: ChatId,
+        title: SharedString,
+        path: Option<SharedString>,
+    },
+    ForkTurn {
+        chat_id: ChatId,
+        turn: u32,
+        preview: Option<SharedString>,
+        is_latest_turn: bool,
+    },
+    RewindTurn {
+        chat_id: ChatId,
+        turn: u32,
+        preview: Option<SharedString>,
+        capabilities: RewindCapabilities,
+    },
+    LoadOlderHistory {
+        chat_id: ChatId,
+        before_index: usize,
+    },
+    SlotsChanged {
+        chat_id: ChatId,
+        phase_changed: bool,
+        title_changed: bool,
+        composer_slots_changed: bool,
+    },
+    MetricsChanged {
+        chat_id: ChatId,
+        metrics: Option<ChatTurnMetrics>,
+    },
+    PlanDockedChanged {
+        chat_id: ChatId,
+        docked: bool,
+    },
+    SubagentsDockedChanged {
+        chat_id: ChatId,
+        docked: bool,
+    },
+    MinimapChanged {
+        chat_id: ChatId,
+        state: MinimapSyncState,
+    },
+    FocusComposer,
+}
+
+/// Identifies which message currently owns the single visible bottom quick-action bar.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum MessageActionTarget {
+    User(SharedString),
+    AgentTurn(u32),
+}
+
+/// Summary returned after applying a batch of `ChatPatch` updates.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PatchApplySummary {
+    pub items_changed: bool,
+    pub phase_changed: bool,
+    pub title_changed: bool,
+    pub composer_slots_changed: bool,
+    pub revision_gap: bool,
+}
+
+/// Consolidated per-frame bounds probe populated by row canvases and read once after list layout.
+#[derive(Default)]
+struct FrameLayoutProbe {
+    plan_card_bounds: Option<Bounds<Pixels>>,
+    active_subagent_bounds: Vec<Bounds<Pixels>>,
+    row_bounds: Vec<(usize, f32, f32)>,
+    viewport_bounds: Bounds<Pixels>,
+}
+
+/// Cached selection text & smart detection snapshot reused across renders while selection and rows
+/// are unchanged.
+struct CachedSelectionSnapshot {
+    selection: TranscriptSelection,
+    rows_generation: u64,
+    selected_text: SharedString,
+    detected: Option<DetectedTarget>,
+    in_shell_block: bool,
+}
+
+/// Virtualized transcript view hosting one conversation's `ListState`, incremental `TranscriptGrouper`,
+/// expansion toggles, scroll-to-bottom button, and top-proximity history pagination.
+pub struct ChatView {
+    chat_id: ChatId,
+    workspace_name: SharedString,
+    workspace_root: Option<SharedString>,
+    image_loader: Option<ImageByteLoader>,
+    focus_handle: FocusHandle,
+    list_state: ListState,
+    grouper: TranscriptGrouper,
+    items: Vec<TranscriptItem>,
+    pending_user_messages: Vec<UserMessageItem>,
+    pending_status_label: Option<SharedString>,
+    optimistic_turn_started_at_ms: Option<u64>,
+    optimistic_previous_phase: Option<ChatPhase>,
+    next_optimistic_seq: u64,
+    cursor: ViewCursor,
+    slots: ViewSlots,
+    attention_subagents: HashSet<SubagentId>,
+    latest_activity_at_ms: Option<u64>,
+    fork_info: Option<ForkBannerInfo>,
+    chat_width: ChatWidthPreference,
+    compact_subagent_mode: bool,
+    expanded_work_groups: AnimatedDisclosureSet,
+    expanded_plan_chips: AnimatedDisclosureSet,
+    semantic_groups: AnimatedDisclosureSet,
+    expanded_tool_steps: AnimatedDisclosureSet,
+    expanded_subagent_groups: AnimatedDisclosureSet,
+    expanded_subagent_cards: AnimatedDisclosureSet,
+    expanded_background_tasks: AnimatedDisclosureSet,
+    bg_task_outputs: HashMap<BackgroundTaskId, SharedString>,
+    loading_bg_task_outputs: HashSet<BackgroundTaskId>,
+    expanded_diff_footers: AnimatedDisclosureSet,
+    expanded_diff_file_lists: HashSet<SharedString>,
+    expanded_diff_files: AnimatedDisclosureSet,
+    expanded_diff_bodies: HashSet<SharedString>,
+    expanded_code_blocks: HashSet<SharedString>,
+    mermaid_code_blocks: HashSet<SharedString>,
+    stream_fade_items: HashMap<TranscriptItemId, StreamFadeItemState>,
+    hovered_message_row: Option<(SharedString, MessageActionTarget)>,
+    cached_row_index_by_key: FxHashMap<SharedString, usize>,
+    cached_turns_with_footer: FxHashSet<u32>,
+    rows_generation: u64,
+    cached_inline_plan_row_index: Option<usize>,
+    cached_active_subagent_row_indices: SmallVec<[usize; 4]>,
+    cached_latest_action_row_index: Option<usize>,
+    cached_active_action_target: Option<MessageActionTarget>,
+    show_scroll_to_bottom: bool,
+    scrolling_to_bottom: bool,
+    show_top_fade: bool,
+    plan_docked: bool,
+    subagents_docked: bool,
+    outline_entries: Vec<OutlineEntry>,
+    minimap_turns: Arc<Vec<MinimapTurn>>,
+    active_turn_index: Option<usize>,
+    pinned_jump_turn: Option<usize>,
+    minimap_left_gutter_px: f32,
+    minimap_viewport_height_px: f32,
+    frame_probe: Rc<RefCell<FrameLayoutProbe>>,
+    row_callbacks: ChatRowCallbacks,
+    selection: Option<TranscriptSelection>,
+    cached_selection_snapshot: RefCell<Option<CachedSelectionSnapshot>>,
+    dragging_selection: bool,
+    drag_origin: Option<Point<Pixels>>,
+    selection_menu_open: bool,
+    selection_context_menu: Option<Point<Pixels>>,
+    selection_context_menu_epoch: u64,
+    link_menu: Option<LinkMenuState>,
+    link_menu_epoch: u64,
+    selection_registry: Rc<RefCell<SelectionRegistry>>,
+    auto_scroll_pointer: Rc<Cell<Option<Point<Pixels>>>>,
+    auto_scroll_task: Option<Task<()>>,
+    loading_older_history: bool,
+    elapsed_ticker: Option<Task<()>>,
+    render_window: Option<AnyWindowHandle>,
+    window_visible: bool,
+    frame_rate_limit: FrameRateLimit,
+    display_refresh_interval: Option<Duration>,
+    deferred_rows_dirty: bool,
+    deferred_minimap_dirty: bool,
+    last_stream_reconcile_at: Option<Instant>,
+    deferred_flush_task: Option<Task<()>>,
+    pending_vsync_flush: bool,
+    vsync_flush_generation: u64,
+    reconcile_count: Cell<usize>,
+    render_count: Cell<usize>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl EventEmitter<ChatViewEvent> for ChatView {}
+
+impl Focusable for ChatView {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl ChatView {
+    pub fn new(
+        chat_id: ChatId,
+        workspace_name: impl Into<SharedString>,
+        chat_width: ChatWidthPreference,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let list_state = ListState::new(0, ListAlignment::Bottom, px(LIST_OVERDRAW_PX))
+            .estimate_unmeasured_heights();
+
+        list_state.set_follow_mode(FollowMode::Tail);
+
+        let weak_self = cx.weak_entity();
+        let list_for_handler = list_state.clone();
+
+        list_state.set_scroll_handler(move |event, _window, cx| {
+            let Some(entity) = weak_self.upgrade() else {
+                return;
+            };
+
+            let visible_range = event.visible_range.clone();
+            let visible_start = visible_range.start;
+            let list_handle = list_for_handler.clone();
+
+            // `ListState` holds a mutable `RefCell` borrow while invoking `scroll_handler`, so
+            // querying pixel offsets or tail state must be deferred until the handler returns.
+            cx.defer(move |cx| {
+                let is_following_tail = list_handle.is_following_tail();
+                let scroll_top_px = -f32::from(list_handle.scroll_px_offset_for_scrollbar().y);
+                let scrollbar_dragging = list_handle.is_scrollbar_dragging();
+
+                let near_top = scroll_top_px <= HISTORY_PREFETCH_THRESHOLD_PX || visible_start <= 3;
+
+                let raw_show_button = compute_show_scroll_to_bottom(&list_handle);
+
+                entity.update(cx, |this, cx| {
+                    if scrollbar_dragging || is_following_tail {
+                        this.pinned_jump_turn = None;
+                    }
+
+                    let mut should_notify = this.reconcile_scroll_chrome(
+                        raw_show_button,
+                        scrollbar_dragging,
+                        scroll_top_px,
+                    );
+
+                    // Only trigger a ChatView re-render for dock tracking when the plan card or
+                    // an active subagent row is actually inside the visible range; when strictly
+                    // outside `visible_range`, update the docked flag directly without re-rendering
+                    // on every scroll tick across the rest of the transcript.
+                    if let Some(plan_idx) = this.cached_inline_plan_row_index {
+                        if visible_range.contains(&plan_idx) {
+                            should_notify = true;
+                        } else if !this.plan_docked {
+                            this.set_plan_docked(true, cx);
+                        }
+                    }
+
+                    if !this.compact_subagent_mode && this.has_active_subagents() {
+                        let any_in_range = this
+                            .cached_active_subagent_row_indices
+                            .iter()
+                            .any(|idx| visible_range.contains(idx));
+
+                        if any_in_range {
+                            should_notify = true;
+                        } else if !this.subagents_docked {
+                            this.set_subagents_docked(true, cx);
+                        }
+                    }
+
+                    if near_top && this.has_more_history() && !this.loading_older_history {
+                        this.loading_older_history = true;
+                        should_notify = true;
+
+                        cx.emit(ChatViewEvent::LoadOlderHistory {
+                            chat_id: this.chat_id.clone(),
+                            before_index: this.cursor.start_index,
+                        });
+                    }
+
+                    if should_notify {
+                        cx.notify();
+                    }
+                });
+            });
+        });
+
+        let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
+        let locale_sub = cx.observe_global::<UiLocale>(|_this, cx| cx.notify());
+        let focus_handle = cx.focus_handle();
+        let row_callbacks = ChatRowCallbacks::new(cx.weak_entity());
+
+        Self {
+            chat_id,
+            workspace_name: workspace_name.into(),
+            workspace_root: None,
+            image_loader: None,
+            focus_handle,
+            list_state,
+            grouper: TranscriptGrouper::new(),
+            items: Vec::new(),
+            pending_user_messages: Vec::new(),
+            pending_status_label: None,
+            optimistic_turn_started_at_ms: None,
+            optimistic_previous_phase: None,
+            next_optimistic_seq: 0,
+            cursor: ViewCursor::default(),
+            slots: ViewSlots::default(),
+            attention_subagents: HashSet::new(),
+            latest_activity_at_ms: None,
+            fork_info: None,
+            chat_width,
+            compact_subagent_mode: false,
+            expanded_work_groups: AnimatedDisclosureSet::new(),
+            expanded_plan_chips: AnimatedDisclosureSet::new(),
+            semantic_groups: AnimatedDisclosureSet::new(),
+            expanded_tool_steps: AnimatedDisclosureSet::new(),
+            expanded_subagent_groups: AnimatedDisclosureSet::new(),
+            expanded_subagent_cards: AnimatedDisclosureSet::new(),
+            expanded_background_tasks: AnimatedDisclosureSet::new(),
+            bg_task_outputs: HashMap::new(),
+            loading_bg_task_outputs: HashSet::new(),
+            expanded_diff_footers: AnimatedDisclosureSet::new(),
+            expanded_diff_file_lists: HashSet::new(),
+            expanded_diff_files: AnimatedDisclosureSet::new(),
+            expanded_diff_bodies: HashSet::new(),
+            expanded_code_blocks: HashSet::new(),
+            mermaid_code_blocks: HashSet::new(),
+            stream_fade_items: HashMap::new(),
+            hovered_message_row: None,
+            cached_row_index_by_key: FxHashMap::default(),
+            cached_turns_with_footer: FxHashSet::default(),
+            rows_generation: 0,
+            cached_inline_plan_row_index: None,
+            cached_active_subagent_row_indices: SmallVec::new(),
+            cached_latest_action_row_index: None,
+            cached_active_action_target: None,
+            show_scroll_to_bottom: false,
+            scrolling_to_bottom: false,
+            show_top_fade: false,
+            plan_docked: false,
+            subagents_docked: false,
+            outline_entries: Vec::new(),
+            minimap_turns: Arc::new(Vec::new()),
+            active_turn_index: None,
+            pinned_jump_turn: None,
+            minimap_left_gutter_px: 80.0,
+            minimap_viewport_height_px: 640.0,
+            frame_probe: Rc::new(RefCell::new(FrameLayoutProbe {
+                row_bounds: Vec::with_capacity(32),
+                ..FrameLayoutProbe::default()
+            })),
+            row_callbacks,
+            selection: None,
+            cached_selection_snapshot: RefCell::new(None),
+            dragging_selection: false,
+            drag_origin: None,
+            selection_menu_open: false,
+            selection_context_menu: None,
+            selection_context_menu_epoch: 0,
+            link_menu: None,
+            link_menu_epoch: 0,
+            selection_registry: Rc::new(RefCell::new(SelectionRegistry::default())),
+            auto_scroll_pointer: Rc::new(Cell::new(None)),
+            auto_scroll_task: None,
+            loading_older_history: false,
+            elapsed_ticker: None,
+            render_window: None,
+            window_visible: true,
+            frame_rate_limit: FrameRateLimit::Vsync,
+            display_refresh_interval: None,
+            deferred_rows_dirty: false,
+            deferred_minimap_dirty: false,
+            last_stream_reconcile_at: None,
+            deferred_flush_task: None,
+            pending_vsync_flush: false,
+            vsync_flush_generation: 0,
+            reconcile_count: Cell::new(0),
+            render_count: Cell::new(0),
+            _subscriptions: vec![theme_sub, locale_sub],
+        }
+    }
+
+    pub fn chat_id(&self) -> &ChatId {
+        &self.chat_id
+    }
+
+    /// Configures compact embedded mode used inside `SubagentSheet` (hides turn fork/rewind
+    /// actions and suppresses minimap notifications).
+    pub fn set_compact_subagent_mode(&mut self, compact: bool, cx: &mut Context<Self>) {
+        if self.compact_subagent_mode != compact {
+            self.compact_subagent_mode = compact;
+
+            cx.notify();
+        }
+    }
+
+    pub fn set_render_window(&mut self, window: Option<AnyWindowHandle>) {
+        self.render_window = window;
+    }
+
+    pub fn is_window_visible(&self) -> bool {
+        self.window_visible
+    }
+
+    pub fn set_window_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if self.window_visible == visible {
+            return;
+        }
+
+        self.window_visible = visible;
+
+        if !visible {
+            self.clear_deferred_stream_flush(false);
+            self.elapsed_ticker = None;
+
+            self.stream_fade_items.clear();
+
+            return;
+        }
+
+        self.sync_elapsed_ticker(cx);
+
+        if self.deferred_rows_dirty || self.deferred_minimap_dirty {
+            self.flush_deferred_stream_updates(cx);
+        }
+    }
+
+    pub fn set_frame_rate_limit(&mut self, limit: FrameRateLimit, cx: &mut Context<Self>) {
+        if self.frame_rate_limit == limit {
+            return;
+        }
+
+        self.frame_rate_limit = limit;
+
+        if self.window_visible && (self.deferred_rows_dirty || self.deferred_minimap_dirty) {
+            self.deferred_flush_task = None;
+
+            self.flush_deferred_stream_updates(cx);
+        }
+    }
+
+    pub fn set_display_refresh_interval(&mut self, interval: Option<Duration>) {
+        self.display_refresh_interval = interval;
+    }
+
+    pub fn reconcile_count(&self) -> usize {
+        self.reconcile_count.get()
+    }
+
+    pub fn has_deferred_updates(&self) -> bool {
+        self.deferred_rows_dirty || self.deferred_minimap_dirty
+    }
+
+    pub fn is_elapsed_ticker_active(&self) -> bool {
+        self.elapsed_ticker.is_some()
+    }
+
+    pub fn set_image_loader(&mut self, loader: ImageByteLoader) {
+        self.image_loader = Some(loader);
+    }
+
+    pub fn cursor(&self) -> ViewCursor {
+        self.cursor
+    }
+
+    pub fn slots(&self) -> &ViewSlots {
+        &self.slots
+    }
+
+    pub fn items(&self) -> &[TranscriptItem] {
+        &self.items
+    }
+
+    pub fn registered_min_fade_alpha(&self, row_key_prefix: &str) -> Option<f32> {
+        self.selection_registry
+            .borrow()
+            .segments()
+            .iter()
+            .filter(|seg| seg.id.row_key.as_ref().starts_with(row_key_prefix))
+            .filter_map(|seg| seg.min_fade_alpha)
+            .reduce(f32::min)
+    }
+
+    fn rebuild_attention_subagents(&mut self) {
+        self.attention_subagents.clear();
+        self.attention_subagents.extend(
+            self.slots
+                .pending_permissions
+                .iter()
+                .filter_map(|p| p.subagent_id.clone())
+                .chain(
+                    self.slots
+                        .pending_questions
+                        .as_deref()
+                        .unwrap_or(&[])
+                        .iter()
+                        .filter_map(|q| q.subagent_id.clone()),
+                )
+                .chain(
+                    self.slots
+                        .pending_url_elicitations
+                        .as_deref()
+                        .unwrap_or(&[])
+                        .iter()
+                        .filter_map(|u| u.subagent_id.clone()),
+                ),
+        );
+    }
+
+    fn prune_expired_stream_fades(&mut self, now: Instant) {
+        self.stream_fade_items.retain(|_, state| {
+            !matches!(state, StreamFadeItemState::SettlingUntil(deadline) if now >= *deadline)
+        });
+    }
+
+    fn mark_item_streaming(
+        &mut self,
+        item_id: &TranscriptItemId,
+        duration_ms: u64,
+        upgrade_animate_initial: bool,
+    ) {
+        if duration_ms == 0 {
+            return;
+        }
+
+        match self.stream_fade_items.get_mut(item_id) {
+            Some(StreamFadeItemState::Streaming { animate_initial }) => {
+                if upgrade_animate_initial {
+                    *animate_initial = true;
+                }
+            }
+            Some(slot) => {
+                *slot = StreamFadeItemState::Streaming {
+                    animate_initial: true,
+                };
+            }
+            None => {
+                self.stream_fade_items.insert(
+                    item_id.clone(),
+                    StreamFadeItemState::Streaming {
+                        animate_initial: true,
+                    },
+                );
+            }
+        }
+    }
+
+    fn mark_item_settling(&mut self, item_id: &TranscriptItemId, now: Instant, duration_ms: u64) {
+        if duration_ms == 0 {
+            self.stream_fade_items.remove(item_id);
+
+            return;
+        }
+
+        if matches!(
+            self.stream_fade_items.get(item_id),
+            Some(StreamFadeItemState::Streaming { .. })
+        ) {
+            let deadline = now + Duration::from_millis(duration_ms + STREAM_FADE_SETTLE_GRACE_MS);
+
+            self.stream_fade_items.insert(
+                item_id.clone(),
+                StreamFadeItemState::SettlingUntil(deadline),
+            );
+        }
+    }
+
+    fn settle_all_streaming_fades(&mut self, now: Instant, duration_ms: u64) {
+        if duration_ms == 0 {
+            self.stream_fade_items.clear();
+
+            return;
+        }
+
+        let deadline = now + Duration::from_millis(duration_ms + STREAM_FADE_SETTLE_GRACE_MS);
+
+        for state in self.stream_fade_items.values_mut() {
+            if matches!(state, StreamFadeItemState::Streaming { .. }) {
+                *state = StreamFadeItemState::SettlingUntil(deadline);
+            }
+        }
+    }
+
+    pub fn row_count(&self) -> usize {
+        self.grouper.len()
+    }
+
+    pub fn rows(&self) -> &[Arc<PreparedRow>] {
+        self.grouper.rows()
+    }
+
+    /// Returns a compact plain-text preview of the latest assistant reply for Task Feed cards.
+    pub fn latest_assistant_preview(&self) -> Option<String> {
+        for item in self.items.iter().rev() {
+            if let TranscriptItem::AssistantMessage(msg) = item
+                && let Some(preview) = format_assistant_reply_preview(&msg.text, 200)
+            {
+                return Some(preview);
+            }
+        }
+
+        None
+    }
+
+    /// Counts distinct edited file paths across tool diffs in the loaded transcript window.
+    pub fn changed_file_count(&self) -> usize {
+        let mut paths = HashSet::new();
+
+        for item in &self.items {
+            if let TranscriptItem::ToolCall(tool) = item
+                && let Some(diffs) = &tool.diffs
+            {
+                for diff in diffs {
+                    paths.insert(diff.path.as_str());
+                }
+            }
+        }
+
+        paths.len()
+    }
+
+    pub fn has_more_history(&self) -> bool {
+        self.cursor.start_index > 0
+    }
+
+    pub fn latest_activity_at_ms(&self) -> Option<u64> {
+        self.latest_activity_at_ms
+    }
+
+    pub fn is_loading_older_history(&self) -> bool {
+        self.loading_older_history
+    }
+
+    pub fn show_scroll_to_bottom(&self) -> bool {
+        self.show_scroll_to_bottom
+    }
+
+    pub fn inline_plan_row_index(&self) -> Option<usize> {
+        self.cached_inline_plan_row_index
+    }
+
+    pub fn is_plan_docked(&self) -> bool {
+        self.plan_docked
+    }
+
+    pub fn is_subagents_docked(&self) -> bool {
+        self.subagents_docked
+    }
+
+    pub fn scroll_to_top(&mut self, cx: &mut Context<Self>) {
+        self.pinned_jump_turn = None;
+        self.scrolling_to_bottom = false;
+
+        self.list_state.scroll_to(ListOffset {
+            item_ix: 0,
+            offset_in_item: px(0.0),
+        });
+
+        cx.notify();
+    }
+
+    pub fn minimap_sync_state(&self) -> MinimapSyncState {
+        MinimapSyncState {
+            turns: Arc::clone(&self.minimap_turns),
+            active_turn_index: self.active_turn_index,
+            left_gutter_px: self.minimap_left_gutter_px,
+            viewport_height_px: self.minimap_viewport_height_px,
+        }
+    }
+
+    pub fn set_outline_entries(&mut self, entries: Vec<OutlineEntry>, cx: &mut Context<Self>) {
+        if self.outline_entries == entries {
+            return;
+        }
+
+        self.outline_entries = entries;
+
+        self.rebuild_minimap_turns(cx);
+    }
+
+    pub fn jump_to_turn_row(
+        &mut self,
+        turn_index: usize,
+        row_index: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let clamped_turn = turn_index.min(self.minimap_turns.len().saturating_sub(1));
+
+        self.pinned_jump_turn = Some(clamped_turn);
+        self.scrolling_to_bottom = false;
+
+        if self.active_turn_index != Some(clamped_turn) {
+            self.active_turn_index = Some(clamped_turn);
+
+            self.emit_minimap_state(cx);
+        }
+
+        self.list_state.scroll_to_smooth(ListOffset {
+            item_ix: row_index,
+            offset_in_item: px(0.0),
+        });
+
+        cx.notify();
+    }
+
+    pub fn jump_to_item_id(&mut self, item_id: &TranscriptItemId, cx: &mut Context<Self>) -> bool {
+        let Some((turn_index, row_index)) =
+            self.minimap_turns
+                .iter()
+                .enumerate()
+                .find_map(|(idx, turn)| {
+                    (&turn.item_id == item_id).then_some(turn.row_index.map(|row| (idx, row)))?
+                })
+        else {
+            return false;
+        };
+
+        self.jump_to_turn_row(turn_index, row_index, cx);
+
+        true
+    }
+
+    pub fn scroll_by_wheel(&mut self, delta: ScrollDelta, cx: &mut Context<Self>) {
+        self.pinned_jump_turn = None;
+        self.scrolling_to_bottom = false;
+
+        let pixel_delta = delta.pixel_delta(px(20.0));
+
+        self.list_state.scroll_by(-pixel_delta.y);
+
+        cx.notify();
+    }
+
+    pub fn reset_render_count(&self) {
+        self.render_count.set(0);
+    }
+
+    pub fn set_workspace_root(&mut self, root: Option<SharedString>) {
+        self.workspace_root = root;
+    }
+
+    pub fn set_fork_info(&mut self, fork_info: Option<ForkBannerInfo>, cx: &mut Context<Self>) {
+        if self.fork_info == fork_info {
+            return;
+        }
+
+        self.fork_info = fork_info;
+
+        let update = self.reconcile_rows();
+
+        self.apply_list_update(update, false);
+        self.rebuild_minimap_turns(cx);
+
+        cx.notify();
+    }
+}
+
+impl Render for ChatView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.render_count.set(self.render_count.get() + 1);
+
+        if !self.stream_fade_items.is_empty() {
+            self.prune_expired_stream_fades(cx.background_executor().now());
+        }
+
+        if self.pending_vsync_flush
+            && self.window_visible
+            && (self.deferred_rows_dirty || self.deferred_minimap_dirty)
+        {
+            self.flush_deferred_stream_updates_impl(true, cx);
+        }
+
+        let has_plan_card = self.inline_plan_row_index().is_some();
+        let track_subagents = !self.compact_subagent_mode && self.has_active_subagents();
+
+        if !has_plan_card && self.plan_docked {
+            let weak_self = cx.weak_entity();
+
+            cx.defer(move |cx| {
+                let _ = weak_self.update(cx, |this, cx| {
+                    this.set_plan_docked(false, cx);
+                });
+            });
+        }
+
+        if !track_subagents && self.subagents_docked {
+            let weak_self = cx.weak_entity();
+
+            cx.defer(move |cx| {
+                let _ = weak_self.update(cx, |this, cx| {
+                    this.set_subagents_docked(false, cx);
+                });
+            });
+        }
+
+        let theme = cx.theme();
+        let entity = cx.entity();
+
+        if self.grouper.is_empty() && !self.loading_older_history {
+            let mut empty = div()
+                .id("chat-view-empty")
+                .relative()
+                .flex()
+                .flex_col()
+                .size_full()
+                .px(px(24.0))
+                .on_click(cx.listener(|_this, _event: &ClickEvent, _window, cx| {
+                    cx.emit(ChatViewEvent::FocusComposer);
+                }));
+
+            if let Some(fork_info) = &self.fork_info {
+                let mut banner_col = div().w_full().mx_auto().pt(px(12.0));
+
+                if let Some(max_w) = chat_max_width_px(self.chat_width) {
+                    banner_col = banner_col.max_w(px(max_w));
+                }
+
+                empty = empty.child(banner_col.child(render_fork_banner(fork_info, entity, cx)));
+            }
+
+            return empty
+                .child(
+                    div().flex_1().flex().items_center().justify_center().child(
+                        div()
+                            .text_size(px(13.5))
+                            .text_color(theme.fg_muted)
+                            .child(tr!(
+                                cx,
+                                "chat.empty_prompt_hint",
+                                workspace = self.workspace_name.as_ref()
+                            )),
+                    ),
+                )
+                .into_any_element();
+        }
+
+        let list_entity = entity.clone();
+        let frame_now_ms = now_ms();
+
+        let transcript_list = list(self.list_state.clone(), move |ix, _window, cx| {
+            let mut pending_highlights = Vec::new();
+            let mut pending_images = Vec::new();
+            let mut pending_mermaid = Vec::new();
+
+            let element = list_entity.read(cx).render_row(
+                ix,
+                frame_now_ms,
+                list_entity.clone(),
+                &mut pending_highlights,
+                &mut pending_images,
+                &mut pending_mermaid,
+                cx,
+            );
+
+            if !pending_highlights.is_empty() {
+                dispatch_highlight_requests(pending_highlights, list_entity.downgrade(), cx);
+            }
+
+            if !pending_images.is_empty() {
+                let loader = list_entity.read(cx).image_loader.clone();
+
+                dispatch_image_requests(pending_images, loader, list_entity.downgrade(), cx);
+            }
+
+            if !pending_mermaid.is_empty() {
+                dispatch_mermaid_requests(pending_mermaid, list_entity.downgrade(), cx);
+            }
+
+            element
+        })
+        .size_full()
+        .pt(px(LIST_PADDING_TOP_PX))
+        .pb(px(LIST_PADDING_BOTTOM_PX));
+
+        let mut container = div()
+            .id("chat-view-container")
+            .track_focus(&self.focus_handle)
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    this.handle_mouse_down(event, window, cx);
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    this.handle_right_mouse_down(event, window, cx);
+                }),
+            )
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                this.handle_mouse_move(event, window, cx);
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseUpEvent, window, cx| {
+                    this.handle_mouse_up(event, window, cx);
+                }),
+            )
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
+                this.handle_key_down(event, cx);
+            }))
+            .on_scroll(cx.listener(|this, _event: &ScrollEvent, _window, cx| {
+                this.scrolling_to_bottom = false;
+
+                this.clear_pinned_jump();
+                this.dismiss_floating_menus(cx);
+            }))
+            .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
+                if !*hovered {
+                    this.clear_hovered_message_row(cx);
+                }
+            }));
+
+        if let Some(family) = theme.chat_font_family.clone() {
+            container = container.font_family(family);
+        }
+
+        let track_minimap = self.minimap_turns.len() >= MINIMAP_MIN_TURNS;
+
+        {
+            let reset_probe = Rc::clone(&self.frame_probe);
+            let reset_selection = Rc::clone(&self.selection_registry);
+
+            container = container.child(
+                canvas(
+                    move |_bounds, _window, _cx| {
+                        reset_selection.borrow_mut().clear();
+
+                        let mut probe = reset_probe.borrow_mut();
+
+                        if has_plan_card {
+                            probe.plan_card_bounds = None;
+                        }
+
+                        if track_subagents {
+                            probe.active_subagent_bounds.clear();
+                        }
+
+                        if track_minimap {
+                            probe.row_bounds.clear();
+                        }
+                    },
+                    |_bounds, _state, _window, _cx| {},
+                )
+                .absolute()
+                .size_0(),
+            );
+        }
+
+        container = container.child(transcript_list);
+
+        {
+            let read_probe = Rc::clone(&self.frame_probe);
+            let list_handle = self.list_state.clone();
+            let weak_probe = cx.weak_entity();
+
+            container = container.child(
+                canvas(
+                    move |viewport_bounds, _window, cx| {
+                        read_probe.borrow_mut().viewport_bounds = viewport_bounds;
+
+                        if viewport_bounds.size.height <= px(0.0) {
+                            return;
+                        }
+
+                        let Some(entity) = weak_probe.upgrade() else {
+                            return;
+                        };
+
+                        // Reconcile jump-to-bottom after list layout so paths that bypass
+                        // `scroll_handler` (scrollbar drags, smooth-scroll arrival, resize, or
+                        // collapsing disclosures) never strand the button while at the bottom.
+                        {
+                            let raw_show_button = compute_show_scroll_to_bottom(&list_handle);
+                            let scrollbar_dragging = list_handle.is_scrollbar_dragging();
+
+                            let scroll_top_px =
+                                -f32::from(list_handle.scroll_px_offset_for_scrollbar().y);
+
+                            let next_top_fade = scroll_top_px > 2.0;
+
+                            let (prev_show_button, scrolling_to_bottom, prev_top_fade) = {
+                                let view = entity.read(cx);
+
+                                (
+                                    view.show_scroll_to_bottom,
+                                    view.scrolling_to_bottom,
+                                    view.show_top_fade,
+                                )
+                            };
+
+                            let clear_scrolling_flag =
+                                scrolling_to_bottom && (!raw_show_button || scrollbar_dragging);
+
+                            let next_scrolling = scrolling_to_bottom && !clear_scrolling_flag;
+                            let next_show_button = raw_show_button && !next_scrolling;
+
+                            if prev_show_button != next_show_button
+                                || clear_scrolling_flag
+                                || prev_top_fade != next_top_fade
+                            {
+                                let entity_scroll = entity.clone();
+
+                                cx.defer(move |cx| {
+                                    entity_scroll.update(cx, |this, cx| {
+                                        if this.reconcile_scroll_chrome(
+                                            raw_show_button,
+                                            scrollbar_dragging,
+                                            scroll_top_px,
+                                        ) {
+                                            cx.notify();
+                                        }
+                                    });
+                                });
+                            }
+                        }
+
+                        let probe = read_probe.borrow();
+
+                        if has_plan_card {
+                            let visible = probe.plan_card_bounds.is_some_and(|card_bounds| {
+                                card_bounds.bottom() > viewport_bounds.top()
+                                    && card_bounds.top() < viewport_bounds.bottom()
+                            });
+
+                            let next_docked = !visible;
+
+                            if entity.read(cx).is_plan_docked() != next_docked {
+                                let entity_plan = entity.clone();
+
+                                cx.defer(move |cx| {
+                                    entity_plan.update(cx, |this, cx| {
+                                        this.set_plan_docked(next_docked, cx);
+                                    });
+                                });
+                            }
+                        }
+
+                        if track_subagents {
+                            let any_visible =
+                                probe.active_subagent_bounds.iter().any(|card_bounds| {
+                                    card_bounds.bottom() > viewport_bounds.top()
+                                        && card_bounds.top() < viewport_bounds.bottom()
+                                });
+
+                            let next_docked = !any_visible;
+
+                            if entity.read(cx).is_subagents_docked() != next_docked {
+                                let entity_sub = entity.clone();
+
+                                cx.defer(move |cx| {
+                                    entity_sub.update(cx, |this, cx| {
+                                        this.set_subagents_docked(next_docked, cx);
+                                    });
+                                });
+                            }
+                        }
+
+                        if track_minimap {
+                            let (
+                                turns,
+                                chat_width,
+                                has_more_history,
+                                pinned_jump_turn,
+                                prev_active,
+                                prev_gutter,
+                                prev_height,
+                            ) = {
+                                let view = entity.read(cx);
+
+                                (
+                                    Arc::clone(&view.minimap_turns),
+                                    view.chat_width,
+                                    view.has_more_history(),
+                                    view.pinned_jump_turn,
+                                    view.active_turn_index,
+                                    view.minimap_left_gutter_px,
+                                    view.minimap_viewport_height_px,
+                                )
+                            };
+
+                            let viewport_w = f32::from(viewport_bounds.size.width);
+                            let viewport_h = f32::from(viewport_bounds.size.height);
+
+                            let content_w = match chat_max_width_px(chat_width) {
+                                Some(max_w) => (viewport_w - 48.0).clamp(0.0, max_w),
+                                None => (viewport_w - 48.0).max(0.0),
+                            };
+
+                            let left_gutter_px = ((viewport_w - content_w) * 0.5).max(0.0);
+
+                            let scroll_top_px =
+                                -f32::from(list_handle.scroll_px_offset_for_scrollbar().y);
+
+                            let max_scroll_px = f32::from(list_handle.max_offset_for_scrollbar().y);
+                            let is_following_tail = list_handle.is_following_tail();
+
+                            let next_active = resolve_active_turn_index(&ActiveTurnQuery {
+                                turns: &turns,
+                                prepainted_rows: &probe.row_bounds,
+                                viewport_top: f32::from(viewport_bounds.top()),
+                                viewport_bottom: f32::from(viewport_bounds.bottom()),
+                                scroll_top_px,
+                                max_scroll_px,
+                                is_following_tail,
+                                has_more_history,
+                                pinned_jump_turn,
+                            });
+
+                            if prev_active != next_active
+                                || (prev_gutter - left_gutter_px).abs() >= 1.0
+                                || (prev_height - viewport_h).abs() >= 1.0
+                            {
+                                cx.defer(move |cx| {
+                                    entity.update(cx, |this, cx| {
+                                        this.apply_minimap_probe(
+                                            next_active,
+                                            left_gutter_px,
+                                            viewport_h,
+                                            cx,
+                                        );
+                                    });
+                                });
+                            }
+                        }
+                    },
+                    |_bounds, _state, _window, _cx| {},
+                )
+                .absolute()
+                .inset_0(),
+            );
+        }
+
+        if self.show_top_fade && !self.grouper.is_empty() {
+            container = container.child(EdgeFadeMask::top(theme.bg_canvas, px(28.0)));
+        }
+
+        if !self.grouper.is_empty() {
+            container = container.child(EdgeFadeMask::bottom(theme.bg_canvas, px(36.0)));
+        }
+
+        container = container.child(
+            Scrollbar::for_list(self.list_state.clone())
+                .list_vertical_padding(px(LIST_VERTICAL_PADDING_PX))
+                .auto_hide(Scrollbar::DEFAULT_AUTO_HIDE_DELAY),
+        );
+
+        if self.loading_older_history {
+            container = container.child(
+                div()
+                    .absolute()
+                    .top(px(10.0))
+                    .left_0()
+                    .right_0()
+                    .flex()
+                    .justify_center()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .px(px(10.0))
+                            .py(px(4.0))
+                            .rounded_full()
+                            .border_1()
+                            .border_color(theme.border_subtle)
+                            .bg(theme.bg_panel)
+                            .shadow(theme.shadow_pill.clone())
+                            .text_size(px(11.5))
+                            .text_color(theme.fg_muted)
+                            .child(Spinner::new().size(px(12.0)).color(theme.fg_muted))
+                            .child(tr!(cx, "chat.loading_history")),
+                    ),
+            );
+        }
+
+        if self.show_scroll_to_bottom {
+            let mut btn_surface = theme.bg_popover;
+
+            btn_surface.a = 1.0;
+
+            let mut hover_bg = blend_hsla(
+                btn_surface,
+                theme.fg_primary,
+                if theme.is_dark() { 0.08 } else { 0.04 },
+            );
+
+            hover_bg.a = 1.0;
+
+            container = container.child(
+                div()
+                    .absolute()
+                    .bottom(px(12.0))
+                    .left_0()
+                    .right_0()
+                    .flex()
+                    .justify_center()
+                    .child(
+                        div()
+                            .id("chat-scroll-to-bottom")
+                            .debug_selector(|| "chat-scroll-to-bottom".to_string())
+                            .relative()
+                            .occlude()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .gap(px(6.0))
+                            .h(px(30.0))
+                            .px(px(12.0))
+                            .rounded_full()
+                            .border_1()
+                            .border_color(theme.border_strong)
+                            .bg(btn_surface)
+                            .shadow(theme.shadow_glass.clone())
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.fg_primary)
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(hover_bg))
+                            .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
+                                cx.stop_propagation();
+                            })
+                            .on_click(cx.listener(|this, _event: &ClickEvent, _window, cx| {
+                                this.scroll_to_bottom(cx);
+
+                                cx.emit(ChatViewEvent::FocusComposer);
+                            }))
+                            .child(SurfaceRim::specular_top(
+                                px(15.0),
+                                theme.surface_specular_top,
+                            ))
+                            .child(
+                                Icon::new(IconName::ArrowDown)
+                                    .size(px(13.0))
+                                    .color(theme.fg_secondary),
+                            )
+                            .child(tr!(cx, "chat.scroll_to_bottom")),
+                    ),
+            );
+        }
+
+        if let Some(menu_pos) = self.selection_context_menu
+            && let Some(selection) = &self.selection
+            && !selection.is_collapsed()
+        {
+            let (selected_text, detected, in_shell_block) =
+                self.resolve_selection_snapshot(selection);
+
+            if !selected_text.trim().is_empty() {
+                let (detected, callbacks) =
+                    self.build_selection_menu_payload(selected_text, detected, in_shell_block, cx);
+
+                let expected_epoch = self.selection_context_menu_epoch;
+                let entity_dismiss = cx.entity().clone();
+
+                let on_dismiss = Rc::new(move |_window: &mut Window, cx: &mut App| {
+                    entity_dismiss.update(cx, |this, cx| {
+                        this.dismiss_selection_context_menu_if_epoch(expected_epoch, cx);
+                    });
+                });
+
+                container = container.child(render_selection_context_menu(
+                    menu_pos,
+                    expected_epoch,
+                    detected.as_ref(),
+                    callbacks,
+                    on_dismiss,
+                    cx,
+                ));
+            }
+        } else if self.selection_menu_open
+            && let Some(selection) = &self.selection
+            && !selection.is_collapsed()
+        {
+            let (selected_text, detected, in_shell_block) =
+                self.resolve_selection_snapshot(selection);
+
+            if !selected_text.trim().is_empty()
+                && let Some(anchor_bounds) = self
+                    .selection_registry
+                    .borrow()
+                    .selection_anchor_bounds(selection)
+            {
+                let (detected, callbacks) =
+                    self.build_selection_menu_payload(selected_text, detected, in_shell_block, cx);
+
+                let viewport_bounds = self.frame_probe.borrow().viewport_bounds;
+
+                container = container.child(render_selection_menu(
+                    anchor_bounds,
+                    viewport_bounds,
+                    detected.as_ref(),
+                    callbacks,
+                    cx,
+                ));
+            }
+        }
+
+        if let Some(link_state) = &self.link_menu {
+            let entity_open = cx.entity().clone();
+            let entity_copy = cx.entity().clone();
+            let entity_dismiss = cx.entity().clone();
+
+            let open_target = link_state.target.clone();
+
+            let primary_copy_text = match &link_state.target {
+                DetectedTarget::LocalFile { file_path, .. } => {
+                    self.resolve_full_path(file_path.as_ref())
+                }
+                DetectedTarget::ExternalUrl { url, .. } => url.clone(),
+            };
+
+            let on_preview_image = match &link_state.target {
+                DetectedTarget::LocalFile { raw, file_path, .. } => {
+                    let gallery_item = resolve_local_image_gallery_item(
+                        raw.as_ref(),
+                        self.workspace_root.as_deref(),
+                        None,
+                    )
+                    .or_else(|| {
+                        resolve_local_image_gallery_item(
+                            file_path.as_ref(),
+                            self.workspace_root.as_deref(),
+                            None,
+                        )
+                    });
+
+                    gallery_item.map(|item| {
+                        let entity_preview = cx.entity().clone();
+
+                        Rc::new(move |_window: &mut Window, cx: &mut App| {
+                            let request = ImageLightboxRequest {
+                                images: vec![item.clone()],
+                                initial_index: 0,
+                            };
+
+                            entity_preview.update(cx, |this, cx| {
+                                this.dismiss_floating_menus(cx);
+
+                                cx.emit(ChatViewEvent::OpenImageLightbox(request));
+                            });
+                        }) as Rc<dyn Fn(&mut Window, &mut App)>
+                    })
+                }
+                DetectedTarget::ExternalUrl { .. } => None,
+            };
+
+            let on_reveal = match &link_state.target {
+                DetectedTarget::LocalFile { file_path, .. } => {
+                    let entity_rev = cx.entity().clone();
+                    let path = file_path.clone();
+
+                    Some(Rc::new(move |_window: &mut Window, cx: &mut App| {
+                        let path = path.clone();
+
+                        entity_rev.update(cx, |this, cx| {
+                            this.dismiss_floating_menus(cx);
+
+                            cx.emit(ChatViewEvent::RevealFile(path));
+                        });
+                    }) as Rc<dyn Fn(&mut Window, &mut App)>)
+                }
+                DetectedTarget::ExternalUrl { .. } => None,
+            };
+
+            let on_add_reference = match &link_state.target {
+                DetectedTarget::LocalFile { file_path, .. } => {
+                    let entity_ref = cx.entity().clone();
+                    let path = file_path.clone();
+
+                    Some(Rc::new(move |_window: &mut Window, cx: &mut App| {
+                        let path = path.clone();
+
+                        entity_ref.update(cx, |this, cx| {
+                            this.dismiss_floating_menus(cx);
+
+                            cx.emit(ChatViewEvent::AddFileReference(path));
+                        });
+                    }) as Rc<dyn Fn(&mut Window, &mut App)>)
+                }
+                DetectedTarget::ExternalUrl { .. } => None,
+            };
+
+            let on_copy_relative = link_state.relative_path.as_ref().map(|rel| {
+                let entity_rel = cx.entity().clone();
+                let rel = rel.clone();
+
+                Rc::new(move |_window: &mut Window, cx: &mut App| {
+                    let rel = rel.clone();
+
+                    entity_rel.update(cx, |this, cx| {
+                        this.dismiss_floating_menus(cx);
+
+                        cx.emit(ChatViewEvent::CopyText(rel));
+                    });
+                }) as Rc<dyn Fn(&mut Window, &mut App)>
+            });
+
+            let expected_epoch = self.link_menu_epoch;
+
+            let callbacks = LinkMenuCallbacks {
+                on_open_default: Rc::new(move |_window, cx| {
+                    let target = open_target.clone();
+
+                    entity_open.update(cx, |this, cx| {
+                        this.dismiss_floating_menus(cx);
+                        this.open_detected_target(&target, cx);
+                    });
+                }),
+                on_preview_image,
+                on_reveal,
+                on_add_reference,
+                on_copy_primary: Rc::new(move |_window, cx| {
+                    let text = primary_copy_text.clone();
+
+                    entity_copy.update(cx, |this, cx| {
+                        this.dismiss_floating_menus(cx);
+
+                        cx.emit(ChatViewEvent::CopyText(text));
+                    });
+                }),
+                on_copy_relative,
+                on_dismiss: Rc::new(move |_window, cx| {
+                    entity_dismiss.update(cx, |this, cx| {
+                        this.dismiss_link_menu_if_epoch(expected_epoch, cx);
+                    });
+                }),
+            };
+
+            let viewport_bounds = self.frame_probe.borrow().viewport_bounds;
+
+            container =
+                container.child(render_link_menu(link_state, viewport_bounds, callbacks, cx));
+        }
+
+        container.into_any_element()
+    }
+}
+
+fn latest_message_action_index(rows: &[Arc<PreparedRow>]) -> Option<usize> {
+    for (idx, row) in rows.iter().enumerate().rev() {
+        match row.as_ref() {
+            PreparedRow::TurnFooter(_) => return Some(idx),
+            PreparedRow::UserMessage(_)
+            | PreparedRow::AssistantMarkdown(_)
+            | PreparedRow::WorkGroup(_) => return None,
+            PreparedRow::ForkBanner(_)
+            | PreparedRow::ForkBoundary(_)
+            | PreparedRow::PlanCard(_)
+            | PreparedRow::PlanChip(_)
+            | PreparedRow::TurnInterrupted(_)
+            | PreparedRow::Notice(_)
+            | PreparedRow::QuestionAnswer(_)
+            | PreparedRow::SubagentGroup(_)
+            | PreparedRow::BackgroundTaskGroup(_)
+            | PreparedRow::Artifact(_)
+            | PreparedRow::PendingStatus(_) => continue,
+        }
+    }
+
+    None
+}
+
+fn compute_show_scroll_to_bottom(list_handle: &ListState) -> bool {
+    if list_handle.item_count() == 0 || list_handle.is_following_tail() {
+        return false;
+    }
+
+    if list_handle.is_scrolled_to_end().unwrap_or(true) {
+        return false;
+    }
+
+    let max_scroll_px = f32::from(list_handle.max_offset_for_scrollbar().y);
+
+    // Avoid showing a jump-to-bottom button when all message rows already fit in the viewport.
+    if max_scroll_px <= 0.5 {
+        return false;
+    }
+
+    let scroll_top_px = -f32::from(list_handle.scroll_px_offset_for_scrollbar().y);
+    let scroll_max_with_padding = max_scroll_px + LIST_VERTICAL_PADDING_PX;
+
+    scroll_max_with_padding - scroll_top_px > SCROLL_TO_BOTTOM_THRESHOLD_PX
+}
+
+fn chat_max_width_px(chat_width: ChatWidthPreference) -> Option<f32> {
+    match chat_width {
+        ChatWidthPreference::Comfortable => Some(CHAT_WIDTH_COMFORTABLE_PX as f32),
+        ChatWidthPreference::Wide => Some(CHAT_WIDTH_WIDE_PX as f32),
+        ChatWidthPreference::Full => None,
+    }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_millis() as u64)
+}
