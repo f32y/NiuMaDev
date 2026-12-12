@@ -161,11 +161,7 @@ fn render_standard_card(card: PlanArtifactCard, cx: &App) -> AnyElement {
 
     let can_open = card.on_open.is_some();
 
-    let surface = if theme.is_dark() {
-        theme.bg_popover
-    } else {
-        theme.bg_panel
-    };
+    let surface = theme.elevated_surface();
 
     let hover_bg = theme.bg_control;
 

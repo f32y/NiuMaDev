@@ -5088,11 +5088,7 @@ impl Render for ComposerView {
         let has_content = has_text || !self.attachments.is_empty() || !self.references.is_empty();
         let running = self.is_running();
 
-        let surface = if theme.is_dark() {
-            theme.bg_popover
-        } else {
-            theme.bg_panel
-        };
+        let surface = theme.elevated_surface();
 
         let is_editing_queued = self.editing_queued_id.is_some();
         let cache_expired_banner = self.is_cache_expired_banner_visible();

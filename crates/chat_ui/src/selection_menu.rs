@@ -61,11 +61,7 @@ pub fn render_selection_menu(
 ) -> AnyElement {
     let theme = cx.theme();
 
-    let panel_bg = if theme.is_dark() {
-        theme.bg_popover
-    } else {
-        theme.bg_panel
-    };
+    let panel_bg = theme.elevated_surface();
 
     let center_x = f32::from(anchor_bounds.left()) + f32::from(anchor_bounds.size.width) * 0.5;
 
@@ -268,11 +264,7 @@ pub fn render_link_menu(
 ) -> AnyElement {
     let theme = cx.theme();
 
-    let panel_bg = if theme.is_dark() {
-        theme.bg_popover
-    } else {
-        theme.bg_panel
-    };
+    let panel_bg = theme.elevated_surface();
 
     let hover_bg = theme.bg_control;
     let hover_fg = theme.fg_primary;
@@ -282,11 +274,7 @@ pub fn render_link_menu(
         DetectedTarget::ExternalUrl { url, is_mailto } => (url.clone(), false, *is_mailto),
     };
 
-    let shortcut_hint = if cfg!(target_os = "macos") {
-        "⌘+Click"
-    } else {
-        "Ctrl+Click"
-    };
+    let shortcut_hint = primary_shortcut_label("Click");
 
     let copy_header = Rc::clone(&callbacks.on_copy_primary);
 

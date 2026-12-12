@@ -151,11 +151,7 @@ impl RenderOnce for FeedTaskCard {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
 
-        let surface = if theme.is_dark() {
-            theme.bg_popover
-        } else {
-            theme.bg_panel
-        };
+        let surface = theme.elevated_surface();
 
         let border_color = match self.data.status {
             FeedCardStatus::NeedsYou => theme.warn.opacity(0.45),

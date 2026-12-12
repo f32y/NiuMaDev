@@ -18,7 +18,7 @@ use gpui::{
 };
 use nmd_i18n::tr;
 use nmd_ui::{
-    ActiveTheme, Icon, IconButton, IconName, OverlayMotion, Spinner, UiSize,
+    ActiveTheme, Icon, IconButton, IconName, OverlayMotion, Spinner, Theme, UiSize,
     overlay_backdrop_transition, overlay_surface_transition, tooltip_text,
 };
 
@@ -168,10 +168,7 @@ impl ImageLightboxView {
         request: MermaidLightboxRequest,
         cx: &mut Context<Self>,
     ) {
-        self.load_task = None;
-        self.load_epoch = self.load_epoch.wrapping_add(1);
-        self.zoom_reraster_task = None;
-        self.mermaid_zoom_epoch = self.mermaid_zoom_epoch.wrapping_add(1);
+        self.cancel_pending_tasks();
 
         self.release_loaded_gpu_texture(cx);
         self.images.clear();
@@ -205,10 +202,7 @@ impl ImageLightboxView {
         self.dragging = false;
 
         if !open {
-            self.load_task = None;
-            self.load_epoch = self.load_epoch.wrapping_add(1);
-            self.zoom_reraster_task = None;
-            self.mermaid_zoom_epoch = self.mermaid_zoom_epoch.wrapping_add(1);
+            self.cancel_pending_tasks();
         }
 
         cx.notify();
@@ -216,10 +210,7 @@ impl ImageLightboxView {
 
     /// Drops any lightbox-owned GPU texture once the modal has finished unmounting.
     pub fn release_resources(&mut self, cx: &mut Context<Self>) {
-        self.load_task = None;
-        self.load_epoch = self.load_epoch.wrapping_add(1);
-        self.zoom_reraster_task = None;
-        self.mermaid_zoom_epoch = self.mermaid_zoom_epoch.wrapping_add(1);
+        self.cancel_pending_tasks();
 
         self.release_loaded_gpu_texture(cx);
         self.images.clear();
@@ -227,6 +218,13 @@ impl ImageLightboxView {
         self.current_index = 0;
 
         self.reset_viewport();
+    }
+
+    fn cancel_pending_tasks(&mut self) {
+        self.load_task = None;
+        self.load_epoch = self.load_epoch.wrapping_add(1);
+        self.zoom_reraster_task = None;
+        self.mermaid_zoom_epoch = self.mermaid_zoom_epoch.wrapping_add(1);
     }
 
     pub fn current_index(&self) -> usize {
@@ -626,27 +624,11 @@ impl ImageLightboxView {
         if let LightboxLoadState::Mermaid(state) = &self.loaded {
             let current_image = Arc::clone(&state.current_image);
             let background_rgba = state.background_rgba;
-            let bg = cx.background_executor().clone();
 
-            cx.spawn(async move |this, cx| {
-                let result = bg
-                    .spawn(async move {
-                        encode_render_image_png_for_clipboard(&current_image, background_rgba)
-                    })
-                    .await;
-
-                let _ = this.update(cx, |_view, cx| match result {
-                    Ok(gpui_img) => {
-                        cx.write_to_clipboard(ClipboardItem::new_image(&gpui_img));
-
-                        cx.emit(ImageLightboxEvent::CopySuccess);
-                    }
-                    Err(err) => {
-                        cx.emit(ImageLightboxEvent::CopyFailed(SharedString::from(err)));
-                    }
-                });
-            })
-            .detach();
+            self.spawn_clipboard_image_copy(
+                move || encode_render_image_png_for_clipboard(&current_image, background_rgba),
+                cx,
+            );
 
             return;
         }
@@ -656,12 +638,22 @@ impl ImageLightboxView {
         };
 
         let loader = self.loader.clone();
+
+        self.spawn_clipboard_image_copy(
+            move || load_gpui_image_for_clipboard(&item.source, loader.as_ref()),
+            cx,
+        );
+    }
+
+    fn spawn_clipboard_image_copy(
+        &self,
+        load_image: impl FnOnce() -> Result<gpui::Image, String> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
         let bg = cx.background_executor().clone();
 
         cx.spawn(async move |this, cx| {
-            let result = bg
-                .spawn(async move { load_gpui_image_for_clipboard(&item.source, loader.as_ref()) })
-                .await;
+            let result = bg.spawn(async move { load_image() }).await;
 
             let _ = this.update(cx, |_view, cx| match result {
                 Ok(gpui_img) => {
@@ -778,19 +770,14 @@ impl Render for ImageLightboxView {
             .items_center()
             .gap(px(4.0))
             .flex_shrink_0()
-            .child(
-                div()
-                    .id("lightbox-zoom-out-wrap")
-                    .tooltip(tooltip_text(tr!(cx, "lightbox.zoom_out")))
-                    .child(
-                        IconButton::new("lightbox-zoom-out", IconName::Minus)
-                            .size(UiSize::Sm)
-                            .ghost()
-                            .on_click(cx.listener(|this, _event, _window, cx| {
-                                this.zoom_out(cx);
-                            })),
-                    ),
-            )
+            .child(render_toolbar_icon_btn(
+                "lightbox-zoom-out-wrap",
+                None,
+                "lightbox-zoom-out",
+                IconName::Minus,
+                Some(tr!(cx, "lightbox.zoom_out")),
+                cx.listener(|this, _event, _window, cx| this.zoom_out(cx)),
+            ))
             .child(
                 div()
                     .id("lightbox-zoom-reset")
@@ -812,19 +799,14 @@ impl Render for ImageLightboxView {
                     }))
                     .child(zoom_pct),
             )
-            .child(
-                div()
-                    .id("lightbox-zoom-in-wrap")
-                    .tooltip(tooltip_text(tr!(cx, "lightbox.zoom_in")))
-                    .child(
-                        IconButton::new("lightbox-zoom-in", IconName::Plus)
-                            .size(UiSize::Sm)
-                            .ghost()
-                            .on_click(cx.listener(|this, _event, _window, cx| {
-                                this.zoom_in(cx);
-                            })),
-                    ),
-            )
+            .child(render_toolbar_icon_btn(
+                "lightbox-zoom-in-wrap",
+                None,
+                "lightbox-zoom-in",
+                IconName::Plus,
+                Some(tr!(cx, "lightbox.zoom_in")),
+                cx.listener(|this, _event, _window, cx| this.zoom_in(cx)),
+            ))
             .child(
                 div()
                     .w(px(1.0))
@@ -834,78 +816,53 @@ impl Render for ImageLightboxView {
             );
 
         if is_mermaid {
-            controls = controls.child(
-                div()
-                    .id("lightbox-copy-source-wrap")
-                    .debug_selector(|| "lightbox-copy-source".to_string())
-                    .tooltip(tooltip_text(tr!(cx, "lightbox.copy_source")))
-                    .child(
-                        IconButton::new("lightbox-copy-source-btn", IconName::FileCode)
-                            .size(UiSize::Sm)
-                            .ghost()
-                            .on_click(cx.listener(|this, _event, _window, cx| {
-                                this.copy_mermaid_source(cx);
-                            })),
-                    ),
-            );
+            controls = controls.child(render_toolbar_icon_btn(
+                "lightbox-copy-source-wrap",
+                Some("lightbox-copy-source"),
+                "lightbox-copy-source-btn",
+                IconName::FileCode,
+                Some(tr!(cx, "lightbox.copy_source")),
+                cx.listener(|this, _event, _window, cx| this.copy_mermaid_source(cx)),
+            ));
         }
 
-        controls = controls.child(
-            div()
-                .id("lightbox-copy-wrap")
-                .tooltip(tooltip_text(tr!(cx, "lightbox.copy_image")))
-                .child(
-                    IconButton::new("lightbox-copy-image", IconName::Copy)
-                        .size(UiSize::Sm)
-                        .ghost()
-                        .on_click(cx.listener(|this, _event, _window, cx| {
-                            this.copy_current_image(cx);
-                        })),
-                ),
-        );
+        controls = controls.child(render_toolbar_icon_btn(
+            "lightbox-copy-wrap",
+            None,
+            "lightbox-copy-image",
+            IconName::Copy,
+            Some(tr!(cx, "lightbox.copy_image")),
+            cx.listener(|this, _event, _window, cx| this.copy_current_image(cx)),
+        ));
 
         if reveal_available {
             controls = controls
-                .child(
-                    div()
-                        .id("lightbox-open-wrap")
-                        .debug_selector(|| "lightbox-open-file".to_string())
-                        .tooltip(tooltip_text(tr!(cx, "lightbox.open_file")))
-                        .child(
-                            IconButton::new("lightbox-open-file", IconName::ExternalLink)
-                                .size(UiSize::Sm)
-                                .ghost()
-                                .on_click(cx.listener(|this, _event, _window, cx| {
-                                    this.open_current_file(cx);
-                                })),
-                        ),
-                )
-                .child(
-                    div()
-                        .id("lightbox-reveal-wrap")
-                        .debug_selector(|| "lightbox-reveal-file".to_string())
-                        .tooltip(tooltip_text(tr!(cx, "lightbox.reveal_file")))
-                        .child(
-                            IconButton::new("lightbox-reveal-file", IconName::FolderOpen)
-                                .size(UiSize::Sm)
-                                .ghost()
-                                .on_click(cx.listener(|this, _event, _window, cx| {
-                                    this.reveal_current_file(cx);
-                                })),
-                        ),
-                );
+                .child(render_toolbar_icon_btn(
+                    "lightbox-open-wrap",
+                    Some("lightbox-open-file"),
+                    "lightbox-open-file",
+                    IconName::ExternalLink,
+                    Some(tr!(cx, "lightbox.open_file")),
+                    cx.listener(|this, _event, _window, cx| this.open_current_file(cx)),
+                ))
+                .child(render_toolbar_icon_btn(
+                    "lightbox-reveal-wrap",
+                    Some("lightbox-reveal-file"),
+                    "lightbox-reveal-file",
+                    IconName::FolderOpen,
+                    Some(tr!(cx, "lightbox.reveal_file")),
+                    cx.listener(|this, _event, _window, cx| this.reveal_current_file(cx)),
+                ));
         }
 
-        controls = controls.child(
-            div().id("lightbox-close-wrap").child(
-                IconButton::new("lightbox-close-btn", IconName::X)
-                    .size(UiSize::Sm)
-                    .ghost()
-                    .on_click(cx.listener(|_this, _event, _window, cx| {
-                        cx.emit(ImageLightboxEvent::Close);
-                    })),
-            ),
-        );
+        controls = controls.child(render_toolbar_icon_btn(
+            "lightbox-close-wrap",
+            None,
+            "lightbox-close-btn",
+            IconName::X,
+            None,
+            cx.listener(|_this, _event, _window, cx| cx.emit(ImageLightboxEvent::Close)),
+        ));
 
         let header = div()
             .flex()
@@ -1059,72 +1016,34 @@ impl Render for ImageLightboxView {
             .child(stage_content);
 
         if total_images > 1 {
+            let arrow_top = (stage_h - 36.0).max(16.0) * 0.5;
+
             if self.current_index > 0 {
-                stage = stage.child(
-                    div()
-                        .id("lightbox-prev-btn")
-                        .debug_selector(|| "lightbox-prev-btn".to_string())
-                        .absolute()
-                        .left(px(14.0))
-                        .top(px((stage_h - 36.0).max(16.0) * 0.5))
-                        .size(px(36.0))
-                        .rounded_full()
-                        .border_1()
-                        .border_color(theme.border_subtle)
-                        .bg(theme.bg_popover.opacity(0.92))
-                        .shadow(theme.shadow_button.clone())
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(hover_bg))
-                        .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
-                            cx.stop_propagation();
-                        })
-                        .on_click(cx.listener(|this, _event: &ClickEvent, _window, cx| {
-                            cx.stop_propagation();
-                            this.select_prev(cx);
-                        }))
-                        .child(
-                            Icon::new(IconName::ChevronLeft)
-                                .size(px(18.0))
-                                .color(theme.fg_primary),
-                        ),
-                );
+                stage = stage.child(render_nav_arrow_btn(
+                    "lightbox-prev-btn",
+                    true,
+                    arrow_top,
+                    IconName::ChevronLeft,
+                    theme,
+                    cx.listener(|this, _event: &ClickEvent, _window, cx| {
+                        cx.stop_propagation();
+                        this.select_prev(cx);
+                    }),
+                ));
             }
 
             if self.current_index + 1 < total_images {
-                stage = stage.child(
-                    div()
-                        .id("lightbox-next-btn")
-                        .debug_selector(|| "lightbox-next-btn".to_string())
-                        .absolute()
-                        .right(px(14.0))
-                        .top(px((stage_h - 36.0).max(16.0) * 0.5))
-                        .size(px(36.0))
-                        .rounded_full()
-                        .border_1()
-                        .border_color(theme.border_subtle)
-                        .bg(theme.bg_popover.opacity(0.92))
-                        .shadow(theme.shadow_button.clone())
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(hover_bg))
-                        .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
-                            cx.stop_propagation();
-                        })
-                        .on_click(cx.listener(|this, _event: &ClickEvent, _window, cx| {
-                            cx.stop_propagation();
-                            this.select_next(cx);
-                        }))
-                        .child(
-                            Icon::new(IconName::ChevronRight)
-                                .size(px(18.0))
-                                .color(theme.fg_primary),
-                        ),
-                );
+                stage = stage.child(render_nav_arrow_btn(
+                    "lightbox-next-btn",
+                    false,
+                    arrow_top,
+                    IconName::ChevronRight,
+                    theme,
+                    cx.listener(|this, _event: &ClickEvent, _window, cx| {
+                        cx.stop_propagation();
+                        this.select_next(cx);
+                    }),
+                ));
             }
         }
 
@@ -1217,6 +1136,73 @@ impl Render for ImageLightboxView {
             backdrop,
         )
     }
+}
+
+fn render_toolbar_icon_btn(
+    wrap_id: &'static str,
+    debug_selector: Option<&'static str>,
+    btn_id: &'static str,
+    icon: IconName,
+    tooltip: Option<SharedString>,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let mut wrap = div().id(wrap_id);
+
+    if let Some(sel) = debug_selector {
+        wrap = wrap.debug_selector(move || sel.to_string());
+    }
+
+    if let Some(tip) = tooltip {
+        wrap = wrap.tooltip(tooltip_text(tip));
+    }
+
+    wrap.child(
+        IconButton::new(btn_id, icon)
+            .size(UiSize::Sm)
+            .ghost()
+            .on_click(on_click),
+    )
+    .into_any_element()
+}
+
+fn render_nav_arrow_btn(
+    id: &'static str,
+    is_left: bool,
+    top_px: f32,
+    icon: IconName,
+    theme: &Theme,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let hover_bg = theme.bg_control_hover;
+    let mut btn = div()
+        .id(id)
+        .debug_selector(move || id.to_string())
+        .absolute()
+        .top(px(top_px))
+        .size(px(36.0))
+        .rounded_full()
+        .border_1()
+        .border_color(theme.border_subtle)
+        .bg(theme.bg_popover.opacity(0.92))
+        .shadow(theme.shadow_button.clone())
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover_bg))
+        .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
+            cx.stop_propagation();
+        })
+        .on_click(on_click)
+        .child(Icon::new(icon).size(px(18.0)).color(theme.fg_primary));
+
+    btn = if is_left {
+        btn.left(px(14.0))
+    } else {
+        btn.right(px(14.0))
+    };
+
+    btn.into_any_element()
 }
 
 pub fn compute_cursor_centered_offset(

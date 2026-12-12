@@ -8,7 +8,7 @@ use gpui::{
     Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font, FontWeight,
     GlobalElementId, Hsla, InspectorElementId, InteractiveElement, IntoElement, LayoutId,
     MouseButton, PaintQuad, ParentElement, Pixels, Point, Render, ShapedLine, SharedString, Style,
-    Styled, TextAlign, TextRun, UTF16Selection, Window, div, fill, point, px, relative, size,
+    Styled, TextAlign, TextRun, Window, div, fill, point, px, relative, size,
 };
 
 use crate::assets::IconName;
@@ -439,80 +439,7 @@ impl EditableTextView for TextInputView {
 }
 
 impl EntityInputHandler for TextInputView {
-    fn text_for_range(
-        &mut self,
-        range_utf16: Range<usize>,
-        actual_range: &mut Option<Range<usize>>,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> Option<String> {
-        self.ime_text_for_range(range_utf16, actual_range)
-    }
-
-    fn selected_text_range(
-        &mut self,
-        _ignore_disabled_input: bool,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> Option<UTF16Selection> {
-        self.ime_selected_text_range()
-    }
-
-    fn set_selected_text_range(
-        &mut self,
-        range_utf16: Range<usize>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.ime_set_selected_text_range(range_utf16, window, cx);
-    }
-
-    fn text_length_utf16(
-        &mut self,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> Option<usize> {
-        self.ime_text_length_utf16()
-    }
-
-    fn marked_text_range(
-        &self,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> Option<Range<usize>> {
-        self.ime_marked_text_range()
-    }
-
-    fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.ime_unmark_text(window, cx);
-    }
-
-    fn replace_text_in_range(
-        &mut self,
-        range_utf16: Option<Range<usize>>,
-        new_text: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.ime_replace_text_in_range(range_utf16, new_text, window, cx);
-    }
-
-    fn replace_and_mark_text_in_range(
-        &mut self,
-        range_utf16: Option<Range<usize>>,
-        new_text: &str,
-        new_selected_range_utf16: Option<Range<usize>>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.ime_replace_and_mark_text_in_range(
-            range_utf16,
-            new_text,
-            new_selected_range_utf16,
-            window,
-            cx,
-        );
-    }
+    crate::text_buffer::delegate_text_buffer_ime_methods!();
 
     fn bounds_for_range(
         &mut self,

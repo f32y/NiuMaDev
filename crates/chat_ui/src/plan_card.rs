@@ -123,11 +123,7 @@ pub fn render_plan_steps_card(
 ) -> AnyElement {
     let theme = cx.theme();
 
-    let surface = if theme.is_dark() {
-        theme.bg_popover
-    } else {
-        theme.bg_panel
-    };
+    let surface = theme.elevated_surface();
 
     let mut card = div()
         .debug_selector(move || card_selector.clone())

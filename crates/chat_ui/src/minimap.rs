@@ -1027,11 +1027,7 @@ impl MinimapView {
 
         let card_window_x = geom.rail_left_x + bar_peak_w + 12.0;
 
-        let panel_bg = if theme.is_dark() {
-            theme.bg_popover
-        } else {
-            theme.bg_panel
-        };
+        let panel_bg = theme.elevated_surface();
 
         let counter_label = tr!(
             cx,

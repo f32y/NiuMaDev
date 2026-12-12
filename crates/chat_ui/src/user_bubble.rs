@@ -46,11 +46,7 @@ pub fn render_user_bubble(
 ) -> AnyElement {
     let theme = cx.theme();
 
-    let surface = if theme.is_dark() {
-        theme.bg_popover
-    } else {
-        theme.bg_panel
-    };
+    let surface = theme.elevated_surface();
 
     let chat_size = theme.typography.chat_font_size;
     let chat_line_height = px(chat_size * theme.typography.chat_line_height);

@@ -3573,11 +3573,7 @@ pub(crate) fn estimate_prompt_stack_height(
 }
 
 fn card_surface(theme: &Theme) -> Hsla {
-    if theme.is_dark() {
-        theme.bg_popover
-    } else {
-        theme.bg_panel
-    }
+    theme.elevated_surface()
 }
 
 pub(crate) fn is_safe_http_url(url: &str) -> bool {

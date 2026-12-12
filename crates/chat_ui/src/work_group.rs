@@ -264,6 +264,7 @@ pub fn render_work_group(
         for group in &row.semantic_groups {
             tree = tree.child(render_semantic_group(
                 group,
+                typo,
                 ctx,
                 theme,
                 pending_highlights,
@@ -294,13 +295,13 @@ pub fn render_work_group(
 
 fn render_semantic_group(
     group: &SemanticWorkGroup,
+    typo: WorkGroupTypography,
     ctx: &WorkGroupRenderContext<'_>,
     theme: &Theme,
     pending_highlights: &mut Vec<HighlightRequest>,
     pending_images: &mut Vec<ImageDecodeRequest>,
     cx: &App,
 ) -> AnyElement {
-    let typo = WorkGroupTypography::from_theme(theme);
     let is_open = ctx.semantic_groups.is_open(&group.id);
     let is_mounted = ctx.semantic_groups.is_mounted(&group.id);
     let initial_open = ctx.semantic_groups.initial_open(&group.id);
@@ -348,6 +349,7 @@ fn render_semantic_group(
         for step in &group.steps {
             steps_col = steps_col.child(render_work_step(
                 step,
+                typo,
                 ctx,
                 theme,
                 pending_highlights,
@@ -378,13 +380,13 @@ fn render_semantic_group(
 
 fn render_work_step(
     step: &WorkStep,
+    typo: WorkGroupTypography,
     ctx: &WorkGroupRenderContext<'_>,
     theme: &Theme,
     pending_highlights: &mut Vec<HighlightRequest>,
     pending_images: &mut Vec<ImageDecodeRequest>,
     cx: &App,
 ) -> AnyElement {
-    let typo = WorkGroupTypography::from_theme(theme);
     let hover_fg = theme.fg_primary;
 
     match step {
@@ -538,6 +540,7 @@ fn render_work_step(
                         tr!(cx, "chat.command_label"),
                         output.as_ref(),
                         images.is_empty(),
+                        typo,
                         ctx,
                         theme,
                         cx,
@@ -944,6 +947,7 @@ fn render_work_step(
                         tr!(cx, "chat.input_label"),
                         output.as_ref(),
                         false,
+                        typo,
                         ctx,
                         theme,
                         cx,
@@ -1074,12 +1078,11 @@ fn render_tool_io_box(
     input_label: SharedString,
     output: Option<&SharedString>,
     show_no_output_placeholder: bool,
+    typo: WorkGroupTypography,
     ctx: &WorkGroupRenderContext<'_>,
     theme: &Theme,
     cx: &App,
 ) -> AnyElement {
-    let typo = WorkGroupTypography::from_theme(theme);
-
     if input.is_none() && output.is_none() {
         return div()
             .w_full()
