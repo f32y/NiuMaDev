@@ -11,7 +11,7 @@ use gpui::{
     EntityInputHandler, ExternalPaths, Focusable, Image, ImageFormat, Keystroke, Modifiers,
     MouseButton, MouseDownEvent, MouseExitEvent, MouseUpEvent, OperatingSystem, ScrollDelta,
     ScrollEvent, ScrollSource, TestAppContext, TextRenderingMode, TouchPhase, VisualTestContext,
-    WindowAppearance, WindowBounds, WindowVisibility, point, px, size,
+    WindowBounds, WindowVisibility, point, px, size,
 };
 use gpui_tokio::Tokio;
 use image::{ImageBuffer, ImageFormat as RasterImageFormat, Rgba};
@@ -83,6 +83,10 @@ use tokio::time::sleep;
 use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
 
+use super::test_support::{
+    click_debug, click_debug_no_park, init_test_app, mount_main_view, mount_main_view_raw,
+    pump_until, wait_for_runtime, wait_until,
+};
 use crate::app_store::{
     ActiveSurface, AppStore, BackgroundViewLru, MAX_CACHED_BACKGROUND_VIEWS, SIDEBAR_MAX_WIDTH,
     SIDEBAR_MIN_WIDTH, detect_os_system_locale, display_chat_title, format_relative_time,
@@ -111,17 +115,6 @@ use crate::window::{
 #[cfg(target_os = "windows")]
 use crate::window::{TITLEBAR_HEIGHT, WINDOWS_CAPTION_BUTTON_WIDTH};
 
-fn init_test_app(cx: &mut TestAppContext) {
-    cx.background_executor.allow_parking();
-
-    cx.update(|cx| {
-        gpui_tokio::init(cx);
-        nmd_ui::init(cx, WindowAppearance::Light);
-        nmd_i18n::UiLocale::init(cx, ResolvedLocale::En);
-        crate::app_store::sync_ui_labels(cx);
-    });
-}
-
 #[gpui::test]
 async fn main_view_mounts_switches_surfaces_and_persists_theme_and_locale(cx: &mut TestAppContext) {
     let temp_dir = TempDir::new().expect("temp data dir");
@@ -129,11 +122,7 @@ async fn main_view_mounts_switches_surfaces_and_persists_theme_and_locale(cx: &m
 
     init_test_app(cx);
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
-    });
-
-    visual_cx.run_until_parked();
+    let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let tokio_ready = view.read_with(visual_cx, |main_view, cx| main_view.tokio_ready(cx));
 
@@ -181,11 +170,7 @@ async fn workspace_chat_lifecycle_persistence_and_nav_history(cx: &mut TestAppCo
 
     init_test_app(cx);
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
-    });
-
-    visual_cx.run_until_parked();
+    let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let store = view.read_with(visual_cx, |main_view, _| main_view.store().clone());
 
@@ -325,11 +310,7 @@ async fn background_chat_phase_update_isolates_topbar_and_active_workspace_view(
 
     init_test_app(cx);
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
-    });
-
-    visual_cx.run_until_parked();
+    let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let store = view.read_with(visual_cx, |main_view, _| main_view.store().clone());
 
@@ -441,9 +422,7 @@ async fn desktop_notifications_fire_for_background_approval_and_unfocused_turn_c
     let temp_dir = TempDir::new().expect("temp data dir");
     let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open bridge");
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
-    });
+    let (view, visual_cx) = mount_main_view_raw(bridge, cx);
 
     let store = view.read_with(visual_cx, |v, _| v.store().clone());
 
@@ -609,9 +588,7 @@ async fn desktop_notifications_toggle_harness_output_preview_detail(cx: &mut Tes
     let temp_dir = TempDir::new().expect("temp data dir");
     let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open bridge");
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
-    });
+    let (view, visual_cx) = mount_main_view_raw(bridge, cx);
 
     let store = view.read_with(visual_cx, |v, _| v.store().clone());
 
@@ -762,11 +739,7 @@ async fn quick_search_dialog_renders_centered_filters_and_selects_match(cx: &mut
 
     init_test_app(cx);
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
-    });
-
-    visual_cx.run_until_parked();
+    let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let (store, overlays, quick_search) = view.read_with(visual_cx, |main_view, _| {
         (
@@ -863,11 +836,7 @@ async fn sidebar_toggle_animates_width_smoothly_and_respects_reduce_motion(
 
     init_test_app(cx);
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
-    });
-
-    visual_cx.run_until_parked();
+    let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let store = view.read_with(visual_cx, |main_view, _| main_view.store().clone());
 
@@ -977,11 +946,7 @@ async fn settings_dialog_opens_as_modal_and_persists_preferences(cx: &mut TestAp
 
     init_test_app(cx);
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
-    });
-
-    visual_cx.run_until_parked();
+    let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let (store, overlays, settings_dialog) = view.read_with(visual_cx, |main_view, _| {
         (
@@ -1113,11 +1078,7 @@ async fn settings_dialog_exit_transition_respects_reduce_motion(cx: &mut TestApp
 
     init_test_app(cx);
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
-    });
-
-    visual_cx.run_until_parked();
+    let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let (store, overlays) = view.read_with(visual_cx, |main_view, _| {
         (main_view.store().clone(), main_view.overlays().clone())
@@ -1317,11 +1278,7 @@ async fn keyboard_shortcuts_and_localized_menus_drive_main_view_actions(cx: &mut
 
     init_test_app(cx);
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
-    });
-
-    visual_cx.run_until_parked();
+    let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let (store, overlays) = view.read_with(visual_cx, |main_view, _| {
         (main_view.store().clone(), main_view.overlays().clone())
@@ -1427,11 +1384,7 @@ async fn streaming_append_text_isolates_topbar_sidebar_composer_and_status_bar(
 
     init_test_app(cx);
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
-    });
-
-    visual_cx.run_until_parked();
+    let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let store = view.read_with(visual_cx, |main_view, _| main_view.store().clone());
 
@@ -1642,26 +1595,13 @@ async fn live_runtime_streaming_turn_and_lru_view_eviction(cx: &mut TestAppConte
 
     init_test_app(cx);
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
-    });
+    let (view, visual_cx) = mount_main_view_raw(bridge, cx);
 
     // Wait for Tokio AppRuntime boot to settle on real wall time.
-    for _ in 0..40 {
-        visual_cx.run_until_parked();
-
-        if view.read_with(visual_cx, |v, cx| v.store().read(cx).runtime_ready()) {
-            break;
-        }
-
-        let wait = visual_cx.update(|_window, cx| {
-            Tokio::spawn(cx, async {
-                sleep(Duration::from_millis(10)).await;
-            })
-        });
-
-        let _ = wait.await;
-    }
+    pump_until(visual_cx, |visual_cx| {
+        view.read_with(visual_cx, |v, cx| v.store().read(cx).runtime_ready())
+    })
+    .await;
 
     let store = view.read_with(visual_cx, |v, _| v.store().clone());
 
@@ -1805,9 +1745,7 @@ async fn sidebar_workspace_plus_button_creates_chat_without_collapsing_list(
     let dir = TempDir::new().expect("temp dir");
     let bridge = RuntimeBridge::open_in_memory(dir.path()).expect("open in-memory runtime");
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
-    });
+    let (view, visual_cx) = mount_main_view_raw(bridge, cx);
 
     let store = view.read_with(visual_cx, |v, _| v.store().clone());
 
@@ -1833,12 +1771,7 @@ async fn sidebar_workspace_plus_button_creates_chat_without_collapsing_list(
     let plus_selector: &'static str =
         Box::leak(format!("ws-add-chat:{}", ws.id.as_str()).into_boxed_str());
 
-    let plus_bounds = visual_cx
-        .debug_bounds(plus_selector)
-        .expect("workspace plus button should be laid out");
-
-    visual_cx.simulate_click(plus_bounds.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, plus_selector);
 
     let sidebar = view.read_with(visual_cx, |v, _| v.sidebar().clone());
 
@@ -1852,12 +1785,7 @@ async fn sidebar_workspace_plus_button_creates_chat_without_collapsing_list(
         "clicking workspace plus button must not collapse the workspace list"
     );
 
-    let new_chat_item_bounds = visual_cx
-        .debug_bounds("sidebar-new-tab-chat")
-        .expect("new chat tab entry should be rendered inside NewTabMenu");
-
-    visual_cx.simulate_click(new_chat_item_bounds.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "sidebar-new-tab-chat");
 
     store.read_with(visual_cx, |store, _| {
         assert_eq!(
@@ -1874,12 +1802,7 @@ async fn sidebar_workspace_plus_button_creates_chat_without_collapsing_list(
     let toggle_selector: &'static str =
         Box::leak(format!("ws-toggle:{}", ws.id.as_str()).into_boxed_str());
 
-    let toggle_bounds = visual_cx
-        .debug_bounds(toggle_selector)
-        .expect("workspace toggle header should be laid out");
-
-    visual_cx.simulate_click(toggle_bounds.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, toggle_selector);
 
     assert!(
         store.read_with(visual_cx, |store, _| store.is_workspace_collapsed(&ws.id)),
@@ -2108,24 +2031,9 @@ async fn interactive_permission_question_url_cards_and_plan_bar_roundtrip(cx: &m
     )
     .expect("open interactive runtime");
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
-    });
+    let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
 
-    for _ in 0..80 {
-        visual_cx.run_until_parked();
-
-        if bridge.runtime().is_some() {
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(10))
-            .await;
-    }
-
-    assert!(bridge.runtime().is_some());
+    wait_for_runtime(&bridge, visual_cx).await;
 
     let store = view.read_with(visual_cx, |v, _| v.store().clone());
 
@@ -2157,18 +2065,10 @@ async fn interactive_permission_question_url_cards_and_plan_bar_roundtrip(cx: &m
     });
 
     // Wait for PermissionPrompt card + PlanBar to render.
-    for _ in 0..100 {
-        visual_cx.run_until_parked();
-
-        if visual_cx.debug_bounds("permission-prompt-card").is_some() {
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(15))
-            .await;
-    }
+    wait_until(visual_cx, 100, 15, |visual_cx| {
+        visual_cx.debug_bounds("permission-prompt-card").is_some()
+    })
+    .await;
 
     assert!(
         visual_cx.debug_bounds("permission-prompt-card").is_some(),
@@ -2212,25 +2112,13 @@ async fn interactive_permission_question_url_cards_and_plan_bar_roundtrip(cx: &m
     );
 
     // Approve permission via the Allow once button.
-    let allow_bounds = visual_cx
-        .debug_bounds("permission-opt:allow_once")
-        .expect("allow_once button bounds");
-
-    visual_cx.simulate_click(allow_bounds.center(), Modifiers::none());
+    click_debug_no_park(visual_cx, "permission-opt:allow_once");
 
     // Wait for QuestionPrompt card to appear.
-    for _ in 0..100 {
-        visual_cx.run_until_parked();
-
-        if visual_cx.debug_bounds("question-prompt-card").is_some() {
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(15))
-            .await;
-    }
+    wait_until(visual_cx, 100, 15, |visual_cx| {
+        visual_cx.debug_bounds("question-prompt-card").is_some()
+    })
+    .await;
 
     assert!(visual_cx.debug_bounds("question-prompt-card").is_some());
 
@@ -2242,32 +2130,15 @@ async fn interactive_permission_question_url_cards_and_plan_bar_roundtrip(cx: &m
     );
 
     // Select Production option and submit.
-    let prod_bounds = visual_cx
-        .debug_bounds("question-opt:target:prod")
-        .expect("prod radio bounds");
+    click_debug(visual_cx, "question-opt:target:prod");
 
-    visual_cx.simulate_click(prod_bounds.center(), Modifiers::none());
-    visual_cx.run_until_parked();
-
-    let submit_bounds = visual_cx
-        .debug_bounds("question-submit-btn")
-        .expect("question submit bounds");
-
-    visual_cx.simulate_click(submit_bounds.center(), Modifiers::none());
+    click_debug_no_park(visual_cx, "question-submit-btn");
 
     // Wait for UrlPrompt card to appear.
-    for _ in 0..100 {
-        visual_cx.run_until_parked();
-
-        if visual_cx.debug_bounds("url-prompt-card").is_some() {
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(15))
-            .await;
-    }
+    wait_until(visual_cx, 100, 15, |visual_cx| {
+        visual_cx.debug_bounds("url-prompt-card").is_some()
+    })
+    .await;
 
     assert!(visual_cx.debug_bounds("url-prompt-card").is_some());
 
@@ -2283,24 +2154,12 @@ async fn interactive_permission_question_url_cards_and_plan_bar_roundtrip(cx: &m
     );
 
     // Decline URL prompt; mock streams a long reply while the turn remains active so PlanBar docks.
-    let decline_bounds = visual_cx
-        .debug_bounds("url-decline-btn")
-        .expect("url decline bounds");
+    click_debug_no_park(visual_cx, "url-decline-btn");
 
-    visual_cx.simulate_click(decline_bounds.center(), Modifiers::none());
-
-    for _ in 0..100 {
-        visual_cx.run_until_parked();
-
-        if outcomes.lock().url.is_some() && visual_cx.debug_bounds("composer-plan-bar").is_some() {
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(15))
-            .await;
-    }
+    wait_until(visual_cx, 100, 15, |visual_cx| {
+        outcomes.lock().url.is_some() && visual_cx.debug_bounds("composer-plan-bar").is_some()
+    })
+    .await;
 
     assert_eq!(outcomes.lock().url, Some(UrlDecision::Declined));
 
@@ -2314,12 +2173,7 @@ async fn interactive_permission_question_url_cards_and_plan_bar_roundtrip(cx: &m
     );
 
     // Toggle docked PlanBar open and closed with spring reveal transition.
-    let plan_toggle = visual_cx
-        .debug_bounds("composer-plan-toggle")
-        .expect("plan toggle bounds");
-
-    visual_cx.simulate_click(plan_toggle.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "composer-plan-toggle");
 
     for _ in 0..8 {
         visual_cx
@@ -2367,12 +2221,7 @@ async fn interactive_permission_question_url_cards_and_plan_bar_roundtrip(cx: &m
         "docked PlanBar horizontal inset ({docked_step_inset_x}) should match inline PlanCard inset ({inline_step_inset_x})",
     );
 
-    let plan_toggle_open = visual_cx
-        .debug_bounds("composer-plan-toggle")
-        .expect("plan toggle open bounds");
-
-    visual_cx.simulate_click(plan_toggle_open.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "composer-plan-toggle");
 
     assert!(
         visual_cx.debug_bounds("composer-plan-reveal").is_some(),
@@ -2416,25 +2265,15 @@ async fn interactive_permission_question_url_cards_and_plan_bar_roundtrip(cx: &m
     // Finish the turn: live inline PlanCard collapses into the Worked for inline plan chip.
     let _ = finish_tx.send(());
 
-    for _ in 0..100 {
-        visual_cx.run_until_parked();
-
-        let done = view.read_with(visual_cx, |v, cx| {
+    wait_until(visual_cx, 100, 15, |visual_cx| {
+        view.read_with(visual_cx, |v, cx| {
             v.workspace_view()
                 .read(cx)
                 .active_chat_view()
                 .is_some_and(|chat| chat.read(cx).slots().phase == ChatPhase::Ready)
-        });
-
-        if done {
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(15))
-            .await;
-    }
+        })
+    })
+    .await;
 
     active_chat.update(visual_cx, |chat, cx| {
         chat.scroll_to_top(cx);
@@ -2514,22 +2353,9 @@ async fn workspace_trust_modal_prompts_for_repo_scripts_and_persists_approval(
         RuntimeBridge::open_in_memory_with_factory(data_dir.path(), Some(mock_streaming_factory()))
             .expect("open runtime");
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
-    });
+    let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
 
-    for _ in 0..80 {
-        visual_cx.run_until_parked();
-
-        if bridge.runtime().is_some() {
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(10))
-            .await;
-    }
+    wait_for_runtime(&bridge, visual_cx).await;
 
     let store = view.read_with(visual_cx, |v, _| v.store().clone());
 
@@ -2574,11 +2400,7 @@ async fn workspace_trust_modal_prompts_for_repo_scripts_and_persists_approval(
         "WorkspaceTrust modal must open when repo contains unapproved .mcp.json"
     );
 
-    let approve_bounds = visual_cx
-        .debug_bounds("trust-approve-btn")
-        .expect("approve trust button bounds");
-
-    visual_cx.simulate_click(approve_bounds.center(), Modifiers::none());
+    click_debug_no_park(visual_cx, "trust-approve-btn");
 
     // Wait for deferred prompt submission to complete its streamed turn.
     let mut completed = false;
@@ -2802,22 +2624,9 @@ async fn composer_at_mention_slash_completion_and_image_attachments_roundtrip(
     )
     .expect("open runtime");
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
-    });
+    let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
 
-    for _ in 0..80 {
-        visual_cx.run_until_parked();
-
-        if bridge.runtime().is_some() {
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(10))
-            .await;
-    }
+    wait_for_runtime(&bridge, visual_cx).await;
 
     let store = view.read_with(visual_cx, |v, _| v.store().clone());
 
@@ -2927,18 +2736,10 @@ async fn composer_at_mention_slash_completion_and_image_attachments_roundtrip(
         composer.set_draft_text("inspect @alp", window, cx);
     });
 
-    for _ in 0..80 {
-        visual_cx.run_until_parked();
-
-        if composer.read_with(visual_cx, |c, _| c.completion_item_count()) > 0 {
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(15))
-            .await;
-    }
+    wait_until(visual_cx, 80, 15, |visual_cx| {
+        composer.read_with(visual_cx, |c, _| c.completion_item_count()) > 0
+    })
+    .await;
 
     assert!(
         visual_cx
@@ -2974,18 +2775,10 @@ async fn composer_at_mention_slash_completion_and_image_attachments_roundtrip(
         composer.attach_paths_for_test(vec![project_dir.path().join("shot.png")], cx);
     });
 
-    for _ in 0..80 {
-        visual_cx.run_until_parked();
-
-        if composer.read_with(visual_cx, |c, _| c.attachments_len()) == 1 {
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(15))
-            .await;
-    }
+    wait_until(visual_cx, 80, 15, |visual_cx| {
+        composer.read_with(visual_cx, |c, _| c.attachments_len()) == 1
+    })
+    .await;
 
     assert_eq!(composer.read_with(visual_cx, |c, _| c.attachments_len()), 1);
 
@@ -2998,18 +2791,10 @@ async fn composer_at_mention_slash_completion_and_image_attachments_roundtrip(
 
     let lightbox = view.read_with(visual_cx, |v, _| v.image_lightbox().clone());
 
-    for _ in 0..60 {
-        visual_cx.run_until_parked();
-
-        if lightbox.read_with(visual_cx, |lb, _| lb.is_ready()) {
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(10))
-            .await;
-    }
+    wait_until(visual_cx, 60, 10, |visual_cx| {
+        lightbox.read_with(visual_cx, |lb, _| lb.is_ready())
+    })
+    .await;
 
     assert!(
         visual_cx.debug_bounds("image-lightbox-dialog").is_some(),
@@ -3034,12 +2819,7 @@ async fn composer_at_mention_slash_completion_and_image_attachments_roundtrip(
             .await;
     }
 
-    let remove_btn = visual_cx
-        .debug_bounds("composer-remove-att:0")
-        .expect("remove attachment button");
-
-    visual_cx.simulate_click(remove_btn.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "composer-remove-att:0");
 
     assert_eq!(composer.read_with(visual_cx, |c, _| c.attachments_len()), 0);
     assert!(
@@ -3055,18 +2835,7 @@ async fn composer_at_mention_slash_completion_and_image_attachments_roundtrip(
         composer.submit_current(window, cx);
     });
 
-    for _ in 0..120 {
-        visual_cx.run_until_parked();
-
-        if !captured.lock().is_empty() {
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(15))
-            .await;
-    }
+    wait_until(visual_cx, 120, 15, |_visual_cx| !captured.lock().is_empty()).await;
 
     let submissions = captured.lock().clone();
 
@@ -3092,9 +2861,7 @@ async fn composer_toolbar_positions_mode_left_and_model_with_effort_radio_group_
     let dir = TempDir::new().expect("temp dir");
     let bridge = RuntimeBridge::open_in_memory(dir.path()).expect("open bridge");
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
-    });
+    let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
 
     let store = view.read_with(visual_cx, |v, _| v.store().clone());
 
@@ -3140,20 +2907,8 @@ async fn composer_toolbar_positions_mode_left_and_model_with_effort_radio_group_
         option_type: ChatConfigOptionType::Select,
         current_value: "default".to_string(),
         options: vec![
-            ConfigSelectOption {
-                value: "default".to_string(),
-                name: "Default".to_string(),
-                description: None,
-                is_custom: None,
-                is_favorite: None,
-            },
-            ConfigSelectOption {
-                value: "auto".to_string(),
-                name: "Auto".to_string(),
-                description: None,
-                is_custom: None,
-                is_favorite: None,
-            },
+            ConfigSelectOption::new("default", "Default"),
+            ConfigSelectOption::new("auto", "Auto"),
         ],
     };
 
@@ -3190,27 +2945,9 @@ async fn composer_toolbar_positions_mode_left_and_model_with_effort_radio_group_
         option_type: ChatConfigOptionType::Select,
         current_value: "medium".to_string(),
         options: vec![
-            ConfigSelectOption {
-                value: "low".to_string(),
-                name: "Low".to_string(),
-                description: None,
-                is_custom: None,
-                is_favorite: None,
-            },
-            ConfigSelectOption {
-                value: "medium".to_string(),
-                name: "Medium".to_string(),
-                description: None,
-                is_custom: None,
-                is_favorite: None,
-            },
-            ConfigSelectOption {
-                value: "high".to_string(),
-                name: "High".to_string(),
-                description: None,
-                is_custom: None,
-                is_favorite: None,
-            },
+            ConfigSelectOption::new("low", "Low"),
+            ConfigSelectOption::new("medium", "Medium"),
+            ConfigSelectOption::new("high", "High"),
         ],
     };
 
@@ -3327,12 +3064,7 @@ async fn composer_toolbar_positions_mode_left_and_model_with_effort_radio_group_
     );
 
     // Clicking a model option while extra options exist also keeps the popover open.
-    let flash_bounds = visual_cx
-        .debug_bounds("composer-model-opt:gemini-4-flash")
-        .expect("flash model row bounds");
-
-    visual_cx.simulate_click(flash_bounds.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "composer-model-opt:gemini-4-flash");
 
     assert_eq!(
         config_events.lock().as_slice(),
@@ -3439,11 +3171,7 @@ async fn minimap_caps_resting_bars_expands_on_hover_and_stretches_fisheye(cx: &m
 
     init_test_app(cx);
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
-    });
-
-    visual_cx.run_until_parked();
+    let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let store = view.read_with(visual_cx, |main_view, _| main_view.store().clone());
 
@@ -3644,11 +3372,7 @@ async fn minimap_tracks_exact_scroll_position_jumps_and_isolates_streaming(
 
     init_test_app(cx);
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
-    });
-
-    visual_cx.run_until_parked();
+    let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let store = view.read_with(visual_cx, |main_view, _| main_view.store().clone());
 
@@ -3702,12 +3426,7 @@ async fn minimap_tracks_exact_scroll_position_jumps_and_isolates_streaming(
     assert_eq!(at_top.active_bar_count, 1);
 
     // Click the center of the minimap rail -> jumps cleanly to a middle turn and stays accurate.
-    let minimap_bounds = visual_cx
-        .debug_bounds("transcript-minimap")
-        .expect("minimap bounds");
-
-    visual_cx.simulate_click(minimap_bounds.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "transcript-minimap");
 
     for _ in 0..20 {
         visual_cx
@@ -3808,11 +3527,7 @@ async fn transcript_cross_block_selection_menus_quote_copy_and_links_roundtrip(
 
     init_test_app(cx);
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
-    });
-
-    visual_cx.run_until_parked();
+    let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let store = view.read_with(visual_cx, |main_view, _| main_view.store().clone());
 
@@ -3947,12 +3662,7 @@ async fn transcript_cross_block_selection_menus_quote_copy_and_links_roundtrip(
     visual_cx.simulate_mouse_up(drag_end, MouseButton::Left, Modifiers::none());
     visual_cx.run_until_parked();
 
-    let quote_btn = visual_cx
-        .debug_bounds("selection-menu-quote")
-        .expect("quote button bounds");
-
-    visual_cx.simulate_click(quote_btn.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "selection-menu-quote");
 
     let draft_after_quote = composer_view.read_with(visual_cx, |c, cx| c.draft_text_for_test(cx));
 
@@ -3985,12 +3695,7 @@ async fn transcript_cross_block_selection_menus_quote_copy_and_links_roundtrip(
         "local file selection must expose Open File"
     );
 
-    let add_ref_btn = visual_cx
-        .debug_bounds("selection-menu-add-ref")
-        .expect("local file selection must expose Add @Ref");
-
-    visual_cx.simulate_click(add_ref_btn.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "selection-menu-add-ref");
 
     // Poll briefly for background Tokio file resolution to deliver the @Ref chip.
     for _ in 0..20 {
@@ -4042,12 +3747,7 @@ async fn transcript_cross_block_selection_menus_quote_copy_and_links_roundtrip(
     assert!(visual_cx.debug_bounds("link-menu-add-ref").is_some());
     assert!(visual_cx.debug_bounds("link-menu-copy-path").is_some());
 
-    let copy_rel_btn = visual_cx
-        .debug_bounds("link-menu-copy-relative")
-        .expect("local link inside workspace must show Copy relative path");
-
-    visual_cx.simulate_click(copy_rel_btn.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "link-menu-copy-relative");
 
     assert!(visual_cx.debug_bounds("transcript-link-menu").is_none());
 
@@ -4086,11 +3786,7 @@ async fn settings_agent_providers_navigation_and_master_detail_render(cx: &mut T
 
     init_test_app(cx);
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
-    });
-
-    visual_cx.run_until_parked();
+    let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let (overlays, settings_dialog) = view.read_with(visual_cx, |main_view, _| {
         (
@@ -4278,12 +3974,7 @@ async fn settings_agent_providers_navigation_and_master_detail_render(cx: &mut T
 
     // Click Hide on claude-opus-4 and confirm it stays in-place (above claude-sonnet-4)
     // instead of jumping into a separate Hidden section below.
-    let opus_hide_btn = visual_cx
-        .debug_bounds("model-hide-claude-opus-4")
-        .expect("opus hide button");
-
-    visual_cx.simulate_click(opus_hide_btn.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "model-hide-claude-opus-4");
 
     let opus_hidden_bounds = visual_cx
         .debug_bounds("provider-model-row:claude-opus-4")
@@ -4370,11 +4061,7 @@ async fn settings_providers_wizard_secrets_global_env_and_restart_persistence(
 
     init_test_app(cx);
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
-    });
-
-    visual_cx.run_until_parked();
+    let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let (overlays, settings_dialog) = view.read_with(visual_cx, |main_view, _| {
         (
@@ -4672,11 +4359,7 @@ async fn settings_providers_enable_guard_default_reassignment_reset_and_delete(
 
     init_test_app(cx);
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
-    });
-
-    visual_cx.run_until_parked();
+    let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let store = view.read_with(visual_cx, |main_view, _| main_view.store().clone());
 
@@ -4919,20 +4602,8 @@ async fn new_chat_shows_prestart_selectors_queues_options_and_locks_mode_while_w
             option_type: ChatConfigOptionType::Select,
             current_value: "auto".to_string(),
             options: vec![
-                ConfigSelectOption {
-                    value: "auto".to_string(),
-                    name: "Auto".to_string(),
-                    description: None,
-                    is_custom: None,
-                    is_favorite: None,
-                },
-                ConfigSelectOption {
-                    value: "plan".to_string(),
-                    name: "Plan".to_string(),
-                    description: None,
-                    is_custom: None,
-                    is_favorite: None,
-                },
+                ConfigSelectOption::new("auto", "Auto"),
+                ConfigSelectOption::new("plan", "Plan"),
             ],
         },
         ChatConfigOption {
@@ -4943,20 +4614,8 @@ async fn new_chat_shows_prestart_selectors_queues_options_and_locks_mode_while_w
             option_type: ChatConfigOptionType::Select,
             current_value: "claude-sonnet-4".to_string(),
             options: vec![
-                ConfigSelectOption {
-                    value: "claude-sonnet-4".to_string(),
-                    name: "Claude Sonnet 4".to_string(),
-                    description: None,
-                    is_custom: None,
-                    is_favorite: None,
-                },
-                ConfigSelectOption {
-                    value: "claude-opus-4".to_string(),
-                    name: "Claude Opus 4".to_string(),
-                    description: None,
-                    is_custom: None,
-                    is_favorite: None,
-                },
+                ConfigSelectOption::new("claude-sonnet-4", "Claude Sonnet 4"),
+                ConfigSelectOption::new("claude-opus-4", "Claude Opus 4"),
             ],
         },
         ChatConfigOption {
@@ -4967,20 +4626,8 @@ async fn new_chat_shows_prestart_selectors_queues_options_and_locks_mode_while_w
             option_type: ChatConfigOptionType::Select,
             current_value: "high".to_string(),
             options: vec![
-                ConfigSelectOption {
-                    value: "high".to_string(),
-                    name: "High".to_string(),
-                    description: None,
-                    is_custom: None,
-                    is_favorite: None,
-                },
-                ConfigSelectOption {
-                    value: "max".to_string(),
-                    name: "Max".to_string(),
-                    description: None,
-                    is_custom: None,
-                    is_favorite: None,
-                },
+                ConfigSelectOption::new("high", "High"),
+                ConfigSelectOption::new("max", "Max"),
             ],
         },
     ];
@@ -4999,11 +4646,7 @@ async fn new_chat_shows_prestart_selectors_queues_options_and_locks_mode_while_w
 
     init_test_app(cx);
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
-    });
-
-    visual_cx.run_until_parked();
+    let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
 
     let (store, composer) = view.read_with(visual_cx, |main_view, cx| {
         (
@@ -5158,22 +4801,13 @@ async fn new_chat_shows_prestart_selectors_queues_options_and_locks_mode_while_w
         });
     });
 
-    for _ in 0..80 {
-        visual_cx.run_until_parked();
-
-        if call_log
+    wait_until(visual_cx, 80, 10, |_visual_cx| {
+        call_log
             .lock()
             .iter()
             .any(|entry| entry == "send_prompt:hello")
-        {
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(10))
-            .await;
-    }
+    })
+    .await;
 
     assert_eq!(
         *call_log.lock(),
@@ -5368,9 +5002,7 @@ async fn transcript_images_render_across_all_four_sources_and_open_lightbox(
         .store_image_blob(TINY_PNG, "image/png")
         .expect("store tool blob");
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
-    });
+    let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
 
     visual_cx.update(|_window, cx| clear_image_cache(cx));
 
@@ -5512,18 +5144,10 @@ async fn transcript_images_render_across_all_four_sources_and_open_lightbox(
 
     let lightbox = view.read_with(visual_cx, |v, _| v.image_lightbox().clone());
 
-    for _ in 0..60 {
-        visual_cx.run_until_parked();
-
-        if lightbox.read_with(visual_cx, |lb, _| lb.is_ready()) {
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(10))
-            .await;
-    }
+    wait_until(visual_cx, 60, 10, |visual_cx| {
+        lightbox.read_with(visual_cx, |lb, _| lb.is_ready())
+    })
+    .await;
 
     assert!(
         visual_cx.debug_bounds("image-lightbox-dialog").is_some(),
@@ -5598,9 +5222,7 @@ async fn mermaid_diagrams_render_toggle_fallback_and_open_lightbox(cx: &mut Test
     let project_dir = TempDir::new().expect("project dir");
     let bridge = RuntimeBridge::open_in_memory(data_dir.path()).expect("open runtime");
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
-    });
+    let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
 
     visual_cx.update(|_window, cx| clear_mermaid_cache(cx));
 
@@ -5701,24 +5323,15 @@ async fn mermaid_diagrams_render_toggle_fallback_and_open_lightbox(cx: &mut Test
         pane.apply_snapshot(final_snapshot, cx);
     });
 
-    for _ in 0..80 {
-        visual_cx.run_until_parked();
-
-        if visual_cx
+    wait_until(visual_cx, 80, 15, |visual_cx| {
+        visual_cx
             .debug_bounds("assistant-a-mmd-mermaid-img-0")
             .is_some()
             && visual_cx
                 .debug_bounds("assistant-a-mmd-mermaid-fallback-1")
                 .is_some()
-        {
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(15))
-            .await;
-    }
+    })
+    .await;
 
     assert!(
         visual_cx
@@ -5740,12 +5353,7 @@ async fn mermaid_diagrams_render_toggle_fallback_and_open_lightbox(cx: &mut Test
     );
 
     // Toggle valid diagram card to Code mode and verify diagram image unmounts.
-    let code_tab_bounds = visual_cx
-        .debug_bounds("assistant-a-mmd-mermaid-code-tab-0")
-        .expect("mermaid code tab bounds");
-
-    visual_cx.simulate_click(code_tab_bounds.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "assistant-a-mmd-mermaid-code-tab-0");
 
     assert!(
         visual_cx
@@ -5755,12 +5363,7 @@ async fn mermaid_diagrams_render_toggle_fallback_and_open_lightbox(cx: &mut Test
     );
 
     // Toggle back to Diagram mode and verify immediate cache hit.
-    let diagram_tab_bounds = visual_cx
-        .debug_bounds("assistant-a-mmd-mermaid-diagram-tab-0")
-        .expect("mermaid diagram tab bounds");
-
-    visual_cx.simulate_click(diagram_tab_bounds.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "assistant-a-mmd-mermaid-diagram-tab-0");
 
     let stage_bounds = visual_cx
         .debug_bounds("assistant-a-mmd-mermaid-img-0")
@@ -5792,18 +5395,10 @@ async fn mermaid_diagrams_render_toggle_fallback_and_open_lightbox(cx: &mut Test
         lb.zoom_in(cx);
     });
 
-    for _ in 0..40 {
-        visual_cx.run_until_parked();
-
-        if lightbox.read_with(visual_cx, |lb, _| lb.mermaid_raster_tier()) == Some(2.0) {
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(25))
-            .await;
-    }
+    wait_until(visual_cx, 40, 25, |visual_cx| {
+        lightbox.read_with(visual_cx, |lb, _| lb.mermaid_raster_tier()) == Some(2.0)
+    })
+    .await;
 
     assert_eq!(
         lightbox.read_with(visual_cx, |lb, _| lb.mermaid_raster_tier()),
@@ -5854,22 +5449,9 @@ async fn fork_from_historical_turn_confirms_truncates_and_sends_handoff_context(
     )
     .expect("open runtime");
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
-    });
+    let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
 
-    for _ in 0..80 {
-        visual_cx.run_until_parked();
-
-        if bridge.runtime().is_some() {
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(10))
-            .await;
-    }
+    wait_for_runtime(&bridge, visual_cx).await;
 
     let store = view.read_with(visual_cx, |v, _| v.store().clone());
 
@@ -5958,24 +5540,12 @@ async fn fork_from_historical_turn_confirms_truncates_and_sends_handoff_context(
         );
     });
 
-    for _ in 0..40 {
-        visual_cx.run_until_parked();
+    wait_until(visual_cx, 40, 16, |visual_cx| {
+        visual_cx.debug_bounds("turn-fork:turn-footer-1").is_some()
+    })
+    .await;
 
-        if visual_cx.debug_bounds("turn-fork:turn-footer-1").is_some() {
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(16))
-            .await;
-    }
-
-    let fork_btn_bounds = visual_cx
-        .debug_bounds("turn-fork:turn-footer-1")
-        .expect("turn 1 fork button bounds");
-
-    visual_cx.simulate_click(fork_btn_bounds.center(), Modifiers::none());
+    click_debug_no_park(visual_cx, "turn-fork:turn-footer-1");
     visual_cx.run_until_parked();
 
     let cancel_bounds = visual_cx
@@ -5992,21 +5562,12 @@ async fn fork_from_historical_turn_confirms_truncates_and_sends_handoff_context(
     // Cancelling must leave the chat list unchanged.
     visual_cx.simulate_click(cancel_bounds.center(), Modifiers::none());
 
-    for _ in 0..20 {
-        visual_cx.run_until_parked();
-
-        if visual_cx
+    wait_until(visual_cx, 20, 20, |visual_cx| {
+        visual_cx
             .debug_bounds("confirm-ok:confirm-fork-turn")
             .is_none()
-        {
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(20))
-            .await;
-    }
+    })
+    .await;
 
     assert_eq!(store.read_with(visual_cx, |s, _| s.chats().len()), 1);
 
@@ -6020,32 +5581,14 @@ async fn fork_from_historical_turn_confirms_truncates_and_sends_handoff_context(
         );
     });
 
-    for _ in 0..40 {
-        visual_cx.run_until_parked();
+    wait_until(visual_cx, 40, 16, |visual_cx| {
+        visual_cx.debug_bounds("turn-fork:turn-footer-1").is_some()
+    })
+    .await;
 
-        if visual_cx.debug_bounds("turn-fork:turn-footer-1").is_some() {
-            break;
-        }
+    click_debug(visual_cx, "turn-fork:turn-footer-1");
 
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(16))
-            .await;
-    }
-
-    let fork_btn_bounds = visual_cx
-        .debug_bounds("turn-fork:turn-footer-1")
-        .expect("turn 1 fork button bounds after cancel");
-
-    visual_cx.simulate_click(fork_btn_bounds.center(), Modifiers::none());
-    visual_cx.run_until_parked();
-
-    let confirm_bounds = visual_cx
-        .debug_bounds("confirm-ok:confirm-fork-turn")
-        .expect("fork confirm ok button");
-
-    visual_cx.simulate_click(confirm_bounds.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "confirm-ok:confirm-fork-turn");
 
     let forked_chat_id = store
         .read_with(visual_cx, |s, _| s.active_chat_id().cloned())
@@ -6114,18 +5657,7 @@ async fn fork_from_historical_turn_confirms_truncates_and_sends_handoff_context(
         composer.submit_current(window, cx);
     });
 
-    for _ in 0..120 {
-        visual_cx.run_until_parked();
-
-        if !captured.lock().is_empty() {
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(15))
-            .await;
-    }
+    wait_until(visual_cx, 120, 15, |_visual_cx| !captured.lock().is_empty()).await;
 
     let submissions = captured.lock().clone();
 
@@ -6189,12 +5721,7 @@ async fn fork_from_historical_turn_confirms_truncates_and_sends_handoff_context(
     });
 
     // Clicking Open parent navigates back to the parent chat.
-    let open_parent_bounds = visual_cx
-        .debug_bounds("fork-open-parent-btn")
-        .expect("fork open parent button");
-
-    visual_cx.simulate_click(open_parent_bounds.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "fork-open-parent-btn");
 
     assert_eq!(
         store.read_with(visual_cx, |s, _| s.active_chat_id().cloned()),
@@ -6303,22 +5830,9 @@ async fn rewind_turn_ui_gates_by_capability_selects_scope_truncates_and_prefills
     let bridge = RuntimeBridge::open_in_memory_with_factory(data_dir.path(), Some(factory))
         .expect("in-memory bridge");
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
-    });
+    let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
 
-    for _ in 0..80 {
-        visual_cx.run_until_parked();
-
-        if bridge.runtime().is_some() {
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(10))
-            .await;
-    }
+    wait_for_runtime(&bridge, visual_cx).await;
 
     let store = view.read_with(visual_cx, |v, _| v.store().clone());
 
@@ -6496,38 +6010,16 @@ async fn rewind_turn_ui_gates_by_capability_selects_scope_truncates_and_prefills
         );
     });
 
-    for _ in 0..40 {
-        visual_cx.run_until_parked();
+    wait_until(visual_cx, 40, 16, |visual_cx| {
+        visual_cx.debug_bounds("user-rewind:turn-2").is_some()
+    })
+    .await;
 
-        if visual_cx.debug_bounds("user-rewind:turn-2").is_some() {
-            break;
-        }
+    click_debug(visual_cx, "user-rewind:turn-2");
 
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(16))
-            .await;
-    }
+    click_debug(visual_cx, "rewind-scope:conversation");
 
-    let rewind_btn = visual_cx
-        .debug_bounds("user-rewind:turn-2")
-        .expect("rewind button bounds on Claude user bubble");
-
-    visual_cx.simulate_click(rewind_btn.center(), Modifiers::none());
-    visual_cx.run_until_parked();
-
-    let conv_only_bounds = visual_cx
-        .debug_bounds("rewind-scope:conversation")
-        .expect("conversation-only scope option");
-
-    visual_cx.simulate_click(conv_only_bounds.center(), Modifiers::none());
-    visual_cx.run_until_parked();
-
-    let confirm_bounds = visual_cx
-        .debug_bounds("confirm-ok:confirm-rewind-turn")
-        .expect("rewind confirm button");
-
-    visual_cx.simulate_click(confirm_bounds.center(), Modifiers::none());
+    click_debug_no_park(visual_cx, "confirm-ok:confirm-rewind-turn");
 
     for _ in 0..120 {
         visual_cx.run_until_parked();
@@ -6674,22 +6166,9 @@ async fn queued_prompts_full_controls_edit_reorder_pause_overflow_and_steer(
     let bridge = RuntimeBridge::open_in_memory_with_factory(data_dir.path(), Some(factory))
         .expect("in-memory bridge");
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
-    });
+    let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
 
-    for _ in 0..80 {
-        visual_cx.run_until_parked();
-
-        if bridge.runtime().is_some() {
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(10))
-            .await;
-    }
+    wait_for_runtime(&bridge, visual_cx).await;
 
     let store = view.read_with(visual_cx, |v, _| v.store().clone());
 
@@ -6780,18 +6259,10 @@ async fn queued_prompts_full_controls_edit_reorder_pause_overflow_and_steer(
         }
     }
 
-    for _ in 0..40 {
-        visual_cx.run_until_parked();
-
-        if visual_cx.debug_bounds("queued-show-more").is_some() {
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(15))
-            .await;
-    }
+    wait_until(visual_cx, 40, 15, |visual_cx| {
+        visual_cx.debug_bounds("queued-show-more").is_some()
+    })
+    .await;
 
     let queued_texts: Vec<String> = chat_view.read_with(visual_cx, |pane, _| {
         pane.slots()
@@ -6811,12 +6282,7 @@ async fn queued_prompts_full_controls_edit_reorder_pause_overflow_and_steer(
         "5th queued row must stay collapsed until expanded"
     );
 
-    let show_more = visual_cx
-        .debug_bounds("queued-show-more")
-        .expect("show more toggle");
-
-    visual_cx.simulate_click(show_more.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "queued-show-more");
 
     assert!(
         visual_cx.debug_bounds("queued-row:4").is_some(),
@@ -6824,11 +6290,7 @@ async fn queued_prompts_full_controls_edit_reorder_pause_overflow_and_steer(
     );
 
     // 3. Manual Pause -> verify QueuePauseReason::Manual and Resume button appears.
-    let pause_btn = visual_cx
-        .debug_bounds("queued-pause")
-        .expect("pause queue button");
-
-    visual_cx.simulate_click(pause_btn.center(), Modifiers::none());
+    click_debug_no_park(visual_cx, "queued-pause");
 
     for _ in 0..40 {
         visual_cx.run_until_parked();
@@ -6853,11 +6315,7 @@ async fn queued_prompts_full_controls_edit_reorder_pause_overflow_and_steer(
     );
 
     // 4. Move item #2 ("q2") up to index 0.
-    let up_btn = visual_cx
-        .debug_bounds("queued-up:1")
-        .expect("move up button on row 1");
-
-    visual_cx.simulate_click(up_btn.center(), Modifiers::none());
+    click_debug_no_park(visual_cx, "queued-up:1");
 
     for _ in 0..40 {
         visual_cx.run_until_parked();
@@ -6898,11 +6356,7 @@ async fn queued_prompts_full_controls_edit_reorder_pause_overflow_and_steer(
 
     visual_cx.run_until_parked();
 
-    let edit_btn = visual_cx
-        .debug_bounds("queued-edit:0")
-        .expect("edit button on row 0");
-
-    visual_cx.simulate_click(edit_btn.center(), Modifiers::none());
+    click_debug_no_park(visual_cx, "queued-edit:0");
 
     for _ in 0..40 {
         visual_cx.run_until_parked();
@@ -6937,11 +6391,7 @@ async fn queued_prompts_full_controls_edit_reorder_pause_overflow_and_steer(
 
     visual_cx.run_until_parked();
 
-    let save_btn = visual_cx
-        .debug_bounds("queued-editing-save")
-        .expect("editing save button");
-
-    visual_cx.simulate_click(save_btn.center(), Modifiers::none());
+    click_debug_no_park(visual_cx, "queued-editing-save");
 
     for _ in 0..40 {
         visual_cx.run_until_parked();
@@ -6975,23 +6425,14 @@ async fn queued_prompts_full_controls_edit_reorder_pause_overflow_and_steer(
     );
 
     // 6. Edit row 1 ("q1") then cancel -> stashed draft restored and item unlocked.
-    let edit_row_1 = visual_cx
-        .debug_bounds("queued-edit:1")
-        .expect("edit button on row 1");
-
-    visual_cx.simulate_click(edit_row_1.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "queued-edit:1");
 
     assert_eq!(
         composer.read_with(visual_cx, |c, cx| c.draft_text(cx)),
         "q1"
     );
 
-    let cancel_edit_btn = visual_cx
-        .debug_bounds("queued-editing-cancel")
-        .expect("editing cancel button");
-
-    visual_cx.simulate_click(cancel_edit_btn.center(), Modifiers::none());
+    click_debug_no_park(visual_cx, "queued-editing-cancel");
 
     for _ in 0..40 {
         visual_cx.run_until_parked();
@@ -7021,11 +6462,7 @@ async fn queued_prompts_full_controls_edit_reorder_pause_overflow_and_steer(
     );
 
     // 7. Steer row 0 ("q2 updated") while Turn 1 is blocking (queue stays manually paused for rest).
-    let steer_btn = visual_cx
-        .debug_bounds("queued-steer:0")
-        .expect("steer button on row 0");
-
-    visual_cx.simulate_click(steer_btn.center(), Modifiers::none());
+    click_debug_no_park(visual_cx, "queued-steer:0");
 
     for _ in 0..120 {
         visual_cx.run_until_parked();
@@ -7073,11 +6510,7 @@ async fn queued_prompts_full_controls_edit_reorder_pause_overflow_and_steer(
         Some(4)
     );
 
-    let clear_btn = visual_cx
-        .debug_bounds("queued-clear")
-        .expect("clear queue button");
-
-    visual_cx.simulate_click(clear_btn.center(), Modifiers::none());
+    click_debug_no_park(visual_cx, "queued-clear");
 
     for _ in 0..40 {
         visual_cx.run_until_parked();
@@ -7144,22 +6577,9 @@ async fn topbar_more_menu_markdown_copy_and_file_export(cx: &mut TestAppContext)
     let bridge = RuntimeBridge::open_in_memory_with_factory(data_dir.path(), Some(factory))
         .expect("in-memory bridge");
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
-    });
+    let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
 
-    for _ in 0..80 {
-        visual_cx.run_until_parked();
-
-        if bridge.runtime().is_some() {
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(10))
-            .await;
-    }
+    wait_for_runtime(&bridge, visual_cx).await;
 
     let store = view.read_with(visual_cx, |v, _| v.store().clone());
 
@@ -7223,21 +6643,12 @@ async fn topbar_more_menu_markdown_copy_and_file_export(cx: &mut TestAppContext)
     }
 
     // 1. Open Topbar More Menu -> Copy as Markdown -> verify clipboard content.
-    let more_trigger = visual_cx
-        .debug_bounds("topbar-more-menu-trigger")
-        .expect("topbar more menu trigger");
-
-    visual_cx.simulate_click(more_trigger.center(), Modifiers::none());
+    click_debug_no_park(visual_cx, "topbar-more-menu-trigger");
     visual_cx.run_until_parked();
 
     assert!(visual_cx.debug_bounds("topbar-rename-chat").is_some());
 
-    let copy_md_btn = visual_cx
-        .debug_bounds("topbar-copy-md")
-        .expect("copy as markdown menu item");
-
-    visual_cx.simulate_click(copy_md_btn.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "topbar-copy-md");
 
     let clipboard_text = visual_cx
         .read_from_clipboard()
@@ -7260,19 +6671,9 @@ async fn topbar_more_menu_markdown_copy_and_file_export(cx: &mut TestAppContext)
 
     visual_cx.run_until_parked();
 
-    let more_trigger = visual_cx
-        .debug_bounds("topbar-more-menu-trigger")
-        .expect("topbar more menu trigger for file export");
+    click_debug(visual_cx, "topbar-more-menu-trigger");
 
-    visual_cx.simulate_click(more_trigger.center(), Modifiers::none());
-    visual_cx.run_until_parked();
-
-    let export_md_btn = visual_cx
-        .debug_bounds("topbar-export-md")
-        .expect("export as markdown menu item");
-
-    visual_cx.simulate_click(export_md_btn.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "topbar-export-md");
 
     assert!(
         visual_cx.did_prompt_for_new_path(),
@@ -7284,18 +6685,7 @@ async fn topbar_more_menu_markdown_copy_and_file_export(cx: &mut TestAppContext)
 
     visual_cx.simulate_new_path_selection(move |_dir| Some(target_for_prompt));
 
-    for _ in 0..40 {
-        visual_cx.run_until_parked();
-
-        if exported_path.is_file() {
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(15))
-            .await;
-    }
+    wait_until(visual_cx, 40, 15, |_visual_cx| exported_path.is_file()).await;
 
     let written = fs::read_to_string(&exported_path).expect("read exported markdown file");
 
@@ -7591,22 +6981,9 @@ async fn auth_required_card_copy_command_settings_deep_link_and_reconnect(cx: &m
     let bridge = RuntimeBridge::open_in_memory_with_factory(data_dir.path(), Some(factory))
         .expect("in-memory bridge");
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
-    });
+    let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
 
-    for _ in 0..80 {
-        visual_cx.run_until_parked();
-
-        if bridge.runtime().is_some() {
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(10))
-            .await;
-    }
+    wait_for_runtime(&bridge, visual_cx).await;
 
     let store = view.read_with(visual_cx, |v, _| v.store().clone());
 
@@ -7647,18 +7024,10 @@ async fn auth_required_card_copy_command_settings_deep_link_and_reconnect(cx: &m
         composer.submit_current(window, cx);
     });
 
-    for _ in 0..120 {
-        visual_cx.run_until_parked();
-
-        if visual_cx.debug_bounds("auth-required-card").is_some() {
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(15))
-            .await;
-    }
+    wait_until(visual_cx, 120, 15, |visual_cx| {
+        visual_cx.debug_bounds("auth-required-card").is_some()
+    })
+    .await;
 
     assert!(
         visual_cx.debug_bounds("auth-required-card").is_some(),
@@ -7715,12 +7084,7 @@ async fn auth_required_card_copy_command_settings_deep_link_and_reconnect(cx: &m
     assert_eq!(phase, Some(ChatPhase::AuthRequired));
 
     // 1. Copy login command -> clipboard holds `claude auth login`.
-    let copy_btn = visual_cx
-        .debug_bounds("auth-copy-command-btn")
-        .expect("copy login command button");
-
-    visual_cx.simulate_click(copy_btn.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "auth-copy-command-btn");
 
     let copied = visual_cx
         .read_from_clipboard()
@@ -7730,12 +7094,7 @@ async fn auth_required_card_copy_command_settings_deep_link_and_reconnect(cx: &m
     assert_eq!(copied, "claude auth login");
 
     // 2. Open Provider Settings -> Settings opens on Providers with Claude selected.
-    let settings_btn = visual_cx
-        .debug_bounds("auth-open-settings-btn")
-        .expect("open provider settings button");
-
-    visual_cx.simulate_click(settings_btn.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "auth-open-settings-btn");
 
     let (settings_open, is_providers_tab, selected_provider) =
         view.read_with(visual_cx, |v, cx| {
@@ -7774,11 +7133,7 @@ async fn auth_required_card_copy_command_settings_deep_link_and_reconnect(cx: &m
 
     assert_eq!(spawn_count.load(Ordering::SeqCst), 1);
 
-    let reconnect_btn = visual_cx
-        .debug_bounds("auth-reconnect-btn")
-        .expect("reconnect button");
-
-    visual_cx.simulate_click(reconnect_btn.center(), Modifiers::none());
+    click_debug_no_park(visual_cx, "auth-reconnect-btn");
 
     for _ in 0..120 {
         visual_cx.run_until_parked();
@@ -7890,22 +7245,9 @@ async fn auth_required_during_startup_resume_shows_card_and_retries_prompt(
     let bridge = RuntimeBridge::open_in_memory_with_factory(data_dir.path(), Some(factory))
         .expect("in-memory bridge");
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
-    });
+    let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
 
-    for _ in 0..80 {
-        visual_cx.run_until_parked();
-
-        if bridge.runtime().is_some() {
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(10))
-            .await;
-    }
+    wait_for_runtime(&bridge, visual_cx).await;
 
     let store = view.read_with(visual_cx, |v, _| v.store().clone());
 
@@ -7944,18 +7286,10 @@ async fn auth_required_during_startup_resume_shows_card_and_retries_prompt(
         composer.submit_current(window, cx);
     });
 
-    for _ in 0..120 {
-        visual_cx.run_until_parked();
-
-        if visual_cx.debug_bounds("auth-required-card").is_some() {
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(15))
-            .await;
-    }
+    wait_until(visual_cx, 120, 15, |visual_cx| {
+        visual_cx.debug_bounds("auth-required-card").is_some()
+    })
+    .await;
 
     assert!(
         visual_cx.debug_bounds("auth-required-card").is_some(),
@@ -7993,11 +7327,7 @@ async fn auth_required_during_startup_resume_shows_card_and_retries_prompt(
     // Fix credentials and click Reconnect & Retry.
     fail_initialize.store(false, Ordering::SeqCst);
 
-    let reconnect_btn = visual_cx
-        .debug_bounds("auth-reconnect-btn")
-        .expect("reconnect and retry button");
-
-    visual_cx.simulate_click(reconnect_btn.center(), Modifiers::none());
+    click_debug_no_park(visual_cx, "auth-reconnect-btn");
 
     for _ in 0..120 {
         visual_cx.run_until_parked();
@@ -8052,11 +7382,7 @@ async fn window_visibility_throttles_streaming_and_flushes_on_restore(cx: &mut T
 
     init_test_app(cx);
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
-    });
-
-    visual_cx.run_until_parked();
+    let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
 
     let store = view.read_with(visual_cx, |main_view, _| main_view.store().clone());
 
@@ -8231,11 +7557,7 @@ async fn frame_rate_limit_setting_and_display_refresh_update_coalescing(cx: &mut
 
     init_test_app(cx);
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
-    });
-
-    visual_cx.run_until_parked();
+    let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
 
     let (store, overlays, settings_dialog) = view.read_with(visual_cx, |main_view, _| {
         (
@@ -8287,12 +7609,7 @@ async fn frame_rate_limit_setting_and_display_refresh_update_coalescing(cx: &mut
 
     visual_cx.run_until_parked();
 
-    let select_trigger = visual_cx
-        .debug_bounds("settings-frame-rate-select")
-        .expect("settings frame rate dropdown trigger");
-
-    visual_cx.simulate_click(select_trigger.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "settings-frame-rate-select");
 
     assert!(settings_dialog.read_with(visual_cx, |d, _| d.is_frame_rate_select_open_for_test()));
 
@@ -8440,11 +7757,7 @@ async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
 
     init_test_app(cx);
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
-    });
-
-    visual_cx.run_until_parked();
+    let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
 
     let (store, overlays, settings_dialog) = view.read_with(visual_cx, |v, _| {
         (
@@ -8994,11 +8307,7 @@ async fn settings_status_bar_dual_lane_drag_drop_reorder_and_quick_toggle(cx: &m
 
     init_test_app(cx);
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
-    });
-
-    visual_cx.run_until_parked();
+    let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
 
     let (store, overlays, settings_dialog, status_bar) = view.read_with(visual_cx, |v, cx| {
         (
@@ -9205,12 +8514,7 @@ async fn settings_status_bar_dual_lane_drag_drop_reorder_and_quick_toggle(cx: &m
     assert_eq!(live_ids, active_ids(visual_cx));
 
     // 5. Quick-click x removes GitBranch to Available, and clicking + appends it back to Active.
-    let git_remove_btn = visual_cx
-        .debug_bounds("status-bar-chip-action:git-branch")
-        .expect("git-branch quick remove button");
-
-    visual_cx.simulate_click(git_remove_btn.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "status-bar-chip-action:git-branch");
 
     assert_eq!(available_ids(visual_cx), vec![StatusBarItemId::GitBranch]);
     assert_eq!(
@@ -9222,12 +8526,7 @@ async fn settings_status_bar_dual_lane_drag_drop_reorder_and_quick_toggle(cx: &m
         ]
     );
 
-    let git_add_btn = visual_cx
-        .debug_bounds("status-bar-chip-action:git-branch")
-        .expect("git-branch quick add button");
-
-    visual_cx.simulate_click(git_add_btn.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "status-bar-chip-action:git-branch");
 
     assert!(available_ids(visual_cx).is_empty());
     assert_eq!(
@@ -9254,11 +8553,7 @@ async fn settings_workspaces_shortcuts_mcp_and_diagnostics_roundtrip(cx: &mut Te
 
     init_test_app(cx);
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
-    });
-
-    visual_cx.run_until_parked();
+    let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
 
     let (store, overlays, settings_dialog) = view.read_with(visual_cx, |v, _| {
         (
@@ -9380,12 +8675,7 @@ async fn settings_workspaces_shortcuts_mcp_and_diagnostics_roundtrip(cx: &mut Te
 
     visual_cx.run_until_parked();
 
-    let record_btn = visual_cx
-        .debug_bounds("shortcut-record:nav.quickSearch")
-        .expect("shortcut record trigger");
-
-    visual_cx.simulate_click(record_btn.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "shortcut-record:nav.quickSearch");
 
     let shortcuts_panel =
         settings_dialog.read_with(visual_cx, |d, _| d.shortcuts_panel_for_test().clone());
@@ -9440,12 +8730,7 @@ async fn settings_workspaces_shortcuts_mcp_and_diagnostics_roundtrip(cx: &mut Te
 
     visual_cx.run_until_parked();
 
-    let add_mcp_btn = visual_cx
-        .debug_bounds("mcp-add-server")
-        .expect("mcp add server button");
-
-    visual_cx.simulate_click(add_mcp_btn.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "mcp-add-server");
 
     let mcp_panel = settings_dialog.read_with(visual_cx, |d, _| d.mcp_panel_for_test().clone());
 
@@ -9631,11 +8916,7 @@ async fn empty_chat_title_falls_back_to_localized_default_in_sidebar_and_topbar(
 
     init_test_app(cx);
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
-    });
-
-    visual_cx.run_until_parked();
+    let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let (en_empty, en_blank, en_trimmed) = visual_cx.update(|_window, cx| {
         (
@@ -9744,11 +9025,7 @@ async fn topbar_breadcrumb_inline_rename_selects_old_title_and_cancels_on_outsid
 
     init_test_app(cx);
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
-    });
-
-    visual_cx.run_until_parked();
+    let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let (store, topbar) = view.read_with(visual_cx, |v, _| (v.store().clone(), v.topbar().clone()));
 
@@ -9883,19 +9160,9 @@ async fn topbar_breadcrumb_inline_rename_selects_old_title_and_cancels_on_outsid
 
     // Entering rename via the overflow menu also pre-fills and selects the existing title,
     // and pressing Enter commits the updated title.
-    let more_trigger = visual_cx
-        .debug_bounds("topbar-more-menu-trigger")
-        .expect("more menu trigger bounds");
+    click_debug(visual_cx, "topbar-more-menu-trigger");
 
-    visual_cx.simulate_click(more_trigger.center(), Modifiers::none());
-    visual_cx.run_until_parked();
-
-    let rename_menu_item = visual_cx
-        .debug_bounds("topbar-rename-chat")
-        .expect("rename menu item bounds");
-
-    visual_cx.simulate_click(rename_menu_item.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "topbar-rename-chat");
 
     assert!(topbar.read_with(visual_cx, |bar, _| bar.is_renaming()));
 
@@ -9972,11 +9239,7 @@ async fn sidebar_workspace_list_aligns_section_header_indentation_spacing_and_ro
 
     init_test_app(cx);
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
-    });
-
-    visual_cx.run_until_parked();
+    let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let (store, overlays, sidebar) = view.read_with(visual_cx, |v, _| {
         (v.store().clone(), v.overlays().clone(), v.sidebar().clone())
@@ -10027,12 +9290,7 @@ async fn sidebar_workspace_list_aligns_section_header_indentation_spacing_and_ro
     visual_cx.simulate_mouse_move(section_header.center(), None, Modifiers::none());
     visual_cx.run_until_parked();
 
-    let add_ws_btn = visual_cx
-        .debug_bounds("sidebar-add-workspace")
-        .expect("add workspace button in section header on hover");
-
-    visual_cx.simulate_click(add_ws_btn.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "sidebar-add-workspace");
 
     assert!(
         overlays.read_with(visual_cx, |o, _| o.is_add_workspace_open()),
@@ -10119,12 +9377,7 @@ async fn sidebar_workspace_list_aligns_section_header_indentation_spacing_and_ro
     let ws_more_sel: &'static str =
         Box::leak(format!("ws-more:{}", ws.id.as_str()).into_boxed_str());
 
-    let ws_more_bounds = visual_cx
-        .debug_bounds(ws_more_sel)
-        .expect("workspace more button bounds");
-
-    visual_cx.simulate_click(ws_more_bounds.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, ws_more_sel);
 
     assert!(
         visual_cx.debug_bounds("sidebar-ws-menu-new-chat").is_some(),
@@ -10175,12 +9428,7 @@ async fn sidebar_workspace_list_aligns_section_header_indentation_spacing_and_ro
         "right-clicking inactive chat row must not switch active chat"
     );
 
-    let rename_item = visual_cx
-        .debug_bounds("sidebar-chat-menu-rename")
-        .expect("sidebar chat rename menu item");
-
-    visual_cx.simulate_click(rename_item.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "sidebar-chat-menu-rename");
 
     let rename_input = sidebar.read_with(visual_cx, |s, _| {
         assert!(
@@ -10212,12 +9460,7 @@ async fn sidebar_workspace_list_aligns_section_header_indentation_spacing_and_ro
     assert!(!sidebar.read_with(visual_cx, |s, _| s.is_renaming()));
 
     // Collapsing the Workspaces section flips logical state immediately and unmounts rows after exit.
-    let section_toggle = visual_cx
-        .debug_bounds("sidebar-workspaces-toggle")
-        .expect("workspaces section toggle bounds");
-
-    visual_cx.simulate_click(section_toggle.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "sidebar-workspaces-toggle");
 
     assert!(sidebar.read_with(visual_cx, |s, _| s.is_workspaces_section_collapsed()));
 
@@ -10237,11 +9480,7 @@ async fn popup_menu_buttons_toggle_switch_and_reopen_cleanly(cx: &mut TestAppCon
 
     init_test_app(cx);
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
-    });
-
-    visual_cx.run_until_parked();
+    let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let (store, sidebar) =
         view.read_with(visual_cx, |v, _| (v.store().clone(), v.sidebar().clone()));
@@ -10729,22 +9968,9 @@ async fn question_wizard_shortcuts_collapse_validation_and_stacked_cards(cx: &mu
     )
     .expect("open wizard runtime");
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
-    });
+    let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
 
-    for _ in 0..80 {
-        visual_cx.run_until_parked();
-
-        if bridge.runtime().is_some() {
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(10))
-            .await;
-    }
+    wait_for_runtime(&bridge, visual_cx).await;
 
     let store = view.read_with(visual_cx, |v, _| v.store().clone());
 
@@ -10780,18 +10006,10 @@ async fn question_wizard_shortcuts_collapse_validation_and_stacked_cards(cx: &mu
         composer.submit_current(window, cx);
     });
 
-    for _ in 0..100 {
-        visual_cx.run_until_parked();
-
-        if visual_cx.debug_bounds("question-prompt-card").is_some() {
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(15))
-            .await;
-    }
+    wait_until(visual_cx, 100, 15, |visual_cx| {
+        visual_cx.debug_bounds("question-prompt-card").is_some()
+    })
+    .await;
 
     // Step 1/4: only step 1 options and step counter are rendered.
     assert!(visual_cx.debug_bounds("question-step-counter").is_some());
@@ -10875,12 +10093,7 @@ async fn question_wizard_shortcuts_collapse_validation_and_stacked_cards(cx: &mu
 
     assert!(visual_cx.debug_bounds("question-card-collapsed").is_some());
 
-    let collapsed_header = visual_cx
-        .debug_bounds("question-header-toggle")
-        .expect("collapsed question header toggle bounds");
-
-    visual_cx.simulate_click(collapsed_header.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "question-header-toggle");
 
     for _ in 0..6 {
         visual_cx
@@ -10947,30 +10160,15 @@ async fn question_wizard_shortcuts_collapse_validation_and_stacked_cards(cx: &mu
     );
 
     // Skip step 3 -> step 4 (MultiSelect min 2, max 2), test Back and forward again.
-    let skip_bounds = visual_cx
-        .debug_bounds("question-skip-btn")
-        .expect("skip button bounds");
-
-    visual_cx.simulate_click(skip_bounds.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "question-skip-btn");
 
     assert!(visual_cx.debug_bounds("question-opt:checks:lint").is_some());
 
-    let back_bounds = visual_cx
-        .debug_bounds("question-back-btn")
-        .expect("back button bounds");
-
-    visual_cx.simulate_click(back_bounds.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "question-back-btn");
 
     assert!(visual_cx.debug_bounds("question-skip-btn").is_some());
 
-    let skip_again = visual_cx
-        .debug_bounds("question-skip-btn")
-        .expect("skip button bounds");
-
-    visual_cx.simulate_click(skip_again.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "question-skip-btn");
 
     // Step 4: test min_items (1 selected -> error), valid (2 selected), max_items (3 selected -> error), then submit via Enter.
     visual_cx.simulate_keystrokes("1");
@@ -11012,10 +10210,8 @@ async fn question_wizard_shortcuts_collapse_validation_and_stacked_cards(cx: &mu
     visual_cx.simulate_keystrokes("enter");
 
     // Wait for stacked Permission + URL cards to appear together.
-    for _ in 0..100 {
-        visual_cx.run_until_parked();
-
-        if visual_cx
+    wait_until(visual_cx, 100, 15, |visual_cx| {
+        visual_cx
             .debug_bounds("permission-card:perm-stack-1")
             .is_some()
             && visual_cx
@@ -11023,15 +10219,8 @@ async fn question_wizard_shortcuts_collapse_validation_and_stacked_cards(cx: &mu
                 .is_some()
             && visual_cx.debug_bounds("url-cancel:url-stack-1").is_some()
             && visual_cx.debug_bounds("url-decline:url-stack-2").is_some()
-        {
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(15))
-            .await;
-    }
+    })
+    .await;
 
     let mut expected = BTreeMap::new();
 
@@ -11067,59 +10256,24 @@ async fn question_wizard_shortcuts_collapse_validation_and_stacked_cards(cx: &mu
     assert!(visual_cx.debug_bounds("url-decline:url-stack-2").is_some());
 
     // Cancel permission 1 via X button; approve permission 2 via Proceed button.
-    let p1_cancel = visual_cx
-        .debug_bounds("permission-cancel:perm-stack-1")
-        .expect("perm 1 cancel bounds");
+    click_debug(visual_cx, "permission-cancel:perm-stack-1");
 
-    visual_cx.simulate_click(p1_cancel.center(), Modifiers::none());
-    visual_cx.run_until_parked();
-
-    let p2_allow = visual_cx
-        .debug_bounds("permission-opt:allow_b")
-        .expect("perm 2 allow bounds");
-
-    visual_cx.simulate_click(p2_allow.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "permission-opt:allow_b");
 
     // Cancel URL 1 via X button (Cancelled), decline URL 2 via Decline button (Declined).
-    for _ in 0..40 {
-        visual_cx.run_until_parked();
+    wait_until(visual_cx, 40, 10, |visual_cx| {
+        visual_cx.debug_bounds("url-cancel:url-stack-1").is_some()
+    })
+    .await;
 
-        if visual_cx.debug_bounds("url-cancel:url-stack-1").is_some() {
-            break;
-        }
+    click_debug(visual_cx, "url-cancel:url-stack-1");
 
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(10))
-            .await;
-    }
+    click_debug_no_park(visual_cx, "url-decline:url-stack-2");
 
-    let u1_cancel = visual_cx
-        .debug_bounds("url-cancel:url-stack-1")
-        .expect("url 1 cancel bounds");
-
-    visual_cx.simulate_click(u1_cancel.center(), Modifiers::none());
-    visual_cx.run_until_parked();
-
-    let u2_decline = visual_cx
-        .debug_bounds("url-decline:url-stack-2")
-        .expect("url 2 decline bounds");
-
-    visual_cx.simulate_click(u2_decline.center(), Modifiers::none());
-
-    for _ in 0..100 {
-        visual_cx.run_until_parked();
-
-        if outcomes.lock().urls.len() == 2 {
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(15))
-            .await;
-    }
+    wait_until(visual_cx, 100, 15, |_visual_cx| {
+        outcomes.lock().urls.len() == 2
+    })
+    .await;
 
     let final_outcomes = outcomes.lock();
 
@@ -11190,22 +10344,9 @@ async fn prompt_cache_expiry_shows_banner_and_confirms_before_sending(cx: &mut T
     let bridge = RuntimeBridge::open_in_memory_with_factory(data_dir.path(), Some(factory))
         .expect("in-memory bridge");
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
-    });
+    let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
 
-    for _ in 0..80 {
-        visual_cx.run_until_parked();
-
-        if bridge.runtime().is_some() {
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(10))
-            .await;
-    }
+    wait_for_runtime(&bridge, visual_cx).await;
 
     let store = view.read_with(visual_cx, |v, _| v.store().clone());
     let overlays = view.read_with(visual_cx, |v, _| v.overlays().clone());
@@ -11359,11 +10500,7 @@ async fn prompt_cache_expiry_shows_banner_and_confirms_before_sending(cx: &mut T
     );
 
     // 5. Cancelling confirmation dismisses dialog while preserving the draft.
-    let cancel_bounds = visual_cx
-        .debug_bounds("confirm-cancel:confirm-cache-expired-send")
-        .expect("cache expired cancel button bounds");
-
-    visual_cx.simulate_click(cancel_bounds.center(), Modifiers::none());
+    click_debug_no_park(visual_cx, "confirm-cancel:confirm-cache-expired-send");
 
     visual_cx
         .background_executor
@@ -11385,11 +10522,7 @@ async fn prompt_cache_expiry_shows_banner_and_confirms_before_sending(cx: &mut T
 
     visual_cx.run_until_parked();
 
-    let confirm_bounds = visual_cx
-        .debug_bounds("confirm-ok:confirm-cache-expired-send")
-        .expect("cache expired confirm button bounds");
-
-    visual_cx.simulate_click(confirm_bounds.center(), Modifiers::none());
+    click_debug_no_park(visual_cx, "confirm-ok:confirm-cache-expired-send");
 
     for _ in 0..80 {
         visual_cx.run_until_parked();
@@ -11507,22 +10640,9 @@ async fn status_bar_tracks_live_ttft_cache_hit_rate_and_exact_throughput(cx: &mu
     let bridge = RuntimeBridge::open_in_memory_with_factory(data_dir.path(), Some(factory))
         .expect("in-memory bridge");
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
-    });
+    let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
 
-    for _ in 0..80 {
-        visual_cx.run_until_parked();
-
-        if bridge.runtime().is_some() {
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(10))
-            .await;
-    }
+    wait_for_runtime(&bridge, visual_cx).await;
 
     let store = view.read_with(visual_cx, |v, _| v.store().clone());
 
@@ -11593,25 +10713,15 @@ async fn status_bar_tracks_live_ttft_cache_hit_rate_and_exact_throughput(cx: &mu
         c.submit_current(window, cx);
     });
 
-    for _ in 0..80 {
-        visual_cx.run_until_parked();
-
-        let waiting = status_bar.read_with(visual_cx, |bar, cx| {
+    wait_until(visual_cx, 80, 10, |visual_cx| {
+        status_bar.read_with(visual_cx, |bar, cx| {
             bar.item_displays_for_test(cx)
                 .into_iter()
                 .find(|(id, _)| *id == StatusBarItemId::Ttft)
                 .is_some_and(|(_, d)| d.pulse)
-        });
-
-        if waiting {
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(10))
-            .await;
-    }
+        })
+    })
+    .await;
 
     let waiting_ttft = status_bar
         .read_with(visual_cx, |bar, cx| {
@@ -11628,27 +10738,17 @@ async fn status_bar_tracks_live_ttft_cache_hit_rate_and_exact_throughput(cx: &mu
     // 3. Release stream and usage sample; settled StatusBar reflects TTFT, Cache %, exact tok/s.
     let _ = release_tx.send(());
 
-    for _ in 0..100 {
-        visual_cx.run_until_parked();
-
-        let settled = chat_view.read_with(visual_cx, |pane, _| {
+    wait_until(visual_cx, 100, 15, |visual_cx| {
+        chat_view.read_with(visual_cx, |pane, _| {
             pane.slots().phase == ChatPhase::Ready
                 && pane
                     .slots()
                     .turn_metrics
                     .as_ref()
                     .is_some_and(|m| !m.streaming && m.cache_hit_rate.is_some())
-        });
-
-        if settled {
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(15))
-            .await;
-    }
+        })
+    })
+    .await;
 
     let settled_displays =
         status_bar.read_with(visual_cx, |bar, cx| bar.item_displays_for_test(cx));
@@ -11726,22 +10826,9 @@ async fn composer_supports_images_false_blocks_images_but_allows_file_references
 
     let bridge = RuntimeBridge::open_in_memory(data_dir.path()).expect("open runtime");
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
-    });
+    let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
 
-    for _ in 0..80 {
-        visual_cx.run_until_parked();
-
-        if bridge.runtime().is_some() {
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(10))
-            .await;
-    }
+    wait_for_runtime(&bridge, visual_cx).await;
 
     let store = view.read_with(visual_cx, |v, _| v.store().clone());
 
@@ -11830,20 +10917,10 @@ async fn composer_supports_images_false_blocks_images_but_allows_file_references
         );
     });
 
-    for _ in 0..80 {
-        visual_cx.run_until_parked();
-
-        if composer.read_with(visual_cx, |c, _| !c.references().is_empty())
-            && errors.lock().len() >= 2
-        {
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(15))
-            .await;
-    }
+    wait_until(visual_cx, 80, 15, |visual_cx| {
+        composer.read_with(visual_cx, |c, _| !c.references().is_empty()) && errors.lock().len() >= 2
+    })
+    .await;
 
     assert_eq!(composer.read_with(visual_cx, |c, _| c.attachments_len()), 0);
     assert_eq!(errors.lock().len(), 2);
@@ -11862,9 +10939,7 @@ async fn composer_model_picker_search_keyboard_nav_and_descriptions(cx: &mut Tes
     let project_dir = TempDir::new().expect("project dir");
     let bridge = RuntimeBridge::open_in_memory(data_dir.path()).expect("open runtime");
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
-    });
+    let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
 
     let store = view.read_with(visual_cx, |v, _| v.store().clone());
 
@@ -12002,11 +11077,7 @@ async fn composer_model_picker_search_keyboard_nav_and_descriptions(cx: &mut Tes
 
     visual_cx.run_until_parked();
 
-    let trigger_bounds = visual_cx
-        .debug_bounds("composer-model-select")
-        .expect("model picker trigger");
-
-    visual_cx.simulate_click(trigger_bounds.center(), Modifiers::none());
+    click_debug_no_park(visual_cx, "composer-model-select");
     visual_cx.run_until_parked();
 
     assert!(visual_cx.debug_bounds("composer-model-popover").is_some());
@@ -12103,12 +11174,7 @@ async fn composer_model_picker_search_keyboard_nav_and_descriptions(cx: &mut Tes
 
     visual_cx.run_until_parked();
 
-    let trigger_bounds = visual_cx
-        .debug_bounds("composer-model-select")
-        .expect("model picker trigger");
-
-    visual_cx.simulate_click(trigger_bounds.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "composer-model-select");
 
     assert!(visual_cx.debug_bounds("composer-model-popover").is_some());
     assert!(visual_cx.debug_bounds("composer-model-search").is_none());
@@ -12134,9 +11200,7 @@ async fn composer_queue_expand_drag_reorder_up_edit_and_alternate_submit(cx: &mu
     let project_dir = TempDir::new().expect("project dir");
     let bridge = RuntimeBridge::open_in_memory(data_dir.path()).expect("open runtime");
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
-    });
+    let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
 
     let store = view.read_with(visual_cx, |v, _| v.store().clone());
 
@@ -12255,12 +11319,7 @@ async fn composer_queue_expand_drag_reorder_up_edit_and_alternate_submit(cx: &mu
 
     let collapsed_height = composer.read_with(visual_cx, |c, cx| c.desired_height(cx));
 
-    let expand_bounds = visual_cx
-        .debug_bounds("queued-expand:0")
-        .expect("expand toggle button");
-
-    visual_cx.simulate_click(expand_bounds.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "queued-expand:0");
 
     assert!(composer.read_with(visual_cx, |c, _| c.is_queued_expanded_for_test("q1")));
     assert!(visual_cx.debug_bounds("queued-expanded-body:0").is_some());
@@ -12272,12 +11331,7 @@ async fn composer_queue_expand_drag_reorder_up_edit_and_alternate_submit(cx: &mu
         "expanding a multiline queued row must grow composer height"
     );
 
-    let collapse_bounds = visual_cx
-        .debug_bounds("queued-expand:0")
-        .expect("collapse toggle button");
-
-    visual_cx.simulate_click(collapse_bounds.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "queued-expand:0");
 
     assert!(!composer.read_with(visual_cx, |c, _| c.is_queued_expanded_for_test("q1")));
     assert!(visual_cx.debug_bounds("queued-expanded-body:0").is_none());
@@ -12403,9 +11457,7 @@ async fn composer_builtin_slash_commands_reset_fork_resume_and_tab_complete(
     let project_dir = TempDir::new().expect("project dir");
     let bridge = RuntimeBridge::open_in_memory(data_dir.path()).expect("open runtime");
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
-    });
+    let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
 
     let store = view.read_with(visual_cx, |v, _| v.store().clone());
 
@@ -12750,9 +11802,7 @@ async fn codex_skill_completion_slash_merge_toggle_and_prestart_cache(cx: &mut T
     let project_dir = TempDir::new().expect("temp project dir");
     let bridge = RuntimeBridge::open_in_memory(data_dir.path()).expect("open runtime");
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
-    });
+    let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
 
     let store = view.read_with(visual_cx, |v, _| v.store().clone());
 
@@ -12977,11 +12027,7 @@ async fn theme_contrast_non_active_workspace_provider_and_shortcut_recording_pau
 
     let bridge = RuntimeBridge::open_in_memory(data_dir.path()).expect("open bridge");
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
-    });
-
-    visual_cx.run_until_parked();
+    let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
 
     let store = view.read_with(visual_cx, |v, _| v.store().clone());
 
@@ -13086,12 +12132,7 @@ async fn theme_contrast_non_active_workspace_provider_and_shortcut_recording_pau
 
     visual_cx.run_until_parked();
 
-    let record_btn = visual_cx
-        .debug_bounds("shortcut-record:nav.quickSearch")
-        .expect("shortcut record trigger");
-
-    visual_cx.simulate_click(record_btn.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "shortcut-record:nav.quickSearch");
 
     let toggle_sidebar_keystroke = visual_cx.update(|_window, cx| {
         if cx.platform_info().os == OperatingSystem::Mac {
@@ -13132,11 +12173,7 @@ async fn sidebar_new_tab_menu_and_workspace_default_provider_resolution(cx: &mut
 
     init_test_app(cx);
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
-    });
-
-    visual_cx.run_until_parked();
+    let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let (store, sidebar, overlays) = view.read_with(visual_cx, |v, _| {
         (v.store().clone(), v.sidebar().clone(), v.overlays().clone())
@@ -13332,12 +12369,7 @@ async fn sidebar_new_tab_menu_and_workspace_default_provider_resolution(cx: &mut
     visual_cx.simulate_click(plus_b_bounds.center(), Modifiers::none());
     visual_cx.run_until_parked();
 
-    let default_term_bounds = visual_cx
-        .debug_bounds("sidebar-new-tab-terminal:git-bash")
-        .expect("default terminal profile item in NewTabMenu");
-
-    visual_cx.simulate_click(default_term_bounds.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "sidebar-new-tab-terminal:git-bash");
 
     store.read_with(visual_cx, |store, _| {
         let active_term = store
@@ -13360,19 +12392,10 @@ async fn sidebar_new_tab_menu_and_workspace_default_provider_resolution(cx: &mut
 
     visual_cx.run_until_parked();
 
-    let plus_b_bounds = visual_cx
-        .debug_bounds(plus_b_sel)
-        .expect("ws_b plus button bounds");
-
-    visual_cx.simulate_click(plus_b_bounds.center(), Modifiers::none());
+    click_debug_no_park(visual_cx, plus_b_sel);
     visual_cx.run_until_parked();
 
-    let manage_bounds = visual_cx
-        .debug_bounds("sidebar-new-tab-manage-terminals")
-        .expect("Manage Terminal Profiles item in NewTabMenu");
-
-    visual_cx.simulate_click(manage_bounds.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "sidebar-new-tab-manage-terminals");
 
     assert!(
         overlays.read_with(visual_cx, |o, _| o.is_settings_open()),
@@ -13396,12 +12419,7 @@ async fn sidebar_new_tab_menu_and_workspace_default_provider_resolution(cx: &mut
 
     visual_cx.run_until_parked();
 
-    let plus_b_bounds = visual_cx
-        .debug_bounds(plus_b_sel)
-        .expect("ws_b plus button bounds");
-
-    visual_cx.simulate_click(plus_b_bounds.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, plus_b_sel);
 
     assert!(visual_cx.debug_bounds("sidebar-new-tab-chat").is_some());
     assert!(
@@ -13426,11 +12444,7 @@ async fn sidebar_workspace_and_chat_reorder_persists_across_rehydration(cx: &mut
 
     init_test_app(cx);
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
-    });
-
-    visual_cx.run_until_parked();
+    let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
 
     let store = view.read_with(visual_cx, |v, _| v.store().clone());
 
@@ -13540,11 +12554,7 @@ async fn sidebar_workspace_context_menu_rename_settings_history_and_bulk_actions
 
     init_test_app(cx);
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
-    });
-
-    visual_cx.run_until_parked();
+    let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let (store, overlays, sidebar, settings_dialog, project_history) =
         view.read_with(visual_cx, |v, _| {
@@ -13590,12 +12600,7 @@ async fn sidebar_workspace_context_menu_rename_settings_history_and_bulk_actions
     visual_cx.simulate_click(ws_more_bounds.center(), Modifiers::none());
     visual_cx.run_until_parked();
 
-    let rename_ws_item = visual_cx
-        .debug_bounds("sidebar-ws-menu-rename")
-        .expect("workspace rename menu item");
-
-    visual_cx.simulate_click(rename_ws_item.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "sidebar-ws-menu-rename");
 
     assert!(sidebar.read_with(visual_cx, |s, _| s.is_renaming_workspace()));
 
@@ -13623,12 +12628,7 @@ async fn sidebar_workspace_context_menu_rename_settings_history_and_bulk_actions
     visual_cx.simulate_click(ws_more_bounds.center(), Modifiers::none());
     visual_cx.run_until_parked();
 
-    let ws_settings_item = visual_cx
-        .debug_bounds("sidebar-ws-menu-settings")
-        .expect("workspace settings menu item");
-
-    visual_cx.simulate_click(ws_settings_item.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "sidebar-ws-menu-settings");
 
     assert!(overlays.read_with(visual_cx, |o, _| o.is_settings_open()));
     assert!(settings_dialog.read_with(visual_cx, |d, _| d.is_workspaces_section_for_test()));
@@ -13657,54 +12657,25 @@ async fn sidebar_workspace_context_menu_rename_settings_history_and_bulk_actions
     visual_cx.simulate_click(ws_more_bounds.center(), Modifiers::none());
     visual_cx.run_until_parked();
 
-    let hib_all_item = visual_cx
-        .debug_bounds("sidebar-ws-menu-hibernate-all")
-        .expect("hibernate all menu item");
+    click_debug(visual_cx, "sidebar-ws-menu-hibernate-all");
 
-    visual_cx.simulate_click(hib_all_item.center(), Modifiers::none());
-    visual_cx.run_until_parked();
-
-    let confirm_hib_all = visual_cx
-        .debug_bounds("confirm-ok:confirm-hibernate-workspace-chats")
-        .expect("busy hibernate all must prompt confirmation");
-
-    visual_cx.simulate_click(confirm_hib_all.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "confirm-ok:confirm-hibernate-workspace-chats");
 
     store.read_with(visual_cx, |store, _| {
         assert!(store.chats().iter().all(|c| c.hibernated));
     });
 
     // 4. Close All Tabs moves open chats out of the sidebar; Project History can reopen them.
-    let ws_more_bounds = visual_cx
-        .debug_bounds(ws_more_sel)
-        .expect("workspace more button for close all");
-
-    visual_cx.simulate_click(ws_more_bounds.center(), Modifiers::none());
+    click_debug_no_park(visual_cx, ws_more_sel);
     visual_cx.run_until_parked();
 
-    let close_all_item = visual_cx
-        .debug_bounds("sidebar-ws-menu-close-all")
-        .expect("close all menu item");
-
-    visual_cx.simulate_click(close_all_item.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "sidebar-ws-menu-close-all");
 
     assert!(store.read_with(visual_cx, |s, _| s.chats().is_empty()));
 
-    let ws_more_bounds = visual_cx
-        .debug_bounds(ws_more_sel)
-        .expect("workspace more button for history");
+    click_debug(visual_cx, ws_more_sel);
 
-    visual_cx.simulate_click(ws_more_bounds.center(), Modifiers::none());
-    visual_cx.run_until_parked();
-
-    let history_item = visual_cx
-        .debug_bounds("sidebar-ws-menu-history")
-        .expect("project history menu item");
-
-    visual_cx.simulate_click(history_item.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "sidebar-ws-menu-history");
 
     assert!(overlays.read_with(visual_cx, |o, _| o.is_project_history_open()));
     assert_eq!(
@@ -13728,12 +12699,7 @@ async fn sidebar_workspace_context_menu_rename_settings_history_and_bulk_actions
     let reopen_sel: &'static str =
         Box::leak(format!("project-history-open:{}", chat_b.chat_id.as_str()).into_boxed_str());
 
-    let reopen_btn = visual_cx
-        .debug_bounds(reopen_sel)
-        .expect("reopen button for closed chat in history");
-
-    visual_cx.simulate_click(reopen_btn.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, reopen_sel);
 
     store.read_with(visual_cx, |store, _| {
         assert_eq!(store.chats().len(), 1);
@@ -13748,11 +12714,7 @@ async fn sidebar_chat_row_indicators_and_lifecycle_menus(cx: &mut TestAppContext
 
     init_test_app(cx);
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
-    });
-
-    visual_cx.run_until_parked();
+    let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let (store, overlays) =
         view.read_with(visual_cx, |v, _| (v.store().clone(), v.overlays().clone()));
@@ -13822,19 +12784,9 @@ async fn sidebar_chat_row_indicators_and_lifecycle_menus(cx: &mut TestAppContext
     visual_cx.simulate_mouse_up(parent_row.center(), MouseButton::Right, Modifiers::none());
     visual_cx.run_until_parked();
 
-    let hib_item = visual_cx
-        .debug_bounds("sidebar-chat-menu-hibernate")
-        .expect("hibernate chat menu item");
+    click_debug(visual_cx, "sidebar-chat-menu-hibernate");
 
-    visual_cx.simulate_click(hib_item.center(), Modifiers::none());
-    visual_cx.run_until_parked();
-
-    let confirm_hib = visual_cx
-        .debug_bounds("confirm-ok:confirm-hibernate-chat")
-        .expect("busy chat hibernate must require confirmation");
-
-    visual_cx.simulate_click(confirm_hib.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "confirm-ok:confirm-hibernate-chat");
 
     assert!(store.read_with(visual_cx, |s, _| {
         s.chats()
@@ -13845,12 +12797,7 @@ async fn sidebar_chat_row_indicators_and_lifecycle_menus(cx: &mut TestAppContext
     }));
 
     // 3. Hover Archive button removes the forked chat from open tabs while keeping it in history.
-    let archive_btn = visual_cx
-        .debug_bounds(archive_btn_sel)
-        .expect("forked chat archive hover button");
-
-    visual_cx.simulate_click(archive_btn.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, archive_btn_sel);
 
     store.read_with(visual_cx, |store, _| {
         assert!(
@@ -13888,21 +12835,11 @@ async fn sidebar_chat_row_indicators_and_lifecycle_menus(cx: &mut TestAppContext
     visual_cx.simulate_mouse_up(parent_row.center(), MouseButton::Right, Modifiers::none());
     visual_cx.run_until_parked();
 
-    let close_item = visual_cx
-        .debug_bounds("sidebar-chat-menu-close")
-        .expect("close tab context menu item");
-
-    visual_cx.simulate_click(close_item.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "sidebar-chat-menu-close");
 
     assert!(overlays.read_with(visual_cx, |o, _| o.is_confirm_open()));
 
-    let confirm_close = visual_cx
-        .debug_bounds("confirm-ok:confirm-close-chat")
-        .expect("close tab confirm button");
-
-    visual_cx.simulate_click(confirm_close.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "confirm-ok:confirm-close-chat");
 
     assert!(store.read_with(visual_cx, |s, _| s.chats().is_empty()));
 }
@@ -13923,11 +12860,7 @@ async fn hibernated_chat_persists_across_restart_closes_and_resumes_with_backgro
         let bridge =
             RuntimeBridge::open_at(persist_dir.path().to_path_buf()).expect("open persistent db");
 
-        let (view, visual_cx) = cx.add_window_view(|window, cx| {
-            MainView::new_with_bridge(Instant::now(), bridge, window, cx)
-        });
-
-        visual_cx.run_until_parked();
+        let (view, visual_cx) = mount_main_view(bridge, cx);
 
         let store = view.read_with(visual_cx, |v, _| v.store().clone());
 
@@ -13968,11 +12901,7 @@ async fn hibernated_chat_persists_across_restart_closes_and_resumes_with_backgro
         let reopened =
             RuntimeBridge::open_at(persist_dir.path().to_path_buf()).expect("reopen persistent db");
 
-        let (view, visual_cx) = cx.add_window_view(|window, cx| {
-            MainView::new_with_bridge(Instant::now(), reopened, window, cx)
-        });
-
-        visual_cx.run_until_parked();
+        let (view, visual_cx) = mount_main_view(reopened, cx);
 
         let (store, overlays) =
             view.read_with(visual_cx, |v, _| (v.store().clone(), v.overlays().clone()));
@@ -14000,21 +12929,11 @@ async fn hibernated_chat_persists_across_restart_closes_and_resumes_with_backgro
 
         visual_cx.run_until_parked();
 
-        let close_btn = visual_cx
-            .debug_bounds("hibernated-close-btn")
-            .expect("hibernated close tab button");
-
-        visual_cx.simulate_click(close_btn.center(), Modifiers::none());
-        visual_cx.run_until_parked();
+        click_debug(visual_cx, "hibernated-close-btn");
 
         assert!(overlays.read_with(visual_cx, |o, _| o.is_confirm_open()));
 
-        let confirm_close = visual_cx
-            .debug_bounds("confirm-ok:confirm-close-chat")
-            .expect("confirm close tab button");
-
-        visual_cx.simulate_click(confirm_close.center(), Modifiers::none());
-        visual_cx.run_until_parked();
+        click_debug(visual_cx, "confirm-ok:confirm-close-chat");
 
         store.read_with(visual_cx, |s, _| {
             assert!(!s.chats().iter().any(|c| c.chat_id == chat_a_id));
@@ -14112,22 +13031,9 @@ async fn hibernated_chat_persists_across_restart_closes_and_resumes_with_backgro
     let bridge = RuntimeBridge::open_in_memory_with_factory(data_dir.path(), Some(factory))
         .expect("warm bridge");
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
-    });
+    let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
 
-    for _ in 0..80 {
-        visual_cx.run_until_parked();
-
-        if bridge.runtime().is_some() {
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(10))
-            .await;
-    }
+    wait_for_runtime(&bridge, visual_cx).await;
 
     let runtime = bridge.runtime().expect("runtime started");
     let store = view.read_with(visual_cx, |v, _| v.store().clone());
@@ -14163,25 +13069,15 @@ async fn hibernated_chat_persists_across_restart_closes_and_resumes_with_backgro
         composer.submit_current(window, cx);
     });
 
-    for _ in 0..120 {
-        visual_cx.run_until_parked();
-
-        let has_reply = view.read_with(visual_cx, |v, cx| {
+    wait_until(visual_cx, 120, 10, |visual_cx| {
+        view.read_with(visual_cx, |v, cx| {
             v.workspace_view()
                 .read(cx)
                 .active_chat_view()
                 .is_some_and(|pane| pane.read(cx).items().len() >= 2)
-        });
-
-        if has_reply {
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(10))
-            .await;
-    }
+        })
+    })
+    .await;
 
     assert_eq!(spawn_count.load(Ordering::SeqCst), 1);
 
@@ -14190,18 +13086,10 @@ async fn hibernated_chat_persists_across_restart_closes_and_resumes_with_backgro
         s.hibernate_chat(&chat.chat_id, cx);
     });
 
-    for _ in 0..80 {
-        visual_cx.run_until_parked();
-
-        if runtime.get_active_chat(&chat.chat_id).is_none() {
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(10))
-            .await;
-    }
+    wait_until(visual_cx, 80, 10, |_visual_cx| {
+        runtime.get_active_chat(&chat.chat_id).is_none()
+    })
+    .await;
 
     assert!(
         runtime.get_active_chat(&chat.chat_id).is_none(),
@@ -14213,12 +13101,7 @@ async fn hibernated_chat_persists_across_restart_closes_and_resumes_with_backgro
     // concurrent prompt submission while background warm-up is still in flight.
     pause_next.store(true, Ordering::SeqCst);
 
-    let resume_btn = visual_cx
-        .debug_bounds("hibernated-resume-btn")
-        .expect("hibernated resume button");
-
-    visual_cx.simulate_click(resume_btn.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "hibernated-resume-btn");
 
     // Immediately after clicking Resume (while harness initialize is still blocked):
     // 1. Hibernated card is gone (no resuming spinner).
@@ -14241,18 +13124,10 @@ async fn hibernated_chat_persists_across_restart_closes_and_resumes_with_backgro
     );
 
     // Wait for background warm-up to enter initialize().
-    for _ in 0..80 {
-        visual_cx.run_until_parked();
-
-        if paused_in_init.load(Ordering::SeqCst) {
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(10))
-            .await;
-    }
+    wait_until(visual_cx, 80, 10, |_visual_cx| {
+        paused_in_init.load(Ordering::SeqCst)
+    })
+    .await;
 
     assert!(
         paused_in_init.load(Ordering::SeqCst),
@@ -14280,25 +13155,15 @@ async fn hibernated_chat_persists_across_restart_closes_and_resumes_with_backgro
     // Release the background startup barrier -> turn 2 finishes using the SAME warmed harness.
     startup_barrier.notify_waiters();
 
-    for _ in 0..120 {
-        visual_cx.run_until_parked();
-
-        let has_turn_2_reply = view.read_with(visual_cx, |v, cx| {
+    wait_until(visual_cx, 120, 10, |visual_cx| {
+        view.read_with(visual_cx, |v, cx| {
             v.workspace_view()
                 .read(cx)
                 .active_chat_view()
                 .is_some_and(|pane| pane.read(cx).items().len() >= 4)
-        });
-
-        if has_turn_2_reply {
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(10))
-            .await;
-    }
+        })
+    })
+    .await;
 
     assert_eq!(
         spawn_count.load(Ordering::SeqCst),
@@ -14354,11 +13219,7 @@ async fn workspace_trust_modal_switches_file_tabs_copies_full_preview_and_shows_
 
     let bridge = RuntimeBridge::open_in_memory(data_dir.path()).expect("open bridge");
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
-    });
-
-    visual_cx.run_until_parked();
+    let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let store = view.read_with(visual_cx, |v, _| v.store().clone());
 
@@ -14403,12 +13264,7 @@ async fn workspace_trust_modal_switches_file_tabs_copies_full_preview_and_shows_
     assert!(visual_cx.debug_bounds("trust-file-preview").is_some());
 
     // Copy both tabs and confirm neither file is truncated to 320 chars.
-    let copy_btn = visual_cx
-        .debug_bounds("trust-copy-file-btn")
-        .expect("copy script button");
-
-    visual_cx.simulate_click(copy_btn.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "trust-copy-file-btn");
 
     let copied_first = visual_cx
         .read_from_clipboard()
@@ -14418,12 +13274,7 @@ async fn workspace_trust_modal_switches_file_tabs_copies_full_preview_and_shows_
     visual_cx.simulate_click(tab_1.center(), Modifiers::none());
     visual_cx.run_until_parked();
 
-    let copy_btn_2 = visual_cx
-        .debug_bounds("trust-copy-file-btn")
-        .expect("copy script button on second tab");
-
-    visual_cx.simulate_click(copy_btn_2.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "trust-copy-file-btn");
 
     let copied_second = visual_cx
         .read_from_clipboard()
@@ -14503,11 +13354,7 @@ async fn window_bounds_close_guard_and_dont_ask_again_roundtrip(cx: &mut TestApp
     let temp_dir = TempDir::new().expect("sys integration data dir");
     let bridge = RuntimeBridge::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
-    });
-
-    visual_cx.run_until_parked();
+    let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let (store, overlays) =
         view.read_with(visual_cx, |v, _| (v.store().clone(), v.overlays().clone()));
@@ -14569,12 +13416,7 @@ async fn window_bounds_close_guard_and_dont_ask_again_roundtrip(cx: &mut TestApp
         "busy close-window prompt must not offer Don't ask again"
     );
 
-    let cancel_win = visual_cx
-        .debug_bounds("confirm-cancel:confirm-close-window")
-        .expect("cancel close window");
-
-    visual_cx.simulate_click(cancel_win.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "confirm-cancel:confirm-close-window");
 
     // Idle chat with confirm_before_close_window enabled offers "Don't ask again".
     store.update(visual_cx, |s, cx| {
@@ -14597,12 +13439,7 @@ async fn window_bounds_close_guard_and_dont_ask_again_roundtrip(cx: &mut TestApp
         "idle close-window prompt must offer Don't ask again"
     );
 
-    let cancel_idle_win = visual_cx
-        .debug_bounds("confirm-cancel:confirm-close-window")
-        .expect("cancel idle close window");
-
-    visual_cx.simulate_click(cancel_idle_win.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "confirm-cancel:confirm-close-window");
 
     // Close Tab with "Don't ask again" checked disables confirm_before_close_tab upon confirmation.
     store.update(visual_cx, |s, cx| {
@@ -14617,19 +13454,9 @@ async fn window_bounds_close_guard_and_dont_ask_again_roundtrip(cx: &mut TestApp
 
     visual_cx.run_until_parked();
 
-    let dont_ask_box = visual_cx
-        .debug_bounds("confirm-checkbox:confirm-close-chat")
-        .expect("close tab dont ask again checkbox");
+    click_debug(visual_cx, "confirm-checkbox:confirm-close-chat");
 
-    visual_cx.simulate_click(dont_ask_box.center(), Modifiers::none());
-    visual_cx.run_until_parked();
-
-    let ok_close_tab = visual_cx
-        .debug_bounds("confirm-ok:confirm-close-chat")
-        .expect("confirm close tab button");
-
-    visual_cx.simulate_click(ok_close_tab.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "confirm-ok:confirm-close-chat");
 
     store.read_with(visual_cx, |s, _| {
         assert!(s.chats().is_empty());
@@ -14658,11 +13485,7 @@ async fn system_locale_detection_and_three_way_selector_roundtrip(cx: &mut TestA
     let temp_dir = TempDir::new().expect("system locale data dir");
     let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open bridge");
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
-    });
-
-    visual_cx.run_until_parked();
+    let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let store = view.read_with(visual_cx, |v, _| v.store().clone());
 
@@ -14709,11 +13532,7 @@ async fn shortcut_recording_pauses_global_hotkeys_and_captures_existing_chords(
     let temp_dir = TempDir::new().expect("shortcut recording data dir");
     let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open bridge");
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
-    });
-
-    visual_cx.run_until_parked();
+    let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let (store, overlays, settings_dialog) = view.read_with(visual_cx, |v, _| {
         (
@@ -14752,12 +13571,7 @@ async fn shortcut_recording_pauses_global_hotkeys_and_captures_existing_chords(
 
     // 1. Pressing existing ToggleSidebar chord (secondary-b) while recording nav.quickSearch
     // records the chord instead of toggling the sidebar.
-    let quick_search_btn = visual_cx
-        .debug_bounds("shortcut-record:nav.quickSearch")
-        .expect("quick search record button");
-
-    visual_cx.simulate_click(quick_search_btn.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "shortcut-record:nav.quickSearch");
 
     assert_eq!(
         shortcuts_panel.read_with(visual_cx, |p, _| p.recording_action_for_test()),
@@ -14789,12 +13603,7 @@ async fn shortcut_recording_pauses_global_hotkeys_and_captures_existing_chords(
 
     // 2. Pressing OpenSettings chord (secondary-,) while recording workspace.add
     // records the chord without dismissing the Settings dialog.
-    let add_ws_btn = visual_cx
-        .debug_bounds("shortcut-record:workspace.add")
-        .expect("add workspace record button");
-
-    visual_cx.simulate_click(add_ws_btn.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "shortcut-record:workspace.add");
 
     assert_eq!(
         shortcuts_panel.read_with(visual_cx, |p, _| p.recording_action_for_test()),
@@ -14821,12 +13630,7 @@ async fn shortcut_recording_pauses_global_hotkeys_and_captures_existing_chords(
     assert!(!visual_cx.update(|_w, cx| cx.global::<ActiveShortcuts>().is_paused()));
 
     // 3. Pressing Escape intercepts and cancels recording before Settings closes, resuming hotkeys.
-    let new_chat_btn = visual_cx
-        .debug_bounds("shortcut-record:chat.new")
-        .expect("new chat record button");
-
-    visual_cx.simulate_click(new_chat_btn.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "shortcut-record:chat.new");
 
     assert!(visual_cx.update(|_w, cx| cx.global::<ActiveShortcuts>().is_paused()));
 
@@ -14841,21 +13645,11 @@ async fn shortcut_recording_pauses_global_hotkeys_and_captures_existing_chords(
     assert!(!visual_cx.update(|_w, cx| cx.global::<ActiveShortcuts>().is_paused()));
 
     // 4. Switching away from Shortcuts while recording stops recording and restores global hotkeys.
-    let new_chat_btn_2 = visual_cx
-        .debug_bounds("shortcut-record:chat.new")
-        .expect("new chat record button 2");
-
-    visual_cx.simulate_click(new_chat_btn_2.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "shortcut-record:chat.new");
 
     assert!(visual_cx.update(|_w, cx| cx.global::<ActiveShortcuts>().is_paused()));
 
-    let general_nav = visual_cx
-        .debug_bounds("settings-nav-item:General")
-        .expect("general settings nav item");
-
-    visual_cx.simulate_click(general_nav.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "settings-nav-item:General");
 
     assert_eq!(
         shortcuts_panel.read_with(visual_cx, |p, _| p.recording_action_for_test()),
@@ -15000,11 +13794,7 @@ async fn settings_about_copies_system_info_and_persists_update_preferences(
 
     init_test_app(cx);
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
-    });
-
-    visual_cx.run_until_parked();
+    let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let (store, overlays) = view.read_with(visual_cx, |main_view, _| {
         (main_view.store().clone(), main_view.overlays().clone())
@@ -15016,22 +13806,12 @@ async fn settings_about_copies_system_info_and_persists_update_preferences(
 
     visual_cx.run_until_parked();
 
-    let about_nav = visual_cx
-        .debug_bounds("settings-nav-item:About")
-        .expect("About nav item should render in settings sidebar");
-
-    visual_cx.simulate_click(about_nav.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "settings-nav-item:About");
 
     assert!(visual_cx.debug_bounds("settings-about-panel").is_some());
     assert!(visual_cx.debug_bounds("settings-about-identity").is_some());
 
-    let copy_btn = visual_cx
-        .debug_bounds("about-copy-system-info")
-        .expect("copy system info button");
-
-    visual_cx.simulate_click(copy_btn.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "about-copy-system-info");
 
     let clipboard_text = visual_cx
         .update(|_w, app| app.read_from_clipboard().and_then(|item| item.text()))
@@ -15133,21 +13913,10 @@ async fn updater_mock_flow_downloads_waits_for_busy_chat_and_installs_when_idle(
         controller.check_for_updates(true, cx);
     });
 
-    for _ in 0..80 {
-        visual_cx.run_until_parked();
-
-        if updater.read_with(visual_cx, |c, _| c.state().status) == AppUpdateStatus::Available {
-            break;
-        }
-
-        let wait = visual_cx.update(|_window, cx| {
-            Tokio::spawn(cx, async {
-                sleep(Duration::from_millis(20)).await;
-            })
-        });
-
-        let _ = wait.await;
-    }
+    pump_until(visual_cx, |visual_cx| {
+        updater.read_with(visual_cx, |c, _| c.state().status) == AppUpdateStatus::Available
+    })
+    .await;
 
     assert_eq!(
         updater.read_with(visual_cx, |c, _| c.state().status),
@@ -15172,39 +13941,19 @@ async fn updater_mock_flow_downloads_waits_for_busy_chat_and_installs_when_idle(
 
     visual_cx.run_until_parked();
 
-    let download_btn = visual_cx
-        .debug_bounds("update-card-download")
-        .expect("floating card download button");
+    click_debug_no_park(visual_cx, "update-card-download");
 
-    visual_cx.simulate_click(download_btn.center(), Modifiers::none());
-
-    for _ in 0..80 {
-        visual_cx.run_until_parked();
-
-        if updater.read_with(visual_cx, |c, _| c.state().status) == AppUpdateStatus::Downloaded {
-            break;
-        }
-
-        let wait = visual_cx.update(|_window, cx| {
-            Tokio::spawn(cx, async {
-                sleep(Duration::from_millis(20)).await;
-            })
-        });
-
-        let _ = wait.await;
-    }
+    pump_until(visual_cx, |visual_cx| {
+        updater.read_with(visual_cx, |c, _| c.state().status) == AppUpdateStatus::Downloaded
+    })
+    .await;
 
     assert_eq!(
         updater.read_with(visual_cx, |c, _| c.state().status),
         AppUpdateStatus::Downloaded
     );
 
-    let after_turn_btn = visual_cx
-        .debug_bounds("update-card-restart-after-turn")
-        .expect("busy chat should expose Restart After Turn button");
-
-    visual_cx.simulate_click(after_turn_btn.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "update-card-restart-after-turn");
 
     assert!(updater.read_with(visual_cx, |c, _| c.waiting_for_idle()));
     assert!(visual_cx.debug_bounds("update-card-cancel-wait").is_some());
@@ -15215,21 +13964,7 @@ async fn updater_mock_flow_downloads_waits_for_busy_chat_and_installs_when_idle(
         store.update_chat_phase(&chat_id, ChatPhase::Idle, cx);
     });
 
-    for _ in 0..80 {
-        visual_cx.run_until_parked();
-
-        if installed_archive.lock().is_some() {
-            break;
-        }
-
-        let wait = visual_cx.update(|_window, cx| {
-            Tokio::spawn(cx, async {
-                sleep(Duration::from_millis(20)).await;
-            })
-        });
-
-        let _ = wait.await;
-    }
+    pump_until(visual_cx, |_visual_cx| installed_archive.lock().is_some()).await;
 
     assert!(installed_archive.lock().is_some());
     assert_eq!(
@@ -15302,28 +14037,12 @@ async fn updater_non_writable_install_dir_prompts_manual_download_and_can_dismis
         controller.check_for_updates(true, cx);
     });
 
-    for _ in 0..80 {
-        visual_cx.run_until_parked();
+    pump_until(visual_cx, |visual_cx| {
+        updater.read_with(visual_cx, |c, _| c.state().status) == AppUpdateStatus::Available
+    })
+    .await;
 
-        if updater.read_with(visual_cx, |c, _| c.state().status) == AppUpdateStatus::Available {
-            break;
-        }
-
-        let wait = visual_cx.update(|_window, cx| {
-            Tokio::spawn(cx, async {
-                sleep(Duration::from_millis(20)).await;
-            })
-        });
-
-        let _ = wait.await;
-    }
-
-    let download_btn = visual_cx
-        .debug_bounds("update-card-download")
-        .expect("floating card download button");
-
-    visual_cx.simulate_click(download_btn.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "update-card-download");
 
     assert_eq!(
         updater.read_with(visual_cx, |c, _| c.state().status),
@@ -15341,12 +14060,7 @@ async fn updater_non_writable_install_dir_prompts_manual_download_and_can_dismis
     );
 
     // Dismissing the floating card hides the overlay while About still displays the manual-update banner.
-    let dismiss_btn = visual_cx
-        .debug_bounds("update-card-dismiss")
-        .expect("floating card dismiss button");
-
-    visual_cx.simulate_click(dismiss_btn.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "update-card-dismiss");
 
     assert!(visual_cx.debug_bounds("update-notification-card").is_none());
 
@@ -15356,12 +14070,7 @@ async fn updater_non_writable_install_dir_prompts_manual_download_and_can_dismis
 
     visual_cx.run_until_parked();
 
-    let about_nav = visual_cx
-        .debug_bounds("settings-nav-item:About")
-        .expect("About nav item");
-
-    visual_cx.simulate_click(about_nav.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "settings-nav-item:About");
 
     assert!(
         visual_cx
@@ -15384,11 +14093,7 @@ async fn composer_isolates_draft_state_per_chat_tab_and_prunes_closed_tabs(
 
     init_test_app(cx);
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
-    });
-
-    visual_cx.run_until_parked();
+    let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let store = view.read_with(visual_cx, |main_view, _| main_view.store().clone());
 
@@ -15578,11 +14283,7 @@ async fn composer_focuses_on_chat_click_and_tab_switch(cx: &mut TestAppContext) 
 
     init_test_app(cx);
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
-    });
-
-    visual_cx.run_until_parked();
+    let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let store = view.read_with(visual_cx, |main_view, _| main_view.store().clone());
 
@@ -15779,22 +14480,9 @@ async fn submitting_prompt_shows_optimistic_bubble_before_background_trust_and_d
         RuntimeBridge::open_in_memory_with_factory(data_dir.path(), Some(mock_streaming_factory()))
             .expect("open runtime");
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
-    });
+    let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
 
-    for _ in 0..80 {
-        visual_cx.run_until_parked();
-
-        if bridge.runtime().is_some() {
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(10))
-            .await;
-    }
+    wait_for_runtime(&bridge, visual_cx).await;
 
     let store = view.read_with(visual_cx, |v, _| v.store().clone());
 
@@ -15874,11 +14562,7 @@ async fn submitting_prompt_shows_optimistic_bubble_before_background_trust_and_d
         "WorkspaceTrust modal must open after background trust scanning completes"
     );
 
-    let approve_bounds = visual_cx
-        .debug_bounds("trust-approve-btn")
-        .expect("approve trust button bounds");
-
-    visual_cx.simulate_click(approve_bounds.center(), Modifiers::none());
+    click_debug_no_park(visual_cx, "trust-approve-btn");
 
     let mut turn_1_done = false;
 
@@ -16065,11 +14749,7 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
 
     init_test_app(cx);
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
-    });
-
-    visual_cx.run_until_parked();
+    let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
 
     // Add workspace + an initial blank chat so composer `/import` is active.
     let store = view.read_with(visual_cx, |v, _| v.store().clone());
@@ -16142,11 +14822,7 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
     );
 
     // 2. Toggle All folders -> unrelated session appears; toggle back off.
-    let all_folders_btn = visual_cx
-        .debug_bounds("external-sessions-all-folders-toggle")
-        .expect("all folders toggle bounds");
-
-    visual_cx.simulate_click(all_folders_btn.center(), Modifiers::none());
+    click_debug_no_park(visual_cx, "external-sessions-all-folders-toggle");
     visual_cx.run_until_parked();
 
     assert!(
@@ -16156,12 +14832,7 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
         "toggling All folders must reveal sessions from other directories"
     );
 
-    let all_folders_btn = visual_cx
-        .debug_bounds("external-sessions-all-folders-toggle")
-        .expect("all folders toggle bounds");
-
-    visual_cx.simulate_click(all_folders_btn.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "external-sessions-all-folders-toggle");
 
     assert!(
         visual_cx
@@ -16170,33 +14841,16 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
     );
 
     // 3. Select Claude candidate, wait for preview, and run single lazy import.
-    let claude_row = visual_cx
-        .debug_bounds("external-session-row:claude-ext-1")
-        .expect("claude candidate row");
+    click_debug_no_park(visual_cx, "external-session-row:claude-ext-1");
 
-    visual_cx.simulate_click(claude_row.center(), Modifiers::none());
-
-    for _ in 0..60 {
-        visual_cx.run_until_parked();
-
-        if visual_cx
+    wait_until(visual_cx, 60, 10, |visual_cx| {
+        visual_cx
             .debug_bounds("external-sessions-primary-action-btn")
             .is_some()
-        {
-            break;
-        }
+    })
+    .await;
 
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(10))
-            .await;
-    }
-
-    let import_btn = visual_cx
-        .debug_bounds("external-sessions-primary-action-btn")
-        .expect("primary import action button");
-
-    visual_cx.simulate_click(import_btn.center(), Modifiers::none());
+    click_debug_no_park(visual_cx, "external-sessions-primary-action-btn");
 
     let mut imported_claude_id: Option<ChatId> = None;
 
@@ -16271,11 +14925,7 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
         "Import All button must be visible for remaining codex session"
     );
 
-    let batch_btn = visual_cx
-        .debug_bounds("external-sessions-import-all-btn")
-        .expect("import all button");
-
-    visual_cx.simulate_click(batch_btn.center(), Modifiers::none());
+    click_debug_no_park(visual_cx, "external-sessions-import-all-btn");
 
     let mut imported_codex_id: Option<ChatId> = None;
 
@@ -16333,11 +14983,7 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
         .update(visual_cx, |s, cx| s.delete_chat(&codex_chat_id, cx))
         .expect("delete imported codex chat");
 
-    let refresh_btn = visual_cx
-        .debug_bounds("external-sessions-refresh-btn")
-        .expect("refresh button");
-
-    visual_cx.simulate_click(refresh_btn.center(), Modifiers::none());
+    click_debug_no_park(visual_cx, "external-sessions-refresh-btn");
 
     let mut tombstone_visible = false;
 
@@ -16367,11 +15013,7 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
         "deleted imported session must be tombstoned (excluded from Import All) and show Clear Deleted button"
     );
 
-    let clear_btn = visual_cx
-        .debug_bounds("external-sessions-clear-deleted-btn")
-        .expect("clear deleted tombstones button");
-
-    visual_cx.simulate_click(clear_btn.center(), Modifiers::none());
+    click_debug_no_park(visual_cx, "external-sessions-clear-deleted-btn");
 
     let mut codex_restored = false;
 
@@ -16585,24 +15227,12 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
     );
 
     // 8. Dismiss hides banner & clears dot until another external write arrives.
-    let dismiss_btn = visual_cx
-        .debug_bounds("external-sync-dismiss-btn")
-        .expect("external sync dismiss button");
+    click_debug_no_park(visual_cx, "external-sync-dismiss-btn");
 
-    visual_cx.simulate_click(dismiss_btn.center(), Modifiers::none());
-
-    for _ in 0..60 {
-        visual_cx.run_until_parked();
-
-        if visual_cx.debug_bounds("external-sync-banner").is_none() {
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(10))
-            .await;
-    }
+    wait_until(visual_cx, 60, 10, |visual_cx| {
+        visual_cx.debug_bounds("external-sync-banner").is_none()
+    })
+    .await;
 
     assert!(
         visual_cx.debug_bounds("external-sync-banner").is_none(),
@@ -16665,11 +15295,7 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
         "newer external write must supersede dismissed watermark and show banner again"
     );
 
-    let reload_btn = visual_cx
-        .debug_bounds("external-sync-reload-btn")
-        .expect("external sync reload button");
-
-    visual_cx.simulate_click(reload_btn.center(), Modifiers::none());
+    click_debug_no_park(visual_cx, "external-sync-reload-btn");
 
     let mut reloaded_rendered = false;
 
@@ -16775,29 +15401,6 @@ impl TestAgentClient for ScriptedSubagentClient {
     }
 }
 
-async fn pump_until<F>(visual_cx: &mut VisualTestContext, mut predicate: F) -> bool
-where
-    F: FnMut(&mut VisualTestContext) -> bool,
-{
-    for _ in 0..120 {
-        visual_cx.run_until_parked();
-
-        if predicate(visual_cx) {
-            return true;
-        }
-
-        let wait = visual_cx.update(|_window, cx| {
-            Tokio::spawn(cx, async {
-                sleep(Duration::from_millis(12)).await;
-            })
-        });
-
-        let _ = wait.await;
-    }
-
-    false
-}
-
 #[gpui::test]
 async fn subagent_end_to_end_live_stream_rebind_nesting_needs_you_stop_and_dormant_reload(
     cx: &mut TestAppContext,
@@ -16825,9 +15428,7 @@ async fn subagent_end_to_end_live_stream_rebind_nesting_needs_you_stop_and_dorma
     )
     .expect("open runtime bridge");
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
-    });
+    let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
 
     assert!(
         pump_until(visual_cx, |vcx| {
@@ -16915,12 +15516,7 @@ async fn subagent_end_to_end_live_stream_rebind_nesting_needs_you_stop_and_dorma
     );
 
     // 2. Click inline card header to toggle inline preview without opening SubagentSheet.
-    let header_bounds = visual_cx
-        .debug_bounds("subagent-card-header:provisional:t1")
-        .expect("card header bounds");
-
-    visual_cx.simulate_click(header_bounds.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "subagent-card-header:provisional:t1");
 
     assert!(
         visual_cx.debug_bounds("subagent-sheet-drawer").is_none(),
@@ -16928,11 +15524,7 @@ async fn subagent_end_to_end_live_stream_rebind_nesting_needs_you_stop_and_dorma
     );
 
     // 3. Click open-details button to open SubagentSheet and stream live child deltas.
-    let open_bounds = visual_cx
-        .debug_bounds("subagent-card-open:provisional:t1")
-        .expect("card open button bounds");
-
-    visual_cx.simulate_click(open_bounds.center(), Modifiers::none());
+    click_debug_no_park(visual_cx, "subagent-card-open:provisional:t1");
 
     assert!(
         pump_until(visual_cx, |vcx| {
@@ -17043,11 +15635,7 @@ async fn subagent_end_to_end_live_stream_rebind_nesting_needs_you_stop_and_dorma
         "nested grandchild card must appear inside parent SubagentSheet"
     );
 
-    let grand_open = visual_cx
-        .debug_bounds("subagent-card-open:grand-1")
-        .expect("grandchild open button");
-
-    visual_cx.simulate_click(grand_open.center(), Modifiers::none());
+    click_debug_no_park(visual_cx, "subagent-card-open:grand-1");
 
     assert!(
         pump_until(visual_cx, |vcx| {
@@ -17066,11 +15654,7 @@ async fn subagent_end_to_end_live_stream_rebind_nesting_needs_you_stop_and_dorma
         "drilling into grandchild must switch sheet and show parent breadcrumb"
     );
 
-    let parent_crumb = visual_cx
-        .debug_bounds("subagent-sheet-parent:agent-canon-1")
-        .expect("parent breadcrumb bounds");
-
-    visual_cx.simulate_click(parent_crumb.center(), Modifiers::none());
+    click_debug_no_park(visual_cx, "subagent-sheet-parent:agent-canon-1");
 
     assert!(
         pump_until(visual_cx, |vcx| {
@@ -17121,11 +15705,7 @@ async fn subagent_end_to_end_live_stream_rebind_nesting_needs_you_stop_and_dorma
         "needsYou banner must appear when another subagent awaits approval"
     );
 
-    let jump_bounds = visual_cx
-        .debug_bounds("subagent-sheet-needs-you-jump")
-        .expect("needsYou jump bounds");
-
-    visual_cx.simulate_click(jump_bounds.center(), Modifiers::none());
+    click_debug_no_park(visual_cx, "subagent-sheet-needs-you-jump");
 
     assert!(
         pump_until(visual_cx, |vcx| {
@@ -17147,11 +15727,7 @@ async fn subagent_end_to_end_live_stream_rebind_nesting_needs_you_stop_and_dorma
     );
 
     // 7. Close sheet -> composer renders clickable subagent pill -> click pill reopens grand-1!
-    let close_bounds = visual_cx
-        .debug_bounds("subagent-sheet-close-btn")
-        .expect("sheet close button");
-
-    visual_cx.simulate_click(close_bounds.center(), Modifiers::none());
+    click_debug_no_park(visual_cx, "subagent-sheet-close-btn");
 
     assert!(
         pump_until(visual_cx, |vcx| {
@@ -17162,11 +15738,7 @@ async fn subagent_end_to_end_live_stream_rebind_nesting_needs_you_stop_and_dorma
         "closing sheet must show clickable subagent pill in main composer"
     );
 
-    let pill_bounds = visual_cx
-        .debug_bounds("prompt-subagent-pill:grand-1")
-        .expect("clickable subagent pill bounds");
-
-    visual_cx.simulate_click(pill_bounds.center(), Modifiers::none());
+    click_debug_no_park(visual_cx, "prompt-subagent-pill:grand-1");
 
     assert!(
         pump_until(visual_cx, |vcx| {
@@ -17185,11 +15757,7 @@ async fn subagent_end_to_end_live_stream_rebind_nesting_needs_you_stop_and_dorma
     );
 
     // 8. Click Stop inside SubagentSheet and verify driver receives stop_subagent("grand-1").
-    let stop_bounds = visual_cx
-        .debug_bounds("subagent-sheet-stop-btn")
-        .expect("sheet stop button");
-
-    visual_cx.simulate_click(stop_bounds.center(), Modifiers::none());
+    click_debug_no_park(visual_cx, "subagent-sheet-stop-btn");
 
     assert!(
         pump_until(visual_cx, |_| {
@@ -17205,11 +15773,7 @@ async fn subagent_end_to_end_live_stream_rebind_nesting_needs_you_stop_and_dorma
 
     // 8b. Stream tall main-chat output so the active subagent card scrolls out of view above
     // the viewport; ActiveSubagentsBar must dock above the composer, then dismiss on settle.
-    let close_for_dock = visual_cx
-        .debug_bounds("subagent-sheet-close-btn")
-        .expect("sheet close btn before dock check");
-
-    visual_cx.simulate_click(close_for_dock.center(), Modifiers::none());
+    click_debug_no_park(visual_cx, "subagent-sheet-close-btn");
 
     let tall_body: String = (0..60)
         .map(|i| format!("Long streaming status update paragraph #{i}\n\n"))
@@ -17295,11 +15859,7 @@ async fn background_subagent_approval_notification_includes_subagent_label_prefi
     let data_dir = TempDir::new().expect("data dir");
     let bridge = RuntimeBridge::open_in_memory(data_dir.path()).expect("open bridge");
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
-    });
-
-    visual_cx.run_until_parked();
+    let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let captured = Arc::new(Mutex::new(Vec::<DesktopNotification>::new()));
     let sink = Arc::clone(&captured);
@@ -17565,11 +16125,7 @@ async fn antigravity_startup_and_resume_preserve_provider_defaults_and_saved_opt
 
     init_test_app(cx);
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
-    });
-
-    visual_cx.run_until_parked();
+    let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
 
     let (store, composer) = view.read_with(visual_cx, |main_view, cx| {
         (
@@ -17823,9 +16379,7 @@ async fn composer_clipboard_paste_images_files_limit_and_generation_guard(cx: &m
 
     let bridge = RuntimeBridge::open_in_memory(data_dir.path()).expect("open runtime");
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
-    });
+    let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
 
     let store = view.read_with(visual_cx, |v, _| v.store().clone());
 
@@ -18191,9 +16745,7 @@ async fn antigravity_live_resume_and_working_turn_do_not_trigger_false_external_
     )
     .expect("open runtime bridge");
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
-    });
+    let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
 
     assert!(
         pump_until(visual_cx, |vcx| {
@@ -18530,11 +17082,7 @@ async fn antigravity_live_resume_and_working_turn_do_not_trigger_false_external_
     );
 
     // 4. Clicking Reload re-hydrates and re-resumes (which writes +2 KB again) without re-triggering banner.
-    let reload_btn = visual_cx
-        .debug_bounds("external-sync-reload-btn")
-        .expect("external sync reload button");
-
-    visual_cx.simulate_click(reload_btn.center(), Modifiers::none());
+    click_debug_no_park(visual_cx, "external-sync-reload-btn");
 
     assert!(
         pump_until(visual_cx, |vcx| {
@@ -18620,9 +17168,7 @@ async fn harness_title_update_refreshes_topbar_and_sidebar_and_manual_rename_loc
 
     init_test_app(cx);
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
-    });
+    let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
 
     let store = view.read_with(visual_cx, |v, _| v.store().clone());
 
@@ -18778,9 +17324,7 @@ async fn chat_tab_updated_at_tracks_user_messages_and_agent_replies_across_turns
     let dir = TempDir::new().expect("temp dir");
     let bridge = RuntimeBridge::open_in_memory(dir.path()).expect("open in-memory db");
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
-    });
+    let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
 
     let store = view.read_with(visual_cx, |v, _| v.store().clone());
 
@@ -19074,11 +17618,7 @@ async fn clicking_composer_send_and_stop_buttons_preserve_focus_and_sibling_cach
 
     init_test_app(cx);
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
-    });
-
-    visual_cx.run_until_parked();
+    let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let store = view.read_with(visual_cx, |main_view, _| main_view.store().clone());
 
@@ -19307,11 +17847,7 @@ async fn sidebar_workspace_collapse_animates_smoothly_and_isolates_sibling_panes
 
     init_test_app(cx);
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
-    });
-
-    visual_cx.run_until_parked();
+    let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let store = view.read_with(visual_cx, |main_view, _| main_view.store().clone());
 
@@ -19530,11 +18066,7 @@ async fn terminal_settings_profiles_scroll_does_not_scroll_outer_dialog(cx: &mut
 
     init_test_app(cx);
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
-    });
-
-    visual_cx.run_until_parked();
+    let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let (store, overlays, settings_dialog) = view.read_with(visual_cx, |main_view, _| {
         (
@@ -19644,11 +18176,7 @@ async fn sidebar_add_workspace_button_fades_in_and_out_on_header_hover(cx: &mut 
 
     init_test_app(cx);
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
-    });
-
-    visual_cx.run_until_parked();
+    let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let overlays = view.read_with(visual_cx, |v, _| v.overlays().clone());
     let sidebar = view.read_with(visual_cx, |v, _| v.sidebar().clone());
@@ -19884,11 +18412,7 @@ async fn remote_settings_pair_ios_button_stays_within_card_bounds(cx: &mut TestA
 
     init_test_app(cx);
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
-    });
-
-    visual_cx.run_until_parked();
+    let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let (overlays, settings_dialog) = view.read_with(visual_cx, |v, _| {
         (v.overlays().clone(), v.settings_dialog().clone())
@@ -20164,11 +18688,7 @@ async fn onboarding_wizard_commits_harnesses_and_prewarms_models(cx: &mut TestAp
 
     init_test_app(cx);
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
-    });
-
-    visual_cx.run_until_parked();
+    let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
 
     let (store, overlays, onboarding) = view.read_with(visual_cx, |v, _| {
         (
@@ -20179,21 +18699,10 @@ async fn onboarding_wizard_commits_harnesses_and_prewarms_models(cx: &mut TestAp
     });
 
     // Wait for async AppRuntime boot so refresh_provider_models executes immediately.
-    for _ in 0..80 {
-        visual_cx.run_until_parked();
-
-        if store.read_with(visual_cx, |s, _| s.runtime_ready()) {
-            break;
-        }
-
-        let wait = visual_cx.update(|_window, cx| {
-            Tokio::spawn(cx, async {
-                sleep(Duration::from_millis(10)).await;
-            })
-        });
-
-        let _ = wait.await;
-    }
+    pump_until(visual_cx, |visual_cx| {
+        store.read_with(visual_cx, |s, _| s.runtime_ready())
+    })
+    .await;
 
     assert!(store.read_with(visual_cx, |s, _| s.runtime_ready()));
 
@@ -20473,11 +18982,7 @@ async fn onboarding_skip_marks_completed_and_composer_tracks_refreshing(cx: &mut
 
     init_test_app(cx);
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
-    });
-
-    visual_cx.run_until_parked();
+    let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let (store, overlays, onboarding) = view.read_with(visual_cx, |v, _| {
         (
@@ -20542,11 +19047,7 @@ async fn provider_settings_custom_api_endpoint_and_key_persist_encrypted_and_cle
     let data_dir = TempDir::new().expect("data dir");
     let bridge = RuntimeBridge::open_in_memory(data_dir.path()).expect("open runtime");
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
-    });
-
-    visual_cx.run_until_parked();
+    let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
 
     let (overlays, settings_dialog) = view.read_with(visual_cx, |main_view, _| {
         (
@@ -20683,13 +19184,7 @@ async fn live_composer_mouse_click_model_switch_updates_backend_and_turn_after_p
                     category: Some("mode".to_string()),
                     option_type: ChatConfigOptionType::Select,
                     current_value: "auto".to_string(),
-                    options: vec![ConfigSelectOption {
-                        value: "auto".to_string(),
-                        name: "Auto".to_string(),
-                        description: None,
-                        is_custom: None,
-                        is_favorite: None,
-                    }],
+                    options: vec![ConfigSelectOption::new("auto", "Auto")],
                 },
                 ChatConfigOption {
                     id: "model".to_string(),
@@ -20708,20 +19203,8 @@ async fn live_composer_mouse_click_model_switch_updates_backend_and_turn_after_p
                     option_type: ChatConfigOptionType::Select,
                     current_value: self.current_effort.lock().clone(),
                     options: vec![
-                        ConfigSelectOption {
-                            value: "low".to_string(),
-                            name: "Low".to_string(),
-                            description: None,
-                            is_custom: None,
-                            is_favorite: None,
-                        },
-                        ConfigSelectOption {
-                            value: "high".to_string(),
-                            name: "High".to_string(),
-                            description: None,
-                            is_custom: None,
-                            is_favorite: None,
-                        },
+                        ConfigSelectOption::new("low", "Low"),
+                        ConfigSelectOption::new("high", "High"),
                     ],
                 },
             ]
@@ -20843,9 +19326,7 @@ async fn live_composer_mouse_click_model_switch_updates_backend_and_turn_after_p
     let bridge = RuntimeBridge::open_in_memory_with_factory(data_dir.path(), Some(factory))
         .expect("open runtime with factory");
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
-    });
+    let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
 
     assert!(
         pump_until(visual_cx, |_| bridge.runtime().is_some()).await,
@@ -20931,20 +19412,11 @@ async fn live_composer_mouse_click_model_switch_updates_backend_and_turn_after_p
 
     // Open the live model picker (>5 models -> search bar + scrollable list + effort footer)
     // and mouse-click `model-2`.
-    let trigger_bounds = visual_cx
-        .debug_bounds("composer-model-select")
-        .expect("model picker trigger");
-
-    visual_cx.simulate_click(trigger_bounds.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "composer-model-select");
 
     assert!(visual_cx.debug_bounds("composer-model-search").is_some());
 
-    let row_bounds = visual_cx
-        .debug_bounds("composer-model-opt:model-2")
-        .expect("model-2 option row");
-
-    visual_cx.simulate_click(row_bounds.center(), Modifiers::none());
+    click_debug_no_park(visual_cx, "composer-model-opt:model-2");
 
     assert!(
         pump_until(visual_cx, |vcx| {
@@ -21136,22 +19608,9 @@ async fn question_card_wraps_long_text_and_folds_optional_freeform_inline(cx: &m
     )
     .expect("open in-memory bridge");
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
-    });
+    let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
 
-    for _ in 0..80 {
-        visual_cx.run_until_parked();
-
-        if bridge.runtime().is_some() {
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(10))
-            .await;
-    }
+    wait_for_runtime(&bridge, visual_cx).await;
 
     let store = view.read_with(visual_cx, |v, _| v.store().clone());
 
@@ -21182,18 +19641,10 @@ async fn question_card_wraps_long_text_and_folds_optional_freeform_inline(cx: &m
         composer.submit_current(window, cx);
     });
 
-    for _ in 0..100 {
-        visual_cx.run_until_parked();
-
-        if visual_cx.debug_bounds("question-prompt-card").is_some() {
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(15))
-            .await;
-    }
+    wait_until(visual_cx, 100, 15, |visual_cx| {
+        visual_cx.debug_bounds("question-prompt-card").is_some()
+    })
+    .await;
 
     let card_bounds = visual_cx
         .debug_bounds("question-prompt-card")
@@ -21301,11 +19752,7 @@ async fn provider_env_editor_uses_preset_select_and_type_dropdown_after_checkbox
     let data_dir = TempDir::new().expect("data dir");
     let bridge = RuntimeBridge::open_in_memory(data_dir.path()).expect("open runtime");
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
-    });
-
-    visual_cx.run_until_parked();
+    let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
 
     let (overlays, settings_dialog) = view.read_with(visual_cx, |main_view, _| {
         (

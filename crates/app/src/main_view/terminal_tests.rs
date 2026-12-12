@@ -2,11 +2,10 @@ use std::fs;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, WindowAppearance};
+use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext};
 use gpui_tokio::Tokio;
 use nmd_chat_ui::ChatViewEvent;
 use nmd_protocol::id::{TerminalId, TerminalProfileId};
-use nmd_protocol::state::ResolvedLocale;
 use nmd_protocol::terminal::{
     TerminalPlacement, TerminalPreferencesPatch, TerminalProfile, TerminalProfileIcon,
     TerminalProfileSource,
@@ -18,19 +17,9 @@ use tempfile::TempDir;
 
 use super::MainView;
 use super::settings_dialog::SettingsSection;
+use super::test_support::{click_debug, init_test_app as init_terminal_test_app, mount_main_view};
 use crate::app_store::{TerminalRuntimeState, WorkspaceTabRef};
 use crate::runtime_bridge::RuntimeBridge;
-
-fn init_terminal_test_app(cx: &mut TestAppContext) {
-    cx.background_executor.allow_parking();
-
-    cx.update(|cx| {
-        gpui_tokio::init(cx);
-        nmd_ui::init(cx, WindowAppearance::Light);
-        nmd_i18n::UiLocale::init(cx, ResolvedLocale::En);
-        crate::app_store::sync_ui_labels(cx);
-    });
-}
 
 fn attach_mock_terminal(
     view: &Entity<MainView>,
@@ -122,11 +111,7 @@ async fn terminal_drawer_and_tab_output_isolates_shell_and_chat_renders(cx: &mut
 
     init_terminal_test_app(cx);
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
-    });
-
-    visual_cx.run_until_parked();
+    let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let drawer_id = view.update(visual_cx, |main_view, cx| {
         let store = main_view.store().clone();
@@ -284,11 +269,7 @@ async fn promote_drawer_to_tab_preserves_live_pty_and_scrollback_without_restart
 
     init_terminal_test_app(cx);
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
-    });
-
-    visual_cx.run_until_parked();
+    let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let drawer_id = view.update(visual_cx, |main_view, cx| {
         let store = main_view.store().clone();
@@ -375,11 +356,7 @@ async fn reset_chat_rebinds_live_terminal_drawer_without_restart(cx: &mut TestAp
 
     init_terminal_test_app(cx);
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
-    });
-
-    visual_cx.run_until_parked();
+    let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let (old_chat_id, drawer_id) = view.update(visual_cx, |main_view, cx| {
         let store = main_view.store().clone();
@@ -467,11 +444,7 @@ async fn terminal_close_hibernate_guards_and_mixed_tab_navigation(cx: &mut TestA
 
     init_terminal_test_app(cx);
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
-    });
-
-    visual_cx.run_until_parked();
+    let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let (ws_id, chat_id, term_id) = view.update(visual_cx, |main_view, cx| {
         let store = main_view.store().clone();
@@ -659,11 +632,7 @@ async fn bidirectional_send_to_terminal_and_ask_agent_integration(cx: &mut TestA
 
     init_terminal_test_app(cx);
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
-    });
-
-    visual_cx.run_until_parked();
+    let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let (chat_id, drawer_id) = view.update(visual_cx, |main_view, cx| {
         let store = main_view.store().clone();
@@ -791,11 +760,7 @@ async fn terminal_settings_appearance_and_diagnostics_mount_and_persist(cx: &mut
 
     init_terminal_test_app(cx);
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
-    });
-
-    visual_cx.run_until_parked();
+    let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let term_id = view.update(visual_cx, |main_view, cx| {
         let store = main_view.store().clone();
@@ -859,11 +824,7 @@ async fn terminal_settings_scan_system_shells_runs_on_tokio_runtime(cx: &mut Tes
 
     init_terminal_test_app(cx);
 
-    let (view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
-    });
-
-    visual_cx.run_until_parked();
+    let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let terminal_panel = view.read_with(visual_cx, |main_view, cx| {
         main_view
@@ -1018,12 +979,7 @@ async fn temporary_shell_workspace_shows_badge_activates_and_purges_on_cleanup(
 
     visual_cx.run_until_parked();
 
-    let activate_item = visual_cx
-        .debug_bounds("sidebar-ws-menu-activate")
-        .expect("Activate item should appear for temporary workspace");
-
-    visual_cx.simulate_click(activate_item.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "sidebar-ws-menu-activate");
 
     let keep_is_temp = view.read_with(visual_cx, |main_view, cx| {
         main_view
@@ -1178,12 +1134,7 @@ async fn welcome_panel_shows_chat_and_terminal_split_menu_respecting_hidden_prof
         "hidden profile must be excluded from dropdown"
     );
 
-    let manage_item = visual_cx
-        .debug_bounds("welcome-manage-terminal-profiles")
-        .expect("Manage Terminal Profiles item should appear in dropdown");
-
-    visual_cx.simulate_click(manage_item.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "welcome-manage-terminal-profiles");
 
     let settings_open = view.read_with(visual_cx, |main_view, cx| {
         main_view.overlays().read(cx).is_settings_open()
@@ -1203,12 +1154,7 @@ async fn welcome_panel_shows_chat_and_terminal_split_menu_respecting_hidden_prof
 
     visual_cx.run_until_parked();
 
-    let term_btn = visual_cx
-        .debug_bounds("welcome-start-terminal")
-        .expect("New Terminal main button");
-
-    visual_cx.simulate_click(term_btn.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    click_debug(visual_cx, "welcome-start-terminal");
 
     let launched_profile = view.read_with(visual_cx, |main_view, cx| {
         main_view
