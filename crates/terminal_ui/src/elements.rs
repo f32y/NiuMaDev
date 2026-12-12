@@ -13,7 +13,8 @@ use nmd_terminal::{
     BlockEntry, BlockReader, BlockStore, PtySize, PublishedFrame, Rgb, SearchMatchLocation,
     SelectionRange, TerminalSession,
 };
-use rustc_hash::{FxHashMap, FxHashSet};
+use nmd_ui::TwoGenCache;
+use rustc_hash::FxHashSet;
 
 use crate::block_list::{
     BlockChrome, ITEM_PAD_ROWS, block_item_px, format_block_header, frozen_item_accent,
@@ -41,49 +42,38 @@ type FrozenRowCacheKey = (u64, u64, usize, Rgb, Rgb);
 
 /// Bounded two-generation cache of immutable frozen-block `DisplayLine`s so scrolling,
 /// hovering, and selecting in frozen blocks avoid repeated `BlockRef::read_row` + shaping prep.
-#[derive(Default)]
 pub struct FrozenRowCache {
-    current: FxHashMap<FrozenRowCacheKey, DisplayLine>,
-    previous: FxHashMap<FrozenRowCacheKey, DisplayLine>,
+    cache: TwoGenCache<FrozenRowCacheKey, DisplayLine>,
+}
+
+impl Default for FrozenRowCache {
+    fn default() -> Self {
+        Self {
+            cache: TwoGenCache::new(FROZEN_ROW_CACHE_GENERATION_LIMIT),
+        }
+    }
 }
 
 impl FrozenRowCache {
     pub fn get(&mut self, key: FrozenRowCacheKey) -> Option<DisplayLine> {
-        if let Some(line) = self.current.get(&key) {
-            return Some(line.clone());
-        }
-
-        if let Some(line) = self.previous.remove(&key) {
-            self.insert(key, line.clone());
-
-            return Some(line);
-        }
-
-        None
+        self.cache.get_promoted(key).cloned()
     }
 
     pub fn insert(&mut self, key: FrozenRowCacheKey, line: DisplayLine) {
-        if self.current.len() >= FROZEN_ROW_CACHE_GENERATION_LIMIT {
-            self.previous = std::mem::take(&mut self.current);
-        }
-
-        self.current.insert(key, line);
+        self.cache.insert(key, line);
     }
 
     pub fn retain_blocks(&mut self, live_ids: &FxHashSet<u64>) {
-        self.current
-            .retain(|(block_id, ..), _| live_ids.contains(block_id));
-        self.previous
+        self.cache
             .retain(|(block_id, ..), _| live_ids.contains(block_id));
     }
 
     pub fn clear(&mut self) {
-        self.current.clear();
-        self.previous.clear();
+        self.cache.clear();
     }
 
     pub fn is_empty(&self) -> bool {
-        self.current.is_empty() && self.previous.is_empty()
+        self.cache.is_empty()
     }
 }
 

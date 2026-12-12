@@ -13,7 +13,7 @@ use gpui::{
     TextAlign, TextRun, Window, fill, point, px, relative, size,
 };
 use nmd_i18n::tr;
-use nmd_ui::Theme;
+use nmd_ui::{Theme, TwoGenCache};
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 use two_face::theme::EmbeddedThemeName;
@@ -79,14 +79,22 @@ struct DiffSeparatorKey {
     text: SharedString,
 }
 
-#[derive(Default)]
 struct DiffShapedLineCache {
-    code_current: FxHashMap<DiffShapedLineKey, ShapedLine>,
-    code_previous: FxHashMap<DiffShapedLineKey, ShapedLine>,
-    gutter_current: FxHashMap<DiffGutterKey, ShapedLine>,
-    gutter_previous: FxHashMap<DiffGutterKey, ShapedLine>,
+    code: TwoGenCache<DiffShapedLineKey, ShapedLine>,
+    gutter: TwoGenCache<DiffGutterKey, ShapedLine>,
     separators: FxHashMap<DiffSeparatorKey, ShapedLine>,
     markers: [Option<(DiffMarkerKey, ShapedLine)>; 2],
+}
+
+impl Default for DiffShapedLineCache {
+    fn default() -> Self {
+        Self {
+            code: TwoGenCache::new(DIFF_SHAPED_CODE_GEN_LIMIT),
+            gutter: TwoGenCache::new(DIFF_GUTTER_CACHE_GEN_LIMIT),
+            separators: FxHashMap::default(),
+            markers: [None, None],
+        }
+    }
 }
 
 impl DiffShapedLineCache {
@@ -100,34 +108,15 @@ impl DiffShapedLineCache {
         default_fg: Hsla,
         window: &mut Window,
     ) -> &ShapedLine {
-        if self.code_current.contains_key(&key) {
-            return self.code_current.get(&key).expect("verified cache hit");
-        }
+        self.code.get_or_insert_with(key, || {
+            let display_text = cap_code_line_text(text);
+            let runs =
+                build_code_text_runs(display_text.as_ref(), highlights, base_font, default_fg);
 
-        if let Some(promoted) = self.code_previous.remove(&key) {
-            if self.code_current.len() >= DIFF_SHAPED_CODE_GEN_LIMIT {
-                self.code_previous = std::mem::take(&mut self.code_current);
-            }
-
-            return self
-                .code_current
-                .entry(key)
-                .insert_entry(promoted)
-                .into_mut();
-        }
-
-        let display_text = cap_code_line_text(text);
-        let runs = build_code_text_runs(display_text.as_ref(), highlights, base_font, default_fg);
-
-        let shaped = window
-            .text_system()
-            .shape_line(display_text, font_size, &runs, None);
-
-        if self.code_current.len() >= DIFF_SHAPED_CODE_GEN_LIMIT {
-            self.code_previous = std::mem::take(&mut self.code_current);
-        }
-
-        self.code_current.entry(key).insert_entry(shaped).into_mut()
+            window
+                .text_system()
+                .shape_line(display_text, font_size, &runs, None)
+        })
     }
 
     fn get_or_shape_gutter(
@@ -138,38 +127,15 @@ impl DiffShapedLineCache {
         color: Hsla,
         window: &mut Window,
     ) -> &ShapedLine {
-        if self.gutter_current.contains_key(&key) {
-            return self.gutter_current.get(&key).expect("verified gutter hit");
-        }
-
-        if let Some(promoted) = self.gutter_previous.remove(&key) {
-            if self.gutter_current.len() >= DIFF_GUTTER_CACHE_GEN_LIMIT {
-                self.gutter_previous = std::mem::take(&mut self.gutter_current);
-            }
-
-            return self
-                .gutter_current
-                .entry(key)
-                .insert_entry(promoted)
-                .into_mut();
-        }
-
-        let shaped = shape_single_run(
-            SharedString::from(line_num.to_string()),
-            px(f32::from_bits(key.font_size_bits)),
-            font,
-            color,
-            window,
-        );
-
-        if self.gutter_current.len() >= DIFF_GUTTER_CACHE_GEN_LIMIT {
-            self.gutter_previous = std::mem::take(&mut self.gutter_current);
-        }
-
-        self.gutter_current
-            .entry(key)
-            .insert_entry(shaped)
-            .into_mut()
+        self.gutter.get_or_insert_with(key, || {
+            shape_single_run(
+                SharedString::from(line_num.to_string()),
+                px(f32::from_bits(key.font_size_bits)),
+                font,
+                color,
+                window,
+            )
+        })
     }
 
     fn get_or_shape_marker(
@@ -227,16 +193,14 @@ impl DiffShapedLineCache {
     }
 
     fn clear(&mut self) {
-        self.code_current.clear();
-        self.code_previous.clear();
-        self.gutter_current.clear();
-        self.gutter_previous.clear();
+        self.code.clear();
+        self.gutter.clear();
         self.separators.clear();
         self.markers = [None, None];
     }
 
     fn code_len(&self) -> usize {
-        self.code_current.len() + self.code_previous.len()
+        self.code.len()
     }
 }
 

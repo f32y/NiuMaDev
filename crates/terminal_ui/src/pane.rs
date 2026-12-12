@@ -1930,15 +1930,7 @@ fn gpui_button_to_terminal(button: GpuiMouseButton) -> Option<MouseButton> {
 }
 
 fn link_modifier_held(mods: Modifiers) -> bool {
-    #[cfg(target_os = "macos")]
-    {
-        mods.platform
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    {
-        mods.control
-    }
+    nmd_ui::is_primary_modifier(mods)
 }
 
 fn unshifted_codepoint(key_name: &str) -> Option<char> {

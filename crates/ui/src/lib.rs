@@ -1,6 +1,7 @@
 pub use crate::assets::{IconName, UiAssets};
 pub use crate::badge::{Badge, Chip, Kbd, StatusDot};
 pub use crate::button::{Button, ButtonVariant, IconButton};
+pub use crate::cache::{BoundedGpuCache, GpuCacheEntry, TwoGenCache};
 pub use crate::card::{
     Banner, Card, Divider, EdgeFadeDirection, EdgeFadeMask, EmptyState, InsetCanvas, SurfaceRim,
 };
@@ -11,7 +12,7 @@ pub use crate::collapsible::{
 };
 pub use crate::color_swatch::ColorSwatchPill;
 pub use crate::context_menu::{
-    ContextMenu, ContextMenuIcon, ContextMenuItem, primary_shortcut_label,
+    ContextMenu, ContextMenuIcon, ContextMenuItem, is_primary_modifier, primary_shortcut_label,
 };
 pub use crate::font_select::{
     FontSelect, FontSelectEvent, FontSelectPreset, ensure_system_fonts_loaded,
@@ -66,6 +67,7 @@ pub use crate::value_stepper::ValueStepper;
 mod assets;
 mod badge;
 mod button;
+mod cache;
 mod card;
 mod checkbox;
 mod collapsible;

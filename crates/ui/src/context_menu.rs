@@ -1,9 +1,9 @@
 use std::rc::Rc;
 
 use gpui::{
-    Anchor, App, Bounds, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    Pixels, Point, RenderOnce, SharedString, Styled, Window, anchored, deferred, div, point, px,
-    svg,
+    Anchor, App, Bounds, FontWeight, InteractiveElement, IntoElement, Modifiers, MouseButton,
+    ParentElement, Pixels, Point, RenderOnce, SharedString, Styled, Window, anchored, deferred,
+    div, point, px, svg,
 };
 
 use crate::assets::IconName;
@@ -15,6 +15,20 @@ use crate::popover_menu::popover_motion_params;
 use crate::theme::ActiveTheme;
 
 type ActionHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// Returns `true` when the active platform's primary shortcut modifier is held
+/// (`Cmd` / `platform` on macOS, `Ctrl` on Windows and Linux).
+pub const fn is_primary_modifier(mods: Modifiers) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        mods.platform
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        mods.control
+    }
+}
 
 /// Formats a primary-modifier shortcut label for the active platform
 /// (for example `⌘C` on macOS, `Ctrl+C` on Windows and Linux).

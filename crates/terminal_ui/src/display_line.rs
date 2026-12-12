@@ -6,6 +6,7 @@ use gpui::{
     TextRun, UnderlineStyle as GpuiUnderlineStyle, Window, px, rgb,
 };
 use nmd_terminal::{CellFlags, CellWide, PLACEHOLDER, Rgb, SnapshotRow, UnderlineStyle};
+use nmd_ui::TwoGenCache;
 use rustc_hash::{FxHashMap, FxHasher};
 
 use crate::config::rgb_to_u32;
@@ -352,17 +353,23 @@ fn hash_display_line(text: &str, runs: &[StyleRun]) -> u64 {
 /// `(text_hash, cell_width_bits, font_size_bits)`.
 /// Promotes hot hits from the previous generation in O(1) while verifying text
 /// equality to prevent hash-collision corruption, and returns `&ShapedLine` without cloning.
-#[derive(Default)]
 pub struct ShapedLineCache {
-    current: FxHashMap<ShapedLineCacheKey, ShapedLine>,
-    previous: FxHashMap<ShapedLineCacheKey, ShapedLine>,
+    lines: TwoGenCache<ShapedLineCacheKey, ShapedLine>,
     headers: FxHashMap<HeaderCacheKey, ShapedLine>,
+}
+
+impl Default for ShapedLineCache {
+    fn default() -> Self {
+        Self {
+            lines: TwoGenCache::new(SHAPED_LINE_CACHE_GENERATION_LIMIT),
+            headers: FxHashMap::default(),
+        }
+    }
 }
 
 impl ShapedLineCache {
     pub fn invalidate_font(&mut self) {
-        self.current.clear();
-        self.previous.clear();
+        self.lines.clear();
         self.headers.clear();
     }
 
@@ -380,39 +387,20 @@ impl ShapedLineCache {
             f32::from(font_size).to_bits(),
         );
 
-        let hit_current = self
-            .current
-            .get(&key)
-            .is_some_and(|cached| cached.text == *line.text());
+        self.lines.get_or_insert_matching(
+            key,
+            |cached| cached.text == *line.text(),
+            || {
+                let runs = build_gpui_runs(line, base_run);
 
-        if hit_current {
-            return self.current.get(&key).expect("verified cache hit");
-        }
-
-        if let Some(cached) = self.previous.remove(&key)
-            && cached.text == *line.text()
-        {
-            if self.current.len() >= SHAPED_LINE_CACHE_GENERATION_LIMIT {
-                self.previous = std::mem::take(&mut self.current);
-            }
-
-            return self.current.entry(key).insert_entry(cached).into_mut();
-        }
-
-        let runs = build_gpui_runs(line, base_run);
-
-        let shaped = window.text_system().shape_line(
-            line.text().clone(),
-            font_size,
-            &runs,
-            Some(px(cell_width_px)),
-        );
-
-        if self.current.len() >= SHAPED_LINE_CACHE_GENERATION_LIMIT {
-            self.previous = std::mem::take(&mut self.current);
-        }
-
-        self.current.entry(key).insert_entry(shaped).into_mut()
+                window.text_system().shape_line(
+                    line.text().clone(),
+                    font_size,
+                    &runs,
+                    Some(px(cell_width_px)),
+                )
+            },
+        )
     }
 
     /// Shapes and caches a static command-block header pill label across frames.

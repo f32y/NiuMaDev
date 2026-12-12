@@ -8,6 +8,7 @@ use gpui::{
     Pixels, Point, SharedString, Window, px,
 };
 use nmd_protocol::path::{is_local_absolute_path, normalize_local_path, relative_path_within_root};
+use nmd_ui::is_primary_modifier;
 
 use crate::selection::{
     DetectedTarget, TranscriptSelection, classify_markdown_href, compute_range_rects,
@@ -330,7 +331,12 @@ impl ChatView {
         }
 
         if event.pressed_button != Some(MouseButton::Left) {
-            self.finish_drag(event.position, event.modifiers.platform, window, cx);
+            self.finish_drag(
+                event.position,
+                is_primary_modifier(event.modifiers),
+                window,
+                cx,
+            );
 
             return;
         }
@@ -360,7 +366,12 @@ impl ChatView {
             return;
         }
 
-        self.finish_drag(event.position, event.modifiers.platform, window, cx);
+        self.finish_drag(
+            event.position,
+            is_primary_modifier(event.modifiers),
+            window,
+            cx,
+        );
     }
 
     pub(super) fn update_drag_focus(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) -> bool {
@@ -723,11 +734,7 @@ impl ChatView {
             }
         }
 
-        let copy_mod = if cfg!(target_os = "macos") {
-            event.keystroke.modifiers.platform
-        } else {
-            event.keystroke.modifiers.control
-        };
+        let copy_mod = is_primary_modifier(event.keystroke.modifiers);
 
         if copy_mod
             && key.eq_ignore_ascii_case("c")
