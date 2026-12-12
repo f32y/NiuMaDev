@@ -32,6 +32,7 @@ use nmd_ui::{
     Spinner, SurfaceRim, Theme, blend_hsla,
 };
 use rustc_hash::FxHashSet;
+use smallvec::SmallVec;
 
 use crate::artifact_card::{
     ArtifactActionHandler, ArtifactCardVariant, PlanArtifactCard, PlanArtifactCardData,
@@ -223,6 +224,10 @@ pub struct ChatView {
     mermaid_code_blocks: HashSet<SharedString>,
     stream_fade_items: HashMap<TranscriptItemId, StreamFadeItemState>,
     hovered_message_row: Option<(SharedString, MessageActionTarget)>,
+    cached_inline_plan_row_index: Option<usize>,
+    cached_active_subagent_row_indices: SmallVec<[usize; 4]>,
+    cached_latest_action_row_index: Option<usize>,
+    cached_active_action_target: Option<MessageActionTarget>,
     show_scroll_to_bottom: bool,
     scrolling_to_bottom: bool,
     show_top_fade: bool,
@@ -294,7 +299,8 @@ impl ChatView {
                 return;
             };
 
-            let visible_start = event.visible_range.start;
+            let visible_range = event.visible_range.clone();
+            let visible_start = visible_range.start;
             let list_handle = list_for_handler.clone();
 
             // `ListState` holds a mutable `RefCell` borrow while invoking `scroll_handler`, so
@@ -319,8 +325,29 @@ impl ChatView {
                         scroll_top_px,
                     );
 
-                    if this.inline_plan_row_index().is_some() || this.has_active_subagents() {
-                        should_notify = true;
+                    // Only trigger a ChatView re-render for dock tracking when the plan card or
+                    // an active subagent row is actually inside the visible range; when strictly
+                    // outside `visible_range`, update the docked flag directly without re-rendering
+                    // on every scroll tick across the rest of the transcript.
+                    if let Some(plan_idx) = this.cached_inline_plan_row_index {
+                        if visible_range.contains(&plan_idx) {
+                            should_notify = true;
+                        } else if !this.plan_docked {
+                            this.set_plan_docked(true, cx);
+                        }
+                    }
+
+                    if !this.compact_subagent_mode && this.has_active_subagents() {
+                        let any_in_range = this
+                            .cached_active_subagent_row_indices
+                            .iter()
+                            .any(|idx| visible_range.contains(idx));
+
+                        if any_in_range {
+                            should_notify = true;
+                        } else if !this.subagents_docked {
+                            this.set_subagents_docked(true, cx);
+                        }
                     }
 
                     if near_top && this.has_more_history() && !this.loading_older_history {
@@ -382,6 +409,10 @@ impl ChatView {
             mermaid_code_blocks: HashSet::new(),
             stream_fade_items: HashMap::new(),
             hovered_message_row: None,
+            cached_inline_plan_row_index: None,
+            cached_active_subagent_row_indices: SmallVec::new(),
+            cached_latest_action_row_index: None,
+            cached_active_action_target: None,
             show_scroll_to_bottom: false,
             scrolling_to_bottom: false,
             show_top_fade: false,
@@ -684,10 +715,7 @@ impl ChatView {
     }
 
     pub fn inline_plan_row_index(&self) -> Option<usize> {
-        self.grouper
-            .rows()
-            .iter()
-            .position(|row| matches!(row.as_ref(), PreparedRow::PlanCard(_)))
+        self.cached_inline_plan_row_index
     }
 
     pub fn is_plan_docked(&self) -> bool {
@@ -1142,9 +1170,9 @@ impl ChatView {
         self.finish_drag(event.position, event.modifiers.platform, window, cx);
     }
 
-    fn update_drag_focus(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
+    fn update_drag_focus(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) -> bool {
         let Some(next_focus) = self.selection_registry.borrow().hit_test_point(pos) else {
-            return;
+            return false;
         };
 
         if let Some(selection) = self.selection.as_mut()
@@ -1155,7 +1183,11 @@ impl ChatView {
             self.selection_context_menu = None;
 
             cx.notify();
+
+            return true;
         }
+
+        false
     }
 
     fn sync_drag_auto_scroll(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
@@ -1215,9 +1247,7 @@ impl ChatView {
                         }
 
                         this.list_state.scroll_by(delta);
-                        this.update_drag_focus(pointer, cx);
-
-                        cx.notify();
+                        let _ = this.update_drag_focus(pointer, cx);
 
                         true
                     })
@@ -1253,9 +1283,11 @@ impl ChatView {
         });
 
         if drag_distance <= DRAG_SELECTION_THRESHOLD_PX {
-            self.selection = None;
+            let cleared_selection = self.selection.take().is_some()
+                || self.selection_menu_open
+                || self.selection_context_menu.take().is_some();
+
             self.selection_menu_open = false;
-            self.selection_context_menu = None;
 
             let link_hit = self.selection_registry.borrow().hit_test_link(pos);
 
@@ -1279,7 +1311,9 @@ impl ChatView {
                 cx.emit(ChatViewEvent::FocusComposer);
             }
 
-            cx.notify();
+            if cleared_selection || opened_link_menu {
+                cx.notify();
+            }
 
             return;
         }
@@ -1625,11 +1659,11 @@ impl ChatView {
     }
 
     pub fn latest_action_row_index(&self) -> Option<usize> {
-        latest_message_action_index(self.grouper.rows())
+        self.cached_latest_action_row_index
     }
 
     pub fn latest_action_target(&self) -> Option<MessageActionTarget> {
-        let idx = self.latest_action_row_index()?;
+        let idx = self.cached_latest_action_row_index?;
 
         match self.grouper.get(idx)?.as_ref() {
             PreparedRow::TurnFooter(footer) => Some(MessageActionTarget::AgentTurn(footer.turn)),
@@ -1637,11 +1671,7 @@ impl ChatView {
         }
     }
 
-    /// Returns the single message that should display its bottom quick-action bar.
-    ///
-    /// User bubbles only reveal their action bar while hovered. When idle after a completed
-    /// assistant turn, that latest turn footer keeps its bar visible until another row is hovered.
-    pub fn active_action_target(&self) -> Option<MessageActionTarget> {
+    fn compute_active_action_target(&self) -> Option<MessageActionTarget> {
         if let Some((_, target)) = &self.hovered_message_row
             && self.target_has_actions(target)
         {
@@ -1651,6 +1681,41 @@ impl ChatView {
         self.latest_action_target()
     }
 
+    fn refresh_row_index_caches(&mut self) {
+        let rows = self.grouper.rows();
+
+        self.cached_inline_plan_row_index = None;
+        self.cached_active_subagent_row_indices.clear();
+
+        for (idx, row) in rows.iter().enumerate() {
+            match row.as_ref() {
+                PreparedRow::PlanCard(_) if self.cached_inline_plan_row_index.is_none() => {
+                    self.cached_inline_plan_row_index = Some(idx);
+                }
+                PreparedRow::SubagentGroup(group)
+                    if group
+                        .entries
+                        .iter()
+                        .any(|entry| entry.summary.status.is_active()) =>
+                {
+                    self.cached_active_subagent_row_indices.push(idx);
+                }
+                _ => {}
+            }
+        }
+
+        self.cached_latest_action_row_index = latest_message_action_index(rows);
+        self.cached_active_action_target = self.compute_active_action_target();
+    }
+
+    /// Returns the single message that should display its bottom quick-action bar.
+    ///
+    /// User bubbles only reveal their action bar while hovered. When idle after a completed
+    /// assistant turn, that latest turn footer keeps its bar visible until another row is hovered.
+    pub fn active_action_target(&self) -> Option<MessageActionTarget> {
+        self.cached_active_action_target.clone()
+    }
+
     pub fn set_message_row_hover(
         &mut self,
         row_key: SharedString,
@@ -1658,7 +1723,7 @@ impl ChatView {
         hovered: bool,
         cx: &mut Context<Self>,
     ) {
-        let prev_active = self.active_action_target();
+        let prev_active = self.cached_active_action_target.clone();
 
         if hovered {
             self.hovered_message_row = Some((row_key, target));
@@ -1670,21 +1735,25 @@ impl ChatView {
             self.hovered_message_row = None;
         }
 
-        let next_active = self.active_action_target();
+        let next_active = self.compute_active_action_target();
 
         if prev_active != next_active {
+            self.cached_active_action_target = next_active;
+
             cx.notify();
         }
     }
 
     fn clear_hovered_message_row(&mut self, cx: &mut Context<Self>) {
-        let prev_active = self.active_action_target();
-
         if self.hovered_message_row.take().is_none() {
             return;
         }
 
-        if prev_active != self.active_action_target() {
+        let next_active = self.compute_active_action_target();
+
+        if self.cached_active_action_target != next_active {
+            self.cached_active_action_target = next_active;
+
             cx.notify();
         }
     }
@@ -1946,13 +2015,7 @@ impl ChatView {
     }
 
     fn has_active_subagent_rows(&self) -> bool {
-        self.grouper.rows().iter().any(|row| {
-            matches!(
-                row.as_ref(),
-                PreparedRow::SubagentGroup(group)
-                    if group.entries.iter().any(|entry| entry.summary.status.is_active())
-            )
-        })
+        !self.cached_active_subagent_row_indices.is_empty()
     }
 
     fn has_active_subagents(&self) -> bool {
@@ -2016,14 +2079,18 @@ impl ChatView {
 
         let pending_status = self.active_pending_status();
 
-        self.grouper.reconcile_with_context(
+        let update = self.grouper.reconcile_with_context(
             &self.items,
             &self.pending_user_messages,
             pending_status.as_ref(),
             &self.slots.plan,
             self.is_turn_active(),
             self.fork_info.as_ref(),
-        )
+        );
+
+        self.refresh_row_index_caches();
+
+        update
     }
 
     fn clear_acknowledged_pending(&mut self, arrived_user_text: &str) {

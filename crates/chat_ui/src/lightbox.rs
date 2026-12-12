@@ -471,11 +471,11 @@ impl ImageLightboxView {
         next_scale: f32,
         cursor_pos: Option<Point<Pixels>>,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let clamped = next_scale.clamp(LIGHTBOX_MIN_SCALE, self.max_scale());
 
         if (clamped - self.scale).abs() < 0.001 {
-            return;
+            return false;
         }
 
         let (next_x, next_y) = compute_cursor_centered_offset(
@@ -496,6 +496,8 @@ impl ImageLightboxView {
         }
 
         self.schedule_mermaid_reraster(cx);
+
+        true
     }
 
     fn handle_wheel_zoom(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
@@ -510,9 +512,9 @@ impl ImageLightboxView {
 
         let factor = (1.0 + (delta_y * 0.0025)).clamp(0.75, 1.35);
 
-        self.apply_zoom_at(self.scale * factor, Some(event.position), cx);
-
-        cx.notify();
+        if self.apply_zoom_at(self.scale * factor, Some(event.position), cx) {
+            cx.notify();
+        }
     }
 
     fn handle_stage_mouse_down(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
@@ -552,10 +554,15 @@ impl ImageLightboxView {
         let dx = f32::from(event.position.x - self.drag_start.x);
         let dy = f32::from(event.position.y - self.drag_start.y);
 
-        self.offset_x = self.drag_origin_offset.0 + dx;
-        self.offset_y = self.drag_origin_offset.1 + dy;
+        let next_x = self.drag_origin_offset.0 + dx;
+        let next_y = self.drag_origin_offset.1 + dy;
 
-        cx.notify();
+        if (next_x - self.offset_x).abs() >= 0.5 || (next_y - self.offset_y).abs() >= 0.5 {
+            self.offset_x = next_x;
+            self.offset_y = next_y;
+
+            cx.notify();
+        }
     }
 
     fn handle_stage_mouse_up(&mut self, cx: &mut Context<Self>) {

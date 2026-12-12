@@ -2114,7 +2114,8 @@ fn build_span_highlights(
     }
 
     let mut styled_runs: Vec<(Range<usize>, HighlightStyle)> = Vec::with_capacity(spans.runs.len());
-    let mut boundaries: Vec<usize> = Vec::with_capacity(spans.runs.len() * 2);
+    let mut non_overlapping_sorted = true;
+    let mut prev_end = 0usize;
 
     for run in &spans.runs {
         let start = run.range.start.min(text_len);
@@ -2125,10 +2126,14 @@ fn build_span_highlights(
             continue;
         }
 
+        if start < prev_end {
+            non_overlapping_sorted = false;
+        }
+
+        prev_end = prev_end.max(end);
+
         let style = style_for_inline_span(&run.kind, theme);
 
-        boundaries.push(start);
-        boundaries.push(end);
         styled_runs.push((start..end, style));
     }
 
@@ -2136,38 +2141,85 @@ fn build_span_highlights(
         return Vec::new();
     }
 
-    boundaries.sort_unstable();
-    boundaries.dedup();
+    // O(N) fast path for non-overlapping runs (vast majority of markdown paragraphs).
+    if non_overlapping_sorted {
+        let mut merged: Vec<(Range<usize>, HighlightStyle)> = Vec::with_capacity(styled_runs.len());
 
-    let mut merged: Vec<(Range<usize>, HighlightStyle)> = Vec::with_capacity(boundaries.len());
+        for (range, style) in styled_runs {
+            if let Some((last_range, last_style)) = merged.last_mut()
+                && last_range.end == range.start
+                && *last_style == style
+            {
+                last_range.end = range.end;
+            } else {
+                merged.push((range, style));
+            }
+        }
 
-    for pair in boundaries.windows(2) {
-        let start = pair[0];
-        let end = pair[1];
+        return merged;
+    }
 
-        if start >= end {
+    // O(N log N) sweep-line merge for overlapping inline runs (e.g. linked inline code + emphasis).
+    let mut events: Vec<(usize, bool, usize)> = Vec::with_capacity(styled_runs.len() * 2);
+
+    for (idx, (range, _)) in styled_runs.iter().enumerate() {
+        events.push((range.start, true, idx));
+        events.push((range.end, false, idx));
+    }
+
+    events.sort_unstable_by_key(|&(pos, _, _)| pos);
+
+    let mut active: smallvec::SmallVec<[usize; 8]> = smallvec::SmallVec::new();
+    let mut merged: Vec<(Range<usize>, HighlightStyle)> = Vec::with_capacity(styled_runs.len());
+    let mut cursor = 0usize;
+
+    while cursor < events.len() {
+        let pos = events[cursor].0;
+
+        while cursor < events.len() && events[cursor].0 == pos {
+            let (_, is_start, idx) = events[cursor];
+
+            if is_start {
+                active.push(idx);
+            } else if let Some(slot) = active.iter().position(|&id| id == idx) {
+                active.remove(slot);
+            }
+
+            cursor += 1;
+        }
+
+        if cursor >= events.len() || active.is_empty() {
             continue;
         }
 
+        let next_pos = events[cursor].0;
+
+        if pos >= next_pos {
+            continue;
+        }
+
+        // Preserve original run precedence order when merging overlapping styles.
+        active.sort_unstable();
+
         let mut combined: Option<HighlightStyle> = None;
 
-        for (range, style) in &styled_runs {
-            if range.start <= start && range.end >= end {
-                combined = Some(match combined {
-                    None => *style,
-                    Some(prev) => merge_highlight_style(prev, *style),
-                });
-            }
+        for &idx in &active {
+            let style = styled_runs[idx].1;
+
+            combined = Some(match combined {
+                None => style,
+                Some(prev) => merge_highlight_style(prev, style),
+            });
         }
 
         if let Some(style) = combined {
             if let Some((last_range, last_style)) = merged.last_mut()
-                && last_range.end == start
+                && last_range.end == pos
                 && *last_style == style
             {
-                last_range.end = end;
+                last_range.end = next_pos;
             } else {
-                merged.push((start..end, style));
+                merged.push((pos..next_pos, style));
             }
         }
     }

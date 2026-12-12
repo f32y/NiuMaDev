@@ -845,9 +845,11 @@ impl MinimapView {
             self.dragging = false;
         }
 
+        let was_hovered = self.hovered;
+
         let pointer_changed = self
             .pointer_y
-            .is_none_or(|prev| (prev - window_y).abs() >= 0.5);
+            .is_none_or(|prev| (prev - window_y).abs() >= 2.0);
 
         let turn_changed = self.hovered_turn_index != next_turn;
 
@@ -855,7 +857,10 @@ impl MinimapView {
             self.hovered = true;
         }
 
-        self.pointer_y = Some(window_y);
+        if pointer_changed || !was_hovered || turn_changed {
+            self.pointer_y = Some(window_y);
+        }
+
         self.hovered_turn_index = next_turn;
 
         if self.dragging
@@ -865,7 +870,7 @@ impl MinimapView {
             self.emit_jump(turn_index, cx);
         }
 
-        if pointer_changed || turn_changed {
+        if !was_hovered || pointer_changed || turn_changed {
             cx.notify();
         }
     }
