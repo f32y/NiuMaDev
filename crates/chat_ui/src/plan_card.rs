@@ -297,35 +297,46 @@ pub fn render_standalone_plan_chip(
         );
 
     if mounted {
-        let reveal_selector = row.key.clone();
-
-        let body = div()
-            .w_full()
-            .pt(px(6.0))
-            .pb(px(2.0))
-            .child(render_plan_steps_card(
-                row.key.as_ref(),
-                &row.steps,
-                false,
-                format!("plan-chip-card:{}", row.key),
-                "plan-chip-step",
-                cx,
-            ));
-
-        root = root.child(
-            div()
-                .w_full()
-                .debug_selector(move || format!("plan-chip-reveal:{reveal_selector}"))
-                .child(
-                    CollapsibleReveal::new(
-                        SharedString::from(format!("{}-plan-reveal", row.key)),
-                        open,
-                        body,
-                    )
-                    .initial_open(initial_open),
-                ),
-        );
+        root = root.child(render_plan_chip_reveal(
+            &row.key,
+            &row.steps,
+            open,
+            initial_open,
+            cx,
+        ));
     }
 
     root.into_any_element()
+}
+
+pub(crate) fn render_plan_chip_reveal(
+    key: &SharedString,
+    steps: &[PlanStep],
+    open: bool,
+    initial_open: bool,
+    cx: &App,
+) -> AnyElement {
+    let reveal_selector = key.clone();
+
+    let body = div()
+        .w_full()
+        .pt(px(6.0))
+        .pb(px(2.0))
+        .child(render_plan_steps_card(
+            key.as_ref(),
+            steps,
+            false,
+            format!("plan-chip-card:{key}"),
+            "plan-chip-step",
+            cx,
+        ));
+
+    div()
+        .w_full()
+        .debug_selector(move || format!("plan-chip-reveal:{reveal_selector}"))
+        .child(
+            CollapsibleReveal::new(SharedString::from(format!("{key}-plan-reveal")), open, body)
+                .initial_open(initial_open),
+        )
+        .into_any_element()
 }

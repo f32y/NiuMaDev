@@ -8,7 +8,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, anchored, deferred, div, point, px,
 };
 use nmd_ui::{
-    ActiveTheme, ContextMenu, ContextMenuItem, Icon, IconName, OVERLAY_PRIORITY_POPOVER,
+    ActiveTheme, ContextMenu, ContextMenuItem, Icon, IconName, Kbd, OVERLAY_PRIORITY_POPOVER,
     OverlayMotion, overlay_surface_transition, primary_shortcut_label, tr,
 };
 
@@ -111,88 +111,37 @@ pub fn render_selection_menu(
         })
         .on_mouse_up(MouseButton::Left, |_event, _window, cx| {
             cx.stop_propagation();
-        })
-        .child(selection_toolbar_button(
-            "selection-menu-copy",
-            IconName::Copy,
-            theme.fg_muted,
-            tr!(cx, "chat.copy"),
-            callbacks.on_copy,
-            cx,
-        ))
-        .child(selection_toolbar_button(
-            "selection-menu-quote",
-            IconName::Quote,
-            theme.fg_muted,
-            tr!(cx, "chat.quote"),
-            callbacks.on_quote,
-            cx,
-        ));
+        });
 
-    if let Some(on_send_to_terminal) = callbacks.on_send_to_terminal {
-        toolbar = toolbar.child(selection_toolbar_button(
-            "selection-menu-send-to-terminal",
-            IconName::Terminal,
-            theme.accent,
-            tr!(cx, "chat.send_to_terminal"),
-            on_send_to_terminal,
-            cx,
-        ));
-    }
-
-    if has_contextual {
-        toolbar = toolbar.child(
-            div()
-                .w(px(1.0))
-                .h(px(16.0))
-                .mx(px(2.0))
-                .bg(theme.border_subtle),
-        );
-    }
-
-    match detected {
-        Some(DetectedTarget::LocalFile { .. }) => {
-            if let Some(on_open_file) = callbacks.on_open_file {
-                toolbar = toolbar.child(selection_toolbar_button(
-                    "selection-menu-open-file",
-                    IconName::FileCode,
-                    theme.accent,
-                    tr!(cx, "chat.open_file"),
-                    on_open_file,
-                    cx,
-                ));
-            }
-
-            if let Some(on_add_ref) = callbacks.on_add_reference {
-                toolbar = toolbar.child(selection_toolbar_button(
-                    "selection-menu-add-ref",
-                    IconName::AtSign,
-                    theme.fg_muted,
-                    tr!(cx, "chat.add_reference"),
-                    on_add_ref,
-                    cx,
-                ));
-            }
-        }
-        Some(DetectedTarget::ExternalUrl { is_mailto, .. }) => {
-            if let Some(on_open_url) = callbacks.on_open_url {
-                let (icon, label) = if *is_mailto {
-                    (IconName::Mail, tr!(cx, "chat.open_mail"))
+    for spec in build_selection_action_specs(detected, callbacks, cx) {
+        toolbar = match spec {
+            SelectionActionSpec::Separator => toolbar.child(
+                div()
+                    .w(px(1.0))
+                    .h(px(16.0))
+                    .mx(px(2.0))
+                    .bg(theme.border_subtle),
+            ),
+            SelectionActionSpec::Action {
+                toolbar_id,
+                icon,
+                accent_icon,
+                label,
+                action,
+                ..
+            } => toolbar.child(selection_toolbar_button(
+                toolbar_id,
+                icon,
+                if accent_icon {
+                    theme.accent
                 } else {
-                    (IconName::ExternalLink, tr!(cx, "chat.open_link"))
-                };
-
-                toolbar = toolbar.child(selection_toolbar_button(
-                    "selection-menu-open-link",
-                    icon,
-                    theme.accent,
-                    label,
-                    on_open_url,
-                    cx,
-                ));
-            }
-        }
-        None => {}
+                    theme.fg_muted
+                },
+                label,
+                action,
+                cx,
+            )),
+        };
     }
 
     let est_width = if has_contextual && has_send_to_terminal {
@@ -273,80 +222,32 @@ pub fn render_selection_context_menu(
     on_dismiss: SelectionMenuAction,
     cx: &App,
 ) -> AnyElement {
-    let on_copy = callbacks.on_copy;
-    let on_quote = callbacks.on_quote;
+    let items: Vec<ContextMenuItem> = build_selection_action_specs(detected, callbacks, cx)
+        .into_iter()
+        .map(|spec| match spec {
+            SelectionActionSpec::Separator => ContextMenuItem::Separator,
+            SelectionActionSpec::Action {
+                context_selector,
+                icon,
+                label,
+                shortcut,
+                action,
+                ..
+            } => {
+                let mut item = ContextMenuItem::action(label, move |window, cx| {
+                    action(window, cx);
+                })
+                .with_icon(icon)
+                .with_debug_selector(context_selector);
 
-    let mut items = vec![
-        ContextMenuItem::action(tr!(cx, "chat.copy"), move |window, cx| {
-            on_copy(window, cx);
+                if let Some(shortcut) = shortcut {
+                    item = item.with_shortcut(shortcut);
+                }
+
+                item
+            }
         })
-        .with_icon(IconName::Copy)
-        .with_shortcut(primary_shortcut_label("C"))
-        .with_debug_selector("selection-context-copy"),
-        ContextMenuItem::action(tr!(cx, "chat.quote"), move |window, cx| {
-            on_quote(window, cx);
-        })
-        .with_icon(IconName::Quote)
-        .with_debug_selector("selection-context-quote"),
-    ];
-
-    if let Some(on_send_to_terminal) = callbacks.on_send_to_terminal {
-        items.push(
-            ContextMenuItem::action(tr!(cx, "chat.send_to_terminal"), move |window, cx| {
-                on_send_to_terminal(window, cx);
-            })
-            .with_icon(IconName::Terminal)
-            .with_debug_selector("selection-context-send-to-terminal"),
-        );
-    }
-
-    match detected {
-        Some(DetectedTarget::LocalFile { .. }) => {
-            if callbacks.on_open_file.is_some() || callbacks.on_add_reference.is_some() {
-                items.push(ContextMenuItem::Separator);
-            }
-
-            if let Some(on_open_file) = callbacks.on_open_file {
-                items.push(
-                    ContextMenuItem::action(tr!(cx, "chat.open_file"), move |window, cx| {
-                        on_open_file(window, cx);
-                    })
-                    .with_icon(IconName::FileCode)
-                    .with_debug_selector("selection-context-open-file"),
-                );
-            }
-
-            if let Some(on_add_ref) = callbacks.on_add_reference {
-                items.push(
-                    ContextMenuItem::action(tr!(cx, "chat.add_reference"), move |window, cx| {
-                        on_add_ref(window, cx);
-                    })
-                    .with_icon(IconName::AtSign)
-                    .with_debug_selector("selection-context-add-ref"),
-                );
-            }
-        }
-        Some(DetectedTarget::ExternalUrl { is_mailto, .. }) => {
-            if let Some(on_open_url) = callbacks.on_open_url {
-                items.push(ContextMenuItem::Separator);
-
-                let (icon, label) = if *is_mailto {
-                    (IconName::Mail, tr!(cx, "chat.open_mail"))
-                } else {
-                    (IconName::ExternalLink, tr!(cx, "chat.open_link"))
-                };
-
-                items.push(
-                    ContextMenuItem::action(label, move |window, cx| {
-                        on_open_url(window, cx);
-                    })
-                    .with_icon(icon)
-                    .with_debug_selector("selection-context-open-link"),
-                );
-            }
-        }
-        None => {}
-    }
+        .collect();
 
     ContextMenu::new("transcript-selection-context-menu", position, items)
         .min_width(px(188.0))
@@ -649,19 +550,116 @@ fn link_menu_item(
         );
 
     if let Some(hint) = shortcut {
-        row = row.child(
-            div()
-                .px(px(5.0))
-                .py(px(1.0))
-                .rounded(px(4.0))
-                .bg(theme.bg_frame)
-                .border_1()
-                .border_color(theme.border_subtle)
-                .text_size(px(10.5))
-                .text_color(theme.fg_muted)
-                .child(hint),
-        );
+        row = row.child(Kbd::new(hint));
     }
 
     row.into_any_element()
+}
+
+enum SelectionActionSpec {
+    Separator,
+    Action {
+        toolbar_id: &'static str,
+        context_selector: &'static str,
+        icon: IconName,
+        accent_icon: bool,
+        label: SharedString,
+        shortcut: Option<SharedString>,
+        action: SelectionMenuAction,
+    },
+}
+
+fn build_selection_action_specs(
+    detected: Option<&DetectedTarget>,
+    callbacks: SelectionMenuCallbacks,
+    cx: &App,
+) -> Vec<SelectionActionSpec> {
+    let mut specs = vec![
+        SelectionActionSpec::Action {
+            toolbar_id: "selection-menu-copy",
+            context_selector: "selection-context-copy",
+            icon: IconName::Copy,
+            accent_icon: false,
+            label: tr!(cx, "chat.copy"),
+            shortcut: Some(primary_shortcut_label("C")),
+            action: callbacks.on_copy,
+        },
+        SelectionActionSpec::Action {
+            toolbar_id: "selection-menu-quote",
+            context_selector: "selection-context-quote",
+            icon: IconName::Quote,
+            accent_icon: false,
+            label: tr!(cx, "chat.quote"),
+            shortcut: None,
+            action: callbacks.on_quote,
+        },
+    ];
+
+    if let Some(action) = callbacks.on_send_to_terminal {
+        specs.push(SelectionActionSpec::Action {
+            toolbar_id: "selection-menu-send-to-terminal",
+            context_selector: "selection-context-send-to-terminal",
+            icon: IconName::Terminal,
+            accent_icon: true,
+            label: tr!(cx, "chat.send_to_terminal"),
+            shortcut: None,
+            action,
+        });
+    }
+
+    match detected {
+        Some(DetectedTarget::LocalFile { .. }) => {
+            if callbacks.on_open_file.is_some() || callbacks.on_add_reference.is_some() {
+                specs.push(SelectionActionSpec::Separator);
+            }
+
+            if let Some(action) = callbacks.on_open_file {
+                specs.push(SelectionActionSpec::Action {
+                    toolbar_id: "selection-menu-open-file",
+                    context_selector: "selection-context-open-file",
+                    icon: IconName::FileCode,
+                    accent_icon: true,
+                    label: tr!(cx, "chat.open_file"),
+                    shortcut: None,
+                    action,
+                });
+            }
+
+            if let Some(action) = callbacks.on_add_reference {
+                specs.push(SelectionActionSpec::Action {
+                    toolbar_id: "selection-menu-add-ref",
+                    context_selector: "selection-context-add-ref",
+                    icon: IconName::AtSign,
+                    accent_icon: false,
+                    label: tr!(cx, "chat.add_reference"),
+                    shortcut: None,
+                    action,
+                });
+            }
+        }
+        Some(DetectedTarget::ExternalUrl { is_mailto, .. }) => {
+            if let Some(action) = callbacks.on_open_url {
+                specs.push(SelectionActionSpec::Separator);
+
+                let (icon, label) = if *is_mailto {
+                    (IconName::Mail, tr!(cx, "chat.open_mail"))
+                } else {
+                    (IconName::ExternalLink, tr!(cx, "chat.open_link"))
+                };
+
+                specs.push(SelectionActionSpec::Action {
+                    toolbar_id: "selection-menu-open-link",
+                    context_selector: "selection-context-open-link",
+                    icon,
+                    accent_icon: true,
+                    label,
+                    shortcut: None,
+                    action,
+                });
+            }
+        }
+        None => {}
+    }
+
+    specs
 }

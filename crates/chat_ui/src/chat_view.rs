@@ -306,29 +306,15 @@ impl ChatView {
                 let raw_show_button = compute_show_scroll_to_bottom(&list_handle);
 
                 entity.update(cx, |this, cx| {
-                    let mut should_notify = false;
-
                     if scrollbar_dragging || is_following_tail {
                         this.pinned_jump_turn = None;
                     }
 
-                    if !raw_show_button || scrollbar_dragging {
-                        this.scrolling_to_bottom = false;
-                    }
-
-                    let next_top_fade = scroll_top_px > 2.0;
-
-                    if this.show_top_fade != next_top_fade {
-                        this.show_top_fade = next_top_fade;
-                        should_notify = true;
-                    }
-
-                    let next_show_button = raw_show_button && !this.scrolling_to_bottom;
-
-                    if this.show_scroll_to_bottom != next_show_button {
-                        this.show_scroll_to_bottom = next_show_button;
-                        should_notify = true;
-                    }
+                    let mut should_notify = this.reconcile_scroll_chrome(
+                        raw_show_button,
+                        scrollbar_dragging,
+                        scroll_top_px,
+                    );
 
                     if this.inline_plan_row_index().is_some() || this.has_active_subagents() {
                         should_notify = true;
@@ -2843,118 +2829,134 @@ impl ChatView {
         cx.notify();
     }
 
-    pub fn toggle_work_group(&mut self, key: SharedString, cx: &mut Context<Self>) {
+    fn reconcile_scroll_chrome(
+        &mut self,
+        raw_show_button: bool,
+        scrollbar_dragging: bool,
+        scroll_top_px: f32,
+    ) -> bool {
+        let mut changed = false;
+
+        if !raw_show_button || scrollbar_dragging {
+            self.scrolling_to_bottom = false;
+        }
+
+        let next_top_fade = scroll_top_px > 2.0;
+
+        if self.show_top_fade != next_top_fade {
+            self.show_top_fade = next_top_fade;
+            changed = true;
+        }
+
+        let next_show_button = raw_show_button && !self.scrolling_to_bottom;
+
+        if self.show_scroll_to_bottom != next_show_button {
+            self.show_scroll_to_bottom = next_show_button;
+            changed = true;
+        }
+
+        changed
+    }
+
+    fn toggle_disclosure_entry(
+        &mut self,
+        key: SharedString,
+        accessor: fn(&mut Self) -> &mut AnimatedDisclosureSet,
+        by_prefix: bool,
+        focus_composer: bool,
+        cx: &mut Context<Self>,
+    ) {
         if self.is_turn_active() {
             self.list_state.pause_following_tail();
         }
 
-        self.expanded_work_groups.toggle(
-            key.clone(),
-            |this| &mut this.expanded_work_groups,
-            |this, key, _cx| this.remeasure_row_by_key(key),
-            cx,
-        );
+        let on_unmount: fn(&mut Self, &SharedString, &mut Context<Self>) = if by_prefix {
+            |this, id, _cx| this.remeasure_row_by_prefix(id)
+        } else {
+            |this, id, _cx| this.remeasure_row_by_key(id)
+        };
 
-        self.remeasure_row_by_key(&key);
+        accessor(self).toggle(key.clone(), accessor, on_unmount, cx);
+
+        if by_prefix {
+            self.remeasure_row_by_prefix(&key);
+        } else {
+            self.remeasure_row_by_key(&key);
+        }
+
+        if focus_composer {
+            cx.emit(ChatViewEvent::FocusComposer);
+        }
+
+        cx.notify();
+    }
+
+    fn toggle_key_set(
+        &mut self,
+        key: SharedString,
+        accessor: fn(&mut Self) -> &mut HashSet<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_turn_active() {
+            self.list_state.pause_following_tail();
+        }
+
+        let set = accessor(self);
+
+        if !set.remove(&key) {
+            set.insert(key.clone());
+        }
+
+        self.remeasure_row_by_prefix(&key);
 
         cx.emit(ChatViewEvent::FocusComposer);
         cx.notify();
+    }
+
+    pub fn toggle_work_group(&mut self, key: SharedString, cx: &mut Context<Self>) {
+        self.toggle_disclosure_entry(key, |this| &mut this.expanded_work_groups, false, true, cx);
     }
 
     pub fn toggle_plan_chip(&mut self, key: SharedString, cx: &mut Context<Self>) {
-        if self.is_turn_active() {
-            self.list_state.pause_following_tail();
-        }
-
-        self.expanded_plan_chips.toggle(
-            key.clone(),
-            |this| &mut this.expanded_plan_chips,
-            |this, key, _cx| this.remeasure_row_by_key(key),
-            cx,
-        );
-
-        self.remeasure_row_by_key(&key);
-
-        cx.emit(ChatViewEvent::FocusComposer);
-        cx.notify();
+        self.toggle_disclosure_entry(key, |this| &mut this.expanded_plan_chips, false, true, cx);
     }
 
     pub fn toggle_semantic_group(&mut self, group_id: SharedString, cx: &mut Context<Self>) {
-        if self.is_turn_active() {
-            self.list_state.pause_following_tail();
-        }
-
-        self.semantic_groups.toggle(
-            group_id.clone(),
-            |this| &mut this.semantic_groups,
-            |this, id, _cx| this.remeasure_row_by_prefix(id),
-            cx,
-        );
-
-        self.remeasure_row_by_prefix(&group_id);
-
-        cx.emit(ChatViewEvent::FocusComposer);
-        cx.notify();
+        self.toggle_disclosure_entry(group_id, |this| &mut this.semantic_groups, true, true, cx);
     }
 
     pub fn toggle_tool_step(&mut self, step_id: SharedString, cx: &mut Context<Self>) {
-        if self.is_turn_active() {
-            self.list_state.pause_following_tail();
-        }
-
-        self.expanded_tool_steps.toggle(
-            step_id.clone(),
+        self.toggle_disclosure_entry(
+            step_id,
             |this| &mut this.expanded_tool_steps,
-            |this, id, _cx| this.remeasure_row_by_prefix(id),
+            true,
+            true,
             cx,
         );
-
-        self.remeasure_row_by_prefix(&step_id);
-
-        cx.emit(ChatViewEvent::FocusComposer);
-        cx.notify();
     }
 
     pub fn toggle_subagent_group(&mut self, key: SharedString, cx: &mut Context<Self>) {
-        if self.is_turn_active() {
-            self.list_state.pause_following_tail();
-        }
+        let focus = !self.compact_subagent_mode;
 
-        self.expanded_subagent_groups.toggle(
-            key.clone(),
+        self.toggle_disclosure_entry(
+            key,
             |this| &mut this.expanded_subagent_groups,
-            |this, key, _cx| this.remeasure_row_by_key(key),
+            false,
+            focus,
             cx,
         );
-
-        self.remeasure_row_by_key(&key);
-
-        if !self.compact_subagent_mode {
-            cx.emit(ChatViewEvent::FocusComposer);
-        }
-
-        cx.notify();
     }
 
     pub fn toggle_subagent_card(&mut self, card_key: SharedString, cx: &mut Context<Self>) {
-        if self.is_turn_active() {
-            self.list_state.pause_following_tail();
-        }
+        let focus = !self.compact_subagent_mode;
 
-        self.expanded_subagent_cards.toggle(
-            card_key.clone(),
+        self.toggle_disclosure_entry(
+            card_key,
             |this| &mut this.expanded_subagent_cards,
-            |this, id, _cx| this.remeasure_row_by_prefix(id),
+            true,
+            focus,
             cx,
         );
-
-        self.remeasure_row_by_prefix(&card_key);
-
-        if !self.compact_subagent_mode {
-            cx.emit(ChatViewEvent::FocusComposer);
-        }
-
-        cx.notify();
     }
 
     pub fn toggle_background_task_entry(
@@ -3031,21 +3033,7 @@ impl ChatView {
     }
 
     pub fn toggle_diff_footer(&mut self, key: SharedString, cx: &mut Context<Self>) {
-        if self.is_turn_active() {
-            self.list_state.pause_following_tail();
-        }
-
-        self.expanded_diff_footers.toggle(
-            key.clone(),
-            |this| &mut this.expanded_diff_footers,
-            |this, key, _cx| this.remeasure_row_by_key(key),
-            cx,
-        );
-
-        self.remeasure_row_by_key(&key);
-
-        cx.emit(ChatViewEvent::FocusComposer);
-        cx.notify();
+        self.toggle_disclosure_entry(key, |this| &mut this.expanded_diff_footers, false, true, cx);
     }
 
     pub fn review_diff_footer(&mut self, key: SharedString, cx: &mut Context<Self>) {
@@ -3115,66 +3103,25 @@ impl ChatView {
     }
 
     pub fn toggle_diff_file(&mut self, file_key: SharedString, cx: &mut Context<Self>) {
-        if self.is_turn_active() {
-            self.list_state.pause_following_tail();
-        }
-
-        self.expanded_diff_files.toggle(
-            file_key.clone(),
+        self.toggle_disclosure_entry(
+            file_key,
             |this| &mut this.expanded_diff_files,
-            |this, id, _cx| this.remeasure_row_by_prefix(id),
+            true,
+            true,
             cx,
         );
-
-        self.remeasure_row_by_prefix(&file_key);
-
-        cx.emit(ChatViewEvent::FocusComposer);
-        cx.notify();
     }
 
     pub fn toggle_diff_body(&mut self, card_key: SharedString, cx: &mut Context<Self>) {
-        if self.is_turn_active() {
-            self.list_state.pause_following_tail();
-        }
-
-        if !self.expanded_diff_bodies.remove(&card_key) {
-            self.expanded_diff_bodies.insert(card_key.clone());
-        }
-
-        self.remeasure_row_by_prefix(&card_key);
-
-        cx.emit(ChatViewEvent::FocusComposer);
-        cx.notify();
+        self.toggle_key_set(card_key, |this| &mut this.expanded_diff_bodies, cx);
     }
 
     pub fn toggle_code_block(&mut self, block_key: SharedString, cx: &mut Context<Self>) {
-        if self.is_turn_active() {
-            self.list_state.pause_following_tail();
-        }
-
-        if !self.expanded_code_blocks.remove(&block_key) {
-            self.expanded_code_blocks.insert(block_key.clone());
-        }
-
-        self.remeasure_row_by_prefix(&block_key);
-
-        cx.emit(ChatViewEvent::FocusComposer);
-        cx.notify();
+        self.toggle_key_set(block_key, |this| &mut this.expanded_code_blocks, cx);
     }
 
     pub fn toggle_mermaid_code(&mut self, block_key: SharedString, cx: &mut Context<Self>) {
-        if self.is_turn_active() {
-            self.list_state.pause_following_tail();
-        }
-
-        if !self.mermaid_code_blocks.remove(&block_key) {
-            self.mermaid_code_blocks.insert(block_key.clone());
-        }
-
-        self.remeasure_row_by_prefix(&block_key);
-
-        cx.emit(ChatViewEvent::FocusComposer);
-        cx.notify();
+        self.toggle_key_set(block_key, |this| &mut this.mermaid_code_blocks, cx);
     }
 
     fn apply_list_update(&self, update: GrouperUpdate, force_reset: bool) {
@@ -3301,37 +3248,29 @@ impl ChatView {
 
                 let rewind_caps = self.slots.rewind_capabilities.unwrap_or_default();
 
-                let is_working = matches!(
-                    self.slots.phase,
-                    ChatPhase::Starting
-                        | ChatPhase::Replaying
-                        | ChatPhase::Prompting
-                        | ChatPhase::AwaitingPermission
-                        | ChatPhase::Cancelling
-                );
+                let on_rewind =
+                    (!self.compact_subagent_mode && !self.is_turn_active() && rewind_caps.any())
+                        .then(|| {
+                            let entity_rewind = entity.clone();
+                            let chat_id = self.chat_id.clone();
 
-                let on_rewind = (!self.compact_subagent_mode && !is_working && rewind_caps.any())
-                    .then(|| {
-                        let entity_rewind = entity.clone();
-                        let chat_id = self.chat_id.clone();
+                            let preview = format_assistant_reply_preview(user.text.as_ref(), 160)
+                                .map(SharedString::from);
 
-                        let preview = format_assistant_reply_preview(user.text.as_ref(), 160)
-                            .map(SharedString::from);
+                            Rc::new(move |turn, _window: &mut Window, cx: &mut App| {
+                                let chat_id = chat_id.clone();
+                                let preview = preview.clone();
 
-                        Rc::new(move |turn, _window: &mut Window, cx: &mut App| {
-                            let chat_id = chat_id.clone();
-                            let preview = preview.clone();
-
-                            entity_rewind.update(cx, |_this, cx| {
-                                cx.emit(ChatViewEvent::RewindTurn {
-                                    chat_id,
-                                    turn,
-                                    preview,
-                                    capabilities: rewind_caps,
+                                entity_rewind.update(cx, |_this, cx| {
+                                    cx.emit(ChatViewEvent::RewindTurn {
+                                        chat_id,
+                                        turn,
+                                        preview,
+                                        capabilities: rewind_caps,
+                                    });
                                 });
-                            });
-                        }) as Rc<dyn Fn(u32, &mut Window, &mut App)>
-                    });
+                            }) as Rc<dyn Fn(u32, &mut Window, &mut App)>
+                        });
 
                 let user_ctx = UserBubbleRenderContext {
                     now_ms: now_ms(),
@@ -3923,14 +3862,8 @@ impl ChatView {
 
         let mut column = div().w_full().mx_auto();
 
-        match self.chat_width {
-            ChatWidthPreference::Comfortable => {
-                column = column.max_w(px(CHAT_WIDTH_COMFORTABLE_PX as f32));
-            }
-            ChatWidthPreference::Wide => {
-                column = column.max_w(px(CHAT_WIDTH_WIDE_PX as f32));
-            }
-            ChatWidthPreference::Full => {}
+        if let Some(max_w) = chat_max_width_px(self.chat_width) {
+            column = column.max_w(px(max_w));
         }
 
         let column_el: AnyElement = if let Some((row_key, turn)) = agent_hover_target {
@@ -4032,14 +3965,8 @@ impl Render for ChatView {
             if let Some(fork_info) = &self.fork_info {
                 let mut banner_col = div().w_full().mx_auto().pt(px(12.0));
 
-                match self.chat_width {
-                    ChatWidthPreference::Comfortable => {
-                        banner_col = banner_col.max_w(px(CHAT_WIDTH_COMFORTABLE_PX as f32));
-                    }
-                    ChatWidthPreference::Wide => {
-                        banner_col = banner_col.max_w(px(CHAT_WIDTH_WIDE_PX as f32));
-                    }
-                    ChatWidthPreference::Full => {}
+                if let Some(max_w) = chat_max_width_px(self.chat_width) {
+                    banner_col = banner_col.max_w(px(max_w));
                 }
 
                 empty = empty.child(banner_col.child(render_fork_banner(fork_info, entity, cx)));
@@ -4234,26 +4161,11 @@ impl Render for ChatView {
 
                                 cx.defer(move |cx| {
                                     entity_scroll.update(cx, |this, cx| {
-                                        let mut changed = false;
-
-                                        if !raw_show_button || scrollbar_dragging {
-                                            this.scrolling_to_bottom = false;
-                                        }
-
-                                        let effective =
-                                            raw_show_button && !this.scrolling_to_bottom;
-
-                                        if this.show_scroll_to_bottom != effective {
-                                            this.show_scroll_to_bottom = effective;
-                                            changed = true;
-                                        }
-
-                                        if this.show_top_fade != next_top_fade {
-                                            this.show_top_fade = next_top_fade;
-                                            changed = true;
-                                        }
-
-                                        if changed {
+                                        if this.reconcile_scroll_chrome(
+                                            raw_show_button,
+                                            scrollbar_dragging,
+                                            scroll_top_px,
+                                        ) {
                                             cx.notify();
                                         }
                                     });
@@ -4325,14 +4237,9 @@ impl Render for ChatView {
                             let viewport_w = f32::from(viewport_bounds.size.width);
                             let viewport_h = f32::from(viewport_bounds.size.height);
 
-                            let content_w = match chat_width {
-                                ChatWidthPreference::Comfortable => {
-                                    (viewport_w - 48.0).clamp(0.0, CHAT_WIDTH_COMFORTABLE_PX as f32)
-                                }
-                                ChatWidthPreference::Wide => {
-                                    (viewport_w - 48.0).clamp(0.0, CHAT_WIDTH_WIDE_PX as f32)
-                                }
-                                ChatWidthPreference::Full => (viewport_w - 48.0).max(0.0),
+                            let content_w = match chat_max_width_px(chat_width) {
+                                Some(max_w) => (viewport_w - 48.0).clamp(0.0, max_w),
+                                None => (viewport_w - 48.0).max(0.0),
                             };
 
                             let left_gutter_px = ((viewport_w - content_w) * 0.5).max(0.0);
@@ -5183,6 +5090,14 @@ fn compute_show_scroll_to_bottom(list_handle: &ListState) -> bool {
     let scroll_max_with_padding = max_scroll_px + LIST_VERTICAL_PADDING_PX;
 
     scroll_max_with_padding - scroll_top_px > SCROLL_TO_BOTTOM_THRESHOLD_PX
+}
+
+fn chat_max_width_px(chat_width: ChatWidthPreference) -> Option<f32> {
+    match chat_width {
+        ChatWidthPreference::Comfortable => Some(CHAT_WIDTH_COMFORTABLE_PX as f32),
+        ChatWidthPreference::Wide => Some(CHAT_WIDTH_WIDE_PX as f32),
+        ChatWidthPreference::Full => None,
+    }
 }
 
 fn now_ms() -> u64 {

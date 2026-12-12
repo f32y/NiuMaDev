@@ -1202,7 +1202,7 @@ impl Render for ImageLightboxView {
         overlay_backdrop_transition(
             "image-lightbox-backdrop-motion",
             self.open,
-            theme.backdrop_dialog,
+            theme.backdrop_lightbox,
             backdrop,
         )
     }

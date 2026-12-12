@@ -9,7 +9,10 @@ use gpui::{
     Window, div, px,
 };
 use nmd_protocol::chat::{ArtifactKind, ArtifactStatus};
-use nmd_ui::{ActiveTheme, Badge, Button, Icon, IconName, Kbd, SurfaceRim, UiSize, UiTone, tr};
+use nmd_ui::{
+    ActiveTheme, Badge, Button, Icon, IconName, Kbd, SurfaceRim, UiSize, UiTone,
+    primary_shortcut_label, tr,
+};
 
 pub type ArtifactActionHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -93,15 +96,7 @@ impl RenderOnce for PlanArtifactCard {
 }
 
 fn default_proceed_shortcut() -> SharedString {
-    #[cfg(target_os = "macos")]
-    {
-        SharedString::new_static("⌘↵")
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    {
-        SharedString::new_static("Ctrl+↵")
-    }
+    primary_shortcut_label("↵")
 }
 
 fn clamp_summary_lines(raw: &str, max_lines: usize, max_chars: usize) -> String {

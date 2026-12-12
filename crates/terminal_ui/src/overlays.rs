@@ -4,7 +4,9 @@ use gpui::{
     MouseDownEvent, ParentElement, Pixels, Point, SharedString, StatefulInteractiveElement, Styled,
     div, px,
 };
-use nmd_ui::{ActiveTheme, ContextMenu, ContextMenuItem, Icon, IconName, TextInputView};
+use nmd_ui::{
+    ActiveTheme, ContextMenu, ContextMenuItem, Icon, IconName, TextInputView, tooltip_text,
+};
 
 use crate::block_list::BlockChrome;
 use crate::config::{TerminalActionLabels, TerminalTheme};
@@ -210,6 +212,7 @@ pub fn render_find_bar(
         .text_color(if case_sensitive { active_fg } else { muted })
         .when(case_sensitive, |el| el.bg(active_bg))
         .hover(move |s| s.bg(hover_bg))
+        .tooltip(tooltip_text(labels.match_case.clone()))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(cx.listener(|this, _, window, cx| {
             cx.stop_propagation();
