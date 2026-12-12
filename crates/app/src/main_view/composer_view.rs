@@ -38,9 +38,9 @@ use nmd_storage::blob_store::{
 use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, AnimatedPresence, Badge, Disableable, Icon, IconName,
     OVERLAY_PRIORITY_SELECT, OverlayMotion, SegmentOption, SegmentedControl, Select, SelectAlign,
-    SelectOption, Spinner, SubmitShortcut, SurfaceRim, TextAreaEvent, TextAreaSnapshot,
-    TextAreaView, TextInputEvent, TextInputView, Theme, ToggleSwitch, UiLocale, UiTone,
-    overlay_surface_transition, tooltip_text, tr,
+    SelectOption, Spinner, SubmitShortcut, SurfaceRim, TextAreaEvent, TextAreaKey,
+    TextAreaSnapshot, TextAreaView, TextInputEvent, TextInputView, Theme, ToggleSwitch, UiLocale,
+    UiTone, overlay_surface_transition, tooltip_text, tr,
 };
 
 use super::cache_expiry::{
@@ -53,7 +53,8 @@ use super::client_commands::{
 };
 use super::clipboard_media::{
     ClipboardMediaAction, ExternalPathOutcome, PrepareImageError, classify_clipboard_item,
-    fallback_file_reference, inspect_external_path, prepare_image_bytes_for_attachment,
+    clipboard_has_attachable_media, fallback_file_reference, inspect_external_path,
+    prepare_image_bytes_for_attachment,
 };
 use super::completion_popup::{
     CompletionItem, CompletionPopupState, CompletionTrigger, MAX_COMPLETION_ITEMS,
@@ -353,7 +354,7 @@ impl ComposerView {
                 .min_lines(2)
                 .max_lines(8)
                 .submit_shortcut(shortcut)
-                .intercept_clipboard_media(true)
+                .intercept_paste(clipboard_has_attachable_media)
                 .placeholder(placeholder)
         });
 
@@ -421,28 +422,28 @@ impl ComposerView {
             &input,
             window,
             |this, _input, event: &TextAreaEvent, window, cx| match event {
-                TextAreaEvent::CompletionUp => {
+                TextAreaEvent::InterceptedKey(TextAreaKey::Up) => {
                     this.move_completion_selection(-1, cx);
                 }
-                TextAreaEvent::CompletionDown => {
+                TextAreaEvent::InterceptedKey(TextAreaKey::Down) => {
                     this.move_completion_selection(1, cx);
                 }
-                TextAreaEvent::CompletionConfirm => {
+                TextAreaEvent::InterceptedKey(TextAreaKey::Enter) => {
                     this.confirm_active_completion(true, window, cx);
                 }
-                TextAreaEvent::CompletionComplete => {
+                TextAreaEvent::InterceptedKey(TextAreaKey::Tab) => {
                     this.confirm_active_completion(false, window, cx);
                 }
                 TextAreaEvent::CursorMoved(_) => {
                     this.refresh_completion_trigger(cx);
                 }
-                TextAreaEvent::PasteClipboard(item) => {
+                TextAreaEvent::PasteIntercepted(item) => {
                     this.handle_clipboard_media(item, cx);
                 }
-                TextAreaEvent::AlternateSubmit(text) => {
+                TextAreaEvent::SecondarySubmit(text) => {
                     this.handle_alternate_submit(text.as_ref(), window, cx);
                 }
-                TextAreaEvent::UpAtStart => {
+                TextAreaEvent::UpAtEmpty => {
                     this.edit_last_queued_prompt_if_empty(window, cx);
                 }
             },
@@ -1370,7 +1371,7 @@ impl ComposerView {
 
     fn set_input_completion_active(&self, active: bool, cx: &mut Context<Self>) {
         self.input.update(cx, |input, _| {
-            input.set_completion_active(active);
+            input.set_capture_navigation_keys(active);
         });
     }
 

@@ -51,7 +51,7 @@ pub use crate::status_indicator::{
     render_status_dot_ring,
 };
 pub use crate::styled_ext::{Disableable, Selectable, UiSize, UiTone};
-pub use crate::text_area::{TextAreaEvent, TextAreaSnapshot, TextAreaView};
+pub use crate::text_area::{TextAreaEvent, TextAreaKey, TextAreaSnapshot, TextAreaView};
 pub use crate::text_buffer::{
     Copy as EditCopy, Cut as EditCut, Paste as EditPaste, Redo as EditRedo,
     SelectAll as EditSelectAll, SubmitShortcut, TextInputEvent, Undo as EditUndo, bind_input_keys,

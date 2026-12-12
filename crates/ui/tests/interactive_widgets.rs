@@ -1918,11 +1918,15 @@ fn text_input_and_text_area_context_menus_support_edit_actions_and_masking(
         let area = cx.new(|cx| {
             TextAreaView::new(cx)
                 .value("line one\nline two")
-                .intercept_clipboard_media(true)
+                .intercept_paste(|item| {
+                    item.entries
+                        .iter()
+                        .any(|entry| matches!(entry, gpui::ClipboardEntry::Image(_)))
+                })
         });
 
         cx.subscribe(&area, move |_this, _area, event: &TextAreaEvent, _cx| {
-            if matches!(event, TextAreaEvent::PasteClipboard(_)) {
+            if matches!(event, TextAreaEvent::PasteIntercepted(_)) {
                 media_counter.set(media_counter.get() + 1);
             }
         })

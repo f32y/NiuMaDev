@@ -49,6 +49,14 @@ pub(crate) enum ExternalPathOutcome {
     Error(String),
 }
 
+pub(crate) fn clipboard_has_attachable_media(item: &ClipboardItem) -> bool {
+    item.entries.iter().any(|entry| match entry {
+        ClipboardEntry::Image(_) => true,
+        ClipboardEntry::ExternalPaths(paths) => !paths.paths().is_empty(),
+        ClipboardEntry::String(_) => false,
+    })
+}
+
 pub(crate) fn classify_clipboard_item(item: &ClipboardItem) -> ClipboardMediaAction {
     let mut paths = Vec::new();
     let mut seen: HashSet<&Path> = HashSet::new();
@@ -347,7 +355,7 @@ mod tests {
 
     use super::{
         ClipboardMediaAction, ExternalPathOutcome, PrepareImageError, classify_clipboard_item,
-        inspect_external_path, prepare_image_bytes_for_attachment,
+        clipboard_has_attachable_media, inspect_external_path, prepare_image_bytes_for_attachment,
     };
 
     fn encode_test_image(width: u32, height: u32, format: RasterImageFormat) -> Vec<u8> {
@@ -576,5 +584,58 @@ mod tests {
             inspect_external_path(&sub_dir),
             ExternalPathOutcome::FileOrDir { is_dir: true }
         ));
+    }
+
+    #[test]
+    fn clipboard_media_detection_ignores_plain_text() {
+        let item = ClipboardItem::new_string("C:\\tmp\\shot.png".to_string());
+
+        assert!(!clipboard_has_attachable_media(&item));
+    }
+
+    #[test]
+    fn clipboard_media_detection_accepts_images_with_or_without_text() {
+        let image_only = ClipboardItem {
+            entries: vec![ClipboardEntry::Image(Image::from_bytes(
+                ImageFormat::Png,
+                vec![1, 2, 3, 4],
+            ))],
+        };
+
+        assert!(clipboard_has_attachable_media(&image_only));
+
+        let image_and_text = ClipboardItem {
+            entries: vec![
+                ClipboardEntry::String(ClipboardString::new(
+                    "https://example.com/a.png".to_string(),
+                )),
+                ClipboardEntry::Image(Image::from_bytes(ImageFormat::Bmp, vec![0x42, 0x4d])),
+            ],
+        };
+
+        assert!(clipboard_has_attachable_media(&image_and_text));
+    }
+
+    #[test]
+    fn clipboard_media_detection_accepts_non_empty_paths_even_with_text() {
+        let paths_and_text = ClipboardItem {
+            entries: vec![
+                ClipboardEntry::ExternalPaths(ExternalPaths(
+                    vec![PathBuf::from("/tmp/example.png")].into(),
+                )),
+                ClipboardEntry::String(ClipboardString::new("/tmp/example.png".to_string())),
+            ],
+        };
+
+        assert!(clipboard_has_attachable_media(&paths_and_text));
+
+        let empty_paths_and_text = ClipboardItem {
+            entries: vec![
+                ClipboardEntry::ExternalPaths(ExternalPaths(Vec::new().into())),
+                ClipboardEntry::String(ClipboardString::new("fallback text".to_string())),
+            ],
+        };
+
+        assert!(!clipboard_has_attachable_media(&empty_paths_and_text));
     }
 }

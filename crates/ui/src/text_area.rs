@@ -3,12 +3,12 @@ use std::ops::Range;
 use std::panic::Location;
 
 use gpui::{
-    App, AvailableSpace, Bounds, ClipboardEntry, ClipboardItem, Context, CursorStyle, Element,
-    ElementId, ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle,
-    Focusable, GlobalElementId, InspectorElementId, InteractiveElement, IntoElement, LayoutId,
-    PaintQuad, ParentElement, Pixels, Point, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Style, Styled, TextAlign, TextRun, UTF16Selection, Window,
-    WrappedLine, div, fill, point, px, relative, size,
+    App, AvailableSpace, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId,
+    ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
+    GlobalElementId, InspectorElementId, InteractiveElement, IntoElement, LayoutId, PaintQuad,
+    ParentElement, Pixels, Point, Render, ScrollHandle, SharedString, StatefulInteractiveElement,
+    Style, Styled, TextAlign, TextRun, UTF16Selection, Window, WrappedLine, div, fill, point, px,
+    relative, size,
 };
 
 use crate::scrollbar::Scrollbar;
@@ -31,18 +31,26 @@ struct ParagraphLayout {
     wrapped: WrappedLine,
 }
 
-/// Extra rich-composer events emitted by `TextAreaView` when completion navigation or media
-/// clipboard interception is enabled.
+type PasteInterceptor = Box<dyn Fn(&ClipboardItem) -> bool + 'static>;
+
+/// Navigation or confirmation key captured while `TextAreaView` is in key-capture mode
+/// (for example while an external popup or autocomplete list is open).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextAreaKey {
+    Up,
+    Down,
+    Enter,
+    Tab,
+}
+
+/// Optional rich-editor events emitted by `TextAreaView`.
 #[derive(Clone, Debug)]
 pub enum TextAreaEvent {
-    CompletionUp,
-    CompletionDown,
-    CompletionConfirm,
-    CompletionComplete,
+    InterceptedKey(TextAreaKey),
     CursorMoved(usize),
-    PasteClipboard(ClipboardItem),
-    AlternateSubmit(SharedString),
-    UpAtStart,
+    PasteIntercepted(ClipboardItem),
+    SecondarySubmit(SharedString),
+    UpAtEmpty,
 }
 
 /// Snapshot of editable `TextAreaView` state for isolating drafts per tab.
@@ -81,8 +89,8 @@ pub struct TextAreaView {
     max_lines: usize,
     frameless: bool,
     disabled: bool,
-    completion_active: bool,
-    intercept_clipboard_media: bool,
+    capture_navigation_keys: bool,
+    paste_interceptor: Option<PasteInterceptor>,
     last_paragraphs: Vec<ParagraphLayout>,
     last_bounds: Option<Bounds<Pixels>>,
     measured_content_height: Pixels,
@@ -114,8 +122,8 @@ impl TextAreaView {
             max_lines: 8,
             frameless: false,
             disabled: false,
-            completion_active: false,
-            intercept_clipboard_media: false,
+            capture_navigation_keys: false,
+            paste_interceptor: None,
             last_paragraphs: Vec::new(),
             last_bounds: None,
             measured_content_height: px(2.0 * LINE_HEIGHT),
@@ -203,14 +211,18 @@ impl TextAreaView {
         self
     }
 
-    pub fn intercept_clipboard_media(mut self, enabled: bool) -> Self {
-        self.intercept_clipboard_media = enabled;
+    /// Registers a predicate that intercepts matching clipboard items on paste and emits
+    /// `TextAreaEvent::PasteIntercepted` instead of inserting plain text.
+    pub fn intercept_paste(mut self, predicate: impl Fn(&ClipboardItem) -> bool + 'static) -> Self {
+        self.paste_interceptor = Some(Box::new(predicate));
 
         self
     }
 
-    pub fn set_completion_active(&mut self, active: bool) {
-        self.completion_active = active;
+    /// Toggles navigation key capture (`Up`, `Down`, `Enter`, `Tab`), emitting
+    /// `TextAreaEvent::InterceptedKey` instead of default editor actions while active.
+    pub fn set_capture_navigation_keys(&mut self, active: bool) {
+        self.capture_navigation_keys = active;
     }
 
     pub fn cursor_offset(&self) -> usize {
@@ -345,8 +357,8 @@ impl TextAreaView {
 
         self.context_menu_position = None;
 
-        if self.completion_active {
-            cx.emit(TextAreaEvent::CompletionConfirm);
+        if self.capture_navigation_keys {
+            cx.emit(TextAreaEvent::InterceptedKey(TextAreaKey::Enter));
 
             return;
         }
@@ -362,8 +374,8 @@ impl TextAreaView {
     }
 
     fn tab_key(&mut self, _: &TabKey, _window: &mut Window, cx: &mut Context<Self>) {
-        if !self.disabled && self.completion_active {
-            cx.emit(TextAreaEvent::CompletionComplete);
+        if !self.disabled && self.capture_navigation_keys {
+            cx.emit(TextAreaEvent::InterceptedKey(TextAreaKey::Tab));
         } else {
             cx.propagate();
         }
@@ -395,20 +407,20 @@ impl TextAreaView {
             return;
         }
 
-        cx.emit(TextAreaEvent::AlternateSubmit(self.buffer.shared_text()));
+        cx.emit(TextAreaEvent::SecondarySubmit(self.buffer.shared_text()));
     }
 
     fn up(&mut self, _: &Up, window: &mut Window, cx: &mut Context<Self>) {
         self.context_menu_position = None;
 
-        if self.completion_active {
-            cx.emit(TextAreaEvent::CompletionUp);
+        if self.capture_navigation_keys {
+            cx.emit(TextAreaEvent::InterceptedKey(TextAreaKey::Up));
 
             return;
         }
 
         if !self.disabled && self.buffer.is_empty() {
-            cx.emit(TextAreaEvent::UpAtStart);
+            cx.emit(TextAreaEvent::UpAtEmpty);
 
             return;
         }
@@ -419,8 +431,8 @@ impl TextAreaView {
     fn down(&mut self, _: &Down, window: &mut Window, cx: &mut Context<Self>) {
         self.context_menu_position = None;
 
-        if self.completion_active {
-            cx.emit(TextAreaEvent::CompletionDown);
+        if self.capture_navigation_keys {
+            cx.emit(TextAreaEvent::InterceptedKey(TextAreaKey::Down));
 
             return;
         }
@@ -621,8 +633,12 @@ impl EditableTextView for TextAreaView {
             return;
         };
 
-        if self.intercept_clipboard_media && clipboard_has_attachable_media(&item) {
-            cx.emit(TextAreaEvent::PasteClipboard(item));
+        if self
+            .paste_interceptor
+            .as_ref()
+            .is_some_and(|predicate| predicate(&item))
+        {
+            cx.emit(TextAreaEvent::PasteIntercepted(item));
 
             return;
         }
@@ -1100,7 +1116,9 @@ impl Render for TextAreaView {
 
             let can_paste = !self.disabled
                 && cx.read_from_clipboard().is_some_and(|item| {
-                    (self.intercept_clipboard_media && clipboard_has_attachable_media(&item))
+                    self.paste_interceptor
+                        .as_ref()
+                        .is_some_and(|predicate| predicate(&item))
                         || item.text().is_some_and(|text| !text.is_empty())
                 });
 
@@ -1244,74 +1262,4 @@ fn index_for_local_point(
     }
 
     content_len
-}
-
-fn clipboard_has_attachable_media(item: &ClipboardItem) -> bool {
-    item.entries.iter().any(|entry| match entry {
-        ClipboardEntry::Image(_) => true,
-        ClipboardEntry::ExternalPaths(paths) => !paths.paths().is_empty(),
-        ClipboardEntry::String(_) => false,
-    })
-}
-
-#[cfg(test)]
-mod tests {
-    use std::path::PathBuf;
-
-    use gpui::{ClipboardEntry, ClipboardItem, ClipboardString, ExternalPaths, Image, ImageFormat};
-
-    use super::clipboard_has_attachable_media;
-
-    #[test]
-    fn clipboard_media_detection_ignores_plain_text() {
-        let item = ClipboardItem::new_string("C:\\tmp\\shot.png".to_string());
-
-        assert!(!clipboard_has_attachable_media(&item));
-    }
-
-    #[test]
-    fn clipboard_media_detection_accepts_images_with_or_without_text() {
-        let image_only = ClipboardItem {
-            entries: vec![ClipboardEntry::Image(Image::from_bytes(
-                ImageFormat::Png,
-                vec![1, 2, 3, 4],
-            ))],
-        };
-
-        assert!(clipboard_has_attachable_media(&image_only));
-
-        let image_and_text = ClipboardItem {
-            entries: vec![
-                ClipboardEntry::String(ClipboardString::new(
-                    "https://example.com/a.png".to_string(),
-                )),
-                ClipboardEntry::Image(Image::from_bytes(ImageFormat::Bmp, vec![0x42, 0x4d])),
-            ],
-        };
-
-        assert!(clipboard_has_attachable_media(&image_and_text));
-    }
-
-    #[test]
-    fn clipboard_media_detection_accepts_non_empty_paths_even_with_text() {
-        let paths_and_text = ClipboardItem {
-            entries: vec![
-                ClipboardEntry::ExternalPaths(ExternalPaths(
-                    vec![PathBuf::from("/tmp/example.png")].into(),
-                )),
-                ClipboardEntry::String(ClipboardString::new("/tmp/example.png".to_string())),
-            ],
-        };
-
-        assert!(clipboard_has_attachable_media(&paths_and_text));
-
-        let empty_paths_and_text = ClipboardItem {
-            entries: vec![
-                ClipboardEntry::ExternalPaths(ExternalPaths(Vec::new().into())),
-                ClipboardEntry::String(ClipboardString::new("fallback text".to_string())),
-            ],
-        };
-
-        assert!(!clipboard_has_attachable_media(&empty_paths_and_text));
-    }
 }
