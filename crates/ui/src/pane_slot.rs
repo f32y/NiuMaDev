@@ -47,22 +47,6 @@ impl PaneSlot {
         view.cached(style)
     }
 
-    /// Mounts a cached pane with definite width and height.
-    #[allow(clippy::disallowed_methods)]
-    #[track_caller]
-    pub fn fixed<T: Render>(
-        view: Entity<T>,
-        width: Pixels,
-        height: Pixels,
-    ) -> ViewElement<Entity<T>> {
-        let style = StyleRefinement::default()
-            .w(width)
-            .h(height)
-            .flex_shrink_0();
-
-        view.cached(style)
-    }
-
     /// Mounts a cached floating overlay strip pinned to the left edge of a relative parent.
     #[allow(clippy::disallowed_methods)]
     #[track_caller]

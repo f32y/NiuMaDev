@@ -60,14 +60,17 @@ where
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.entries.len()
     }
 
+    #[cfg(test)]
     pub(crate) fn total_gpu_bytes(&self) -> usize {
         self.total_gpu_bytes
     }
 
+    #[cfg(test)]
     pub(crate) fn pending_gpu_drops_len(&self) -> usize {
         self.pending_gpu_drops.len()
     }

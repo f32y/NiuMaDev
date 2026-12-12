@@ -345,7 +345,6 @@ pub struct Theme {
     pub shadow_card: Vec<BoxShadow>,
     pub shadow_glass: Vec<BoxShadow>,
     pub shadow_composer_card: Vec<BoxShadow>,
-    pub shadow_composer_card_focus: Vec<BoxShadow>,
     pub shadow_send_button: Vec<BoxShadow>,
     pub shadow_chip: Vec<BoxShadow>,
     pub shadow_button: Vec<BoxShadow>,
@@ -714,22 +713,6 @@ impl Theme {
             ]
         };
 
-        let shadow_composer_card_focus = if is_dark {
-            vec![
-                BoxShadow::new(px(0.0), px(6.0), hsla(0.0, 0.0, 0.0, 0.45))
-                    .blur_radius(px(16.0))
-                    .spread_radius(px(-3.0)),
-                BoxShadow::new(px(0.0), px(1.0), hsla(0.0, 0.0, 0.0, 0.25)).blur_radius(px(4.0)),
-            ]
-        } else {
-            vec![
-                BoxShadow::new(px(0.0), px(4.0), rgba_hsla(10, 10, 12, 0.09))
-                    .blur_radius(px(12.0))
-                    .spread_radius(px(-2.0)),
-                BoxShadow::new(px(0.0), px(1.0), rgba_hsla(10, 10, 12, 0.045)).blur_radius(px(3.0)),
-            ]
-        };
-
         let shadow_send_button = if is_dark {
             vec![
                 BoxShadow::new(px(0.0), px(1.0), hsla(0.0, 0.0, 0.0, 0.38)).blur_radius(px(2.0)),
@@ -854,7 +837,6 @@ impl Theme {
             shadow_card,
             shadow_glass,
             shadow_composer_card,
-            shadow_composer_card_focus,
             shadow_send_button,
             shadow_chip,
             shadow_button,

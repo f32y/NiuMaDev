@@ -164,10 +164,6 @@ impl GenerationStore {
         }
     }
 
-    pub fn release_queue(&self) -> &ReleaseQueue {
-        &self.release
-    }
-
     pub fn has_live_images(&self) -> bool {
         !self.generations.is_empty()
     }
@@ -197,10 +193,6 @@ impl GenerationStore {
         }
 
         self.generations.get(&image_id).cloned()
-    }
-
-    pub fn clear(&mut self) {
-        self.generations.clear();
     }
 }
 
@@ -251,21 +243,6 @@ impl FrozenImageCache {
         }
 
         Some(generation)
-    }
-
-    pub fn get_or_load(
-        &mut self,
-        block_id: u64,
-        image_id: u32,
-        block_ref: &BlockRef,
-    ) -> Option<Arc<ImageGeneration>> {
-        let key = (block_id, image_id);
-
-        if let Some(existing) = self.entries.get(&key) {
-            return Some(Arc::clone(existing));
-        }
-
-        self.decode_and_insert(key, image_id, block_ref)
     }
 
     pub fn retain_blocks(&mut self, live_block_ids: &FxHashSet<u64>) {

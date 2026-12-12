@@ -26,7 +26,6 @@ pub enum BlockPillAction {
 pub struct ScrollbarGeometry {
     pub thumb_top_px: f32,
     pub thumb_height_px: f32,
-    pub track_height_px: f32,
     pub opacity: f32,
 }
 
@@ -55,7 +54,6 @@ impl ScrollbarGeometry {
         Some(Self {
             thumb_top_px: ratio * travel,
             thumb_height_px,
-            track_height_px,
             opacity,
         })
     }

@@ -231,7 +231,6 @@ pub struct BlockChrome {
     pub item_ix: usize,
     pub top: f32,
     pub bottom: f32,
-    pub header_y: f32,
     pub accent: Hsla,
     pub header: Option<String>,
 }

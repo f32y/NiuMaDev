@@ -1,17 +1,16 @@
 use std::str;
 
 use gpui::{AssetSource, Rgba};
-use nmd_ui::assets::{IconName, UiAssets};
-use nmd_ui::theme::{
-    DiffPalette, MotionConfig, Theme, ThemeColorSpec, ThemeContrast, ThemeMode, ThemeSpec,
-    TypographyScale, contrast_foreground, hex_hsla, parse_css_color,
+use nmd_ui::{
+    DiffPalette, IconName, MotionConfig, Theme, ThemeColorSpec, ThemeContrast, ThemeMode,
+    ThemeSpec, TypographyScale, UiAssets, contrast_foreground, hex_hsla, parse_css_color,
 };
 
 #[test]
 fn all_embedded_svg_assets_load_and_contain_svg_markup() {
     let assets = UiAssets;
 
-    assert_eq!(IconName::ALL.len(), 76);
+    assert_eq!(IconName::ALL.len(), 74);
 
     for icon in IconName::ALL {
         let loaded = assets
@@ -109,7 +108,6 @@ fn contrast_and_builtin_theme_resolution_work_for_light_and_dark() {
         assert_ne!(normal.accent, strong.accent);
         assert_eq!(normal.shadow_glass.len(), 2);
         assert_eq!(normal.shadow_composer_card.len(), 2);
-        assert_eq!(normal.shadow_composer_card_focus.len(), 2);
         assert_eq!(normal.shadow_send_button.len(), 2);
         assert_eq!(normal.shadow_chip.len(), 2);
         assert_ne!(normal.surface_hairline, strong.surface_hairline);

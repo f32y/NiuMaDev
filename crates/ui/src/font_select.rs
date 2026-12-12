@@ -643,7 +643,8 @@ impl FontSelect {
         cx.notify();
     }
 
-    pub fn visible_option_names_for_test(&self) -> Vec<Option<String>> {
+    #[cfg(test)]
+    fn visible_option_names_for_test(&self) -> Vec<Option<String>> {
         self.rows
             .iter()
             .filter_map(|row| match row {

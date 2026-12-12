@@ -375,6 +375,7 @@ pub struct MermaidLightboxRequest {
 pub type MermaidOpenHandler = Rc<dyn Fn(MermaidLightboxRequest, &mut Window, &mut App)>;
 
 /// Diagnostic snapshot of the bounded Mermaid diagram cache.
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MermaidCacheStats {
     pub entries: usize,
@@ -462,6 +463,7 @@ pub fn compute_mermaid_cache_key(source: &str, theme_fingerprint: u64) -> Mermai
     }
 }
 
+#[cfg(test)]
 pub fn mermaid_cache_stats() -> MermaidCacheStats {
     let state = MERMAID_CACHE.lock();
 

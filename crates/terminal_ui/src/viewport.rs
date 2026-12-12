@@ -203,7 +203,6 @@ pub struct HitTestResult {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HoveredLink {
     pub target: LinkTarget,
-    pub anchor_line: usize,
 
     /// `(unified_line, start_col, col_count)` highlight segments.
     pub segments: Vec<(usize, u16, u16)>,
@@ -216,7 +215,6 @@ pub struct FrozenHitMap {
     pub pane_bounds: Option<Bounds<Pixels>>,
     pub content_left: f32,
     pub content_top: f32,
-    pub content_width: f32,
     pub content_height: f32,
     pub live_origin_y: f32,
     pub cell: CellMetrics,
@@ -235,7 +233,6 @@ impl FrozenHitMap {
         self.pane_bounds = Some(bounds);
         self.content_left = f32::from(bounds.left()) + TERMINAL_PADDING_X;
         self.content_top = f32::from(bounds.top()) + TERMINAL_PADDING_Y;
-        self.content_width = (f32::from(bounds.size.width) - TERMINAL_PADDING_X * 2.0).max(1.0);
         self.content_height = (f32::from(bounds.size.height) - TERMINAL_PADDING_Y * 2.0).max(1.0);
         self.live_origin_y = self.content_top;
         self.cell = cell;

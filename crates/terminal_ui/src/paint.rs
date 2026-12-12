@@ -687,9 +687,7 @@ pub fn paint_block_chrome_foreground(
             let pill_h = 18.0;
             let pill_x = (pane_right - pill_w - 14.0).max(pane_left + 16.0);
 
-            let pill_y = chrome
-                .header_y
-                .clamp(pane_top + 4.0, pane_bottom - pill_h - 4.0);
+            let pill_y = (chrome.top + 4.0).clamp(pane_top + 4.0, pane_bottom - pill_h - 4.0);
 
             window.paint_quad(quad(
                 Bounds::new(point(px(pill_x), px(pill_y)), size(px(pill_w), px(pill_h))),

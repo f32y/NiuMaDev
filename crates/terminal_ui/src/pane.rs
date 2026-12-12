@@ -17,9 +17,9 @@ use nmd_protocol::terminal::TerminalPromptPosition;
 use nmd_terminal::{
     BlockEntry, BlockStore, KeyAction, KeyInput, LinkTarget, MouseAction, MouseButton,
     MouseEventInput, OptionAsAlt, ProgressReport, PublishedFrame, RowLinkInput, SearchMatch,
-    SearchMatchLocation, SelectionRange, TerminalEvent, TerminalKey, TerminalModes,
-    TerminalModifiers, TerminalSession, UnifiedSurface, WakeHook, escape_path_for_shell,
-    extract_selected_text, format_shell_command_for_input, resolve_link,
+    SearchMatchLocation, TerminalEvent, TerminalKey, TerminalModes, TerminalModifiers,
+    TerminalSession, UnifiedSurface, WakeHook, escape_path_for_shell, extract_selected_text,
+    format_shell_command_for_input, resolve_link,
 };
 use nmd_ui::{ActiveTheme, TextInputEvent, TextInputView};
 use parking_lot::Mutex;
@@ -39,7 +39,7 @@ use crate::overlays::{
     render_overlay_scrollbar, render_terminal_context_menu,
 };
 use crate::viewport::{HoveredLink, ViewportMode, resolve_viewport_mode};
-use crate::wake::{WakeKind, WakeReceiver, WakeSignal, wake_channel};
+use crate::wake::{WakeReceiver, WakeSignal, wake_channel};
 use crate::{
     Clear, Copy, Find, NextBlock, Paste, PrevBlock, SelectAll, SendShiftTab, SendTab, ZoomIn,
     ZoomOut, ZoomReset,
@@ -52,7 +52,7 @@ pub fn create_wake_hook() -> (WakeHook, WakeSignal, WakeReceiver) {
     let hook_signal = signal.clone();
 
     let hook: WakeHook = Arc::new(move || {
-        hook_signal.signal(WakeKind::Content);
+        hook_signal.signal();
     });
 
     (hook, signal, receiver)
@@ -276,30 +276,12 @@ impl TerminalPane {
         &self.config
     }
 
-    pub fn theme(&self) -> &TerminalTheme {
-        &self.theme
-    }
-
     pub fn release_queue(&self) -> &ReleaseQueue {
         &self.release_queue
     }
 
-    pub fn selection(&self) -> Option<SelectionRange> {
-        self.controller.selection
-    }
-
     pub fn find_matches(&self) -> &[SearchMatch] {
         &self.controller.find.matches
-    }
-
-    pub fn active_find_index(&self) -> Option<usize> {
-        self.controller.find.active_index
-    }
-
-    pub fn latest_grid_size(&self) -> (u16, u16) {
-        let frame = self.session.latest_frame();
-
-        (frame.cols, frame.rows)
     }
 
     pub fn cursor_ime_bounds(&self) -> Option<Bounds<Pixels>> {
@@ -833,19 +815,19 @@ impl TerminalPane {
     }
 
     fn apply_scrollbar_point(&mut self, position: Point<Pixels>) -> bool {
-        let bounds = match self.render_state.borrow().hit_map.pane_bounds {
-            Some(bounds) => bounds,
-            None => return false,
+        let (bounds, mode) = {
+            let state = self.render_state.borrow();
+            let Some(bounds) = state.hit_map.pane_bounds else {
+                return false;
+            };
+            (bounds, state.hit_map.mode)
         };
 
         let track_top = f32::from(bounds.top()) + 6.0;
         let track_h = (f32::from(bounds.size.height) - 12.0).max(1.0);
         let ratio = ((f32::from(position.y) - track_top) / track_h).clamp(0.0, 1.0);
 
-        let frame = self.session.latest_frame();
-        let blocks = self.session.block_store().read();
-
-        if self.active_viewport_mode(&frame, &blocks) == ViewportMode::BlockList {
+        if mode == ViewportMode::BlockList {
             let max_y = f32::from(self.list_state.max_offset_for_scrollbar().y);
 
             if max_y > 0.0 {
@@ -861,6 +843,7 @@ impl TerminalPane {
 
             false
         } else {
+            let frame = self.session.latest_frame();
             let max_off = frame.scrollbar.total.saturating_sub(frame.scrollbar.len);
             let target_row = (ratio * max_off as f32).round() as u64;
 
@@ -1248,19 +1231,23 @@ impl TerminalPane {
             }
 
             // Edge auto-scroll while dragging outside the viewport bounds.
-            if let Some(bounds) = self.render_state.borrow().hit_map.pane_bounds {
+            let auto_scroll_ctx = {
+                let state = self.render_state.borrow();
+                state
+                    .hit_map
+                    .pane_bounds
+                    .map(|bounds| (bounds, state.hit_map.mode, state.last_cell.height_px))
+            };
+
+            if let Some((bounds, mode, cell_height_px)) = auto_scroll_ctx {
                 match self.controller.drag_auto_scroll(
                     f32::from(event.position.y),
                     f32::from(bounds.top()),
                     f32::from(bounds.bottom()),
                 ) {
                     AutoScrollDir::Up(lines) => {
-                        let blocks = self.session.block_store().read();
-
-                        if self.active_viewport_mode(&frame, &blocks) == ViewportMode::BlockList {
-                            self.list_state.scroll_by(px(
-                                -lines * self.render_state.borrow().last_cell.height_px
-                            ));
+                        if mode == ViewportMode::BlockList {
+                            self.list_state.scroll_by(px(-lines * cell_height_px));
                         } else {
                             self.session.scroll_delta(lines.round() as isize);
                         }
@@ -1268,12 +1255,8 @@ impl TerminalPane {
                         scrolled = true;
                     }
                     AutoScrollDir::Down(lines) => {
-                        let blocks = self.session.block_store().read();
-
-                        if self.active_viewport_mode(&frame, &blocks) == ViewportMode::BlockList {
-                            self.list_state.scroll_by(px(
-                                lines * self.render_state.borrow().last_cell.height_px
-                            ));
+                        if mode == ViewportMode::BlockList {
+                            self.list_state.scroll_by(px(lines * cell_height_px));
                         } else {
                             self.session.scroll_delta(-(lines.round() as isize));
                         }
@@ -1383,10 +1366,10 @@ impl TerminalPane {
         cx: &mut Context<Self>,
     ) {
         let frame = self.session.latest_frame();
-        let blocks = self.session.block_store().read();
-        let mode = self.active_viewport_mode(&frame, &blocks);
-
-        drop(blocks);
+        let (mode, cell) = {
+            let state = self.render_state.borrow();
+            (state.hit_map.mode, state.last_cell)
+        };
 
         self.touch_scrollbar(cx);
 
@@ -1396,8 +1379,6 @@ impl TerminalPane {
         {
             return;
         }
-
-        let cell = self.render_state.borrow().last_cell;
 
         let delta_lines = match event.delta {
             ScrollDelta::Lines(delta) => delta.y * 3.0,
@@ -1549,7 +1530,6 @@ impl TerminalPane {
 
         Some(HoveredLink {
             target: resolved.target,
-            anchor_line,
             segments,
         })
     }

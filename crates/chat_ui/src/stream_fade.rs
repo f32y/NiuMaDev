@@ -198,6 +198,7 @@ impl StreamFadeElementState {
         }
     }
 
+    #[cfg(test)]
     pub fn active_chunk_count(&self) -> usize {
         self.chunks.len()
     }

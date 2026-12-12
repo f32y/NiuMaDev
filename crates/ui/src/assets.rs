@@ -23,6 +23,13 @@ macro_rules! define_svg_enum {
                     $( Self::$variant => include_bytes!(concat!("../../../assets/", $prefix, $file, ".svg")), )+
                 }
             }
+
+            pub fn bytes_for_path(path: &str) -> Option<&'static [u8]> {
+                match path {
+                    $( concat!($prefix, $file, ".svg") => Some(Self::$variant.bytes()), )+
+                    _ => None,
+                }
+            }
         }
     };
 }
@@ -40,7 +47,6 @@ define_svg_enum!(
     Bell => "bell",
     Bot => "bot",
     Box => "box",
-    Briefcase => "briefcase",
     Check => "check",
     ChevronDown => "chevron-down",
     ChevronLeft => "chevron-left",
@@ -83,7 +89,6 @@ define_svg_enum!(
     Palette => "palette",
     PanelBottom => "panel-bottom",
     PanelLeft => "panel-left",
-    PanelRight => "panel-right",
     Paperclip => "paperclip",
     Pencil => "pencil",
     Play => "play",
@@ -139,10 +144,8 @@ impl AssetSource for UiAssets {
             }
         }
 
-        for icon in IconName::ALL {
-            if icon.path() == path {
-                return Ok(Some(Cow::Borrowed(icon.bytes())));
-            }
+        if let Some(bytes) = IconName::bytes_for_path(path) {
+            return Ok(Some(Cow::Borrowed(bytes)));
         }
 
         Ok(None)

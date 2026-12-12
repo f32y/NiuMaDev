@@ -178,10 +178,7 @@ pub struct DecodedImageAsset {
     pub render_image: Arc<RenderImage>,
     pub natural_width: u32,
     pub natural_height: u32,
-    pub display_width: u32,
-    pub display_height: u32,
     pub byte_length: u64,
-    pub media_type: SharedString,
     pub gpu_bytes: usize,
     pub reveal_path: Option<PathBuf>,
 }
@@ -202,6 +199,7 @@ impl ImageCacheEntry {
 }
 
 /// Diagnostic snapshot of the bounded transcript image cache.
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ImageCacheStats {
     pub entries: usize,
@@ -303,6 +301,7 @@ pub fn compute_image_cache_key(source: &ImageSourceRef, tier: ImageLoadTier) -> 
     }
 }
 
+#[cfg(test)]
 pub fn image_cache_stats() -> ImageCacheStats {
     let state = IMAGE_CACHE.lock();
 
@@ -802,10 +801,7 @@ pub fn decode_image_bytes_for_tier(
             render_image,
             natural_width: width,
             natural_height: height,
-            display_width: width,
-            display_height: height,
             byte_length,
-            media_type: SharedString::from("image/svg+xml"),
             gpu_bytes,
             reveal_path,
         });
@@ -861,24 +857,14 @@ pub fn decode_image_bytes_for_tier(
         pixel.swap(0, 2);
     }
 
-    let display_width = rgba.width().max(1);
-    let display_height = rgba.height().max(1);
     let gpu_bytes = rgba.len();
     let render_image = Arc::new(RenderImage::new(SmallVec::from_elem(Frame::new(rgba), 1)));
-
-    let media_type = media_type_hint
-        .filter(|mime| !mime.trim().is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| media_type_from_image_format(format).to_string());
 
     Ok(DecodedImageAsset {
         render_image,
         natural_width,
         natural_height,
-        display_width,
-        display_height,
         byte_length,
-        media_type: SharedString::from(media_type),
         gpu_bytes,
         reveal_path,
     })
@@ -1442,8 +1428,9 @@ mod tests {
 
         assert_eq!(decoded.natural_width, 1024);
         assert_eq!(decoded.natural_height, 512);
-        assert_eq!(decoded.display_width, 512);
-        assert_eq!(decoded.display_height, 256);
+        let size = decoded.render_image.size(0);
+        assert_eq!(i32::from(size.width), 512);
+        assert_eq!(i32::from(size.height), 256);
         assert_eq!(decoded.gpu_bytes, 512 * 256 * 4);
     }
 

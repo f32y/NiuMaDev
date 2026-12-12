@@ -60,7 +60,6 @@ pub struct TerminalTheme {
     pub scrollbar_thumb_hover: Hsla,
     pub link_color: Hsla,
     pub palette: TerminalPalette,
-    pub is_dark: bool,
 }
 
 impl TerminalTheme {
@@ -139,7 +138,6 @@ impl TerminalTheme {
             scrollbar_thumb_hover,
             link_color: ui_theme.accent,
             palette,
-            is_dark,
         }
     }
 }
@@ -169,7 +167,6 @@ impl Default for TerminalTheme {
             scrollbar_thumb_hover: hsla(0.0, 0.0, 1.0, 0.40),
             link_color: rgb_to_hsla(Rgb::new(0x7A, 0xA2, 0xF7), 1.0),
             palette,
-            is_dark: true,
         }
     }
 }

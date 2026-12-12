@@ -14,12 +14,11 @@ pub use crate::context_menu::{
     ContextMenu, ContextMenuIcon, ContextMenuItem, primary_shortcut_label,
 };
 pub use crate::font_select::{
-    FontSelect, FontSelectEvent, FontSelectPreset, SystemFontCatalog, SystemFontCatalogStore,
-    SystemFontEntry, ensure_system_fonts_loaded, set_system_font_catalog,
-    system_font_catalog_snapshot,
+    FontSelect, FontSelectEvent, FontSelectPreset, ensure_system_fonts_loaded,
+    set_system_font_catalog,
 };
 pub use crate::icon::{Icon, Spinner};
-pub use crate::labels::{ActiveUiLabels, UiLabels};
+pub use crate::labels::UiLabels;
 pub use crate::modal::{ConfirmDialog, ConfirmTone, ModalDialog};
 pub use crate::overlay_host::{
     OVERLAY_PRIORITY_CONFIRM, OVERLAY_PRIORITY_CONTEXT_MENU, OVERLAY_PRIORITY_DIALOG,
@@ -27,8 +26,7 @@ pub use crate::overlay_host::{
     OVERLAY_PRIORITY_TOAST, OverlayHost, OverlayLayer,
 };
 pub use crate::overlay_transition::{
-    AnimatedPresence, OverlayMotion, TransformSurface, overlay_backdrop_transition,
-    overlay_surface_transition,
+    AnimatedPresence, OverlayMotion, overlay_backdrop_transition, overlay_surface_transition,
 };
 pub use crate::pane_slot::PaneSlot;
 pub use crate::popover_menu::{MenuTrigger, PopoverMenu};
@@ -42,10 +40,7 @@ pub use crate::setting_group::{SettingGroup, SettingRow};
 pub use crate::shimmer::ShimmerText;
 pub use crate::slider::Slider;
 pub use crate::status_indicator::{
-    AnimationClock, DOT_SPINNER_PERIOD_MS, DotPulseSpinner, PING_DOT_PERIOD_MS,
-    STATUS_INDICATOR_MAX_FPS, TERMINAL_CARET_PERIOD_MS, TerminalCaretIndicator, UnreadPingDot,
-    compute_dot_spinner_opacities, compute_terminal_caret_opacity, dot_spinner_geometry,
-    render_status_dot_ring,
+    AnimationClock, DotPulseSpinner, TerminalCaretIndicator, UnreadPingDot, render_status_dot_ring,
 };
 pub use crate::styled_ext::{Disableable, Selectable, UiSize, UiTone};
 pub use crate::text_area::{TextAreaEvent, TextAreaKey, TextAreaSnapshot, TextAreaView};
@@ -68,41 +63,41 @@ pub use crate::toggle_switch::ToggleSwitch;
 pub use crate::tooltip::{TooltipView, tooltip_text, tooltip_with_shortcut};
 pub use crate::value_stepper::ValueStepper;
 
-pub mod assets;
-pub mod badge;
-pub mod button;
-pub mod card;
-pub mod checkbox;
-pub mod collapsible;
-pub mod color_swatch;
-pub mod context_menu;
-pub mod font_select;
-pub mod icon;
-pub mod labels;
-pub mod modal;
-pub mod overlay_host;
-pub mod overlay_transition;
-pub mod pane_slot;
-pub mod popover_menu;
-pub mod progress;
-pub mod radio;
-pub mod resizable_split;
-pub mod scrollbar;
-pub mod segmented_control;
-pub mod select;
-pub mod setting_group;
-pub mod shimmer;
-pub mod slider;
-pub mod status_indicator;
-pub mod styled_ext;
-pub mod text_area;
-pub mod text_buffer;
-pub mod text_input;
-pub mod theme;
-pub mod toast;
-pub mod toggle_switch;
-pub mod tooltip;
-pub mod value_stepper;
+mod assets;
+mod badge;
+mod button;
+mod card;
+mod checkbox;
+mod collapsible;
+mod color_swatch;
+mod context_menu;
+mod font_select;
+mod icon;
+mod labels;
+mod modal;
+mod overlay_host;
+mod overlay_transition;
+mod pane_slot;
+mod popover_menu;
+mod progress;
+mod radio;
+mod resizable_split;
+mod scrollbar;
+mod segmented_control;
+mod select;
+mod setting_group;
+mod shimmer;
+mod slider;
+mod status_indicator;
+mod styled_ext;
+mod text_area;
+mod text_buffer;
+mod text_input;
+mod theme;
+mod toast;
+mod toggle_switch;
+mod tooltip;
+mod value_stepper;
 
 use gpui::{App, WindowAppearance};
 
@@ -111,7 +106,7 @@ pub fn init(cx: &mut App, appearance: WindowAppearance) {
     Theme::init(cx, appearance);
     UiLabels::init(cx);
 
-    cx.set_global(SystemFontCatalogStore::default());
+    cx.set_global(font_select::SystemFontCatalogStore::default());
 
     bind_input_keys(cx);
 }

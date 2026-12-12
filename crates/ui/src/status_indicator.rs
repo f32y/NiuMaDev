@@ -100,20 +100,6 @@ pub fn compute_dot_spinner_opacities(global_phase: f32) -> [f32; 4] {
     })
 }
 
-/// Computes the blinking underline caret opacity (`0.0..=1.0`) at `global_phase`
-/// (`0%..50% -> 1.0`, `75% -> 0.0`, `100% -> 1.0`).
-pub fn compute_terminal_caret_opacity(global_phase: f32) -> f32 {
-    let p = global_phase.rem_euclid(1.0);
-
-    if p <= 0.50 {
-        1.0
-    } else if p <= 0.75 {
-        1.0 - AnimationClock::ease_in_out((p - 0.50) / 0.25)
-    } else {
-        AnimationClock::ease_in_out((p - 0.75) / 0.25)
-    }
-}
-
 /// 2x2 dot-grid clockwise chasing loader (`1400ms` cycle, globally phase-synchronized).
 /// Falls back to static `0.8` opacity dots with zero frame scheduling when `!active` or
 /// `App::reduce_motion` is enabled.
@@ -436,19 +422,6 @@ mod tests {
         assert_eq!(dot_spinner_geometry(12.0), (3.0, 2.0));
         assert_eq!(dot_spinner_geometry(16.0), (4.0, 2.0));
         assert_eq!(dot_spinner_geometry(24.0), (6.0, 3.0));
-    }
-
-    #[test]
-    fn terminal_caret_opacity_matches_blink_keyframes() {
-        assert!((compute_terminal_caret_opacity(0.0) - 1.0).abs() < 1e-4);
-        assert!((compute_terminal_caret_opacity(0.25) - 1.0).abs() < 1e-4);
-        assert!((compute_terminal_caret_opacity(0.50) - 1.0).abs() < 1e-4);
-        assert!(
-            compute_terminal_caret_opacity(0.625) > 0.3
-                && compute_terminal_caret_opacity(0.625) < 0.7
-        );
-        assert!(compute_terminal_caret_opacity(0.75) < 1e-4);
-        assert!((compute_terminal_caret_opacity(0.9999) - 1.0).abs() < 1e-3);
     }
 
     #[test]

@@ -379,19 +379,14 @@ fn apply_button_chrome(
         element = element.border_1().border_color(border);
     }
 
-    if style.use_shadow && !inactive {
-        if variant == ButtonVariant::Primary {
-            element =
-                element
-                    .shadow(theme.shadow_send_button.clone())
-                    .child(SurfaceRim::button_bevel(
-                        corner_radius,
-                        theme.button_bevel_top,
-                        theme.button_bevel_bottom,
-                    ));
-        } else {
-            element = element.shadow(theme.shadow_button.clone());
-        }
+    if variant == ButtonVariant::Primary && !inactive {
+        element = element
+            .shadow(theme.shadow_send_button.clone())
+            .child(SurfaceRim::button_bevel(
+                corner_radius,
+                theme.button_bevel_top,
+                theme.button_bevel_bottom,
+            ));
     }
 
     if inactive {
@@ -422,7 +417,6 @@ struct ResolvedButtonColors {
     fg: Hsla,
     hover_fg: Hsla,
     border: Option<Hsla>,
-    use_shadow: bool,
 }
 
 fn resolve_button_colors(
@@ -437,7 +431,6 @@ fn resolve_button_colors(
             fg: theme.accent_fg,
             hover_fg: theme.accent_fg,
             border: None,
-            use_shadow: true,
         },
         ButtonVariant::Secondary => ResolvedButtonColors {
             bg: if selected {
@@ -453,7 +446,6 @@ fn resolve_button_colors(
             },
             hover_fg: theme.fg_primary,
             border: None,
-            use_shadow: false,
         },
         ButtonVariant::Outline => ResolvedButtonColors {
             bg: if selected {
@@ -465,7 +457,6 @@ fn resolve_button_colors(
             fg: theme.fg_primary,
             hover_fg: theme.fg_primary,
             border: Some(theme.border_strong),
-            use_shadow: false,
         },
         ButtonVariant::Ghost => ResolvedButtonColors {
             bg: if selected {
@@ -481,7 +472,6 @@ fn resolve_button_colors(
             },
             hover_fg: theme.fg_primary,
             border: None,
-            use_shadow: false,
         },
         ButtonVariant::Warning => ResolvedButtonColors {
             bg: theme.warn_soft,
@@ -489,7 +479,6 @@ fn resolve_button_colors(
             fg: theme.warn,
             hover_fg: theme.warn,
             border: None,
-            use_shadow: false,
         },
         ButtonVariant::Danger => ResolvedButtonColors {
             bg: theme.danger_soft,
@@ -497,7 +486,6 @@ fn resolve_button_colors(
             fg: theme.danger,
             hover_fg: theme.danger,
             border: None,
-            use_shadow: false,
         },
     }
 }

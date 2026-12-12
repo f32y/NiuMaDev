@@ -661,7 +661,6 @@ impl Element for BlockListItemElement {
                 item_ix: self.item_ix,
                 top: bounds_top,
                 bottom: bounds_bottom,
-                header_y: bounds_top + 4.0,
                 accent: live_accent,
                 header: None,
             });
@@ -696,7 +695,6 @@ impl Element for BlockListItemElement {
                 item_ix: self.item_ix,
                 top: bounds_top,
                 bottom: bounds_bottom,
-                header_y: bounds_top + 4.0,
                 accent: frozen_item_accent(&entry.meta, &self.input.theme),
                 header: format_block_header(entry),
             });

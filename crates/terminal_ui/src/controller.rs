@@ -155,6 +155,7 @@ impl PaneController {
         self.pressed_keys.clear();
     }
 
+    #[cfg(test)]
     pub fn pressed_key_count(&self) -> usize {
         self.pressed_keys.len()
     }
