@@ -2288,3 +2288,254 @@ fn value_stepper_renders_reset_on_left_without_shifting_step_buttons(cx: &mut Te
     assert_eq!(view.read_with(visual_cx, |v, _| v.value), 14);
     assert!(visual_cx.debug_bounds("test-stepper-reset").is_none());
 }
+
+#[gpui::test]
+fn text_area_supports_extended_navigation_selection_and_deletion_shortcuts(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En));
+
+    let is_mac = cx.update(|cx| cx.platform_info().os == OperatingSystem::Mac);
+
+    let (view, visual_cx) = cx.add_window_view(|_window, cx| {
+        TextAreaView::new(cx)
+            .min_lines(2)
+            .max_lines(3)
+            .placeholder("Prompt...")
+    });
+
+    visual_cx.run_until_parked();
+
+    view.update_in(visual_cx, |area, window, cx| {
+        window.focus(&gpui::Focusable::focus_handle(area, cx), cx);
+
+        area.set_text(
+            "alpha beta\ngamma delta\nepsilon zeta\neta theta",
+            window,
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    // Shift+Home selects to line start, then Shift+Up extends across lines.
+    visual_cx.simulate_keystrokes("shift-home");
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        view.read_with(visual_cx, |area, _| area
+            .selected_text()
+            .map(str::to_string)),
+        Some("eta theta".to_string())
+    );
+
+    visual_cx.simulate_keystrokes("shift-up");
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        view.read_with(visual_cx, |area, _| area
+            .selected_text()
+            .map(str::to_string)),
+        Some("epsilon zeta\neta theta".to_string())
+    );
+
+    // PageUp moves upward by a page toward the top, and PageDown moves back down.
+    visual_cx.simulate_keystrokes("pageup");
+    visual_cx.run_until_parked();
+
+    let after_page_up = view.read_with(visual_cx, |area, _| area.cursor_offset());
+
+    assert!(
+        after_page_up < "alpha beta\ngamma delta".len(),
+        "pageup should move cursor into the upper lines, got offset {after_page_up}"
+    );
+
+    visual_cx.simulate_keystrokes("pagedown");
+    visual_cx.run_until_parked();
+
+    let after_page_down = view.read_with(visual_cx, |area, _| area.cursor_offset());
+
+    assert!(
+        after_page_down > after_page_up,
+        "pagedown should move cursor downward from {after_page_up}, got {after_page_down}"
+    );
+
+    // Shift+Backspace and Shift+Delete delete like Backspace and Delete.
+    view.update_in(visual_cx, |area, window, cx| {
+        area.set_text("abcd", window, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    visual_cx.simulate_keystrokes("shift-backspace");
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        view.read_with(visual_cx, |area, _| area.text().to_string()),
+        "abc"
+    );
+
+    visual_cx.simulate_keystrokes("home shift-delete");
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        view.read_with(visual_cx, |area, _| area.text().to_string()),
+        "bc"
+    );
+
+    // Platform word, line, and document shortcuts.
+    view.update_in(visual_cx, |area, window, cx| {
+        area.set_text("one two\nthree four", window, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    if is_mac {
+        visual_cx.simulate_keystrokes("cmd-up");
+        visual_cx.run_until_parked();
+
+        assert_eq!(view.read_with(visual_cx, |area, _| area.cursor_offset()), 0);
+
+        visual_cx.simulate_keystrokes("alt-shift-right");
+        visual_cx.run_until_parked();
+
+        assert_eq!(
+            view.read_with(visual_cx, |area, _| area
+                .selected_text()
+                .map(str::to_string)),
+            Some("one".to_string())
+        );
+
+        visual_cx.simulate_keystrokes("cmd-down");
+        visual_cx.run_until_parked();
+
+        assert_eq!(
+            view.read_with(visual_cx, |area, _| area.cursor_offset()),
+            "one two\nthree four".len()
+        );
+
+        visual_cx.simulate_keystrokes("alt-backspace");
+        visual_cx.run_until_parked();
+
+        assert_eq!(
+            view.read_with(visual_cx, |area, _| area.text().to_string()),
+            "one two\nthree "
+        );
+
+        visual_cx.simulate_keystrokes("cmd-backspace");
+        visual_cx.run_until_parked();
+
+        assert_eq!(
+            view.read_with(visual_cx, |area, _| area.text().to_string()),
+            "one two\n"
+        );
+
+        visual_cx.simulate_keystrokes("cmd-up ctrl-f ctrl-f ctrl-k");
+        visual_cx.run_until_parked();
+
+        assert_eq!(
+            view.read_with(visual_cx, |area, _| area.text().to_string()),
+            "on\n"
+        );
+
+        visual_cx.simulate_keystrokes("ctrl-a ctrl-shift-e");
+        visual_cx.run_until_parked();
+
+        assert_eq!(
+            view.read_with(visual_cx, |area, _| area
+                .selected_text()
+                .map(str::to_string)),
+            Some("on".to_string())
+        );
+
+        visual_cx.simulate_keystrokes("cmd-right ctrl-h");
+        visual_cx.run_until_parked();
+
+        assert_eq!(
+            view.read_with(visual_cx, |area, _| area.text().to_string()),
+            "o\n"
+        );
+    } else {
+        visual_cx.simulate_keystrokes("ctrl-home ctrl-shift-right");
+        visual_cx.run_until_parked();
+
+        assert_eq!(
+            view.read_with(visual_cx, |area, _| area
+                .selected_text()
+                .map(str::to_string)),
+            Some("one".to_string())
+        );
+
+        visual_cx.simulate_keystrokes("ctrl-end ctrl-backspace");
+        visual_cx.run_until_parked();
+
+        assert_eq!(
+            view.read_with(visual_cx, |area, _| area.text().to_string()),
+            "one two\nthree "
+        );
+    }
+}
+
+#[gpui::test]
+fn text_input_supports_word_and_line_editing_shortcuts(cx: &mut TestAppContext) {
+    cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En));
+
+    let is_mac = cx.update(|cx| cx.platform_info().os == OperatingSystem::Mac);
+
+    let (view, visual_cx) =
+        cx.add_window_view(|_window, cx| TextInputView::new(cx).value("foo bar baz"));
+
+    visual_cx.run_until_parked();
+
+    view.update_in(visual_cx, |input, window, cx| {
+        window.focus(&gpui::Focusable::focus_handle(input, cx), cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    if is_mac {
+        visual_cx.simulate_keystrokes("alt-left alt-shift-left");
+        visual_cx.run_until_parked();
+
+        assert_eq!(
+            view.read_with(visual_cx, |input, _| input
+                .selected_text()
+                .map(str::to_string)),
+            Some("bar ".to_string())
+        );
+
+        visual_cx.simulate_keystrokes("cmd-right alt-backspace");
+        visual_cx.run_until_parked();
+
+        assert_eq!(
+            view.read_with(visual_cx, |input, _| input.text().to_string()),
+            "foo bar "
+        );
+
+        visual_cx.simulate_keystrokes("cmd-left alt-delete");
+        visual_cx.run_until_parked();
+
+        assert_eq!(
+            view.read_with(visual_cx, |input, _| input.text().to_string()),
+            " bar "
+        );
+    } else {
+        visual_cx.simulate_keystrokes("ctrl-left ctrl-shift-left");
+        visual_cx.run_until_parked();
+
+        assert_eq!(
+            view.read_with(visual_cx, |input, _| input
+                .selected_text()
+                .map(str::to_string)),
+            Some("bar ".to_string())
+        );
+
+        visual_cx.simulate_keystrokes("ctrl-end ctrl-backspace");
+        visual_cx.run_until_parked();
+
+        assert_eq!(
+            view.read_with(visual_cx, |input, _| input.text().to_string()),
+            "foo bar "
+        );
+    }
+}

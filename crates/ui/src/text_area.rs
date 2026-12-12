@@ -15,10 +15,13 @@ use gpui::{
 use crate::context_menu::{TextEditContextMenuParams, build_text_edit_context_menu};
 use crate::scrollbar::Scrollbar;
 use crate::text_buffer::{
-    Backspace, CmdEnterKey, CmdShiftEnterKey, Copy, Cut, Delete, Down, End, EnterKey, EscapeKey,
-    Home, Left, Paste, Redo, Right, SelectAll, SelectLeft, SelectRight, ShiftEnterKey,
-    ShowCharacterPalette, SubmitShortcut, TabKey, TextBuffer, TextBufferSnapshot, TextInputEvent,
-    Undo, Up, build_text_runs,
+    Backspace, CmdEnterKey, CmdShiftEnterKey, Copy, Cut, Delete, DeleteToBeginningOfLine,
+    DeleteToEndOfLine, DeleteToNextWordEnd, DeleteToPreviousWordStart, Down, End, EnterKey,
+    EscapeKey, Home, Left, MoveToEnd, MoveToNextWord, MoveToPreviousWord, MoveToStart, PageDown,
+    PageUp, Paste, Redo, Right, SelectAll, SelectDown, SelectLeft, SelectRight, SelectToEnd,
+    SelectToEndOfLine, SelectToNextWordEnd, SelectToPreviousWordStart, SelectToStart,
+    SelectToStartOfLine, SelectUp, ShiftEnterKey, ShowCharacterPalette, SubmitShortcut, TabKey,
+    TextBuffer, TextBufferSnapshot, TextInputEvent, Undo, Up, build_text_runs,
 };
 use crate::theme::ActiveTheme;
 
@@ -238,6 +241,10 @@ impl TextAreaView {
 
     pub fn text(&self) -> &str {
         self.buffer.text()
+    }
+
+    pub fn selected_text(&self) -> Option<&str> {
+        self.buffer.selected_text()
     }
 
     pub fn set_text(&mut self, value: impl AsRef<str>, window: &Window, cx: &mut Context<Self>) {
@@ -473,7 +480,7 @@ impl TextAreaView {
             return;
         }
 
-        self.move_vertically(-1, window, cx);
+        self.move_vertically(-1, false, window, cx);
     }
 
     fn down(&mut self, _: &Down, window: &mut Window, cx: &mut Context<Self>) {
@@ -485,10 +492,97 @@ impl TextAreaView {
             return;
         }
 
-        self.move_vertically(1, window, cx);
+        self.move_vertically(1, false, window, cx);
     }
 
-    fn move_vertically(&mut self, delta_lines: isize, window: &Window, cx: &mut Context<Self>) {
+    fn page_up(&mut self, _: &PageUp, window: &mut Window, cx: &mut Context<Self>) {
+        self.context_menu_position = None;
+
+        let lines = self.page_line_count();
+
+        self.move_vertically(-lines, false, window, cx);
+    }
+
+    fn page_down(&mut self, _: &PageDown, window: &mut Window, cx: &mut Context<Self>) {
+        self.context_menu_position = None;
+
+        let lines = self.page_line_count();
+
+        self.move_vertically(lines, false, window, cx);
+    }
+
+    fn select_up(&mut self, _: &SelectUp, window: &mut Window, cx: &mut Context<Self>) {
+        self.context_menu_position = None;
+
+        self.move_vertically(-1, true, window, cx);
+    }
+
+    fn select_down(&mut self, _: &SelectDown, window: &mut Window, cx: &mut Context<Self>) {
+        self.context_menu_position = None;
+
+        self.move_vertically(1, true, window, cx);
+    }
+
+    fn page_line_count(&self) -> isize {
+        let viewport_height = f32::from(self.scroll_handle.bounds().size.height);
+
+        let effective_height = if viewport_height > 0.0 {
+            viewport_height
+        } else {
+            f32::from(self.measured_content_height)
+        };
+
+        (effective_height / LINE_HEIGHT).floor().max(1.0) as isize
+    }
+
+    fn scroll_cursor_into_view(&self) {
+        let viewport_height = f32::from(self.scroll_handle.bounds().size.height);
+        let max_scroll = f32::from(self.scroll_handle.max_offset().y);
+
+        if viewport_height <= 0.0 || max_scroll <= 0.0 {
+            return;
+        }
+
+        let Some(cursor_pos) = position_for_byte_index(
+            &self.last_paragraphs,
+            self.buffer.cursor_offset(),
+            px(LINE_HEIGHT),
+        ) else {
+            return;
+        };
+
+        let pad_top = if self.frameless { 12.0 } else { 10.0 };
+
+        let cursor_top = pad_top + f32::from(cursor_pos.y);
+        let cursor_bottom = cursor_top + LINE_HEIGHT;
+        let current_scroll = (-f32::from(self.scroll_handle.offset().y)).clamp(0.0, max_scroll);
+
+        let target_scroll = if cursor_top < current_scroll {
+            if f32::from(cursor_pos.y) <= 0.0 {
+                0.0
+            } else {
+                cursor_top
+            }
+        } else if cursor_bottom > current_scroll + viewport_height {
+            cursor_bottom - viewport_height
+        } else {
+            return;
+        };
+
+        let clamped = target_scroll.clamp(0.0, max_scroll);
+        let current_x = self.scroll_handle.offset().x;
+
+        self.scroll_handle
+            .set_offset(point(current_x, px(-clamped)));
+    }
+
+    fn move_vertically(
+        &mut self,
+        delta_lines: isize,
+        select: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.last_bounds.is_none() {
             return;
         }
@@ -514,8 +608,80 @@ impl TextAreaView {
             )
         };
 
-        self.buffer.move_to(target_index);
+        if select {
+            self.buffer.select_to(target_index);
+        } else {
+            self.buffer.move_to(target_index);
+
+            cx.emit(TextAreaEvent::CursorMoved(self.buffer.cursor_offset()));
+        }
+
+        self.scroll_cursor_into_view();
         window.notify_text_selection_changed(&self.focus_handle);
+
+        cx.notify();
+    }
+
+    fn move_to_previous_word(
+        &mut self,
+        _: &MoveToPreviousWord,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.context_menu_position = None;
+
+        let target = self
+            .buffer
+            .previous_word_start(self.buffer.selected_range().start);
+
+        self.buffer.move_to(target);
+        self.scroll_cursor_into_view();
+        window.notify_text_selection_changed(&self.focus_handle);
+
+        cx.emit(TextAreaEvent::CursorMoved(self.buffer.cursor_offset()));
+
+        cx.notify();
+    }
+
+    fn move_to_next_word(
+        &mut self,
+        _: &MoveToNextWord,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.context_menu_position = None;
+
+        let target = self.buffer.next_word_end(self.buffer.selected_range().end);
+
+        self.buffer.move_to(target);
+        self.scroll_cursor_into_view();
+        window.notify_text_selection_changed(&self.focus_handle);
+
+        cx.emit(TextAreaEvent::CursorMoved(self.buffer.cursor_offset()));
+
+        cx.notify();
+    }
+
+    fn move_to_start(&mut self, _: &MoveToStart, window: &mut Window, cx: &mut Context<Self>) {
+        self.context_menu_position = None;
+
+        self.buffer.move_to(0);
+        self.scroll_cursor_into_view();
+        window.notify_text_selection_changed(&self.focus_handle);
+
+        cx.emit(TextAreaEvent::CursorMoved(self.buffer.cursor_offset()));
+
+        cx.notify();
+    }
+
+    fn move_to_end(&mut self, _: &MoveToEnd, window: &mut Window, cx: &mut Context<Self>) {
+        self.context_menu_position = None;
+
+        self.buffer.move_to(self.buffer.len());
+        self.scroll_cursor_into_view();
+        window.notify_text_selection_changed(&self.focus_handle);
+
+        cx.emit(TextAreaEvent::CursorMoved(self.buffer.cursor_offset()));
 
         cx.notify();
     }
@@ -526,6 +692,7 @@ impl TextAreaView {
         let prev = self.buffer.previous_boundary(self.buffer.cursor_offset());
 
         self.buffer.select_to(prev);
+        self.scroll_cursor_into_view();
         window.notify_text_selection_changed(&self.focus_handle);
 
         cx.notify();
@@ -537,6 +704,95 @@ impl TextAreaView {
         let next = self.buffer.next_boundary(self.buffer.cursor_offset());
 
         self.buffer.select_to(next);
+        self.scroll_cursor_into_view();
+        window.notify_text_selection_changed(&self.focus_handle);
+
+        cx.notify();
+    }
+
+    fn select_to_start_of_line(
+        &mut self,
+        _: &SelectToStartOfLine,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.context_menu_position = None;
+
+        let line_start = self.buffer.line_start_offset(self.buffer.cursor_offset());
+
+        self.buffer.select_to(line_start);
+        self.scroll_cursor_into_view();
+        window.notify_text_selection_changed(&self.focus_handle);
+
+        cx.notify();
+    }
+
+    fn select_to_end_of_line(
+        &mut self,
+        _: &SelectToEndOfLine,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.context_menu_position = None;
+
+        let line_end = self.buffer.line_end_offset(self.buffer.cursor_offset());
+
+        self.buffer.select_to(line_end);
+        self.scroll_cursor_into_view();
+        window.notify_text_selection_changed(&self.focus_handle);
+
+        cx.notify();
+    }
+
+    fn select_to_previous_word_start(
+        &mut self,
+        _: &SelectToPreviousWordStart,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.context_menu_position = None;
+
+        let target = self.buffer.previous_word_start(self.buffer.cursor_offset());
+
+        self.buffer.select_to(target);
+        self.scroll_cursor_into_view();
+        window.notify_text_selection_changed(&self.focus_handle);
+
+        cx.notify();
+    }
+
+    fn select_to_next_word_end(
+        &mut self,
+        _: &SelectToNextWordEnd,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.context_menu_position = None;
+
+        let target = self.buffer.next_word_end(self.buffer.cursor_offset());
+
+        self.buffer.select_to(target);
+        self.scroll_cursor_into_view();
+        window.notify_text_selection_changed(&self.focus_handle);
+
+        cx.notify();
+    }
+
+    fn select_to_start(&mut self, _: &SelectToStart, window: &mut Window, cx: &mut Context<Self>) {
+        self.context_menu_position = None;
+
+        self.buffer.select_to(0);
+        self.scroll_cursor_into_view();
+        window.notify_text_selection_changed(&self.focus_handle);
+
+        cx.notify();
+    }
+
+    fn select_to_end(&mut self, _: &SelectToEnd, window: &mut Window, cx: &mut Context<Self>) {
+        self.context_menu_position = None;
+
+        self.buffer.select_to(self.buffer.len());
+        self.scroll_cursor_into_view();
         window.notify_text_selection_changed(&self.focus_handle);
 
         cx.notify();
@@ -554,14 +810,13 @@ impl TextAreaView {
     fn home(&mut self, _: &Home, window: &mut Window, cx: &mut Context<Self>) {
         self.context_menu_position = None;
 
-        let cursor = self.buffer.cursor_offset();
-
-        let line_start = self.buffer.text()[..cursor]
-            .rfind('\n')
-            .map_or(0, |idx| idx + 1);
+        let line_start = self.buffer.line_start_offset(self.buffer.cursor_offset());
 
         self.buffer.move_to(line_start);
+        self.scroll_cursor_into_view();
         window.notify_text_selection_changed(&self.focus_handle);
+
+        cx.emit(TextAreaEvent::CursorMoved(self.buffer.cursor_offset()));
 
         cx.notify();
     }
@@ -569,14 +824,13 @@ impl TextAreaView {
     fn end(&mut self, _: &End, window: &mut Window, cx: &mut Context<Self>) {
         self.context_menu_position = None;
 
-        let cursor = self.buffer.cursor_offset();
-
-        let line_end = self.buffer.text()[cursor..]
-            .find('\n')
-            .map_or(self.buffer.len(), |rel| cursor + rel);
+        let line_end = self.buffer.line_end_offset(self.buffer.cursor_offset());
 
         self.buffer.move_to(line_end);
+        self.scroll_cursor_into_view();
         window.notify_text_selection_changed(&self.focus_handle);
+
+        cx.emit(TextAreaEvent::CursorMoved(self.buffer.cursor_offset()));
 
         cx.notify();
     }
@@ -589,6 +843,54 @@ impl TextAreaView {
 
     fn delete(&mut self, _: &Delete, window: &mut Window, cx: &mut Context<Self>) {
         if !self.disabled && self.buffer.delete() {
+            self.emit_change(window, cx);
+        }
+    }
+
+    fn delete_to_beginning_of_line(
+        &mut self,
+        _: &DeleteToBeginningOfLine,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.disabled && self.buffer.delete_to_beginning_of_line() {
+            self.scroll_cursor_into_view();
+            self.emit_change(window, cx);
+        }
+    }
+
+    fn delete_to_end_of_line(
+        &mut self,
+        _: &DeleteToEndOfLine,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.disabled && self.buffer.delete_to_end_of_line() {
+            self.scroll_cursor_into_view();
+            self.emit_change(window, cx);
+        }
+    }
+
+    fn delete_previous_word(
+        &mut self,
+        _: &DeleteToPreviousWordStart,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.disabled && self.buffer.delete_previous_word() {
+            self.scroll_cursor_into_view();
+            self.emit_change(window, cx);
+        }
+    }
+
+    fn delete_next_word(
+        &mut self,
+        _: &DeleteToNextWordEnd,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.disabled && self.buffer.delete_next_word() {
+            self.scroll_cursor_into_view();
             self.emit_change(window, cx);
         }
     }
@@ -1204,12 +1506,30 @@ impl Render for TextAreaView {
             .cursor(CursorStyle::IBeam)
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete))
+            .on_action(cx.listener(Self::delete_to_beginning_of_line))
+            .on_action(cx.listener(Self::delete_to_end_of_line))
+            .on_action(cx.listener(Self::delete_previous_word))
+            .on_action(cx.listener(Self::delete_next_word))
             .on_action(cx.listener(Self::left))
             .on_action(cx.listener(Self::right))
             .on_action(cx.listener(Self::up))
             .on_action(cx.listener(Self::down))
+            .on_action(cx.listener(Self::page_up))
+            .on_action(cx.listener(Self::page_down))
+            .on_action(cx.listener(Self::move_to_previous_word))
+            .on_action(cx.listener(Self::move_to_next_word))
+            .on_action(cx.listener(Self::move_to_start))
+            .on_action(cx.listener(Self::move_to_end))
             .on_action(cx.listener(Self::select_left))
             .on_action(cx.listener(Self::select_right))
+            .on_action(cx.listener(Self::select_up))
+            .on_action(cx.listener(Self::select_down))
+            .on_action(cx.listener(Self::select_to_start_of_line))
+            .on_action(cx.listener(Self::select_to_end_of_line))
+            .on_action(cx.listener(Self::select_to_previous_word_start))
+            .on_action(cx.listener(Self::select_to_next_word_end))
+            .on_action(cx.listener(Self::select_to_start))
+            .on_action(cx.listener(Self::select_to_end))
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(Self::home))
             .on_action(cx.listener(Self::end))

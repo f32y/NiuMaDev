@@ -15,9 +15,11 @@ use crate::assets::IconName;
 use crate::context_menu::{TextEditContextMenuParams, build_text_edit_context_menu};
 use crate::icon::Icon;
 use crate::text_buffer::{
-    Backspace, Copy, Cut, Delete, End, EnterKey, EscapeKey, Home, Left, Paste, Redo, Right,
-    SelectAll, SelectLeft, SelectRight, ShowCharacterPalette, TextBuffer, TextInputEvent, Undo,
-    build_text_runs,
+    Backspace, Copy, Cut, Delete, DeleteToBeginningOfLine, DeleteToEndOfLine, DeleteToNextWordEnd,
+    DeleteToPreviousWordStart, End, EnterKey, EscapeKey, Home, Left, MoveToEnd, MoveToNextWord,
+    MoveToPreviousWord, MoveToStart, Paste, Redo, Right, SelectAll, SelectLeft, SelectRight,
+    SelectToEnd, SelectToEndOfLine, SelectToNextWordEnd, SelectToPreviousWordStart, SelectToStart,
+    SelectToStartOfLine, ShowCharacterPalette, TextBuffer, TextInputEvent, Undo, build_text_runs,
 };
 use crate::theme::ActiveTheme;
 
@@ -281,6 +283,136 @@ impl TextInputView {
         cx.notify();
     }
 
+    fn move_to_previous_word(
+        &mut self,
+        _: &MoveToPreviousWord,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.context_menu_position = None;
+
+        let target = self
+            .buffer
+            .previous_word_start(self.buffer.selected_range().start);
+
+        self.buffer.move_to(target);
+        window.notify_text_selection_changed(&self.focus_handle);
+
+        cx.notify();
+    }
+
+    fn move_to_next_word(
+        &mut self,
+        _: &MoveToNextWord,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.context_menu_position = None;
+
+        let target = self.buffer.next_word_end(self.buffer.selected_range().end);
+
+        self.buffer.move_to(target);
+        window.notify_text_selection_changed(&self.focus_handle);
+
+        cx.notify();
+    }
+
+    fn move_to_start(&mut self, _: &MoveToStart, window: &mut Window, cx: &mut Context<Self>) {
+        self.context_menu_position = None;
+
+        self.buffer.move_to(0);
+        window.notify_text_selection_changed(&self.focus_handle);
+
+        cx.notify();
+    }
+
+    fn move_to_end(&mut self, _: &MoveToEnd, window: &mut Window, cx: &mut Context<Self>) {
+        self.context_menu_position = None;
+
+        self.buffer.move_to(self.buffer.len());
+        window.notify_text_selection_changed(&self.focus_handle);
+
+        cx.notify();
+    }
+
+    fn select_to_start_of_line(
+        &mut self,
+        _: &SelectToStartOfLine,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.context_menu_position = None;
+
+        self.buffer.select_to(0);
+        window.notify_text_selection_changed(&self.focus_handle);
+
+        cx.notify();
+    }
+
+    fn select_to_end_of_line(
+        &mut self,
+        _: &SelectToEndOfLine,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.context_menu_position = None;
+
+        self.buffer.select_to(self.buffer.len());
+        window.notify_text_selection_changed(&self.focus_handle);
+
+        cx.notify();
+    }
+
+    fn select_to_previous_word_start(
+        &mut self,
+        _: &SelectToPreviousWordStart,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.context_menu_position = None;
+
+        let target = self.buffer.previous_word_start(self.buffer.cursor_offset());
+
+        self.buffer.select_to(target);
+        window.notify_text_selection_changed(&self.focus_handle);
+
+        cx.notify();
+    }
+
+    fn select_to_next_word_end(
+        &mut self,
+        _: &SelectToNextWordEnd,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.context_menu_position = None;
+
+        let target = self.buffer.next_word_end(self.buffer.cursor_offset());
+
+        self.buffer.select_to(target);
+        window.notify_text_selection_changed(&self.focus_handle);
+
+        cx.notify();
+    }
+
+    fn select_to_start(&mut self, _: &SelectToStart, window: &mut Window, cx: &mut Context<Self>) {
+        self.context_menu_position = None;
+
+        self.buffer.select_to(0);
+        window.notify_text_selection_changed(&self.focus_handle);
+
+        cx.notify();
+    }
+
+    fn select_to_end(&mut self, _: &SelectToEnd, window: &mut Window, cx: &mut Context<Self>) {
+        self.context_menu_position = None;
+
+        self.buffer.select_to(self.buffer.len());
+        window.notify_text_selection_changed(&self.focus_handle);
+
+        cx.notify();
+    }
+
     fn select_all(&mut self, _: &SelectAll, window: &mut Window, cx: &mut Context<Self>) {
         self.context_menu_position = None;
 
@@ -324,6 +456,50 @@ impl TextInputView {
         }
 
         if self.buffer.delete() {
+            self.emit_change(window, cx);
+        }
+    }
+
+    fn delete_to_beginning_of_line(
+        &mut self,
+        _: &DeleteToBeginningOfLine,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.disabled && self.buffer.delete_to_beginning_of_line() {
+            self.emit_change(window, cx);
+        }
+    }
+
+    fn delete_to_end_of_line(
+        &mut self,
+        _: &DeleteToEndOfLine,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.disabled && self.buffer.delete_to_end_of_line() {
+            self.emit_change(window, cx);
+        }
+    }
+
+    fn delete_previous_word(
+        &mut self,
+        _: &DeleteToPreviousWordStart,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.disabled && self.buffer.delete_previous_word() {
+            self.emit_change(window, cx);
+        }
+    }
+
+    fn delete_next_word(
+        &mut self,
+        _: &DeleteToNextWordEnd,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.disabled && self.buffer.delete_next_word() {
             self.emit_change(window, cx);
         }
     }
@@ -1013,10 +1189,24 @@ impl Render for TextInputView {
             .cursor(CursorStyle::IBeam)
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete))
+            .on_action(cx.listener(Self::delete_to_beginning_of_line))
+            .on_action(cx.listener(Self::delete_to_end_of_line))
+            .on_action(cx.listener(Self::delete_previous_word))
+            .on_action(cx.listener(Self::delete_next_word))
             .on_action(cx.listener(Self::left))
             .on_action(cx.listener(Self::right))
+            .on_action(cx.listener(Self::move_to_previous_word))
+            .on_action(cx.listener(Self::move_to_next_word))
+            .on_action(cx.listener(Self::move_to_start))
+            .on_action(cx.listener(Self::move_to_end))
             .on_action(cx.listener(Self::select_left))
             .on_action(cx.listener(Self::select_right))
+            .on_action(cx.listener(Self::select_to_start_of_line))
+            .on_action(cx.listener(Self::select_to_end_of_line))
+            .on_action(cx.listener(Self::select_to_previous_word_start))
+            .on_action(cx.listener(Self::select_to_next_word_end))
+            .on_action(cx.listener(Self::select_to_start))
+            .on_action(cx.listener(Self::select_to_end))
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(Self::home))
             .on_action(cx.listener(Self::end))

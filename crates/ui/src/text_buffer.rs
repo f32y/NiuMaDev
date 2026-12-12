@@ -15,12 +15,30 @@ actions!(
     [
         Backspace,
         Delete,
+        DeleteToBeginningOfLine,
+        DeleteToEndOfLine,
+        DeleteToPreviousWordStart,
+        DeleteToNextWordEnd,
         Left,
         Right,
         Up,
         Down,
+        PageUp,
+        PageDown,
+        MoveToPreviousWord,
+        MoveToNextWord,
+        MoveToStart,
+        MoveToEnd,
         SelectLeft,
         SelectRight,
+        SelectUp,
+        SelectDown,
+        SelectToStartOfLine,
+        SelectToEndOfLine,
+        SelectToPreviousWordStart,
+        SelectToNextWordEnd,
+        SelectToStart,
+        SelectToEnd,
         SelectAll,
         Home,
         End,
@@ -259,6 +277,50 @@ impl TextBuffer {
             .unwrap_or(self.content.len())
     }
 
+    pub fn line_start_offset(&self, offset: usize) -> usize {
+        let clamped = clamp_char_boundary(&self.content, offset);
+
+        self.content[..clamped].rfind('\n').map_or(0, |idx| idx + 1)
+    }
+
+    pub fn line_end_offset(&self, offset: usize) -> usize {
+        let clamped = clamp_char_boundary(&self.content, offset);
+
+        self.content[clamped..]
+            .find('\n')
+            .map_or(self.content.len(), |rel| clamped + rel)
+    }
+
+    pub fn previous_word_start(&self, offset: usize) -> usize {
+        let clamped = clamp_char_boundary(&self.content, offset);
+
+        if clamped == 0 {
+            return 0;
+        }
+
+        self.content[..clamped]
+            .split_word_bound_indices()
+            .rev()
+            .find_map(|(idx, segment)| (!segment.chars().all(char::is_whitespace)).then_some(idx))
+            .unwrap_or(0)
+    }
+
+    pub fn next_word_end(&self, offset: usize) -> usize {
+        let clamped = clamp_char_boundary(&self.content, offset);
+
+        if clamped >= self.content.len() {
+            return self.content.len();
+        }
+
+        self.content[clamped..]
+            .split_word_bound_indices()
+            .find_map(|(rel_idx, segment)| {
+                (!segment.chars().all(char::is_whitespace))
+                    .then_some(clamped + rel_idx + segment.len())
+            })
+            .unwrap_or(self.content.len())
+    }
+
     pub fn offset_from_utf16(&self, offset: usize) -> usize {
         let mut utf8_offset = 0;
         let mut utf16_count = 0;
@@ -422,6 +484,80 @@ impl TextBuffer {
         self.replace_text_in_range(None, "")
     }
 
+    pub fn delete_to_beginning_of_line(&mut self) -> bool {
+        if self.selected_range.is_empty() {
+            let cursor = self.cursor_offset();
+
+            if cursor == 0 {
+                return false;
+            }
+
+            let line_start = self.line_start_offset(cursor);
+
+            let target = if line_start == cursor {
+                self.previous_boundary(cursor)
+            } else {
+                line_start
+            };
+
+            self.select_to(target);
+        }
+
+        self.replace_text_in_range(None, "")
+    }
+
+    pub fn delete_to_end_of_line(&mut self) -> bool {
+        if self.selected_range.is_empty() {
+            let cursor = self.cursor_offset();
+
+            if cursor >= self.content.len() {
+                return false;
+            }
+
+            let line_end = self.line_end_offset(cursor);
+
+            let target = if line_end == cursor {
+                self.next_boundary(cursor)
+            } else {
+                line_end
+            };
+
+            self.select_to(target);
+        }
+
+        self.replace_text_in_range(None, "")
+    }
+
+    pub fn delete_previous_word(&mut self) -> bool {
+        if self.selected_range.is_empty() {
+            let cursor = self.cursor_offset();
+            let target = self.previous_word_start(cursor);
+
+            if target == cursor {
+                return false;
+            }
+
+            self.select_to(target);
+        }
+
+        self.replace_text_in_range(None, "")
+    }
+
+    pub fn delete_next_word(&mut self) -> bool {
+        if self.selected_range.is_empty() {
+            let cursor = self.cursor_offset();
+            let target = self.next_word_end(cursor);
+
+            if target == cursor {
+                return false;
+            }
+
+            self.select_to(target);
+        }
+
+        self.replace_text_in_range(None, "")
+    }
+
     pub fn undo(&mut self) -> bool {
         let Some(previous) = self.undo_stack.pop_back() else {
             return false;
@@ -534,15 +670,23 @@ pub fn bind_input_keys(cx: &mut App) {
 
     let mut specs: Vec<(&str, Box<dyn Action>)> = vec![
         ("backspace", Box::new(Backspace)),
+        ("shift-backspace", Box::new(Backspace)),
         ("delete", Box::new(Delete)),
+        ("shift-delete", Box::new(Delete)),
         ("left", Box::new(Left)),
         ("right", Box::new(Right)),
         ("up", Box::new(Up)),
         ("down", Box::new(Down)),
+        ("pageup", Box::new(PageUp)),
+        ("pagedown", Box::new(PageDown)),
         ("shift-left", Box::new(SelectLeft)),
         ("shift-right", Box::new(SelectRight)),
+        ("shift-up", Box::new(SelectUp)),
+        ("shift-down", Box::new(SelectDown)),
         ("home", Box::new(Home)),
         ("end", Box::new(End)),
+        ("shift-home", Box::new(SelectToStartOfLine)),
+        ("shift-end", Box::new(SelectToEndOfLine)),
         ("enter", Box::new(EnterKey)),
         ("shift-enter", Box::new(ShiftEnterKey)),
         ("tab", Box::new(TabKey)),
@@ -558,9 +702,47 @@ pub fn bind_input_keys(cx: &mut App) {
     ];
 
     if os == OperatingSystem::Mac {
-        specs.push(("ctrl-cmd-space", Box::new(ShowCharacterPalette)));
+        specs.extend([
+            ("cmd-left", Box::new(Home) as Box<dyn Action>),
+            ("cmd-right", Box::new(End)),
+            ("cmd-shift-left", Box::new(SelectToStartOfLine)),
+            ("cmd-shift-right", Box::new(SelectToEndOfLine)),
+            ("cmd-up", Box::new(MoveToStart)),
+            ("cmd-down", Box::new(MoveToEnd)),
+            ("cmd-shift-up", Box::new(SelectToStart)),
+            ("cmd-shift-down", Box::new(SelectToEnd)),
+            ("alt-left", Box::new(MoveToPreviousWord)),
+            ("alt-right", Box::new(MoveToNextWord)),
+            ("alt-shift-left", Box::new(SelectToPreviousWordStart)),
+            ("alt-shift-right", Box::new(SelectToNextWordEnd)),
+            ("alt-backspace", Box::new(DeleteToPreviousWordStart)),
+            ("alt-delete", Box::new(DeleteToNextWordEnd)),
+            ("cmd-backspace", Box::new(DeleteToBeginningOfLine)),
+            ("cmd-delete", Box::new(DeleteToEndOfLine)),
+            ("ctrl-a", Box::new(Home)),
+            ("ctrl-e", Box::new(End)),
+            ("ctrl-shift-a", Box::new(SelectToStartOfLine)),
+            ("ctrl-shift-e", Box::new(SelectToEndOfLine)),
+            ("ctrl-b", Box::new(Left)),
+            ("ctrl-f", Box::new(Right)),
+            ("ctrl-h", Box::new(Backspace)),
+            ("ctrl-k", Box::new(DeleteToEndOfLine)),
+            ("ctrl-cmd-space", Box::new(ShowCharacterPalette)),
+        ]);
     } else {
-        specs.push(("ctrl-y", Box::new(Redo)));
+        specs.extend([
+            ("ctrl-home", Box::new(MoveToStart) as Box<dyn Action>),
+            ("ctrl-end", Box::new(MoveToEnd)),
+            ("ctrl-shift-home", Box::new(SelectToStart)),
+            ("ctrl-shift-end", Box::new(SelectToEnd)),
+            ("ctrl-left", Box::new(MoveToPreviousWord)),
+            ("ctrl-right", Box::new(MoveToNextWord)),
+            ("ctrl-shift-left", Box::new(SelectToPreviousWordStart)),
+            ("ctrl-shift-right", Box::new(SelectToNextWordEnd)),
+            ("ctrl-backspace", Box::new(DeleteToPreviousWordStart)),
+            ("ctrl-delete", Box::new(DeleteToNextWordEnd)),
+            ("ctrl-y", Box::new(Redo)),
+        ]);
     }
 
     let bindings: Vec<KeyBinding> = specs
@@ -591,4 +773,88 @@ fn clamp_char_boundary(text: &str, offset: usize) -> usize {
     }
 
     index
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TextBuffer;
+
+    #[test]
+    fn word_boundaries_handle_ascii_spaces_newlines_and_cjk() {
+        let buf = TextBuffer::new("hello   world\n你好世界", true);
+
+        assert_eq!(
+            buf.previous_word_start(buf.len()),
+            "hello   world\n你好世".len()
+        );
+        assert_eq!(
+            buf.previous_word_start("hello   world".len()),
+            "hello   ".len()
+        );
+        assert_eq!(buf.previous_word_start("hello   ".len()), 0);
+        assert_eq!(
+            buf.previous_word_start("hello   wo".len()),
+            "hello   ".len()
+        );
+        assert_eq!(
+            buf.previous_word_start("hello   world\n".len()),
+            "hello   ".len()
+        );
+
+        assert_eq!(buf.next_word_end(0), "hello".len());
+        assert_eq!(buf.next_word_end("hello".len()), "hello   world".len());
+        assert_eq!(buf.next_word_end("he".len()), "hello".len());
+        assert_eq!(
+            buf.next_word_end("hello   world".len()),
+            "hello   world\n你".len()
+        );
+        assert_eq!(buf.next_word_end(buf.len()), buf.len());
+    }
+
+    #[test]
+    fn line_and_word_deletions_support_undo_and_line_breaks() {
+        let mut buf = TextBuffer::new("first line\nsecond word here", true);
+
+        assert!(buf.delete_previous_word());
+        assert_eq!(buf.text(), "first line\nsecond word ");
+
+        assert!(buf.delete_to_beginning_of_line());
+        assert_eq!(buf.text(), "first line\n");
+
+        // Deleting to beginning of an empty line removes the preceding line break.
+        assert!(buf.delete_to_beginning_of_line());
+        assert_eq!(buf.text(), "first line");
+
+        assert!(buf.undo());
+        assert_eq!(buf.text(), "first line\n");
+
+        buf.move_to(0);
+
+        assert!(buf.delete_next_word());
+        assert_eq!(buf.text(), " line\n");
+
+        assert!(buf.delete_to_end_of_line());
+        assert_eq!(buf.text(), "\n");
+
+        // Deleting to end of an empty line removes the trailing line break.
+        assert!(buf.delete_to_end_of_line());
+        assert_eq!(buf.text(), "");
+    }
+
+    #[test]
+    fn word_and_line_deletions_remove_active_selection_first() {
+        let mut buf = TextBuffer::new("alpha beta gamma", false);
+
+        buf.move_to(6);
+        buf.select_to(10);
+
+        assert!(buf.delete_previous_word());
+        assert_eq!(buf.text(), "alpha  gamma");
+
+        buf.move_to(0);
+        buf.select_to(5);
+
+        assert!(buf.delete_to_end_of_line());
+        assert_eq!(buf.text(), "  gamma");
+    }
 }
