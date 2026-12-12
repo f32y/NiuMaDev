@@ -6,7 +6,9 @@ use rusqlite::{OptionalExtension, Result as SqliteResult, Row, params};
 use serde::Deserialize;
 use tracing::warn;
 
-use super::transcripts::{insert_media_refs_for_item, replace_media_refs_for_item};
+use super::transcripts::{
+    build_keyset_page, insert_media_refs_for_item, replace_media_refs_for_item,
+};
 use super::{SqliteDatabase, i64_to_u64, now_ms, u64_to_i64};
 use crate::error::StorageError;
 use crate::records::{StoredSubagentRecord, TranscriptPage};
@@ -559,55 +561,25 @@ impl SqliteDatabase {
         subagent_id: &SubagentId,
         page_size: usize,
     ) -> Result<TranscriptPage, StorageError> {
-        let safe_limit = page_size.max(1);
-        let fetch_limit = (safe_limit + 1) as i64;
         let total_items = self.count_subagent_items(chat_id, subagent_id)?;
-
-        if total_items == 0 {
-            return Ok(TranscriptPage {
-                items: Vec::new(),
-                first_seq: None,
-                last_seq: None,
-                has_more_before: false,
-                total_items: 0,
-            });
-        }
-
-        let mut rows: Vec<(i64, String)> = {
-            let mut statement = self.conn.prepare_cached(
-                "SELECT seq, payload_json FROM subagent_transcript_items
-                 WHERE chat_id = ?1 AND subagent_id = ?2
-                 ORDER BY seq DESC
-                 LIMIT ?3",
-            )?;
-
-            let mapped = statement.query_map(
-                params![chat_id.as_str(), subagent_id.as_str(), fetch_limit],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )?;
-
-            mapped.collect::<Result<Vec<_>, _>>()?
-        };
-
-        let has_more_before = rows.len() > safe_limit;
-
-        if has_more_before {
-            rows.truncate(safe_limit);
-        }
-
-        rows.reverse();
-
-        let first_seq = rows.first().map(|(seq, _)| *seq);
-        let last_seq = rows.last().map(|(seq, _)| *seq);
-        let items = decode_subagent_items(chat_id, subagent_id, &rows);
-
-        Ok(TranscriptPage {
-            items,
-            first_seq,
-            last_seq,
-            has_more_before,
+        build_keyset_page(
             total_items,
-        })
+            page_size,
+            |fetch_limit| {
+                let mut stmt = self.conn.prepare_cached(
+                    "SELECT seq, payload_json FROM subagent_transcript_items
+                     WHERE chat_id = ?1 AND subagent_id = ?2
+                     ORDER BY seq DESC
+                     LIMIT ?3",
+                )?;
+                let mapped = stmt.query_map(
+                    params![chat_id.as_str(), subagent_id.as_str(), fetch_limit],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )?;
+                mapped.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+            },
+            |rows| decode_subagent_items(chat_id, subagent_id, rows),
+        )
     }
 
     pub fn get_subagent_page_before(
@@ -617,60 +589,30 @@ impl SqliteDatabase {
         before_seq: i64,
         page_size: usize,
     ) -> Result<TranscriptPage, StorageError> {
-        let safe_limit = page_size.max(1);
-        let fetch_limit = (safe_limit + 1) as i64;
         let total_items = self.count_subagent_items(chat_id, subagent_id)?;
-
-        if total_items == 0 {
-            return Ok(TranscriptPage {
-                items: Vec::new(),
-                first_seq: None,
-                last_seq: None,
-                has_more_before: false,
-                total_items: 0,
-            });
-        }
-
-        let mut rows: Vec<(i64, String)> = {
-            let mut statement = self.conn.prepare_cached(
-                "SELECT seq, payload_json FROM subagent_transcript_items
-                 WHERE chat_id = ?1 AND subagent_id = ?2 AND seq < ?3
-                 ORDER BY seq DESC
-                 LIMIT ?4",
-            )?;
-
-            let mapped = statement.query_map(
-                params![
-                    chat_id.as_str(),
-                    subagent_id.as_str(),
-                    before_seq,
-                    fetch_limit
-                ],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )?;
-
-            mapped.collect::<Result<Vec<_>, _>>()?
-        };
-
-        let has_more_before = rows.len() > safe_limit;
-
-        if has_more_before {
-            rows.truncate(safe_limit);
-        }
-
-        rows.reverse();
-
-        let first_seq = rows.first().map(|(seq, _)| *seq);
-        let last_seq = rows.last().map(|(seq, _)| *seq);
-        let items = decode_subagent_items(chat_id, subagent_id, &rows);
-
-        Ok(TranscriptPage {
-            items,
-            first_seq,
-            last_seq,
-            has_more_before,
+        build_keyset_page(
             total_items,
-        })
+            page_size,
+            |fetch_limit| {
+                let mut stmt = self.conn.prepare_cached(
+                    "SELECT seq, payload_json FROM subagent_transcript_items
+                     WHERE chat_id = ?1 AND subagent_id = ?2 AND seq < ?3
+                     ORDER BY seq DESC
+                     LIMIT ?4",
+                )?;
+                let mapped = stmt.query_map(
+                    params![
+                        chat_id.as_str(),
+                        subagent_id.as_str(),
+                        before_seq,
+                        fetch_limit
+                    ],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )?;
+                mapped.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+            },
+            |rows| decode_subagent_items(chat_id, subagent_id, rows),
+        )
     }
 
     fn rebuild_subagent_media_refs(

@@ -323,108 +323,84 @@ impl SqliteDatabase {
         let mut sets = Vec::new();
         let mut values: Vec<SqlValue> = Vec::new();
 
-        if let Some(provider_id) = &patch.provider_id {
-            sets.push("provider_id = ?");
-            values.push(opt_text_value(provider_id.as_deref()));
+        macro_rules! push_set {
+            ($col:literal, $val:expr) => {{
+                sets.push(concat!($col, " = ?"));
+                values.push($val);
+            }};
         }
 
-        if let Some(title) = &patch.title {
-            sets.push("title = ?");
-            values.push(SqlValue::Text(title.clone()));
+        if let Some(v) = &patch.provider_id {
+            push_set!("provider_id", opt_text_value(v.as_deref()));
         }
-
-        if let Some(custom_title) = &patch.custom_title {
-            sets.push("custom_title = ?");
-            values.push(opt_text_value(custom_title.as_deref()));
+        if let Some(v) = &patch.title {
+            push_set!("title", SqlValue::Text(v.clone()));
         }
-
-        if let Some(lifecycle) = patch.lifecycle {
-            sets.push("lifecycle = ?");
-            values.push(SqlValue::Text(lifecycle.as_str().to_string()));
+        if let Some(v) = &patch.custom_title {
+            push_set!("custom_title", opt_text_value(v.as_deref()));
         }
-
-        if let Some(hibernated) = patch.hibernated {
-            sets.push("hibernated = ?");
-            values.push(SqlValue::Integer(i64::from(hibernated)));
+        if let Some(v) = patch.lifecycle {
+            push_set!("lifecycle", SqlValue::Text(v.as_str().to_string()));
         }
-
-        if let Some(chat_kind) = patch.chat_kind {
-            sets.push("chat_kind = ?");
-            values.push(SqlValue::Text(chat_kind.as_str().to_string()));
+        if let Some(v) = patch.hibernated {
+            push_set!("hibernated", SqlValue::Integer(i64::from(v)));
         }
-
-        if let Some(parent_chat_id) = &patch.parent_chat_id {
-            sets.push("parent_chat_id = ?");
-            values.push(opt_text_value(parent_chat_id.as_deref()));
+        if let Some(v) = patch.chat_kind {
+            push_set!("chat_kind", SqlValue::Text(v.as_str().to_string()));
         }
-
-        if let Some(forked_from_turn) = patch.forked_from_turn {
-            sets.push("forked_from_turn = ?");
-            values.push(opt_int_value(forked_from_turn.map(i64::from)));
+        if let Some(v) = &patch.parent_chat_id {
+            push_set!("parent_chat_id", opt_text_value(v.as_deref()));
         }
-
-        if let Some(forked_from_item_id) = &patch.forked_from_item_id {
-            sets.push("forked_from_item_id = ?");
-            values.push(opt_text_value(forked_from_item_id.as_deref()));
+        if let Some(v) = patch.forked_from_turn {
+            push_set!("forked_from_turn", opt_int_value(v.map(i64::from)));
         }
-
-        if let Some(pending_handoff_text) = &patch.pending_handoff_text {
-            sets.push("pending_handoff_text = ?");
-            values.push(opt_text_value(pending_handoff_text.as_deref()));
+        if let Some(v) = &patch.forked_from_item_id {
+            push_set!("forked_from_item_id", opt_text_value(v.as_deref()));
         }
-
-        if let Some(tab_order) = patch.tab_order {
-            sets.push("tab_order = ?");
-            values.push(SqlValue::Integer(tab_order));
+        if let Some(v) = &patch.pending_handoff_text {
+            push_set!("pending_handoff_text", opt_text_value(v.as_deref()));
         }
-
-        if let Some(last_mode_id) = &patch.last_mode_id {
-            sets.push("last_mode_id = ?");
-            values.push(opt_text_value(last_mode_id.as_deref()));
+        if let Some(v) = patch.tab_order {
+            push_set!("tab_order", SqlValue::Integer(v));
         }
-
-        if let Some(last_model_id) = &patch.last_model_id {
-            sets.push("last_model_id = ?");
-            values.push(opt_text_value(last_model_id.as_deref()));
+        if let Some(v) = &patch.last_mode_id {
+            push_set!("last_mode_id", opt_text_value(v.as_deref()));
         }
-
-        if let Some(last_thought_level) = &patch.last_thought_level {
-            sets.push("last_thought_level = ?");
-            values.push(opt_text_value(last_thought_level.as_deref()));
+        if let Some(v) = &patch.last_model_id {
+            push_set!("last_model_id", opt_text_value(v.as_deref()));
         }
-
+        if let Some(v) = &patch.last_thought_level {
+            push_set!("last_thought_level", opt_text_value(v.as_deref()));
+        }
         if let Some(usage) = patch.usage {
-            sets.push("usage_used_tokens = ?");
-            sets.push("usage_window_tokens = ?");
-            values.push(opt_int_value(usage.map(|u| u64_to_i64(u.used_tokens))));
-            values.push(opt_int_value(usage.map(|u| u64_to_i64(u.window_tokens))));
+            push_set!(
+                "usage_used_tokens",
+                opt_int_value(usage.map(|u| u64_to_i64(u.used_tokens)))
+            );
+            push_set!(
+                "usage_window_tokens",
+                opt_int_value(usage.map(|u| u64_to_i64(u.window_tokens)))
+            );
         }
-
         if let Some(plan) = &patch.plan {
-            sets.push("plan_json = ?");
-
             let plan_json = if plan.is_empty() {
                 SqlValue::Null
             } else {
                 SqlValue::Text(serde_json::to_string(plan)?)
             };
-
-            values.push(plan_json);
+            push_set!("plan_json", plan_json);
         }
-
-        if let Some(backend_meta) = &patch.backend_meta {
-            sets.push("backend_meta_json = ?");
-            values.push(SqlValue::Text(serde_json::to_string(backend_meta)?));
+        if let Some(v) = &patch.backend_meta {
+            push_set!(
+                "backend_meta_json",
+                SqlValue::Text(serde_json::to_string(v)?)
+            );
         }
-
-        if let Some(updated_at_ms) = patch.updated_at_ms {
-            sets.push("updated_at_ms = ?");
-            values.push(SqlValue::Integer(u64_to_i64(updated_at_ms)));
+        if let Some(v) = patch.updated_at_ms {
+            push_set!("updated_at_ms", SqlValue::Integer(u64_to_i64(v)));
         }
-
-        if let Some(archived_at_ms) = patch.archived_at_ms {
-            sets.push("archived_at_ms = ?");
-            values.push(opt_int_value(archived_at_ms.map(u64_to_i64)));
+        if let Some(v) = patch.archived_at_ms {
+            push_set!("archived_at_ms", opt_int_value(v.map(u64_to_i64)));
         }
 
         if sets.is_empty() {

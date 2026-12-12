@@ -85,6 +85,43 @@ fn decode_outline_assistant_preview(payload_json: &str) -> Option<String> {
     format_assistant_reply_preview(&parsed.text, OUTLINE_PREVIEW_MAX_CHARS)
 }
 
+pub(super) fn build_keyset_page(
+    total_items: usize,
+    page_size: usize,
+    fetch_rows: impl FnOnce(i64) -> Result<Vec<(i64, String)>, StorageError>,
+    decode: impl FnOnce(&[(i64, String)]) -> Vec<TranscriptItem>,
+) -> Result<TranscriptPage, StorageError> {
+    if total_items == 0 {
+        return Ok(TranscriptPage {
+            items: Vec::new(),
+            first_seq: None,
+            last_seq: None,
+            has_more_before: false,
+            total_items: 0,
+        });
+    }
+
+    let safe_limit = page_size.max(1);
+    let mut rows = fetch_rows((safe_limit + 1) as i64)?;
+    let has_more_before = rows.len() > safe_limit;
+    if has_more_before {
+        rows.truncate(safe_limit);
+    }
+    rows.reverse();
+
+    let first_seq = rows.first().map(|(seq, _)| *seq);
+    let last_seq = rows.last().map(|(seq, _)| *seq);
+    let items = decode(&rows);
+
+    Ok(TranscriptPage {
+        items,
+        first_seq,
+        last_seq,
+        has_more_before,
+        total_items,
+    })
+}
+
 pub(super) fn replace_media_refs_for_item(
     conn: &Connection,
     chat_id: &ChatId,
@@ -519,54 +556,24 @@ impl SqliteDatabase {
         chat_id: &ChatId,
         page_size: usize,
     ) -> Result<TranscriptPage, StorageError> {
-        let safe_limit = page_size.max(1);
-        let fetch_limit = (safe_limit + 1) as i64;
         let total_items = self.count_chat_transcript_items(chat_id)?;
-
-        if total_items == 0 {
-            return Ok(TranscriptPage {
-                items: Vec::new(),
-                first_seq: None,
-                last_seq: None,
-                has_more_before: false,
-                total_items: 0,
-            });
-        }
-
-        let mut rows: Vec<(i64, String)> = {
-            let mut statement = self.conn.prepare_cached(
-                "SELECT seq, payload_json FROM transcript_items
-                 WHERE chat_id = ?1
-                 ORDER BY seq DESC
-                 LIMIT ?2",
-            )?;
-
-            let mapped = statement.query_map(params![chat_id.as_str(), fetch_limit], |row| {
-                Ok((row.get(0)?, row.get(1)?))
-            })?;
-
-            mapped.collect::<Result<Vec<_>, _>>()?
-        };
-
-        let has_more_before = rows.len() > safe_limit;
-
-        if has_more_before {
-            rows.truncate(safe_limit);
-        }
-
-        rows.reverse();
-
-        let first_seq = rows.first().map(|(seq, _)| *seq);
-        let last_seq = rows.last().map(|(seq, _)| *seq);
-        let items = decode_transcript_rows(chat_id, &rows);
-
-        Ok(TranscriptPage {
-            items,
-            first_seq,
-            last_seq,
-            has_more_before,
+        build_keyset_page(
             total_items,
-        })
+            page_size,
+            |fetch_limit| {
+                let mut stmt = self.conn.prepare_cached(
+                    "SELECT seq, payload_json FROM transcript_items
+                     WHERE chat_id = ?1
+                     ORDER BY seq DESC
+                     LIMIT ?2",
+                )?;
+                let mapped = stmt.query_map(params![chat_id.as_str(), fetch_limit], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })?;
+                mapped.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+            },
+            |rows| decode_transcript_rows(chat_id, rows),
+        )
     }
 
     pub fn get_transcript_page_before(
@@ -575,55 +582,25 @@ impl SqliteDatabase {
         before_seq: i64,
         page_size: usize,
     ) -> Result<TranscriptPage, StorageError> {
-        let safe_limit = page_size.max(1);
-        let fetch_limit = (safe_limit + 1) as i64;
         let total_items = self.count_chat_transcript_items(chat_id)?;
-
-        if total_items == 0 {
-            return Ok(TranscriptPage {
-                items: Vec::new(),
-                first_seq: None,
-                last_seq: None,
-                has_more_before: false,
-                total_items: 0,
-            });
-        }
-
-        let mut rows: Vec<(i64, String)> = {
-            let mut statement = self.conn.prepare_cached(
-                "SELECT seq, payload_json FROM transcript_items
-                 WHERE chat_id = ?1 AND seq < ?2
-                 ORDER BY seq DESC
-                 LIMIT ?3",
-            )?;
-
-            let mapped = statement
-                .query_map(params![chat_id.as_str(), before_seq, fetch_limit], |row| {
-                    Ok((row.get(0)?, row.get(1)?))
-                })?;
-
-            mapped.collect::<Result<Vec<_>, _>>()?
-        };
-
-        let has_more_before = rows.len() > safe_limit;
-
-        if has_more_before {
-            rows.truncate(safe_limit);
-        }
-
-        rows.reverse();
-
-        let first_seq = rows.first().map(|(seq, _)| *seq);
-        let last_seq = rows.last().map(|(seq, _)| *seq);
-        let items = decode_transcript_rows(chat_id, &rows);
-
-        Ok(TranscriptPage {
-            items,
-            first_seq,
-            last_seq,
-            has_more_before,
+        build_keyset_page(
             total_items,
-        })
+            page_size,
+            |fetch_limit| {
+                let mut stmt = self.conn.prepare_cached(
+                    "SELECT seq, payload_json FROM transcript_items
+                     WHERE chat_id = ?1 AND seq < ?2
+                     ORDER BY seq DESC
+                     LIMIT ?3",
+                )?;
+                let mapped = stmt
+                    .query_map(params![chat_id.as_str(), before_seq, fetch_limit], |row| {
+                        Ok((row.get(0)?, row.get(1)?))
+                    })?;
+                mapped.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+            },
+            |rows| decode_transcript_rows(chat_id, rows),
+        )
     }
 
     pub fn get_transcript_slice(

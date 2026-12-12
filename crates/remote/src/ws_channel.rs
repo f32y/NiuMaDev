@@ -20,11 +20,9 @@ use tokio::time::{sleep, timeout};
 #[cfg(feature = "host")]
 use tokio_tungstenite::MaybeTlsStream;
 use tokio_tungstenite::WebSocketStream;
-#[cfg(feature = "host")]
-use tokio_tungstenite::tungstenite::Error as WsError;
-use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 #[cfg(feature = "host")]
 use wtransport::VarInt;
 #[cfg(feature = "host")]
@@ -132,21 +130,98 @@ impl EncryptedChannelRx {
     }
 }
 
-/// Spawns encrypted reader/writer tasks over an already handshaken WebSocket stream.
-pub fn spawn_encrypted_channel<S>(
-    ws: WebSocketStream<S>,
-    transport: NoiseTransport,
-) -> (EncryptedChannel, EncryptedChannelRx)
+enum RawChannelEvent {
+    Binary(Vec<u8>),
+    Ping(Vec<u8>),
+    Pong,
+    Close(ChannelCloseReason),
+    Text,
+    Ignore,
+    Error(String),
+    Eof,
+}
+
+fn map_ws_next(next: Option<Result<Message, WsError>>) -> RawChannelEvent {
+    match next {
+        Some(Ok(Message::Binary(bytes))) => RawChannelEvent::Binary(bytes.to_vec()),
+        Some(Ok(Message::Ping(data))) => RawChannelEvent::Ping(data.to_vec()),
+        Some(Ok(Message::Pong(_))) => RawChannelEvent::Pong,
+        Some(Ok(Message::Close(frame))) => {
+            RawChannelEvent::Close(classify_close_frame(frame.as_ref()))
+        }
+        Some(Ok(Message::Text(_))) => RawChannelEvent::Text,
+        Some(Ok(Message::Frame(_))) => RawChannelEvent::Ignore,
+        Some(Err(err)) => RawChannelEvent::Error(err.to_string()),
+        None => RawChannelEvent::Eof,
+    }
+}
+
+trait RawChannelSocket: Send + 'static {
+    fn send_binary_raw(
+        &mut self,
+        bytes: Vec<u8>,
+    ) -> impl std::future::Future<Output = Result<(), RemoteTransportError>> + Send;
+    fn send_close_raw(
+        &mut self,
+        code: u16,
+        reason: &str,
+    ) -> impl std::future::Future<Output = Result<(), RemoteTransportError>> + Send;
+    fn send_pong_raw(&mut self, data: Vec<u8>) -> impl std::future::Future<Output = ()> + Send;
+    fn recv_raw_event(&mut self) -> impl std::future::Future<Output = RawChannelEvent> + Send;
+}
+
+impl<S> RawChannelSocket for WebSocketStream<S>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let (out_tx, mut out_rx) = mpsc::channel::<OutboundPacket>(OUTBOUND_QUEUE_CAP);
+    async fn send_binary_raw(&mut self, bytes: Vec<u8>) -> Result<(), RemoteTransportError> {
+        self.send(Message::Binary(bytes.into()))
+            .await
+            .map_err(|err| RemoteTransportError::WebSocket(err.to_string()))
+    }
 
+    async fn send_close_raw(
+        &mut self,
+        code: u16,
+        reason: &str,
+    ) -> Result<(), RemoteTransportError> {
+        send_ws_close(self, code, reason).await
+    }
+
+    async fn send_pong_raw(&mut self, data: Vec<u8>) {
+        let _ = self.send(Message::Pong(data.into())).await;
+    }
+
+    async fn recv_raw_event(&mut self) -> RawChannelEvent {
+        map_ws_next(self.next().await)
+    }
+}
+
+async fn encrypt_and_send_raw<S: RawChannelSocket>(
+    sock: &mut S,
+    transport: &mut NoiseTransport,
+    stream: u32,
+    kind: FrameKind,
+    payload: &[u8],
+) -> Result<(), RemoteTransportError> {
+    let frames = encode_frames(stream, kind, payload)?;
+
+    for plain in frames {
+        let ciphertext = transport.encrypt(&plain)?;
+        sock.send_binary_raw(ciphertext).await?;
+    }
+
+    Ok(())
+}
+
+fn spawn_encrypted_socket<S: RawChannelSocket>(
+    mut sock: S,
+    mut transport: NoiseTransport,
+) -> (EncryptedChannel, EncryptedChannelRx) {
+    let (out_tx, mut out_rx) = mpsc::channel::<OutboundPacket>(OUTBOUND_QUEUE_CAP);
     let (in_tx, in_rx) = mpsc::channel::<ChannelInbound>(OUTBOUND_QUEUE_CAP);
 
     tokio::spawn(async move {
-        let mut ws = ws;
-        let mut transport = transport;
         let mut reassembler = FrameReassembler::new();
         let mut binary_assembler = BinaryTransferAssembler::new();
         let mut last_activity = Instant::now();
@@ -154,24 +229,21 @@ where
 
         let close_reason = loop {
             let now = Instant::now();
-
             let next_timer = if let Some(sent_at) = ping_sent_at {
                 sent_at + KEEPALIVE_PONG_TIMEOUT
             } else {
                 last_activity + KEEPALIVE_IDLE
             };
-
             let wait = next_timer.saturating_duration_since(now);
 
             tokio::select! {
                 _ = sleep(wait) => {
                     if ping_sent_at.is_some() {
-                        let _ = send_ws_close(&mut ws, WS_CLOSE_KEEPALIVE_TIMEOUT, "keepalive timeout").await;
-
+                        let _ = sock.send_close_raw(WS_CLOSE_KEEPALIVE_TIMEOUT, "keepalive timeout").await;
                         break ChannelCloseReason::KeepaliveTimeout;
                     }
 
-                    if let Err(err) = encrypt_and_send_frames(&mut ws, &mut transport, 0, FrameKind::Ping, &[]).await {
+                    if let Err(err) = encrypt_and_send_raw(&mut sock, &mut transport, 0, FrameKind::Ping, &[]).await {
                         break ChannelCloseReason::Transport(err.to_string());
                     }
 
@@ -181,7 +253,7 @@ where
                 outbound = out_rx.recv() => {
                     match outbound {
                         Some(OutboundPacket::Control(json)) => {
-                            if let Err(err) = encrypt_and_send_frames(&mut ws, &mut transport, 0, FrameKind::ControlJson, json.as_slice()).await {
+                            if let Err(err) = encrypt_and_send_raw(&mut sock, &mut transport, 0, FrameKind::ControlJson, json.as_slice()).await {
                                 break ChannelCloseReason::Transport(err.to_string());
                             }
                         }
@@ -189,15 +261,12 @@ where
                             match encode_binary_chunks(transfer_id, &bytes) {
                                 Ok(chunks) => {
                                     let mut failed = None;
-
                                     for chunk in chunks {
-                                        if let Err(err) = encrypt_and_send_frames(&mut ws, &mut transport, 0, FrameKind::BinaryChunk, &chunk).await {
+                                        if let Err(err) = encrypt_and_send_raw(&mut sock, &mut transport, 0, FrameKind::BinaryChunk, &chunk).await {
                                             failed = Some(err);
-
                                             break;
                                         }
                                     }
-
                                     if let Some(err) = failed {
                                         break ChannelCloseReason::Transport(err.to_string());
                                     }
@@ -208,28 +277,25 @@ where
                             }
                         }
                         Some(OutboundPacket::Close(code, reason)) => {
-                            let _ = send_ws_close(&mut ws, code, &reason).await;
-
+                            let _ = sock.send_close_raw(code, &reason).await;
                             break ChannelCloseReason::Normal;
                         }
                         None => {
-                            let _ = send_ws_close(&mut ws, 1000, "closed").await;
-
+                            let _ = sock.send_close_raw(1000, "closed").await;
                             break ChannelCloseReason::Normal;
                         }
                     }
                 }
 
-                inbound = ws.next() => {
+                inbound = sock.recv_raw_event() => {
                     match inbound {
-                        Some(Ok(Message::Binary(ciphertext))) => {
+                        RawChannelEvent::Binary(ciphertext) => {
                             last_activity = Instant::now();
 
                             let plaintext = match transport.decrypt(&ciphertext) {
                                 Ok(pt) => pt,
                                 Err(err) => {
-                                    let _ = send_ws_close(&mut ws, 1002, "decrypt failed").await;
-
+                                    let _ = sock.send_close_raw(1002, "decrypt failed").await;
                                     break ChannelCloseReason::ProtocolError(err.to_string());
                                 }
                             };
@@ -237,33 +303,28 @@ where
                             let frame = match decode_frame(&plaintext) {
                                 Ok(frame) => frame,
                                 Err(err) => {
-                                    let _ = send_ws_close(&mut ws, 1002, "bad frame").await;
-
+                                    let _ = sock.send_close_raw(1002, "bad frame").await;
                                     break ChannelCloseReason::ProtocolError(err.to_string());
                                 }
                             };
 
-                            let completed = match reassembler.push(frame, Instant::now()) {
+                            let (stream, kind, payload) = match reassembler.push(frame, Instant::now()) {
                                 Ok(Some(msg)) => msg,
                                 Ok(None) => continue,
                                 Err(err) => {
-                                    let _ = send_ws_close(&mut ws, 1002, "reassembly failed").await;
-
+                                    let _ = sock.send_close_raw(1002, "reassembly failed").await;
                                     break ChannelCloseReason::ProtocolError(err.to_string());
                                 }
                             };
 
-                            let (stream, kind, payload) = completed;
-
                             if stream != 0 {
-                                let _ = send_ws_close(&mut ws, 1002, "unexpected stream").await;
-
+                                let _ = sock.send_close_raw(1002, "unexpected stream").await;
                                 break ChannelCloseReason::ProtocolError(format!("unexpected stream {stream}"));
                             }
 
                             match kind {
                                 FrameKind::Ping => {
-                                    if let Err(err) = encrypt_and_send_frames(&mut ws, &mut transport, 0, FrameKind::Pong, &payload).await {
+                                    if let Err(err) = encrypt_and_send_raw(&mut sock, &mut transport, 0, FrameKind::Pong, &payload).await {
                                         break ChannelCloseReason::Transport(err.to_string());
                                     }
                                 }
@@ -278,8 +339,7 @@ where
                                             }
                                         }
                                         Err(err) => {
-                                            let _ = send_ws_close(&mut ws, 1002, "invalid control json").await;
-
+                                            let _ = sock.send_close_raw(1002, "invalid control json").await;
                                             break ChannelCloseReason::ProtocolError(err.to_string());
                                         }
                                     }
@@ -293,36 +353,29 @@ where
                                         }
                                         Ok(None) => {}
                                         Err(err) => {
-                                            let _ = send_ws_close(&mut ws, 1002, "bad binary chunk").await;
-
+                                            let _ = sock.send_close_raw(1002, "bad binary chunk").await;
                                             break ChannelCloseReason::ProtocolError(err.to_string());
                                         }
                                     }
                                 }
                             }
                         }
-                        Some(Ok(Message::Ping(data))) => {
+                        RawChannelEvent::Ping(data) => {
                             last_activity = Instant::now();
-
-                            let _ = ws.send(Message::Pong(data)).await;
+                            sock.send_pong_raw(data).await;
                         }
-                        Some(Ok(Message::Pong(_))) => {
+                        RawChannelEvent::Pong => {
                             last_activity = Instant::now();
                             ping_sent_at = None;
                         }
-                        Some(Ok(Message::Close(frame))) => {
-                            break classify_close_frame(frame.as_ref());
-                        }
-                        Some(Ok(Message::Text(_))) => {
-                            let _ = send_ws_close(&mut ws, 1002, "unexpected text frame").await;
-
+                        RawChannelEvent::Close(reason) => break reason,
+                        RawChannelEvent::Text => {
+                            let _ = sock.send_close_raw(1002, "unexpected text frame").await;
                             break ChannelCloseReason::ProtocolError("unexpected text frame".into());
                         }
-                        Some(Ok(Message::Frame(_))) => {}
-                        Some(Err(err)) => {
-                            break ChannelCloseReason::Transport(err.to_string());
-                        }
-                        None => {
+                        RawChannelEvent::Ignore => {}
+                        RawChannelEvent::Error(err) => break ChannelCloseReason::Transport(err),
+                        RawChannelEvent::Eof => {
                             break ChannelCloseReason::Transport("peer disconnected".into());
                         }
                     }
@@ -336,27 +389,15 @@ where
     (EncryptedChannel { out_tx }, EncryptedChannelRx { in_rx })
 }
 
-async fn encrypt_and_send_frames<S>(
-    ws: &mut WebSocketStream<S>,
-    transport: &mut NoiseTransport,
-    stream: u32,
-    kind: FrameKind,
-    payload: &[u8],
-) -> Result<(), RemoteTransportError>
+/// Spawns encrypted reader/writer tasks over an already handshaken WebSocket stream.
+pub fn spawn_encrypted_channel<S>(
+    ws: WebSocketStream<S>,
+    transport: NoiseTransport,
+) -> (EncryptedChannel, EncryptedChannelRx)
 where
-    S: AsyncRead + AsyncWrite + Unpin,
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let frames = encode_frames(stream, kind, payload)?;
-
-    for plain in frames {
-        let ciphertext = transport.encrypt(&plain)?;
-
-        ws.send(Message::Binary(ciphertext.into()))
-            .await
-            .map_err(|err| RemoteTransportError::WebSocket(err.to_string()))?;
-    }
-
-    Ok(())
+    spawn_encrypted_socket(ws, transport)
 }
 
 pub async fn send_ws_close<S>(
@@ -541,17 +582,6 @@ pub enum HostSocket {
 }
 
 #[cfg(feature = "host")]
-enum HostRawEvent {
-    Binary(Vec<u8>),
-    Ping(Vec<u8>),
-    Pong,
-    Close(ChannelCloseReason),
-    Text,
-    Error(String),
-    Eof,
-}
-
-#[cfg(feature = "host")]
 impl HostSocket {
     pub async fn send_binary(&mut self, bytes: Vec<u8>) -> Result<(), RemoteTransportError> {
         match self {
@@ -622,7 +652,7 @@ impl HostSocket {
         }
     }
 
-    async fn recv_event(&mut self) -> HostRawEvent {
+    async fn recv_event(&mut self) -> RawChannelEvent {
         match self {
             Self::LanWs(ws) => map_ws_next(ws.next().await),
             Self::RelayWs(ws) => map_ws_next(ws.next().await),
@@ -631,15 +661,15 @@ impl HostSocket {
 
                 if let Err(err) = wt.recv.read_exact(&mut len_buf).await {
                     return match err {
-                        StreamReadExactError::FinishedEarly(_) => HostRawEvent::Eof,
-                        other => HostRawEvent::Error(other.to_string()),
+                        StreamReadExactError::FinishedEarly(_) => RawChannelEvent::Eof,
+                        other => RawChannelEvent::Error(other.to_string()),
                     };
                 }
 
                 let len = u32::from_le_bytes(len_buf) as usize;
 
                 if len > MAX_WT_MESSAGE_BYTES {
-                    return HostRawEvent::Error(format!(
+                    return RawChannelEvent::Error(format!(
                         "WebTransport inbound frame too large ({len} bytes)"
                     ));
                 }
@@ -647,10 +677,10 @@ impl HostSocket {
                 let mut payload = vec![0u8; len];
 
                 if let Err(err) = wt.recv.read_exact(&mut payload).await {
-                    return HostRawEvent::Error(err.to_string());
+                    return RawChannelEvent::Error(err.to_string());
                 }
 
-                HostRawEvent::Binary(payload)
+                RawChannelEvent::Binary(payload)
             }
         }
     }
@@ -661,10 +691,10 @@ impl HostSocket {
     ) -> Result<Vec<u8>, RemoteTransportError> {
         loop {
             match self.recv_event().await {
-                HostRawEvent::Binary(bytes) => return Ok(bytes),
-                HostRawEvent::Ping(data) => self.send_pong(data).await,
-                HostRawEvent::Pong => {}
-                HostRawEvent::Close(reason) => {
+                RawChannelEvent::Binary(bytes) => return Ok(bytes),
+                RawChannelEvent::Ping(data) => self.send_pong(data).await,
+                RawChannelEvent::Pong | RawChannelEvent::Ignore => {}
+                RawChannelEvent::Close(reason) => {
                     return Err(match reason {
                         ChannelCloseReason::DeviceRevoked => RemoteTransportError::DeviceRevoked,
                         ChannelCloseReason::HostOffline => RemoteTransportError::HostOffline,
@@ -675,13 +705,13 @@ impl HostSocket {
                         other => RemoteTransportError::ChannelClosed(format!("{other:?}")),
                     });
                 }
-                HostRawEvent::Text => {
+                RawChannelEvent::Text => {
                     return Err(RemoteTransportError::WebSocket(
                         "unexpected text message during handshake".into(),
                     ));
                 }
-                HostRawEvent::Error(msg) => return Err(RemoteTransportError::WebSocket(msg)),
-                HostRawEvent::Eof => {
+                RawChannelEvent::Error(msg) => return Err(RemoteTransportError::WebSocket(msg)),
+                RawChannelEvent::Eof => {
                     if after_preface {
                         return Err(RemoteTransportError::ClosedAfterPreface);
                     }
@@ -730,233 +760,36 @@ impl HostSocket {
         .await
         .map_err(|_| RemoteTransportError::HandshakeTimeout)?
     }
-
-    async fn encrypt_and_send_frames(
-        &mut self,
-        transport: &mut NoiseTransport,
-        stream: u32,
-        kind: FrameKind,
-        payload: &[u8],
-    ) -> Result<(), RemoteTransportError> {
-        let frames = encode_frames(stream, kind, payload)?;
-
-        for plain in frames {
-            let ciphertext = transport.encrypt(&plain)?;
-
-            self.send_binary(ciphertext).await?;
-        }
-
-        Ok(())
-    }
 }
 
 #[cfg(feature = "host")]
-fn map_ws_next(next: Option<Result<Message, WsError>>) -> HostRawEvent {
-    match next {
-        Some(Ok(Message::Binary(bytes))) => HostRawEvent::Binary(bytes.to_vec()),
-        Some(Ok(Message::Ping(data))) => HostRawEvent::Ping(data.to_vec()),
-        Some(Ok(Message::Pong(_))) => HostRawEvent::Pong,
-        Some(Ok(Message::Close(frame))) => {
-            HostRawEvent::Close(classify_close_frame(frame.as_ref()))
-        }
-        Some(Ok(Message::Text(_))) => HostRawEvent::Text,
-        Some(Ok(Message::Frame(_))) => HostRawEvent::Pong,
-        Some(Err(err)) => HostRawEvent::Error(err.to_string()),
-        None => HostRawEvent::Eof,
+impl RawChannelSocket for HostSocket {
+    async fn send_binary_raw(&mut self, bytes: Vec<u8>) -> Result<(), RemoteTransportError> {
+        self.send_binary(bytes).await
+    }
+
+    async fn send_close_raw(
+        &mut self,
+        code: u16,
+        reason: &str,
+    ) -> Result<(), RemoteTransportError> {
+        self.send_close(code, reason).await
+    }
+
+    async fn send_pong_raw(&mut self, data: Vec<u8>) {
+        self.send_pong(data).await;
+    }
+
+    async fn recv_raw_event(&mut self) -> RawChannelEvent {
+        self.recv_event().await
     }
 }
 
 /// Spawns encrypted reader/writer tasks over any handshaken host socket (WS or WebTransport).
 #[cfg(feature = "host")]
 pub fn spawn_host_encrypted_channel(
-    mut sock: HostSocket,
-    mut transport: NoiseTransport,
+    sock: HostSocket,
+    transport: NoiseTransport,
 ) -> (EncryptedChannel, EncryptedChannelRx) {
-    let (out_tx, mut out_rx) = mpsc::channel::<OutboundPacket>(OUTBOUND_QUEUE_CAP);
-
-    let (in_tx, in_rx) = mpsc::channel::<ChannelInbound>(OUTBOUND_QUEUE_CAP);
-
-    tokio::spawn(async move {
-        let mut reassembler = FrameReassembler::new();
-        let mut binary_assembler = BinaryTransferAssembler::new();
-        let mut last_activity = Instant::now();
-        let mut ping_sent_at: Option<Instant> = None;
-
-        let close_reason = loop {
-            let now = Instant::now();
-
-            let next_timer = if let Some(sent_at) = ping_sent_at {
-                sent_at + KEEPALIVE_PONG_TIMEOUT
-            } else {
-                last_activity + KEEPALIVE_IDLE
-            };
-
-            let wait = next_timer.saturating_duration_since(now);
-
-            tokio::select! {
-                _ = sleep(wait) => {
-                    if ping_sent_at.is_some() {
-                        let _ = sock.send_close(WS_CLOSE_KEEPALIVE_TIMEOUT, "keepalive timeout").await;
-
-                        break ChannelCloseReason::KeepaliveTimeout;
-                    }
-
-                    if let Err(err) = sock.encrypt_and_send_frames(&mut transport, 0, FrameKind::Ping, &[]).await {
-                        break ChannelCloseReason::Transport(err.to_string());
-                    }
-
-                    ping_sent_at = Some(Instant::now());
-                }
-
-                outbound = out_rx.recv() => {
-                    match outbound {
-                        Some(OutboundPacket::Control(json)) => {
-                            if let Err(err) = sock.encrypt_and_send_frames(&mut transport, 0, FrameKind::ControlJson, json.as_slice()).await {
-                                break ChannelCloseReason::Transport(err.to_string());
-                            }
-                        }
-                        Some(OutboundPacket::Binary { transfer_id, bytes }) => {
-                            match encode_binary_chunks(transfer_id, &bytes) {
-                                Ok(chunks) => {
-                                    let mut failed = None;
-
-                                    for chunk in chunks {
-                                        if let Err(err) = sock.encrypt_and_send_frames(&mut transport, 0, FrameKind::BinaryChunk, &chunk).await {
-                                            failed = Some(err);
-
-                                            break;
-                                        }
-                                    }
-
-                                    if let Some(err) = failed {
-                                        break ChannelCloseReason::Transport(err.to_string());
-                                    }
-                                }
-                                Err(err) => {
-                                    break ChannelCloseReason::ProtocolError(err.to_string());
-                                }
-                            }
-                        }
-                        Some(OutboundPacket::Close(code, reason)) => {
-                            let _ = sock.send_close(code, &reason).await;
-
-                            break ChannelCloseReason::Normal;
-                        }
-                        None => {
-                            let _ = sock.send_close(1000, "closed").await;
-
-                            break ChannelCloseReason::Normal;
-                        }
-                    }
-                }
-
-                inbound = sock.recv_event() => {
-                    match inbound {
-                        HostRawEvent::Binary(ciphertext) => {
-                            last_activity = Instant::now();
-
-                            let plaintext = match transport.decrypt(&ciphertext) {
-                                Ok(pt) => pt,
-                                Err(err) => {
-                                    let _ = sock.send_close(1002, "decrypt failed").await;
-
-                                    break ChannelCloseReason::ProtocolError(err.to_string());
-                                }
-                            };
-
-                            let frame = match decode_frame(&plaintext) {
-                                Ok(frame) => frame,
-                                Err(err) => {
-                                    let _ = sock.send_close(1002, "bad frame").await;
-
-                                    break ChannelCloseReason::ProtocolError(err.to_string());
-                                }
-                            };
-
-                            let completed = match reassembler.push(frame, Instant::now()) {
-                                Ok(Some(msg)) => msg,
-                                Ok(None) => continue,
-                                Err(err) => {
-                                    let _ = sock.send_close(1002, "reassembly failed").await;
-
-                                    break ChannelCloseReason::ProtocolError(err.to_string());
-                                }
-                            };
-
-                            let (stream, kind, payload) = completed;
-
-                            if stream != 0 {
-                                let _ = sock.send_close(1002, "unexpected stream").await;
-
-                                break ChannelCloseReason::ProtocolError(format!("unexpected stream {stream}"));
-                            }
-
-                            match kind {
-                                FrameKind::Ping => {
-                                    if let Err(err) = sock.encrypt_and_send_frames(&mut transport, 0, FrameKind::Pong, &payload).await {
-                                        break ChannelCloseReason::Transport(err.to_string());
-                                    }
-                                }
-                                FrameKind::Pong => {
-                                    ping_sent_at = None;
-                                }
-                                FrameKind::ControlJson => {
-                                    match serde_json::from_slice::<RemoteControlMessage>(&payload) {
-                                        Ok(message) => {
-                                            if in_tx.send(ChannelInbound::Control(Box::new(message))).await.is_err() {
-                                                break ChannelCloseReason::Normal;
-                                            }
-                                        }
-                                        Err(err) => {
-                                            let _ = sock.send_close(1002, "invalid control json").await;
-
-                                            break ChannelCloseReason::ProtocolError(err.to_string());
-                                        }
-                                    }
-                                }
-                                FrameKind::BinaryChunk => {
-                                    match binary_assembler.push_chunk(&payload, Instant::now()) {
-                                        Ok(Some((transfer_id, bytes))) => {
-                                            if in_tx.send(ChannelInbound::Binary { transfer_id, bytes }).await.is_err() {
-                                                break ChannelCloseReason::Normal;
-                                            }
-                                        }
-                                        Ok(None) => {}
-                                        Err(err) => {
-                                            let _ = sock.send_close(1002, "bad binary chunk").await;
-
-                                            break ChannelCloseReason::ProtocolError(err.to_string());
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        HostRawEvent::Ping(data) => {
-                            last_activity = Instant::now();
-
-                            sock.send_pong(data).await;
-                        }
-                        HostRawEvent::Pong => {
-                            last_activity = Instant::now();
-                            ping_sent_at = None;
-                        }
-                        HostRawEvent::Close(reason) => break reason,
-                        HostRawEvent::Text => {
-                            let _ = sock.send_close(1002, "unexpected text frame").await;
-
-                            break ChannelCloseReason::ProtocolError("unexpected text frame".into());
-                        }
-                        HostRawEvent::Error(err) => break ChannelCloseReason::Transport(err),
-                        HostRawEvent::Eof => {
-                            break ChannelCloseReason::Transport("peer disconnected".into());
-                        }
-                    }
-                }
-            }
-        };
-
-        let _ = in_tx.send(ChannelInbound::Closed(close_reason)).await;
-    });
-
-    (EncryptedChannel { out_tx }, EncryptedChannelRx { in_rx })
+    spawn_encrypted_socket(sock, transport)
 }
