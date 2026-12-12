@@ -26,11 +26,12 @@ use nmd_terminal_ui::terminal_profile_icon;
 use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, AnimatedPresence, Badge, CollapsibleReveal, ContextMenu,
     ContextMenuItem, Icon, IconButton, IconName, MenuTrigger, OverlayMotion, Scrollbar,
-    TerminalCaretIndicator, TextInputEvent, TextInputView, Theme, ToastTone, UiSize, UiTone,
-    blend_hsla, hex_hsla, render_rotating_chevron, tooltip_text,
+    TerminalCaretIndicator, TextInputEvent, TextInputView, Theme, UiSize, UiTone, blend_hsla,
+    hex_hsla, render_rotating_chevron, tooltip_text,
 };
 
 use super::ShellOverlayState;
+use super::settings_helpers::OverlayToastExt;
 use crate::app_store::{
     ActiveSurface, AppStore, ChatSummary, SidebarProviderSummary, SidebarSlice,
     TerminalRuntimeState, TerminalSummary, WorkspaceTabRef, display_chat_title,
@@ -46,48 +47,9 @@ struct DraggedWorkspace {
     index: usize,
 }
 
-struct DraggedWorkspacePreview {
-    name: String,
-    cursor_offset: Point<Pixels>,
-}
-
-impl Render for DraggedWorkspacePreview {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-
-        let pill = div()
-            .flex()
-            .items_center()
-            .gap(px(6.0))
-            .px(px(10.0))
-            .py(px(5.0))
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(theme.accent_border)
-            .bg(theme.bg_popover)
-            .shadow(theme.shadow_popover.clone())
-            .child(
-                Icon::new(IconName::Folder)
-                    .size(px(14.0))
-                    .color(theme.fg_muted),
-            )
-            .child(
-                div()
-                    .text_size(px(12.5))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.fg_primary)
-                    .child(self.name.clone()),
-            );
-
-        div()
-            .pl(self.cursor_offset.x + px(12.0))
-            .pt(self.cursor_offset.y + px(8.0))
-            .child(pill)
-    }
-}
-
 #[derive(Clone, Debug)]
-enum DraggedTabIcon {
+enum DraggedPillIcon {
+    Folder,
     Chat {
         provider_logo: Option<ProviderLogo>,
         provider_accent: Option<String>,
@@ -100,22 +62,27 @@ struct DraggedWorkspaceTab {
     tab: WorkspaceTabRef,
     workspace_id: WorkspaceId,
     title: String,
-    icon: DraggedTabIcon,
+    icon: DraggedPillIcon,
     index: usize,
 }
 
-struct DraggedTabPreview {
+struct DraggedSidebarPillPreview {
     title: String,
-    icon: DraggedTabIcon,
+    icon: DraggedPillIcon,
+    max_width: Option<Pixels>,
     cursor_offset: Point<Pixels>,
 }
 
-impl Render for DraggedTabPreview {
+impl Render for DraggedSidebarPillPreview {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
 
         let leading_icon = match &self.icon {
-            DraggedTabIcon::Chat {
+            DraggedPillIcon::Folder => Icon::new(IconName::Folder)
+                .size(px(14.0))
+                .color(theme.fg_muted)
+                .into_any_element(),
+            DraggedPillIcon::Chat {
                 provider_logo,
                 provider_accent,
             } => ProviderIcon::new(*provider_logo)
@@ -123,17 +90,16 @@ impl Render for DraggedTabPreview {
                 .color(theme.fg_secondary)
                 .accent_css(provider_accent.as_deref())
                 .into_any_element(),
-            DraggedTabIcon::Terminal(icon_name) => Icon::new(*icon_name)
+            DraggedPillIcon::Terminal(icon_name) => Icon::new(*icon_name)
                 .size(px(13.0))
                 .color(theme.fg_secondary)
                 .into_any_element(),
         };
 
-        let pill = div()
+        let mut pill = div()
             .flex()
             .items_center()
             .gap(px(6.0))
-            .max_w(px(220.0))
             .px(px(10.0))
             .py(px(5.0))
             .rounded(px(8.0))
@@ -145,14 +111,16 @@ impl Render for DraggedTabPreview {
             .child(
                 div()
                     .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
+                    .truncate()
                     .text_size(px(12.5))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.fg_primary)
                     .child(self.title.clone()),
             );
+
+        if let Some(max_w) = self.max_width {
+            pill = pill.max_w(max_w);
+        }
 
         div()
             .pl(self.cursor_offset.x + px(12.0))
@@ -732,44 +700,18 @@ impl SidebarView {
 
         let trimmed = value.trim().to_string();
 
-        match target {
+        let rename_res = match target {
             SidebarInlineEdit::Terminal(terminal_id) => {
                 // Submitting an empty custom title restores automatic shell/OSC title updates.
                 let raw = (!trimmed.is_empty()).then_some(trimmed.as_str());
-
-                let result = self
-                    .store
-                    .update(cx, |store, cx| store.rename_terminal(&terminal_id, raw, cx));
-
-                if let Err(err) = result {
-                    self.overlays.update(cx, |overlays, cx| {
-                        overlays.push_toast(
-                            ToastTone::Error,
-                            "Rename failed",
-                            Some(err.to_string().into()),
-                            cx,
-                        );
-                    });
-                }
+                self.store
+                    .update(cx, |store, cx| store.rename_terminal(&terminal_id, raw, cx))
             }
             SidebarInlineEdit::Chat(chat_id) => {
                 // Submitting an empty custom title restores automatic harness title updates.
                 let raw = (!trimmed.is_empty()).then_some(trimmed.as_str());
-
-                let result = self
-                    .store
-                    .update(cx, |store, cx| store.rename_chat(&chat_id, raw, cx));
-
-                if let Err(err) = result {
-                    self.overlays.update(cx, |overlays, cx| {
-                        overlays.push_toast(
-                            ToastTone::Error,
-                            "Rename failed",
-                            Some(err.to_string().into()),
-                            cx,
-                        );
-                    });
-                }
+                self.store
+                    .update(cx, |store, cx| store.rename_chat(&chat_id, raw, cx))
             }
             SidebarInlineEdit::Workspace(workspace_id) if !trimmed.is_empty() => {
                 let existing = self
@@ -782,24 +724,19 @@ impl SidebarView {
 
                 if let Some(mut workspace) = existing {
                     workspace.name = trimmed;
-
-                    let result = self
-                        .store
-                        .update(cx, |store, cx| store.update_workspace(workspace, cx));
-
-                    if let Err(err) = result {
-                        self.overlays.update(cx, |overlays, cx| {
-                            overlays.push_toast(
-                                ToastTone::Error,
-                                "Rename failed",
-                                Some(err.to_string().into()),
-                                cx,
-                            );
-                        });
-                    }
+                    self.store
+                        .update(cx, |store, cx| store.update_workspace(workspace, cx))
+                        .map(|_| ())
+                } else {
+                    Ok(())
                 }
             }
-            SidebarInlineEdit::Workspace(_) => {}
+            SidebarInlineEdit::Workspace(_) => Ok(()),
+        };
+
+        if let Err(err) = rename_res {
+            self.overlays
+                .toast_err("Rename failed", Some(err.to_string().into()), cx);
         }
 
         cx.notify();
@@ -827,26 +764,19 @@ impl SidebarView {
         cx: &mut Context<Self>,
     ) {
         if self.store.read(cx).workspaces().is_empty() {
-            self.overlays.update(cx, |overlays, cx| {
-                overlays.open_add_workspace(cx);
-            });
-
+            self.overlays
+                .update(cx, |overlays, cx| overlays.open_add_workspace(cx));
             return;
         }
 
-        let result = self.store.update(cx, |store, cx| {
+        if let Err(err) = self.store.update(cx, |store, cx| {
             store.create_chat(workspace_id, provider_id, None, cx)
-        });
-
-        if let Err(err) = result {
-            self.overlays.update(cx, |overlays, cx| {
-                overlays.push_toast(
-                    ToastTone::Error,
-                    "Failed to create conversation",
-                    Some(err.to_string().into()),
-                    cx,
-                );
-            });
+        }) {
+            self.overlays.toast_err(
+                "Failed to create conversation",
+                Some(err.to_string().into()),
+                cx,
+            );
         }
     }
 
@@ -857,26 +787,17 @@ impl SidebarView {
         cx: &mut Context<Self>,
     ) {
         if self.store.read(cx).workspaces().is_empty() {
-            self.overlays.update(cx, |overlays, cx| {
-                overlays.open_add_workspace(cx);
-            });
-
+            self.overlays
+                .update(cx, |overlays, cx| overlays.open_add_workspace(cx));
             return;
         }
 
-        let result = self.store.update(cx, |store, cx| {
+        if let Err(err) = self.store.update(cx, |store, cx| {
             store.create_terminal_tab(workspace_id, profile_id, None, cx)
-        });
-
-        if let Err(err) = result {
-            self.overlays.update(cx, |overlays, cx| {
-                overlays.push_toast(
-                    ToastTone::Error,
-                    tr!(cx, "terminal.create_failed"),
-                    Some(err.to_string().into()),
-                    cx,
-                );
-            });
+        }) {
+            let title = tr!(cx, "terminal.create_failed");
+            self.overlays
+                .toast_err(title, Some(err.to_string().into()), cx);
         }
     }
 
@@ -888,10 +809,8 @@ impl SidebarView {
         cx: &mut Context<Self>,
     ) {
         if is_hibernated {
-            self.store.update(cx, |store, cx| {
-                store.resume_terminal(&terminal_id, cx);
-            });
-
+            self.store
+                .update(cx, |store, cx| store.resume_terminal(&terminal_id, cx));
             return;
         }
 
@@ -908,11 +827,9 @@ impl SidebarView {
     ) {
         let (is_busy, confirm_pref) = {
             let store = self.store.read(cx);
-
             let busy = store
                 .terminal_by_id(&terminal_id)
                 .is_some_and(|term| term.busy && !term.hibernated);
-
             (busy, store.preferences().confirm_before_close_tab)
         };
 
@@ -920,23 +837,15 @@ impl SidebarView {
             self.overlays.update(cx, |overlays, cx| {
                 overlays.confirm_close_terminal(terminal_id, display_title, is_busy, cx);
             });
-
             return;
         }
 
-        let result = self
+        if let Err(err) = self
             .store
-            .update(cx, |store, cx| store.close_terminal_tab(&terminal_id, cx));
-
-        if let Err(err) = result {
-            self.overlays.update(cx, |overlays, cx| {
-                overlays.push_toast(
-                    ToastTone::Error,
-                    "Close failed",
-                    Some(err.to_string().into()),
-                    cx,
-                );
-            });
+            .update(cx, |store, cx| store.close_terminal_tab(&terminal_id, cx))
+        {
+            self.overlays
+                .toast_err("Close failed", Some(err.to_string().into()), cx);
         }
     }
 
@@ -948,10 +857,8 @@ impl SidebarView {
         cx: &mut Context<Self>,
     ) {
         if is_hibernated {
-            self.store.update(cx, |store, cx| {
-                store.resume_chat(&chat_id, cx);
-            });
-
+            self.store
+                .update(cx, |store, cx| store.resume_chat(&chat_id, cx));
             return;
         }
 
@@ -959,13 +866,11 @@ impl SidebarView {
             self.overlays.update(cx, |overlays, cx| {
                 overlays.confirm_hibernate_chat(chat_id, display_title, cx);
             });
-
             return;
         }
 
-        self.store.update(cx, |store, cx| {
-            store.hibernate_chat(&chat_id, cx);
-        });
+        self.store
+            .update(cx, |store, cx| store.hibernate_chat(&chat_id, cx));
     }
 
     fn request_archive_chat(&self, chat_id: ChatId, display_title: String, cx: &mut Context<Self>) {
@@ -973,34 +878,20 @@ impl SidebarView {
             self.overlays.update(cx, |overlays, cx| {
                 overlays.confirm_archive_chat(chat_id, display_title, cx);
             });
-
             return;
         }
 
-        let result = self
+        match self
             .store
-            .update(cx, |store, cx| store.archive_chat(&chat_id, cx));
-
-        match result {
+            .update(cx, |store, cx| store.archive_chat(&chat_id, cx))
+        {
             Ok(()) => {
-                self.overlays.update(cx, |overlays, cx| {
-                    overlays.push_toast(
-                        ToastTone::Success,
-                        tr!(cx, "chat.archived_toast"),
-                        None,
-                        cx,
-                    );
-                });
+                let title = tr!(cx, "chat.archived_toast");
+                self.overlays.toast_ok(title, None, cx);
             }
             Err(err) => {
-                self.overlays.update(cx, |overlays, cx| {
-                    overlays.push_toast(
-                        ToastTone::Error,
-                        "Archive failed",
-                        Some(err.to_string().into()),
-                        cx,
-                    );
-                });
+                self.overlays
+                    .toast_err("Archive failed", Some(err.to_string().into()), cx);
             }
         }
     }
@@ -1008,7 +899,6 @@ impl SidebarView {
     fn request_close_chat(&self, chat_id: ChatId, display_title: String, cx: &mut Context<Self>) {
         let (is_busy, confirm_pref) = {
             let store = self.store.read(cx);
-
             (
                 store.is_chat_id_busy(&chat_id),
                 store.preferences().confirm_before_close_tab,
@@ -1019,23 +909,15 @@ impl SidebarView {
             self.overlays.update(cx, |overlays, cx| {
                 overlays.confirm_close_chat(chat_id, display_title, is_busy, cx);
             });
-
             return;
         }
 
-        let result = self
+        if let Err(err) = self
             .store
-            .update(cx, |store, cx| store.close_chat_tab(&chat_id, cx));
-
-        if let Err(err) = result {
-            self.overlays.update(cx, |overlays, cx| {
-                overlays.push_toast(
-                    ToastTone::Error,
-                    "Close failed",
-                    Some(err.to_string().into()),
-                    cx,
-                );
-            });
+            .update(cx, |store, cx| store.close_chat_tab(&chat_id, cx))
+        {
+            self.overlays
+                .toast_err("Close failed", Some(err.to_string().into()), cx);
         }
     }
 
@@ -1047,7 +929,6 @@ impl SidebarView {
     ) {
         let (non_hibernated, busy_count) = {
             let store = self.store.read(cx);
-
             (
                 store.non_hibernated_tab_count_in_workspace(&workspace_id),
                 store.busy_tab_count_in_workspace(&workspace_id),
@@ -1062,7 +943,6 @@ impl SidebarView {
             self.overlays.update(cx, |overlays, cx| {
                 overlays.confirm_hibernate_workspace_chats(workspace_id, name, busy_count, cx);
             });
-
             return;
         }
 
@@ -1071,14 +951,8 @@ impl SidebarView {
         });
 
         if count > 0 {
-            self.overlays.update(cx, |overlays, cx| {
-                overlays.push_toast(
-                    ToastTone::Success,
-                    tr!(cx, "workspace.hibernated_all_toast", count = count),
-                    None,
-                    cx,
-                );
-            });
+            let title = tr!(cx, "workspace.hibernated_all_toast", count = count);
+            self.overlays.toast_ok(title, None, cx);
         }
     }
 
@@ -1090,7 +964,6 @@ impl SidebarView {
     ) {
         let (tab_count, busy_count, confirm_pref) = {
             let store = self.store.read(cx);
-
             (
                 store.open_tab_count_in_workspace(&workspace_id),
                 store.busy_tab_count_in_workspace(&workspace_id),
@@ -1112,35 +985,20 @@ impl SidebarView {
                     cx,
                 );
             });
-
             return;
         }
 
-        let result = self.store.update(cx, |store, cx| {
+        match self.store.update(cx, |store, cx| {
             store.close_workspace_tabs(&workspace_id, cx)
-        });
-
-        match result {
+        }) {
             Ok(count) if count > 0 => {
-                self.overlays.update(cx, |overlays, cx| {
-                    overlays.push_toast(
-                        ToastTone::Success,
-                        tr!(cx, "workspace.closed_all_toast", count = count),
-                        None,
-                        cx,
-                    );
-                });
+                let title = tr!(cx, "workspace.closed_all_toast", count = count);
+                self.overlays.toast_ok(title, None, cx);
             }
             Ok(_) => {}
             Err(err) => {
-                self.overlays.update(cx, |overlays, cx| {
-                    overlays.push_toast(
-                        ToastTone::Error,
-                        "Close failed",
-                        Some(err.to_string().into()),
-                        cx,
-                    );
-                });
+                self.overlays
+                    .toast_err("Close failed", Some(err.to_string().into()), cx);
             }
         }
     }
@@ -1645,8 +1503,10 @@ impl SidebarView {
                     }),
                 )
                 .on_drag(drag_payload, |dragged, offset, _window, cx| {
-                    cx.new(|_| DraggedWorkspacePreview {
-                        name: dragged.name.clone(),
+                    cx.new(|_| DraggedSidebarPillPreview {
+                        title: dragged.name.clone(),
+                        icon: DraggedPillIcon::Folder,
+                        max_width: None,
                         cursor_offset: offset,
                     })
                 })
@@ -1676,14 +1536,11 @@ impl SidebarView {
                             });
 
                             if let Err(err) = result {
-                                this.overlays.update(cx, |overlays, cx| {
-                                    overlays.push_toast(
-                                        ToastTone::Error,
-                                        "Reorder failed",
-                                        Some(err.to_string().into()),
-                                        cx,
-                                    );
-                                });
+                                this.overlays.toast_err(
+                                    "Reorder failed",
+                                    Some(err.to_string().into()),
+                                    cx,
+                                );
                             }
                         }
                     }),
@@ -1820,418 +1677,35 @@ impl SidebarView {
         group
     }
 
-    fn render_chat_row(
+    #[allow(clippy::too_many_arguments)]
+    fn render_tab_row(
         &self,
-        chat: &ChatSummary,
-        chat_index: usize,
-        current_ms: u64,
-        palette: &SidebarRowPalette,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
-        let theme = cx.theme();
-
-        let is_selected = self.last_slice.active_surface == ActiveSurface::Workspace
-            && self.last_slice.active_chat_id.as_ref() == Some(&chat.chat_id);
-
-        let is_editing =
-            self.editing_target.as_ref() == Some(&SidebarInlineEdit::Chat(chat.chat_id.clone()));
-
-        if is_editing {
-            return div()
-                .id(SharedString::from(format!(
-                    "chat-row-edit-{}",
-                    chat.chat_id.as_str()
-                )))
-                .debug_selector({
-                    let chat_id = chat.chat_id.clone();
-
-                    move || format!("chat-row-edit:{}", chat_id.as_str())
-                })
-                .flex()
-                .items_center()
-                .w_full()
-                .h(px(32.0))
-                .pl(px(3.0))
-                .pr(px(8.0))
-                .rounded(px(8.0))
-                .bg(palette.selected_surface)
-                .border_1()
-                .border_color(palette.selected_border)
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_mouse_down_out(cx.listener(|this, _event, window, cx| {
-                    this.cancel_rename(window, cx);
-                }))
-                .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                    if event.keystroke.key == "escape" {
-                        cx.stop_propagation();
-
-                        this.cancel_rename(window, cx);
-                    }
-                }))
-                .child(self.rename_input.clone());
-        }
-
-        let is_chat_menu_open = self.open_chat_menu_id() == Some(&chat.chat_id);
-        let row_group = SharedString::from(format!("chat-row-{}", chat.chat_id.as_str()));
-        let hover_surface = palette.hover_surface;
-        let selected_surface = palette.selected_surface;
-        let action_hover_bg = palette.action_hover_bg;
-        let drop_bg = theme.accent_soft;
-        let drop_border = theme.accent;
-
-        let (row_bg, row_border, action_surface) = if is_selected {
-            (selected_surface, palette.selected_border, selected_surface)
-        } else if is_chat_menu_open {
-            (hover_surface, Hsla::transparent_black(), hover_surface)
-        } else {
-            (
-                Hsla::transparent_black(),
-                Hsla::transparent_black(),
-                hover_surface,
-            )
-        };
-
-        let title_fg = if is_selected || is_chat_menu_open {
-            theme.fg_primary
-        } else if chat.hibernated {
-            theme.fg_muted
-        } else {
-            theme.fg_secondary
-        };
-
-        let provider_meta = self.provider_meta(&chat.provider_id);
-
-        let provider_logo = ProviderLogo::resolve(
-            Some(chat.provider_kind),
-            provider_meta.map(|meta| meta.icon.as_str()),
-        );
-
-        let provider_accent = provider_meta.and_then(|meta| meta.accent_color.clone());
-
-        let hover_title_fg = theme.fg_primary;
-        let base_action_fg = theme.fg_muted;
-        let hover_action_fg = theme.fg_primary;
-        let chat_id_select = chat.chat_id.clone();
-        let chat_id_rename = chat.chat_id.clone();
-        let chat_id_menu = chat.chat_id.clone();
-        let chat_id_archive = chat.chat_id.clone();
-        let display_title = display_chat_title(&chat.title, cx);
-        let title_for_rename = display_title.to_string();
-        let title_for_menu = display_title.to_string();
-        let title_for_archive = display_title.to_string();
-        let title_for_drag = display_title.to_string();
-        let hibernated_for_menu = chat.hibernated;
-        let store_select = self.store.clone();
-        let relative = format_relative_time(chat.updated_at_ms, current_ms);
-
-        let actions_fade = linear_gradient(
-            90.0,
-            linear_color_stop(action_surface.opacity(0.0), 0.0),
-            linear_color_stop(action_surface, 0.34),
-        );
-
-        let archive_btn_group =
-            SharedString::from(format!("chat-archive-btn-{}", chat.chat_id.as_str()));
-
-        let tab_ref = WorkspaceTabRef::Chat(chat.chat_id.clone());
-
-        let drag_payload = DraggedWorkspaceTab {
-            tab: tab_ref.clone(),
-            workspace_id: chat.workspace_id.clone(),
-            title: title_for_drag,
-            icon: DraggedTabIcon::Chat {
-                provider_logo,
-                provider_accent,
-            },
-            index: chat_index,
-        };
-
-        let ws_id_can_drop = chat.workspace_id.clone();
-        let tab_can_drop = tab_ref.clone();
-        let ws_id_drag_over = chat.workspace_id.clone();
-        let tab_drag_over = tab_ref.clone();
-        let ws_id_on_drop = chat.workspace_id.clone();
-        let tab_on_drop = tab_ref;
-
-        let mut title_cluster = div().flex().items_center().gap(px(4.0)).flex_1().min_w_0();
-
-        if chat.parent_chat_id.is_some() {
-            title_cluster = title_cluster.child(
-                div()
-                    .id(SharedString::from(format!(
-                        "chat-row-fork-{}",
-                        chat.chat_id.as_str()
-                    )))
-                    .debug_selector({
-                        let chat_id = chat.chat_id.clone();
-
-                        move || format!("chat-row-fork:{}", chat_id.as_str())
-                    })
-                    .flex_shrink_0()
-                    .tooltip(tooltip_text(tr!(cx, "chat.fork_tooltip")))
-                    .child(
-                        Icon::new(IconName::GitFork)
-                            .size(px(11.5))
-                            .color(theme.fg_muted),
-                    ),
-            );
-        }
-
-        title_cluster = title_cluster.child(
-            div()
-                .debug_selector({
-                    let chat_id = chat.chat_id.clone();
-
-                    move || format!("chat-row-title:{}", chat_id.as_str())
-                })
-                .flex_1()
-                .min_w_0()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .text_size(px(13.0))
-                .line_height(px(18.0))
-                .font_weight(FontWeight::NORMAL)
-                .text_color(title_fg)
-                .group_hover(row_group.clone(), move |style| {
-                    style.text_color(hover_title_fg)
-                })
-                .child(display_title),
-        );
-
-        if chat.has_external_update {
-            title_cluster = title_cluster.child(
-                div()
-                    .id(SharedString::from(format!(
-                        "chat-row-ext-dot-{}",
-                        chat.chat_id.as_str()
-                    )))
-                    .debug_selector({
-                        let chat_id = chat.chat_id.clone();
-
-                        move || format!("chat-row-external-dot:{}", chat_id.as_str())
-                    })
-                    .size(px(6.0))
-                    .rounded_full()
-                    .flex_shrink_0()
-                    .bg(theme.danger)
-                    .tooltip(tooltip_text(tr!(cx, "chat.external_update_tooltip"))),
-            );
-        }
-
-        // 20px body indent + 1px border + 9px left padding = 30px, keeping conversation
-        // titles vertically aligned with workspace names (8px + 16px folder + 6px gap)
-        // while trimming the row pill's left edge to hug the text.
-        let mut row = div()
-            .id(SharedString::from(format!(
-                "chat-row-{}",
-                chat.chat_id.as_str()
-            )))
-            .debug_selector({
-                let chat_id = chat.chat_id.clone();
-
-                move || format!("chat-row:{}", chat_id.as_str())
-            })
-            .group(row_group.clone())
-            .relative()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(8.0))
-            .w_full()
-            .h(px(32.0))
-            .pl(px(9.0))
-            .pr(px(8.0))
-            .rounded(px(8.0))
-            .bg(row_bg)
-            .border_1()
-            .border_color(row_border)
-            .cursor_pointer();
-
-        if !is_selected {
-            row = row.hover(move |style| style.bg(hover_surface));
-        }
-
-        row.on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                if event.click_count >= 2 {
-                    cx.stop_propagation();
-
-                    this.start_rename(chat_id_rename.clone(), &title_for_rename, window, cx);
-
-                    return;
-                }
-
-                store_select.update(cx, |store, cx| {
-                    store.select_chat(&chat_id_select, cx);
-                });
-            }),
-        )
-        .on_mouse_down(
-            MouseButton::Right,
-            cx.listener(move |this, event: &MouseDownEvent, _window, cx| {
-                cx.stop_propagation();
-
-                this.context_menu.open(
-                    SidebarContextMenu::Chat {
-                        chat_id: chat_id_menu.clone(),
-                        display_title: title_for_menu.clone(),
-                        hibernated: hibernated_for_menu,
-                        anchor: SidebarMenuAnchor::Cursor(event.position + point(px(2.0), px(2.0))),
-                    },
-                    cx,
-                );
-            }),
-        )
-        .on_drag(drag_payload, |dragged, offset, _window, cx| {
-            cx.new(|_| DraggedTabPreview {
-                title: dragged.title.clone(),
-                icon: dragged.icon.clone(),
-                cursor_offset: offset,
-            })
-        })
-        .can_drop(move |value, _window, _cx| {
-            value
-                .downcast_ref::<DraggedWorkspaceTab>()
-                .is_some_and(|item| item.workspace_id == ws_id_can_drop && item.tab != tab_can_drop)
-        })
-        .drag_over::<DraggedWorkspaceTab>(move |style, dragged, _window, _cx| {
-            if dragged.workspace_id != ws_id_drag_over || dragged.tab == tab_drag_over {
-                return style;
-            }
-
-            let highlighted = style.bg(drop_bg);
-
-            if dragged.index < chat_index {
-                highlighted.border_b_2().border_color(drop_border)
-            } else {
-                highlighted.border_t_2().border_color(drop_border)
-            }
-        })
-        .on_drop(
-            cx.listener(move |this, dragged: &DraggedWorkspaceTab, _window, cx| {
-                if dragged.workspace_id == ws_id_on_drop && dragged.tab != tab_on_drop {
-                    this.store.update(cx, |store, cx| {
-                        store.reorder_workspace_tab(
-                            &dragged.workspace_id,
-                            &dragged.tab,
-                            &tab_on_drop,
-                            cx,
-                        );
-                    });
-                }
-            }),
-        )
-        .child(title_cluster)
-        .child(
-            div()
-                .debug_selector({
-                    let chat_id = chat.chat_id.clone();
-
-                    move || format!("chat-row-status:{}", chat_id.as_str())
-                })
-                .flex()
-                .items_center()
-                .justify_end()
-                .pl(px(2.0))
-                .flex_shrink_0()
-                .opacity(1.0)
-                .group_hover(row_group.clone(), |style| style.opacity(0.0))
-                .child(render_chat_trailing_status(chat, relative, cx)),
-        )
-        .child(
-            div()
-                .debug_selector({
-                    let chat_id = chat.chat_id.clone();
-
-                    move || format!("chat-row-actions:{}", chat_id.as_str())
-                })
-                .absolute()
-                .right(px(4.0))
-                .top_0()
-                .bottom_0()
-                .flex()
-                .items_center()
-                .pl(px(18.0))
-                .rounded_r(px(7.0))
-                .bg(actions_fade)
-                .opacity(0.0)
-                .group_hover(row_group, |style| style.opacity(1.0))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(
-                    div()
-                        .id(SharedString::from(format!(
-                            "chat-row-archive-{}",
-                            chat.chat_id.as_str()
-                        )))
-                        .debug_selector({
-                            let chat_id = chat.chat_id.clone();
-
-                            move || format!("chat-row-archive:{}", chat_id.as_str())
-                        })
-                        .group(archive_btn_group.clone())
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .size(px(22.0))
-                        .rounded(px(6.0))
-                        .cursor_pointer()
-                        .hover(move |style| style.bg(action_hover_bg))
-                        .tooltip(tooltip_text(tr!(cx, "chat.archive")))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _event, _window, cx| {
-                                cx.stop_propagation();
-
-                                this.request_archive_chat(
-                                    chat_id_archive.clone(),
-                                    title_for_archive.clone(),
-                                    cx,
-                                );
-                            }),
-                        )
-                        .child(
-                            svg()
-                                .path(IconName::Archive.path())
-                                .size(px(13.0))
-                                .flex_shrink_0()
-                                .text_color(base_action_fg)
-                                .group_hover(archive_btn_group, move |style| {
-                                    style.text_color(hover_action_fg)
-                                }),
-                        ),
-                ),
-        )
-    }
-
-    fn render_terminal_row(
-        &self,
-        term: &TerminalSummary,
+        kind_prefix: &'static str,
+        raw_id: String,
+        workspace_id: WorkspaceId,
+        tab_ref: WorkspaceTabRef,
         tab_index: usize,
-        current_ms: u64,
+        is_selected: bool,
+        is_editing: bool,
+        is_menu_open: bool,
+        drag_payload: DraggedWorkspaceTab,
+        title_cluster: AnyElement,
+        trailing_status: AnyElement,
+        action_slug: &'static str,
+        action_icon: IconName,
+        action_tooltip: SharedString,
+        on_left_down: impl Fn(&mut Self, &MouseDownEvent, &mut Window, &mut Context<Self>) + 'static,
+        on_right_down: impl Fn(&mut Self, &MouseDownEvent, &mut Window, &mut Context<Self>) + 'static,
+        on_action: impl Fn(&mut Self, &MouseDownEvent, &mut Window, &mut Context<Self>) + 'static,
         palette: &SidebarRowPalette,
         cx: &Context<Self>,
-    ) -> impl IntoElement {
-        let theme = cx.theme();
-
-        let is_selected = self.last_slice.active_surface == ActiveSurface::Workspace
-            && self.last_slice.active_terminal_id.as_ref() == Some(&term.id);
-
-        let is_editing =
-            self.editing_target.as_ref() == Some(&SidebarInlineEdit::Terminal(term.id.clone()));
-
+    ) -> AnyElement {
         if is_editing {
+            let edit_id = SharedString::from(format!("{kind_prefix}-row-edit-{raw_id}"));
+            let edit_dbg = format!("{kind_prefix}-row-edit:{raw_id}");
             return div()
-                .id(SharedString::from(format!(
-                    "terminal-row-edit-{}",
-                    term.id.as_str()
-                )))
-                .debug_selector({
-                    let term_id = term.id.clone();
-
-                    move || format!("terminal-row-edit:{}", term_id.as_str())
-                })
+                .id(edit_id)
+                .debug_selector(move || edit_dbg.clone())
                 .flex()
                 .items_center()
                 .w_full()
@@ -2249,15 +1723,15 @@ impl SidebarView {
                 .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                     if event.keystroke.key == "escape" {
                         cx.stop_propagation();
-
                         this.cancel_rename(window, cx);
                     }
                 }))
-                .child(self.rename_input.clone());
+                .child(self.rename_input.clone())
+                .into_any_element();
         }
 
-        let is_menu_open = self.open_terminal_menu_id() == Some(&term.id);
-        let row_group = SharedString::from(format!("terminal-row-{}", term.id.as_str()));
+        let theme = cx.theme();
+        let row_group = SharedString::from(format!("{kind_prefix}-row-{raw_id}"));
         let hover_surface = palette.hover_surface;
         let selected_surface = palette.selected_surface;
         let action_hover_bg = palette.action_hover_bg;
@@ -2276,117 +1750,31 @@ impl SidebarView {
             )
         };
 
-        let title_fg = if is_selected || is_menu_open {
-            theme.fg_primary
-        } else if term.hibernated {
-            theme.fg_muted
-        } else {
-            theme.fg_secondary
-        };
-
-        let profile_icon_key = find_terminal_profile(
-            &self.last_slice.terminal_profiles,
-            term.profile_id.as_ref().map(|id| id.as_str()),
-        )
-        .map(|profile| profile.icon);
-
-        let icon_name = terminal_profile_icon(profile_icon_key);
-        let fallback_title = tr!(cx, "terminal.default_title");
-        let display_title = term.display_title(&self.last_slice.terminal_profiles, &fallback_title);
-
-        let hover_title_fg = theme.fg_primary;
         let base_action_fg = theme.fg_muted;
         let hover_action_fg = theme.fg_primary;
-        let term_id_select = term.id.clone();
-        let term_id_rename = term.id.clone();
-        let term_id_menu = term.id.clone();
-        let term_id_close = term.id.clone();
-
-        let title_for_rename = term
-            .custom_title
-            .clone()
-            .unwrap_or_else(|| display_title.clone());
-
-        let title_for_menu = display_title.clone();
-        let title_for_close = display_title.clone();
-        let title_for_drag = display_title.clone();
-        let hibernated_for_menu = term.hibernated;
-        let store_select = self.store.clone();
-        let relative = format_relative_time(term.updated_at_ms, current_ms);
-
         let actions_fade = linear_gradient(
             90.0,
             linear_color_stop(action_surface.opacity(0.0), 0.0),
             linear_color_stop(action_surface, 0.34),
         );
+        let action_btn_group =
+            SharedString::from(format!("{kind_prefix}-{action_slug}-btn-{raw_id}"));
 
-        let close_btn_group =
-            SharedString::from(format!("terminal-close-btn-{}", term.id.as_str()));
-
-        let tab_ref = WorkspaceTabRef::Terminal(term.id.clone());
-
-        let drag_payload = DraggedWorkspaceTab {
-            tab: tab_ref.clone(),
-            workspace_id: term.workspace_id.clone(),
-            title: title_for_drag,
-            icon: DraggedTabIcon::Terminal(icon_name),
-            index: tab_index,
-        };
-
-        let ws_id_can_drop = term.workspace_id.clone();
+        let ws_can_drop = workspace_id.clone();
         let tab_can_drop = tab_ref.clone();
-        let ws_id_drag_over = term.workspace_id.clone();
+        let ws_drag_over = workspace_id.clone();
         let tab_drag_over = tab_ref.clone();
-        let ws_id_on_drop = term.workspace_id.clone();
+        let ws_on_drop = workspace_id;
         let tab_on_drop = tab_ref;
 
-        let title_cluster = div()
-            .flex()
-            .items_center()
-            .gap(px(6.0))
-            .flex_1()
-            .min_w_0()
-            .child(
-                Icon::new(icon_name)
-                    .size(px(13.0))
-                    .color(if term.hibernated {
-                        theme.fg_muted.opacity(0.70)
-                    } else {
-                        theme.fg_muted
-                    }),
-            )
-            .child(
-                div()
-                    .debug_selector({
-                        let term_id = term.id.clone();
-
-                        move || format!("terminal-row-title:{}", term_id.as_str())
-                    })
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_size(px(13.0))
-                    .line_height(px(18.0))
-                    .font_weight(FontWeight::NORMAL)
-                    .text_color(title_fg)
-                    .group_hover(row_group.clone(), move |style| {
-                        style.text_color(hover_title_fg)
-                    })
-                    .child(display_title),
-            );
+        let row_dbg = format!("{kind_prefix}-row:{raw_id}");
+        let status_dbg = format!("{kind_prefix}-row-status:{raw_id}");
+        let actions_dbg = format!("{kind_prefix}-row-actions:{raw_id}");
+        let action_btn_dbg = format!("{kind_prefix}-row-{action_slug}:{raw_id}");
 
         let mut row = div()
-            .id(SharedString::from(format!(
-                "terminal-row-{}",
-                term.id.as_str()
-            )))
-            .debug_selector({
-                let term_id = term.id.clone();
-
-                move || format!("terminal-row:{}", term_id.as_str())
-            })
+            .id(row_group.clone())
+            .debug_selector(move || row_dbg.clone())
             .group(row_group.clone())
             .relative()
             .flex()
@@ -2407,162 +1795,405 @@ impl SidebarView {
             row = row.hover(move |style| style.bg(hover_surface));
         }
 
-        row.on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+        row.on_mouse_down(MouseButton::Left, cx.listener(on_left_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(on_right_down))
+            .on_drag(drag_payload, |dragged, offset, _window, cx| {
+                cx.new(|_| DraggedSidebarPillPreview {
+                    title: dragged.title.clone(),
+                    icon: dragged.icon.clone(),
+                    max_width: Some(px(220.0)),
+                    cursor_offset: offset,
+                })
+            })
+            .can_drop(move |value, _window, _cx| {
+                value
+                    .downcast_ref::<DraggedWorkspaceTab>()
+                    .is_some_and(|item| {
+                        item.workspace_id == ws_can_drop && item.tab != tab_can_drop
+                    })
+            })
+            .drag_over::<DraggedWorkspaceTab>(move |style, dragged, _window, _cx| {
+                if dragged.workspace_id != ws_drag_over || dragged.tab == tab_drag_over {
+                    return style;
+                }
+                let highlighted = style.bg(drop_bg);
+                if dragged.index < tab_index {
+                    highlighted.border_b_2().border_color(drop_border)
+                } else {
+                    highlighted.border_t_2().border_color(drop_border)
+                }
+            })
+            .on_drop(
+                cx.listener(move |this, dragged: &DraggedWorkspaceTab, _window, cx| {
+                    if dragged.workspace_id == ws_on_drop && dragged.tab != tab_on_drop {
+                        this.store.update(cx, |store, cx| {
+                            store.reorder_workspace_tab(
+                                &dragged.workspace_id,
+                                &dragged.tab,
+                                &tab_on_drop,
+                                cx,
+                            );
+                        });
+                    }
+                }),
+            )
+            .child(title_cluster)
+            .child(
+                div()
+                    .debug_selector(move || status_dbg.clone())
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .pl(px(2.0))
+                    .flex_shrink_0()
+                    .opacity(1.0)
+                    .group_hover(row_group.clone(), |style| style.opacity(0.0))
+                    .child(trailing_status),
+            )
+            .child(
+                div()
+                    .debug_selector(move || actions_dbg.clone())
+                    .absolute()
+                    .right(px(4.0))
+                    .top_0()
+                    .bottom_0()
+                    .flex()
+                    .items_center()
+                    .pl(px(18.0))
+                    .rounded_r(px(7.0))
+                    .bg(actions_fade)
+                    .opacity(0.0)
+                    .group_hover(row_group, |style| style.opacity(1.0))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .id(SharedString::from(format!(
+                                "{kind_prefix}-row-{action_slug}-{raw_id}"
+                            )))
+                            .debug_selector(move || action_btn_dbg.clone())
+                            .group(action_btn_group.clone())
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(22.0))
+                            .rounded(px(6.0))
+                            .cursor_pointer()
+                            .hover(move |style| style.bg(action_hover_bg))
+                            .tooltip(tooltip_text(action_tooltip))
+                            .on_mouse_down(MouseButton::Left, cx.listener(on_action))
+                            .child(
+                                svg()
+                                    .path(action_icon.path())
+                                    .size(px(13.0))
+                                    .flex_shrink_0()
+                                    .text_color(base_action_fg)
+                                    .group_hover(action_btn_group, move |style| {
+                                        style.text_color(hover_action_fg)
+                                    }),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn render_chat_row(
+        &self,
+        chat: &ChatSummary,
+        chat_index: usize,
+        current_ms: u64,
+        palette: &SidebarRowPalette,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let theme = cx.theme();
+        let is_selected = self.last_slice.active_surface == ActiveSurface::Workspace
+            && self.last_slice.active_chat_id.as_ref() == Some(&chat.chat_id);
+        let is_editing =
+            self.editing_target.as_ref() == Some(&SidebarInlineEdit::Chat(chat.chat_id.clone()));
+        let is_menu_open = self.open_chat_menu_id() == Some(&chat.chat_id);
+        let row_group = SharedString::from(format!("chat-row-{}", chat.chat_id.as_str()));
+
+        let title_fg = if is_selected || is_menu_open {
+            theme.fg_primary
+        } else if chat.hibernated {
+            theme.fg_muted
+        } else {
+            theme.fg_secondary
+        };
+        let hover_title_fg = theme.fg_primary;
+
+        let provider_meta = self.provider_meta(&chat.provider_id);
+        let provider_logo = ProviderLogo::resolve(
+            Some(chat.provider_kind),
+            provider_meta.map(|meta| meta.icon.as_str()),
+        );
+        let provider_accent = provider_meta.and_then(|meta| meta.accent_color.clone());
+
+        let display_title = display_chat_title(&chat.title, cx);
+        let title_str = display_title.to_string();
+        let relative = format_relative_time(chat.updated_at_ms, current_ms);
+        let tab_ref = WorkspaceTabRef::Chat(chat.chat_id.clone());
+
+        let drag_payload = DraggedWorkspaceTab {
+            tab: tab_ref.clone(),
+            workspace_id: chat.workspace_id.clone(),
+            title: title_str.clone(),
+            icon: DraggedPillIcon::Chat {
+                provider_logo,
+                provider_accent,
+            },
+            index: chat_index,
+        };
+
+        let mut title_cluster = div().flex().items_center().gap(px(4.0)).flex_1().min_w_0();
+
+        if chat.parent_chat_id.is_some() {
+            let fork_id = chat.chat_id.clone();
+            title_cluster = title_cluster.child(
+                div()
+                    .id(SharedString::from(format!(
+                        "chat-row-fork-{}",
+                        chat.chat_id.as_str()
+                    )))
+                    .debug_selector(move || format!("chat-row-fork:{}", fork_id.as_str()))
+                    .flex_shrink_0()
+                    .tooltip(tooltip_text(tr!(cx, "chat.fork_tooltip")))
+                    .child(
+                        Icon::new(IconName::GitFork)
+                            .size(px(11.5))
+                            .color(theme.fg_muted),
+                    ),
+            );
+        }
+
+        let title_dbg_id = chat.chat_id.clone();
+        title_cluster = title_cluster.child(
+            div()
+                .debug_selector(move || format!("chat-row-title:{}", title_dbg_id.as_str()))
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(13.0))
+                .line_height(px(18.0))
+                .font_weight(FontWeight::NORMAL)
+                .text_color(title_fg)
+                .group_hover(row_group, move |style| style.text_color(hover_title_fg))
+                .child(display_title),
+        );
+
+        if chat.has_external_update {
+            let ext_id = chat.chat_id.clone();
+            title_cluster = title_cluster.child(
+                div()
+                    .id(SharedString::from(format!(
+                        "chat-row-ext-dot-{}",
+                        chat.chat_id.as_str()
+                    )))
+                    .debug_selector(move || format!("chat-row-external-dot:{}", ext_id.as_str()))
+                    .size(px(6.0))
+                    .rounded_full()
+                    .flex_shrink_0()
+                    .bg(theme.danger)
+                    .tooltip(tooltip_text(tr!(cx, "chat.external_update_tooltip"))),
+            );
+        }
+
+        let chat_id_left = chat.chat_id.clone();
+        let title_left = title_str.clone();
+        let chat_id_right = chat.chat_id.clone();
+        let title_right = title_str.clone();
+        let hibernated = chat.hibernated;
+        let chat_id_action = chat.chat_id.clone();
+        let title_action = title_str;
+
+        self.render_tab_row(
+            "chat",
+            chat.chat_id.as_str().to_string(),
+            chat.workspace_id.clone(),
+            tab_ref,
+            chat_index,
+            is_selected,
+            is_editing,
+            is_menu_open,
+            drag_payload,
+            title_cluster.into_any_element(),
+            render_chat_trailing_status(chat, relative, cx),
+            "archive",
+            IconName::Archive,
+            tr!(cx, "chat.archive"),
+            move |this, event, window, cx| {
                 if event.click_count >= 2 {
                     cx.stop_propagation();
-
-                    this.start_terminal_rename(
-                        term_id_rename.clone(),
-                        &title_for_rename,
-                        window,
-                        cx,
-                    );
-
+                    this.start_rename(chat_id_left.clone(), &title_left, window, cx);
                     return;
                 }
-
-                store_select.update(cx, |store, cx| {
-                    store.select_terminal(&term_id_select, cx);
-                });
-            }),
-        )
-        .on_mouse_down(
-            MouseButton::Right,
-            cx.listener(move |this, event: &MouseDownEvent, _window, cx| {
+                this.store
+                    .update(cx, |store, cx| store.select_chat(&chat_id_left, cx));
+            },
+            move |this, event, _window, cx| {
                 cx.stop_propagation();
-
                 this.context_menu.open(
-                    SidebarContextMenu::Terminal {
-                        terminal_id: term_id_menu.clone(),
-                        display_title: title_for_menu.clone(),
-                        hibernated: hibernated_for_menu,
+                    SidebarContextMenu::Chat {
+                        chat_id: chat_id_right.clone(),
+                        display_title: title_right.clone(),
+                        hibernated,
                         anchor: SidebarMenuAnchor::Cursor(event.position + point(px(2.0), px(2.0))),
                     },
                     cx,
                 );
-            }),
+            },
+            move |this, _event, _window, cx| {
+                cx.stop_propagation();
+                this.request_archive_chat(chat_id_action.clone(), title_action.clone(), cx);
+            },
+            palette,
+            cx,
         )
-        .on_drag(drag_payload, |dragged, offset, _window, cx| {
-            cx.new(|_| DraggedTabPreview {
-                title: dragged.title.clone(),
-                icon: dragged.icon.clone(),
-                cursor_offset: offset,
-            })
-        })
-        .can_drop(move |value, _window, _cx| {
-            value
-                .downcast_ref::<DraggedWorkspaceTab>()
-                .is_some_and(|item| item.workspace_id == ws_id_can_drop && item.tab != tab_can_drop)
-        })
-        .drag_over::<DraggedWorkspaceTab>(move |style, dragged, _window, _cx| {
-            if dragged.workspace_id != ws_id_drag_over || dragged.tab == tab_drag_over {
-                return style;
-            }
+    }
 
-            let highlighted = style.bg(drop_bg);
+    fn render_terminal_row(
+        &self,
+        term: &TerminalSummary,
+        tab_index: usize,
+        current_ms: u64,
+        palette: &SidebarRowPalette,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let theme = cx.theme();
+        let is_selected = self.last_slice.active_surface == ActiveSurface::Workspace
+            && self.last_slice.active_terminal_id.as_ref() == Some(&term.id);
+        let is_editing =
+            self.editing_target.as_ref() == Some(&SidebarInlineEdit::Terminal(term.id.clone()));
+        let is_menu_open = self.open_terminal_menu_id() == Some(&term.id);
+        let row_group = SharedString::from(format!("terminal-row-{}", term.id.as_str()));
 
-            if dragged.index < tab_index {
-                highlighted.border_b_2().border_color(drop_border)
-            } else {
-                highlighted.border_t_2().border_color(drop_border)
-            }
-        })
-        .on_drop(
-            cx.listener(move |this, dragged: &DraggedWorkspaceTab, _window, cx| {
-                if dragged.workspace_id == ws_id_on_drop && dragged.tab != tab_on_drop {
-                    this.store.update(cx, |store, cx| {
-                        store.reorder_workspace_tab(
-                            &dragged.workspace_id,
-                            &dragged.tab,
-                            &tab_on_drop,
-                            cx,
-                        );
-                    });
+        let title_fg = if is_selected || is_menu_open {
+            theme.fg_primary
+        } else if term.hibernated {
+            theme.fg_muted
+        } else {
+            theme.fg_secondary
+        };
+        let hover_title_fg = theme.fg_primary;
+
+        let profile_icon_key = find_terminal_profile(
+            &self.last_slice.terminal_profiles,
+            term.profile_id.as_deref(),
+        )
+        .map(|profile| profile.icon);
+        let icon_name = terminal_profile_icon(profile_icon_key);
+        let fallback_title = tr!(cx, "terminal.default_title");
+        let display_title = term.display_title(&self.last_slice.terminal_profiles, &fallback_title);
+        let title_for_rename = term
+            .custom_title
+            .clone()
+            .unwrap_or_else(|| display_title.clone());
+        let relative = format_relative_time(term.updated_at_ms, current_ms);
+        let tab_ref = WorkspaceTabRef::Terminal(term.id.clone());
+
+        let drag_payload = DraggedWorkspaceTab {
+            tab: tab_ref.clone(),
+            workspace_id: term.workspace_id.clone(),
+            title: display_title.clone(),
+            icon: DraggedPillIcon::Terminal(icon_name),
+            index: tab_index,
+        };
+
+        let title_dbg_id = term.id.clone();
+        let title_cluster = div()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .flex_1()
+            .min_w_0()
+            .child(
+                Icon::new(icon_name)
+                    .size(px(13.0))
+                    .color(if term.hibernated {
+                        theme.fg_muted.opacity(0.70)
+                    } else {
+                        theme.fg_muted
+                    }),
+            )
+            .child(
+                div()
+                    .debug_selector(move || format!("terminal-row-title:{}", title_dbg_id.as_str()))
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(13.0))
+                    .line_height(px(18.0))
+                    .font_weight(FontWeight::NORMAL)
+                    .text_color(title_fg)
+                    .group_hover(row_group, move |style| style.text_color(hover_title_fg))
+                    .child(display_title.clone()),
+            );
+
+        let term_id_left = term.id.clone();
+        let term_id_right = term.id.clone();
+        let title_right = display_title.clone();
+        let hibernated = term.hibernated;
+        let term_id_action = term.id.clone();
+        let title_action = display_title;
+
+        self.render_tab_row(
+            "terminal",
+            term.id.as_str().to_string(),
+            term.workspace_id.clone(),
+            tab_ref,
+            tab_index,
+            is_selected,
+            is_editing,
+            is_menu_open,
+            drag_payload,
+            title_cluster.into_any_element(),
+            render_terminal_trailing_status(term, relative, cx),
+            "close",
+            IconName::X,
+            tr!(cx, "terminal.close_tab"),
+            move |this, event, window, cx| {
+                if event.click_count >= 2 {
+                    cx.stop_propagation();
+                    this.start_terminal_rename(term_id_left.clone(), &title_for_rename, window, cx);
+                    return;
                 }
-            }),
+                this.store
+                    .update(cx, |store, cx| store.select_terminal(&term_id_left, cx));
+            },
+            move |this, event, _window, cx| {
+                cx.stop_propagation();
+                this.context_menu.open(
+                    SidebarContextMenu::Terminal {
+                        terminal_id: term_id_right.clone(),
+                        display_title: title_right.clone(),
+                        hibernated,
+                        anchor: SidebarMenuAnchor::Cursor(event.position + point(px(2.0), px(2.0))),
+                    },
+                    cx,
+                );
+            },
+            move |this, _event, _window, cx| {
+                cx.stop_propagation();
+                this.request_close_terminal(term_id_action.clone(), title_action.clone(), cx);
+            },
+            palette,
+            cx,
         )
-        .child(title_cluster)
-        .child(
-            div()
-                .debug_selector({
-                    let term_id = term.id.clone();
+    }
 
-                    move || format!("terminal-row-status:{}", term_id.as_str())
-                })
-                .flex()
-                .items_center()
-                .justify_end()
-                .pl(px(2.0))
-                .flex_shrink_0()
-                .opacity(1.0)
-                .group_hover(row_group.clone(), |style| style.opacity(0.0))
-                .child(render_terminal_trailing_status(term, relative, cx)),
-        )
-        .child(
-            div()
-                .debug_selector({
-                    let term_id = term.id.clone();
-
-                    move || format!("terminal-row-actions:{}", term_id.as_str())
-                })
-                .absolute()
-                .right(px(4.0))
-                .top_0()
-                .bottom_0()
-                .flex()
-                .items_center()
-                .pl(px(18.0))
-                .rounded_r(px(7.0))
-                .bg(actions_fade)
-                .opacity(0.0)
-                .group_hover(row_group, |style| style.opacity(1.0))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(
-                    div()
-                        .id(SharedString::from(format!(
-                            "terminal-row-close-{}",
-                            term.id.as_str()
-                        )))
-                        .debug_selector({
-                            let term_id = term.id.clone();
-
-                            move || format!("terminal-row-close:{}", term_id.as_str())
-                        })
-                        .group(close_btn_group.clone())
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .size(px(22.0))
-                        .rounded(px(6.0))
-                        .cursor_pointer()
-                        .hover(move |style| style.bg(action_hover_bg))
-                        .tooltip(tooltip_text(tr!(cx, "terminal.close_tab")))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _event, _window, cx| {
-                                cx.stop_propagation();
-
-                                this.request_close_terminal(
-                                    term_id_close.clone(),
-                                    title_for_close.clone(),
-                                    cx,
-                                );
-                            }),
-                        )
-                        .child(
-                            svg()
-                                .path(IconName::X.path())
-                                .size(px(13.0))
-                                .flex_shrink_0()
-                                .text_color(base_action_fg)
-                                .group_hover(close_btn_group, move |style| {
-                                    style.text_color(hover_action_fg)
-                                }),
-                        ),
-                ),
-        )
+    fn menu_item(
+        &self,
+        label: impl Into<SharedString>,
+        icon: IconName,
+        selector: impl Into<SharedString>,
+        handler: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        cx: &Context<Self>,
+    ) -> ContextMenuItem {
+        let entity = cx.entity().clone();
+        ContextMenuItem::action(label, move |window, cx| {
+            entity.update(cx, |this, cx| handler(this, window, cx));
+        })
+        .with_icon(icon)
+        .with_debug_selector(selector)
     }
 
     fn render_context_menu(&self, cx: &Context<Self>) -> Option<ContextMenu> {
@@ -2576,110 +2207,107 @@ impl SidebarView {
                 hibernated,
                 anchor,
             } => {
-                let this_rename = cx.entity().clone();
-                let this_fork = cx.entity().clone();
-                let this_hib = cx.entity().clone();
-                let this_archive = cx.entity().clone();
-                let this_close = cx.entity().clone();
-                let this_del = cx.entity().clone();
-
-                let chat_id_rename = chat_id.clone();
-                let title_rename = display_title.clone();
-                let chat_id_fork = chat_id.clone();
-                let chat_id_hib = chat_id.clone();
-                let title_hib = display_title.clone();
-                let chat_id_archive = chat_id.clone();
-                let title_archive = display_title.clone();
-                let chat_id_close = chat_id.clone();
-                let title_close = display_title.clone();
-                let chat_id_del = chat_id.clone();
-                let title_del = display_title.clone();
                 let is_hibernated = *hibernated;
-
-                let hib_label = if is_hibernated {
-                    tr!(cx, "chat.resume")
+                let (hib_label, hib_icon) = if is_hibernated {
+                    (tr!(cx, "chat.resume"), IconName::Play)
                 } else {
-                    tr!(cx, "chat.hibernate")
-                };
-
-                let hib_icon = if is_hibernated {
-                    IconName::Play
-                } else {
-                    IconName::Moon
+                    (tr!(cx, "chat.hibernate"), IconName::Moon)
                 };
 
                 let items = vec![
-                    ContextMenuItem::action(tr!(cx, "chat.rename"), move |window, cx| {
-                        this_rename.update(cx, |this, cx| {
-                            this.start_rename(chat_id_rename.clone(), &title_rename, window, cx);
-                        });
-                    })
-                    .with_icon(IconName::Pencil)
-                    .with_debug_selector("sidebar-chat-menu-rename"),
-                    ContextMenuItem::action(tr!(cx, "chat.fork"), move |_window, cx| {
-                        this_fork.update(cx, |this, cx| {
-                            let result = this
-                                .store
-                                .update(cx, |store, cx| store.fork_chat(&chat_id_fork, cx));
-
-                            if let Err(err) = result {
-                                this.overlays.update(cx, |overlays, cx| {
-                                    overlays.push_toast(
-                                        ToastTone::Error,
+                    self.menu_item(
+                        tr!(cx, "chat.rename"),
+                        IconName::Pencil,
+                        "sidebar-chat-menu-rename",
+                        {
+                            let id = chat_id.clone();
+                            let title = display_title.clone();
+                            move |this, window, cx| {
+                                this.start_rename(id.clone(), &title, window, cx)
+                            }
+                        },
+                        cx,
+                    ),
+                    self.menu_item(
+                        tr!(cx, "chat.fork"),
+                        IconName::GitFork,
+                        "sidebar-chat-menu-fork",
+                        {
+                            let id = chat_id.clone();
+                            move |this, _window, cx| {
+                                if let Err(err) =
+                                    this.store.update(cx, |store, cx| store.fork_chat(&id, cx))
+                                {
+                                    this.overlays.toast_err(
                                         "Fork failed",
                                         Some(err.to_string().into()),
                                         cx,
                                     );
-                                });
+                                }
                             }
-                        });
-                    })
-                    .with_icon(IconName::GitFork)
-                    .with_debug_selector("sidebar-chat-menu-fork"),
-                    ContextMenuItem::action(hib_label, move |_window, cx| {
-                        this_hib.update(cx, |this, cx| {
-                            this.request_hibernate_or_resume_chat(
-                                chat_id_hib.clone(),
-                                title_hib.clone(),
-                                is_hibernated,
-                                cx,
-                            );
-                        });
-                    })
-                    .with_icon(hib_icon)
-                    .with_debug_selector("sidebar-chat-menu-hibernate"),
-                    ContextMenuItem::action(tr!(cx, "chat.archive"), move |_window, cx| {
-                        this_archive.update(cx, |this, cx| {
-                            this.request_archive_chat(
-                                chat_id_archive.clone(),
-                                title_archive.clone(),
-                                cx,
-                            );
-                        });
-                    })
-                    .with_icon(IconName::Archive)
-                    .with_debug_selector("sidebar-chat-menu-archive"),
-                    ContextMenuItem::action(tr!(cx, "chat.close_tab"), move |_window, cx| {
-                        this_close.update(cx, |this, cx| {
-                            this.request_close_chat(chat_id_close.clone(), title_close.clone(), cx);
-                        });
-                    })
-                    .with_icon(IconName::X)
-                    .with_debug_selector("sidebar-chat-menu-close"),
-                    ContextMenuItem::Separator,
-                    ContextMenuItem::action(tr!(cx, "chat.delete"), move |_window, cx| {
-                        this_del.update(cx, |this, cx| {
-                            this.overlays.update(cx, |overlays, cx| {
-                                overlays.confirm_delete_chat(
-                                    chat_id_del.clone(),
-                                    title_del.clone(),
+                        },
+                        cx,
+                    ),
+                    self.menu_item(
+                        hib_label,
+                        hib_icon,
+                        "sidebar-chat-menu-hibernate",
+                        {
+                            let id = chat_id.clone();
+                            let title = display_title.clone();
+                            move |this, _window, cx| {
+                                this.request_hibernate_or_resume_chat(
+                                    id.clone(),
+                                    title.clone(),
+                                    is_hibernated,
                                     cx,
                                 );
-                            });
-                        });
-                    })
-                    .with_icon(IconName::Trash)
-                    .with_debug_selector("sidebar-chat-menu-delete")
+                            }
+                        },
+                        cx,
+                    ),
+                    self.menu_item(
+                        tr!(cx, "chat.archive"),
+                        IconName::Archive,
+                        "sidebar-chat-menu-archive",
+                        {
+                            let id = chat_id.clone();
+                            let title = display_title.clone();
+                            move |this, _window, cx| {
+                                this.request_archive_chat(id.clone(), title.clone(), cx);
+                            }
+                        },
+                        cx,
+                    ),
+                    self.menu_item(
+                        tr!(cx, "chat.close_tab"),
+                        IconName::X,
+                        "sidebar-chat-menu-close",
+                        {
+                            let id = chat_id.clone();
+                            let title = display_title.clone();
+                            move |this, _window, cx| {
+                                this.request_close_chat(id.clone(), title.clone(), cx);
+                            }
+                        },
+                        cx,
+                    ),
+                    ContextMenuItem::Separator,
+                    self.menu_item(
+                        tr!(cx, "chat.delete"),
+                        IconName::Trash,
+                        "sidebar-chat-menu-delete",
+                        {
+                            let id = chat_id.clone();
+                            let title = display_title.clone();
+                            move |this, _window, cx| {
+                                this.overlays.update(cx, |overlays, cx| {
+                                    overlays.confirm_delete_chat(id.clone(), title.clone(), cx);
+                                });
+                            }
+                        },
+                        cx,
+                    )
                     .danger(),
                 ];
 
@@ -2691,13 +2319,6 @@ impl SidebarView {
                 hibernated,
                 anchor,
             } => {
-                let this_rename = cx.entity().clone();
-                let this_restart = cx.entity().clone();
-                let this_hib = cx.entity().clone();
-                let this_close = cx.entity().clone();
-
-                let term_id_rename = terminal_id.clone();
-
                 let title_rename = self
                     .last_slice
                     .terminals
@@ -2705,84 +2326,76 @@ impl SidebarView {
                     .find(|t| &t.id == terminal_id)
                     .and_then(|t| t.custom_title.clone())
                     .unwrap_or_else(|| display_title.clone());
-
-                let term_id_restart = terminal_id.clone();
-                let term_id_hib = terminal_id.clone();
-                let title_hib = display_title.clone();
-                let term_id_close = terminal_id.clone();
-                let title_close = display_title.clone();
                 let is_hibernated = *hibernated;
-
-                let hib_label = if is_hibernated {
-                    tr!(cx, "terminal.resume")
+                let (hib_label, hib_icon) = if is_hibernated {
+                    (tr!(cx, "terminal.resume"), IconName::Play)
                 } else {
-                    tr!(cx, "terminal.hibernate")
+                    (tr!(cx, "terminal.hibernate"), IconName::Moon)
                 };
 
-                let hib_icon = if is_hibernated {
-                    IconName::Play
-                } else {
-                    IconName::Moon
-                };
-
-                let mut items = vec![
-                    ContextMenuItem::action(tr!(cx, "terminal.rename"), move |window, cx| {
-                        this_rename.update(cx, |this, cx| {
-                            this.start_terminal_rename(
-                                term_id_rename.clone(),
-                                &title_rename,
-                                window,
-                                cx,
-                            );
-                        });
-                    })
-                    .with_icon(IconName::Pencil)
-                    .with_debug_selector("sidebar-terminal-menu-rename"),
-                ];
+                let mut items = vec![self.menu_item(
+                    tr!(cx, "terminal.rename"),
+                    IconName::Pencil,
+                    "sidebar-terminal-menu-rename",
+                    {
+                        let id = terminal_id.clone();
+                        move |this, window, cx| {
+                            this.start_terminal_rename(id.clone(), &title_rename, window, cx);
+                        }
+                    },
+                    cx,
+                )];
 
                 if !is_hibernated {
-                    items.push(
-                        ContextMenuItem::action(tr!(cx, "terminal.restart"), move |_window, cx| {
-                            this_restart.update(cx, |this, cx| {
+                    items.push(self.menu_item(
+                        tr!(cx, "terminal.restart"),
+                        IconName::RotateCcw,
+                        "sidebar-terminal-menu-restart",
+                        {
+                            let id = terminal_id.clone();
+                            move |this, _window, cx| {
                                 this.overlays.update(cx, |overlays, cx| {
-                                    overlays.request_terminal_restart(term_id_restart.clone(), cx);
+                                    overlays.request_terminal_restart(id.clone(), cx);
                                 });
-                            });
-                        })
-                        .with_icon(IconName::RotateCcw)
-                        .with_debug_selector("sidebar-terminal-menu-restart"),
-                    );
+                            }
+                        },
+                        cx,
+                    ));
                 }
 
-                items.push(
-                    ContextMenuItem::action(hib_label, move |_window, cx| {
-                        this_hib.update(cx, |this, cx| {
+                items.push(self.menu_item(
+                    hib_label,
+                    hib_icon,
+                    "sidebar-terminal-menu-hibernate",
+                    {
+                        let id = terminal_id.clone();
+                        let title = display_title.clone();
+                        move |this, _window, cx| {
                             this.request_hibernate_or_resume_terminal(
-                                term_id_hib.clone(),
-                                title_hib.clone(),
+                                id.clone(),
+                                title.clone(),
                                 is_hibernated,
                                 cx,
                             );
-                        });
-                    })
-                    .with_icon(hib_icon)
-                    .with_debug_selector("sidebar-terminal-menu-hibernate"),
-                );
-
+                        }
+                    },
+                    cx,
+                ));
                 items.push(ContextMenuItem::Separator);
-
                 items.push(
-                    ContextMenuItem::action(tr!(cx, "terminal.close_tab"), move |_window, cx| {
-                        this_close.update(cx, |this, cx| {
-                            this.request_close_terminal(
-                                term_id_close.clone(),
-                                title_close.clone(),
-                                cx,
-                            );
-                        });
-                    })
-                    .with_icon(IconName::X)
-                    .with_debug_selector("sidebar-terminal-menu-close")
+                    self.menu_item(
+                        tr!(cx, "terminal.close_tab"),
+                        IconName::X,
+                        "sidebar-terminal-menu-close",
+                        {
+                            let id = terminal_id.clone();
+                            let title = display_title.clone();
+                            move |this, _window, cx| {
+                                this.request_close_terminal(id.clone(), title.clone(), cx);
+                            }
+                        },
+                        cx,
+                    )
                     .danger(),
                 );
 
@@ -2794,41 +2407,33 @@ impl SidebarView {
                 root_path,
                 anchor,
             } => {
-                let open_chat_count = self
+                let open_count = self
                     .last_slice
                     .chats
                     .iter()
-                    .filter(|chat| &chat.workspace_id == workspace_id)
-                    .count();
+                    .filter(|c| &c.workspace_id == workspace_id)
+                    .count()
+                    + self
+                        .last_slice
+                        .terminals
+                        .iter()
+                        .filter(|t| &t.workspace_id == workspace_id && t.is_workspace_tab())
+                        .count();
 
-                let open_term_count = self
-                    .last_slice
-                    .terminals
-                    .iter()
-                    .filter(|term| &term.workspace_id == workspace_id && term.is_workspace_tab())
-                    .count();
-
-                let open_count = open_chat_count + open_term_count;
-
-                let non_hibernated_chat_count = self
+                let non_hibernated_count = self
                     .last_slice
                     .chats
                     .iter()
-                    .filter(|chat| &chat.workspace_id == workspace_id && !chat.hibernated)
-                    .count();
-
-                let non_hibernated_term_count = self
-                    .last_slice
-                    .terminals
-                    .iter()
-                    .filter(|term| {
-                        &term.workspace_id == workspace_id
-                            && term.is_workspace_tab()
-                            && !term.hibernated
-                    })
-                    .count();
-
-                let non_hibernated_count = non_hibernated_chat_count + non_hibernated_term_count;
+                    .filter(|c| &c.workspace_id == workspace_id && !c.hibernated)
+                    .count()
+                    + self
+                        .last_slice
+                        .terminals
+                        .iter()
+                        .filter(|t| {
+                            &t.workspace_id == workspace_id && t.is_workspace_tab() && !t.hibernated
+                        })
+                        .count();
 
                 let is_temporary = self
                     .last_slice
@@ -2837,194 +2442,184 @@ impl SidebarView {
                     .find(|ws| &ws.id == workspace_id)
                     .is_some_and(|ws| ws.temporary);
 
-                let this_activate = cx.entity().clone();
-                let this_new = cx.entity().clone();
-                let this_new_term = cx.entity().clone();
-                let this_history = cx.entity().clone();
-                let this_copy = cx.entity().clone();
-                let this_rename = cx.entity().clone();
-                let this_settings = cx.entity().clone();
-                let this_hib_all = cx.entity().clone();
-                let this_close_all = cx.entity().clone();
-                let this_del = cx.entity().clone();
-
-                let ws_id_activate = workspace_id.clone();
-                let ws_id_new = workspace_id.clone();
-                let ws_id_new_term = workspace_id.clone();
-                let ws_id_history = workspace_id.clone();
-                let ws_root_open = root_path.clone();
-                let ws_root_copy = root_path.clone();
-                let ws_id_rename = workspace_id.clone();
-                let ws_name_rename = name.clone();
-                let ws_id_settings = workspace_id.clone();
-                let ws_id_hib = workspace_id.clone();
-                let ws_name_hib = name.clone();
-                let ws_id_close = workspace_id.clone();
-                let ws_name_close = name.clone();
-                let ws_id_del = workspace_id.clone();
-                let ws_name_del = name.clone();
-
                 let mut items = Vec::new();
 
                 if is_temporary {
-                    items.push(
-                        ContextMenuItem::action(
-                            tr!(cx, "workspace.activate"),
-                            move |_window, cx| {
-                                this_activate.update(cx, |this, cx| {
-                                    let result = this.store.update(cx, |store, cx| {
-                                        store.activate_workspace(&ws_id_activate, cx)
-                                    });
-
-                                    match result {
-                                        Ok(true) => {
-                                            this.overlays.update(cx, |overlays, cx| {
-                                                overlays.push_toast(
-                                                    ToastTone::Success,
-                                                    tr!(cx, "workspace.activated"),
-                                                    None,
-                                                    cx,
-                                                );
-                                            });
-                                        }
-                                        Ok(false) => {}
-                                        Err(err) => {
-                                            this.overlays.update(cx, |overlays, cx| {
-                                                overlays.push_toast(
-                                                    ToastTone::Error,
-                                                    tr!(cx, "workspace.activate"),
-                                                    Some(err.to_string().into()),
-                                                    cx,
-                                                );
-                                            });
-                                        }
-                                    }
-                                });
-                            },
-                        )
-                        .with_icon(IconName::Check)
-                        .with_debug_selector("sidebar-ws-menu-activate"),
-                    );
-
+                    items.push(self.menu_item(
+                        tr!(cx, "workspace.activate"),
+                        IconName::Check,
+                        "sidebar-ws-menu-activate",
+                        {
+                            let id = workspace_id.clone();
+                            move |this, _window, cx| match this
+                                .store
+                                .update(cx, |store, cx| store.activate_workspace(&id, cx))
+                            {
+                                Ok(true) => {
+                                    let title = tr!(cx, "workspace.activated");
+                                    this.overlays.toast_ok(title, None, cx);
+                                }
+                                Ok(false) => {}
+                                Err(err) => {
+                                    let title = tr!(cx, "workspace.activate");
+                                    this.overlays.toast_err(
+                                        title,
+                                        Some(err.to_string().into()),
+                                        cx,
+                                    );
+                                }
+                            }
+                        },
+                        cx,
+                    ));
                     items.push(ContextMenuItem::Separator);
                 }
 
+                let ws_root_open = root_path.clone();
                 items.extend([
-                    ContextMenuItem::action(tr!(cx, "nav.new_chat"), move |_window, cx| {
-                        this_new.update(cx, |this, cx| {
-                            this.create_chat_or_prompt_workspace(Some(ws_id_new.clone()), None, cx);
-                        });
-                    })
-                    .with_icon(IconName::Plus)
-                    .with_debug_selector("sidebar-ws-menu-new-chat"),
-                    ContextMenuItem::action(tr!(cx, "terminal.new"), move |_window, cx| {
-                        this_new_term.update(cx, |this, cx| {
-                            this.create_terminal_or_prompt_workspace(
-                                Some(ws_id_new_term.clone()),
-                                None,
-                                cx,
-                            );
-                        });
-                    })
-                    .with_icon(IconName::Terminal)
-                    .with_debug_selector("sidebar-ws-menu-new-terminal"),
-                    ContextMenuItem::action(tr!(cx, "workspace.history"), move |_window, cx| {
-                        this_history.update(cx, |this, cx| {
-                            this.overlays.update(cx, |overlays, cx| {
-                                overlays.open_project_history(ws_id_history.clone(), cx);
-                            });
-                        });
-                    })
-                    .with_icon(IconName::History)
-                    .with_debug_selector("sidebar-ws-menu-history"),
-                    ContextMenuItem::Separator,
-                    ContextMenuItem::action(
-                        tr!(cx, "workspace.open_in_file_manager"),
-                        move |_window, cx| {
-                            cx.open_with_system(Path::new(&ws_root_open));
+                    self.menu_item(
+                        tr!(cx, "nav.new_chat"),
+                        IconName::Plus,
+                        "sidebar-ws-menu-new-chat",
+                        {
+                            let id = workspace_id.clone();
+                            move |this, _window, cx| {
+                                this.create_chat_or_prompt_workspace(Some(id.clone()), None, cx);
+                            }
                         },
-                    )
-                    .with_icon(IconName::FolderOpen)
-                    .with_debug_selector("sidebar-ws-menu-reveal"),
-                    ContextMenuItem::action(tr!(cx, "workspace.copy_path"), move |_window, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(ws_root_copy.clone()));
-
-                        this_copy.update(cx, |this, cx| {
-                            this.overlays.update(cx, |overlays, cx| {
-                                overlays.push_toast(
-                                    ToastTone::Success,
-                                    tr!(cx, "workspace.path_copied"),
+                        cx,
+                    ),
+                    self.menu_item(
+                        tr!(cx, "terminal.new"),
+                        IconName::Terminal,
+                        "sidebar-ws-menu-new-terminal",
+                        {
+                            let id = workspace_id.clone();
+                            move |this, _window, cx| {
+                                this.create_terminal_or_prompt_workspace(
+                                    Some(id.clone()),
                                     None,
                                     cx,
                                 );
-                            });
-                        });
-                    })
-                    .with_icon(IconName::Copy)
-                    .with_debug_selector("sidebar-ws-menu-copy-path"),
-                    ContextMenuItem::action(tr!(cx, "workspace.rename"), move |window, cx| {
-                        this_rename.update(cx, |this, cx| {
-                            this.start_workspace_rename(
-                                ws_id_rename.clone(),
-                                &ws_name_rename,
-                                window,
-                                cx,
-                            );
-                        });
-                    })
-                    .with_icon(IconName::Pencil)
-                    .with_debug_selector("sidebar-ws-menu-rename"),
-                    ContextMenuItem::action(tr!(cx, "workspace.settings"), move |_window, cx| {
-                        this_settings.update(cx, |this, cx| {
-                            this.overlays.update(cx, |overlays, cx| {
-                                overlays.open_workspace_settings(ws_id_settings.clone(), cx);
-                            });
-                        });
-                    })
-                    .with_icon(IconName::Settings)
-                    .with_debug_selector("sidebar-ws-menu-settings"),
+                            }
+                        },
+                        cx,
+                    ),
+                    self.menu_item(
+                        tr!(cx, "workspace.history"),
+                        IconName::History,
+                        "sidebar-ws-menu-history",
+                        {
+                            let id = workspace_id.clone();
+                            move |this, _window, cx| {
+                                this.overlays.update(cx, |overlays, cx| {
+                                    overlays.open_project_history(id.clone(), cx);
+                                });
+                            }
+                        },
+                        cx,
+                    ),
                     ContextMenuItem::Separator,
                     ContextMenuItem::action(
+                        tr!(cx, "workspace.open_in_file_manager"),
+                        move |_window, cx| cx.open_with_system(Path::new(&ws_root_open)),
+                    )
+                    .with_icon(IconName::FolderOpen)
+                    .with_debug_selector("sidebar-ws-menu-reveal"),
+                    self.menu_item(
+                        tr!(cx, "workspace.copy_path"),
+                        IconName::Copy,
+                        "sidebar-ws-menu-copy-path",
+                        {
+                            let root = root_path.clone();
+                            move |this, _window, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(root.clone()));
+                                let title = tr!(cx, "workspace.path_copied");
+                                this.overlays.toast_ok(title, None, cx);
+                            }
+                        },
+                        cx,
+                    ),
+                    self.menu_item(
+                        tr!(cx, "workspace.rename"),
+                        IconName::Pencil,
+                        "sidebar-ws-menu-rename",
+                        {
+                            let id = workspace_id.clone();
+                            let ws_name = name.clone();
+                            move |this, window, cx| {
+                                this.start_workspace_rename(id.clone(), &ws_name, window, cx);
+                            }
+                        },
+                        cx,
+                    ),
+                    self.menu_item(
+                        tr!(cx, "workspace.settings"),
+                        IconName::Settings,
+                        "sidebar-ws-menu-settings",
+                        {
+                            let id = workspace_id.clone();
+                            move |this, _window, cx| {
+                                this.overlays.update(cx, |overlays, cx| {
+                                    overlays.open_workspace_settings(id.clone(), cx);
+                                });
+                            }
+                        },
+                        cx,
+                    ),
+                    ContextMenuItem::Separator,
+                    self.menu_item(
                         tr!(cx, "workspace.hibernate_all"),
-                        move |_window, cx| {
-                            this_hib_all.update(cx, |this, cx| {
+                        IconName::Moon,
+                        "sidebar-ws-menu-hibernate-all",
+                        {
+                            let id = workspace_id.clone();
+                            let ws_name = name.clone();
+                            move |this, _window, cx| {
                                 this.request_hibernate_workspace_chats(
-                                    ws_id_hib.clone(),
-                                    ws_name_hib.clone(),
+                                    id.clone(),
+                                    ws_name.clone(),
                                     cx,
                                 );
-                            });
+                            }
                         },
+                        cx,
                     )
-                    .with_icon(IconName::Moon)
-                    .with_debug_selector("sidebar-ws-menu-hibernate-all")
                     .disabled(non_hibernated_count == 0),
-                    ContextMenuItem::action(tr!(cx, "workspace.close_all"), move |_window, cx| {
-                        this_close_all.update(cx, |this, cx| {
-                            this.request_close_workspace_tabs(
-                                ws_id_close.clone(),
-                                ws_name_close.clone(),
-                                cx,
-                            );
-                        });
-                    })
-                    .with_icon(IconName::X)
-                    .with_debug_selector("sidebar-ws-menu-close-all")
+                    self.menu_item(
+                        tr!(cx, "workspace.close_all"),
+                        IconName::X,
+                        "sidebar-ws-menu-close-all",
+                        {
+                            let id = workspace_id.clone();
+                            let ws_name = name.clone();
+                            move |this, _window, cx| {
+                                this.request_close_workspace_tabs(id.clone(), ws_name.clone(), cx);
+                            }
+                        },
+                        cx,
+                    )
                     .disabled(open_count == 0),
                     ContextMenuItem::Separator,
-                    ContextMenuItem::action(tr!(cx, "common.delete"), move |_window, cx| {
-                        this_del.update(cx, |this, cx| {
-                            this.overlays.update(cx, |overlays, cx| {
-                                overlays.confirm_delete_workspace(
-                                    ws_id_del.clone(),
-                                    ws_name_del.clone(),
-                                    cx,
-                                );
-                            });
-                        });
-                    })
-                    .with_icon(IconName::Trash)
-                    .with_debug_selector("sidebar-ws-menu-delete")
+                    self.menu_item(
+                        tr!(cx, "common.delete"),
+                        IconName::Trash,
+                        "sidebar-ws-menu-delete",
+                        {
+                            let id = workspace_id.clone();
+                            let ws_name = name.clone();
+                            move |this, _window, cx| {
+                                this.overlays.update(cx, |overlays, cx| {
+                                    overlays.confirm_delete_workspace(
+                                        id.clone(),
+                                        ws_name.clone(),
+                                        cx,
+                                    );
+                                });
+                            }
+                        },
+                        cx,
+                    )
                     .danger(),
                 ]);
 
@@ -3034,25 +2629,18 @@ impl SidebarView {
                 workspace_id,
                 anchor,
             } => {
-                let this_create_chat = cx.entity().clone();
-                let ws_id_chat = workspace_id.clone();
-
-                let mut items = vec![
-                    ContextMenuItem::action(
-                        tr!(cx, "workspace.new_chat_tab"),
-                        move |_window, cx| {
-                            this_create_chat.update(cx, |this, cx| {
-                                this.create_chat_or_prompt_workspace(
-                                    Some(ws_id_chat.clone()),
-                                    None,
-                                    cx,
-                                );
-                            });
-                        },
-                    )
-                    .with_icon(IconName::Plus)
-                    .with_debug_selector("sidebar-new-tab-chat"),
-                ];
+                let mut items = vec![self.menu_item(
+                    tr!(cx, "workspace.new_chat_tab"),
+                    IconName::Plus,
+                    "sidebar-new-tab-chat",
+                    {
+                        let id = workspace_id.clone();
+                        move |this, _window, cx| {
+                            this.create_chat_or_prompt_workspace(Some(id.clone()), None, cx);
+                        }
+                    },
+                    cx,
+                )];
 
                 let default_profile = self
                     .last_slice
@@ -3073,66 +2661,52 @@ impl SidebarView {
                     .or_else(|| self.last_slice.terminal_profiles.first());
 
                 if let Some(profile) = default_profile {
-                    let this_create_term = cx.entity().clone();
                     let ws_id_term = workspace_id.clone();
                     let profile_id = profile.id.clone();
-                    let icon = terminal_profile_icon(Some(profile.icon));
-
                     items.push(
-                        ContextMenuItem::action(profile.name.clone(), move |_window, cx| {
-                            this_create_term.update(cx, |this, cx| {
+                        self.menu_item(
+                            profile.name.clone(),
+                            terminal_profile_icon(Some(profile.icon)),
+                            format!("sidebar-new-tab-terminal:{}", profile.id.as_str()),
+                            move |this, _window, cx| {
                                 this.create_terminal_or_prompt_workspace(
                                     Some(ws_id_term.clone()),
                                     Some(profile_id.clone()),
                                     cx,
                                 );
-                            });
-                        })
-                        .with_icon(icon)
-                        .with_badge(tr!(cx, "workspace.default_badge"))
-                        .with_debug_selector(format!(
-                            "sidebar-new-tab-terminal:{}",
-                            profile.id.as_str()
-                        )),
+                            },
+                            cx,
+                        )
+                        .with_badge(tr!(cx, "workspace.default_badge")),
                     );
                 } else {
-                    let this_create_term = cx.entity().clone();
                     let ws_id_term = workspace_id.clone();
-
-                    items.push(
-                        ContextMenuItem::action(
-                            tr!(cx, "terminal.default_title"),
-                            move |_window, cx| {
-                                this_create_term.update(cx, |this, cx| {
-                                    this.create_terminal_or_prompt_workspace(
-                                        Some(ws_id_term.clone()),
-                                        None,
-                                        cx,
-                                    );
-                                });
-                            },
-                        )
-                        .with_icon(IconName::Terminal)
-                        .with_debug_selector("sidebar-new-tab-terminal-default"),
-                    );
+                    items.push(self.menu_item(
+                        tr!(cx, "terminal.default_title"),
+                        IconName::Terminal,
+                        "sidebar-new-tab-terminal-default",
+                        move |this, _window, cx| {
+                            this.create_terminal_or_prompt_workspace(
+                                Some(ws_id_term.clone()),
+                                None,
+                                cx,
+                            );
+                        },
+                        cx,
+                    ));
                 }
 
                 items.push(ContextMenuItem::Separator);
-
-                let overlays_manage = self.overlays.clone();
-
-                items.push(
-                    ContextMenuItem::action(
-                        tr!(cx, "workspace.manage_terminal_profiles"),
-                        move |_window, cx| {
-                            overlays_manage.update(cx, |overlays, cx| {
-                                overlays.open_terminal_settings(cx);
-                            });
-                        },
-                    )
-                    .with_icon(IconName::Settings)
-                    .with_debug_selector("sidebar-new-tab-manage-terminals"),
-                );
+                items.push(self.menu_item(
+                    tr!(cx, "workspace.manage_terminal_profiles"),
+                    IconName::Settings,
+                    "sidebar-new-tab-manage-terminals",
+                    |this, _window, cx| {
+                        this.overlays
+                            .update(cx, |overlays, cx| overlays.open_terminal_settings(cx));
+                    },
+                    cx,
+                ));
 
                 ("sidebar-new-tab-menu", *anchor, items)
             }

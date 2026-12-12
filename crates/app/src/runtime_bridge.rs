@@ -200,6 +200,60 @@ struct RuntimeBridgeInner {
     onboarding_candidates_override: Arc<Mutex<Option<Vec<OnboardingHarnessCandidate>>>>,
 }
 
+fn spawn_tokio_result<T: Send + 'static>(
+    cx: &mut App,
+    join_err_label: &'static str,
+    fut: impl std::future::Future<Output = Result<T, String>> + Send + 'static,
+    on_result: impl FnOnce(Result<T, String>, &mut AsyncApp) + 'static,
+) {
+    let task = Tokio::spawn(cx, fut);
+    cx.spawn(async move |cx| {
+        let outcome = match task.await {
+            Ok(res) => res,
+            Err(err) => Err(format!("{join_err_label}: {err}")),
+        };
+        on_result(outcome, cx);
+    })
+    .detach();
+}
+
+fn spawn_tokio_opt<T: Send + 'static>(
+    cx: &mut App,
+    fut: impl std::future::Future<Output = Option<T>> + Send + 'static,
+    on_result: impl FnOnce(Option<T>, &mut AsyncApp) + 'static,
+) {
+    let task = Tokio::spawn(cx, fut);
+    cx.spawn(async move |cx| {
+        on_result(task.await.ok().flatten(), cx);
+    })
+    .detach();
+}
+
+fn spawn_tokio_or_else<T: Send + 'static>(
+    cx: &mut App,
+    fut: impl std::future::Future<Output = T> + Send + 'static,
+    fallback: impl FnOnce() -> T + 'static,
+    on_result: impl FnOnce(T, &mut AsyncApp) + 'static,
+) {
+    let task = Tokio::spawn(cx, fut);
+    cx.spawn(async move |cx| {
+        on_result(task.await.unwrap_or_else(|_| fallback()), cx);
+    })
+    .detach();
+}
+
+fn spawn_bg<T: Send + 'static>(
+    cx: &mut App,
+    work: impl FnOnce() -> T + Send + 'static,
+    on_result: impl FnOnce(T, &mut AsyncApp) + 'static,
+) {
+    let task = cx.background_executor().spawn(async move { work() });
+    cx.spawn(async move |cx| {
+        on_result(task.await, cx);
+    })
+    .detach();
+}
+
 /// Shared handle to persisted storage and the lazily started async `AppRuntime`.
 #[derive(Clone)]
 pub struct RuntimeBridge {
@@ -362,6 +416,16 @@ impl RuntimeBridge {
         self.remote_host().map(|host| host.status())
     }
 
+    fn invalidate_provider_pools_async(&self, provider_id: Option<ProviderId>, cx: &App) {
+        let runtime = Arc::clone(&self.inner.runtime);
+        Tokio::spawn(cx, async move {
+            runtime
+                .invalidate_provider_pools(provider_id.as_ref())
+                .await;
+        })
+        .detach();
+    }
+
     pub fn update_remote_config(
         &self,
         patch: RemoteHostConfigPatch,
@@ -377,21 +441,16 @@ impl RuntimeBridge {
             return;
         };
 
-        let task = Tokio::spawn(cx, async move {
-            host.update_config(patch)
-                .await
-                .map_err(|err| err.to_string())
-        });
-
-        cx.spawn(async move |cx| {
-            let outcome = match task.await {
-                Ok(res) => res,
-                Err(err) => Err(format!("Tokio task error: {err}")),
-            };
-
-            on_finished(outcome, cx);
-        })
-        .detach();
+        spawn_tokio_result(
+            cx,
+            "Tokio task error",
+            async move {
+                host.update_config(patch)
+                    .await
+                    .map_err(|err| err.to_string())
+            },
+            on_finished,
+        );
     }
 
     pub fn start_remote_pairing(&self) -> Result<RemoteActivePairing, String> {
@@ -470,20 +529,15 @@ impl RuntimeBridge {
         on_result: impl FnOnce(WorkspaceFileSearchResult, &mut AsyncApp) + 'static,
     ) {
         let runtime = Arc::clone(&self.inner.runtime);
-
-        let tokio_task = gpui_tokio::Tokio::spawn(cx, async move {
-            runtime.file_index().search(&workspace, &query, limit).await
-        });
-
-        cx.spawn(async move |cx| {
-            let result = tokio_task.await.unwrap_or(WorkspaceFileSearchResult {
+        spawn_tokio_or_else(
+            cx,
+            async move { runtime.file_index().search(&workspace, &query, limit).await },
+            || WorkspaceFileSearchResult {
                 files: Vec::new(),
                 truncated: false,
-            });
-
-            on_result(result, cx);
-        })
-        .detach();
+            },
+            on_result,
+        );
     }
 
     /// Resolves a filesystem path into a workspace-relative `FileReference` off the UI thread.
@@ -495,20 +549,16 @@ impl RuntimeBridge {
         on_result: impl FnOnce(Option<FileReference>, &mut AsyncApp) + 'static,
     ) {
         let runtime = Arc::clone(&self.inner.runtime);
-
-        let tokio_task = gpui_tokio::Tokio::spawn(cx, async move {
-            runtime
-                .file_index()
-                .resolve_file_ref(&workspace, &raw_path)
-                .await
-        });
-
-        cx.spawn(async move |cx| {
-            let resolved = tokio_task.await.ok().flatten();
-
-            on_result(resolved, cx);
-        })
-        .detach();
+        spawn_tokio_opt(
+            cx,
+            async move {
+                runtime
+                    .file_index()
+                    .resolve_file_ref(&workspace, &raw_path)
+                    .await
+            },
+            on_result,
+        );
     }
 
     /// Starts async background services (`BuiltinMcpServer`, `RemoteHostService`) on Tokio
@@ -1003,13 +1053,7 @@ impl RuntimeBridge {
         self.inner.runtime.sync_provider_mcp_auto_allow(&redacted);
 
         if runtime_changed {
-            let runtime = Arc::clone(&self.inner.runtime);
-            let provider_id = redacted.id.clone();
-
-            gpui_tokio::Tokio::spawn(cx, async move {
-                runtime.invalidate_provider_pools(Some(&provider_id)).await;
-            })
-            .detach();
+            self.invalidate_provider_pools_async(Some(redacted.id.clone()), cx);
         }
 
         Ok(redacted)
@@ -1032,13 +1076,7 @@ impl RuntimeBridge {
         };
 
         if deleted {
-            let runtime = Arc::clone(&self.inner.runtime);
-            let target = provider_id.clone();
-
-            gpui_tokio::Tokio::spawn(cx, async move {
-                runtime.invalidate_provider_pools(Some(&target)).await;
-            })
-            .detach();
+            self.invalidate_provider_pools_async(Some(provider_id.clone()), cx);
         }
 
         Ok(deleted)
@@ -1072,14 +1110,7 @@ impl RuntimeBridge {
         }
 
         self.inner.runtime.sync_provider_mcp_auto_allow(&template);
-
-        let runtime = Arc::clone(&self.inner.runtime);
-        let target = provider_id.clone();
-
-        gpui_tokio::Tokio::spawn(cx, async move {
-            runtime.invalidate_provider_pools(Some(&target)).await;
-        })
-        .detach();
+        self.invalidate_provider_pools_async(Some(provider_id.clone()), cx);
 
         Ok(template)
     }
@@ -1108,12 +1139,7 @@ impl RuntimeBridge {
             redact_env_vars_for_client(&prepared.sanitized_env, &prepared.encrypted_secrets)
         };
 
-        let runtime = Arc::clone(&self.inner.runtime);
-
-        gpui_tokio::Tokio::spawn(cx, async move {
-            runtime.invalidate_provider_pools(None).await;
-        })
-        .detach();
+        self.invalidate_provider_pools_async(None, cx);
 
         Ok(redacted)
     }
@@ -1128,40 +1154,29 @@ impl RuntimeBridge {
         let runtime = Arc::clone(&self.inner.runtime);
         let fallback_id = draft.id.clone();
 
-        let tokio_task =
-            gpui_tokio::Tokio::spawn(
-                cx,
-                async move { runtime.verify_provider_draft(&draft).await },
-            );
-
-        cx.spawn(async move |cx| {
-            let snapshot = match tokio_task.await {
-                Ok(Ok(snap)) => snap,
-                Ok(Err(err)) => ProviderStatusSnapshot {
+        spawn_tokio_result(
+            cx,
+            "Verification failed",
+            async move {
+                runtime
+                    .verify_provider_draft(&draft)
+                    .await
+                    .map_err(|err| format!("Verification failed: {err}"))
+            },
+            move |outcome, cx| {
+                let snapshot = outcome.unwrap_or_else(|err| ProviderStatusSnapshot {
                     provider_id: fallback_id,
                     status: ProviderStatusState::Error,
                     installed: false,
                     resolved_path: None,
                     version: None,
                     checked_at_ms: now_ms(),
-                    error: Some(format!("Verification failed: {err}")),
+                    error: Some(err),
                     discovered_models: None,
-                },
-                Err(err) => ProviderStatusSnapshot {
-                    provider_id: fallback_id,
-                    status: ProviderStatusState::Error,
-                    installed: false,
-                    resolved_path: None,
-                    version: None,
-                    checked_at_ms: now_ms(),
-                    error: Some(format!("Verification failed: {err}")),
-                    discovered_models: None,
-                },
-            };
-
-            on_result(snapshot, cx);
-        })
-        .detach();
+                });
+                on_result(snapshot, cx);
+            },
+        );
     }
 
     #[cfg(test)]
@@ -1237,17 +1252,12 @@ impl RuntimeBridge {
         on_result: impl FnOnce(Vec<ProviderStatusSnapshot>, &mut AsyncApp) + 'static,
     ) {
         let runtime = Arc::clone(&self.inner.runtime);
-
-        let tokio_task = gpui_tokio::Tokio::spawn(cx, async move {
-            runtime.probe_all_providers().await.unwrap_or_default()
-        });
-
-        cx.spawn(async move |cx| {
-            let snapshots = tokio_task.await.unwrap_or_default();
-
-            on_result(snapshots, cx);
-        })
-        .detach();
+        spawn_tokio_or_else(
+            cx,
+            async move { runtime.probe_all_providers().await.unwrap_or_default() },
+            Vec::new,
+            on_result,
+        );
     }
 
     /// Probes one saved provider on Tokio for CLI availability and version.
@@ -1258,17 +1268,11 @@ impl RuntimeBridge {
         on_result: impl FnOnce(Option<ProviderStatusSnapshot>, &mut AsyncApp) + 'static,
     ) {
         let runtime = Arc::clone(&self.inner.runtime);
-
-        let tokio_task = gpui_tokio::Tokio::spawn(cx, async move {
-            runtime.probe_provider(&provider_id).await.ok()
-        });
-
-        cx.spawn(async move |cx| {
-            let snapshot = tokio_task.await.ok().flatten();
-
-            on_result(snapshot, cx);
-        })
-        .detach();
+        spawn_tokio_opt(
+            cx,
+            async move { runtime.probe_provider(&provider_id).await.ok() },
+            on_result,
+        );
     }
 
     /// Discovers live models for a provider via the Tokio runtime and caches them in SQLite.
@@ -1283,26 +1287,20 @@ impl RuntimeBridge {
                 on_result(Err("Runtime is still starting".to_string()), cx);
             })
             .detach();
-
             return;
         };
 
-        let tokio_task = gpui_tokio::Tokio::spawn(cx, async move {
-            runtime
-                .refresh_provider_models(&provider_id)
-                .await
-                .map_err(|err| err.to_string())
-        });
-
-        cx.spawn(async move |cx| {
-            let outcome = match tokio_task.await {
-                Ok(result) => result,
-                Err(err) => Err(format!("Model discovery failed: {err}")),
-            };
-
-            on_result(outcome, cx);
-        })
-        .detach();
+        spawn_tokio_result(
+            cx,
+            "Model discovery failed",
+            async move {
+                runtime
+                    .refresh_provider_models(&provider_id)
+                    .await
+                    .map_err(|err| err.to_string())
+            },
+            on_result,
+        );
     }
 
     pub fn upsert_workspace(&self, workspace: &WorkspaceConfig) -> Result<()> {
@@ -2221,27 +2219,20 @@ impl RuntimeBridge {
         on_result: impl FnOnce(Result<(), String>, &mut AsyncApp) + 'static,
     ) {
         let runtime = self.runtime();
-
-        let tokio_task = gpui_tokio::Tokio::spawn(cx, async move {
-            let Some(runtime) = runtime else {
-                return Ok(());
-            };
-
-            runtime
-                .cancel_turn(&chat_id)
-                .await
-                .map_err(|err| err.to_string())
-        });
-
-        cx.spawn(async move |cx| {
-            let outcome = match tokio_task.await {
-                Ok(result) => result,
-                Err(err) => Err(format!("Cancel task failed: {err}")),
-            };
-
-            on_result(outcome, cx);
-        })
-        .detach();
+        spawn_tokio_result(
+            cx,
+            "Cancel task failed",
+            async move {
+                let Some(runtime) = runtime else {
+                    return Ok(());
+                };
+                runtime
+                    .cancel_turn(&chat_id)
+                    .await
+                    .map_err(|err| err.to_string())
+            },
+            on_result,
+        );
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2256,38 +2247,30 @@ impl RuntimeBridge {
         on_result: impl FnOnce(Result<RewindRuntimeOutcome, String>, &mut AsyncApp) + 'static,
     ) {
         let runtime = self.runtime();
-
-        let tokio_task = gpui_tokio::Tokio::spawn(cx, async move {
-            let Some(runtime) = runtime else {
-                return Err("Runtime is still starting".to_string());
-            };
-
-            let mcp_servers = runtime
-                .effective_mcp_servers(&workspace_id)
-                .unwrap_or_default();
-
-            runtime
-                .rewind_chat(RewindRuntimeRequest {
-                    chat_id,
-                    provider,
-                    target_turn,
-                    scope,
-                    mcp_servers,
-                    allow_html_file_read: false,
-                })
-                .await
-                .map_err(|err| err.to_string())
-        });
-
-        cx.spawn(async move |cx| {
-            let outcome = match tokio_task.await {
-                Ok(result) => result,
-                Err(err) => Err(format!("Rewind task failed: {err}")),
-            };
-
-            on_result(outcome, cx);
-        })
-        .detach();
+        spawn_tokio_result(
+            cx,
+            "Rewind task failed",
+            async move {
+                let Some(runtime) = runtime else {
+                    return Err("Runtime is still starting".to_string());
+                };
+                let mcp_servers = runtime
+                    .effective_mcp_servers(&workspace_id)
+                    .unwrap_or_default();
+                runtime
+                    .rewind_chat(RewindRuntimeRequest {
+                        chat_id,
+                        provider,
+                        target_turn,
+                        scope,
+                        mcp_servers,
+                        allow_html_file_read: false,
+                    })
+                    .await
+                    .map_err(|err| err.to_string())
+            },
+            on_result,
+        );
     }
 
     pub fn set_mode(
@@ -2301,38 +2284,29 @@ impl RuntimeBridge {
         let start_lock = self.chat_start_lock(&chat_id);
         let pending_options_map = Arc::clone(&self.inner.pending_options);
 
-        let tokio_task = gpui_tokio::Tokio::spawn(cx, async move {
-            let Some(runtime) = runtime else {
-                return Err("Runtime is still starting".to_string());
-            };
-
-            let _start_guard = start_lock.lock().await;
-
-            if !runtime.is_chat_live(&chat_id) {
-                pending_options_map
-                    .lock()
-                    .entry(chat_id)
-                    .or_default()
-                    .set_mode(mode_id);
-
-                return Ok(());
-            }
-
-            runtime
-                .set_mode(&chat_id, mode_id)
-                .await
-                .map_err(|err| err.to_string())
-        });
-
-        cx.spawn(async move |cx| {
-            let outcome = match tokio_task.await {
-                Ok(result) => result,
-                Err(err) => Err(format!("Set mode task failed: {err}")),
-            };
-
-            on_result(outcome, cx);
-        })
-        .detach();
+        spawn_tokio_result(
+            cx,
+            "Set mode task failed",
+            async move {
+                let Some(runtime) = runtime else {
+                    return Err("Runtime is still starting".to_string());
+                };
+                let _start_guard = start_lock.lock().await;
+                if !runtime.is_chat_live(&chat_id) {
+                    pending_options_map
+                        .lock()
+                        .entry(chat_id)
+                        .or_default()
+                        .set_mode(mode_id);
+                    return Ok(());
+                }
+                runtime
+                    .set_mode(&chat_id, mode_id)
+                    .await
+                    .map_err(|err| err.to_string())
+            },
+            on_result,
+        );
     }
 
     pub fn set_config_option(
@@ -2347,65 +2321,50 @@ impl RuntimeBridge {
         let start_lock = self.chat_start_lock(&chat_id);
         let pending_options_map = Arc::clone(&self.inner.pending_options);
 
-        let tokio_task = gpui_tokio::Tokio::spawn(cx, async move {
-            let Some(runtime) = runtime else {
-                return Err("Runtime is still starting".to_string());
-            };
-
-            let _start_guard = start_lock.lock().await;
-
-            if !runtime.is_chat_live(&chat_id) {
+        spawn_tokio_result(
+            cx,
+            "Set config option task failed",
+            async move {
+                let Some(runtime) = runtime else {
+                    return Err("Runtime is still starting".to_string());
+                };
+                let _start_guard = start_lock.lock().await;
+                if !runtime.is_chat_live(&chat_id) {
+                    debug!(
+                        chat_id = chat_id.as_str(),
+                        config_id = config_id.as_str(),
+                        value = value.as_str(),
+                        "set_config_option deferred to pending_options (chat not live)"
+                    );
+                    pending_options_map
+                        .lock()
+                        .entry(chat_id)
+                        .or_default()
+                        .set_config_option(config_id, value);
+                    return Ok(());
+                }
                 debug!(
                     chat_id = chat_id.as_str(),
                     config_id = config_id.as_str(),
                     value = value.as_str(),
-                    "set_config_option deferred to pending_options (chat not live)"
+                    "dispatching live set_config_option"
                 );
-
-                pending_options_map
-                    .lock()
-                    .entry(chat_id)
-                    .or_default()
-                    .set_config_option(config_id, value);
-
-                return Ok(());
-            }
-
-            debug!(
-                chat_id = chat_id.as_str(),
-                config_id = config_id.as_str(),
-                value = value.as_str(),
-                "dispatching live set_config_option"
-            );
-
-            match runtime
-                .set_config_option(&chat_id, config_id.clone(), value.clone())
-                .await
-            {
-                Ok(()) => Ok(()),
-                Err(err) => {
-                    warn!(
-                        chat_id = chat_id.as_str(),
-                        config_id = config_id.as_str(),
-                        value = value.as_str(),
-                        error = %err,
-                        "live set_config_option failed"
-                    );
-
-                    Err(err.to_string())
-                }
-            }
-        });
-
-        cx.spawn(async move |cx| {
-            let outcome = match tokio_task.await {
-                Ok(result) => result,
-                Err(err) => Err(format!("Set config option task failed: {err}")),
-            };
-
-            on_result(outcome, cx);
-        })
-        .detach();
+                runtime
+                    .set_config_option(&chat_id, config_id.clone(), value.clone())
+                    .await
+                    .map_err(|err| {
+                        warn!(
+                            chat_id = chat_id.as_str(),
+                            config_id = config_id.as_str(),
+                            value = value.as_str(),
+                            error = %err,
+                            "live set_config_option failed"
+                        );
+                        err.to_string()
+                    })
+            },
+            on_result,
+        );
     }
 
     pub fn remove_queued_prompt(&self, chat_id: &ChatId, item_id: &str, cx: &App) -> bool {
@@ -2488,26 +2447,19 @@ impl RuntimeBridge {
         on_result: impl FnOnce(Result<(), String>, &mut AsyncApp) + 'static,
     ) {
         let runtime = self.runtime();
-
-        let tokio_task = Tokio::spawn(cx, async move {
-            let Some(rt) = runtime else {
-                return Err("Chat is not running".to_string());
-            };
-
-            rt.steer_queued_prompt(&chat_id, &item_id)
-                .await
-                .map_err(|err| err.to_string())
-        });
-
-        cx.spawn(async move |cx| {
-            let outcome = match tokio_task.await {
-                Ok(result) => result,
-                Err(err) => Err(format!("Steer queued prompt task failed: {err}")),
-            };
-
-            on_result(outcome, cx);
-        })
-        .detach();
+        spawn_tokio_result(
+            cx,
+            "Steer queued prompt task failed",
+            async move {
+                let Some(rt) = runtime else {
+                    return Err("Chat is not running".to_string());
+                };
+                rt.steer_queued_prompt(&chat_id, &item_id)
+                    .await
+                    .map_err(|err| err.to_string())
+            },
+            on_result,
+        );
     }
 
     pub fn resume_queue(&self, chat_id: &ChatId, cx: &App) -> Result<()> {
@@ -2561,19 +2513,15 @@ impl RuntimeBridge {
         on_result: impl FnOnce(Option<OpenedSubagent>, &mut AsyncApp) + 'static,
     ) {
         let runtime = Arc::clone(&self.inner.runtime);
-
-        let tokio_task = Tokio::spawn(cx, async move {
-            runtime
-                .open_subagent(&chat_id, subagent_id, page_size)
-                .map(|(snapshot, handle)| OpenedSubagent { snapshot, handle })
-        });
-
-        cx.spawn(async move |cx| {
-            let outcome = tokio_task.await.ok().flatten();
-
-            on_result(outcome, cx);
-        })
-        .detach();
+        spawn_tokio_opt(
+            cx,
+            async move {
+                runtime
+                    .open_subagent(&chat_id, subagent_id, page_size)
+                    .map(|(snapshot, handle)| OpenedSubagent { snapshot, handle })
+            },
+            on_result,
+        );
     }
 
     pub fn load_subagent_page(
@@ -2586,17 +2534,11 @@ impl RuntimeBridge {
         on_result: impl FnOnce(Option<ChatSnapshot>, &mut AsyncApp) + 'static,
     ) {
         let runtime = Arc::clone(&self.inner.runtime);
-
-        let tokio_task = Tokio::spawn(cx, async move {
-            runtime.load_subagent_page(&chat_id, &subagent_id, before_index, page_size)
-        });
-
-        cx.spawn(async move |cx| {
-            let outcome = tokio_task.await.ok().flatten();
-
-            on_result(outcome, cx);
-        })
-        .detach();
+        spawn_tokio_opt(
+            cx,
+            async move { runtime.load_subagent_page(&chat_id, &subagent_id, before_index, page_size) },
+            on_result,
+        );
     }
 
     pub fn stop_subagent(
@@ -2607,27 +2549,20 @@ impl RuntimeBridge {
         on_result: impl FnOnce(Result<SubagentStopOutcome, String>, &mut AsyncApp) + 'static,
     ) {
         let runtime = self.runtime();
-
-        let tokio_task = Tokio::spawn(cx, async move {
-            let Some(runtime) = runtime else {
-                return Ok(SubagentStopOutcome::NotRunning);
-            };
-
-            runtime
-                .stop_subagent(&chat_id, subagent_id)
-                .await
-                .map_err(|err| err.to_string())
-        });
-
-        cx.spawn(async move |cx| {
-            let outcome = match tokio_task.await {
-                Ok(result) => result,
-                Err(err) => Err(format!("Stop subagent task failed: {err}")),
-            };
-
-            on_result(outcome, cx);
-        })
-        .detach();
+        spawn_tokio_result(
+            cx,
+            "Stop subagent task failed",
+            async move {
+                let Some(runtime) = runtime else {
+                    return Ok(SubagentStopOutcome::NotRunning);
+                };
+                runtime
+                    .stop_subagent(&chat_id, subagent_id)
+                    .await
+                    .map_err(|err| err.to_string())
+            },
+            on_result,
+        );
     }
 
     pub fn stop_background_task(
@@ -2638,27 +2573,20 @@ impl RuntimeBridge {
         on_result: impl FnOnce(Result<SubagentStopOutcome, String>, &mut AsyncApp) + 'static,
     ) {
         let runtime = self.runtime();
-
-        let tokio_task = Tokio::spawn(cx, async move {
-            let Some(runtime) = runtime else {
-                return Ok(SubagentStopOutcome::NotRunning);
-            };
-
-            runtime
-                .stop_background_task(&chat_id, task_id)
-                .await
-                .map_err(|err| err.to_string())
-        });
-
-        cx.spawn(async move |cx| {
-            let outcome = match tokio_task.await {
-                Ok(result) => result,
-                Err(err) => Err(format!("Stop background task failed: {err}")),
-            };
-
-            on_result(outcome, cx);
-        })
-        .detach();
+        spawn_tokio_result(
+            cx,
+            "Stop background task failed",
+            async move {
+                let Some(runtime) = runtime else {
+                    return Ok(SubagentStopOutcome::NotRunning);
+                };
+                runtime
+                    .stop_background_task(&chat_id, task_id)
+                    .await
+                    .map_err(|err| err.to_string())
+            },
+            on_result,
+        );
     }
 
     /// Reads the tail of a background task's `output_file` (bounded to 256 KiB), resolving
@@ -2671,26 +2599,20 @@ impl RuntimeBridge {
         cx: &mut App,
         on_loaded: impl FnOnce(BackgroundTaskOutputSnapshot, &mut AsyncApp) + 'static,
     ) {
-        let bg = cx.background_executor().clone();
         let db = Arc::clone(&self.inner.db);
-
-        cx.spawn(async move |cx| {
-            let snapshot = bg
-                .spawn(async move {
-                    let external_chat_id = db
-                        .lock()
-                        .get_chat(&chat_id)
-                        .ok()
-                        .flatten()
-                        .map(|chat| chat.external_chat_id.as_str().to_string());
-
-                    load_background_task_output_blocking(chat_id, task, external_chat_id.as_deref())
-                })
-                .await;
-
-            on_loaded(snapshot, cx);
-        })
-        .detach();
+        spawn_bg(
+            cx,
+            move || {
+                let external_chat_id = db
+                    .lock()
+                    .get_chat(&chat_id)
+                    .ok()
+                    .flatten()
+                    .map(|chat| chat.external_chat_id.as_str().to_string());
+                load_background_task_output_blocking(chat_id, task, external_chat_id.as_deref())
+            },
+            on_loaded,
+        );
     }
 
     pub fn respond_question(
@@ -2853,47 +2775,34 @@ impl RuntimeBridge {
         let overrides = self.inner.external_scan_roots_override.lock().clone();
         let bridge = self.clone();
 
-        let bg_task = cx.background_executor().spawn(async move {
-            let scan_now = now_ms();
+        spawn_bg(
+            cx,
+            move || {
+                let scan_now = now_ms();
+                let snapshot = load_external_scan_db_snapshot(&db.lock());
 
-            let snapshot = {
-                let guard = db.lock();
+                let (mut candidates, cache_updates) = run_parallel_external_disk_scan(
+                    &snapshot,
+                    &workspace,
+                    &providers,
+                    overrides.as_ref(),
+                    DEFAULT_MAX_FILES_PER_SOURCE,
+                );
 
-                load_external_scan_db_snapshot(&guard)
-            };
-
-            let (mut candidates, cache_updates) = run_parallel_external_disk_scan(
-                &snapshot,
-                &workspace,
-                &providers,
-                overrides.as_ref(),
-                DEFAULT_MAX_FILES_PER_SOURCE,
-            );
-
-            for candidate in &mut candidates {
-                if candidate.has_external_update == Some(true)
-                    && let Some(existing_id) = candidate.existing_chat_id.as_ref()
-                    && bridge.is_chat_starting_or_locally_active(existing_id, scan_now)
-                {
-                    candidate.has_external_update = None;
+                for candidate in &mut candidates {
+                    if candidate.has_external_update == Some(true)
+                        && let Some(existing_id) = candidate.existing_chat_id.as_ref()
+                        && bridge.is_chat_starting_or_locally_active(existing_id, scan_now)
+                    {
+                        candidate.has_external_update = None;
+                    }
                 }
-            }
 
-            {
-                let guard = db.lock();
-
-                commit_external_scan_cache_updates(&guard, &cache_updates);
-            }
-
-            candidates
-        });
-
-        cx.spawn(async move |cx| {
-            let candidates = bg_task.await;
-
-            on_result(candidates, cx);
-        })
-        .detach();
+                commit_external_scan_cache_updates(&db.lock(), &cache_updates);
+                candidates
+            },
+            on_result,
+        );
     }
 
     /// Queries enabled ACP and DSH providers via `list_chats` and merges results with disk candidates.
@@ -2912,14 +2821,10 @@ impl RuntimeBridge {
             let Some(runtime) = runtime else {
                 return current_candidates;
             };
-
             let remote = runtime
                 .list_remote_external_chats(&providers, workspace.root_path.clone())
                 .await;
-
-            let guard = db.lock();
-
-            merge_remote_external_chats(current_candidates, remote, &guard, &workspace)
+            merge_remote_external_chats(current_candidates, remote, &db.lock(), &workspace)
         });
 
         cx.spawn(async move |cx| {
@@ -2940,21 +2845,18 @@ impl RuntimeBridge {
         cx: &mut App,
         on_result: impl FnOnce(Option<ExternalChatPreview>, &mut AsyncApp) + 'static,
     ) {
-        let bg_task = cx.background_executor().spawn(async move {
-            preview_external_chat_file(
-                source,
-                &external_chat_id,
-                Path::new(&file_path),
-                max_messages,
-            )
-        });
-
-        cx.spawn(async move |cx| {
-            let preview = bg_task.await;
-
-            on_result(preview, cx);
-        })
-        .detach();
+        spawn_bg(
+            cx,
+            move || {
+                preview_external_chat_file(
+                    source,
+                    &external_chat_id,
+                    Path::new(&file_path),
+                    max_messages,
+                )
+            },
+            on_result,
+        );
     }
 
     /// Lazily imports a single external session into SQLite without starting any harness subprocess.
@@ -2970,19 +2872,14 @@ impl RuntimeBridge {
         let db = Arc::clone(&self.inner.db);
         let blobs = Arc::clone(&self.inner.blobs);
 
-        let bg_task = cx.background_executor().spawn(async move {
-            let guard = db.lock();
-
-            import_external_chat_into_db(&guard, &blobs, &workspace, &provider, &candidate)
-                .map_err(|err| err.to_string())
-        });
-
-        cx.spawn(async move |cx| {
-            let outcome = bg_task.await;
-
-            on_result(outcome, cx);
-        })
-        .detach();
+        spawn_bg(
+            cx,
+            move || {
+                import_external_chat_into_db(&db.lock(), &blobs, &workspace, &provider, &candidate)
+                    .map_err(|err| err.to_string())
+            },
+            on_result,
+        );
     }
 
     /// Lazily imports a batch of external sessions into SQLite off the UI thread.
@@ -2996,48 +2893,46 @@ impl RuntimeBridge {
         let db = Arc::clone(&self.inner.db);
         let blobs = Arc::clone(&self.inner.blobs);
 
-        let bg_task = cx.background_executor().spawn(async move {
-            let mut records = Vec::new();
-            let mut batch = ExternalChatBatchImportOutcome::default();
+        spawn_bg(
+            cx,
+            move || {
+                let mut records = Vec::new();
+                let mut batch = ExternalChatBatchImportOutcome::default();
 
-            for (provider, candidate) in items {
-                let result = {
-                    let guard = db.lock();
+                for (provider, candidate) in items {
+                    let result = import_external_chat_into_db(
+                        &db.lock(),
+                        &blobs,
+                        &workspace,
+                        &provider,
+                        &candidate,
+                    );
 
-                    import_external_chat_into_db(&guard, &blobs, &workspace, &provider, &candidate)
-                };
-
-                match result {
-                    Ok((record, outcome)) => {
-                        if outcome.already_existed {
-                            if outcome.restored_from_lifecycle.is_some() {
-                                batch.reopened_chat_ids.push(outcome.chat_id);
+                    match result {
+                        Ok((record, outcome)) => {
+                            if outcome.already_existed {
+                                if outcome.restored_from_lifecycle.is_some() {
+                                    batch.reopened_chat_ids.push(outcome.chat_id);
+                                }
+                            } else {
+                                batch.imported_chat_ids.push(outcome.chat_id);
                             }
-                        } else {
-                            batch.imported_chat_ids.push(outcome.chat_id);
+                            records.push(record);
                         }
-
-                        records.push(record);
-                    }
-                    Err(err) => {
-                        batch.failed.push(ExternalChatBatchImportFailure {
-                            external_chat_id: candidate.external_chat_id,
-                            title: candidate.title,
-                            error: err.to_string(),
-                        });
+                        Err(err) => {
+                            batch.failed.push(ExternalChatBatchImportFailure {
+                                external_chat_id: candidate.external_chat_id,
+                                title: candidate.title,
+                                error: err.to_string(),
+                            });
+                        }
                     }
                 }
-            }
 
-            (records, batch)
-        });
-
-        cx.spawn(async move |cx| {
-            let (records, batch) = bg_task.await;
-
-            on_result(records, batch, cx);
-        })
-        .detach();
+                (records, batch)
+            },
+            move |(records, batch), cx| on_result(records, batch, cx),
+        );
     }
 
     /// Returns the number of deleted external session tombstones recorded in SQLite.
@@ -3071,41 +2966,32 @@ impl RuntimeBridge {
         let db = Arc::clone(&self.inner.db);
         let bridge = self.clone();
 
-        let bg_task = cx.background_executor().spawn(async move {
-            let check_now = now_ms();
+        spawn_bg(
+            cx,
+            move || {
+                let check_now = now_ms();
+                let records: Vec<ChatRecord> = {
+                    let guard = db.lock();
+                    chat_ids
+                        .into_iter()
+                        .filter_map(|chat_id| guard.get_chat(&chat_id).ok().flatten())
+                        .filter(|record| record.backend_meta.external_import.is_some())
+                        .collect()
+                };
 
-            let mut records = Vec::new();
-
-            {
-                let guard = db.lock();
-
-                for chat_id in chat_ids {
-                    if let Ok(Some(record)) = guard.get_chat(&chat_id)
-                        && record.backend_meta.external_import.is_some()
-                    {
-                        records.push(record);
-                    }
-                }
-            }
-
-            records
-                .iter()
-                .map(|record| {
-                    if bridge.is_chat_starting_or_locally_active(&record.chat_id, check_now) {
-                        build_local_activity_sync_status(record)
-                    } else {
-                        inspect_chat_external_sync(record, check_now)
-                    }
-                })
-                .collect()
-        });
-
-        cx.spawn(async move |cx| {
-            let statuses = bg_task.await;
-
-            on_result(statuses, cx);
-        })
-        .detach();
+                records
+                    .iter()
+                    .map(|record| {
+                        if bridge.is_chat_starting_or_locally_active(&record.chat_id, check_now) {
+                            build_local_activity_sync_status(record)
+                        } else {
+                            inspect_chat_external_sync(record, check_now)
+                        }
+                    })
+                    .collect()
+            },
+            on_result,
+        );
     }
 
     /// Reloads an imported chat from its external JSONL file and updates its sync watermark.
@@ -3118,31 +3004,24 @@ impl RuntimeBridge {
         + 'static,
     ) {
         let runtime = Arc::clone(&self.inner.runtime);
+        let mcp_servers = self
+            .inner
+            .db
+            .lock()
+            .list_mcp_servers(&self.inner.cipher)
+            .unwrap_or_default();
 
-        let mcp_servers = {
-            let guard = self.inner.db.lock();
-
-            guard
-                .list_mcp_servers(&self.inner.cipher)
-                .unwrap_or_default()
-        };
-
-        let tokio_task = Tokio::spawn(cx, async move {
-            runtime
-                .reload_external_chat(&chat_id, provider, mcp_servers)
-                .await
-                .map_err(|err| err.to_string())
-        });
-
-        cx.spawn(async move |cx| {
-            let outcome = match tokio_task.await {
-                Ok(res) => res,
-                Err(err) => Err(format!("Reload task failed: {err}")),
-            };
-
-            on_result(outcome, cx);
-        })
-        .detach();
+        spawn_tokio_result(
+            cx,
+            "Reload task failed",
+            async move {
+                runtime
+                    .reload_external_chat(&chat_id, provider, mcp_servers)
+                    .await
+                    .map_err(|err| err.to_string())
+            },
+            on_result,
+        );
     }
 
     /// Persists the current disk watermark as dismissed for `chat_id`.
@@ -3153,17 +3032,11 @@ impl RuntimeBridge {
         on_result: impl FnOnce(Result<Option<ExternalChatSyncStatus>, String>, &mut AsyncApp) + 'static,
     ) {
         let db = Arc::clone(&self.inner.db);
-
-        let bg_task = cx.background_executor().spawn(async move {
-            dismiss_chat_external_sync(&db.lock(), &chat_id).map_err(|err| err.to_string())
-        });
-
-        cx.spawn(async move |cx| {
-            let outcome = bg_task.await;
-
-            on_result(outcome, cx);
-        })
-        .detach();
+        spawn_bg(
+            cx,
+            move || dismiss_chat_external_sync(&db.lock(), &chat_id).map_err(|err| err.to_string()),
+            on_result,
+        );
     }
 
     /// Reads the Git branch for `cwd` once on GPUI's background executor without spawning a subprocess.
@@ -3173,16 +3046,7 @@ impl RuntimeBridge {
         cx: &mut App,
         on_result: impl FnOnce(WorkspaceGitBranch, &mut AsyncApp) + 'static,
     ) {
-        let bg_task = cx
-            .background_executor()
-            .spawn(async move { read_git_branch_for_dir(&cwd) });
-
-        cx.spawn(async move |cx| {
-            let branch = bg_task.await;
-
-            on_result(branch, cx);
-        })
-        .detach();
+        spawn_bg(cx, move || read_git_branch_for_dir(&cwd), on_result);
     }
 
     pub fn patch_app_state(
