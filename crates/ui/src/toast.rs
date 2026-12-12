@@ -10,6 +10,7 @@ use crate::assets::IconName;
 use crate::icon::Icon;
 use crate::overlay_host::OVERLAY_PRIORITY_TOAST;
 use crate::overlay_transition::{OverlayMotion, overlay_surface_transition};
+use crate::popover_menu::popover_surface_div;
 use crate::theme::ActiveTheme;
 
 pub const MAX_TOASTS: usize = 5;
@@ -182,21 +183,18 @@ impl RenderOnce for ToastViewport {
         let mut items: Vec<(ToastEntry, bool)> = {
             let queue = self.queue.read(cx);
 
-            let mut list: Vec<(ToastEntry, bool)> = queue
-                .entries
-                .iter()
-                .cloned()
-                .map(|entry| (entry, true))
-                .collect();
+            if !queue.has_visible_entries() {
+                return div().into_any_element();
+            }
 
+            let mut list: Vec<(ToastEntry, bool)> =
+                Vec::with_capacity(queue.entries.len() + queue.exiting.len());
+
+            list.extend(queue.entries.iter().cloned().map(|entry| (entry, true)));
             list.extend(queue.exiting.iter().cloned().map(|entry| (entry, false)));
 
             list
         };
-
-        if items.is_empty() {
-            return div().into_any_element();
-        }
 
         items.sort_by_key(|(entry, _)| entry.id);
 
@@ -248,7 +246,7 @@ impl RenderOnce for ToastViewport {
                 );
             }
 
-            let mut card = div()
+            let mut card = popover_surface_div(theme)
                 .flex()
                 .items_start()
                 .gap(px(10.0))
@@ -256,10 +254,6 @@ impl RenderOnce for ToastViewport {
                 .px(px(14.0))
                 .py(px(11.0))
                 .rounded(px(12.0))
-                .border_1()
-                .border_color(theme.border_strong)
-                .bg(theme.bg_popover)
-                .shadow(theme.shadow_popover.clone())
                 .child(
                     div()
                         .pt(px(1.0))

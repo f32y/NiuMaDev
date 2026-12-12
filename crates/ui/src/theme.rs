@@ -922,6 +922,15 @@ impl Theme {
     pub fn is_dark(&self) -> bool {
         self.appearance == ThemeMode::Dark
     }
+
+    /// Elevated card/sheet surface color (`bg_popover` in dark themes, `bg_panel` in light themes).
+    pub fn elevated_surface(&self) -> Hsla {
+        if self.is_dark() {
+            self.bg_popover
+        } else {
+            self.bg_panel
+        }
+    }
 }
 
 pub fn is_dark_window(appearance: WindowAppearance) -> bool {

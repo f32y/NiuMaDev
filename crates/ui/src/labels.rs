@@ -1,7 +1,11 @@
 //! Localized built-in labels injected into pure design-system controls (`TextInput`, `TextArea`,
 //! `FontSelect`). Defaults to English so `nmd_ui` has zero application i18n dependency.
 
+use std::sync::LazyLock;
+
 use gpui::{App, Global, SharedString};
+
+static DEFAULT_UI_LABELS: LazyLock<UiLabels> = LazyLock::new(UiLabels::default);
 
 /// GPUI global supplying user-facing strings for built-in design-system controls.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -64,11 +68,11 @@ impl UiLabels {
 }
 
 pub trait ActiveUiLabels {
-    fn ui_labels(&self) -> UiLabels;
+    fn ui_labels(&self) -> &UiLabels;
 }
 
 impl ActiveUiLabels for App {
-    fn ui_labels(&self) -> UiLabels {
-        self.try_global::<UiLabels>().cloned().unwrap_or_default()
+    fn ui_labels(&self) -> &UiLabels {
+        self.try_global::<UiLabels>().unwrap_or(&DEFAULT_UI_LABELS)
     }
 }

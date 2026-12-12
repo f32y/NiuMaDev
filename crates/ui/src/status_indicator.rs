@@ -177,37 +177,37 @@ fn render_dot_grid(
     color: Hsla,
     alphas: [f32; 4],
 ) -> impl IntoElement {
-    let dot = |alpha: f32| {
-        div()
-            .size(px(dot_px))
-            .rounded_full()
-            .bg(color.opacity(color.a * alpha))
-    };
+    gpui::canvas(
+        |_bounds, _window, _cx| {},
+        move |bounds, _, window, _cx| {
+            let grid_extent = dot_px * 2.0 + gap_px;
+            let origin_x =
+                f32::from(bounds.left()) + (f32::from(bounds.size.width) - grid_extent) * 0.5;
+            let origin_y =
+                f32::from(bounds.top()) + (f32::from(bounds.size.height) - grid_extent) * 0.5;
+            let step = dot_px + gap_px;
+            let radius = gpui::Corners::all(px(dot_px * 0.5));
+            let dot_size = gpui::size(px(dot_px), px(dot_px));
 
-    div()
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .size(px(size_px))
-        .gap(px(gap_px))
-        .flex_shrink_0()
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(gap_px))
-                .child(dot(alphas[0]))
-                .child(dot(alphas[1])),
-        )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(gap_px))
-                .child(dot(alphas[2]))
-                .child(dot(alphas[3])),
-        )
+            let offsets = [(0.0, 0.0), (step, 0.0), (0.0, step), (step, step)];
+
+            for ((dx, dy), alpha) in offsets.into_iter().zip(alphas) {
+                let dot_bounds =
+                    gpui::Bounds::new(gpui::point(px(origin_x + dx), px(origin_y + dy)), dot_size);
+
+                window.paint_quad(gpui::quad(
+                    dot_bounds,
+                    radius,
+                    color.opacity(color.a * alpha),
+                    gpui::Edges::default(),
+                    Hsla::transparent_black(),
+                    gpui::BorderStyle::default(),
+                ));
+            }
+        },
+    )
+    .size(px(size_px))
+    .flex_shrink_0()
 }
 
 /// Vector `>_` terminal indicator with a globally synchronized blinking underscore caret

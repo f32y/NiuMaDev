@@ -325,52 +325,19 @@ impl EdgeFadeMask {
 
 impl RenderOnce for EdgeFadeMask {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        let direction = self.direction;
-        let color = self.color;
+        let angle = match self.direction {
+            EdgeFadeDirection::Top => 180.0,
+            EdgeFadeDirection::Bottom => 0.0,
+            EdgeFadeDirection::Right => 270.0,
+        };
 
-        let el = canvas(
-            |_bounds, _window, _cx| {},
-            move |bounds, _state, window, _cx| {
-                const BANDS: usize = 12;
-
-                let width = f32::from(bounds.size.width);
-                let height = f32::from(bounds.size.height);
-
-                if width <= 0.5 || height <= 0.5 {
-                    return;
-                }
-
-                for i in 0..BANDS {
-                    let t0 = i as f32 / BANDS as f32;
-                    let t1 = (i + 1) as f32 / BANDS as f32;
-                    let mid = (t0 + t1) * 0.5;
-                    // Smooth quadratic ease-out so the fade dissolves imperceptibly.
-                    let inv = 1.0 - mid;
-                    let alpha = (inv * inv) * color.a;
-
-                    if alpha <= 0.002 {
-                        continue;
-                    }
-
-                    let band_bounds = match direction {
-                        EdgeFadeDirection::Top => Bounds::new(
-                            point(bounds.left(), bounds.top() + px(height * t0)),
-                            size(px(width), px(height * (t1 - t0) + 0.5)),
-                        ),
-                        EdgeFadeDirection::Bottom => Bounds::new(
-                            point(bounds.left(), bounds.bottom() - px(height * t1)),
-                            size(px(width), px(height * (t1 - t0) + 0.5)),
-                        ),
-                        EdgeFadeDirection::Right => Bounds::new(
-                            point(bounds.right() - px(width * t1), bounds.top()),
-                            size(px(width * (t1 - t0) + 0.5), px(height)),
-                        ),
-                    };
-
-                    window.paint_quad(fill(band_bounds, color.opacity(alpha)));
-                }
-            },
+        let gradient = gpui::linear_gradient(
+            angle,
+            gpui::linear_color_stop(self.color, 0.0),
+            gpui::linear_color_stop(self.color.opacity(0.0), 1.0),
         );
+
+        let el = div().bg(gradient);
 
         match self.direction {
             EdgeFadeDirection::Top => el.absolute().top_0().left_0().right_0().h(self.extent),

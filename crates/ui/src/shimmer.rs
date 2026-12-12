@@ -13,7 +13,7 @@ use crate::status_indicator::AnimationClock;
 use crate::theme::{ActiveTheme, blend_hsla};
 
 const SHIMMER_DURATION_MS: u64 = 1800;
-const SHIMMER_MAX_FPS: f32 = 30.0;
+const SHIMMER_MAX_FPS: f32 = 20.0;
 const SHIMMER_BAND_HALF_WIDTH: f32 = 0.24;
 const SHIMMER_QUANTIZE_LEVELS: f32 = 12.0;
 
@@ -128,6 +128,7 @@ impl RenderOnce for ShimmerText {
 
 struct ShimmerLineCache {
     text: SharedString,
+    char_count: usize,
     font_size: Pixels,
     rem_size: Pixels,
     font: Font,
@@ -146,7 +147,7 @@ struct ShimmerLineElement {
 }
 
 impl Element for ShimmerLineElement {
-    type RequestLayoutState = (Arc<LineLayout>, Pixels);
+    type RequestLayoutState = (Arc<LineLayout>, Pixels, usize);
 
     type PrepaintState = ();
 
@@ -203,7 +204,7 @@ impl Element for ShimmerLineElement {
             (layout, line_height)
         };
 
-        let (layout, line_height) = if let Some(global_id) = id {
+        let (layout, line_height, char_count) = if let Some(global_id) = id {
             window.with_element_state(global_id, |prev: Option<ShimmerLineCache>, window| {
                 if let Some(cache) = prev
                     && cache.text == text
@@ -211,13 +212,19 @@ impl Element for ShimmerLineElement {
                     && cache.rem_size == rem_size
                     && cache.font == font
                 {
-                    let res = (Arc::clone(&cache.layout), cache.line_height);
+                    let res = (
+                        Arc::clone(&cache.layout),
+                        cache.line_height,
+                        cache.char_count,
+                    );
                     return (res, cache);
                 }
 
                 let (layout, line_height) = shape_fresh(window);
+                let char_count = text.chars().count();
                 let cache = ShimmerLineCache {
                     text: text.clone(),
+                    char_count,
                     font_size,
                     rem_size,
                     font: font.clone(),
@@ -225,10 +232,11 @@ impl Element for ShimmerLineElement {
                     line_height,
                 };
 
-                ((layout, line_height), cache)
+                ((layout, line_height, char_count), cache)
             })
         } else {
-            shape_fresh(window)
+            let (layout, line_height) = shape_fresh(window);
+            (layout, line_height, text.chars().count())
         };
 
         let style = Style {
@@ -239,7 +247,7 @@ impl Element for ShimmerLineElement {
 
         let layout_id = window.request_layout(style, [], cx);
 
-        (layout_id, (layout, line_height))
+        (layout_id, (layout, line_height, char_count))
     }
 
     fn prepaint(
@@ -258,7 +266,7 @@ impl Element for ShimmerLineElement {
         _id: Option<&GlobalElementId>,
         _inspector_id: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
-        (layout, line_height): &mut Self::RequestLayoutState,
+        (layout, line_height, char_count): &mut Self::RequestLayoutState,
         _prepaint: &mut Self::PrepaintState,
         window: &mut Window,
         cx: &mut App,
@@ -267,39 +275,69 @@ impl Element for ShimmerLineElement {
             return;
         }
 
-        let decoration_runs = match self.phase {
-            Some(phase) => {
-                build_shimmer_decorations(&self.text, phase, self.base_color, self.highlight_color)
-            }
-            None => vec![DecorationRun {
+        if let Some(phase) = self.phase {
+            let decoration_runs = build_shimmer_decorations_with_count(
+                &self.text,
+                *char_count,
+                phase,
+                self.base_color,
+                self.highlight_color,
+            );
+
+            let _ = layout.paint(
+                bounds.origin,
+                *line_height,
+                TextAlign::Left,
+                Some(bounds.size.width),
+                &decoration_runs,
+                window,
+                cx,
+            );
+        } else {
+            let static_run = [DecorationRun {
                 len: self.text.len() as u32,
                 color: self.base_color,
                 background_color: None,
                 underline: None,
                 strikethrough: None,
-            }],
-        };
+            }];
 
-        let _ = layout.paint(
-            bounds.origin,
-            *line_height,
-            TextAlign::Left,
-            Some(bounds.size.width),
-            &decoration_runs,
-            window,
-            cx,
-        );
+            let _ = layout.paint(
+                bounds.origin,
+                *line_height,
+                TextAlign::Left,
+                Some(bounds.size.width),
+                &static_run,
+                window,
+                cx,
+            );
+        }
     }
 }
 
+#[cfg(test)]
 fn build_shimmer_decorations(
     text: &str,
     phase: f32,
     base_color: Hsla,
     highlight_color: Hsla,
 ) -> Vec<DecorationRun> {
-    let char_count = text.chars().count();
+    build_shimmer_decorations_with_count(
+        text,
+        text.chars().count(),
+        phase,
+        base_color,
+        highlight_color,
+    )
+}
 
+fn build_shimmer_decorations_with_count(
+    text: &str,
+    char_count: usize,
+    phase: f32,
+    base_color: Hsla,
+    highlight_color: Hsla,
+) -> Vec<DecorationRun> {
     if char_count == 0 {
         return Vec::new();
     }
@@ -307,7 +345,7 @@ fn build_shimmer_decorations(
     let center = -0.25 + phase * 1.5;
     let denom = (char_count.saturating_sub(1)).max(1) as f32;
 
-    let mut runs: Vec<DecorationRun> = Vec::new();
+    let mut runs: Vec<DecorationRun> = Vec::with_capacity(24);
     let mut active_len: u32 = 0;
     let mut active_level: Option<u8> = None;
 

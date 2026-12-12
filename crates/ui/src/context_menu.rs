@@ -60,26 +60,26 @@ pub(crate) fn build_text_edit_context_menu(
     let labels = cx.ui_labels();
 
     let items = vec![
-        ContextMenuItem::action(labels.menu_cut, move |window, cx| {
+        ContextMenuItem::action(labels.menu_cut.clone(), move |window, cx| {
             on_cut(window, cx);
         })
         .with_shortcut(primary_shortcut_label("X"))
         .with_debug_selector(format!("{prefix}-cut"))
         .disabled(!params.can_cut),
-        ContextMenuItem::action(labels.menu_copy, move |window, cx| {
+        ContextMenuItem::action(labels.menu_copy.clone(), move |window, cx| {
             on_copy(window, cx);
         })
         .with_shortcut(primary_shortcut_label("C"))
         .with_debug_selector(format!("{prefix}-copy"))
         .disabled(!params.can_copy),
-        ContextMenuItem::action(labels.menu_paste, move |window, cx| {
+        ContextMenuItem::action(labels.menu_paste.clone(), move |window, cx| {
             on_paste(window, cx);
         })
         .with_shortcut(primary_shortcut_label("V"))
         .with_debug_selector(format!("{prefix}-paste"))
         .disabled(!params.can_paste),
         ContextMenuItem::Separator,
-        ContextMenuItem::action(labels.menu_select_all, move |window, cx| {
+        ContextMenuItem::action(labels.menu_select_all.clone(), move |window, cx| {
             on_select_all(window, cx);
         })
         .with_shortcut(primary_shortcut_label("A"))
@@ -463,8 +463,8 @@ impl RenderOnce for ContextMenu {
 
         let animated_menu = overlay_surface_transition(
             (
-                SharedString::from(format!("{}-menu", self.id)),
-                self.transition_key as usize,
+                gpui::ElementId::from((self.id, self.transition_key as usize)),
+                "menu",
             ),
             self.open,
             OverlayMotion::popover(pivot, anim_offset_y),

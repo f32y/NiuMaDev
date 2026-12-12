@@ -367,10 +367,7 @@ impl RenderOnce for PopoverMenu {
                     let (pivot, anim_offset_y) = popover_motion_params(self.anchor);
 
                     let animated = overlay_surface_transition(
-                        (
-                            SharedString::from(format!("{}-sheet", self.id)),
-                            open_epoch as usize,
-                        ),
+                        (ElementId::from((self.id, open_epoch as usize)), "sheet"),
                         is_open,
                         OverlayMotion::popover(pivot, anim_offset_y),
                         sheet,

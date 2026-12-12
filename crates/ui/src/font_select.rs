@@ -367,7 +367,7 @@ impl FontSelect {
         let search_input = cx.new(|cx| {
             TextInputView::new(cx)
                 .search()
-                .placeholder(cx.ui_labels().font_search_placeholder)
+                .placeholder(cx.ui_labels().font_search_placeholder.clone())
         });
 
         let input_sub =
@@ -408,17 +408,19 @@ impl FontSelect {
             );
 
         let catalog_sub = cx.observe_global::<SystemFontCatalogStore>(|this, cx| {
-            if this.open_presence.is_mounted() {
-                this.rebuild_rows(cx);
+            if !this.open_presence.is_mounted() {
+                return;
+            }
 
-                if this
-                    .highlighted_row
-                    .is_none_or(|idx| !this.rows.get(idx).is_some_and(FontPickerRow::is_selectable))
-                {
-                    this.highlighted_row = this
-                        .selected_row_index()
-                        .or_else(|| this.first_selectable_row());
-                }
+            this.rebuild_rows(cx);
+
+            if this
+                .highlighted_row
+                .is_none_or(|idx| !this.rows.get(idx).is_some_and(FontPickerRow::is_selectable))
+            {
+                this.highlighted_row = this
+                    .selected_row_index()
+                    .or_else(|| this.first_selectable_row());
             }
 
             cx.notify();
@@ -429,7 +431,7 @@ impl FontSelect {
         let input_for_locale = search_input.clone();
 
         let locale_sub = cx.observe_global::<UiLabels>(move |this, cx| {
-            let placeholder = cx.ui_labels().font_search_placeholder;
+            let placeholder = cx.ui_labels().font_search_placeholder.clone();
 
             input_for_locale.update(cx, |input, cx| {
                 input.set_placeholder(placeholder, cx);
@@ -442,7 +444,7 @@ impl FontSelect {
             cx.notify();
         });
 
-        let mut picker = Self {
+        Self {
             id: id.into(),
             focus_handle: cx.focus_handle(),
             search_input,
@@ -463,11 +465,7 @@ impl FontSelect {
             menu_width: px(280.0),
             priority: OVERLAY_PRIORITY_SELECT,
             _subscriptions: vec![input_sub, catalog_sub, theme_sub, locale_sub],
-        };
-
-        picker.rebuild_rows(cx);
-
-        picker
+        }
     }
 
     pub fn align(mut self, align: SelectAlign) -> Self {
@@ -577,7 +575,6 @@ impl FontSelect {
         window.focus(&input_focus, cx);
 
         cx.emit(FontSelectEvent::OpenChanged(true));
-        cx.notify();
     }
 
     pub fn close(&mut self, cx: &mut Context<Self>) {
@@ -604,7 +601,6 @@ impl FontSelect {
         );
 
         cx.emit(FontSelectEvent::OpenChanged(false));
-        cx.notify();
     }
 
     pub fn close_immediately(&mut self, cx: &mut Context<Self>) {
@@ -614,6 +610,7 @@ impl FontSelect {
 
         self.set_preview(None, cx);
         self.query.clear();
+        self.rows.clear();
 
         self.search_input.update(cx, |input, cx| {
             input.set_value("", cx);
@@ -692,32 +689,51 @@ impl FontSelect {
     }
 
     fn move_highlight(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let selectable_indices: Vec<usize> = self
-            .rows
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, row)| row.is_selectable().then_some(idx))
-            .collect();
+        let len = self.rows.len();
 
-        if selectable_indices.is_empty() {
+        if len == 0 {
             self.highlighted_row = None;
 
             return;
         }
 
-        let current_pos = self
-            .highlighted_row
-            .and_then(|cur| selectable_indices.iter().position(|&idx| idx == cur));
+        let step: isize = if delta >= 0 { 1 } else { -1 };
+        let mut remaining = delta.unsigned_abs().max(1);
 
-        let next_pos = match current_pos {
-            Some(pos) => {
-                (pos as isize + delta).rem_euclid(selectable_indices.len() as isize) as usize
-            }
-            None if delta >= 0 => 0,
-            None => selectable_indices.len() - 1,
+        let mut cursor = match self.highlighted_row {
+            Some(cur) if cur < len => cur,
+            _ if step > 0 => len - 1,
+            _ => 0,
         };
 
-        let next_row = selectable_indices[next_pos];
+        let mut next_row = None;
+
+        while remaining > 0 {
+            let mut found = None;
+
+            for _ in 0..len {
+                cursor = (cursor as isize + step).rem_euclid(len as isize) as usize;
+
+                if self.rows[cursor].is_selectable() {
+                    found = Some(cursor);
+
+                    break;
+                }
+            }
+
+            let Some(hit) = found else {
+                self.highlighted_row = None;
+
+                return;
+            };
+
+            next_row = Some(hit);
+            remaining -= 1;
+        }
+
+        let Some(next_row) = next_row else {
+            return;
+        };
 
         self.highlighted_row = Some(next_row);
         self.hovered_row = None;
@@ -767,7 +783,7 @@ impl FontSelect {
 
         match &self.default_font_name {
             Some(name) => labels.format_font_default_with_name(name.as_ref()),
-            None => labels.font_system_default,
+            None => labels.font_system_default.clone(),
         }
     }
 }
@@ -782,6 +798,10 @@ impl Disableable for FontSelect {
 
 impl Render for FontSelect {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.open_presence.is_mounted() && !self.rows.is_empty() {
+            self.rows.clear();
+        }
+
         if self.pending_restore_focus {
             self.pending_restore_focus = false;
 
@@ -879,7 +899,7 @@ impl Render for FontSelect {
                     .child(Spinner::new().size(px(13.0)))
                     .into_any_element()
             } else {
-                let refresh_tooltip = cx.ui_labels().font_refresh;
+                let refresh_tooltip = cx.ui_labels().font_refresh.clone();
 
                 IconButton::new(
                     (ElementId::from(self.id.clone()), "refresh"),
@@ -912,7 +932,7 @@ impl Render for FontSelect {
                     .justify_center()
                     .text_size(px(12.0))
                     .text_color(theme.fg_muted)
-                    .child(cx.ui_labels().font_no_results)
+                    .child(cx.ui_labels().font_no_results.clone())
                     .into_any_element()
             } else {
                 let entity = cx.entity();
@@ -953,7 +973,7 @@ impl Render for FontSelect {
                                     .text_size(px(12.0))
                                     .text_color(theme.fg_muted)
                                     .child(Spinner::new().size(px(12.0)))
-                                    .child(cx.ui_labels().font_loading)
+                                    .child(cx.ui_labels().font_loading.clone())
                                     .into_any_element(),
                                 FontPickerRow::Option {
                                     family,
@@ -1033,6 +1053,12 @@ impl Render for FontSelect {
 
                                                 entity_hover.update(cx, |this, cx| {
                                                     if hovered {
+                                                        if this.hovered_row == Some(index)
+                                                            && this.highlighted_row == Some(index)
+                                                        {
+                                                            return;
+                                                        }
+
                                                         this.hovered_row = Some(index);
                                                         this.highlighted_row = Some(index);
 
@@ -1303,7 +1329,7 @@ fn build_font_picker_rows(
         rows.push(FontPickerRow::Option {
             family: Some(missing.clone()),
             label: missing.clone(),
-            badge: Some(labels.font_not_installed),
+            badge: Some(labels.font_not_installed.clone()),
         });
     }
 

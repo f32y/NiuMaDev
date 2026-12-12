@@ -142,35 +142,39 @@ impl Disableable for ValueStepper {
 impl RenderOnce for ValueStepper {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let reset_id = SharedString::from(format!("{}-reset", self.id));
-        let dec_id = SharedString::from(format!("{}-dec", self.id));
-        let inc_id = SharedString::from(format!("{}-inc", self.id));
+        let base_id = self.id;
 
         let mut row = div().flex().items_center().gap(px(6.0));
 
         if self.show_reset
             && let Some(on_reset) = self.on_reset
         {
-            let reset_selector = reset_id.clone();
+            let reset_selector = base_id.clone();
 
             row = row.child(
                 div()
                     .flex_shrink_0()
-                    .debug_selector(move || reset_selector.to_string())
+                    .debug_selector(move || format!("{reset_selector}-reset"))
                     .child(
-                        IconButton::new(reset_id, IconName::RotateCcw)
-                            .size(self.size)
-                            .ghost()
-                            .disabled(self.disabled)
-                            .on_click(move |event, window, cx| on_reset(event, window, cx)),
+                        IconButton::new(
+                            (gpui::ElementId::from(base_id.clone()), "reset"),
+                            IconName::RotateCcw,
+                        )
+                        .size(self.size)
+                        .ghost()
+                        .disabled(self.disabled)
+                        .on_click(move |event, window, cx| on_reset(event, window, cx)),
                     ),
             );
         }
 
-        let mut dec_btn = IconButton::new(dec_id.clone(), IconName::Minus)
-            .size(self.size)
-            .outline()
-            .disabled(self.disabled || self.decrement_disabled);
+        let mut dec_btn = IconButton::new(
+            (gpui::ElementId::from(base_id.clone()), "dec"),
+            IconName::Minus,
+        )
+        .size(self.size)
+        .outline()
+        .disabled(self.disabled || self.decrement_disabled);
 
         if let Some(on_decrement) = self.on_decrement {
             dec_btn = dec_btn.on_click(move |event, window, cx| on_decrement(event, window, cx));
@@ -188,26 +192,32 @@ impl RenderOnce for ValueStepper {
             StepperCenter::Custom(element) => element,
         };
 
-        let mut inc_btn = IconButton::new(inc_id.clone(), IconName::Plus)
-            .size(self.size)
-            .outline()
-            .disabled(self.disabled || self.increment_disabled);
+        let mut inc_btn = IconButton::new(
+            (gpui::ElementId::from(base_id.clone()), "inc"),
+            IconName::Plus,
+        )
+        .size(self.size)
+        .outline()
+        .disabled(self.disabled || self.increment_disabled);
 
         if let Some(on_increment) = self.on_increment {
             inc_btn = inc_btn.on_click(move |event, window, cx| on_increment(event, window, cx));
         }
 
+        let dec_selector = base_id.clone();
+        let inc_selector = base_id;
+
         row.child(
             div()
                 .flex_shrink_0()
-                .debug_selector(move || dec_id.to_string())
+                .debug_selector(move || format!("{dec_selector}-dec"))
                 .child(dec_btn),
         )
         .child(center)
         .child(
             div()
                 .flex_shrink_0()
-                .debug_selector(move || inc_id.to_string())
+                .debug_selector(move || format!("{inc_selector}-inc"))
                 .child(inc_btn),
         )
     }
