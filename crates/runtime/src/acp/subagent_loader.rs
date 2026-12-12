@@ -17,7 +17,7 @@ use crate::external_sessions::paths::{
     default_home_dir, extract_tool_input_text, extract_tool_locations, infer_tool_kind_and_title,
     parse_timestamp_ms,
 };
-use crate::normalize_common::truncate_chars;
+use crate::normalize_common::{extract_xml_tag, truncate_chars};
 use crate::time::now_ms;
 
 const MAX_DESCRIPTOR_BYTES: u64 = 256 * 1024;
@@ -522,7 +522,7 @@ pub fn load_antigravity_subagent_history(
     }
 
     let descriptor = find_antigravity_descriptor(roots, parent_session_id, sid);
-    let log_path = find_antigravity_subagent_log(roots, sid);
+    let log_path = find_antigravity_brain_log(roots, sid);
 
     let mut events = Vec::new();
     let mut pending_fifo_tools: VecDeque<(String, String)> = VecDeque::new();
@@ -748,24 +748,19 @@ pub fn load_antigravity_subagent_history(
     })
 }
 
-fn find_antigravity_subagent_log(roots: &[PathBuf], subagent_id: &str) -> Option<PathBuf> {
+pub(crate) fn find_antigravity_brain_log(roots: &[PathBuf], id: &str) -> Option<PathBuf> {
     for root in roots {
         let logs_dir = root
             .join("brain")
-            .join(subagent_id)
+            .join(id)
             .join(".system_generated")
             .join("logs");
 
-        let compact = logs_dir.join("transcript.jsonl");
-
-        if compact.is_file() {
-            return Some(compact);
-        }
-
-        let full = logs_dir.join("transcript_full.jsonl");
-
-        if full.is_file() {
-            return Some(full);
+        for filename in ["transcript.jsonl", "transcript_full.jsonl"] {
+            let candidate = logs_dir.join(filename);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
         }
     }
 
@@ -896,7 +891,7 @@ fn parse_antigravity_descriptor(
 }
 
 fn enrich_delta_from_subagent_log(roots: &[PathBuf], subagent_id: &str, delta: &mut SubagentDelta) {
-    let Some(log_path) = find_antigravity_subagent_log(roots, subagent_id) else {
+    let Some(log_path) = find_antigravity_brain_log(roots, subagent_id) else {
         return;
     };
 
@@ -1293,15 +1288,6 @@ fn extract_ag_tokens(record: &Value) -> Option<u64> {
         .or_else(|| record.get("tokenCount"))
         .and_then(Value::as_u64)
         .filter(|&val| val > 0)
-}
-
-fn extract_xml_tag<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
-    let open = format!("<{tag}>");
-    let close = format!("</{tag}>");
-    let start = text.find(&open)? + open.len();
-    let end = text[start..].find(&close)?;
-
-    Some(&text[start..start + end])
 }
 
 fn extract_str_any(obj: &Map<String, Value>, keys: &[&str]) -> Option<String> {

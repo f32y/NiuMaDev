@@ -28,6 +28,7 @@ use super::paths::{
     infer_tool_kind_and_title, normalize_path_for_compare, parse_rfc3339_ms, parse_timestamp_ms,
     single_line_truncate, truncate_chars,
 };
+use crate::normalize_common::extract_xml_tag;
 
 const MAX_HISTORY_INDEX_LINES: usize = 5_000;
 const HISTORY_MATCH_WINDOW_MS: u64 = 2_000;
@@ -1088,7 +1089,7 @@ fn extract_ag_user_request(record: &Value) -> Option<String> {
         return None;
     }
 
-    if let Some(extracted) = extract_xml_tag_inner(&raw_text, "USER_REQUEST") {
+    if let Some(extracted) = extract_xml_tag(&raw_text, "USER_REQUEST") {
         let trimmed = extracted.trim();
 
         return (!trimmed.is_empty()).then(|| trimmed.to_string());
@@ -1360,15 +1361,6 @@ fn import_ag_media_images(
     }
 
     blobs
-}
-
-fn extract_xml_tag_inner<'a>(input: &'a str, tag: &str) -> Option<&'a str> {
-    let open = format!("<{tag}>");
-    let close = format!("</{tag}>");
-    let start = input.find(&open)? + open.len();
-    let end = input[start..].find(&close)? + start;
-
-    Some(&input[start..end])
 }
 
 fn normalize_prompt_key(raw: &str) -> String {

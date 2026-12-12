@@ -21,13 +21,47 @@ use crate::mcp_approvals::{
     extract_mcp_target_from_tool_and_input, extract_shell_command_input, format_mcp_tool_display,
 };
 use crate::normalize_common::{
-    parse_json_schema_form_fields, truncate_chars, validate_http_url_host,
+    ParsedMcpElicitation, build_effort_config_option, json_u64, options_from_presets,
+    parse_mcp_elicitation_request, truncate_chars,
 };
 use crate::provider_ops::{apply_env_overrides_and_unsets, set_env_key};
 
 pub const CLAUDE_FULL_ACCESS_UI_MODE: &str = "full-access";
 pub const CLAUDE_DEFAULT_PERMISSION_MODE: &str = "auto";
 pub const DEFAULT_CLAUDE_CONTEXT_WINDOW_TOKENS: u64 = 200_000;
+
+pub(crate) const CLAUDE_MODE_PRESETS: &[(&str, &str, &str)] = &[
+    (
+        "auto",
+        "Auto",
+        "Classifier approves safe actions and prompts when uncertain.",
+    ),
+    (
+        "default",
+        "Ask",
+        "Prompt for confirmation before sensitive tool actions.",
+    ),
+    (
+        "acceptEdits",
+        "Accept edits",
+        "Auto-approve file edits and prompt for other actions.",
+    ),
+    (
+        "plan",
+        "Plan",
+        "Read-only planning mode without editing files or running shell commands.",
+    ),
+    (
+        "dontAsk",
+        "Don't ask",
+        "Only execute pre-approved tools and deny everything else.",
+    ),
+    (
+        CLAUDE_FULL_ACCESS_UI_MODE,
+        "Full access",
+        "Bypass all permission checks.",
+    ),
+];
 
 const MAX_TOOL_OUTPUT_CHARS: usize = 128_000;
 const MAX_RAW_INPUT_PREVIEW_CHARS: usize = 4_000;
@@ -185,70 +219,17 @@ pub fn parse_discovered_models(raw: Option<&Value>) -> Vec<ClaudeModelDescriptor
 }
 
 pub fn build_claude_config_options(snapshot: &ClaudeConfigSnapshot) -> Vec<ChatConfigOption> {
-    let mut mode_choices = vec![
-        ConfigSelectOption {
-            value: "auto".to_string(),
-            name: "Auto".to_string(),
-            description: Some(
-                "Classifier approves safe actions and prompts when uncertain.".to_string(),
-            ),
-            is_custom: None,
-            is_favorite: None,
-        },
-        ConfigSelectOption {
-            value: "default".to_string(),
-            name: "Ask".to_string(),
-            description: Some("Prompt for confirmation before sensitive tool actions.".to_string()),
-            is_custom: None,
-            is_favorite: None,
-        },
-        ConfigSelectOption {
-            value: "acceptEdits".to_string(),
-            name: "Accept edits".to_string(),
-            description: Some("Auto-approve file edits and prompt for other actions.".to_string()),
-            is_custom: None,
-            is_favorite: None,
-        },
-        ConfigSelectOption {
-            value: "plan".to_string(),
-            name: "Plan".to_string(),
-            description: Some(
-                "Read-only planning mode without editing files or running shell commands."
-                    .to_string(),
-            ),
-            is_custom: None,
-            is_favorite: None,
-        },
-        ConfigSelectOption {
-            value: "dontAsk".to_string(),
-            name: "Don't ask".to_string(),
-            description: Some(
-                "Only execute pre-approved tools and deny everything else.".to_string(),
-            ),
-            is_custom: None,
-            is_favorite: None,
-        },
-    ];
+    let mode_choices: Vec<ConfigSelectOption> = options_from_presets(CLAUDE_MODE_PRESETS)
+        .into_iter()
+        .filter(|opt| snapshot.allow_bypass_permissions || opt.value != CLAUDE_FULL_ACCESS_UI_MODE)
+        .collect();
 
-    if snapshot.allow_bypass_permissions {
-        mode_choices.push(ConfigSelectOption {
-            value: CLAUDE_FULL_ACCESS_UI_MODE.to_string(),
-            name: "Full access".to_string(),
-            description: Some("Bypass all permission checks.".to_string()),
-            is_custom: None,
-            is_favorite: None,
-        });
-    }
-
-    let mut options = vec![ChatConfigOption {
-        id: "mode".to_string(),
-        name: "Mode".to_string(),
-        category: Some("mode".to_string()),
-        description: None,
-        option_type: ChatConfigOptionType::Select,
-        current_value: map_claude_mode_to_ui(&snapshot.permission_mode),
-        options: mode_choices,
-    }];
+    let mut options = vec![ChatConfigOption::select(
+        "mode",
+        "Mode",
+        map_claude_mode_to_ui(&snapshot.permission_mode),
+        mode_choices,
+    )];
 
     let trimmed_current_model = snapshot
         .current_model
@@ -268,89 +249,51 @@ pub fn build_claude_config_options(snapshot: &ClaudeConfigSnapshot) -> Vec<ChatC
         let mut model_choices: Vec<ConfigSelectOption> = snapshot
             .models
             .iter()
-            .map(|model| ConfigSelectOption {
-                value: model.value.clone(),
-                name: model.display_name.clone(),
-                description: model.description.clone(),
-                is_custom: None,
-                is_favorite: None,
+            .map(|model| {
+                ConfigSelectOption::new(model.value.clone(), model.display_name.clone())
+                    .with_optional_description(model.description.clone())
             })
             .collect();
 
         if matched_model.is_none() && !current_model_slug.is_empty() {
             model_choices.push(ConfigSelectOption {
-                value: current_model_slug.clone(),
-                name: current_model_slug.clone(),
-                description: None,
                 is_custom: Some(true),
-                is_favorite: None,
+                ..ConfigSelectOption::new(current_model_slug.clone(), current_model_slug.clone())
             });
         }
 
-        options.push(ChatConfigOption {
-            id: "model".to_string(),
-            name: "Model".to_string(),
-            category: Some("model".to_string()),
-            description: None,
-            option_type: ChatConfigOptionType::Select,
-            current_value: current_model_slug,
-            options: model_choices,
-        });
+        options.push(ChatConfigOption::select(
+            "model",
+            "Model",
+            current_model_slug,
+            model_choices,
+        ));
 
-        let active_efforts: Vec<String> = matched_model
-            .map(|model| model.supported_efforts.clone())
-            .unwrap_or_default();
+        let active_efforts: &[String] = matched_model
+            .map(|model| model.supported_efforts.as_slice())
+            .unwrap_or(&[]);
 
-        let custom_current_effort = snapshot
-            .current_effort
-            .as_deref()
-            .map(str::trim)
-            .filter(|val| !val.is_empty())
-            .map(str::to_string);
+        let effort_choices: Vec<ConfigSelectOption> = active_efforts
+            .iter()
+            .map(|lvl| {
+                ConfigSelectOption::new(lvl.clone(), format_thought_level_label(lvl))
+                    .with_optional_description(thought_level_description(lvl).map(str::to_string))
+            })
+            .collect();
 
-        if !active_efforts.is_empty() || custom_current_effort.is_some() {
-            let mut effort_choices: Vec<ConfigSelectOption> = active_efforts
-                .iter()
-                .map(|lvl| ConfigSelectOption {
-                    value: lvl.clone(),
-                    name: format_thought_level_label(lvl),
-                    description: thought_level_description(lvl).map(str::to_string),
-                    is_custom: None,
-                    is_favorite: None,
-                })
-                .collect();
+        let fallback_effort = active_efforts
+            .iter()
+            .find(|lvl| lvl.as_str() == "high")
+            .or_else(|| active_efforts.first())
+            .cloned();
 
-            if let Some(ref current) = custom_current_effort
-                && !effort_choices.iter().any(|choice| choice.value == *current)
-            {
-                effort_choices.push(ConfigSelectOption {
-                    value: current.clone(),
-                    name: format_thought_level_label(current),
-                    description: thought_level_description(current).map(str::to_string),
-                    is_custom: None,
-                    is_favorite: None,
-                });
-            }
-
-            let current_effort = custom_current_effort
-                .or_else(|| {
-                    if active_efforts.iter().any(|lvl| lvl == "high") {
-                        Some("high".to_string())
-                    } else {
-                        active_efforts.first().cloned()
-                    }
-                })
-                .unwrap_or_default();
-
-            options.push(ChatConfigOption {
-                id: "thought_level".to_string(),
-                name: "Effort".to_string(),
-                category: Some("thought_level".to_string()),
-                description: None,
-                option_type: ChatConfigOptionType::Select,
-                current_value: current_effort,
-                options: effort_choices,
-            });
+        if let Some(effort_opt) = build_effort_config_option(
+            "Effort",
+            effort_choices,
+            snapshot.current_effort.as_deref(),
+            fallback_effort,
+        ) {
+            options.push(effort_opt);
         }
 
         options.push(ChatConfigOption {
@@ -819,15 +762,10 @@ pub fn extract_claude_turn_usage_metrics(
     api_ttft_ms: Option<u64>,
 ) -> Option<TurnUsageMetricsSample> {
     let usage_obj = usage.and_then(Value::as_object);
-    let raw_input = usage_obj.and_then(|obj| json_non_negative_u64(obj.get("input_tokens")));
-
-    let cache_write =
-        usage_obj.and_then(|obj| json_non_negative_u64(obj.get("cache_creation_input_tokens")));
-
-    let cache_read =
-        usage_obj.and_then(|obj| json_non_negative_u64(obj.get("cache_read_input_tokens")));
-
-    let output_tokens = usage_obj.and_then(|obj| json_non_negative_u64(obj.get("output_tokens")));
+    let raw_input = usage_obj.and_then(|obj| json_u64(obj.get("input_tokens")));
+    let cache_write = usage_obj.and_then(|obj| json_u64(obj.get("cache_creation_input_tokens")));
+    let cache_read = usage_obj.and_then(|obj| json_u64(obj.get("cache_read_input_tokens")));
+    let output_tokens = usage_obj.and_then(|obj| json_u64(obj.get("output_tokens")));
 
     let has_input_breakdown = raw_input.is_some() || cache_write.is_some() || cache_read.is_some();
 
@@ -853,18 +791,6 @@ pub fn extract_claude_turn_usage_metrics(
         thought_tokens: None,
         api_ttft_ms,
     })
-}
-
-fn json_non_negative_u64(value: Option<&Value>) -> Option<u64> {
-    let raw = value?;
-
-    if let Some(int) = raw.as_u64() {
-        return Some(int);
-    }
-
-    raw.as_f64()
-        .filter(|val| val.is_finite() && *val >= 0.0)
-        .map(|val| val.round() as u64)
 }
 
 pub fn build_claude_permission_prompt(
@@ -1157,73 +1083,11 @@ pub fn build_ask_user_question_response_payload(
 }
 
 pub fn parse_claude_elicitation_request(request_obj: &Map<String, Value>) -> ClaudeElicitation {
-    let mode = request_obj
-        .get("mode")
-        .and_then(Value::as_str)
-        .unwrap_or("form");
-
-    let message = request_obj
-        .get("message")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-
-    if mode == "url" {
-        let Some(url) = request_obj
-            .get("url")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|val| !val.is_empty())
-        else {
-            return ClaudeElicitation::Unsupported;
-        };
-
-        let Some(display_host) = validate_http_url_host(url) else {
-            return ClaudeElicitation::Unsupported;
-        };
-
-        let elicitation_id = request_obj
-            .get("elicitationId")
-            .or_else(|| request_obj.get("elicitation_id"))
-            .and_then(Value::as_str)
-            .filter(|val| !val.is_empty())
-            .map(str::to_string)
-            .unwrap_or_else(|| Uuid::new_v4().to_string());
-
-        return ClaudeElicitation::Url(UrlPrompt {
-            elicitation_request_id: Uuid::new_v4().to_string(),
-            elicitation_id,
-            tool_call_id: None,
-            message,
-            url: url.to_string(),
-            display_host,
-            subagent_id: None,
-            subagent_label: None,
-        });
+    match parse_mcp_elicitation_request(request_obj) {
+        ParsedMcpElicitation::Form(prompt) => ClaudeElicitation::Form(prompt),
+        ParsedMcpElicitation::Url(prompt) => ClaudeElicitation::Url(prompt),
+        ParsedMcpElicitation::Unsupported => ClaudeElicitation::Unsupported,
     }
-
-    let Some(schema) = request_obj
-        .get("requestedSchema")
-        .or_else(|| request_obj.get("requested_schema"))
-    else {
-        return ClaudeElicitation::Unsupported;
-    };
-
-    let fields = parse_json_schema_form_fields(schema);
-
-    if fields.is_empty() {
-        return ClaudeElicitation::Unsupported;
-    }
-
-    ClaudeElicitation::Form(QuestionPrompt {
-        question_request_id: Uuid::new_v4().to_string(),
-        source: QuestionPromptSource::ElicitationForm,
-        tool_call_id: None,
-        message: (!message.trim().is_empty()).then_some(message),
-        questions: fields,
-        subagent_id: None,
-        subagent_label: None,
-    })
 }
 
 pub fn build_claude_question_elicitation_response(decision: QuestionDecision) -> Value {

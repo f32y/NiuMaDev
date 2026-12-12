@@ -1,11 +1,10 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use nmd_protocol::chat::{
-    ChatConfigOption, ChatConfigOptionType, ConfigSelectOption, ContextUsage, PermissionOption,
-    PermissionOptionKind, PermissionPrompt, PlanStep, PlanStepStatus, QuestionField,
-    QuestionFieldKind, QuestionOption, QuestionPrompt, QuestionPromptSource, SlashCommand,
-    SubagentStatus, ToolCallKind, ToolCallStatus, ToolDiff, ToolDiffChangeKind, ToolLocation,
-    UrlPrompt,
+    ChatConfigOption, ConfigSelectOption, ContextUsage, PermissionOption, PermissionOptionKind,
+    PermissionPrompt, PlanStep, PlanStepStatus, QuestionField, QuestionFieldKind, QuestionOption,
+    QuestionPrompt, QuestionPromptSource, SlashCommand, SubagentStatus, ToolCallKind,
+    ToolCallStatus, ToolDiff, ToolDiffChangeKind, ToolLocation, UrlPrompt,
 };
 use nmd_protocol::id::{SubagentId, ToolCallId};
 use nmd_protocol::mcp::{McpServerConfig, McpTransportConfig};
@@ -21,7 +20,8 @@ use crate::agent_client::{
 use crate::diff_builder::build_precomputed_unified_diff;
 use crate::mcp_approvals::format_mcp_tool_display;
 use crate::normalize_common::{
-    parse_json_schema_form_fields, truncate_chars, validate_http_url_host,
+    ParsedMcpElicitation, build_effort_config_option, json_u64, parse_mcp_elicitation_request,
+    truncate_chars,
 };
 use crate::time::now_ms;
 
@@ -266,24 +266,17 @@ pub fn build_codex_config_options(snapshot: &CodexConfigSnapshot) -> Vec<ChatCon
         .filter(|preset| {
             snapshot.allow_bypass_permissions || preset.id != CODEX_FULL_ACCESS_UI_MODE
         })
-        .map(|preset| ConfigSelectOption {
-            value: preset.id.to_string(),
-            name: preset.name.to_string(),
-            description: Some(preset.description.to_string()),
-            is_custom: None,
-            is_favorite: None,
+        .map(|preset| {
+            ConfigSelectOption::new(preset.id, preset.name).with_description(preset.description)
         })
         .collect();
 
-    let mut options = vec![ChatConfigOption {
-        id: "mode".to_string(),
-        name: "Mode".to_string(),
-        category: Some("mode".to_string()),
-        description: None,
-        option_type: ChatConfigOptionType::Select,
-        current_value: snapshot.mode_id.clone(),
-        options: mode_choices,
-    }];
+    let mut options = vec![ChatConfigOption::select(
+        "mode",
+        "Mode",
+        snapshot.mode_id.clone(),
+        mode_choices,
+    )];
 
     let trimmed_current_model = snapshot
         .current_model
@@ -309,86 +302,48 @@ pub fn build_codex_config_options(snapshot: &CodexConfigSnapshot) -> Vec<ChatCon
         let mut model_choices: Vec<ConfigSelectOption> = snapshot
             .models
             .iter()
-            .map(|m| ConfigSelectOption {
-                value: m.slug.clone(),
-                name: m.display_name.clone(),
-                description: m.description.clone(),
-                is_custom: None,
-                is_favorite: None,
+            .map(|m| {
+                ConfigSelectOption::new(m.slug.clone(), m.display_name.clone())
+                    .with_optional_description(m.description.clone())
             })
             .collect();
 
         if matched_model.is_none() && !current_model_slug.is_empty() {
             model_choices.push(ConfigSelectOption {
-                value: current_model_slug.clone(),
-                name: current_model_slug.clone(),
-                description: None,
                 is_custom: Some(true),
-                is_favorite: None,
+                ..ConfigSelectOption::new(current_model_slug.clone(), current_model_slug.clone())
             });
         }
 
-        options.push(ChatConfigOption {
-            id: "model".to_string(),
-            name: "Model".to_string(),
-            category: Some("model".to_string()),
-            description: None,
-            option_type: ChatConfigOptionType::Select,
-            current_value: current_model_slug,
-            options: model_choices,
-        });
+        options.push(ChatConfigOption::select(
+            "model",
+            "Model",
+            current_model_slug,
+            model_choices,
+        ));
 
         let active_model = matched_model.or(fallback_model);
-
-        let custom_current_effort = snapshot
-            .current_effort
-            .as_deref()
-            .map(str::trim)
-            .filter(|val| !val.is_empty())
-            .map(str::to_string);
-
         let supported_efforts: &[String] = active_model
             .map(|m| m.supported_efforts.as_slice())
             .unwrap_or(&[]);
 
-        if !supported_efforts.is_empty() || custom_current_effort.is_some() {
-            let mut effort_choices: Vec<ConfigSelectOption> = supported_efforts
-                .iter()
-                .map(|effort| ConfigSelectOption {
-                    value: effort.clone(),
-                    name: format_thought_level_label(effort),
-                    description: thought_level_description(effort).map(str::to_string),
-                    is_custom: None,
-                    is_favorite: None,
-                })
-                .collect();
+        let effort_choices: Vec<ConfigSelectOption> = supported_efforts
+            .iter()
+            .map(|effort| {
+                ConfigSelectOption::new(effort.clone(), format_thought_level_label(effort))
+                    .with_optional_description(
+                        thought_level_description(effort).map(str::to_string),
+                    )
+            })
+            .collect();
 
-            if let Some(ref current) = custom_current_effort
-                && !effort_choices.iter().any(|choice| choice.value == *current)
-            {
-                effort_choices.push(ConfigSelectOption {
-                    value: current.clone(),
-                    name: format_thought_level_label(current),
-                    description: thought_level_description(current).map(str::to_string),
-                    is_custom: None,
-                    is_favorite: None,
-                });
-            }
-
-            let current_effort = custom_current_effort
-                .or_else(|| active_model.and_then(|m| m.default_effort.clone()))
-                .or_else(|| supported_efforts.first().cloned())
-                .unwrap_or_default();
-
-            options.push(ChatConfigOption {
-                id: "thought_level".to_string(),
-                name: "Reasoning".to_string(),
-                category: Some("thought_level".to_string()),
-                description: None,
-                option_type: ChatConfigOptionType::Select,
-                current_value: current_effort,
-                options: effort_choices,
-            });
+        if let Some(effort_opt) = build_effort_config_option(
+            "Reasoning",
+            effort_choices,
+            snapshot.current_effort.as_deref(),
+            active_model.and_then(|m| m.default_effort.clone()),
+        ) {
+            options.push(effort_opt);
         }
     }
 
@@ -915,13 +870,12 @@ pub fn extract_codex_turn_usage_metrics(token_usage: &Value) -> Option<TurnUsage
     let last = obj.get("last").and_then(Value::as_object);
     let total = obj.get("total").and_then(Value::as_object);
 
-    let last_input = last.and_then(|entry| codex_u64(entry.get("inputTokens")));
-    let last_cached_read = last.and_then(|entry| codex_u64(entry.get("cachedInputTokens")));
-    let last_cache_write = last.and_then(|entry| codex_u64(entry.get("cacheWriteInputTokens")));
-    let raw_last_output = last.and_then(|entry| codex_u64(entry.get("outputTokens")));
+    let last_input = last.and_then(|entry| json_u64(entry.get("inputTokens")));
+    let last_cached_read = last.and_then(|entry| json_u64(entry.get("cachedInputTokens")));
+    let last_cache_write = last.and_then(|entry| json_u64(entry.get("cacheWriteInputTokens")));
+    let raw_last_output = last.and_then(|entry| json_u64(entry.get("outputTokens")));
 
-    let last_reasoning_output =
-        last.and_then(|entry| codex_u64(entry.get("reasoningOutputTokens")));
+    let last_reasoning_output = last.and_then(|entry| json_u64(entry.get("reasoningOutputTokens")));
 
     let last_output = match (raw_last_output, last_reasoning_output) {
         (Some(val), _) if val > 0 => Some(val),
@@ -929,10 +883,10 @@ pub fn extract_codex_turn_usage_metrics(token_usage: &Value) -> Option<TurnUsage
         (raw, _) => raw,
     };
 
-    let total_output = total.and_then(|entry| codex_u64(entry.get("outputTokens")));
+    let total_output = total.and_then(|entry| json_u64(entry.get("outputTokens")));
 
     let total_reasoning_output =
-        total.and_then(|entry| codex_u64(entry.get("reasoningOutputTokens")));
+        total.and_then(|entry| json_u64(entry.get("reasoningOutputTokens")));
 
     let cumulative_output_tokens = match (total_output, total_reasoning_output) {
         (Some(val), _) if val > 0 => Some(val),
@@ -970,18 +924,6 @@ pub fn extract_codex_turn_usage_metrics(token_usage: &Value) -> Option<TurnUsage
         thought_tokens: last_reasoning_output,
         api_ttft_ms: None,
     })
-}
-
-fn codex_u64(value: Option<&Value>) -> Option<u64> {
-    let raw = value?;
-
-    if let Some(int) = raw.as_u64() {
-        return Some(int);
-    }
-
-    raw.as_f64()
-        .filter(|val| val.is_finite() && *val >= 0.0)
-        .map(|val| val.trunc() as u64)
 }
 
 pub fn normalize_codex_item_started_event(item: &Map<String, Value>) -> Option<TranscriptEvent> {
@@ -2052,66 +1994,15 @@ fn parse_codex_user_input_request(obj: &Map<String, Value>) -> CodexNormalizedSe
 }
 
 fn parse_codex_mcp_elicitation(obj: &Map<String, Value>) -> CodexNormalizedServerRequest {
-    let mode = obj.get("mode").and_then(Value::as_str).unwrap_or("form");
-
-    let message = obj
-        .get("message")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-
-    if mode == "url" {
-        let Some(url) = obj
-            .get("url")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|val| !val.is_empty())
-        else {
-            return CodexNormalizedServerRequest::Unsupported;
-        };
-
-        let Some(display_host) = validate_http_url_host(url) else {
-            return CodexNormalizedServerRequest::Unsupported;
-        };
-
-        let elicitation_id = obj
-            .get("elicitationId")
-            .and_then(Value::as_str)
-            .filter(|val| !val.is_empty())
-            .map(str::to_string)
-            .unwrap_or_else(|| Uuid::new_v4().to_string());
-
-        return CodexNormalizedServerRequest::McpElicitationUrl(UrlPrompt {
-            elicitation_request_id: Uuid::new_v4().to_string(),
-            elicitation_id,
-            tool_call_id: None,
-            message,
-            url: url.to_string(),
-            display_host,
-            subagent_id: None,
-            subagent_label: None,
-        });
+    match parse_mcp_elicitation_request(obj) {
+        ParsedMcpElicitation::Form(prompt) => {
+            CodexNormalizedServerRequest::McpElicitationForm(prompt)
+        }
+        ParsedMcpElicitation::Url(prompt) => {
+            CodexNormalizedServerRequest::McpElicitationUrl(prompt)
+        }
+        ParsedMcpElicitation::Unsupported => CodexNormalizedServerRequest::Unsupported,
     }
-
-    let Some(schema) = obj.get("requestedSchema") else {
-        return CodexNormalizedServerRequest::Unsupported;
-    };
-
-    let fields = parse_json_schema_form_fields(schema);
-
-    if fields.is_empty() {
-        return CodexNormalizedServerRequest::Unsupported;
-    }
-
-    CodexNormalizedServerRequest::McpElicitationForm(QuestionPrompt {
-        question_request_id: Uuid::new_v4().to_string(),
-        source: QuestionPromptSource::ElicitationForm,
-        tool_call_id: None,
-        message: (!message.trim().is_empty()).then_some(message),
-        questions: fields,
-        subagent_id: None,
-        subagent_label: None,
-    })
 }
 
 fn map_codex_item_status(raw: Option<&str>) -> ToolCallStatus {

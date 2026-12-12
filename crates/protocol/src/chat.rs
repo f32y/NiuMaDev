@@ -532,7 +532,7 @@ pub struct BackgroundTaskResourceLink {
     pub description: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BackgroundTask {
     pub task_id: BackgroundTaskId,
@@ -1063,7 +1063,7 @@ impl StoredComposerDraft {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConfigSelectOption {
     pub value: String,
@@ -1074,6 +1074,26 @@ pub struct ConfigSelectOption {
     pub is_custom: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub is_favorite: Option<bool>,
+}
+
+impl ConfigSelectOption {
+    pub fn new(value: impl Into<String>, name: impl Into<String>) -> Self {
+        Self {
+            value: value.into(),
+            name: name.into(),
+            ..Self::default()
+        }
+    }
+
+    pub fn with_description(mut self, description: impl Into<String>) -> Self {
+        self.description = Some(description.into());
+        self
+    }
+
+    pub fn with_optional_description(mut self, description: Option<String>) -> Self {
+        self.description = description;
+        self
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1100,6 +1120,25 @@ pub struct ChatConfigOption {
 }
 
 impl ChatConfigOption {
+    /// Builds a select-type `ChatConfigOption` with category defaulting to `id`.
+    pub fn select(
+        id: impl Into<String>,
+        name: impl Into<String>,
+        current_value: impl Into<String>,
+        options: Vec<ConfigSelectOption>,
+    ) -> Self {
+        let id = id.into();
+        Self {
+            category: Some(id.clone()),
+            id,
+            name: name.into(),
+            description: None,
+            option_type: ChatConfigOptionType::Select,
+            current_value: current_value.into(),
+            options,
+        }
+    }
+
     /// Returns whether this config option represents the reasoning / thinking effort selector.
     pub fn is_thought_level(&self) -> bool {
         is_thought_level_option_id(&self.id)

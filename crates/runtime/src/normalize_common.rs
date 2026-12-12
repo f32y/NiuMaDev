@@ -1,7 +1,154 @@
 use nmd_protocol::chat::{
-    QuestionField, QuestionFieldKind, QuestionOption, fold_optional_freeform_fields,
+    ChatConfigOption, ConfigSelectOption, QuestionField, QuestionFieldKind, QuestionOption,
+    QuestionPrompt, QuestionPromptSource, UrlPrompt, fold_optional_freeform_fields,
 };
+use nmd_protocol::provider::{format_thought_level_label, thought_level_description};
 use serde_json::{Map, Value};
+use uuid::Uuid;
+
+/// Parses a non-negative JSON integer or finite non-negative float (rounded) into `u64`.
+pub(crate) fn json_u64(value: Option<&Value>) -> Option<u64> {
+    let raw = value?;
+
+    if let Some(int) = raw.as_u64() {
+        return Some(int);
+    }
+
+    raw.as_f64()
+        .filter(|val| val.is_finite() && *val >= 0.0)
+        .map(|val| val.round() as u64)
+}
+
+/// Extracts the substring inside `<tag>...</tag>`, if present.
+pub(crate) fn extract_xml_tag<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let start = text.find(&open)? + open.len();
+    let end = text[start..].find(&close)?;
+
+    Some(&text[start..start + end])
+}
+
+/// Converts a static `(value, name, description)` preset slice into `ConfigSelectOption`s.
+pub(crate) fn options_from_presets(presets: &[(&str, &str, &str)]) -> Vec<ConfigSelectOption> {
+    presets
+        .iter()
+        .map(|(value, name, desc)| ConfigSelectOption::new(*value, *name).with_description(*desc))
+        .collect()
+}
+
+/// Builds a `thought_level` select `ChatConfigOption` from provider-supplied choices, ensuring
+/// any custom `current_effort` is represented in the list.
+pub(crate) fn build_effort_config_option(
+    display_name: &str,
+    mut choices: Vec<ConfigSelectOption>,
+    current_effort: Option<&str>,
+    fallback_effort: Option<String>,
+) -> Option<ChatConfigOption> {
+    let custom_current = current_effort
+        .map(str::trim)
+        .filter(|val| !val.is_empty())
+        .map(str::to_string);
+
+    if choices.is_empty() && custom_current.is_none() {
+        return None;
+    }
+
+    if let Some(ref current) = custom_current
+        && !choices.iter().any(|choice| choice.value == *current)
+    {
+        choices.push(
+            ConfigSelectOption::new(current.clone(), format_thought_level_label(current))
+                .with_optional_description(thought_level_description(current).map(str::to_string)),
+        );
+    }
+
+    let resolved_current = custom_current
+        .or(fallback_effort)
+        .or_else(|| choices.first().map(|c| c.value.clone()))
+        .unwrap_or_default();
+
+    Some(ChatConfigOption::select(
+        "thought_level",
+        display_name,
+        resolved_current,
+        choices,
+    ))
+}
+
+/// Normalized MCP elicitation request parsed from Claude or Codex payloads.
+pub(crate) enum ParsedMcpElicitation {
+    Form(QuestionPrompt),
+    Url(UrlPrompt),
+    Unsupported,
+}
+
+/// Parses an MCP elicitation request object (`mode = "url" | "form"`) shared across Claude and
+/// Codex protocol adapters.
+pub(crate) fn parse_mcp_elicitation_request(obj: &Map<String, Value>) -> ParsedMcpElicitation {
+    let mode = obj.get("mode").and_then(Value::as_str).unwrap_or("form");
+    let message = obj
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+
+    if mode == "url" {
+        let Some(url) = obj
+            .get("url")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|val| !val.is_empty())
+        else {
+            return ParsedMcpElicitation::Unsupported;
+        };
+
+        let Some(display_host) = validate_http_url_host(url) else {
+            return ParsedMcpElicitation::Unsupported;
+        };
+
+        let elicitation_id = obj
+            .get("elicitationId")
+            .or_else(|| obj.get("elicitation_id"))
+            .and_then(Value::as_str)
+            .filter(|val| !val.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| Uuid::new_v4().to_string());
+
+        return ParsedMcpElicitation::Url(UrlPrompt {
+            elicitation_request_id: Uuid::new_v4().to_string(),
+            elicitation_id,
+            tool_call_id: None,
+            message,
+            url: url.to_string(),
+            display_host,
+            subagent_id: None,
+            subagent_label: None,
+        });
+    }
+
+    let Some(schema) = obj
+        .get("requestedSchema")
+        .or_else(|| obj.get("requested_schema"))
+    else {
+        return ParsedMcpElicitation::Unsupported;
+    };
+
+    let fields = parse_json_schema_form_fields(schema);
+    if fields.is_empty() {
+        return ParsedMcpElicitation::Unsupported;
+    }
+
+    ParsedMcpElicitation::Form(QuestionPrompt {
+        question_request_id: Uuid::new_v4().to_string(),
+        source: QuestionPromptSource::ElicitationForm,
+        tool_call_id: None,
+        message: (!message.trim().is_empty()).then_some(message),
+        questions: fields,
+        subagent_id: None,
+        subagent_label: None,
+    })
+}
 
 /// Truncates `text` to at most `max_chars` Unicode scalar values without splitting UTF-8 code points.
 pub(crate) fn truncate_chars(text: &str, max_chars: usize) -> String {

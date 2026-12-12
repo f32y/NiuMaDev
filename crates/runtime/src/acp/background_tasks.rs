@@ -9,7 +9,7 @@ use nmd_protocol::chat::{
 use nmd_protocol::id::{BackgroundTaskId, SubagentId, ToolCallId};
 use serde_json::{Map, Value};
 
-use crate::acp::subagent_loader::is_valid_antigravity_id;
+use crate::acp::subagent_loader::{find_antigravity_brain_log, is_valid_antigravity_id};
 use crate::agent_client::ClientEvent;
 use crate::external_sessions::jsonl::parse_jsonl_bytes;
 use crate::mcp_approvals::{extract_mcp_target_from_acp_fields, parse_mcp_tool_name};
@@ -1646,7 +1646,7 @@ pub fn read_antigravity_session_notification_texts(
         return Vec::new();
     }
 
-    let Some(log_path) = find_antigravity_session_log(roots, sid) else {
+    let Some(log_path) = find_antigravity_brain_log(roots, sid) else {
         return Vec::new();
     };
 
@@ -1729,30 +1729,6 @@ pub fn read_antigravity_session_notification_texts(
     }
 
     notifications
-}
-
-fn find_antigravity_session_log(roots: &[PathBuf], session_id: &str) -> Option<PathBuf> {
-    for root in roots {
-        let logs_dir = root
-            .join("brain")
-            .join(session_id)
-            .join(".system_generated")
-            .join("logs");
-
-        let compact = logs_dir.join("transcript.jsonl");
-
-        if compact.is_file() {
-            return Some(compact);
-        }
-
-        let full = logs_dir.join("transcript_full.jsonl");
-
-        if full.is_file() {
-            return Some(full);
-        }
-    }
-
-    None
 }
 
 #[cfg(test)]

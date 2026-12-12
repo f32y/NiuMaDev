@@ -31,7 +31,7 @@ use crate::mcp_approvals::{
     extract_shell_command_input, format_mcp_tool_display,
 };
 use crate::normalize_common::{
-    parse_json_schema_form_fields, truncate_chars, validate_http_url_host,
+    json_u64, parse_json_schema_form_fields, truncate_chars, validate_http_url_host,
 };
 
 const MAX_TOOL_OUTPUT_CHARS: usize = 128_000;
@@ -1457,25 +1457,25 @@ fn collect_select_options(entry: &Value, out: &mut Vec<ConfigSelectOption>) {
 pub fn extract_acp_prompt_usage_metrics(usage: &Value) -> Option<TurnUsageMetricsSample> {
     let obj = usage.as_object()?;
 
-    let raw_input = acp_u64(obj.get("inputTokens").or_else(|| obj.get("input_tokens")));
-    let raw_output = acp_u64(obj.get("outputTokens").or_else(|| obj.get("output_tokens")));
+    let raw_input = json_u64(obj.get("inputTokens").or_else(|| obj.get("input_tokens")));
+    let raw_output = json_u64(obj.get("outputTokens").or_else(|| obj.get("output_tokens")));
 
-    let thought_tokens = acp_u64(
+    let thought_tokens = json_u64(
         obj.get("thoughtTokens")
             .or_else(|| obj.get("thought_tokens")),
     );
 
-    let cached_read = acp_u64(
+    let cached_read = json_u64(
         obj.get("cachedReadTokens")
             .or_else(|| obj.get("cached_read_tokens")),
     );
 
-    let cached_write = acp_u64(
+    let cached_write = json_u64(
         obj.get("cachedWriteTokens")
             .or_else(|| obj.get("cached_write_tokens")),
     );
 
-    let total_tokens = acp_u64(obj.get("totalTokens").or_else(|| obj.get("total_tokens")));
+    let total_tokens = json_u64(obj.get("totalTokens").or_else(|| obj.get("total_tokens")));
 
     let mut output_tokens = raw_output.or_else(|| thought_tokens.filter(|&val| val > 0));
 
@@ -1533,18 +1533,6 @@ pub fn extract_acp_prompt_usage_metrics(usage: &Value) -> Option<TurnUsageMetric
         thought_tokens,
         api_ttft_ms: None,
     })
-}
-
-fn acp_u64(value: Option<&Value>) -> Option<u64> {
-    let raw = value?;
-
-    if let Some(int) = raw.as_u64() {
-        return Some(int);
-    }
-
-    raw.as_f64()
-        .filter(|val| val.is_finite() && *val >= 0.0)
-        .map(|val| val.round() as u64)
 }
 
 fn normalize_usage_update(update: &Map<String, Value>) -> Option<ContextUsage> {

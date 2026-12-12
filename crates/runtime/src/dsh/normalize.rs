@@ -5,15 +5,14 @@ use std::path::{Path, PathBuf};
 use std::{env, fs, io, process};
 
 use nmd_protocol::chat::{
-    BackgroundTask, BackgroundTaskKind, BackgroundTaskStatus, ChatConfigOption,
-    ChatConfigOptionType, ConfigSelectOption, ContextUsage, PermissionOption, PermissionOptionKind,
-    PermissionPrompt, PlanStep, PlanStepStatus, QuestionField, QuestionFieldKind, QuestionOption,
-    QuestionPrompt, QuestionPromptSource, SlashCommand, SlashCommandKind, ToolCallKind,
-    ToolCallStatus, ToolDiff, ToolLocation,
+    BackgroundTask, BackgroundTaskKind, BackgroundTaskStatus, ChatConfigOption, ConfigSelectOption,
+    ContextUsage, PermissionOption, PermissionOptionKind, PermissionPrompt, PlanStep,
+    PlanStepStatus, QuestionField, QuestionFieldKind, QuestionOption, QuestionPrompt,
+    QuestionPromptSource, SlashCommand, SlashCommandKind, ToolCallKind, ToolCallStatus, ToolDiff,
+    ToolLocation,
 };
 use nmd_protocol::id::{BackgroundTaskId, ToolCallId};
 use nmd_protocol::mcp::{McpServerConfig, McpTransportConfig};
-use nmd_protocol::provider::{format_thought_level_label, thought_level_description};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -26,7 +25,7 @@ use crate::diff_builder::build_precomputed_tool_diff;
 use crate::mcp_approvals::{
     extract_mcp_target_from_tool_and_input, extract_shell_command_input, format_mcp_tool_display,
 };
-use crate::normalize_common::truncate_chars;
+use crate::normalize_common::{build_effort_config_option, json_u64, truncate_chars};
 use crate::provider_ops::parse_shell_args;
 
 pub const DSH_PLAN_MODE_ID: &str = "plan";
@@ -1009,24 +1008,16 @@ pub fn build_dsh_config_options(snapshot: &DshConfigSnapshot) -> Vec<ChatConfigO
             continue;
         }
 
-        mode_choices.push(ConfigSelectOption {
-            value: preset.value.clone(),
-            name: preset.name.clone(),
-            description: preset.description.clone(),
-            is_custom: None,
-            is_favorite: None,
-        });
+        mode_choices.push(
+            ConfigSelectOption::new(preset.value.clone(), preset.name.clone())
+                .with_optional_description(preset.description.clone()),
+        );
     }
 
-    mode_choices.push(ConfigSelectOption {
-        value: DSH_PLAN_MODE_ID.to_string(),
-        name: "Plan".to_string(),
-        description: Some(
-            "Research and draft an implementation plan before making changes.".to_string(),
-        ),
-        is_custom: None,
-        is_favorite: None,
-    });
+    mode_choices.push(
+        ConfigSelectOption::new(DSH_PLAN_MODE_ID, "Plan")
+            .with_description("Research and draft an implementation plan before making changes."),
+    );
 
     let current_mode = resolve_effective_dsh_mode_id(snapshot);
 
@@ -1034,31 +1025,20 @@ pub fn build_dsh_config_options(snapshot: &DshConfigSnapshot) -> Vec<ChatConfigO
         .iter()
         .any(|choice| choice.value == current_mode)
     {
-        mode_choices.insert(
-            0,
-            ConfigSelectOption {
-                value: current_mode.clone(),
-                name: if current_mode == DSH_CUSTOM_MODE_ID {
-                    "Custom".to_string()
-                } else {
-                    current_mode.clone()
-                },
-                description: None,
-                is_custom: None,
-                is_favorite: None,
-            },
-        );
+        let label = if current_mode == DSH_CUSTOM_MODE_ID {
+            "Custom".to_string()
+        } else {
+            current_mode.clone()
+        };
+        mode_choices.insert(0, ConfigSelectOption::new(current_mode.clone(), label));
     }
 
-    let mut options = vec![ChatConfigOption {
-        id: "mode".to_string(),
-        name: "Mode".to_string(),
-        category: Some("mode".to_string()),
-        description: None,
-        option_type: ChatConfigOptionType::Select,
-        current_value: current_mode,
-        options: mode_choices,
-    }];
+    let mut options = vec![ChatConfigOption::select(
+        "mode",
+        "Mode",
+        current_mode,
+        mode_choices,
+    )];
 
     if let Some(ref catalog) = snapshot.catalog {
         let multi_group = catalog.groups.len() > 1;
@@ -1087,13 +1067,10 @@ pub fn build_dsh_config_options(snapshot: &DshConfigSnapshot) -> Vec<ChatConfigO
                     matched_entry = Some(model);
                 }
 
-                model_choices.push(ConfigSelectOption {
-                    value: slug,
-                    name: display_name,
-                    description: model.description.clone(),
-                    is_custom: None,
-                    is_favorite: None,
-                });
+                model_choices.push(
+                    ConfigSelectOption::new(slug, display_name)
+                        .with_optional_description(model.description.clone()),
+                );
             }
         }
 
@@ -1107,64 +1084,31 @@ pub fn build_dsh_config_options(snapshot: &DshConfigSnapshot) -> Vec<ChatConfigO
                 model_choices[0].value.clone()
             };
 
-            options.push(ChatConfigOption {
-                id: "model".to_string(),
-                name: "Model".to_string(),
-                category: Some("model".to_string()),
-                description: None,
-                option_type: ChatConfigOptionType::Select,
-                current_value: current_model,
-                options: model_choices,
-            });
+            options.push(ChatConfigOption::select(
+                "model",
+                "Model",
+                current_model,
+                model_choices,
+            ));
 
-            let custom_current_effort = snapshot
-                .current_effort
-                .as_deref()
-                .map(str::trim)
-                .filter(|val| !val.is_empty())
-                .map(str::to_string);
-
-            if let Some(model) = matched_entry
-                && (!model.efforts.is_empty() || custom_current_effort.is_some())
-            {
-                let mut effort_choices: Vec<ConfigSelectOption> = model
+            if let Some(model) = matched_entry {
+                let effort_choices: Vec<ConfigSelectOption> = model
                     .efforts
                     .iter()
-                    .map(|effort| ConfigSelectOption {
-                        value: effort.id.clone(),
-                        name: effort.name.clone(),
-                        description: effort.description.clone(),
-                        is_custom: None,
-                        is_favorite: None,
+                    .map(|effort| {
+                        ConfigSelectOption::new(effort.id.clone(), effort.name.clone())
+                            .with_optional_description(effort.description.clone())
                     })
                     .collect();
 
-                if let Some(ref current) = custom_current_effort
-                    && !effort_choices.iter().any(|choice| choice.value == *current)
-                {
-                    effort_choices.push(ConfigSelectOption {
-                        value: current.clone(),
-                        name: format_thought_level_label(current),
-                        description: thought_level_description(current).map(str::to_string),
-                        is_custom: None,
-                        is_favorite: None,
-                    });
+                if let Some(effort_opt) = build_effort_config_option(
+                    "Reasoning",
+                    effort_choices,
+                    snapshot.current_effort.as_deref(),
+                    model.default_effort.clone(),
+                ) {
+                    options.push(effort_opt);
                 }
-
-                let current_effort = custom_current_effort
-                    .or_else(|| model.default_effort.clone())
-                    .or_else(|| model.efforts.first().map(|e| e.id.clone()))
-                    .unwrap_or_default();
-
-                options.push(ChatConfigOption {
-                    id: "thought_level".to_string(),
-                    name: "Reasoning".to_string(),
-                    category: Some("thought_level".to_string()),
-                    description: None,
-                    option_type: ChatConfigOptionType::Select,
-                    current_value: current_effort,
-                    options: effort_choices,
-                });
             }
         }
     }
@@ -1504,10 +1448,10 @@ pub fn extract_dsh_assistant_usage_metrics(data: &Value) -> Option<TurnUsageMetr
 
 fn parse_dsh_token_usage_sample(raw: &Value) -> Option<TurnUsageMetricsSample> {
     let obj = raw.as_object()?;
-    let input_tokens = dsh_u64(obj.get("inputTokens"))?;
-    let output_tokens = dsh_u64(obj.get("outputTokens"))?;
-    let cached_read_tokens = dsh_u64(obj.get("cacheReadTokens"));
-    let cache_write_tokens = dsh_u64(obj.get("cacheWriteTokens"));
+    let input_tokens = json_u64(obj.get("inputTokens"))?;
+    let output_tokens = json_u64(obj.get("outputTokens"))?;
+    let cached_read_tokens = json_u64(obj.get("cacheReadTokens"));
+    let cache_write_tokens = json_u64(obj.get("cacheWriteTokens"));
 
     let total_input_tokens = input_tokens
         .saturating_add(cached_read_tokens.unwrap_or(0))
@@ -1524,18 +1468,6 @@ fn parse_dsh_token_usage_sample(raw: &Value) -> Option<TurnUsageMetricsSample> {
         thought_tokens: None,
         api_ttft_ms: None,
     })
-}
-
-fn dsh_u64(value: Option<&Value>) -> Option<u64> {
-    let raw = value?;
-
-    if let Some(int) = raw.as_u64() {
-        return Some(int);
-    }
-
-    raw.as_f64()
-        .filter(|val| val.is_finite() && *val >= 0.0)
-        .map(|val| val.round() as u64)
 }
 
 pub fn normalize_dsh_context_pressure(raw: &Value) -> Option<ContextUsage> {

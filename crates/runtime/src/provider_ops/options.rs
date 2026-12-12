@@ -6,13 +6,14 @@ use nmd_protocol::provider::{
     ProviderConfig, ProviderKind, ProviderModelSettings, format_thought_level_label,
 };
 
-use crate::claude::normalize::CLAUDE_FULL_ACCESS_UI_MODE;
+use crate::claude::normalize::{CLAUDE_FULL_ACCESS_UI_MODE, CLAUDE_MODE_PRESETS};
 use crate::codex::normalize::{
     CODEX_FULL_ACCESS_UI_MODE, CODEX_MODE_PRESETS, CodexModelDescriptor,
 };
 use crate::dsh::normalize::{
     DSH_BYPASS_MODE_ID, DSH_DEFAULT_MODE_ID, DSH_PLAN_MODE_ID, DshModelCatalog,
 };
+use crate::normalize_common::options_from_presets;
 use crate::thought_level_memory::{ModelThoughtLevelMemory, is_thought_level_option_id};
 
 /// Converts Codex model descriptors into normalized `DiscoveredProviderModel` entries.
@@ -258,247 +259,79 @@ fn ensure_full_access_mode_choice(opt: &mut ChatConfigOption, provider_kind: Pro
     });
 }
 
+const DSH_MODE_PRESETS: &[(&str, &str, &str)] = &[
+    (
+        DSH_DEFAULT_MODE_ID,
+        "Workspace Write",
+        "Read anywhere in workspace, write within workspace, ask before escalation.",
+    ),
+    (
+        "read-only",
+        "Read Only",
+        "Read files and inspect workspace without writing or running mutating commands.",
+    ),
+    (
+        DSH_BYPASS_MODE_ID,
+        "Full Access",
+        "Allow full filesystem and shell execution without approval prompts.",
+    ),
+    (
+        DSH_PLAN_MODE_ID,
+        "Plan",
+        "Research and draft an implementation plan before making changes.",
+    ),
+];
+
+const ANTIGRAVITY_MODE_PRESETS: &[(&str, &str, &str)] = &[
+    (
+        "auto",
+        "Auto",
+        "Approve edits and safe commands; ask before irreversible actions.",
+    ),
+    (
+        "default",
+        "Default",
+        "Ask before edits and commands, per your permission settings.",
+    ),
+    (
+        "accept-edits",
+        "Accept edits",
+        "Approve file edits in the workspace without asking.",
+    ),
+    ("plan", "Plan", "Plan carefully before executing a task."),
+    (
+        CLAUDE_FULL_ACCESS_UI_MODE,
+        "Full access",
+        "Auto-approve all tool permission requests without asking.",
+    ),
+];
+
+const ACP_MODE_PRESETS: &[(&str, &str, &str)] = &[
+    ("default", "Default", "Standard agent permission mode."),
+    ("plan", "Plan", "Plan changes before modifying files."),
+    (
+        CLAUDE_FULL_ACCESS_UI_MODE,
+        "Full access",
+        "Auto-approve all tool permission requests without asking.",
+    ),
+];
+
 pub fn default_mode_option_for_provider(provider: &ProviderConfig) -> ChatConfigOption {
-    match provider.kind() {
-        ProviderKind::Claude => {
-            let choices = vec![
-                ConfigSelectOption {
-                    value: "auto".to_string(),
-                    name: "Auto".to_string(),
-                    description: Some(
-                        "Classifier approves safe actions and prompts when uncertain.".to_string(),
-                    ),
-                    is_custom: None,
-                    is_favorite: None,
-                },
-                ConfigSelectOption {
-                    value: "default".to_string(),
-                    name: "Ask".to_string(),
-                    description: Some(
-                        "Prompt for confirmation before sensitive tool actions.".to_string(),
-                    ),
-                    is_custom: None,
-                    is_favorite: None,
-                },
-                ConfigSelectOption {
-                    value: "acceptEdits".to_string(),
-                    name: "Accept edits".to_string(),
-                    description: Some(
-                        "Auto-approve file edits and prompt for other actions.".to_string(),
-                    ),
-                    is_custom: None,
-                    is_favorite: None,
-                },
-                ConfigSelectOption {
-                    value: "plan".to_string(),
-                    name: "Plan".to_string(),
-                    description: Some(
-                        "Read-only planning mode without editing files or running shell commands."
-                            .to_string(),
-                    ),
-                    is_custom: None,
-                    is_favorite: None,
-                },
-                ConfigSelectOption {
-                    value: "dontAsk".to_string(),
-                    name: "Don't ask".to_string(),
-                    description: Some(
-                        "Only execute pre-approved tools and deny everything else.".to_string(),
-                    ),
-                    is_custom: None,
-                    is_favorite: None,
-                },
-                ConfigSelectOption {
-                    value: CLAUDE_FULL_ACCESS_UI_MODE.to_string(),
-                    name: "Full access".to_string(),
-                    description: Some("Bypass all permission checks.".to_string()),
-                    is_custom: None,
-                    is_favorite: None,
-                },
-            ];
-
-            ChatConfigOption {
-                id: "mode".to_string(),
-                name: "Mode".to_string(),
-                category: Some("mode".to_string()),
-                description: None,
-                option_type: ChatConfigOptionType::Select,
-                current_value: "auto".to_string(),
-                options: choices,
-            }
-        }
-        ProviderKind::Codex => {
-            let choices: Vec<ConfigSelectOption> = CODEX_MODE_PRESETS
+    let (default_value, choices) = match provider.kind() {
+        ProviderKind::Claude => ("auto", options_from_presets(CLAUDE_MODE_PRESETS)),
+        ProviderKind::Codex => (
+            "auto",
+            CODEX_MODE_PRESETS
                 .iter()
-                .map(|preset| ConfigSelectOption {
-                    value: preset.id.to_string(),
-                    name: preset.name.to_string(),
-                    description: Some(preset.description.to_string()),
-                    is_custom: None,
-                    is_favorite: None,
-                })
-                .collect();
+                .map(|p| ConfigSelectOption::new(p.id, p.name).with_description(p.description))
+                .collect(),
+        ),
+        ProviderKind::Dsh => (DSH_DEFAULT_MODE_ID, options_from_presets(DSH_MODE_PRESETS)),
+        ProviderKind::Antigravity => ("auto", options_from_presets(ANTIGRAVITY_MODE_PRESETS)),
+        ProviderKind::Acp => ("default", options_from_presets(ACP_MODE_PRESETS)),
+    };
 
-            ChatConfigOption {
-                id: "mode".to_string(),
-                name: "Mode".to_string(),
-                category: Some("mode".to_string()),
-                description: None,
-                option_type: ChatConfigOptionType::Select,
-                current_value: "auto".to_string(),
-                options: choices,
-            }
-        }
-        ProviderKind::Dsh => {
-            let choices = vec![
-                ConfigSelectOption {
-                    value: DSH_DEFAULT_MODE_ID.to_string(),
-                    name: "Workspace Write".to_string(),
-                    description: Some(
-                        "Read anywhere in workspace, write within workspace, ask before escalation."
-                            .to_string(),
-                    ),
-                    is_custom: None,
-                    is_favorite: None,
-                },
-                ConfigSelectOption {
-                    value: "read-only".to_string(),
-                    name: "Read Only".to_string(),
-                    description: Some(
-                        "Read files and inspect workspace without writing or running mutating commands."
-                            .to_string(),
-                    ),
-                    is_custom: None,
-                    is_favorite: None,
-                },
-                ConfigSelectOption {
-                    value: DSH_BYPASS_MODE_ID.to_string(),
-                    name: "Full Access".to_string(),
-                    description: Some(
-                        "Allow full filesystem and shell execution without approval prompts."
-                            .to_string(),
-                    ),
-                    is_custom: None,
-                    is_favorite: None,
-                },
-                ConfigSelectOption {
-                    value: DSH_PLAN_MODE_ID.to_string(),
-                    name: "Plan".to_string(),
-                    description: Some(
-                        "Research and draft an implementation plan before making changes."
-                            .to_string(),
-                    ),
-                    is_custom: None,
-                    is_favorite: None,
-                },
-            ];
-
-            ChatConfigOption {
-                id: "mode".to_string(),
-                name: "Mode".to_string(),
-                category: Some("mode".to_string()),
-                description: None,
-                option_type: ChatConfigOptionType::Select,
-                current_value: DSH_DEFAULT_MODE_ID.to_string(),
-                options: choices,
-            }
-        }
-        ProviderKind::Antigravity => {
-            let choices = vec![
-                ConfigSelectOption {
-                    value: "auto".to_string(),
-                    name: "Auto".to_string(),
-                    description: Some(
-                        "Approve edits and safe commands; ask before irreversible actions."
-                            .to_string(),
-                    ),
-                    is_custom: None,
-                    is_favorite: None,
-                },
-                ConfigSelectOption {
-                    value: "default".to_string(),
-                    name: "Default".to_string(),
-                    description: Some(
-                        "Ask before edits and commands, per your permission settings.".to_string(),
-                    ),
-                    is_custom: None,
-                    is_favorite: None,
-                },
-                ConfigSelectOption {
-                    value: "accept-edits".to_string(),
-                    name: "Accept edits".to_string(),
-                    description: Some(
-                        "Approve file edits in the workspace without asking.".to_string(),
-                    ),
-                    is_custom: None,
-                    is_favorite: None,
-                },
-                ConfigSelectOption {
-                    value: "plan".to_string(),
-                    name: "Plan".to_string(),
-                    description: Some("Plan carefully before executing a task.".to_string()),
-                    is_custom: None,
-                    is_favorite: None,
-                },
-                ConfigSelectOption {
-                    value: CLAUDE_FULL_ACCESS_UI_MODE.to_string(),
-                    name: "Full access".to_string(),
-                    description: Some(
-                        "Auto-approve all tool permission requests without asking.".to_string(),
-                    ),
-                    is_custom: None,
-                    is_favorite: None,
-                },
-            ];
-
-            ChatConfigOption {
-                id: "mode".to_string(),
-                name: "Mode".to_string(),
-                category: Some("mode".to_string()),
-                description: None,
-                option_type: ChatConfigOptionType::Select,
-                current_value: "auto".to_string(),
-                options: choices,
-            }
-        }
-        ProviderKind::Acp => {
-            let choices = vec![
-                ConfigSelectOption {
-                    value: "default".to_string(),
-                    name: "Default".to_string(),
-                    description: Some("Standard agent permission mode.".to_string()),
-                    is_custom: None,
-                    is_favorite: None,
-                },
-                ConfigSelectOption {
-                    value: "plan".to_string(),
-                    name: "Plan".to_string(),
-                    description: Some("Plan changes before modifying files.".to_string()),
-                    is_custom: None,
-                    is_favorite: None,
-                },
-                ConfigSelectOption {
-                    value: CLAUDE_FULL_ACCESS_UI_MODE.to_string(),
-                    name: "Full access".to_string(),
-                    description: Some(
-                        "Auto-approve all tool permission requests without asking.".to_string(),
-                    ),
-                    is_custom: None,
-                    is_favorite: None,
-                },
-            ];
-
-            ChatConfigOption {
-                id: "mode".to_string(),
-                name: "Mode".to_string(),
-                category: Some("mode".to_string()),
-                description: None,
-                option_type: ChatConfigOptionType::Select,
-                current_value: "default".to_string(),
-                options: choices,
-            }
-        }
-    }
+    ChatConfigOption::select("mode", "Mode", default_value, choices)
 }
 
 /// Normalizes legacy provider-specific mode identifiers (for example Antigravity's old `"ask"`
