@@ -25,6 +25,7 @@ use nmd_ui::{
 };
 
 use super::ShellOverlayState;
+use super::settings_helpers::refresh_provider_models_silently;
 use crate::app_store::AppStore;
 
 const ONBOARDING_MODAL_WIDTH: f32 = 816.0;
@@ -569,25 +570,7 @@ impl OnboardingDialog {
     }
 
     fn dispatch_model_refresh(&mut self, provider_id: ProviderId, cx: &mut Context<Self>) {
-        self.store.update(cx, |store, cx| {
-            store.set_provider_models_refreshing(provider_id.clone(), true, cx);
-        });
-
-        let bridge = self.store.read(cx).bridge().clone();
-        let store = self.store.clone();
-        let target_id = provider_id.clone();
-
-        bridge.refresh_provider_models(provider_id, cx, move |outcome, async_cx| {
-            store.update(async_cx, |store, cx| {
-                store.set_provider_models_refreshing(target_id.clone(), false, cx);
-
-                if let Ok(models) = outcome
-                    && !models.is_empty()
-                {
-                    store.set_provider_discovered_models(target_id.clone(), models, cx);
-                }
-            });
-        });
+        refresh_provider_models_silently(&self.store, provider_id, cx);
     }
 
     fn skip_onboarding(&mut self, cx: &mut Context<Self>) {
@@ -611,34 +594,10 @@ impl OnboardingDialog {
         };
 
         if let Some(provider_id) = default_target {
-            let store = self.store.clone();
-            let bridge = self.store.read(cx).bridge().clone();
-            let target_id = provider_id.clone();
-
-            store.update(cx, |store, cx| {
-                store.set_provider_models_refreshing(provider_id.clone(), true, cx);
-            });
-
-            bridge.refresh_provider_models(provider_id, cx, move |outcome, async_cx| {
-                store.update(async_cx, |store, cx| {
-                    store.set_provider_models_refreshing(target_id.clone(), false, cx);
-
-                    if let Ok(models) = outcome
-                        && !models.is_empty()
-                    {
-                        store.set_provider_discovered_models(target_id.clone(), models, cx);
-                    }
-                });
-            });
+            self.dispatch_model_refresh(provider_id, cx);
         }
 
-        self.store.update(cx, |store, cx| {
-            store.set_onboarding_completed(true, cx);
-        });
-
-        self.overlays.update(cx, |overlays, cx| {
-            overlays.dismiss_onboarding(cx);
-        });
+        self.finish_onboarding(cx);
     }
 
     fn finish_onboarding(&mut self, cx: &mut Context<Self>) {
@@ -1072,57 +1031,35 @@ impl OnboardingDialog {
                     .title(tr!(cx, "onboarding.detected_none_title")),
             );
         } else {
-            let mut list = div()
-                .flex()
-                .flex_col()
-                .rounded(px(12.0))
-                .border_1()
-                .border_color(theme.border_subtle)
-                .bg(theme.bg_control)
-                .overflow_hidden();
-
-            for (idx, row) in installed_rows.iter().enumerate() {
-                list = list.child(self.render_harness_row(row, idx > 0, cx));
-            }
-
-            content = content.child(list);
+            content = content.child(self.render_harness_list(&installed_rows, cx));
         }
 
         if !on_demand_rows.is_empty() {
-            let mut npx_section = div().flex().flex_col().gap(px(6.0)).child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.fg_secondary)
-                            .child(tr!(cx, "onboarding.section_on_demand")),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.5))
-                            .text_color(theme.fg_muted)
-                            .child(tr!(cx, "onboarding.on_demand_npx_hint")),
-                    ),
-            );
-
-            let mut list = div()
+            let npx_section = div()
                 .flex()
                 .flex_col()
-                .rounded(px(12.0))
-                .border_1()
-                .border_color(theme.border_subtle)
-                .bg(theme.bg_control)
-                .overflow_hidden();
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.fg_secondary)
+                                .child(tr!(cx, "onboarding.section_on_demand")),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(theme.fg_muted)
+                                .child(tr!(cx, "onboarding.on_demand_npx_hint")),
+                        ),
+                )
+                .child(self.render_harness_list(&on_demand_rows, cx));
 
-            for (idx, row) in on_demand_rows.iter().enumerate() {
-                list = list.child(self.render_harness_row(row, idx > 0, cx));
-            }
-
-            npx_section = npx_section.child(list);
             content = content.child(npx_section);
         }
 
@@ -1178,32 +1115,39 @@ impl OnboardingDialog {
             let mut collapsed_wrap = div().flex().flex_col().gap(px(6.0)).child(toggle_header);
 
             if expanded {
-                let mut list = div()
-                    .flex()
-                    .flex_col()
-                    .rounded(px(12.0))
-                    .border_1()
-                    .border_color(theme.border_subtle)
-                    .bg(theme.bg_control)
-                    .overflow_hidden();
-
-                for (idx, row) in not_detected_rows.iter().enumerate() {
-                    list = list.child(self.render_harness_row(row, idx > 0, cx));
-                }
-
-                collapsed_wrap = collapsed_wrap.child(list).child(
-                    div()
-                        .px(px(4.0))
-                        .text_size(px(11.5))
-                        .text_color(theme.fg_muted)
-                        .child(tr!(cx, "onboarding.not_detected_hint")),
-                );
+                collapsed_wrap = collapsed_wrap
+                    .child(self.render_harness_list(&not_detected_rows, cx))
+                    .child(
+                        div()
+                            .px(px(4.0))
+                            .text_size(px(11.5))
+                            .text_color(theme.fg_muted)
+                            .child(tr!(cx, "onboarding.not_detected_hint")),
+                    );
             }
 
             content = content.child(collapsed_wrap);
         }
 
         content.into_any_element()
+    }
+
+    fn render_harness_list(&self, rows: &[&HarnessRowState], cx: &Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let mut list = div()
+            .flex()
+            .flex_col()
+            .rounded(px(12.0))
+            .border_1()
+            .border_color(theme.border_subtle)
+            .bg(theme.bg_control)
+            .overflow_hidden();
+
+        for (idx, row) in rows.iter().enumerate() {
+            list = list.child(self.render_harness_row(row, idx > 0, cx));
+        }
+
+        list.into_any_element()
     }
 
     fn render_harness_row(
@@ -1544,110 +1488,71 @@ impl OnboardingDialog {
 
     fn render_footer(&self, cx: &Context<Self>) -> AnyElement {
         let mut left = div().flex().items_center().gap(px(8.0));
-        let mut right = div().flex().items_center().gap(px(8.0));
 
-        match self.step {
+        let back_step = match self.step {
+            OnboardingStep::Appearance => None,
+            OnboardingStep::Harnesses => Some(OnboardingStep::Appearance),
+            OnboardingStep::Workspace => Some(OnboardingStep::Harnesses),
+        };
+
+        if let Some(prev) = back_step {
+            left = left.child(
+                Button::new("onboarding-back-btn", tr!(cx, "onboarding.back"))
+                    .size(UiSize::Sm)
+                    .secondary()
+                    .icon(IconName::ArrowLeft)
+                    .debug_selector(|| "onboarding-back".to_string())
+                    .on_click(cx.listener(move |this, _event, _window, cx| {
+                        this.go_to_step(prev, cx);
+                    })),
+            );
+        }
+
+        if self.step != OnboardingStep::Workspace {
+            left = left.child(
+                Button::new("onboarding-skip-btn", tr!(cx, "onboarding.skip"))
+                    .size(UiSize::Sm)
+                    .ghost()
+                    .debug_selector(|| "onboarding-skip".to_string())
+                    .on_click(cx.listener(|this, _event, _window, cx| {
+                        this.skip_onboarding(cx);
+                    })),
+            );
+        }
+
+        let primary_btn = match self.step {
             OnboardingStep::Appearance => {
-                left = left.child(
-                    div()
-                        .debug_selector(|| "onboarding-skip".to_string())
-                        .child(
-                            Button::new("onboarding-skip-btn", tr!(cx, "onboarding.skip"))
-                                .size(UiSize::Sm)
-                                .ghost()
-                                .on_click(cx.listener(|this, _event, _window, cx| {
-                                    this.skip_onboarding(cx);
-                                })),
-                        ),
-                );
-
-                right = right.child(
-                    div()
-                        .debug_selector(|| "onboarding-next".to_string())
-                        .child(
-                            Button::new("onboarding-next-btn", tr!(cx, "onboarding.next"))
-                                .size(UiSize::Sm)
-                                .primary()
-                                .trailing_icon(IconName::ArrowRight)
-                                .on_click(cx.listener(|this, _event, _window, cx| {
-                                    this.go_to_step(OnboardingStep::Harnesses, cx);
-                                })),
-                        ),
-                );
+                Button::new("onboarding-next-btn", tr!(cx, "onboarding.next"))
+                    .size(UiSize::Sm)
+                    .primary()
+                    .trailing_icon(IconName::ArrowRight)
+                    .debug_selector(|| "onboarding-next".to_string())
+                    .on_click(cx.listener(|this, _event, _window, cx| {
+                        this.go_to_step(OnboardingStep::Harnesses, cx);
+                    }))
             }
             OnboardingStep::Harnesses => {
-                left = left
-                    .child(
-                        div()
-                            .debug_selector(|| "onboarding-back".to_string())
-                            .child(
-                                Button::new("onboarding-back-btn", tr!(cx, "onboarding.back"))
-                                    .size(UiSize::Sm)
-                                    .secondary()
-                                    .icon(IconName::ArrowLeft)
-                                    .on_click(cx.listener(|this, _event, _window, cx| {
-                                        this.go_to_step(OnboardingStep::Appearance, cx);
-                                    })),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .debug_selector(|| "onboarding-skip".to_string())
-                            .child(
-                                Button::new("onboarding-skip-btn", tr!(cx, "onboarding.skip"))
-                                    .size(UiSize::Sm)
-                                    .ghost()
-                                    .on_click(cx.listener(|this, _event, _window, cx| {
-                                        this.skip_onboarding(cx);
-                                    })),
-                            ),
-                    );
-
-                right = right.child(
-                    div()
-                        .debug_selector(|| "onboarding-next".to_string())
-                        .child(
-                            Button::new("onboarding-next-btn", tr!(cx, "onboarding.next"))
-                                .size(UiSize::Sm)
-                                .primary()
-                                .trailing_icon(IconName::ArrowRight)
-                                .disabled(self.scanning && self.rows.is_empty())
-                                .on_click(cx.listener(|this, _event, _window, cx| {
-                                    this.commit_harnesses_and_advance(cx);
-                                })),
-                        ),
-                );
+                Button::new("onboarding-next-btn", tr!(cx, "onboarding.next"))
+                    .size(UiSize::Sm)
+                    .primary()
+                    .trailing_icon(IconName::ArrowRight)
+                    .disabled(self.scanning && self.rows.is_empty())
+                    .debug_selector(|| "onboarding-next".to_string())
+                    .on_click(cx.listener(|this, _event, _window, cx| {
+                        this.commit_harnesses_and_advance(cx);
+                    }))
             }
             OnboardingStep::Workspace => {
-                left = left.child(
-                    div()
-                        .debug_selector(|| "onboarding-back".to_string())
-                        .child(
-                            Button::new("onboarding-back-btn", tr!(cx, "onboarding.back"))
-                                .size(UiSize::Sm)
-                                .secondary()
-                                .icon(IconName::ArrowLeft)
-                                .on_click(cx.listener(|this, _event, _window, cx| {
-                                    this.go_to_step(OnboardingStep::Harnesses, cx);
-                                })),
-                        ),
-                );
-
-                right = right.child(
-                    div()
-                        .debug_selector(|| "onboarding-finish".to_string())
-                        .child(
-                            Button::new("onboarding-finish-btn", tr!(cx, "onboarding.finish"))
-                                .size(UiSize::Sm)
-                                .primary()
-                                .icon(IconName::Check)
-                                .on_click(cx.listener(|this, _event, _window, cx| {
-                                    this.finish_onboarding(cx);
-                                })),
-                        ),
-                );
+                Button::new("onboarding-finish-btn", tr!(cx, "onboarding.finish"))
+                    .size(UiSize::Sm)
+                    .primary()
+                    .icon(IconName::Check)
+                    .debug_selector(|| "onboarding-finish".to_string())
+                    .on_click(cx.listener(|this, _event, _window, cx| {
+                        this.finish_onboarding(cx);
+                    }))
             }
-        }
+        };
 
         div()
             .debug_selector(|| "onboarding-footer".to_string())
@@ -1656,7 +1561,7 @@ impl OnboardingDialog {
             .justify_between()
             .w_full()
             .child(left)
-            .child(right)
+            .child(div().flex().items_center().gap(px(8.0)).child(primary_btn))
             .into_any_element()
     }
 }

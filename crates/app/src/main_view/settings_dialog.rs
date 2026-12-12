@@ -16,9 +16,8 @@ use nmd_profiling::memory::{MemorySnapshot, read_process_memory};
 use nmd_protocol::state::{BusySubmitBehavior, FrameRateLimit, SendShortcut};
 use nmd_ui::{
     ActiveTheme, Badge, Button, Icon, IconButton, IconName, Kbd, ModalDialog,
-    OVERLAY_PRIORITY_DIALOG, ScrollArea, SegmentOption, SegmentedControl, Select, SelectAlign,
-    SelectOption, SettingGroup, SettingRow, Theme, ToastTone, ToggleSwitch, UiSize, UiTone,
-    ensure_system_fonts_loaded,
+    OVERLAY_PRIORITY_DIALOG, ScrollArea, Select, SelectAlign, SelectOption, SettingGroup,
+    SettingRow, Theme, ToggleSwitch, UiSize, UiTone, ensure_system_fonts_loaded,
 };
 #[cfg(windows)]
 use tracing::warn;
@@ -26,6 +25,7 @@ use tracing::warn;
 use super::ShellOverlayState;
 use super::settings_about::AboutSettingsPanel;
 use super::settings_appearance::AppearanceSettingsPanel;
+use super::settings_helpers::{OverlayToastExt, enum_segmented_control, pref_toggle_row};
 use super::settings_mcp::McpSettingsPanel;
 use super::settings_providers::ProvidersSettingsPanel;
 use super::settings_remote::RemoteSettingsPanel;
@@ -344,7 +344,21 @@ impl SettingsDialog {
 
         ensure_system_fonts_loaded(cx, false);
 
-        match self.section {
+        self.activate_section_panel(self.section, cx);
+
+        window.focus(&self.focus_handle, cx);
+
+        cx.notify();
+    }
+
+    fn activate_section_panel(&mut self, section: SettingsSection, cx: &mut Context<Self>) {
+        match section {
+            SettingsSection::General => {
+                #[cfg(windows)]
+                {
+                    self.windows_context_menu_enabled = is_shell_integration_registered();
+                }
+            }
             SettingsSection::Appearance => {
                 self.appearance_panel
                     .update(cx, |panel, cx| panel.on_activated(cx));
@@ -373,12 +387,11 @@ impl SettingsDialog {
                 self.mcp_panel
                     .update(cx, |panel, cx| panel.on_activated(cx));
             }
+            SettingsSection::Diagnostics => {
+                self.refresh_diagnostics(cx);
+            }
             _ => {}
         }
-
-        window.focus(&self.focus_handle, cx);
-
-        cx.notify();
     }
 
     fn close_all_transient_popovers(&mut self, cx: &mut Context<Self>) {
@@ -421,47 +434,7 @@ impl SettingsDialog {
         self.close_all_transient_popovers(cx);
 
         self.section = section;
-
-        match section {
-            SettingsSection::General => {
-                #[cfg(windows)]
-                {
-                    self.windows_context_menu_enabled = is_shell_integration_registered();
-                }
-            }
-            SettingsSection::Appearance => {
-                self.appearance_panel
-                    .update(cx, |panel, cx| panel.on_activated(cx));
-            }
-            SettingsSection::Providers => {
-                self.providers_panel
-                    .update(cx, |panel, cx| panel.on_activated(cx));
-            }
-            SettingsSection::Sessions => {
-                self.sessions_panel
-                    .update(cx, |panel, cx| panel.activate(None, cx));
-            }
-            SettingsSection::Workspaces => {
-                self.workspaces_panel
-                    .update(cx, |panel, cx| panel.on_activated(cx));
-            }
-            SettingsSection::Terminal => {
-                self.terminal_panel
-                    .update(cx, |panel, cx| panel.on_activated(cx));
-            }
-            SettingsSection::Remote => {
-                self.remote_panel
-                    .update(cx, |panel, cx| panel.on_activated(cx));
-            }
-            SettingsSection::Mcp => {
-                self.mcp_panel
-                    .update(cx, |panel, cx| panel.on_activated(cx));
-            }
-            SettingsSection::Diagnostics => {
-                self.refresh_diagnostics(cx);
-            }
-            _ => {}
-        }
+        self.activate_section_panel(section, cx);
 
         cx.notify();
     }
@@ -562,98 +535,61 @@ impl SettingsDialog {
         self.refresh_diagnostics(cx);
     }
 
-    fn clear_transcript_cache(&mut self, cx: &mut Context<Self>) {
-        let res = self.store.read(cx).bridge().clear_transcript_cache();
-
-        match res {
-            Ok(cleared) => {
+    fn run_maintenance_action<T, E: std::fmt::Display>(
+        &mut self,
+        result: Result<T, E>,
+        ok_title: impl FnOnce(T, &App) -> SharedString,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Ok(value) => {
                 self.refresh_diagnostics(cx);
-
-                self.overlays.update(cx, |overlays, cx| {
-                    overlays.push_toast(
-                        ToastTone::Success,
-                        tr!(cx, "settings.cleared_transcript_cache", count = cleared),
-                        None,
-                        cx,
-                    );
-                });
+                let title = ok_title(value, cx);
+                self.overlays.toast_ok(title, None, cx);
             }
             Err(err) => {
-                self.overlays.update(cx, |overlays, cx| {
-                    overlays.push_toast(
-                        ToastTone::Error,
-                        tr!(cx, "settings.diagnostics_action_failed"),
-                        Some(SharedString::from(err.to_string())),
-                        cx,
-                    );
-                });
+                self.overlays.toast_err(
+                    tr!(cx, "settings.diagnostics_action_failed"),
+                    Some(SharedString::from(err.to_string())),
+                    cx,
+                );
             }
         }
+    }
+
+    fn clear_transcript_cache(&mut self, cx: &mut Context<Self>) {
+        let res = self.store.read(cx).bridge().clear_transcript_cache();
+        self.run_maintenance_action(
+            res,
+            |cleared, cx| tr!(cx, "settings.cleared_transcript_cache", count = cleared),
+            cx,
+        );
     }
 
     fn clear_deleted_tombstones(&mut self, cx: &mut Context<Self>) {
         let res = self.store.read(cx).bridge().clear_deleted_tombstones();
-
-        match res {
-            Ok(cleared) => {
-                self.refresh_diagnostics(cx);
-
-                self.overlays.update(cx, |overlays, cx| {
-                    overlays.push_toast(
-                        ToastTone::Success,
-                        tr!(cx, "settings.cleared_tombstones", count = cleared),
-                        None,
-                        cx,
-                    );
-                });
-            }
-            Err(err) => {
-                self.overlays.update(cx, |overlays, cx| {
-                    overlays.push_toast(
-                        ToastTone::Error,
-                        tr!(cx, "settings.diagnostics_action_failed"),
-                        Some(SharedString::from(err.to_string())),
-                        cx,
-                    );
-                });
-            }
-        }
+        self.run_maintenance_action(
+            res,
+            |cleared, cx| tr!(cx, "settings.cleared_tombstones", count = cleared),
+            cx,
+        );
     }
 
     fn prune_orphan_blobs(&mut self, cx: &mut Context<Self>) {
         let res = self.store.read(cx).bridge().prune_orphan_blobs();
-
-        match res {
-            Ok(result) => {
-                self.refresh_diagnostics(cx);
-
+        self.run_maintenance_action(
+            res,
+            |result, cx| {
                 let freed = nmd_protocol::format::format_iec_bytes(result.freed_bytes);
-
-                self.overlays.update(cx, |overlays, cx| {
-                    overlays.push_toast(
-                        ToastTone::Success,
-                        tr!(
-                            cx,
-                            "settings.pruned_blobs",
-                            count = result.pruned_count,
-                            size = freed.as_str()
-                        ),
-                        None,
-                        cx,
-                    );
-                });
-            }
-            Err(err) => {
-                self.overlays.update(cx, |overlays, cx| {
-                    overlays.push_toast(
-                        ToastTone::Error,
-                        tr!(cx, "settings.diagnostics_action_failed"),
-                        Some(SharedString::from(err.to_string())),
-                        cx,
-                    );
-                });
-            }
-        }
+                tr!(
+                    cx,
+                    "settings.pruned_blobs",
+                    count = result.pruned_count,
+                    size = freed.as_str()
+                )
+            },
+            cx,
+        );
     }
 
     #[cfg(windows)]
@@ -686,16 +622,8 @@ impl SettingsDialog {
         let store_ref = self.store.read(cx);
         let prefs = store_ref.preferences();
 
-        let send_index = match prefs.send_shortcut {
-            SendShortcut::Enter => 0,
-            SendShortcut::ModEnter => 1,
-        };
-
-        let queued_index = match prefs.busy_submit_behavior {
-            BusySubmitBehavior::Queue => 0,
-            BusySubmitBehavior::Steer => 1,
-        };
-
+        let send_shortcut = prefs.send_shortcut;
+        let busy_submit = prefs.busy_submit_behavior;
         let codex_merge_skills = prefs.codex_merge_skills_in_slash;
         let auto_pre_trust = prefs.auto_pre_trust_workspaces;
         let monitor_external_sessions = prefs.monitor_external_session_changes;
@@ -728,153 +656,92 @@ impl SettingsDialog {
 
         let store_send = self.store.clone();
         let store_queued = self.store.clone();
-        let store_codex_merge = self.store.clone();
-        let store_trust = self.store.clone();
-        let store_monitor_external = self.store.clone();
-        let store_close_tab = self.store.clone();
-        let store_close_window = self.store.clone();
-        let store_motion = self.store.clone();
-
         let send_mod_label = send_shortcut_label(SendShortcut::ModEnter, cx);
 
         let group = SettingGroup::new()
             .row(
-                SettingRow::new(tr!(cx, "settings.send_message")).control(
-                    SegmentedControl::new(
-                        "settings-send-key",
-                        vec![
-                            SegmentOption::text("Enter"),
-                            SegmentOption::text(send_mod_label),
-                        ],
-                        send_index,
-                    )
-                    .on_select(move |&index, _window, cx| {
-                        store_send.update(cx, |store, cx| {
-                            let next = if index == 1 {
-                                SendShortcut::ModEnter
-                            } else {
-                                SendShortcut::Enter
-                            };
-
-                            store.set_send_shortcut(next, cx);
-                        });
-                    }),
-                ),
+                SettingRow::new(tr!(cx, "settings.send_message")).control(enum_segmented_control(
+                    "settings-send-key",
+                    &[
+                        (SendShortcut::Enter, SharedString::new_static("Enter")),
+                        (SendShortcut::ModEnter, send_mod_label),
+                    ],
+                    send_shortcut,
+                    move |next, _window, cx| {
+                        store_send.update(cx, |store, cx| store.set_send_shortcut(next, cx));
+                    },
+                )),
             )
             .row(
                 SettingRow::new(tr!(cx, "settings.queued_messages"))
                     .description(tr!(cx, "settings.queued_messages_desc"))
-                    .control(
-                        SegmentedControl::new(
-                            "settings-queued",
-                            vec![
-                                SegmentOption::text(tr!(cx, "settings.queue_option")),
-                                SegmentOption::text(tr!(cx, "settings.steer_option")),
-                            ],
-                            queued_index,
-                        )
-                        .on_select(move |&index, _window, cx| {
-                            store_queued.update(cx, |store, cx| {
-                                let next = if index == 1 {
-                                    BusySubmitBehavior::Steer
-                                } else {
-                                    BusySubmitBehavior::Queue
-                                };
-
-                                store.set_busy_submit_behavior(next, cx);
-                            });
-                        }),
-                    ),
-            )
-            .row(
-                SettingRow::new(tr!(cx, "settings.codex_merge_skills"))
-                    .description(tr!(cx, "settings.codex_merge_skills_desc"))
-                    .control(
-                        div()
-                            .debug_selector(|| "settings-codex-merge-skills".to_string())
-                            .child(
-                                ToggleSwitch::new(
-                                    "settings-codex-merge-skills",
-                                    codex_merge_skills,
-                                )
-                                .on_toggle(
-                                    move |&checked, _window, cx| {
-                                        store_codex_merge.update(cx, |store, cx| {
-                                            store.set_codex_merge_skills_in_slash(checked, cx);
-                                        });
-                                    },
-                                ),
-                            ),
-                    ),
-            )
-            .row(
-                SettingRow::new(tr!(cx, "settings.auto_pre_trust"))
-                    .description(tr!(cx, "settings.auto_pre_trust_desc"))
-                    .control(
-                        ToggleSwitch::new("settings-auto-pre-trust", auto_pre_trust).on_toggle(
-                            move |&checked, _window, cx| {
-                                store_trust.update(cx, |store, cx| {
-                                    store.set_auto_pre_trust_workspaces(checked, cx);
-                                });
-                            },
-                        ),
-                    ),
-            )
-            .row(
-                SettingRow::new(tr!(cx, "settings.monitor_external_session_changes"))
-                    .description(tr!(cx, "settings.monitor_external_session_changes_desc"))
-                    .control(
-                        div()
-                            .debug_selector(|| "settings-monitor-external-sessions".to_string())
-                            .child(
-                                ToggleSwitch::new(
-                                    "settings-monitor-external-sessions",
-                                    monitor_external_sessions,
-                                )
-                                .on_toggle(
-                                    move |&checked, _window, cx| {
-                                        store_monitor_external.update(cx, |store, cx| {
-                                            store.set_monitor_external_session_changes(checked, cx);
-                                        });
-                                    },
-                                ),
-                            ),
-                    ),
-            )
-            .row(
-                SettingRow::new(tr!(cx, "settings.confirm_close_tab")).control(
-                    ToggleSwitch::new("settings-confirm-close-tab", confirm_close_tab).on_toggle(
-                        move |&checked, _window, cx| {
-                            store_close_tab.update(cx, |store, cx| {
-                                store.set_confirm_before_close_tab(checked, cx);
-                            });
+                    .control(enum_segmented_control(
+                        "settings-queued",
+                        &[
+                            (BusySubmitBehavior::Queue, tr!(cx, "settings.queue_option")),
+                            (BusySubmitBehavior::Steer, tr!(cx, "settings.steer_option")),
+                        ],
+                        busy_submit,
+                        move |next, _window, cx| {
+                            store_queued
+                                .update(cx, |store, cx| store.set_busy_submit_behavior(next, cx));
                         },
-                    ),
-                ),
+                    )),
             )
-            .row(
-                SettingRow::new(tr!(cx, "settings.confirm_close_window")).control(
-                    ToggleSwitch::new("settings-confirm-close-window", confirm_close_window)
-                        .on_toggle(move |&checked, _window, cx| {
-                            store_close_window.update(cx, |store, cx| {
-                                store.set_confirm_before_close_window(checked, cx);
-                            });
-                        }),
-                ),
-            )
-            .row(
-                SettingRow::new(tr!(cx, "settings.reduce_motion"))
-                    .description(tr!(cx, "settings.reduce_motion_desc"))
-                    .control(
-                        ToggleSwitch::new("settings-reduce-motion", reduce_motion).on_toggle(
-                            move |&checked, _window, cx| {
-                                store_motion.update(cx, |store, cx| {
-                                    store.set_reduce_motion(checked, cx);
-                                });
-                            },
-                        ),
-                    ),
-            )
+            .row(pref_toggle_row(
+                "settings-codex-merge-skills",
+                tr!(cx, "settings.codex_merge_skills"),
+                Some(tr!(cx, "settings.codex_merge_skills_desc")),
+                codex_merge_skills,
+                Some("settings-codex-merge-skills"),
+                &self.store,
+                AppStore::set_codex_merge_skills_in_slash,
+            ))
+            .row(pref_toggle_row(
+                "settings-auto-pre-trust",
+                tr!(cx, "settings.auto_pre_trust"),
+                Some(tr!(cx, "settings.auto_pre_trust_desc")),
+                auto_pre_trust,
+                None,
+                &self.store,
+                AppStore::set_auto_pre_trust_workspaces,
+            ))
+            .row(pref_toggle_row(
+                "settings-monitor-external-sessions",
+                tr!(cx, "settings.monitor_external_session_changes"),
+                Some(tr!(cx, "settings.monitor_external_session_changes_desc")),
+                monitor_external_sessions,
+                Some("settings-monitor-external-sessions"),
+                &self.store,
+                AppStore::set_monitor_external_session_changes,
+            ))
+            .row(pref_toggle_row(
+                "settings-confirm-close-tab",
+                tr!(cx, "settings.confirm_close_tab"),
+                None,
+                confirm_close_tab,
+                None,
+                &self.store,
+                AppStore::set_confirm_before_close_tab,
+            ))
+            .row(pref_toggle_row(
+                "settings-confirm-close-window",
+                tr!(cx, "settings.confirm_close_window"),
+                None,
+                confirm_close_window,
+                None,
+                &self.store,
+                AppStore::set_confirm_before_close_window,
+            ))
+            .row(pref_toggle_row(
+                "settings-reduce-motion",
+                tr!(cx, "settings.reduce_motion"),
+                Some(tr!(cx, "settings.reduce_motion_desc")),
+                reduce_motion,
+                None,
+                &self.store,
+                AppStore::set_reduce_motion,
+            ))
             .row(
                 SettingRow::new(tr!(cx, "settings.frame_rate_limit")).control(
                     Select::new(
@@ -961,50 +828,36 @@ impl SettingsDialog {
             _ => tr!(cx, "settings.notify_mobile_push_status_disabled"),
         };
 
-        let store_turn = self.store.clone();
-        let store_approval = self.store.clone();
-        let store_output = self.store.clone();
         let store_mobile = self.store.clone();
 
         SettingGroup::new()
-            .row(
-                SettingRow::new(tr!(cx, "settings.notify_turn_complete"))
-                    .description(tr!(cx, "settings.notify_turn_complete_desc"))
-                    .control(
-                        ToggleSwitch::new("settings-notify-turn", notify_turn).on_toggle(
-                            move |&checked, _window, cx| {
-                                store_turn.update(cx, |store, cx| {
-                                    store.set_notify_on_turn_complete(checked, cx);
-                                });
-                            },
-                        ),
-                    ),
-            )
-            .row(
-                SettingRow::new(tr!(cx, "settings.notify_approval"))
-                    .description(tr!(cx, "settings.notify_approval_desc"))
-                    .control(
-                        ToggleSwitch::new("settings-notify-approval", notify_approval).on_toggle(
-                            move |&checked, _window, cx| {
-                                store_approval.update(cx, |store, cx| {
-                                    store.set_notify_on_approval(checked, cx);
-                                });
-                            },
-                        ),
-                    ),
-            )
-            .row(
-                SettingRow::new(tr!(cx, "settings.notify_show_output_preview"))
-                    .description(tr!(cx, "settings.notify_show_output_preview_desc"))
-                    .control(
-                        ToggleSwitch::new("settings-notify-show-output", notify_show_output)
-                            .on_toggle(move |&checked, _window, cx| {
-                                store_output.update(cx, |store, cx| {
-                                    store.set_notify_show_output_preview(checked, cx);
-                                });
-                            }),
-                    ),
-            )
+            .row(pref_toggle_row(
+                "settings-notify-turn",
+                tr!(cx, "settings.notify_turn_complete"),
+                Some(tr!(cx, "settings.notify_turn_complete_desc")),
+                notify_turn,
+                None,
+                &self.store,
+                AppStore::set_notify_on_turn_complete,
+            ))
+            .row(pref_toggle_row(
+                "settings-notify-approval",
+                tr!(cx, "settings.notify_approval"),
+                Some(tr!(cx, "settings.notify_approval_desc")),
+                notify_approval,
+                None,
+                &self.store,
+                AppStore::set_notify_on_approval,
+            ))
+            .row(pref_toggle_row(
+                "settings-notify-show-output",
+                tr!(cx, "settings.notify_show_output_preview"),
+                Some(tr!(cx, "settings.notify_show_output_preview_desc")),
+                notify_show_output,
+                None,
+                &self.store,
+                AppStore::set_notify_show_output_preview,
+            ))
             .row(
                 SettingRow::new(tr!(cx, "settings.notify_mobile_push"))
                     .description(format!(

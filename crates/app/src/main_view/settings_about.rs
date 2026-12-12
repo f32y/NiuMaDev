@@ -513,130 +513,125 @@ impl AboutSettingsPanel {
         cx: &App,
     ) -> AnyElement {
         let updater = self.updater.clone();
+        let updater_btn = |id: &'static str,
+                           label: SharedString,
+                           selector: Option<&'static str>,
+                           primary: bool,
+                           icon: Option<IconName>,
+                           disabled: bool,
+                           action: fn(&mut UpdaterController, &mut Context<UpdaterController>)|
+         -> AnyElement {
+            let u = updater.clone();
+            let mut btn = Button::new(id, label).size(UiSize::Xs).disabled(disabled);
+            btn = if primary {
+                btn.primary()
+            } else {
+                btn.secondary()
+            };
+            if let Some(ic) = icon {
+                btn = btn.icon(ic);
+            }
+            if let Some(sel) = selector {
+                btn = btn.debug_selector(move || sel.to_string());
+            }
+            btn.on_click(move |_event, _window, cx| {
+                u.update(cx, |controller, cx| action(controller, cx));
+            })
+            .into_any_element()
+        };
+        let url_btn =
+            |id: &'static str, label: SharedString, ghost: bool, url: String| -> AnyElement {
+                let btn = Button::new(id, label)
+                    .size(UiSize::Xs)
+                    .icon(IconName::ExternalLink);
+                let btn = if ghost { btn.ghost() } else { btn.secondary() };
+                btn.on_click(move |_event, _window, cx| cx.open_url(&url))
+                    .into_any_element()
+            };
+        let loading_btn = |id: &'static str, label: SharedString| -> AnyElement {
+            Button::new(id, label)
+                .size(UiSize::Xs)
+                .secondary()
+                .loading(true)
+                .disabled(true)
+                .into_any_element()
+        };
+        let check_now = |controller: &mut UpdaterController,
+                         cx: &mut Context<UpdaterController>| {
+            controller.check_for_updates(true, cx);
+        };
 
         if is_sparkle {
             return if update_state.enabled {
-                div()
-                    .debug_selector(|| "about-check-updates".to_string())
-                    .child(
-                        Button::new("about-sparkle-check-btn", tr!(cx, "updates.check_now"))
-                            .size(UiSize::Xs)
-                            .secondary()
-                            .icon(IconName::RefreshCw)
-                            .disabled(!can_check)
-                            .on_click(move |_event, _window, cx| {
-                                updater.update(cx, |controller, cx| {
-                                    controller.check_for_updates(true, cx);
-                                });
-                            }),
-                    )
-                    .into_any_element()
+                updater_btn(
+                    "about-sparkle-check-btn",
+                    tr!(cx, "updates.check_now"),
+                    Some("about-check-updates"),
+                    false,
+                    Some(IconName::RefreshCw),
+                    !can_check,
+                    check_now,
+                )
             } else {
-                Button::new(
+                url_btn(
                     "about-disabled-releases-btn",
                     tr!(cx, "about.view_releases"),
+                    false,
+                    release_page_url,
                 )
-                .size(UiSize::Xs)
-                .secondary()
-                .icon(IconName::ExternalLink)
-                .on_click(move |_event, _window, cx| {
-                    cx.open_url(&release_page_url);
-                })
-                .into_any_element()
             };
         }
 
         match update_state.status {
-            AppUpdateStatus::Disabled => Button::new(
+            AppUpdateStatus::Disabled => url_btn(
                 "about-disabled-releases-btn",
                 tr!(cx, "about.view_releases"),
-            )
-            .size(UiSize::Xs)
-            .secondary()
-            .icon(IconName::ExternalLink)
-            .on_click(move |_event, _window, cx| {
-                cx.open_url(&release_page_url);
-            })
-            .into_any_element(),
-            AppUpdateStatus::Idle | AppUpdateStatus::UpToDate => div()
-                .debug_selector(|| "about-check-updates".to_string())
-                .child(
-                    Button::new("about-check-updates-btn", tr!(cx, "updates.check_now"))
-                        .size(UiSize::Xs)
-                        .secondary()
-                        .icon(IconName::RefreshCw)
-                        .disabled(!can_check)
-                        .on_click(move |_event, _window, cx| {
-                            updater.update(cx, |controller, cx| {
-                                controller.check_for_updates(true, cx);
-                            });
-                        }),
-                )
-                .into_any_element(),
+                false,
+                release_page_url,
+            ),
+            AppUpdateStatus::Idle | AppUpdateStatus::UpToDate => updater_btn(
+                "about-check-updates-btn",
+                tr!(cx, "updates.check_now"),
+                Some("about-check-updates"),
+                false,
+                Some(IconName::RefreshCw),
+                !can_check,
+                check_now,
+            ),
             AppUpdateStatus::Checking => {
-                Button::new("about-checking-btn", tr!(cx, "updates.status_checking"))
-                    .size(UiSize::Xs)
-                    .secondary()
-                    .loading(true)
-                    .disabled(true)
-                    .into_any_element()
+                loading_btn("about-checking-btn", tr!(cx, "updates.status_checking"))
             }
-            AppUpdateStatus::Available => {
-                let page_url = release_page_url;
-
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .child(
-                        Button::new(
-                            "about-release-page-btn",
-                            tr!(cx, "updates.view_release_page"),
-                        )
-                        .size(UiSize::Xs)
-                        .ghost()
-                        .icon(IconName::ExternalLink)
-                        .on_click(move |_event, _window, cx| {
-                            cx.open_url(&page_url);
-                        }),
-                    )
-                    .child(
-                        div()
-                            .debug_selector(|| "about-download-update".to_string())
-                            .child(
-                                Button::new(
-                                    "about-download-update-btn",
-                                    tr!(cx, "updates.download_now"),
-                                )
-                                .size(UiSize::Xs)
-                                .primary()
-                                .on_click(
-                                    move |_event, _window, cx| {
-                                        updater.update(cx, |controller, cx| {
-                                            controller.download_update(cx);
-                                        });
-                                    },
-                                ),
-                            ),
-                    )
-                    .into_any_element()
-            }
-            AppUpdateStatus::Downloading => div()
-                .debug_selector(|| "about-cancel-download".to_string())
-                .child(
-                    Button::new("about-cancel-download-btn", tr!(cx, "updates.cancel"))
-                        .size(UiSize::Xs)
-                        .secondary()
-                        .on_click(move |_event, _window, cx| {
-                            updater.update(cx, |controller, cx| {
-                                controller.cancel_download(cx);
-                            });
-                        }),
-                )
+            AppUpdateStatus::Available => div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .child(url_btn(
+                    "about-release-page-btn",
+                    tr!(cx, "updates.view_release_page"),
+                    true,
+                    release_page_url,
+                ))
+                .child(updater_btn(
+                    "about-download-update-btn",
+                    tr!(cx, "updates.download_now"),
+                    Some("about-download-update"),
+                    true,
+                    None,
+                    false,
+                    UpdaterController::download_update,
+                ))
                 .into_any_element(),
+            AppUpdateStatus::Downloading => updater_btn(
+                "about-cancel-download-btn",
+                tr!(cx, "updates.cancel"),
+                Some("about-cancel-download"),
+                false,
+                None,
+                false,
+                UpdaterController::cancel_download,
+            ),
             AppUpdateStatus::Downloaded if waiting_for_idle => {
-                let updater_now = updater.clone();
-
+                let u_cancel = updater.clone();
                 div()
                     .flex()
                     .items_center()
@@ -646,141 +641,74 @@ impl AboutSettingsPanel {
                             .size(UiSize::Xs)
                             .ghost()
                             .on_click(move |_event, _window, cx| {
-                                updater.update(cx, |controller, cx| {
-                                    controller.cancel_waiting_for_idle(cx);
-                                });
+                                u_cancel.update(cx, UpdaterController::cancel_waiting_for_idle);
                             }),
                     )
-                    .child(
-                        div()
-                            .debug_selector(|| "about-restart-now".to_string())
-                            .child(
-                                Button::new(
-                                    "about-restart-now-btn",
-                                    tr!(cx, "updates.restart_now"),
-                                )
-                                .size(UiSize::Xs)
-                                .secondary()
-                                .on_click(
-                                    move |_event, _window, cx| {
-                                        updater_now.update(cx, |controller, cx| {
-                                            controller.install_and_restart(cx);
-                                        });
-                                    },
-                                ),
-                            ),
-                    )
+                    .child(updater_btn(
+                        "about-restart-now-btn",
+                        tr!(cx, "updates.restart_now"),
+                        Some("about-restart-now"),
+                        false,
+                        None,
+                        false,
+                        UpdaterController::install_and_restart,
+                    ))
                     .into_any_element()
             }
-            AppUpdateStatus::Downloaded => {
-                if busy_count > 0 {
-                    let updater_now = updater.clone();
-
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .child(
-                            div()
-                                .debug_selector(|| "about-restart-now".to_string())
-                                .child(
-                                    Button::new(
-                                        "about-restart-now-btn",
-                                        tr!(cx, "updates.restart_now"),
-                                    )
-                                    .size(UiSize::Xs)
-                                    .secondary()
-                                    .on_click(
-                                        move |_event, _window, cx| {
-                                            updater_now.update(cx, |controller, cx| {
-                                                controller.install_and_restart(cx);
-                                            });
-                                        },
-                                    ),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .debug_selector(|| "about-restart-after-turn".to_string())
-                                .child(
-                                    Button::new(
-                                        "about-restart-after-turn-btn",
-                                        tr!(cx, "updates.restart_after_turn"),
-                                    )
-                                    .size(UiSize::Xs)
-                                    .primary()
-                                    .on_click(
-                                        move |_event, _window, cx| {
-                                            updater.update(cx, |controller, cx| {
-                                                controller.schedule_install_when_idle(cx);
-                                            });
-                                        },
-                                    ),
-                                ),
-                        )
-                        .into_any_element()
-                } else {
-                    div()
-                        .debug_selector(|| "about-restart-update".to_string())
-                        .child(
-                            Button::new(
-                                "about-restart-update-btn",
-                                tr!(cx, "updates.restart_to_update"),
-                            )
-                            .size(UiSize::Xs)
-                            .primary()
-                            .on_click(move |_event, _window, cx| {
-                                updater.update(cx, |controller, cx| {
-                                    controller.install_and_restart(cx);
-                                });
-                            }),
-                        )
-                        .into_any_element()
-                }
-            }
+            AppUpdateStatus::Downloaded if busy_count > 0 => div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .child(updater_btn(
+                    "about-restart-now-btn",
+                    tr!(cx, "updates.restart_now"),
+                    Some("about-restart-now"),
+                    false,
+                    None,
+                    false,
+                    UpdaterController::install_and_restart,
+                ))
+                .child(updater_btn(
+                    "about-restart-after-turn-btn",
+                    tr!(cx, "updates.restart_after_turn"),
+                    Some("about-restart-after-turn"),
+                    true,
+                    None,
+                    false,
+                    UpdaterController::schedule_install_when_idle,
+                ))
+                .into_any_element(),
+            AppUpdateStatus::Downloaded => updater_btn(
+                "about-restart-update-btn",
+                tr!(cx, "updates.restart_to_update"),
+                Some("about-restart-update"),
+                true,
+                None,
+                false,
+                UpdaterController::install_and_restart,
+            ),
             AppUpdateStatus::Installing => {
-                Button::new("about-installing-btn", tr!(cx, "updates.status_installing"))
-                    .size(UiSize::Xs)
-                    .secondary()
-                    .loading(true)
-                    .disabled(true)
-                    .into_any_element()
+                loading_btn("about-installing-btn", tr!(cx, "updates.status_installing"))
             }
             AppUpdateStatus::Error => {
-                let manual_url = release_page_url;
-                let retry_updater = updater;
-
                 let mut row = div().flex().items_center().gap(px(6.0));
-
                 if !is_not_writable {
-                    row = row.child(
-                        Button::new(
-                            "about-error-manual-btn",
-                            tr!(cx, "updates.download_manually"),
-                        )
-                        .size(UiSize::Xs)
-                        .ghost()
-                        .icon(IconName::ExternalLink)
-                        .on_click(move |_event, _window, cx| {
-                            cx.open_url(&manual_url);
-                        }),
-                    );
+                    row = row.child(url_btn(
+                        "about-error-manual-btn",
+                        tr!(cx, "updates.download_manually"),
+                        true,
+                        release_page_url,
+                    ));
                 }
-
-                row.child(
-                    div()
-                        .debug_selector(|| "about-retry-update".to_string())
-                        .child(
-                            Button::new("about-retry-btn", tr!(cx, "updates.retry"))
-                                .size(UiSize::Xs)
-                                .secondary()
-                                .on_click(move |_event, _window, cx| {
-                                    retry_updater.update(cx, |controller, cx| {
-                                        controller.check_for_updates(true, cx);
-                                    });
-                                }),
-                        ),
-                )
+                row.child(updater_btn(
+                    "about-retry-btn",
+                    tr!(cx, "updates.retry"),
+                    Some("about-retry-update"),
+                    false,
+                    None,
+                    false,
+                    check_now,
+                ))
                 .into_any_element()
             }
         }

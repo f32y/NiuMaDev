@@ -30,6 +30,7 @@ use nmd_ui::{
 use uuid::Uuid;
 
 use super::ShellOverlayState;
+use super::settings_helpers::patch_terminal_prefs;
 use crate::app_store::AppStore;
 use nmd_terminal_ui::resolve_terminal_color_scheme;
 
@@ -42,64 +43,72 @@ enum OpenSchemeSelect {
     Dark,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SchemeColorField {
-    Background,
-    Foreground,
-    CursorColor,
-    SelectionBackground,
-    Black,
-    Red,
-    Green,
-    Yellow,
-    Blue,
-    Purple,
-    Cyan,
-    White,
-    BrightBlack,
-    BrightRed,
-    BrightGreen,
-    BrightYellow,
-    BrightBlue,
-    BrightPurple,
-    BrightCyan,
-    BrightWhite,
+macro_rules! define_scheme_color_fields {
+    ( $( $variant:ident => $field:ident ),+ $(,)? ) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        enum SchemeColorField {
+            $( $variant, )+
+        }
+
+        impl SchemeColorField {
+            const CORE: &[Self] = &[
+                Self::Background,
+                Self::Foreground,
+                Self::CursorColor,
+                Self::SelectionBackground,
+            ];
+            const NORMAL_ANSI: &[Self] = &[
+                Self::Black, Self::Red, Self::Green, Self::Yellow,
+                Self::Blue, Self::Purple, Self::Cyan, Self::White,
+            ];
+            const BRIGHT_ANSI: &[Self] = &[
+                Self::BrightBlack, Self::BrightRed, Self::BrightGreen, Self::BrightYellow,
+                Self::BrightBlue, Self::BrightPurple, Self::BrightCyan, Self::BrightWhite,
+            ];
+
+            const fn index(self) -> usize {
+                self as usize
+            }
+
+            fn read_from(self, scheme: &TerminalColorScheme) -> &str {
+                match self {
+                    $( Self::$variant => &scheme.$field, )+
+                }
+            }
+
+            fn write_to(self, scheme: &mut TerminalColorScheme, value: String) {
+                match self {
+                    $( Self::$variant => scheme.$field = value, )+
+                }
+            }
+        }
+    };
+}
+
+define_scheme_color_fields! {
+    Background => background,
+    Foreground => foreground,
+    CursorColor => cursor_color,
+    SelectionBackground => selection_background,
+    Black => black,
+    Red => red,
+    Green => green,
+    Yellow => yellow,
+    Blue => blue,
+    Purple => purple,
+    Cyan => cyan,
+    White => white,
+    BrightBlack => bright_black,
+    BrightRed => bright_red,
+    BrightGreen => bright_green,
+    BrightYellow => bright_yellow,
+    BrightBlue => bright_blue,
+    BrightPurple => bright_purple,
+    BrightCyan => bright_cyan,
+    BrightWhite => bright_white,
 }
 
 impl SchemeColorField {
-    const CORE: &[Self] = &[
-        Self::Background,
-        Self::Foreground,
-        Self::CursorColor,
-        Self::SelectionBackground,
-    ];
-
-    const NORMAL_ANSI: &[Self] = &[
-        Self::Black,
-        Self::Red,
-        Self::Green,
-        Self::Yellow,
-        Self::Blue,
-        Self::Purple,
-        Self::Cyan,
-        Self::White,
-    ];
-
-    const BRIGHT_ANSI: &[Self] = &[
-        Self::BrightBlack,
-        Self::BrightRed,
-        Self::BrightGreen,
-        Self::BrightYellow,
-        Self::BrightBlue,
-        Self::BrightPurple,
-        Self::BrightCyan,
-        Self::BrightWhite,
-    ];
-
-    const fn index(self) -> usize {
-        self as usize
-    }
-
     fn label(self, cx: &App) -> SharedString {
         match self {
             Self::Background => tr!(cx, "terminal_appearance.color_background"),
@@ -122,56 +131,6 @@ impl SchemeColorField {
             Self::BrightPurple => SharedString::new_static("Bright Purple (13)"),
             Self::BrightCyan => SharedString::new_static("Bright Cyan (14)"),
             Self::BrightWhite => SharedString::new_static("Bright White (15)"),
-        }
-    }
-
-    fn read_from(self, scheme: &TerminalColorScheme) -> &str {
-        match self {
-            Self::Background => &scheme.background,
-            Self::Foreground => &scheme.foreground,
-            Self::CursorColor => &scheme.cursor_color,
-            Self::SelectionBackground => &scheme.selection_background,
-            Self::Black => &scheme.black,
-            Self::Red => &scheme.red,
-            Self::Green => &scheme.green,
-            Self::Yellow => &scheme.yellow,
-            Self::Blue => &scheme.blue,
-            Self::Purple => &scheme.purple,
-            Self::Cyan => &scheme.cyan,
-            Self::White => &scheme.white,
-            Self::BrightBlack => &scheme.bright_black,
-            Self::BrightRed => &scheme.bright_red,
-            Self::BrightGreen => &scheme.bright_green,
-            Self::BrightYellow => &scheme.bright_yellow,
-            Self::BrightBlue => &scheme.bright_blue,
-            Self::BrightPurple => &scheme.bright_purple,
-            Self::BrightCyan => &scheme.bright_cyan,
-            Self::BrightWhite => &scheme.bright_white,
-        }
-    }
-
-    fn write_to(self, scheme: &mut TerminalColorScheme, value: String) {
-        match self {
-            Self::Background => scheme.background = value,
-            Self::Foreground => scheme.foreground = value,
-            Self::CursorColor => scheme.cursor_color = value,
-            Self::SelectionBackground => scheme.selection_background = value,
-            Self::Black => scheme.black = value,
-            Self::Red => scheme.red = value,
-            Self::Green => scheme.green = value,
-            Self::Yellow => scheme.yellow = value,
-            Self::Blue => scheme.blue = value,
-            Self::Purple => scheme.purple = value,
-            Self::Cyan => scheme.cyan = value,
-            Self::White => scheme.white = value,
-            Self::BrightBlack => scheme.bright_black = value,
-            Self::BrightRed => scheme.bright_red = value,
-            Self::BrightGreen => scheme.bright_green = value,
-            Self::BrightYellow => scheme.bright_yellow = value,
-            Self::BrightBlue => scheme.bright_blue = value,
-            Self::BrightPurple => scheme.bright_purple = value,
-            Self::BrightCyan => scheme.bright_cyan = value,
-            Self::BrightWhite => scheme.bright_white = value,
         }
     }
 }
@@ -1012,13 +971,7 @@ impl TerminalAppearanceSection {
         let all_schemes = list_all_terminal_color_schemes(&prefs.color_schemes);
 
         let mut scheme_ids = vec![TERMINAL_COLOR_SCHEME_FOLLOW_APP.to_string()];
-
-        let mut light_options = vec![
-            SelectOption::new(tr!(cx, "terminal_appearance.follow_app_theme"))
-                .leading_split_color(theme.bg_canvas, theme.fg_primary),
-        ];
-
-        let mut dark_options = vec![
+        let mut scheme_options = vec![
             SelectOption::new(tr!(cx, "terminal_appearance.follow_app_theme"))
                 .leading_split_color(theme.bg_canvas, theme.fg_primary),
         ];
@@ -1026,86 +979,49 @@ impl TerminalAppearanceSection {
         for scheme in &all_schemes {
             let bg = parse_css_color(&scheme.background).unwrap_or(theme.bg_canvas);
             let fg = parse_css_color(&scheme.foreground).unwrap_or(theme.fg_primary);
-
             scheme_ids.push(scheme.id.clone());
-
-            light_options.push(SelectOption::new(scheme.name.clone()).leading_split_color(bg, fg));
-
-            dark_options.push(SelectOption::new(scheme.name.clone()).leading_split_color(bg, fg));
+            scheme_options.push(SelectOption::new(scheme.name.clone()).leading_split_color(bg, fg));
         }
 
-        let light_index = scheme_ids
-            .iter()
-            .position(|id| id == &prefs.light_scheme_id)
-            .unwrap_or(0);
+        let build_scheme_select = |id: &'static str,
+                                   slot: OpenSchemeSelect,
+                                   selected_id: &str,
+                                   options: Vec<SelectOption>,
+                                   ids: Vec<String>| {
+            let selected_idx = ids.iter().position(|s| s == selected_id).unwrap_or(0);
+            Select::new(id, options, selected_idx, self.open_select == Some(slot))
+                .align(SelectAlign::Right)
+                .min_width(px(196.0))
+                .priority(TERMINAL_APPEARANCE_SELECT_PRIORITY)
+                .on_open_change(cx.listener(move |this, open: &bool, _window, cx| {
+                    this.open_select = (*open).then_some(slot);
+                    cx.notify();
+                }))
+                .on_select(cx.listener(move |this, idx: &usize, _window, cx| {
+                    if let Some(scheme_id) = ids.get(*idx).cloned() {
+                        this.open_select = None;
+                        patch_terminal_prefs(&this.store, cx, |p| match slot {
+                            OpenSchemeSelect::Light => p.light_scheme_id = Some(scheme_id),
+                            OpenSchemeSelect::Dark => p.dark_scheme_id = Some(scheme_id),
+                        });
+                    }
+                }))
+        };
 
-        let dark_index = scheme_ids
-            .iter()
-            .position(|id| id == &prefs.dark_scheme_id)
-            .unwrap_or(0);
-
-        let light_ids = scheme_ids.clone();
-        let dark_ids = scheme_ids;
-
-        let light_select = Select::new(
+        let light_select = build_scheme_select(
             "settings-terminal-light-scheme",
-            light_options,
-            light_index,
-            self.open_select == Some(OpenSchemeSelect::Light),
-        )
-        .align(SelectAlign::Right)
-        .min_width(px(196.0))
-        .priority(TERMINAL_APPEARANCE_SELECT_PRIORITY)
-        .on_open_change(cx.listener(|this, open: &bool, _window, cx| {
-            this.open_select = (*open).then_some(OpenSchemeSelect::Light);
-
-            cx.notify();
-        }))
-        .on_select(cx.listener(move |this, idx: &usize, _window, cx| {
-            if let Some(id) = light_ids.get(*idx).cloned() {
-                this.open_select = None;
-
-                this.store.update(cx, |store, cx| {
-                    store.patch_terminal_preferences(
-                        TerminalPreferencesPatch {
-                            light_scheme_id: Some(id),
-                            ..TerminalPreferencesPatch::default()
-                        },
-                        cx,
-                    );
-                });
-            }
-        }));
-
-        let dark_select = Select::new(
+            OpenSchemeSelect::Light,
+            &prefs.light_scheme_id,
+            scheme_options.clone(),
+            scheme_ids.clone(),
+        );
+        let dark_select = build_scheme_select(
             "settings-terminal-dark-scheme",
-            dark_options,
-            dark_index,
-            self.open_select == Some(OpenSchemeSelect::Dark),
-        )
-        .align(SelectAlign::Right)
-        .min_width(px(196.0))
-        .priority(TERMINAL_APPEARANCE_SELECT_PRIORITY)
-        .on_open_change(cx.listener(|this, open: &bool, _window, cx| {
-            this.open_select = (*open).then_some(OpenSchemeSelect::Dark);
-
-            cx.notify();
-        }))
-        .on_select(cx.listener(move |this, idx: &usize, _window, cx| {
-            if let Some(id) = dark_ids.get(*idx).cloned() {
-                this.open_select = None;
-
-                this.store.update(cx, |store, cx| {
-                    store.patch_terminal_preferences(
-                        TerminalPreferencesPatch {
-                            dark_scheme_id: Some(id),
-                            ..TerminalPreferencesPatch::default()
-                        },
-                        cx,
-                    );
-                });
-            }
-        }));
+            OpenSchemeSelect::Dark,
+            &prefs.dark_scheme_id,
+            scheme_options,
+            scheme_ids,
+        );
 
         let active_scheme = self.active_preview_scheme(cx);
         let export_active = active_scheme.clone();

@@ -13,6 +13,7 @@ mod resume_session_dialog;
 mod settings_about;
 mod settings_appearance;
 mod settings_dialog;
+mod settings_helpers;
 mod settings_mcp;
 mod settings_providers;
 mod settings_remote;

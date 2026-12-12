@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, PathPromptOptions, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, px,
+    ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Window, div, px,
 };
 use gpui_tokio::Tokio;
 use nmd_i18n::{UiLocale, tr};
@@ -20,13 +20,13 @@ use nmd_terminal::{detect_terminal_profiles, format_args, parse_args, resolve_de
 use nmd_terminal_ui::terminal_profile_icon;
 use nmd_ui::{
     ActiveTheme, Badge, Button, Disableable, Icon, IconButton, IconName, MasterDetailLayout,
-    OVERLAY_PRIORITY_DIALOG, SegmentOption, SegmentedControl, Select, SelectAlign, SelectOption,
-    SettingGroup, SettingRow, TextInputView, Theme, ToastTone, ToggleSwitch, UiSize, UiTone,
-    parse_css_color,
+    OVERLAY_PRIORITY_DIALOG, Select, SelectAlign, SelectOption, SettingGroup, SettingRow,
+    TextInputView, Theme, ToastTone, ToggleSwitch, UiSize, UiTone, parse_css_color,
 };
 use uuid::Uuid;
 
 use super::ShellOverlayState;
+use super::settings_helpers::{enum_segmented_control, patch_terminal_prefs, pick_single_path};
 use crate::app_store::AppStore;
 
 const TERMINAL_SETTINGS_SELECT_PRIORITY: usize = OVERLAY_PRIORITY_DIALOG + 5;
@@ -363,6 +363,19 @@ impl TerminalSettingsPanel {
         .detach();
     }
 
+    fn append_and_select_profile(&mut self, profile: TerminalProfile, cx: &mut Context<Self>) {
+        let mut profiles = self.store.read(cx).preferences().terminal.profiles.clone();
+        profiles.push(profile.clone());
+
+        patch_terminal_prefs(&self.store, cx, |p| p.profiles = Some(profiles));
+
+        self.selected_profile_id = Some(profile.id.clone());
+        self.draft = Some(ProfileDraft::from_profile(&profile, cx));
+        self.scheme_select_open = false;
+
+        cx.notify();
+    }
+
     fn create_new_profile(&mut self, cx: &mut Context<Self>) {
         let new_profile = TerminalProfile {
             id: TerminalProfileId::from(format!("custom-{}", Uuid::new_v4())),
@@ -377,25 +390,7 @@ impl TerminalSettingsPanel {
             color_scheme_id: None,
         };
 
-        let mut profiles = self.store.read(cx).preferences().terminal.profiles.clone();
-
-        profiles.push(new_profile.clone());
-
-        self.store.update(cx, |store, cx| {
-            store.patch_terminal_preferences(
-                TerminalPreferencesPatch {
-                    profiles: Some(profiles),
-                    ..TerminalPreferencesPatch::default()
-                },
-                cx,
-            );
-        });
-
-        self.selected_profile_id = Some(new_profile.id.clone());
-        self.draft = Some(ProfileDraft::from_profile(&new_profile, cx));
-        self.scheme_select_open = false;
-
-        cx.notify();
+        self.append_and_select_profile(new_profile, cx);
     }
 
     fn duplicate_selected_profile(&mut self, cx: &mut Context<Self>) {
@@ -417,24 +412,7 @@ impl TerminalSettingsPanel {
         cloned.source = TerminalProfileSource::Custom;
         cloned.name = truncate_profile_name(&format!("{} (Copy)", cloned.name));
 
-        let mut profiles = self.store.read(cx).preferences().terminal.profiles.clone();
-
-        profiles.push(cloned.clone());
-
-        self.store.update(cx, |store, cx| {
-            store.patch_terminal_preferences(
-                TerminalPreferencesPatch {
-                    profiles: Some(profiles),
-                    ..TerminalPreferencesPatch::default()
-                },
-                cx,
-            );
-        });
-
-        self.selected_profile_id = Some(cloned.id.clone());
-        self.draft = Some(ProfileDraft::from_profile(&cloned, cx));
-
-        cx.notify();
+        self.append_and_select_profile(cloned, cx);
     }
 
     fn set_selected_as_default(&mut self, cx: &mut Context<Self>) {
@@ -442,14 +420,8 @@ impl TerminalSettingsPanel {
             return;
         };
 
-        self.store.update(cx, |store, cx| {
-            store.patch_terminal_preferences(
-                TerminalPreferencesPatch {
-                    default_profile_id: Some(Some(profile_id)),
-                    ..TerminalPreferencesPatch::default()
-                },
-                cx,
-            );
+        patch_terminal_prefs(&self.store, cx, |p| {
+            p.default_profile_id = Some(Some(profile_id));
         });
     }
 
@@ -659,67 +631,49 @@ impl TerminalSettingsPanel {
         cx.notify();
     }
 
-    fn browse_command_path(&self, cx: &mut Context<Self>) {
-        let Some(input) = self.draft.as_ref().map(|d| d.command_input.clone()) else {
+    fn browse_path_into_input(
+        &self,
+        input: Option<Entity<TextInputView>>,
+        files: bool,
+        prompt: SharedString,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(input) = input else {
             return;
         };
 
-        let receiver = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(tr!(cx, "terminal_settings.profile_command")),
-            file_types: Vec::new(),
-        });
-
-        cx.spawn(async move |_this, cx| {
-            if let Ok(Ok(Some(paths))) = receiver.await
-                && let Some(path) = paths.into_iter().next()
-            {
+        pick_single_path(
+            files,
+            !files,
+            prompt,
+            Vec::new(),
+            cx,
+            move |_this, path, cx| {
                 let text = path.to_string_lossy().into_owned();
+                input.update(cx, |input, cx| input.set_value(text, cx));
+            },
+        );
+    }
 
-                input.update(cx, |input, cx| {
-                    input.set_value(text, cx);
-                });
-            }
-        })
-        .detach();
+    fn browse_command_path(&self, cx: &mut Context<Self>) {
+        let input = self.draft.as_ref().map(|d| d.command_input.clone());
+        self.browse_path_into_input(
+            input,
+            true,
+            tr!(cx, "terminal_settings.profile_command"),
+            cx,
+        );
     }
 
     fn browse_starting_directory(&self, cx: &mut Context<Self>) {
-        let Some(input) = self.draft.as_ref().map(|d| d.cwd_input.clone()) else {
-            return;
-        };
-
-        let receiver = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some(tr!(cx, "terminal_settings.profile_cwd")),
-            file_types: Vec::new(),
-        });
-
-        cx.spawn(async move |_this, cx| {
-            if let Ok(Ok(Some(paths))) = receiver.await
-                && let Some(path) = paths.into_iter().next()
-            {
-                let text = path.to_string_lossy().into_owned();
-
-                input.update(cx, |input, cx| {
-                    input.set_value(text, cx);
-                });
-            }
-        })
-        .detach();
+        let input = self.draft.as_ref().map(|d| d.cwd_input.clone());
+        self.browse_path_into_input(input, false, tr!(cx, "terminal_settings.profile_cwd"), cx);
     }
 
     fn render_behavior_card(&self, cx: &Context<Self>) -> AnyElement {
         let prefs = &self.store.read(cx).preferences().terminal;
 
-        let prompt_index = match prefs.prompt_position {
-            TerminalPromptPosition::Bottom => 0,
-            TerminalPromptPosition::Top => 1,
-        };
+        let prompt_position = prefs.prompt_position;
 
         let command_blocks = prefs.command_blocks;
         let shell_integration = prefs.shell_integration;
@@ -734,31 +688,25 @@ impl TerminalSettingsPanel {
             .title(tr!(cx, "terminal_settings.behavior_group"))
             .row(
                 SettingRow::new(tr!(cx, "terminal_settings.prompt_position")).control(
-                    SegmentedControl::new(
+                    enum_segmented_control(
                         "settings-terminal-prompt-pos",
-                        vec![
-                            SegmentOption::text(tr!(cx, "terminal_settings.prompt_bottom")),
-                            SegmentOption::text(tr!(cx, "terminal_settings.prompt_top")),
+                        &[
+                            (
+                                TerminalPromptPosition::Bottom,
+                                tr!(cx, "terminal_settings.prompt_bottom"),
+                            ),
+                            (
+                                TerminalPromptPosition::Top,
+                                tr!(cx, "terminal_settings.prompt_top"),
+                            ),
                         ],
-                        prompt_index,
-                    )
-                    .on_select(move |&idx, _window, cx| {
-                        let next = if idx == 1 {
-                            TerminalPromptPosition::Top
-                        } else {
-                            TerminalPromptPosition::Bottom
-                        };
-
-                        store_prompt.update(cx, |store, cx| {
-                            store.patch_terminal_preferences(
-                                TerminalPreferencesPatch {
-                                    prompt_position: Some(next),
-                                    ..TerminalPreferencesPatch::default()
-                                },
-                                cx,
-                            );
-                        });
-                    }),
+                        prompt_position,
+                        move |next, _window, cx| {
+                            patch_terminal_prefs(&store_prompt, cx, |p| {
+                                p.prompt_position = Some(next);
+                            });
+                        },
+                    ),
                 ),
             )
             .row(
@@ -767,14 +715,8 @@ impl TerminalSettingsPanel {
                     .control(
                         ToggleSwitch::new("settings-terminal-command-blocks", command_blocks)
                             .on_toggle(move |&enabled, _window, cx| {
-                                store_blocks.update(cx, |store, cx| {
-                                    store.patch_terminal_preferences(
-                                        TerminalPreferencesPatch {
-                                            command_blocks: Some(enabled),
-                                            ..TerminalPreferencesPatch::default()
-                                        },
-                                        cx,
-                                    );
+                                patch_terminal_prefs(&store_blocks, cx, |p| {
+                                    p.command_blocks = Some(enabled);
                                 });
                             }),
                     ),
@@ -785,14 +727,8 @@ impl TerminalSettingsPanel {
                     .control(
                         ToggleSwitch::new("settings-terminal-shell-integration", shell_integration)
                             .on_toggle(move |&enabled, _window, cx| {
-                                store_integration.update(cx, |store, cx| {
-                                    store.patch_terminal_preferences(
-                                        TerminalPreferencesPatch {
-                                            shell_integration: Some(enabled),
-                                            ..TerminalPreferencesPatch::default()
-                                        },
-                                        cx,
-                                    );
+                                patch_terminal_prefs(&store_integration, cx, |p| {
+                                    p.shell_integration = Some(enabled);
                                 });
                             }),
                     ),
@@ -803,14 +739,8 @@ impl TerminalSettingsPanel {
                     .control(
                         ToggleSwitch::new("settings-terminal-option-as-meta", option_as_meta)
                             .on_toggle(move |&enabled, _window, cx| {
-                                store_meta.update(cx, |store, cx| {
-                                    store.patch_terminal_preferences(
-                                        TerminalPreferencesPatch {
-                                            option_as_meta: Some(enabled),
-                                            ..TerminalPreferencesPatch::default()
-                                        },
-                                        cx,
-                                    );
+                                patch_terminal_prefs(&store_meta, cx, |p| {
+                                    p.option_as_meta = Some(enabled);
                                 });
                             }),
                     ),

@@ -1169,61 +1169,52 @@ impl ExternalSessionsSettingsPanel {
             })
             .count();
 
-        let bulk_button: Option<AnyElement> = if checked_count > 0 {
-            Some(
-                div()
-                    .debug_selector(|| "external-sessions-import-selected-btn".to_string())
-                    .child(
-                        Button::new(
-                            "external-sessions-import-selected",
-                            if self.importing {
-                                tr!(cx, "external_sessions.importing")
-                            } else {
-                                tr!(
-                                    cx,
-                                    "external_sessions.import_selected",
-                                    count = checked_count
-                                )
-                            },
-                        )
-                        .size(UiSize::Xs)
-                        .primary()
-                        .disabled(self.importing)
-                        .on_click(cx.listener(|this, _ev, _window, cx| {
-                            this.run_batch_import(true, cx);
-                        })),
-                    )
-                    .into_any_element(),
-            )
+        let bulk_spec = if checked_count > 0 {
+            Some((
+                "external-sessions-import-selected-btn",
+                "external-sessions-import-selected",
+                tr!(
+                    cx,
+                    "external_sessions.import_selected",
+                    count = checked_count
+                ),
+                true,
+            ))
         } else if importable_all_count > 0 {
-            Some(
-                div()
-                    .debug_selector(|| "external-sessions-import-all-btn".to_string())
-                    .child(
-                        Button::new(
-                            "external-sessions-import-all",
-                            if self.importing {
-                                tr!(cx, "external_sessions.importing")
-                            } else {
-                                tr!(
-                                    cx,
-                                    "external_sessions.import_all",
-                                    count = importable_all_count
-                                )
-                            },
-                        )
-                        .size(UiSize::Xs)
-                        .secondary()
-                        .disabled(self.importing)
-                        .on_click(cx.listener(|this, _ev, _window, cx| {
-                            this.run_batch_import(false, cx);
-                        })),
-                    )
-                    .into_any_element(),
-            )
+            Some((
+                "external-sessions-import-all-btn",
+                "external-sessions-import-all",
+                tr!(
+                    cx,
+                    "external_sessions.import_all",
+                    count = importable_all_count
+                ),
+                false,
+            ))
         } else {
             None
         };
+
+        let bulk_button: Option<AnyElement> =
+            bulk_spec.map(|(selector, btn_id, idle_label, selected_only)| {
+                let label = if self.importing {
+                    tr!(cx, "external_sessions.importing")
+                } else {
+                    idle_label
+                };
+                let btn = Button::new(btn_id, label)
+                    .size(UiSize::Xs)
+                    .disabled(self.importing)
+                    .debug_selector(move || selector.to_string())
+                    .on_click(cx.listener(move |this, _ev, _window, cx| {
+                        this.run_batch_import(selected_only, cx);
+                    }));
+                if selected_only {
+                    btn.primary().into_any_element()
+                } else {
+                    btn.secondary().into_any_element()
+                }
+            });
 
         let mut right = div()
             .flex()

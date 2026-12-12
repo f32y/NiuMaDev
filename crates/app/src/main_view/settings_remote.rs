@@ -23,6 +23,7 @@ use nmd_ui::{
 use qrcode::{Color, QrCode};
 
 use super::ShellOverlayState;
+use super::settings_helpers::OverlayToastExt;
 use crate::app_store::AppStore;
 
 const QR_QUIET_ZONE_MODULES: usize = 4;
@@ -227,45 +228,33 @@ impl RemoteSettingsPanel {
         });
     }
 
+    fn patch_remote(
+        &mut self,
+        configure: impl FnOnce(&mut RemoteHostConfigPatch),
+        cx: &mut Context<Self>,
+    ) {
+        let mut patch = RemoteHostConfigPatch::default();
+        configure(&mut patch);
+        self.apply_patch(patch, cx);
+    }
+
     fn save_device_name(&mut self, cx: &mut Context<Self>) {
         let name = self.device_name_input.read(cx).text().trim().to_string();
 
-        if name.is_empty() {
-            return;
+        if !name.is_empty() {
+            self.patch_remote(|p| p.device_name = Some(name), cx);
         }
-
-        self.apply_patch(
-            RemoteHostConfigPatch {
-                device_name: Some(name),
-                ..RemoteHostConfigPatch::default()
-            },
-            cx,
-        );
     }
 
     fn save_lan_port(&mut self, cx: &mut Context<Self>) {
         let raw = self.lan_port_input.read(cx).text().trim().to_string();
 
         let Ok(port) = raw.parse::<u16>() else {
-            self.overlays.update(cx, |overlays, cx| {
-                overlays.push_toast(
-                    ToastTone::Error,
-                    SharedString::from("Invalid port (1–65535)"),
-                    None,
-                    cx,
-                );
-            });
-
+            self.overlays.toast_err("Invalid port (1–65535)", None, cx);
             return;
         };
 
-        self.apply_patch(
-            RemoteHostConfigPatch {
-                lan_port: Some(port),
-                ..RemoteHostConfigPatch::default()
-            },
-            cx,
-        );
+        self.patch_remote(|p| p.lan_port = Some(port), cx);
     }
 
     fn save_lan_wss_urls(&mut self, cx: &mut Context<Self>) {
@@ -279,23 +268,13 @@ impl RemoteSettingsPanel {
             .map(ToString::to_string)
             .collect();
 
-        self.apply_patch(
-            RemoteHostConfigPatch {
-                lan_wss_urls: Some(urls),
-                ..RemoteHostConfigPatch::default()
-            },
-            cx,
-        );
+        self.patch_remote(|p| p.lan_wss_urls = Some(urls), cx);
     }
 
     fn save_web_app_url(&mut self, cx: &mut Context<Self>) {
         let raw = self.web_app_url_input.read(cx).text().trim().to_string();
-
-        self.apply_patch(
-            RemoteHostConfigPatch {
-                web_app_url: Some((!raw.is_empty()).then_some(raw)),
-                ..RemoteHostConfigPatch::default()
-            },
+        self.patch_remote(
+            |p| p.web_app_url = Some((!raw.is_empty()).then_some(raw)),
             cx,
         );
     }
@@ -304,25 +283,19 @@ impl RemoteSettingsPanel {
         let url = self.relay_url_input.read(cx).text().trim().to_string();
         let key = self.relay_key_input.read(cx).text().trim().to_string();
 
-        let patch = RemoteHostConfigPatch {
-            relay_url: Some((!url.is_empty()).then_some(url)),
-            relay_access_key: (!key.is_empty()).then_some(Some(key)),
-            ..RemoteHostConfigPatch::default()
-        };
-
-        self.apply_patch(patch, cx);
+        self.patch_remote(
+            |p| {
+                p.relay_url = Some((!url.is_empty()).then_some(url));
+                p.relay_access_key = (!key.is_empty()).then_some(Some(key));
+            },
+            cx,
+        );
     }
 
     fn start_pairing(&mut self, cx: &mut Context<Self>) {
         match self.store.read(cx).bridge().start_remote_pairing() {
-            Ok(_) => {
-                self.refresh_status(cx);
-            }
-            Err(err) => {
-                self.overlays.update(cx, |overlays, cx| {
-                    overlays.push_toast(ToastTone::Error, SharedString::from(err), None, cx);
-                });
-            }
+            Ok(_) => self.refresh_status(cx),
+            Err(err) => self.overlays.toast_err(err, None, cx),
         }
     }
 
@@ -338,15 +311,52 @@ impl RemoteSettingsPanel {
             .bridge()
             .revoke_remote_device(&device_id)
         {
-            Ok(_) => {
-                self.refresh_status(cx);
-            }
-            Err(err) => {
-                self.overlays.update(cx, |overlays, cx| {
-                    overlays.push_toast(ToastTone::Error, SharedString::from(err), None, cx);
-                });
-            }
+            Ok(_) => self.refresh_status(cx),
+            Err(err) => self.overlays.toast_err(err, None, cx),
         }
+    }
+
+    fn toggle_patch_row(
+        &self,
+        id: &'static str,
+        title: SharedString,
+        description: SharedString,
+        checked: bool,
+        set_field: fn(&mut RemoteHostConfigPatch, bool),
+        cx: &Context<Self>,
+    ) -> SettingRow {
+        SettingRow::new(title).description(description).control(
+            ToggleSwitch::new(id, checked).on_toggle(cx.listener(
+                move |this, &checked, _window, cx| {
+                    this.patch_remote(|p| set_field(p, checked), cx);
+                },
+            )),
+        )
+    }
+
+    fn input_save_row(
+        &self,
+        title: SharedString,
+        input: &Entity<TextInputView>,
+        width_px: f32,
+        btn_id: &'static str,
+        on_save: fn(&mut Self, &mut Context<Self>),
+        cx: &Context<Self>,
+    ) -> SettingRow {
+        SettingRow::new(title).control(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(div().w(px(width_px)).child(input.clone()))
+                .child(
+                    Button::new(btn_id, tr!(cx, "settings.remote_save"))
+                        .size(UiSize::Xs)
+                        .secondary()
+                        .disabled(self.busy)
+                        .on_click(cx.listener(move |this, _event, _window, cx| on_save(this, cx))),
+                ),
+        )
     }
 
     fn copy_text(&self, text: String, cx: &mut Context<Self>) {
@@ -388,23 +398,14 @@ impl Render for RemoteSettingsPanel {
         // 1. Host group
         let host_group = SettingGroup::new()
             .title(tr!(cx, "settings.remote_host_group"))
-            .row(
-                SettingRow::new(tr!(cx, "settings.remote_enable"))
-                    .description(tr!(cx, "settings.remote_enable_desc"))
-                    .control(
-                        ToggleSwitch::new("remote-host-enabled", status.enabled).on_toggle(
-                            cx.listener(|this, &checked, _window, cx| {
-                                this.apply_patch(
-                                    RemoteHostConfigPatch {
-                                        enabled: Some(checked),
-                                        ..RemoteHostConfigPatch::default()
-                                    },
-                                    cx,
-                                );
-                            }),
-                        ),
-                    ),
-            )
+            .row(self.toggle_patch_row(
+                "remote-host-enabled",
+                tr!(cx, "settings.remote_enable"),
+                tr!(cx, "settings.remote_enable_desc"),
+                status.enabled,
+                |p, checked| p.enabled = Some(checked),
+                cx,
+            ))
             .row(
                 SettingRow::new(tr!(cx, "settings.remote_host_id")).control(
                     div()
@@ -423,24 +424,14 @@ impl Render for RemoteSettingsPanel {
                         ),
                 ),
             )
-            .row(
-                SettingRow::new(tr!(cx, "settings.remote_device_name")).control(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(div().w(px(200.0)).child(self.device_name_input.clone()))
-                        .child(
-                            Button::new("remote-save-name", tr!(cx, "settings.remote_save"))
-                                .size(UiSize::Xs)
-                                .secondary()
-                                .disabled(self.busy)
-                                .on_click(cx.listener(|this, _event, _window, cx| {
-                                    this.save_device_name(cx);
-                                })),
-                        ),
-                ),
-            );
+            .row(self.input_save_row(
+                tr!(cx, "settings.remote_device_name"),
+                &self.device_name_input,
+                200.0,
+                "remote-save-name",
+                Self::save_device_name,
+                cx,
+            ));
 
         // 2. LAN group
         let lan_chips = if status.lan_addresses.is_empty() {
@@ -460,58 +451,30 @@ impl Render for RemoteSettingsPanel {
 
         let lan_group = SettingGroup::new()
             .title(tr!(cx, "settings.remote_lan_group"))
-            .row(
-                SettingRow::new(tr!(cx, "settings.remote_lan_enable"))
-                    .description(tr!(cx, "settings.remote_lan_enable_desc"))
-                    .control(
-                        ToggleSwitch::new("remote-lan-enabled", status.lan_enabled).on_toggle(
-                            cx.listener(|this, &checked, _window, cx| {
-                                this.apply_patch(
-                                    RemoteHostConfigPatch {
-                                        lan_enabled: Some(checked),
-                                        ..RemoteHostConfigPatch::default()
-                                    },
-                                    cx,
-                                );
-                            }),
-                        ),
-                    ),
-            )
-            .row(
-                SettingRow::new(tr!(cx, "settings.remote_lan_port")).control(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(div().w(px(100.0)).child(self.lan_port_input.clone()))
-                        .child(
-                            Button::new("remote-save-port", tr!(cx, "settings.remote_save"))
-                                .size(UiSize::Xs)
-                                .secondary()
-                                .disabled(self.busy)
-                                .on_click(cx.listener(|this, _event, _window, cx| {
-                                    this.save_lan_port(cx);
-                                })),
-                        ),
-                ),
-            )
-            .row(
-                SettingRow::new(tr!(cx, "settings.remote_lan_announce"))
-                    .description(tr!(cx, "settings.remote_lan_announce_desc"))
-                    .control(
-                        ToggleSwitch::new("remote-lan-announce", status.lan_announce).on_toggle(
-                            cx.listener(|this, &checked, _window, cx| {
-                                this.apply_patch(
-                                    RemoteHostConfigPatch {
-                                        lan_announce: Some(checked),
-                                        ..RemoteHostConfigPatch::default()
-                                    },
-                                    cx,
-                                );
-                            }),
-                        ),
-                    ),
-            )
+            .row(self.toggle_patch_row(
+                "remote-lan-enabled",
+                tr!(cx, "settings.remote_lan_enable"),
+                tr!(cx, "settings.remote_lan_enable_desc"),
+                status.lan_enabled,
+                |p, checked| p.lan_enabled = Some(checked),
+                cx,
+            ))
+            .row(self.input_save_row(
+                tr!(cx, "settings.remote_lan_port"),
+                &self.lan_port_input,
+                100.0,
+                "remote-save-port",
+                Self::save_lan_port,
+                cx,
+            ))
+            .row(self.toggle_patch_row(
+                "remote-lan-announce",
+                tr!(cx, "settings.remote_lan_announce"),
+                tr!(cx, "settings.remote_lan_announce_desc"),
+                status.lan_announce,
+                |p, checked| p.lan_announce = Some(checked),
+                cx,
+            ))
             .row(
                 SettingRow::new(tr!(cx, "settings.remote_lan_addresses")).control(
                     div()
@@ -528,42 +491,22 @@ impl Render for RemoteSettingsPanel {
                         }),
                 ),
             )
-            .row(
-                SettingRow::new(tr!(cx, "settings.remote_lan_wss_urls")).control(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(div().w(px(260.0)).child(self.lan_wss_input.clone()))
-                        .child(
-                            Button::new("remote-save-lan-wss", tr!(cx, "settings.remote_save"))
-                                .size(UiSize::Xs)
-                                .secondary()
-                                .disabled(self.busy)
-                                .on_click(cx.listener(|this, _event, _window, cx| {
-                                    this.save_lan_wss_urls(cx);
-                                })),
-                        ),
-                ),
-            )
-            .row(
-                SettingRow::new(tr!(cx, "settings.remote_web_app_url")).control(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(div().w(px(220.0)).child(self.web_app_url_input.clone()))
-                        .child(
-                            Button::new("remote-save-web-url", tr!(cx, "settings.remote_save"))
-                                .size(UiSize::Xs)
-                                .secondary()
-                                .disabled(self.busy)
-                                .on_click(cx.listener(|this, _event, _window, cx| {
-                                    this.save_web_app_url(cx);
-                                })),
-                        ),
-                ),
-            );
+            .row(self.input_save_row(
+                tr!(cx, "settings.remote_lan_wss_urls"),
+                &self.lan_wss_input,
+                260.0,
+                "remote-save-lan-wss",
+                Self::save_lan_wss_urls,
+                cx,
+            ))
+            .row(self.input_save_row(
+                tr!(cx, "settings.remote_web_app_url"),
+                &self.web_app_url_input,
+                220.0,
+                "remote-save-web-url",
+                Self::save_web_app_url,
+                cx,
+            ));
 
         // 3. Cloudflare Relay group
         let (relay_label, relay_tone) = match status.relay.status {

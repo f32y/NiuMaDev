@@ -26,6 +26,7 @@ use nmd_ui::{
 };
 
 use super::ShellOverlayState;
+use super::settings_helpers::inline_drawer_footer;
 use crate::app_store::AppStore;
 use crate::runtime_bridge::{McpVerifyOutcome, now_ms};
 
@@ -704,50 +705,21 @@ impl McpSettingsPanel {
             }
         }
 
-        let mut footer = div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(10.0))
-            .px(px(16.0))
-            .py(px(10.0));
-
-        if let Some(error) = &self.editor_error {
-            footer = footer.child(
-                div()
-                    .text_size(px(12.0))
-                    .text_color(theme.danger)
-                    .child(error.clone()),
-            );
-        } else {
-            footer = footer.child(div());
-        }
-
-        footer = footer.child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .child(
-                    Button::new("mcp-editor-cancel", tr!(cx, "common.cancel"))
-                        .size(UiSize::Sm)
-                        .ghost()
-                        .on_click(cx.listener(|this, _event, _window, cx| {
-                            this.editor_open = false;
-                            this.editor_error = None;
-
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    Button::new("mcp-editor-save", tr!(cx, "common.save"))
-                        .size(UiSize::Sm)
-                        .primary()
-                        .on_click(cx.listener(|this, _event, _window, cx| {
-                            this.save_editor(cx);
-                        })),
-                ),
-        );
+        let footer = div().px(px(16.0)).py(px(10.0)).child(inline_drawer_footer(
+            self.editor_error.as_deref(),
+            "mcp-editor-cancel",
+            tr!(cx, "common.cancel"),
+            cx.listener(|this, _event, _window, cx| {
+                this.editor_open = false;
+                this.editor_error = None;
+                cx.notify();
+            }),
+            "mcp-editor-save",
+            tr!(cx, "common.save"),
+            false,
+            cx.listener(|this, _event, _window, cx| this.save_editor(cx)),
+            theme,
+        ));
 
         group.row(footer).into_any_element()
     }
@@ -845,49 +817,21 @@ impl McpSettingsPanel {
             }
         }
 
-        let mut json_footer = div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(10.0))
-            .pt(px(6.0));
-
-        if let Some(error) = &self.import_error {
-            json_footer = json_footer.child(
-                div()
-                    .text_size(px(12.0))
-                    .text_color(theme.danger)
-                    .child(error.clone()),
-            );
-        } else {
-            json_footer = json_footer.child(div());
-        }
-
-        json_footer = json_footer.child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .child(
-                    Button::new("mcp-import-close", tr!(cx, "common.cancel"))
-                        .size(UiSize::Xs)
-                        .ghost()
-                        .on_click(cx.listener(|this, _event, _window, cx| {
-                            this.import_open = false;
-                            this.import_error = None;
-
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    Button::new("mcp-import-json-submit", tr!(cx, "mcp.import_json_action"))
-                        .size(UiSize::Xs)
-                        .primary()
-                        .on_click(cx.listener(|this, _event, _window, cx| {
-                            this.import_pasted_json(cx);
-                        })),
-                ),
-        );
+        let json_footer = div().pt(px(6.0)).child(inline_drawer_footer(
+            self.import_error.as_deref(),
+            "mcp-import-close",
+            tr!(cx, "common.cancel"),
+            cx.listener(|this, _event, _window, cx| {
+                this.import_open = false;
+                this.import_error = None;
+                cx.notify();
+            }),
+            "mcp-import-json-submit",
+            tr!(cx, "mcp.import_json_action"),
+            false,
+            cx.listener(|this, _event, _window, cx| this.import_pasted_json(cx)),
+            theme,
+        ));
 
         SettingGroup::new()
             .title(tr!(cx, "mcp.import_title"))
@@ -1166,51 +1110,23 @@ impl Render for McpSettingsPanel {
             .map(|ws| (ws.id.clone(), ws.name.clone()))
             .collect();
 
-        let mut scope_pills = div().flex().items_center().flex_wrap().gap(px(6.0));
-
-        let all_btn = Button::new(
-            "mcp-filter-all",
-            format!("{} ({})", tr!(cx, "mcp.filter_all"), servers.len()),
-        )
-        .size(UiSize::Xs);
-
-        let all_btn = if self.scope_filter == McpScopeFilter::All {
-            all_btn.primary()
-        } else {
-            all_btn.secondary()
-        };
-
-        scope_pills =
-            scope_pills.child(all_btn.on_click(cx.listener(|this, _event, _window, cx| {
-                this.scope_filter = McpScopeFilter::All;
-
-                cx.notify();
-            })));
-
         let global_count = servers
             .iter()
             .filter(|s| s.scope == McpServerScope::Global)
             .count();
 
-        let global_btn = Button::new(
-            "mcp-filter-global",
-            format!("{} ({global_count})", tr!(cx, "mcp.scope_global")),
-        )
-        .size(UiSize::Xs);
-
-        let global_btn = if self.scope_filter == McpScopeFilter::Global {
-            global_btn.primary()
-        } else {
-            global_btn.secondary()
-        };
-
-        scope_pills = scope_pills.child(global_btn.on_click(cx.listener(
-            |this, _event, _window, cx| {
-                this.scope_filter = McpScopeFilter::Global;
-
-                cx.notify();
-            },
-        )));
+        let mut filter_items: Vec<(gpui::ElementId, String, McpScopeFilter)> = vec![
+            (
+                "mcp-filter-all".into(),
+                format!("{} ({})", tr!(cx, "mcp.filter_all"), servers.len()),
+                McpScopeFilter::All,
+            ),
+            (
+                "mcp-filter-global".into(),
+                format!("{} ({global_count})", tr!(cx, "mcp.scope_global")),
+                McpScopeFilter::Global,
+            ),
+        ];
 
         for (ws_idx, ws) in workspaces.iter().enumerate() {
             let ws_count = servers
@@ -1219,25 +1135,24 @@ impl Render for McpSettingsPanel {
                     s.scope == McpServerScope::Workspace && s.workspace_id.as_ref() == Some(&ws.id)
                 })
                 .count();
-
-            let ws_id = ws.id.clone();
-
-            let btn = Button::new(
-                ("mcp-filter-ws", ws_idx),
+            filter_items.push((
+                ("mcp-filter-ws", ws_idx).into(),
                 format!("{} ({ws_count})", ws.name),
-            )
-            .size(UiSize::Xs);
+                McpScopeFilter::Workspace(ws.id.clone()),
+            ));
+        }
 
-            let btn = if self.scope_filter == McpScopeFilter::Workspace(ws.id.clone()) {
+        let mut scope_pills = div().flex().items_center().flex_wrap().gap(px(6.0));
+        for (btn_id, label, filter) in filter_items {
+            let btn = Button::new(btn_id, label).size(UiSize::Xs);
+            let btn = if self.scope_filter == filter {
                 btn.primary()
             } else {
                 btn.secondary()
             };
-
             scope_pills =
                 scope_pills.child(btn.on_click(cx.listener(move |this, _event, _window, cx| {
-                    this.scope_filter = McpScopeFilter::Workspace(ws_id.clone());
-
+                    this.scope_filter = filter.clone();
                     cx.notify();
                 })));
         }
