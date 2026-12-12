@@ -299,20 +299,28 @@ impl ImageLightboxView {
     pub fn zoom_in(&mut self, cx: &mut Context<Self>) {
         let next = (self.scale * LIGHTBOX_ZOOM_STEP).clamp(LIGHTBOX_MIN_SCALE, self.max_scale());
 
-        self.apply_zoom_at(next, None, cx);
-
-        cx.notify();
+        if self.apply_zoom_at(next, None, cx) {
+            cx.notify();
+        }
     }
 
     pub fn zoom_out(&mut self, cx: &mut Context<Self>) {
         let next = (self.scale / LIGHTBOX_ZOOM_STEP).clamp(LIGHTBOX_MIN_SCALE, self.max_scale());
 
-        self.apply_zoom_at(next, None, cx);
-
-        cx.notify();
+        if self.apply_zoom_at(next, None, cx) {
+            cx.notify();
+        }
     }
 
     pub fn reset_zoom(&mut self, cx: &mut Context<Self>) {
+        if (self.scale - 1.0).abs() < 1e-4
+            && self.offset_x.abs() < 0.5
+            && self.offset_y.abs() < 0.5
+            && !self.dragging
+        {
+            return;
+        }
+
         self.reset_viewport();
         self.schedule_mermaid_reraster(cx);
 

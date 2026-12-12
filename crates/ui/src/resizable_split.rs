@@ -136,8 +136,8 @@ impl RenderOnce for ResizableSplit {
         let is_dragging = drag_state.read(cx).dragging;
 
         let handle = canvas(
-            |_bounds, _window, _cx| {},
-            move |bounds, _state, window, _cx| {
+            |bounds, window, _cx| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),
+            move |_bounds, hitbox, window, _cx| {
                 let coord_of = move |pos: Point<Pixels>| -> f32 {
                     match axis {
                         SplitAxis::Horizontal => f32::from(pos.x),
@@ -152,7 +152,7 @@ impl RenderOnce for ResizableSplit {
                 window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
                     if phase != DispatchPhase::Bubble
                         || event.button != MouseButton::Left
-                        || !bounds.contains(&event.position)
+                        || !hitbox.is_hovered(window)
                     {
                         return;
                     }
@@ -198,24 +198,15 @@ impl RenderOnce for ResizableSplit {
                         return;
                     }
 
-                    let (dragging, start_coord, start_size, last_size) = {
+                    let (start_coord, start_size, last_size) = {
                         let state = drag_move.read(cx);
 
                         if !state.dragging {
                             return;
                         }
 
-                        (
-                            state.dragging,
-                            state.start_coord,
-                            state.start_size,
-                            state.last_size,
-                        )
+                        (state.start_coord, state.start_size, state.last_size)
                     };
-
-                    if !dragging {
-                        return;
-                    }
 
                     let raw_delta = coord_of(event.position) - start_coord;
 

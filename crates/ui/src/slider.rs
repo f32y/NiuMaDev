@@ -1,9 +1,10 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, BorderStyle, Bounds, Corners, DispatchPhase, Edges, FontWeight, Hsla, InteractiveElement,
-    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
-    RenderOnce, SharedString, Styled, Window, canvas, div, point, px, quad, size,
+    App, BorderStyle, Bounds, Corners, DispatchPhase, Edges, FontWeight, HitboxBehavior, Hsla,
+    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement, Pixels, RenderOnce, SharedString, Styled, Window, canvas, div, point, px, quad,
+    size,
 };
 
 use crate::styled_ext::Disableable;
@@ -13,6 +14,7 @@ type ChangeHandler = Rc<dyn Fn(&f32, &mut Window, &mut App)>;
 
 struct SliderDragState {
     dragging: bool,
+    last_value: Option<f32>,
 }
 
 /// Horizontal capsule slider matching Antigravity's thin track and solid accent thumb.
@@ -89,9 +91,11 @@ impl RenderOnce for Slider {
         let thumb_color = theme.accent;
         let fg_primary = theme.fg_primary;
 
-        let drag_state = window.use_keyed_state((self.id.clone(), 1usize), cx, |_, _| {
-            SliderDragState { dragging: false }
-        });
+        let drag_state =
+            window.use_keyed_state((self.id.clone(), 1usize), cx, |_, _| SliderDragState {
+                dragging: false,
+                last_value: None,
+            });
 
         let ratio = ((self.value - self.min) / (self.max - self.min)).clamp(0.0, 1.0);
         let min = self.min;
@@ -101,8 +105,8 @@ impl RenderOnce for Slider {
         let on_change = self.on_change.clone();
 
         let track = canvas(
-            |_bounds, _window, _cx| {},
-            move |bounds, _state, window, _cx| {
+            |bounds, window, _cx| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+            move |bounds, hitbox, window, _cx| {
                 let thumb_diameter = px(14.0);
                 let thumb_radius = thumb_diameter * 0.5;
                 let track_height = px(4.0);
@@ -178,20 +182,24 @@ impl RenderOnce for Slider {
 
                 let drag_down = drag_state.clone();
                 let change_down = on_change.clone();
+                let hitbox_down = hitbox;
 
                 window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
                     if phase != DispatchPhase::Bubble
                         || event.button != MouseButton::Left
-                        || !bounds.contains(&event.position)
+                        || !hitbox_down.is_hovered(window)
                     {
                         return;
                     }
 
                     cx.stop_propagation();
 
-                    drag_down.update(cx, |state, _| state.dragging = true);
-
                     let next = compute_value(event.position.x);
+
+                    drag_down.update(cx, |state, _| {
+                        state.dragging = true;
+                        state.last_value = Some(next);
+                    });
 
                     if let Some(handler) = &change_down {
                         handler(&next, window, cx);
@@ -202,11 +210,26 @@ impl RenderOnce for Slider {
                 let change_move = on_change.clone();
 
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
-                    if phase != DispatchPhase::Bubble || !drag_move.read(cx).dragging {
+                    if phase != DispatchPhase::Bubble {
+                        return;
+                    }
+
+                    let (dragging, last_value) = {
+                        let state = drag_move.read(cx);
+                        (state.dragging, state.last_value)
+                    };
+
+                    if !dragging {
                         return;
                     }
 
                     let next = compute_value(event.position.x);
+
+                    if last_value.is_some_and(|prev| (prev - next).abs() < 1e-4) {
+                        return;
+                    }
+
+                    drag_move.update(cx, |state, _| state.last_value = Some(next));
 
                     if let Some(handler) = &change_move {
                         handler(&next, window, cx);
@@ -220,7 +243,10 @@ impl RenderOnce for Slider {
                         && event.button == MouseButton::Left
                         && drag_up.read(cx).dragging
                     {
-                        drag_up.update(cx, |state, _| state.dragging = false);
+                        drag_up.update(cx, |state, _| {
+                            state.dragging = false;
+                            state.last_value = None;
+                        });
                     }
                 });
             },

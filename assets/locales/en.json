@@ -1293,6 +1293,7 @@
     "inline_finished": "%{label} finished",
     "inline_exited_code": "· Exited with code %{code}",
     "loading_output": "Loading output...",
+    "earlier_lines_omitted": "... (%{count} earlier lines omitted)",
     "stop_unsupported_toast": "This provider cannot stop background tasks individually",
     "stopped_toast": "Stopped background task"
   },

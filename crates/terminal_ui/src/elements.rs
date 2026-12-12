@@ -37,7 +37,7 @@ use crate::viewport::{
 
 const FROZEN_ROW_CACHE_GENERATION_LIMIT: usize = 256;
 
-type FrozenRowCacheKey = (u64, usize, u16, Rgb, Rgb);
+type FrozenRowCacheKey = (u64, u64, usize, Rgb, Rgb);
 
 /// Bounded two-generation cache of immutable frozen-block `DisplayLine`s so scrolling,
 /// hovering, and selecting in frozen blocks avoid repeated `BlockRef::read_row` + shaping prep.
@@ -99,7 +99,6 @@ pub struct TerminalRenderState {
     pub last_pty_size: Option<PtySize>,
     pub last_cell: CellMetrics,
     font_key: Option<(SharedString, u32, u32)>,
-    theme_key: Option<(Rgb, Rgb)>,
 }
 
 impl TerminalRenderState {
@@ -113,15 +112,19 @@ impl TerminalRenderState {
             last_pty_size: None,
             last_cell: CellMetrics::default(),
             font_key: None,
-            theme_key: None,
         }
+    }
+
+    pub fn invalidate_theme(&mut self) {
+        self.frame_cache.invalidate_theme();
+        self.frozen_rows.clear();
     }
 
     /// Re-measures font cell metrics only when family, size, or line-height changes.
     pub fn sync_font_and_theme(
         &mut self,
         config: &TerminalConfig,
-        theme: &TerminalTheme,
+        _theme: &TerminalTheme,
         window: &mut Window,
     ) -> CellMetrics {
         let next_font = (
@@ -136,15 +139,6 @@ impl TerminalRenderState {
             self.shaped_cache.invalidate_font();
 
             self.font_key = Some(next_font);
-        }
-
-        let next_theme = (theme.palette.background, theme.palette.foreground);
-
-        if self.theme_key != Some(next_theme) {
-            self.frame_cache.invalidate_theme();
-            self.frozen_rows.clear();
-
-            self.theme_key = Some(next_theme);
         }
 
         self.last_cell
@@ -750,6 +744,7 @@ impl Element for BlockListItemElement {
         } else {
             let entry = &self.snapshot.entries[self.item_ix];
             let block_id = entry.handle.id;
+            let block_generation = entry.handle.generation;
             let cols = self.input.frame.cols;
             let default_fg = self.input.frame.colors.fg;
             let default_bg = self.input.frame.colors.bg;
@@ -760,7 +755,13 @@ impl Element for BlockListItemElement {
             let mut acquired = None;
 
             for local_row in prepaint.visible_row_range.clone() {
-                let cache_key = (block_id, local_row, cols, default_fg, default_bg);
+                let cache_key = (
+                    block_id,
+                    block_generation,
+                    local_row,
+                    default_fg,
+                    default_bg,
+                );
 
                 if let Some(cached) = state_ref.frozen_rows.get(cache_key) {
                     built_rows.push((local_row, cached));

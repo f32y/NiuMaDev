@@ -474,6 +474,8 @@ impl Element for CollapsibleReveal {
                         velocity: 0.0,
                     };
                 } else if elapsed > 0.0 {
+                    // Advance toward the previous target first so idle time before a toggle
+                    // doesn't instantaneously jump the spring to the newly flipped target.
                     state.spring = config.step(state.spring, state.target, elapsed);
                 }
 
@@ -515,15 +517,19 @@ impl Element for CollapsibleReveal {
             .take()
             .expect("CollapsibleReveal child should exist during layout");
 
-        let mut wrapped = div()
-            .flex()
-            .flex_col()
-            .w_full()
-            .flex_shrink_0()
-            .child(inner)
-            .into_any_element();
+        let mut child_element = if settled_open {
+            inner
+        } else {
+            div()
+                .flex()
+                .flex_col()
+                .w_full()
+                .flex_shrink_0()
+                .child(inner)
+                .into_any_element()
+        };
 
-        let child_layout_id = wrapped.request_layout(window, cx);
+        let child_layout_id = child_element.request_layout(window, cx);
 
         let mut style = Style {
             display: Display::Flex,
@@ -546,7 +552,7 @@ impl Element for CollapsibleReveal {
             layout_id,
             CollapsibleRevealLayoutState {
                 child_layout_id,
-                child: wrapped,
+                child: child_element,
                 measured_height: measured_height_cell,
                 progress,
                 settled_open,

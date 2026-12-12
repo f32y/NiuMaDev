@@ -487,9 +487,7 @@ impl ChatView {
         self.window_visible = visible;
 
         if !visible {
-            self.deferred_flush_task = None;
-            self.pending_vsync_flush = false;
-            self.vsync_flush_generation = self.vsync_flush_generation.wrapping_add(1);
+            self.clear_deferred_stream_flush(false);
             self.elapsed_ticker = None;
 
             self.stream_fade_items.clear();
@@ -1910,11 +1908,7 @@ impl ChatView {
             self.slots.phase = next_phase;
         }
 
-        self.deferred_rows_dirty = false;
-        self.deferred_minimap_dirty = false;
-        self.deferred_flush_task = None;
-        self.pending_vsync_flush = false;
-        self.vsync_flush_generation = self.vsync_flush_generation.wrapping_add(1);
+        self.clear_deferred_stream_flush(true);
 
         let update = self.reconcile_rows();
 
@@ -1925,13 +1919,7 @@ impl ChatView {
         self.scrolling_to_bottom = false;
         self.pinned_jump_turn = None;
 
-        if self.inline_plan_row_index().is_none() {
-            self.set_plan_docked(false, cx);
-        }
-
-        if !self.has_active_subagents() {
-            self.set_subagents_docked(false, cx);
-        }
+        self.reconcile_docked_presence(cx);
 
         self.rebuild_minimap_turns(cx);
         self.sync_elapsed_ticker(cx);
@@ -2134,11 +2122,7 @@ impl ChatView {
                 .retain(|id, _| live_bg_ids.contains(id));
         }
 
-        self.deferred_rows_dirty = false;
-        self.deferred_minimap_dirty = false;
-        self.deferred_flush_task = None;
-        self.pending_vsync_flush = false;
-        self.vsync_flush_generation = self.vsync_flush_generation.wrapping_add(1);
+        self.clear_deferred_stream_flush(true);
         self.last_stream_reconcile_at = None;
 
         self.stream_fade_items.clear();
@@ -2205,13 +2189,7 @@ impl ChatView {
         self.scrolling_to_bottom = false;
         self.pinned_jump_turn = None;
 
-        if self.inline_plan_row_index().is_none() {
-            self.set_plan_docked(false, cx);
-        }
-
-        if !self.has_active_subagents() {
-            self.set_subagents_docked(false, cx);
-        }
+        self.reconcile_docked_presence(cx);
 
         self.rebuild_minimap_turns(cx);
         self.sync_elapsed_ticker(cx);
@@ -2560,50 +2538,32 @@ impl ChatView {
         summary
     }
 
-    fn flush_deferred_stream_updates(&mut self, cx: &mut Context<Self>) {
-        if !self.window_visible {
-            return;
+    fn clear_deferred_stream_flush(&mut self, clear_dirty: bool) {
+        if clear_dirty {
+            self.deferred_rows_dirty = false;
+            self.deferred_minimap_dirty = false;
         }
 
-        let rows_dirty = self.deferred_rows_dirty;
-        let minimap_dirty = self.deferred_minimap_dirty;
-
-        self.deferred_rows_dirty = false;
-        self.deferred_minimap_dirty = false;
         self.deferred_flush_task = None;
         self.pending_vsync_flush = false;
         self.vsync_flush_generation = self.vsync_flush_generation.wrapping_add(1);
-
-        if !rows_dirty && !minimap_dirty {
-            return;
-        }
-
-        self.last_stream_reconcile_at = Some(cx.background_executor().now());
-
-        if rows_dirty {
-            let update = self.reconcile_rows();
-
-            self.apply_list_update(update, false);
-            self.reconcile_selection_after_rows_changed();
-            self.sync_elapsed_ticker(cx);
-
-            if self.inline_plan_row_index().is_none() {
-                self.set_plan_docked(false, cx);
-            }
-
-            if !self.has_active_subagents() {
-                self.set_subagents_docked(false, cx);
-            }
-        }
-
-        if minimap_dirty {
-            self.rebuild_minimap_turns(cx);
-        }
-
-        cx.notify();
     }
 
-    fn flush_deferred_stream_updates_for_render(&mut self, cx: &mut Context<Self>) {
+    fn reconcile_docked_presence(&mut self, cx: &mut Context<Self>) {
+        if self.inline_plan_row_index().is_none() {
+            self.set_plan_docked(false, cx);
+        }
+
+        if !self.has_active_subagents() {
+            self.set_subagents_docked(false, cx);
+        }
+    }
+
+    fn flush_deferred_stream_updates(&mut self, cx: &mut Context<Self>) {
+        self.flush_deferred_stream_updates_impl(false, cx);
+    }
+
+    fn flush_deferred_stream_updates_impl(&mut self, in_render: bool, cx: &mut Context<Self>) {
         if !self.window_visible {
             return;
         }
@@ -2611,11 +2571,7 @@ impl ChatView {
         let rows_dirty = self.deferred_rows_dirty;
         let minimap_dirty = self.deferred_minimap_dirty;
 
-        self.deferred_rows_dirty = false;
-        self.deferred_minimap_dirty = false;
-        self.deferred_flush_task = None;
-        self.pending_vsync_flush = false;
-        self.vsync_flush_generation = self.vsync_flush_generation.wrapping_add(1);
+        self.clear_deferred_stream_flush(true);
 
         if !rows_dirty && !minimap_dirty {
             return;
@@ -2629,16 +2585,28 @@ impl ChatView {
             self.apply_list_update(update, false);
             self.reconcile_selection_after_rows_changed();
             self.sync_elapsed_ticker(cx);
+
+            if !in_render {
+                self.reconcile_docked_presence(cx);
+            }
         }
 
         if minimap_dirty {
-            let weak_self = cx.weak_entity();
+            if in_render {
+                let weak_self = cx.weak_entity();
 
-            cx.defer(move |cx| {
-                let _ = weak_self.update(cx, |this, cx| {
-                    this.rebuild_minimap_turns(cx);
+                cx.defer(move |cx| {
+                    let _ = weak_self.update(cx, |this, cx| {
+                        this.rebuild_minimap_turns(cx);
+                    });
                 });
-            });
+            } else {
+                self.rebuild_minimap_turns(cx);
+            }
+        }
+
+        if !in_render {
+            cx.notify();
         }
     }
 
@@ -2720,9 +2688,7 @@ impl ChatView {
             })
             .is_ok();
 
-        if scheduled {
-            cx.notify();
-        } else {
+        if !scheduled {
             self.pending_vsync_flush = false;
 
             self.flush_deferred_stream_updates(cx);
@@ -4022,14 +3988,14 @@ impl Render for ChatView {
         self.render_count.set(self.render_count.get() + 1);
 
         if !self.stream_fade_items.is_empty() {
-            self.prune_expired_stream_fades(Instant::now());
+            self.prune_expired_stream_fades(cx.background_executor().now());
         }
 
         if self.pending_vsync_flush
             && self.window_visible
             && (self.deferred_rows_dirty || self.deferred_minimap_dirty)
         {
-            self.flush_deferred_stream_updates_for_render(cx);
+            self.flush_deferred_stream_updates_impl(true, cx);
         }
 
         let has_plan_card = self.inline_plan_row_index().is_some();

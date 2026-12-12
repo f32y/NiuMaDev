@@ -574,7 +574,7 @@ fn render_inline_terminal_box(
     }
 
     let output_body: AnyElement = if let Some(text) = resolved_output {
-        let display = truncate_inline_output(&text);
+        let display = truncate_inline_output(&text, cx);
 
         div()
             .id(SharedString::from(format!("{entry_key}-out-scroll")))
@@ -646,7 +646,7 @@ fn compact_display_cwd(raw: &str) -> String {
     }
 }
 
-fn truncate_inline_output(text: &SharedString) -> SharedString {
+fn truncate_inline_output(text: &SharedString, cx: &App) -> SharedString {
     let lines: Vec<&str> = text.lines().collect();
 
     if lines.len() <= MAX_INLINE_OUTPUT_LINES {
@@ -655,6 +655,7 @@ fn truncate_inline_output(text: &SharedString) -> SharedString {
 
     let omitted = lines.len() - MAX_INLINE_OUTPUT_LINES;
     let tail = lines[omitted..].join("\n");
+    let prefix = tr!(cx, "background_task.earlier_lines_omitted", count = omitted);
 
-    SharedString::from(format!("... ({omitted} earlier lines omitted)\n{tail}"))
+    SharedString::from(format!("{prefix}\n{tail}"))
 }

@@ -487,7 +487,7 @@ fn render_work_step(
                         .flex_shrink_0()
                         .text_size(px(typo.io_code))
                         .text_color(theme.danger)
-                        .child(format!("exit {code}")),
+                        .child(tr!(cx, "background_task.exit_code", code = *code)),
                 );
             }
 

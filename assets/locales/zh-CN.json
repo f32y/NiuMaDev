@@ -1293,6 +1293,7 @@
     "inline_finished": "%{label} 已完成",
     "inline_exited_code": "· 退出码 %{code}",
     "loading_output": "正在加载输出...",
+    "earlier_lines_omitted": "...（已省略较早的 %{count} 行）",
     "stop_unsupported_toast": "当前提供方不支持单独停止后台任务",
     "stopped_toast": "已停止后台任务"
   },

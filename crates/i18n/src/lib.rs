@@ -8,6 +8,12 @@ use rust_i18n::{i18n, set_locale, t};
 
 i18n!("../../assets/locales", fallback = "en");
 
+// Ensure rustc dep-info and sccache track locale JSON changes for the `i18n!` proc-macro.
+const _LOCALE_WATCH: (&[u8], &[u8]) = (
+    include_bytes!("../../../assets/locales/en.json"),
+    include_bytes!("../../../assets/locales/zh-CN.json"),
+);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct UiLocale(pub ResolvedLocale);
 

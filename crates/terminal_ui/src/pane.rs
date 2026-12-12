@@ -314,6 +314,7 @@ impl TerminalPane {
         }
 
         self.session.set_palette(theme.palette);
+        self.render_state.borrow_mut().invalidate_theme();
 
         self.theme = theme;
 
@@ -425,7 +426,11 @@ impl TerminalPane {
     pub fn clear_terminal(&mut self, cx: &mut Context<Self>) {
         self.controller.clear_selection();
         self.controller.search_cache.clear();
-        self.render_state.borrow_mut().frozen_images.clear();
+        {
+            let mut state = self.render_state.borrow_mut();
+            state.frozen_images.clear();
+            state.frozen_rows.clear();
+        }
         self.session.clear();
         self.list_state.scroll_to_end();
 
