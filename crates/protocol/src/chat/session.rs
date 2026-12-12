@@ -1,0 +1,488 @@
+//! Session configuration options, plans, slash commands, queue, checkpoints, rewind, and turn metrics.
+
+use std::borrow::Cow;
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use super::transcript::{BlobRef, FileReference, TurnOutcome};
+use crate::provider::ProviderKind;
+use crate::workspace::ExternalChatSource;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnCheckpointRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_message_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assistant_message_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_turn_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingNativeFork {
+    pub source_chat_id: String,
+    pub source_external_chat_id: String,
+    pub source_provider_id: String,
+    pub source_provider_kind: ProviderKind,
+    pub source_total_items: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_last_item_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalImportMeta {
+    pub source: ExternalChatSource,
+    pub imported_at_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_cwd: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub synced_mtime_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub synced_size_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dismissed_mtime_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dismissed_size_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_local_write_at_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatBackendMeta {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub turn_checkpoints: BTreeMap<u32, TurnCheckpointRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_native_fork: Option<PendingNativeFork>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_turn_metrics: Option<ChatTurnMetrics>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_import: Option<ExternalImportMeta>,
+}
+
+impl ChatBackendMeta {
+    pub fn is_empty(&self) -> bool {
+        self.turn_checkpoints.is_empty()
+            && self.pending_native_fork.is_none()
+            && self.last_turn_metrics.is_none()
+            && self.external_import.is_none()
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredComposerDraft {
+    #[serde(default)]
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<BlobRef>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub references: Vec<FileReference>,
+}
+
+impl StoredComposerDraft {
+    pub fn is_empty(&self) -> bool {
+        self.text.is_empty() && self.attachments.is_empty() && self.references.is_empty()
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfigSelectOption {
+    pub value: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_custom: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_favorite: Option<bool>,
+}
+
+impl ConfigSelectOption {
+    pub fn new(value: impl Into<String>, name: impl Into<String>) -> Self {
+        Self {
+            value: value.into(),
+            name: name.into(),
+            ..Self::default()
+        }
+    }
+
+    pub fn with_description(mut self, description: impl Into<String>) -> Self {
+        self.description = Some(description.into());
+        self
+    }
+
+    pub fn with_optional_description(mut self, description: Option<String>) -> Self {
+        self.description = description;
+        self
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChatConfigOptionType {
+    Select,
+    Boolean,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatConfigOption {
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(rename = "type")]
+    pub option_type: ChatConfigOptionType,
+    pub current_value: String,
+    #[serde(default)]
+    pub options: Vec<ConfigSelectOption>,
+}
+
+impl ChatConfigOption {
+    /// Builds a select-type `ChatConfigOption` with category defaulting to `id`.
+    pub fn select(
+        id: impl Into<String>,
+        name: impl Into<String>,
+        current_value: impl Into<String>,
+        options: Vec<ConfigSelectOption>,
+    ) -> Self {
+        let id = id.into();
+        Self {
+            category: Some(id.clone()),
+            id,
+            name: name.into(),
+            description: None,
+            option_type: ChatConfigOptionType::Select,
+            current_value: current_value.into(),
+            options,
+        }
+    }
+
+    /// Returns whether this config option represents the reasoning / thinking effort selector.
+    pub fn is_thought_level(&self) -> bool {
+        is_thought_level_option_id(&self.id)
+            || self
+                .category
+                .as_deref()
+                .is_some_and(|cat| cat.eq_ignore_ascii_case("thought_level"))
+    }
+}
+
+/// Returns whether a config option ID denotes a reasoning / thinking effort selector across
+/// ACP, Claude, Codex, and DeepSeek Harness adapters.
+pub fn is_thought_level_option_id(id: &str) -> bool {
+    let trimmed = id.trim();
+
+    trimmed.eq_ignore_ascii_case("thought_level")
+        || trimmed.eq_ignore_ascii_case("reasoning_effort")
+        || trimmed.eq_ignore_ascii_case("effort")
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanStepStatus {
+    Pending,
+    InProgress,
+    Completed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PlanStepPriority {
+    Low,
+    Medium,
+    High,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanStep {
+    pub content: String,
+    pub status: PlanStepStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<PlanStepPriority>,
+}
+
+/// Returns whether a plan still has at least one incomplete step to display.
+/// Empty plans and plans whose steps are all `Completed` are hidden.
+pub fn has_active_plan(steps: &[PlanStep]) -> bool {
+    steps
+        .iter()
+        .any(|step| step.status != PlanStepStatus::Completed)
+}
+
+/// Promotes trailing `InProgress` steps to `Completed` when a turn finishes cleanly
+/// (`TurnOutcome::Completed`) and no `Pending` steps remain.
+///
+/// Some agent harnesses occasionally end a turn with the final assistant reply without emitting
+/// one last `update_steps` call to mark the final in-progress step(s) done. Cancelled/errored
+/// turns and plans with remaining `Pending` steps are returned unchanged so paused or incomplete
+/// checklists remain truthful.
+pub fn settle_turn_plan_steps<'a>(
+    steps: &'a [PlanStep],
+    outcome: TurnOutcome,
+) -> Cow<'a, [PlanStep]> {
+    if outcome != TurnOutcome::Completed
+        || steps.is_empty()
+        || steps
+            .iter()
+            .any(|step| step.status == PlanStepStatus::Pending)
+        || !steps
+            .iter()
+            .any(|step| step.status == PlanStepStatus::InProgress)
+    {
+        return Cow::Borrowed(steps);
+    }
+
+    let settled = steps
+        .iter()
+        .map(|step| {
+            let mut next = step.clone();
+
+            if next.status == PlanStepStatus::InProgress {
+                next.status = PlanStepStatus::Completed;
+            }
+
+            next
+        })
+        .collect();
+
+    Cow::Owned(settled)
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SlashCommandKind {
+    #[default]
+    Command,
+    Skill,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SlashCommand {
+    pub name: String,
+    pub description: String,
+    #[serde(default)]
+    pub kind: SlashCommandKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub argument_hint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
+impl SlashCommand {
+    pub fn command(name: impl Into<String>, description: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            description: description.into(),
+            kind: SlashCommandKind::Command,
+            argument_hint: None,
+            path: None,
+        }
+    }
+
+    pub fn skill(
+        name: impl Into<String>,
+        description: impl Into<String>,
+        path: Option<String>,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            description: description.into(),
+            kind: SlashCommandKind::Skill,
+            argument_hint: None,
+            path,
+        }
+    }
+
+    pub fn with_argument_hint(mut self, argument_hint: Option<String>) -> Self {
+        self.argument_hint = argument_hint;
+
+        self
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextUsage {
+    pub used_tokens: u64,
+    pub window_tokens: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueuedPromptItem {
+    pub id: String,
+    pub text: String,
+    #[serde(default)]
+    pub attachments: Vec<BlobRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub references: Option<Vec<FileReference>>,
+    pub created_at_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub editing: Option<bool>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum QueuePauseReason {
+    Cancelled,
+    Error,
+    Manual,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SteeringMode {
+    PromptInject,
+    Extension,
+    CancelRestart,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RewindCapabilities {
+    #[serde(default)]
+    pub conversation: bool,
+    #[serde(default)]
+    pub files: bool,
+}
+
+impl RewindCapabilities {
+    pub const fn any(self) -> bool {
+        self.conversation || self.files
+    }
+
+    pub const fn for_provider_kind(kind: ProviderKind) -> Self {
+        match kind {
+            ProviderKind::Claude => Self {
+                conversation: true,
+                files: true,
+            },
+            ProviderKind::Codex => Self {
+                conversation: true,
+                files: false,
+            },
+            ProviderKind::Acp | ProviderKind::Antigravity | ProviderKind::Dsh => Self {
+                conversation: false,
+                files: false,
+            },
+        }
+    }
+
+    pub const fn default_scope(self) -> Option<RewindScope> {
+        match (self.conversation, self.files) {
+            (true, true) => Some(RewindScope::ConversationAndFiles),
+            (true, false) => Some(RewindScope::ConversationOnly),
+            (false, true) => Some(RewindScope::FilesOnly),
+            (false, false) => None,
+        }
+    }
+
+    pub const fn supports_scope(self, scope: RewindScope) -> bool {
+        match scope {
+            RewindScope::ConversationOnly => self.conversation,
+            RewindScope::FilesOnly => self.files,
+            RewindScope::ConversationAndFiles => self.conversation && self.files,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RewindScope {
+    ConversationOnly,
+    FilesOnly,
+    ConversationAndFiles,
+}
+
+impl RewindScope {
+    pub const fn includes_conversation(self) -> bool {
+        matches!(self, Self::ConversationOnly | Self::ConversationAndFiles)
+    }
+
+    pub const fn includes_files(self) -> bool {
+        matches!(self, Self::FilesOnly | Self::ConversationAndFiles)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatPhase {
+    #[default]
+    Idle,
+    Starting,
+    Replaying,
+    Ready,
+    Prompting,
+    AwaitingPermission,
+    Cancelling,
+    AuthRequired,
+    Error,
+    Closed,
+}
+
+impl ChatPhase {
+    /// Returns `true` when the chat is actively running or starting a turn, during which
+    /// permission mode changes and native fork/rewind actions are blocked.
+    pub fn is_working(self) -> bool {
+        matches!(
+            self,
+            Self::Starting
+                | Self::Replaying
+                | Self::Prompting
+                | Self::AwaitingPermission
+                | Self::Cancelling
+        )
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RewoundPromptDraft {
+    pub text: String,
+    pub attachments: Vec<BlobRef>,
+    pub references: Vec<FileReference>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RewindRuntimeOutcome {
+    pub scope: RewindScope,
+    pub target_turn: u32,
+    pub restored_prompt: Option<RewoundPromptDraft>,
+    pub files_changed: Option<Vec<String>>,
+    pub insertions: Option<u64>,
+    pub deletions: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatTurnMetrics {
+    pub turn: u32,
+    pub ttft_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_ttft_ms: Option<u64>,
+    pub cache_hit_rate: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cached_read_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+    pub generation_ms: Option<u64>,
+    pub tokens_per_sec: Option<f64>,
+    pub tokens_per_sec_estimated: bool,
+    pub streaming: bool,
+    pub updated_at_ms: u64,
+}
