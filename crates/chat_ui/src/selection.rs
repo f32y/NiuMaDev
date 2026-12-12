@@ -1797,7 +1797,7 @@ mod tests {
         }));
 
         let md = "First paragraph.\n\n```rust\nfn foo() {}\n```\n\nClosing note.";
-        let blocks = Arc::new(parse_markdown_blocks(md, false));
+        let blocks = parse_markdown_blocks(md, false);
 
         let assistant_row = Arc::new(PreparedRow::AssistantMarkdown(AssistantRow {
             key: SharedString::from("a-1"),

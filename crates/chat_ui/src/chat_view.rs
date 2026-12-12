@@ -30,6 +30,7 @@ use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, EdgeFadeMask, Icon, IconName, Scrollbar, ShimmerText,
     Spinner, SurfaceRim, Theme, UiLocale, blend_hsla, tr,
 };
+use rustc_hash::FxHashSet;
 
 use crate::artifact_card::{
     ArtifactActionHandler, ArtifactCardVariant, PlanArtifactCard, PlanArtifactCardData,
@@ -199,6 +200,7 @@ pub struct ChatView {
     next_optimistic_seq: u64,
     cursor: ViewCursor,
     slots: ViewSlots,
+    attention_subagents: HashSet<SubagentId>,
     latest_activity_at_ms: Option<u64>,
     fork_info: Option<ForkBannerInfo>,
     chat_width: ChatWidthPreference,
@@ -357,6 +359,7 @@ impl ChatView {
             next_optimistic_seq: 0,
             cursor: ViewCursor::default(),
             slots: ViewSlots::default(),
+            attention_subagents: HashSet::new(),
             latest_activity_at_ms: None,
             fork_info: None,
             chat_width,
@@ -523,6 +526,32 @@ impl ChatView {
             .filter(|seg| seg.id.row_key.as_ref().starts_with(row_key_prefix))
             .filter_map(|seg| seg.min_fade_alpha)
             .reduce(f32::min)
+    }
+
+    fn rebuild_attention_subagents(&mut self) {
+        self.attention_subagents.clear();
+        self.attention_subagents.extend(
+            self.slots
+                .pending_permissions
+                .iter()
+                .filter_map(|p| p.subagent_id.clone())
+                .chain(
+                    self.slots
+                        .pending_questions
+                        .as_deref()
+                        .unwrap_or(&[])
+                        .iter()
+                        .filter_map(|q| q.subagent_id.clone()),
+                )
+                .chain(
+                    self.slots
+                        .pending_url_elicitations
+                        .as_deref()
+                        .unwrap_or(&[])
+                        .iter()
+                        .filter_map(|u| u.subagent_id.clone()),
+                ),
+        );
     }
 
     fn prune_expired_stream_fades(&mut self, now: Instant) {
@@ -2017,9 +2046,25 @@ impl ChatView {
         self.cursor = snapshot.cursor;
         self.items = snapshot.items;
         self.slots = snapshot.slots;
+        self.rebuild_attention_subagents();
         self.optimistic_previous_phase = None;
         self.hovered_message_row = None;
         self.loading_older_history = false;
+        self.loading_bg_task_outputs.clear();
+
+        if !self.bg_task_outputs.is_empty() {
+            let live_bg_ids: FxHashSet<&BackgroundTaskId> = self
+                .items
+                .iter()
+                .filter_map(|item| match item {
+                    TranscriptItem::BackgroundTask(task) => Some(&task.task_id),
+                    _ => None,
+                })
+                .collect();
+
+            self.bg_task_outputs
+                .retain(|id, _| live_bg_ids.contains(id));
+        }
 
         self.deferred_rows_dirty = false;
         self.deferred_minimap_dirty = false;
@@ -2674,6 +2719,7 @@ impl ChatView {
             ViewSlotPatch::PendingPermissions(perms) => {
                 if self.slots.pending_permissions != *perms {
                     self.slots.pending_permissions = perms.clone();
+                    self.rebuild_attention_subagents();
                     summary.items_changed = true;
                     summary.composer_slots_changed = true;
                 }
@@ -2683,6 +2729,7 @@ impl ChatView {
 
                 if self.slots.pending_questions != next {
                     self.slots.pending_questions = next;
+                    self.rebuild_attention_subagents();
                     summary.items_changed = true;
                     summary.composer_slots_changed = true;
                 }
@@ -2692,6 +2739,7 @@ impl ChatView {
 
                 if self.slots.pending_url_elicitations != next {
                     self.slots.pending_url_elicitations = next;
+                    self.rebuild_attention_subagents();
                     summary.items_changed = true;
                     summary.composer_slots_changed = true;
                 }
@@ -3008,6 +3056,15 @@ impl ChatView {
         if let Some(text) = output
             && !text.trim().is_empty()
         {
+            const MAX_BG_TASK_OUTPUT_CACHE: usize = 64;
+
+            if !self.bg_task_outputs.contains_key(&task_id)
+                && self.bg_task_outputs.len() >= MAX_BG_TASK_OUTPUT_CACHE
+                && let Some(evict_id) = self.bg_task_outputs.keys().next().cloned()
+            {
+                self.bg_task_outputs.remove(&evict_id);
+            }
+
             self.bg_task_outputs.insert(task_id.clone(), text);
         }
 
@@ -3583,33 +3640,10 @@ impl ChatView {
                 let entity_mermaid = entity.clone();
                 let entity_url = entity.clone();
 
-                let attention_subagents: HashSet<SubagentId> = self
-                    .slots
-                    .pending_permissions
-                    .iter()
-                    .filter_map(|p| p.subagent_id.clone())
-                    .chain(
-                        self.slots
-                            .pending_questions
-                            .as_deref()
-                            .unwrap_or(&[])
-                            .iter()
-                            .filter_map(|q| q.subagent_id.clone()),
-                    )
-                    .chain(
-                        self.slots
-                            .pending_url_elicitations
-                            .as_deref()
-                            .unwrap_or(&[])
-                            .iter()
-                            .filter_map(|u| u.subagent_id.clone()),
-                    )
-                    .collect();
-
                 let sub_ctx = SubagentCardRenderContext {
                     now_ms: now_ms(),
                     workspace_root: self.workspace_root.as_deref(),
-                    attention_subagents: &attention_subagents,
+                    attention_subagents: &self.attention_subagents,
                     expanded_groups: &self.expanded_subagent_groups,
                     expanded_cards: &self.expanded_subagent_cards,
                     expanded_code_blocks: &self.expanded_code_blocks,
@@ -3918,6 +3952,10 @@ impl ChatView {
 impl Render for ChatView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.render_count.set(self.render_count.get() + 1);
+
+        if !self.stream_fade_items.is_empty() {
+            self.prune_expired_stream_fades(Instant::now());
+        }
 
         if self.pending_vsync_flush
             && self.window_visible

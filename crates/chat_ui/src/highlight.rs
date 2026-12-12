@@ -401,13 +401,13 @@ impl HighlightCache {
     }
 }
 
-static HIGHLIGHT_ENGINE: OnceLock<Arc<HighlightEngine>> = OnceLock::new();
+static HIGHLIGHT_ENGINE: OnceLock<HighlightEngine> = OnceLock::new();
 
 static HIGHLIGHT_CACHE: LazyLock<Mutex<HighlightCache>> =
     LazyLock::new(|| Mutex::new(HighlightCache::default()));
 
-fn ensure_engine() -> Arc<HighlightEngine> {
-    Arc::clone(HIGHLIGHT_ENGINE.get_or_init(|| Arc::new(HighlightEngine::load())))
+fn ensure_engine() -> &'static HighlightEngine {
+    HIGHLIGHT_ENGINE.get_or_init(HighlightEngine::load)
 }
 
 /// Returns whether the background syntax packdump has been decompressed yet.

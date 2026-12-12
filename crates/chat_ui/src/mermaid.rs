@@ -6,7 +6,6 @@
 //! handles from LRU eviction or cache clears are dropped via `cx.drop_image(...)`
 //! so Metal sprite atlas memory remains bounded.
 
-use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::fmt;
 use std::hash::{Hash, Hasher};
@@ -31,9 +30,10 @@ use merman::{
 };
 use nmd_ui::Theme;
 use parking_lot::Mutex;
-
-use crate::cache_util::{BoundedGpuCache, GpuCacheEntry};
+use rustc_hash::FxHashMap;
 use serde_json::{Map, Value};
+
+use crate::cache_util::{BoundedGpuCache, FNV_OFFSET_BASIS, GpuCacheEntry, fnv_mix};
 
 pub const MAX_MERMAID_SOURCE_BYTES: usize = 64 * 1024;
 pub const MAX_MERMAID_CACHE_ENTRIES: usize = 64;
@@ -74,6 +74,37 @@ pub struct MermaidThemeSnapshot {
     pub warn_color: String,
     pub danger_color: String,
     pub font_family: String,
+}
+
+fn mix_hsla(hash: &mut u64, color: Hsla) {
+    fnv_mix(hash, &color.h.to_bits().to_le_bytes());
+    fnv_mix(hash, &color.s.to_bits().to_le_bytes());
+    fnv_mix(hash, &color.l.to_bits().to_le_bytes());
+    fnv_mix(hash, &color.a.to_bits().to_le_bytes());
+}
+
+/// Computes an allocation-free fingerprint of all `Theme` fields affecting Mermaid rendering.
+fn compute_mermaid_theme_fingerprint(theme: &Theme) -> u64 {
+    let mut hash = FNV_OFFSET_BASIS;
+
+    fnv_mix(&mut hash, &[u8::from(theme.is_dark())]);
+
+    for color in [
+        theme.bg_panel,
+        theme.fg_primary,
+        theme.fg_muted,
+        theme.accent,
+        theme.bg_control,
+        theme.warn_soft,
+        theme.warn,
+        theme.danger_soft,
+    ] {
+        mix_hsla(&mut hash, color);
+    }
+
+    fnv_mix(&mut hash, theme.ui_font_family.trim().as_bytes());
+
+    hash
 }
 
 impl MermaidThemeSnapshot {
@@ -133,22 +164,11 @@ impl MermaidThemeSnapshot {
         let warn_color = rgba_hex(composite_rgba(Rgba::from(theme.warn), canvas_base));
         let danger_color = rgba_hex(composite_rgba(Rgba::from(theme.danger_soft), canvas_base));
         let font_family = mermaid_font_stack_for_ui_font(theme.ui_font_family.as_ref());
-
-        let mut hasher = DefaultHasher::new();
-
-        dark_mode.hash(&mut hasher);
-        background.hash(&mut hasher);
-        primary_color.hash(&mut hasher);
-        primary_text_color.hash(&mut hasher);
-        primary_border_color.hash(&mut hasher);
-        secondary_color.hash(&mut hasher);
-        line_color.hash(&mut hasher);
-        accent_color.hash(&mut hasher);
-        font_family.hash(&mut hasher);
+        let fingerprint = compute_mermaid_theme_fingerprint(theme);
 
         Self {
             dark_mode,
-            fingerprint: hasher.finish(),
+            fingerprint,
             background_rgba,
             background,
             primary_color,
@@ -394,14 +414,14 @@ impl GpuCacheEntry for MermaidCacheEntry {
 
 struct MermaidCacheState {
     cache: BoundedGpuCache<MermaidCacheKey, MermaidCacheEntry>,
-    in_flight: HashMap<MermaidCacheKey, OperationControl>,
+    in_flight: FxHashMap<MermaidCacheKey, OperationControl>,
 }
 
 impl MermaidCacheState {
     fn new() -> Self {
         Self {
             cache: BoundedGpuCache::new(MAX_MERMAID_CACHE_ENTRIES, MAX_MERMAID_CACHE_BYTES),
-            in_flight: HashMap::new(),
+            in_flight: FxHashMap::default(),
         }
     }
 
@@ -500,8 +520,8 @@ pub fn peek_or_queue_mermaid(
         ))));
     }
 
-    let theme_snap = MermaidThemeSnapshot::from_theme(theme);
-    let key = compute_mermaid_cache_key(source, theme_snap.fingerprint);
+    let fingerprint = compute_mermaid_theme_fingerprint(theme);
+    let key = compute_mermaid_cache_key(source, fingerprint);
 
     if let Some(entry) = MERMAID_CACHE.lock().peek(&key) {
         return Some(entry);
@@ -511,7 +531,7 @@ pub fn peek_or_queue_mermaid(
         pending.push(MermaidRenderRequest {
             key,
             source: source.clone(),
-            theme: theme_snap,
+            theme: MermaidThemeSnapshot::from_theme(theme),
         });
     }
 
@@ -785,7 +805,7 @@ fn build_svg_environment(svg_renderer: &SvgRenderer) -> SvgEnvironment {
 
     let measurer = Arc::new(GpuiSvgTextMeasurer {
         svg_renderer: svg_renderer.clone(),
-        cache: Mutex::new(HashMap::new()),
+        cache: Mutex::new(FxHashMap::default()),
     });
 
     let policy = TextMeasurementPolicy::host_display(identity, measurer, TextMeasurementPhase::ALL);
@@ -793,18 +813,9 @@ fn build_svg_environment(svg_renderer: &SvgRenderer) -> SvgEnvironment {
     base.with_text_measurement_policy(policy)
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-struct TextMeasureCacheKey {
-    text: String,
-    family: String,
-    size_hundredths: u32,
-    weight: String,
-    style: String,
-}
-
 struct GpuiSvgTextMeasurer {
     svg_renderer: SvgRenderer,
-    cache: Mutex<HashMap<TextMeasureCacheKey, f64>>,
+    cache: Mutex<FxHashMap<u64, f64>>,
 }
 
 impl GpuiSvgTextMeasurer {
@@ -822,14 +833,18 @@ impl GpuiSvgTextMeasurer {
         let weight = style.font_weight.as_deref().unwrap_or("400");
         let font_style = style.font_style.as_deref().unwrap_or("normal");
         let size = (style.font_size as f32).clamp(4.0, 256.0);
+        let size_hundredths = (size * 100.0).round() as u32;
 
-        let cache_key = TextMeasureCacheKey {
-            text: text.to_string(),
-            family: family.to_string(),
-            size_hundredths: (size * 100.0).round() as u32,
-            weight: weight.to_string(),
-            style: font_style.to_string(),
-        };
+        let mut cache_key = FNV_OFFSET_BASIS;
+
+        fnv_mix(&mut cache_key, &size_hundredths.to_le_bytes());
+        fnv_mix(&mut cache_key, text.as_bytes());
+        fnv_mix(&mut cache_key, &[0]);
+        fnv_mix(&mut cache_key, family.as_bytes());
+        fnv_mix(&mut cache_key, &[0]);
+        fnv_mix(&mut cache_key, weight.as_bytes());
+        fnv_mix(&mut cache_key, &[0]);
+        fnv_mix(&mut cache_key, font_style.as_bytes());
 
         if let Some(&cached) = self.cache.lock().get(&cache_key) {
             return Some(cached);
@@ -851,9 +866,11 @@ impl GpuiSvgTextMeasurer {
 
         let mut guard = self.cache.lock();
 
-        if guard.len() < 1024 {
-            guard.insert(cache_key, width);
+        if guard.len() >= 1024 {
+            guard.clear();
         }
+
+        guard.insert(cache_key, width);
 
         Some(width)
     }

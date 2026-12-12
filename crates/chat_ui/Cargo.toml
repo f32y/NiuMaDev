@@ -23,6 +23,7 @@ nmd_protocol.workspace = true
 nmd_ui.workspace = true
 parking_lot.workspace = true
 pulldown-cmark.workspace = true
+rustc-hash.workspace = true
 serde_json.workspace = true
 smallvec.workspace = true
 syntect.workspace = true

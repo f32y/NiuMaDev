@@ -1,5 +1,5 @@
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::f32::consts::FRAC_PI_2;
 use std::panic::Location;
 use std::rc::Rc;
@@ -13,6 +13,7 @@ use gpui::{
     StatefulInteractiveElement, Style, Styled, Transformation, Window, div, point, px, radians,
     relative, svg,
 };
+use rustc_hash::FxHashMap;
 
 use crate::assets::IconName;
 use crate::theme::ActiveTheme;
@@ -63,7 +64,7 @@ struct DisclosureEntry {
 #[derive(Clone, Debug, Default)]
 pub struct AnimatedDisclosureSet {
     default_open: bool,
-    entries: HashMap<SharedString, DisclosureEntry>,
+    entries: FxHashMap<SharedString, DisclosureEntry>,
 }
 
 impl AnimatedDisclosureSet {
@@ -71,7 +72,7 @@ impl AnimatedDisclosureSet {
     pub fn new() -> Self {
         Self {
             default_open: false,
-            entries: HashMap::new(),
+            entries: FxHashMap::default(),
         }
     }
 
@@ -80,7 +81,7 @@ impl AnimatedDisclosureSet {
     pub fn default_open() -> Self {
         Self {
             default_open: true,
-            entries: HashMap::new(),
+            entries: FxHashMap::default(),
         }
     }
 
@@ -139,21 +140,23 @@ impl AnimatedDisclosureSet {
         if self.default_open {
             self.entries.remove(&key);
         } else {
-            let generation = self
-                .entries
-                .get(&key)
-                .map_or(0, |entry| entry.generation)
-                .wrapping_add(1);
-
-            self.entries.insert(
-                key,
-                DisclosureEntry {
-                    open: true,
-                    mounted: true,
-                    animate_enter: false,
-                    generation,
-                },
-            );
+            match self.entries.entry(key) {
+                Entry::Occupied(mut occupied) => {
+                    let entry = occupied.get_mut();
+                    entry.open = true;
+                    entry.mounted = true;
+                    entry.animate_enter = false;
+                    entry.generation = entry.generation.wrapping_add(1);
+                }
+                Entry::Vacant(vacant) => {
+                    vacant.insert(DisclosureEntry {
+                        open: true,
+                        mounted: true,
+                        animate_enter: false,
+                        generation: 1,
+                    });
+                }
+            }
         }
     }
 
@@ -179,13 +182,12 @@ impl AnimatedDisclosureSet {
         on_unmount: fn(&mut E, &SharedString, &mut Context<E>),
         cx: &mut Context<E>,
     ) {
-        let was_mounted = self.is_mounted(&key);
-
-        let next_generation = self
+        let (was_mounted, next_generation) = self
             .entries
             .get(&key)
-            .map_or(0, |entry| entry.generation)
-            .wrapping_add(1);
+            .map_or((self.default_open, 1), |entry| {
+                (entry.mounted, entry.generation.wrapping_add(1))
+            });
 
         if target_open {
             let animate_enter = !was_mounted && !cx.reduce_motion();
@@ -215,14 +217,14 @@ impl AnimatedDisclosureSet {
                     let _ = entity.update(cx, |this, _cx| {
                         let set = accessor(this);
 
-                        if let Some(entry) = set.entries.get_mut(&key)
-                            && entry.generation == next_generation
-                            && entry.open
+                        if let Entry::Occupied(mut occupied) = set.entries.entry(key)
+                            && occupied.get().generation == next_generation
+                            && occupied.get().open
                         {
                             if set.default_open {
-                                set.entries.remove(&key);
+                                occupied.remove();
                             } else {
-                                entry.animate_enter = false;
+                                occupied.get_mut().animate_enter = false;
                             }
                         }
                     });
@@ -269,20 +271,22 @@ impl AnimatedDisclosureSet {
             let _ = entity.update(cx, |this, cx| {
                 let set = accessor(this);
 
-                let should_unmount = set
-                    .entries
-                    .get(&key)
-                    .is_some_and(|entry| entry.generation == next_generation && !entry.open);
+                let should_unmount = match set.entries.entry(key.clone()) {
+                    Entry::Occupied(mut occupied)
+                        if occupied.get().generation == next_generation && !occupied.get().open =>
+                    {
+                        if set.default_open {
+                            occupied.get_mut().mounted = false;
+                        } else {
+                            occupied.remove();
+                        }
+
+                        true
+                    }
+                    _ => false,
+                };
 
                 if should_unmount {
-                    if set.default_open {
-                        if let Some(entry) = set.entries.get_mut(&key) {
-                            entry.mounted = false;
-                        }
-                    } else {
-                        set.entries.remove(&key);
-                    }
-
                     on_unmount(this, &key, cx);
 
                     cx.notify();
@@ -295,21 +299,23 @@ impl AnimatedDisclosureSet {
     /// Immediately resets `key` to closed and unmounted without running an exit transition.
     pub fn close_immediately(&mut self, key: &SharedString) {
         if self.default_open {
-            let generation = self
-                .entries
-                .get(key)
-                .map_or(0, |entry| entry.generation)
-                .wrapping_add(1);
-
-            self.entries.insert(
-                key.clone(),
-                DisclosureEntry {
-                    open: false,
-                    mounted: false,
-                    animate_enter: false,
-                    generation,
-                },
-            );
+            match self.entries.entry(key.clone()) {
+                Entry::Occupied(mut occupied) => {
+                    let entry = occupied.get_mut();
+                    entry.open = false;
+                    entry.mounted = false;
+                    entry.animate_enter = false;
+                    entry.generation = entry.generation.wrapping_add(1);
+                }
+                Entry::Vacant(vacant) => {
+                    vacant.insert(DisclosureEntry {
+                        open: false,
+                        mounted: false,
+                        animate_enter: false,
+                        generation: 1,
+                    });
+                }
+            }
         } else {
             self.entries.remove(key);
         }

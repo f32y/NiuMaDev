@@ -13,7 +13,7 @@ use std::hash::{Hash, Hasher};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 use std::{env, fs};
 
 use base64::Engine;
@@ -527,9 +527,7 @@ pub fn classify_markdown_image_src(
     raw_src: &str,
     workspace_root: Option<&str>,
 ) -> Option<MarkdownImageTarget> {
-    let home = resolve_home_dir();
-
-    classify_markdown_image_src_with_home(raw_src, workspace_root, home.as_deref())
+    classify_markdown_image_src_with_home(raw_src, workspace_root, resolve_home_dir())
 }
 
 fn classify_markdown_image_src_with_home(
@@ -615,23 +613,29 @@ fn classify_markdown_image_src_with_home(
     }))
 }
 
-fn resolve_home_dir() -> Option<String> {
-    if let Some(home) = env::var_os("HOME").filter(|v| !v.is_empty()) {
-        return Some(home.to_string_lossy().into_owned());
-    }
+fn resolve_home_dir() -> Option<&'static str> {
+    static HOME_DIR: OnceLock<Option<String>> = OnceLock::new();
 
-    if let Some(profile) = env::var_os("USERPROFILE").filter(|v| !v.is_empty()) {
-        return Some(profile.to_string_lossy().into_owned());
-    }
+    HOME_DIR
+        .get_or_init(|| {
+            if let Some(home) = env::var_os("HOME").filter(|v| !v.is_empty()) {
+                return Some(home.to_string_lossy().into_owned());
+            }
 
-    let drive = env::var_os("HOMEDRIVE").filter(|v| !v.is_empty())?;
-    let path = env::var_os("HOMEPATH").filter(|v| !v.is_empty())?;
+            if let Some(profile) = env::var_os("USERPROFILE").filter(|v| !v.is_empty()) {
+                return Some(profile.to_string_lossy().into_owned());
+            }
 
-    Some(format!(
-        "{}{}",
-        drive.to_string_lossy(),
-        path.to_string_lossy()
-    ))
+            let drive = env::var_os("HOMEDRIVE").filter(|v| !v.is_empty())?;
+            let path = env::var_os("HOMEPATH").filter(|v| !v.is_empty())?;
+
+            Some(format!(
+                "{}{}",
+                drive.to_string_lossy(),
+                path.to_string_lossy()
+            ))
+        })
+        .as_deref()
 }
 
 fn is_absolute_local_path(path: &str) -> bool {

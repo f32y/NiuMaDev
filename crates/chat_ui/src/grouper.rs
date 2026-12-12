@@ -50,7 +50,7 @@ pub struct AssistantRow {
     pub item_id: TranscriptItemId,
     pub turn: u32,
     pub raw_text: SharedString,
-    pub blocks: Arc<Vec<MarkdownBlock>>,
+    pub blocks: Vec<MarkdownBlock>,
     pub stable_block_count: usize,
     pub images: Vec<BlobRef>,
     pub streaming: bool,
@@ -163,7 +163,7 @@ pub struct QuestionAnswerRow {
 pub struct SubagentEntry {
     pub item_id: TranscriptItemId,
     pub summary: SubagentSummary,
-    pub preview_blocks: Option<Arc<Vec<MarkdownBlock>>>,
+    pub preview_blocks: Option<Vec<MarkdownBlock>>,
 }
 
 #[derive(Clone, Debug)]
@@ -1038,7 +1038,7 @@ impl TranscriptGrouper {
             item_id: msg.id.clone(),
             turn: msg.turn,
             raw_text: SharedString::from(msg.text.clone()),
-            blocks: Arc::new(blocks),
+            blocks,
             stable_block_count,
             images: msg.images.clone().unwrap_or_default(),
             streaming: msg.streaming,
@@ -2196,7 +2196,7 @@ fn subagent_entry(sub: &SubagentItem) -> SubagentEntry {
         .as_deref()
         .map(str::trim)
         .filter(|text| !text.is_empty())
-        .map(|text| Arc::new(parse_markdown_blocks(text, false)));
+        .map(|text| parse_markdown_blocks(text, false));
 
     SubagentEntry {
         item_id: sub.id.clone(),
