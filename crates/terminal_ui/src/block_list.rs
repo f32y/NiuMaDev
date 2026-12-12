@@ -189,9 +189,7 @@ pub fn block_item_px(rows: usize, cell_h: f32) -> f32 {
 
 /// Total pixel height of the trailing live item.
 pub fn live_item_px(live_rows: usize, cell_h: f32) -> f32 {
-    let content = live_rows.max(1) as f32 * cell_h;
-
-    content + (ITEM_PAD_ROWS * 2.0 * cell_h)
+    block_item_px(live_rows, cell_h)
 }
 
 /// Computes the half-open row range visible inside a potentially huge block

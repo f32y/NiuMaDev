@@ -7,12 +7,11 @@ use std::sync::Arc;
 use gpui::{
     AnyElement, App, Bounds, ContentMask, DispatchPhase, Element, ElementId, ElementInputHandler,
     Entity, FocusHandle, GlobalElementId, InspectorElementId, IntoElement, LayoutId, ListState,
-    Pixels, ScrollDelta, ScrollEvent, SharedString, Style, Styled, TextRun, Window, fill, list, px,
-    relative,
+    Pixels, ScrollEvent, SharedString, Style, Styled, TextRun, Window, fill, list, px, relative,
 };
 use nmd_terminal::{
-    BlockEntry, BlockReader, MouseAction, MouseButton, MouseEventInput, PtySize, PublishedFrame,
-    Rgb, SearchMatch, SearchMatchLocation, SelectionRange, TerminalModifiers, TerminalSession,
+    BlockEntry, BlockReader, PtySize, PublishedFrame, Rgb, SearchMatch, SearchMatchLocation,
+    SelectionRange, TerminalSession,
 };
 
 use crate::block_list::{
@@ -94,6 +93,31 @@ impl TerminalRenderState {
 
         self.last_cell
     }
+
+    /// Synchronizes font/theme metrics and resizes the PTY when grid dimensions change.
+    /// Returns `(prev_cell, measured_cell)`.
+    fn sync_prepaint(
+        &mut self,
+        config: &TerminalConfig,
+        theme: &TerminalTheme,
+        bounds: Bounds<Pixels>,
+        session: &TerminalSession,
+        window: &mut Window,
+    ) -> (CellMetrics, CellMetrics) {
+        let prev_cell = self.last_cell;
+        let measured = self.sync_font_and_theme(config, theme, window);
+
+        let pty_size = measured
+            .grid_size_for_bounds(f32::from(bounds.size.width), f32::from(bounds.size.height));
+
+        if self.last_pty_size != Some(pty_size) {
+            self.last_pty_size = Some(pty_size);
+
+            session.resize(pty_size);
+        }
+
+        (prev_cell, measured)
+    }
 }
 
 /// Immutable per-frame visual snapshot passed into `TerminalGridElement` and `BlockListElement`.
@@ -165,16 +189,13 @@ impl Element for TerminalGridElement {
     ) -> Self::PrepaintState {
         let mut state = self.input.render_state.borrow_mut();
 
-        let cell = state.sync_font_and_theme(&self.input.config, &self.input.theme, window);
-
-        let pty_size =
-            cell.grid_size_for_bounds(f32::from(bounds.size.width), f32::from(bounds.size.height));
-
-        if state.last_pty_size != Some(pty_size) {
-            state.last_pty_size = Some(pty_size);
-
-            self.input.session.resize(pty_size);
-        }
+        let (_, cell) = state.sync_prepaint(
+            &self.input.config,
+            &self.input.theme,
+            bounds,
+            &self.input.session,
+            window,
+        );
 
         state
             .hit_map
@@ -241,139 +262,23 @@ impl Element for TerminalGridElement {
         window.paint_quad(fill(bounds, canvas_bg));
 
         let mut state = self.input.render_state.borrow_mut();
-
-        let state_ref = &mut *state;
-
-        let display_lines: Vec<DisplayLine> = state_ref
-            .frame_cache
-            .sync_frame(frame, theme, self.input.focused)
-            .to_vec();
-
         let base_run = base_text_run(&self.input.config, theme);
-        let font_size = px(cell.font_size_px);
         let generations = self.input.generations.borrow();
 
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
-            // Layer 1: Kitty images below backgrounds.
-            paint_live_kitty_layer(
-                &frame.placements,
-                KittyZLayer::BelowBackground,
+            paint_live_viewport_rows(
+                &self.input,
+                &mut state,
                 &generations,
+                &base_run,
+                cell,
                 origin_x,
                 live_origin_y,
-                cell.width_px,
-                cell.height_px,
+                0..frame.rows_data.len(),
+                0,
                 bounds,
                 window,
-            );
-
-            // Layer 2: Batched cell backgrounds, selection, and search highlights.
-            for (row_idx, line) in display_lines.iter().enumerate() {
-                let row_matches = collect_live_row_matches(
-                    &self.input.search_matches,
-                    self.input.active_match_index,
-                    row_idx,
-                );
-
-                let params = RowPaintParams {
-                    origin_x,
-                    origin_y: live_origin_y + row_idx as f32 * cell.height_px,
-                    cell_w: cell.width_px,
-                    cell_h: cell.height_px,
-                    font_size,
-                    cols: frame.cols,
-                    unified_line: row_idx,
-                    base_run: &base_run,
-                    theme,
-                    selection: self.input.selection,
-                    hovered_link: self.input.hovered_link.as_ref(),
-                    search_matches: &row_matches,
-                };
-
-                paint_row_backgrounds(line, &params, window);
-            }
-
-            // Layer 3: Kitty images below text.
-            paint_live_kitty_layer(
-                &frame.placements,
-                KittyZLayer::BelowText,
-                &generations,
-                origin_x,
-                live_origin_y,
-                cell.width_px,
-                cell.height_px,
-                bounds,
-                window,
-            );
-
-            // Layer 4: Shaped text, procedural vector glyphs, SGR decorations, virtual images.
-            for (row_idx, line) in display_lines.iter().enumerate() {
-                let params = RowPaintParams {
-                    origin_x,
-                    origin_y: live_origin_y + row_idx as f32 * cell.height_px,
-                    cell_w: cell.width_px,
-                    cell_h: cell.height_px,
-                    font_size,
-                    cols: frame.cols,
-                    unified_line: row_idx,
-                    base_run: &base_run,
-                    theme,
-                    selection: None,
-                    hovered_link: self.input.hovered_link.as_ref(),
-                    search_matches: &[],
-                };
-
-                paint_row_foreground(line, &mut state_ref.shaped_cache, &params, window, cx);
-
-                if let Some(raw_row) = frame.row(row_idx) {
-                    paint_virtual_placeholders_for_row(
-                        raw_row,
-                        &frame.placements,
-                        &generations,
-                        origin_x,
-                        live_origin_y,
-                        cell.width_px,
-                        cell.height_px,
-                        row_idx,
-                        bounds,
-                        window,
-                    );
-                }
-            }
-
-            // Layer 5: Cursor.
-            let cursor_occupied = frame
-                .row(frame.cursor.row as usize)
-                .is_some_and(|row| row.cells.iter().any(|c| c.col == frame.cursor.col));
-
-            let cursor_color = frame
-                .colors
-                .cursor
-                .map_or(theme.cursor, |c| rgb_to_hsla(c, 1.0));
-
-            paint_cursor(
-                &frame.cursor,
-                origin_x,
-                live_origin_y,
-                cell.width_px,
-                cell.height_px,
-                cursor_color,
-                self.input.focused,
-                cursor_occupied,
-                window,
-            );
-
-            // Layer 6: Kitty images above text.
-            paint_live_kitty_layer(
-                &frame.placements,
-                KittyZLayer::AboveText,
-                &generations,
-                origin_x,
-                live_origin_y,
-                cell.width_px,
-                cell.height_px,
-                bounds,
-                window,
+                cx,
             );
         });
 
@@ -499,17 +404,13 @@ impl Element for BlockListElement {
         let cell = {
             let mut state = self.input.render_state.borrow_mut();
 
-            let prev_cell = state.last_cell;
-            let measured = state.sync_font_and_theme(&self.input.config, &self.input.theme, window);
-
-            let pty_size = measured
-                .grid_size_for_bounds(f32::from(bounds.size.width), f32::from(bounds.size.height));
-
-            if state.last_pty_size != Some(pty_size) {
-                state.last_pty_size = Some(pty_size);
-
-                self.input.session.resize(pty_size);
-            }
+            let (prev_cell, measured) = state.sync_prepaint(
+                &self.input.config,
+                &self.input.theme,
+                bounds,
+                &self.input.session,
+                window,
+            );
 
             if (measured.height_px - prev_cell.height_px).abs() > 0.1 {
                 window.refresh();
@@ -556,58 +457,21 @@ impl Element for BlockListElement {
         paint_block_separators(&chrome_snapshot, bounds, theme, window);
 
         // Forward wheel events before List consumes them so mouse-tracking apps receive wheel buttons.
-        let session = self.input.session.clone();
-        let frame = Arc::clone(&self.input.frame);
-        let render_state = Rc::clone(&self.input.render_state);
+        let pane = self.input.pane.clone();
+        let modes = self.input.frame.modes;
 
-        window.on_mouse_event(move |event: &ScrollEvent, phase, _window, cx| {
+        window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
             if phase != DispatchPhase::Capture || !bounds.contains(&event.position) {
                 return;
             }
 
-            if !PaneController::should_report_mouse(frame.modes, event.modifiers.shift) {
+            if !PaneController::should_report_mouse(modes, event.modifiers.shift) {
                 return;
             }
 
-            let state = render_state.borrow();
-            let cell = state.last_cell;
-
-            let Some((col, row)) =
-                state
-                    .hit_map
-                    .hit_test_live_cell(event.position, frame.cols, frame.rows)
-            else {
-                return;
-            };
-
-            let delta_lines = match event.delta {
-                ScrollDelta::Lines(delta) => delta.y,
-                ScrollDelta::Pixels(delta) => f32::from(delta.y) / cell.height_px.max(1.0),
-            };
-
-            let steps = (delta_lines.abs().round() as usize).clamp(1, 5);
-
-            let button = if delta_lines >= 0.0 {
-                MouseButton::WheelUp
-            } else {
-                MouseButton::WheelDown
-            };
-
-            for _ in 0..steps {
-                session.send_mouse(MouseEventInput {
-                    action: MouseAction::Press,
-                    button: Some(button),
-                    modifiers: TerminalModifiers::empty(),
-                    col,
-                    row,
-                    cols: frame.cols,
-                    rows: frame.rows,
-                    cell_width: cell.width_px.round().max(1.0) as u16,
-                    cell_height: cell.height_px.round().max(1.0) as u16,
-                });
-            }
-
-            cx.stop_propagation();
+            pane.update(cx, |this, cx| {
+                this.handle_scroll_wheel(event, window, cx);
+            });
         });
 
         // 2. Paint masked list items.
@@ -813,131 +677,21 @@ impl Element for BlockListItemElement {
         let viewport_bounds = state_ref.hit_map.pane_bounds.unwrap_or(bounds);
 
         if prepaint.is_live {
-            let frame = &self.input.frame;
-
-            let display_lines: Vec<DisplayLine> = state_ref
-                .frame_cache
-                .sync_frame(frame, theme, self.input.focused)
-                .to_vec();
-
             let generations = self.input.generations.borrow();
 
-            paint_live_kitty_layer(
-                &frame.placements,
-                KittyZLayer::BelowBackground,
+            paint_live_viewport_rows(
+                &self.input,
+                state_ref,
                 &generations,
+                &base_run,
+                cell,
                 origin_x,
                 prepaint.content_top,
-                cell.width_px,
-                cell.height_px,
+                prepaint.visible_row_range.clone(),
+                prepaint.unified_line_start,
                 viewport_bounds,
                 window,
-            );
-
-            for local_row in prepaint.visible_row_range.clone() {
-                let Some(line) = display_lines.get(local_row) else {
-                    continue;
-                };
-
-                let params = RowPaintParams {
-                    origin_x,
-                    origin_y: prepaint.content_top + local_row as f32 * cell.height_px,
-                    cell_w: cell.width_px,
-                    cell_h: cell.height_px,
-                    font_size,
-                    cols: frame.cols,
-                    unified_line: prepaint.unified_line_start + local_row,
-                    base_run: &base_run,
-                    theme,
-                    selection: None,
-                    hovered_link: self.input.hovered_link.as_ref(),
-                    search_matches: &[],
-                };
-
-                paint_row_backgrounds(line, &params, window);
-            }
-
-            paint_live_kitty_layer(
-                &frame.placements,
-                KittyZLayer::BelowText,
-                &generations,
-                origin_x,
-                prepaint.content_top,
-                cell.width_px,
-                cell.height_px,
-                viewport_bounds,
-                window,
-            );
-
-            for local_row in prepaint.visible_row_range.clone() {
-                let Some(line) = display_lines.get(local_row) else {
-                    continue;
-                };
-
-                let params = RowPaintParams {
-                    origin_x,
-                    origin_y: prepaint.content_top + local_row as f32 * cell.height_px,
-                    cell_w: cell.width_px,
-                    cell_h: cell.height_px,
-                    font_size,
-                    cols: frame.cols,
-                    unified_line: prepaint.unified_line_start + local_row,
-                    base_run: &base_run,
-                    theme,
-                    selection: None,
-                    hovered_link: self.input.hovered_link.as_ref(),
-                    search_matches: &[],
-                };
-
-                paint_row_foreground(line, &mut state_ref.shaped_cache, &params, window, cx);
-
-                if let Some(raw_row) = frame.row(local_row) {
-                    paint_virtual_placeholders_for_row(
-                        raw_row,
-                        &frame.placements,
-                        &generations,
-                        origin_x,
-                        prepaint.content_top,
-                        cell.width_px,
-                        cell.height_px,
-                        local_row,
-                        viewport_bounds,
-                        window,
-                    );
-                }
-            }
-
-            let cursor_occupied = frame
-                .row(frame.cursor.row as usize)
-                .is_some_and(|row| row.cells.iter().any(|c| c.col == frame.cursor.col));
-
-            let cursor_color = frame
-                .colors
-                .cursor
-                .map_or(theme.cursor, |c| rgb_to_hsla(c, 1.0));
-
-            paint_cursor(
-                &frame.cursor,
-                origin_x,
-                prepaint.content_top,
-                cell.width_px,
-                cell.height_px,
-                cursor_color,
-                self.input.focused,
-                cursor_occupied,
-                window,
-            );
-
-            paint_live_kitty_layer(
-                &frame.placements,
-                KittyZLayer::AboveText,
-                &generations,
-                origin_x,
-                prepaint.content_top,
-                cell.width_px,
-                cell.height_px,
-                viewport_bounds,
-                window,
+                cx,
             );
         } else {
             let entry = &self.snapshot.entries[self.item_ix];
@@ -1043,6 +797,157 @@ pub fn live_rows_for_block_list(frame: &PublishedFrame) -> usize {
     } else {
         used_live_rows(frame)
     }
+}
+
+/// Shared 6-layer live terminal viewport painter used by both `TerminalGridElement`
+/// and `BlockListItemElement`.
+#[allow(clippy::too_many_arguments)]
+fn paint_live_viewport_rows(
+    input: &TerminalPaintInput,
+    state: &mut TerminalRenderState,
+    generations: &GenerationStore,
+    base_run: &TextRun,
+    cell: CellMetrics,
+    origin_x: f32,
+    origin_y: f32,
+    visible_rows: Range<usize>,
+    unified_line_start: usize,
+    clip_bounds: Bounds<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let frame = &input.frame;
+    let theme = &input.theme;
+    let font_size = px(cell.font_size_px);
+
+    let display_lines = state.frame_cache.sync_frame(frame, theme, input.focused);
+
+    // Layer 1: Kitty images below backgrounds.
+    paint_live_kitty_layer(
+        &frame.placements,
+        KittyZLayer::BelowBackground,
+        generations,
+        origin_x,
+        origin_y,
+        cell.width_px,
+        cell.height_px,
+        clip_bounds,
+        window,
+    );
+
+    // Layer 2: Batched cell backgrounds, selection, and search highlights.
+    for row_idx in visible_rows.clone() {
+        let Some(line) = display_lines.get(row_idx) else {
+            continue;
+        };
+
+        let row_matches =
+            collect_live_row_matches(&input.search_matches, input.active_match_index, row_idx);
+
+        let params = RowPaintParams {
+            origin_x,
+            origin_y: origin_y + row_idx as f32 * cell.height_px,
+            cell_w: cell.width_px,
+            cell_h: cell.height_px,
+            font_size,
+            cols: frame.cols,
+            unified_line: unified_line_start + row_idx,
+            base_run,
+            theme,
+            selection: input.selection,
+            hovered_link: input.hovered_link.as_ref(),
+            search_matches: &row_matches,
+        };
+
+        paint_row_backgrounds(line, &params, window);
+    }
+
+    // Layer 3: Kitty images below text.
+    paint_live_kitty_layer(
+        &frame.placements,
+        KittyZLayer::BelowText,
+        generations,
+        origin_x,
+        origin_y,
+        cell.width_px,
+        cell.height_px,
+        clip_bounds,
+        window,
+    );
+
+    // Layer 4: Shaped text, procedural vector glyphs, SGR decorations, virtual images.
+    for row_idx in visible_rows {
+        let Some(line) = display_lines.get(row_idx) else {
+            continue;
+        };
+
+        let params = RowPaintParams {
+            origin_x,
+            origin_y: origin_y + row_idx as f32 * cell.height_px,
+            cell_w: cell.width_px,
+            cell_h: cell.height_px,
+            font_size,
+            cols: frame.cols,
+            unified_line: unified_line_start + row_idx,
+            base_run,
+            theme,
+            selection: None,
+            hovered_link: input.hovered_link.as_ref(),
+            search_matches: &[],
+        };
+
+        paint_row_foreground(line, &mut state.shaped_cache, &params, window, cx);
+
+        if let Some(raw_row) = frame.row(row_idx) {
+            paint_virtual_placeholders_for_row(
+                raw_row,
+                &frame.placements,
+                generations,
+                origin_x,
+                origin_y,
+                cell.width_px,
+                cell.height_px,
+                row_idx,
+                clip_bounds,
+                window,
+            );
+        }
+    }
+
+    // Layer 5: Cursor.
+    let cursor_occupied = frame
+        .row(frame.cursor.row as usize)
+        .is_some_and(|row| row.cells.iter().any(|c| c.col == frame.cursor.col));
+
+    let cursor_color = frame
+        .colors
+        .cursor
+        .map_or(theme.cursor, |c| rgb_to_hsla(c, 1.0));
+
+    paint_cursor(
+        &frame.cursor,
+        origin_x,
+        origin_y,
+        cell.width_px,
+        cell.height_px,
+        cursor_color,
+        input.focused,
+        cursor_occupied,
+        window,
+    );
+
+    // Layer 6: Kitty images above text.
+    paint_live_kitty_layer(
+        &frame.placements,
+        KittyZLayer::AboveText,
+        generations,
+        origin_x,
+        origin_y,
+        cell.width_px,
+        cell.height_px,
+        clip_bounds,
+        window,
+    );
 }
 
 fn base_text_run(config: &TerminalConfig, theme: &TerminalTheme) -> TextRun {

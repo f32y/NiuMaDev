@@ -123,43 +123,49 @@ pub fn render_block_action_pill(
             cx.stop_propagation();
         });
 
-    if has_command {
-        pill = pill.child(make_button(
-            "block-copy-cmd",
-            IconName::Copy,
-            labels.copy_command.clone(),
-            BlockPillAction::CopyCommand,
-            cx,
-        ));
+    for (id, icon, label, action) in block_action_specs(has_command, labels) {
+        pill = pill.child(make_button(id, icon, label, action, cx));
     }
-
-    pill = pill.child(make_button(
-        "block-copy-out",
-        IconName::FileText,
-        labels.copy_output.clone(),
-        BlockPillAction::CopyOutput,
-        cx,
-    ));
-
-    if has_command {
-        pill = pill.child(make_button(
-            "block-rerun",
-            IconName::RotateCcw,
-            labels.rerun.clone(),
-            BlockPillAction::Rerun,
-            cx,
-        ));
-    }
-
-    pill = pill.child(make_button(
-        "block-ask-agent",
-        IconName::Sparkles,
-        labels.ask_agent.clone(),
-        BlockPillAction::AskAgent,
-        cx,
-    ));
 
     Some(pill.into_any_element())
+}
+
+fn block_action_specs(
+    has_command: bool,
+    labels: &TerminalActionLabels,
+) -> impl Iterator<Item = (&'static str, IconName, SharedString, BlockPillAction)> {
+    [
+        has_command.then(|| {
+            (
+                "block-copy-cmd",
+                IconName::Copy,
+                labels.copy_command.clone(),
+                BlockPillAction::CopyCommand,
+            )
+        }),
+        Some((
+            "block-copy-out",
+            IconName::FileText,
+            labels.copy_output.clone(),
+            BlockPillAction::CopyOutput,
+        )),
+        has_command.then(|| {
+            (
+                "block-rerun",
+                IconName::RotateCcw,
+                labels.rerun.clone(),
+                BlockPillAction::Rerun,
+            )
+        }),
+        Some((
+            "block-ask-agent",
+            IconName::Sparkles,
+            labels.ask_agent.clone(),
+            BlockPillAction::AskAgent,
+        )),
+    ]
+    .into_iter()
+    .flatten()
 }
 
 /// Renders the floating terminal find bar in the top-right corner.
@@ -410,58 +416,18 @@ pub fn render_terminal_context_menu(
     if let Some(bid) = block_id {
         items.push(ContextMenuItem::Separator);
 
-        if block_has_command {
-            let cmd_pane = pane.clone();
+        for (_id, icon, label, action) in block_action_specs(block_has_command, labels) {
+            let action_pane = pane.clone();
 
             items.push(
-                ContextMenuItem::action(labels.copy_command.clone(), move |window, cx| {
-                    cmd_pane.update(cx, |this, cx| {
-                        this.handle_block_pill_action(
-                            bid,
-                            BlockPillAction::CopyCommand,
-                            window,
-                            cx,
-                        );
+                ContextMenuItem::action(label, move |window, cx| {
+                    action_pane.update(cx, |this, cx| {
+                        this.handle_block_pill_action(bid, action, window, cx);
                     });
                 })
-                .with_icon(IconName::Copy),
+                .with_icon(icon),
             );
         }
-
-        let out_pane = pane.clone();
-
-        items.push(
-            ContextMenuItem::action(labels.copy_output.clone(), move |window, cx| {
-                out_pane.update(cx, |this, cx| {
-                    this.handle_block_pill_action(bid, BlockPillAction::CopyOutput, window, cx);
-                });
-            })
-            .with_icon(IconName::FileText),
-        );
-
-        if block_has_command {
-            let rerun_pane = pane.clone();
-
-            items.push(
-                ContextMenuItem::action(labels.rerun.clone(), move |window, cx| {
-                    rerun_pane.update(cx, |this, cx| {
-                        this.handle_block_pill_action(bid, BlockPillAction::Rerun, window, cx);
-                    });
-                })
-                .with_icon(IconName::RotateCcw),
-            );
-        }
-
-        let ask_pane = pane.clone();
-
-        items.push(
-            ContextMenuItem::action(labels.ask_agent.clone(), move |window, cx| {
-                ask_pane.update(cx, |this, cx| {
-                    this.handle_block_pill_action(bid, BlockPillAction::AskAgent, window, cx);
-                });
-            })
-            .with_icon(IconName::Sparkles),
-        );
     } else if has_selection {
         items.push(ContextMenuItem::Separator);
 

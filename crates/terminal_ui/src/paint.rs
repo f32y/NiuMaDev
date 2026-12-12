@@ -383,49 +383,76 @@ pub fn paint_live_kitty_layer(
             let dest_y =
                 origin_y + placement.viewport_row as f32 * cell_h + placement.cell_y_offset as f32;
 
-            let img_w = generation.width().max(1) as f32;
-            let img_h = generation.height().max(1) as f32;
-
-            let src_w = if placement.source_width > 0 {
-                placement.source_width as f32
-            } else {
-                img_w
-            };
-
-            let src_h = if placement.source_height > 0 {
-                placement.source_height as f32
-            } else {
-                img_h
-            };
-
-            let u0 = (placement.source_x as f32 / img_w).clamp(0.0, 1.0);
-            let v0 = (placement.source_y as f32 / img_h).clamp(0.0, 1.0);
-            let u1 = ((placement.source_x as f32 + src_w) / img_w).clamp(u0, 1.0);
-            let v1 = ((placement.source_y as f32 + src_h) / img_h).clamp(v0, 1.0);
-
-            let Some([fx, fy, fw, fh]) =
-                expanded_full_bounds([dest_x, dest_y, dest_w, dest_h], [u0, v0, u1, v1])
-            else {
-                continue;
-            };
-
-            let clip_bounds =
-                Bounds::new(point(px(dest_x), px(dest_y)), size(px(dest_w), px(dest_h)));
-
-            let full_bounds = Bounds::new(point(px(fx), px(fy)), size(px(fw), px(fh)));
-
-            generation.mark_uploaded();
-
-            let _ = window.paint_image(
-                clip_bounds,
-                full_bounds,
-                Corners::default(),
-                Arc::clone(generation.image()),
-                0,
-                false,
+            paint_source_cropped_generation(
+                &generation,
+                [dest_x, dest_y, dest_w, dest_h],
+                placement.source_x,
+                placement.source_y,
+                placement.source_width,
+                placement.source_height,
+                window,
             );
         }
     });
+}
+
+fn paint_source_cropped_generation(
+    generation: &crate::graphics::ImageGeneration,
+    dest_rect: [f32; 4],
+    source_x: u32,
+    source_y: u32,
+    source_width: u32,
+    source_height: u32,
+    window: &mut Window,
+) {
+    let img_w = generation.width().max(1) as f32;
+    let img_h = generation.height().max(1) as f32;
+
+    let src_w = if source_width > 0 {
+        source_width as f32
+    } else {
+        img_w
+    };
+
+    let src_h = if source_height > 0 {
+        source_height as f32
+    } else {
+        img_h
+    };
+
+    let u0 = (source_x as f32 / img_w).clamp(0.0, 1.0);
+    let v0 = (source_y as f32 / img_h).clamp(0.0, 1.0);
+    let u1 = ((source_x as f32 + src_w) / img_w).clamp(u0, 1.0);
+    let v1 = ((source_y as f32 + src_h) / img_h).clamp(v0, 1.0);
+
+    paint_cropped_generation(generation, dest_rect, [u0, v0, u1, v1], window);
+}
+
+fn paint_cropped_generation(
+    generation: &crate::graphics::ImageGeneration,
+    dest_rect: [f32; 4],
+    uv_rect: [f32; 4],
+    window: &mut Window,
+) {
+    let Some([fx, fy, fw, fh]) = expanded_full_bounds(dest_rect, uv_rect) else {
+        return;
+    };
+
+    let [dest_x, dest_y, dest_w, dest_h] = dest_rect;
+
+    let clip_bounds = Bounds::new(point(px(dest_x), px(dest_y)), size(px(dest_w), px(dest_h)));
+    let full_bounds = Bounds::new(point(px(fx), px(fy)), size(px(fw), px(fh)));
+
+    generation.mark_uploaded();
+
+    let _ = window.paint_image(
+        clip_bounds,
+        full_bounds,
+        Corners::default(),
+        Arc::clone(generation.image()),
+        0,
+        false,
+    );
 }
 
 /// Decodes and paints `U+10EEEE` Kitty Unicode virtual placement runs on `row`.
@@ -507,28 +534,11 @@ pub fn paint_virtual_placeholders_for_row(
                 continue;
             };
 
-            let Some([fx, fy, fw, fh]) =
-                expanded_full_bounds([geom.x, geom.y, geom.width, geom.height], geom.source_rect)
-            else {
-                continue;
-            };
-
-            let clip_bounds = Bounds::new(
-                point(px(geom.x), px(geom.y)),
-                size(px(geom.width), px(geom.height)),
-            );
-
-            let full_bounds = Bounds::new(point(px(fx), px(fy)), size(px(fw), px(fh)));
-
-            generation.mark_uploaded();
-
-            let _ = window.paint_image(
-                clip_bounds,
-                full_bounds,
-                Corners::default(),
-                Arc::clone(generation.image()),
-                0,
-                false,
+            paint_cropped_generation(
+                &generation,
+                [geom.x, geom.y, geom.width, geom.height],
+                geom.source_rect,
+                window,
             );
         }
     });
@@ -570,46 +580,14 @@ pub fn paint_frozen_block_images(
             let dest_w = placement.grid_cols.max(1) as f32 * cell_w;
             let dest_h = placement.grid_rows.max(1) as f32 * cell_h;
 
-            let img_w = generation.width().max(1) as f32;
-            let img_h = generation.height().max(1) as f32;
-
-            let src_w = if placement.source_width > 0 {
-                placement.source_width as f32
-            } else {
-                img_w
-            };
-
-            let src_h = if placement.source_height > 0 {
-                placement.source_height as f32
-            } else {
-                img_h
-            };
-
-            let u0 = (placement.source_x as f32 / img_w).clamp(0.0, 1.0);
-            let v0 = (placement.source_y as f32 / img_h).clamp(0.0, 1.0);
-            let u1 = ((placement.source_x as f32 + src_w) / img_w).clamp(u0, 1.0);
-            let v1 = ((placement.source_y as f32 + src_h) / img_h).clamp(v0, 1.0);
-
-            let Some([fx, fy, fw, fh]) =
-                expanded_full_bounds([dest_x, dest_y, dest_w, dest_h], [u0, v0, u1, v1])
-            else {
-                continue;
-            };
-
-            let clip_bounds =
-                Bounds::new(point(px(dest_x), px(dest_y)), size(px(dest_w), px(dest_h)));
-
-            let full_bounds = Bounds::new(point(px(fx), px(fy)), size(px(fw), px(fh)));
-
-            generation.mark_uploaded();
-
-            let _ = window.paint_image(
-                clip_bounds,
-                full_bounds,
-                Corners::default(),
-                Arc::clone(generation.image()),
-                0,
-                false,
+            paint_source_cropped_generation(
+                &generation,
+                [dest_x, dest_y, dest_w, dest_h],
+                placement.source_x,
+                placement.source_y,
+                placement.source_width,
+                placement.source_height,
+                window,
             );
         }
     });

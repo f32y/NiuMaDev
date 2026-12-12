@@ -124,6 +124,22 @@ impl Focusable for TerminalPane {
     }
 }
 
+macro_rules! with_selection_surface {
+    ($pane:expr, $frame:expr, |$surface:ident| $body:block) => {{
+        let blocks = $pane.session.block_store().read();
+        let reader = $pane.session.block_reader();
+
+        if $pane.active_viewport_mode($frame, &blocks) == ViewportMode::BlockList {
+            let surface = UnifiedSurface::new(&blocks, reader, $frame);
+            let $surface = &surface;
+            $body
+        } else {
+            let $surface = $frame.as_ref();
+            $body
+        }
+    }};
+}
+
 impl TerminalPane {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
@@ -361,16 +377,10 @@ impl TerminalPane {
     pub fn extract_selected_text(&self) -> Option<String> {
         let range = self.controller.selection?;
         let frame = self.session.latest_frame();
-        let blocks = self.session.block_store().read();
-        let reader = self.session.block_reader();
 
-        let text = if self.active_viewport_mode(&frame, &blocks) == ViewportMode::BlockList {
-            let surface = UnifiedSurface::new(&blocks, reader, &frame);
-
-            extract_selected_text(&surface, range)
-        } else {
-            extract_selected_text(frame.as_ref(), range)
-        };
+        let text = with_selection_surface!(self, &frame, |surface| {
+            extract_selected_text(surface, range)
+        });
 
         (!text.is_empty()).then_some(text)
     }
@@ -425,16 +435,10 @@ impl TerminalPane {
 
     pub fn select_all(&mut self, cx: &mut Context<Self>) {
         let frame = self.session.latest_frame();
-        let blocks = self.session.block_store().read();
-        let reader = self.session.block_reader();
 
-        if self.active_viewport_mode(&frame, &blocks) == ViewportMode::BlockList {
-            let surface = UnifiedSurface::new(&blocks, reader, &frame);
-
-            self.controller.select_all(&surface);
-        } else {
-            self.controller.select_all(frame.as_ref());
-        }
+        with_selection_surface!(self, &frame, |surface| {
+            self.controller.select_all(surface);
+        });
 
         cx.notify();
     }
@@ -1017,16 +1021,10 @@ impl TerminalPane {
             composing: false,
         };
 
-        let option_as_alt = if self.config.option_as_meta {
-            OptionAsAlt::True
-        } else {
-            OptionAsAlt::False
-        };
-
         self.controller.record_key_press(key);
         self.controller.clear_selection();
         self.scroll_to_bottom();
-        self.session.send_key(key_input, option_as_alt);
+        self.session.send_key(key_input, self.option_as_alt());
 
         // Stop propagation immediately so Windows does not also synthesize a duplicate WM_CHAR.
         cx.stop_propagation();
@@ -1059,13 +1057,7 @@ impl TerminalPane {
             composing: false,
         };
 
-        let option_as_alt = if self.config.option_as_meta {
-            OptionAsAlt::True
-        } else {
-            OptionAsAlt::False
-        };
-
-        self.session.send_key(key_input, option_as_alt);
+        self.session.send_key(key_input, self.option_as_alt());
     }
 
     fn handle_mouse_down(
@@ -1172,26 +1164,14 @@ impl TerminalPane {
             .hit_test(event.position, true);
 
         if let Some(hit) = hit {
-            let blocks = self.session.block_store().read();
-            let reader = self.session.block_reader();
-
-            if self.active_viewport_mode(&frame, &blocks) == ViewportMode::BlockList {
-                let surface = UnifiedSurface::new(&blocks, reader, &frame);
-
+            with_selection_surface!(self, &frame, |surface| {
                 self.controller.start_selection(
-                    &surface,
+                    surface,
                     hit.point,
                     event.click_count,
                     event.modifiers.alt,
                 );
-            } else {
-                self.controller.start_selection(
-                    frame.as_ref(),
-                    hit.point,
-                    event.click_count,
-                    event.modifiers.alt,
-                );
-            }
+            });
 
             cx.notify();
         }
@@ -1221,17 +1201,9 @@ impl TerminalPane {
                 .hit_test(event.position, true);
 
             if let Some(hit) = hit {
-                let blocks = self.session.block_store().read();
-                let reader = self.session.block_reader();
-
-                if self.active_viewport_mode(&frame, &blocks) == ViewportMode::BlockList {
-                    let surface = UnifiedSurface::new(&blocks, reader, &frame);
-
-                    self.controller.update_selection_drag(&surface, hit.point);
-                } else {
-                    self.controller
-                        .update_selection_drag(frame.as_ref(), hit.point);
-                }
+                with_selection_surface!(self, &frame, |surface| {
+                    self.controller.update_selection_drag(surface, hit.point);
+                });
             }
 
             // Edge auto-scroll while dragging outside the viewport bounds.
@@ -1353,7 +1325,7 @@ impl TerminalPane {
         }
     }
 
-    fn handle_scroll_wheel(
+    pub(crate) fn handle_scroll_wheel(
         &mut self,
         event: &ScrollEvent,
         _window: &mut Window,
@@ -1565,12 +1537,6 @@ impl TerminalPane {
             TerminalModifiers::empty()
         };
 
-        let option_as_alt = if self.config.option_as_meta {
-            OptionAsAlt::True
-        } else {
-            OptionAsAlt::False
-        };
-
         self.controller.clear_selection();
         self.scroll_to_bottom();
 
@@ -1584,10 +1550,18 @@ impl TerminalPane {
                 unshifted_codepoint: Some('\t'),
                 composing: false,
             },
-            option_as_alt,
+            self.option_as_alt(),
         );
 
         cx.notify();
+    }
+
+    fn option_as_alt(&self) -> OptionAsAlt {
+        if self.config.option_as_meta {
+            OptionAsAlt::True
+        } else {
+            OptionAsAlt::False
+        }
     }
 }
 
