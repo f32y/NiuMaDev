@@ -14,11 +14,12 @@ use gpui::{
 };
 use nmd_protocol::terminal::TerminalPromptPosition;
 use nmd_terminal::{
-    BlockEntry, BlockStore, KeyAction, KeyInput, LinkTarget, MouseAction, MouseButton,
-    MouseEventInput, OptionAsAlt, ProgressReport, PublishedFrame, RowLinkInput, SearchMatch,
-    SearchMatchLocation, TerminalEvent, TerminalKey, TerminalModes, TerminalModifiers,
-    TerminalSession, UnifiedSurface, WakeHook, escape_path_for_shell, extract_selected_text,
-    format_shell_command_for_input, resolve_link,
+    AutoScrollDir, BlockEntry, BlockStore, KeyAction, KeyGuardDecision, KeyInput, LinkTarget,
+    MouseAction, MouseButton, MouseEventInput, OptionAsAlt, PaneController, ProgressReport,
+    PublishedFrame, RowLinkInput, SearchMatch, SearchMatchLocation, TerminalEvent, TerminalKey,
+    TerminalModes, TerminalModifiers, TerminalSession, UnifiedSurface, WakeHook, WakeReceiver,
+    WakeSignal, WheelOutcome, escape_path_for_shell, extract_selected_text,
+    format_shell_command_for_input, resolve_link, wake_channel,
 };
 use nmd_ui::{ActiveTheme, Scrollbar, TextInputEvent, TextInputView};
 use parking_lot::Mutex;
@@ -27,7 +28,6 @@ use tokio::sync::mpsc;
 
 use crate::block_list::{BlockListMirror, ListOp};
 use crate::config::{TerminalActionLabels, TerminalConfig, TerminalTheme};
-use crate::controller::{AutoScrollDir, KeyGuardDecision, PaneController, WheelOutcome};
 use crate::elements::{
     BlockCatalogSnapshot, BlockListElement, TerminalGridElement, TerminalPaintInput,
     TerminalRenderState, base_text_run, live_rows_for_block_list,
@@ -37,7 +37,6 @@ use crate::overlays::{
     BlockPillAction, render_block_action_pill, render_find_bar, render_terminal_context_menu,
 };
 use crate::viewport::{HoveredLink, ViewportMode, resolve_viewport_mode};
-use crate::wake::{WakeReceiver, WakeSignal, wake_channel};
 use crate::{
     Clear, Copy, Find, NextBlock, Paste, PrevBlock, SelectAll, SendShiftTab, SendTab, ZoomIn,
     ZoomOut, ZoomReset,

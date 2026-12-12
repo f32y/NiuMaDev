@@ -31,6 +31,15 @@ impl Rgb {
         Some(Self { r, g, b })
     }
 
+    /// Linearly blends `self` toward `bg` with `weight` in `[0.0, 1.0]` (`1.0` = `self`, `0.0` = `bg`).
+    pub fn blend(self, bg: Self, weight: f32) -> Self {
+        let mix = |a: u8, b: u8| -> u8 {
+            (f32::from(a) * weight + f32::from(b) * (1.0 - weight)).round() as u8
+        };
+
+        Self::new(mix(self.r, bg.r), mix(self.g, bg.g), mix(self.b, bg.b))
+    }
+
     pub(crate) fn from_vt(value: VtColorRgb) -> Self {
         let mut r = 0;
         let mut g = 0;

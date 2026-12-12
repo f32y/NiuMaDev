@@ -204,7 +204,7 @@ pub fn build_display_line(
         if flags.contains(CellFlags::FAINT) {
             let base_bg = bg.unwrap_or(default_bg);
 
-            fg = blend_rgb(fg, base_bg, 0.55);
+            fg = fg.blend(base_bg, 0.55);
         }
 
         if flags.contains(CellFlags::INVISIBLE) {
@@ -330,14 +330,6 @@ pub fn build_display_line(
         vector_glyphs: vector_glyphs.into_boxed_slice(),
         decorations: decorations.into_boxed_slice(),
     }))
-}
-
-fn blend_rgb(fg: Rgb, bg: Rgb, weight: f32) -> Rgb {
-    let mix = |a: u8, b: u8| -> u8 {
-        (f32::from(a) * weight + f32::from(b) * (1.0 - weight)).round() as u8
-    };
-
-    Rgb::new(mix(fg.r, bg.r), mix(fg.g, bg.g), mix(fg.b, bg.b))
 }
 
 fn hash_display_line(text: &str, runs: &[StyleRun]) -> u64 {

@@ -19,6 +19,7 @@ nmd_process.workspace = true
 nmd_protocol.workspace = true
 parking_lot.workspace = true
 rustc-hash.workspace = true
+smallvec.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true

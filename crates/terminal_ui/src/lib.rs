@@ -2,11 +2,10 @@ pub use crate::config::{
     TerminalActionLabels, TerminalConfig, TerminalTheme, terminal_profile_icon,
 };
 pub use crate::pane::{TerminalPane, TerminalPaneEvent, create_wake_hook};
-pub use crate::wake::{WakeReceiver, WakeSignal};
+pub use nmd_terminal::{WakeReceiver, WakeSignal};
 
 mod block_list;
 mod config;
-mod controller;
 mod display_line;
 mod elements;
 mod frame_cache;
@@ -15,7 +14,6 @@ mod overlays;
 mod paint;
 mod pane;
 mod viewport;
-mod wake;
 
 use gpui::{App, KeyBinding, actions};
 

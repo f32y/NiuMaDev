@@ -10,8 +10,8 @@ use gpui::{
     Pixels, ScrollEvent, SharedString, Style, Styled, TextRun, Window, fill, list, px, relative,
 };
 use nmd_terminal::{
-    BlockEntry, BlockReader, BlockStore, PtySize, PublishedFrame, Rgb, SearchMatchLocation,
-    SelectionRange, TerminalSession,
+    BlockEntry, BlockReader, BlockStore, PaneController, PtySize, PublishedFrame, Rgb,
+    SearchMatchIndex, SearchMatchLocation, SelectionRange, TerminalSession,
 };
 use nmd_ui::TwoGenCache;
 use rustc_hash::FxHashSet;
@@ -21,7 +21,6 @@ use crate::block_list::{
     live_item_px, visible_rows,
 };
 use crate::config::{TerminalConfig, TerminalTheme, rgb_to_hsla};
-use crate::controller::{PaneController, SearchMatchIndex};
 use crate::display_line::{DisplayLine, ShapedLineCache, build_display_line};
 use crate::frame_cache::TerminalFrameCache;
 use crate::graphics::{FrozenImageCache, GenerationStore, ReleaseQueue};

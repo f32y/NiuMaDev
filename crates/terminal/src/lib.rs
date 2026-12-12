@@ -2,7 +2,16 @@ pub use crate::activity::{
     ActivityTracker, OUTPUT_BUSY_MIN_SPAN, OUTPUT_CONTINUATION_WINDOW, OUTPUT_IDLE_TIMEOUT,
     RESIZE_SUPPRESS_WINDOW, STARTUP_GRACE, TYPING_ECHO_WINDOW,
 };
+pub use crate::block_list::{
+    BlockListMeasureKey, BlockListMirror, ITEM_PAD_ROWS, ListOp, ListReconcile, RemeasureScope,
+    block_item_px, format_block_header_text, format_duration, live_item_px, plan_list_reconcile,
+    plan_remeasure, truncate_command, visible_rows,
+};
 pub use crate::blocks::{BlockEntry, BlockEvent, BlockMeta, BlockStore};
+pub use crate::controller::{
+    AutoScrollDir, FindState, KeyGuardDecision, PaneController, SearchMatchIndex,
+    SelectionDragState, WheelOutcome,
+};
 pub use crate::format::{
     find_terminal_profile, format_terminal_context_for_agent, normalize_terminal_cwd,
     resolve_terminal_display_title,
@@ -44,9 +53,15 @@ pub use crate::shell_integration::{
     resolve_shell_integration_for_platform,
 };
 pub use crate::termio::{TerminalEvent, WakeHook};
+pub use crate::viewport::{
+    HoveredLink, ViewportMode, bottom_slack, resolve_viewport_mode, used_live_rows,
+};
+pub use crate::wake::{WakeReceiver, WakeSignal, wake_channel};
 
 pub mod activity;
+pub mod block_list;
 pub mod blocks;
+pub mod controller;
 pub mod format;
 pub mod frame;
 pub mod ghostty;
@@ -59,3 +74,5 @@ pub mod selection;
 pub mod session;
 pub mod shell_integration;
 pub mod termio;
+pub mod viewport;
+pub mod wake;

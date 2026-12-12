@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use nmd_terminal::{
+use crate::{
     BlockReader, BlockStore, MouseAction, MouseButton, MouseEventInput, PublishedFrame,
     SearchCache, SearchMatch, SearchMatchLocation, SearchOptions, SelectionMode, SelectionPoint,
     SelectionRange, SelectionSurface, TerminalKey, TerminalModes, TerminalModifiers,
@@ -488,7 +488,7 @@ impl PaneController {
 
 #[cfg(test)]
 mod tests {
-    use nmd_terminal::{
+    use crate::{
         CellStyle, CellText, CellWide, RowMeta, SelectionLine, SnapshotRow, TerminalCell,
         TerminalPalette, extract_selected_text,
     };
