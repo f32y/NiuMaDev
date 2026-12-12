@@ -599,19 +599,19 @@ impl Element for SelectableTextElement {
                     .map(|(_, alpha)| *alpha)
                     .reduce(f32::min);
 
-                let base = self.base_highlights.take().unwrap_or_default();
+                let base = self.base_highlights.clone().unwrap_or_default();
                 let merged = apply_stream_fade_to_highlights(text, base, &frame.ranges);
 
                 self.styled_text = StyledText::new(self.text.clone()).with_highlights(merged);
-            } else if let Some(base) = self.base_highlights.take()
+            } else if let Some(base) = self.base_highlights.as_ref()
                 && !base.is_empty()
             {
-                self.styled_text = StyledText::new(self.text.clone()).with_highlights(base);
+                self.styled_text = StyledText::new(self.text.clone()).with_highlights(base.clone());
             }
-        } else if let Some(base) = self.base_highlights.take()
+        } else if let Some(base) = self.base_highlights.as_ref()
             && !base.is_empty()
         {
-            self.styled_text = StyledText::new(self.text.clone()).with_highlights(base);
+            self.styled_text = StyledText::new(self.text.clone()).with_highlights(base.clone());
         }
 
         self.styled_text

@@ -9,6 +9,7 @@ use crate::display_line::{DisplayLine, build_display_line};
 struct RowCacheKey {
     row_version: u64,
     cursor_block_col: Option<u16>,
+    cursor_bg: Option<Rgb>,
     theme_epoch: u64,
     default_fg: Rgb,
     default_bg: Rgb,
@@ -60,6 +61,7 @@ impl TerminalFrameCache {
             let key = RowCacheKey {
                 row_version: snapshot_row.version,
                 cursor_block_col: cursor_col,
+                cursor_bg: cursor_col.map(|_| cursor_bg),
                 theme_epoch: self.theme_epoch,
                 default_fg,
                 default_bg,

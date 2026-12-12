@@ -1,7 +1,11 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
+
+const STATE_IDLE: u8 = 0;
+const STATE_QUEUED: u8 = 1;
+const STATE_QUEUED_RESIGNAL: u8 = 2;
 
 /// Classification of wakeups sent from the `Termio` actor to the GPUI pane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -12,11 +16,10 @@ pub enum WakeKind {
 
 pub type WakeReceiver = UnboundedReceiver<WakeKind>;
 
-/// Lock-free 2-flag coalescing signal bridging `Termio` and a GPUI foreground task.
+/// Lock-free 3-state coalescing signal bridging `Termio` and a GPUI foreground task.
 #[derive(Clone)]
 pub struct WakeSignal {
-    queued: Arc<AtomicBool>,
-    resignal: Arc<AtomicBool>,
+    state: Arc<AtomicU8>,
     tx: UnboundedSender<WakeKind>,
 }
 
@@ -25,8 +28,7 @@ pub fn wake_channel() -> (WakeSignal, WakeReceiver) {
 
     (
         WakeSignal {
-            queued: Arc::new(AtomicBool::new(false)),
-            resignal: Arc::new(AtomicBool::new(false)),
+            state: Arc::new(AtomicU8::new(STATE_IDLE)),
             tx,
         },
         rx,
@@ -35,22 +37,44 @@ pub fn wake_channel() -> (WakeSignal, WakeReceiver) {
 
 impl WakeSignal {
     pub fn signal(&self, kind: WakeKind) -> bool {
-        if self.queued.swap(true, Ordering::AcqRel) {
-            self.resignal.store(true, Ordering::Release);
+        let prev = self
+            .state
+            .try_update(
+                Ordering::AcqRel,
+                Ordering::Acquire,
+                |current| match current {
+                    STATE_IDLE => Some(STATE_QUEUED),
+                    STATE_QUEUED | STATE_QUEUED_RESIGNAL => Some(STATE_QUEUED_RESIGNAL),
+                    _ => Some(STATE_QUEUED_RESIGNAL),
+                },
+            )
+            .expect("state transition always returns Some");
 
-            return false;
+        if prev == STATE_IDLE {
+            let _ = self.tx.unbounded_send(kind);
+
+            true
+        } else {
+            false
         }
-
-        let _ = self.tx.unbounded_send(kind);
-
-        true
     }
 
     pub fn mark_delivered(&self) {
-        self.queued.store(false, Ordering::Release);
+        let prev = self
+            .state
+            .try_update(
+                Ordering::AcqRel,
+                Ordering::Acquire,
+                |current| match current {
+                    STATE_QUEUED => Some(STATE_IDLE),
+                    STATE_QUEUED_RESIGNAL => Some(STATE_QUEUED),
+                    _ => Some(STATE_IDLE),
+                },
+            )
+            .expect("state transition always returns Some");
 
-        if self.resignal.swap(false, Ordering::AcqRel) {
-            self.signal(WakeKind::Content);
+        if prev == STATE_QUEUED_RESIGNAL {
+            let _ = self.tx.unbounded_send(WakeKind::Content);
         }
     }
 }
@@ -72,6 +96,14 @@ mod tests {
 
         signal.mark_delivered();
 
+        assert_eq!(rx.try_recv().ok(), Some(WakeKind::Content));
+        assert!(rx.try_recv().is_err());
+
+        // Delivering the re-signaled wakeup returns to IDLE cleanly.
+        signal.mark_delivered();
+
+        assert!(rx.try_recv().is_err());
+        assert!(signal.signal(WakeKind::Content));
         assert_eq!(rx.try_recv().ok(), Some(WakeKind::Content));
     }
 }

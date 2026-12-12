@@ -3157,12 +3157,14 @@ impl ChatView {
     }
 
     fn remeasure_row_by_prefix(&self, derived_key: &str) {
-        if let Some(pos) = self
-            .grouper
-            .rows()
-            .iter()
-            .position(|row| derived_key.starts_with(row.key().as_ref()))
-        {
+        if let Some(pos) = self.grouper.rows().iter().position(|row| {
+            let row_key = row.key().as_ref();
+
+            derived_key == row_key
+                || derived_key
+                    .strip_prefix(row_key)
+                    .is_some_and(|rest| rest.starts_with('-'))
+        }) {
             self.list_state.remeasure_items(Range {
                 start: pos,
                 end: pos + 1,

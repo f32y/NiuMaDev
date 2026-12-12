@@ -57,12 +57,21 @@ struct DiffGutterKey {
     value: u32,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct DiffMarkerKey {
+    theme_key: u64,
+    font_hash: u64,
+    font_size_bits: u32,
+    scale_bits: u32,
+}
+
 #[derive(Default)]
 struct DiffShapedLineCache {
     code_entries: HashMap<DiffShapedLineKey, ShapedLine>,
     code_order: VecDeque<DiffShapedLineKey>,
     gutter_entries: HashMap<DiffGutterKey, ShapedLine>,
     gutter_order: VecDeque<DiffGutterKey>,
+    markers: [Option<(DiffMarkerKey, ShapedLine)>; 2],
 }
 
 impl DiffShapedLineCache {
@@ -98,11 +107,25 @@ impl DiffShapedLineCache {
         }
     }
 
+    fn get_marker(&self, slot: usize, key: DiffMarkerKey) -> Option<ShapedLine> {
+        self.markers
+            .get(slot)
+            .and_then(|entry| entry.as_ref())
+            .and_then(|(cached_key, shaped)| (*cached_key == key).then(|| shaped.clone()))
+    }
+
+    fn insert_marker(&mut self, slot: usize, key: DiffMarkerKey, shaped: ShapedLine) {
+        if let Some(entry) = self.markers.get_mut(slot) {
+            *entry = Some((key, shaped));
+        }
+    }
+
     fn clear(&mut self) {
         self.code_entries.clear();
         self.code_order.clear();
         self.gutter_entries.clear();
         self.gutter_order.clear();
+        self.markers = [None, None];
     }
 }
 
@@ -178,10 +201,6 @@ pub fn compute_gutter_width(lines: &[DiffPreviewLine], visible_limit: usize) -> 
         if let Some(n) = line.new_line {
             max_num = max_num.max(n);
         }
-
-        if max_num > 0 {
-            break;
-        }
     }
 
     if max_num >= 100_000 {
@@ -221,6 +240,8 @@ impl DiffBodyTheme {
         hash_hsla(theme.fg_primary, &mut theme_hasher);
         hash_hsla(theme.fg_secondary, &mut theme_hasher);
         hash_hsla(theme.fg_muted, &mut theme_hasher);
+        hash_hsla(theme.diff.add_fg, &mut theme_hasher);
+        hash_hsla(theme.diff.del_fg, &mut theme_hasher);
 
         syntax_theme.hash(&mut theme_hasher);
 
@@ -767,15 +788,16 @@ fn shape_cached_marker(
     color: Hsla,
     window: &mut Window,
 ) -> ShapedLine {
-    let key = DiffGutterKey {
-        style_key: theme_key ^ 0x5555_6666_7777_8888,
+    let slot = usize::from(tag != 1);
+    let key = DiffMarkerKey {
+        theme_key,
         font_hash,
         font_size_bits,
         scale_bits,
-        value: tag,
     };
 
-    if let Some(cached) = DIFF_SHAPED_LINE_CACHE.with(|cache| cache.borrow().get_gutter(&key)) {
+    if let Some(cached) = DIFF_SHAPED_LINE_CACHE.with(|cache| cache.borrow().get_marker(slot, key))
+    {
         return cached;
     }
 
@@ -787,7 +809,8 @@ fn shape_cached_marker(
         window,
     );
 
-    DIFF_SHAPED_LINE_CACHE.with(|cache| cache.borrow_mut().insert_gutter(key, shaped.clone()));
+    DIFF_SHAPED_LINE_CACHE
+        .with(|cache| cache.borrow_mut().insert_marker(slot, key, shaped.clone()));
 
     shaped
 }

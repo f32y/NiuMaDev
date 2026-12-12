@@ -1,9 +1,11 @@
+use std::panic::Location;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, BorderStyle, Bounds, Context, Corners, DispatchPhase, Edges, EntityId, Hsla, IntoElement,
-    ListState, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    RenderOnce, ScrollEvent, ScrollHandle, Styled, Task, Window, canvas, point, px, quad, size,
+    App, BorderStyle, Bounds, Context, Corners, DispatchPhase, Edges, ElementId, EntityId, Hsla,
+    IntoElement, ListState, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, RenderOnce, ScrollEvent, ScrollHandle, Styled, Task, Window, canvas,
+    point, px, quad, size,
 };
 
 use crate::theme::ActiveTheme;
@@ -258,6 +260,8 @@ impl ScrollTarget {
 /// and optional auto-hide fade transitions.
 #[derive(IntoElement)]
 pub struct Scrollbar {
+    id: Option<ElementId>,
+    caller: &'static Location<'static>,
     target: ScrollTarget,
     list_vertical_padding: f32,
     auto_hide_delay: Option<Duration>,
@@ -267,20 +271,33 @@ impl Scrollbar {
     /// Default inactivity timeout before an auto-hiding scrollbar fades back out.
     pub const DEFAULT_AUTO_HIDE_DELAY: Duration = Duration::from_secs(2);
 
+    #[track_caller]
     pub fn vertical(handle: ScrollHandle) -> Self {
         Self {
+            id: None,
+            caller: Location::caller(),
             target: ScrollTarget::Handle(handle),
             list_vertical_padding: 0.0,
             auto_hide_delay: None,
         }
     }
 
+    #[track_caller]
     pub fn for_list(list_state: ListState) -> Self {
         Self {
+            id: None,
+            caller: Location::caller(),
             target: ScrollTarget::List(list_state),
             list_vertical_padding: 0.0,
             auto_hide_delay: None,
         }
+    }
+
+    /// Assigns an explicit `ElementId` for scrollbars mounted inside dynamic loops.
+    pub fn id(mut self, id: impl Into<ElementId>) -> Self {
+        self.id = Some(id.into());
+
+        self
     }
 
     /// Adds vertical list padding (`pt + pb`) to the scrollable range because
@@ -309,7 +326,13 @@ impl RenderOnce for Scrollbar {
         let color_active = theme.scrollbar_thumb_active;
         let auto_hide_delay = self.auto_hide_delay;
 
-        let state = window.use_state(cx, |_, _| ScrollbarState::new(auto_hide_delay.is_some()));
+        let state_id = self
+            .id
+            .unwrap_or_else(|| ElementId::CodeLocation(*self.caller));
+
+        let state = window.use_keyed_state(state_id, cx, |_, _| {
+            ScrollbarState::new(auto_hide_delay.is_some())
+        });
 
         let target = self.target;
         let list_vertical_padding = self.list_vertical_padding;
