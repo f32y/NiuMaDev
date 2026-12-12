@@ -9,6 +9,10 @@ pub use crate::background_task_card::{
 pub use crate::background_task_sheet::{
     BackgroundTaskOutputLoader, BackgroundTaskSheet, BackgroundTaskSheetEvent,
 };
+pub use crate::chat_lifecycle::{
+    chat_lifecycle_badge, chat_lifecycle_badge_label, chat_lifecycle_badge_tone,
+    chat_lifecycle_sort_rank,
+};
 pub use crate::chat_view::{ChatView, ChatViewEvent, MessageActionTarget};
 pub use crate::client_commands::{
     ClientCommandCapabilities, ClientCommandDescriptions, ClientSlashCommand, MergedSlashCommand,
@@ -77,7 +81,16 @@ pub use crate::prompt_cards::{
     render_workspace_trust_modal, resolve_auth_required_guidance,
 };
 pub use crate::provider_assets::{APP_ICON_ASSET_PATH, ProviderAssets, ProviderIcon, ProviderLogo};
+pub use crate::running_items_tray::{
+    RunningItemsTrayData, RunningItemsTrayHandlers, TrayBackgroundTaskHandler, TraySubagentHandler,
+    TrayToggleHandler, render_running_items_tray,
+};
 pub use crate::selection::format_quote_block;
+pub use crate::status_metrics::{
+    STATUS_BAR_PLACEHOLDER, StatusBarItemDisplayModel, format_cache_hit_rate_display,
+    format_cache_percent, format_generation_seconds, format_git_branch_display,
+    format_integer_grouped, format_latency_ms, format_tokens_per_sec_display, format_ttft_display,
+};
 pub use crate::subagent_card::{
     format_compact_tokens, format_subagent_elapsed, subagent_status_colors,
     subagent_status_icon_for, subagent_status_label,
@@ -88,6 +101,7 @@ mod artifact_card;
 mod background_task_card;
 mod background_task_sheet;
 mod cache_util;
+mod chat_lifecycle;
 mod chat_view;
 mod client_commands;
 mod completion_popup;
@@ -107,8 +121,10 @@ mod minimap;
 mod plan_card;
 mod prompt_cards;
 mod provider_assets;
+mod running_items_tray;
 mod selection;
 mod selection_menu;
+mod status_metrics;
 mod stream_fade;
 mod subagent_card;
 mod user_bubble;

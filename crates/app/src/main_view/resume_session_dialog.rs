@@ -5,7 +5,10 @@ use gpui::{
     KeyDownEvent, ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement,
     Styled, Subscription, Window, div, px,
 };
-use nmd_chat_ui::{ProviderIcon, ProviderLogo};
+use nmd_chat_ui::{
+    ProviderIcon, ProviderLogo, chat_lifecycle_badge_label, chat_lifecycle_badge_tone,
+    chat_lifecycle_sort_rank,
+};
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::id::{ChatId, WorkspaceId};
 use nmd_protocol::workspace::ChatLifecycle;
@@ -513,34 +516,13 @@ impl Render for ResumeSessionDialog {
 }
 
 fn lifecycle_sort_rank(row: &ResumeSessionRow) -> u8 {
-    match row.lifecycle {
-        ChatLifecycle::Closed => 0,
-        ChatLifecycle::Open if !row.is_active => 1,
-        ChatLifecycle::Open => 2,
-        ChatLifecycle::Archived => 3,
-    }
+    chat_lifecycle_sort_rank(row.lifecycle, row.is_active)
 }
 
 fn status_badge_label(row: &ResumeSessionRow, cx: &App) -> SharedString {
-    if row.is_active {
-        tr!(cx, "resume.status_current")
-    } else {
-        match row.lifecycle {
-            ChatLifecycle::Open => tr!(cx, "resume.status_open"),
-            ChatLifecycle::Closed => tr!(cx, "resume.status_closed"),
-            ChatLifecycle::Archived => tr!(cx, "resume.status_archived"),
-        }
-    }
+    chat_lifecycle_badge_label(row.lifecycle, row.is_active, cx)
 }
 
 fn status_badge_tone(row: &ResumeSessionRow) -> UiTone {
-    if row.is_active {
-        UiTone::Accent
-    } else {
-        match row.lifecycle {
-            ChatLifecycle::Open => UiTone::Ok,
-            ChatLifecycle::Closed => UiTone::Neutral,
-            ChatLifecycle::Archived => UiTone::Warn,
-        }
-    }
+    chat_lifecycle_badge_tone(row.lifecycle, row.is_active)
 }
