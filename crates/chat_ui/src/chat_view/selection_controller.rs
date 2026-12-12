@@ -89,6 +89,7 @@ impl ChatView {
 
         self.dragging_selection = false;
         self.drag_origin = None;
+        self.drag_primary_modifier = false;
         self.selection_menu_open = false;
         *self.cached_selection_snapshot.borrow_mut() = None;
 
@@ -172,6 +173,7 @@ impl ChatView {
         if event.click_count >= 2 {
             self.dragging_selection = false;
             self.drag_origin = None;
+            self.drag_primary_modifier = false;
 
             let expanded = self
                 .selection_registry
@@ -198,6 +200,7 @@ impl ChatView {
         let had_selection = self.selection.take().is_some();
 
         self.drag_origin = Some(event.position);
+        self.drag_primary_modifier = is_primary_modifier(event.modifiers);
 
         if let Some(pt) = hit {
             self.selection = Some(TranscriptSelection {
@@ -223,6 +226,7 @@ impl ChatView {
     ) {
         self.dragging_selection = false;
         self.drag_origin = None;
+        self.drag_primary_modifier = false;
 
         self.auto_scroll_pointer.set(None);
 
@@ -467,11 +471,12 @@ impl ChatView {
     pub(super) fn finish_drag(
         &mut self,
         pos: Point<Pixels>,
-        platform_modifier: bool,
+        primary_modifier: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let origin = self.drag_origin.take();
+        let primary_modifier = std::mem::take(&mut self.drag_primary_modifier) || primary_modifier;
 
         self.dragging_selection = false;
 
@@ -500,7 +505,7 @@ impl ChatView {
             if let Some((href, anchor_bounds)) = link_hit
                 && let Some(target) = classify_markdown_href(href.as_ref())
             {
-                if platform_modifier {
+                if primary_modifier {
                     self.open_detected_target(&target, cx);
                 } else {
                     self.open_link_menu(target, anchor_bounds);
