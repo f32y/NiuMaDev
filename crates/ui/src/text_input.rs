@@ -1,12 +1,14 @@
+use std::cell::RefCell;
 use std::ops::Range;
 use std::panic::Location;
+use std::rc::Rc;
 
 use gpui::{
     App, AvailableSpace, Bounds, Context, CursorStyle, Element, ElementId, ElementInputHandler,
-    Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, FontWeight, GlobalElementId,
-    InspectorElementId, InteractiveElement, IntoElement, LayoutId, MouseButton, PaintQuad,
-    ParentElement, Pixels, Point, Render, ShapedLine, SharedString, Style, Styled, TextAlign,
-    TextRun, UTF16Selection, Window, div, fill, point, px, relative, size,
+    Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font, FontWeight,
+    GlobalElementId, Hsla, InspectorElementId, InteractiveElement, IntoElement, LayoutId,
+    MouseButton, PaintQuad, ParentElement, Pixels, Point, Render, ShapedLine, SharedString, Style,
+    Styled, TextAlign, TextRun, UTF16Selection, Window, div, fill, point, px, relative, size,
 };
 
 use crate::assets::IconName;
@@ -16,6 +18,22 @@ use crate::text_buffer::{
     build_text_runs, render_shared_text_edit_context_menu,
 };
 use crate::theme::ActiveTheme;
+
+#[derive(Clone, PartialEq)]
+struct InputShapeKey {
+    content_revision: u64,
+    masked: bool,
+    is_empty: bool,
+    placeholder: SharedString,
+    font: Font,
+    font_size_bits: u32,
+    color: Hsla,
+}
+
+struct CachedInputLine {
+    key: InputShapeKey,
+    line: Rc<ShapedLine>,
+}
 
 /// Single-line interactive text input with full IME composition, selection, undo/redo,
 /// password masking, and optional Antigravity search-pill styling.
@@ -31,7 +49,8 @@ pub struct TextInputView {
     masked: bool,
     disabled: bool,
     scroll_offset_x: Pixels,
-    last_layout: Option<ShapedLine>,
+    last_layout: Option<Rc<ShapedLine>>,
+    shaped_cache: RefCell<Option<CachedInputLine>>,
     last_bounds: Option<Bounds<Pixels>>,
     is_selecting: bool,
     context_menu_position: Option<Point<Pixels>>,
@@ -62,6 +81,7 @@ impl TextInputView {
             disabled: false,
             scroll_offset_x: px(0.0),
             last_layout: None,
+            shaped_cache: RefCell::new(None),
             last_bounds: None,
             is_selecting: false,
             context_menu_position: None,
@@ -81,9 +101,13 @@ impl TextInputView {
         placeholder: impl Into<SharedString>,
         cx: &mut Context<Self>,
     ) {
-        self.placeholder = placeholder.into();
+        let next = placeholder.into();
 
-        cx.notify();
+        if self.placeholder != next {
+            self.placeholder = next;
+
+            cx.notify();
+        }
     }
 
     pub fn value(mut self, initial: impl AsRef<str>) -> Self {
@@ -173,7 +197,17 @@ impl TextInputView {
     }
 
     pub fn set_value(&mut self, value: impl AsRef<str>, cx: &mut Context<Self>) {
-        self.buffer.set_text(value);
+        let next = value.as_ref();
+        let unchanged = self.buffer.text() == next
+            && self.buffer.marked_range().is_none()
+            && self.buffer.selected_range() == (next.len()..next.len())
+            && self.scroll_offset_x == px(0.0);
+
+        if unchanged {
+            return;
+        }
+
+        self.buffer.set_text(next);
 
         self.scroll_offset_x = px(0.0);
 
@@ -224,6 +258,70 @@ impl TextInputView {
         } else {
             self.buffer.shared_text()
         }
+    }
+
+    fn shaped_line(
+        &self,
+        font: Font,
+        font_size: Pixels,
+        color: Hsla,
+        window: &mut Window,
+    ) -> Rc<ShapedLine> {
+        let is_empty = self.buffer.is_empty();
+        let key = InputShapeKey {
+            content_revision: self.buffer.content_revision(),
+            masked: self.masked,
+            is_empty,
+            placeholder: if is_empty {
+                self.placeholder.clone()
+            } else {
+                SharedString::default()
+            },
+            font: font.clone(),
+            font_size_bits: f32::from(font_size).to_bits(),
+            color,
+        };
+
+        if let Some(cached) = self.shaped_cache.borrow().as_ref()
+            && cached.key == key
+        {
+            return Rc::clone(&cached.line);
+        }
+
+        let display_text = if is_empty {
+            self.placeholder.clone()
+        } else {
+            self.display_content()
+        };
+
+        let marked = if is_empty || self.masked {
+            None
+        } else {
+            self.buffer.marked_range()
+        };
+
+        let base_run = TextRun {
+            len: display_text.len(),
+            font,
+            color,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+
+        let runs = build_text_runs(display_text.len(), base_run, marked.as_ref());
+        let line = Rc::new(
+            window
+                .text_system()
+                .shape_line(display_text, font_size, &runs, None),
+        );
+
+        *self.shaped_cache.borrow_mut() = Some(CachedInputLine {
+            key,
+            line: Rc::clone(&line),
+        });
+
+        line
     }
 
     fn display_byte_index(&self, raw_byte_index: usize) -> usize {
@@ -469,7 +567,7 @@ struct SingleLineTextElement {
 }
 
 struct SingleLinePrepaint {
-    line: Option<ShapedLine>,
+    line: Option<Rc<ShapedLine>>,
     scroll_offset_x: Pixels,
     cursor: Option<PaintQuad>,
     selection: Option<PaintQuad>,
@@ -508,27 +606,15 @@ impl Element for SingleLineTextElement {
             let layout_id = window.request_measured_layout(
                 Style::default(),
                 move |known_dimensions, available_space, window, cx| {
+                    let theme = cx.theme();
                     let input = input_entity.read(cx);
-
-                    let display_text = if input.buffer.is_empty() {
-                        input.placeholder.clone()
+                    let color = if input.buffer.is_empty() {
+                        theme.fg_muted
                     } else {
-                        input.display_content()
+                        theme.fg_primary
                     };
 
-                    let run = TextRun {
-                        len: display_text.len(),
-                        font: font.clone(),
-                        color: cx.theme().fg_primary,
-                        background_color: None,
-                        underline: None,
-                        strikethrough: None,
-                    };
-
-                    let shaped =
-                        window
-                            .text_system()
-                            .shape_line(display_text, font_size, &[run], None);
+                    let shaped = input.shaped_line(font.clone(), font_size, color, window);
 
                     let natural_width = (shaped.width.ceil() + px(2.0)).max(px(48.0));
 
@@ -576,42 +662,17 @@ impl Element for SingleLineTextElement {
         let input = self.input.read(cx);
         let is_empty = input.buffer.is_empty();
 
-        let display_text = if is_empty {
-            input.placeholder.clone()
-        } else {
-            input.display_content()
-        };
-
         let selected = input.buffer.selected_range();
         let cursor_display = input.display_byte_index(input.buffer.cursor_offset());
         let sel_start_display = input.display_byte_index(selected.start);
         let sel_end_display = input.display_byte_index(selected.end);
 
-        let marked = if is_empty || input.masked {
-            None
-        } else {
-            input.buffer.marked_range()
-        };
-
         let mut scroll_offset_x = input.scroll_offset_x;
 
         let style = window.text_style();
         let font_size = style.font_size.to_pixels(window.rem_size());
-
-        let base_run = TextRun {
-            len: display_text.len(),
-            font: style.font(),
-            color: if is_empty { placeholder_fg } else { text_fg },
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
-
-        let runs = build_text_runs(display_text.len(), base_run, marked.as_ref());
-
-        let line = window
-            .text_system()
-            .shape_line(display_text, font_size, &runs, None);
+        let color = if is_empty { placeholder_fg } else { text_fg };
+        let line = input.shaped_line(style.font(), font_size, color, window);
 
         let cursor_x = if is_empty {
             px(0.0)

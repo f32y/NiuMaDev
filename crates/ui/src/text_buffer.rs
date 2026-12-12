@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::ops::Range;
 use std::rc::Rc;
@@ -77,14 +79,14 @@ pub enum SubmitShortcut {
 
 #[derive(Clone, Debug)]
 struct EditSnapshot {
-    content: String,
+    content: SharedString,
     selected_range: Range<usize>,
     selection_reversed: bool,
 }
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct TextBufferSnapshot {
-    content: String,
+    content: SharedString,
     selected_range: Range<usize>,
     selection_reversed: bool,
     undo_stack: VecDeque<EditSnapshot>,
@@ -100,6 +102,8 @@ impl TextBufferSnapshot {
 /// Shared UTF-8 / UTF-16 text editing buffer with IME composition and bounded undo history.
 pub(crate) struct TextBuffer {
     content: String,
+    content_revision: u64,
+    cached_shared: RefCell<Option<SharedString>>,
     selected_range: Range<usize>,
     selection_reversed: bool,
     marked_range: Option<Range<usize>>,
@@ -110,11 +114,14 @@ pub(crate) struct TextBuffer {
 
 impl TextBuffer {
     pub fn new(initial: impl Into<String>, multiline: bool) -> Self {
-        let content = sanitize_text(&initial.into(), multiline);
+        let raw = initial.into();
+        let content = sanitize_text(&raw, multiline).into_owned();
         let len = content.len();
 
         Self {
             content,
+            content_revision: 0,
+            cached_shared: RefCell::new(None),
             selected_range: len..len,
             selection_reversed: false,
             marked_range: None,
@@ -124,12 +131,31 @@ impl TextBuffer {
         }
     }
 
+    pub fn content_revision(&self) -> u64 {
+        self.content_revision
+    }
+
+    fn bump_revision(&mut self) {
+        self.content_revision = self.content_revision.wrapping_add(1);
+        *self.cached_shared.get_mut() = None;
+    }
+
     pub fn text(&self) -> &str {
         &self.content
     }
 
     pub fn shared_text(&self) -> SharedString {
-        SharedString::from(self.content.clone())
+        let mut cache = self.cached_shared.borrow_mut();
+
+        if let Some(shared) = cache.as_ref() {
+            return shared.clone();
+        }
+
+        let shared = SharedString::from(self.content.clone());
+
+        *cache = Some(shared.clone());
+
+        shared
     }
 
     pub fn is_empty(&self) -> bool {
@@ -163,11 +189,16 @@ impl TextBuffer {
     pub fn set_text(&mut self, value: impl AsRef<str>) {
         let cleaned = sanitize_text(value.as_ref(), self.multiline);
         let end = cleaned.len();
+        let text_changed = self.content.as_str() != cleaned.as_ref() || self.marked_range.is_some();
 
-        self.content = cleaned;
+        if text_changed {
+            self.content = cleaned.into_owned();
+            self.marked_range = None;
+            self.bump_revision();
+        }
+
         self.selected_range = end..end;
         self.selection_reversed = false;
-        self.marked_range = None;
 
         self.undo_stack.clear();
         self.redo_stack.clear();
@@ -175,7 +206,7 @@ impl TextBuffer {
 
     pub fn export_snapshot(&self) -> TextBufferSnapshot {
         TextBufferSnapshot {
-            content: self.content.clone(),
+            content: self.shared_text(),
             selected_range: self.selected_range.clone(),
             selection_reversed: self.selection_reversed,
             undo_stack: self.undo_stack.clone(),
@@ -184,7 +215,7 @@ impl TextBuffer {
     }
 
     pub fn restore_snapshot(&mut self, snapshot: TextBufferSnapshot) {
-        let content = sanitize_text(&snapshot.content, self.multiline);
+        let content = sanitize_text(&snapshot.content, self.multiline).into_owned();
         let len = content.len();
         let start = clamp_char_boundary(&content, snapshot.selected_range.start.min(len));
         let end = clamp_char_boundary(&content, snapshot.selected_range.end.min(len));
@@ -195,6 +226,7 @@ impl TextBuffer {
         self.marked_range = None;
         self.undo_stack = snapshot.undo_stack;
         self.redo_stack = snapshot.redo_stack;
+        self.bump_revision();
     }
 
     pub fn clear(&mut self) -> bool {
@@ -208,6 +240,7 @@ impl TextBuffer {
         self.selected_range = 0..0;
         self.selection_reversed = false;
         self.marked_range = None;
+        self.bump_revision();
 
         true
     }
@@ -265,20 +298,19 @@ impl TextBuffer {
     pub fn previous_boundary(&self, offset: usize) -> usize {
         let clamped = clamp_char_boundary(&self.content, offset);
 
-        self.content
+        self.content[..clamped]
             .grapheme_indices(true)
-            .rev()
-            .find_map(|(idx, _)| (idx < clamped).then_some(idx))
-            .unwrap_or(0)
+            .next_back()
+            .map_or(0, |(idx, _)| idx)
     }
 
     pub fn next_boundary(&self, offset: usize) -> usize {
         let clamped = clamp_char_boundary(&self.content, offset);
 
-        self.content
+        self.content[clamped..]
             .grapheme_indices(true)
-            .find_map(|(idx, _)| (idx > clamped).then_some(idx))
-            .unwrap_or(self.content.len())
+            .next()
+            .map_or(self.content.len(), |(_, g)| clamped + g.len())
     }
 
     pub fn line_start_offset(&self, offset: usize) -> usize {
@@ -377,7 +409,9 @@ impl TextBuffer {
     }
 
     pub fn unmark(&mut self) {
-        self.marked_range = None;
+        if self.marked_range.take().is_some() {
+            self.bump_revision();
+        }
     }
 
     pub fn replace_text_in_range(
@@ -408,6 +442,7 @@ impl TextBuffer {
         self.selected_range = cursor..cursor;
         self.selection_reversed = false;
         self.marked_range = None;
+        self.bump_revision();
 
         true
     }
@@ -440,6 +475,8 @@ impl TextBuffer {
         } else {
             self.marked_range = Some(start..start + cleaned.len());
         }
+
+        self.bump_revision();
 
         let insertion_start_utf16 = self.offset_to_utf16(start);
         let inserted_len_utf16 = cleaned.encode_utf16().count();
@@ -586,17 +623,18 @@ impl TextBuffer {
 
     fn snapshot(&self) -> EditSnapshot {
         EditSnapshot {
-            content: self.content.clone(),
+            content: self.shared_text(),
             selected_range: self.selected_range.clone(),
             selection_reversed: self.selection_reversed,
         }
     }
 
     fn apply_snapshot(&mut self, snapshot: EditSnapshot) {
-        self.content = snapshot.content;
+        self.content = snapshot.content.to_string();
         self.selected_range = snapshot.selected_range;
         self.selection_reversed = snapshot.selection_reversed;
         self.marked_range = None;
+        self.bump_revision();
     }
 
     fn push_undo_snapshot(&mut self) {
@@ -759,14 +797,32 @@ pub fn bind_input_keys(cx: &mut App) {
     cx.bind_keys(bindings);
 }
 
-fn sanitize_text(raw: &str, multiline: bool) -> String {
-    let normalized = raw.replace("\r\n", "\n").replace('\r', "\n");
+fn sanitize_text(raw: &str, multiline: bool) -> Cow<'_, str> {
+    let has_cr = raw.contains('\r');
+    let has_lf = !multiline && raw.contains('\n');
 
-    if multiline {
-        normalized
-    } else {
-        normalized.replace('\n', " ")
+    if !has_cr && !has_lf {
+        return Cow::Borrowed(raw);
     }
+
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+
+                out.push(if multiline { '\n' } else { ' ' });
+            }
+            '\n' if !multiline => out.push(' '),
+            other => out.push(other),
+        }
+    }
+
+    Cow::Owned(out)
 }
 
 fn clamp_char_boundary(text: &str, offset: usize) -> usize {
@@ -1303,11 +1359,18 @@ pub(crate) trait EditableTextView: EventEmitter<TextInputEvent> + Sized + 'stati
     ) {
         if *self.is_selecting_mut() {
             let index = self.index_for_mouse_position(event.position);
+            let prev_range = self.buffer().selected_range();
+            let prev_reversed = self.buffer().selection_reversed();
 
             self.buffer_mut().select_to(index);
-            window.notify_text_selection_changed(self.focus_handle_ref());
 
-            cx.notify();
+            if self.buffer().selected_range() != prev_range
+                || self.buffer().selection_reversed() != prev_reversed
+            {
+                window.notify_text_selection_changed(self.focus_handle_ref());
+
+                cx.notify();
+            }
         }
     }
 

@@ -1,5 +1,4 @@
 use std::cell::RefCell;
-use std::mem;
 use std::ops::Range;
 use std::panic::Location;
 use std::rc::Rc;
@@ -80,6 +79,21 @@ impl TextAreaSnapshot {
     }
 }
 
+#[derive(Clone, PartialEq)]
+struct TextAreaShapeKey {
+    content_revision: u64,
+    wrap_width_bits: u32,
+    is_empty: bool,
+    placeholder: SharedString,
+    font: gpui::Font,
+    color: gpui::Hsla,
+}
+
+struct CachedTextAreaLayout {
+    key: TextAreaShapeKey,
+    paragraphs: Rc<Vec<ParagraphLayout>>,
+}
+
 /// Multi-line auto-growing wrapped text input with full IME composition,
 /// Enter / Cmd+Enter submit modes, and vertical overflow scrolling.
 pub struct TextAreaView {
@@ -94,7 +108,8 @@ pub struct TextAreaView {
     disabled: bool,
     capture_navigation_keys: bool,
     paste_interceptor: Option<PasteInterceptor>,
-    last_paragraphs: Vec<ParagraphLayout>,
+    last_paragraphs: Rc<Vec<ParagraphLayout>>,
+    shaped_cache: RefCell<Option<CachedTextAreaLayout>>,
     last_bounds: Option<Bounds<Pixels>>,
     measured_content_height: Pixels,
     is_selecting: bool,
@@ -128,7 +143,8 @@ impl TextAreaView {
             disabled: false,
             capture_navigation_keys: false,
             paste_interceptor: None,
-            last_paragraphs: Vec::new(),
+            last_paragraphs: Rc::new(Vec::new()),
+            shaped_cache: RefCell::new(None),
             last_bounds: None,
             measured_content_height: px(2.0 * LINE_HEIGHT),
             is_selecting: false,
@@ -182,9 +198,11 @@ impl TextAreaView {
     }
 
     pub fn set_submit_shortcut(&mut self, shortcut: SubmitShortcut, cx: &mut Context<Self>) {
-        self.submit_shortcut = shortcut;
+        if self.submit_shortcut != shortcut {
+            self.submit_shortcut = shortcut;
 
-        cx.notify();
+            cx.notify();
+        }
     }
 
     pub fn min_lines(mut self, min_lines: usize) -> Self {
@@ -801,15 +819,13 @@ struct MultiLineTextElement {
 }
 
 struct MultiLinePrepaint {
-    paragraphs: Vec<ParagraphLayout>,
+    paragraphs: Rc<Vec<ParagraphLayout>>,
     cursor: Option<PaintQuad>,
     selections: Vec<PaintQuad>,
 }
 
-type MeasuredParagraphCache = Rc<RefCell<Option<(Pixels, Vec<ParagraphLayout>)>>>;
-
 impl Element for MultiLineTextElement {
-    type RequestLayoutState = MeasuredParagraphCache;
+    type RequestLayoutState = ();
 
     type PrepaintState = MultiLinePrepaint;
 
@@ -834,8 +850,6 @@ impl Element for MultiLineTextElement {
 
         let input = self.input.clone();
         let min_height = self.min_height;
-        let measured_cache: MeasuredParagraphCache = Rc::new(RefCell::new(None));
-        let cache_for_measure = Rc::clone(&measured_cache);
 
         let layout_id = window.request_measured_layout(
             style,
@@ -854,13 +868,11 @@ impl Element for MultiLineTextElement {
                     .last()
                     .map_or(px(LINE_HEIGHT), |p| p.y_offset + p.height);
 
-                *cache_for_measure.borrow_mut() = Some((wrap_width, paragraphs));
-
                 size(width, content_height.max(min_height))
             },
         );
 
-        (layout_id, measured_cache)
+        (layout_id, ())
     }
 
     fn prepaint(
@@ -868,7 +880,7 @@ impl Element for MultiLineTextElement {
         _id: Option<&GlobalElementId>,
         _inspector_id: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
-        measured_cache: &mut Self::RequestLayoutState,
+        _request_layout: &mut Self::RequestLayoutState,
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
@@ -878,16 +890,7 @@ impl Element for MultiLineTextElement {
         let line_height = px(LINE_HEIGHT);
         let wrap_width = bounds.size.width.max(px(40.0));
 
-        // Reuse the shaped paragraphs produced during request_layout when the resolved wrap
-        // width matches, avoiding redundant CoreText/DirectWrite shaping on every frame.
-        let paragraphs = match measured_cache.borrow_mut().take() {
-            Some((cached_width, cached_paragraphs))
-                if (f32::from(cached_width) - f32::from(wrap_width)).abs() < 0.5 =>
-            {
-                cached_paragraphs
-            }
-            _ => shape_paragraphs(&self.input, wrap_width, window, cx),
-        };
+        let paragraphs = shape_paragraphs(&self.input, wrap_width, window, cx);
 
         let view = self.input.read(cx);
         let is_empty = view.buffer.is_empty();
@@ -913,7 +916,7 @@ impl Element for MultiLineTextElement {
                 accent,
             ));
         } else {
-            for para in &paragraphs {
+            for para in paragraphs.iter() {
                 if selected.end <= para.byte_start || selected.start > para.byte_end {
                     continue;
                 }
@@ -1032,7 +1035,7 @@ impl Element for MultiLineTextElement {
             window.paint_quad(selection);
         }
 
-        for para in &prepaint.paragraphs {
+        for para in prepaint.paragraphs.iter() {
             let origin = point(bounds.left(), bounds.top() + para.y_offset);
 
             let _ = para
@@ -1046,7 +1049,7 @@ impl Element for MultiLineTextElement {
             window.paint_quad(cursor);
         }
 
-        let stored = mem::take(&mut prepaint.paragraphs);
+        let stored = Rc::clone(&prepaint.paragraphs);
 
         let content_height = stored
             .last()
@@ -1167,10 +1170,39 @@ fn shape_paragraphs(
     wrap_width: Pixels,
     window: &mut Window,
     cx: &App,
-) -> Vec<ParagraphLayout> {
+) -> Rc<Vec<ParagraphLayout>> {
     let theme = cx.theme();
     let view = input.read(cx);
     let is_empty = view.buffer.is_empty();
+    let style = window.text_style();
+    let font = style.font();
+    let color = if is_empty {
+        theme.fg_muted
+    } else {
+        theme.fg_primary
+    };
+
+    // Quantize wrap width to 0.5px so sub-pixel jitter does not bust the shaping cache.
+    let quantized_width = (f32::from(wrap_width) * 2.0).round() / 2.0;
+
+    let key = TextAreaShapeKey {
+        content_revision: view.buffer.content_revision(),
+        wrap_width_bits: quantized_width.to_bits(),
+        is_empty,
+        placeholder: if is_empty {
+            view.placeholder.clone()
+        } else {
+            SharedString::default()
+        },
+        font: font.clone(),
+        color,
+    };
+
+    if let Some(cached) = view.shaped_cache.borrow().as_ref()
+        && cached.key == key
+    {
+        return Rc::clone(&cached.paragraphs);
+    }
 
     let display_text = if is_empty {
         view.placeholder.clone()
@@ -1184,17 +1216,12 @@ fn shape_paragraphs(
         view.buffer.marked_range()
     };
 
-    let style = window.text_style();
     let font_size = px(FONT_SIZE);
 
     let base_run = TextRun {
         len: display_text.len(),
-        font: style.font(),
-        color: if is_empty {
-            theme.fg_muted
-        } else {
-            theme.fg_primary
-        },
+        font,
+        color,
         background_color: None,
         underline: None,
         strikethrough: None,
@@ -1227,6 +1254,13 @@ fn shape_paragraphs(
         y_offset += height;
         byte_cursor += len + 1;
     }
+
+    let paragraphs = Rc::new(paragraphs);
+
+    *view.shaped_cache.borrow_mut() = Some(CachedTextAreaLayout {
+        key,
+        paragraphs: Rc::clone(&paragraphs),
+    });
 
     paragraphs
 }

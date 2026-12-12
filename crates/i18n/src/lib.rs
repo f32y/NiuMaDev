@@ -1,6 +1,7 @@
 //! Application-wide localization table, GPUI `UiLocale` global, and `tr!` macro.
 
 use std::borrow::Cow;
+use std::fmt::{self, Write as _};
 
 use gpui::{App, Global, SharedString};
 use nmd_protocol::state::ResolvedLocale;
@@ -109,12 +110,71 @@ pub fn translate_shared_args(key: &'static str, args: &[(&str, &str)]) -> Shared
     translate_template_args(t!(key), args)
 }
 
+/// Looks up a static translation key for the current process locale and replaces `%{name}`
+/// placeholders directly from `Display` values without temporary per-argument `String`/`Vec` allocations.
+pub fn translate_shared_display_args(
+    key: &'static str,
+    args: &[(&str, &dyn fmt::Display)],
+) -> SharedString {
+    translate_template_display_args(t!(key), args)
+}
+
+/// Looks up a static translation key for the active GPUI `UiLocale` and replaces `%{name}`
+/// placeholders directly from `Display` values without temporary per-argument `String`/`Vec` allocations.
+pub fn translate_in_app_display_args(
+    cx: &App,
+    key: &'static str,
+    args: &[(&str, &dyn fmt::Display)],
+) -> SharedString {
+    translate_template_display_args(translate_for(cx.ui_locale(), key), args)
+}
+
 fn translate_template_args(template: Cow<'static, str>, args: &[(&str, &str)]) -> SharedString {
     if args.is_empty() || !template.contains("%{") {
         return cow_to_shared(template);
     }
 
     SharedString::from(interpolate_template(&template, args))
+}
+
+fn translate_template_display_args(
+    template: Cow<'static, str>,
+    args: &[(&str, &dyn fmt::Display)],
+) -> SharedString {
+    if args.is_empty() || !template.contains("%{") {
+        return cow_to_shared(template);
+    }
+
+    let mut output = String::with_capacity(template.len() + 16);
+    let mut rest = template.as_ref();
+
+    while let Some(open) = rest.find("%{") {
+        output.push_str(&rest[..open]);
+
+        let after_open = &rest[open + 2..];
+
+        if let Some(close) = after_open.find('}') {
+            let name = &after_open[..close];
+
+            if let Some((_, value)) = args.iter().find(|(arg_name, _)| *arg_name == name) {
+                let _ = write!(&mut output, "{value}");
+            } else {
+                output.push_str("%{");
+                output.push_str(name);
+                output.push('}');
+            }
+
+            rest = &after_open[close + 1..];
+        } else {
+            output.push_str("%{");
+
+            rest = after_open;
+        }
+    }
+
+    output.push_str(rest);
+
+    SharedString::from(output)
 }
 
 fn interpolate_template(template: &str, args: &[(&str, &str)]) -> String {
@@ -173,30 +233,20 @@ macro_rules! tr {
         $crate::translate_shared($key)
     };
     ($key:literal, $( $name:ident = $value:expr ),+ $(,)?) => {{
-        let args: &[(&str, String)] = &[
-            $( (stringify!($name), format!("{}", $value)), )+
+        let args: &[(&str, &dyn ::std::fmt::Display)] = &[
+            $( (stringify!($name), &($value)), )+
         ];
 
-        let borrowed: Vec<(&str, &str)> = args
-            .iter()
-            .map(|(k, v)| (*k, v.as_str()))
-            .collect();
-
-        $crate::translate_shared_args($key, &borrowed)
+        $crate::translate_shared_display_args($key, args)
     }};
     ($cx:expr, $key:literal) => {
         $crate::translate_in_app($cx, $key)
     };
     ($cx:expr, $key:literal, $( $name:ident = $value:expr ),+ $(,)?) => {{
-        let args: &[(&str, String)] = &[
-            $( (stringify!($name), format!("{}", $value)), )+
+        let args: &[(&str, &dyn ::std::fmt::Display)] = &[
+            $( (stringify!($name), &($value)), )+
         ];
 
-        let borrowed: Vec<(&str, &str)> = args
-            .iter()
-            .map(|(k, v)| (*k, v.as_str()))
-            .collect();
-
-        $crate::translate_in_app_args($cx, $key, &borrowed)
+        $crate::translate_in_app_display_args($cx, $key, args)
     }};
 }
