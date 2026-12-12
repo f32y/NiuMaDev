@@ -1617,26 +1617,14 @@ impl RemoteHostService {
             }
             RemoteCommand::ChatArchive { chat_id } => {
                 rt.archive_chat(&chat_id).await;
-
-                if let Some(summary) = self.build_chat_summary(&chat_id) {
-                    self.broadcast_event(RemoteEvent::ChatSummaryChanged {
-                        summary: Box::new(summary),
-                    });
-                }
-
-                Ok(json!({ "ok": true }))
+                self.broadcast_chat_summary(&chat_id);
+                ok_json()
             }
             RemoteCommand::ChatUnarchive { chat_id } => {
                 rt.set_chat_lifecycle(&chat_id, ChatLifecycle::Open)
                     .map_err(runtime_err)?;
-
-                if let Some(summary) = self.build_chat_summary(&chat_id) {
-                    self.broadcast_event(RemoteEvent::ChatSummaryChanged {
-                        summary: Box::new(summary),
-                    });
-                }
-
-                Ok(json!({ "ok": true }))
+                self.broadcast_chat_summary(&chat_id);
+                ok_json()
             }
             RemoteCommand::ChatDelete { chat_id } => {
                 let deleted = rt.delete_chat(&chat_id).await.map_err(runtime_err)?;
@@ -1712,14 +1700,8 @@ impl RemoteHostService {
             }
             RemoteCommand::ChatMarkRead { chat_id } => {
                 self.inner.unread_chats.lock().remove(&chat_id);
-
-                if let Some(summary) = self.build_chat_summary(&chat_id) {
-                    self.broadcast_event(RemoteEvent::ChatSummaryChanged {
-                        summary: Box::new(summary),
-                    });
-                }
-
-                Ok(json!({ "ok": true }))
+                self.broadcast_chat_summary(&chat_id);
+                ok_json()
             }
             RemoteCommand::PromptSubmit {
                 chat_id,
@@ -1867,19 +1849,7 @@ impl RemoteHostService {
                     Some(id) => PermissionDecision::Selected { option_id: id },
                     None => PermissionDecision::Cancelled,
                 };
-
-                match rt.respond_permission(&chat_id, &request_id, decision) {
-                    Ok(()) => Ok(json!({ "status": "resolved" })),
-                    Err(err)
-                        if matches!(
-                            err.code(),
-                            DomainErrorCode::NotFound | DomainErrorCode::AlreadyResolved
-                        ) =>
-                    {
-                        Ok(json!({ "status": "already_resolved" }))
-                    }
-                    Err(err) => Err(runtime_err(err)),
-                }
+                map_prompt_response(rt.respond_permission(&chat_id, &request_id, decision))
             }
             RemoteCommand::QuestionRespond {
                 chat_id,
@@ -1890,19 +1860,7 @@ impl RemoteHostService {
                     Some(map) => QuestionDecision::Accepted { answers: map },
                     None => QuestionDecision::Cancelled,
                 };
-
-                match rt.respond_question(&chat_id, &request_id, decision) {
-                    Ok(()) => Ok(json!({ "status": "resolved" })),
-                    Err(err)
-                        if matches!(
-                            err.code(),
-                            DomainErrorCode::NotFound | DomainErrorCode::AlreadyResolved
-                        ) =>
-                    {
-                        Ok(json!({ "status": "already_resolved" }))
-                    }
-                    Err(err) => Err(runtime_err(err)),
-                }
+                map_prompt_response(rt.respond_question(&chat_id, &request_id, decision))
             }
             RemoteCommand::UrlElicitationRespond {
                 chat_id,
@@ -1914,19 +1872,7 @@ impl RemoteHostService {
                     UrlElicitationAction::Decline => UrlDecision::Declined,
                     UrlElicitationAction::Cancel => UrlDecision::Cancelled,
                 };
-
-                match rt.respond_url(&chat_id, &request_id, decision) {
-                    Ok(()) => Ok(json!({ "status": "resolved" })),
-                    Err(err)
-                        if matches!(
-                            err.code(),
-                            DomainErrorCode::NotFound | DomainErrorCode::AlreadyResolved
-                        ) =>
-                    {
-                        Ok(json!({ "status": "already_resolved" }))
-                    }
-                    Err(err) => Err(runtime_err(err)),
-                }
+                map_prompt_response(rt.respond_url(&chat_id, &request_id, decision))
             }
             RemoteCommand::ArtifactReview {
                 chat_id,
@@ -2104,46 +2050,18 @@ impl RemoteHostService {
                     .get(&blob_id)
                     .ok_or_else(|| RemoteError::new(RemoteErrorCode::NotFound, "Blob not found"))?;
 
-                let transfer_id = self.inner.next_transfer_id.fetch_add(1, Ordering::Relaxed);
-
-                let meta = RemoteBinaryTransferMeta {
-                    transfer_id,
-                    media_type: stored.reference.media_type,
-                    byte_length: stored.bytes.len() as u64,
-                    title: None,
-                };
-
-                let ch = channel.clone();
-                let bytes = stored.bytes;
-
-                tokio::spawn(async move {
-                    let _ = ch.send_binary_transfer(transfer_id, bytes).await;
-                });
-
-                to_json_value(meta)
+                self.spawn_binary_download(channel, stored.reference.media_type, stored.bytes)
             }
             RemoteCommand::HtmlRenderGet { render_id } => {
                 let stored = rt.html_renders().get(&render_id).ok_or_else(|| {
                     RemoteError::new(RemoteErrorCode::NotFound, "HTML render not found")
                 })?;
 
-                let bytes = stored.html.into_bytes();
-                let transfer_id = self.inner.next_transfer_id.fetch_add(1, Ordering::Relaxed);
-
-                let meta = RemoteBinaryTransferMeta {
-                    transfer_id,
-                    media_type: "text/html; charset=utf-8".to_string(),
-                    byte_length: bytes.len() as u64,
-                    title: None,
-                };
-
-                let ch = channel.clone();
-
-                tokio::spawn(async move {
-                    let _ = ch.send_binary_transfer(transfer_id, bytes).await;
-                });
-
-                to_json_value(meta)
+                self.spawn_binary_download(
+                    channel,
+                    "text/html; charset=utf-8".to_string(),
+                    stored.html.into_bytes(),
+                )
             }
             RemoteCommand::PushRegister { registration } => {
                 let endpoint = registration.endpoint.trim().to_string();
@@ -2302,11 +2220,7 @@ impl RemoteHostService {
                 self.broadcast_event(RemoteEvent::ProviderStatus { status });
             }
             HostEvent::ChatSummaryChanged { chat_id } => {
-                if let Some(summary) = self.build_chat_summary(&chat_id) {
-                    self.broadcast_event(RemoteEvent::ChatSummaryChanged {
-                        summary: Box::new(summary),
-                    });
-                }
+                self.broadcast_chat_summary(&chat_id);
             }
             HostEvent::ChatDeleted { chat_id } => {
                 self.inner.unread_chats.lock().remove(&chat_id);
@@ -2318,13 +2232,37 @@ impl RemoteHostService {
                     .lock()
                     .insert(attention.chat_id.clone());
 
-                if let Some(summary) = self.build_chat_summary(&attention.chat_id) {
-                    self.broadcast_event(RemoteEvent::ChatSummaryChanged {
-                        summary: Box::new(summary),
-                    });
-                }
+                self.broadcast_chat_summary(&attention.chat_id);
             }
         }
+    }
+
+    fn broadcast_chat_summary(&self, chat_id: &ChatId) {
+        if let Some(summary) = self.build_chat_summary(chat_id) {
+            self.broadcast_event(RemoteEvent::ChatSummaryChanged {
+                summary: Box::new(summary),
+            });
+        }
+    }
+
+    fn spawn_binary_download(
+        &self,
+        channel: &EncryptedChannel,
+        media_type: String,
+        bytes: Vec<u8>,
+    ) -> Result<Value, RemoteError> {
+        let transfer_id = self.inner.next_transfer_id.fetch_add(1, Ordering::Relaxed);
+        let meta = RemoteBinaryTransferMeta {
+            transfer_id,
+            media_type,
+            byte_length: bytes.len() as u64,
+            title: None,
+        };
+        let ch = channel.clone();
+        tokio::spawn(async move {
+            let _ = ch.send_binary_transfer(transfer_id, bytes).await;
+        });
+        to_json_value(meta)
     }
 
     fn broadcast_event(&self, event: RemoteEvent) {
@@ -2850,6 +2788,13 @@ impl RemoteHostService {
     }
 }
 
+async fn send_remote_event(channel: &EncryptedChannel, event: RemoteEvent) -> bool {
+    let msg = RemoteControlMessage::Event {
+        event: Box::new(event),
+    };
+    channel.send_control_async(&msg).await.is_ok()
+}
+
 fn spawn_chat_patch_forwarder(
     channel: EncryptedChannel,
     mut patch_rx: broadcast::Receiver<ChatPatch>,
@@ -2858,11 +2803,7 @@ fn spawn_chat_patch_forwarder(
         loop {
             match patch_rx.recv().await {
                 Ok(patch) => {
-                    let event = RemoteControlMessage::Event {
-                        event: Box::new(RemoteEvent::ChatPatch { patch }),
-                    };
-
-                    if channel.send_control_async(&event).await.is_err() {
+                    if !send_remote_event(&channel, RemoteEvent::ChatPatch { patch }).await {
                         break;
                     }
                 }
@@ -2883,34 +2824,22 @@ fn spawn_subagent_forwarder(
         let mut active_id = target_subagent_id;
 
         loop {
-            match rx.recv().await {
+            let event = match rx.recv().await {
                 Ok(SubagentStreamEvent::Patch { subagent_id, patch })
                     if subagent_id == active_id =>
                 {
-                    let msg = RemoteControlMessage::Event {
-                        event: Box::new(RemoteEvent::SubagentPatch {
-                            chat_id: chat_id.clone(),
-                            subagent_id,
-                            patch,
-                        }),
-                    };
-
-                    if channel.send_control_async(&msg).await.is_err() {
-                        break;
+                    RemoteEvent::SubagentPatch {
+                        chat_id: chat_id.clone(),
+                        subagent_id,
+                        patch,
                     }
                 }
                 Ok(SubagentStreamEvent::SummaryUpdated(summary))
                     if summary.subagent_id == active_id =>
                 {
-                    let msg = RemoteControlMessage::Event {
-                        event: Box::new(RemoteEvent::SubagentSummaryUpdated {
-                            chat_id: chat_id.clone(),
-                            summary,
-                        }),
-                    };
-
-                    if channel.send_control_async(&msg).await.is_err() {
-                        break;
+                    RemoteEvent::SubagentSummaryUpdated {
+                        chat_id: chat_id.clone(),
+                        summary,
                     }
                 }
                 Ok(SubagentStreamEvent::Rebound {
@@ -2918,21 +2847,18 @@ fn spawn_subagent_forwarder(
                     to_subagent_id,
                 }) if from_subagent_id == active_id => {
                     active_id = to_subagent_id.clone();
-
-                    let msg = RemoteControlMessage::Event {
-                        event: Box::new(RemoteEvent::SubagentRebound {
-                            chat_id: chat_id.clone(),
-                            old_id: from_subagent_id,
-                            new_id: to_subagent_id,
-                        }),
-                    };
-
-                    if channel.send_control_async(&msg).await.is_err() {
-                        break;
+                    RemoteEvent::SubagentRebound {
+                        chat_id: chat_id.clone(),
+                        old_id: from_subagent_id,
+                        new_id: to_subagent_id,
                     }
                 }
-                Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+                Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => continue,
                 Err(broadcast::error::RecvError::Closed) => break,
+            };
+
+            if !send_remote_event(&channel, event).await {
+                break;
             }
         }
     })
@@ -2968,14 +2894,15 @@ fn spawn_bgtask_poller(
                     replace: Some(true),
                 };
 
-                let msg = RemoteControlMessage::Event {
-                    event: Box::new(RemoteEvent::BackgroundTaskOutput {
+                if !send_remote_event(
+                    &channel,
+                    RemoteEvent::BackgroundTaskOutput {
                         chat_id: chat_id.clone(),
                         delta: Box::new(delta),
-                    }),
-                };
-
-                if channel.send_control_async(&msg).await.is_err() {
+                    },
+                )
+                .await
+                {
                     break;
                 }
             }
@@ -3070,6 +2997,25 @@ fn current_platform() -> RemoteDevicePlatform {
     #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
         RemoteDevicePlatform::Other
+    }
+}
+
+fn ok_json() -> Result<Value, RemoteError> {
+    Ok(json!({ "ok": true }))
+}
+
+fn map_prompt_response(res: Result<(), RuntimeError>) -> Result<Value, RemoteError> {
+    match res {
+        Ok(()) => Ok(json!({ "status": "resolved" })),
+        Err(err)
+            if matches!(
+                err.code(),
+                DomainErrorCode::NotFound | DomainErrorCode::AlreadyResolved
+            ) =>
+        {
+            Ok(json!({ "status": "already_resolved" }))
+        }
+        Err(err) => Err(runtime_err(err)),
     }
 }
 

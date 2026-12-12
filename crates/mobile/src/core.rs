@@ -477,75 +477,60 @@ impl MobileCore {
         chat_id: String,
         title: String,
     ) -> Result<(), MobileError> {
-        let hid = DeviceId::from(host_id);
-        let client = self.require_client(&hid)?;
-
-        self.runtime
-            .block_on(client.request(RemoteCommand::ChatRename {
+        self.host_unit(
+            host_id,
+            RemoteCommand::ChatRename {
                 chat_id: ChatId::from(chat_id),
                 title,
-            }))?;
-
-        Ok(())
+            },
+        )
     }
 
     pub fn hibernate_chat(&self, host_id: String, chat_id: String) -> Result<(), MobileError> {
-        let hid = DeviceId::from(host_id);
-        let client = self.require_client(&hid)?;
-
-        self.runtime
-            .block_on(client.request(RemoteCommand::ChatHibernate {
+        self.host_unit(
+            host_id,
+            RemoteCommand::ChatHibernate {
                 chat_id: ChatId::from(chat_id),
-            }))?;
-
-        Ok(())
+            },
+        )
     }
 
     pub fn close_chat(&self, host_id: String, chat_id: String) -> Result<(), MobileError> {
-        let hid = DeviceId::from(host_id);
-        let client = self.require_client(&hid)?;
-
-        self.runtime
-            .block_on(client.request(RemoteCommand::ChatClose {
+        self.host_unit(
+            host_id,
+            RemoteCommand::ChatClose {
                 chat_id: ChatId::from(chat_id),
-            }))?;
-
-        Ok(())
+            },
+        )
     }
 
     pub fn archive_chat(&self, host_id: String, chat_id: String) -> Result<(), MobileError> {
-        let hid = DeviceId::from(host_id);
-        let client = self.require_client(&hid)?;
-
-        self.runtime
-            .block_on(client.request(RemoteCommand::ChatArchive {
+        self.host_unit(
+            host_id,
+            RemoteCommand::ChatArchive {
                 chat_id: ChatId::from(chat_id),
-            }))?;
-
-        Ok(())
+            },
+        )
     }
 
     pub fn unarchive_chat(&self, host_id: String, chat_id: String) -> Result<(), MobileError> {
-        let hid = DeviceId::from(host_id);
-        let client = self.require_client(&hid)?;
-
-        self.runtime
-            .block_on(client.request(RemoteCommand::ChatUnarchive {
+        self.host_unit(
+            host_id,
+            RemoteCommand::ChatUnarchive {
                 chat_id: ChatId::from(chat_id),
-            }))?;
-
-        Ok(())
+            },
+        )
     }
 
     pub fn delete_chat(&self, host_id: String, chat_id: String) -> Result<(), MobileError> {
         let hid = DeviceId::from(host_id);
         let cid = ChatId::from(chat_id);
-        let client = self.require_client(&hid)?;
-
-        self.runtime
-            .block_on(client.request(RemoteCommand::ChatDelete {
+        self.host_request_by_id(
+            &hid,
+            RemoteCommand::ChatDelete {
                 chat_id: cid.clone(),
-            }))?;
+            },
+        )?;
 
         {
             let mut st = self.state.lock();
@@ -563,15 +548,12 @@ impl MobileCore {
     }
 
     pub fn mark_chat_read(&self, host_id: String, chat_id: String) -> Result<(), MobileError> {
-        let hid = DeviceId::from(host_id);
-        let client = self.require_client(&hid)?;
-
-        self.runtime
-            .block_on(client.request(RemoteCommand::ChatMarkRead {
+        self.host_unit(
+            host_id,
+            RemoteCommand::ChatMarkRead {
                 chat_id: ChatId::from(chat_id),
-            }))?;
-
-        Ok(())
+            },
+        )
     }
 
     pub fn quick_respond_permission(
@@ -581,25 +563,14 @@ impl MobileCore {
         request_id: String,
         option_id: Option<String>,
     ) -> Result<(), MobileError> {
-        let hid = DeviceId::from(host_id);
-        let client = self.require_client(&hid)?;
-
-        self.runtime
-            .block_on(client.request(RemoteCommand::PermissionRespond {
+        self.host_unit_and_refresh_feed(
+            host_id,
+            RemoteCommand::PermissionRespond {
                 chat_id: ChatId::from(chat_id),
                 request_id,
                 option_id,
-            }))?;
-
-        spawn_refresh_feed_on(
-            self.runtime.handle(),
-            &self.state,
-            &self.observer,
-            hid,
-            client,
-        );
-
-        Ok(())
+            },
+        )
     }
 
     pub fn quick_review_artifact(
@@ -609,25 +580,14 @@ impl MobileCore {
         artifact_id: String,
         action: ArtifactAction,
     ) -> Result<(), MobileError> {
-        let hid = DeviceId::from(host_id);
-        let client = self.require_client(&hid)?;
-
-        self.runtime
-            .block_on(client.request(RemoteCommand::ArtifactReview {
+        self.host_unit_and_refresh_feed(
+            host_id,
+            RemoteCommand::ArtifactReview {
                 chat_id: ChatId::from(chat_id),
                 artifact_id,
                 action: action.into(),
-            }))?;
-
-        spawn_refresh_feed_on(
-            self.runtime.handle(),
-            &self.state,
-            &self.observer,
-            hid,
-            client,
-        );
-
-        Ok(())
+            },
+        )
     }
 
     pub fn search_workspace_files_json(
@@ -637,16 +597,14 @@ impl MobileCore {
         query: String,
         limit: u32,
     ) -> Result<String, MobileError> {
-        let hid = DeviceId::from(host_id);
-        let client = self.require_client(&hid)?;
-
-        let val = self
-            .runtime
-            .block_on(client.request(RemoteCommand::WorkspaceSearchFiles {
+        let val = self.host_request(
+            host_id,
+            RemoteCommand::WorkspaceSearchFiles {
                 workspace_id: WorkspaceId::from(workspace_id),
                 query,
                 limit: Some(limit),
-            }))?;
+            },
+        )?;
 
         serde_json::to_string(&val).map_err(|err| MobileError::Internal {
             message: err.to_string(),
@@ -659,9 +617,7 @@ impl MobileCore {
         media_type: String,
         bytes: Vec<u8>,
     ) -> Result<String, MobileError> {
-        let hid = DeviceId::from(host_id);
-        let client = self.require_client(&hid)?;
-
+        let client = self.require_client(&DeviceId::from(host_id))?;
         let blob_ref = self
             .runtime
             .block_on(client.upload_blob(media_type, bytes))?;
@@ -676,9 +632,7 @@ impl MobileCore {
         host_id: String,
         blob_id: String,
     ) -> Result<BlobDownloadResult, MobileError> {
-        let hid = DeviceId::from(host_id);
-        let client = self.require_client(&hid)?;
-
+        let client = self.require_client(&DeviceId::from(host_id))?;
         let (bytes, meta) = self
             .runtime
             .block_on(client.download_blob(BlobId::from(blob_id)))?;
@@ -694,9 +648,7 @@ impl MobileCore {
         host_id: String,
         render_id: String,
     ) -> Result<String, MobileError> {
-        let hid = DeviceId::from(host_id);
-        let client = self.require_client(&hid)?;
-
+        let client = self.require_client(&DeviceId::from(host_id))?;
         let (bytes, _) = self
             .runtime
             .block_on(client.download_html_render(HtmlRenderId::from(render_id)))?;
@@ -709,25 +661,16 @@ impl MobileCore {
         host_id: String,
         registration: PushRegistrationRecord,
     ) -> Result<(), MobileError> {
-        let hid = DeviceId::from(host_id);
-        let client = self.require_client(&hid)?;
-
-        self.runtime
-            .block_on(client.request(RemoteCommand::PushRegister {
+        self.host_unit(
+            host_id,
+            RemoteCommand::PushRegister {
                 registration: registration.into(),
-            }))?;
-
-        Ok(())
+            },
+        )
     }
 
     pub fn unregister_push(&self, host_id: String) -> Result<(), MobileError> {
-        let hid = DeviceId::from(host_id);
-        let client = self.require_client(&hid)?;
-
-        self.runtime
-            .block_on(client.request(RemoteCommand::PushUnregister))?;
-
-        Ok(())
+        self.host_unit(host_id, RemoteCommand::PushUnregister)
     }
 
     pub fn shutdown(&self) {
@@ -773,6 +716,46 @@ impl MobileCore {
             .ok_or_else(|| MobileError::NotConnected {
                 message: "Host is not paired".to_string(),
             })
+    }
+
+    fn host_request_by_id(
+        &self,
+        host_id: &DeviceId,
+        command: RemoteCommand,
+    ) -> Result<serde_json::Value, MobileError> {
+        let client = self.require_client(host_id)?;
+        Ok(self.runtime.block_on(client.request(command))?)
+    }
+
+    fn host_request(
+        &self,
+        host_id: String,
+        command: RemoteCommand,
+    ) -> Result<serde_json::Value, MobileError> {
+        self.host_request_by_id(&DeviceId::from(host_id), command)
+    }
+
+    fn host_unit(&self, host_id: String, command: RemoteCommand) -> Result<(), MobileError> {
+        self.host_request(host_id, command)?;
+        Ok(())
+    }
+
+    fn host_unit_and_refresh_feed(
+        &self,
+        host_id: String,
+        command: RemoteCommand,
+    ) -> Result<(), MobileError> {
+        let hid = DeviceId::from(host_id);
+        let client = self.require_client(&hid)?;
+        self.runtime.block_on(client.request(command))?;
+        spawn_refresh_feed_on(
+            self.runtime.handle(),
+            &self.state,
+            &self.observer,
+            hid,
+            client,
+        );
+        Ok(())
     }
 
     fn spawn_refresh_host(&self, host_id: DeviceId, client: RemoteHostClient) {

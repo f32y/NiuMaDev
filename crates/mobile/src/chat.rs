@@ -18,6 +18,7 @@ use nmd_remote_core::{
 };
 use parking_lot::Mutex;
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 use tokio::runtime::Handle as TokioHandle;
 use tokio::sync::{broadcast, watch};
@@ -317,6 +318,34 @@ impl ChatSessionHandle {
         self.dirty.store(false, Ordering::Release);
         self.observer.changed();
     }
+
+    fn request_value(&self, command: RemoteCommand) -> Result<Value, MobileError> {
+        Ok(self.tokio.block_on(self.client.request(command))?)
+    }
+
+    fn send_unit(&self, command: RemoteCommand) -> Result<(), MobileError> {
+        self.request_value(command)?;
+        Ok(())
+    }
+
+    fn request_decoded<T: DeserializeOwned>(
+        &self,
+        command: RemoteCommand,
+    ) -> Result<T, MobileError> {
+        decode_internal(self.request_value(command)?)
+    }
+}
+
+fn decode_internal<T: DeserializeOwned>(value: Value) -> Result<T, MobileError> {
+    serde_json::from_value(value).map_err(|err| MobileError::Internal {
+        message: err.to_string(),
+    })
+}
+
+fn encode_internal<T: Serialize>(value: &T) -> Result<String, MobileError> {
+    serde_json::to_string(value).map_err(|err| MobileError::Internal {
+        message: err.to_string(),
+    })
 }
 
 #[uniffi::export]
@@ -370,18 +399,11 @@ impl ChatSessionHandle {
             replica.cursor().start_index as u32
         };
 
-        let val = self
-            .tokio
-            .block_on(self.client.request(RemoteCommand::ChatLoadPage {
-                chat_id: self.chat_id.clone(),
-                before_index: before,
-                page_size: Some(OLDER_PAGE_SIZE),
-            }))?;
-
-        let page: ChatSnapshot =
-            serde_json::from_value(val).map_err(|err| MobileError::Internal {
-                message: err.to_string(),
-            })?;
+        let page: ChatSnapshot = self.request_decoded(RemoteCommand::ChatLoadPage {
+            chat_id: self.chat_id.clone(),
+            before_index: before,
+            page_size: Some(OLDER_PAGE_SIZE),
+        })?;
 
         let loaded = !page.items.is_empty();
 
@@ -421,20 +443,11 @@ impl ChatSessionHandle {
     }
 
     pub fn outline_json(&self) -> Result<String, MobileError> {
-        let val = self
-            .tokio
-            .block_on(self.client.request(RemoteCommand::ChatOutline {
-                chat_id: self.chat_id.clone(),
-            }))?;
+        let outline: ConversationOutline = self.request_decoded(RemoteCommand::ChatOutline {
+            chat_id: self.chat_id.clone(),
+        })?;
 
-        let outline: ConversationOutline =
-            serde_json::from_value(val).map_err(|err| MobileError::Internal {
-                message: err.to_string(),
-            })?;
-
-        serde_json::to_string(&outline).map_err(|err| MobileError::Internal {
-            message: err.to_string(),
-        })
+        encode_internal(&outline)
     }
 
     pub fn submit_prompt(
@@ -476,112 +489,79 @@ impl ChatSessionHandle {
     }
 
     pub fn cancel_turn(&self) -> Result<(), MobileError> {
-        self.tokio
-            .block_on(self.client.request(RemoteCommand::TurnCancel {
-                chat_id: self.chat_id.clone(),
-            }))?;
-
-        Ok(())
+        self.send_unit(RemoteCommand::TurnCancel {
+            chat_id: self.chat_id.clone(),
+        })
     }
 
     pub fn queue_steer(&self, item_id: String) -> Result<(), MobileError> {
-        self.tokio
-            .block_on(self.client.request(RemoteCommand::QueueSteer {
-                chat_id: self.chat_id.clone(),
-                item_id,
-            }))?;
-
-        Ok(())
+        self.send_unit(RemoteCommand::QueueSteer {
+            chat_id: self.chat_id.clone(),
+            item_id,
+        })
     }
 
     pub fn queue_remove(&self, item_id: String) -> Result<(), MobileError> {
-        self.tokio
-            .block_on(self.client.request(RemoteCommand::QueueRemove {
-                chat_id: self.chat_id.clone(),
-                item_id,
-            }))?;
-
-        Ok(())
+        self.send_unit(RemoteCommand::QueueRemove {
+            chat_id: self.chat_id.clone(),
+            item_id,
+        })
     }
 
     pub fn queue_update(&self, item_id: String, text: String) -> Result<(), MobileError> {
-        self.tokio
-            .block_on(self.client.request(RemoteCommand::QueueUpdate {
-                chat_id: self.chat_id.clone(),
-                item_id,
-                text,
-            }))?;
-
-        Ok(())
+        self.send_unit(RemoteCommand::QueueUpdate {
+            chat_id: self.chat_id.clone(),
+            item_id,
+            text,
+        })
     }
 
     pub fn queue_reorder(&self, item_id: String, target_index: u32) -> Result<(), MobileError> {
-        self.tokio
-            .block_on(self.client.request(RemoteCommand::QueueReorder {
-                chat_id: self.chat_id.clone(),
-                item_id,
-                target_index,
-            }))?;
-
-        Ok(())
+        self.send_unit(RemoteCommand::QueueReorder {
+            chat_id: self.chat_id.clone(),
+            item_id,
+            target_index,
+        })
     }
 
     pub fn queue_set_editing(&self, item_id: Option<String>) -> Result<(), MobileError> {
-        self.tokio
-            .block_on(self.client.request(RemoteCommand::QueueSetEditing {
-                chat_id: self.chat_id.clone(),
-                item_id,
-            }))?;
-
-        Ok(())
+        self.send_unit(RemoteCommand::QueueSetEditing {
+            chat_id: self.chat_id.clone(),
+            item_id,
+        })
     }
 
     pub fn queue_pause(&self) -> Result<(), MobileError> {
-        self.tokio
-            .block_on(self.client.request(RemoteCommand::QueuePause {
-                chat_id: self.chat_id.clone(),
-            }))?;
-
-        Ok(())
+        self.send_unit(RemoteCommand::QueuePause {
+            chat_id: self.chat_id.clone(),
+        })
     }
 
     pub fn queue_resume(&self) -> Result<(), MobileError> {
-        self.tokio
-            .block_on(self.client.request(RemoteCommand::QueueResume {
-                chat_id: self.chat_id.clone(),
-            }))?;
-
-        Ok(())
+        self.send_unit(RemoteCommand::QueueResume {
+            chat_id: self.chat_id.clone(),
+        })
     }
 
     pub fn queue_clear(&self) -> Result<(), MobileError> {
-        self.tokio
-            .block_on(self.client.request(RemoteCommand::QueueClear {
-                chat_id: self.chat_id.clone(),
-            }))?;
-
-        Ok(())
+        self.send_unit(RemoteCommand::QueueClear {
+            chat_id: self.chat_id.clone(),
+        })
     }
 
     pub fn set_config_option(&self, config_id: String, value: String) -> Result<(), MobileError> {
-        self.tokio
-            .block_on(self.client.request(RemoteCommand::ConfigSet {
-                chat_id: self.chat_id.clone(),
-                config_id,
-                value,
-            }))?;
-
-        Ok(())
+        self.send_unit(RemoteCommand::ConfigSet {
+            chat_id: self.chat_id.clone(),
+            config_id,
+            value,
+        })
     }
 
     pub fn set_mode(&self, mode_id: String) -> Result<(), MobileError> {
-        self.tokio
-            .block_on(self.client.request(RemoteCommand::ModeSet {
-                chat_id: self.chat_id.clone(),
-                mode_id,
-            }))?;
-
-        Ok(())
+        self.send_unit(RemoteCommand::ModeSet {
+            chat_id: self.chat_id.clone(),
+            mode_id,
+        })
     }
 
     pub fn save_draft(
@@ -591,19 +571,15 @@ impl ChatSessionHandle {
         references_json: String,
     ) -> Result<(), MobileError> {
         let attachments: Vec<BlobRef> = serde_json::from_str(&attachments_json).unwrap_or_default();
-
         let references: Vec<FileReference> =
             serde_json::from_str(&references_json).unwrap_or_default();
 
-        self.tokio
-            .block_on(self.client.request(RemoteCommand::DraftSet {
-                chat_id: self.chat_id.clone(),
-                text,
-                attachments,
-                references,
-            }))?;
-
-        Ok(())
+        self.send_unit(RemoteCommand::DraftSet {
+            chat_id: self.chat_id.clone(),
+            text,
+            attachments,
+            references,
+        })
     }
 
     pub fn respond_permission(
@@ -611,14 +587,11 @@ impl ChatSessionHandle {
         request_id: String,
         option_id: Option<String>,
     ) -> Result<(), MobileError> {
-        self.tokio
-            .block_on(self.client.request(RemoteCommand::PermissionRespond {
-                chat_id: self.chat_id.clone(),
-                request_id,
-                option_id,
-            }))?;
-
-        Ok(())
+        self.send_unit(RemoteCommand::PermissionRespond {
+            chat_id: self.chat_id.clone(),
+            request_id,
+            option_id,
+        })
     }
 
     pub fn respond_question(
@@ -637,25 +610,19 @@ impl ChatSessionHandle {
             None => None,
         };
 
-        self.tokio
-            .block_on(self.client.request(RemoteCommand::QuestionRespond {
-                chat_id: self.chat_id.clone(),
-                request_id,
-                answers,
-            }))?;
-
-        Ok(())
+        self.send_unit(RemoteCommand::QuestionRespond {
+            chat_id: self.chat_id.clone(),
+            request_id,
+            answers,
+        })
     }
 
     pub fn respond_url(&self, request_id: String, action: UrlAction) -> Result<(), MobileError> {
-        self.tokio
-            .block_on(self.client.request(RemoteCommand::UrlElicitationRespond {
-                chat_id: self.chat_id.clone(),
-                request_id,
-                action: action.into(),
-            }))?;
-
-        Ok(())
+        self.send_unit(RemoteCommand::UrlElicitationRespond {
+            chat_id: self.chat_id.clone(),
+            request_id,
+            action: action.into(),
+        })
     }
 
     pub fn review_artifact(
@@ -663,28 +630,18 @@ impl ChatSessionHandle {
         artifact_id: String,
         action: ArtifactAction,
     ) -> Result<(), MobileError> {
-        self.tokio
-            .block_on(self.client.request(RemoteCommand::ArtifactReview {
-                chat_id: self.chat_id.clone(),
-                artifact_id,
-                action: action.into(),
-            }))?;
-
-        Ok(())
+        self.send_unit(RemoteCommand::ArtifactReview {
+            chat_id: self.chat_id.clone(),
+            artifact_id,
+            action: action.into(),
+        })
     }
 
     pub fn fork(&self, target_turn: Option<u32>) -> Result<ChatSummaryRecord, MobileError> {
-        let val = self
-            .tokio
-            .block_on(self.client.request(RemoteCommand::ChatFork {
-                chat_id: self.chat_id.clone(),
-                target_turn,
-            }))?;
-
-        let summary: RemoteChatSummary =
-            serde_json::from_value(val).map_err(|err| MobileError::Internal {
-                message: err.to_string(),
-            })?;
+        let summary: RemoteChatSummary = self.request_decoded(RemoteCommand::ChatFork {
+            chat_id: self.chat_id.clone(),
+            target_turn,
+        })?;
 
         Ok(ChatSummaryRecord::from_summary(&self.host_id, &summary))
     }
@@ -694,20 +651,16 @@ impl ChatSessionHandle {
         target_turn: u32,
         scope: RewindScopeKind,
     ) -> Result<Option<String>, MobileError> {
-        let val = self
-            .tokio
-            .block_on(self.client.request(RemoteCommand::ChatRewind {
-                chat_id: self.chat_id.clone(),
-                target_turn,
-                scope: scope.into(),
-            }))?;
+        let val = self.request_value(RemoteCommand::ChatRewind {
+            chat_id: self.chat_id.clone(),
+            target_turn,
+            scope: scope.into(),
+        })?;
 
-        let restored = val
+        Ok(val
             .get("restoredPromptText")
             .and_then(Value::as_str)
-            .map(str::to_string);
-
-        Ok(restored)
+            .map(str::to_string))
     }
 
     pub fn detach(&self) {
@@ -957,10 +910,7 @@ impl SubagentSessionHandle {
                 page_size: Some(OLDER_PAGE_SIZE),
             }))?;
 
-        let page: ChatSnapshot =
-            serde_json::from_value(val).map_err(|err| MobileError::Internal {
-                message: err.to_string(),
-            })?;
+        let page: ChatSnapshot = decode_internal(val)?;
 
         let loaded = !page.items.is_empty();
 
@@ -1119,10 +1069,7 @@ impl BackgroundTaskHandle {
             })
             .await?;
 
-        let snap: BackgroundTaskOutputSnapshot =
-            serde_json::from_value(val).map_err(|err| MobileError::Internal {
-                message: err.to_string(),
-            })?;
+        let snap: BackgroundTaskOutputSnapshot = decode_internal(val)?;
 
         *self.snapshot.lock() = Some(snap);
 

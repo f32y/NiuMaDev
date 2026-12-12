@@ -11,22 +11,26 @@ use nmd_protocol::workspace::ChatLifecycle;
 use nmd_remote::{HostConnectionState, NetworkPreference, PairedHostRecord};
 use nmd_remote_core::format_grouped_device_id;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
-pub enum NetworkMode {
-    Auto,
-    RelayOnly,
-    LanOnly,
+macro_rules! mirror_uniffi_enum {
+    (
+        $name:ident => $target:ty { $( $variant:ident ),+ $(,)? }
+    ) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+        pub enum $name {
+            $( $variant, )+
+        }
+
+        impl From<$name> for $target {
+            fn from(value: $name) -> Self {
+                match value {
+                    $( $name::$variant => Self::$variant, )+
+                }
+            }
+        }
+    };
 }
 
-impl From<NetworkMode> for NetworkPreference {
-    fn from(value: NetworkMode) -> Self {
-        match value {
-            NetworkMode::Auto => Self::Auto,
-            NetworkMode::RelayOnly => Self::RelayOnly,
-            NetworkMode::LanOnly => Self::LanOnly,
-        }
-    }
-}
+mirror_uniffi_enum!(NetworkMode => NetworkPreference { Auto, RelayOnly, LanOnly });
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum AppPhase {
@@ -305,41 +309,15 @@ impl FeedEntryRecord {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
-pub enum PushKind {
+mirror_uniffi_enum!(PushKind => RemotePushKind {
     TurnFinished,
     TurnFailed,
     ApprovalNeeded,
     QuestionAsked,
     ArtifactReviewNeeded,
-}
+});
 
-impl From<PushKind> for RemotePushKind {
-    fn from(value: PushKind) -> Self {
-        match value {
-            PushKind::TurnFinished => Self::TurnFinished,
-            PushKind::TurnFailed => Self::TurnFailed,
-            PushKind::ApprovalNeeded => Self::ApprovalNeeded,
-            PushKind::QuestionAsked => Self::QuestionAsked,
-            PushKind::ArtifactReviewNeeded => Self::ArtifactReviewNeeded,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
-pub enum PushEnvironment {
-    Sandbox,
-    Production,
-}
-
-impl From<PushEnvironment> for RemotePushEnvironment {
-    fn from(value: PushEnvironment) -> Self {
-        match value {
-            PushEnvironment::Sandbox => Self::Sandbox,
-            PushEnvironment::Production => Self::Production,
-        }
-    }
-}
+mirror_uniffi_enum!(PushEnvironment => RemotePushEnvironment { Sandbox, Production });
 
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct PushRegistrationRecord {
@@ -368,71 +346,14 @@ pub struct BlobDownloadResult {
     pub media_type: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
-pub enum PromptIntent {
-    Auto,
-    Queue,
-    Steer,
-}
-
-impl From<PromptIntent> for PromptSubmitIntent {
-    fn from(value: PromptIntent) -> Self {
-        match value {
-            PromptIntent::Auto => Self::Auto,
-            PromptIntent::Queue => Self::Queue,
-            PromptIntent::Steer => Self::Steer,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
-pub enum ArtifactAction {
-    Approve,
-    Dismiss,
-}
-
-impl From<ArtifactAction> for ArtifactReviewAction {
-    fn from(value: ArtifactAction) -> Self {
-        match value {
-            ArtifactAction::Approve => Self::Approve,
-            ArtifactAction::Dismiss => Self::Dismiss,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
-pub enum UrlAction {
-    Accept,
-    Decline,
-    Cancel,
-}
-
-impl From<UrlAction> for UrlElicitationAction {
-    fn from(value: UrlAction) -> Self {
-        match value {
-            UrlAction::Accept => Self::Accept,
-            UrlAction::Decline => Self::Decline,
-            UrlAction::Cancel => Self::Cancel,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
-pub enum RewindScopeKind {
+mirror_uniffi_enum!(PromptIntent => PromptSubmitIntent { Auto, Queue, Steer });
+mirror_uniffi_enum!(ArtifactAction => ArtifactReviewAction { Approve, Dismiss });
+mirror_uniffi_enum!(UrlAction => UrlElicitationAction { Accept, Decline, Cancel });
+mirror_uniffi_enum!(RewindScopeKind => RewindScope {
     ConversationOnly,
     FilesOnly,
     ConversationAndFiles,
-}
-
-impl From<RewindScopeKind> for RewindScope {
-    fn from(value: RewindScopeKind) -> Self {
-        match value {
-            RewindScopeKind::ConversationOnly => Self::ConversationOnly,
-            RewindScopeKind::FilesOnly => Self::FilesOnly,
-            RewindScopeKind::ConversationAndFiles => Self::ConversationAndFiles,
-        }
-    }
-}
+});
 
 #[uniffi::export(callback_interface)]
 pub trait CoreObserver: Send + Sync {
