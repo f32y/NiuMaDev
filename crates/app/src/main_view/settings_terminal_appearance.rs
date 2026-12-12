@@ -31,7 +31,7 @@ use uuid::Uuid;
 
 use super::ShellOverlayState;
 use crate::app_store::AppStore;
-use crate::main_view::terminal_panes::resolve_terminal_color_scheme;
+use nmd_terminal_ui::resolve_terminal_color_scheme;
 
 const TERMINAL_APPEARANCE_SELECT_PRIORITY: usize = OVERLAY_PRIORITY_DIALOG + 6;
 const TERMINAL_LINE_HEIGHT_STEP: f32 = 0.05;
@@ -465,7 +465,14 @@ impl TerminalAppearanceSection {
             ThemeAppearance::Light
         };
 
-        if let Some(resolved) = resolve_terminal_color_scheme(store_ref, None, ui_appearance) {
+        let profiles = store_ref.merged_terminal_profiles();
+
+        if let Some(resolved) = resolve_terminal_color_scheme(
+            &store_ref.preferences().terminal,
+            &profiles,
+            None,
+            ui_appearance,
+        ) {
             return resolved;
         }
 

@@ -16,7 +16,6 @@ use tokio::time::timeout;
 use tokio_tungstenite::connect_async_with_config;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tracing::debug;
 use url::Url;
@@ -651,11 +650,6 @@ pub fn extract_dsh_auth_cookie(headers: &[(String, String)]) -> Option<String> {
     }
 
     None
-}
-
-/// Computes the RFC 6455 `Sec-WebSocket-Accept` digest using `tungstenite`.
-pub fn compute_ws_accept(ws_key: &str) -> String {
-    derive_accept_key(ws_key.as_bytes())
 }
 
 fn terminate_mux_streams(

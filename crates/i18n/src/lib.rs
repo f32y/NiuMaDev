@@ -69,7 +69,7 @@ impl UiLocale {
 }
 
 /// Looks up a static translation key for a specific locale via the compile-time `rust-i18n` table.
-pub fn translate_for(locale: ResolvedLocale, key: &'static str) -> Cow<'static, str> {
+fn translate_for(locale: ResolvedLocale, key: &'static str) -> Cow<'static, str> {
     t!(key, locale = locale_code(locale))
 }
 
@@ -87,7 +87,7 @@ pub fn cow_to_shared(value: Cow<'static, str>) -> SharedString {
 }
 
 /// Looks up a static translation key for a specific locale as a GPUI `SharedString`.
-pub fn translate_shared_for(locale: ResolvedLocale, key: &'static str) -> SharedString {
+fn translate_shared_for(locale: ResolvedLocale, key: &'static str) -> SharedString {
     cow_to_shared(translate_for(locale, key))
 }
 

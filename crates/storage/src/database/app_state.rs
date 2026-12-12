@@ -151,6 +151,7 @@ impl SqliteDatabase {
         }
     }
 
+    #[doc(hidden)]
     pub fn set_app_state_raw(
         &self,
         key: &str,

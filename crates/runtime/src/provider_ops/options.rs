@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use nmd_protocol::chat::{ChatConfigOption, ChatConfigOptionType, ChatPhase, ConfigSelectOption};
+use nmd_protocol::chat::{ChatConfigOption, ChatConfigOptionType, ConfigSelectOption};
 use nmd_protocol::provider::{
     DiscoveredProviderModel, ModelOptionChoice, ModelOptionDescriptor, ModelThoughtLevelsPolicy,
     ProviderConfig, ProviderKind, ProviderModelSettings, format_thought_level_label,
@@ -154,12 +154,6 @@ pub fn extract_discovered_models_from_config_options(
             options: thought_opt.clone(),
         })
         .collect()
-}
-
-/// Returns `true` when the chat is actively running or starting a turn, during which
-/// permission mode changes are blocked.
-pub fn is_chat_phase_working(phase: ChatPhase) -> bool {
-    phase.is_working()
 }
 
 /// Option mutations queued before a provider process starts and flushed right after startup.

@@ -85,7 +85,7 @@ pub enum SubagentPageLookup {
 }
 
 /// Loads persisted child transcript items used to rehydrate a cold subagent stream.
-pub fn load_subagent_tail_items(
+pub(crate) fn load_subagent_tail_items(
     db: &SqliteDatabase,
     chat_id: &ChatId,
     subagent_id: &SubagentId,

@@ -282,7 +282,7 @@ impl ResumeSessionDialog {
     fn activate_chat(&self, chat_id: &ChatId, cx: &mut Context<Self>) {
         let result = self
             .store
-            .update(cx, |store, cx| store.resume_saved_chat(chat_id, cx));
+            .update(cx, |store, cx| store.reopen_chat_from_history(chat_id, cx));
 
         match result {
             Ok(_) => {

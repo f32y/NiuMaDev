@@ -30,11 +30,10 @@ const PLAN_CHIP_RING_SIZE_PX: f32 = 12.0;
 
 /// Renders a crisp 2x2 four-dot clockwise progress indicator (`::`) synchronized via
 /// `nmd_ui::AnimationClock`. Stays static under `reduce_motion` or when `!active`.
-pub fn render_plan_dots_indicator(
+pub(crate) fn render_plan_dots_indicator(
     id: impl Into<ElementId>,
     active: bool,
     color: Hsla,
-    _cx: &App,
 ) -> AnyElement {
     DotPulseSpinner::new(id)
         .size(px(PLAN_STEP_ICON_SIZE_PX))
@@ -56,7 +55,7 @@ pub fn render_plan_step_row(
 
     let (indicator, text_color, weight): (AnyElement, Hsla, FontWeight) = match step.status {
         PlanStepStatus::InProgress => (
-            render_plan_dots_indicator(dots_id, active, theme.fg_secondary, cx),
+            render_plan_dots_indicator(dots_id, active, theme.fg_secondary),
             theme.fg_primary,
             FontWeight::MEDIUM,
         ),

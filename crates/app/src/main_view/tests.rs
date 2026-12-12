@@ -104,7 +104,8 @@ use crate::shortcuts::{
 use crate::update::{UpdateErrorKind, UpdaterController, UpdaterRuntimeConfig};
 use crate::window::{
     DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, MACOS_TRAFFIC_LIGHT_X, MACOS_TRAFFIC_LIGHT_Y,
-    MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, main_window_options, resolve_window_bounds,
+    MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, main_window_options_with_saved_bounds,
+    resolve_window_bounds,
 };
 #[cfg(target_os = "windows")]
 use crate::window::{TITLEBAR_HEIGHT, WINDOWS_CAPTION_BUTTON_WIDTH};
@@ -731,7 +732,7 @@ fn background_view_lru_evicts_oldest_beyond_capacity() {
 
 #[gpui::test]
 fn main_window_options_use_expected_geometry(cx: &mut TestAppContext) {
-    let options = cx.read(main_window_options);
+    let options = cx.read(|cx| main_window_options_with_saved_bounds(None, cx));
     let min_size = options.window_min_size.expect("min size configured");
     let titlebar = options.titlebar.expect("titlebar configured");
 
@@ -15292,7 +15293,7 @@ async fn sidebar_chat_row_indicators_and_lifecycle_menus(cx: &mut TestAppContext
 
         let history = store
             .bridge()
-            .list_workspace_history_chats(&ws.id)
+            .list_workspace_chat_history(&ws.id)
             .expect("history records");
 
         let archived = history
@@ -15452,7 +15453,7 @@ async fn hibernated_chat_persists_across_restart_closes_and_resumes_with_backgro
 
             let history = s
                 .bridge()
-                .list_workspace_history_chats(&ws_id)
+                .list_workspace_chat_history(&ws_id)
                 .expect("history records");
 
             let closed = history
@@ -17755,7 +17756,7 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
         visual_cx.run_until_parked();
 
         imported_claude_id = bridge
-            .list_workspace_history_chats(&ws.id)
+            .list_workspace_chat_history(&ws.id)
             .expect("list workspace history")
             .into_iter()
             .find(|c| c.title.contains("Inspect the build script"))
@@ -17834,7 +17835,7 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
         visual_cx.run_until_parked();
 
         imported_codex_id = bridge
-            .list_workspace_history_chats(&ws.id)
+            .list_workspace_chat_history(&ws.id)
             .expect("list workspace history")
             .into_iter()
             .find(|c| c.title.contains("Summarize codex history"))

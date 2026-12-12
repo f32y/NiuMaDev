@@ -31,8 +31,8 @@ pub use crate::push::{
 pub use crate::render_payload::{
     ChatRenderPayload, DiffLinePayload, DiffPayloadError, DiffResultPayload,
     FileDiffSummaryPayload, GroupedRowPayload, active_turn_for_replica, compute_diff_payload_json,
-    group_replica_rows, normalize_view_slots, render_chat_payload_json, render_replica_json,
-    render_subagent_rows_json, to_diff_line_payload, to_grouped_row_payload,
+    group_replica_rows, normalize_view_slots, render_chat_payload_json, render_subagent_rows_json,
+    to_diff_line_payload, to_grouped_row_payload,
 };
 pub use crate::replica::{ChatViewReplica, PatchApplyOutcome};
 

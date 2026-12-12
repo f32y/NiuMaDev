@@ -3,7 +3,7 @@
 
 use std::fmt::Write as _;
 
-use crate::{compute_tool_diff_summary, format_compact_tokens, format_elapsed_duration};
+use crate::{compute_tool_diff_summary, format_compact_tokens};
 use nmd_protocol::chat::{
     NoticeKind, NoticeLevel, QuestionAnswerOutcome, SubagentItem, SubagentStatus, ToolCallItem,
     ToolCallStatus, TranscriptItem,
@@ -486,7 +486,9 @@ fn append_subagent_markdown(out: &mut String, sub: &SubagentItem) {
         let duration_ms = settled.saturating_sub(summary.started_at_ms);
 
         if duration_ms >= 100 {
-            meta_parts.push(format_elapsed_duration(duration_ms).to_string());
+            meta_parts.push(nmd_protocol::format::format_elapsed_duration_ms(
+                duration_ms,
+            ));
         }
     }
 

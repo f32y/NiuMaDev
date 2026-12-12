@@ -16,7 +16,6 @@ use super::jsonl::FileWatermark;
 use crate::mcp_approvals::{
     extract_mcp_target_from_tool_and_input, extract_shell_command_input, format_mcp_tool_display,
 };
-use crate::time;
 
 /// Summary extracted from a local external session file for caching and listing.
 #[derive(Clone, Debug)]
@@ -50,10 +49,6 @@ pub struct ExternalScanRootsOverride {
     pub claude_dirs: Option<Vec<PathBuf>>,
     pub codex_dirs: Option<Vec<PathBuf>>,
     pub antigravity_dirs: Option<Vec<PathBuf>>,
-}
-
-pub fn now_ms() -> u64 {
-    time::now_ms()
 }
 
 pub fn default_home_dir() -> Option<PathBuf> {

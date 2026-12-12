@@ -8,8 +8,8 @@ pub use options::{
     PendingChatOptions, apply_pending_option_overlay, apply_provider_model_curation,
     build_prestart_config_options, codex_models_to_discovered, default_mode_option_for_provider,
     dsh_catalog_to_discovered, extract_discovered_models_from_config_options,
-    is_chat_phase_working, normalize_provider_mode_id, resolve_effective_thought_option,
-    resolve_provider_default_mode, resolve_saved_model_choice,
+    normalize_provider_mode_id, resolve_effective_thought_option, resolve_provider_default_mode,
+    resolve_saved_model_choice,
 };
 pub use probe::{
     OnboardingDetectState, OnboardingHarnessCandidate, build_acp_preset_provider_config,

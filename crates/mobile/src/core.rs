@@ -28,7 +28,7 @@ use crate::error::MobileError;
 use crate::records::{
     AppPhase, ArtifactAction, BackgroundTaskObserver, BlobDownloadResult, ChatObserver,
     ChatSummaryRecord, CoreObserver, FeedEntryRecord, NetworkMode, PairedHostRecordView,
-    ProviderRecord, PushRegistrationRecord, SubagentObserver, WorkspaceRecord, parse_platform,
+    ProviderRecord, PushRegistrationRecord, SubagentObserver, WorkspaceRecord,
 };
 
 const EVENT_BUS_CAP: usize = 256;
@@ -86,7 +86,9 @@ impl MobileCore {
 
         let identity = ClientIdentityMeta {
             device_name,
-            platform: parse_platform(&platform),
+            platform: nmd_protocol::remote::RemoteDevicePlatform::parse(
+                &platform.to_ascii_lowercase(),
+            ),
             app_version,
         };
 

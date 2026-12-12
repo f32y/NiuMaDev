@@ -105,11 +105,6 @@ pub fn capture_window_bounds(window: &Window) -> Option<PersistedWindowBounds> {
     })
 }
 
-/// Builds default platform window options matching the centered desktop geometry.
-pub fn main_window_options(cx: &App) -> WindowOptions {
-    main_window_options_with_saved_bounds(None, cx)
-}
-
 /// Builds platform window options restoring `saved` bounds when visible on an active display.
 pub fn main_window_options_with_saved_bounds(
     saved: Option<PersistedWindowBounds>,

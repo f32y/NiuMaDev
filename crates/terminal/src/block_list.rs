@@ -103,7 +103,7 @@ impl BlockListMirror {
             .last()
             .map_or(0.0, |entry| block_item_px(entry.rows, cell_h));
 
-        let tail_px = live_item_px(live_rows, cell_h);
+        let tail_px = block_item_px(live_rows, cell_h);
 
         let next_key = BlockListMeasureKey {
             cols,
@@ -190,11 +190,6 @@ pub fn block_item_px(rows: usize, cell_h: f32) -> f32 {
     let content = rows.max(1) as f32 * cell_h;
 
     content + (ITEM_PAD_ROWS * 2.0 * cell_h)
-}
-
-/// Total pixel height of the trailing live item.
-pub fn live_item_px(live_rows: usize, cell_h: f32) -> f32 {
-    block_item_px(live_rows, cell_h)
 }
 
 /// Computes the half-open row range visible inside a potentially huge block

@@ -67,7 +67,7 @@ use nmd_runtime::provider_ops::{
     normalize_provider_mode_id, resolve_effective_provider_env, resolve_provider_default_mode,
     resolve_saved_model_choice, sanitize_endpoint_for_log,
 };
-use nmd_runtime::thought_level_memory::{ModelThoughtLevelMemory, is_thought_level_option};
+use nmd_runtime::thought_level_memory::ModelThoughtLevelMemory;
 use nmd_runtime::workspace::{
     DiscoveredExternalMcp, McpImportConflictStrategy, McpImportReport, ParsedMcpImport,
     WORKSPACE_PRETRUST_TARGET_KEY, WorkspaceFileSearchResult, WorkspaceTrustEnvOptions,
@@ -1779,18 +1779,6 @@ impl RuntimeBridge {
         };
 
         Ok(self.inner.db.lock().update_chat(chat_id, &patch)?)
-    }
-
-    pub fn list_workspace_history_chats(
-        &self,
-        workspace_id: &WorkspaceId,
-    ) -> Result<Vec<ChatRecord>> {
-        Ok(self.inner.db.lock().list_chats(&ChatListFilter {
-            workspace_id: Some(workspace_id.clone()),
-            include_archived: true,
-            chat_kind: Some(ChatKind::Main),
-            parent_chat_id: None,
-        })?)
     }
 
     pub fn hibernate_chat(&self, chat_id: &ChatId, cx: &mut App) {
@@ -3887,7 +3875,7 @@ async fn apply_configured_default_thought_level(
         _ => None,
     };
 
-    let thought_opt = live_options.iter().find(|opt| is_thought_level_option(opt));
+    let thought_opt = live_options.iter().find(|opt| opt.is_thought_level());
 
     let (thought_id, current_value) = match thought_opt {
         Some(opt) => (opt.id.clone(), opt.current_value.as_str()),

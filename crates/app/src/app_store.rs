@@ -2384,14 +2384,6 @@ impl AppStore {
     }
 
     /// Activates an existing open chat or reopens a previously closed/archived conversation from SQLite.
-    pub fn resume_saved_chat(
-        &mut self,
-        chat_id: &ChatId,
-        cx: &mut Context<Self>,
-    ) -> Result<ChatSummary> {
-        self.reopen_chat_from_history(chat_id, cx)
-    }
-
     pub fn reopen_chat_from_history(
         &mut self,
         chat_id: &ChatId,

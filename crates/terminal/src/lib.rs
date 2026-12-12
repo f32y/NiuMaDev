@@ -4,8 +4,8 @@ pub use crate::activity::{
 };
 pub use crate::block_list::{
     BlockListMeasureKey, BlockListMirror, ITEM_PAD_ROWS, ListOp, ListReconcile, RemeasureScope,
-    block_item_px, format_block_header_text, live_item_px, plan_list_reconcile, plan_remeasure,
-    truncate_command, visible_rows,
+    block_item_px, format_block_header_text, plan_list_reconcile, plan_remeasure, truncate_command,
+    visible_rows,
 };
 pub use crate::blocks::{BlockEntry, BlockEvent, BlockMeta, BlockStore};
 pub use crate::controller::{

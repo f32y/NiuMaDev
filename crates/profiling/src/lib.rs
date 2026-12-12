@@ -6,17 +6,7 @@
 pub mod allocation;
 pub mod memory;
 
-/// Toggles runtime allocation counting when compiled with `--cfg enable_profiling`.
-#[inline]
-pub fn set_enabled(enabled: bool) {
-    allocation::set_enabled(enabled);
-}
-
-/// Reports whether runtime allocation counting is currently active.
-#[inline(always)]
-pub fn enabled() -> bool {
-    allocation::enabled()
-}
+pub use allocation::{enabled, set_enabled};
 
 /// Reports whether this binary was compiled with `--cfg enable_profiling`.
 #[inline(always)]

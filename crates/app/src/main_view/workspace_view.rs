@@ -71,7 +71,6 @@ use super::subagent_sheet::{SubagentSheet, SubagentSheetEvent, SubagentSheetInit
 use super::terminal_panes::{
     TerminalDrawerAction, TerminalDrawerPane, build_terminal_action_labels, build_terminal_config,
     build_terminal_drawer_labels, build_terminal_header_state, build_terminal_theme,
-    resolve_profile_for_terminal,
 };
 use super::{INSET_MARGIN, ShellOverlayState, TerminalControlCommand};
 use crate::app_store::{
@@ -4545,7 +4544,12 @@ impl WorkspaceView {
             let bridge = store.bridge();
             let registry = bridge.ensure_terminal_registry(cx);
             let data_dir = bridge.data_dir().map(PathBuf::from);
-            let profile = resolve_profile_for_terminal(store, summary.profile_id.as_ref());
+            let profiles = store.merged_terminal_profiles();
+            let profile = nmd_terminal::find_terminal_profile(
+                &profiles,
+                summary.profile_id.as_deref().map(str::as_ref),
+            )
+            .cloned();
 
             let ws_root = store
                 .workspaces()

@@ -17,7 +17,7 @@ use nmd_ui::TwoGenCache;
 use rustc_hash::FxHashSet;
 
 use crate::block_list::{
-    BlockChrome, ITEM_PAD_ROWS, block_item_px, frozen_item_accent, live_item_px, visible_rows,
+    BlockChrome, ITEM_PAD_ROWS, block_item_px, frozen_item_accent, visible_rows,
 };
 use crate::config::{TerminalConfig, TerminalTheme, rgb_to_hsla};
 use crate::display_line::{DisplayLine, ShapedLineCache, build_display_line};
@@ -611,7 +611,7 @@ impl Element for BlockListItemElement {
         let is_live = self.item_ix >= self.snapshot.catalog.entries.len();
 
         let height_px = if is_live {
-            live_item_px(self.snapshot.live_rows, cell_h)
+            block_item_px(self.snapshot.live_rows, cell_h)
         } else {
             block_item_px(self.snapshot.catalog.entries[self.item_ix].rows, cell_h)
         };

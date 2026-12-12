@@ -396,13 +396,13 @@ pub fn clear_diff_cache() {
     SHARED_DIFF_CACHE.lock().clear();
 }
 
-pub fn short_display_path(raw: &str) -> SharedString {
+pub(crate) fn short_display_path(raw: &str) -> SharedString {
     SharedString::from(protocol_short_display_path(raw))
 }
 
 /// Splits a file path into `(basename, optional_dir)` for diff rows, stripping `workspace_root`
 /// when present and normalizing separators to forward slashes.
-pub fn split_display_file_path(
+pub(crate) fn split_display_file_path(
     raw: &str,
     workspace_root: Option<&str>,
 ) -> (SharedString, Option<SharedString>) {

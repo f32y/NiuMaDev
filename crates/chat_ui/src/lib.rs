@@ -29,7 +29,7 @@ pub use crate::completion_popup::{
 pub use crate::diff_body::{clear_diff_shaped_line_cache, diff_shaped_line_cache_len};
 pub use crate::diff_stats::{
     DIFF_CACHE_CAPACITY, DiffLineKind, INITIAL_VISIBLE_DIFF_LINES, clear_diff_cache,
-    compute_tool_diff_summary, diff_cache_stats, split_display_file_path,
+    compute_tool_diff_summary, diff_cache_stats,
 };
 pub use crate::diff_summary::format_exact_timestamp;
 pub use crate::feed_card::{
@@ -38,7 +38,6 @@ pub use crate::feed_card::{
 };
 pub use crate::grouper::{
     ForkBannerInfo, GrouperUpdate, PreparedRow, TranscriptGrouper, WorkGroupRow, WorkStep,
-    format_elapsed_duration,
 };
 pub use crate::highlight::{
     CURATED_CODE_THEMES, MAX_HIGHLIGHT_BLOCK_BYTES, MAX_HIGHLIGHT_CACHE_BYTES,
@@ -67,7 +66,7 @@ pub use crate::minimap::{
 pub use crate::plan_card::{
     PLAN_CARD_PADDING_X_PX, PLAN_CARD_PADDING_Y_PX, PLAN_CARD_RADIUS_PX, PLAN_STEP_FONT_SIZE_PX,
     PLAN_STEP_ICON_SIZE_PX, PLAN_STEP_LINE_HEIGHT_PX, PLAN_STEP_LIST_GAP_PX, PLAN_STEP_ROW_GAP_PX,
-    render_plan_dots_indicator, render_plan_step_row,
+    render_plan_step_row,
 };
 pub use crate::prompt_cards::{
     AuthRequiredCardHandlers, AuthRequiredGuidance, ChoicePickFn, CollapsedToggleFn, CopyCodeFn,

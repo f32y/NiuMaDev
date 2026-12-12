@@ -49,8 +49,8 @@ mod tests {
     use serde_json::json;
     use tempfile::TempDir;
 
-    use super::paths::now_ms;
     use super::*;
+    use crate::time::now_ms;
 
     fn sample_workspace(root: &Path) -> WorkspaceConfig {
         WorkspaceConfig {

@@ -47,10 +47,7 @@ pub struct SubagentCardRenderContext<'a> {
     pub on_open_url: Option<SubagentTextHandler>,
 }
 
-/// Formats token counts in compact notation (`850`, `1.2k`, `150k`, `1.5M`).
-pub fn format_compact_tokens(tokens: u64) -> String {
-    nmd_protocol::format::format_compact_tokens(tokens)
-}
+pub use nmd_protocol::format::format_compact_tokens;
 
 /// Formats a subagent's live or settled elapsed duration, hiding settled durations under 100ms.
 pub fn format_subagent_elapsed(summary: &SubagentSummary, now_ms: u64) -> Option<SharedString> {
@@ -1025,18 +1022,6 @@ fn aggregate_group_stats(entries: &[SubagentEntry], now_ms: u64) -> GroupAggrega
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn format_compact_tokens_handles_ranges() {
-        assert_eq!(format_compact_tokens(0), "0");
-        assert_eq!(format_compact_tokens(850), "850");
-        assert_eq!(format_compact_tokens(1_000), "1k");
-        assert_eq!(format_compact_tokens(1_240), "1.2k");
-        assert_eq!(format_compact_tokens(12_500), "12.5k");
-        assert_eq!(format_compact_tokens(150_400), "150k");
-        assert_eq!(format_compact_tokens(1_500_000), "1.5M");
-        assert_eq!(format_compact_tokens(2_000_000), "2M");
-    }
 
     #[test]
     fn format_subagent_elapsed_hides_short_settled_runs() {

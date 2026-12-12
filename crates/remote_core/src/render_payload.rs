@@ -185,22 +185,6 @@ pub fn group_replica_rows(
         .collect()
 }
 
-/// Projects a [`ChatViewReplica`] into a JSON [`ChatRenderPayload`].
-pub fn render_replica_json(
-    replica: &ChatViewReplica,
-    is_hibernated_preview: bool,
-    is_loading: bool,
-    error_message: Option<&str>,
-) -> String {
-    render_chat_payload_json(
-        replica.snapshot().chat_id.as_str(),
-        Some(replica),
-        is_hibernated_preview,
-        is_loading,
-        error_message,
-    )
-}
-
 /// Projects an optional [`ChatViewReplica`] into a JSON [`ChatRenderPayload`], falling back to
 /// empty cursor/slots metadata when the replica has not finished loading yet.
 pub fn render_chat_payload_json(

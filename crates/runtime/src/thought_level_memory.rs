@@ -3,18 +3,12 @@ pub use nmd_protocol::chat::is_thought_level_option_id;
 use std::collections::{BTreeSet, VecDeque};
 use std::sync::Arc;
 
-use nmd_protocol::chat::ChatConfigOption;
 use nmd_protocol::id::ProviderId;
 use nmd_protocol::provider::{ModelThoughtLevelsPolicy, ProviderModelSettings};
 use parking_lot::Mutex;
 
 const MAX_RUNTIME_STICKY_ENTRIES: usize = 256;
 const MAX_SESSION_STICKY_ENTRIES: usize = 128;
-
-/// Returns whether a `ChatConfigOption` represents the reasoning / thinking effort selector.
-pub fn is_thought_level_option(opt: &ChatConfigOption) -> bool {
-    opt.is_thought_level()
-}
 
 /// Bounded LRU in-memory map storing the last manually chosen thinking intensity per
 /// `(provider_id, model_slug)` across chats within the running process. Entries are evicted

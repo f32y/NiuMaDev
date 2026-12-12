@@ -62,14 +62,13 @@ use crate::metrics_tracker::{
     MetricsUpdate, SessionMetricsTracker, parse_cached_turn_metrics, write_cached_turn_metrics,
 };
 use crate::prompt_queue::PromptQueue;
-use crate::provider_ops::is_chat_phase_working;
 use crate::subagent_coordinator::{
     DirtySubagentPersist, SubagentCoordinator, SubagentPageLookup, SubagentStreamHandle,
     load_dormant_subagent_page, load_subagent_tail_items, persist_dirty_subagents,
 };
 use crate::thought_level_memory::{
-    ModelThoughtLevelMemory, SessionThoughtLevelTracker, is_thought_level_option,
-    is_thought_level_option_id, resolve_model_switch_thought_level,
+    ModelThoughtLevelMemory, SessionThoughtLevelTracker, is_thought_level_option_id,
+    resolve_model_switch_thought_level,
 };
 use crate::time::now_ms;
 use crate::transcript_reducer::{MAX_INLINE_IMAGES_PER_ITEM, TranscriptReducer};
@@ -268,7 +267,7 @@ fn extract_selected_model_and_thought(
 
     let thought = options
         .iter()
-        .find(|opt| is_thought_level_option(opt))
+        .find(|opt| opt.is_thought_level())
         .map(|opt| opt.current_value.trim().to_string())
         .filter(|val| !val.is_empty());
 
@@ -1341,7 +1340,7 @@ impl ActiveChat {
             let core = self.core.lock();
 
             core.client.is_some()
-                && (is_chat_phase_working(core.publisher.slots().phase)
+                && (core.publisher.slots().phase.is_working()
                     || core.turn_in_flight
                     || core.waiting_for_background_work
                     || core.has_awaited_background_work()
@@ -2210,7 +2209,7 @@ impl ActiveChat {
                 return Err(RuntimeError::not_ready("Chat is closed"));
             }
 
-            if is_chat_phase_working(core.publisher.slots().phase) {
+            if core.publisher.slots().phase.is_working() {
                 return Err(RuntimeError::busy("Cannot rewind while a turn is running"));
             }
 
@@ -2466,7 +2465,7 @@ impl ActiveChat {
         let (client, external_chat_id, chat_id, client_side_full_access, leave_plan_mode) = {
             let core = self.core.lock();
 
-            if is_chat_phase_working(core.publisher.slots().phase) {
+            if core.publisher.slots().phase.is_working() {
                 return Err(RuntimeError::invalid_request(
                     "Permissions cannot be changed while the agent is working",
                 ));
@@ -2588,14 +2587,14 @@ impl ActiveChat {
         Ok(())
     }
 
-    pub fn clear_session_sticky_thought_level(&self, model_slug: &str) {
+    pub(crate) fn clear_session_sticky_thought_level(&self, model_slug: &str) {
         self.core
             .lock()
             .thought_level_tracker
             .clear_for_model(model_slug);
     }
 
-    pub fn clear_all_session_sticky_thought_levels(&self) {
+    pub(crate) fn clear_all_session_sticky_thought_levels(&self) {
         self.core
             .lock()
             .thought_level_tracker
@@ -2654,7 +2653,7 @@ impl ActiveChat {
                         .is_some_and(|cat| cat.eq_ignore_ascii_case("mode"))
                 });
 
-            if is_mode_change && is_chat_phase_working(core.publisher.slots().phase) {
+            if is_mode_change && core.publisher.slots().phase.is_working() {
                 return Err(RuntimeError::invalid_request(
                     "Permissions cannot be changed while the agent is working",
                 ));
@@ -2665,7 +2664,7 @@ impl ActiveChat {
             };
 
             let is_thought_change = is_thought_level_option_id(&config_id)
-                || matched_option.is_some_and(is_thought_level_option);
+                || matched_option.is_some_and(ChatConfigOption::is_thought_level);
 
             (
                 client,
@@ -2767,7 +2766,7 @@ impl ActiveChat {
                     .slots()
                     .config_options
                     .iter()
-                    .find(|opt| is_thought_level_option(opt))
+                    .find(|opt| opt.is_thought_level())
                     .map(|thought_opt| {
                         let native_supported = if thought_opt.options.is_empty() {
                             None
@@ -4849,7 +4848,7 @@ impl ActiveChat {
 
                     (!core.closed
                         && core.client.is_some()
-                        && !is_chat_phase_working(core.publisher.slots().phase))
+                        && !core.publisher.slots().phase.is_working())
                     .then(|| self.chat_id.clone())
                 };
 

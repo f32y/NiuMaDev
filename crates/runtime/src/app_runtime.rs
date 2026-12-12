@@ -68,9 +68,8 @@ use crate::host_events::{HostEvent, HostEventBus, spawn_chat_event_observer};
 use crate::mcp_approvals::McpApprovalStore;
 use crate::provider_ops::{
     antigravity_args_have_endpoint, codex_models_to_discovered, dsh_catalog_to_discovered,
-    extract_discovered_models_from_config_options, is_chat_phase_working,
-    is_provider_runtime_equal, resolve_effective_provider_env,
-    verify_provider_draft as run_verify_provider_draft,
+    extract_discovered_models_from_config_options, is_provider_runtime_equal,
+    resolve_effective_provider_env, verify_provider_draft as run_verify_provider_draft,
 };
 use crate::stdio_transport::StdioTransportConfig;
 use crate::subagent_coordinator::{
@@ -1517,7 +1516,7 @@ impl AppRuntime {
         if let Some(active) = self.get_active_chat(source_chat_id)
             && active.is_live()
         {
-            allow_native_fork = !is_chat_phase_working(active.phase());
+            allow_native_fork = !active.phase().is_working();
 
             active.checkpoint_to_storage();
         }
@@ -2216,7 +2215,7 @@ impl AppRuntime {
         let source_chat_id = ChatId::from(pending.source_chat_id.clone());
 
         if let Some(source_active) = self.get_active_chat(&source_chat_id) {
-            if source_active.is_live() && is_chat_phase_working(source_active.phase()) {
+            if source_active.is_live() && source_active.phase().is_working() {
                 return false;
             }
 
@@ -2259,7 +2258,7 @@ impl AppRuntime {
         if let Some(source_active) = self.get_active_chat(&request.source_chat_id)
             && source_active.is_live()
         {
-            source_working = is_chat_phase_working(source_active.phase());
+            source_working = source_active.phase().is_working();
 
             source_active.checkpoint_to_storage();
         }

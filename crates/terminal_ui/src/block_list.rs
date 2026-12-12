@@ -4,7 +4,7 @@
 use gpui::{Hsla, SharedString};
 use nmd_terminal::BlockMeta;
 pub use nmd_terminal::block_list::{
-    BlockListMirror, ITEM_PAD_ROWS, ListOp, block_item_px, live_item_px, visible_rows,
+    BlockListMirror, ITEM_PAD_ROWS, ListOp, block_item_px, visible_rows,
 };
 
 use crate::config::TerminalTheme;

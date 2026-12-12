@@ -33,11 +33,12 @@ use crate::external_sessions::codex::{
 };
 use crate::external_sessions::jsonl::{FileWatermark, read_file_watermark};
 use crate::external_sessions::paths::{
-    ExternalScanRootsOverride, ParsedExternalSummary, is_path_in_workspace, now_ms,
+    ExternalScanRootsOverride, ParsedExternalSummary, is_path_in_workspace,
     resolve_antigravity_scan_roots, resolve_claude_scan_roots, resolve_codex_scan_roots,
     single_line_truncate,
 };
 use crate::external_sessions::sync::inspect_chat_external_sync;
+use crate::time::now_ms;
 
 pub const DEFAULT_MAX_FILES_PER_SOURCE: usize = 200;
 pub const DEFAULT_PREVIEW_MAX_MESSAGES: usize = 40;

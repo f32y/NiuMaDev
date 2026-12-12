@@ -3,9 +3,9 @@
 use nmd_protocol::chat::RewindScope;
 use nmd_protocol::remote::{
     ArtifactReviewAction, PromptSubmitIntent, RemoteChatSummary, RemoteConnectionPath,
-    RemoteDevicePlatform, RemoteFeedBlocker, RemoteFeedBucket, RemoteFeedEntry,
-    RemoteProviderSummary, RemotePushEnvironment, RemotePushKind, RemotePushRegistration,
-    RemoteWorkspaceSummary, UrlElicitationAction,
+    RemoteFeedBlocker, RemoteFeedBucket, RemoteFeedEntry, RemoteProviderSummary,
+    RemotePushEnvironment, RemotePushKind, RemotePushRegistration, RemoteWorkspaceSummary,
+    UrlElicitationAction,
 };
 use nmd_protocol::workspace::ChatLifecycle;
 use nmd_remote::{HostConnectionState, NetworkPreference, PairedHostRecord};
@@ -432,10 +432,6 @@ impl From<RewindScopeKind> for RewindScope {
             RewindScopeKind::ConversationAndFiles => Self::ConversationAndFiles,
         }
     }
-}
-
-pub fn parse_platform(raw: &str) -> RemoteDevicePlatform {
-    RemoteDevicePlatform::parse(&raw.to_ascii_lowercase())
 }
 
 #[uniffi::export(callback_interface)]

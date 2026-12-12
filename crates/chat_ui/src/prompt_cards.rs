@@ -28,11 +28,12 @@ use nmd_ui::{
 };
 use serde_json::{Number, Value};
 
+use crate::plan_card::render_plan_dots_indicator;
 use crate::{
     MarkdownBlock, MarkdownPendingRequests, MarkdownRenderContext, PLAN_CARD_PADDING_X_PX,
     PLAN_CARD_PADDING_Y_PX, PLAN_CARD_RADIUS_PX, PLAN_STEP_FONT_SIZE_PX, PLAN_STEP_ICON_SIZE_PX,
     PLAN_STEP_LINE_HEIGHT_PX, PLAN_STEP_LIST_GAP_PX, PLAN_STEP_ROW_GAP_PX, parse_markdown_blocks,
-    render_markdown_blocks, render_plan_dots_indicator, render_plan_step_row,
+    render_markdown_blocks, render_plan_step_row,
 };
 
 const MAX_PREVIEW_CHARS: usize = 1200;
@@ -2948,7 +2949,7 @@ pub fn render_plan_bar(
     let hover_bg = theme.bg_control;
 
     let leading_indicator: AnyElement = if active_step.is_some() {
-        render_plan_dots_indicator("composer-plan-header-dots", active, theme.fg_secondary, cx)
+        render_plan_dots_indicator("composer-plan-header-dots", active, theme.fg_secondary)
     } else if completed == total && total > 0 {
         Icon::new(IconName::CircleCheck)
             .size(px(PLAN_STEP_ICON_SIZE_PX))

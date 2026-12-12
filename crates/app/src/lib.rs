@@ -46,8 +46,8 @@ pub use crate::update::{UpdateErrorKind, UpdaterController, UpdaterRuntimeConfig
 pub use crate::window::{
     DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, MACOS_TITLEBAR_LEFT_INSET, MACOS_TRAFFIC_LIGHT_X,
     MACOS_TRAFFIC_LIGHT_Y, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, TITLEBAR_HEIGHT,
-    WINDOWS_CAPTION_BUTTON_WIDTH, capture_window_bounds, main_window_options,
-    main_window_options_with_saved_bounds, open_main_window, resolve_window_bounds,
+    WINDOWS_CAPTION_BUTTON_WIDTH, capture_window_bounds, main_window_options_with_saved_bounds,
+    open_main_window, resolve_window_bounds,
 };
 pub use nmd_chat_ui::{ChatExportMetadata, format_chat_as_markdown, sanitize_export_filename};
 

@@ -210,7 +210,7 @@ impl ProjectHistoryDialog {
             .store
             .read(cx)
             .bridge()
-            .list_workspace_history_chats(workspace_id)
+            .list_workspace_chat_history(workspace_id)
             .unwrap_or_default();
     }
 

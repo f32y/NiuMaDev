@@ -1662,7 +1662,7 @@ fn compact_tool_label(tool: &ToolCallItem) -> String {
     }
 
     if let Some(loc) = tool.locations.first() {
-        return short_display_path(&loc.path).to_string();
+        return nmd_protocol::path::short_display_path(&loc.path);
     }
 
     tool.name.clone()
@@ -2163,7 +2163,7 @@ fn build_or_reuse_artifact_row(artifact: &ArtifactItem, prev_by_key: &PrevRowsBy
 }
 
 /// Formats an elapsed duration in compact human form (`<1s`, `14s`, `3m`, `1h 12m`).
-pub fn format_elapsed_duration(duration_ms: u64) -> SharedString {
+pub(crate) fn format_elapsed_duration(duration_ms: u64) -> SharedString {
     SharedString::from(nmd_protocol::format::format_elapsed_duration_ms(
         duration_ms,
     ))

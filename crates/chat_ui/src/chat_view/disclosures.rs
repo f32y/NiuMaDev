@@ -80,7 +80,7 @@ impl ChatView {
         self.toggle_disclosure_entry(key, |this| &mut this.expanded_work_groups, false, true, cx);
     }
 
-    pub fn toggle_plan_chip(&mut self, key: SharedString, cx: &mut Context<Self>) {
+    pub(super) fn toggle_plan_chip(&mut self, key: SharedString, cx: &mut Context<Self>) {
         self.toggle_disclosure_entry(key, |this| &mut this.expanded_plan_chips, false, true, cx);
     }
 
@@ -273,7 +273,7 @@ impl ChatView {
         cx.emit(ChatViewEvent::FocusComposer);
     }
 
-    pub fn toggle_diff_file(&mut self, file_key: SharedString, cx: &mut Context<Self>) {
+    pub(super) fn toggle_diff_file(&mut self, file_key: SharedString, cx: &mut Context<Self>) {
         self.toggle_disclosure_entry(
             file_key,
             |this| &mut this.expanded_diff_files,
@@ -287,11 +287,11 @@ impl ChatView {
         self.toggle_key_set(card_key, |this| &mut this.expanded_diff_bodies, cx);
     }
 
-    pub fn toggle_code_block(&mut self, block_key: SharedString, cx: &mut Context<Self>) {
+    pub(super) fn toggle_code_block(&mut self, block_key: SharedString, cx: &mut Context<Self>) {
         self.toggle_key_set(block_key, |this| &mut this.expanded_code_blocks, cx);
     }
 
-    pub fn toggle_mermaid_code(&mut self, block_key: SharedString, cx: &mut Context<Self>) {
+    pub(super) fn toggle_mermaid_code(&mut self, block_key: SharedString, cx: &mut Context<Self>) {
         self.toggle_key_set(block_key, |this| &mut this.mermaid_code_blocks, cx);
     }
 

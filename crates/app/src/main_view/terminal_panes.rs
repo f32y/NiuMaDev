@@ -4,9 +4,7 @@
 use gpui::{App, SharedString};
 use nmd_i18n::tr;
 use nmd_protocol::id::TerminalProfileId;
-use nmd_protocol::terminal::{TerminalColorScheme, TerminalProfile, TerminalProfileIcon};
-use nmd_protocol::theme::ThemeAppearance;
-use nmd_terminal::find_terminal_profile;
+use nmd_protocol::terminal::TerminalProfileIcon;
 use nmd_terminal_ui::{
     TerminalActionLabels, TerminalConfig, TerminalDrawerLabels, TerminalHeaderState,
     TerminalHeaderStatus, TerminalTheme,
@@ -15,22 +13,6 @@ pub use nmd_terminal_ui::{TerminalDrawerAction, TerminalDrawerPane};
 use nmd_ui::Theme;
 
 use crate::app_store::{AppStore, TerminalRuntimeState, TerminalSummary};
-
-/// Resolves the effective `TerminalColorScheme` for `profile_id` and active UI appearance.
-pub fn resolve_terminal_color_scheme(
-    store: &AppStore,
-    profile_id: Option<&TerminalProfileId>,
-    appearance: ThemeAppearance,
-) -> Option<TerminalColorScheme> {
-    let profiles = store.merged_terminal_profiles();
-
-    nmd_terminal_ui::resolve_terminal_color_scheme(
-        &store.preferences().terminal,
-        &profiles,
-        profile_id,
-        appearance,
-    )
-}
 
 /// Builds a pure value-type `TerminalConfig` from `AppStore` preferences and workspace root.
 pub fn build_terminal_config(store: &AppStore, workspace_root: Option<&str>) -> TerminalConfig {
@@ -121,14 +103,4 @@ pub fn build_terminal_header_state(
         profile_icon,
         status,
     }
-}
-
-/// Resolves the merged `TerminalProfile` matching `profile_id` (if any).
-pub fn resolve_profile_for_terminal(
-    store: &AppStore,
-    profile_id: Option<&TerminalProfileId>,
-) -> Option<TerminalProfile> {
-    let merged = store.merged_terminal_profiles();
-
-    find_terminal_profile(&merged, profile_id.map(TerminalProfileId::as_str)).cloned()
 }

@@ -26,7 +26,7 @@ use nmd_runtime::dsh::normalize::{
 };
 use nmd_runtime::dsh::{
     DshBackendHandle, DshClient, DshProcessPool, DshServerConfig, DshServerConnector,
-    compute_ws_accept, parse_http_url,
+    parse_http_url,
 };
 use nmd_runtime::error::RuntimeError;
 use nmd_storage::blob_store::BlobStore;
@@ -312,7 +312,8 @@ async fn handle_fake_http_connection(
             return;
         };
 
-        let accept = compute_ws_accept(&ws_key);
+        let accept =
+            tokio_tungstenite::tungstenite::handshake::derive_accept_key(ws_key.as_bytes());
 
         let upgrade = format!(
             "HTTP/1.1 101 Switching Protocols\r\n\
@@ -1613,7 +1614,7 @@ async fn wait_for_turns(chat: &Arc<ActiveChat>, expected: usize, limit: Duration
 fn dsh_patch_yaml_and_http_ws_primitives() {
     // Official RFC 6455 Section 1.3 Sec-WebSocket-Accept vector.
     assert_eq!(
-        compute_ws_accept("dGhlIHNhbXBsZSBub25jZQ=="),
+        tokio_tungstenite::tungstenite::handshake::derive_accept_key(b"dGhlIHNhbXBsZSBub25jZQ=="),
         "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
     );
 
