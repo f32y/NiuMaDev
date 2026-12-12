@@ -183,6 +183,10 @@ impl TerminalSettingsPanel {
             .map(|p| ProfileDraft::from_profile(p, cx));
 
         let store_sub = cx.observe(&store, |this, store, cx| {
+            if !this.overlays.read(cx).is_settings_open() {
+                return;
+            }
+
             this.reconcile_selection(&store, cx);
 
             cx.notify();

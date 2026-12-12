@@ -5,7 +5,7 @@ use std::env;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{Context, Entity, Subscription, Task};
 use gpui_tokio::Tokio;
@@ -473,7 +473,15 @@ impl UpdaterController {
         let (progress_tx, mut progress_rx) = mpsc::unbounded_channel::<UpdateDownloadProgress>();
 
         self._progress_task = Some(cx.spawn(async move |this, cx| {
+            let mut last_notified_at = Instant::now() - Duration::from_secs(1);
+            let mut last_notified_percent: f64 = -1.0;
+
             while let Some(progress) = progress_rx.recv().await {
+                let now = Instant::now();
+                let should_notify = progress.percent >= 100.0
+                    || (progress.percent - last_notified_percent).abs() >= 1.0
+                    || now.duration_since(last_notified_at) >= Duration::from_millis(100);
+
                 let updated = this
                     .update(cx, |controller, cx| {
                         if controller.active_op_seq != op_seq
@@ -484,7 +492,11 @@ impl UpdaterController {
 
                         controller.state.progress = Some(progress);
 
-                        cx.notify();
+                        if should_notify {
+                            last_notified_at = now;
+                            last_notified_percent = progress.percent;
+                            cx.notify();
+                        }
 
                         true
                     })

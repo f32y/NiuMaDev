@@ -59,7 +59,14 @@ impl ShortcutsSettingsPanel {
             }
         });
 
-        let store_sub = cx.observe(&store, |_this, _store, cx| cx.notify());
+        let mut last_keybindings = store.read(cx).preferences().keybindings.clone();
+        let store_sub = cx.observe(&store, move |_this, store, cx| {
+            let next = &store.read(cx).preferences().keybindings;
+            if *next != last_keybindings {
+                last_keybindings = next.clone();
+                cx.notify();
+            }
+        });
         let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
         let locale_sub = cx.observe_global::<UiLocale>(|_this, cx| cx.notify());
 

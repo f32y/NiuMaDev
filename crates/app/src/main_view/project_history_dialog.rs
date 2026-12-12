@@ -86,7 +86,14 @@ impl ProjectHistoryDialog {
                 },
             );
 
-        let store_sub = cx.observe(&store, |this, _store, cx| {
+        let mut last_data_revision = store.read(cx).data_revision();
+        let store_sub = cx.observe(&store, move |this, store, cx| {
+            let rev = store.read(cx).data_revision();
+            if rev == last_data_revision {
+                return;
+            }
+            last_data_revision = rev;
+
             if this.was_open {
                 this.reload_records(cx);
 

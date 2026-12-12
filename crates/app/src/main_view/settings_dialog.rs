@@ -162,9 +162,8 @@ impl SettingsDialog {
         cx: &mut Context<Self>,
     ) -> Self {
         let cold_start_duration = started_at.elapsed();
-        let memory_snapshot = read_process_memory();
-
-        let storage_snapshot = store.read(cx).bridge().storage_diagnostics_snapshot().ok();
+        let memory_snapshot = None;
+        let storage_snapshot = None;
 
         let appearance_panel =
             cx.new(|cx| AppearanceSettingsPanel::new(store.clone(), overlays.clone(), cx));
@@ -191,7 +190,11 @@ impl SettingsDialog {
         let about_panel =
             cx.new(|cx| AboutSettingsPanel::new(store.clone(), overlays.clone(), updater, cx));
 
-        let store_sub = cx.observe(&store, |_this, _store, cx| cx.notify());
+        let store_sub = cx.observe(&store, |this, _store, cx| {
+            if this.was_open {
+                cx.notify();
+            }
+        });
 
         let overlay_sub =
             cx.observe(&overlays, |this, overlays, cx| {
@@ -335,8 +338,6 @@ impl SettingsDialog {
     }
 
     pub fn focus_on_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.refresh_diagnostics(cx);
-
         #[cfg(windows)]
         {
             self.windows_context_menu_enabled = is_shell_integration_registered();
@@ -518,13 +519,20 @@ impl SettingsDialog {
 
     fn refresh_diagnostics(&mut self, cx: &mut Context<Self>) {
         self.memory_snapshot = read_process_memory();
+        let bridge = self.store.read(cx).bridge().clone();
 
-        self.storage_snapshot = self
-            .store
-            .read(cx)
-            .bridge()
-            .storage_diagnostics_snapshot()
-            .ok();
+        cx.spawn(async move |this, cx| {
+            let snapshot = cx
+                .background_executor()
+                .spawn(async move { bridge.storage_diagnostics_snapshot().ok() })
+                .await;
+
+            let _ = this.update(cx, |this, cx| {
+                this.storage_snapshot = snapshot;
+                cx.notify();
+            });
+        })
+        .detach();
 
         cx.notify();
     }

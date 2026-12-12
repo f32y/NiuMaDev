@@ -837,6 +837,7 @@ pub struct MainView {
     updater: Entity<UpdaterController>,
     layout_slice: ShellLayoutSlice,
     last_busy_chat_count: usize,
+    last_updater_card_shown: bool,
     topbar: Entity<TopbarView>,
     sidebar: Entity<SidebarView>,
     workspace_view: Entity<WorkspaceView>,
@@ -916,6 +917,7 @@ impl MainView {
 
         let layout_slice = store.read(cx).shell_layout_slice();
         let last_busy_chat_count = store.read(cx).busy_chat_count();
+        let last_updater_card_shown = updater.read(cx).should_show_floating_card();
 
         let topbar = cx.new(|cx| TopbarView::new(store.clone(), overlays.clone(), window, cx));
         let sidebar = cx.new(|cx| SidebarView::new(store.clone(), overlays.clone(), window, cx));
@@ -996,7 +998,13 @@ impl MainView {
             }
         });
 
-        let updater_sub = cx.observe(&updater, |_this, _updater, cx| cx.notify());
+        let updater_sub = cx.observe(&updater, |this, updater, cx| {
+            let shown = updater.read(cx).should_show_floating_card();
+            if shown || this.last_updater_card_shown {
+                this.last_updater_card_shown = shown;
+                cx.notify();
+            }
+        });
 
         let overlay_sub = cx.observe_in(&overlays, window, |this, overlays, window, cx| {
             let (open_dialog, lightbox_mounted, confirm_open) = {
@@ -1380,6 +1388,7 @@ impl MainView {
             updater,
             layout_slice,
             last_busy_chat_count,
+            last_updater_card_shown,
             topbar,
             sidebar,
             workspace_view,

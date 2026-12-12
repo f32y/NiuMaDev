@@ -75,7 +75,11 @@ impl QuickSearchDialog {
                 },
             );
 
-        let store_sub = cx.observe(&store, |_this, _store, cx| cx.notify());
+        let store_sub = cx.observe(&store, |this, _store, cx| {
+            if this.was_open {
+                cx.notify();
+            }
+        });
 
         let overlay_sub = cx.observe(&overlays, |this, overlays, cx| {
             let is_open = overlays.read(cx).is_quick_search_open();

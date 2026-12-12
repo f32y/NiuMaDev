@@ -118,20 +118,24 @@ impl ContentView {
         let prompt_area_for_state = prompt_area.clone();
 
         let state_sub = cx.observe(&store, move |this, store, cx| {
-            this.open_select.close_immediately(cx);
+            let s = store.read(cx);
 
-            let shortcut = match store.read(cx).preferences().send_shortcut {
+            if s.active_surface() != ActiveSurface::Gallery {
+                return;
+            }
+
+            let shortcut = match s.preferences().send_shortcut {
                 SendShortcut::ModEnter => SubmitShortcut::CmdEnter,
                 SendShortcut::Enter => SubmitShortcut::Enter,
             };
+
+            this.open_select.close_immediately(cx);
 
             prompt_area_for_state.update(cx, |area, cx| {
                 area.set_submit_shortcut(shortcut, cx);
             });
 
-            if store.read(cx).active_surface() != ActiveSurface::Workspace {
-                cx.notify();
-            }
+            cx.notify();
         });
 
         let toasts_sub = cx.observe(&toasts, |_this, _toasts, cx| cx.notify());

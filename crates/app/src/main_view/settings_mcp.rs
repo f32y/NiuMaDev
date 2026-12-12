@@ -130,7 +130,11 @@ impl McpSettingsPanel {
         })
         .collect();
 
-        subscriptions.push(cx.observe(&store, |_this, _store, cx| cx.notify()));
+        subscriptions.push(cx.observe(&store, |this, _store, cx| {
+            if this.overlays.read(cx).is_settings_open() {
+                cx.notify();
+            }
+        }));
         subscriptions.push(cx.observe_global::<Theme>(|_this, cx| cx.notify()));
         subscriptions.push(cx.observe_global::<UiLocale>(|_this, cx| cx.notify()));
 

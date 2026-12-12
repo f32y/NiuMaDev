@@ -352,6 +352,10 @@ impl ProvidersSettingsPanel {
             });
 
         let store_sub = cx.observe(&store, |this, store, cx| {
+            if !this.overlays.read(cx).is_settings_open() {
+                return;
+            }
+
             this.sync_after_store_change(&store, cx);
         });
 
@@ -420,6 +424,9 @@ impl ProvidersSettingsPanel {
 
     /// Triggered when `Settings -> Agent -> Providers` becomes visible.
     pub fn on_activated(&mut self, cx: &mut Context<Self>) {
+        let store = self.store.clone();
+        self.sync_after_store_change(&store, cx);
+
         if !self.has_probed_once && !self.probing_all {
             self.has_probed_once = true;
 

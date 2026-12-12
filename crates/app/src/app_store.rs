@@ -943,6 +943,11 @@ impl AppStore {
         self.drawer_height_revision
     }
 
+    /// Monotonic revision incremented whenever terminal preferences change.
+    pub fn terminal_prefs_revision(&self) -> u64 {
+        self.terminal_prefs_revision
+    }
+
     pub fn workspaces(&self) -> &[WorkspaceConfig] {
         &self.workspaces
     }

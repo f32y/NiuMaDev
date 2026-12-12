@@ -256,9 +256,16 @@ impl TerminalAppearanceSection {
                 .placeholder(tr!(cx, "terminal_appearance.import_placeholder"))
         });
 
-        let store_sub = cx.observe(&store, |this, store, cx| {
-            let target_font = store
-                .read(cx)
+        let mut last_terminal_prefs_revision = store.read(cx).terminal_prefs_revision();
+        let store_sub = cx.observe(&store, move |this, store, cx| {
+            let s = store.read(cx);
+            let rev = s.terminal_prefs_revision();
+            if rev == last_terminal_prefs_revision {
+                return;
+            }
+            last_terminal_prefs_revision = rev;
+
+            let target_font = s
                 .preferences()
                 .terminal
                 .font_family
@@ -269,7 +276,9 @@ impl TerminalAppearanceSection {
                 picker.set_selected(target_font, cx);
             });
 
-            cx.notify();
+            if this.overlays.read(cx).is_settings_open() {
+                cx.notify();
+            }
         });
 
         let font_sub = cx.subscribe(

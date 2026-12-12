@@ -81,6 +81,10 @@ impl RemoteSettingsPanel {
         });
 
         let store_sub = cx.observe(&store, |this, _store, cx| {
+            if !this.overlays.read(cx).is_settings_open() {
+                return;
+            }
+
             this.refresh_status(cx);
         });
 

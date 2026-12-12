@@ -38,8 +38,16 @@ impl AboutSettingsPanel {
         updater: Entity<UpdaterController>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let store_sub = cx.observe(&store, |_this, _store, cx| cx.notify());
-        let updater_sub = cx.observe(&updater, |_this, _updater, cx| cx.notify());
+        let store_sub = cx.observe(&store, |this, _store, cx| {
+            if this.overlays.read(cx).is_settings_open() {
+                cx.notify();
+            }
+        });
+        let updater_sub = cx.observe(&updater, |this, _updater, cx| {
+            if this.overlays.read(cx).is_settings_open() {
+                cx.notify();
+            }
+        });
 
         Self {
             store,

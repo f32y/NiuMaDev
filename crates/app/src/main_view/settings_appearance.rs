@@ -344,43 +344,11 @@ impl AppearanceSettingsPanel {
         });
 
         let store_sub = cx.observe(&store, |this, store, cx| {
-            let (accent, target_fonts, target_sizes) = {
-                let store_ref = store.read(cx);
-                (
-                    store_ref.preferences().accent_color.clone(),
-                    FontSlot::ALL.map(|slot| slot.read_pref(store_ref).map(SharedString::from)),
-                    FontSizeSlot::ALL.map(|slot| slot.read_pref(store_ref)),
-                )
-            };
-
-            if this.last_synced_accent != accent {
-                this.last_synced_accent = accent.clone();
-                this.accent_hex_input.update(cx, |input, cx| {
-                    input.set_value(accent.as_deref().unwrap_or(""), cx);
-                });
+            if !this.overlays.read(cx).is_settings_open() {
+                return;
             }
 
-            for slot in FontSizeSlot::ALL {
-                let size = target_sizes[slot.index()];
-                let state = &mut this.font_sizes[slot.index()];
-                if (state.last_synced - size).abs() >= f32::EPSILON {
-                    state.last_synced = size;
-                    let expected = format_font_size(slot, size);
-                    if state.input.read(cx).text().trim() != expected {
-                        state
-                            .input
-                            .update(cx, |input, cx| input.set_value(&expected, cx));
-                    }
-                }
-            }
-
-            for (slot, target) in FontSlot::ALL.into_iter().zip(target_fonts) {
-                this.fonts[slot.index()]
-                    .select
-                    .update(cx, |picker, cx| picker.set_selected(target, cx));
-            }
-
-            cx.notify();
+            this.sync_from_store(&store, cx);
         });
 
         let accent_sub = cx.subscribe(&accent_hex_input, |this, _input, event, cx| match event {
@@ -477,8 +445,51 @@ impl AppearanceSettingsPanel {
         }
     }
 
+    fn sync_from_store(&mut self, store: &Entity<AppStore>, cx: &mut Context<Self>) {
+        let (accent, target_fonts, target_sizes) = {
+            let store_ref = store.read(cx);
+            (
+                store_ref.preferences().accent_color.clone(),
+                FontSlot::ALL.map(|slot| slot.read_pref(store_ref).map(SharedString::from)),
+                FontSizeSlot::ALL.map(|slot| slot.read_pref(store_ref)),
+            )
+        };
+
+        if self.last_synced_accent != accent {
+            self.last_synced_accent = accent.clone();
+            self.accent_hex_input.update(cx, |input, cx| {
+                input.set_value(accent.as_deref().unwrap_or(""), cx);
+            });
+        }
+
+        for slot in FontSizeSlot::ALL {
+            let size = target_sizes[slot.index()];
+            let state = &mut self.font_sizes[slot.index()];
+            if (state.last_synced - size).abs() >= f32::EPSILON {
+                state.last_synced = size;
+                let expected = format_font_size(slot, size);
+                if state.input.read(cx).text().trim() != expected {
+                    state
+                        .input
+                        .update(cx, |input, cx| input.set_value(&expected, cx));
+                }
+            }
+        }
+
+        for (slot, target) in FontSlot::ALL.into_iter().zip(target_fonts) {
+            self.fonts[slot.index()]
+                .select
+                .update(cx, |picker, cx| picker.set_selected(target, cx));
+        }
+
+        cx.notify();
+    }
+
     pub fn on_activated(&mut self, cx: &mut Context<Self>) {
         ensure_system_fonts_loaded(cx, false);
+
+        let store = self.store.clone();
+        self.sync_from_store(&store, cx);
     }
 
     #[cfg(test)]
