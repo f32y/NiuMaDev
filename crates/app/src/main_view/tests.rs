@@ -11130,7 +11130,7 @@ async fn composer_model_picker_search_keyboard_nav_and_descriptions(cx: &mut Tes
     visual_cx.run_until_parked();
 
     assert_eq!(
-        composer.read_with(visual_cx, |c, _| c.model_highlight_index_for_test()),
+        composer.read_with(visual_cx, |c, cx| c.model_highlight_index_for_test(cx)),
         1
     );
 
@@ -11141,7 +11141,7 @@ async fn composer_model_picker_search_keyboard_nav_and_descriptions(cx: &mut Tes
         config_events.lock().as_slice(),
         &[("model".to_string(), "claude-sonnet-4".to_string())]
     );
-    assert!(!composer.read_with(visual_cx, |c, _| c.is_model_dropdown_open_for_test()));
+    assert!(!composer.read_with(visual_cx, |c, cx| c.is_model_dropdown_open_for_test(cx)));
 
     // With <= 5 models, search input stays hidden while keyboard Up/Down/Enter still works.
     let short_slots = ViewSlots {
@@ -11189,7 +11189,7 @@ async fn composer_model_picker_search_keyboard_nav_and_descriptions(cx: &mut Tes
             ("model".to_string(), "claude-haiku-4".to_string()),
         ]
     );
-    assert!(!composer.read_with(visual_cx, |c, _| c.is_model_dropdown_open_for_test()));
+    assert!(!composer.read_with(visual_cx, |c, cx| c.is_model_dropdown_open_for_test(cx)));
 }
 
 #[gpui::test]
@@ -11321,7 +11321,7 @@ async fn composer_queue_expand_drag_reorder_up_edit_and_alternate_submit(cx: &mu
 
     click_debug(visual_cx, "queued-expand:0");
 
-    assert!(composer.read_with(visual_cx, |c, _| c.is_queued_expanded_for_test("q1")));
+    assert!(composer.read_with(visual_cx, |c, cx| c.is_queued_expanded_for_test("q1", cx)));
     assert!(visual_cx.debug_bounds("queued-expanded-body:0").is_some());
 
     let expanded_height = composer.read_with(visual_cx, |c, cx| c.desired_height(cx));
@@ -11333,7 +11333,7 @@ async fn composer_queue_expand_drag_reorder_up_edit_and_alternate_submit(cx: &mu
 
     click_debug(visual_cx, "queued-expand:0");
 
-    assert!(!composer.read_with(visual_cx, |c, _| c.is_queued_expanded_for_test("q1")));
+    assert!(!composer.read_with(visual_cx, |c, cx| c.is_queued_expanded_for_test("q1", cx)));
     assert!(visual_cx.debug_bounds("queued-expanded-body:0").is_none());
     assert_eq!(
         composer.read_with(visual_cx, |c, cx| c.desired_height(cx)),

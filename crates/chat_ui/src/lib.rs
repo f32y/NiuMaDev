@@ -2,6 +2,9 @@ pub use crate::agent_status::{
     AgentStatusIcon, AgentVisualStatus, ContextUsageRing, resolve_agent_visual_status,
 };
 pub use crate::artifact_card::{ArtifactCardVariant, PlanArtifactCard, PlanArtifactCardData};
+pub use crate::attachment_strip::{
+    AttachmentIndexFn, AttachmentStripHandlers, AttachmentThumbnailRef, render_attachment_strip,
+};
 pub use crate::background_task_card::{
     background_task_status_icon, background_task_status_label, format_background_task_elapsed,
     is_background_task_active,
@@ -63,6 +66,10 @@ pub use crate::mermaid::{
 pub use crate::minimap::{
     MINIMAP_OVERLAY_WIDTH_PX, MINIMAP_RESTING_MAX_BARS, MinimapEvent, MinimapView,
 };
+pub use crate::model_options_picker::{
+    MODEL_SEARCH_THRESHOLD, ModelOptionsPicker, ModelOptionsPickerEvent, filter_model_options,
+    selected_option_label, summarize_extra_option,
+};
 pub use crate::plan_card::{
     PLAN_CARD_PADDING_X_PX, PLAN_CARD_PADDING_Y_PX, PLAN_CARD_RADIUS_PX, PLAN_STEP_FONT_SIZE_PX,
     PLAN_STEP_ICON_SIZE_PX, PLAN_STEP_LINE_HEIGHT_PX, PLAN_STEP_LIST_GAP_PX, PLAN_STEP_ROW_GAP_PX,
@@ -80,6 +87,9 @@ pub use crate::prompt_cards::{
     render_workspace_trust_modal, resolve_auth_required_guidance,
 };
 pub use crate::provider_assets::{APP_ICON_ASSET_PATH, ProviderAssets, ProviderIcon, ProviderLogo};
+pub use crate::queued_prompts_panel::{
+    QueuedPromptsPanel, QueuedPromptsPanelEvent, VISIBLE_QUEUE_ROWS, is_queued_item_expandable,
+};
 pub use crate::running_items_tray::{
     RunningItemsTrayData, RunningItemsTrayHandlers, TrayBackgroundTaskHandler, TraySubagentHandler,
     TrayToggleHandler, render_running_items_tray,
@@ -106,6 +116,7 @@ pub use crate::subagent_switcher::{
 
 mod agent_status;
 mod artifact_card;
+mod attachment_strip;
 mod background_task_card;
 mod background_task_sheet;
 mod cache_util;
@@ -126,9 +137,11 @@ mod markdown;
 mod markdown_export;
 mod mermaid;
 mod minimap;
+mod model_options_picker;
 mod plan_card;
 mod prompt_cards;
 mod provider_assets;
+mod queued_prompts_panel;
 mod running_items_tray;
 mod selection;
 mod selection_menu;
