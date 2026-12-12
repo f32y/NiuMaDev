@@ -56,6 +56,13 @@ pub use crate::slider::Slider;
 pub use crate::status_indicator::{
     AnimationClock, DotPulseSpinner, TerminalCaretIndicator, UnreadPingDot, render_status_dot_ring,
 };
+pub use crate::stream_fade::{
+    INITIAL_FADE_MAX_BYTES, MAX_STREAM_FADE_CHUNKS, MAX_WAVE_SLICES, MAX_WAVE_STAGGER_MS,
+    STREAM_FADE_SETTLE_GRACE_MS, StreamFadeConfig, StreamFadeElementState, StreamFadeFrame,
+    StreamFadeItemState, StreamFadeLookup, StreamFadeParams, StreamFadeSpec,
+    WAVE_SLICE_TARGET_BYTES, WAVE_SPLIT_THRESHOLD_BYTES, WAVE_STAGGER_MS,
+    apply_stream_fade_to_highlights,
+};
 pub use crate::styled_ext::{Disableable, Selectable, UiSize, UiTone};
 pub use crate::text_area::{TextAreaEvent, TextAreaKey, TextAreaSnapshot, TextAreaView};
 pub use crate::text_buffer::{
@@ -114,6 +121,7 @@ mod shimmer;
 mod shortcut;
 mod slider;
 mod status_indicator;
+mod stream_fade;
 mod styled_ext;
 mod text_area;
 mod text_buffer;
