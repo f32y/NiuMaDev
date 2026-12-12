@@ -465,7 +465,6 @@ impl<P: AsyncPty> Termio<P> {
         let command_blocks = self.command_blocks;
         let block_store = &self.block_store;
         let event_tx = &self.event_tx;
-        let wake = &self.wake;
         let activity = &mut self.activity;
 
         let mut semantic_idle_in_chunk = false;
@@ -490,7 +489,6 @@ impl<P: AsyncPty> Termio<P> {
                     mark_seq,
                     block_store,
                     event_tx,
-                    wake,
                     command_blocks,
                     mark,
                 );
@@ -961,9 +959,13 @@ impl<P: AsyncPty> Termio<P> {
     }
 
     fn emit(&self, event: TerminalEvent) {
+        let is_frame = matches!(event, TerminalEvent::FrameReady);
+
         let _ = self.event_tx.send(event);
 
-        if let Some(wake) = &self.wake {
+        // Only wake the coalescing UI content signal on actual frame publishes, not on
+        // non-visual metadata events (TitleChanged/CwdChanged/BusyChanged/Bell/etc.).
+        if is_frame && let Some(wake) = &self.wake {
             wake();
         }
     }
@@ -995,16 +997,11 @@ fn apply_sniffer_mark(
     mark_seq: &mut u64,
     block_store: &Arc<RwLock<BlockStore>>,
     event_tx: &mpsc::UnboundedSender<TerminalEvent>,
-    wake: &Option<WakeHook>,
     command_blocks: bool,
     mut mark: SnifferMark<'_>,
 ) {
     let send = |event: TerminalEvent| {
         let _ = event_tx.send(event);
-
-        if let Some(hook) = wake {
-            hook();
-        }
     };
 
     engine_cell.borrow_mut().write_vt(mark.bytes);

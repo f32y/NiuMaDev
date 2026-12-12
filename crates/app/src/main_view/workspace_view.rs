@@ -4455,8 +4455,8 @@ impl WorkspaceView {
         for (id, hosted) in &self.hosted_terminals {
             let is_vis = self.window_visible && visible_id.as_ref() == Some(id);
 
-            hosted.pane.update(cx, |pane, _cx| {
-                pane.set_visible(is_vis);
+            hosted.pane.update(cx, |pane, cx| {
+                pane.set_visible(is_vis, cx);
             });
         }
     }

@@ -111,7 +111,9 @@ pub struct TerminalPane {
     last_alignment: ListAlignment,
     last_cwd: Option<String>,
     visible: bool,
+    dirty_while_hidden: bool,
     focused: bool,
+    wake_signal: Option<WakeSignal>,
     scrollbar_fade_task: Option<Task<()>>,
     _tasks: Vec<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -216,19 +218,17 @@ impl TerminalPane {
 
         tasks.push(event_task);
 
-        if let Some((wake_signal, mut wake_rx)) = wake {
-            let wake_task = cx.spawn(async move |weak, cx| {
-                while let Some(kind) = wake_rx.next().await {
-                    let updated = weak.update(cx, |this, cx| {
-                        if kind == WakeKind::Content {
-                            wake_signal.mark_delivered();
-                        }
+        let wake_signal_for_pane = wake.as_ref().map(|(signal, _)| signal.clone());
 
+        if let Some((_wake_signal, mut wake_rx)) = wake {
+            let wake_task = cx.spawn(async move |weak, cx| {
+                while let Some(_kind) = wake_rx.next().await {
+                    let updated = weak.update(cx, |this, cx| {
                         if this.controller.find.open && !this.controller.find.query.is_empty() {
                             this.controller.mark_find_dirty();
                         }
 
-                        cx.notify();
+                        this.notify_if_visible(cx);
                     });
 
                     if updated.is_err() {
@@ -259,7 +259,9 @@ impl TerminalPane {
             last_alignment: alignment,
             last_cwd: None,
             visible: true,
+            dirty_while_hidden: false,
             focused: false,
+            wake_signal: wake_signal_for_pane,
             scrollbar_fade_task: None,
             _tasks: tasks,
             _subscriptions: subscriptions,
@@ -352,11 +354,25 @@ impl TerminalPane {
         cx.notify();
     }
 
-    pub fn set_visible(&mut self, visible: bool) {
+    pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
         if self.visible != visible {
             self.visible = visible;
 
             self.session.set_visible(visible);
+
+            if visible && self.dirty_while_hidden {
+                self.dirty_while_hidden = false;
+
+                cx.notify();
+            }
+        }
+    }
+
+    fn notify_if_visible(&mut self, cx: &mut Context<Self>) {
+        if self.visible {
+            cx.notify();
+        } else {
+            self.dirty_while_hidden = true;
         }
     }
 
@@ -661,11 +677,17 @@ impl TerminalPane {
     fn handle_terminal_event(&mut self, event: TerminalEvent, cx: &mut Context<Self>) {
         match event {
             TerminalEvent::FrameReady => {
+                // When a coalescing wake channel is attached, `wake_task` already drives frame
+                // redraws and find invalidation; skip duplicate `notify()` here.
+                if self.wake_signal.is_some() {
+                    return;
+                }
+
                 if self.controller.find.open && !self.controller.find.query.is_empty() {
                     self.controller.mark_find_dirty();
                 }
 
-                cx.notify();
+                self.notify_if_visible(cx);
             }
             TerminalEvent::TitleChanged(title) => {
                 cx.emit(TerminalPaneEvent::TitleChanged(title));
@@ -696,16 +718,21 @@ impl TerminalPane {
                 self.controller.hovered_link = None;
                 self.controller.hovered_block_id = None;
 
-                cx.notify();
+                self.notify_if_visible(cx);
             }
             TerminalEvent::PromptBoundaryTrusted(_)
             | TerminalEvent::PromptStarted
             | TerminalEvent::CommandStarted(_)
             | TerminalEvent::CommandFinished(_) => {
-                cx.notify();
+                self.notify_if_visible(cx);
             }
             TerminalEvent::BlocksChanged => {
-                if !self.render_state.borrow().frozen_images.is_empty() {
+                let needs_prune = {
+                    let state = self.render_state.borrow();
+                    !state.frozen_images.is_empty() || !state.frozen_rows.is_empty()
+                };
+
+                if needs_prune {
                     let live_ids: FxHashSet<u64> = self
                         .session
                         .block_store()
@@ -715,26 +742,26 @@ impl TerminalPane {
                         .map(|entry| entry.handle.id)
                         .collect();
 
-                    self.render_state
-                        .borrow_mut()
-                        .frozen_images
-                        .retain_blocks(&live_ids);
+                    let mut state = self.render_state.borrow_mut();
+
+                    state.frozen_images.retain_blocks(&live_ids);
+                    state.frozen_rows.retain_blocks(&live_ids);
                 }
 
                 if self.controller.find.open && !self.controller.find.query.is_empty() {
                     self.controller.mark_find_dirty();
                 }
 
-                cx.notify();
+                self.notify_if_visible(cx);
             }
             TerminalEvent::ImageDelta(delta) => {
                 self.generations.borrow_mut().apply_delta(&delta);
 
-                cx.notify();
+                self.notify_if_visible(cx);
             }
             TerminalEvent::Exited(code) => {
                 cx.emit(TerminalPaneEvent::Exited(code));
-                cx.notify();
+                self.notify_if_visible(cx);
             }
         }
     }
@@ -805,10 +832,10 @@ impl TerminalPane {
         }));
     }
 
-    fn apply_scrollbar_point(&mut self, position: Point<Pixels>) {
+    fn apply_scrollbar_point(&mut self, position: Point<Pixels>) -> bool {
         let bounds = match self.render_state.borrow().hit_map.pane_bounds {
             Some(bounds) => bounds,
-            None => return,
+            None => return false,
         };
 
         let track_top = f32::from(bounds.top()) + 6.0;
@@ -822,14 +849,27 @@ impl TerminalPane {
             let max_y = f32::from(self.list_state.max_offset_for_scrollbar().y);
 
             if max_y > 0.0 {
-                self.list_state
-                    .set_offset_from_scrollbar(point(px(0.0), px(ratio * max_y)));
+                let target_y = ratio * max_y;
+                let prev_y = f32::from(self.list_state.scroll_px_offset_for_scrollbar().y);
+
+                if (target_y - prev_y).abs() >= 0.5 {
+                    self.list_state
+                        .set_offset_from_scrollbar(point(px(0.0), px(target_y)));
+                    return true;
+                }
             }
+
+            false
         } else {
             let max_off = frame.scrollbar.total.saturating_sub(frame.scrollbar.len);
             let target_row = (ratio * max_off as f32).round() as u64;
 
-            self.session.scroll_to(target_row);
+            if target_row != frame.scrollbar.offset {
+                self.session.scroll_to(target_row);
+                return true;
+            }
+
+            false
         }
     }
 
@@ -1009,6 +1049,8 @@ impl TerminalPane {
             composing: false,
         };
 
+        let had_selection = self.controller.selection.is_some();
+
         self.controller.record_key_press(key);
         self.controller.clear_selection();
         self.scroll_to_bottom();
@@ -1017,7 +1059,11 @@ impl TerminalPane {
         // Stop propagation immediately so Windows does not also synthesize a duplicate WM_CHAR.
         cx.stop_propagation();
 
-        cx.notify();
+        // Only force an immediate redraw when local selection state cleared; PTY echo wakes
+        // the pane once output arrives, avoiding an extra redundant frame per keystroke.
+        if had_selection {
+            cx.notify();
+        }
     }
 
     fn handle_key_up(&mut self, event: &KeyUpEvent, _window: &mut Window, _cx: &mut Context<Self>) {
@@ -1152,6 +1198,8 @@ impl TerminalPane {
             .hit_test(event.position, true);
 
         if let Some(hit) = hit {
+            let prev_selection = self.controller.selection;
+
             with_selection_surface!(self, &frame, |surface| {
                 self.controller.start_selection(
                     surface,
@@ -1161,7 +1209,9 @@ impl TerminalPane {
                 );
             });
 
-            cx.notify();
+            if self.controller.selection != prev_selection {
+                cx.notify();
+            }
         }
     }
 
@@ -1172,9 +1222,9 @@ impl TerminalPane {
         cx: &mut Context<Self>,
     ) {
         if self.controller.scrollbar_dragging {
-            self.apply_scrollbar_point(event.position);
-
-            cx.notify();
+            if self.apply_scrollbar_point(event.position) {
+                cx.notify();
+            }
 
             return;
         }
@@ -1182,6 +1232,9 @@ impl TerminalPane {
         let frame = self.session.latest_frame();
 
         if self.controller.drag.active {
+            let prev_selection = self.controller.selection;
+            let mut scrolled = false;
+
             let hit = self
                 .render_state
                 .borrow()
@@ -1211,6 +1264,8 @@ impl TerminalPane {
                         } else {
                             self.session.scroll_delta(lines.round() as isize);
                         }
+
+                        scrolled = true;
                     }
                     AutoScrollDir::Down(lines) => {
                         let blocks = self.session.block_store().read();
@@ -1222,12 +1277,16 @@ impl TerminalPane {
                         } else {
                             self.session.scroll_delta(-(lines.round() as isize));
                         }
+
+                        scrolled = true;
                     }
                     AutoScrollDir::None => {}
                 }
             }
 
-            cx.notify();
+            if self.controller.selection != prev_selection || scrolled {
+                cx.notify();
+            }
 
             return;
         }
@@ -1307,9 +1366,13 @@ impl TerminalPane {
         }
 
         if self.controller.drag.active {
+            let had_selection = self.controller.selection.is_some();
+
             self.controller.finish_selection_drag();
 
-            cx.notify();
+            if had_selection || self.controller.hovered_block_id.is_some() {
+                cx.notify();
+            }
         }
     }
 
@@ -1653,6 +1716,10 @@ impl Render for TerminalPane {
             }
 
             self.session.send_focus(now_focused);
+        }
+
+        if let Some(signal) = &self.wake_signal {
+            signal.ack_before_read();
         }
 
         let frame = self.session.latest_frame();

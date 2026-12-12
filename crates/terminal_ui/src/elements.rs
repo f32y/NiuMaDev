@@ -13,6 +13,7 @@ use nmd_terminal::{
     BlockEntry, BlockReader, PtySize, PublishedFrame, Rgb, SearchMatch, SearchMatchLocation,
     SelectionRange, TerminalSession,
 };
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::block_list::{
     BlockChrome, ITEM_PAD_ROWS, block_item_px, format_block_header, frozen_item_accent,
@@ -34,6 +35,58 @@ use crate::viewport::{
     bottom_slack, terminal_font, used_live_rows,
 };
 
+const FROZEN_ROW_CACHE_GENERATION_LIMIT: usize = 256;
+
+type FrozenRowCacheKey = (u64, usize, u16, Rgb, Rgb);
+
+/// Bounded two-generation cache of immutable frozen-block `DisplayLine`s so scrolling,
+/// hovering, and selecting in frozen blocks avoid repeated `BlockRef::read_row` + shaping prep.
+#[derive(Default)]
+pub struct FrozenRowCache {
+    current: FxHashMap<FrozenRowCacheKey, DisplayLine>,
+    previous: FxHashMap<FrozenRowCacheKey, DisplayLine>,
+}
+
+impl FrozenRowCache {
+    pub fn get(&mut self, key: FrozenRowCacheKey) -> Option<DisplayLine> {
+        if let Some(line) = self.current.get(&key) {
+            return Some(line.clone());
+        }
+
+        if let Some(line) = self.previous.remove(&key) {
+            self.insert(key, line.clone());
+
+            return Some(line);
+        }
+
+        None
+    }
+
+    pub fn insert(&mut self, key: FrozenRowCacheKey, line: DisplayLine) {
+        if self.current.len() >= FROZEN_ROW_CACHE_GENERATION_LIMIT {
+            self.previous = std::mem::take(&mut self.current);
+        }
+
+        self.current.insert(key, line);
+    }
+
+    pub fn retain_blocks(&mut self, live_ids: &FxHashSet<u64>) {
+        self.current
+            .retain(|(block_id, ..), _| live_ids.contains(block_id));
+        self.previous
+            .retain(|(block_id, ..), _| live_ids.contains(block_id));
+    }
+
+    pub fn clear(&mut self) {
+        self.current.clear();
+        self.previous.clear();
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.current.is_empty() && self.previous.is_empty()
+    }
+}
+
 /// Mutable rendering caches shared across elements within a single `TerminalPane`
 /// via `Rc<RefCell<_>>` so prepaint/paint update hit maps and line caches without
 /// triggering recursive GPUI entity updates.
@@ -41,6 +94,7 @@ pub struct TerminalRenderState {
     pub frame_cache: TerminalFrameCache,
     pub shaped_cache: ShapedLineCache,
     pub frozen_images: FrozenImageCache,
+    pub frozen_rows: FrozenRowCache,
     pub hit_map: FrozenHitMap,
     pub last_pty_size: Option<PtySize>,
     pub last_cell: CellMetrics,
@@ -54,6 +108,7 @@ impl TerminalRenderState {
             frame_cache: TerminalFrameCache::default(),
             shaped_cache: ShapedLineCache::default(),
             frozen_images: FrozenImageCache::new(release),
+            frozen_rows: FrozenRowCache::default(),
             hit_map: FrozenHitMap::default(),
             last_pty_size: None,
             last_cell: CellMetrics::default(),
@@ -87,6 +142,7 @@ impl TerminalRenderState {
 
         if self.theme_key != Some(next_theme) {
             self.frame_cache.invalidate_theme();
+            self.frozen_rows.clear();
 
             self.theme_key = Some(next_theme);
         }
@@ -695,42 +751,62 @@ impl Element for BlockListItemElement {
             );
         } else {
             let entry = &self.snapshot.entries[self.item_ix];
-
-            let Some(block_ref) = self.snapshot.block_reader.acquire(entry.handle) else {
-                return;
-            };
-
-            let palette = self.snapshot.block_reader.palette();
-            let cols = block_ref.cols();
+            let block_id = entry.handle.id;
+            let cols = self.input.frame.cols;
             let default_fg = self.input.frame.colors.fg;
             let default_bg = self.input.frame.colors.bg;
 
-            // Paint visible rows read directly from the lock-free frozen BlockRef.
+            // Serve visible immutable frozen rows from cache; acquire the BlockRef lazily only on miss.
             let mut built_rows: Vec<(usize, DisplayLine)> =
                 Vec::with_capacity(prepaint.visible_row_range.len());
+            let mut acquired = None;
 
             for local_row in prepaint.visible_row_range.clone() {
-                if let Ok(Some(snapshot_row)) = block_ref.read_row(local_row, &palette) {
+                let cache_key = (block_id, local_row, cols, default_fg, default_bg);
+
+                if let Some(cached) = state_ref.frozen_rows.get(cache_key) {
+                    built_rows.push((local_row, cached));
+
+                    continue;
+                }
+
+                if acquired.is_none() {
+                    let Some(block_ref) = self.snapshot.block_reader.acquire(entry.handle) else {
+                        return;
+                    };
+
+                    let palette = self.snapshot.block_reader.palette();
+                    let block_cols = block_ref.cols();
+
+                    acquired = Some((block_ref, palette, block_cols));
+                }
+
+                if let Some((block_ref, palette, block_cols)) = &acquired
+                    && let Ok(Some(snapshot_row)) = block_ref.read_row(local_row, palette)
+                {
                     let display = build_display_line(
                         &snapshot_row,
-                        cols,
+                        *block_cols,
                         default_fg,
                         default_bg,
                         None,
                         (default_bg, default_fg),
                     );
 
+                    state_ref.frozen_rows.insert(cache_key, display.clone());
                     built_rows.push((local_row, display));
                 }
             }
 
-            drop(block_ref);
+            let paint_cols = acquired.as_ref().map_or(cols, |(_, _, c)| *c);
+
+            drop(acquired);
 
             for (local_row, line) in &built_rows {
                 let row_matches = collect_frozen_row_matches(
                     &self.input.search_matches,
                     self.input.active_match_index,
-                    entry.handle.id,
+                    block_id,
                     *local_row,
                 );
 
@@ -740,7 +816,7 @@ impl Element for BlockListItemElement {
                     cell_w: cell.width_px,
                     cell_h: cell.height_px,
                     font_size,
-                    cols,
+                    cols: paint_cols,
                     unified_line: prepaint.unified_line_start + *local_row,
                     base_run: &base_run,
                     theme,
@@ -759,7 +835,7 @@ impl Element for BlockListItemElement {
                     cell_w: cell.width_px,
                     cell_h: cell.height_px,
                     font_size,
-                    cols,
+                    cols: paint_cols,
                     unified_line: prepaint.unified_line_start + *local_row,
                     base_run: &base_run,
                     theme,

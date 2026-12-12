@@ -40,7 +40,7 @@ impl WakeSignal {
         let prev = self
             .state
             .try_update(
-                Ordering::AcqRel,
+                Ordering::SeqCst,
                 Ordering::Acquire,
                 |current| match current {
                     STATE_IDLE => Some(STATE_QUEUED),
@@ -57,6 +57,13 @@ impl WakeSignal {
         } else {
             false
         }
+    }
+
+    /// Resets the coalescing state to `IDLE` right before the UI reads `latest_frame()`.
+    /// Any PTY frame published after this point observes `IDLE` and schedules a fresh wakeup,
+    /// while burst frames published before this point are already covered by `latest_frame()`.
+    pub fn ack_before_read(&self) {
+        self.state.store(STATE_IDLE, Ordering::SeqCst);
     }
 
     pub fn mark_delivered(&self) {
