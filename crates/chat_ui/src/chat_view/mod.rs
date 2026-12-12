@@ -2,6 +2,7 @@
 
 mod callbacks;
 mod disclosures;
+mod find_controller;
 mod patch_sync;
 mod row_renderer;
 mod selection_controller;
@@ -35,6 +36,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
 use self::callbacks::ChatRowCallbacks;
+use self::find_controller::ChatFindState;
 use self::row_renderer::render_fork_banner;
 use crate::grouper::{ForkBannerInfo, PreparedRow, TranscriptGrouper, WorkStep};
 use crate::highlight::dispatch_highlight_requests;
@@ -120,6 +122,18 @@ pub enum ChatViewEvent {
     },
     LoadOlderHistory {
         chat_id: ChatId,
+        before_index: usize,
+    },
+    FindQueryChanged {
+        chat_id: ChatId,
+        query: String,
+        case_sensitive: bool,
+        before_index: usize,
+    },
+    LoadEarlierFindMatch {
+        chat_id: ChatId,
+        query: String,
+        case_sensitive: bool,
         before_index: usize,
     },
     SlotsChanged {
@@ -254,6 +268,7 @@ pub struct ChatView {
     link_menu: Option<LinkMenuState>,
     link_menu_epoch: u64,
     selection_registry: Rc<RefCell<SelectionRegistry>>,
+    find: ChatFindState,
     auto_scroll_pointer: Rc<Cell<Option<Point<Pixels>>>>,
     auto_scroll_task: Option<Task<()>>,
     loading_older_history: bool,
@@ -393,7 +408,13 @@ impl ChatView {
         });
 
         let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
-        let locale_sub = cx.observe_global::<UiLocale>(|_this, cx| cx.notify());
+
+        let locale_sub = cx.observe_global::<UiLocale>(|this, cx| {
+            this.sync_find_input_locale(cx);
+
+            cx.notify();
+        });
+
         let focus_handle = cx.focus_handle();
         let row_callbacks = ChatRowCallbacks::new(cx.weak_entity());
 
@@ -469,6 +490,7 @@ impl ChatView {
             link_menu: None,
             link_menu_epoch: 0,
             selection_registry: Rc::new(RefCell::new(SelectionRegistry::default())),
+            find: ChatFindState::default(),
             auto_scroll_pointer: Rc::new(Cell::new(None)),
             auto_scroll_task: None,
             loading_older_history: false,
@@ -963,6 +985,8 @@ impl Render for ChatView {
             self.flush_deferred_stream_updates_impl(true, cx);
         }
 
+        self.sync_find_index_if_stale(false);
+
         let has_plan_card = self.inline_plan_row_index().is_some();
         let track_subagents = !self.compact_subagent_mode && self.has_active_subagents();
 
@@ -1011,20 +1035,24 @@ impl Render for ChatView {
                 empty = empty.child(banner_col.child(render_fork_banner(fork_info, entity, cx)));
             }
 
-            return empty
-                .child(
-                    div().flex_1().flex().items_center().justify_center().child(
-                        div()
-                            .text_size(px(13.5))
-                            .text_color(theme.fg_muted)
-                            .child(tr!(
-                                cx,
-                                "chat.empty_prompt_hint",
-                                workspace = self.workspace_name.as_ref()
-                            )),
-                    ),
-                )
-                .into_any_element();
+            empty = empty.child(
+                div().flex_1().flex().items_center().justify_center().child(
+                    div()
+                        .text_size(px(13.5))
+                        .text_color(theme.fg_muted)
+                        .child(tr!(
+                            cx,
+                            "chat.empty_prompt_hint",
+                            workspace = self.workspace_name.as_ref()
+                        )),
+                ),
+            );
+
+            if let Some(find_bar) = self.render_find_bar_overlay(cx) {
+                empty = empty.child(find_bar);
+            }
+
+            return empty.into_any_element();
         }
 
         let list_entity = entity.clone();
@@ -1093,12 +1121,19 @@ impl Render for ChatView {
                 }),
             )
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
+                if this.handle_find_shortcut_key(event, cx) {
+                    cx.stop_propagation();
+
+                    return;
+                }
+
                 this.handle_key_down(event, cx);
             }))
             .on_scroll(cx.listener(|this, _event: &ScrollEvent, _window, cx| {
                 this.scrolling_to_bottom = false;
 
                 this.clear_pinned_jump();
+                this.clear_find_pending_center();
                 this.dismiss_floating_menus(cx);
             }))
             .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
@@ -1116,11 +1151,13 @@ impl Render for ChatView {
         {
             let reset_probe = Rc::clone(&self.frame_probe);
             let reset_selection = Rc::clone(&self.selection_registry);
+            let reset_find_rect = Rc::clone(&self.find.active_rect);
 
             container = container.child(
                 canvas(
                     move |_bounds, _window, _cx| {
                         reset_selection.borrow_mut().clear();
+                        reset_find_rect.set(None);
 
                         let mut probe = reset_probe.borrow_mut();
 
@@ -1147,12 +1184,25 @@ impl Render for ChatView {
 
         {
             let read_probe = Rc::clone(&self.frame_probe);
+            let read_find_rect = Rc::clone(&self.find.active_rect);
+            let find_pending_center = self.find.pending_center;
             let list_handle = self.list_state.clone();
             let weak_probe = cx.weak_entity();
 
             container = container.child(
                 canvas(
                     move |viewport_bounds, _window, cx| {
+                        if find_pending_center
+                            && let Some(match_rect) = read_find_rect.get()
+                            && let Some(entity) = weak_probe.upgrade()
+                        {
+                            cx.defer(move |cx| {
+                                entity.update(cx, |this, cx| {
+                                    this.complete_find_center(match_rect, viewport_bounds, cx);
+                                });
+                            });
+                        }
+
                         read_probe.borrow_mut().viewport_bounds = viewport_bounds;
 
                         if viewport_bounds.size.height <= px(0.0) {
@@ -1380,6 +1430,10 @@ impl Render for ChatView {
                         cx.emit(ChatViewEvent::FocusComposer);
                     })),
             );
+        }
+
+        if let Some(find_bar) = self.render_find_bar_overlay(cx) {
+            container = container.child(find_bar);
         }
 
         if let Some(menu_pos) = self.selection_context_menu

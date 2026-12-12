@@ -16,8 +16,9 @@ use super::{SqliteDatabase, i64_to_u64, now_ms, u64_to_i64};
 use crate::error::StorageError;
 use crate::migrations::SEARCH_INDEX_BACKFILL_STATE_KEY;
 use crate::records::{
-    ConversationSearchHit, GlobalSearchQuery, GlobalSearchResponse, GlobalSearchScope,
-    HighlightedText, SearchBackfillProgress, SearchMatchSource, WorkspaceSearchHit,
+    ConversationSearchHit, EarlierChatFindSummary, GlobalSearchQuery, GlobalSearchResponse,
+    GlobalSearchScope, HighlightedText, SearchBackfillProgress, SearchMatchSource,
+    WorkspaceSearchHit,
 };
 use crate::search_extract::{
     DEFAULT_SNIPPET_MAX_CHARS, SEARCH_TIER_PRIMARY, build_preview_snippet,
@@ -110,6 +111,19 @@ impl SearchReader {
         let conn = self.conn.lock();
 
         execute_global_search(&conn, query)
+    }
+
+    /// Counts matches in unloaded earlier transcript rows (`seq < before_seq`) for a single chat.
+    pub fn find_earlier_in_chat(
+        &self,
+        chat_id: &ChatId,
+        before_seq: i64,
+        query: &str,
+        case_sensitive: bool,
+    ) -> Result<EarlierChatFindSummary, StorageError> {
+        let conn = self.conn.lock();
+
+        execute_earlier_chat_find(&conn, chat_id, before_seq, query, case_sensitive)
     }
 }
 
@@ -806,12 +820,155 @@ fn build_fts5_trigram_query(trigram_terms: &[&str]) -> String {
         .join(" ")
 }
 
+/// Scans unloaded earlier primary-tier search docs (`seq < before_seq`) for a single conversation
+/// and reports both the total match count and the latest matching `seq` to load up to.
+pub fn execute_earlier_chat_find(
+    conn: &Connection,
+    chat_id: &ChatId,
+    before_seq: i64,
+    query: &str,
+    case_sensitive: bool,
+) -> Result<EarlierChatFindSummary, StorageError> {
+    if query.is_empty() || before_seq <= 0 {
+        return Ok(EarlierChatFindSummary::default());
+    }
+
+    let needle_lower = (!case_sensitive).then(|| query.to_lowercase());
+
+    // SQLite's built-in `lower()` only folds ASCII, so pre-filter in SQL whenever the query
+    // contains ASCII and/or caseless scripts (e.g. CJK), skipping non-matching rows in C.
+    let can_sql_lower_prefilter = !case_sensitive
+        && query.chars().all(|ch| {
+            ch.is_ascii()
+                || (ch.to_lowercase().next() == Some(ch) && ch.to_uppercase().next() == Some(ch))
+        });
+
+    let mut match_count = 0usize;
+    let mut latest_matching_seq: Option<i64> = None;
+
+    if case_sensitive {
+        let mut stmt = conn.prepare_cached(
+            "SELECT seq, search_text
+             FROM transcript_search_docs
+             WHERE chat_id = ?1 AND tier = 0 AND seq < ?2 AND instr(search_text, ?3) > 0
+             ORDER BY seq DESC",
+        )?;
+
+        let mut rows = stmt.query(params![chat_id.as_str(), before_seq, query])?;
+
+        while let Some(row) = rows.next()? {
+            let seq: i64 = row.get(0)?;
+            let text: String = row.get(1)?;
+            let hits = count_exact_occurrences(&text, query);
+
+            if hits > 0 {
+                match_count += hits;
+
+                if latest_matching_seq.is_none() {
+                    latest_matching_seq = Some(seq);
+                }
+            }
+        }
+    } else if can_sql_lower_prefilter {
+        let lower_query = needle_lower.as_deref().unwrap_or("");
+
+        let mut stmt = conn.prepare_cached(
+            "SELECT seq, search_text
+             FROM transcript_search_docs
+             WHERE chat_id = ?1 AND tier = 0 AND seq < ?2 AND instr(lower(search_text), ?3) > 0
+             ORDER BY seq DESC",
+        )?;
+
+        let mut rows = stmt.query(params![chat_id.as_str(), before_seq, lower_query])?;
+
+        while let Some(row) = rows.next()? {
+            let seq: i64 = row.get(0)?;
+            let text: String = row.get(1)?;
+            let lowered = text.to_lowercase();
+            let hits = count_exact_occurrences(&lowered, lower_query);
+
+            if hits > 0 {
+                match_count += hits;
+
+                if latest_matching_seq.is_none() {
+                    latest_matching_seq = Some(seq);
+                }
+            }
+        }
+    } else {
+        let lower_query = needle_lower.as_deref().unwrap_or("");
+
+        let mut stmt = conn.prepare_cached(
+            "SELECT seq, search_text
+             FROM transcript_search_docs
+             WHERE chat_id = ?1 AND tier = 0 AND seq < ?2
+             ORDER BY seq DESC",
+        )?;
+
+        let mut rows = stmt.query(params![chat_id.as_str(), before_seq])?;
+
+        while let Some(row) = rows.next()? {
+            let seq: i64 = row.get(0)?;
+            let text: String = row.get(1)?;
+            let lowered = text.to_lowercase();
+            let hits = count_exact_occurrences(&lowered, lower_query);
+
+            if hits > 0 {
+                match_count += hits;
+
+                if latest_matching_seq.is_none() {
+                    latest_matching_seq = Some(seq);
+                }
+            }
+        }
+    }
+
+    Ok(EarlierChatFindSummary {
+        match_count,
+        latest_matching_seq,
+    })
+}
+
+fn count_exact_occurrences(haystack: &str, needle: &str) -> usize {
+    if haystack.is_empty() || needle.is_empty() {
+        return 0;
+    }
+
+    let mut count = 0usize;
+    let mut pos = 0usize;
+
+    while pos < haystack.len() {
+        let Some(rel) = haystack[pos..].find(needle) else {
+            break;
+        };
+
+        count += 1;
+
+        let start = pos + rel;
+        let step = haystack[start..].chars().next().map_or(1, char::len_utf8);
+
+        pos = (start + needle.len()).max(start + step);
+    }
+
+    count
+}
+
 impl SqliteDatabase {
     pub fn global_search(
         &self,
         query: &GlobalSearchQuery,
     ) -> Result<GlobalSearchResponse, StorageError> {
         execute_global_search(&self.conn, query)
+    }
+
+    pub fn find_earlier_in_chat(
+        &self,
+        chat_id: &ChatId,
+        before_seq: i64,
+        query: &str,
+        case_sensitive: bool,
+    ) -> Result<EarlierChatFindSummary, StorageError> {
+        execute_earlier_chat_find(&self.conn, chat_id, before_seq, query, case_sensitive)
     }
 
     pub fn is_search_index_backfill_pending(&self) -> Result<bool, StorageError> {

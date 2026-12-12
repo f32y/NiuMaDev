@@ -429,3 +429,48 @@ fn search_index_remains_consistent_across_mutations_fork_deletes_and_backfill() 
     db.delete_workspace(&ws.id).unwrap();
     db.verify_search_index_integrity().unwrap();
 }
+
+#[test]
+fn find_earlier_in_chat_counts_matches_and_returns_latest_seq() {
+    let db = SqliteDatabase::open_in_memory().unwrap();
+
+    let ws = make_workspace("ws-find", "Demo", "/tmp/demo", 1_000);
+
+    db.upsert_workspace(&ws, None).unwrap();
+
+    let chat = make_chat(
+        "chat-find",
+        "ws-find",
+        "Long Chat",
+        ChatLifecycle::Open,
+        2_000,
+    );
+
+    db.upsert_chat(&chat).unwrap();
+
+    db.append_transcript_items(
+        &chat.chat_id,
+        0,
+        &[
+            user_msg("u0", 1, "Alpha alpha first", 2_001),
+            assistant_msg("a1", 1, "Unrelated middle reply", 2_002),
+            assistant_msg("a2", 2, "Second ALPHA mention", 2_003),
+            assistant_msg("a3", 3, "Loaded tail alpha", 2_004),
+        ],
+    )
+    .unwrap();
+
+    let insensitive = db
+        .find_earlier_in_chat(&chat.chat_id, 3, "alpha", false)
+        .unwrap();
+
+    assert_eq!(insensitive.match_count, 3);
+    assert_eq!(insensitive.latest_matching_seq, Some(2));
+
+    let sensitive = db
+        .find_earlier_in_chat(&chat.chat_id, 3, "Alpha", true)
+        .unwrap();
+
+    assert_eq!(sensitive.match_count, 1);
+    assert_eq!(sensitive.latest_matching_seq, Some(0));
+}

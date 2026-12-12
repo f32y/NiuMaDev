@@ -59,8 +59,8 @@ use nmd_storage::database::workspaces::TemporaryWorkspacePurge;
 use nmd_storage::error::StorageError;
 use nmd_storage::html_render_store::HtmlRenderStore;
 use nmd_storage::records::{
-    ChatListFilter, ChatRecord, GlobalSearchQuery, GlobalSearchResponse, RepoScriptTrustRecord,
-    StorageStats, TranscriptPage, TranscriptSliceFilter,
+    ChatListFilter, ChatRecord, EarlierChatFindSummary, GlobalSearchQuery, GlobalSearchResponse,
+    RepoScriptTrustRecord, StorageStats, TranscriptPage, TranscriptSliceFilter,
 };
 use nmd_storage::secret_cipher::{
     SecretCipher, load_or_create_secret_key, redact_custom_api_for_client,
@@ -604,6 +604,27 @@ impl RuntimeBridge {
             },
             on_result,
         );
+    }
+
+    /// Counts matches in unloaded earlier transcript rows (`seq < before_seq`) for a single chat.
+    pub fn find_earlier_chat_matches(
+        &self,
+        chat_id: &ChatId,
+        before_seq: usize,
+        query: &str,
+        case_sensitive: bool,
+    ) -> Result<EarlierChatFindSummary> {
+        let before = i64::try_from(before_seq).unwrap_or(i64::MAX);
+
+        if let Some(reader) = &self.inner.search_reader {
+            return Ok(reader.find_earlier_in_chat(chat_id, before, query, case_sensitive)?);
+        }
+
+        Ok(self
+            .inner
+            .db
+            .lock()
+            .find_earlier_in_chat(chat_id, before, query, case_sensitive)?)
     }
 
     /// Starts the one-time background incremental search-index backfill for pre-v8 databases.

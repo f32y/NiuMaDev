@@ -338,3 +338,9 @@ pub struct SearchBackfillProgress {
     pub remaining_items: usize,
     pub done: bool,
 }
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EarlierChatFindSummary {
+    pub match_count: usize,
+    pub latest_matching_seq: Option<i64>,
+}

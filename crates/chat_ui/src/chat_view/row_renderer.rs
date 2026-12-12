@@ -77,7 +77,8 @@ impl ChatView {
             self.selection.as_ref(),
             selection_bg,
             Rc::clone(&self.selection_registry),
-        );
+        )
+        .with_find(self.find_highlight_for_row(index, cx));
 
         let agent_hover_target = match row.as_ref() {
             PreparedRow::AssistantMarkdown(assistant) => {

@@ -6,9 +6,9 @@ use nmd_ui::{EditCopy, EditCut, EditPaste, EditRedo, EditSelectAll, EditUndo};
 
 use crate::main_view::MainView;
 use crate::shortcuts::{
-    AddWorkspace, CloseTab, CloseWindow, Hide, HideOthers, Minimize, NavigateBack, NavigateForward,
-    NewChat, NewTerminal, NextTab, OpenSettings, PrevTab, QuickSearch, Quit, ShowAll,
-    ToggleAppearance, ToggleFullScreen, ToggleSidebar, ToggleTerminalDrawer, Zoom,
+    AddWorkspace, CloseTab, CloseWindow, FindInChat, Hide, HideOthers, Minimize, NavigateBack,
+    NavigateForward, NewChat, NewTerminal, NextTab, OpenSettings, PrevTab, QuickSearch, Quit,
+    ShowAll, ToggleAppearance, ToggleFullScreen, ToggleSidebar, ToggleTerminalDrawer, Zoom,
 };
 
 /// Registers global application and window chrome action handlers that remain reachable
@@ -126,6 +126,8 @@ pub fn build_app_menus(cx: &App) -> Vec<Menu> {
                 EditSelectAll,
                 OsAction::SelectAll,
             ),
+            MenuItem::separator(),
+            MenuItem::action(tr!(cx, "menu.find_in_chat"), FindInChat),
         ]),
         Menu::new(tr!(cx, "menu.view")).items([
             MenuItem::action(tr!(cx, "menu.quick_search"), QuickSearch),

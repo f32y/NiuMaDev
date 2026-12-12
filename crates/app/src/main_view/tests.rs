@@ -990,6 +990,177 @@ async fn quick_search_dialog_searches_transcript_content_filters_and_reopens_arc
 }
 
 #[gpui::test]
+async fn find_in_chat_shortcut_opens_find_bar_and_loads_earlier_history_matches(
+    cx: &mut TestAppContext,
+) {
+    use nmd_protocol::chat::{AssistantMessageItem, UserMessageItem};
+    use nmd_protocol::id::{ChatId, ExternalChatId, TranscriptItemId, WorkspaceId};
+    use nmd_storage::records::ChatRecord;
+
+    use crate::shortcuts::FindInChat;
+
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+
+    // Seed workspace, chat, and 120 transcript items before mounting MainView so the initial
+    // 100-item tail window leaves seq 0..20 unloaded in SQLite.
+    let ws_id = WorkspaceId::from("ws-find-chat");
+    let chat_id = ChatId::from("chat-find-long");
+
+    {
+        let db = bridge.db_for_test();
+        let guard = db.lock();
+
+        guard
+            .upsert_workspace(
+                &WorkspaceConfig {
+                    id: ws_id.clone(),
+                    name: "FindRepo".to_string(),
+                    root_path: "/tmp/find-chat-repo".to_string(),
+                    additional_dirs: Vec::new(),
+                    trust_policy: None,
+                    default_provider_id: None,
+                    temporary: false,
+                    created_at_ms: 1_000,
+                    updated_at_ms: 1_000,
+                },
+                None,
+            )
+            .expect("seed workspace");
+
+        guard
+            .upsert_chat(&ChatRecord {
+                chat_id: chat_id.clone(),
+                workspace_id: ws_id,
+                provider_id: None,
+                provider_kind: ProviderKind::Claude,
+                external_chat_id: ExternalChatId::from("ext-find-long"),
+                cwd: "/tmp/find-chat-repo".to_string(),
+                title: "Long Find Chat".to_string(),
+                custom_title: None,
+                lifecycle: ChatLifecycle::Open,
+                hibernated: false,
+                chat_kind: ChatKind::Main,
+                parent_chat_id: None,
+                forked_from_turn: None,
+                forked_from_item_id: None,
+                pending_handoff_text: None,
+                tab_order: 0,
+                last_mode_id: None,
+                last_model_id: None,
+                last_thought_level: None,
+                usage: None,
+                plan: Vec::new(),
+                backend_meta: Default::default(),
+                created_at_ms: 1_000,
+                updated_at_ms: 2_000,
+                archived_at_ms: None,
+            })
+            .expect("seed chat");
+
+        let mut items = Vec::with_capacity(120);
+
+        for seq in 0..120u32 {
+            let id = TranscriptItemId::from(format!("item-{seq}"));
+            let turn = (seq / 2) + 1;
+
+            let text = if seq == 5 {
+                "Early needle_marker_alpha inside unloaded history".to_string()
+            } else if seq == 115 {
+                "Recent needle_marker_alpha inside loaded tail".to_string()
+            } else {
+                format!("Regular transcript filler message #{seq}")
+            };
+
+            if seq % 2 == 0 {
+                items.push(TranscriptItem::UserMessage(Box::new(UserMessageItem {
+                    id,
+                    turn,
+                    text,
+                    attachments: Vec::new(),
+                    references: None,
+                    created_at_ms: 1_000 + u64::from(seq),
+                })));
+            } else {
+                items.push(TranscriptItem::AssistantMessage(Box::new(
+                    AssistantMessageItem {
+                        id,
+                        turn,
+                        text,
+                        images: None,
+                        streaming: false,
+                        created_at_ms: 1_000 + u64::from(seq),
+                    },
+                )));
+            }
+        }
+
+        guard
+            .append_transcript_items(&chat_id, 0, &items)
+            .expect("seed long transcript");
+    }
+
+    init_test_app(cx);
+
+    let (view, visual_cx) = mount_main_view(bridge, cx);
+    let workspace_view = view.read_with(visual_cx, |mv, _| mv.workspace_view().clone());
+
+    visual_cx.run_until_parked();
+
+    visual_cx.update(|window, cx| {
+        window.dispatch_action(Box::new(FindInChat), cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let pane = workspace_view
+        .read_with(visual_cx, |ws, _| ws.active_chat_view_for_test())
+        .expect("active chat view");
+
+    assert!(pane.read_with(visual_cx, |pane, _| pane.is_find_open()));
+
+    pane.update(visual_cx, |pane, cx| {
+        pane.set_find_query("needle_marker_alpha", cx);
+    });
+
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(100));
+
+    visual_cx.run_until_parked();
+
+    // 1 match in the loaded tail + 1 earlier match reported from SQLite unloaded history.
+    assert_eq!(
+        pane.read_with(visual_cx, |pane, _| pane.find_match_count()),
+        1
+    );
+    assert_eq!(
+        pane.read_with(visual_cx, |pane, _| pane.find_earlier_match_count()),
+        1
+    );
+
+    // Moving backwards from match 0 automatically loads the earlier page containing seq 5.
+    pane.update(visual_cx, |pane, cx| {
+        pane.find_prev(cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        pane.read_with(visual_cx, |pane, _| pane.find_match_count()),
+        2
+    );
+    assert_eq!(
+        pane.read_with(visual_cx, |pane, _| pane.find_earlier_match_count()),
+        0
+    );
+    assert_eq!(
+        pane.read_with(visual_cx, |pane, _| pane.find_active_index()),
+        Some(0)
+    );
+}
+
+#[gpui::test]
 async fn sidebar_toggle_animates_width_smoothly_and_respects_reduce_motion(
     cx: &mut TestAppContext,
 ) {

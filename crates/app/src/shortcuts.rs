@@ -31,6 +31,7 @@ actions!(
         OpenSettings,
         ImportSessions,
         QuickSearch,
+        FindInChat,
         ToggleSidebar,
         ToggleAppearance,
         NewChat,
@@ -62,6 +63,7 @@ pub const ACTION_TAB_CLOSE: &str = "tab.close";
 pub const ACTION_WINDOW_MINIMIZE: &str = "window.minimize";
 pub const ACTION_WINDOW_TOGGLE_FULL_SCREEN: &str = "window.toggleFullScreen";
 pub const ACTION_CHAT_NEW: &str = "chat.new";
+pub const ACTION_CHAT_FIND: &str = "chat.find";
 pub const ACTION_TERMINAL_NEW: &str = "terminal.new";
 pub const ACTION_TERMINAL_TOGGLE_DRAWER: &str = "terminal.toggleDrawer";
 pub const ACTION_WORKSPACE_ADD: &str = "workspace.add";
@@ -142,6 +144,14 @@ pub const SHORTCUT_SPECS: &[ShortcutSpec] = &[
         default: PlatformShortcut::Unified("secondary-n"),
         context: None,
         build_action: || Box::new(NewChat),
+    },
+    ShortcutSpec {
+        id: ACTION_CHAT_FIND,
+        category: ShortcutCategory::Chat,
+        label_key: "menu.find_in_chat",
+        default: PlatformShortcut::Unified("secondary-f"),
+        context: None,
+        build_action: || Box::new(FindInChat),
     },
     ShortcutSpec {
         id: ACTION_TERMINAL_NEW,

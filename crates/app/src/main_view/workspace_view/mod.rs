@@ -62,7 +62,7 @@ use super::terminal_panes::{
     build_terminal_action_labels, build_terminal_config, build_terminal_theme,
 };
 use super::{INSET_MARGIN, ShellOverlayState, TerminalControlCommand};
-use crate::app_store::{ActiveContentSlice, AppStore, ChatSummary, TerminalSummary};
+use crate::app_store::{ActiveContentSlice, ActiveSurface, AppStore, ChatSummary, TerminalSummary};
 use crate::runtime_bridge::{AttachedChat, DEFAULT_HISTORY_TAIL_SIZE};
 
 const STATUS_BAR_SLOT_HEIGHT: f32 = 34.0;
@@ -88,6 +88,7 @@ pub(crate) struct WorkspaceView {
     trust_modal: Entity<WorkspaceTrustModalHost>,
     trust_modal_open: bool,
     minimap_jump_task: Option<Task<()>>,
+    earlier_find_task: Option<Task<()>>,
     composer_height: Pixels,
     cached_views: HashMap<ChatId, CachedChatEntry>,
     hosted_terminals: HashMap<TerminalId, HostedTerminal>,
@@ -332,6 +333,7 @@ impl WorkspaceView {
             trust_modal,
             trust_modal_open: false,
             minimap_jump_task: None,
+            earlier_find_task: None,
             composer_height,
             cached_views: HashMap::new(),
             hosted_terminals: HashMap::new(),
@@ -606,8 +608,44 @@ impl WorkspaceView {
         self.composer.read(cx).input_focus_handle(cx)
     }
 
+    /// Opens and focuses the in-conversation `FindBar` on the active `ChatView`.
+    pub fn open_active_chat_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.last_slice.active_surface != ActiveSurface::Workspace {
+            return;
+        }
+
+        let Some(chat_id) = &self.active_chat_id else {
+            return;
+        };
+
+        let Some(entry) = self.cached_views.get(chat_id) else {
+            return;
+        };
+
+        let pane = entry.pane.clone();
+
+        pane.update(cx, |pane, cx| {
+            pane.open_find(window, cx);
+        });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn active_chat_view_for_test(&self) -> Option<Entity<ChatView>> {
+        self.active_chat_id
+            .as_ref()
+            .and_then(|id| self.cached_views.get(id))
+            .map(|entry| entry.pane.clone())
+    }
+
     fn should_focus_composer(&self, cx: &App) -> bool {
+        let find_open = self
+            .active_chat_id
+            .as_ref()
+            .and_then(|id| self.cached_views.get(id))
+            .is_some_and(|entry| entry.pane.read(cx).is_find_open());
+
         self.active_chat_id.is_some()
+            && !find_open
             && self.subagent_sheet.is_none()
             && !self.trust_modal_open
             && !self.overlays.read(cx).has_blocking_modal()
@@ -771,6 +809,7 @@ impl WorkspaceView {
             self.active_chat_id = None;
             self.last_git_cwd = None;
             self.minimap_jump_task = None;
+            self.earlier_find_task = None;
 
             self.close_subagent_sheet(false, false, cx);
 
@@ -807,6 +846,7 @@ impl WorkspaceView {
         if chat.hibernated {
             self.active_chat_id = None;
             self.minimap_jump_task = None;
+            self.earlier_find_task = None;
             self.git_poll_task = None;
 
             self.close_subagent_sheet(false, false, cx);

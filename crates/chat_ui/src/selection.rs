@@ -21,6 +21,7 @@ use nmd_protocol::path::{
 use nmd_ui::AnimatedDisclosureSet;
 use rustc_hash::FxHashMap;
 
+use crate::chat_find::{FindNeedle, find_substring_ranges_with_needle};
 use crate::grouper::{PreparedRow, WorkStep};
 use crate::markdown::{
     INITIAL_VISIBLE_CODE_LINES, INITIAL_VISIBLE_TABLE_ROWS, ListItemBlock, MarkdownBlock,
@@ -429,15 +430,33 @@ impl SelectionRegistry {
     }
 }
 
+/// In-chat find highlight parameters threaded through `SelectionRenderContext` for the active row.
+pub struct FindHighlightSpec<'a> {
+    pub needle: FindNeedle<'a>,
+    pub active_ordinal_in_row: Option<usize>,
+    pub match_bg: Hsla,
+    pub active_match_bg: Hsla,
+    pub active_rect_out: Rc<Cell<Option<Bounds<Pixels>>>>,
+}
+
+struct FindPaintConfig {
+    ranges: Vec<(Range<usize>, bool)>,
+    match_bg: Hsla,
+    active_match_bg: Hsla,
+    active_rect_out: Rc<Cell<Option<Bounds<Pixels>>>>,
+}
+
 /// Per-row context threaded through row renderers to allocate monotonic segment indices and
-/// project active selection highlight ranges onto `SelectableTextElement`s.
+/// project active selection and in-chat find highlight ranges onto `SelectableTextElement`s.
 pub struct SelectionRenderContext<'a> {
     pub row_key: SharedString,
     pub row_index: usize,
     pub selection: Option<&'a TranscriptSelection>,
     pub selection_bg: Hsla,
     pub registry: Rc<RefCell<SelectionRegistry>>,
+    find: Option<FindHighlightSpec<'a>>,
     next_segment: Cell<u32>,
+    next_find_ordinal: Cell<usize>,
 }
 
 impl<'a> SelectionRenderContext<'a> {
@@ -454,8 +473,50 @@ impl<'a> SelectionRenderContext<'a> {
             selection,
             selection_bg,
             registry,
+            find: None,
             next_segment: Cell::new(0),
+            next_find_ordinal: Cell::new(0),
         }
+    }
+
+    pub fn with_find(mut self, find: Option<FindHighlightSpec<'a>>) -> Self {
+        self.find = find;
+
+        self
+    }
+
+    fn collect_find_paint(&self, text: &str) -> Option<FindPaintConfig> {
+        let spec = self.find.as_ref()?;
+
+        if spec.needle.raw.is_empty() || text.is_empty() {
+            return None;
+        }
+
+        let raw_ranges = find_substring_ranges_with_needle(text, spec.needle);
+
+        if raw_ranges.is_empty() {
+            return None;
+        }
+
+        let mut ordinal = self.next_find_ordinal.get();
+        let mut ranges = Vec::with_capacity(raw_ranges.len());
+
+        for range in raw_ranges {
+            let is_active = spec.active_ordinal_in_row == Some(ordinal);
+
+            ranges.push((range, is_active));
+
+            ordinal += 1;
+        }
+
+        self.next_find_ordinal.set(ordinal);
+
+        Some(FindPaintConfig {
+            ranges,
+            match_bg: spec.match_bg,
+            active_match_bg: spec.active_match_bg,
+            active_rect_out: Rc::clone(&spec.active_rect_out),
+        })
     }
 
     pub fn wrap_plain_text(&self, text: SharedString) -> SelectableTextElement {
@@ -477,6 +538,8 @@ impl<'a> SelectionRenderContext<'a> {
             .selection
             .and_then(|sel| sel.range_for_segment(self.row_index, segment_index, text.len()));
 
+        let find_paint = self.collect_find_paint(text.as_ref());
+
         SelectableTextElement {
             styled_text,
             base_highlights: None,
@@ -492,6 +555,7 @@ impl<'a> SelectionRenderContext<'a> {
             code_language,
             selection_range,
             selection_bg: self.selection_bg,
+            find_paint,
             registry: Rc::clone(&self.registry),
         }
     }
@@ -545,6 +609,8 @@ impl<'a> SelectionRenderContext<'a> {
             .selection
             .and_then(|sel| sel.range_for_segment(self.row_index, segment_index, text.len()));
 
+        let find_paint = self.collect_find_paint(text.as_ref());
+
         let resolved_fade = stream_fade.map(|spec| match spec {
             StreamFadeSpec::Auto(params) => StreamFadeConfig {
                 id: ElementId::Name(SharedString::from(format!(
@@ -589,6 +655,7 @@ impl<'a> SelectionRenderContext<'a> {
             code_language,
             selection_range,
             selection_bg: self.selection_bg,
+            find_paint,
             registry: Rc::clone(&self.registry),
         }
     }
@@ -630,12 +697,14 @@ pub struct SelectableTextElement {
     code_language: Option<SharedString>,
     selection_range: Option<Range<usize>>,
     selection_bg: Hsla,
+    find_paint: Option<FindPaintConfig>,
     registry: Rc<RefCell<SelectionRegistry>>,
 }
 
 pub struct SelectableTextPrepaint {
     text_hitbox: Hitbox,
     link_hitboxes: Vec<Hitbox>,
+    find_rects: Vec<(Bounds<Pixels>, Hsla)>,
     selection_rects: Vec<Bounds<Pixels>>,
 }
 
@@ -742,6 +811,28 @@ impl Element for SelectableTextElement {
             }
         }
 
+        let mut find_rects = Vec::new();
+
+        if let Some(cfg) = &self.find_paint {
+            for (range, is_active) in &cfg.ranges {
+                let rects = compute_range_rects(&layout, self.text.as_ref(), range.clone());
+
+                if *is_active && let Some(first_rect) = rects.first() {
+                    cfg.active_rect_out.set(Some(*first_rect));
+                }
+
+                let color = if *is_active {
+                    cfg.active_match_bg
+                } else {
+                    cfg.match_bg
+                };
+
+                for rect in rects {
+                    find_rects.push((rect, color));
+                }
+            }
+        }
+
         let selection_rects = self
             .selection_range
             .as_ref()
@@ -765,6 +856,7 @@ impl Element for SelectableTextElement {
         SelectableTextPrepaint {
             text_hitbox,
             link_hitboxes,
+            find_rects,
             selection_rects,
         }
     }
@@ -787,6 +879,10 @@ impl Element for SelectableTextElement {
 
         let layout = self.styled_text.layout();
         let _ = layout.paint_background(window, cx);
+
+        for (rect, color) in &prepaint.find_rects {
+            window.paint_quad(fill(*rect, *color).corner_radii(Corners::all(px(3.0))));
+        }
 
         for rect in &prepaint.selection_rects {
             window.paint_quad(fill(*rect, self.selection_bg).corner_radii(Corners::all(px(3.0))));

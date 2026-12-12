@@ -623,6 +623,8 @@ impl SubagentSheet {
             | ChatViewEvent::PlanDockedChanged { .. }
             | ChatViewEvent::SubagentsDockedChanged { .. }
             | ChatViewEvent::MinimapChanged { .. }
+            | ChatViewEvent::FindQueryChanged { .. }
+            | ChatViewEvent::LoadEarlierFindMatch { .. }
             | ChatViewEvent::FocusComposer => {}
         }
     }

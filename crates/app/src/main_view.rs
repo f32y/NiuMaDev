@@ -90,9 +90,9 @@ use crate::ipc::subscribe_cli_actions;
 use crate::notifications::subscribe_notification_activations;
 use crate::runtime_bridge::RuntimeBridge;
 use crate::shortcuts::{
-    AddWorkspace, CloseTab, CloseWindow, ImportSessions, NavigateBack, NavigateForward, NewChat,
-    NewTerminal, NextTab, OpenSettings, PrevTab, QuickSearch, Quit, SelectTab1, SelectTab2,
-    SelectTab3, SelectTab4, SelectTab5, SelectTab6, SelectTab7, SelectTab8, SelectTab9,
+    AddWorkspace, CloseTab, CloseWindow, FindInChat, ImportSessions, NavigateBack, NavigateForward,
+    NewChat, NewTerminal, NextTab, OpenSettings, PrevTab, QuickSearch, Quit, SelectTab1,
+    SelectTab2, SelectTab3, SelectTab4, SelectTab5, SelectTab6, SelectTab7, SelectTab8, SelectTab9,
     ToggleAppearance, ToggleSidebar, ToggleTerminalDrawer,
 };
 use crate::update::{UpdaterController, UpdaterRuntimeConfig};
@@ -1053,6 +1053,15 @@ impl Render for MainView {
                     } else {
                         overlays.open_quick_search(cx);
                     }
+                });
+            }))
+            .on_action(cx.listener(|this, _: &FindInChat, window, cx| {
+                if this.overlays.read(cx).has_blocking_modal() {
+                    return;
+                }
+
+                this.workspace_view.update(cx, |workspace, cx| {
+                    workspace.open_active_chat_find(window, cx);
                 });
             }))
             .on_action(cx.listener(|this, _: &OpenSettings, _window, cx| {

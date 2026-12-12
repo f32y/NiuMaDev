@@ -12,6 +12,7 @@ pub use crate::background_task_card::{
 pub use crate::background_task_sheet::{
     BackgroundTaskOutputLoader, BackgroundTaskSheet, BackgroundTaskSheetEvent,
 };
+pub use crate::chat_find::{ChatFindMatch, find_substring_ranges};
 pub use crate::chat_lifecycle::{
     chat_lifecycle_badge, chat_lifecycle_badge_label, chat_lifecycle_badge_tone,
     chat_lifecycle_sort_rank,
@@ -126,6 +127,7 @@ mod attachment_strip;
 mod background_task_card;
 mod background_task_sheet;
 mod cache_util;
+mod chat_find;
 mod chat_lifecycle;
 mod chat_view;
 mod client_commands;

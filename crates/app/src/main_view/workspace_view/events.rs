@@ -1,5 +1,7 @@
 //! Event handlers for `ChatView`, `MinimapView`, `ComposerView`, and client slash commands.
 
+use std::time::Duration;
+
 use gpui::{AppContext, ClipboardItem, Context, SharedString, Window};
 use nmd_chat_ui::{ChatViewEvent, ClientSlashCommand, MinimapEvent};
 use nmd_i18n::tr;
@@ -276,6 +278,131 @@ impl WorkspaceView {
                     Err(_) => {
                         let _ = pane_weak.update(cx, |pane, cx| {
                             pane.mark_history_load_failed(cx);
+                        });
+                    }
+                })
+                .detach();
+            }
+            ChatViewEvent::FindQueryChanged {
+                chat_id,
+                query,
+                case_sensitive,
+                before_index,
+            } => {
+                let bridge = self.store.read(cx).bridge().clone();
+                let target_chat = chat_id.clone();
+                let query_owned = query.clone();
+                let case_sensitive = *case_sensitive;
+                let before = *before_index;
+
+                let Some(pane_weak) = self
+                    .cached_views
+                    .get(&target_chat)
+                    .map(|entry| entry.pane.downgrade())
+                else {
+                    return;
+                };
+
+                if query_owned.is_empty() || before == 0 {
+                    self.earlier_find_task = None;
+
+                    let _ = pane_weak.update(cx, |pane, cx| {
+                        pane.set_earlier_find_match_count(&query_owned, case_sensitive, 0, cx);
+                    });
+
+                    return;
+                }
+
+                self.earlier_find_task = Some(cx.spawn(async move |_this, cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(80))
+                        .await;
+
+                    let query_bg = query_owned.clone();
+
+                    let bg_task = cx.background_spawn(async move {
+                        bridge.find_earlier_chat_matches(
+                            &target_chat,
+                            before,
+                            &query_bg,
+                            case_sensitive,
+                        )
+                    });
+
+                    if let Ok(summary) = bg_task.await {
+                        let _ = pane_weak.update(cx, |pane, cx| {
+                            pane.set_earlier_find_match_count(
+                                &query_owned,
+                                case_sensitive,
+                                summary.match_count,
+                                cx,
+                            );
+                        });
+                    }
+                }));
+            }
+            ChatViewEvent::LoadEarlierFindMatch {
+                chat_id,
+                query,
+                case_sensitive,
+                before_index,
+            } => {
+                self.earlier_find_task = None;
+
+                let bridge = self.store.read(cx).bridge().clone();
+                let target_chat = chat_id.clone();
+                let query_owned = query.clone();
+                let case_sensitive = *case_sensitive;
+                let before = *before_index;
+
+                let Some(pane_weak) = self
+                    .cached_views
+                    .get(&target_chat)
+                    .map(|entry| entry.pane.downgrade())
+                else {
+                    return;
+                };
+
+                let bg_task = cx.background_spawn(async move {
+                    let summary = bridge.find_earlier_chat_matches(
+                        &target_chat,
+                        before,
+                        &query_owned,
+                        case_sensitive,
+                    )?;
+
+                    let Some(target_seq) = summary.latest_matching_seq.filter(|&seq| seq >= 0)
+                    else {
+                        return Ok(None);
+                    };
+
+                    let page = bridge.load_history_through_seq(
+                        &target_chat,
+                        before,
+                        target_seq as usize,
+                    )?;
+
+                    Ok::<_, anyhow::Error>(Some(page))
+                });
+
+                cx.spawn(async move |_this, cx| match bg_task.await {
+                    Ok(Some(page)) => {
+                        let start_index = page.cursor_start_index();
+
+                        let _ = pane_weak.update(cx, |pane, cx| {
+                            pane.prepend_history_page(
+                                page.items,
+                                start_index,
+                                page.total_items,
+                                cx,
+                            );
+
+                            pane.finish_earlier_find_load(true, cx);
+                        });
+                    }
+                    Ok(None) | Err(_) => {
+                        let _ = pane_weak.update(cx, |pane, cx| {
+                            pane.finish_earlier_find_load(false, cx);
                         });
                     }
                 })

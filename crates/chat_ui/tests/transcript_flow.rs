@@ -5321,3 +5321,88 @@ async fn jump_to_search_hit_resolves_user_assistant_and_notice_rows(cx: &mut Tes
         assert!(!pane.jump_to_search_hit(&TranscriptItemId::from("missing-item"), Some(99), cx));
     });
 }
+
+#[gpui::test]
+async fn chat_find_bar_searches_highlights_toggles_case_and_navigates_matches(
+    cx: &mut TestAppContext,
+) {
+    let (chat_id, pane, visual_cx) = mount_chat_view(cx, "chat-find-bar", "NiuMaDev");
+
+    let items = vec![
+        user_item("u-1", 1, "Check TestFlight build", 1_000),
+        assistant_item(
+            "a-1",
+            1,
+            "Running `nmd_app --tests` and verifying test output.",
+            false,
+            1_100,
+        ),
+        TranscriptItem::Notice(Box::new(NoticeItem {
+            id: TranscriptItemId::from("n-1"),
+            turn: 1,
+            level: NoticeLevel::Info,
+            notice_kind: NoticeKind::General,
+            message: "TEST completed".to_string(),
+            created_at_ms: 1_200,
+        })),
+    ];
+
+    pane.update(visual_cx, |pane, cx| {
+        pane.apply_snapshot(
+            ChatSnapshot {
+                chat_id: chat_id.clone(),
+                cursor: ViewCursor {
+                    revision: 1,
+                    start_index: 0,
+                    end_index: items.len(),
+                    total_items: items.len(),
+                },
+                items,
+                slots: ViewSlots {
+                    phase: ChatPhase::Ready,
+                    title: "Find Bar".to_string(),
+                    ..ViewSlots::default()
+                },
+            },
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    pane.update_in(visual_cx, |pane, window, cx| {
+        pane.open_find(window, cx);
+
+        assert!(pane.is_find_open());
+
+        pane.set_find_query("test", cx);
+
+        assert_eq!(pane.find_match_count(), 4);
+        assert_eq!(pane.find_active_index(), Some(0));
+
+        pane.find_next(cx);
+
+        assert_eq!(pane.find_active_index(), Some(1));
+
+        pane.find_prev(cx);
+
+        assert_eq!(pane.find_active_index(), Some(0));
+
+        // Wrap to last match when moving backwards from first match without earlier history.
+        pane.find_prev(cx);
+
+        assert_eq!(pane.find_active_index(), Some(3));
+
+        // Case-sensitive mode restricts to exact lowercase "test" matches ("--tests" and "test").
+        pane.toggle_find_case(cx);
+
+        assert_eq!(pane.find_match_count(), 2);
+        assert_eq!(pane.find_active_index(), Some(0));
+
+        pane.close_find(cx);
+
+        assert!(!pane.is_find_open());
+    });
+
+    visual_cx.run_until_parked();
+}
