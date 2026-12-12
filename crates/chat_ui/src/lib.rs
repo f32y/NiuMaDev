@@ -94,6 +94,15 @@ pub use crate::subagent_card::{
     format_compact_tokens, format_subagent_elapsed, subagent_status_colors,
     subagent_status_icon_for, subagent_status_label,
 };
+pub use crate::subagent_header::{
+    SubagentActionFn, SubagentHeaderHandlers, SubagentHeaderProps, SubagentSelectFn,
+    display_subagent_label, render_cross_agent_needs_you_banner, render_subagent_sheet_header,
+};
+pub use crate::subagent_metadata_bar::SubagentMetadataBar;
+pub use crate::subagent_switcher::{
+    SubagentGroupExpandFn, SubagentSwitcherHandlers, SubagentSwitcherProps, SubagentTreeGroup,
+    flatten_subagent_tree, group_subagent_tree, render_subagent_tree_switcher,
+};
 
 mod agent_status;
 mod artifact_card;
@@ -126,5 +135,8 @@ mod selection_menu;
 mod status_metrics;
 mod stream_fade;
 mod subagent_card;
+mod subagent_header;
+mod subagent_metadata_bar;
+mod subagent_switcher;
 mod user_bubble;
 mod work_group;
