@@ -81,6 +81,8 @@ impl HoverActionItem {
     }
 }
 
+type LazyItemsBuilder = Box<dyn Fn() -> Vec<HoverActionItem>>;
+
 /// Spring-faded micro-action bar that unmounts its inner actions cleanly once faded out.
 #[derive(IntoElement)]
 pub struct HoverActionBar {
@@ -92,6 +94,7 @@ pub struct HoverActionBar {
     margin_y: Option<Pixels>,
     debug_selector: Option<SharedString>,
     items: Vec<HoverActionItem>,
+    items_builder: Option<LazyItemsBuilder>,
 }
 
 impl HoverActionBar {
@@ -105,6 +108,7 @@ impl HoverActionBar {
             margin_y: None,
             debug_selector: None,
             items: Vec::new(),
+            items_builder: None,
         }
     }
 
@@ -143,6 +147,14 @@ impl HoverActionBar {
 
         self
     }
+
+    /// Defers item construction until the bar is actually visible or fading out, avoiding
+    /// closure and timestamp allocations on every hidden row per frame.
+    pub fn items_lazy(mut self, builder: impl Fn() -> Vec<HoverActionItem> + 'static) -> Self {
+        self.items_builder = Some(Box::new(builder));
+
+        self
+    }
 }
 
 impl RenderOnce for HoverActionBar {
@@ -154,6 +166,7 @@ impl RenderOnce for HoverActionBar {
         let visible = self.visible;
         let debug_selector = self.debug_selector;
         let items = self.items;
+        let items_builder = self.items_builder;
 
         let mut slot = div().flex().items_center().h(self.height);
 
@@ -181,6 +194,9 @@ impl RenderOnce for HoverActionBar {
                     return slot;
                 }
 
+                let built_lazy = items_builder.as_ref().map(|build| build());
+                let resolved_items: &[HoverActionItem] = built_lazy.as_deref().unwrap_or(&items);
+
                 let mut actions = div()
                     .flex()
                     .items_center()
@@ -194,7 +210,7 @@ impl RenderOnce for HoverActionBar {
                     actions = actions.debug_selector(move || selector.to_string());
                 }
 
-                for item in &items {
+                for item in resolved_items {
                     match item {
                         HoverActionItem::Label { text, margin_left } => {
                             let mut label = div()

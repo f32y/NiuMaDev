@@ -558,6 +558,19 @@ impl ChatView {
     pub(super) fn reconcile_rows(&mut self) -> GrouperUpdate {
         self.reconcile_count.set(self.reconcile_count.get() + 1);
 
+        let fast_tail_only = std::mem::take(&mut self.tail_assistant_delta_only);
+
+        if fast_tail_only
+            && let Some(TranscriptItem::AssistantMessage(msg)) = self.items.last()
+            && let Some(update) = self.grouper.try_fast_update_streaming_assistant(msg)
+        {
+            if !matches!(update, GrouperUpdate::NoChange) {
+                self.rows_generation = self.rows_generation.wrapping_add(1);
+            }
+
+            return update;
+        }
+
         let pending_status = self.active_pending_status();
 
         let update = self.grouper.reconcile_with_context(
@@ -569,7 +582,9 @@ impl ChatView {
             self.fork_info.as_ref(),
         );
 
-        self.refresh_row_index_caches();
+        if !matches!(update, GrouperUpdate::NoChange) {
+            self.refresh_row_index_caches();
+        }
 
         update
     }
@@ -723,6 +738,9 @@ impl ChatView {
         let mut metrics_changed = false;
         let mut minimap_turns_dirty = false;
         let mut batch_activity_at_ms: Option<u64> = None;
+        let mut batch_tail_assistant_only =
+            !self.deferred_rows_dirty || self.tail_assistant_delta_only;
+        let mut touched_tail_assistant = false;
 
         let fade_now = cx.background_executor().now();
 
@@ -754,11 +772,13 @@ impl ChatView {
                     ViewOp::AppendText { item_id, delta } => {
                         let mut appended_stream = false;
 
-                        if let Some(item) = self
+                        let last_idx = self.items.len().checked_sub(1);
+                        if let Some((idx, item)) = self
                             .items
                             .iter_mut()
+                            .enumerate()
                             .rev()
-                            .find(|candidate| candidate.id() == item_id)
+                            .find(|(_, candidate)| candidate.id() == item_id)
                         {
                             match item {
                                 TranscriptItem::AssistantMessage(msg) => {
@@ -766,6 +786,12 @@ impl ChatView {
 
                                     summary.items_changed = true;
                                     appended_stream = true;
+
+                                    if Some(idx) == last_idx && msg.streaming {
+                                        touched_tail_assistant = true;
+                                    } else {
+                                        batch_tail_assistant_only = false;
+                                    }
 
                                     if self
                                         .minimap_turns
@@ -781,8 +807,11 @@ impl ChatView {
 
                                     summary.items_changed = true;
                                     appended_stream = true;
+                                    batch_tail_assistant_only = false;
                                 }
-                                _ => {}
+                                _ => {
+                                    batch_tail_assistant_only = false;
+                                }
                             }
                         }
 
@@ -791,6 +820,7 @@ impl ChatView {
                         }
                     }
                     ViewOp::SetStreaming { item_id, streaming } => {
+                        batch_tail_assistant_only = false;
                         let mut changed_stream_state = false;
 
                         if let Some(item) = self
@@ -835,6 +865,7 @@ impl ChatView {
                         delete_count,
                         items,
                     } => {
+                        batch_tail_assistant_only = false;
                         if *from_index >= self.cursor.start_index {
                             let local_start =
                                 (*from_index - self.cursor.start_index).min(self.items.len());
@@ -1010,6 +1041,11 @@ impl ChatView {
 
         if needs_row_reconcile {
             self.deferred_rows_dirty = true;
+            self.tail_assistant_delta_only = batch_tail_assistant_only
+                && touched_tail_assistant
+                && !summary.phase_changed
+                && !turn_settled
+                && !user_message_arrived;
         }
 
         if minimap_turns_dirty {
@@ -1035,6 +1071,7 @@ impl ChatView {
         if clear_dirty {
             self.deferred_rows_dirty = false;
             self.deferred_minimap_dirty = false;
+            self.tail_assistant_delta_only = false;
         }
 
         self.deferred_flush_task = None;

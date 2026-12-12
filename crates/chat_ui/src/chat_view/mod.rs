@@ -264,6 +264,7 @@ pub struct ChatView {
     display_refresh_interval: Option<Duration>,
     deferred_rows_dirty: bool,
     deferred_minimap_dirty: bool,
+    tail_assistant_delta_only: bool,
     last_stream_reconcile_at: Option<Instant>,
     deferred_flush_task: Option<Task<()>>,
     pending_vsync_flush: bool,
@@ -333,22 +334,43 @@ impl ChatView {
                     // on every scroll tick across the rest of the transcript.
                     if let Some(plan_idx) = this.cached_inline_plan_row_index {
                         if visible_range.contains(&plan_idx) {
-                            should_notify = true;
+                            let strictly_interior =
+                                plan_idx > visible_range.start && plan_idx + 1 < visible_range.end;
+                            if strictly_interior {
+                                if this.plan_docked {
+                                    this.set_plan_docked(false, cx);
+                                }
+                            } else {
+                                should_notify = true;
+                            }
                         } else if !this.plan_docked {
                             this.set_plan_docked(true, cx);
                         }
                     }
 
                     if !this.compact_subagent_mode && this.has_active_subagents() {
-                        let any_in_range = this
-                            .cached_active_subagent_row_indices
-                            .iter()
-                            .any(|idx| visible_range.contains(idx));
+                        let any_interior =
+                            this.cached_active_subagent_row_indices.iter().any(|&idx| {
+                                visible_range.contains(&idx)
+                                    && idx > visible_range.start
+                                    && idx + 1 < visible_range.end
+                            });
 
-                        if any_in_range {
-                            should_notify = true;
-                        } else if !this.subagents_docked {
-                            this.set_subagents_docked(true, cx);
+                        if any_interior {
+                            if this.subagents_docked {
+                                this.set_subagents_docked(false, cx);
+                            }
+                        } else {
+                            let any_in_range = this
+                                .cached_active_subagent_row_indices
+                                .iter()
+                                .any(|idx| visible_range.contains(idx));
+
+                            if any_in_range {
+                                should_notify = true;
+                            } else if !this.subagents_docked {
+                                this.set_subagents_docked(true, cx);
+                            }
                         }
                     }
 
@@ -455,6 +477,7 @@ impl ChatView {
             display_refresh_interval: None,
             deferred_rows_dirty: false,
             deferred_minimap_dirty: false,
+            tail_assistant_delta_only: false,
             last_stream_reconcile_at: None,
             deferred_flush_task: None,
             pending_vsync_flush: false,

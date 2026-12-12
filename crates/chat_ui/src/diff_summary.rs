@@ -433,51 +433,63 @@ fn render_micro_action_row(
     cx: &App,
 ) -> AnyElement {
     let row_key = row.key.clone();
-    let mut bar = HoverActionBar::new(format!("{row_key}-action-fade"), ctx.show_actions)
+    let row_key_lazy = row_key.clone();
+    let copy_text = row.copy_text.clone();
+    let on_copy = ctx.on_copy.as_ref().map(Rc::clone);
+    let on_fork = ctx.on_fork.as_ref().map(Rc::clone);
+    let turn = row.turn;
+    let ended_at_ms = row.ended_at_ms;
+    let now_ms = ctx.now_ms;
+    let copy_tooltip = tr!(cx, "chat.copy");
+    let fork_tooltip = tr!(cx, "chat.fork");
+
+    HoverActionBar::new(format!("{row_key}-action-fade"), ctx.show_actions)
         .height(px(24.0))
         .my(px(4.0))
-        .debug_selector(format!("turn-actions:{row_key}"));
+        .debug_selector(format!("turn-actions:{row_key}"))
+        .items_lazy(move || {
+            let mut items = Vec::with_capacity(3);
 
-    if !row.copy_text.is_empty() {
-        let mut copy_item = HoverActionItem::button(
-            format!("{row_key}-copy"),
-            IconName::Copy,
-            tr!(cx, "chat.copy"),
-        );
+            if !copy_text.is_empty() {
+                let mut copy_item = HoverActionItem::button(
+                    format!("{row_key_lazy}-copy"),
+                    IconName::Copy,
+                    copy_tooltip.clone(),
+                );
 
-        if let Some(on_copy) = ctx.on_copy.as_ref().map(Rc::clone) {
-            let copy_text = row.copy_text.clone();
+                if let Some(on_copy) = on_copy.as_ref().map(Rc::clone) {
+                    let text = copy_text.clone();
 
-            copy_item = copy_item.with_on_click(move |_event, window, cx| {
-                on_copy(copy_text.clone(), window, cx);
-            });
-        }
+                    copy_item = copy_item.with_on_click(move |_event, window, cx| {
+                        on_copy(text.clone(), window, cx);
+                    });
+                }
 
-        bar = bar.item(copy_item);
-    }
+                items.push(copy_item);
+            }
 
-    let mut fork_item = HoverActionItem::button(
-        format!("{row_key}-fork"),
-        IconName::GitFork,
-        tr!(cx, "chat.fork"),
-    )
-    .with_debug_selector(format!("turn-fork:{row_key}"));
+            let mut fork_item = HoverActionItem::button(
+                format!("{row_key_lazy}-fork"),
+                IconName::GitFork,
+                fork_tooltip.clone(),
+            )
+            .with_debug_selector(format!("turn-fork:{row_key_lazy}"));
 
-    if let Some(on_fork) = ctx.on_fork.as_ref().map(Rc::clone) {
-        let turn = row.turn;
+            if let Some(on_fork) = on_fork.as_ref().map(Rc::clone) {
+                fork_item = fork_item.with_on_click(move |_event, window, cx| {
+                    on_fork(turn, window, cx);
+                });
+            }
 
-        fork_item = fork_item.with_on_click(move |_event, window, cx| {
-            on_fork(turn, window, cx);
-        });
-    }
+            items.push(fork_item);
 
-    bar = bar.item(fork_item);
+            if let Some(timestamp) = format_exact_timestamp(ended_at_ms, now_ms) {
+                items.push(HoverActionItem::label(timestamp).with_margin_left(px(2.0)));
+            }
 
-    if let Some(timestamp) = format_exact_timestamp(row.ended_at_ms, ctx.now_ms) {
-        bar = bar.item(HoverActionItem::label(timestamp).with_margin_left(px(2.0)));
-    }
-
-    bar.into_any_element()
+            items
+        })
+        .into_any_element()
 }
 
 /// Formats a Unix millisecond timestamp into an exact local wall-clock string.

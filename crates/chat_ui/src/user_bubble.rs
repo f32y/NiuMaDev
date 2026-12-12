@@ -163,43 +163,53 @@ pub fn render_user_bubble(
 
         let copy_tooltip = tr!(cx, "chat.copy");
         let rewind_tooltip = tr!(cx, "chat.rewind");
+        let row_key_lazy = row_key.clone();
 
-        let mut action_bar = HoverActionBar::new(format!("{row_key}-action-fade"), show_actions)
+        let action_bar = HoverActionBar::new(format!("{row_key}-action-fade"), show_actions)
             .height(px(22.0))
             .align_end()
             .pr(px(6.0))
-            .debug_selector(format!("user-actions:{row_key}"));
+            .debug_selector(format!("user-actions:{row_key}"))
+            .items_lazy(move || {
+                let mut items = Vec::with_capacity(3);
 
-        if let Some(timestamp) = format_exact_timestamp(created_at_ms, now_ms) {
-            action_bar = action_bar.item(HoverActionItem::label(timestamp));
-        }
+                if let Some(timestamp) = format_exact_timestamp(created_at_ms, now_ms) {
+                    items.push(HoverActionItem::label(timestamp));
+                }
 
-        if let Some(handler) = on_rewind {
-            action_bar = action_bar.item(
-                HoverActionItem::button(
-                    format!("{row_key}-rewind"),
-                    IconName::RotateCcw,
-                    rewind_tooltip,
-                )
-                .with_debug_selector(format!("user-rewind:turn-{turn}"))
-                .with_on_click(move |_event, window, cx| {
-                    handler(turn, window, cx);
-                }),
-            );
-        }
+                if let Some(handler) = on_rewind.as_ref().map(Rc::clone) {
+                    items.push(
+                        HoverActionItem::button(
+                            format!("{row_key_lazy}-rewind"),
+                            IconName::RotateCcw,
+                            rewind_tooltip.clone(),
+                        )
+                        .with_debug_selector(format!("user-rewind:turn-{turn}"))
+                        .with_on_click(move |_event, window, cx| {
+                            handler(turn, window, cx);
+                        }),
+                    );
+                }
 
-        if has_copy {
-            let mut copy_item =
-                HoverActionItem::button(format!("{row_key}-copy"), IconName::Copy, copy_tooltip);
+                if has_copy {
+                    let mut copy_item = HoverActionItem::button(
+                        format!("{row_key_lazy}-copy"),
+                        IconName::Copy,
+                        copy_tooltip.clone(),
+                    );
 
-            if let Some(handler) = on_copy {
-                copy_item = copy_item.with_on_click(move |_event, window, cx| {
-                    handler(copy_text.clone(), window, cx);
-                });
-            }
+                    if let Some(handler) = on_copy.as_ref().map(Rc::clone) {
+                        let copy_text = copy_text.clone();
+                        copy_item = copy_item.with_on_click(move |_event, window, cx| {
+                            handler(copy_text.clone(), window, cx);
+                        });
+                    }
 
-            action_bar = action_bar.item(copy_item);
-        }
+                    items.push(copy_item);
+                }
+
+                items
+            });
 
         column = column.child(action_bar);
     }

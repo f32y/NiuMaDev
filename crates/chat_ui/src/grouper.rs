@@ -413,6 +413,75 @@ impl TranscriptGrouper {
         self.reconcile_with_context(items, &[], None, plan, turn_active, None)
     }
 
+    /// O(1) tail-only fast path for streaming `AssistantMessage` `AppendText` frames.
+    ///
+    /// When the last item is an active streaming `AssistantMessage` whose row is already present
+    /// at the tail of `self.cached` (ignoring trailing `PendingStatus`/`PlanCard`), updates ONLY
+    /// that single row via the incremental `stream_cache` without scanning or SipHash-recomputing
+    /// any historical messages or work groups.
+    pub(crate) fn try_fast_update_streaming_assistant(
+        &mut self,
+        msg: &AssistantMessageItem,
+    ) -> Option<GrouperUpdate> {
+        if !msg.streaming {
+            return None;
+        }
+
+        let mut tail_idx = self.cached.len();
+        while tail_idx > 0 {
+            match self.cached[tail_idx - 1].row.as_ref() {
+                PreparedRow::PendingStatus(_) | PreparedRow::PlanCard(_) => {
+                    tail_idx -= 1;
+                }
+                _ => break,
+            }
+        }
+
+        if tail_idx == 0 {
+            return None;
+        }
+
+        let target_idx = tail_idx - 1;
+        let matches_tail = matches!(
+            self.cached[target_idx].row.as_ref(),
+            PreparedRow::AssistantMarkdown(prev) if prev.item_id == msg.id && prev.streaming
+        );
+
+        if !matches_tail {
+            return None;
+        }
+
+        let key = self.cached[target_idx].key.clone();
+        let fp = fingerprint_assistant_message(msg);
+
+        if self.cached[target_idx].fingerprint == fp {
+            return Some(GrouperUpdate::NoChange);
+        }
+
+        let (blocks, stable_block_count) =
+            self.parse_streaming_assistant_blocks(&msg.id, &msg.text);
+        let row = Arc::new(PreparedRow::AssistantMarkdown(AssistantRow {
+            key: key.clone(),
+            item_id: msg.id.clone(),
+            turn: msg.turn,
+            raw_text: SharedString::from(msg.text.clone()),
+            blocks,
+            stable_block_count,
+            images: msg.images.clone().unwrap_or_default(),
+            streaming: true,
+            created_at_ms: msg.created_at_ms,
+        }));
+
+        self.cached[target_idx] = CachedRow {
+            key,
+            fingerprint: fp,
+            row: Arc::clone(&row),
+        };
+        self.rows[target_idx] = row;
+
+        Some(GrouperUpdate::Remeasure(target_idx..target_idx + 1))
+    }
+
     pub fn reconcile_with_context(
         &mut self,
         items: &[TranscriptItem],
@@ -1006,39 +1075,42 @@ impl TranscriptGrouper {
         prev_by_key: &PrevRowsByKey,
     ) -> CachedRow {
         let key = SharedString::from(format!("assistant-{}", msg.id.as_str()));
-
-        let mut hasher = DefaultHasher::new();
-
-        msg.id.hash(&mut hasher);
-        msg.text.hash(&mut hasher);
-        msg.streaming.hash(&mut hasher);
-
-        if let Some(images) = &msg.images {
-            images.len().hash(&mut hasher);
-
-            for blob in images {
-                blob.blob_id.hash(&mut hasher);
-            }
-        }
-
-        let fp = hasher.finish();
+        let fp = fingerprint_assistant_message(msg);
 
         reuse_or_build(key, fp, prev_by_key, |key| {
             let (blocks, stable_block_count) = if msg.streaming {
                 self.parse_streaming_assistant_blocks(&msg.id, &msg.text)
             } else {
-                if self
-                    .stream_cache
-                    .as_ref()
-                    .is_some_and(|cache| cache.item_id == msg.id)
-                {
-                    self.stream_cache = None;
-                }
+                // Reuse already-parsed stable prefix blocks when finalizing a streamed response
+                // (unless footnotes may span prefix and tail), avoiding a full re-parse from byte 0.
+                let cached_prefix = self.stream_cache.take_if(|cache| {
+                    cache.item_id == msg.id
+                        && msg.text.len() >= cache.stable_prefix_len
+                        && !msg.text.contains("[^")
+                });
 
-                let parsed: Vec<Arc<MarkdownBlock>> = parse_markdown_blocks(&msg.text, false)
-                    .into_iter()
-                    .map(Arc::new)
-                    .collect();
+                let parsed: Vec<Arc<MarkdownBlock>> = if let Some(mut cache) = cached_prefix {
+                    let tail = &msg.text[cache.stable_prefix_len..];
+                    if !tail.is_empty() {
+                        cache
+                            .prefix_blocks
+                            .extend(parse_markdown_blocks(tail, false).into_iter().map(Arc::new));
+                    }
+                    cache.prefix_blocks
+                } else {
+                    if self
+                        .stream_cache
+                        .as_ref()
+                        .is_some_and(|cache| cache.item_id == msg.id)
+                    {
+                        self.stream_cache = None;
+                    }
+
+                    parse_markdown_blocks(&msg.text, false)
+                        .into_iter()
+                        .map(Arc::new)
+                        .collect()
+                };
                 let count = parsed.len();
 
                 (parsed, count)
@@ -1127,6 +1199,24 @@ impl TranscriptGrouper {
 
         (combined, stable_count)
     }
+}
+
+fn fingerprint_assistant_message(msg: &AssistantMessageItem) -> u64 {
+    let mut hasher = DefaultHasher::new();
+
+    msg.id.hash(&mut hasher);
+    msg.text.hash(&mut hasher);
+    msg.streaming.hash(&mut hasher);
+
+    if let Some(images) = &msg.images {
+        images.len().hash(&mut hasher);
+
+        for blob in images {
+            blob.blob_id.hash(&mut hasher);
+        }
+    }
+
+    hasher.finish()
 }
 
 fn diff_row_lists(old: &[Arc<PreparedRow>], new: &[Arc<PreparedRow>]) -> GrouperUpdate {

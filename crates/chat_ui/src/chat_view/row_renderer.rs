@@ -118,29 +118,29 @@ impl ChatView {
 
                 let rewind_caps = self.slots.rewind_capabilities.unwrap_or_default();
 
-                let on_rewind =
-                    (!self.compact_subagent_mode && !self.is_turn_active() && rewind_caps.any())
-                        .then(|| {
-                            let entity_rewind = entity.clone();
-                            let chat_id = self.chat_id.clone();
+                let on_rewind = (!self.compact_subagent_mode
+                    && !self.is_turn_active()
+                    && rewind_caps.any())
+                .then(|| {
+                    let entity_rewind = entity.clone();
+                    let chat_id = self.chat_id.clone();
+                    let user_text = user.text.clone();
 
-                            let preview = format_assistant_reply_preview(user.text.as_ref(), 160)
-                                .map(SharedString::from);
+                    Rc::new(move |turn, _window: &mut Window, cx: &mut App| {
+                        let chat_id = chat_id.clone();
+                        let preview = format_assistant_reply_preview(user_text.as_ref(), 160)
+                            .map(SharedString::from);
 
-                            Rc::new(move |turn, _window: &mut Window, cx: &mut App| {
-                                let chat_id = chat_id.clone();
-                                let preview = preview.clone();
-
-                                entity_rewind.update(cx, |_this, cx| {
-                                    cx.emit(ChatViewEvent::RewindTurn {
-                                        chat_id,
-                                        turn,
-                                        preview,
-                                        capabilities: rewind_caps,
-                                    });
-                                });
-                            }) as Rc<dyn Fn(u32, &mut Window, &mut App)>
+                        entity_rewind.update(cx, |_this, cx| {
+                            cx.emit(ChatViewEvent::RewindTurn {
+                                chat_id,
+                                turn,
+                                preview,
+                                capabilities: rewind_caps,
+                            });
                         });
+                    }) as Rc<dyn Fn(u32, &mut Window, &mut App)>
+                });
 
                 let user_ctx = UserBubbleRenderContext {
                     now_ms: frame_now_ms,
