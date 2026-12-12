@@ -4169,30 +4169,17 @@ mod tests {
         use nmd_protocol::mcp::McpServerConfig;
         use nmd_protocol::provider::{ClaudeProviderOptions, CustomModelEntry};
         use nmd_runtime::agent_client::{
-            AgentClient, BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent,
-            InitializeOutcome, ListedExternalChat, PromptOutcome, PromptSubmission,
-            SharedAgentClient,
+            BoxFuture, ChatSessionStart, PromptOutcome, PromptSubmission,
         };
-        use nmd_runtime::app_runtime::{AgentClientFactory, ClientSpawnRequest};
         use nmd_runtime::error::RuntimeError;
-        use tokio::sync::mpsc;
+        use nmd_runtime::test_support::{TestAgentClient, simple_client_factory};
 
         struct RejectingModelClient {
             reject_error: Arc<Mutex<Option<(bool, String)>>>,
             model_calls: Arc<Mutex<Vec<String>>>,
         }
 
-        impl AgentClient for RejectingModelClient {
-            fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, RuntimeError>> {
-                Box::pin(async {
-                    Ok(InitializeOutcome {
-                        agent_name: Some("Claude Code".to_string()),
-                        agent_version: None,
-                        capabilities: ClientCapabilities::default(),
-                    })
-                })
-            }
-
+        impl TestAgentClient for RejectingModelClient {
             fn start_chat(
                 &self,
                 _cwd: String,
@@ -4202,21 +4189,12 @@ mod tests {
                 Box::pin(async {
                     Ok(ChatSessionStart {
                         external_chat_id: ExternalChatId::from("ext-claude-1"),
-                        config_options: vec![ChatConfigOption {
-                            id: "model".to_string(),
-                            name: "Model".to_string(),
-                            category: Some("model".to_string()),
-                            description: None,
-                            option_type: ChatConfigOptionType::Select,
-                            current_value: "default".to_string(),
-                            options: vec![ConfigSelectOption {
-                                value: "default".to_string(),
-                                name: "Default (recommended)".to_string(),
-                                description: None,
-                                is_custom: None,
-                                is_favorite: None,
-                            }],
-                        }],
+                        config_options: vec![ChatConfigOption::select(
+                            "model",
+                            "Model",
+                            "default",
+                            vec![ConfigSelectOption::new("default", "Default (recommended)")],
+                        )],
                         commands: Vec::new(),
                     })
                 })
@@ -4224,43 +4202,22 @@ mod tests {
 
             fn load_chat(
                 &self,
-                external_chat_id: ExternalChatId,
+                _external_chat_id: ExternalChatId,
                 cwd: String,
                 additional_dirs: Vec<String>,
                 mcp_servers: Vec<McpServerConfig>,
             ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-                let _ = external_chat_id;
-
                 self.start_chat(cwd, additional_dirs, mcp_servers)
-            }
-
-            fn resume_chat(
-                &self,
-                external_chat_id: ExternalChatId,
-                cwd: String,
-                additional_dirs: Vec<String>,
-                mcp_servers: Vec<McpServerConfig>,
-            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-                self.load_chat(external_chat_id, cwd, additional_dirs, mcp_servers)
             }
 
             fn fork_chat(
                 &self,
-                source_external_chat_id: ExternalChatId,
+                _source_external_chat_id: ExternalChatId,
                 cwd: String,
                 additional_dirs: Vec<String>,
                 mcp_servers: Vec<McpServerConfig>,
             ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-                let _ = source_external_chat_id;
-
                 self.start_chat(cwd, additional_dirs, mcp_servers)
-            }
-
-            fn list_chats(
-                &self,
-                _cwd: Option<String>,
-            ) -> BoxFuture<'_, Result<Vec<ListedExternalChat>, RuntimeError>> {
-                Box::pin(async { Ok(Vec::new()) })
             }
 
             fn send_prompt(
@@ -4273,21 +4230,6 @@ mod tests {
                         "send_prompt must not be invoked when startup model switch fails",
                     ))
                 })
-            }
-
-            fn cancel_turn(
-                &self,
-                _external_chat_id: ExternalChatId,
-            ) -> BoxFuture<'_, Result<(), RuntimeError>> {
-                Box::pin(async { Ok(()) })
-            }
-
-            fn set_mode(
-                &self,
-                _external_chat_id: ExternalChatId,
-                _mode_id: String,
-            ) -> BoxFuture<'_, Result<(), RuntimeError>> {
-                Box::pin(async { Ok(()) })
             }
 
             fn set_config_option(
@@ -4315,39 +4257,6 @@ mod tests {
                     Ok(Vec::new())
                 })
             }
-
-            fn close(&self) -> BoxFuture<'_, ()> {
-                Box::pin(async {})
-            }
-        }
-
-        struct RejectingFactory {
-            reject_error: Arc<Mutex<Option<(bool, String)>>>,
-            model_calls: Arc<Mutex<Vec<String>>>,
-        }
-
-        impl AgentClientFactory for RejectingFactory {
-            fn spawn_client(
-                &self,
-                _request: ClientSpawnRequest,
-            ) -> BoxFuture<
-                '_,
-                Result<(SharedAgentClient, mpsc::UnboundedReceiver<ClientEvent>), RuntimeError>,
-            > {
-                let reject_error = Arc::clone(&self.reject_error);
-                let model_calls = Arc::clone(&self.model_calls);
-
-                Box::pin(async move {
-                    let (_tx, rx) = mpsc::unbounded_channel();
-
-                    let client: SharedAgentClient = Arc::new(RejectingModelClient {
-                        reject_error,
-                        model_calls,
-                    });
-
-                    Ok((client, rx))
-                })
-            }
         }
 
         let dir = tempfile::tempdir().expect("tempdir");
@@ -4366,9 +4275,11 @@ mod tests {
 
         let mut config = AppRuntimeConfig::new(Arc::clone(&db), blobs, html_renders);
 
-        config.client_factory = Some(Arc::new(RejectingFactory {
-            reject_error: Arc::clone(&reject_error),
-            model_calls: Arc::clone(&model_calls),
+        let reject_error_for_factory = Arc::clone(&reject_error);
+        let model_calls_for_factory = Arc::clone(&model_calls);
+        config.client_factory = Some(simple_client_factory(move |_tx| RejectingModelClient {
+            reject_error: Arc::clone(&reject_error_for_factory),
+            model_calls: Arc::clone(&model_calls_for_factory),
         }));
 
         let runtime = AppRuntime::start(config).await.expect("start runtime");

@@ -5643,8 +5643,7 @@ mod tests {
     use std::thread;
 
     use nmd_protocol::chat::{
-        BackgroundTaskKind, ChatBackendMeta, ChatConfigOptionType, PlanStepStatus, ToolCallKind,
-        ToolCallStatus, ViewOp,
+        BackgroundTaskKind, ChatBackendMeta, PlanStepStatus, ToolCallKind, ToolCallStatus, ViewOp,
     };
     use nmd_protocol::id::ToolCallId;
     use nmd_protocol::workspace::{ChatKind, ChatLifecycle, WorkspaceConfig};
@@ -5653,90 +5652,14 @@ mod tests {
     use tokio::time::timeout;
 
     use super::*;
-    use crate::agent_client::{
-        AgentClient, BoxFuture, ChatSessionStart, InitializeOutcome, ListedExternalChat,
-        ToolCallUpdateData, TranscriptEvent,
-    };
+    use crate::agent_client::{BoxFuture, ToolCallUpdateData, TranscriptEvent};
+    use crate::test_support::TestAgentClient;
 
     struct ImmediateReplyClient {
         events_tx: mpsc::UnboundedSender<ClientEvent>,
     }
 
-    impl AgentClient for ImmediateReplyClient {
-        fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, RuntimeError>> {
-            Box::pin(async {
-                Ok(InitializeOutcome {
-                    agent_name: None,
-                    agent_version: None,
-                    capabilities: ClientCapabilities::default(),
-                })
-            })
-        }
-
-        fn start_chat(
-            &self,
-            _cwd: String,
-            _additional_dirs: Vec<String>,
-            _mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-            Box::pin(async {
-                Ok(ChatSessionStart {
-                    external_chat_id: ExternalChatId::from("ext-1"),
-                    config_options: Vec::new(),
-                    commands: Vec::new(),
-                })
-            })
-        }
-
-        fn load_chat(
-            &self,
-            external_chat_id: ExternalChatId,
-            _cwd: String,
-            _additional_dirs: Vec<String>,
-            _mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-            Box::pin(async move {
-                Ok(ChatSessionStart {
-                    external_chat_id,
-                    config_options: Vec::new(),
-                    commands: Vec::new(),
-                })
-            })
-        }
-
-        fn resume_chat(
-            &self,
-            external_chat_id: ExternalChatId,
-            cwd: String,
-            additional_dirs: Vec<String>,
-            mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-            self.load_chat(external_chat_id, cwd, additional_dirs, mcp_servers)
-        }
-
-        fn fork_chat(
-            &self,
-            source_external_chat_id: ExternalChatId,
-            _cwd: String,
-            _additional_dirs: Vec<String>,
-            _mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-            Box::pin(async move {
-                Ok(ChatSessionStart {
-                    external_chat_id: source_external_chat_id,
-                    config_options: Vec::new(),
-                    commands: Vec::new(),
-                })
-            })
-        }
-
-        fn list_chats(
-            &self,
-            _cwd: Option<String>,
-        ) -> BoxFuture<'_, Result<Vec<ListedExternalChat>, RuntimeError>> {
-            Box::pin(async { Ok(Vec::new()) })
-        }
-
+    impl TestAgentClient for ImmediateReplyClient {
         fn send_prompt(
             &self,
             _external_chat_id: ExternalChatId,
@@ -5759,34 +5682,6 @@ mod tests {
                     usage: None,
                 })
             })
-        }
-
-        fn cancel_turn(
-            &self,
-            _external_chat_id: ExternalChatId,
-        ) -> BoxFuture<'_, Result<(), RuntimeError>> {
-            Box::pin(async { Ok(()) })
-        }
-
-        fn set_mode(
-            &self,
-            _external_chat_id: ExternalChatId,
-            _mode_id: String,
-        ) -> BoxFuture<'_, Result<(), RuntimeError>> {
-            Box::pin(async { Ok(()) })
-        }
-
-        fn set_config_option(
-            &self,
-            _external_chat_id: ExternalChatId,
-            _config_id: String,
-            _value: String,
-        ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, RuntimeError>> {
-            Box::pin(async { Ok(Vec::new()) })
-        }
-
-        fn close(&self) -> BoxFuture<'_, ()> {
-            Box::pin(async {})
         }
     }
 
@@ -6039,10 +5934,6 @@ mod tests {
     async fn persists_assistant_and_tool_inline_images_deduplicated_and_rejects_invalid() {
         use nmd_protocol::workspace::WorkspaceConfig;
 
-        use crate::agent_client::{
-            AgentClient, BoxFuture, ChatSessionStart, InitializeOutcome, ListedExternalChat,
-        };
-
         const TINY_PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=";
         const TINY_GIF_B64: &str = "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
 
@@ -6050,81 +5941,7 @@ mod tests {
             events_tx: mpsc::UnboundedSender<ClientEvent>,
         }
 
-        impl AgentClient for InlineImageMockClient {
-            fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, RuntimeError>> {
-                Box::pin(async {
-                    Ok(InitializeOutcome {
-                        agent_name: Some("Mock".to_string()),
-                        agent_version: None,
-                        capabilities: ClientCapabilities::default(),
-                    })
-                })
-            }
-
-            fn start_chat(
-                &self,
-                _cwd: String,
-                _additional_dirs: Vec<String>,
-                _mcp_servers: Vec<McpServerConfig>,
-            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-                Box::pin(async {
-                    Ok(ChatSessionStart {
-                        external_chat_id: ExternalChatId::from("ext-img"),
-                        config_options: Vec::new(),
-                        commands: Vec::new(),
-                    })
-                })
-            }
-
-            fn load_chat(
-                &self,
-                external_chat_id: ExternalChatId,
-                _cwd: String,
-                _additional_dirs: Vec<String>,
-                _mcp_servers: Vec<McpServerConfig>,
-            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-                Box::pin(async move {
-                    Ok(ChatSessionStart {
-                        external_chat_id,
-                        config_options: Vec::new(),
-                        commands: Vec::new(),
-                    })
-                })
-            }
-
-            fn resume_chat(
-                &self,
-                external_chat_id: ExternalChatId,
-                cwd: String,
-                additional_dirs: Vec<String>,
-                mcp_servers: Vec<McpServerConfig>,
-            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-                self.load_chat(external_chat_id, cwd, additional_dirs, mcp_servers)
-            }
-
-            fn fork_chat(
-                &self,
-                source_external_chat_id: ExternalChatId,
-                _cwd: String,
-                _additional_dirs: Vec<String>,
-                _mcp_servers: Vec<McpServerConfig>,
-            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-                Box::pin(async move {
-                    Ok(ChatSessionStart {
-                        external_chat_id: source_external_chat_id,
-                        config_options: Vec::new(),
-                        commands: Vec::new(),
-                    })
-                })
-            }
-
-            fn list_chats(
-                &self,
-                _cwd: Option<String>,
-            ) -> BoxFuture<'_, Result<Vec<ListedExternalChat>, RuntimeError>> {
-                Box::pin(async { Ok(Vec::new()) })
-            }
-
+        impl TestAgentClient for InlineImageMockClient {
             fn send_prompt(
                 &self,
                 _external_chat_id: ExternalChatId,
@@ -6148,11 +5965,7 @@ mod tests {
                     let _ = tx.send(ClientEvent::ToolCallUpdated(ToolCallUpdateData {
                         tool_call_id: tool_id,
                         name: Some("screenshot".to_string()),
-                        title: None,
-                        tool_kind: None,
                         status: Some(ToolCallStatus::Completed),
-                        locations: Vec::new(),
-                        diffs: Vec::new(),
                         images: vec![
                             InlineImageSource::Base64 {
                                 media_type: Some("image/png".to_string()),
@@ -6171,9 +5984,7 @@ mod tests {
                                     .encode(b"<svg><script>x</script></svg>"),
                             },
                         ],
-                        input_text: None,
-                        output_text: None,
-                        exit_code: None,
+                        ..ToolCallUpdateData::default()
                     }));
 
                     let _ = tx.send(ClientEvent::AssistantImage(InlineImageSource::Base64 {
@@ -6195,34 +6006,6 @@ mod tests {
                         usage: None,
                     })
                 })
-            }
-
-            fn cancel_turn(
-                &self,
-                _external_chat_id: ExternalChatId,
-            ) -> BoxFuture<'_, Result<(), RuntimeError>> {
-                Box::pin(async { Ok(()) })
-            }
-
-            fn set_mode(
-                &self,
-                _external_chat_id: ExternalChatId,
-                _mode_id: String,
-            ) -> BoxFuture<'_, Result<(), RuntimeError>> {
-                Box::pin(async { Ok(()) })
-            }
-
-            fn set_config_option(
-                &self,
-                _external_chat_id: ExternalChatId,
-                _config_id: String,
-                _value: String,
-            ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, RuntimeError>> {
-                Box::pin(async { Ok(Vec::new()) })
-            }
-
-            fn close(&self) -> BoxFuture<'_, ()> {
-                Box::pin(async {})
             }
         }
 
@@ -6392,115 +6175,13 @@ mod tests {
     async fn active_chat_open_hydrates_last_model_activity_and_error_turn_preserves_it() {
         struct ImmediateErrorClient;
 
-        impl AgentClient for ImmediateErrorClient {
-            fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, RuntimeError>> {
-                Box::pin(async {
-                    Ok(InitializeOutcome {
-                        agent_name: None,
-                        agent_version: None,
-                        capabilities: ClientCapabilities::default(),
-                    })
-                })
-            }
-
-            fn start_chat(
-                &self,
-                _cwd: String,
-                _additional_dirs: Vec<String>,
-                _mcp_servers: Vec<McpServerConfig>,
-            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-                Box::pin(async {
-                    Ok(ChatSessionStart {
-                        external_chat_id: ExternalChatId::from("ext-err"),
-                        config_options: Vec::new(),
-                        commands: Vec::new(),
-                    })
-                })
-            }
-
-            fn load_chat(
-                &self,
-                external_chat_id: ExternalChatId,
-                _cwd: String,
-                _additional_dirs: Vec<String>,
-                _mcp_servers: Vec<McpServerConfig>,
-            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-                Box::pin(async move {
-                    Ok(ChatSessionStart {
-                        external_chat_id,
-                        config_options: Vec::new(),
-                        commands: Vec::new(),
-                    })
-                })
-            }
-
-            fn resume_chat(
-                &self,
-                external_chat_id: ExternalChatId,
-                cwd: String,
-                additional_dirs: Vec<String>,
-                mcp_servers: Vec<McpServerConfig>,
-            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-                self.load_chat(external_chat_id, cwd, additional_dirs, mcp_servers)
-            }
-
-            fn fork_chat(
-                &self,
-                source_external_chat_id: ExternalChatId,
-                _cwd: String,
-                _additional_dirs: Vec<String>,
-                _mcp_servers: Vec<McpServerConfig>,
-            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-                Box::pin(async move {
-                    Ok(ChatSessionStart {
-                        external_chat_id: source_external_chat_id,
-                        config_options: Vec::new(),
-                        commands: Vec::new(),
-                    })
-                })
-            }
-
-            fn list_chats(
-                &self,
-                _cwd: Option<String>,
-            ) -> BoxFuture<'_, Result<Vec<ListedExternalChat>, RuntimeError>> {
-                Box::pin(async { Ok(Vec::new()) })
-            }
-
+        impl TestAgentClient for ImmediateErrorClient {
             fn send_prompt(
                 &self,
                 _external_chat_id: ExternalChatId,
                 _submission: PromptSubmission,
             ) -> BoxFuture<'_, Result<PromptOutcome, RuntimeError>> {
                 Box::pin(async { Err(RuntimeError::internal("network unreachable")) })
-            }
-
-            fn cancel_turn(
-                &self,
-                _external_chat_id: ExternalChatId,
-            ) -> BoxFuture<'_, Result<(), RuntimeError>> {
-                Box::pin(async { Ok(()) })
-            }
-
-            fn set_mode(
-                &self,
-                _external_chat_id: ExternalChatId,
-                _mode_id: String,
-            ) -> BoxFuture<'_, Result<(), RuntimeError>> {
-                Box::pin(async { Ok(()) })
-            }
-
-            fn set_config_option(
-                &self,
-                _external_chat_id: ExternalChatId,
-                _config_id: String,
-                _value: String,
-            ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, RuntimeError>> {
-                Box::pin(async { Ok(Vec::new()) })
-            }
-
-            fn close(&self) -> BoxFuture<'_, ()> {
-                Box::pin(async {})
             }
         }
 
@@ -6628,81 +6309,7 @@ mod tests {
         task_id: String,
     }
 
-    impl AgentClient for BackgroundTurnClient {
-        fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, RuntimeError>> {
-            Box::pin(async {
-                Ok(InitializeOutcome {
-                    capabilities: ClientCapabilities::default(),
-                    agent_name: Some("MockAntigravity".to_string()),
-                    agent_version: Some("1.0".to_string()),
-                })
-            })
-        }
-
-        fn start_chat(
-            &self,
-            _cwd: String,
-            _additional_dirs: Vec<String>,
-            _mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-            Box::pin(async {
-                Ok(ChatSessionStart {
-                    external_chat_id: ExternalChatId::from("ext-bg"),
-                    config_options: Vec::new(),
-                    commands: Vec::new(),
-                })
-            })
-        }
-
-        fn load_chat(
-            &self,
-            external_chat_id: ExternalChatId,
-            _cwd: String,
-            _additional_dirs: Vec<String>,
-            _mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-            Box::pin(async move {
-                Ok(ChatSessionStart {
-                    external_chat_id,
-                    config_options: Vec::new(),
-                    commands: Vec::new(),
-                })
-            })
-        }
-
-        fn resume_chat(
-            &self,
-            external_chat_id: ExternalChatId,
-            _cwd: String,
-            _additional_dirs: Vec<String>,
-            _mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-            Box::pin(async move {
-                Ok(ChatSessionStart {
-                    external_chat_id,
-                    config_options: Vec::new(),
-                    commands: Vec::new(),
-                })
-            })
-        }
-
-        fn fork_chat(
-            &self,
-            _source_external_chat_id: ExternalChatId,
-            _cwd: String,
-            _additional_dirs: Vec<String>,
-            _mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-            Box::pin(async { Err(RuntimeError::unsupported("not used")) })
-        }
-
-        fn list_chats(
-            &self,
-            _cwd: Option<String>,
-        ) -> BoxFuture<'_, Result<Vec<ListedExternalChat>, RuntimeError>> {
-            Box::pin(async { Ok(Vec::new()) })
-        }
-
+    impl TestAgentClient for BackgroundTurnClient {
         fn send_prompt(
             &self,
             _external_chat_id: ExternalChatId,
@@ -6720,23 +6327,12 @@ mod tests {
                     task_kind: BackgroundTaskKind::Command,
                     label: "cargo test".to_string(),
                     command: Some("cargo test".to_string()),
-                    cwd: None,
                     status: BackgroundTaskStatus::Running,
                     started_at_ms: now_ms(),
-                    settled_at_ms: None,
-                    duration_ms: None,
-                    exit_code: None,
-                    progress: None,
-                    summary: None,
-                    error: None,
-                    output_preview: None,
-                    output_file: None,
-                    resource_links: None,
-                    parent_tool_call_id: None,
-                    parent_subagent_id: None,
                     can_stop: Some(false),
                     has_output: Some(false),
                     is_daemon: Some(is_daemon),
+                    ..BackgroundTask::default()
                 }));
 
                 let _ = events_tx.send(ClientEvent::AssistantTextDelta {
@@ -6748,34 +6344,6 @@ mod tests {
                     usage: None,
                 })
             })
-        }
-
-        fn cancel_turn(
-            &self,
-            _external_chat_id: ExternalChatId,
-        ) -> BoxFuture<'_, Result<(), RuntimeError>> {
-            Box::pin(async { Ok(()) })
-        }
-
-        fn set_mode(
-            &self,
-            _external_chat_id: ExternalChatId,
-            _mode_id: String,
-        ) -> BoxFuture<'_, Result<(), RuntimeError>> {
-            Box::pin(async { Ok(()) })
-        }
-
-        fn set_config_option(
-            &self,
-            _external_chat_id: ExternalChatId,
-            _config_id: String,
-            _value: String,
-        ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, RuntimeError>> {
-            Box::pin(async { Ok(Vec::new()) })
-        }
-
-        fn close(&self) -> BoxFuture<'_, ()> {
-            Box::pin(async {})
         }
     }
 
@@ -7106,75 +6674,7 @@ mod tests {
             events_tx: mpsc::UnboundedSender<ClientEvent>,
         }
 
-        impl AgentClient for MultiStepMetricsClient {
-            fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, RuntimeError>> {
-                Box::pin(async {
-                    Ok(InitializeOutcome {
-                        agent_name: Some("MockAntigravity".to_string()),
-                        agent_version: None,
-                        capabilities: ClientCapabilities::default(),
-                    })
-                })
-            }
-
-            fn start_chat(
-                &self,
-                _cwd: String,
-                _additional_dirs: Vec<String>,
-                _mcp_servers: Vec<McpServerConfig>,
-            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-                Box::pin(async {
-                    Ok(ChatSessionStart {
-                        external_chat_id: ExternalChatId::from("ext-multi-step"),
-                        config_options: Vec::new(),
-                        commands: Vec::new(),
-                    })
-                })
-            }
-
-            fn load_chat(
-                &self,
-                external_chat_id: ExternalChatId,
-                _cwd: String,
-                _additional_dirs: Vec<String>,
-                _mcp_servers: Vec<McpServerConfig>,
-            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-                Box::pin(async move {
-                    Ok(ChatSessionStart {
-                        external_chat_id,
-                        config_options: Vec::new(),
-                        commands: Vec::new(),
-                    })
-                })
-            }
-
-            fn resume_chat(
-                &self,
-                external_chat_id: ExternalChatId,
-                cwd: String,
-                additional_dirs: Vec<String>,
-                mcp_servers: Vec<McpServerConfig>,
-            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-                self.load_chat(external_chat_id, cwd, additional_dirs, mcp_servers)
-            }
-
-            fn fork_chat(
-                &self,
-                source_external_chat_id: ExternalChatId,
-                cwd: String,
-                additional_dirs: Vec<String>,
-                mcp_servers: Vec<McpServerConfig>,
-            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-                self.load_chat(source_external_chat_id, cwd, additional_dirs, mcp_servers)
-            }
-
-            fn list_chats(
-                &self,
-                _cwd: Option<String>,
-            ) -> BoxFuture<'_, Result<Vec<ListedExternalChat>, RuntimeError>> {
-                Box::pin(async { Ok(Vec::new()) })
-            }
-
+        impl TestAgentClient for MultiStepMetricsClient {
             fn send_prompt(
                 &self,
                 _external_chat_id: ExternalChatId,
@@ -7201,16 +6701,10 @@ mod tests {
 
                     let _ = events_tx.send(ClientEvent::ToolCallUpdated(ToolCallUpdateData {
                         tool_call_id: ToolCallId::from("call-1"),
-                        name: None,
-                        title: None,
-                        tool_kind: None,
                         status: Some(ToolCallStatus::Completed),
-                        locations: Vec::new(),
-                        diffs: Vec::new(),
-                        images: Vec::new(),
-                        input_text: None,
                         output_text: Some("ok".to_string()),
                         exit_code: Some(0),
+                        ..ToolCallUpdateData::default()
                     }));
 
                     // Step 2: silent thinking (~160ms), then brief visible reply (~20ms).
@@ -7239,34 +6733,6 @@ mod tests {
                         usage: None,
                     })
                 })
-            }
-
-            fn cancel_turn(
-                &self,
-                _external_chat_id: ExternalChatId,
-            ) -> BoxFuture<'_, Result<(), RuntimeError>> {
-                Box::pin(async { Ok(()) })
-            }
-
-            fn set_mode(
-                &self,
-                _external_chat_id: ExternalChatId,
-                _mode_id: String,
-            ) -> BoxFuture<'_, Result<(), RuntimeError>> {
-                Box::pin(async { Ok(()) })
-            }
-
-            fn set_config_option(
-                &self,
-                _external_chat_id: ExternalChatId,
-                _config_id: String,
-                _value: String,
-            ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, RuntimeError>> {
-                Box::pin(async { Ok(Vec::new()) })
-            }
-
-            fn close(&self) -> BoxFuture<'_, ()> {
-                Box::pin(async {})
             }
         }
 
@@ -7391,75 +6857,7 @@ mod tests {
             poll_count: Arc<AtomicUsize>,
         }
 
-        impl AgentClient for PollingSubagentClient {
-            fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, RuntimeError>> {
-                Box::pin(async {
-                    Ok(InitializeOutcome {
-                        agent_name: Some("MockAntigravity".to_string()),
-                        agent_version: None,
-                        capabilities: ClientCapabilities::default(),
-                    })
-                })
-            }
-
-            fn start_chat(
-                &self,
-                _cwd: String,
-                _additional_dirs: Vec<String>,
-                _mcp_servers: Vec<McpServerConfig>,
-            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-                Box::pin(async {
-                    Ok(ChatSessionStart {
-                        external_chat_id: ExternalChatId::from("ext-poll"),
-                        config_options: Vec::new(),
-                        commands: Vec::new(),
-                    })
-                })
-            }
-
-            fn load_chat(
-                &self,
-                external_chat_id: ExternalChatId,
-                _cwd: String,
-                _additional_dirs: Vec<String>,
-                _mcp_servers: Vec<McpServerConfig>,
-            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-                Box::pin(async move {
-                    Ok(ChatSessionStart {
-                        external_chat_id,
-                        config_options: Vec::new(),
-                        commands: Vec::new(),
-                    })
-                })
-            }
-
-            fn resume_chat(
-                &self,
-                external_chat_id: ExternalChatId,
-                cwd: String,
-                additional_dirs: Vec<String>,
-                mcp_servers: Vec<McpServerConfig>,
-            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-                self.load_chat(external_chat_id, cwd, additional_dirs, mcp_servers)
-            }
-
-            fn fork_chat(
-                &self,
-                _source_external_chat_id: ExternalChatId,
-                _cwd: String,
-                _additional_dirs: Vec<String>,
-                _mcp_servers: Vec<McpServerConfig>,
-            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-                Box::pin(async { Err(RuntimeError::unsupported("not used")) })
-            }
-
-            fn list_chats(
-                &self,
-                _cwd: Option<String>,
-            ) -> BoxFuture<'_, Result<Vec<ListedExternalChat>, RuntimeError>> {
-                Box::pin(async { Ok(Vec::new()) })
-            }
-
+        impl TestAgentClient for PollingSubagentClient {
             fn send_prompt(
                 &self,
                 _external_chat_id: ExternalChatId,
@@ -7470,62 +6868,30 @@ mod tests {
                 Box::pin(async move {
                     // Emit a provisional background task, rebind it to its canonical ID, and also
                     // spawn a running subagent before EndTurn.
-                    let _ = events_tx.send(ClientEvent::BackgroundTaskUpserted(BackgroundTask {
-                        task_id: BackgroundTaskId::from("tc-prov-1"),
+                    let make_task = |id: &str| BackgroundTask {
+                        task_id: BackgroundTaskId::from(id),
                         group_id: "default".to_string(),
                         turn: 1,
                         task_kind: BackgroundTaskKind::Command,
                         label: "Run analysis".to_string(),
                         command: Some("rg foo".to_string()),
-                        cwd: None,
                         status: BackgroundTaskStatus::Running,
                         started_at_ms: now_ms(),
-                        settled_at_ms: None,
-                        duration_ms: None,
-                        exit_code: None,
-                        progress: None,
-                        summary: None,
-                        error: None,
-                        output_preview: None,
-                        output_file: None,
-                        resource_links: None,
-                        parent_tool_call_id: None,
-                        parent_subagent_id: None,
                         can_stop: Some(false),
                         has_output: Some(false),
                         is_daemon: Some(false),
-                    }));
+                        ..BackgroundTask::default()
+                    };
 
+                    let _ =
+                        events_tx.send(ClientEvent::BackgroundTaskUpserted(make_task("tc-prov-1")));
                     let _ = events_tx.send(ClientEvent::BackgroundTaskRebound {
                         from_task_id: BackgroundTaskId::from("tc-prov-1"),
                         to_task_id: BackgroundTaskId::from("conv-poll/task-5"),
                     });
-
-                    let _ = events_tx.send(ClientEvent::BackgroundTaskUpserted(BackgroundTask {
-                        task_id: BackgroundTaskId::from("conv-poll/task-5"),
-                        group_id: "default".to_string(),
-                        turn: 1,
-                        task_kind: BackgroundTaskKind::Command,
-                        label: "Run analysis".to_string(),
-                        command: Some("rg foo".to_string()),
-                        cwd: None,
-                        status: BackgroundTaskStatus::Running,
-                        started_at_ms: now_ms(),
-                        settled_at_ms: None,
-                        duration_ms: None,
-                        exit_code: None,
-                        progress: None,
-                        summary: None,
-                        error: None,
-                        output_preview: None,
-                        output_file: None,
-                        resource_links: None,
-                        parent_tool_call_id: None,
-                        parent_subagent_id: None,
-                        can_stop: Some(false),
-                        has_output: Some(false),
-                        is_daemon: Some(false),
-                    }));
+                    let _ = events_tx.send(ClientEvent::BackgroundTaskUpserted(make_task(
+                        "conv-poll/task-5",
+                    )));
 
                     let _ = events_tx.send(ClientEvent::SubagentUpserted(SubagentDelta {
                         subagent_id: SubagentId::from("sub-poll-1"),
@@ -7539,30 +6905,6 @@ mod tests {
                         usage: None,
                     })
                 })
-            }
-
-            fn cancel_turn(
-                &self,
-                _external_chat_id: ExternalChatId,
-            ) -> BoxFuture<'_, Result<(), RuntimeError>> {
-                Box::pin(async { Ok(()) })
-            }
-
-            fn set_mode(
-                &self,
-                _external_chat_id: ExternalChatId,
-                _mode_id: String,
-            ) -> BoxFuture<'_, Result<(), RuntimeError>> {
-                Box::pin(async { Ok(()) })
-            }
-
-            fn set_config_option(
-                &self,
-                _external_chat_id: ExternalChatId,
-                _config_id: String,
-                _value: String,
-            ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, RuntimeError>> {
-                Box::pin(async { Ok(Vec::new()) })
             }
 
             fn poll_background_work(&self, _external_chat_id: ExternalChatId) -> BoxFuture<'_, ()> {
@@ -7579,23 +6921,15 @@ mod tests {
                                 task_kind: BackgroundTaskKind::Command,
                                 label: "Run analysis".to_string(),
                                 command: Some("rg foo".to_string()),
-                                cwd: None,
                                 status: BackgroundTaskStatus::Completed,
                                 started_at_ms: now_ms(),
                                 settled_at_ms: Some(now_ms()),
                                 duration_ms: Some(100),
                                 exit_code: Some(0),
-                                progress: None,
-                                summary: None,
-                                error: None,
-                                output_preview: None,
-                                output_file: None,
-                                resource_links: None,
-                                parent_tool_call_id: None,
-                                parent_subagent_id: None,
                                 can_stop: Some(false),
                                 has_output: Some(false),
                                 is_daemon: Some(false),
+                                ..BackgroundTask::default()
                             }));
 
                         let _ = events_tx.send(ClientEvent::SubagentUpserted(SubagentDelta {
@@ -7606,10 +6940,6 @@ mod tests {
                         }));
                     }
                 })
-            }
-
-            fn close(&self) -> BoxFuture<'_, ()> {
-                Box::pin(async {})
             }
         }
 
@@ -7755,81 +7085,7 @@ mod tests {
             events_tx: mpsc::UnboundedSender<ClientEvent>,
         }
 
-        impl AgentClient for DeferredReplyClient {
-            fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, RuntimeError>> {
-                Box::pin(async {
-                    Ok(InitializeOutcome {
-                        agent_name: None,
-                        agent_version: None,
-                        capabilities: ClientCapabilities::default(),
-                    })
-                })
-            }
-
-            fn start_chat(
-                &self,
-                _cwd: String,
-                _additional_dirs: Vec<String>,
-                _mcp_servers: Vec<McpServerConfig>,
-            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-                Box::pin(async {
-                    Ok(ChatSessionStart {
-                        external_chat_id: ExternalChatId::from("ext-inc"),
-                        config_options: Vec::new(),
-                        commands: Vec::new(),
-                    })
-                })
-            }
-
-            fn load_chat(
-                &self,
-                external_chat_id: ExternalChatId,
-                _cwd: String,
-                _additional_dirs: Vec<String>,
-                _mcp_servers: Vec<McpServerConfig>,
-            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-                Box::pin(async move {
-                    Ok(ChatSessionStart {
-                        external_chat_id,
-                        config_options: Vec::new(),
-                        commands: Vec::new(),
-                    })
-                })
-            }
-
-            fn resume_chat(
-                &self,
-                external_chat_id: ExternalChatId,
-                cwd: String,
-                additional_dirs: Vec<String>,
-                mcp_servers: Vec<McpServerConfig>,
-            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-                self.load_chat(external_chat_id, cwd, additional_dirs, mcp_servers)
-            }
-
-            fn fork_chat(
-                &self,
-                source_external_chat_id: ExternalChatId,
-                _cwd: String,
-                _additional_dirs: Vec<String>,
-                _mcp_servers: Vec<McpServerConfig>,
-            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-                Box::pin(async move {
-                    Ok(ChatSessionStart {
-                        external_chat_id: source_external_chat_id,
-                        config_options: Vec::new(),
-                        commands: Vec::new(),
-                    })
-                })
-            }
-
-            fn list_chats(
-                &self,
-                _cwd: Option<String>,
-            ) -> BoxFuture<'_, Result<Vec<ListedExternalChat>, RuntimeError>> {
-                Box::pin(async { Ok(Vec::new()) })
-            }
-
+        impl TestAgentClient for DeferredReplyClient {
             fn send_prompt(
                 &self,
                 _external_chat_id: ExternalChatId,
@@ -7857,34 +7113,6 @@ mod tests {
                         usage: None,
                     })
                 })
-            }
-
-            fn cancel_turn(
-                &self,
-                _external_chat_id: ExternalChatId,
-            ) -> BoxFuture<'_, Result<(), RuntimeError>> {
-                Box::pin(async { Ok(()) })
-            }
-
-            fn set_mode(
-                &self,
-                _external_chat_id: ExternalChatId,
-                _mode_id: String,
-            ) -> BoxFuture<'_, Result<(), RuntimeError>> {
-                Box::pin(async { Ok(()) })
-            }
-
-            fn set_config_option(
-                &self,
-                _external_chat_id: ExternalChatId,
-                _config_id: String,
-                _value: String,
-            ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, RuntimeError>> {
-                Box::pin(async { Ok(Vec::new()) })
-            }
-
-            fn close(&self) -> BoxFuture<'_, ()> {
-                Box::pin(async {})
             }
         }
 
@@ -9241,75 +8469,7 @@ mod tests {
             prompts: Mutex<usize>,
         }
 
-        impl AgentClient for PlanOnFirstTurnClient {
-            fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, RuntimeError>> {
-                Box::pin(async {
-                    Ok(InitializeOutcome {
-                        agent_name: None,
-                        agent_version: None,
-                        capabilities: ClientCapabilities::default(),
-                    })
-                })
-            }
-
-            fn start_chat(
-                &self,
-                _cwd: String,
-                _additional_dirs: Vec<String>,
-                _mcp_servers: Vec<McpServerConfig>,
-            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-                Box::pin(async {
-                    Ok(ChatSessionStart {
-                        external_chat_id: ExternalChatId::from("ext-plan-turn"),
-                        config_options: Vec::new(),
-                        commands: Vec::new(),
-                    })
-                })
-            }
-
-            fn load_chat(
-                &self,
-                external_chat_id: ExternalChatId,
-                _cwd: String,
-                _additional_dirs: Vec<String>,
-                _mcp_servers: Vec<McpServerConfig>,
-            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-                Box::pin(async move {
-                    Ok(ChatSessionStart {
-                        external_chat_id,
-                        config_options: Vec::new(),
-                        commands: Vec::new(),
-                    })
-                })
-            }
-
-            fn resume_chat(
-                &self,
-                external_chat_id: ExternalChatId,
-                cwd: String,
-                additional_dirs: Vec<String>,
-                mcp_servers: Vec<McpServerConfig>,
-            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-                self.load_chat(external_chat_id, cwd, additional_dirs, mcp_servers)
-            }
-
-            fn fork_chat(
-                &self,
-                source_external_chat_id: ExternalChatId,
-                cwd: String,
-                additional_dirs: Vec<String>,
-                mcp_servers: Vec<McpServerConfig>,
-            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-                self.load_chat(source_external_chat_id, cwd, additional_dirs, mcp_servers)
-            }
-
-            fn list_chats(
-                &self,
-                _cwd: Option<String>,
-            ) -> BoxFuture<'_, Result<Vec<ListedExternalChat>, RuntimeError>> {
-                Box::pin(async { Ok(Vec::new()) })
-            }
-
+        impl TestAgentClient for PlanOnFirstTurnClient {
             fn send_prompt(
                 &self,
                 _external_chat_id: ExternalChatId,
@@ -9319,9 +8479,7 @@ mod tests {
 
                 let turn_num = {
                     let mut count = self.prompts.lock();
-
                     *count += 1;
-
                     *count
                 };
 
@@ -9350,34 +8508,6 @@ mod tests {
                         usage: None,
                     })
                 })
-            }
-
-            fn cancel_turn(
-                &self,
-                _external_chat_id: ExternalChatId,
-            ) -> BoxFuture<'_, Result<(), RuntimeError>> {
-                Box::pin(async { Ok(()) })
-            }
-
-            fn set_mode(
-                &self,
-                _external_chat_id: ExternalChatId,
-                _mode_id: String,
-            ) -> BoxFuture<'_, Result<(), RuntimeError>> {
-                Box::pin(async { Ok(()) })
-            }
-
-            fn set_config_option(
-                &self,
-                _external_chat_id: ExternalChatId,
-                _config_id: String,
-                _value: String,
-            ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, RuntimeError>> {
-                Box::pin(async { Ok(Vec::new()) })
-            }
-
-            fn close(&self) -> BoxFuture<'_, ()> {
-                Box::pin(async {})
             }
         }
 
@@ -9540,75 +8670,7 @@ mod tests {
             prompts: Mutex<u32>,
         }
 
-        impl AgentClient for TrailingInProgressPlanClient {
-            fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, RuntimeError>> {
-                Box::pin(async {
-                    Ok(InitializeOutcome {
-                        agent_name: None,
-                        agent_version: None,
-                        capabilities: ClientCapabilities::default(),
-                    })
-                })
-            }
-
-            fn start_chat(
-                &self,
-                _cwd: String,
-                _additional_dirs: Vec<String>,
-                _mcp_servers: Vec<McpServerConfig>,
-            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-                Box::pin(async {
-                    Ok(ChatSessionStart {
-                        external_chat_id: ExternalChatId::from("ext-plan-trailing"),
-                        config_options: Vec::new(),
-                        commands: Vec::new(),
-                    })
-                })
-            }
-
-            fn load_chat(
-                &self,
-                external_chat_id: ExternalChatId,
-                _cwd: String,
-                _additional_dirs: Vec<String>,
-                _mcp_servers: Vec<McpServerConfig>,
-            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-                Box::pin(async move {
-                    Ok(ChatSessionStart {
-                        external_chat_id,
-                        config_options: Vec::new(),
-                        commands: Vec::new(),
-                    })
-                })
-            }
-
-            fn resume_chat(
-                &self,
-                external_chat_id: ExternalChatId,
-                cwd: String,
-                additional_dirs: Vec<String>,
-                mcp_servers: Vec<McpServerConfig>,
-            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-                self.load_chat(external_chat_id, cwd, additional_dirs, mcp_servers)
-            }
-
-            fn fork_chat(
-                &self,
-                source_external_chat_id: ExternalChatId,
-                cwd: String,
-                additional_dirs: Vec<String>,
-                mcp_servers: Vec<McpServerConfig>,
-            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-                self.load_chat(source_external_chat_id, cwd, additional_dirs, mcp_servers)
-            }
-
-            fn list_chats(
-                &self,
-                _cwd: Option<String>,
-            ) -> BoxFuture<'_, Result<Vec<ListedExternalChat>, RuntimeError>> {
-                Box::pin(async { Ok(Vec::new()) })
-            }
-
+        impl TestAgentClient for TrailingInProgressPlanClient {
             fn send_prompt(
                 &self,
                 _external_chat_id: ExternalChatId,
@@ -9618,9 +8680,7 @@ mod tests {
 
                 let turn_num = {
                     let mut count = self.prompts.lock();
-
                     *count += 1;
-
                     *count
                 };
 
@@ -9698,34 +8758,6 @@ mod tests {
                         }
                     }
                 })
-            }
-
-            fn cancel_turn(
-                &self,
-                _external_chat_id: ExternalChatId,
-            ) -> BoxFuture<'_, Result<(), RuntimeError>> {
-                Box::pin(async { Ok(()) })
-            }
-
-            fn set_mode(
-                &self,
-                _external_chat_id: ExternalChatId,
-                _mode_id: String,
-            ) -> BoxFuture<'_, Result<(), RuntimeError>> {
-                Box::pin(async { Ok(()) })
-            }
-
-            fn set_config_option(
-                &self,
-                _external_chat_id: ExternalChatId,
-                _option_id: String,
-                _value: String,
-            ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, RuntimeError>> {
-                Box::pin(async { Ok(Vec::new()) })
-            }
-
-            fn close(&self) -> BoxFuture<'_, ()> {
-                Box::pin(async {})
             }
         }
 
@@ -9925,88 +8957,13 @@ mod tests {
             model_switch_entered: Arc<Notify>,
         }
 
-        impl AgentClient for DelayedModelClient {
-            fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, RuntimeError>> {
-                Box::pin(async {
-                    Ok(InitializeOutcome {
-                        agent_name: None,
-                        agent_version: None,
-                        capabilities: ClientCapabilities::default(),
-                    })
-                })
-            }
-
-            fn start_chat(
-                &self,
-                _cwd: String,
-                _additional_dirs: Vec<String>,
-                _mcp_servers: Vec<McpServerConfig>,
-            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-                Box::pin(async {
-                    Ok(ChatSessionStart {
-                        external_chat_id: ExternalChatId::from("ext-sync"),
-                        config_options: Vec::new(),
-                        commands: Vec::new(),
-                    })
-                })
-            }
-
-            fn load_chat(
-                &self,
-                id: ExternalChatId,
-                _cwd: String,
-                _additional_dirs: Vec<String>,
-                _mcp_servers: Vec<McpServerConfig>,
-            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-                Box::pin(async move {
-                    Ok(ChatSessionStart {
-                        external_chat_id: id,
-                        config_options: Vec::new(),
-                        commands: Vec::new(),
-                    })
-                })
-            }
-
-            fn resume_chat(
-                &self,
-                id: ExternalChatId,
-                _cwd: String,
-                _additional_dirs: Vec<String>,
-                _mcp_servers: Vec<McpServerConfig>,
-            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-                Box::pin(async move {
-                    Ok(ChatSessionStart {
-                        external_chat_id: id,
-                        config_options: Vec::new(),
-                        commands: Vec::new(),
-                    })
-                })
-            }
-
-            fn fork_chat(
-                &self,
-                source_external_chat_id: ExternalChatId,
-                cwd: String,
-                additional_dirs: Vec<String>,
-                mcp_servers: Vec<McpServerConfig>,
-            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-                self.load_chat(source_external_chat_id, cwd, additional_dirs, mcp_servers)
-            }
-
-            fn list_chats(
-                &self,
-                _cwd: Option<String>,
-            ) -> BoxFuture<'_, Result<Vec<ListedExternalChat>, RuntimeError>> {
-                Box::pin(async { Ok(Vec::new()) })
-            }
-
+        impl TestAgentClient for DelayedModelClient {
             fn send_prompt(
                 &self,
                 _id: ExternalChatId,
                 _submission: PromptSubmission,
             ) -> BoxFuture<'_, Result<PromptOutcome, RuntimeError>> {
                 let model_now = self.active_model.lock().clone();
-
                 self.prompt_models_seen.lock().push(model_now);
 
                 Box::pin(async {
@@ -10015,18 +8972,6 @@ mod tests {
                         usage: None,
                     })
                 })
-            }
-
-            fn cancel_turn(&self, _id: ExternalChatId) -> BoxFuture<'_, Result<(), RuntimeError>> {
-                Box::pin(async { Ok(()) })
-            }
-
-            fn set_mode(
-                &self,
-                _id: ExternalChatId,
-                _mode: String,
-            ) -> BoxFuture<'_, Result<(), RuntimeError>> {
-                Box::pin(async { Ok(()) })
             }
 
             fn set_config_option(
@@ -10043,39 +8988,19 @@ mod tests {
                     if config_id == "model" {
                         entered.notify_one();
                         release.notified().await;
-
                         *active_model.lock() = value.clone();
                     }
 
-                    Ok(vec![ChatConfigOption {
-                        id: "model".to_string(),
-                        name: "Model".to_string(),
-                        category: Some("model".to_string()),
-                        description: None,
-                        option_type: ChatConfigOptionType::Select,
-                        current_value: active_model.lock().clone(),
-                        options: vec![
-                            ConfigSelectOption {
-                                value: "old-model".to_string(),
-                                name: "Old Model".to_string(),
-                                description: None,
-                                is_custom: None,
-                                is_favorite: None,
-                            },
-                            ConfigSelectOption {
-                                value: "new-model".to_string(),
-                                name: "New Model".to_string(),
-                                description: None,
-                                is_custom: None,
-                                is_favorite: None,
-                            },
+                    Ok(vec![ChatConfigOption::select(
+                        "model",
+                        "Model",
+                        active_model.lock().clone(),
+                        vec![
+                            ConfigSelectOption::new("old-model", "Old Model"),
+                            ConfigSelectOption::new("new-model", "New Model"),
                         ],
-                    }])
+                    )])
                 })
-            }
-
-            fn close(&self) -> BoxFuture<'_, ()> {
-                Box::pin(async {})
             }
         }
 
@@ -10250,81 +9175,7 @@ mod tests {
             prompts_received: Arc<Mutex<Vec<String>>>,
         }
 
-        impl AgentClient for CancellableHistoryClient {
-            fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, RuntimeError>> {
-                Box::pin(async {
-                    Ok(InitializeOutcome {
-                        agent_name: Some("Mock".to_string()),
-                        agent_version: None,
-                        capabilities: ClientCapabilities::default(),
-                    })
-                })
-            }
-
-            fn start_chat(
-                &self,
-                _cwd: String,
-                _additional_dirs: Vec<String>,
-                _mcp_servers: Vec<McpServerConfig>,
-            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-                Box::pin(async {
-                    Ok(ChatSessionStart {
-                        external_chat_id: ExternalChatId::from("ext-guard"),
-                        config_options: Vec::new(),
-                        commands: Vec::new(),
-                    })
-                })
-            }
-
-            fn load_chat(
-                &self,
-                external_chat_id: ExternalChatId,
-                _cwd: String,
-                _additional_dirs: Vec<String>,
-                _mcp_servers: Vec<McpServerConfig>,
-            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-                Box::pin(async move {
-                    Ok(ChatSessionStart {
-                        external_chat_id,
-                        config_options: Vec::new(),
-                        commands: Vec::new(),
-                    })
-                })
-            }
-
-            fn resume_chat(
-                &self,
-                external_chat_id: ExternalChatId,
-                _cwd: String,
-                _additional_dirs: Vec<String>,
-                _mcp_servers: Vec<McpServerConfig>,
-            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-                Box::pin(async move {
-                    Ok(ChatSessionStart {
-                        external_chat_id,
-                        config_options: Vec::new(),
-                        commands: Vec::new(),
-                    })
-                })
-            }
-
-            fn fork_chat(
-                &self,
-                _source_external_chat_id: ExternalChatId,
-                _cwd: String,
-                _additional_dirs: Vec<String>,
-                _mcp_servers: Vec<McpServerConfig>,
-            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-                Box::pin(async { Err(RuntimeError::invalid_request("unused")) })
-            }
-
-            fn list_chats(
-                &self,
-                _cwd: Option<String>,
-            ) -> BoxFuture<'_, Result<Vec<ListedExternalChat>, RuntimeError>> {
-                Box::pin(async { Ok(Vec::new()) })
-            }
-
+        impl TestAgentClient for CancellableHistoryClient {
             fn send_prompt(
                 &self,
                 _external_chat_id: ExternalChatId,
@@ -10340,30 +9191,6 @@ mod tests {
                 })
             }
 
-            fn cancel_turn(
-                &self,
-                _external_chat_id: ExternalChatId,
-            ) -> BoxFuture<'_, Result<(), RuntimeError>> {
-                Box::pin(async { Ok(()) })
-            }
-
-            fn set_mode(
-                &self,
-                _external_chat_id: ExternalChatId,
-                _mode_id: String,
-            ) -> BoxFuture<'_, Result<(), RuntimeError>> {
-                Box::pin(async { Ok(()) })
-            }
-
-            fn set_config_option(
-                &self,
-                _external_chat_id: ExternalChatId,
-                _config_id: String,
-                _value: String,
-            ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, RuntimeError>> {
-                Box::pin(async { Ok(Vec::new()) })
-            }
-
             fn load_subagent_history(
                 &self,
                 _external_chat_id: ExternalChatId,
@@ -10375,7 +9202,6 @@ mod tests {
                 Box::pin(async move {
                     if call_idx == 0 {
                         entered.notify_one();
-
                         pending::<()>().await;
                     }
 
@@ -10387,10 +9213,6 @@ mod tests {
                         refresh_on_reopen: false,
                     }))
                 })
-            }
-
-            fn close(&self) -> BoxFuture<'_, ()> {
-                Box::pin(async {})
             }
         }
 

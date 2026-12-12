@@ -48,6 +48,7 @@ uuid.workspace = true
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
 hex.workspace = true
+nmd_runtime = { workspace = true, features = ["test-support"] }
 sha2.workspace = true
 tempfile.workspace = true
 zip.workspace = true

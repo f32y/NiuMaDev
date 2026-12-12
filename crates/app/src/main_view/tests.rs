@@ -53,16 +53,17 @@ use nmd_protocol::theme::DiffPalettePreference;
 use nmd_protocol::trust::{WorkspaceTrustPolicy, WorkspaceTrustPrepareResult};
 use nmd_protocol::workspace::{ChatKind, ChatLifecycle, WorkspaceConfig};
 use nmd_runtime::agent_client::{
-    AgentClient, BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent, InitializeOutcome,
-    ListedExternalChat, PermissionDecision, PromptOutcome, PromptStopReason, PromptSubmission,
-    QuestionDecision, SharedAgentClient, SubagentDelta, ToolCallUpdateData, TranscriptEvent,
-    TurnUsageMetricsSample, TurnUsageMetricsScope, UrlDecision,
+    BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent, InitializeOutcome,
+    PermissionDecision, PromptOutcome, PromptStopReason, PromptSubmission, QuestionDecision,
+    SharedAgentClient, SubagentDelta, ToolCallUpdateData, TranscriptEvent, TurnUsageMetricsSample,
+    TurnUsageMetricsScope, UrlDecision,
 };
-use nmd_runtime::app_runtime::{AgentClientFactory, ClientSpawnRequest};
+use nmd_runtime::app_runtime::AgentClientFactory;
 use nmd_runtime::error::RuntimeError;
 use nmd_runtime::external_sessions::ExternalScanRootsOverride;
 use nmd_runtime::handoff::FORK_HANDOFF_OPEN_TAG;
 use nmd_runtime::metrics_tracker::parse_cached_turn_metrics;
+use nmd_runtime::test_support::{TestAgentClient, fn_client_factory, simple_client_factory};
 use nmd_runtime::workspace::{McpImportConflictStrategy, parse_mcp_config_json};
 use nmd_storage::database::SqliteDatabase;
 use nmd_storage::records::ChatRecord;
@@ -1569,87 +1570,7 @@ struct MockStreamingClient {
     events_tx: mpsc::UnboundedSender<ClientEvent>,
 }
 
-impl AgentClient for MockStreamingClient {
-    fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, RuntimeError>> {
-        Box::pin(async {
-            Ok(InitializeOutcome {
-                agent_name: Some("MockAgent".to_string()),
-                agent_version: Some("1.0".to_string()),
-                capabilities: ClientCapabilities::default(),
-            })
-        })
-    }
-
-    fn start_chat(
-        &self,
-        _cwd: String,
-        _additional_dirs: Vec<String>,
-        _mcp_servers: Vec<McpServerConfig>,
-    ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-        Box::pin(async {
-            Ok(ChatSessionStart {
-                external_chat_id: ExternalChatId::from("mock-ext-1"),
-                config_options: Vec::new(),
-                commands: Vec::new(),
-            })
-        })
-    }
-
-    fn load_chat(
-        &self,
-        external_chat_id: ExternalChatId,
-        _cwd: String,
-        _additional_dirs: Vec<String>,
-        _mcp_servers: Vec<McpServerConfig>,
-    ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-        Box::pin(async move {
-            Ok(ChatSessionStart {
-                external_chat_id,
-                config_options: Vec::new(),
-                commands: Vec::new(),
-            })
-        })
-    }
-
-    fn resume_chat(
-        &self,
-        external_chat_id: ExternalChatId,
-        _cwd: String,
-        _additional_dirs: Vec<String>,
-        _mcp_servers: Vec<McpServerConfig>,
-    ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-        Box::pin(async move {
-            Ok(ChatSessionStart {
-                external_chat_id,
-                config_options: Vec::new(),
-                commands: Vec::new(),
-            })
-        })
-    }
-
-    fn fork_chat(
-        &self,
-        external_chat_id: ExternalChatId,
-        _cwd: String,
-        _additional_dirs: Vec<String>,
-        _mcp_servers: Vec<McpServerConfig>,
-    ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-        Box::pin(async move {
-            Ok(ChatSessionStart {
-                external_chat_id,
-                config_options: Vec::new(),
-                commands: Vec::new(),
-            })
-        })
-    }
-
-    fn list_chats(
-        &self,
-        _cwd: Option<String>,
-    ) -> BoxFuture<'_, Result<Vec<ListedExternalChat>, RuntimeError>> {
-        Box::pin(async { Ok(Vec::new()) })
-    }
-
+impl TestAgentClient for MockStreamingClient {
     fn send_prompt(
         &self,
         _external_chat_id: ExternalChatId,
@@ -1679,11 +1600,7 @@ impl AgentClient for MockStreamingClient {
 
             let _ = tx.send(ClientEvent::ToolCallUpdated(ToolCallUpdateData {
                 tool_call_id: tool_id,
-                name: None,
-                title: None,
-                tool_kind: None,
                 status: Some(ToolCallStatus::Completed),
-                locations: Vec::new(),
                 diffs: vec![ToolDiff {
                     path: "src/lib.rs".to_string(),
                     old_text: Some("pub fn old() {}\n".to_string()),
@@ -1692,10 +1609,9 @@ impl AgentClient for MockStreamingClient {
                     truncated: None,
                     precomputed: None,
                 }],
-                images: Vec::new(),
-                input_text: None,
                 output_text: Some("Applied edit".to_string()),
                 exit_code: Some(0),
+                ..ToolCallUpdateData::default()
             }));
 
             let _ = tx.send(ClientEvent::AssistantTextDelta {
@@ -1710,66 +1626,19 @@ impl AgentClient for MockStreamingClient {
             })
         })
     }
-
-    fn cancel_turn(
-        &self,
-        _external_chat_id: ExternalChatId,
-    ) -> BoxFuture<'_, Result<(), RuntimeError>> {
-        Box::pin(async { Ok(()) })
-    }
-
-    fn set_mode(
-        &self,
-        _external_chat_id: ExternalChatId,
-        _mode_id: String,
-    ) -> BoxFuture<'_, Result<(), RuntimeError>> {
-        Box::pin(async { Ok(()) })
-    }
-
-    fn set_config_option(
-        &self,
-        _external_chat_id: ExternalChatId,
-        _config_id: String,
-        _value: String,
-    ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, RuntimeError>> {
-        Box::pin(async { Ok(Vec::new()) })
-    }
-
-    fn close(&self) -> BoxFuture<'_, ()> {
-        Box::pin(async {})
-    }
 }
 
-struct MockStreamingFactory;
-
-impl AgentClientFactory for MockStreamingFactory {
-    fn spawn_client(
-        &self,
-        _request: ClientSpawnRequest,
-    ) -> BoxFuture<
-        '_,
-        Result<(SharedAgentClient, mpsc::UnboundedReceiver<ClientEvent>), RuntimeError>,
-    > {
-        Box::pin(async {
-            let (tx, rx) = mpsc::unbounded_channel();
-
-            Ok((
-                Arc::new(MockStreamingClient { events_tx: tx }) as SharedAgentClient,
-                rx,
-            ))
-        })
-    }
+fn mock_streaming_factory() -> Arc<dyn AgentClientFactory> {
+    simple_client_factory(|events_tx| MockStreamingClient { events_tx })
 }
 
 #[gpui::test]
 async fn live_runtime_streaming_turn_and_lru_view_eviction(cx: &mut TestAppContext) {
     let temp_dir = TempDir::new().expect("temp data dir");
 
-    let bridge = RuntimeBridge::open_in_memory_with_factory(
-        temp_dir.path(),
-        Some(Arc::new(MockStreamingFactory)),
-    )
-    .expect("open mock runtime bridge");
+    let bridge =
+        RuntimeBridge::open_in_memory_with_factory(temp_dir.path(), Some(mock_streaming_factory()))
+            .expect("open mock runtime bridge");
 
     init_test_app(cx);
 
@@ -2032,87 +1901,7 @@ struct MockInteractiveClient {
     finish_signal: Arc<Mutex<Option<oneshot::Receiver<()>>>>,
 }
 
-impl AgentClient for MockInteractiveClient {
-    fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, RuntimeError>> {
-        Box::pin(async {
-            Ok(InitializeOutcome {
-                agent_name: Some("InteractiveMock".to_string()),
-                agent_version: Some("1.0".to_string()),
-                capabilities: ClientCapabilities::default(),
-            })
-        })
-    }
-
-    fn start_chat(
-        &self,
-        _cwd: String,
-        _additional_dirs: Vec<String>,
-        _mcp_servers: Vec<McpServerConfig>,
-    ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-        Box::pin(async {
-            Ok(ChatSessionStart {
-                external_chat_id: ExternalChatId::from("ext-interactive-1"),
-                config_options: Vec::new(),
-                commands: Vec::new(),
-            })
-        })
-    }
-
-    fn load_chat(
-        &self,
-        external_chat_id: ExternalChatId,
-        _cwd: String,
-        _additional_dirs: Vec<String>,
-        _mcp_servers: Vec<McpServerConfig>,
-    ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-        Box::pin(async move {
-            Ok(ChatSessionStart {
-                external_chat_id,
-                config_options: Vec::new(),
-                commands: Vec::new(),
-            })
-        })
-    }
-
-    fn resume_chat(
-        &self,
-        external_chat_id: ExternalChatId,
-        _cwd: String,
-        _additional_dirs: Vec<String>,
-        _mcp_servers: Vec<McpServerConfig>,
-    ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-        Box::pin(async move {
-            Ok(ChatSessionStart {
-                external_chat_id,
-                config_options: Vec::new(),
-                commands: Vec::new(),
-            })
-        })
-    }
-
-    fn fork_chat(
-        &self,
-        external_chat_id: ExternalChatId,
-        _cwd: String,
-        _additional_dirs: Vec<String>,
-        _mcp_servers: Vec<McpServerConfig>,
-    ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-        Box::pin(async move {
-            Ok(ChatSessionStart {
-                external_chat_id,
-                config_options: Vec::new(),
-                commands: Vec::new(),
-            })
-        })
-    }
-
-    fn list_chats(
-        &self,
-        _cwd: Option<String>,
-    ) -> BoxFuture<'_, Result<Vec<ListedExternalChat>, RuntimeError>> {
-        Box::pin(async { Ok(Vec::new()) })
-    }
-
+impl TestAgentClient for MockInteractiveClient {
     fn send_prompt(
         &self,
         _external_chat_id: ExternalChatId,
@@ -2254,16 +2043,10 @@ impl AgentClient for MockInteractiveClient {
 
             let _ = tx.send(ClientEvent::ToolCallUpdated(ToolCallUpdateData {
                 tool_call_id: ToolCallId::from("tc-perm-1"),
-                name: None,
-                title: None,
-                tool_kind: None,
                 status: Some(ToolCallStatus::Completed),
-                locations: Vec::new(),
-                diffs: Vec::new(),
-                images: Vec::new(),
-                input_text: None,
                 output_text: Some("ok".to_string()),
                 exit_code: Some(0),
+                ..ToolCallUpdateData::default()
             }));
 
             let long_reply = (0..50)
@@ -2301,64 +2084,6 @@ impl AgentClient for MockInteractiveClient {
             })
         })
     }
-
-    fn cancel_turn(
-        &self,
-        _external_chat_id: ExternalChatId,
-    ) -> BoxFuture<'_, Result<(), RuntimeError>> {
-        Box::pin(async { Ok(()) })
-    }
-
-    fn set_mode(
-        &self,
-        _external_chat_id: ExternalChatId,
-        _mode_id: String,
-    ) -> BoxFuture<'_, Result<(), RuntimeError>> {
-        Box::pin(async { Ok(()) })
-    }
-
-    fn set_config_option(
-        &self,
-        _external_chat_id: ExternalChatId,
-        _config_id: String,
-        _value: String,
-    ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, RuntimeError>> {
-        Box::pin(async { Ok(Vec::new()) })
-    }
-
-    fn close(&self) -> BoxFuture<'_, ()> {
-        Box::pin(async {})
-    }
-}
-
-struct MockInteractiveFactory {
-    outcomes: Arc<Mutex<InteractiveOutcomes>>,
-    finish_signal: Arc<Mutex<Option<oneshot::Receiver<()>>>>,
-}
-
-impl AgentClientFactory for MockInteractiveFactory {
-    fn spawn_client(
-        &self,
-        _request: ClientSpawnRequest,
-    ) -> BoxFuture<
-        '_,
-        Result<(SharedAgentClient, mpsc::UnboundedReceiver<ClientEvent>), RuntimeError>,
-    > {
-        let outcomes = Arc::clone(&self.outcomes);
-        let finish_signal = Arc::clone(&self.finish_signal);
-
-        Box::pin(async move {
-            let (events_tx, events_rx) = mpsc::unbounded_channel();
-
-            let client: SharedAgentClient = Arc::new(MockInteractiveClient {
-                events_tx,
-                outcomes,
-                finish_signal,
-            });
-
-            Ok((client, events_rx))
-        })
-    }
 }
 
 #[gpui::test]
@@ -2369,12 +2094,16 @@ async fn interactive_permission_question_url_cards_and_plan_bar_roundtrip(cx: &m
     let outcomes = Arc::new(Mutex::new(InteractiveOutcomes::default()));
     let (finish_tx, finish_rx) = oneshot::channel();
     let finish_signal = Arc::new(Mutex::new(Some(finish_rx)));
+    let outcomes_for_factory = Arc::clone(&outcomes);
 
     let bridge = RuntimeBridge::open_in_memory_with_factory(
         dir.path(),
-        Some(Arc::new(MockInteractiveFactory {
-            outcomes: Arc::clone(&outcomes),
-            finish_signal,
+        Some(simple_client_factory(move |events_tx| {
+            MockInteractiveClient {
+                events_tx,
+                outcomes: Arc::clone(&outcomes_for_factory),
+                finish_signal: Arc::clone(&finish_signal),
+            }
         })),
     )
     .expect("open interactive runtime");
@@ -2781,11 +2510,9 @@ async fn workspace_trust_modal_prompts_for_repo_scripts_and_persists_approval(
     )
     .expect("write .mcp.json");
 
-    let bridge = RuntimeBridge::open_in_memory_with_factory(
-        data_dir.path(),
-        Some(Arc::new(MockStreamingFactory)),
-    )
-    .expect("open runtime");
+    let bridge =
+        RuntimeBridge::open_in_memory_with_factory(data_dir.path(), Some(mock_streaming_factory()))
+            .expect("open runtime");
 
     let (view, visual_cx) = cx.add_window_view(|window, cx| {
         MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
@@ -2976,7 +2703,7 @@ struct MockCaptureClient {
     captured: Arc<Mutex<Vec<PromptSubmission>>>,
 }
 
-impl AgentClient for MockCaptureClient {
+impl TestAgentClient for MockCaptureClient {
     fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, RuntimeError>> {
         Box::pin(async {
             Ok(InitializeOutcome {
@@ -3008,61 +2735,6 @@ impl AgentClient for MockCaptureClient {
         })
     }
 
-    fn load_chat(
-        &self,
-        external_chat_id: ExternalChatId,
-        _cwd: String,
-        _additional_dirs: Vec<String>,
-        _mcp_servers: Vec<McpServerConfig>,
-    ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-        Box::pin(async move {
-            Ok(ChatSessionStart {
-                external_chat_id,
-                config_options: Vec::new(),
-                commands: Vec::new(),
-            })
-        })
-    }
-
-    fn resume_chat(
-        &self,
-        external_chat_id: ExternalChatId,
-        _cwd: String,
-        _additional_dirs: Vec<String>,
-        _mcp_servers: Vec<McpServerConfig>,
-    ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-        Box::pin(async move {
-            Ok(ChatSessionStart {
-                external_chat_id,
-                config_options: Vec::new(),
-                commands: Vec::new(),
-            })
-        })
-    }
-
-    fn fork_chat(
-        &self,
-        external_chat_id: ExternalChatId,
-        _cwd: String,
-        _additional_dirs: Vec<String>,
-        _mcp_servers: Vec<McpServerConfig>,
-    ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-        Box::pin(async move {
-            Ok(ChatSessionStart {
-                external_chat_id,
-                config_options: Vec::new(),
-                commands: Vec::new(),
-            })
-        })
-    }
-
-    fn list_chats(
-        &self,
-        _cwd: Option<String>,
-    ) -> BoxFuture<'_, Result<Vec<ListedExternalChat>, RuntimeError>> {
-        Box::pin(async { Ok(Vec::new()) })
-    }
-
     fn send_prompt(
         &self,
         _external_chat_id: ExternalChatId,
@@ -3073,11 +2745,8 @@ impl AgentClient for MockCaptureClient {
 
         Box::pin(async move {
             let reply = format!("Reply to: {}", submission.text);
-
             captured.lock().push(submission);
-
             let _ = tx.send(ClientEvent::AssistantTextDelta { delta: reply });
-
             sleep(Duration::from_millis(15)).await;
 
             Ok(PromptOutcome {
@@ -3086,61 +2755,15 @@ impl AgentClient for MockCaptureClient {
             })
         })
     }
-
-    fn cancel_turn(
-        &self,
-        _external_chat_id: ExternalChatId,
-    ) -> BoxFuture<'_, Result<(), RuntimeError>> {
-        Box::pin(async { Ok(()) })
-    }
-
-    fn set_mode(
-        &self,
-        _external_chat_id: ExternalChatId,
-        _mode_id: String,
-    ) -> BoxFuture<'_, Result<(), RuntimeError>> {
-        Box::pin(async { Ok(()) })
-    }
-
-    fn set_config_option(
-        &self,
-        _external_chat_id: ExternalChatId,
-        _config_id: String,
-        _value: String,
-    ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, RuntimeError>> {
-        Box::pin(async { Ok(Vec::new()) })
-    }
-
-    fn close(&self) -> BoxFuture<'_, ()> {
-        Box::pin(async {})
-    }
 }
 
-struct MockCaptureFactory {
+fn mock_capture_factory(
     captured: Arc<Mutex<Vec<PromptSubmission>>>,
-}
-
-impl AgentClientFactory for MockCaptureFactory {
-    fn spawn_client(
-        &self,
-        _request: ClientSpawnRequest,
-    ) -> BoxFuture<
-        '_,
-        Result<(SharedAgentClient, mpsc::UnboundedReceiver<ClientEvent>), RuntimeError>,
-    > {
-        let captured = Arc::clone(&self.captured);
-
-        Box::pin(async move {
-            let (events_tx, events_rx) = mpsc::unbounded_channel();
-
-            let client: SharedAgentClient = Arc::new(MockCaptureClient {
-                events_tx,
-                captured,
-            });
-
-            Ok((client, events_rx))
-        })
-    }
+) -> Arc<dyn AgentClientFactory> {
+    simple_client_factory(move |events_tx| MockCaptureClient {
+        events_tx,
+        captured: Arc::clone(&captured),
+    })
 }
 
 const TINY_PNG: &[u8] = &[
@@ -3175,9 +2798,7 @@ async fn composer_at_mention_slash_completion_and_image_attachments_roundtrip(
 
     let bridge = RuntimeBridge::open_in_memory_with_factory(
         data_dir.path(),
-        Some(Arc::new(MockCaptureFactory {
-            captured: Arc::clone(&captured),
-        })),
+        Some(mock_capture_factory(Arc::clone(&captured))),
     )
     .expect("open runtime");
 
@@ -5136,7 +4757,7 @@ struct RecordingPrestartClient {
     options: Arc<Mutex<Vec<ChatConfigOption>>>,
 }
 
-impl AgentClient for RecordingPrestartClient {
+impl TestAgentClient for RecordingPrestartClient {
     fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, RuntimeError>> {
         Box::pin(async {
             Ok(InitializeOutcome {
@@ -5144,14 +4765,7 @@ impl AgentClient for RecordingPrestartClient {
                 agent_version: None,
                 capabilities: ClientCapabilities {
                     supports_images: true,
-                    supports_load: false,
-                    supports_resume: false,
-                    supports_fork: false,
-                    supports_list: false,
-                    supports_additional_dirs: false,
-                    supports_rewind_conversation: false,
-                    supports_rewind_files: false,
-                    steering_mode: None,
+                    ..ClientCapabilities::default()
                 },
             })
         })
@@ -5204,13 +4818,6 @@ impl AgentClient for RecordingPrestartClient {
         Box::pin(async { Err(RuntimeError::unsupported("fork not supported")) })
     }
 
-    fn list_chats(
-        &self,
-        _cwd: Option<String>,
-    ) -> BoxFuture<'_, Result<Vec<ListedExternalChat>, RuntimeError>> {
-        Box::pin(async { Ok(Vec::new()) })
-    }
-
     fn send_prompt(
         &self,
         _external_chat_id: ExternalChatId,
@@ -5240,13 +4847,6 @@ impl AgentClient for RecordingPrestartClient {
         })
     }
 
-    fn cancel_turn(
-        &self,
-        _external_chat_id: ExternalChatId,
-    ) -> BoxFuture<'_, Result<(), RuntimeError>> {
-        Box::pin(async { Ok(()) })
-    }
-
     fn set_mode(
         &self,
         _external_chat_id: ExternalChatId,
@@ -5259,13 +4859,9 @@ impl AgentClient for RecordingPrestartClient {
         Box::pin(async move {
             call_log.lock().push(format!("set_mode:{mode_id}"));
 
-            {
-                let mut guard = options.lock();
-
-                for opt in guard.iter_mut() {
-                    if opt.id == "mode" {
-                        opt.current_value = mode_id.clone();
-                    }
+            for opt in options.lock().iter_mut() {
+                if opt.id == "mode" {
+                    opt.current_value = mode_id.clone();
                 }
             }
 
@@ -5298,43 +4894,6 @@ impl AgentClient for RecordingPrestartClient {
             }
 
             Ok(guard.clone())
-        })
-    }
-
-    fn close(&self) -> BoxFuture<'_, ()> {
-        Box::pin(async {})
-    }
-}
-
-struct RecordingPrestartFactory {
-    call_log: Arc<Mutex<Vec<String>>>,
-    turn_release: Arc<Mutex<Option<oneshot::Receiver<()>>>>,
-    initial_options: Vec<ChatConfigOption>,
-}
-
-impl AgentClientFactory for RecordingPrestartFactory {
-    fn spawn_client(
-        &self,
-        _request: ClientSpawnRequest,
-    ) -> BoxFuture<
-        '_,
-        Result<(SharedAgentClient, mpsc::UnboundedReceiver<ClientEvent>), RuntimeError>,
-    > {
-        let call_log = Arc::clone(&self.call_log);
-        let turn_release = Arc::clone(&self.turn_release);
-        let initial_options = self.initial_options.clone();
-
-        Box::pin(async move {
-            let (tx, rx) = mpsc::unbounded_channel();
-
-            let client: SharedAgentClient = Arc::new(RecordingPrestartClient {
-                events_tx: tx,
-                call_log,
-                turn_release,
-                options: Arc::new(Mutex::new(initial_options)),
-            });
-
-            Ok((client, rx))
         })
     }
 }
@@ -5426,10 +4985,13 @@ async fn new_chat_shows_prestart_selectors_queues_options_and_locks_mode_while_w
         },
     ];
 
-    let factory = Arc::new(RecordingPrestartFactory {
-        call_log: Arc::clone(&call_log),
-        turn_release: Arc::new(Mutex::new(Some(release_rx))),
-        initial_options: live_initial_options,
+    let call_log_for_factory = Arc::clone(&call_log);
+    let turn_release_for_factory = Arc::new(Mutex::new(Some(release_rx)));
+    let factory = simple_client_factory(move |events_tx| RecordingPrestartClient {
+        events_tx,
+        call_log: Arc::clone(&call_log_for_factory),
+        turn_release: Arc::clone(&turn_release_for_factory),
+        options: Arc::new(Mutex::new(live_initial_options.clone())),
     });
 
     let bridge = RuntimeBridge::open_in_memory_with_factory(temp_dir.path(), Some(factory))
@@ -6288,9 +5850,7 @@ async fn fork_from_historical_turn_confirms_truncates_and_sends_handoff_context(
 
     let bridge = RuntimeBridge::open_in_memory_with_factory(
         data_dir.path(),
-        Some(Arc::new(MockCaptureFactory {
-            captured: Arc::clone(&captured),
-        })),
+        Some(mock_capture_factory(Arc::clone(&captured))),
     )
     .expect("open runtime");
 
@@ -6666,7 +6226,7 @@ async fn rewind_turn_ui_gates_by_capability_selects_scope_truncates_and_prefills
 ) {
     use nmd_protocol::chat::RewindScope;
     use nmd_runtime::agent_client::{RewindChatOutcome, RewindChatRequest};
-    use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+    use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
     use tokio::time::sleep;
 
     struct MockRewindClient {
@@ -6675,7 +6235,7 @@ async fn rewind_turn_ui_gates_by_capability_selects_scope_truncates_and_prefills
         supports_rewind: bool,
     }
 
-    impl AgentClient for MockRewindClient {
+    impl TestAgentClient for MockRewindClient {
         fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, RuntimeError>> {
             let supports_rewind = self.supports_rewind;
 
@@ -6691,76 +6251,6 @@ async fn rewind_turn_ui_gates_by_capability_selects_scope_truncates_and_prefills
                     },
                 })
             })
-        }
-
-        fn start_chat(
-            &self,
-            _cwd: String,
-            _additional_dirs: Vec<String>,
-            _mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-            Box::pin(async {
-                Ok(ChatSessionStart {
-                    external_chat_id: ExternalChatId::from("ext-rewind-1"),
-                    config_options: Vec::new(),
-                    commands: Vec::new(),
-                })
-            })
-        }
-
-        fn load_chat(
-            &self,
-            external_chat_id: ExternalChatId,
-            _cwd: String,
-            _additional_dirs: Vec<String>,
-            _mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-            Box::pin(async move {
-                Ok(ChatSessionStart {
-                    external_chat_id,
-                    config_options: Vec::new(),
-                    commands: Vec::new(),
-                })
-            })
-        }
-
-        fn resume_chat(
-            &self,
-            external_chat_id: ExternalChatId,
-            _cwd: String,
-            _additional_dirs: Vec<String>,
-            _mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-            Box::pin(async move {
-                Ok(ChatSessionStart {
-                    external_chat_id,
-                    config_options: Vec::new(),
-                    commands: Vec::new(),
-                })
-            })
-        }
-
-        fn fork_chat(
-            &self,
-            source_external_chat_id: ExternalChatId,
-            _cwd: String,
-            _additional_dirs: Vec<String>,
-            _mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-            Box::pin(async move {
-                Ok(ChatSessionStart {
-                    external_chat_id: source_external_chat_id,
-                    config_options: Vec::new(),
-                    commands: Vec::new(),
-                })
-            })
-        }
-
-        fn list_chats(
-            &self,
-            _cwd: Option<String>,
-        ) -> BoxFuture<'_, Result<Vec<ListedExternalChat>, RuntimeError>> {
-            Box::pin(async { Ok(Vec::new()) })
         }
 
         fn send_prompt(
@@ -6784,68 +6274,12 @@ async fn rewind_turn_ui_gates_by_capability_selects_scope_truncates_and_prefills
             })
         }
 
-        fn cancel_turn(
-            &self,
-            _external_chat_id: ExternalChatId,
-        ) -> BoxFuture<'_, Result<(), RuntimeError>> {
-            Box::pin(async { Ok(()) })
-        }
-
-        fn set_mode(
-            &self,
-            _external_chat_id: ExternalChatId,
-            _mode_id: String,
-        ) -> BoxFuture<'_, Result<(), RuntimeError>> {
-            Box::pin(async { Ok(()) })
-        }
-
-        fn set_config_option(
-            &self,
-            _external_chat_id: ExternalChatId,
-            _config_id: String,
-            _value: String,
-        ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, RuntimeError>> {
-            Box::pin(async { Ok(Vec::new()) })
-        }
-
         fn rewind_chat(
             &self,
             request: RewindChatRequest,
         ) -> BoxFuture<'_, Result<RewindChatOutcome, RuntimeError>> {
             self.rewinds.lock().push(request);
-
             Box::pin(async { Ok(RewindChatOutcome::default()) })
-        }
-
-        fn close(&self) -> BoxFuture<'_, ()> {
-            Box::pin(async {})
-        }
-    }
-
-    struct MockRewindFactory {
-        rewinds: Arc<Mutex<Vec<RewindChatRequest>>>,
-    }
-
-    impl AgentClientFactory for MockRewindFactory {
-        fn spawn_client(
-            &self,
-            request: ClientSpawnRequest,
-        ) -> BoxFuture<'_, Result<(SharedAgentClient, UnboundedReceiver<ClientEvent>), RuntimeError>>
-        {
-            let rewinds = Arc::clone(&self.rewinds);
-            let supports_rewind = request.provider.kind() == ProviderKind::Claude;
-
-            Box::pin(async move {
-                let (tx, rx) = unbounded_channel();
-
-                let client: SharedAgentClient = Arc::new(MockRewindClient {
-                    events_tx: tx,
-                    rewinds,
-                    supports_rewind,
-                });
-
-                Ok((client, rx))
-            })
         }
     }
 
@@ -6854,9 +6288,16 @@ async fn rewind_turn_ui_gates_by_capability_selects_scope_truncates_and_prefills
     let data_dir = TempDir::new().expect("data dir");
     let project_dir = TempDir::new().expect("project dir");
     let rewinds = Arc::new(Mutex::new(Vec::new()));
+    let rewinds_for_factory = Arc::clone(&rewinds);
 
-    let factory: Arc<dyn AgentClientFactory> = Arc::new(MockRewindFactory {
-        rewinds: Arc::clone(&rewinds),
+    let factory = fn_client_factory(move |request| {
+        let (events_tx, rx) = unbounded_channel();
+        let client: SharedAgentClient = Arc::new(MockRewindClient {
+            events_tx,
+            rewinds: Arc::clone(&rewinds_for_factory),
+            supports_rewind: request.provider.kind() == ProviderKind::Claude,
+        });
+        Ok((client, rx))
     });
 
     let bridge = RuntimeBridge::open_in_memory_with_factory(data_dir.path(), Some(factory))
@@ -7138,7 +6579,7 @@ async fn queued_prompts_full_controls_edit_reorder_pause_overflow_and_steer(
     cx: &mut TestAppContext,
 ) {
     use nmd_protocol::chat::{QueuePauseReason, SteeringMode, TranscriptItem, TurnOutcome};
-    use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+    use tokio::sync::mpsc::UnboundedSender;
     use tokio::sync::oneshot;
 
     struct BlockingQueueClient {
@@ -7147,7 +6588,7 @@ async fn queued_prompts_full_controls_edit_reorder_pause_overflow_and_steer(
         sent_prompts: Arc<Mutex<Vec<String>>>,
     }
 
-    impl AgentClient for BlockingQueueClient {
+    impl TestAgentClient for BlockingQueueClient {
         fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, RuntimeError>> {
             Box::pin(async {
                 Ok(InitializeOutcome {
@@ -7160,76 +6601,6 @@ async fn queued_prompts_full_controls_edit_reorder_pause_overflow_and_steer(
                     },
                 })
             })
-        }
-
-        fn start_chat(
-            &self,
-            _cwd: String,
-            _additional_dirs: Vec<String>,
-            _mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-            Box::pin(async {
-                Ok(ChatSessionStart {
-                    external_chat_id: ExternalChatId::from("ext-queue-ui"),
-                    config_options: Vec::new(),
-                    commands: Vec::new(),
-                })
-            })
-        }
-
-        fn load_chat(
-            &self,
-            external_chat_id: ExternalChatId,
-            _cwd: String,
-            _additional_dirs: Vec<String>,
-            _mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-            Box::pin(async move {
-                Ok(ChatSessionStart {
-                    external_chat_id,
-                    config_options: Vec::new(),
-                    commands: Vec::new(),
-                })
-            })
-        }
-
-        fn resume_chat(
-            &self,
-            external_chat_id: ExternalChatId,
-            _cwd: String,
-            _additional_dirs: Vec<String>,
-            _mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-            Box::pin(async move {
-                Ok(ChatSessionStart {
-                    external_chat_id,
-                    config_options: Vec::new(),
-                    commands: Vec::new(),
-                })
-            })
-        }
-
-        fn fork_chat(
-            &self,
-            source_external_chat_id: ExternalChatId,
-            _cwd: String,
-            _additional_dirs: Vec<String>,
-            _mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-            Box::pin(async move {
-                Ok(ChatSessionStart {
-                    external_chat_id: source_external_chat_id,
-                    config_options: Vec::new(),
-                    commands: Vec::new(),
-                })
-            })
-        }
-
-        fn list_chats(
-            &self,
-            _cwd: Option<String>,
-        ) -> BoxFuture<'_, Result<Vec<ListedExternalChat>, RuntimeError>> {
-            Box::pin(async { Ok(Vec::new()) })
         }
 
         fn send_prompt(
@@ -7246,7 +6617,6 @@ async fn queued_prompts_full_controls_edit_reorder_pause_overflow_and_steer(
 
                 if submission.text == "hold_turn" {
                     let (cancel_tx, cancel_rx) = oneshot::channel();
-
                     *cancel_signal.lock() = Some(cancel_tx);
 
                     let _ = tx.send(ClientEvent::AssistantTextDelta {
@@ -7286,53 +6656,6 @@ async fn queued_prompts_full_controls_edit_reorder_pause_overflow_and_steer(
                 Ok(())
             })
         }
-
-        fn set_mode(
-            &self,
-            _external_chat_id: ExternalChatId,
-            _mode_id: String,
-        ) -> BoxFuture<'_, Result<(), RuntimeError>> {
-            Box::pin(async { Ok(()) })
-        }
-
-        fn set_config_option(
-            &self,
-            _external_chat_id: ExternalChatId,
-            _config_id: String,
-            _value: String,
-        ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, RuntimeError>> {
-            Box::pin(async { Ok(Vec::new()) })
-        }
-
-        fn close(&self) -> BoxFuture<'_, ()> {
-            Box::pin(async {})
-        }
-    }
-
-    struct BlockingQueueFactory {
-        sent_prompts: Arc<Mutex<Vec<String>>>,
-    }
-
-    impl AgentClientFactory for BlockingQueueFactory {
-        fn spawn_client(
-            &self,
-            _request: ClientSpawnRequest,
-        ) -> BoxFuture<'_, Result<(SharedAgentClient, UnboundedReceiver<ClientEvent>), RuntimeError>>
-        {
-            let sent_prompts = Arc::clone(&self.sent_prompts);
-
-            Box::pin(async move {
-                let (tx, rx) = unbounded_channel();
-
-                let client: SharedAgentClient = Arc::new(BlockingQueueClient {
-                    events_tx: tx,
-                    cancel_signal: Arc::new(Mutex::new(None)),
-                    sent_prompts,
-                });
-
-                Ok((client, rx))
-            })
-        }
     }
 
     init_test_app(cx);
@@ -7340,9 +6663,12 @@ async fn queued_prompts_full_controls_edit_reorder_pause_overflow_and_steer(
     let data_dir = TempDir::new().expect("data dir");
     let project_dir = TempDir::new().expect("project dir");
     let sent_prompts = Arc::new(Mutex::new(Vec::new()));
+    let sent_prompts_for_factory = Arc::clone(&sent_prompts);
 
-    let factory: Arc<dyn AgentClientFactory> = Arc::new(BlockingQueueFactory {
-        sent_prompts: Arc::clone(&sent_prompts),
+    let factory = simple_client_factory(move |events_tx| BlockingQueueClient {
+        events_tx,
+        cancel_signal: Arc::new(Mutex::new(None)),
+        sent_prompts: Arc::clone(&sent_prompts_for_factory),
     });
 
     let bridge = RuntimeBridge::open_in_memory_with_factory(data_dir.path(), Some(factory))
@@ -7784,93 +7110,11 @@ async fn queued_prompts_full_controls_edit_reorder_pause_overflow_and_steer(
 
 #[gpui::test]
 async fn topbar_more_menu_markdown_copy_and_file_export(cx: &mut TestAppContext) {
-    use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
-
     struct SimpleEchoClient {
-        events_tx: UnboundedSender<ClientEvent>,
+        events_tx: mpsc::UnboundedSender<ClientEvent>,
     }
 
-    impl AgentClient for SimpleEchoClient {
-        fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, RuntimeError>> {
-            Box::pin(async {
-                Ok(InitializeOutcome {
-                    agent_name: Some("SimpleEcho".to_string()),
-                    agent_version: Some("1.0".to_string()),
-                    capabilities: ClientCapabilities::default(),
-                })
-            })
-        }
-
-        fn start_chat(
-            &self,
-            _cwd: String,
-            _additional_dirs: Vec<String>,
-            _mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-            Box::pin(async {
-                Ok(ChatSessionStart {
-                    external_chat_id: ExternalChatId::from("ext-export-1"),
-                    config_options: Vec::new(),
-                    commands: Vec::new(),
-                })
-            })
-        }
-
-        fn load_chat(
-            &self,
-            external_chat_id: ExternalChatId,
-            _cwd: String,
-            _additional_dirs: Vec<String>,
-            _mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-            Box::pin(async move {
-                Ok(ChatSessionStart {
-                    external_chat_id,
-                    config_options: Vec::new(),
-                    commands: Vec::new(),
-                })
-            })
-        }
-
-        fn resume_chat(
-            &self,
-            external_chat_id: ExternalChatId,
-            _cwd: String,
-            _additional_dirs: Vec<String>,
-            _mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-            Box::pin(async move {
-                Ok(ChatSessionStart {
-                    external_chat_id,
-                    config_options: Vec::new(),
-                    commands: Vec::new(),
-                })
-            })
-        }
-
-        fn fork_chat(
-            &self,
-            source_external_chat_id: ExternalChatId,
-            _cwd: String,
-            _additional_dirs: Vec<String>,
-            _mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-            Box::pin(async move {
-                Ok(ChatSessionStart {
-                    external_chat_id: source_external_chat_id,
-                    config_options: Vec::new(),
-                    commands: Vec::new(),
-                })
-            })
-        }
-
-        fn list_chats(
-            &self,
-            _cwd: Option<String>,
-        ) -> BoxFuture<'_, Result<Vec<ListedExternalChat>, RuntimeError>> {
-            Box::pin(async { Ok(Vec::new()) })
-        }
-
+    impl TestAgentClient for SimpleEchoClient {
         fn send_prompt(
             &self,
             _external_chat_id: ExternalChatId,
@@ -7889,59 +7133,13 @@ async fn topbar_more_menu_markdown_copy_and_file_export(cx: &mut TestAppContext)
                 })
             })
         }
-
-        fn cancel_turn(
-            &self,
-            _external_chat_id: ExternalChatId,
-        ) -> BoxFuture<'_, Result<(), RuntimeError>> {
-            Box::pin(async { Ok(()) })
-        }
-
-        fn set_mode(
-            &self,
-            _external_chat_id: ExternalChatId,
-            _mode_id: String,
-        ) -> BoxFuture<'_, Result<(), RuntimeError>> {
-            Box::pin(async { Ok(()) })
-        }
-
-        fn set_config_option(
-            &self,
-            _external_chat_id: ExternalChatId,
-            _config_id: String,
-            _value: String,
-        ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, RuntimeError>> {
-            Box::pin(async { Ok(Vec::new()) })
-        }
-
-        fn close(&self) -> BoxFuture<'_, ()> {
-            Box::pin(async {})
-        }
-    }
-
-    struct SimpleEchoFactory;
-
-    impl AgentClientFactory for SimpleEchoFactory {
-        fn spawn_client(
-            &self,
-            _request: ClientSpawnRequest,
-        ) -> BoxFuture<'_, Result<(SharedAgentClient, UnboundedReceiver<ClientEvent>), RuntimeError>>
-        {
-            Box::pin(async {
-                let (tx, rx) = unbounded_channel();
-                let client: SharedAgentClient = Arc::new(SimpleEchoClient { events_tx: tx });
-
-                Ok((client, rx))
-            })
-        }
     }
 
     init_test_app(cx);
 
     let data_dir = TempDir::new().expect("data dir");
     let ws1_dir = TempDir::new().expect("ws1 dir");
-
-    let factory: Arc<dyn AgentClientFactory> = Arc::new(SimpleEchoFactory);
+    let factory = simple_client_factory(|events_tx| SimpleEchoClient { events_tx });
 
     let bridge = RuntimeBridge::open_in_memory_with_factory(data_dir.path(), Some(factory))
         .expect("in-memory bridge");
@@ -8334,81 +7532,12 @@ fn auth_required_guidance_and_composer_height_cover_all_providers() {
 
 #[gpui::test]
 async fn auth_required_card_copy_command_settings_deep_link_and_reconnect(cx: &mut TestAppContext) {
-    use mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
-
     struct AuthRecoveryClient {
-        events_tx: UnboundedSender<ClientEvent>,
+        events_tx: mpsc::UnboundedSender<ClientEvent>,
         fail_prompt: Arc<AtomicBool>,
     }
 
-    impl AgentClient for AuthRecoveryClient {
-        fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, RuntimeError>> {
-            Box::pin(async {
-                Ok(InitializeOutcome {
-                    capabilities: ClientCapabilities::default(),
-                    agent_name: Some("Claude Test".to_string()),
-                    agent_version: Some("1.0".to_string()),
-                })
-            })
-        }
-
-        fn start_chat(
-            &self,
-            _cwd: String,
-            _additional_dirs: Vec<String>,
-            _mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-            Box::pin(async {
-                Ok(ChatSessionStart {
-                    external_chat_id: ExternalChatId::from("ext-auth-turn-1"),
-                    config_options: Vec::new(),
-                    commands: Vec::new(),
-                })
-            })
-        }
-
-        fn resume_chat(
-            &self,
-            external_chat_id: ExternalChatId,
-            _cwd: String,
-            _additional_dirs: Vec<String>,
-            _mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-            Box::pin(async move {
-                Ok(ChatSessionStart {
-                    external_chat_id,
-                    config_options: Vec::new(),
-                    commands: Vec::new(),
-                })
-            })
-        }
-
-        fn load_chat(
-            &self,
-            external_chat_id: ExternalChatId,
-            cwd: String,
-            additional_dirs: Vec<String>,
-            mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-            self.resume_chat(external_chat_id, cwd, additional_dirs, mcp_servers)
-        }
-
-        fn fork_chat(
-            &self,
-            source_external_chat_id: ExternalChatId,
-            _cwd: String,
-            _additional_dirs: Vec<String>,
-            _mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-            Box::pin(async move {
-                Ok(ChatSessionStart {
-                    external_chat_id: source_external_chat_id,
-                    config_options: Vec::new(),
-                    commands: Vec::new(),
-                })
-            })
-        }
-
+    impl TestAgentClient for AuthRecoveryClient {
         fn send_prompt(
             &self,
             _external_chat_id: ExternalChatId,
@@ -8440,69 +7569,6 @@ async fn auth_required_card_copy_command_settings_deep_link_and_reconnect(cx: &m
                 })
             })
         }
-
-        fn cancel_turn(
-            &self,
-            _external_chat_id: ExternalChatId,
-        ) -> BoxFuture<'_, Result<(), RuntimeError>> {
-            Box::pin(async { Ok(()) })
-        }
-
-        fn set_config_option(
-            &self,
-            _external_chat_id: ExternalChatId,
-            _config_id: String,
-            _value: String,
-        ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, RuntimeError>> {
-            Box::pin(async { Ok(Vec::new()) })
-        }
-
-        fn set_mode(
-            &self,
-            _external_chat_id: ExternalChatId,
-            _mode_id: String,
-        ) -> BoxFuture<'_, Result<(), RuntimeError>> {
-            Box::pin(async { Ok(()) })
-        }
-
-        fn list_chats(
-            &self,
-            _cwd: Option<String>,
-        ) -> BoxFuture<'_, Result<Vec<ListedExternalChat>, RuntimeError>> {
-            Box::pin(async { Ok(Vec::new()) })
-        }
-
-        fn close(&self) -> BoxFuture<'_, ()> {
-            Box::pin(async {})
-        }
-    }
-
-    struct AuthRecoveryFactory {
-        spawn_count: Arc<AtomicUsize>,
-        fail_prompt: Arc<AtomicBool>,
-    }
-
-    impl AgentClientFactory for AuthRecoveryFactory {
-        fn spawn_client(
-            &self,
-            _request: ClientSpawnRequest,
-        ) -> BoxFuture<'_, Result<(SharedAgentClient, UnboundedReceiver<ClientEvent>), RuntimeError>>
-        {
-            self.spawn_count.fetch_add(1, Ordering::SeqCst);
-
-            let fail_prompt = Arc::clone(&self.fail_prompt);
-
-            Box::pin(async move {
-                let (tx, rx) = unbounded_channel();
-
-                let client: SharedAgentClient = Arc::new(AuthRecoveryClient {
-                    events_tx: tx,
-                    fail_prompt,
-                });
-
-                Ok((client, rx))
-            })
-        }
     }
 
     init_test_app(cx);
@@ -8511,10 +7577,15 @@ async fn auth_required_card_copy_command_settings_deep_link_and_reconnect(cx: &m
     let ws_dir = TempDir::new().expect("ws dir");
     let spawn_count = Arc::new(AtomicUsize::new(0));
     let fail_prompt = Arc::new(AtomicBool::new(true));
+    let spawn_count_for_factory = Arc::clone(&spawn_count);
+    let fail_prompt_for_factory = Arc::clone(&fail_prompt);
 
-    let factory: Arc<dyn AgentClientFactory> = Arc::new(AuthRecoveryFactory {
-        spawn_count: Arc::clone(&spawn_count),
-        fail_prompt: Arc::clone(&fail_prompt),
+    let factory = simple_client_factory(move |events_tx| {
+        spawn_count_for_factory.fetch_add(1, Ordering::SeqCst);
+        AuthRecoveryClient {
+            events_tx,
+            fail_prompt: Arc::clone(&fail_prompt_for_factory),
+        }
     });
 
     let bridge = RuntimeBridge::open_in_memory_with_factory(data_dir.path(), Some(factory))
@@ -8755,14 +7826,12 @@ async fn auth_required_card_copy_command_settings_deep_link_and_reconnect(cx: &m
 async fn auth_required_during_startup_resume_shows_card_and_retries_prompt(
     cx: &mut TestAppContext,
 ) {
-    use mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
-
     struct StartupAuthClient {
-        events_tx: UnboundedSender<ClientEvent>,
+        events_tx: mpsc::UnboundedSender<ClientEvent>,
         fail_initialize: Arc<AtomicBool>,
     }
 
-    impl AgentClient for StartupAuthClient {
+    impl TestAgentClient for StartupAuthClient {
         fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, RuntimeError>> {
             let should_fail = self.fail_initialize.load(Ordering::SeqCst);
 
@@ -8777,63 +7846,6 @@ async fn auth_required_during_startup_resume_shows_card_and_retries_prompt(
                     capabilities: ClientCapabilities::default(),
                     agent_name: Some("Codex Test".to_string()),
                     agent_version: Some("1.0".to_string()),
-                })
-            })
-        }
-
-        fn start_chat(
-            &self,
-            _cwd: String,
-            _additional_dirs: Vec<String>,
-            _mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-            Box::pin(async {
-                Ok(ChatSessionStart {
-                    external_chat_id: ExternalChatId::from("ext-startup-auth-1"),
-                    config_options: Vec::new(),
-                    commands: Vec::new(),
-                })
-            })
-        }
-
-        fn resume_chat(
-            &self,
-            external_chat_id: ExternalChatId,
-            _cwd: String,
-            _additional_dirs: Vec<String>,
-            _mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-            Box::pin(async move {
-                Ok(ChatSessionStart {
-                    external_chat_id,
-                    config_options: Vec::new(),
-                    commands: Vec::new(),
-                })
-            })
-        }
-
-        fn load_chat(
-            &self,
-            external_chat_id: ExternalChatId,
-            cwd: String,
-            additional_dirs: Vec<String>,
-            mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-            self.resume_chat(external_chat_id, cwd, additional_dirs, mcp_servers)
-        }
-
-        fn fork_chat(
-            &self,
-            source_external_chat_id: ExternalChatId,
-            _cwd: String,
-            _additional_dirs: Vec<String>,
-            _mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-            Box::pin(async move {
-                Ok(ChatSessionStart {
-                    external_chat_id: source_external_chat_id,
-                    config_options: Vec::new(),
-                    commands: Vec::new(),
                 })
             })
         }
@@ -8856,69 +7868,6 @@ async fn auth_required_during_startup_resume_shows_card_and_retries_prompt(
                 })
             })
         }
-
-        fn cancel_turn(
-            &self,
-            _external_chat_id: ExternalChatId,
-        ) -> BoxFuture<'_, Result<(), RuntimeError>> {
-            Box::pin(async { Ok(()) })
-        }
-
-        fn set_config_option(
-            &self,
-            _external_chat_id: ExternalChatId,
-            _config_id: String,
-            _value: String,
-        ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, RuntimeError>> {
-            Box::pin(async { Ok(Vec::new()) })
-        }
-
-        fn set_mode(
-            &self,
-            _external_chat_id: ExternalChatId,
-            _mode_id: String,
-        ) -> BoxFuture<'_, Result<(), RuntimeError>> {
-            Box::pin(async { Ok(()) })
-        }
-
-        fn list_chats(
-            &self,
-            _cwd: Option<String>,
-        ) -> BoxFuture<'_, Result<Vec<ListedExternalChat>, RuntimeError>> {
-            Box::pin(async { Ok(Vec::new()) })
-        }
-
-        fn close(&self) -> BoxFuture<'_, ()> {
-            Box::pin(async {})
-        }
-    }
-
-    struct StartupAuthFactory {
-        spawn_count: Arc<AtomicUsize>,
-        fail_initialize: Arc<AtomicBool>,
-    }
-
-    impl AgentClientFactory for StartupAuthFactory {
-        fn spawn_client(
-            &self,
-            _request: ClientSpawnRequest,
-        ) -> BoxFuture<'_, Result<(SharedAgentClient, UnboundedReceiver<ClientEvent>), RuntimeError>>
-        {
-            self.spawn_count.fetch_add(1, Ordering::SeqCst);
-
-            let fail_initialize = Arc::clone(&self.fail_initialize);
-
-            Box::pin(async move {
-                let (tx, rx) = unbounded_channel();
-
-                let client: SharedAgentClient = Arc::new(StartupAuthClient {
-                    events_tx: tx,
-                    fail_initialize,
-                });
-
-                Ok((client, rx))
-            })
-        }
     }
 
     init_test_app(cx);
@@ -8927,10 +7876,15 @@ async fn auth_required_during_startup_resume_shows_card_and_retries_prompt(
     let ws_dir = TempDir::new().expect("ws dir");
     let spawn_count = Arc::new(AtomicUsize::new(0));
     let fail_initialize = Arc::new(AtomicBool::new(true));
+    let spawn_count_for_factory = Arc::clone(&spawn_count);
+    let fail_initialize_for_factory = Arc::clone(&fail_initialize);
 
-    let factory: Arc<dyn AgentClientFactory> = Arc::new(StartupAuthFactory {
-        spawn_count: Arc::clone(&spawn_count),
-        fail_initialize: Arc::clone(&fail_initialize),
+    let factory = simple_client_factory(move |events_tx| {
+        spawn_count_for_factory.fetch_add(1, Ordering::SeqCst);
+        StartupAuthClient {
+            events_tx,
+            fail_initialize: Arc::clone(&fail_initialize_for_factory),
+        }
     });
 
     let bridge = RuntimeBridge::open_in_memory_with_factory(data_dir.path(), Some(factory))
@@ -11531,87 +10485,7 @@ struct MockWizardAndStackClient {
     outcomes: Arc<Mutex<MultiStepCardOutcomes>>,
 }
 
-impl AgentClient for MockWizardAndStackClient {
-    fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, RuntimeError>> {
-        Box::pin(async {
-            Ok(InitializeOutcome {
-                agent_name: Some("WizardMock".to_string()),
-                agent_version: Some("1.0".to_string()),
-                capabilities: ClientCapabilities::default(),
-            })
-        })
-    }
-
-    fn start_chat(
-        &self,
-        _cwd: String,
-        _additional_dirs: Vec<String>,
-        _mcp_servers: Vec<McpServerConfig>,
-    ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-        Box::pin(async {
-            Ok(ChatSessionStart {
-                external_chat_id: ExternalChatId::from("ext-wizard-1"),
-                config_options: Vec::new(),
-                commands: Vec::new(),
-            })
-        })
-    }
-
-    fn load_chat(
-        &self,
-        external_chat_id: ExternalChatId,
-        _cwd: String,
-        _additional_dirs: Vec<String>,
-        _mcp_servers: Vec<McpServerConfig>,
-    ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-        Box::pin(async move {
-            Ok(ChatSessionStart {
-                external_chat_id,
-                config_options: Vec::new(),
-                commands: Vec::new(),
-            })
-        })
-    }
-
-    fn resume_chat(
-        &self,
-        external_chat_id: ExternalChatId,
-        _cwd: String,
-        _additional_dirs: Vec<String>,
-        _mcp_servers: Vec<McpServerConfig>,
-    ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-        Box::pin(async move {
-            Ok(ChatSessionStart {
-                external_chat_id,
-                config_options: Vec::new(),
-                commands: Vec::new(),
-            })
-        })
-    }
-
-    fn fork_chat(
-        &self,
-        external_chat_id: ExternalChatId,
-        _cwd: String,
-        _additional_dirs: Vec<String>,
-        _mcp_servers: Vec<McpServerConfig>,
-    ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-        Box::pin(async move {
-            Ok(ChatSessionStart {
-                external_chat_id,
-                config_options: Vec::new(),
-                commands: Vec::new(),
-            })
-        })
-    }
-
-    fn list_chats(
-        &self,
-        _cwd: Option<String>,
-    ) -> BoxFuture<'_, Result<Vec<ListedExternalChat>, RuntimeError>> {
-        Box::pin(async { Ok(Vec::new()) })
-    }
-
+impl TestAgentClient for MockWizardAndStackClient {
     fn send_prompt(
         &self,
         _external_chat_id: ExternalChatId,
@@ -11834,61 +10708,6 @@ impl AgentClient for MockWizardAndStackClient {
             })
         })
     }
-
-    fn cancel_turn(
-        &self,
-        _external_chat_id: ExternalChatId,
-    ) -> BoxFuture<'_, Result<(), RuntimeError>> {
-        Box::pin(async { Ok(()) })
-    }
-
-    fn set_mode(
-        &self,
-        _external_chat_id: ExternalChatId,
-        _mode_id: String,
-    ) -> BoxFuture<'_, Result<(), RuntimeError>> {
-        Box::pin(async { Ok(()) })
-    }
-
-    fn set_config_option(
-        &self,
-        _external_chat_id: ExternalChatId,
-        _config_id: String,
-        _value: String,
-    ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, RuntimeError>> {
-        Box::pin(async { Ok(Vec::new()) })
-    }
-
-    fn close(&self) -> BoxFuture<'_, ()> {
-        Box::pin(async {})
-    }
-}
-
-struct MockWizardAndStackFactory {
-    outcomes: Arc<Mutex<MultiStepCardOutcomes>>,
-}
-
-impl AgentClientFactory for MockWizardAndStackFactory {
-    fn spawn_client(
-        &self,
-        _request: ClientSpawnRequest,
-    ) -> BoxFuture<
-        '_,
-        Result<(SharedAgentClient, mpsc::UnboundedReceiver<ClientEvent>), RuntimeError>,
-    > {
-        let outcomes = Arc::clone(&self.outcomes);
-
-        Box::pin(async move {
-            let (events_tx, events_rx) = mpsc::unbounded_channel();
-
-            let client: SharedAgentClient = Arc::new(MockWizardAndStackClient {
-                events_tx,
-                outcomes,
-            });
-
-            Ok((client, events_rx))
-        })
-    }
 }
 
 #[gpui::test]
@@ -11897,11 +10716,15 @@ async fn question_wizard_shortcuts_collapse_validation_and_stacked_cards(cx: &mu
 
     let dir = TempDir::new().expect("temp dir");
     let outcomes = Arc::new(Mutex::new(MultiStepCardOutcomes::default()));
+    let outcomes_for_factory = Arc::clone(&outcomes);
 
     let bridge = RuntimeBridge::open_in_memory_with_factory(
         dir.path(),
-        Some(Arc::new(MockWizardAndStackFactory {
-            outcomes: Arc::clone(&outcomes),
+        Some(simple_client_factory(move |events_tx| {
+            MockWizardAndStackClient {
+                events_tx,
+                outcomes: Arc::clone(&outcomes_for_factory),
+            }
         })),
     )
     .expect("open wizard runtime");
@@ -12323,81 +11146,12 @@ async fn question_wizard_shortcuts_collapse_validation_and_stacked_cards(cx: &mu
 
 #[gpui::test]
 async fn prompt_cache_expiry_shows_banner_and_confirms_before_sending(cx: &mut TestAppContext) {
-    use mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
-
     struct CacheConfirmClient {
-        events_tx: UnboundedSender<ClientEvent>,
+        events_tx: mpsc::UnboundedSender<ClientEvent>,
         sent_prompts: Arc<Mutex<Vec<String>>>,
     }
 
-    impl AgentClient for CacheConfirmClient {
-        fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, RuntimeError>> {
-            Box::pin(async {
-                Ok(InitializeOutcome {
-                    capabilities: ClientCapabilities::default(),
-                    agent_name: Some("Claude Cache Test".to_string()),
-                    agent_version: Some("1.0".to_string()),
-                })
-            })
-        }
-
-        fn start_chat(
-            &self,
-            _cwd: String,
-            _additional_dirs: Vec<String>,
-            _mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-            Box::pin(async {
-                Ok(ChatSessionStart {
-                    external_chat_id: ExternalChatId::from("ext-cache-confirm-1"),
-                    config_options: Vec::new(),
-                    commands: Vec::new(),
-                })
-            })
-        }
-
-        fn resume_chat(
-            &self,
-            external_chat_id: ExternalChatId,
-            _cwd: String,
-            _additional_dirs: Vec<String>,
-            _mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-            Box::pin(async move {
-                Ok(ChatSessionStart {
-                    external_chat_id,
-                    config_options: Vec::new(),
-                    commands: Vec::new(),
-                })
-            })
-        }
-
-        fn load_chat(
-            &self,
-            external_chat_id: ExternalChatId,
-            cwd: String,
-            additional_dirs: Vec<String>,
-            mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-            self.resume_chat(external_chat_id, cwd, additional_dirs, mcp_servers)
-        }
-
-        fn fork_chat(
-            &self,
-            source_external_chat_id: ExternalChatId,
-            _cwd: String,
-            _additional_dirs: Vec<String>,
-            _mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-            Box::pin(async move {
-                Ok(ChatSessionStart {
-                    external_chat_id: source_external_chat_id,
-                    config_options: Vec::new(),
-                    commands: Vec::new(),
-                })
-            })
-        }
-
+    impl TestAgentClient for CacheConfirmClient {
         fn send_prompt(
             &self,
             _external_chat_id: ExternalChatId,
@@ -12419,66 +11173,6 @@ async fn prompt_cache_expiry_shows_banner_and_confirms_before_sending(cx: &mut T
                 })
             })
         }
-
-        fn cancel_turn(
-            &self,
-            _external_chat_id: ExternalChatId,
-        ) -> BoxFuture<'_, Result<(), RuntimeError>> {
-            Box::pin(async { Ok(()) })
-        }
-
-        fn set_config_option(
-            &self,
-            _external_chat_id: ExternalChatId,
-            _config_id: String,
-            _value: String,
-        ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, RuntimeError>> {
-            Box::pin(async { Ok(Vec::new()) })
-        }
-
-        fn set_mode(
-            &self,
-            _external_chat_id: ExternalChatId,
-            _mode_id: String,
-        ) -> BoxFuture<'_, Result<(), RuntimeError>> {
-            Box::pin(async { Ok(()) })
-        }
-
-        fn list_chats(
-            &self,
-            _cwd: Option<String>,
-        ) -> BoxFuture<'_, Result<Vec<ListedExternalChat>, RuntimeError>> {
-            Box::pin(async { Ok(Vec::new()) })
-        }
-
-        fn close(&self) -> BoxFuture<'_, ()> {
-            Box::pin(async {})
-        }
-    }
-
-    struct CacheConfirmFactory {
-        sent_prompts: Arc<Mutex<Vec<String>>>,
-    }
-
-    impl AgentClientFactory for CacheConfirmFactory {
-        fn spawn_client(
-            &self,
-            _request: ClientSpawnRequest,
-        ) -> BoxFuture<'_, Result<(SharedAgentClient, UnboundedReceiver<ClientEvent>), RuntimeError>>
-        {
-            let sent_prompts = Arc::clone(&self.sent_prompts);
-
-            Box::pin(async move {
-                let (tx, rx) = unbounded_channel();
-
-                let client: SharedAgentClient = Arc::new(CacheConfirmClient {
-                    events_tx: tx,
-                    sent_prompts,
-                });
-
-                Ok((client, rx))
-            })
-        }
     }
 
     init_test_app(cx);
@@ -12486,9 +11180,11 @@ async fn prompt_cache_expiry_shows_banner_and_confirms_before_sending(cx: &mut T
     let data_dir = TempDir::new().expect("data dir");
     let ws_dir = TempDir::new().expect("ws dir");
     let sent_prompts = Arc::new(Mutex::new(Vec::new()));
+    let sent_prompts_for_factory = Arc::clone(&sent_prompts);
 
-    let factory: Arc<dyn AgentClientFactory> = Arc::new(CacheConfirmFactory {
-        sent_prompts: Arc::clone(&sent_prompts),
+    let factory = simple_client_factory(move |events_tx| CacheConfirmClient {
+        events_tx,
+        sent_prompts: Arc::clone(&sent_prompts_for_factory),
     });
 
     let bridge = RuntimeBridge::open_in_memory_with_factory(data_dir.path(), Some(factory))
@@ -12747,81 +11443,12 @@ async fn prompt_cache_expiry_shows_banner_and_confirms_before_sending(cx: &mut T
 
 #[gpui::test]
 async fn status_bar_tracks_live_ttft_cache_hit_rate_and_exact_throughput(cx: &mut TestAppContext) {
-    use mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
-
     struct MetricsStreamClient {
-        events_tx: UnboundedSender<ClientEvent>,
+        events_tx: mpsc::UnboundedSender<ClientEvent>,
         release_rx: Mutex<Option<oneshot::Receiver<()>>>,
     }
 
-    impl AgentClient for MetricsStreamClient {
-        fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, RuntimeError>> {
-            Box::pin(async {
-                Ok(InitializeOutcome {
-                    capabilities: ClientCapabilities::default(),
-                    agent_name: Some("Metrics Test Agent".to_string()),
-                    agent_version: Some("1.0".to_string()),
-                })
-            })
-        }
-
-        fn start_chat(
-            &self,
-            _cwd: String,
-            _additional_dirs: Vec<String>,
-            _mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-            Box::pin(async {
-                Ok(ChatSessionStart {
-                    external_chat_id: ExternalChatId::from("ext-metrics-1"),
-                    config_options: Vec::new(),
-                    commands: Vec::new(),
-                })
-            })
-        }
-
-        fn resume_chat(
-            &self,
-            external_chat_id: ExternalChatId,
-            _cwd: String,
-            _additional_dirs: Vec<String>,
-            _mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-            Box::pin(async move {
-                Ok(ChatSessionStart {
-                    external_chat_id,
-                    config_options: Vec::new(),
-                    commands: Vec::new(),
-                })
-            })
-        }
-
-        fn load_chat(
-            &self,
-            external_chat_id: ExternalChatId,
-            cwd: String,
-            additional_dirs: Vec<String>,
-            mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-            self.resume_chat(external_chat_id, cwd, additional_dirs, mcp_servers)
-        }
-
-        fn fork_chat(
-            &self,
-            source_external_chat_id: ExternalChatId,
-            _cwd: String,
-            _additional_dirs: Vec<String>,
-            _mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-            Box::pin(async move {
-                Ok(ChatSessionStart {
-                    external_chat_id: source_external_chat_id,
-                    config_options: Vec::new(),
-                    commands: Vec::new(),
-                })
-            })
-        }
-
+    impl TestAgentClient for MetricsStreamClient {
         fn send_prompt(
             &self,
             _external_chat_id: ExternalChatId,
@@ -12863,66 +11490,6 @@ async fn status_bar_tracks_live_ttft_cache_hit_rate_and_exact_throughput(cx: &mu
                 })
             })
         }
-
-        fn cancel_turn(
-            &self,
-            _external_chat_id: ExternalChatId,
-        ) -> BoxFuture<'_, Result<(), RuntimeError>> {
-            Box::pin(async { Ok(()) })
-        }
-
-        fn set_config_option(
-            &self,
-            _external_chat_id: ExternalChatId,
-            _config_id: String,
-            _value: String,
-        ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, RuntimeError>> {
-            Box::pin(async { Ok(Vec::new()) })
-        }
-
-        fn set_mode(
-            &self,
-            _external_chat_id: ExternalChatId,
-            _mode_id: String,
-        ) -> BoxFuture<'_, Result<(), RuntimeError>> {
-            Box::pin(async { Ok(()) })
-        }
-
-        fn list_chats(
-            &self,
-            _cwd: Option<String>,
-        ) -> BoxFuture<'_, Result<Vec<ListedExternalChat>, RuntimeError>> {
-            Box::pin(async { Ok(Vec::new()) })
-        }
-
-        fn close(&self) -> BoxFuture<'_, ()> {
-            Box::pin(async {})
-        }
-    }
-
-    struct MetricsStreamFactory {
-        release_rx: Mutex<Option<oneshot::Receiver<()>>>,
-    }
-
-    impl AgentClientFactory for MetricsStreamFactory {
-        fn spawn_client(
-            &self,
-            _request: ClientSpawnRequest,
-        ) -> BoxFuture<'_, Result<(SharedAgentClient, UnboundedReceiver<ClientEvent>), RuntimeError>>
-        {
-            let release_rx = self.release_rx.lock().take();
-
-            Box::pin(async move {
-                let (tx, rx) = unbounded_channel();
-
-                let client: SharedAgentClient = Arc::new(MetricsStreamClient {
-                    events_tx: tx,
-                    release_rx: Mutex::new(release_rx),
-                });
-
-                Ok((client, rx))
-            })
-        }
     }
 
     init_test_app(cx);
@@ -12930,9 +11497,11 @@ async fn status_bar_tracks_live_ttft_cache_hit_rate_and_exact_throughput(cx: &mu
     let data_dir = TempDir::new().expect("data dir");
     let ws_dir = TempDir::new().expect("ws dir");
     let (release_tx, release_rx) = oneshot::channel();
+    let release_slot = Mutex::new(Some(release_rx));
 
-    let factory: Arc<dyn AgentClientFactory> = Arc::new(MetricsStreamFactory {
-        release_rx: Mutex::new(Some(release_rx)),
+    let factory = simple_client_factory(move |events_tx| MetricsStreamClient {
+        events_tx,
+        release_rx: Mutex::new(release_slot.lock().take()),
     });
 
     let bridge = RuntimeBridge::open_in_memory_with_factory(data_dir.path(), Some(factory))
@@ -15342,7 +13911,6 @@ async fn sidebar_chat_row_indicators_and_lifecycle_menus(cx: &mut TestAppContext
 async fn hibernated_chat_persists_across_restart_closes_and_resumes_with_background_warmup(
     cx: &mut TestAppContext,
 ) {
-    use mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
     use tokio::sync::Notify;
 
     init_test_app(cx);
@@ -15470,12 +14038,12 @@ async fn hibernated_chat_persists_across_restart_closes_and_resumes_with_backgro
     // without a resuming spinner, and sending while starting shows `Starting` while reusing the
     // single in-flight harness startup.
     struct PausedWarmClient {
-        events_tx: UnboundedSender<ClientEvent>,
+        events_tx: mpsc::UnboundedSender<ClientEvent>,
         startup_barrier: Option<Arc<Notify>>,
         paused_in_init: Option<Arc<AtomicBool>>,
     }
 
-    impl AgentClient for PausedWarmClient {
+    impl TestAgentClient for PausedWarmClient {
         fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, RuntimeError>> {
             let startup_barrier = self.startup_barrier.clone();
             let paused_in_init = self.paused_in_init.clone();
@@ -15500,63 +14068,6 @@ async fn hibernated_chat_persists_across_restart_closes_and_resumes_with_backgro
             })
         }
 
-        fn start_chat(
-            &self,
-            _cwd: String,
-            _additional_dirs: Vec<String>,
-            _mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-            Box::pin(async {
-                Ok(ChatSessionStart {
-                    external_chat_id: ExternalChatId::from("ext-warm-1"),
-                    config_options: Vec::new(),
-                    commands: Vec::new(),
-                })
-            })
-        }
-
-        fn resume_chat(
-            &self,
-            external_chat_id: ExternalChatId,
-            _cwd: String,
-            _additional_dirs: Vec<String>,
-            _mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-            Box::pin(async move {
-                Ok(ChatSessionStart {
-                    external_chat_id,
-                    config_options: Vec::new(),
-                    commands: Vec::new(),
-                })
-            })
-        }
-
-        fn load_chat(
-            &self,
-            external_chat_id: ExternalChatId,
-            cwd: String,
-            additional_dirs: Vec<String>,
-            mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-            self.resume_chat(external_chat_id, cwd, additional_dirs, mcp_servers)
-        }
-
-        fn fork_chat(
-            &self,
-            source_external_chat_id: ExternalChatId,
-            _cwd: String,
-            _additional_dirs: Vec<String>,
-            _mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-            Box::pin(async move {
-                Ok(ChatSessionStart {
-                    external_chat_id: source_external_chat_id,
-                    config_options: Vec::new(),
-                    commands: Vec::new(),
-                })
-            })
-        }
-
         fn send_prompt(
             &self,
             _external_chat_id: ExternalChatId,
@@ -15575,74 +14086,6 @@ async fn hibernated_chat_persists_across_restart_closes_and_resumes_with_backgro
                 })
             })
         }
-
-        fn cancel_turn(
-            &self,
-            _external_chat_id: ExternalChatId,
-        ) -> BoxFuture<'_, Result<(), RuntimeError>> {
-            Box::pin(async { Ok(()) })
-        }
-
-        fn set_config_option(
-            &self,
-            _external_chat_id: ExternalChatId,
-            _config_id: String,
-            _value: String,
-        ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, RuntimeError>> {
-            Box::pin(async { Ok(Vec::new()) })
-        }
-
-        fn set_mode(
-            &self,
-            _external_chat_id: ExternalChatId,
-            _mode_id: String,
-        ) -> BoxFuture<'_, Result<(), RuntimeError>> {
-            Box::pin(async { Ok(()) })
-        }
-
-        fn list_chats(
-            &self,
-            _cwd: Option<String>,
-        ) -> BoxFuture<'_, Result<Vec<ListedExternalChat>, RuntimeError>> {
-            Box::pin(async { Ok(Vec::new()) })
-        }
-
-        fn close(&self) -> BoxFuture<'_, ()> {
-            Box::pin(async {})
-        }
-    }
-
-    struct PausedWarmFactory {
-        spawn_count: Arc<AtomicUsize>,
-        pause_next: Arc<AtomicBool>,
-        startup_barrier: Arc<Notify>,
-        paused_in_init: Arc<AtomicBool>,
-    }
-
-    impl AgentClientFactory for PausedWarmFactory {
-        fn spawn_client(
-            &self,
-            _request: ClientSpawnRequest,
-        ) -> BoxFuture<'_, Result<(SharedAgentClient, UnboundedReceiver<ClientEvent>), RuntimeError>>
-        {
-            self.spawn_count.fetch_add(1, Ordering::SeqCst);
-
-            let should_pause = self.pause_next.load(Ordering::SeqCst);
-            let startup_barrier = should_pause.then(|| Arc::clone(&self.startup_barrier));
-            let paused_in_init = should_pause.then(|| Arc::clone(&self.paused_in_init));
-
-            Box::pin(async move {
-                let (tx, rx) = unbounded_channel();
-
-                let client: SharedAgentClient = Arc::new(PausedWarmClient {
-                    events_tx: tx,
-                    startup_barrier,
-                    paused_in_init,
-                });
-
-                Ok((client, rx))
-            })
-        }
     }
 
     let data_dir = TempDir::new().expect("warm data dir");
@@ -15651,12 +14094,19 @@ async fn hibernated_chat_persists_across_restart_closes_and_resumes_with_backgro
     let pause_next = Arc::new(AtomicBool::new(false));
     let startup_barrier = Arc::new(Notify::new());
     let paused_in_init = Arc::new(AtomicBool::new(false));
+    let spawn_count_for_factory = Arc::clone(&spawn_count);
+    let pause_next_for_factory = Arc::clone(&pause_next);
+    let barrier_for_factory = Arc::clone(&startup_barrier);
+    let paused_for_factory = Arc::clone(&paused_in_init);
 
-    let factory: Arc<dyn AgentClientFactory> = Arc::new(PausedWarmFactory {
-        spawn_count: Arc::clone(&spawn_count),
-        pause_next: Arc::clone(&pause_next),
-        startup_barrier: Arc::clone(&startup_barrier),
-        paused_in_init: Arc::clone(&paused_in_init),
+    let factory = simple_client_factory(move |events_tx| {
+        spawn_count_for_factory.fetch_add(1, Ordering::SeqCst);
+        let should_pause = pause_next_for_factory.load(Ordering::SeqCst);
+        PausedWarmClient {
+            events_tx,
+            startup_barrier: should_pause.then(|| Arc::clone(&barrier_for_factory)),
+            paused_in_init: should_pause.then(|| Arc::clone(&paused_for_factory)),
+        }
     });
 
     let bridge = RuntimeBridge::open_in_memory_with_factory(data_dir.path(), Some(factory))
@@ -17325,11 +15775,9 @@ async fn submitting_prompt_shows_optimistic_bubble_before_background_trust_and_d
     )
     .expect("write .mcp.json");
 
-    let bridge = RuntimeBridge::open_in_memory_with_factory(
-        data_dir.path(),
-        Some(Arc::new(MockStreamingFactory)),
-    )
-    .expect("open runtime");
+    let bridge =
+        RuntimeBridge::open_in_memory_with_factory(data_dir.path(), Some(mock_streaming_factory()))
+            .expect("open runtime");
 
     let (view, visual_cx) = cx.add_window_view(|window, cx| {
         MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
@@ -18278,81 +16726,7 @@ struct ScriptedSubagentClient {
     state: Arc<ScriptedSubagentState>,
 }
 
-impl AgentClient for ScriptedSubagentClient {
-    fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, RuntimeError>> {
-        Box::pin(async {
-            Ok(InitializeOutcome {
-                capabilities: ClientCapabilities::default(),
-                agent_name: Some("Scripted Subagent Mock".to_string()),
-                agent_version: Some("1.0".to_string()),
-            })
-        })
-    }
-
-    fn start_chat(
-        &self,
-        _cwd: String,
-        _additional_dirs: Vec<String>,
-        _mcp_servers: Vec<McpServerConfig>,
-    ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-        Box::pin(async {
-            Ok(ChatSessionStart {
-                external_chat_id: ExternalChatId::from("ext-subagent-e2e"),
-                config_options: Vec::new(),
-                commands: Vec::new(),
-            })
-        })
-    }
-
-    fn load_chat(
-        &self,
-        external_chat_id: ExternalChatId,
-        _cwd: String,
-        _additional_dirs: Vec<String>,
-        _mcp_servers: Vec<McpServerConfig>,
-    ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-        Box::pin(async move {
-            Ok(ChatSessionStart {
-                external_chat_id,
-                config_options: Vec::new(),
-                commands: Vec::new(),
-            })
-        })
-    }
-
-    fn resume_chat(
-        &self,
-        external_chat_id: ExternalChatId,
-        _cwd: String,
-        _additional_dirs: Vec<String>,
-        _mcp_servers: Vec<McpServerConfig>,
-    ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-        Box::pin(async move {
-            Ok(ChatSessionStart {
-                external_chat_id,
-                config_options: Vec::new(),
-                commands: Vec::new(),
-            })
-        })
-    }
-
-    fn fork_chat(
-        &self,
-        _external_chat_id: ExternalChatId,
-        _cwd: String,
-        _additional_dirs: Vec<String>,
-        _mcp_servers: Vec<McpServerConfig>,
-    ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-        Box::pin(async { Err(RuntimeError::internal("unsupported")) })
-    }
-
-    fn list_chats(
-        &self,
-        _cwd: Option<String>,
-    ) -> BoxFuture<'_, Result<Vec<ListedExternalChat>, RuntimeError>> {
-        Box::pin(async { Ok(Vec::new()) })
-    }
-
+impl TestAgentClient for ScriptedSubagentClient {
     fn send_prompt(
         &self,
         _external_chat_id: ExternalChatId,
@@ -18362,9 +16736,7 @@ impl AgentClient for ScriptedSubagentClient {
 
         Box::pin(async move {
             let (release_tx, release_rx) = oneshot::channel();
-
             *state.turn_release.lock() = Some(release_tx);
-
             let _ = release_rx.await;
 
             Ok(PromptOutcome {
@@ -18389,23 +16761,6 @@ impl AgentClient for ScriptedSubagentClient {
         })
     }
 
-    fn set_mode(
-        &self,
-        _external_chat_id: ExternalChatId,
-        _mode_id: String,
-    ) -> BoxFuture<'_, Result<(), RuntimeError>> {
-        Box::pin(async { Ok(()) })
-    }
-
-    fn set_config_option(
-        &self,
-        _external_chat_id: ExternalChatId,
-        _config_id: String,
-        _value: String,
-    ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, RuntimeError>> {
-        Box::pin(async { Ok(Vec::new()) })
-    }
-
     fn stop_subagent(
         &self,
         _external_chat_id: ExternalChatId,
@@ -18415,39 +16770,7 @@ impl AgentClient for ScriptedSubagentClient {
 
         Box::pin(async move {
             state.stopped_subagents.lock().push(subagent_id);
-
             Ok(SubagentStopOutcome::Stopped)
-        })
-    }
-
-    fn close(&self) -> BoxFuture<'_, ()> {
-        Box::pin(async {})
-    }
-}
-
-struct ScriptedSubagentFactory {
-    state: Arc<ScriptedSubagentState>,
-}
-
-impl AgentClientFactory for ScriptedSubagentFactory {
-    fn spawn_client(
-        &self,
-        _request: ClientSpawnRequest,
-    ) -> BoxFuture<
-        '_,
-        Result<(SharedAgentClient, mpsc::UnboundedReceiver<ClientEvent>), RuntimeError>,
-    > {
-        let state = Arc::clone(&self.state);
-
-        Box::pin(async move {
-            let (tx, rx) = mpsc::unbounded_channel();
-
-            *state.events_tx.lock() = Some(tx);
-
-            Ok((
-                Arc::new(ScriptedSubagentClient { state }) as SharedAgentClient,
-                rx,
-            ))
         })
     }
 }
@@ -18489,11 +16812,15 @@ async fn subagent_end_to_end_live_stream_rebind_nesting_needs_you_stop_and_dorma
         turn_release: Mutex::new(None),
         stopped_subagents: Mutex::new(Vec::new()),
     });
+    let state_for_factory = Arc::clone(&state);
 
     let bridge = RuntimeBridge::open_in_memory_with_factory(
         data_dir.path(),
-        Some(Arc::new(ScriptedSubagentFactory {
-            state: Arc::clone(&state),
+        Some(simple_client_factory(move |tx| {
+            *state_for_factory.events_tx.lock() = Some(tx);
+            ScriptedSubagentClient {
+                state: Arc::clone(&state_for_factory),
+            }
         })),
     )
     .expect("open runtime bridge");
@@ -19043,7 +17370,7 @@ async fn antigravity_startup_and_resume_preserve_provider_defaults_and_saved_opt
         options: Arc<Mutex<Vec<ChatConfigOption>>>,
     }
 
-    impl AgentClient for AntigravityDefaultsClient {
+    impl TestAgentClient for AntigravityDefaultsClient {
         fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, RuntimeError>> {
             Box::pin(async {
                 Ok(InitializeOutcome {
@@ -19056,9 +17383,7 @@ async fn antigravity_startup_and_resume_preserve_provider_defaults_and_saved_opt
                         supports_fork: true,
                         supports_list: true,
                         supports_additional_dirs: true,
-                        supports_rewind_conversation: false,
-                        supports_rewind_files: false,
-                        steering_mode: None,
+                        ..ClientCapabilities::default()
                     },
                 })
             })
@@ -19084,16 +17409,6 @@ async fn antigravity_startup_and_resume_preserve_provider_defaults_and_saved_opt
         fn load_chat(
             &self,
             external_chat_id: ExternalChatId,
-            cwd: String,
-            additional_dirs: Vec<String>,
-            mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-            self.resume_chat(external_chat_id, cwd, additional_dirs, mcp_servers)
-        }
-
-        fn resume_chat(
-            &self,
-            external_chat_id: ExternalChatId,
             _cwd: String,
             _additional_dirs: Vec<String>,
             _mcp_servers: Vec<McpServerConfig>,
@@ -19107,23 +17422,6 @@ async fn antigravity_startup_and_resume_preserve_provider_defaults_and_saved_opt
                     commands: Vec::new(),
                 })
             })
-        }
-
-        fn fork_chat(
-            &self,
-            _source_external_chat_id: ExternalChatId,
-            _cwd: String,
-            _additional_dirs: Vec<String>,
-            _mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-            Box::pin(async { Err(RuntimeError::unsupported("fork not supported")) })
-        }
-
-        fn list_chats(
-            &self,
-            _cwd: Option<String>,
-        ) -> BoxFuture<'_, Result<Vec<ListedExternalChat>, RuntimeError>> {
-            Box::pin(async { Ok(Vec::new()) })
         }
 
         fn send_prompt(
@@ -19148,13 +17446,6 @@ async fn antigravity_startup_and_resume_preserve_provider_defaults_and_saved_opt
                     usage: None,
                 })
             })
-        }
-
-        fn cancel_turn(
-            &self,
-            _external_chat_id: ExternalChatId,
-        ) -> BoxFuture<'_, Result<(), RuntimeError>> {
-            Box::pin(async { Ok(()) })
         }
 
         fn set_mode(
@@ -19220,40 +17511,6 @@ async fn antigravity_startup_and_resume_preserve_provider_defaults_and_saved_opt
                 Ok(snapshot)
             })
         }
-
-        fn close(&self) -> BoxFuture<'_, ()> {
-            Box::pin(async {})
-        }
-    }
-
-    struct AntigravityDefaultsFactory {
-        call_log: Arc<Mutex<Vec<String>>>,
-        harness_defaults: Vec<ChatConfigOption>,
-    }
-
-    impl AgentClientFactory for AntigravityDefaultsFactory {
-        fn spawn_client(
-            &self,
-            _request: ClientSpawnRequest,
-        ) -> BoxFuture<
-            '_,
-            Result<(SharedAgentClient, mpsc::UnboundedReceiver<ClientEvent>), RuntimeError>,
-        > {
-            let call_log = Arc::clone(&self.call_log);
-            let initial_options = self.harness_defaults.clone();
-
-            Box::pin(async move {
-                let (tx, rx) = mpsc::unbounded_channel();
-
-                let client: SharedAgentClient = Arc::new(AntigravityDefaultsClient {
-                    events_tx: tx,
-                    call_log,
-                    options: Arc::new(Mutex::new(initial_options)),
-                });
-
-                Ok((client, rx))
-            })
-        }
     }
 
     let temp_dir = TempDir::new().expect("temp dir");
@@ -19264,104 +17521,43 @@ async fn antigravity_startup_and_resume_preserve_provider_defaults_and_saved_opt
     let call_log = Arc::new(Mutex::new(Vec::new()));
 
     let harness_defaults = vec![
-        ChatConfigOption {
-            id: "model".to_string(),
-            name: "Model".to_string(),
-            category: Some("model".to_string()),
-            description: None,
-            option_type: ChatConfigOptionType::Select,
-            current_value: "gemini-4-neon".to_string(),
-            options: vec![
-                ConfigSelectOption {
-                    value: "gemini-4-neon".to_string(),
-                    name: "Gemini 4 Neon".to_string(),
-                    description: None,
-                    is_custom: None,
-                    is_favorite: None,
-                },
-                ConfigSelectOption {
-                    value: "claude-opus-5-5".to_string(),
-                    name: "Claude Opus 5.5".to_string(),
-                    description: None,
-                    is_custom: None,
-                    is_favorite: None,
-                },
+        ChatConfigOption::select(
+            "model",
+            "Model",
+            "gemini-4-neon",
+            vec![
+                ConfigSelectOption::new("gemini-4-neon", "Gemini 4 Neon"),
+                ConfigSelectOption::new("claude-opus-5-5", "Claude Opus 5.5"),
             ],
-        },
-        ChatConfigOption {
-            id: "thought_level".to_string(),
-            name: "Thinking Level".to_string(),
-            category: Some("thought_level".to_string()),
-            description: None,
-            option_type: ChatConfigOptionType::Select,
-            current_value: "high".to_string(),
-            options: vec![
-                ConfigSelectOption {
-                    value: "low".to_string(),
-                    name: "Low".to_string(),
-                    description: None,
-                    is_custom: None,
-                    is_favorite: None,
-                },
-                ConfigSelectOption {
-                    value: "high".to_string(),
-                    name: "High".to_string(),
-                    description: None,
-                    is_custom: None,
-                    is_favorite: None,
-                },
-                ConfigSelectOption {
-                    value: "xhigh".to_string(),
-                    name: "Extra".to_string(),
-                    description: None,
-                    is_custom: None,
-                    is_favorite: None,
-                },
+        ),
+        ChatConfigOption::select(
+            "thought_level",
+            "Thinking Level",
+            "high",
+            vec![
+                ConfigSelectOption::new("low", "Low"),
+                ConfigSelectOption::new("high", "High"),
+                ConfigSelectOption::new("xhigh", "Extra"),
             ],
-        },
-        ChatConfigOption {
-            id: "mode".to_string(),
-            name: "Mode".to_string(),
-            category: Some("mode".to_string()),
-            description: None,
-            option_type: ChatConfigOptionType::Select,
-            current_value: "default".to_string(),
-            options: vec![
-                ConfigSelectOption {
-                    value: "default".to_string(),
-                    name: "Default".to_string(),
-                    description: None,
-                    is_custom: None,
-                    is_favorite: None,
-                },
-                ConfigSelectOption {
-                    value: "accept-edits".to_string(),
-                    name: "Accept edits".to_string(),
-                    description: None,
-                    is_custom: None,
-                    is_favorite: None,
-                },
-                ConfigSelectOption {
-                    value: "auto".to_string(),
-                    name: "Auto".to_string(),
-                    description: None,
-                    is_custom: None,
-                    is_favorite: None,
-                },
-                ConfigSelectOption {
-                    value: "plan".to_string(),
-                    name: "Plan".to_string(),
-                    description: None,
-                    is_custom: None,
-                    is_favorite: None,
-                },
+        ),
+        ChatConfigOption::select(
+            "mode",
+            "Mode",
+            "default",
+            vec![
+                ConfigSelectOption::new("default", "Default"),
+                ConfigSelectOption::new("accept-edits", "Accept edits"),
+                ConfigSelectOption::new("auto", "Auto"),
+                ConfigSelectOption::new("plan", "Plan"),
             ],
-        },
+        ),
     ];
 
-    let factory = Arc::new(AntigravityDefaultsFactory {
-        call_log: Arc::clone(&call_log),
-        harness_defaults,
+    let call_log_for_factory = Arc::clone(&call_log);
+    let factory = simple_client_factory(move |events_tx| AntigravityDefaultsClient {
+        events_tx,
+        call_log: Arc::clone(&call_log_for_factory),
+        options: Arc::new(Mutex::new(harness_defaults.clone())),
     });
 
     let bridge = RuntimeBridge::open_in_memory_with_factory(temp_dir.path(), Some(factory))
@@ -19864,22 +18060,7 @@ async fn antigravity_live_resume_and_working_turn_do_not_trigger_false_external_
         turn_release: Arc<Mutex<Option<oneshot::Sender<()>>>>,
     }
 
-    impl AgentClient for ResumeWriteAntigravityClient {
-        fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, RuntimeError>> {
-            Box::pin(async {
-                Ok(InitializeOutcome {
-                    capabilities: ClientCapabilities {
-                        supports_resume: true,
-                        supports_load: true,
-                        supports_images: true,
-                        ..ClientCapabilities::default()
-                    },
-                    agent_name: None,
-                    agent_version: None,
-                })
-            })
-        }
-
+    impl TestAgentClient for ResumeWriteAntigravityClient {
         fn start_chat(
             &self,
             _cwd: String,
@@ -19895,7 +18076,7 @@ async fn antigravity_live_resume_and_working_turn_do_not_trigger_false_external_
             })
         }
 
-        fn resume_chat(
+        fn load_chat(
             &self,
             external_chat_id: ExternalChatId,
             _cwd: String,
@@ -19929,33 +18110,6 @@ async fn antigravity_live_resume_and_working_turn_do_not_trigger_false_external_
             })
         }
 
-        fn load_chat(
-            &self,
-            external_chat_id: ExternalChatId,
-            cwd: String,
-            additional_dirs: Vec<String>,
-            mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-            self.resume_chat(external_chat_id, cwd, additional_dirs, mcp_servers)
-        }
-
-        fn fork_chat(
-            &self,
-            _source_external_chat_id: ExternalChatId,
-            _cwd: String,
-            _additional_dirs: Vec<String>,
-            _mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-            Box::pin(async { Err(RuntimeError::unsupported("fork not supported")) })
-        }
-
-        fn list_chats(
-            &self,
-            _cwd: Option<String>,
-        ) -> BoxFuture<'_, Result<Vec<ListedExternalChat>, RuntimeError>> {
-            Box::pin(async { Ok(Vec::new()) })
-        }
-
         fn send_prompt(
             &self,
             _external_chat_id: ExternalChatId,
@@ -19967,7 +18121,6 @@ async fn antigravity_live_resume_and_working_turn_do_not_trigger_false_external_
 
             Box::pin(async move {
                 let (release_tx, release_rx) = oneshot::channel();
-
                 *turn_release.lock() = Some(release_tx);
 
                 let pad = "w".repeat(2200);
@@ -19993,67 +18146,6 @@ async fn antigravity_live_resume_and_working_turn_do_not_trigger_false_external_
                     stop_reason: PromptStopReason::EndTurn,
                     usage: None,
                 })
-            })
-        }
-
-        fn cancel_turn(
-            &self,
-            _external_chat_id: ExternalChatId,
-        ) -> BoxFuture<'_, Result<(), RuntimeError>> {
-            Box::pin(async { Ok(()) })
-        }
-
-        fn set_mode(
-            &self,
-            _external_chat_id: ExternalChatId,
-            _mode_id: String,
-        ) -> BoxFuture<'_, Result<(), RuntimeError>> {
-            Box::pin(async { Ok(()) })
-        }
-
-        fn set_config_option(
-            &self,
-            _external_chat_id: ExternalChatId,
-            _config_id: String,
-            _value: String,
-        ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, RuntimeError>> {
-            Box::pin(async { Ok(Vec::new()) })
-        }
-
-        fn close(&self) -> BoxFuture<'_, ()> {
-            Box::pin(async {})
-        }
-    }
-
-    struct ResumeWriteAntigravityFactory {
-        log_path: PathBuf,
-        resume_writes: Arc<AtomicUsize>,
-        turn_release: Arc<Mutex<Option<oneshot::Sender<()>>>>,
-    }
-
-    impl AgentClientFactory for ResumeWriteAntigravityFactory {
-        fn spawn_client(
-            &self,
-            _request: ClientSpawnRequest,
-        ) -> BoxFuture<
-            '_,
-            Result<(SharedAgentClient, mpsc::UnboundedReceiver<ClientEvent>), RuntimeError>,
-        > {
-            let log_path = self.log_path.clone();
-            let resume_writes = Arc::clone(&self.resume_writes);
-            let turn_release = Arc::clone(&self.turn_release);
-
-            Box::pin(async move {
-                let (tx, rx) = mpsc::unbounded_channel();
-
-                let client: SharedAgentClient = Arc::new(ResumeWriteAntigravityClient {
-                    events_tx: tx,
-                    log_path,
-                    resume_writes,
-                    turn_release,
-                });
-
-                Ok((client, rx))
             })
         }
     }
@@ -20082,13 +18174,19 @@ async fn antigravity_live_resume_and_working_turn_do_not_trigger_false_external_
     let initial_watermark = read_file_watermark(&log_path).expect("initial watermark");
     let resume_writes = Arc::new(AtomicUsize::new(0));
     let turn_release: Arc<Mutex<Option<oneshot::Sender<()>>>> = Arc::new(Mutex::new(None));
+    let log_path_for_factory = log_path.clone();
+    let resume_writes_for_factory = Arc::clone(&resume_writes);
+    let turn_release_for_factory = Arc::clone(&turn_release);
 
     let bridge = RuntimeBridge::open_in_memory_with_factory(
         data_dir.path(),
-        Some(Arc::new(ResumeWriteAntigravityFactory {
-            log_path: log_path.clone(),
-            resume_writes: Arc::clone(&resume_writes),
-            turn_release: Arc::clone(&turn_release),
+        Some(simple_client_factory(move |events_tx| {
+            ResumeWriteAntigravityClient {
+                events_tx,
+                log_path: log_path_for_factory.clone(),
+                resume_writes: Arc::clone(&resume_writes_for_factory),
+                turn_release: Arc::clone(&turn_release_for_factory),
+            }
         })),
     )
     .expect("open runtime bridge");
@@ -20457,81 +18555,7 @@ async fn harness_title_update_refreshes_topbar_and_sidebar_and_manual_rename_loc
         renamed_titles: Arc<Mutex<Vec<String>>>,
     }
 
-    impl AgentClient for AutoTitleClient {
-        fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, RuntimeError>> {
-            Box::pin(async {
-                Ok(InitializeOutcome {
-                    agent_name: Some("AutoTitleAgent".to_string()),
-                    agent_version: Some("1.0".to_string()),
-                    capabilities: ClientCapabilities::default(),
-                })
-            })
-        }
-
-        fn start_chat(
-            &self,
-            _cwd: String,
-            _additional_dirs: Vec<String>,
-            _mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-            Box::pin(async {
-                Ok(ChatSessionStart {
-                    external_chat_id: ExternalChatId::from("ext-auto-title-1"),
-                    config_options: Vec::new(),
-                    commands: Vec::new(),
-                })
-            })
-        }
-
-        fn load_chat(
-            &self,
-            external_chat_id: ExternalChatId,
-            _cwd: String,
-            _additional_dirs: Vec<String>,
-            _mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-            Box::pin(async move {
-                Ok(ChatSessionStart {
-                    external_chat_id,
-                    config_options: Vec::new(),
-                    commands: Vec::new(),
-                })
-            })
-        }
-
-        fn resume_chat(
-            &self,
-            external_chat_id: ExternalChatId,
-            _cwd: String,
-            _additional_dirs: Vec<String>,
-            _mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-            Box::pin(async move {
-                Ok(ChatSessionStart {
-                    external_chat_id,
-                    config_options: Vec::new(),
-                    commands: Vec::new(),
-                })
-            })
-        }
-
-        fn fork_chat(
-            &self,
-            _source_external_chat_id: ExternalChatId,
-            _cwd: String,
-            _additional_dirs: Vec<String>,
-            _mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-            Box::pin(async { Err(RuntimeError::invalid_request("unused")) })
-        }
-
-        fn list_chats(
-            &self,
-            _cwd: Option<String>,
-        ) -> BoxFuture<'_, Result<Vec<ListedExternalChat>, RuntimeError>> {
-            Box::pin(async { Ok(Vec::new()) })
-        }
-
+    impl TestAgentClient for AutoTitleClient {
         fn send_prompt(
             &self,
             _external_chat_id: ExternalChatId,
@@ -20563,30 +18587,6 @@ async fn harness_title_update_refreshes_topbar_and_sidebar_and_manual_rename_loc
             })
         }
 
-        fn cancel_turn(
-            &self,
-            _external_chat_id: ExternalChatId,
-        ) -> BoxFuture<'_, Result<(), RuntimeError>> {
-            Box::pin(async { Ok(()) })
-        }
-
-        fn set_mode(
-            &self,
-            _external_chat_id: ExternalChatId,
-            _mode_id: String,
-        ) -> BoxFuture<'_, Result<(), RuntimeError>> {
-            Box::pin(async { Ok(()) })
-        }
-
-        fn set_config_option(
-            &self,
-            _external_chat_id: ExternalChatId,
-            _config_id: String,
-            _value: String,
-        ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, RuntimeError>> {
-            Box::pin(async { Ok(Vec::new()) })
-        }
-
         fn rename_session(
             &self,
             _external_chat_id: ExternalChatId,
@@ -20598,38 +18598,6 @@ async fn harness_title_update_refreshes_topbar_and_sidebar_and_manual_rename_loc
                 renamed.lock().push(title);
             })
         }
-
-        fn close(&self) -> BoxFuture<'_, ()> {
-            Box::pin(async {})
-        }
-    }
-
-    struct AutoTitleFactory {
-        renamed_titles: Arc<Mutex<Vec<String>>>,
-    }
-
-    impl AgentClientFactory for AutoTitleFactory {
-        fn spawn_client(
-            &self,
-            _request: ClientSpawnRequest,
-        ) -> BoxFuture<
-            '_,
-            Result<(SharedAgentClient, mpsc::UnboundedReceiver<ClientEvent>), RuntimeError>,
-        > {
-            let renamed_titles = Arc::clone(&self.renamed_titles);
-
-            Box::pin(async move {
-                let (tx, rx) = mpsc::unbounded_channel();
-
-                let client: SharedAgentClient = Arc::new(AutoTitleClient {
-                    events_tx: tx,
-                    turn_count: AtomicUsize::new(0),
-                    renamed_titles,
-                });
-
-                Ok((client, rx))
-            })
-        }
     }
 
     let data_dir = TempDir::new().expect("temp data dir");
@@ -20638,11 +18606,14 @@ async fn harness_title_update_refreshes_topbar_and_sidebar_and_manual_rename_loc
     fs::create_dir_all(&workspace_dir).expect("workspace dir");
 
     let renamed_titles = Arc::new(Mutex::new(Vec::new()));
+    let renamed_for_factory = Arc::clone(&renamed_titles);
 
     let bridge = RuntimeBridge::open_in_memory_with_factory(
         data_dir.path(),
-        Some(Arc::new(AutoTitleFactory {
-            renamed_titles: Arc::clone(&renamed_titles),
+        Some(simple_client_factory(move |events_tx| AutoTitleClient {
+            events_tx,
+            turn_count: AtomicUsize::new(0),
+            renamed_titles: Arc::clone(&renamed_for_factory),
         })),
     )
     .expect("open bridge");
@@ -22757,17 +20728,7 @@ async fn live_composer_mouse_click_model_switch_updates_backend_and_turn_after_p
         }
     }
 
-    impl AgentClient for LiveModelTrackingClient {
-        fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, RuntimeError>> {
-            Box::pin(async {
-                Ok(InitializeOutcome {
-                    agent_name: Some("MockCodex".to_string()),
-                    agent_version: None,
-                    capabilities: ClientCapabilities::default(),
-                })
-            })
-        }
-
+    impl TestAgentClient for LiveModelTrackingClient {
         fn start_chat(
             &self,
             _cwd: String,
@@ -22787,45 +20748,22 @@ async fn live_composer_mouse_click_model_switch_updates_backend_and_turn_after_p
 
         fn load_chat(
             &self,
-            id: ExternalChatId,
+            _id: ExternalChatId,
             cwd: String,
             additional_dirs: Vec<String>,
             mcp_servers: Vec<McpServerConfig>,
         ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-            let _ = id;
-
-            self.start_chat(cwd, additional_dirs, mcp_servers)
-        }
-
-        fn resume_chat(
-            &self,
-            id: ExternalChatId,
-            cwd: String,
-            additional_dirs: Vec<String>,
-            mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-            let _ = id;
-
             self.start_chat(cwd, additional_dirs, mcp_servers)
         }
 
         fn fork_chat(
             &self,
-            source_external_chat_id: ExternalChatId,
+            _source_external_chat_id: ExternalChatId,
             cwd: String,
             additional_dirs: Vec<String>,
             mcp_servers: Vec<McpServerConfig>,
         ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-            let _ = source_external_chat_id;
-
             self.start_chat(cwd, additional_dirs, mcp_servers)
-        }
-
-        fn list_chats(
-            &self,
-            _cwd: Option<String>,
-        ) -> BoxFuture<'_, Result<Vec<ListedExternalChat>, RuntimeError>> {
-            Box::pin(async { Ok(Vec::new()) })
         }
 
         fn send_prompt(
@@ -22834,7 +20772,6 @@ async fn live_composer_mouse_click_model_switch_updates_backend_and_turn_after_p
             _submission: PromptSubmission,
         ) -> BoxFuture<'_, Result<PromptOutcome, RuntimeError>> {
             let active_model = self.current_model.lock().clone();
-
             self.prompt_models.lock().push(active_model);
 
             Box::pin(async {
@@ -22843,18 +20780,6 @@ async fn live_composer_mouse_click_model_switch_updates_backend_and_turn_after_p
                     usage: None,
                 })
             })
-        }
-
-        fn cancel_turn(&self, _id: ExternalChatId) -> BoxFuture<'_, Result<(), RuntimeError>> {
-            Box::pin(async { Ok(()) })
-        }
-
-        fn set_mode(
-            &self,
-            _id: ExternalChatId,
-            _mode: String,
-        ) -> BoxFuture<'_, Result<(), RuntimeError>> {
-            Box::pin(async { Ok(()) })
         }
 
         fn set_config_option(
@@ -22874,45 +20799,7 @@ async fn live_composer_mouse_click_model_switch_updates_backend_and_turn_after_p
             }
 
             let options = self.build_options();
-
             Box::pin(async move { Ok(options) })
-        }
-
-        fn close(&self) -> BoxFuture<'_, ()> {
-            Box::pin(async {})
-        }
-    }
-
-    struct LiveModelTrackingFactory {
-        current_model: Arc<Mutex<String>>,
-        current_effort: Arc<Mutex<String>>,
-        prompt_models: Arc<Mutex<Vec<String>>>,
-        config_calls: Arc<Mutex<Vec<(String, String)>>>,
-        spawn_envs: Arc<Mutex<Vec<BTreeMap<String, String>>>>,
-        models: Vec<ConfigSelectOption>,
-    }
-
-    impl AgentClientFactory for LiveModelTrackingFactory {
-        fn spawn_client(
-            &self,
-            request: ClientSpawnRequest,
-        ) -> BoxFuture<
-            '_,
-            Result<(SharedAgentClient, mpsc::UnboundedReceiver<ClientEvent>), RuntimeError>,
-        > {
-            self.spawn_envs.lock().push(request.env_overrides.clone());
-
-            let client: SharedAgentClient = Arc::new(LiveModelTrackingClient {
-                current_model: Arc::clone(&self.current_model),
-                current_effort: Arc::clone(&self.current_effort),
-                prompt_models: Arc::clone(&self.prompt_models),
-                config_calls: Arc::clone(&self.config_calls),
-                models: self.models.clone(),
-            });
-
-            let (_tx, rx) = mpsc::unbounded_channel();
-
-            Box::pin(async move { Ok((client, rx)) })
         }
     }
 
@@ -22922,12 +20809,9 @@ async fn live_composer_mouse_click_model_switch_updates_backend_and_turn_after_p
     let project_dir = TempDir::new().expect("project dir");
 
     let seven_models: Vec<ConfigSelectOption> = (1..=7)
-        .map(|i| ConfigSelectOption {
-            value: format!("model-{i}"),
-            name: format!("Model {i}"),
-            description: Some(format!("Description {i}")),
-            is_custom: None,
-            is_favorite: None,
+        .map(|i| {
+            ConfigSelectOption::new(format!("model-{i}"), format!("Model {i}"))
+                .with_description(format!("Description {i}"))
         })
         .collect();
 
@@ -22937,13 +20821,23 @@ async fn live_composer_mouse_click_model_switch_updates_backend_and_turn_after_p
     let config_calls = Arc::new(Mutex::new(Vec::new()));
     let spawn_envs = Arc::new(Mutex::new(Vec::new()));
 
-    let factory: Arc<dyn AgentClientFactory> = Arc::new(LiveModelTrackingFactory {
-        current_model: Arc::clone(&current_model),
-        current_effort: Arc::clone(&current_effort),
-        prompt_models: Arc::clone(&prompt_models),
-        config_calls: Arc::clone(&config_calls),
-        spawn_envs: Arc::clone(&spawn_envs),
-        models: seven_models,
+    let cm = Arc::clone(&current_model);
+    let ce = Arc::clone(&current_effort);
+    let pm = Arc::clone(&prompt_models);
+    let cc = Arc::clone(&config_calls);
+    let se = Arc::clone(&spawn_envs);
+
+    let factory = fn_client_factory(move |request| {
+        se.lock().push(request.env_overrides.clone());
+        let (_tx, rx) = mpsc::unbounded_channel();
+        let client: SharedAgentClient = Arc::new(LiveModelTrackingClient {
+            current_model: Arc::clone(&cm),
+            current_effort: Arc::clone(&ce),
+            prompt_models: Arc::clone(&pm),
+            config_calls: Arc::clone(&cc),
+            models: seven_models.clone(),
+        });
+        Ok((client, rx))
     });
 
     let bridge = RuntimeBridge::open_in_memory_with_factory(data_dir.path(), Some(factory))
@@ -23105,87 +20999,7 @@ async fn question_card_wraps_long_text_and_folds_optional_freeform_inline(cx: &m
         answer_out: Arc<Mutex<Option<QuestionDecision>>>,
     }
 
-    impl AgentClient for LongQuestionClient {
-        fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, RuntimeError>> {
-            Box::pin(async {
-                Ok(InitializeOutcome {
-                    agent_name: Some("WrapMock".to_string()),
-                    agent_version: Some("1.0".to_string()),
-                    capabilities: ClientCapabilities::default(),
-                })
-            })
-        }
-
-        fn start_chat(
-            &self,
-            _cwd: String,
-            _additional_dirs: Vec<String>,
-            _mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-            Box::pin(async {
-                Ok(ChatSessionStart {
-                    external_chat_id: ExternalChatId::from("ext-wrap-1"),
-                    config_options: Vec::new(),
-                    commands: Vec::new(),
-                })
-            })
-        }
-
-        fn load_chat(
-            &self,
-            external_chat_id: ExternalChatId,
-            _cwd: String,
-            _additional_dirs: Vec<String>,
-            _mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-            Box::pin(async move {
-                Ok(ChatSessionStart {
-                    external_chat_id,
-                    config_options: Vec::new(),
-                    commands: Vec::new(),
-                })
-            })
-        }
-
-        fn resume_chat(
-            &self,
-            external_chat_id: ExternalChatId,
-            _cwd: String,
-            _additional_dirs: Vec<String>,
-            _mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-            Box::pin(async move {
-                Ok(ChatSessionStart {
-                    external_chat_id,
-                    config_options: Vec::new(),
-                    commands: Vec::new(),
-                })
-            })
-        }
-
-        fn fork_chat(
-            &self,
-            external_chat_id: ExternalChatId,
-            _cwd: String,
-            _additional_dirs: Vec<String>,
-            _mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-            Box::pin(async move {
-                Ok(ChatSessionStart {
-                    external_chat_id,
-                    config_options: Vec::new(),
-                    commands: Vec::new(),
-                })
-            })
-        }
-
-        fn list_chats(
-            &self,
-            _cwd: Option<String>,
-        ) -> BoxFuture<'_, Result<Vec<ListedExternalChat>, RuntimeError>> {
-            Box::pin(async { Ok(Vec::new()) })
-        }
-
+    impl TestAgentClient for LongQuestionClient {
         fn send_prompt(
             &self,
             _external_chat_id: ExternalChatId,
@@ -23305,72 +21119,19 @@ async fn question_card_wraps_long_text_and_folds_optional_freeform_inline(cx: &m
                 })
             })
         }
-
-        fn cancel_turn(
-            &self,
-            _external_chat_id: ExternalChatId,
-        ) -> BoxFuture<'_, Result<(), RuntimeError>> {
-            Box::pin(async { Ok(()) })
-        }
-
-        fn set_mode(
-            &self,
-            _external_chat_id: ExternalChatId,
-            _mode_id: String,
-        ) -> BoxFuture<'_, Result<(), RuntimeError>> {
-            Box::pin(async { Ok(()) })
-        }
-
-        fn set_config_option(
-            &self,
-            _external_chat_id: ExternalChatId,
-            _config_id: String,
-            _value: String,
-        ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, RuntimeError>> {
-            Box::pin(async { Ok(Vec::new()) })
-        }
-
-        fn close(&self) -> BoxFuture<'_, ()> {
-            Box::pin(async {})
-        }
-    }
-
-    struct LongQuestionFactory {
-        answer_out: Arc<Mutex<Option<QuestionDecision>>>,
-    }
-
-    impl AgentClientFactory for LongQuestionFactory {
-        fn spawn_client(
-            &self,
-            _request: ClientSpawnRequest,
-        ) -> BoxFuture<
-            '_,
-            Result<(SharedAgentClient, mpsc::UnboundedReceiver<ClientEvent>), RuntimeError>,
-        > {
-            let answer_out = Arc::clone(&self.answer_out);
-
-            Box::pin(async move {
-                let (events_tx, events_rx) = mpsc::unbounded_channel();
-
-                let client: SharedAgentClient = Arc::new(LongQuestionClient {
-                    events_tx,
-                    answer_out,
-                });
-
-                Ok((client, events_rx))
-            })
-        }
     }
 
     init_test_app(cx);
 
     let dir = TempDir::new().expect("temp data dir");
     let answer_out: Arc<Mutex<Option<QuestionDecision>>> = Arc::new(Mutex::new(None));
+    let answer_out_for_factory = Arc::clone(&answer_out);
 
     let bridge = RuntimeBridge::open_in_memory_with_factory(
         dir.path(),
-        Some(Arc::new(LongQuestionFactory {
-            answer_out: Arc::clone(&answer_out),
+        Some(simple_client_factory(move |events_tx| LongQuestionClient {
+            events_tx,
+            answer_out: Arc::clone(&answer_out_for_factory),
         })),
     )
     .expect("open in-memory bridge");
