@@ -1,3 +1,9 @@
+[workspace.package]
+version = "3.0.56"
+edition = "2024"
+license = "MIT"
+publish = false
+
 [workspace]
 resolver = "3"
 members = [
@@ -28,29 +34,27 @@ default-members = [
     "crates/shell_extension",
 ]
 
-[workspace.package]
-version = "3.0.56"
-edition = "2024"
-license = "MIT"
-publish = false
-
-[workspace.lints.cargo]
-non_kebab_case_bins = "allow"
-unused_workspace_dependencies = "allow"
-missing_lints_inheritance = "allow"
-manual_readme = "allow"
-
-[workspace.lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(rust_analyzer)", "cfg(enable_profiling)"] }
-
-[workspace.lints.clippy]
-all = { level = "allow", priority = -2 }
-correctness = { level = "deny", priority = -1 }
-suspicious = { level = "warn", priority = -1 }
-disallowed_types = "deny"
-disallowed_methods = "deny"
-
 [workspace.dependencies]
+libghostty-vt-sys = { path = "third_party/libghostty-vt-sys" }
+nmd_chat_ui = { path = "crates/chat_ui" }
+nmd_i18n = { path = "crates/i18n" }
+nmd_process = { path = "crates/process" }
+nmd_profiling = { path = "crates/profiling" }
+nmd_protocol = { path = "crates/protocol" }
+nmd_remote = { path = "crates/remote", default-features = false }
+nmd_remote_core = { path = "crates/remote_core" }
+nmd_runtime = { path = "crates/runtime" }
+nmd_storage = { path = "crates/storage" }
+nmd_terminal = { path = "crates/terminal" }
+nmd_terminal_ui = { path = "crates/terminal_ui" }
+nmd_ui = { path = "crates/ui" }
+nmd_updater = { path = "crates/updater" }
+
+# customized fork
+gpui_tokio = { path = "third_party/gpui_tokio" }
+gpui = { git = "https://github.com/f32y/gpui", branch = "nmd" }
+gpui_platform = { git = "https://github.com/f32y/gpui", branch = "nmd", features = ["font-kit", "wayland", "x11"] }
+
 aes-gcm = "0.10"
 agent-client-protocol = { version = "=5.5.1", features = ["unstable"] }
 anyhow = "1.0"
@@ -63,9 +67,6 @@ embed-resource = "3.0.12"
 futures = "0.3"
 gethostname = "1.1.0"
 getrandom = "0.4"
-gpui = { git = "https://github.com/f32y/gpui", branch = "nmd" }
-gpui_platform = { git = "https://github.com/f32y/gpui", branch = "nmd", features = ["font-kit", "wayland", "x11"] }
-gpui_tokio = { path = "third_party/gpui_tokio" }
 hex = "0.4"
 http = "1.6"
 http-body-util = "0.1"
@@ -92,7 +93,6 @@ image = { version = "0.25.1", default-features = false, features = [
 imara-diff = "0.2"
 js-sys = "0.3.107"
 libc = "0.2"
-libghostty-vt-sys = { path = "third_party/libghostty-vt-sys" }
 mach2 = "0.6"
 mdns-sd = "0.21.4"
 memchr = "2"
@@ -117,19 +117,6 @@ merman = { version = "=0.10.0-alpha.1", default-features = false, features = [
     "svg",
 ] }
 mimalloc = "0.1.48"
-nmd_chat_ui = { path = "crates/chat_ui" }
-nmd_i18n = { path = "crates/i18n" }
-nmd_process = { path = "crates/process" }
-nmd_profiling = { path = "crates/profiling" }
-nmd_protocol = { path = "crates/protocol" }
-nmd_remote = { path = "crates/remote", default-features = false }
-nmd_remote_core = { path = "crates/remote_core" }
-nmd_runtime = { path = "crates/runtime" }
-nmd_storage = { path = "crates/storage" }
-nmd_terminal = { path = "crates/terminal" }
-nmd_terminal_ui = { path = "crates/terminal_ui" }
-nmd_ui = { path = "crates/ui" }
-nmd_updater = { path = "crates/updater" }
 notify-rust = "4"
 objc2 = "0.6.5"
 objc2-foundation = { version = "0.3.2", default-features = false, features = [
@@ -211,3 +198,19 @@ opt-level = "z"
 lto = "fat"
 codegen-units = 1
 panic = "abort"
+
+[workspace.lints.cargo]
+non_kebab_case_bins = "allow"
+unused_workspace_dependencies = "allow"
+missing_lints_inheritance = "allow"
+manual_readme = "allow"
+
+[workspace.lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(rust_analyzer)", "cfg(enable_profiling)"] }
+
+[workspace.lints.clippy]
+all = { level = "allow", priority = -2 }
+correctness = { level = "deny", priority = -1 }
+suspicious = { level = "warn", priority = -1 }
+disallowed_types = "deny"
+disallowed_methods = "deny"
