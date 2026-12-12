@@ -19,6 +19,7 @@ use nmd_protocol::path::{
     parse_file_uri_to_local_path, starts_with_ignore_ascii_case, strip_windows_drive_leading_slash,
 };
 use nmd_ui::AnimatedDisclosureSet;
+use rustc_hash::FxHashMap;
 
 use crate::grouper::{PreparedRow, WorkStep};
 use crate::markdown::{
@@ -138,6 +139,7 @@ impl TranscriptSelection {
 
     /// Updates `row_index` fields after rows shift (e.g. history prepend).
     /// Returns `false` if either endpoint row no longer exists.
+    #[cfg(test)]
     pub fn reconcile_row_indices(&mut self, rows: &[Arc<PreparedRow>]) -> bool {
         let anchor_ix = rows
             .iter()
@@ -146,6 +148,25 @@ impl TranscriptSelection {
         let focus_ix = rows.iter().position(|row| row.key() == &self.focus.row_key);
 
         match (anchor_ix, focus_ix) {
+            (Some(a), Some(f)) => {
+                self.anchor.row_index = a;
+                self.focus.row_index = f;
+
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// O(1) variant of `reconcile_row_indices` using a precomputed `row_key -> row_index` map.
+    pub fn reconcile_row_indices_from_map(
+        &mut self,
+        index_by_key: &FxHashMap<SharedString, usize>,
+    ) -> bool {
+        match (
+            index_by_key.get(&self.anchor.row_key).copied(),
+            index_by_key.get(&self.focus.row_key).copied(),
+        ) {
             (Some(a), Some(f)) => {
                 self.anchor.row_index = a;
                 self.focus.row_index = f;
