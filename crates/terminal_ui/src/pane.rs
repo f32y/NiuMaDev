@@ -112,6 +112,7 @@ pub struct TerminalPane {
     last_cwd: Option<String>,
     visible: bool,
     focused: bool,
+    scrollbar_fade_task: Option<Task<()>>,
     _tasks: Vec<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -259,6 +260,7 @@ impl TerminalPane {
             last_cwd: None,
             visible: true,
             focused: false,
+            scrollbar_fade_task: None,
             _tasks: tasks,
             _subscriptions: subscriptions,
         }
@@ -703,19 +705,21 @@ impl TerminalPane {
                 cx.notify();
             }
             TerminalEvent::BlocksChanged => {
-                let live_ids: FxHashSet<u64> = self
-                    .session
-                    .block_store()
-                    .read()
-                    .entries()
-                    .iter()
-                    .map(|entry| entry.handle.id)
-                    .collect();
+                if !self.render_state.borrow().frozen_images.is_empty() {
+                    let live_ids: FxHashSet<u64> = self
+                        .session
+                        .block_store()
+                        .read()
+                        .entries()
+                        .iter()
+                        .map(|entry| entry.handle.id)
+                        .collect();
 
-                self.render_state
-                    .borrow_mut()
-                    .frozen_images
-                    .retain_blocks(&live_ids);
+                    self.render_state
+                        .borrow_mut()
+                        .frozen_images
+                        .retain_blocks(&live_ids);
+                }
 
                 if self.controller.find.open && !self.controller.find.query.is_empty() {
                     self.controller.mark_find_dirty();
@@ -789,7 +793,8 @@ impl TerminalPane {
     fn touch_scrollbar(&mut self, cx: &mut Context<Self>) {
         self.controller.touch_scrollbar(Instant::now());
 
-        let task = cx.spawn(async move |weak, cx| {
+        // Dropping any previous fade timer cancels it immediately so only the latest timer runs.
+        self.scrollbar_fade_task = Some(cx.spawn(async move |weak, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(1600))
                 .await;
@@ -797,14 +802,7 @@ impl TerminalPane {
             let _ = weak.update(cx, |_, cx| {
                 cx.notify();
             });
-        });
-
-        // Keep only the latest fade-out timer task alongside event/wake tasks.
-        if self._tasks.len() > 3 {
-            self._tasks.pop();
-        }
-
-        self._tasks.push(task);
+        }));
     }
 
     fn apply_scrollbar_point(&mut self, position: Point<Pixels>) {
@@ -914,7 +912,7 @@ impl TerminalPane {
         self._subscriptions.push(blur_sub);
     }
 
-    fn sync_block_list_state(&mut self, frame: &PublishedFrame) {
+    fn apply_block_list_ops(&mut self, ops: Vec<ListOp>) {
         let desired_alignment = alignment_for_prompt(self.config.prompt_position);
 
         if self.last_alignment != desired_alignment {
@@ -922,16 +920,6 @@ impl TerminalPane {
 
             self.list_state.set_alignment(desired_alignment);
         }
-
-        let cell_h = self.render_state.borrow().last_cell.height_px;
-        let live_rows = live_rows_for_block_list(frame);
-        let blocks = self.session.block_store().read();
-
-        let ops = self
-            .block_list_mirror
-            .sync(&blocks, frame.cols, cell_h, live_rows);
-
-        drop(blocks);
 
         for op in ops {
             match op {
@@ -1669,27 +1657,44 @@ impl Render for TerminalPane {
 
         let frame = self.session.latest_frame();
 
-        if self.controller.find.dirty {
-            self.refresh_find_results();
-        }
+        let hovered_id = (!self.controller.drag.active && self.context_menu.is_none())
+            .then_some(self.controller.hovered_block_id)
+            .flatten();
 
-        let (mode, entries, has_active_command) = {
+        let (mode, entries, has_active_command, hovered_has_command, list_ops) = {
             let blocks = self.session.block_store().read();
+
+            if self.controller.find.dirty {
+                let reader = self.session.block_reader();
+                self.controller.refresh_find(&blocks, reader, &frame);
+            }
+
             let mode = self.active_viewport_mode(&frame, &blocks);
 
-            let entries = if mode == ViewportMode::BlockList {
-                blocks.entries().to_vec()
+            let (entries, list_ops) = if mode == ViewportMode::BlockList {
+                let cell_h = self.render_state.borrow().last_cell.height_px;
+                let live_rows = live_rows_for_block_list(&frame);
+                let ops = self
+                    .block_list_mirror
+                    .sync(&blocks, frame.cols, cell_h, live_rows);
+
+                (blocks.entries().to_vec(), ops)
             } else {
-                Vec::new()
+                (Vec::new(), Vec::new())
             };
 
             let active = blocks.active_command().is_some();
+            let hovered_has_command = hovered_id.is_some_and(|id| {
+                blocks
+                    .find_by_id(id)
+                    .is_some_and(|entry| entry.meta.command.is_some())
+            });
 
-            (mode, entries, active)
+            (mode, entries, active, hovered_has_command, list_ops)
         };
 
         if mode == ViewportMode::BlockList {
-            self.sync_block_list_state(&frame);
+            self.apply_block_list_ops(list_ops);
         }
 
         let paint_input = TerminalPaintInput {
@@ -1793,10 +1798,7 @@ impl Render for TerminalPane {
             .child(canvas);
 
         // Overlay 1: Hovered frozen block quick-action pill.
-        if !self.controller.drag.active
-            && self.context_menu.is_none()
-            && let Some(hovered_id) = self.controller.hovered_block_id
-        {
+        if let Some(hovered_id) = hovered_id {
             let chrome_and_top = {
                 let state = self.render_state.borrow();
 
@@ -1815,19 +1817,16 @@ impl Render for TerminalPane {
                 chrome.map(|c| (c, pane_top))
             };
 
-            if let Some((chrome, pane_top)) = chrome_and_top {
-                let has_command = self
-                    .session
-                    .block_store()
-                    .read()
-                    .find_by_id(hovered_id)
-                    .is_some_and(|entry| entry.meta.command.is_some());
-
-                if let Some(pill) =
-                    render_block_action_pill(&chrome, pane_top, has_command, &self.labels, cx)
-                {
-                    root = root.child(pill);
-                }
+            if let Some((chrome, pane_top)) = chrome_and_top
+                && let Some(pill) = render_block_action_pill(
+                    &chrome,
+                    pane_top,
+                    hovered_has_command,
+                    &self.labels,
+                    cx,
+                )
+            {
+                root = root.child(pill);
             }
         }
 

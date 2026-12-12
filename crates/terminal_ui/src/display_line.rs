@@ -1,5 +1,3 @@
-use std::collections::VecDeque;
-use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
@@ -8,11 +6,14 @@ use gpui::{
     UnderlineStyle as GpuiUnderlineStyle, Window, px, rgb,
 };
 use nmd_terminal::{CellFlags, CellWide, PLACEHOLDER, Rgb, SnapshotRow, UnderlineStyle};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHasher};
 
 use crate::config::rgb_to_u32;
 
 const SHAPED_LINE_CACHE_CAPACITY: usize = 2048;
+const SHAPED_LINE_CACHE_GENERATION_LIMIT: usize = SHAPED_LINE_CACHE_CAPACITY / 2;
+
+type ShapedLineCacheKey = (u64, u32, u32, u64);
 
 /// Contiguous run of characters sharing foreground and SGR text decoration.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -328,7 +329,7 @@ fn blend_rgb(fg: Rgb, bg: Rgb, weight: f32) -> Rgb {
 }
 
 fn hash_display_line(text: &str, runs: &[StyleRun]) -> u64 {
-    let mut hasher = DefaultHasher::new();
+    let mut hasher = FxHasher::default();
 
     text.hash(&mut hasher);
     runs.hash(&mut hasher);
@@ -336,12 +337,14 @@ fn hash_display_line(text: &str, runs: &[StyleRun]) -> u64 {
     hasher.finish()
 }
 
-/// Bounded per-pane LRU cache of GPUI `ShapedLine`s keyed by `(text_hash, cell_width_bits, font_epoch)`.
-/// Replaces v1's custom GPUI `shape_line_by_hash` patch while preserving zero shaping on idle rows.
+/// Bounded two-generation per-pane cache of GPUI `ShapedLine`s keyed by
+/// `(text_hash, cell_width_bits, font_size_bits, font_epoch)`.
+/// Promotes hot hits from the previous generation in O(1) while verifying text
+/// equality to prevent hash-collision corruption.
 #[derive(Default)]
 pub struct ShapedLineCache {
-    entries: FxHashMap<(u64, u32, u64), ShapedLine>,
-    order: VecDeque<(u64, u32, u64)>,
+    current: FxHashMap<ShapedLineCacheKey, (SharedString, ShapedLine)>,
+    previous: FxHashMap<ShapedLineCacheKey, (SharedString, ShapedLine)>,
     font_epoch: u64,
 }
 
@@ -349,8 +352,16 @@ impl ShapedLineCache {
     pub fn invalidate_font(&mut self) {
         self.font_epoch = self.font_epoch.wrapping_add(1);
 
-        self.entries.clear();
-        self.order.clear();
+        self.current.clear();
+        self.previous.clear();
+    }
+
+    fn insert_current(&mut self, key: ShapedLineCacheKey, text: SharedString, shaped: ShapedLine) {
+        if self.current.len() >= SHAPED_LINE_CACHE_GENERATION_LIMIT {
+            self.previous = std::mem::take(&mut self.current);
+        }
+
+        self.current.insert(key, (text, shaped));
     }
 
     pub fn shape_line(
@@ -361,10 +372,25 @@ impl ShapedLineCache {
         base_run: &TextRun,
         window: &mut Window,
     ) -> ShapedLine {
-        let key = (line.text_hash(), cell_width_px.to_bits(), self.font_epoch);
+        let key = (
+            line.text_hash(),
+            cell_width_px.to_bits(),
+            f32::from(font_size).to_bits(),
+            self.font_epoch,
+        );
 
-        if let Some(cached) = self.entries.get(&key) {
-            return cached.clone();
+        if let Some((cached_text, cached_line)) = self.current.get(&key)
+            && cached_text == line.text()
+        {
+            return cached_line.clone();
+        }
+
+        if let Some((cached_text, cached_line)) = self.previous.remove(&key)
+            && cached_text == *line.text()
+        {
+            self.insert_current(key, cached_text, cached_line.clone());
+
+            return cached_line;
         }
 
         let runs = build_gpui_runs(line, base_run);
@@ -376,14 +402,7 @@ impl ShapedLineCache {
             Some(px(cell_width_px)),
         );
 
-        self.entries.insert(key, shaped.clone());
-        self.order.push_back(key);
-
-        while self.entries.len() > SHAPED_LINE_CACHE_CAPACITY {
-            if let Some(oldest) = self.order.pop_front() {
-                self.entries.remove(&oldest);
-            }
-        }
+        self.insert_current(key, line.text().clone(), shaped.clone());
 
         shaped
     }

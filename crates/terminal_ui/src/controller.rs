@@ -6,7 +6,7 @@ use nmd_terminal::{
     SelectionSurface, TerminalKey, TerminalModes, TerminalModifiers, expand_logical_line,
     expand_word,
 };
-use rustc_hash::FxHashSet;
+use smallvec::SmallVec;
 
 use crate::viewport::HoveredLink;
 
@@ -92,7 +92,7 @@ pub struct PaneController {
     pub hovered_block_id: Option<u64>,
     pub find: FindState,
     pub search_cache: SearchCache,
-    pressed_keys: FxHashSet<TerminalKey>,
+    pressed_keys: SmallVec<[TerminalKey; 8]>,
     scrollbar_visible_until: Option<Instant>,
     pub scrollbar_dragging: bool,
     pub scrollbar_hovered: bool,
@@ -135,15 +135,20 @@ impl PaneController {
     }
 
     pub fn record_key_press(&mut self, key: TerminalKey) {
-        if key != TerminalKey::Unidentified {
-            self.pressed_keys.insert(key);
+        if key != TerminalKey::Unidentified && !self.pressed_keys.contains(&key) {
+            self.pressed_keys.push(key);
         }
     }
 
     /// Removes `key` from the pressed set, returning `true` only if a matching press
     /// was recorded while focused (avoids stray Kitty `RELEASE` events after blur).
     pub fn take_key_release(&mut self, key: TerminalKey) -> bool {
-        self.pressed_keys.remove(&key)
+        if let Some(ix) = self.pressed_keys.iter().position(|k| *k == key) {
+            self.pressed_keys.swap_remove(ix);
+            true
+        } else {
+            false
+        }
     }
 
     pub fn clear_pressed_keys(&mut self) {

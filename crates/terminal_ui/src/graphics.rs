@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use gpui::RenderImage;
@@ -153,7 +153,6 @@ pub fn decode_graphic_to_render_image(data: &GraphicData) -> Option<Arc<RenderIm
 /// Live per-session Kitty image store with zero-overhead empty fast path.
 pub struct GenerationStore {
     generations: FxHashMap<u32, Arc<ImageGeneration>>,
-    live_count: Arc<AtomicUsize>,
     release: ReleaseQueue,
 }
 
@@ -161,7 +160,6 @@ impl GenerationStore {
     pub fn new(release: ReleaseQueue) -> Self {
         Self {
             generations: FxHashMap::default(),
-            live_count: Arc::new(AtomicUsize::new(0)),
             release,
         }
     }
@@ -171,7 +169,7 @@ impl GenerationStore {
     }
 
     pub fn has_live_images(&self) -> bool {
-        self.live_count.load(Ordering::Acquire) > 0
+        !self.generations.is_empty()
     }
 
     pub fn apply_delta(&mut self, delta: &ImageDelta) {
@@ -191,9 +189,6 @@ impl GenerationStore {
         for &id in &delta.removed {
             self.generations.remove(&id);
         }
-
-        self.live_count
-            .store(self.generations.len(), Ordering::Release);
     }
 
     pub fn get(&self, image_id: u32) -> Option<Arc<ImageGeneration>> {
@@ -206,7 +201,6 @@ impl GenerationStore {
 
     pub fn clear(&mut self) {
         self.generations.clear();
-        self.live_count.store(0, Ordering::Release);
     }
 }
 
@@ -227,18 +221,16 @@ impl FrozenImageCache {
         }
     }
 
-    pub fn get_or_load(
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    fn decode_and_insert(
         &mut self,
-        block_id: u64,
+        key: (u64, u32),
         image_id: u32,
         block_ref: &BlockRef,
     ) -> Option<Arc<ImageGeneration>> {
-        let key = (block_id, image_id);
-
-        if let Some(existing) = self.entries.get(&key) {
-            return Some(Arc::clone(existing));
-        }
-
         let data = block_ref.image_pixels(image_id)?;
         let image = decode_graphic_to_render_image(&data)?;
 
@@ -259,6 +251,21 @@ impl FrozenImageCache {
         }
 
         Some(generation)
+    }
+
+    pub fn get_or_load(
+        &mut self,
+        block_id: u64,
+        image_id: u32,
+        block_ref: &BlockRef,
+    ) -> Option<Arc<ImageGeneration>> {
+        let key = (block_id, image_id);
+
+        if let Some(existing) = self.entries.get(&key) {
+            return Some(Arc::clone(existing));
+        }
+
+        self.decode_and_insert(key, image_id, block_ref)
     }
 
     pub fn retain_blocks(&mut self, live_block_ids: &FxHashSet<u64>) {
@@ -290,7 +297,7 @@ impl FrozenImageCache {
 
         let block_ref = reader.acquire(handle)?;
 
-        self.get_or_load(block_id, image_id, &block_ref)
+        self.decode_and_insert(key, image_id, &block_ref)
     }
 }
 
