@@ -142,19 +142,6 @@ impl WorkspacesSettingsPanel {
         false
     }
 
-    pub(crate) fn select_workspace_by_id(
-        &mut self,
-        workspace_id: WorkspaceId,
-        cx: &mut Context<Self>,
-    ) {
-        self.select_workspace(workspace_id, cx);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn select_workspace_for_test(&mut self, id: WorkspaceId, cx: &mut Context<Self>) {
-        self.select_workspace(id, cx);
-    }
-
     #[cfg(test)]
     pub(crate) fn select_global_defaults_for_test(&mut self, cx: &mut Context<Self>) {
         self.select_global_defaults(cx);
@@ -195,7 +182,7 @@ impl WorkspacesSettingsPanel {
         self.had_workspaces = has_workspaces_now;
     }
 
-    fn select_workspace(&mut self, workspace_id: WorkspaceId, cx: &mut Context<Self>) {
+    pub(crate) fn select_workspace(&mut self, workspace_id: WorkspaceId, cx: &mut Context<Self>) {
         let next = WorkspaceRailSelection::Workspace(workspace_id);
 
         if self.selection == next {

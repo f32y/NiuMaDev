@@ -599,10 +599,6 @@ struct InlineBuilder {
 }
 
 impl InlineBuilder {
-    fn new() -> Self {
-        Self::default()
-    }
-
     fn push_text(&mut self, fragment: &str) {
         if fragment.is_empty() {
             return;
@@ -1011,12 +1007,12 @@ fn parse_complete_gfm(source: &str) -> Vec<MarkdownBlock> {
                 Tag::Heading { level, .. } => {
                     stack.push(ContainerFrame::Heading {
                         level: heading_level_u8(level),
-                        inline: InlineBuilder::new(),
+                        inline: InlineBuilder::default(),
                     });
                 }
                 Tag::Paragraph => {
                     if !matches!(stack.last(), Some(ContainerFrame::ListItem { .. })) {
-                        stack.push(ContainerFrame::Paragraph(InlineBuilder::new()));
+                        stack.push(ContainerFrame::Paragraph(InlineBuilder::default()));
                     } else if let Some(ContainerFrame::ListItem { inline, .. }) = stack.last_mut()
                         && !inline.text.is_empty()
                     {
@@ -1050,7 +1046,7 @@ fn parse_complete_gfm(source: &str) -> Vec<MarkdownBlock> {
                 Tag::Item => {
                     stack.push(ContainerFrame::ListItem {
                         checked: None,
-                        inline: InlineBuilder::new(),
+                        inline: InlineBuilder::default(),
                         children: Vec::new(),
                     });
                 }
@@ -1092,7 +1088,7 @@ fn parse_complete_gfm(source: &str) -> Vec<MarkdownBlock> {
                 }
                 Tag::TableCell => {
                     if let Some(ContainerFrame::Table { current_cell, .. }) = stack.last_mut() {
-                        *current_cell = Some(InlineBuilder::new());
+                        *current_cell = Some(InlineBuilder::default());
                     }
                 }
                 Tag::Strong => {

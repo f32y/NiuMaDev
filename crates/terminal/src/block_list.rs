@@ -1,7 +1,6 @@
 //! Pure headless command-block list mirroring, reconciliation, row culling, and header formatting.
 
 use std::ops::Range;
-use std::time::Duration;
 
 use crate::{BlockEntry, BlockStore};
 
@@ -238,7 +237,7 @@ pub fn format_block_header_text(entry: &BlockEntry) -> Option<String> {
         .started_at
         .zip(entry.meta.ended_at)
         .and_then(|(start, end)| end.duration_since(start).ok())
-        .map(format_duration);
+        .map(nmd_protocol::format::format_subsec_duration);
 
     let status = match (entry.meta.exit_code, duration) {
         (Some(0), Some(dur)) => format!("✓ {dur}"),
@@ -250,10 +249,6 @@ pub fn format_block_header_text(entry: &BlockEntry) -> Option<String> {
     };
 
     Some(format!("{} · {status}", truncate_command(command, 32)))
-}
-
-pub fn format_duration(duration: Duration) -> String {
-    nmd_protocol::format::format_subsec_duration(duration)
 }
 
 pub fn truncate_command(command: &str, max_chars: usize) -> String {

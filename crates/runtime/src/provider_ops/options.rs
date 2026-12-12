@@ -13,9 +13,7 @@ use crate::codex::normalize::{
 use crate::dsh::normalize::{
     DSH_BYPASS_MODE_ID, DSH_DEFAULT_MODE_ID, DSH_PLAN_MODE_ID, DshModelCatalog,
 };
-use crate::thought_level_memory::{
-    ModelThoughtLevelMemory, is_thought_level_option, is_thought_level_option_id,
-};
+use crate::thought_level_memory::{ModelThoughtLevelMemory, is_thought_level_option_id};
 
 /// Converts Codex model descriptors into normalized `DiscoveredProviderModel` entries.
 pub fn codex_models_to_discovered(models: &[CodexModelDescriptor]) -> Vec<DiscoveredProviderModel> {
@@ -596,10 +594,6 @@ fn is_model_opt(opt: &ChatConfigOption) -> bool {
             .is_some_and(|cat| cat.eq_ignore_ascii_case("model"))
 }
 
-fn is_thought_opt(opt: &ChatConfigOption) -> bool {
-    is_thought_level_option(opt)
-}
-
 /// Unified resolver for a model's thinking intensity selector across pre-start, pending overlay,
 /// and live session curation. Honors per-model `ModelThoughtLevelsPolicy` (`Inherit`, `Disabled`,
 /// or `Custom`) while preserving the native option ID (e.g. `"reasoning_effort"` on ACP backends).
@@ -906,7 +900,9 @@ pub fn apply_provider_model_curation(
     if let Some(model_slug) = active_model_slug.as_deref()
         && !model_slug.trim().is_empty()
     {
-        let existing_idx = curated_options.iter().position(is_thought_opt);
+        let existing_idx = curated_options
+            .iter()
+            .position(ChatConfigOption::is_thought_level);
         let native_thought = existing_idx.map(|idx| curated_options[idx].clone());
 
         let native_current = native_thought
@@ -1073,7 +1069,7 @@ pub fn build_prestart_config_options(
 
     if !resolved_model_slug.is_empty() {
         let template_thought =
-            template_options.and_then(|opts| opts.iter().find(|opt| is_thought_opt(opt)));
+            template_options.and_then(|opts| opts.iter().find(|opt| opt.is_thought_level()));
 
         if let Some(thought_opt) = resolve_effective_thought_option(
             &resolved_model_slug,
@@ -1088,7 +1084,7 @@ pub fn build_prestart_config_options(
 
     if let Some(template) = template_options {
         for extra in template {
-            if !is_mode_opt(extra) && !is_model_opt(extra) && !is_thought_opt(extra) {
+            if !is_mode_opt(extra) && !is_model_opt(extra) && !extra.is_thought_level() {
                 options.push(extra.clone());
             }
         }
@@ -1147,7 +1143,7 @@ pub fn apply_pending_option_overlay(
                     discovered_models,
                     Some(value.as_str()),
                 );
-            } else if let Some(thought_opt) = working.iter_mut().find(|opt| is_thought_opt(opt))
+            } else if let Some(thought_opt) = working.iter_mut().find(|opt| opt.is_thought_level())
                 && thought_opt
                     .options
                     .iter()
@@ -1185,7 +1181,7 @@ fn refresh_thought_option_for_model(
     discovered_models: &[DiscoveredProviderModel],
     preferred_effort: Option<&str>,
 ) {
-    let existing_idx = options.iter().position(is_thought_opt);
+    let existing_idx = options.iter().position(ChatConfigOption::is_thought_level);
 
     let next_thought = resolve_effective_thought_option(
         model_slug,

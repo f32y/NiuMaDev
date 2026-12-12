@@ -385,10 +385,6 @@ impl ChatCore {
             )
     }
 
-    fn finish_streaming_blocks(&mut self) {
-        self.publisher.finish_streaming_blocks();
-    }
-
     fn cancel_all_pending_interactions(&mut self) {
         for pending in self.pending_permissions.drain(..) {
             let _ = pending.responder.send(PermissionDecision::Cancelled);
@@ -420,12 +416,8 @@ impl ChatCore {
         has_active_bg || self.subagents.has_active()
     }
 
-    fn has_in_progress_tool_calls(&self) -> bool {
-        self.publisher.has_in_progress_tool_calls()
-    }
-
     fn is_metrics_external_wait_active(&self) -> bool {
-        self.has_in_progress_tool_calls()
+        self.publisher.has_in_progress_tool_calls()
             || self.has_pending_interactions()
             || (self.waiting_for_background_work && self.has_awaited_background_work())
     }
@@ -441,7 +433,7 @@ impl ChatCore {
             || self.turn_in_flight
             || !self.waiting_for_background_work
             || self.has_awaited_background_work()
-            || self.has_in_progress_tool_calls()
+            || self.publisher.has_in_progress_tool_calls()
             || self.has_pending_interactions()
         {
             return None;
@@ -481,7 +473,7 @@ impl ChatCore {
         self.reactive_activity_epoch = self.reactive_activity_epoch.saturating_add(1);
 
         if self.has_awaited_background_work()
-            || self.has_in_progress_tool_calls()
+            || self.publisher.has_in_progress_tool_calls()
             || self.has_pending_interactions()
         {
             ReactiveSettleAction::Cancel
@@ -501,7 +493,7 @@ impl ChatCore {
         self.reactive_activity_epoch = self.reactive_activity_epoch.saturating_add(1);
 
         if self.has_awaited_background_work()
-            || self.has_in_progress_tool_calls()
+            || self.publisher.has_in_progress_tool_calls()
             || self.has_pending_interactions()
         {
             ReactiveSettleAction::Cancel
@@ -1353,7 +1345,7 @@ impl ActiveChat {
                     || core.turn_in_flight
                     || core.waiting_for_background_work
                     || core.has_awaited_background_work()
-                    || core.has_in_progress_tool_calls()
+                    || core.publisher.has_in_progress_tool_calls()
                     || core.has_pending_interactions()
                     || core.subagents.has_active())
         };
@@ -1834,7 +1826,7 @@ impl ActiveChat {
                 core.waiting_for_background_work = false;
                 core.reactive_activity_epoch = core.reactive_activity_epoch.saturating_add(1);
 
-                core.finish_streaming_blocks();
+                core.publisher.finish_streaming_blocks();
 
                 core.settle_active_background_work(
                     BackgroundTaskStatus::Stopped,
@@ -3418,7 +3410,7 @@ impl ActiveChat {
             core.reactive_activity_epoch = core.reactive_activity_epoch.saturating_add(1);
 
             core.cancel_all_pending_interactions();
-            core.finish_streaming_blocks();
+            core.publisher.finish_streaming_blocks();
 
             core.settle_active_background_work(
                 BackgroundTaskStatus::Stopped,
@@ -3553,7 +3545,7 @@ impl ActiveChat {
                 created_at_ms: started_at_ms,
             };
 
-            core.finish_streaming_blocks();
+            core.publisher.finish_streaming_blocks();
 
             settle_pending_artifact_reviews(&mut core, ArtifactStatus::Dismissed);
 
@@ -3714,7 +3706,7 @@ impl ActiveChat {
                 || !core.waiting_for_background_work
                 || core.reactive_activity_epoch != expected_epoch
                 || core.has_awaited_background_work()
-                || core.has_in_progress_tool_calls()
+                || core.publisher.has_in_progress_tool_calls()
                 || core.has_pending_interactions()
             {
                 return;
@@ -3722,7 +3714,7 @@ impl ActiveChat {
 
             core.waiting_for_background_work = false;
 
-            core.finish_streaming_blocks();
+            core.publisher.finish_streaming_blocks();
 
             let started_at_ms = core.active_turn_started_at_ms.take().unwrap_or(ended_at_ms);
             let duration_ms = ended_at_ms.saturating_sub(started_at_ms);
@@ -3814,7 +3806,7 @@ impl ActiveChat {
 
             core.turn_in_flight = false;
 
-            core.finish_streaming_blocks();
+            core.publisher.finish_streaming_blocks();
             core.cancel_all_pending_interactions();
 
             let turn = core.publisher.turn_counter();
@@ -4688,7 +4680,7 @@ impl ActiveChat {
                     }
                 }
                 ClientEvent::ContextCompacted { message } => {
-                    core.finish_streaming_blocks();
+                    core.publisher.finish_streaming_blocks();
 
                     let turn = core.publisher.turn_counter().max(1);
 
@@ -4727,7 +4719,7 @@ impl ActiveChat {
                     core.reactive_activity_epoch = core.reactive_activity_epoch.saturating_add(1);
 
                     core.cancel_all_pending_interactions();
-                    core.finish_streaming_blocks();
+                    core.publisher.finish_streaming_blocks();
 
                     core.settle_active_background_work(
                         BackgroundTaskStatus::Stopped,

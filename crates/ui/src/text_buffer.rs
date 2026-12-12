@@ -216,9 +216,8 @@ impl TextBuffer {
 
     pub fn restore_snapshot(&mut self, snapshot: TextBufferSnapshot) {
         let content = sanitize_text(&snapshot.content, self.multiline).into_owned();
-        let len = content.len();
-        let start = clamp_char_boundary(&content, snapshot.selected_range.start.min(len));
-        let end = clamp_char_boundary(&content, snapshot.selected_range.end.min(len));
+        let start = content.floor_char_boundary(snapshot.selected_range.start);
+        let end = content.floor_char_boundary(snapshot.selected_range.end);
 
         self.content = content;
         self.selected_range = start.min(end)..start.max(end);
@@ -246,14 +245,14 @@ impl TextBuffer {
     }
 
     pub fn move_to(&mut self, offset: usize) {
-        let clamped = clamp_char_boundary(&self.content, offset);
+        let clamped = self.content.floor_char_boundary(offset);
 
         self.selected_range = clamped..clamped;
         self.selection_reversed = false;
     }
 
     pub fn select_to(&mut self, offset: usize) {
-        let clamped = clamp_char_boundary(&self.content, offset);
+        let clamped = self.content.floor_char_boundary(offset);
 
         if self.selection_reversed {
             self.selected_range.start = clamped;
@@ -273,7 +272,7 @@ impl TextBuffer {
     }
 
     pub fn select_word_at(&mut self, offset: usize) {
-        let clamped = clamp_char_boundary(&self.content, offset);
+        let clamped = self.content.floor_char_boundary(offset);
 
         for (start, word) in self.content.split_word_bound_indices() {
             let end = start + word.len();
@@ -296,7 +295,7 @@ impl TextBuffer {
     }
 
     pub fn previous_boundary(&self, offset: usize) -> usize {
-        let clamped = clamp_char_boundary(&self.content, offset);
+        let clamped = self.content.floor_char_boundary(offset);
 
         self.content[..clamped]
             .grapheme_indices(true)
@@ -305,7 +304,7 @@ impl TextBuffer {
     }
 
     pub fn next_boundary(&self, offset: usize) -> usize {
-        let clamped = clamp_char_boundary(&self.content, offset);
+        let clamped = self.content.floor_char_boundary(offset);
 
         self.content[clamped..]
             .grapheme_indices(true)
@@ -314,13 +313,13 @@ impl TextBuffer {
     }
 
     pub fn line_start_offset(&self, offset: usize) -> usize {
-        let clamped = clamp_char_boundary(&self.content, offset);
+        let clamped = self.content.floor_char_boundary(offset);
 
         self.content[..clamped].rfind('\n').map_or(0, |idx| idx + 1)
     }
 
     pub fn line_end_offset(&self, offset: usize) -> usize {
-        let clamped = clamp_char_boundary(&self.content, offset);
+        let clamped = self.content.floor_char_boundary(offset);
 
         self.content[clamped..]
             .find('\n')
@@ -328,7 +327,7 @@ impl TextBuffer {
     }
 
     pub fn previous_word_start(&self, offset: usize) -> usize {
-        let clamped = clamp_char_boundary(&self.content, offset);
+        let clamped = self.content.floor_char_boundary(offset);
 
         if clamped == 0 {
             return 0;
@@ -342,7 +341,7 @@ impl TextBuffer {
     }
 
     pub fn next_word_end(&self, offset: usize) -> usize {
-        let clamped = clamp_char_boundary(&self.content, offset);
+        let clamped = self.content.floor_char_boundary(offset);
 
         if clamped >= self.content.len() {
             return self.content.len();
@@ -374,7 +373,7 @@ impl TextBuffer {
     }
 
     pub fn offset_to_utf16(&self, offset: usize) -> usize {
-        let clamped = clamp_char_boundary(&self.content, offset);
+        let clamped = self.content.floor_char_boundary(offset);
 
         let mut utf16_offset = 0;
         let mut utf8_count = 0;
@@ -427,8 +426,8 @@ impl TextBuffer {
             .or_else(|| self.marked_range.clone())
             .unwrap_or_else(|| self.selected_range.clone());
 
-        let start = clamp_char_boundary(&self.content, range.start);
-        let end = clamp_char_boundary(&self.content, range.end).max(start);
+        let start = self.content.floor_char_boundary(range.start);
+        let end = self.content.floor_char_boundary(range.end).max(start);
 
         if self.marked_range.is_none() && start == end && cleaned.is_empty() {
             return false;
@@ -461,8 +460,8 @@ impl TextBuffer {
             .or_else(|| self.marked_range.clone())
             .unwrap_or_else(|| self.selected_range.clone());
 
-        let start = clamp_char_boundary(&self.content, range.start);
-        let end = clamp_char_boundary(&self.content, range.end).max(start);
+        let start = self.content.floor_char_boundary(range.start);
+        let end = self.content.floor_char_boundary(range.end).max(start);
 
         if self.marked_range.is_none() {
             self.push_undo_snapshot();
@@ -904,10 +903,6 @@ fn sanitize_text(raw: &str, multiline: bool) -> Cow<'_, str> {
     }
 
     Cow::Owned(out)
-}
-
-fn clamp_char_boundary(text: &str, offset: usize) -> usize {
-    text.floor_char_boundary(offset.min(text.len()))
 }
 
 /// Shared editing, navigation, mouse selection, IME, and context-menu behavior for

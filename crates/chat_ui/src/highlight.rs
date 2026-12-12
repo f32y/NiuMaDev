@@ -205,18 +205,6 @@ impl HighlightEngine {
         Arc::new(runs)
     }
 
-    fn highlight_diff(
-        &self,
-        lines: &[DiffPreviewLine],
-        line_limit: usize,
-        language: &str,
-        theme_name: EmbeddedThemeName,
-    ) -> HighlightedDiffLines {
-        let count = lines.len().min(line_limit);
-
-        self.highlight_diff_slice(&lines[..count], language, theme_name)
-    }
-
     fn highlight_diff_slice(
         &self,
         slice: &[DiffPreviewLine],
@@ -434,10 +422,6 @@ static HIGHLIGHT_ENGINE: OnceLock<HighlightEngine> = OnceLock::new();
 
 static HIGHLIGHT_CACHE: LazyLock<Mutex<HighlightCache>> =
     LazyLock::new(|| Mutex::new(HighlightCache::default()));
-
-fn ensure_engine() -> &'static HighlightEngine {
-    HIGHLIGHT_ENGINE.get_or_init(HighlightEngine::load)
-}
 
 /// Returns whether the background syntax packdump has been decompressed yet.
 pub fn is_highlight_engine_loaded() -> bool {
@@ -724,7 +708,7 @@ pub fn highlight_code_blocking(
         return runs;
     }
 
-    let engine = ensure_engine();
+    let engine = HIGHLIGHT_ENGINE.get_or_init(HighlightEngine::load);
     let runs = engine.highlight_code(code, language, theme_name);
 
     HIGHLIGHT_CACHE
@@ -797,7 +781,7 @@ fn spawn_highlight_batch(requests: Vec<HighlightRequest>, cx: &App) -> Option<Ta
     }
 
     Some(cx.background_executor().spawn(async move {
-        let engine = ensure_engine();
+        let engine = HIGHLIGHT_ENGINE.get_or_init(HighlightEngine::load);
 
         let mut finished = Vec::with_capacity(queued.len());
 
@@ -820,8 +804,9 @@ fn spawn_highlight_batch(requests: Vec<HighlightRequest>, cx: &App) -> Option<Ta
                     line_limit,
                     theme,
                 } => {
+                    let count = lines.len().min(line_limit);
                     let highlighted =
-                        engine.highlight_diff(&lines, line_limit, language.as_ref(), theme);
+                        engine.highlight_diff_slice(&lines[..count], language.as_ref(), theme);
 
                     finished.push((key, CachedHighlightValue::Diff(highlighted)));
                 }

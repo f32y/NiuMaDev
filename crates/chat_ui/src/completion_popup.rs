@@ -116,7 +116,7 @@ impl CompletionPopupState {
 
 /// Detects an active `/` slash command, `@` file mention, or `$` skill trigger ending at `cursor_byte`.
 pub fn detect_completion_trigger(text: &str, cursor_byte: usize) -> Option<CompletionTrigger> {
-    let cursor = clamp_char_boundary(text, cursor_byte);
+    let cursor = text.floor_char_boundary(cursor_byte);
     let before = &text[..cursor];
 
     // Slash commands only trigger on the first line before any whitespace after `/`.
@@ -195,8 +195,8 @@ pub fn format_skill_replacement(
     range: Range<usize>,
     skill_name: &str,
 ) -> (Range<usize>, String) {
-    let start = clamp_char_boundary(text, range.start);
-    let end = clamp_char_boundary(text, range.end).max(start);
+    let start = text.floor_char_boundary(range.start);
+    let end = text.floor_char_boundary(range.end).max(start);
     let clean_name = skill_name.trim().trim_start_matches(['/', '$']).trim();
     let token = format!("${clean_name}");
     let trailing = &text[end..];
@@ -277,8 +277,8 @@ pub fn format_mention_replacement(
     range: Range<usize>,
     relative_path: &str,
 ) -> (Range<usize>, String) {
-    let start = clamp_char_boundary(text, range.start);
-    let end = clamp_char_boundary(text, range.end).max(start);
+    let start = text.floor_char_boundary(range.start);
+    let end = text.floor_char_boundary(range.end).max(start);
     let token = format_mention_token(relative_path);
     let trailing = &text[end..];
 
@@ -743,16 +743,6 @@ fn is_valid_mention_boundary(ch: char) -> bool {
             ch,
             '(' | '[' | '{' | '"' | '\'' | ':' | ',' | '，' | '、' | '（' | '：'
         )
-}
-
-fn clamp_char_boundary(text: &str, offset: usize) -> usize {
-    let mut index = offset.min(text.len());
-
-    while index > 0 && !text.is_char_boundary(index) {
-        index -= 1;
-    }
-
-    index
 }
 
 #[cfg(test)]

@@ -92,7 +92,7 @@ pub fn normalize_tool_locations(raw: Option<&Value>) -> Vec<ToolLocation> {
             .and_then(|val| u32::try_from(val).ok());
 
         locations.push(ToolLocation {
-            path: normalize_path_uri(path),
+            path: normalize_local_path(path),
             line,
         });
     }
@@ -1133,7 +1133,7 @@ fn normalize_diff_entry(obj: &Map<String, Value>) -> Option<ToolDiff> {
         .map(str::trim)
         .filter(|path| !path.is_empty())?;
 
-    let path = normalize_path_uri(raw_path);
+    let path = normalize_local_path(raw_path);
     let raw_old = obj.get("oldText").and_then(Value::as_str);
     let raw_new = obj.get("newText").and_then(Value::as_str).unwrap_or("");
 
@@ -1644,10 +1644,6 @@ fn json_to_elicitation_value(value: &Value) -> Option<acp::ElicitationContentVal
         }
         _ => None,
     }
-}
-
-fn normalize_path_uri(raw: &str) -> String {
-    normalize_local_path(raw)
 }
 
 #[cfg(test)]

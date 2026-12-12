@@ -393,7 +393,7 @@ impl MobileCore {
                 message: err.to_string(),
             })?;
 
-        self.upsert_cached_chat(&hid, summary.clone());
+        upsert_cached_chat_into(&self.state, &self.observer, &hid, summary.clone());
 
         Ok(ChatSummaryRecord::from_summary(&host_id, &summary))
     }
@@ -589,7 +589,13 @@ impl MobileCore {
                 option_id,
             }))?;
 
-        self.spawn_refresh_feed(hid, client);
+        spawn_refresh_feed_on(
+            self.runtime.handle(),
+            &self.state,
+            &self.observer,
+            hid,
+            client,
+        );
 
         Ok(())
     }
@@ -611,7 +617,13 @@ impl MobileCore {
                 action: action.into(),
             }))?;
 
-        self.spawn_refresh_feed(hid, client);
+        spawn_refresh_feed_on(
+            self.runtime.handle(),
+            &self.state,
+            &self.observer,
+            hid,
+            client,
+        );
 
         Ok(())
     }
@@ -761,10 +773,6 @@ impl MobileCore {
             })
     }
 
-    fn upsert_cached_chat(&self, host_id: &DeviceId, summary: RemoteChatSummary) {
-        upsert_cached_chat_into(&self.state, &self.observer, host_id, summary);
-    }
-
     fn spawn_refresh_host(&self, host_id: DeviceId, client: RemoteHostClient) {
         let state = Arc::clone(&self.state);
         let observer = Arc::clone(&self.observer);
@@ -788,16 +796,6 @@ impl MobileCore {
                 observer.feed_changed();
             }
         });
-    }
-
-    fn spawn_refresh_feed(&self, host_id: DeviceId, client: RemoteHostClient) {
-        spawn_refresh_feed_on(
-            self.runtime.handle(),
-            &self.state,
-            &self.observer,
-            host_id,
-            client,
-        );
     }
 }
 

@@ -454,10 +454,6 @@ impl MermaidCacheState {
         }
     }
 
-    fn insert(&mut self, key: MermaidCacheKey, entry: MermaidCacheEntry) {
-        self.cache.insert(key, entry);
-    }
-
     fn clear(&mut self) {
         for (_, control) in self.in_flight.drain() {
             control.cancel();
@@ -465,10 +461,6 @@ impl MermaidCacheState {
 
         self.pending_queue.clear();
         self.cache.clear();
-    }
-
-    fn take_pending_gpu_drops(&mut self) -> Vec<Arc<RenderImage>> {
-        self.cache.take_pending_gpu_drops()
     }
 }
 
@@ -502,7 +494,7 @@ pub fn mermaid_cache_stats() -> MermaidCacheStats {
 
 /// Releases any retired Mermaid GPU atlas textures through GPUI.
 pub fn flush_pending_mermaid_gpu_drops(cx: &mut App) {
-    let retired = MERMAID_CACHE.lock().take_pending_gpu_drops();
+    let retired = MERMAID_CACHE.lock().cache.take_pending_gpu_drops();
 
     for render_image in retired {
         cx.drop_image(render_image, None);
@@ -516,7 +508,7 @@ pub fn clear_mermaid_cache(cx: &mut App) {
 
         cache.clear();
 
-        cache.take_pending_gpu_drops()
+        cache.cache.take_pending_gpu_drops()
     };
 
     for render_image in retired {
@@ -530,7 +522,7 @@ pub fn clear_mermaid_cache_without_app() {
 
     cache.clear();
 
-    let _ = cache.take_pending_gpu_drops();
+    let _ = cache.cache.take_pending_gpu_drops();
 }
 
 /// Read-only cache lookup used during `render()`. On cache miss, pushes a `MermaidRenderRequest`
@@ -669,12 +661,12 @@ pub fn dispatch_mermaid_requests<T: 'static>(
                     let still_tracked = cache.in_flight.remove(&key).is_some();
 
                     if still_tracked {
-                        cache.insert(key, entry);
+                        cache.cache.insert(key, entry);
                     } else if let MermaidCacheEntry::Ready(diagram) = entry {
                         cache.cache.queue_gpu_drop(diagram.render_image);
                     }
 
-                    cache.take_pending_gpu_drops()
+                    cache.cache.take_pending_gpu_drops()
                 };
 
                 cx.update(|cx| {
@@ -1055,7 +1047,9 @@ mod tests {
             for idx in 0..total_inserted {
                 let key = compute_mermaid_cache_key(&format!("graph TD\nN{idx}-->M{idx}"), 1);
 
-                cache.insert(key, MermaidCacheEntry::Ready(rendered.clone()));
+                cache
+                    .cache
+                    .insert(key, MermaidCacheEntry::Ready(rendered.clone()));
             }
         }
 

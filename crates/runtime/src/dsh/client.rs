@@ -464,12 +464,6 @@ impl DshClient {
         Ok(output_text)
     }
 
-    async fn execute_mode_command(&self, session_id: &str, line: &str) -> Result<(), RuntimeError> {
-        let _ = self.execute_slash_command(session_id, line).await?;
-
-        Ok(())
-    }
-
     async fn apply_mode_change(
         &self,
         session_id: &str,
@@ -510,7 +504,7 @@ impl DshClient {
         }
 
         if normalized == DSH_PLAN_MODE_ID {
-            self.execute_mode_command(session_id, "/plan").await?;
+            let _ = self.execute_slash_command(session_id, "/plan").await?;
 
             let mut guard = self.state.lock();
 
@@ -521,11 +515,12 @@ impl DshClient {
         }
 
         if currently_in_plan {
-            self.execute_mode_command(session_id, "/plan off").await?;
+            let _ = self.execute_slash_command(session_id, "/plan off").await?;
         }
 
         if current_perm_value.as_deref() != Some(normalized) {
-            self.execute_mode_command(session_id, &format!("/permission {normalized}"))
+            let _ = self
+                .execute_slash_command(session_id, &format!("/permission {normalized}"))
                 .await?;
         }
 

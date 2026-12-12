@@ -224,7 +224,7 @@ fn sidebar_row_palette(theme: &Theme) -> SidebarRowPalette {
     }
 }
 
-const WORKSPACES_SECTION_KEY: &str = "workspaces-section";
+const WORKSPACES_SECTION_KEY: SharedString = SharedString::new_static("workspaces-section");
 
 /// Left inset applied to workspace tab rows so the row background pill starts just
 /// before the indented title (8px folder padding + 16px folder icon + 6px gap = 30px
@@ -233,10 +233,6 @@ const WORKSPACE_TAB_BODY_INDENT: f32 = 20.0;
 
 /// Critically damped spring curve for the Workspaces header `+` button hover fade-in/fade-out.
 const WORKSPACES_ADD_FADE_SPRING: SpringConfig = SpringConfig::new(780.0, 56.0, 1.0);
-
-fn workspaces_section_key() -> SharedString {
-    SharedString::new_static(WORKSPACES_SECTION_KEY)
-}
 
 fn workspace_disclosure_key(workspace_id: &WorkspaceId) -> SharedString {
     SharedString::from(format!("ws:{}", workspace_id.as_str()))
@@ -420,7 +416,7 @@ impl SidebarView {
         }
 
         self.disclosures.retain(|key| {
-            key.as_ref() == WORKSPACES_SECTION_KEY
+            key == &WORKSPACES_SECTION_KEY
                 || key
                     .as_ref()
                     .strip_prefix("ws:")
@@ -531,7 +527,7 @@ impl SidebarView {
     }
 
     pub(crate) fn is_workspaces_section_collapsed(&self) -> bool {
-        !self.disclosures.is_open(&workspaces_section_key())
+        !self.disclosures.is_open(&WORKSPACES_SECTION_KEY)
     }
 
     #[cfg(test)]
@@ -1151,7 +1147,7 @@ impl SidebarView {
     fn render_workspaces_section_header(&self, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let section_group = SharedString::new_static("sidebar-workspaces-section");
-        let section_open = self.disclosures.is_open(&workspaces_section_key());
+        let section_open = self.disclosures.is_open(&WORKSPACES_SECTION_KEY);
         let show_add_workspace = self.workspaces_header_hovered;
         let overlays_add_ws = self.overlays.clone();
         let add_workspace_tooltip = tr!(cx, "workspace.add");
@@ -1300,7 +1296,7 @@ impl SidebarView {
                             window.prevent_default();
 
                             let now_open = this.disclosures.toggle(
-                                workspaces_section_key(),
+                                WORKSPACES_SECTION_KEY,
                                 |this| &mut this.disclosures,
                                 |_, _, _| {},
                                 cx,
@@ -3192,7 +3188,7 @@ impl Render for SidebarView {
             palette.hover_surface
         };
 
-        let section_key = workspaces_section_key();
+        let section_key = WORKSPACES_SECTION_KEY;
         let section_open = self.disclosures.is_open(&section_key);
         let section_mounted = self.disclosures.is_mounted(&section_key);
         let section_initial_open = self.disclosures.initial_open(&section_key);

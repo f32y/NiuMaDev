@@ -164,8 +164,8 @@ pub fn render_find_bar(
         .on_prev(cx.listener(|this, _, window, cx| {
             this.find_prev(window, cx);
         }))
-        .on_next(cx.listener(|this, _, window, cx| {
-            this.find_next(window, cx);
+        .on_next(cx.listener(|this, _, _window, cx| {
+            this.find_next(cx);
         }))
         .on_close(cx.listener(|this, _, window, cx| {
             this.close_find(window, cx);

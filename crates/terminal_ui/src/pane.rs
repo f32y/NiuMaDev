@@ -14,12 +14,12 @@ use gpui::{
 };
 use nmd_protocol::terminal::TerminalPromptPosition;
 use nmd_terminal::{
-    AutoScrollDir, BlockEntry, BlockStore, KeyAction, KeyGuardDecision, KeyInput, LinkTarget,
-    MouseAction, MouseButton, MouseEventInput, OptionAsAlt, PaneController, ProgressReport,
-    PublishedFrame, RowLinkInput, SearchMatch, SearchMatchLocation, TerminalEvent, TerminalKey,
-    TerminalModes, TerminalModifiers, TerminalSession, UnifiedSurface, WakeHook, WakeReceiver,
-    WakeSignal, WheelOutcome, escape_path_for_shell, extract_selected_text,
-    format_shell_command_for_input, resolve_link, wake_channel,
+    AutoScrollDir, BlockEntry, KeyAction, KeyGuardDecision, KeyInput, LinkTarget, MouseAction,
+    MouseButton, MouseEventInput, OptionAsAlt, PaneController, ProgressReport, PublishedFrame,
+    RowLinkInput, SearchMatch, SearchMatchLocation, TerminalEvent, TerminalKey, TerminalModes,
+    TerminalModifiers, TerminalSession, UnifiedSurface, WakeHook, WakeReceiver, WakeSignal,
+    WheelOutcome, escape_path_for_shell, extract_selected_text, format_shell_command_for_input,
+    resolve_link, wake_channel,
 };
 use nmd_ui::{ActiveTheme, Scrollbar, TextInputEvent, TextInputView};
 use parking_lot::Mutex;
@@ -129,7 +129,12 @@ macro_rules! with_selection_surface {
         let blocks = $pane.session.block_store().read();
         let reader = $pane.session.block_reader();
 
-        if $pane.active_viewport_mode($frame, &blocks) == ViewportMode::BlockList {
+        if resolve_viewport_mode(
+            $frame.alt_screen,
+            $pane.config.command_blocks,
+            blocks.entries().len(),
+        ) == ViewportMode::BlockList
+        {
             let surface = UnifiedSurface::new(&blocks, reader, $frame);
             let $surface = &surface;
             $body
@@ -187,7 +192,7 @@ impl TerminalPane {
                 cx.notify();
             }
             TextInputEvent::Submit(_) => {
-                this.find_next_without_window(cx);
+                this.find_next(cx);
             }
             TextInputEvent::Escape => {
                 this.controller.close_find();
@@ -495,11 +500,7 @@ impl TerminalPane {
         cx.notify();
     }
 
-    pub(crate) fn find_next(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        self.find_next_without_window(cx);
-    }
-
-    fn find_next_without_window(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn find_next(&mut self, cx: &mut Context<Self>) {
         let refreshed = if self.controller.find.dirty {
             self.refresh_find_results();
             true
@@ -770,14 +771,6 @@ impl TerminalPane {
                 self.list_state.scroll_to_end();
             }
         }
-    }
-
-    fn active_viewport_mode(&self, frame: &PublishedFrame, blocks: &BlockStore) -> ViewportMode {
-        resolve_viewport_mode(
-            frame.alt_screen,
-            self.config.command_blocks,
-            blocks.entries().len(),
-        )
     }
 
     fn scroll_to_bottom(&mut self) {
@@ -1067,7 +1060,7 @@ impl TerminalPane {
         }
 
         // Cmd/Ctrl + Click opens hovered link.
-        if link_modifier_held(event.modifiers)
+        if nmd_ui::is_primary_modifier(event.modifiers)
             && let Some(link) = self.resolve_link_at_point(event.position, &frame)
         {
             cx.emit(TerminalPaneEvent::OpenLink(link.target));
@@ -1207,7 +1200,7 @@ impl TerminalPane {
             changed = true;
         }
 
-        if link_modifier_held(event.modifiers) {
+        if nmd_ui::is_primary_modifier(event.modifiers) {
             let probe = self
                 .render_state
                 .borrow()
@@ -1640,7 +1633,11 @@ impl Render for TerminalPane {
                 self.controller.refresh_find(&blocks, reader, &frame);
             }
 
-            let mode = self.active_viewport_mode(&frame, &blocks);
+            let mode = resolve_viewport_mode(
+                frame.alt_screen,
+                self.config.command_blocks,
+                blocks.entries().len(),
+            );
 
             let (catalog, live_rows, list_ops) = if mode == ViewportMode::BlockList {
                 let live_rows = live_rows_for_block_list(&frame);
@@ -1926,10 +1923,6 @@ fn gpui_button_to_terminal(button: GpuiMouseButton) -> Option<MouseButton> {
         GpuiMouseButton::Right => Some(MouseButton::Right),
         _ => None,
     }
-}
-
-fn link_modifier_held(mods: Modifiers) -> bool {
-    nmd_ui::is_primary_modifier(mods)
 }
 
 fn unshifted_codepoint(key_name: &str) -> Option<char> {

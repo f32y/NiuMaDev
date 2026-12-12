@@ -22,8 +22,7 @@ use crate::background_task_card::{
 };
 use crate::diff_summary::{TurnFooterRenderContext, render_turn_footer};
 use crate::grouper::{
-    ForkBannerInfo, NoticeRow, PreparedRow, QuestionAnswerRow, TurnInterruptedRow,
-    format_elapsed_duration,
+    ForkBannerInfo, NoticeRow, PreparedRow, QuestionAnswerRow, format_elapsed_duration,
 };
 use crate::highlight::HighlightRequest;
 use crate::image_cache::{ImageDecodeRequest, ImageGalleryItem, render_inline_image_gallery};
@@ -268,9 +267,11 @@ impl ChatView {
 
                 render_turn_footer(footer, &footer_ctx, pending_highlights, cx)
             }
-            PreparedRow::TurnInterrupted(interrupted) => {
-                render_turn_interrupted_row(interrupted, cx)
-            }
+            PreparedRow::TurnInterrupted(interrupted) => render_transcript_divider(
+                format!("turn-interrupted:{}", interrupted.key),
+                tr!(cx, "chat.interrupted"),
+                cx,
+            ),
             PreparedRow::Notice(notice) => render_notice_row(notice, Some(&sel_ctx), cx),
             PreparedRow::QuestionAnswer(qa) => render_question_answer_row(qa, Some(&sel_ctx), cx),
             PreparedRow::SubagentGroup(group) => {
@@ -903,12 +904,4 @@ fn render_transcript_divider(
         .w_full()
         .child(Divider::horizontal().label(label).margin_y(px(10.0)))
         .into_any_element()
-}
-
-fn render_turn_interrupted_row(row: &TurnInterruptedRow, cx: &App) -> AnyElement {
-    render_transcript_divider(
-        format!("turn-interrupted:{}", row.key),
-        tr!(cx, "chat.interrupted"),
-        cx,
-    )
 }

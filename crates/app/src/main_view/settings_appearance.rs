@@ -692,7 +692,9 @@ impl AppearanceSettingsPanel {
     fn commit_font_size_input(&mut self, cx: &mut Context<Self>) {
         let raw = self.font_size_input.read(cx).text().to_string();
         let current = self.store.read(cx).preferences().font_size;
-        let target = parse_clamped_font_size_input(&raw).unwrap_or(current);
+        let target = parse_raw_font_size(&raw)
+            .map(clamp_chat_font_size)
+            .unwrap_or(current);
 
         self.last_synced_font_size = target;
 
@@ -748,7 +750,9 @@ impl AppearanceSettingsPanel {
     fn commit_transcript_font_size_input(&mut self, cx: &mut Context<Self>) {
         let raw = self.transcript_font_size_input.read(cx).text().to_string();
         let current = self.store.read(cx).preferences().transcript_font_size;
-        let target = parse_clamped_font_size_input(&raw).unwrap_or(current);
+        let target = parse_raw_font_size(&raw)
+            .map(clamp_chat_font_size)
+            .unwrap_or(current);
 
         self.last_synced_transcript_font_size = target;
 
@@ -2440,7 +2444,10 @@ impl AppearanceSettingsPanel {
                         .icon(IconName::RotateCcw)
                         .on_click(move |_event, _window, cx| {
                             store_reset.update(cx, |store, cx| {
-                                store.reset_status_bar_items(cx);
+                                store.set_status_bar_items(
+                                    nmd_protocol::state::DEFAULT_STATUS_BAR_ITEMS.to_vec(),
+                                    cx,
+                                );
                             });
                         }),
                     ),
@@ -2569,10 +2576,6 @@ fn parse_live_font_size_input(raw: &str) -> Option<f32> {
     }
 
     Some(clamp_chat_font_size(value))
-}
-
-fn parse_clamped_font_size_input(raw: &str) -> Option<f32> {
-    parse_raw_font_size(raw).map(clamp_chat_font_size)
 }
 
 fn order_light_dark(a: Hsla, b: Hsla) -> (Hsla, Hsla) {

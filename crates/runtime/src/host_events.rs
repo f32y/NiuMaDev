@@ -141,7 +141,8 @@ pub(crate) fn spawn_chat_event_observer(
         .map(|art| art.artifact_id.clone());
 
     let mut last_error = initial_snapshot.slots.last_error.clone();
-    let mut latest_assistant_text = extract_latest_assistant_text(&initial_snapshot.items);
+    let mut latest_assistant_text =
+        extract_latest_assistant_text_opt(&initial_snapshot.items).unwrap_or_default();
 
     handle.spawn(async move {
         loop {
@@ -407,10 +408,6 @@ fn display_title(title: &str) -> &str {
     } else {
         trimmed
     }
-}
-
-fn extract_latest_assistant_text(items: &[TranscriptItem]) -> String {
-    extract_latest_assistant_text_opt(items).unwrap_or_default()
 }
 
 fn extract_latest_assistant_text_opt(items: &[TranscriptItem]) -> Option<String> {

@@ -89,8 +89,8 @@ use crate::app_store::{
 };
 use crate::main_view::MainView;
 use crate::main_view::composer_view::{
-    ComposerEvent, ComposerSessionState, compute_composer_height, filter_model_options,
-    is_queued_item_expandable,
+    ComposerEvent, ComposerSessionState, compute_composer_height_with_prompt_state,
+    filter_model_options, is_queued_item_expandable,
 };
 use crate::main_view::settings_dialog::SettingsSection;
 use crate::menus::build_app_menus;
@@ -8276,9 +8276,11 @@ fn auth_required_guidance_and_composer_height_cover_all_providers() {
 
     let empty_expanded = HashSet::new();
 
-    let error_height = compute_composer_height(
+    let error_height = compute_composer_height_with_prompt_state(
         px(56.0),
         &error_session,
+        false,
+        None,
         Some(&claude),
         0.0,
         0,
@@ -8289,9 +8291,11 @@ fn auth_required_guidance_and_composer_height_cover_all_providers() {
         false,
     );
 
-    let auth_claude_height = compute_composer_height(
+    let auth_claude_height = compute_composer_height_with_prompt_state(
         px(56.0),
         &auth_session,
+        false,
+        None,
         Some(&claude),
         0.0,
         0,
@@ -8302,9 +8306,11 @@ fn auth_required_guidance_and_composer_height_cover_all_providers() {
         false,
     );
 
-    let auth_acp_height = compute_composer_height(
+    let auth_acp_height = compute_composer_height_with_prompt_state(
         px(56.0),
         &auth_session,
+        false,
+        None,
         Some(&acp),
         0.0,
         0,
@@ -10017,7 +10023,7 @@ async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
     );
 
     store.update(visual_cx, |store, cx| {
-        store.reset_status_bar_items(cx);
+        store.set_status_bar_items(nmd_protocol::state::DEFAULT_STATUS_BAR_ITEMS.to_vec(), cx);
     });
 
     assert_eq!(
@@ -10401,7 +10407,7 @@ async fn settings_workspaces_shortcuts_mcp_and_diagnostics_roundtrip(cx: &mut Te
     );
 
     workspaces_panel.update(visual_cx, |panel, cx| {
-        panel.select_workspace_for_test(ws.id.clone(), cx);
+        panel.select_workspace(ws.id.clone(), cx);
     });
 
     visual_cx.run_until_parked();

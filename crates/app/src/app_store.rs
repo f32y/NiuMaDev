@@ -20,10 +20,10 @@ use nmd_protocol::provider::{
 };
 use nmd_protocol::state::{
     AppPreferences, AppPreferencesPatch, BusySubmitBehavior, ChatWidthPreference,
-    DEFAULT_STATUS_BAR_ITEMS, DesktopUiStatePatch, FontAntialiasing, FrameRateLimit,
-    LocalePreference, PersistedWindowBounds, ResolvedLocale, SendShortcut, StatusBarItemConfig,
-    StatusBarItemId, ThemeContrastPreference, ThemePreference, UpdateChannel, clamp_chat_font_size,
-    clamp_transcript_font_size, normalize_font_family_preference, normalize_status_bar_items,
+    DesktopUiStatePatch, FontAntialiasing, FrameRateLimit, LocalePreference, PersistedWindowBounds,
+    ResolvedLocale, SendShortcut, StatusBarItemConfig, StatusBarItemId, ThemeContrastPreference,
+    ThemePreference, UpdateChannel, clamp_chat_font_size, clamp_transcript_font_size,
+    normalize_font_family_preference, normalize_status_bar_items,
 };
 use nmd_protocol::terminal::{
     DEFAULT_TERMINAL_DRAWER_HEIGHT, MAX_TERMINAL_DRAWER_HEIGHT, MIN_TERMINAL_DRAWER_HEIGHT,
@@ -1153,10 +1153,12 @@ impl AppStore {
         self.collapsed_workspaces.contains(workspace_id)
     }
 
+    #[cfg(test)]
     pub fn can_go_back(&self) -> bool {
         self.nav_history.can_go_back()
     }
 
+    #[cfg(test)]
     pub fn can_go_forward(&self) -> bool {
         self.nav_history.can_go_forward()
     }
@@ -1656,14 +1658,6 @@ impl AppStore {
         self.add_workspace_with_mode(path.to_string_lossy().into_owned(), None, true, cx)
     }
 
-    pub fn open_permanent_directory(
-        &mut self,
-        path: &Path,
-        cx: &mut Context<Self>,
-    ) -> Result<WorkspaceConfig> {
-        self.add_workspace(path.to_string_lossy().into_owned(), None, cx)
-    }
-
     pub fn activate_workspace(
         &mut self,
         workspace_id: &WorkspaceId,
@@ -1896,6 +1890,7 @@ impl AppStore {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn reorder_chat_in_workspace(
         &mut self,
         workspace_id: &WorkspaceId,
@@ -4505,10 +4500,6 @@ impl AppStore {
         self.notify_if_visible(cx);
 
         Ok(outcome.deleted)
-    }
-
-    pub fn reset_status_bar_items(&mut self, cx: &mut Context<Self>) {
-        self.set_status_bar_items(DEFAULT_STATUS_BAR_ITEMS.to_vec(), cx);
     }
 
     pub fn update_workspace(

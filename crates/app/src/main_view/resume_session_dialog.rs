@@ -14,7 +14,7 @@ use nmd_protocol::id::{ChatId, WorkspaceId};
 use nmd_protocol::workspace::ChatLifecycle;
 use nmd_ui::{
     ActiveTheme, Badge, Icon, IconName, ModalDialog, PickerList, TextInputEvent, TextInputView,
-    Theme, ToastTone, UiTone,
+    Theme, ToastTone,
 };
 
 use super::ShellOverlayState;
@@ -205,8 +205,8 @@ impl ResumeSessionDialog {
             .collect();
 
         rows.sort_by(|left, right| {
-            lifecycle_sort_rank(left)
-                .cmp(&lifecycle_sort_rank(right))
+            chat_lifecycle_sort_rank(left.lifecycle, left.is_active)
+                .cmp(&chat_lifecycle_sort_rank(right.lifecycle, right.is_active))
                 .then_with(|| right.updated_at_ms.cmp(&left.updated_at_ms))
         });
 
@@ -233,7 +233,8 @@ impl ResumeSessionDialog {
             .filter(|entry| {
                 let title = entry.title.to_ascii_lowercase();
                 let provider = entry.provider_name.to_ascii_lowercase();
-                let status = status_badge_label(entry, cx).to_ascii_lowercase();
+                let status = chat_lifecycle_badge_label(entry.lifecycle, entry.is_active, cx)
+                    .to_ascii_lowercase();
 
                 terms.iter().all(|term| {
                     title.contains(term) || provider.contains(term) || status.contains(term)
@@ -363,8 +364,8 @@ impl Render for ResumeSessionDialog {
             for (index, entry) in filtered.iter().enumerate() {
                 let is_selected = index == selected_index;
                 let chat_id = entry.chat_id.clone();
-                let status_label = status_badge_label(entry, cx);
-                let status_tone = status_badge_tone(entry);
+                let status_label = chat_lifecycle_badge_label(entry.lifecycle, entry.is_active, cx);
+                let status_tone = chat_lifecycle_badge_tone(entry.lifecycle, entry.is_active);
                 let relative = format_relative_time(entry.updated_at_ms, current_ms);
 
                 let leading = if let Some(logo) = entry.provider_logo {
@@ -513,16 +514,4 @@ impl Render for ResumeSessionDialog {
                 });
             })
     }
-}
-
-fn lifecycle_sort_rank(row: &ResumeSessionRow) -> u8 {
-    chat_lifecycle_sort_rank(row.lifecycle, row.is_active)
-}
-
-fn status_badge_label(row: &ResumeSessionRow, cx: &App) -> SharedString {
-    chat_lifecycle_badge_label(row.lifecycle, row.is_active, cx)
-}
-
-fn status_badge_tone(row: &ResumeSessionRow) -> UiTone {
-    chat_lifecycle_badge_tone(row.lifecycle, row.is_active)
 }

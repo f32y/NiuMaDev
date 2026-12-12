@@ -8,7 +8,6 @@ use nmd_protocol::mcp::{
     McpPermissionTarget, McpServerApproval, PersistedMcpApprovals, normalize_mcp_server_key,
 };
 use nmd_storage::database::SqliteDatabase;
-use nmd_storage::error::StorageError;
 use serde_json::{Map, Value};
 use tracing::warn;
 
@@ -394,14 +393,6 @@ impl McpApprovalStore {
         PersistedMcpApprovals {
             always_allowed_servers: self.list_approvals(),
         }
-    }
-
-    pub fn persist_to_db(
-        &self,
-        db: &SqliteDatabase,
-        updated_at_ms: u64,
-    ) -> Result<(), StorageError> {
-        db.set_mcp_approvals(&self.to_persisted(), updated_at_ms)
     }
 }
 
@@ -909,7 +900,8 @@ mod tests {
         assert!(store.is_always_allowed("fastsh"));
         assert!(store.is_always_allowed("FASTSH"));
 
-        store.persist_to_db(&db, 1234).expect("persist");
+        db.set_mcp_approvals(&store.to_persisted(), 1234)
+            .expect("persist");
 
         let reloaded = McpApprovalStore::load_from_db(&db);
 

@@ -154,14 +154,6 @@ impl FrozenHitMap {
         self.chrome.clear();
     }
 
-    pub fn push_row(&mut self, row: FrozenHitRow) {
-        self.rows.push(row);
-    }
-
-    pub fn push_chrome(&mut self, chrome: BlockChrome) {
-        self.chrome.push(chrome);
-    }
-
     /// Maps a window point to a unified selection cell, clamping horizontally to row columns
     /// and vertically to the nearest painted row during drag selection.
     pub fn hit_test(&self, pt: Point<Pixels>, clamp_vertical: bool) -> Option<HitTestResult> {
@@ -290,7 +282,7 @@ mod tests {
 
         map.live_origin_y = map.content_top + 160.0;
 
-        map.push_row(FrozenHitRow {
+        map.rows.push(FrozenHitRow {
             unified_line: 0,
             block_id: None,
             local_row: 0,

@@ -17,8 +17,7 @@ use nmd_ui::TwoGenCache;
 use rustc_hash::FxHashSet;
 
 use crate::block_list::{
-    BlockChrome, ITEM_PAD_ROWS, block_item_px, format_block_header, frozen_item_accent,
-    live_item_px, visible_rows,
+    BlockChrome, ITEM_PAD_ROWS, block_item_px, frozen_item_accent, live_item_px, visible_rows,
 };
 use crate::config::{TerminalConfig, TerminalTheme, rgb_to_hsla};
 use crate::display_line::{DisplayLine, ShapedLineCache, build_display_line};
@@ -206,7 +205,7 @@ impl BlockCatalogSnapshot {
 
         for entry in &entries {
             line_offsets.push(acc);
-            headers.push(format_block_header(entry));
+            headers.push(nmd_terminal::format_block_header_text(entry).map(SharedString::from));
             acc += entry.rows;
         }
 
@@ -311,7 +310,7 @@ impl Element for TerminalGridElement {
         for row_idx in 0..frame.rows_data.len() {
             let y_top = live_origin_y + row_idx as f32 * cell.height_px;
 
-            state.hit_map.push_row(FrozenHitRow {
+            state.hit_map.rows.push(FrozenHitRow {
                 unified_line: row_idx,
                 block_id: None,
                 local_row: row_idx,
@@ -689,7 +688,7 @@ impl Element for BlockListItemElement {
         for local_row in row_range.clone() {
             let y_top = content_top + local_row as f32 * cell.height_px;
 
-            state.hit_map.push_row(FrozenHitRow {
+            state.hit_map.rows.push(FrozenHitRow {
                 unified_line: unified_start + local_row,
                 block_id,
                 local_row,
@@ -699,7 +698,7 @@ impl Element for BlockListItemElement {
             });
         }
 
-        state.hit_map.push_chrome(BlockChrome {
+        state.hit_map.chrome.push(BlockChrome {
             block_id,
             item_ix: self.item_ix,
             top: bounds_top,

@@ -230,7 +230,7 @@ impl SettingsDialog {
                     this.select_section(SettingsSection::Providers, cx);
 
                     this.providers_panel.update(cx, |panel, cx| {
-                        panel.select_provider_by_id(provider_id, cx);
+                        panel.select_provider(provider_id, cx);
                     });
 
                     applied_target = true;
@@ -245,7 +245,7 @@ impl SettingsDialog {
                     this.select_section(SettingsSection::Workspaces, cx);
 
                     this.workspaces_panel.update(cx, |panel, cx| {
-                        panel.select_workspace_by_id(workspace_id, cx);
+                        panel.select_workspace(workspace_id, cx);
                     });
 
                     applied_target = true;
@@ -627,7 +627,7 @@ impl SettingsDialog {
             Ok(result) => {
                 self.refresh_diagnostics(cx);
 
-                let freed = format_bytes(result.freed_bytes);
+                let freed = nmd_protocol::format::format_iec_bytes(result.freed_bytes);
 
                 self.overlays.update(cx, |overlays, cx| {
                     overlays.push_toast(
@@ -1090,10 +1090,10 @@ impl SettingsDialog {
             .row(data_dir_row);
 
         if let Some(snapshot) = &self.storage_snapshot {
-            let db_size = snapshot
-                .db
-                .db_size_bytes
-                .map_or_else(|| tr!(cx, "settings.in_memory").to_string(), format_bytes);
+            let db_size = snapshot.db.db_size_bytes.map_or_else(
+                || tr!(cx, "settings.in_memory").to_string(),
+                nmd_protocol::format::format_iec_bytes,
+            );
 
             let chats_summary = format!(
                 "{} / {}",
@@ -1103,7 +1103,7 @@ impl SettingsDialog {
             let blobs_summary = format!(
                 "{} ({})",
                 snapshot.blobs.count,
-                format_bytes(snapshot.blobs.total_bytes)
+                nmd_protocol::format::format_iec_bytes(snapshot.blobs.total_bytes)
             );
 
             storage_group = storage_group
@@ -1205,8 +1205,10 @@ impl SettingsDialog {
                 )
                 .row(
                     SettingRow::new(tr!(cx, "settings.diagnostics_terminal_blocks")).control(
-                        Badge::new(format_bytes(snapshot.terminal_blocks_bytes as u64))
-                            .tone(UiTone::Neutral),
+                        Badge::new(nmd_protocol::format::format_iec_bytes(
+                            snapshot.terminal_blocks_bytes as u64,
+                        ))
+                        .tone(UiTone::Neutral),
                     ),
                 );
         }
@@ -1586,8 +1588,4 @@ fn refresh_rate_hz(interval: Duration) -> Option<u32> {
     } else {
         None
     }
-}
-
-fn format_bytes(bytes: u64) -> String {
-    nmd_protocol::format::format_iec_bytes(bytes)
 }

@@ -706,7 +706,7 @@ impl Render for ImageLightboxView {
         let meta_text = match &self.loaded {
             LightboxLoadState::Ready(asset) => {
                 let dims = format!("{}×{}", asset.natural_width, asset.natural_height);
-                let size_str = format_byte_size(asset.byte_length);
+                let size_str = nmd_protocol::format::format_byte_size(asset.byte_length);
 
                 Some(SharedString::from(format!("{dims} · {size_str}")))
             }
@@ -1271,10 +1271,6 @@ fn render_lightbox_stage_image(
                 .object_fit(ObjectFit::Contain),
         )
         .into_any_element()
-}
-
-fn format_byte_size(bytes: u64) -> String {
-    nmd_protocol::format::format_byte_size(bytes)
 }
 
 #[cfg(test)]

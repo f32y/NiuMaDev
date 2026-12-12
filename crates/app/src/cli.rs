@@ -1,6 +1,5 @@
 //! Command-line and `nmd://action/...` URL parsing for shell integration and single-instance IPC.
 
-use std::io;
 use std::path::{self, Path, PathBuf};
 
 use nmd_updater::AWAIT_EXIT_FLAG;
@@ -23,7 +22,10 @@ pub enum CliAction {
 pub fn format_action_url(action: &CliAction) -> String {
     match action {
         CliAction::Activate => "nmd://action/activate".to_string(),
-        CliAction::Open { path } => format!("nmd://action/open?path={}", encode_path(path)),
+        CliAction::Open { path } => format!(
+            "nmd://action/open?path={}",
+            utf8_percent_encode(&path.to_string_lossy(), NON_ALPHANUMERIC)
+        ),
     }
 }
 
@@ -49,7 +51,7 @@ pub fn parse_action_url(url: &str) -> Result<CliAction, String> {
                 .decode_utf8()
                 .map_err(|err| format!("path in {url} is not valid UTF-8: {err}"))?;
 
-            let resolved = resolve_absolute_path(decoded.as_ref())
+            let resolved = path::absolute(Path::new(decoded.as_ref()))
                 .map_err(|err| format!("cannot resolve path in {url}: {err}"))?;
 
             Ok(CliAction::Open { path: resolved })
@@ -119,18 +121,10 @@ fn parse_directory_arg(raw: &str) -> Result<CliAction, String> {
         return Err("directory path argument is empty".to_string());
     }
 
-    let resolved = resolve_absolute_path(trimmed)
+    let resolved = path::absolute(Path::new(trimmed))
         .map_err(|err| format!("cannot resolve path {trimmed:?}: {err}"))?;
 
     Ok(CliAction::Open { path: resolved })
-}
-
-fn resolve_absolute_path(raw: &str) -> io::Result<PathBuf> {
-    path::absolute(Path::new(raw))
-}
-
-fn encode_path(path: &Path) -> String {
-    utf8_percent_encode(&path.to_string_lossy(), NON_ALPHANUMERIC).to_string()
 }
 
 #[cfg(test)]

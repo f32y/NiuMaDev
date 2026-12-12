@@ -75,7 +75,7 @@ impl LogGuard {
 impl Drop for LogGuard {
     fn drop(&mut self) {
         if let Some(writer) = self.writer.take() {
-            writer.shutdown();
+            let _ = writer.tx.send(LogCommand::Shutdown);
         }
 
         if let Some(handle) = self.thread.take() {
@@ -112,7 +112,10 @@ pub fn init_logging(data_dir: &Path) -> Option<LogGuard> {
         }
     };
 
-    let filter = build_env_filter_from_env();
+    let filter = build_env_filter(
+        env::var(LOG_FILTER_ENV).ok().as_deref(),
+        env::var("RUST_LOG").ok().as_deref(),
+    );
 
     let fmt_layer = ts_fmt::layer()
         .with_timer(LocalTimer)
@@ -125,7 +128,7 @@ pub fn init_logging(data_dir: &Path) -> Option<LogGuard> {
     if let Err(err) = registry().with(filter).with(fmt_layer).try_init() {
         eprintln!("NiuMaDev: failed to install tracing subscriber: {err}");
 
-        writer.shutdown();
+        let _ = writer.tx.send(LogCommand::Shutdown);
 
         let _ = thread.join();
 
@@ -241,13 +244,6 @@ fn rename_replacing(src: &Path, dst: &Path) -> io::Result<()> {
     remove_if_exists(dst)?;
 
     fs::rename(src, dst)
-}
-
-fn build_env_filter_from_env() -> EnvFilter {
-    let nmt_log = env::var(LOG_FILTER_ENV).ok();
-    let rust_log = env::var("RUST_LOG").ok();
-
-    build_env_filter(nmt_log.as_deref(), rust_log.as_deref())
 }
 
 fn build_env_filter(nmt_log: Option<&str>, rust_log: Option<&str>) -> EnvFilter {
@@ -405,10 +401,6 @@ impl BackgroundLogWriter {
         if self.tx.send(LogCommand::Flush(ack_tx)).is_ok() {
             let _ = ack_rx.recv_timeout(FLUSH_TIMEOUT);
         }
-    }
-
-    fn shutdown(&self) {
-        let _ = self.tx.send(LogCommand::Shutdown);
     }
 }
 

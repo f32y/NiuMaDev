@@ -57,7 +57,7 @@ pub fn shell_extension_path(exe_path: &Path) -> PathBuf {
 /// report as unregistered.
 pub fn dll_path_matches(registered_dll: &str, expected_dll: &Path) -> bool {
     let registered = normalize_windows_path(registered_dll);
-    let expected = normalize_windows_path(&path_string(expected_dll));
+    let expected = normalize_windows_path(&expected_dll.to_string_lossy());
 
     !registered.is_empty() && registered.eq_ignore_ascii_case(&expected)
 }
@@ -148,8 +148,8 @@ fn is_shell_integration_registered_under(root: &str, exe_path: &Path) -> bool {
 
 #[cfg(windows)]
 fn register_shell_integration_under(root: &str, exe_path: &Path, dll_path: &Path) -> Result<()> {
-    let exe_str = normalize_windows_path(&path_string(exe_path));
-    let dll_str = normalize_windows_path(&path_string(dll_path));
+    let exe_str = normalize_windows_path(&exe_path.to_string_lossy());
+    let dll_str = normalize_windows_path(&dll_path.to_string_lossy());
     let icon = format!("{exe_str},0");
 
     for suffix in LEGACY_SUFFIXES {
@@ -275,10 +275,6 @@ fn normalize_windows_path(raw: &str) -> String {
     };
 
     stripped.replace('/', r"\")
-}
-
-fn path_string(path: &Path) -> String {
-    path.as_os_str().to_string_lossy().into_owned()
 }
 
 #[cfg(test)]

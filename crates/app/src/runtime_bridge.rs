@@ -416,6 +416,7 @@ impl RuntimeBridge {
         host.revoke_device(device_id).map_err(|err| err.to_string())
     }
 
+    #[cfg(test)]
     pub fn desired_stream_coalesce_ms(&self) -> u64 {
         self.inner.runtime.stream_coalesce_ms()
     }

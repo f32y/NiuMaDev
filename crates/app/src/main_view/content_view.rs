@@ -195,6 +195,7 @@ impl ContentView {
         }
     }
 
+    #[cfg(test)]
     pub fn tokio_ready(&self) -> bool {
         self.tokio_ready
     }

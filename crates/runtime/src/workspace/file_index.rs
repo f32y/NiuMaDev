@@ -17,8 +17,6 @@ use tokio::process::Command;
 use tokio::sync::watch;
 use tokio::task;
 
-use crate::managed_process::configure_background_command;
-
 pub const DEFAULT_CACHE_TTL: Duration = Duration::from_secs(15);
 pub const DEFAULT_MAX_CACHED_WORKSPACES: usize = 8;
 pub const DEFAULT_MAX_INDEX_FILES: usize = 20_000;
@@ -698,7 +696,7 @@ async fn list_files_with_git(dir_path: &Path, max_files: usize) -> Option<(Vec<S
     .stderr(Stdio::null())
     .kill_on_drop(true);
 
-    configure_background_command(&mut cmd);
+    nmd_process::configure_no_window(cmd.as_std_mut());
 
     let mut child = cmd.spawn().ok()?;
     let mut stdout = child.stdout.take()?;

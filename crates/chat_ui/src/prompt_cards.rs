@@ -189,7 +189,7 @@ pub fn render_auth_required_card(
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
-    let surface = card_surface(theme);
+    let surface = theme.elevated_surface();
     let border_color = blend_hsla(theme.border_strong, theme.warn, 0.5);
 
     let hint_text = match (&guidance.login_command, guidance.env_var_hint) {
@@ -1364,7 +1364,7 @@ pub fn render_permission_card(
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
-    let surface = card_surface(theme);
+    let surface = theme.elevated_surface();
     let req_id_key = &prompt.permission_request_id;
 
     let (header_icon, icon_color, title_text, border_color) = if prompt.is_question {
@@ -1672,7 +1672,7 @@ pub fn render_question_card(
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
-    let surface = card_surface(theme);
+    let surface = theme.elevated_surface();
     let border_color = blend_hsla(theme.border_strong, theme.accent, 0.4);
     let total = prompt.questions.len();
     let safe_index = draft.safe_step_index(total);
@@ -2721,7 +2721,7 @@ pub fn render_url_card(
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
-    let surface = card_surface(theme);
+    let surface = theme.elevated_surface();
     let border_color = blend_hsla(theme.border_strong, theme.accent, 0.4);
     let req_id_key = &prompt.elicitation_request_id;
 
@@ -2944,7 +2944,7 @@ pub fn render_plan_bar(
         .iter()
         .find(|step| step.status == PlanStepStatus::InProgress);
 
-    let surface = card_surface(theme);
+    let surface = theme.elevated_surface();
     let hover_bg = theme.bg_control;
 
     let leading_indicator: AnyElement = if active_step.is_some() {
@@ -3331,7 +3331,7 @@ pub fn render_workspace_trust_modal(
             );
 
         if file.truncated {
-            let size_label = format_byte_size(file.byte_size);
+            let size_label = nmd_protocol::format::format_byte_size(file.byte_size);
 
             preview_box = preview_box.child(
                 div()
@@ -3459,10 +3459,6 @@ fn short_digest(hex: &str) -> &str {
     &hex[..end]
 }
 
-fn format_byte_size(bytes: u64) -> String {
-    nmd_protocol::format::format_byte_size(bytes)
-}
-
 /// Estimates additional height needed above the composer card for active prompt cards and `PlanBar`.
 #[allow(clippy::too_many_arguments)]
 pub fn estimate_prompt_stack_height(
@@ -3541,10 +3537,6 @@ pub fn estimate_prompt_stack_height(
     }
 
     extra
-}
-
-fn card_surface(theme: &Theme) -> Hsla {
-    theme.elevated_surface()
 }
 
 pub fn is_safe_http_url(url: &str) -> bool {

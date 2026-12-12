@@ -703,7 +703,7 @@ impl GhosttyTerminal {
         if pwd.is_empty() {
             None
         } else {
-            Some(pwd_to_path(&pwd))
+            Some(PathBuf::from(normalize_osc7_cwd(&pwd)))
         }
     }
 
@@ -933,9 +933,4 @@ impl GhosttyTerminal {
 
         String::from_utf8_lossy(bytes).into_owned()
     }
-}
-
-/// Decodes OSC 7 `file://host/path` URIs into a filesystem path.
-pub fn pwd_to_path(pwd: &str) -> PathBuf {
-    PathBuf::from(normalize_osc7_cwd(pwd))
 }

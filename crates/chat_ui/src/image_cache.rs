@@ -275,17 +275,9 @@ impl ImageCacheState {
         }
     }
 
-    fn insert(&mut self, key: ImageCacheKey, entry: ImageCacheEntry) {
-        self.cache.insert(key, entry);
-    }
-
     fn clear(&mut self) {
         self.cache.clear();
         self.in_flight.clear();
-    }
-
-    fn take_pending_gpu_drops(&mut self) -> Vec<Arc<RenderImage>> {
-        self.cache.take_pending_gpu_drops()
     }
 }
 
@@ -330,7 +322,7 @@ pub fn image_cache_stats() -> ImageCacheStats {
 /// Drains any evicted `Arc<RenderImage>` handles from the image cache and releases their GPU
 /// atlas textures through GPUI.
 pub fn flush_pending_image_gpu_drops(cx: &mut App) {
-    let retired = IMAGE_CACHE.lock().take_pending_gpu_drops();
+    let retired = IMAGE_CACHE.lock().cache.take_pending_gpu_drops();
 
     for render_image in retired {
         cx.drop_image(render_image, None);
@@ -344,7 +336,7 @@ pub fn clear_image_cache(cx: &mut App) {
 
         cache.clear();
 
-        cache.take_pending_gpu_drops()
+        cache.cache.take_pending_gpu_drops()
     };
 
     for render_image in retired {
@@ -359,7 +351,7 @@ pub fn clear_image_cache_without_app() {
 
     cache.clear();
 
-    let _ = cache.take_pending_gpu_drops();
+    let _ = cache.cache.take_pending_gpu_drops();
 }
 
 /// Read-only cache lookup used during `render()`. On cache miss, pushes an `ImageDecodeRequest`
@@ -467,13 +459,13 @@ pub fn dispatch_image_requests<T: 'static>(
                 for (key, entry) in decoded_batch {
                     let still_tracked = cache.in_flight.remove(&key);
                     if still_tracked {
-                        cache.insert(key, entry);
+                        cache.cache.insert(key, entry);
                     } else if let Some(image) = entry.into_render_image() {
                         cache.cache.queue_gpu_drop(image);
                     }
                 }
 
-                cache.take_pending_gpu_drops()
+                cache.cache.take_pending_gpu_drops()
             };
 
             cx.update(|cx| {
@@ -592,7 +584,7 @@ fn classify_markdown_image_src_with_home(
     }
 
     if lower.starts_with("file://") {
-        let file_path = parse_file_url_to_path(trimmed)?;
+        let file_path = parse_file_uri_to_local_path(strip_query_and_fragment(trimmed))?;
 
         return Some(MarkdownImageTarget::Local(ImageSourceRef::LocalFile {
             path: SharedString::from(file_path),
@@ -1001,10 +993,6 @@ fn decode_data_uri(uri: &str) -> Result<LoadedImageBytes, String> {
         media_type,
         reveal_path: None,
     })
-}
-
-fn parse_file_url_to_path(raw: &str) -> Option<String> {
-    parse_file_uri_to_local_path(strip_query_and_fragment(raw.trim()))
 }
 
 fn looks_like_svg(bytes: &[u8]) -> bool {
@@ -1567,7 +1555,9 @@ mod tests {
 
                 let key = compute_image_cache_key(&source, ImageLoadTier::Thumbnail);
 
-                cache.insert(key, ImageCacheEntry::Ready(asset.clone()));
+                cache
+                    .cache
+                    .insert(key, ImageCacheEntry::Ready(asset.clone()));
             }
         }
 

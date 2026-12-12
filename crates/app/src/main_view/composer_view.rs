@@ -393,7 +393,7 @@ impl ComposerView {
                 window,
                 |this, _input, event, window, cx| match event {
                     TextInputEvent::Submit(text) => {
-                        this.handle_submit_text(text.as_ref(), Some(window), cx);
+                        this.handle_submit_text_with_steer(text.as_ref(), Some(window), None, cx);
                     }
                     TextInputEvent::Changed(_) => {
                         this.refresh_completion_trigger(cx);
@@ -508,9 +508,11 @@ impl ComposerView {
 
         let empty_expanded = HashSet::new();
 
-        let initial_height = compute_composer_height(
+        let initial_height = compute_composer_height_with_prompt_state(
             input.read(cx).desired_height(),
             &ComposerSessionState::default(),
+            false,
+            None,
             None,
             0.0,
             0,
@@ -602,13 +604,11 @@ impl ComposerView {
         )
     }
 
-    fn active_cache_expiry(&self) -> Option<CacheExpiryEvaluation> {
-        self.evaluate_cache_expiry_at(self.cache_clock_ms)
-    }
-
     fn is_cache_expired_banner_visible(&self) -> bool {
         self.editing_queued_id.is_none()
-            && self.active_cache_expiry().is_some_and(|eval| eval.expired)
+            && self
+                .evaluate_cache_expiry_at(self.cache_clock_ms)
+                .is_some_and(|eval| eval.expired)
     }
 
     pub fn set_window_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
@@ -643,7 +643,9 @@ impl ComposerView {
         }
 
         let now = now_ms();
-        let prev_expired = self.active_cache_expiry().is_some_and(|eval| eval.expired);
+        let prev_expired = self
+            .evaluate_cache_expiry_at(self.cache_clock_ms)
+            .is_some_and(|eval| eval.expired);
 
         self.cache_clock_ms = now;
 
@@ -3057,18 +3059,9 @@ impl ComposerView {
             return;
         }
 
-        if self.handle_submit_text(&text, Some(window), cx) {
+        if self.handle_submit_text_with_steer(&text, Some(window), None, cx) {
             self.clear_draft(window, cx);
         }
-    }
-
-    fn handle_submit_text(
-        &mut self,
-        raw: &str,
-        window: Option<&Window>,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        self.handle_submit_text_with_steer(raw, window, None, cx)
     }
 
     fn handle_submit_text_with_steer(
@@ -4104,7 +4097,9 @@ impl ComposerView {
             return None;
         }
 
-        let expiry = self.active_cache_expiry().filter(|eval| eval.expired)?;
+        let expiry = self
+            .evaluate_cache_expiry_at(self.cache_clock_ms)
+            .filter(|eval| eval.expired)?;
         let theme = cx.theme();
         let elapsed = format_elapsed_cache_duration(expiry.elapsed_ms, cx);
         let ttl = format_cache_minutes_label(expiry.ttl_minutes, cx);
@@ -5166,8 +5161,8 @@ impl Render for ComposerView {
             let tip = tr!(
                 cx,
                 "composer.context_usage",
-                used = format_token_count(usage.used_tokens),
-                window = format_token_count(usage.window_tokens),
+                used = nmd_protocol::format::format_compact_tokens(usage.used_tokens),
+                window = nmd_protocol::format::format_compact_tokens(usage.window_tokens),
                 percent = percent
             );
 
@@ -5696,35 +5691,6 @@ fn render_drag_grip(color: Hsla) -> AnyElement {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn compute_composer_height(
-    textarea_height: Pixels,
-    session: &ComposerSessionState,
-    active_provider: Option<&ProviderConfig>,
-    plan_steps_height_px: f32,
-    attachment_count: usize,
-    reference_count: usize,
-    show_all_queued: bool,
-    expanded_queued_ids: &HashSet<String>,
-    is_editing_queued: bool,
-    cache_expired_banner: bool,
-) -> Pixels {
-    compute_composer_height_with_prompt_state(
-        textarea_height,
-        session,
-        false,
-        None,
-        active_provider,
-        plan_steps_height_px,
-        attachment_count,
-        reference_count,
-        show_all_queued,
-        expanded_queued_ids,
-        is_editing_queued,
-        cache_expired_banner,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn compute_composer_height_with_prompt_state(
     textarea_height: Pixels,
     session: &ComposerSessionState,
@@ -5830,8 +5796,4 @@ fn image_format_from_media_type(media_type: &str) -> Option<ImageFormat> {
         "image/gif" => Some(ImageFormat::Gif),
         _ => None,
     }
-}
-
-fn format_token_count(tokens: u64) -> String {
-    nmd_protocol::format::format_compact_tokens(tokens)
 }

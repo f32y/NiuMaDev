@@ -1873,28 +1873,33 @@ impl MainView {
         &self.store
     }
 
+    #[cfg(test)]
     pub fn active_surface(&self, cx: &App) -> ActiveSurface {
         self.store.read(cx).active_surface()
     }
 
+    #[cfg(test)]
     pub fn set_surface(&self, surface: ActiveSurface, cx: &mut App) {
         self.store.update(cx, |store, cx| {
             store.set_surface(surface, cx);
         });
     }
 
+    #[cfg(test)]
     pub fn toggle_quick_appearance(&self, cx: &mut App) {
         self.store.update(cx, |store, cx| {
             store.toggle_quick_appearance(cx);
         });
     }
 
+    #[cfg(test)]
     pub fn toggle_locale(&self, cx: &mut App) {
         self.store.update(cx, |store, cx| {
             store.toggle_locale(cx);
         });
     }
 
+    #[cfg(test)]
     pub fn tokio_ready(&self, cx: &App) -> bool {
         self.preview_view.read(cx).tokio_ready()
     }
@@ -3026,8 +3031,8 @@ impl MainView {
                         });
 
                         workspace_send.update(cx, |workspace, cx| {
-                            workspace.submit_confirmed_prompt(
-                                &chat_id,
+                            workspace.submit_prompt_for_active_chat(
+                                Some(&chat_id),
                                 text.clone(),
                                 attachments.clone(),
                                 references.clone(),

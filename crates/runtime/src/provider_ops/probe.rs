@@ -22,7 +22,6 @@ use crate::dsh::normalize::{
     parse_dsh_command_line,
 };
 use crate::login_env::LoginShellEnv;
-use crate::managed_process::configure_background_command;
 use crate::time::now_ms;
 
 const CLI_VERIFY_TIMEOUT: Duration = Duration::from_secs(2);
@@ -343,7 +342,7 @@ async fn probe_resolved_cli_version(
         .kill_on_drop(true)
         .env_clear();
 
-    configure_background_command(&mut cmd);
+    nmd_process::configure_no_window(cmd.as_std_mut());
 
     for (key, value) in full_env {
         cmd.env(key, value);

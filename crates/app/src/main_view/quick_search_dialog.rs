@@ -2,8 +2,8 @@
 
 use gpui::{
     AppContext, Context, Entity, Focusable, FontWeight, InteractiveElement, IntoElement,
-    KeyDownEvent, ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement,
-    Styled, Subscription, Window, div, px,
+    KeyDownEvent, ParentElement, Render, ScrollHandle, StatefulInteractiveElement, Styled,
+    Subscription, Window, div, px,
 };
 use nmd_chat_ui::{ProviderIcon, ProviderLogo};
 use nmd_i18n::{UiLocale, tr};
@@ -288,11 +288,11 @@ impl Render for QuickSearchDialog {
         } else {
             for (index, item) in results.iter().enumerate() {
                 if index == 0 && chat_count > 0 {
-                    list = list.child(section_label(tr!(cx, "search.conversations"), theme));
+                    list = list.child(PickerSectionLabel::new(tr!(cx, "search.conversations")));
                 }
 
                 if index == chat_count && results.len() > chat_count {
-                    list = list.child(section_label(tr!(cx, "search.workspaces"), theme));
+                    list = list.child(PickerSectionLabel::new(tr!(cx, "search.workspaces")));
                 }
 
                 let is_selected = index == selected_index;
@@ -438,8 +438,4 @@ impl Render for QuickSearchDialog {
                 });
             })
     }
-}
-
-fn section_label(label: SharedString, _theme: &Theme) -> impl IntoElement {
-    PickerSectionLabel::new(label)
 }

@@ -675,8 +675,9 @@ impl OnboardingDialog {
             };
 
             let _ = cx.update(|_window, cx| {
-                let result =
-                    store.update(cx, |store, cx| store.open_permanent_directory(&chosen, cx));
+                let result = store.update(cx, |store, cx| {
+                    store.add_workspace(chosen.to_string_lossy().into_owned(), None, cx)
+                });
 
                 if let Err(err) = result {
                     overlays.update(cx, |overlays, cx| {

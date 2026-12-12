@@ -313,17 +313,6 @@ impl RemoteSettingsPanel {
         self.apply_patch(patch, cx);
     }
 
-    fn clear_relay(&mut self, cx: &mut Context<Self>) {
-        self.apply_patch(
-            RemoteHostConfigPatch {
-                relay_url: Some(None),
-                relay_access_key: Some(None),
-                ..RemoteHostConfigPatch::default()
-            },
-            cx,
-        );
-    }
-
     fn start_pairing(&mut self, cx: &mut Context<Self>) {
         match self.store.read(cx).bridge().start_remote_pairing() {
             Ok(_) => {
@@ -633,7 +622,14 @@ impl Render for RemoteSettingsPanel {
                             .disabled(self.busy)
                             .on_click(cx.listener(
                                 |this, _event, _window, cx| {
-                                    this.clear_relay(cx);
+                                    this.apply_patch(
+                                        RemoteHostConfigPatch {
+                                            relay_url: Some(None),
+                                            relay_access_key: Some(None),
+                                            ..RemoteHostConfigPatch::default()
+                                        },
+                                        cx,
+                                    );
                                 },
                             )),
                         ),

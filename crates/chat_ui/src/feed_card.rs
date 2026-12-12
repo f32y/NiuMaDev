@@ -278,7 +278,7 @@ impl RenderOnce for FeedTaskCard {
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            let truncated = truncate_chars(preview, 180);
+            let truncated = nmd_protocol::format::truncate_chars(preview, 180);
 
             inner = inner.child(
                 div()
@@ -393,7 +393,7 @@ impl RenderOnce for FeedTaskCard {
                         .text_ellipsis()
                         .text_size(px(11.5))
                         .text_color(theme.fg_muted)
-                        .child(truncate_chars(summary, 110)),
+                        .child(nmd_protocol::format::truncate_chars(summary, 110)),
                 );
             }
 
@@ -518,7 +518,7 @@ impl RenderOnce for FeedTaskCard {
                         .font_family(theme.mono_font_family.clone())
                         .text_size(px(11.5))
                         .text_color(theme.fg_secondary)
-                        .child(truncate_chars(detail, 120)),
+                        .child(nmd_protocol::format::truncate_chars(detail, 120)),
                 );
             }
 
@@ -808,8 +808,4 @@ fn render_feed_status_pill(card_id: &ElementId, status: FeedCardStatus, cx: &App
     }
 
     pill.child(label).into_any_element()
-}
-
-fn truncate_chars(text: &str, max_chars: usize) -> String {
-    nmd_protocol::format::truncate_chars(text, max_chars)
 }

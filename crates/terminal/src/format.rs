@@ -10,11 +10,6 @@ const MAX_ASK_AGENT_CHARS: usize = 12_000;
 const ASK_AGENT_HEAD_CHARS: usize = 3_000;
 const ASK_AGENT_TAIL_CHARS: usize = 8_800;
 
-/// Normalizes `file://` URLs and leading Windows `/C:/...` slash prefixes in CWDs.
-pub fn normalize_terminal_cwd(raw: &str) -> String {
-    normalize_osc7_cwd(raw)
-}
-
 /// Formats terminal command metadata and output into a Markdown block ready to append
 /// to an Agent conversation composer draft:
 /// - normalizes `file://` and Windows `/C:/` working directories,
@@ -32,7 +27,7 @@ pub fn format_terminal_context_for_agent(
         header_parts.push(format!("Command: `{cmd}`"));
     }
 
-    if let Some(dir) = cwd.map(normalize_terminal_cwd).filter(|d| !d.is_empty()) {
+    if let Some(dir) = cwd.map(normalize_osc7_cwd).filter(|d| !d.is_empty()) {
         header_parts.push(format!("Directory: `{dir}`"));
     }
 
@@ -142,19 +137,6 @@ pub fn find_terminal_profile<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn normalizes_file_urls_and_windows_drive_slash_paths() {
-        assert_eq!(
-            normalize_terminal_cwd("file:///C:/Users/dev/project"),
-            "C:/Users/dev/project"
-        );
-        assert_eq!(
-            normalize_terminal_cwd("file://localhost/Users/dev/repo"),
-            "/Users/dev/repo"
-        );
-        assert_eq!(normalize_terminal_cwd("/D:/work"), "D:/work");
-    }
 
     #[test]
     fn ask_agent_upgrades_fence_and_truncates_long_output() {

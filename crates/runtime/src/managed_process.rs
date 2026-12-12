@@ -178,7 +178,7 @@ impl ManagedProcess {
             command.process_group(0);
         }
 
-        configure_background_command(&mut command);
+        nmd_process::configure_no_window(command.as_std_mut());
 
         #[cfg(windows)]
         let pending_windows_job = match KillOnCloseJob::new() {
@@ -377,11 +377,6 @@ fn spawn_stderr_reader(
             }
         }
     })
-}
-
-/// Configures platform-specific creation flags for headless background child processes.
-pub(crate) fn configure_background_command(command: &mut Command) {
-    nmd_process::configure_no_window(command.as_std_mut());
 }
 
 fn map_spawn_error(program: &Path, error: io::Error) -> RuntimeError {

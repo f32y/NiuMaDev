@@ -56,7 +56,7 @@ impl PlanArtifactCard {
             id: id.into(),
             data,
             variant: ArtifactCardVariant::Card,
-            proceed_shortcut: Some(default_proceed_shortcut()),
+            proceed_shortcut: Some(primary_shortcut_label("↵")),
             on_proceed: None,
             on_open: None,
         }
@@ -94,10 +94,6 @@ impl RenderOnce for PlanArtifactCard {
             ArtifactCardVariant::Bubble => render_bubble_card(self, cx),
         }
     }
-}
-
-fn default_proceed_shortcut() -> SharedString {
-    primary_shortcut_label("↵")
 }
 
 fn clamp_summary_lines(raw: &str, max_lines: usize, max_chars: usize) -> String {

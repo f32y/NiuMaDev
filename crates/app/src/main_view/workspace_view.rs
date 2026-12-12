@@ -2703,28 +2703,6 @@ impl WorkspaceView {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn submit_confirmed_prompt(
-        &mut self,
-        chat_id: &ChatId,
-        text: String,
-        attachments: Vec<BlobRef>,
-        references: Vec<FileReference>,
-        steer: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.submit_prompt_for_active_chat(
-            Some(chat_id),
-            text,
-            attachments,
-            references,
-            steer,
-            window,
-            cx,
-        );
-    }
-
     fn handle_client_slash_command(
         &mut self,
         command: &ClientSlashCommand,
@@ -2838,7 +2816,7 @@ impl WorkspaceView {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn submit_prompt_for_active_chat(
+    pub(crate) fn submit_prompt_for_active_chat(
         &mut self,
         expected_chat_id: Option<&ChatId>,
         text: String,
