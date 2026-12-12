@@ -18336,7 +18336,7 @@ async fn sidebar_add_workspace_button_fades_in_and_out_on_header_hover(cx: &mut 
     visual_cx.run_until_parked();
 
     assert!(
-        !sidebar.read_with(visual_cx, |s, _| s.is_workspaces_header_hovered()),
+        !sidebar.read_with(visual_cx, |s, cx| s.is_workspaces_header_hovered(cx)),
         "MouseExitEvent must clear workspaces_header_hovered"
     );
 
