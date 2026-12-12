@@ -1,0 +1,262 @@
+//! Background storage checkpointing, custom title application, and metrics snapshot persistence.
+
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+use nmd_protocol::chat::ViewSlotPatch;
+use nmd_protocol::id::ChatId;
+use nmd_storage::database::SqliteDatabase;
+use nmd_storage::records::ChatRecordPatch;
+use tokio::runtime::Handle as TokioHandle;
+
+use super::{ActiveChat, ChatCore};
+use crate::agent_client::normalize_chat_title;
+use crate::external_sessions::jsonl::read_file_watermark;
+use crate::metrics_tracker::{MetricsUpdate, write_cached_turn_metrics};
+use crate::subagent_coordinator::persist_dirty_subagents;
+use crate::time::now_ms;
+use crate::view_publisher::TranscriptPersistencePlan;
+
+impl ActiveChat {
+    /// Applies a user-authored custom title override (`Some`) or clears it (`None`) to restore
+    /// the latest harness auto title, syncing the resulting visible title to the live harness.
+    pub fn apply_custom_title(&self, custom_title: Option<&str>) {
+        let normalized_custom = custom_title
+            .map(normalize_chat_title)
+            .filter(|value| !value.is_empty());
+
+        let rename_target = {
+            let mut core = self.core.lock();
+
+            core.custom_title = normalized_custom;
+
+            let effective = core.effective_title().to_string();
+
+            if core.publisher.slots().title != effective {
+                core.publisher
+                    .replace_slot(ViewSlotPatch::Title(effective.clone()));
+
+                core.publisher.flush();
+            }
+
+            (!core.closed && !effective.is_empty())
+                .then(|| {
+                    core.client
+                        .clone()
+                        .map(|client| (client, core.external_chat_id.clone(), effective))
+                })
+                .flatten()
+        };
+
+        if let Some((client, external_chat_id, target_title)) = rename_target
+            && let Some(handle) = self
+                .tokio_handle
+                .lock()
+                .clone()
+                .or_else(|| TokioHandle::try_current().ok())
+        {
+            handle.spawn(async move {
+                client.rename_session(external_chat_id, target_title).await;
+            });
+        }
+    }
+
+    pub(super) fn schedule_background_checkpoint(self: &Arc<Self>) {
+        let handle = self
+            .tokio_handle
+            .lock()
+            .clone()
+            .or_else(|| TokioHandle::try_current().ok());
+
+        if let Some(handle) = handle {
+            let active = Arc::clone(self);
+
+            let task = handle.spawn_blocking(move || {
+                active.checkpoint_to_storage_inner(true);
+            });
+
+            self.tasks.lock().background_checkpoint = Some(task);
+        } else {
+            self.checkpoint_to_storage_inner(true);
+        }
+    }
+
+    pub fn checkpoint_to_storage(&self) {
+        self.checkpoint_to_storage_inner(false);
+    }
+
+    pub(super) fn checkpoint_to_storage_inner(&self, skip_if_closed: bool) {
+        let (chat_id, has_external_file) = {
+            let _checkpoint_guard = self.checkpoint_lock.lock();
+
+            let (
+                chat_id,
+                transcript_plan,
+                dirty_subagents,
+                auto_title,
+                usage,
+                plan,
+                turn_checkpoints,
+                last_turn_metrics,
+            ) = {
+                let mut core = self.core.lock();
+
+                if skip_if_closed && core.closed {
+                    return;
+                }
+
+                let transcript_plan = core.publisher.take_persistence_plan();
+                let dirty_subagents = core.subagents.take_dirty_for_persist();
+
+                (
+                    self.chat_id.clone(),
+                    transcript_plan,
+                    dirty_subagents,
+                    core.auto_title.clone(),
+                    core.publisher.slots().usage,
+                    core.publisher.slots().plan.clone(),
+                    core.turn_checkpoints.clone(),
+                    core.metrics_tracker.last_settled_metrics().cloned(),
+                )
+            };
+
+            let checkpoint_now = now_ms();
+            let db = self.db.lock();
+
+            let transcript_failed =
+                apply_transcript_persistence_plan(&db, &chat_id, &transcript_plan);
+
+            let failed_subagents = if dirty_subagents.is_empty() {
+                Vec::new()
+            } else {
+                persist_dirty_subagents(&db, &chat_id, &dirty_subagents)
+            };
+
+            let existing_meta = db
+                .get_chat(&chat_id)
+                .ok()
+                .flatten()
+                .map(|record| record.backend_meta)
+                .unwrap_or_default();
+
+            let mut next_meta = existing_meta.clone();
+
+            next_meta.turn_checkpoints = turn_checkpoints;
+
+            write_cached_turn_metrics(&mut next_meta, last_turn_metrics.as_ref());
+
+            let monitoring_enabled = self.is_external_sync_monitoring_enabled();
+
+            let allow_external_sync = monitoring_enabled
+                && self
+                    .external_sync
+                    .allow_local_watermark_sync
+                    .load(Ordering::Relaxed);
+
+            if allow_external_sync {
+                self.note_local_external_activity();
+            }
+
+            let has_external_file = if allow_external_sync
+                && let Some(import_meta) = next_meta.external_import.as_mut()
+            {
+                import_meta.last_local_write_at_ms = Some(checkpoint_now);
+
+                if let Some(file_path) = import_meta.file_path.as_deref() {
+                    if let Some(disk) = read_file_watermark(Path::new(file_path)) {
+                        import_meta.synced_mtime_ms = Some(disk.mtime_ms);
+                        import_meta.synced_size_bytes = Some(disk.size_bytes);
+                        import_meta.dismissed_mtime_ms = None;
+                        import_meta.dismissed_size_bytes = None;
+                    }
+
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+
+            let backend_meta = (next_meta != existing_meta).then_some(next_meta);
+
+            let has_activity_changes =
+                !matches!(transcript_plan, TranscriptPersistencePlan::NoChange)
+                    || !dirty_subagents.is_empty();
+
+            let patch = ChatRecordPatch {
+                title: (!auto_title.is_empty()).then_some(auto_title),
+                usage: Some(usage),
+                plan: Some(plan),
+                backend_meta,
+                updated_at_ms: has_activity_changes.then_some(checkpoint_now),
+                ..ChatRecordPatch::default()
+            };
+
+            let _ = db.update_chat(&chat_id, &patch);
+
+            drop(db);
+
+            if transcript_failed || !failed_subagents.is_empty() {
+                let mut core = self.core.lock();
+
+                if transcript_failed {
+                    core.publisher.mark_full_replace_needed();
+                }
+
+                if !failed_subagents.is_empty() {
+                    core.subagents
+                        .restore_dirty_after_persist_failure(&failed_subagents);
+                }
+            }
+
+            (chat_id, has_external_file)
+        };
+
+        if has_external_file {
+            self.schedule_external_watermark_followup(chat_id);
+        }
+    }
+}
+
+pub(super) fn apply_transcript_persistence_plan(
+    db: &SqliteDatabase,
+    chat_id: &ChatId,
+    plan: &TranscriptPersistencePlan,
+) -> bool {
+    match plan {
+        TranscriptPersistencePlan::NoChange => false,
+        TranscriptPersistencePlan::FullReplace(items) => {
+            db.replace_transcript(chat_id, items).is_err()
+        }
+        TranscriptPersistencePlan::Incremental {
+            truncate_from_seq,
+            upserts,
+        } => db
+            .apply_transcript_delta(chat_id, *truncate_from_seq, upserts)
+            .is_err(),
+    }
+}
+
+pub(super) fn apply_metrics_update(
+    core: &mut ChatCore,
+    update: MetricsUpdate,
+    flush_immediately: &mut bool,
+    schedule_metrics_delay_ms: &mut Option<u64>,
+) {
+    match update {
+        MetricsUpdate::None => {}
+        MetricsUpdate::EmitNow(metrics) => {
+            core.metrics_emit_scheduled = false;
+
+            core.publisher
+                .replace_slot(ViewSlotPatch::TurnMetrics(metrics));
+
+            *flush_immediately = true;
+        }
+        MetricsUpdate::ScheduleAfterMs(delay_ms) => {
+            *schedule_metrics_delay_ms = Some(delay_ms);
+        }
+    }
+}

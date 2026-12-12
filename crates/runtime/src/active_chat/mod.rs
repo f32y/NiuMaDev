@@ -1,0 +1,1885 @@
+//! Single-lock live chat session coordinator (`ChatCore` + `ActiveChat`) managing turn lifecycle,
+//! reactive settle, view publishing, subagent/background task tracking, and storage checkpointing.
+
+mod background_tasks;
+mod checkpoint;
+mod config;
+mod events;
+mod external_sync;
+mod inline_images;
+mod interactions;
+mod queue;
+mod rewind;
+mod subagents;
+#[cfg(test)]
+mod tests;
+
+pub use self::background_tasks::dismiss_superseded_artifact_reviews;
+pub use nmd_protocol::chat::{RewindRuntimeOutcome, RewoundPromptDraft};
+
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use nmd_protocol::chat::{
+    ArtifactItem, ArtifactKind, ArtifactStatus, BackgroundTask, BackgroundTaskStatus, BlobRef,
+    ChatConfigOption, ChatPatch, ChatPhase, ChatSnapshot, ConversationOutline, FileReference,
+    NoticeItem, NoticeKind, NoticeLevel, PermissionPrompt, PlanStep, QuestionPrompt,
+    QueuePauseReason, QueuedPromptItem, RewindCapabilities, SlashCommand, SubagentStatus,
+    TranscriptItem, TurnCheckpointRecord, TurnOutcome, TurnStatusItem, UrlPrompt, UserMessageItem,
+    ViewSlotPatch, ViewSlots, derive_last_model_activity_at_ms, settle_turn_plan_steps,
+};
+use nmd_protocol::error::DomainErrorCode;
+use nmd_protocol::id::{
+    BackgroundTaskId, ChatId, ExternalChatId, ProviderId, SubagentId, TranscriptItemId, WorkspaceId,
+};
+use nmd_protocol::provider::ProviderKind;
+use nmd_storage::blob_store::BlobStore;
+use nmd_storage::database::SqliteDatabase;
+use nmd_storage::records::{ChatRecord, ChatRecordPatch};
+use parking_lot::Mutex;
+use tokio::runtime::Handle as TokioHandle;
+use tokio::sync::{Mutex as AsyncMutex, broadcast, mpsc, oneshot};
+use tokio::task::JoinHandle;
+use tokio::time::sleep;
+use uuid::Uuid;
+
+use self::background_tasks::{
+    max_user_message_turn, settle_pending_artifact_reviews, upsert_background_task,
+};
+use self::config::{
+    apply_client_full_access_overlay, config_options_have_native_full_access,
+    extract_selected_model_and_thought,
+};
+use self::external_sync::ExternalSyncState;
+use self::inline_images::{is_duplicate_error_text, load_prompt_images};
+use self::interactions::{PendingPermission, PendingQuestion, PendingUrl};
+use crate::agent_client::{
+    ClientCapabilities, ClientEvent, PermissionDecision, PromptOutcome, PromptStopReason,
+    PromptSubmission, QuestionDecision, SharedAgentClient, UrlDecision, is_nameable_prompt_text,
+    normalize_chat_title,
+};
+use crate::error::RuntimeError;
+use crate::mcp_approvals::McpApprovalStore;
+use crate::metrics_tracker::{MetricsUpdate, SessionMetricsTracker, parse_cached_turn_metrics};
+use crate::prompt_queue::PromptQueue;
+use crate::subagent_coordinator::SubagentCoordinator;
+use crate::thought_level_memory::{ModelThoughtLevelMemory, SessionThoughtLevelTracker};
+use crate::time::now_ms;
+use crate::transcript_reducer::TranscriptReducer;
+use crate::view_publisher::ViewPublisherConfig;
+
+const REACTIVE_AFTER_TASK_SETTLE_MS: u64 = 3_500;
+const REACTIVE_STREAM_IDLE_SETTLE_MS: u64 = 1_500;
+const BACKGROUND_WORK_POLL_INTERVAL_MS: u64 = 1_500;
+
+struct ChatCore {
+    provider_id: ProviderId,
+    provider_kind: ProviderKind,
+    external_chat_id: ExternalChatId,
+    client: Option<SharedAgentClient>,
+    capabilities: ClientCapabilities,
+    publisher: TranscriptReducer,
+    subagents: SubagentCoordinator,
+    queue: PromptQueue,
+    pending_steer: Option<QueuedPromptItem>,
+    active_turn_started_at_ms: Option<u64>,
+    turn_plan_updated: bool,
+    turn_in_flight: bool,
+    waiting_for_background_work: bool,
+    reactive_activity_epoch: u64,
+    background_task_indices: HashMap<BackgroundTaskId, usize>,
+    background_task_settled_indices: HashMap<BackgroundTaskId, usize>,
+    background_tasks: HashMap<BackgroundTaskId, BackgroundTask>,
+    artifact_indices: HashMap<String, usize>,
+    pending_permissions: Vec<PendingPermission>,
+    pending_questions: Vec<PendingQuestion>,
+    pending_urls: Vec<PendingUrl>,
+    pending_handoff_text: Option<String>,
+    handoff_in_flight: Option<String>,
+    turn_checkpoints: BTreeMap<u32, TurnCheckpointRecord>,
+    metrics_tracker: SessionMetricsTracker,
+    metrics_emit_scheduled: bool,
+    thought_level_tracker: SessionThoughtLevelTracker,
+    session_allowed_mcp_servers: HashSet<String>,
+    mcp_approvals: Option<Arc<Mutex<McpApprovalStore>>>,
+    auto_allow_mcp_in_auto_mode: bool,
+    last_mode_id: Option<String>,
+    driver_has_native_full_access: bool,
+    full_access_active: bool,
+    auto_title: String,
+    custom_title: Option<String>,
+    flush_scheduled: bool,
+    closed: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ProviderChatPolicy {
+    auto_allows_mcp_in_auto_mode: bool,
+    supports_reactive_background_activity: bool,
+    supports_client_side_full_access_overlay: bool,
+    force_refresh_unsettled_subagents_on_open: bool,
+    awaits_background_work_after_turn: bool,
+    cancel_turn_stops_only_non_background_work: bool,
+}
+
+impl ProviderChatPolicy {
+    const fn for_kind(kind: ProviderKind) -> Self {
+        let is_antigravity = matches!(kind, ProviderKind::Antigravity);
+
+        let supports_client_side_full_access_overlay = !matches!(
+            kind,
+            ProviderKind::Claude | ProviderKind::Codex | ProviderKind::Dsh
+        );
+
+        Self {
+            auto_allows_mcp_in_auto_mode: is_antigravity,
+            supports_reactive_background_activity: is_antigravity,
+            supports_client_side_full_access_overlay,
+            force_refresh_unsettled_subagents_on_open: is_antigravity,
+            awaits_background_work_after_turn: is_antigravity,
+            cancel_turn_stops_only_non_background_work: !is_antigravity,
+        }
+    }
+}
+
+impl ChatCore {
+    fn policy(&self) -> ProviderChatPolicy {
+        ProviderChatPolicy::for_kind(self.provider_kind)
+    }
+
+    fn take_turn_plan_snapshot(&mut self, outcome: TurnOutcome) -> Option<Vec<PlanStep>> {
+        let should_attach = self.turn_plan_updated && !self.publisher.slots().plan.is_empty();
+
+        self.turn_plan_updated = false;
+
+        if !should_attach {
+            return None;
+        }
+
+        let settled = settle_turn_plan_steps(&self.publisher.slots().plan, outcome);
+
+        if let Cow::Owned(steps) = settled {
+            self.publisher
+                .replace_slot(ViewSlotPatch::Plan(steps.clone()));
+
+            Some(steps)
+        } else {
+            Some(self.publisher.slots().plan.clone())
+        }
+    }
+
+    fn is_in_auto_mode(&self) -> bool {
+        if let Some(mode_opt) = self
+            .publisher
+            .slots()
+            .config_options
+            .iter()
+            .find(|opt| opt.id == "mode" || opt.category.as_deref() == Some("mode"))
+        {
+            return mode_opt.current_value.trim().eq_ignore_ascii_case("auto");
+        }
+
+        self.last_mode_id
+            .as_deref()
+            .is_some_and(|mode| mode.trim().eq_ignore_ascii_case("auto"))
+    }
+
+    fn should_auto_allow_all_mcp(&self) -> bool {
+        self.policy().auto_allows_mcp_in_auto_mode
+            && self.auto_allow_mcp_in_auto_mode
+            && self.is_in_auto_mode()
+    }
+}
+
+impl ChatCore {
+    fn sync_pending_slots(&mut self) {
+        let perms: Vec<PermissionPrompt> = self
+            .pending_permissions
+            .iter()
+            .map(|entry| entry.prompt.clone())
+            .collect();
+
+        let questions: Vec<QuestionPrompt> = self
+            .pending_questions
+            .iter()
+            .map(|entry| entry.prompt.clone())
+            .collect();
+
+        let urls: Vec<UrlPrompt> = self
+            .pending_urls
+            .iter()
+            .map(|entry| entry.prompt.clone())
+            .collect();
+
+        let has_waiting = !perms.is_empty() || !questions.is_empty() || !urls.is_empty();
+
+        self.publisher
+            .replace_slot(ViewSlotPatch::PendingPermissions(perms));
+
+        self.publisher
+            .replace_slot(ViewSlotPatch::PendingQuestions(questions));
+
+        self.publisher
+            .replace_slot(ViewSlotPatch::PendingUrlElicitations(urls));
+
+        if has_waiting && self.publisher.slots().phase == ChatPhase::Prompting {
+            self.publisher
+                .replace_slot(ViewSlotPatch::Phase(ChatPhase::AwaitingPermission));
+        } else if !has_waiting && self.publisher.slots().phase == ChatPhase::AwaitingPermission {
+            self.publisher
+                .replace_slot(ViewSlotPatch::Phase(ChatPhase::Prompting));
+        }
+    }
+
+    fn sync_queue_slots(&mut self) {
+        self.publisher
+            .replace_slot(ViewSlotPatch::QueuedPrompts(self.queue.snapshot()));
+
+        self.publisher
+            .replace_slot(ViewSlotPatch::QueuePausedReason(self.queue.paused_reason()));
+    }
+
+    fn effective_title(&self) -> &str {
+        self.custom_title
+            .as_deref()
+            .filter(|value| !value.is_empty())
+            .unwrap_or(self.auto_title.as_str())
+    }
+
+    fn is_ready_for_turn(&self) -> bool {
+        !self.closed
+            && self.client.is_some()
+            && matches!(
+                self.publisher.slots().phase,
+                ChatPhase::Ready | ChatPhase::Idle | ChatPhase::Error
+            )
+    }
+
+    fn cancel_all_pending_interactions(&mut self) {
+        for pending in self.pending_permissions.drain(..) {
+            let _ = pending.responder.send(PermissionDecision::Cancelled);
+        }
+
+        for pending in self.pending_questions.drain(..) {
+            let _ = pending.responder.send(QuestionDecision::Cancelled);
+        }
+
+        for pending in self.pending_urls.drain(..) {
+            let _ = pending.responder.send(UrlDecision::Cancelled);
+        }
+
+        self.sync_pending_slots();
+    }
+
+    fn has_pending_interactions(&self) -> bool {
+        !self.pending_permissions.is_empty()
+            || !self.pending_questions.is_empty()
+            || !self.pending_urls.is_empty()
+    }
+
+    fn has_awaited_background_work(&self) -> bool {
+        let has_active_bg = self
+            .background_tasks
+            .values()
+            .any(BackgroundTask::is_active_awaited);
+
+        has_active_bg || self.subagents.has_active()
+    }
+
+    fn is_metrics_external_wait_active(&self) -> bool {
+        self.publisher.has_in_progress_tool_calls()
+            || self.has_pending_interactions()
+            || (self.waiting_for_background_work && self.has_awaited_background_work())
+    }
+
+    fn sync_metrics_external_wait(&mut self, now: u64) {
+        let waiting = self.is_metrics_external_wait_active();
+
+        self.metrics_tracker.set_external_wait(waiting, now);
+    }
+
+    fn reactive_settle_plan(&self, delay_ms: u64) -> Option<(u64, u64)> {
+        if self.closed
+            || self.turn_in_flight
+            || !self.waiting_for_background_work
+            || self.has_awaited_background_work()
+            || self.publisher.has_in_progress_tool_calls()
+            || self.has_pending_interactions()
+        {
+            return None;
+        }
+
+        Some((self.reactive_activity_epoch, delay_ms))
+    }
+
+    fn note_reactive_model_activity(
+        &mut self,
+        now: u64,
+        flush_immediately: &mut bool,
+    ) -> ReactiveSettleAction {
+        if self.turn_in_flight {
+            return ReactiveSettleAction::None;
+        }
+
+        if !self.waiting_for_background_work {
+            if !self.policy().supports_reactive_background_activity
+                || self.publisher.slots().phase != ChatPhase::Ready
+            {
+                return ReactiveSettleAction::None;
+            }
+
+            self.waiting_for_background_work = true;
+            self.active_turn_started_at_ms = Some(now);
+
+            self.publisher
+                .replace_slot(ViewSlotPatch::ActiveTurnStartedAtMs(Some(now)));
+
+            self.publisher
+                .replace_slot(ViewSlotPatch::Phase(ChatPhase::Prompting));
+
+            *flush_immediately = true;
+        }
+
+        self.reactive_activity_epoch = self.reactive_activity_epoch.saturating_add(1);
+
+        if self.has_awaited_background_work()
+            || self.publisher.has_in_progress_tool_calls()
+            || self.has_pending_interactions()
+        {
+            ReactiveSettleAction::Cancel
+        } else {
+            ReactiveSettleAction::Schedule {
+                epoch: self.reactive_activity_epoch,
+                delay_ms: REACTIVE_STREAM_IDLE_SETTLE_MS,
+            }
+        }
+    }
+
+    fn note_background_work_updated(&mut self) -> ReactiveSettleAction {
+        if self.turn_in_flight || !self.waiting_for_background_work {
+            return ReactiveSettleAction::None;
+        }
+
+        self.reactive_activity_epoch = self.reactive_activity_epoch.saturating_add(1);
+
+        if self.has_awaited_background_work()
+            || self.publisher.has_in_progress_tool_calls()
+            || self.has_pending_interactions()
+        {
+            ReactiveSettleAction::Cancel
+        } else {
+            ReactiveSettleAction::Schedule {
+                epoch: self.reactive_activity_epoch,
+                delay_ms: REACTIVE_AFTER_TASK_SETTLE_MS,
+            }
+        }
+    }
+
+    fn settle_active_background_work(
+        &mut self,
+        bg_status: BackgroundTaskStatus,
+        subagent_status: SubagentStatus,
+        only_non_background_subagents: bool,
+        now: u64,
+    ) {
+        let active_bg_ids: Vec<BackgroundTaskId> = self
+            .background_tasks
+            .iter()
+            .filter(|(_, task)| task.is_active_awaited())
+            .map(|(id, _)| id.clone())
+            .collect();
+
+        for task_id in active_bg_ids {
+            if let Some(mut task) = self.background_tasks.get(&task_id).cloned() {
+                task.status = bg_status;
+                task.settled_at_ms = Some(now);
+                task.duration_ms = Some(now.saturating_sub(task.started_at_ms));
+                task.can_stop = Some(false);
+
+                upsert_background_task(self, task, now);
+            }
+        }
+
+        self.subagents.settle_active(
+            subagent_status,
+            only_non_background_subagents,
+            now,
+            &mut self.publisher,
+        );
+    }
+
+    fn stamp_subagent_attribution(
+        &self,
+        subagent_id: Option<&SubagentId>,
+        subagent_label: &mut Option<String>,
+    ) {
+        if subagent_label.is_none()
+            && let Some(id) = subagent_id
+            && let Some(label) = self.subagents.resolve_label(id)
+        {
+            *subagent_label = Some(label);
+        }
+    }
+
+    fn rebind_pending_interaction_subagent(
+        &mut self,
+        from: &SubagentId,
+        to: &SubagentId,
+        resolved_label: Option<&str>,
+    ) {
+        let mut changed = false;
+
+        for entry in &mut self.pending_permissions {
+            if entry.prompt.subagent_id.as_ref() == Some(from) {
+                entry.prompt.subagent_id = Some(to.clone());
+
+                if let Some(label) = resolved_label {
+                    entry.prompt.subagent_label = Some(label.to_string());
+                }
+
+                changed = true;
+            }
+        }
+
+        for entry in &mut self.pending_questions {
+            if entry.prompt.subagent_id.as_ref() == Some(from) {
+                entry.prompt.subagent_id = Some(to.clone());
+
+                if let Some(label) = resolved_label {
+                    entry.prompt.subagent_label = Some(label.to_string());
+                }
+
+                changed = true;
+            }
+        }
+
+        for entry in &mut self.pending_urls {
+            if entry.prompt.subagent_id.as_ref() == Some(from) {
+                entry.prompt.subagent_id = Some(to.clone());
+
+                if let Some(label) = resolved_label {
+                    entry.prompt.subagent_label = Some(label.to_string());
+                }
+
+                changed = true;
+            }
+        }
+
+        if changed {
+            self.sync_pending_slots();
+        }
+    }
+}
+
+enum ReactiveSettleAction {
+    None,
+    Cancel,
+    Schedule { epoch: u64, delay_ms: u64 },
+}
+
+pub struct ActiveChatInit {
+    pub record: ChatRecord,
+    pub initial_items: Vec<TranscriptItem>,
+    pub initial_slots: ViewSlots,
+    pub capabilities: ClientCapabilities,
+    pub client: Option<SharedAgentClient>,
+    pub events_rx: Option<mpsc::UnboundedReceiver<ClientEvent>>,
+    pub publisher_config: ViewPublisherConfig,
+    pub db: Arc<Mutex<SqliteDatabase>>,
+    pub blobs: Arc<BlobStore>,
+    pub thought_level_memory: Option<Arc<Mutex<ModelThoughtLevelMemory>>>,
+    pub mcp_approvals: Option<Arc<Mutex<McpApprovalStore>>>,
+    pub auto_allow_mcp_in_auto_mode: bool,
+}
+
+struct EventPump {
+    task: JoinHandle<()>,
+    sync_tx: mpsc::UnboundedSender<oneshot::Sender<()>>,
+}
+
+#[derive(Default)]
+struct ActiveChatTasks {
+    background_checkpoint: Option<JoinHandle<()>>,
+    pump: Option<EventPump>,
+    turn: Option<JoinHandle<()>>,
+    reactive_settle: Option<JoinHandle<()>>,
+    background_poll: Option<JoinHandle<()>>,
+    external_watermark: Option<JoinHandle<()>>,
+}
+
+/// Live chat execution host managing one conversation's state machine, streaming patches,
+/// pending interactive approvals, prompt queue, and WAL persistence checkpoints.
+pub struct ActiveChat {
+    chat_id: ChatId,
+    workspace_id: WorkspaceId,
+    cwd: String,
+    core: Mutex<ChatCore>,
+    db: Arc<Mutex<SqliteDatabase>>,
+    blobs: Arc<BlobStore>,
+    tokio_handle: Mutex<Option<TokioHandle>>,
+    config_mutation_lock: AsyncMutex<()>,
+    checkpoint_lock: Mutex<()>,
+    tasks: Mutex<ActiveChatTasks>,
+    external_sync: Arc<ExternalSyncState>,
+    host_observer_attached: AtomicBool,
+    in_flight_subagent_loads: Mutex<HashSet<SubagentId>>,
+}
+
+impl ActiveChat {
+    pub fn open(init: ActiveChatInit) -> Arc<Self> {
+        let ActiveChatInit {
+            record,
+            initial_items,
+            initial_slots,
+            capabilities,
+            client,
+            events_rx,
+            publisher_config,
+            db,
+            blobs,
+            thought_level_memory,
+            mcp_approvals,
+            auto_allow_mcp_in_auto_mode,
+        } = init;
+
+        let mut initial_items = initial_items;
+
+        dismiss_superseded_artifact_reviews(&mut initial_items);
+
+        let max_user_turn = max_user_message_turn(&initial_items);
+
+        let mut background_task_indices = HashMap::new();
+        let mut background_task_settled_indices = HashMap::new();
+        let mut artifact_indices = HashMap::new();
+        let mut seeded_plan_artifact: Option<ArtifactItem> = None;
+
+        for (index, item) in initial_items.iter().enumerate() {
+            match item {
+                TranscriptItem::BackgroundTask(task) => {
+                    if task.is_settlement_entry() {
+                        background_task_settled_indices.insert(task.task_id.clone(), index);
+                    } else {
+                        background_task_indices.insert(task.task_id.clone(), index);
+                    }
+                }
+                TranscriptItem::Artifact(artifact) => {
+                    artifact_indices.insert(artifact.artifact_id.clone(), index);
+
+                    if artifact.artifact_kind == ArtifactKind::Plan {
+                        seeded_plan_artifact = Some((**artifact).clone());
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let mut subagents = SubagentCoordinator::new(record.chat_id.clone());
+
+        if let Ok(stored_subagents) = db.lock().list_chat_subagents(&record.chat_id)
+            && !stored_subagents.is_empty()
+        {
+            subagents.seed_from_storage(stored_subagents);
+        }
+
+        let mut initial_slots = initial_slots;
+
+        let seeded_subagents = subagents.ordered_summaries();
+
+        if initial_slots.subagents.is_none() && !seeded_subagents.is_empty() {
+            initial_slots.subagents = Some(seeded_subagents);
+        }
+
+        if let Some(plan_artifact) = initial_slots.latest_plan_artifact.as_mut()
+            && plan_artifact.status == ArtifactStatus::AwaitingReview
+            && max_user_turn.is_some_and(|turn| plan_artifact.turn < turn)
+        {
+            plan_artifact.status = ArtifactStatus::Dismissed;
+        }
+
+        if initial_slots.latest_plan_artifact.is_none() && seeded_plan_artifact.is_some() {
+            initial_slots.latest_plan_artifact = seeded_plan_artifact;
+        }
+
+        let driver_has_native_full_access =
+            config_options_have_native_full_access(&initial_slots.config_options);
+
+        let mut full_access_active = !driver_has_native_full_access
+            && ProviderChatPolicy::for_kind(record.provider_kind)
+                .supports_client_side_full_access_overlay
+            && record.last_mode_id.as_deref() == Some("full-access");
+
+        apply_client_full_access_overlay(
+            &mut initial_slots.config_options,
+            &mut full_access_active,
+        );
+
+        if initial_slots.rewind_capabilities.is_none() {
+            initial_slots.rewind_capabilities = Some(if client.is_some() {
+                capabilities.rewind_capabilities()
+            } else {
+                RewindCapabilities::for_provider_kind(record.provider_kind)
+            });
+        }
+
+        if initial_slots.last_model_activity_at_ms.is_none() {
+            initial_slots.last_model_activity_at_ms =
+                derive_last_model_activity_at_ms(&initial_items);
+        }
+
+        let turn_checkpoints = record.backend_meta.turn_checkpoints.clone();
+        let initial_metrics = parse_cached_turn_metrics(&record.backend_meta);
+        let auto_title = normalize_chat_title(&record.title);
+
+        let custom_title = record
+            .custom_title
+            .as_deref()
+            .map(normalize_chat_title)
+            .filter(|val| !val.is_empty());
+
+        initial_slots.title = custom_title.clone().unwrap_or_else(|| auto_title.clone());
+
+        if initial_slots.turn_metrics.is_none() {
+            initial_slots.turn_metrics = initial_metrics.clone();
+        }
+
+        let resolved_provider_id = record
+            .provider_id
+            .clone()
+            .unwrap_or_else(|| ProviderId::from(record.provider_kind.as_str()));
+
+        let mut thought_level_tracker =
+            SessionThoughtLevelTracker::new(resolved_provider_id.clone(), thought_level_memory);
+
+        let (initial_model, initial_thought) =
+            extract_selected_model_and_thought(&initial_slots.config_options);
+
+        thought_level_tracker.seed_if_absent(initial_model.as_deref(), initial_thought.as_deref());
+
+        let mut publisher = TranscriptReducer::new(
+            record.chat_id.clone(),
+            initial_items,
+            initial_slots,
+            publisher_config,
+        );
+
+        if !publisher.items().is_empty()
+            && db
+                .lock()
+                .transcript_matches_contiguous_len(&record.chat_id, publisher.items().len())
+                .unwrap_or(false)
+        {
+            publisher.mark_all_persisted();
+        }
+
+        let core = Mutex::new(ChatCore {
+            provider_id: resolved_provider_id,
+            provider_kind: record.provider_kind,
+            external_chat_id: record.external_chat_id.clone(),
+            client,
+            capabilities,
+            publisher,
+            subagents,
+            queue: PromptQueue::new(),
+            pending_steer: None,
+            active_turn_started_at_ms: None,
+            turn_plan_updated: false,
+            turn_in_flight: false,
+            waiting_for_background_work: false,
+            reactive_activity_epoch: 0,
+            background_task_indices,
+            background_task_settled_indices,
+            background_tasks: HashMap::new(),
+            artifact_indices,
+            pending_permissions: Vec::new(),
+            pending_questions: Vec::new(),
+            pending_urls: Vec::new(),
+            pending_handoff_text: record.pending_handoff_text.clone(),
+            handoff_in_flight: None,
+            turn_checkpoints,
+            metrics_tracker: SessionMetricsTracker::new(initial_metrics),
+            metrics_emit_scheduled: false,
+            thought_level_tracker,
+            session_allowed_mcp_servers: HashSet::new(),
+            mcp_approvals,
+            auto_allow_mcp_in_auto_mode,
+            last_mode_id: record.last_mode_id.clone(),
+            driver_has_native_full_access,
+            full_access_active,
+            auto_title,
+            custom_title,
+            flush_scheduled: false,
+            closed: false,
+        });
+
+        let active = Arc::new(Self {
+            chat_id: record.chat_id,
+            workspace_id: record.workspace_id,
+            cwd: record.cwd,
+            core,
+            db,
+            blobs,
+            tokio_handle: Mutex::new(TokioHandle::try_current().ok()),
+            config_mutation_lock: AsyncMutex::new(()),
+            checkpoint_lock: Mutex::new(()),
+            tasks: Mutex::new(ActiveChatTasks::default()),
+            external_sync: Arc::new(ExternalSyncState::new()),
+            host_observer_attached: AtomicBool::new(false),
+            in_flight_subagent_loads: Mutex::new(HashSet::new()),
+        });
+
+        if let Some(rx) = events_rx {
+            active.attach_event_stream(rx);
+        }
+
+        active
+    }
+
+    pub fn chat_id(&self) -> ChatId {
+        self.chat_id.clone()
+    }
+
+    pub fn pending_handoff_text(&self) -> Option<String> {
+        self.core.lock().pending_handoff_text.clone()
+    }
+
+    pub fn clear_pending_handoff(&self) {
+        let mut core = self.core.lock();
+
+        core.pending_handoff_text = None;
+        core.handoff_in_flight = None;
+    }
+
+    pub fn set_pending_handoff(&self, text: Option<String>) {
+        let mut core = self.core.lock();
+
+        core.pending_handoff_text = text;
+        core.handoff_in_flight = None;
+    }
+
+    pub fn last_item_id(&self) -> Option<TranscriptItemId> {
+        self.core
+            .lock()
+            .publisher
+            .items()
+            .last()
+            .map(|item| item.id().clone())
+    }
+
+    pub fn workspace_id(&self) -> WorkspaceId {
+        self.workspace_id.clone()
+    }
+
+    pub fn provider_id(&self) -> ProviderId {
+        self.core.lock().provider_id.clone()
+    }
+
+    pub fn provider_kind(&self) -> ProviderKind {
+        self.core.lock().provider_kind
+    }
+
+    pub fn cwd(&self) -> String {
+        self.cwd.clone()
+    }
+
+    pub fn external_chat_id(&self) -> ExternalChatId {
+        self.core.lock().external_chat_id.clone()
+    }
+
+    pub fn phase(&self) -> ChatPhase {
+        self.core.lock().publisher.slots().phase
+    }
+
+    pub fn is_live(&self) -> bool {
+        self.core.lock().client.is_some()
+    }
+
+    pub fn is_queue_paused_by_error(&self) -> bool {
+        self.core.lock().queue.paused_reason() == Some(QueuePauseReason::Error)
+    }
+
+    pub fn mark_auth_required(&self, message: String) {
+        let mut core = self.core.lock();
+
+        core.publisher
+            .replace_slot(ViewSlotPatch::LastError(Some(message)));
+
+        core.publisher
+            .replace_slot(ViewSlotPatch::Phase(ChatPhase::AuthRequired));
+
+        core.publisher.flush();
+    }
+
+    pub fn mark_error(&self, message: String) {
+        let mut core = self.core.lock();
+
+        core.publisher
+            .replace_slot(ViewSlotPatch::LastError(Some(message)));
+
+        core.publisher
+            .replace_slot(ViewSlotPatch::Phase(ChatPhase::Error));
+
+        core.publisher.flush();
+    }
+
+    pub fn config_options(&self) -> Vec<ChatConfigOption> {
+        self.core.lock().publisher.slots().config_options.clone()
+    }
+
+    pub fn set_coalesce_ms(&self, coalesce_ms: u64) {
+        self.core.lock().publisher.set_coalesce_ms(coalesce_ms);
+    }
+
+    pub fn attach(
+        &self,
+        page_size: Option<usize>,
+    ) -> (ChatSnapshot, broadcast::Receiver<ChatPatch>) {
+        let core = self.core.lock();
+
+        (
+            core.publisher.snapshot(page_size),
+            core.publisher.subscribe(),
+        )
+    }
+
+    /// Atomically returns catchup patches since `from_revision`, the current revision, and a
+    /// live patch receiver under a single lock so no intermediate patch can be missed.
+    pub fn attach_since(
+        &self,
+        from_revision: u64,
+    ) -> Option<(Vec<ChatPatch>, u64, broadcast::Receiver<ChatPatch>)> {
+        let core = self.core.lock();
+        let patches = core.publisher.patches_since(from_revision)?;
+        let current_revision = core.publisher.revision();
+        let rx = core.publisher.subscribe();
+
+        Some((patches, current_revision, rx))
+    }
+
+    pub fn snapshot(&self, page_size: Option<usize>) -> ChatSnapshot {
+        self.core.lock().publisher.snapshot(page_size)
+    }
+
+    pub fn slots(&self) -> ViewSlots {
+        self.core.lock().publisher.slots().clone()
+    }
+
+    pub fn patches_since(&self, from_revision: u64) -> Option<Vec<ChatPatch>> {
+        self.core.lock().publisher.patches_since(from_revision)
+    }
+
+    pub fn outline(&self) -> ConversationOutline {
+        self.core.lock().publisher.outline()
+    }
+
+    pub fn flush_now(&self) -> Option<ChatPatch> {
+        let mut core = self.core.lock();
+
+        core.flush_scheduled = false;
+
+        core.publisher.flush()
+    }
+
+    pub fn sync_provider(
+        &self,
+        provider_id: ProviderId,
+        provider_kind: ProviderKind,
+        thought_level_memory: Option<Arc<Mutex<ModelThoughtLevelMemory>>>,
+    ) {
+        let mut core = self.core.lock();
+
+        if core.provider_id == provider_id && core.provider_kind == provider_kind {
+            return;
+        }
+
+        core.provider_id = provider_id.clone();
+        core.provider_kind = provider_kind;
+        core.last_mode_id = None;
+        core.driver_has_native_full_access = false;
+        core.full_access_active = false;
+
+        let mut tracker = SessionThoughtLevelTracker::new(provider_id, thought_level_memory);
+
+        let (active_model, active_thought) =
+            extract_selected_model_and_thought(&core.publisher.slots().config_options);
+
+        tracker.seed_if_absent(active_model.as_deref(), active_thought.as_deref());
+
+        core.thought_level_tracker = tracker;
+
+        core.publisher
+            .replace_slot(ViewSlotPatch::RewindCapabilities(
+                RewindCapabilities::for_provider_kind(provider_kind),
+            ));
+
+        core.publisher.flush();
+    }
+
+    pub fn attach_client(
+        self: &Arc<Self>,
+        external_chat_id: ExternalChatId,
+        capabilities: ClientCapabilities,
+        client: SharedAgentClient,
+        events_rx: mpsc::UnboundedReceiver<ClientEvent>,
+    ) {
+        if let Some(previous) = self.tasks.lock().pump.take() {
+            previous.task.abort();
+        }
+
+        {
+            let mut core = self.core.lock();
+
+            core.external_chat_id = external_chat_id;
+            core.capabilities = capabilities.clone();
+            core.client = Some(client);
+            core.closed = false;
+
+            core.publisher
+                .replace_slot(ViewSlotPatch::SupportsImages(capabilities.supports_images));
+
+            core.publisher
+                .replace_slot(ViewSlotPatch::RewindCapabilities(
+                    capabilities.rewind_capabilities(),
+                ));
+
+            if let Some(steering) = capabilities.steering_mode {
+                core.publisher
+                    .replace_slot(ViewSlotPatch::SteeringMode(steering));
+            }
+
+            core.publisher
+                .replace_slot(ViewSlotPatch::Phase(ChatPhase::Ready));
+
+            core.publisher.replace_slot(ViewSlotPatch::LastError(None));
+            core.publisher.flush();
+        }
+
+        self.attach_event_stream(events_rx);
+    }
+
+    pub fn apply_session_start_slots(
+        &self,
+        mut config_options: Vec<ChatConfigOption>,
+        commands: Vec<SlashCommand>,
+    ) {
+        let mut core = self.core.lock();
+
+        if !config_options.is_empty() {
+            core.driver_has_native_full_access =
+                config_options_have_native_full_access(&config_options);
+
+            apply_client_full_access_overlay(&mut config_options, &mut core.full_access_active);
+
+            core.publisher
+                .replace_slot(ViewSlotPatch::ConfigOptions(config_options));
+        }
+
+        if !commands.is_empty() {
+            core.publisher
+                .replace_slot(ViewSlotPatch::Commands(commands));
+        }
+
+        core.publisher.flush();
+    }
+
+    /// Updates the status of a recorded artifact item and synchronizes `latest_plan_artifact`
+    /// when it refers to the same artifact.
+    pub fn set_artifact_status(
+        self: &Arc<Self>,
+        artifact_id: &str,
+        status: ArtifactStatus,
+    ) -> bool {
+        let changed = {
+            let mut core = self.core.lock();
+
+            if core.closed {
+                return false;
+            }
+
+            let mut changed = false;
+
+            if let Some(&index) = core.artifact_indices.get(artifact_id)
+                && let Some(TranscriptItem::Artifact(existing)) =
+                    core.publisher.items().get(index).cloned()
+                && existing.status != status
+            {
+                let mut updated = *existing;
+
+                updated.status = status;
+
+                core.publisher
+                    .replace_item(index, TranscriptItem::Artifact(Box::new(updated)));
+
+                changed = true;
+            }
+
+            if let Some(latest) = core.publisher.slots().latest_plan_artifact.clone()
+                && latest.artifact_id == artifact_id
+                && latest.status != status
+            {
+                let mut updated = latest;
+
+                updated.status = status;
+
+                core.publisher
+                    .replace_slot(ViewSlotPatch::LatestPlanArtifact(Some(updated)));
+
+                changed = true;
+            }
+
+            if changed {
+                core.publisher.flush();
+            }
+
+            changed
+        };
+
+        if changed {
+            self.schedule_background_checkpoint();
+        }
+
+        changed
+    }
+
+    /// Submits a prompt immediately if idle/ready, or queues it when a turn is already active.
+    pub fn submit_prompt(
+        self: &Arc<Self>,
+        text: String,
+        attachments: Vec<BlobRef>,
+        references: Vec<FileReference>,
+    ) -> Result<(), RuntimeError> {
+        if text.trim().is_empty() && attachments.is_empty() && references.is_empty() {
+            return Err(RuntimeError::invalid_request("Prompt cannot be empty"));
+        }
+
+        let start_immediately = {
+            let mut core = self.core.lock();
+
+            if core.closed {
+                return Err(RuntimeError::not_ready("Chat is closed"));
+            }
+
+            if core.client.is_none() {
+                return Err(RuntimeError::not_ready("Chat client is hibernated"));
+            }
+
+            let busy = matches!(
+                core.publisher.slots().phase,
+                ChatPhase::Prompting
+                    | ChatPhase::AwaitingPermission
+                    | ChatPhase::Cancelling
+                    | ChatPhase::Starting
+                    | ChatPhase::Replaying
+            );
+
+            if busy {
+                let refs_opt = (!references.is_empty()).then_some(references);
+
+                core.queue.enqueue(
+                    Uuid::new_v4().to_string(),
+                    text,
+                    attachments,
+                    refs_opt,
+                    now_ms(),
+                )?;
+
+                core.sync_queue_slots();
+                core.publisher.flush();
+
+                None
+            } else {
+                Some((text, attachments, references))
+            }
+        };
+
+        if let Some((prompt_text, prompt_attachments, prompt_refs)) = start_immediately {
+            self.start_turn(prompt_text, prompt_attachments, prompt_refs)?;
+        }
+
+        Ok(())
+    }
+
+    pub async fn cancel_turn(&self) -> Result<(), RuntimeError> {
+        self.cancel_reactive_settle();
+        self.cancel_background_work_poller();
+
+        let (client, external_chat_id, settled_background_wait) = {
+            let mut core = self.core.lock();
+
+            let Some(client) = core.client.clone() else {
+                return Err(RuntimeError::not_ready("Chat client is not running"));
+            };
+
+            let phase = core.publisher.slots().phase;
+
+            if !matches!(phase, ChatPhase::Prompting | ChatPhase::AwaitingPermission) {
+                return Ok(());
+            }
+
+            core.cancel_all_pending_interactions();
+
+            if core.waiting_for_background_work && !core.turn_in_flight {
+                let ended_at_ms = now_ms();
+                let started_at_ms = core.active_turn_started_at_ms.take().unwrap_or(ended_at_ms);
+                let duration_ms = ended_at_ms.saturating_sub(started_at_ms);
+                let turn = core.publisher.turn_counter();
+
+                core.waiting_for_background_work = false;
+                core.reactive_activity_epoch = core.reactive_activity_epoch.saturating_add(1);
+
+                core.publisher.finish_streaming_blocks();
+
+                core.settle_active_background_work(
+                    BackgroundTaskStatus::Stopped,
+                    SubagentStatus::Stopped,
+                    false,
+                    ended_at_ms,
+                );
+
+                core.publisher
+                    .replace_slot(ViewSlotPatch::ActiveTurnStartedAtMs(None));
+
+                let turn_plan = core.take_turn_plan_snapshot(TurnOutcome::Cancelled);
+
+                core.publisher
+                    .push_item(TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
+                        id: TranscriptItemId::from(Uuid::new_v4().to_string()),
+                        turn,
+                        status: TurnOutcome::Cancelled,
+                        started_at_ms,
+                        ended_at_ms,
+                        duration_ms,
+                        plan: turn_plan,
+                        created_at_ms: ended_at_ms,
+                    })));
+
+                let next_model_activity = derive_last_model_activity_at_ms(core.publisher.items());
+
+                if let MetricsUpdate::EmitNow(metrics) = core
+                    .metrics_tracker
+                    .settle_turn(TurnOutcome::Cancelled, ended_at_ms)
+                {
+                    core.metrics_emit_scheduled = false;
+
+                    core.publisher
+                        .replace_slot(ViewSlotPatch::TurnMetrics(metrics));
+                }
+
+                core.publisher
+                    .replace_slot(ViewSlotPatch::LastModelActivityAtMs(next_model_activity));
+
+                core.publisher
+                    .replace_slot(ViewSlotPatch::Phase(ChatPhase::Ready));
+
+                core.queue.pause(QueuePauseReason::Cancelled);
+                core.sync_queue_slots();
+                core.publisher.flush();
+
+                (client, core.external_chat_id.clone(), true)
+            } else {
+                core.publisher
+                    .replace_slot(ViewSlotPatch::Phase(ChatPhase::Cancelling));
+
+                core.publisher.flush();
+
+                (client, core.external_chat_id.clone(), false)
+            }
+        };
+
+        self.note_local_external_activity();
+
+        if settled_background_wait {
+            self.checkpoint_to_storage();
+        }
+
+        client.cancel_turn(external_chat_id).await
+    }
+
+    pub fn transcript_item_count(&self) -> usize {
+        self.core.lock().publisher.items().len()
+    }
+
+    /// Gracefully releases the underlying agent process while preserving persisted SQLite state.
+    pub async fn hibernate(&self) {
+        self.teardown_client(ChatPhase::Idle, false, true).await;
+    }
+
+    /// Releases the current agent process while marking the chat as restarting so a fresh
+    /// client with updated credentials or environment can attach without flickering to idle.
+    pub async fn prepare_reconnect(&self) {
+        self.teardown_client(ChatPhase::Starting, false, true).await;
+    }
+
+    /// Permanently closes the active chat instance and releases all handles.
+    pub async fn close(&self) {
+        self.teardown_client(ChatPhase::Closed, true, true).await;
+    }
+
+    /// Closes the active chat instance without writing a trailing SQLite checkpoint.
+    pub async fn close_without_checkpoint(&self) {
+        self.teardown_client(ChatPhase::Closed, true, false).await;
+    }
+
+    async fn teardown_client(
+        &self,
+        final_phase: ChatPhase,
+        mark_closed: bool,
+        persist_checkpoint: bool,
+    ) {
+        {
+            let mut tasks = self.tasks.lock();
+
+            if let Some(handle) = tasks.reactive_settle.take() {
+                handle.abort();
+            }
+
+            if let Some(handle) = tasks.background_poll.take() {
+                handle.abort();
+            }
+
+            if let Some(handle) = tasks.external_watermark.take() {
+                handle.abort();
+            }
+
+            if let Some(handle) = tasks.turn.take() {
+                handle.abort();
+            }
+
+            if let Some(pump) = tasks.pump.take() {
+                pump.task.abort();
+            }
+        }
+
+        let client = {
+            let mut core = self.core.lock();
+
+            core.closed = mark_closed;
+            core.pending_steer = None;
+            core.turn_in_flight = false;
+            core.waiting_for_background_work = false;
+            core.reactive_activity_epoch = core.reactive_activity_epoch.saturating_add(1);
+
+            core.cancel_all_pending_interactions();
+            core.publisher.finish_streaming_blocks();
+
+            core.settle_active_background_work(
+                BackgroundTaskStatus::Stopped,
+                SubagentStatus::Stopped,
+                false,
+                now_ms(),
+            );
+
+            if let Some(handoff) = core.handoff_in_flight.take()
+                && core.pending_handoff_text.is_none()
+            {
+                core.pending_handoff_text = Some(handoff);
+            }
+
+            core.active_turn_started_at_ms = None;
+
+            if let MetricsUpdate::EmitNow(metrics) = core
+                .metrics_tracker
+                .settle_turn(TurnOutcome::Cancelled, now_ms())
+            {
+                core.metrics_emit_scheduled = false;
+
+                core.publisher
+                    .replace_slot(ViewSlotPatch::TurnMetrics(metrics));
+            }
+
+            core.publisher
+                .replace_slot(ViewSlotPatch::ActiveTurnStartedAtMs(None));
+
+            core.publisher
+                .replace_slot(ViewSlotPatch::Phase(final_phase));
+
+            core.publisher.flush();
+
+            core.client.take()
+        };
+
+        if persist_checkpoint {
+            let _ = self.tasks.lock().background_checkpoint.take();
+
+            self.checkpoint_to_storage();
+        } else {
+            let pending_checkpoint = self.tasks.lock().background_checkpoint.take();
+
+            if let Some(handle) = pending_checkpoint {
+                let _ = handle.await;
+            }
+
+            // Wait for any earlier background checkpoint already past the `core.closed` check.
+            drop(self.checkpoint_lock.lock());
+        }
+
+        if let Some(client) = client {
+            client.close().await;
+
+            if persist_checkpoint {
+                self.record_local_external_write_and_followup(false);
+            }
+        }
+    }
+
+    fn start_turn(
+        self: &Arc<Self>,
+        text: String,
+        attachments: Vec<BlobRef>,
+        references: Vec<FileReference>,
+    ) -> Result<(), RuntimeError> {
+        let runtime_handle = self
+            .resolve_tokio_handle()
+            .ok_or_else(|| RuntimeError::not_ready("Tokio runtime is unavailable"))?;
+
+        self.cancel_reactive_settle();
+        self.cancel_background_work_poller();
+
+        self.external_sync
+            .allow_local_watermark_sync
+            .store(true, Ordering::Relaxed);
+
+        self.note_local_external_activity();
+
+        let started_at_ms = now_ms();
+
+        // Decode and Base64-encode prompt image blobs BEFORE locking `ChatCore` so disk I/O and
+        // encoding never stall concurrent UI reads or the event pump.
+        let encoded_images = if attachments.is_empty() || !self.is_live() {
+            Vec::new()
+        } else {
+            load_prompt_images(&self.blobs, &attachments)
+        };
+
+        let (client, external_chat_id, images, submission_text, title_prompt) = {
+            let mut core = self.core.lock();
+
+            let Some(client) = core.client.clone() else {
+                return Err(RuntimeError::not_ready("Chat client is not running"));
+            };
+
+            core.turn_in_flight = true;
+            core.turn_plan_updated = false;
+            core.waiting_for_background_work = false;
+            core.reactive_activity_epoch = core.reactive_activity_epoch.saturating_add(1);
+
+            if !core.publisher.slots().plan.is_empty() {
+                core.publisher.replace_slot(ViewSlotPatch::Plan(Vec::new()));
+            }
+
+            let turn = core.publisher.next_turn();
+
+            let active_handoff = core.pending_handoff_text.take();
+
+            if active_handoff.is_some() {
+                core.handoff_in_flight = active_handoff.clone();
+            }
+
+            let submission_text = match active_handoff.as_deref() {
+                Some(prefix) if !text.trim().is_empty() => format!("{prefix}\n\n{text}"),
+                Some(prefix) => prefix.to_string(),
+                None => text.clone(),
+            };
+
+            let title_prompt = (core.custom_title.is_none()
+                && core.auto_title.is_empty()
+                && is_nameable_prompt_text(&text))
+            .then(|| text.clone());
+
+            let user_item = UserMessageItem {
+                id: TranscriptItemId::from(Uuid::new_v4().to_string()),
+                turn,
+                text,
+                attachments,
+                references: (!references.is_empty()).then_some(references.clone()),
+                created_at_ms: started_at_ms,
+            };
+
+            core.publisher.finish_streaming_blocks();
+
+            settle_pending_artifact_reviews(&mut core, ArtifactStatus::Dismissed);
+
+            core.publisher
+                .push_item(TranscriptItem::UserMessage(Box::new(user_item)));
+
+            core.active_turn_started_at_ms = Some(started_at_ms);
+
+            if let MetricsUpdate::EmitNow(metrics) =
+                core.metrics_tracker.begin_turn(turn, started_at_ms)
+            {
+                core.metrics_emit_scheduled = false;
+
+                core.publisher
+                    .replace_slot(ViewSlotPatch::TurnMetrics(metrics));
+            }
+
+            core.publisher
+                .replace_slot(ViewSlotPatch::ActiveTurnStartedAtMs(Some(started_at_ms)));
+
+            core.publisher
+                .replace_slot(ViewSlotPatch::Phase(ChatPhase::Prompting));
+
+            core.publisher.replace_slot(ViewSlotPatch::LastError(None));
+            core.publisher.flush();
+
+            (
+                client,
+                core.external_chat_id.clone(),
+                encoded_images,
+                submission_text,
+                title_prompt,
+            )
+        };
+
+        let submission = PromptSubmission {
+            text: submission_text,
+            images,
+            references,
+            title_prompt,
+        };
+
+        let active = Arc::clone(self);
+
+        let handle = runtime_handle.spawn(async move {
+            // Wait for any in-flight model/effort/mode update to complete before dispatching the
+            // prompt so sending a message right after switching models never uses the old model.
+            let config_barrier = active.config_mutation_lock.lock().await;
+
+            drop(config_barrier);
+
+            let result = client.send_prompt(external_chat_id, submission).await;
+
+            // Ensure every `ClientEvent` enqueued before `send_prompt` resolved is processed
+            // before finalizing streaming blocks, pushing `TurnStatus`, or starting queued work.
+            active.drain_pending_events().await;
+            active.finish_turn(result, started_at_ms);
+        });
+
+        self.tasks.lock().turn = Some(handle);
+
+        self.schedule_background_checkpoint();
+
+        Ok(())
+    }
+
+    fn cancel_reactive_settle(&self) {
+        if let Some(handle) = self.tasks.lock().reactive_settle.take() {
+            handle.abort();
+        }
+    }
+
+    fn cancel_background_work_poller(&self) {
+        if let Some(handle) = self.tasks.lock().background_poll.take() {
+            handle.abort();
+        }
+    }
+
+    fn start_background_work_poller(self: &Arc<Self>) {
+        self.cancel_background_work_poller();
+
+        let Some(runtime_handle) = self.resolve_tokio_handle() else {
+            return;
+        };
+
+        let active = Arc::clone(self);
+
+        let handle = runtime_handle.spawn(async move {
+            loop {
+                sleep(Duration::from_millis(BACKGROUND_WORK_POLL_INTERVAL_MS)).await;
+
+                let target = {
+                    let core = active.core.lock();
+
+                    if core.closed
+                        || core.turn_in_flight
+                        || !core.waiting_for_background_work
+                        || !core.has_awaited_background_work()
+                    {
+                        None
+                    } else {
+                        core.client
+                            .clone()
+                            .map(|client| (client, core.external_chat_id.clone()))
+                    }
+                };
+
+                let Some((client, external_chat_id)) = target else {
+                    break;
+                };
+
+                client.poll_background_work(external_chat_id).await;
+            }
+        });
+
+        self.tasks.lock().background_poll = Some(handle);
+    }
+
+    fn ensure_background_work_poller(self: &Arc<Self>) {
+        let already_running = self
+            .tasks
+            .lock()
+            .background_poll
+            .as_ref()
+            .is_some_and(|handle| !handle.is_finished());
+
+        if !already_running {
+            self.start_background_work_poller();
+        }
+    }
+
+    fn schedule_reactive_settle(self: &Arc<Self>, expected_epoch: u64, delay_ms: u64) {
+        self.cancel_reactive_settle();
+
+        let Some(runtime_handle) = self.resolve_tokio_handle() else {
+            return;
+        };
+
+        let active = Arc::clone(self);
+
+        let handle = runtime_handle.spawn(async move {
+            sleep(Duration::from_millis(delay_ms)).await;
+
+            active.try_settle_reactive_turn(expected_epoch);
+        });
+
+        self.tasks.lock().reactive_settle = Some(handle);
+    }
+
+    fn try_settle_reactive_turn(self: &Arc<Self>, expected_epoch: u64) {
+        let ended_at_ms = now_ms();
+
+        let (settled, next_queued, clear_persisted_handoff_chat) = {
+            let mut core = self.core.lock();
+
+            if core.closed
+                || core.turn_in_flight
+                || !core.waiting_for_background_work
+                || core.reactive_activity_epoch != expected_epoch
+                || core.has_awaited_background_work()
+                || core.publisher.has_in_progress_tool_calls()
+                || core.has_pending_interactions()
+            {
+                return;
+            }
+
+            core.waiting_for_background_work = false;
+
+            core.publisher.finish_streaming_blocks();
+
+            let started_at_ms = core.active_turn_started_at_ms.take().unwrap_or(ended_at_ms);
+            let duration_ms = ended_at_ms.saturating_sub(started_at_ms);
+            let turn = core.publisher.turn_counter();
+
+            core.publisher
+                .replace_slot(ViewSlotPatch::ActiveTurnStartedAtMs(None));
+
+            let clear_handoff_chat = core.handoff_in_flight.take().map(|_| self.chat_id.clone());
+            let turn_plan = core.take_turn_plan_snapshot(TurnOutcome::Completed);
+
+            core.publisher
+                .push_item(TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
+                    id: TranscriptItemId::from(Uuid::new_v4().to_string()),
+                    turn,
+                    status: TurnOutcome::Completed,
+                    started_at_ms,
+                    ended_at_ms,
+                    duration_ms,
+                    plan: turn_plan,
+                    created_at_ms: ended_at_ms,
+                })));
+
+            let next_model_activity = derive_last_model_activity_at_ms(core.publisher.items());
+
+            if let MetricsUpdate::EmitNow(metrics) = core
+                .metrics_tracker
+                .settle_turn(TurnOutcome::Completed, ended_at_ms)
+            {
+                core.metrics_emit_scheduled = false;
+
+                core.publisher
+                    .replace_slot(ViewSlotPatch::TurnMetrics(metrics));
+            }
+
+            core.publisher
+                .replace_slot(ViewSlotPatch::LastModelActivityAtMs(next_model_activity));
+
+            core.publisher
+                .replace_slot(ViewSlotPatch::Phase(ChatPhase::Ready));
+
+            let popped = core.queue.pop_next();
+
+            core.sync_queue_slots();
+            core.publisher.flush();
+
+            (true, popped, clear_handoff_chat)
+        };
+
+        if !settled {
+            return;
+        }
+
+        self.cancel_background_work_poller();
+        self.checkpoint_to_storage();
+
+        if let Some(chat_id) = clear_persisted_handoff_chat {
+            let patch = ChatRecordPatch {
+                pending_handoff_text: Some(None),
+                ..ChatRecordPatch::default()
+            };
+
+            let _ = self.db.lock().update_chat(&chat_id, &patch);
+        }
+
+        if let Some(item) = next_queued {
+            let _ = self.start_turn(
+                item.text,
+                item.attachments,
+                item.references.unwrap_or_default(),
+            );
+        }
+    }
+
+    fn finish_turn(
+        self: &Arc<Self>,
+        result: Result<PromptOutcome, RuntimeError>,
+        started_at_ms: u64,
+    ) {
+        let ended_at_ms = now_ms();
+        let duration_ms = ended_at_ms.saturating_sub(started_at_ms);
+
+        let (next_queued, clear_persisted_handoff_chat, held_for_background) = {
+            let mut core = self.core.lock();
+
+            if core.closed {
+                return;
+            }
+
+            core.turn_in_flight = false;
+
+            core.publisher.finish_streaming_blocks();
+            core.cancel_all_pending_interactions();
+
+            let turn = core.publisher.turn_counter();
+            let was_cancelling = core.publisher.slots().phase == ChatPhase::Cancelling;
+
+            if let Ok(outcome) = &result
+                && !matches!(outcome.stop_reason, PromptStopReason::Cancelled)
+                && !was_cancelling
+                && core.pending_steer.is_none()
+                && core.policy().awaits_background_work_after_turn
+                && core.has_awaited_background_work()
+            {
+                if let Some(usage) = outcome.usage {
+                    core.publisher
+                        .replace_slot(ViewSlotPatch::Usage(Some(usage)));
+                }
+
+                core.waiting_for_background_work = true;
+                core.reactive_activity_epoch = core.reactive_activity_epoch.saturating_add(1);
+
+                core.sync_metrics_external_wait(ended_at_ms);
+
+                let next_model_activity = derive_last_model_activity_at_ms(core.publisher.items());
+
+                core.publisher
+                    .replace_slot(ViewSlotPatch::LastModelActivityAtMs(next_model_activity));
+
+                core.publisher
+                    .replace_slot(ViewSlotPatch::Phase(ChatPhase::Prompting));
+
+                core.publisher.flush();
+
+                (None, None, true)
+            } else {
+                core.waiting_for_background_work = false;
+                core.active_turn_started_at_ms = None;
+
+                core.publisher
+                    .replace_slot(ViewSlotPatch::ActiveTurnStartedAtMs(None));
+
+                let (turn_outcome, next_phase, pause_reason) = match result {
+                    Ok(outcome) => {
+                        if let Some(usage) = outcome.usage {
+                            core.publisher
+                                .replace_slot(ViewSlotPatch::Usage(Some(usage)));
+                        }
+
+                        if matches!(outcome.stop_reason, PromptStopReason::Cancelled)
+                            || was_cancelling
+                        {
+                            (
+                                TurnOutcome::Cancelled,
+                                ChatPhase::Ready,
+                                Some(QueuePauseReason::Cancelled),
+                            )
+                        } else {
+                            (TurnOutcome::Completed, ChatPhase::Ready, None)
+                        }
+                    }
+                    Err(error) => {
+                        let is_auth_required = error.code() == DomainErrorCode::AuthRequired;
+
+                        let phase = if is_auth_required {
+                            ChatPhase::AuthRequired
+                        } else {
+                            ChatPhase::Error
+                        };
+
+                        let error_message = error.user_message();
+
+                        core.publisher
+                            .replace_slot(ViewSlotPatch::LastError(Some(error_message.clone())));
+
+                        let duplicate_assistant_index =
+                            core.publisher.items().last().and_then(|last| {
+                                if let TranscriptItem::AssistantMessage(msg) = last
+                                    && msg.turn == turn
+                                    && msg.images.as_ref().is_none_or(Vec::is_empty)
+                                    && is_duplicate_error_text(&msg.text, &error_message)
+                                {
+                                    Some(core.publisher.items().len() - 1)
+                                } else {
+                                    None
+                                }
+                            });
+
+                        if is_auth_required {
+                            if let Some(index) = duplicate_assistant_index {
+                                core.publisher.truncate_from(index);
+                            }
+                        } else {
+                            let notice = TranscriptItem::Notice(Box::new(NoticeItem {
+                                id: TranscriptItemId::from(Uuid::new_v4().to_string()),
+                                turn,
+                                level: NoticeLevel::Error,
+                                notice_kind: NoticeKind::General,
+                                message: error_message,
+                                created_at_ms: ended_at_ms,
+                            }));
+
+                            if let Some(index) = duplicate_assistant_index {
+                                core.publisher.replace_item(index, notice);
+                            } else {
+                                core.publisher.push_item(notice);
+                            }
+                        }
+
+                        (TurnOutcome::Error, phase, Some(QueuePauseReason::Error))
+                    }
+                };
+
+                if turn_outcome == TurnOutcome::Cancelled {
+                    let only_non_bg = core.policy().cancel_turn_stops_only_non_background_work;
+
+                    core.settle_active_background_work(
+                        BackgroundTaskStatus::Stopped,
+                        SubagentStatus::Stopped,
+                        only_non_bg,
+                        ended_at_ms,
+                    );
+                }
+
+                let clear_handoff_chat = if turn_outcome == TurnOutcome::Completed {
+                    core.handoff_in_flight.take().map(|_| self.chat_id.clone())
+                } else {
+                    if let Some(handoff) = core.handoff_in_flight.take()
+                        && core.pending_handoff_text.is_none()
+                    {
+                        core.pending_handoff_text = Some(handoff);
+                    }
+
+                    None
+                };
+
+                let turn_plan = core.take_turn_plan_snapshot(turn_outcome);
+
+                core.publisher
+                    .push_item(TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
+                        id: TranscriptItemId::from(Uuid::new_v4().to_string()),
+                        turn,
+                        status: turn_outcome,
+                        started_at_ms,
+                        ended_at_ms,
+                        duration_ms,
+                        plan: turn_plan,
+                        created_at_ms: ended_at_ms,
+                    })));
+
+                let next_model_activity = derive_last_model_activity_at_ms(core.publisher.items());
+
+                if let MetricsUpdate::EmitNow(metrics) =
+                    core.metrics_tracker.settle_turn(turn_outcome, ended_at_ms)
+                {
+                    core.metrics_emit_scheduled = false;
+
+                    core.publisher
+                        .replace_slot(ViewSlotPatch::TurnMetrics(metrics));
+                }
+
+                core.publisher
+                    .replace_slot(ViewSlotPatch::LastModelActivityAtMs(next_model_activity));
+
+                core.publisher
+                    .replace_slot(ViewSlotPatch::Phase(next_phase));
+
+                let popped = if let Some(steered) = core.pending_steer.take() {
+                    if turn_outcome == TurnOutcome::Error {
+                        core.queue.push_front(steered);
+                        core.queue.pause(QueuePauseReason::Error);
+                        core.sync_queue_slots();
+                        core.publisher.flush();
+
+                        None
+                    } else {
+                        core.sync_queue_slots();
+                        core.publisher.flush();
+
+                        Some(steered)
+                    }
+                } else if let Some(reason) = pause_reason {
+                    core.queue.pause(reason);
+                    core.sync_queue_slots();
+                    core.publisher.flush();
+
+                    None
+                } else {
+                    let next = core.queue.pop_next();
+
+                    core.sync_queue_slots();
+                    core.publisher.flush();
+
+                    next
+                };
+
+                (popped, clear_handoff_chat, false)
+            }
+        };
+
+        self.checkpoint_to_storage();
+
+        if held_for_background {
+            self.start_background_work_poller();
+
+            return;
+        }
+
+        if let Some(chat_id) = clear_persisted_handoff_chat {
+            let patch = ChatRecordPatch {
+                pending_handoff_text: Some(None),
+                ..ChatRecordPatch::default()
+            };
+
+            let _ = self.db.lock().update_chat(&chat_id, &patch);
+        }
+
+        if let Some(item) = next_queued {
+            let _ = self.start_turn(
+                item.text,
+                item.attachments,
+                item.references.unwrap_or_default(),
+            );
+        }
+    }
+}

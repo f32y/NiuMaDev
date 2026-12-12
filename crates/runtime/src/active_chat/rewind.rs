@@ -1,0 +1,287 @@
+//! Conversation turn rewind (chat-only and filesystem + chat checkpoint rollback).
+
+use std::collections::HashSet;
+use std::path::Path;
+use std::sync::atomic::Ordering;
+
+use nmd_protocol::chat::{
+    BackgroundTask, ChatPhase, RewindScope, RewoundPromptDraft, TranscriptItem, ViewSlotPatch,
+    derive_last_model_activity_at_ms,
+};
+use nmd_protocol::mcp::McpServerConfig;
+
+use super::background_tasks::latest_plan_artifact_from_items;
+use super::checkpoint::apply_transcript_persistence_plan;
+use super::config::{apply_client_full_access_overlay, config_options_have_native_full_access};
+use super::{ActiveChat, ChatCore, RewindRuntimeOutcome};
+use crate::agent_client::RewindChatRequest;
+use crate::error::RuntimeError;
+use crate::external_sessions::jsonl::read_file_watermark;
+use crate::metrics_tracker::MetricsUpdate;
+use crate::time::now_ms;
+
+impl ActiveChat {
+    pub async fn rewind_to_turn(
+        &self,
+        target_turn: u32,
+        scope: RewindScope,
+        additional_dirs: Vec<String>,
+        mcp_servers: Vec<McpServerConfig>,
+    ) -> Result<RewindRuntimeOutcome, RuntimeError> {
+        let (client, request, restored_prompt) = {
+            let core = self.core.lock();
+
+            if core.closed {
+                return Err(RuntimeError::not_ready("Chat is closed"));
+            }
+
+            if core.publisher.slots().phase.is_working() {
+                return Err(RuntimeError::busy("Cannot rewind while a turn is running"));
+            }
+
+            let Some(client) = core.client.clone() else {
+                return Err(RuntimeError::not_ready("Chat client is not running"));
+            };
+
+            let rewind_caps = core.capabilities.rewind_capabilities();
+
+            if !rewind_caps.supports_scope(scope) {
+                return Err(RuntimeError::invalid_request(
+                    "Selected rewind mode is not supported by this provider",
+                ));
+            }
+
+            let user_msg = core
+                .publisher
+                .items()
+                .iter()
+                .find_map(|item| match item {
+                    TranscriptItem::UserMessage(msg) if msg.turn == target_turn => Some(msg),
+                    _ => None,
+                })
+                .ok_or_else(|| {
+                    RuntimeError::not_found(format!("Turn {target_turn} not found in chat"))
+                })?;
+
+            let restored_prompt = RewoundPromptDraft {
+                text: user_msg.text.clone(),
+                attachments: user_msg.attachments.clone(),
+                references: user_msg.references.clone().unwrap_or_default(),
+            };
+
+            let turns_to_rollback = core
+                .publisher
+                .items()
+                .iter()
+                .filter_map(|item| match item {
+                    TranscriptItem::UserMessage(msg) if msg.turn >= target_turn => Some(msg.turn),
+                    _ => None,
+                })
+                .collect::<HashSet<_>>()
+                .len();
+
+            let target_cp = core.turn_checkpoints.get(&target_turn);
+
+            let previous_assistant_message_id = core
+                .turn_checkpoints
+                .range(..target_turn)
+                .rev()
+                .find_map(|(_, cp)| cp.assistant_message_id.clone());
+
+            let req = RewindChatRequest {
+                external_chat_id: core.external_chat_id.clone(),
+                cwd: self.cwd.clone(),
+                additional_dirs,
+                mcp_servers,
+                scope,
+                target_turn,
+                turns_to_rollback,
+                target_user_message_id: target_cp.and_then(|cp| cp.user_message_id.clone()),
+                previous_assistant_message_id,
+                target_remote_turn_id: target_cp.and_then(|cp| cp.remote_turn_id.clone()),
+            };
+
+            (client, req, restored_prompt)
+        };
+
+        let client_outcome = client.rewind_chat(request).await?;
+
+        if scope.includes_conversation() {
+            let (chat_id, has_external_file, monitoring_enabled) = {
+                let _checkpoint_guard = self.checkpoint_lock.lock();
+
+                let (chat_id, new_ext_id, transcript_plan, checkpoints) = {
+                    let mut core = self.core.lock();
+
+                    core.publisher.truncate_from_turn(target_turn);
+                    core.rebuild_background_task_indices();
+
+                    core.active_turn_started_at_ms = None;
+
+                    let ChatCore {
+                        publisher,
+                        subagents,
+                        ..
+                    } = &mut *core;
+
+                    subagents.truncate_from_turn(target_turn, publisher);
+
+                    core.background_tasks
+                        .retain(|_, task| task.turn < target_turn);
+
+                    core.turn_checkpoints.retain(|&turn, _| turn < target_turn);
+
+                    let bg_tasks: Vec<BackgroundTask> =
+                        core.background_tasks.values().cloned().collect();
+
+                    core.publisher
+                        .replace_slot(ViewSlotPatch::BackgroundTasks(bg_tasks));
+
+                    core.turn_plan_updated = false;
+
+                    core.publisher.replace_slot(ViewSlotPatch::Plan(Vec::new()));
+
+                    let remaining_plan_artifact =
+                        latest_plan_artifact_from_items(core.publisher.items());
+
+                    core.publisher
+                        .replace_slot(ViewSlotPatch::LatestPlanArtifact(remaining_plan_artifact));
+
+                    core.publisher.replace_slot(ViewSlotPatch::Usage(None));
+                    core.publisher.replace_slot(ViewSlotPatch::LastError(None));
+
+                    core.publisher
+                        .replace_slot(ViewSlotPatch::ActiveTurnStartedAtMs(None));
+
+                    let derived_activity = derive_last_model_activity_at_ms(core.publisher.items());
+
+                    core.publisher
+                        .replace_slot(ViewSlotPatch::LastModelActivityAtMs(derived_activity));
+
+                    if core.publisher.items().is_empty()
+                        && let MetricsUpdate::EmitNow(metrics) =
+                            core.metrics_tracker.clear_settled_metrics()
+                    {
+                        core.metrics_emit_scheduled = false;
+
+                        core.publisher
+                            .replace_slot(ViewSlotPatch::TurnMetrics(metrics));
+                    }
+
+                    core.publisher
+                        .replace_slot(ViewSlotPatch::Phase(ChatPhase::Ready));
+
+                    if let Some(new_ext) = client_outcome.new_external_chat_id.clone() {
+                        core.external_chat_id = new_ext;
+                    }
+
+                    if let Some(mut options) = client_outcome.config_options.clone()
+                        && !options.is_empty()
+                    {
+                        core.driver_has_native_full_access =
+                            config_options_have_native_full_access(&options);
+
+                        apply_client_full_access_overlay(
+                            &mut options,
+                            &mut core.full_access_active,
+                        );
+
+                        core.publisher
+                            .replace_slot(ViewSlotPatch::ConfigOptions(options));
+                    }
+
+                    if let Some(commands) = client_outcome.commands.clone()
+                        && !commands.is_empty()
+                    {
+                        core.publisher
+                            .replace_slot(ViewSlotPatch::Commands(commands));
+                    }
+
+                    core.flush_scheduled = false;
+
+                    core.publisher.flush();
+
+                    let transcript_plan = core.publisher.take_persistence_plan();
+
+                    (
+                        self.chat_id.clone(),
+                        client_outcome.new_external_chat_id.clone(),
+                        transcript_plan,
+                        core.turn_checkpoints.clone(),
+                    )
+                };
+
+                let db = self.db.lock();
+
+                let transcript_failed =
+                    apply_transcript_persistence_plan(&db, &chat_id, &transcript_plan);
+
+                let monitoring_enabled = self.is_external_sync_monitoring_enabled();
+
+                let mut has_external_file = false;
+
+                if let Ok(Some(mut record)) = db.get_chat(&chat_id) {
+                    if let Some(new_ext) = new_ext_id {
+                        record.external_chat_id = new_ext;
+                    }
+
+                    let rewind_now = now_ms();
+
+                    record.backend_meta.turn_checkpoints = checkpoints;
+
+                    if monitoring_enabled
+                        && let Some(import_meta) = record.backend_meta.external_import.as_mut()
+                    {
+                        import_meta.last_local_write_at_ms = Some(rewind_now);
+
+                        if let Some(file_path) = import_meta.file_path.as_deref() {
+                            if let Some(disk) = read_file_watermark(Path::new(file_path)) {
+                                import_meta.synced_mtime_ms = Some(disk.mtime_ms);
+                                import_meta.synced_size_bytes = Some(disk.size_bytes);
+                                import_meta.dismissed_mtime_ms = None;
+                                import_meta.dismissed_size_bytes = None;
+                            }
+
+                            has_external_file = true;
+                        }
+                    }
+
+                    record.usage = None;
+                    record.plan = Vec::new();
+                    record.updated_at_ms = rewind_now;
+
+                    let _ = db.upsert_chat(&record);
+                }
+
+                drop(db);
+
+                if transcript_failed {
+                    self.core.lock().publisher.mark_full_replace_needed();
+                }
+
+                (chat_id, has_external_file, monitoring_enabled)
+            };
+
+            self.external_sync
+                .allow_local_watermark_sync
+                .store(true, Ordering::Relaxed);
+
+            if monitoring_enabled {
+                self.note_local_external_activity();
+
+                if has_external_file {
+                    self.schedule_external_watermark_followup(chat_id);
+                }
+            }
+        }
+
+        Ok(RewindRuntimeOutcome {
+            scope,
+            target_turn,
+            restored_prompt: scope.includes_conversation().then_some(restored_prompt),
+            files_changed: client_outcome.files_changed,
+            insertions: client_outcome.insertions,
+            deletions: client_outcome.deletions,
+        })
+    }
+}
