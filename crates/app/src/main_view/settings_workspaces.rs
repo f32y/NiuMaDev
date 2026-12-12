@@ -3,7 +3,7 @@
 
 use gpui::{
     AnyElement, AppContext, Context, Entity, Focusable, FontWeight, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, PathPromptOptions, Render, ScrollHandle, SharedString,
+    IntoElement, ParentElement, PathPromptOptions, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, div, point, px,
 };
 use nmd_i18n::{UiLocale, tr};
@@ -11,10 +11,10 @@ use nmd_protocol::id::{ProviderId, WorkspaceId};
 use nmd_protocol::trust::WorkspaceTrustPolicy;
 use nmd_protocol::workspace::WorkspaceConfig;
 use nmd_ui::{
-    ActiveTheme, Badge, Button, Divider, Icon, IconButton, IconName, OVERLAY_PRIORITY_DIALOG,
-    Scrollbar, SegmentOption, SegmentedControl, Select, SelectAlign, SelectOption, SettingGroup,
-    SettingRow, TextInputEvent, TextInputView, Theme, ToastTone, ToggleSwitch, UiSize, UiTone,
-    tooltip_text,
+    ActiveTheme, Badge, Button, Divider, Icon, IconButton, IconName, MasterDetailLayout,
+    OVERLAY_PRIORITY_DIALOG, RailSectionLabel, SegmentOption, SegmentedControl, Select,
+    SelectAlign, SelectOption, SettingGroup, SettingRow, TextInputEvent, TextInputView, Theme,
+    ToastTone, ToggleSwitch, UiSize, UiTone, tooltip_text,
 };
 
 use super::ShellOverlayState;
@@ -625,36 +625,9 @@ impl WorkspacesSettingsPanel {
             global_row = global_row.bg(theme.bg_control);
         }
 
-        list = list
-            .child(div().my(px(6.0)).child(Divider::horizontal()))
-            .child(
-                div()
-                    .px(px(8.0))
-                    .pb(px(4.0))
-                    .text_size(px(10.5))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.fg_muted)
-                    .child(tr!(cx, "providers_page.rail_shared")),
-            )
-            .child(global_row);
-
-        div()
-            .relative()
-            .w(px(224.0))
-            .flex_shrink_0()
-            .h_full()
-            .border_r_1()
-            .border_color(theme.border_subtle)
-            .bg(theme.bg_canvas)
-            .child(
-                div()
-                    .id("workspaces-rail-scroll")
-                    .size_full()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.rail_scroll)
-                    .child(list),
-            )
-            .child(Scrollbar::vertical(self.rail_scroll.clone()))
+        list.child(div().my(px(6.0)).child(Divider::horizontal()))
+            .child(RailSectionLabel::new(tr!(cx, "providers_page.rail_shared")))
+            .child(global_row)
             .into_any_element()
     }
 
@@ -1172,48 +1145,23 @@ impl Render for WorkspacesSettingsPanel {
             _ => self.render_global_defaults_detail(cx),
         };
 
-        let detail_pane = div()
-            .relative()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _event, _window, cx| {
-                    if this.open_select.take().is_some() {
-                        cx.notify();
-                    }
-                }),
-            )
-            .child(
-                div()
-                    .id("workspaces-detail-scroll")
-                    .size_full()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.detail_scroll)
-                    .px(px(20.0))
-                    .py(px(18.0))
-                    .child(detail_body),
-            )
-            .child(Scrollbar::vertical(self.detail_scroll.clone()));
-
-        div()
-            .id("settings-workspaces-panel")
-            .debug_selector(|| "settings-workspaces-panel".to_string())
-            .flex()
-            .flex_col()
-            .size_full()
-            .min_w_0()
-            .min_h_0()
-            .child(self.render_toolbar(workspace_count, cx))
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
-                    .child(self.render_master_rail(cx))
-                    .child(detail_pane),
-            )
+        MasterDetailLayout::new(
+            "settings-workspaces-panel",
+            self.rail_scroll.clone(),
+            self.render_master_rail(cx),
+            self.detail_scroll.clone(),
+            detail_body,
+        )
+        .debug_selector(|| "settings-workspaces-panel".to_string())
+        .toolbar(self.render_toolbar(workspace_count, cx))
+        .rail_width(px(224.0))
+        .rail_scroll_id("workspaces-rail-scroll")
+        .detail_scroll_id("workspaces-detail-scroll")
+        .detail_padding(px(20.0), px(18.0))
+        .on_detail_mouse_down(cx.listener(|this, _event, _window, cx| {
+            if this.open_select.take().is_some() {
+                cx.notify();
+            }
+        }))
     }
 }

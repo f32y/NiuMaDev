@@ -7,6 +7,7 @@ pub use crate::card::{
     Banner, Card, Divider, EdgeFadeDirection, EdgeFadeMask, EmptyState, InsetCanvas, SurfaceRim,
 };
 pub use crate::checkbox::Checkbox;
+pub use crate::choice_card::ChoiceCard;
 pub use crate::collapsible::{
     AnimatedDisclosureSet, Collapsible, CollapsibleMotion, CollapsibleReveal,
     render_rotating_chevron,
@@ -23,7 +24,9 @@ pub use crate::font_select::{
 };
 pub use crate::hover_action_bar::{ACTION_FADE_SPRING, HoverActionBar, HoverActionItem};
 pub use crate::icon::{Icon, Spinner};
+pub use crate::inline_edit::InlineEditFrame;
 pub use crate::labels::UiLabels;
+pub use crate::master_detail::{MasterDetailLayout, RailSectionLabel};
 pub use crate::modal::{ConfirmDialog, ConfirmTone, ModalDialog};
 pub use crate::overlay_host::{
     OVERLAY_PRIORITY_CONFIRM, OVERLAY_PRIORITY_CONTEXT_MENU, OVERLAY_PRIORITY_DIALOG,
@@ -34,6 +37,7 @@ pub use crate::overlay_transition::{
     AnimatedPresence, OverlayMotion, overlay_backdrop_transition, overlay_surface_transition,
 };
 pub use crate::pane_slot::PaneSlot;
+pub use crate::picker_list::{PickerList, PickerSectionLabel};
 pub use crate::popover_menu::{MenuTrigger, PopoverMenu};
 pub use crate::progress::{ProgressBar, ProgressRing};
 pub use crate::radio::Radio;
@@ -44,6 +48,10 @@ pub use crate::segmented_control::{SegmentOption, SegmentedControl};
 pub use crate::select::{Select, SelectAlign, SelectOption};
 pub use crate::setting_group::{SettingGroup, SettingRow};
 pub use crate::shimmer::ShimmerText;
+pub use crate::shortcut::{
+    format_shortcut_for_os, format_single_keystroke, is_function_key, keystroke_to_shortcut_spec,
+    normalize_shortcut_spec,
+};
 pub use crate::slider::Slider;
 pub use crate::status_indicator::{
     AnimationClock, DotPulseSpinner, TerminalCaretIndicator, UnreadPingDot, render_status_dot_ring,
@@ -76,6 +84,7 @@ mod button;
 mod cache;
 mod card;
 mod checkbox;
+mod choice_card;
 mod collapsible;
 mod color_swatch;
 mod context_menu;
@@ -84,11 +93,14 @@ mod floating_scroll_pill;
 mod font_select;
 mod hover_action_bar;
 mod icon;
+mod inline_edit;
 mod labels;
+mod master_detail;
 mod modal;
 mod overlay_host;
 mod overlay_transition;
 mod pane_slot;
+mod picker_list;
 mod popover_menu;
 mod progress;
 mod radio;
@@ -99,6 +111,7 @@ mod segmented_control;
 mod select;
 mod setting_group;
 mod shimmer;
+mod shortcut;
 mod slider;
 mod status_indicator;
 mod styled_ext;

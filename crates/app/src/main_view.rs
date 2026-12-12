@@ -39,12 +39,11 @@ use std::env;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnimationExt, App, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight,
-    InteractiveElement, IntoElement, KeyDownEvent, OperatingSystem, ParentElement,
-    PathPromptOptions, Pixels, Render, SharedString, SpringAnimation, SpringConfig, SpringPlayback,
-    StatefulInteractiveElement, Styled, Subscription, Task, Window, div, px,
+    AnimationExt, App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement,
+    IntoElement, KeyDownEvent, OperatingSystem, ParentElement, PathPromptOptions, Pixels, Render,
+    SharedString, SpringAnimation, SpringConfig, SpringPlayback, Styled, Subscription, Task,
+    Window, div, px,
 };
 #[cfg(not(test))]
 use gpui_tokio::Tokio;
@@ -61,9 +60,10 @@ use nmd_protocol::provider::ProviderConfig;
 #[cfg(not(test))]
 use nmd_terminal::detect_terminal_profiles;
 use nmd_ui::{
-    ActiveTheme, AnimatedPresence, Button, ConfirmDialog, ConfirmTone, Icon, IconName, ModalDialog,
-    OVERLAY_PRIORITY_CONFIRM, OverlayHost, OverlayLayer, OverlayMotion, PaneSlot, ResizableSplit,
-    TextInputEvent, TextInputView, ToastQueue, ToastTone, ToastViewport, UiSize,
+    ActiveTheme, AnimatedPresence, Button, ChoiceCard, ConfirmDialog, ConfirmTone, Icon, IconName,
+    ModalDialog, OVERLAY_PRIORITY_CONFIRM, OverlayHost, OverlayLayer, OverlayMotion, PaneSlot,
+    ResizableSplit, Selectable, TextInputEvent, TextInputView, ToastQueue, ToastTone,
+    ToastViewport, UiSize,
 };
 #[cfg(not(test))]
 use tracing::warn;
@@ -3439,80 +3439,19 @@ fn render_rewind_scope_modal(
         let active = selected_scope == scope;
         let overlays_click = overlays_scope.clone();
 
-        let border_color = if active {
-            theme.accent
-        } else {
-            theme.border_subtle
-        };
-
-        let bg = if active {
-            theme.accent.opacity(0.10)
-        } else {
-            theme.bg_control
-        };
-
-        let hover_bg = theme.bg_control_hover;
-
         scope_list = scope_list.child(
-            div()
-                .id(SharedString::from(format!("rewind-scope-opt-{slug}")))
-                .debug_selector(move || format!("rewind-scope:{slug}"))
-                .flex()
-                .items_start()
-                .gap(px(10.0))
-                .px(px(12.0))
-                .py(px(9.0))
-                .rounded(px(10.0))
-                .border_1()
-                .border_color(border_color)
-                .bg(bg)
-                .cursor_pointer()
-                .hover(move |s| if active { s } else { s.bg(hover_bg) })
-                .on_click(move |_event, _window, cx| {
-                    overlays_click.update(cx, |overlays, cx| {
-                        overlays.set_rewind_scope(scope, cx);
-                    });
-                })
-                .child(
-                    div()
-                        .mt(px(2.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .size(px(14.0))
-                        .rounded_full()
-                        .border_1()
-                        .border_color(if active {
-                            theme.accent
-                        } else {
-                            theme.border_strong
-                        })
-                        .when(active, |dot| {
-                            dot.child(div().size(px(6.0)).rounded_full().bg(theme.accent))
-                        }),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.0))
-                        .flex_1()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .text_size(px(13.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.fg_primary)
-                                .child(title),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.5))
-                                .line_height(px(16.0))
-                                .text_color(theme.fg_muted)
-                                .child(desc),
-                        ),
-                ),
+            ChoiceCard::new(
+                SharedString::from(format!("rewind-scope-opt-{slug}")),
+                title,
+            )
+            .description(desc)
+            .selected(active)
+            .debug_selector(move || format!("rewind-scope:{slug}"))
+            .on_click(move |_event, _window, cx| {
+                overlays_click.update(cx, |overlays, cx| {
+                    overlays.set_rewind_scope(scope, cx);
+                });
+            }),
         );
     }
 

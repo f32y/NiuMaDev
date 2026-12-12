@@ -10,7 +10,7 @@ use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::id::{ChatId, WorkspaceId};
 use nmd_protocol::workspace::ChatLifecycle;
 use nmd_ui::{
-    ActiveTheme, Badge, Icon, IconName, ModalDialog, Scrollbar, TextInputEvent, TextInputView,
+    ActiveTheme, Badge, Icon, IconName, ModalDialog, PickerList, TextInputEvent, TextInputView,
     Theme, ToastTone, UiTone,
 };
 
@@ -490,20 +490,12 @@ impl Render for ResumeSessionDialog {
                 }
             }))
             .child(self.search_input.clone())
-            .child(
-                div()
-                    .relative()
-                    .h(px(300.0))
-                    .child(
-                        div()
-                            .id("resume-session-scroll")
-                            .size_full()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.scroll_handle)
-                            .child(list),
-                    )
-                    .child(Scrollbar::vertical(self.scroll_handle.clone())),
-            );
+            .child(PickerList::new(
+                "resume-session-scroll",
+                self.scroll_handle.clone(),
+                px(300.0),
+                list,
+            ));
 
         let is_open = self.overlays.read(cx).is_resume_session_open();
 

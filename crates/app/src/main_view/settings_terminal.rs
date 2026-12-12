@@ -19,9 +19,10 @@ use nmd_protocol::terminal_theme::list_all_terminal_color_schemes;
 use nmd_terminal::{detect_terminal_profiles, format_args, parse_args, resolve_default_shell};
 use nmd_terminal_ui::terminal_profile_icon;
 use nmd_ui::{
-    ActiveTheme, Badge, Button, Disableable, Icon, IconButton, IconName, OVERLAY_PRIORITY_DIALOG,
-    Scrollbar, SegmentOption, SegmentedControl, Select, SelectAlign, SelectOption, SettingGroup,
-    SettingRow, TextInputView, Theme, ToastTone, ToggleSwitch, UiSize, UiTone, parse_css_color,
+    ActiveTheme, Badge, Button, Disableable, Icon, IconButton, IconName, MasterDetailLayout,
+    OVERLAY_PRIORITY_DIALOG, SegmentOption, SegmentedControl, Select, SelectAlign, SelectOption,
+    SettingGroup, SettingRow, TextInputView, Theme, ToastTone, ToggleSwitch, UiSize, UiTone,
+    parse_css_color,
 };
 use uuid::Uuid;
 
@@ -987,25 +988,6 @@ impl TerminalSettingsPanel {
             }
         }
 
-        let left_rail = div()
-            .relative()
-            .w(px(218.0))
-            .flex_shrink_0()
-            .h_full()
-            .border_r_1()
-            .border_color(theme.border_subtle)
-            .bg(theme.bg_frame)
-            .child(
-                div()
-                    .id("terminal-profiles-rail-scroll")
-                    .debug_selector(|| "terminal-profiles-rail-scroll".to_string())
-                    .size_full()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.rail_scroll)
-                    .child(rail_items),
-            )
-            .child(Scrollbar::vertical(self.rail_scroll.clone()));
-
         let detail_content = if let Some(draft) = &self.draft {
             let is_default = effective_default_id.as_ref() == Some(&draft.profile_id);
             let is_custom = draft.source == TerminalProfileSource::Custom;
@@ -1385,41 +1367,22 @@ impl TerminalSettingsPanel {
                 .into_any_element()
         };
 
-        let right_detail = div()
-            .relative()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .bg(theme.bg_panel)
-            .child(
-                div()
-                    .id("terminal-profiles-detail-scroll")
-                    .size_full()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.detail_scroll)
-                    .child(detail_content),
-            )
-            .child(Scrollbar::vertical(self.detail_scroll.clone()));
-
-        div()
-            .flex()
-            .flex_col()
-            .w_full()
-            .rounded(px(12.0))
-            .border_1()
-            .border_color(theme.border_subtle)
-            .bg(theme.bg_panel)
-            .overflow_hidden()
-            .child(toolbar)
-            .child(
-                div()
-                    .flex()
-                    .w_full()
-                    .h(px(430.0))
-                    .child(left_rail)
-                    .child(right_detail),
-            )
-            .into_any_element()
+        MasterDetailLayout::new(
+            "terminal-profiles-master-detail",
+            self.rail_scroll.clone(),
+            rail_items,
+            self.detail_scroll.clone(),
+            detail_content,
+        )
+        .toolbar(toolbar)
+        .rail_width(px(218.0))
+        .rail_bg(theme.bg_frame)
+        .rail_scroll_id("terminal-profiles-rail-scroll")
+        .rail_debug_selector(|| "terminal-profiles-rail-scroll".to_string())
+        .detail_scroll_id("terminal-profiles-detail-scroll")
+        .detail_bg(theme.bg_panel)
+        .bordered_card(px(430.0))
+        .into_any_element()
     }
 }
 

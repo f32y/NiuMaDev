@@ -9,7 +9,8 @@ use nmd_chat_ui::{ProviderIcon, ProviderLogo};
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::id::{ChatId, WorkspaceId};
 use nmd_ui::{
-    ActiveTheme, Icon, IconName, ModalDialog, Scrollbar, TextInputEvent, TextInputView, Theme,
+    ActiveTheme, Icon, IconName, ModalDialog, PickerList, PickerSectionLabel, TextInputEvent,
+    TextInputView, Theme,
 };
 
 use super::ShellOverlayState;
@@ -417,20 +418,12 @@ impl Render for QuickSearchDialog {
                 }
             }))
             .child(self.search_input.clone())
-            .child(
-                div()
-                    .relative()
-                    .h(px(300.0))
-                    .child(
-                        div()
-                            .id("quick-search-scroll")
-                            .size_full()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.scroll_handle)
-                            .child(list),
-                    )
-                    .child(Scrollbar::vertical(self.scroll_handle.clone())),
-            );
+            .child(PickerList::new(
+                "quick-search-scroll",
+                self.scroll_handle.clone(),
+                px(300.0),
+                list,
+            ));
 
         let is_open = self.overlays.read(cx).is_quick_search_open();
 
@@ -447,13 +440,6 @@ impl Render for QuickSearchDialog {
     }
 }
 
-fn section_label(label: SharedString, theme: &Theme) -> impl IntoElement {
-    div()
-        .px(px(10.0))
-        .pt(px(8.0))
-        .pb(px(4.0))
-        .text_size(px(11.0))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(theme.fg_muted)
-        .child(label)
+fn section_label(label: SharedString, _theme: &Theme) -> impl IntoElement {
+    PickerSectionLabel::new(label)
 }

@@ -16,6 +16,7 @@ pub struct ScrollArea {
     padding_x: Option<Pixels>,
     padding_y: Option<Pixels>,
     gap: Option<Pixels>,
+    height: Option<Pixels>,
     max_height: Option<Pixels>,
     debug_selector: Option<DebugSelectorFn>,
     children: Vec<AnyElement>,
@@ -30,6 +31,7 @@ impl ScrollArea {
             padding_x: None,
             padding_y: None,
             gap: None,
+            height: None,
             max_height: None,
             debug_selector: None,
             children: Vec::new(),
@@ -56,6 +58,12 @@ impl ScrollArea {
 
     pub fn gap(mut self, gap: Pixels) -> Self {
         self.gap = Some(gap);
+
+        self
+    }
+
+    pub fn h(mut self, height: Pixels) -> Self {
+        self.height = Some(height);
 
         self
     }
@@ -124,12 +132,13 @@ impl RenderOnce for ScrollArea {
             scroller = scroller.child(child);
         }
 
-        let mut wrapper = div()
-            .relative()
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .overflow_hidden();
+        let mut wrapper = div().relative().w_full().overflow_hidden();
+
+        if let Some(h) = self.height {
+            wrapper = wrapper.h(h);
+        } else {
+            wrapper = wrapper.flex_1().min_h_0();
+        }
 
         if let Some(max_h) = self.max_height {
             wrapper = wrapper.max_h(max_h);

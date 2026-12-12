@@ -20,7 +20,7 @@ use nmd_runtime::provider_ops::{
 };
 use nmd_ui::{
     ActiveTheme, Badge, Banner, Button, Disableable, Icon, IconButton, IconName, ModalDialog,
-    Scrollbar, SegmentOption, SegmentedControl, SettingGroup, SettingRow, Spinner, Theme,
+    ScrollArea, SegmentOption, SegmentedControl, SettingGroup, SettingRow, Spinner, Theme,
     ToastTone, ToggleSwitch, UiSize, UiTone, tooltip_text,
 };
 
@@ -1689,19 +1689,12 @@ impl Render for OnboardingDialog {
             .child(
                 div()
                     .debug_selector(|| "onboarding-scroll-viewport".to_string())
-                    .relative()
                     .w_full()
-                    .h(px(scroll_height))
-                    .overflow_hidden()
                     .child(
-                        div()
-                            .id("onboarding-step-scroll")
-                            .size_full()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.scroll_handle)
+                        ScrollArea::new("onboarding-step-scroll", self.scroll_handle.clone())
+                            .h(px(scroll_height))
                             .child(div().w_full().pr(px(6.0)).pb(px(12.0)).child(step_content)),
-                    )
-                    .child(Scrollbar::vertical(self.scroll_handle.clone())),
+                    ),
             );
 
         let mut modal = ModalDialog::new("onboarding-modal")

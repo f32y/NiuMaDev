@@ -12,7 +12,7 @@ use nmd_protocol::id::{ChatId, WorkspaceId};
 use nmd_protocol::workspace::ChatLifecycle;
 use nmd_storage::records::ChatRecord;
 use nmd_ui::{
-    ActiveTheme, Badge, Button, Icon, IconButton, IconName, ModalDialog, Scrollbar, SegmentOption,
+    ActiveTheme, Badge, Button, Icon, IconButton, IconName, ModalDialog, PickerList, SegmentOption,
     SegmentedControl, TextInputEvent, TextInputView, Theme, ToastTone, UiSize, UiTone,
     tooltip_text,
 };
@@ -598,20 +598,12 @@ impl Render for ProjectHistoryDialog {
             }))
             .child(self.search_input.clone())
             .child(filter_row)
-            .child(
-                div()
-                    .relative()
-                    .h(px(340.0))
-                    .child(
-                        div()
-                            .id("project-history-scroll")
-                            .size_full()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.scroll_handle)
-                            .child(list),
-                    )
-                    .child(Scrollbar::vertical(self.scroll_handle.clone())),
-            );
+            .child(PickerList::new(
+                "project-history-scroll",
+                self.scroll_handle.clone(),
+                px(340.0),
+                list,
+            ));
 
         let overlays_close = self.overlays.clone();
 
