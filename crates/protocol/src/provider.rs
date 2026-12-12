@@ -390,7 +390,7 @@ impl ProviderApiConfig {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AntigravityProviderOptions {
     pub binary_path: String,
@@ -405,7 +405,7 @@ pub struct AntigravityProviderOptions {
     pub custom_api: Option<ProviderApiConfig>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClaudeProviderOptions {
     pub binary_path: String,
@@ -419,7 +419,7 @@ pub struct ClaudeProviderOptions {
     pub custom_api: Option<ProviderApiConfig>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CodexProviderOptions {
     pub binary_path: String,
@@ -433,7 +433,7 @@ pub struct CodexProviderOptions {
     pub custom_api: Option<ProviderApiConfig>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DshProviderOptions {
     pub binary_path: String,
@@ -447,7 +447,7 @@ pub struct DshProviderOptions {
     pub custom_api: Option<ProviderApiConfig>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AcpProviderOptions {
     #[serde(default, skip_serializing_if = "Option::is_none")]

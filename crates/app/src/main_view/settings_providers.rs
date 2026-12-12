@@ -35,13 +35,14 @@ use nmd_ui::{
     ActiveTheme, Badge, Banner, Button, Checkbox, ConfirmDialog, Disableable, Divider, Icon,
     IconButton, IconName, MasterDetailLayout, ModalDialog, OVERLAY_PRIORITY_DIALOG,
     RailSectionLabel, Scrollbar, SegmentOption, SegmentedControl, Select, SelectAlign,
-    SelectOption, Selectable, SettingGroup, SettingRow, Spinner, StatusDot, TextAreaView,
-    TextInputEvent, TextInputView, Theme, ToastTone, ToggleSwitch, UiSize, UiTone,
+    SelectOption, Selectable, SettingGroup, SettingRow, StatusDot, TextAreaView, TextInputEvent,
+    TextInputView, Theme, ToastTone, ToggleSwitch, UiSize, UiTone,
 };
 use uuid::Uuid;
 
 use super::ShellOverlayState;
 use super::composer_view::is_full_access_mode;
+use super::settings_helpers::probe_provider_and_warm_models;
 use crate::app_store::{AppStore, format_relative_time};
 use crate::runtime_bridge::now_ms;
 
@@ -139,6 +140,22 @@ struct ModelEditDialog {
     _subs: Vec<Subscription>,
 }
 
+struct EnvDraftList {
+    rows: Vec<EnvRowDraft>,
+    selected_preset_index: usize,
+    dirty: bool,
+}
+
+impl EnvDraftList {
+    fn new(rows: Vec<EnvRowDraft>) -> Self {
+        Self {
+            rows,
+            selected_preset_index: 0,
+            dirty: false,
+        }
+    }
+}
+
 struct ProviderDraft {
     base: ProviderConfig,
     name_input: Entity<TextInputView>,
@@ -151,10 +168,8 @@ struct ProviderDraft {
     args_input: Entity<TextInputView>,
     cache_minutes_input: Entity<TextInputView>,
     model_search_input: Entity<TextInputView>,
-    env_rows: Vec<EnvRowDraft>,
-    selected_env_preset_index: usize,
+    env: EnvDraftList,
     text_dirty: bool,
-    env_dirty: bool,
     verifying: bool,
     verify_result: Option<ProviderStatusSnapshot>,
     refreshing_models: bool,
@@ -162,10 +177,8 @@ struct ProviderDraft {
 }
 
 struct GlobalEnvDraft {
-    rows: Vec<EnvRowDraft>,
+    env: EnvDraftList,
     last_saved: Vec<ProviderEnvVar>,
-    selected_preset_index: usize,
-    dirty: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -178,6 +191,31 @@ enum WizardStep {
 enum WizardTemplate {
     Native(ProviderKind),
     Acp(&'static AcpPreset),
+}
+
+impl WizardTemplate {
+    fn default_options(self) -> ProviderOptions {
+        match self {
+            Self::Native(ProviderKind::Antigravity) => {
+                ProviderOptions::Antigravity(AntigravityProviderOptions::default())
+            }
+            Self::Native(ProviderKind::Claude) => {
+                ProviderOptions::Claude(ClaudeProviderOptions::default())
+            }
+            Self::Native(ProviderKind::Codex) => {
+                ProviderOptions::Codex(CodexProviderOptions::default())
+            }
+            Self::Native(ProviderKind::Dsh) => ProviderOptions::Dsh(DshProviderOptions::default()),
+            Self::Native(ProviderKind::Acp) => ProviderOptions::Acp(AcpProviderOptions {
+                preset: Some("custom".to_string()),
+                ..AcpProviderOptions::default()
+            }),
+            Self::Acp(preset) => ProviderOptions::Acp(AcpProviderOptions {
+                preset: Some(preset.id.to_string()),
+                ..AcpProviderOptions::default()
+            }),
+        }
+    }
 }
 
 struct AddProviderWizard {
@@ -348,10 +386,8 @@ impl ProvidersSettingsPanel {
             selection,
             provider_draft: None,
             global_env_draft: GlobalEnvDraft {
-                rows: Vec::new(),
+                env: EnvDraftList::new(Vec::new()),
                 last_saved: Vec::new(),
-                selected_preset_index: 0,
-                dirty: false,
             },
             active_select: None,
             submodal: None,
@@ -371,10 +407,12 @@ impl ProvidersSettingsPanel {
         }
 
         panel.global_env_draft = GlobalEnvDraft {
-            rows: panel.build_env_rows(&initial_global_env, EnvEditorTarget::Global, cx),
+            env: EnvDraftList::new(panel.build_env_rows(
+                &initial_global_env,
+                EnvEditorTarget::Global,
+                cx,
+            )),
             last_saved: initial_global_env,
-            selected_preset_index: 0,
-            dirty: false,
         };
 
         panel
@@ -418,7 +456,7 @@ impl ProvidersSettingsPanel {
                 let has_pending_edits = self
                     .provider_draft
                     .as_ref()
-                    .is_some_and(|draft| draft.text_dirty || draft.env_dirty);
+                    .is_some_and(|draft| draft.text_dirty || draft.env.dirty);
 
                 if !has_pending_edits {
                     let existing_verify = self
@@ -439,7 +477,7 @@ impl ProvidersSettingsPanel {
                     let existing_preset_index = self
                         .provider_draft
                         .as_ref()
-                        .map_or(0, |draft| draft.selected_env_preset_index);
+                        .map_or(0, |draft| draft.env.selected_preset_index);
 
                     let needs_rebuild = self
                         .provider_draft
@@ -452,7 +490,7 @@ impl ProvidersSettingsPanel {
                         next_draft.verify_result = existing_verify;
                         next_draft.verifying = existing_verifying;
                         next_draft.refreshing_models = existing_refreshing;
-                        next_draft.selected_env_preset_index = existing_preset_index;
+                        next_draft.env.selected_preset_index = existing_preset_index;
 
                         self.provider_draft = Some(next_draft);
                     }
@@ -466,8 +504,8 @@ impl ProvidersSettingsPanel {
             }
         }
 
-        if !self.global_env_draft.dirty && self.global_env_draft.last_saved != global_env {
-            self.global_env_draft.rows =
+        if !self.global_env_draft.env.dirty && self.global_env_draft.last_saved != global_env {
+            self.global_env_draft.env.rows =
                 self.build_env_rows(&global_env, EnvEditorTarget::Global, cx);
 
             self.global_env_draft.last_saved = global_env;
@@ -638,10 +676,8 @@ impl ProvidersSettingsPanel {
             args_input,
             cache_minutes_input,
             model_search_input,
-            env_rows,
-            selected_env_preset_index: 0,
+            env: EnvDraftList::new(env_rows),
             text_dirty: false,
-            env_dirty: false,
             verifying: false,
             verify_result: None,
             refreshing_models: false,
@@ -746,16 +782,23 @@ impl ProvidersSettingsPanel {
         }
     }
 
-    fn mark_env_dirty(&mut self, target: EnvEditorTarget) {
+    fn env_list(&self, target: EnvEditorTarget) -> Option<&EnvDraftList> {
         match target {
-            EnvEditorTarget::Provider => {
-                if let Some(draft) = &mut self.provider_draft {
-                    draft.env_dirty = true;
-                }
-            }
-            EnvEditorTarget::Global => {
-                self.global_env_draft.dirty = true;
-            }
+            EnvEditorTarget::Provider => self.provider_draft.as_ref().map(|d| &d.env),
+            EnvEditorTarget::Global => Some(&self.global_env_draft.env),
+        }
+    }
+
+    fn env_list_mut(&mut self, target: EnvEditorTarget) -> Option<&mut EnvDraftList> {
+        match target {
+            EnvEditorTarget::Provider => self.provider_draft.as_mut().map(|d| &mut d.env),
+            EnvEditorTarget::Global => Some(&mut self.global_env_draft.env),
+        }
+    }
+
+    fn mark_env_dirty(&mut self, target: EnvEditorTarget) {
+        if let Some(list) = self.env_list_mut(target) {
+            list.dirty = true;
         }
     }
 
@@ -764,12 +807,10 @@ impl ProvidersSettingsPanel {
         target: EnvEditorTarget,
         row_id: &str,
     ) -> Option<&mut EnvRowDraft> {
-        let rows = match target {
-            EnvEditorTarget::Provider => &mut self.provider_draft.as_mut()?.env_rows,
-            EnvEditorTarget::Global => &mut self.global_env_draft.rows,
-        };
-
-        rows.iter_mut().find(|row| row.id == row_id)
+        self.env_list_mut(target)?
+            .rows
+            .iter_mut()
+            .find(|row| row.id == row_id)
     }
 
     fn materialize_env_rows(&self, rows: &[EnvRowDraft], cx: &App) -> Vec<ProviderEnvVar> {
@@ -880,7 +921,7 @@ impl ProvidersSettingsPanel {
 
         Self::apply_text_inputs_to_config(draft, &mut config, cx);
 
-        config.env = self.materialize_env_rows(&draft.env_rows, cx);
+        config.env = self.materialize_env_rows(&draft.env.rows, cx);
 
         Some(config)
     }
@@ -913,10 +954,10 @@ impl ProvidersSettingsPanel {
         self.active_select = None;
         self.selection = RailSelection::GlobalEnv;
 
-        if !self.global_env_draft.dirty {
+        if !self.global_env_draft.env.dirty {
             let env = self.store.read(cx).global_env().to_vec();
 
-            self.global_env_draft.rows = self.build_env_rows(&env, EnvEditorTarget::Global, cx);
+            self.global_env_draft.env.rows = self.build_env_rows(&env, EnvEditorTarget::Global, cx);
             self.global_env_draft.last_saved = env;
         }
 
@@ -1137,7 +1178,7 @@ impl ProvidersSettingsPanel {
                 {
                     draft.base = saved.clone();
 
-                    Self::sync_redacted_env_rows_in_app(&mut draft.env_rows, &saved.env, cx);
+                    Self::sync_redacted_env_rows_in_app(&mut draft.env.rows, &saved.env, cx);
 
                     let saved_key_redacted = saved
                         .options
@@ -1216,7 +1257,11 @@ impl ProvidersSettingsPanel {
 
         match result {
             Ok(saved) => {
-                Self::sync_redacted_env_rows_in_app(&mut self.global_env_draft.rows, &saved, cx);
+                Self::sync_redacted_env_rows_in_app(
+                    &mut self.global_env_draft.env.rows,
+                    &saved,
+                    cx,
+                );
 
                 self.global_env_draft.last_saved = saved.clone();
 
@@ -1268,7 +1313,7 @@ impl ProvidersSettingsPanel {
                 };
 
                 if let Some(draft) = &self.provider_draft {
-                    config.env = self.materialize_env_rows(&draft.env_rows, cx);
+                    config.env = self.materialize_env_rows(&draft.env.rows, cx);
                 }
 
                 if self
@@ -1276,14 +1321,14 @@ impl ProvidersSettingsPanel {
                     .is_some()
                     && let Some(draft) = &mut self.provider_draft
                 {
-                    draft.env_dirty = false;
+                    draft.env.dirty = false;
                 }
             }
             EnvEditorTarget::Global => {
-                let entries = self.materialize_env_rows(&self.global_env_draft.rows, cx);
+                let entries = self.materialize_env_rows(&self.global_env_draft.env.rows, cx);
 
                 if self.persist_global_env_in_app(entries, true, cx).is_some() {
-                    self.global_env_draft.dirty = false;
+                    self.global_env_draft.env.dirty = false;
                 }
             }
         }
@@ -1302,7 +1347,7 @@ impl ProvidersSettingsPanel {
         if let Some((text_dirty, env_dirty)) = self
             .provider_draft
             .as_ref()
-            .map(|draft| (draft.text_dirty, draft.env_dirty))
+            .map(|draft| (draft.text_dirty, draft.env.dirty))
             && (text_dirty || env_dirty)
         {
             let env_invalid =
@@ -1334,7 +1379,7 @@ impl ProvidersSettingsPanel {
                     }
 
                     if save_env {
-                        config.env = self.materialize_env_rows(&draft.env_rows, cx);
+                        config.env = self.materialize_env_rows(&draft.env.rows, cx);
                     }
 
                     config
@@ -1355,13 +1400,13 @@ impl ProvidersSettingsPanel {
                     }
 
                     if save_env {
-                        draft.env_dirty = false;
+                        draft.env.dirty = false;
                     }
                 }
             }
         }
 
-        if self.global_env_draft.dirty {
+        if self.global_env_draft.env.dirty {
             if self.has_invalid_env_names(EnvEditorTarget::Global, cx) {
                 if show_errors {
                     let msg = tr!(cx, "providers_page.env_invalid_name");
@@ -1371,26 +1416,22 @@ impl ProvidersSettingsPanel {
                     });
                 }
             } else {
-                let entries = self.materialize_env_rows(&self.global_env_draft.rows, cx);
+                let entries = self.materialize_env_rows(&self.global_env_draft.env.rows, cx);
 
                 if self
                     .persist_global_env_in_app(entries, show_errors, cx)
                     .is_some()
                 {
-                    self.global_env_draft.dirty = false;
+                    self.global_env_draft.env.dirty = false;
                 }
             }
         }
     }
 
     fn has_invalid_env_names(&self, target: EnvEditorTarget, cx: &App) -> bool {
-        let rows: &[EnvRowDraft] = match target {
-            EnvEditorTarget::Provider => self
-                .provider_draft
-                .as_ref()
-                .map_or(&[], |draft| draft.env_rows.as_slice()),
-            EnvEditorTarget::Global => self.global_env_draft.rows.as_slice(),
-        };
+        let rows = self
+            .env_list(target)
+            .map_or(&[][..], |list| list.rows.as_slice());
 
         rows.iter().any(|row| {
             let trimmed = row.name_input.read(cx).text().trim();
@@ -1417,70 +1458,7 @@ impl ProvidersSettingsPanel {
                     draft.base.enabled = saved.enabled;
                 }
 
-                let bridge = self.store.read(cx).bridge().clone();
-                let bridge_for_models = bridge.clone();
-                let store = self.store.clone();
-                let id_clone = provider_id.clone();
-
-                bridge.probe_provider(id_clone, cx, move |snapshot, async_cx| {
-                    if let Some(snap) = snapshot {
-                        let ready_provider_id = (enabled
-                            && snap.installed
-                            && snap.status == ProviderStatusState::Ready)
-                            .then(|| snap.provider_id.clone());
-
-                        store.update(async_cx, |store, cx| {
-                            store.apply_provider_status(snap, cx);
-                        });
-
-                        if let Some(ready_id) = ready_provider_id {
-                            let should_refresh = store.read_with(async_cx, |store, _| {
-                                store.runtime_ready()
-                                    && store.provider_models(&ready_id).is_empty()
-                                    && !store.is_provider_models_refreshing(&ready_id)
-                            });
-
-                            if should_refresh {
-                                let store_refresh = store.clone();
-                                let target_id = ready_id.clone();
-
-                                async_cx.update(|cx| {
-                                    store_refresh.update(cx, |store, cx| {
-                                        store.set_provider_models_refreshing(
-                                            ready_id.clone(),
-                                            true,
-                                            cx,
-                                        );
-                                    });
-
-                                    bridge_for_models.refresh_provider_models(
-                                        ready_id,
-                                        cx,
-                                        move |outcome, async_cx| {
-                                            store_refresh.update(async_cx, |store, cx| {
-                                                store.set_provider_models_refreshing(
-                                                    target_id.clone(),
-                                                    false,
-                                                    cx,
-                                                );
-
-                                                if let Ok(models) = outcome
-                                                    && !models.is_empty()
-                                                {
-                                                    store.set_provider_discovered_models(
-                                                        target_id.clone(),
-                                                        models,
-                                                        cx,
-                                                    );
-                                                }
-                                            });
-                                        },
-                                    );
-                                });
-                            }
-                        }
-                    }
-                });
+                probe_provider_and_warm_models(&self.store, provider_id.clone(), enabled, cx);
 
                 cx.notify();
             }
@@ -1632,16 +1610,10 @@ impl ProvidersSettingsPanel {
         let name = preset_name.unwrap_or("").to_string();
         let sensitive = is_sensitive_env_name(&name);
 
-        let existing = match target {
-            EnvEditorTarget::Provider => {
-                self.provider_draft.as_ref().map(|d| d.env_rows.as_slice())
-            }
-            EnvEditorTarget::Global => Some(self.global_env_draft.rows.as_slice()),
-        };
-
         if !name.is_empty()
-            && existing.is_some_and(|rows| {
-                rows.iter()
+            && self.env_list(target).is_some_and(|list| {
+                list.rows
+                    .iter()
                     .any(|row| row.name_input.read(cx).text().trim() == name)
             })
         {
@@ -1660,22 +1632,10 @@ impl ProvidersSettingsPanel {
 
         let row = self.create_env_row_draft(&entry, target, cx);
 
-        match target {
-            EnvEditorTarget::Provider => {
-                if let Some(draft) = &mut self.provider_draft {
-                    draft.env_rows.push(row);
-
-                    if preset_name.is_some() {
-                        draft.env_dirty = true;
-                    }
-                }
-            }
-            EnvEditorTarget::Global => {
-                self.global_env_draft.rows.push(row);
-
-                if preset_name.is_some() {
-                    self.global_env_draft.dirty = true;
-                }
+        if let Some(list) = self.env_list_mut(target) {
+            list.rows.push(row);
+            if preset_name.is_some() {
+                list.dirty = true;
             }
         }
 
@@ -1688,36 +1648,25 @@ impl ProvidersSettingsPanel {
         index: usize,
         cx: &mut Context<Self>,
     ) {
-        match target {
-            EnvEditorTarget::Provider => {
-                if let Some(draft) = &mut self.provider_draft {
-                    draft.selected_env_preset_index = index;
-                }
-            }
-            EnvEditorTarget::Global => {
-                self.global_env_draft.selected_preset_index = index;
-            }
+        if let Some(list) = self.env_list_mut(target) {
+            list.selected_preset_index = index;
         }
 
         cx.notify();
     }
 
     fn add_selected_env_preset(&mut self, target: EnvEditorTarget, cx: &mut Context<Self>) {
-        let (presets, selected_index): (&[&str], usize) = match target {
+        let Some(selected_index) = self.env_list(target).map(|l| l.selected_preset_index) else {
+            return;
+        };
+        let presets = match target {
             EnvEditorTarget::Provider => {
                 let Some(draft) = &self.provider_draft else {
                     return;
                 };
-
-                (
-                    quick_add_env_presets(Some(draft.base.kind())),
-                    draft.selected_env_preset_index,
-                )
+                quick_add_env_presets(Some(draft.base.kind()))
             }
-            EnvEditorTarget::Global => (
-                quick_add_env_presets(None),
-                self.global_env_draft.selected_preset_index,
-            ),
+            EnvEditorTarget::Global => quick_add_env_presets(None),
         };
 
         let Some(&preset_key) = presets.get(selected_index).or_else(|| presets.first()) else {
@@ -1726,25 +1675,15 @@ impl ProvidersSettingsPanel {
 
         self.add_env_row(target, Some(preset_key), cx);
 
-        let existing_names: HashSet<String> = match target {
-            EnvEditorTarget::Provider => self
-                .provider_draft
-                .as_ref()
-                .map(|draft| {
-                    draft
-                        .env_rows
-                        .iter()
-                        .map(|row| row.name_input.read(cx).text().trim().to_string())
-                        .collect()
-                })
-                .unwrap_or_default(),
-            EnvEditorTarget::Global => self
-                .global_env_draft
-                .rows
-                .iter()
-                .map(|row| row.name_input.read(cx).text().trim().to_string())
-                .collect(),
-        };
+        let existing_names: HashSet<String> = self
+            .env_list(target)
+            .map(|list| {
+                list.rows
+                    .iter()
+                    .map(|row| row.name_input.read(cx).text().trim().to_string())
+                    .collect()
+            })
+            .unwrap_or_default();
 
         let next_index = (1..=presets.len())
             .map(|offset| (selected_index + offset) % presets.len())
@@ -1759,15 +1698,8 @@ impl ProvidersSettingsPanel {
             self.active_select = None;
         }
 
-        match target {
-            EnvEditorTarget::Provider => {
-                if let Some(draft) = &mut self.provider_draft {
-                    draft.env_rows.retain(|row| row.id != row_id);
-                }
-            }
-            EnvEditorTarget::Global => {
-                self.global_env_draft.rows.retain(|row| row.id != row_id);
-            }
+        if let Some(list) = self.env_list_mut(target) {
+            list.rows.retain(|row| row.id != row_id);
         }
 
         self.save_discrete_env_change(target, cx);
@@ -1944,28 +1876,19 @@ impl ProvidersSettingsPanel {
         for (name, value) in parsed {
             let sensitive = is_sensitive_env_name(&name);
 
-            let existing_input = {
-                let rows = match target {
-                    EnvEditorTarget::Provider => self
-                        .provider_draft
-                        .as_mut()
-                        .map(|draft| &mut draft.env_rows),
-                    EnvEditorTarget::Global => Some(&mut self.global_env_draft.rows),
-                };
+            let existing_input = self.env_list_mut(target).and_then(|list| {
+                list.rows
+                    .iter_mut()
+                    .find(|row| row.name_input.read(cx).text().trim() == name)
+                    .map(|row| {
+                        row.enabled = true;
+                        row.unset = false;
+                        row.sensitive = row.sensitive || sensitive;
+                        row.redacted = false;
 
-                rows.and_then(|list| {
-                    list.iter_mut()
-                        .find(|row| row.name_input.read(cx).text().trim() == name)
-                        .map(|row| {
-                            row.enabled = true;
-                            row.unset = false;
-                            row.sensitive = row.sensitive || sensitive;
-                            row.redacted = false;
-
-                            (row.value_input.clone(), row.sensitive && !row.revealed)
-                        })
-                })
-            };
+                        (row.value_input.clone(), row.sensitive && !row.revealed)
+                    })
+            });
 
             if let Some((val_input, is_masked)) = existing_input {
                 val_input.update(cx, |input, cx| {
@@ -1986,15 +1909,8 @@ impl ProvidersSettingsPanel {
 
                 let row = self.create_env_row_draft(&entry, target, cx);
 
-                match target {
-                    EnvEditorTarget::Provider => {
-                        if let Some(draft) = &mut self.provider_draft {
-                            draft.env_rows.push(row);
-                        }
-                    }
-                    EnvEditorTarget::Global => {
-                        self.global_env_draft.rows.push(row);
-                    }
+                if let Some(list) = self.env_list_mut(target) {
+                    list.rows.push(row);
                 }
             }
         }
@@ -2108,7 +2024,7 @@ impl ProvidersSettingsPanel {
                 .dir_input
                 .update(cx, |input, cx| input.set_value("", cx));
 
-            let endpoint_ph = wizard_template_api_endpoint_placeholder(template);
+            let endpoint_ph = custom_api_endpoint_placeholder(&template.default_options());
 
             wizard.api_endpoint_input.update(cx, |input, cx| {
                 input.set_placeholder(endpoint_ph, cx);
@@ -2311,68 +2227,7 @@ impl ProvidersSettingsPanel {
                     cx,
                 );
 
-                let bridge = self.store.read(cx).bridge().clone();
-                let bridge_for_models = bridge.clone();
-                let store = self.store.clone();
-
-                bridge.probe_provider(saved_id, cx, move |snapshot, async_cx| {
-                    if let Some(snap) = snapshot {
-                        let ready_provider_id = (snap.installed
-                            && snap.status == ProviderStatusState::Ready)
-                            .then(|| snap.provider_id.clone());
-
-                        store.update(async_cx, |store, cx| {
-                            store.apply_provider_status(snap, cx);
-                        });
-
-                        if let Some(ready_id) = ready_provider_id {
-                            let should_refresh = store.read_with(async_cx, |store, _| {
-                                store.runtime_ready()
-                                    && store.provider_models(&ready_id).is_empty()
-                                    && !store.is_provider_models_refreshing(&ready_id)
-                            });
-
-                            if should_refresh {
-                                let store_refresh = store.clone();
-                                let target_id = ready_id.clone();
-
-                                async_cx.update(|cx| {
-                                    store_refresh.update(cx, |store, cx| {
-                                        store.set_provider_models_refreshing(
-                                            ready_id.clone(),
-                                            true,
-                                            cx,
-                                        );
-                                    });
-
-                                    bridge_for_models.refresh_provider_models(
-                                        ready_id,
-                                        cx,
-                                        move |outcome, async_cx| {
-                                            store_refresh.update(async_cx, |store, cx| {
-                                                store.set_provider_models_refreshing(
-                                                    target_id.clone(),
-                                                    false,
-                                                    cx,
-                                                );
-
-                                                if let Ok(models) = outcome
-                                                    && !models.is_empty()
-                                                {
-                                                    store.set_provider_discovered_models(
-                                                        target_id.clone(),
-                                                        models,
-                                                        cx,
-                                                    );
-                                                }
-                                            });
-                                        },
-                                    );
-                                });
-                            }
-                        }
-                    }
-                });
+                probe_provider_and_warm_models(&self.store, saved_id, true, cx);
 
                 cx.notify();
             }
@@ -2855,45 +2710,21 @@ impl ProvidersSettingsPanel {
             None => tr!(cx, "providers_page.checked_never"),
         };
 
-        let refresh_inner = div()
-            .flex()
-            .items_center()
-            .gap(px(6.0))
-            .child(if self.probing_all {
-                Spinner::new().size(px(13.0)).into_any_element()
-            } else {
-                Icon::new(IconName::RefreshCw)
-                    .size(px(13.0))
-                    .color(theme.fg_primary)
-                    .into_any_element()
-            })
-            .child(if self.probing_all {
+        let refresh_btn = Button::new(
+            "providers-refresh-all",
+            if self.probing_all {
                 tr!(cx, "providers_page.checking")
             } else {
                 tr!(cx, "providers_page.refresh_status")
-            });
-
-        let hover_bg = theme.bg_control_hover;
-
-        let refresh_btn = div()
-            .id("providers-refresh-all")
-            .flex()
-            .items_center()
-            .h(px(28.0))
-            .px(px(10.0))
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(theme.border_subtle)
-            .bg(theme.bg_panel)
-            .text_size(px(12.0))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(theme.fg_primary)
-            .cursor_pointer()
-            .hover(move |style| style.bg(hover_bg))
-            .on_click(cx.listener(|this, _event, _window, cx| {
-                this.refresh_all_statuses(cx);
-            }))
-            .child(refresh_inner);
+            },
+        )
+        .size(UiSize::Xs)
+        .secondary()
+        .icon(IconName::RefreshCw)
+        .loading(self.probing_all)
+        .on_click(cx.listener(|this, _event, _window, cx| {
+            this.refresh_all_statuses(cx);
+        }));
 
         div()
             .flex()
@@ -4132,27 +3963,27 @@ impl ProvidersSettingsPanel {
                 );
             }
 
+            let mini_pill = |bg: gpui::Hsla, fg: gpui::Hsla, label: SharedString| {
+                div()
+                    .flex_shrink_0()
+                    .px(px(5.0))
+                    .py(px(0.5))
+                    .rounded(px(4.0))
+                    .bg(bg)
+                    .text_size(px(9.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(fg)
+                    .child(label)
+            };
+
             if !row.is_discovered {
-                name_and_id = name_and_id.child(
-                    div()
-                        .flex_shrink_0()
-                        .px(px(5.0))
-                        .py(px(0.5))
-                        .rounded(px(4.0))
-                        .bg(if row.is_hidden {
-                            theme.bg_control
-                        } else {
-                            theme.accent_soft
-                        })
-                        .text_size(px(9.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(if row.is_hidden {
-                            theme.fg_muted
-                        } else {
-                            theme.accent
-                        })
-                        .child(tr!(cx, "providers_page.custom_badge")),
-                );
+                let (bg, fg) = if row.is_hidden {
+                    (theme.bg_control, theme.fg_muted)
+                } else {
+                    (theme.accent_soft, theme.accent)
+                };
+                name_and_id =
+                    name_and_id.child(mini_pill(bg, fg, tr!(cx, "providers_page.custom_badge")));
             }
 
             if let Some(spec) = self
@@ -4163,36 +3994,22 @@ impl ProvidersSettingsPanel {
             {
                 match &spec.supported {
                     ModelThoughtLevelsPolicy::Disabled => {
-                        name_and_id = name_and_id.child(
-                            div()
-                                .flex_shrink_0()
-                                .px(px(5.0))
-                                .py(px(0.5))
-                                .rounded(px(4.0))
-                                .bg(theme.bg_control)
-                                .text_size(px(9.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.fg_muted)
-                                .child(tr!(cx, "providers_page.efforts_off_badge")),
-                        );
+                        name_and_id = name_and_id.child(mini_pill(
+                            theme.bg_control,
+                            theme.fg_muted,
+                            tr!(cx, "providers_page.efforts_off_badge"),
+                        ));
                     }
                     ModelThoughtLevelsPolicy::Custom { levels } => {
-                        name_and_id = name_and_id.child(
-                            div()
-                                .flex_shrink_0()
-                                .px(px(5.0))
-                                .py(px(0.5))
-                                .rounded(px(4.0))
-                                .bg(theme.bg_control)
-                                .text_size(px(9.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.fg_secondary)
-                                .child(tr!(
-                                    cx,
-                                    "providers_page.efforts_custom_badge",
-                                    count = levels.len()
-                                )),
-                        );
+                        name_and_id = name_and_id.child(mini_pill(
+                            theme.bg_control,
+                            theme.fg_secondary,
+                            tr!(
+                                cx,
+                                "providers_page.efforts_custom_badge",
+                                count = levels.len()
+                            ),
+                        ));
                     }
                     ModelThoughtLevelsPolicy::Inherit => {}
                 }
@@ -4213,22 +4030,11 @@ impl ProvidersSettingsPanel {
                         _ => format_thought_level_label(default_lvl),
                     };
 
-                    name_and_id = name_and_id.child(
-                        div()
-                            .flex_shrink_0()
-                            .px(px(5.0))
-                            .py(px(0.5))
-                            .rounded(px(4.0))
-                            .bg(theme.bg_control)
-                            .text_size(px(9.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.fg_secondary)
-                            .child(tr!(
-                                cx,
-                                "providers_page.effort_default_badge",
-                                level = display
-                            )),
-                    );
+                    name_and_id = name_and_id.child(mini_pill(
+                        theme.bg_control,
+                        theme.fg_secondary,
+                        tr!(cx, "providers_page.effort_default_badge", level = display),
+                    ));
                 }
             }
 
@@ -4488,15 +4294,15 @@ impl ProvidersSettingsPanel {
                 };
 
                 (
-                    draft.env_rows.as_slice(),
+                    draft.env.rows.as_slice(),
                     quick_add_env_presets(Some(draft.base.kind())),
-                    draft.selected_env_preset_index,
+                    draft.env.selected_preset_index,
                 )
             }
             EnvEditorTarget::Global => (
-                self.global_env_draft.rows.as_slice(),
+                self.global_env_draft.env.rows.as_slice(),
                 quick_add_env_presets(None),
-                self.global_env_draft.selected_preset_index,
+                self.global_env_draft.env.selected_preset_index,
             ),
         };
 
@@ -4946,48 +4752,11 @@ impl ProvidersSettingsPanel {
             ProvidersSubmodal::AddProvider(wizard) => Some(self.render_wizard_modal(wizard, cx)),
             ProvidersSubmodal::EditModel(dialog) => Some(self.render_model_edit_modal(dialog, cx)),
             ProvidersSubmodal::PasteEnv(dialog) => Some(self.render_paste_env_modal(dialog, cx)),
-            ProvidersSubmodal::ConfirmReset { provider_id, name } => {
-                let id_confirm = provider_id.clone();
-                let entity_cancel = cx.entity().clone();
-                let entity_confirm = cx.entity().clone();
-
-                Some(
-                    ConfirmDialog::new(
-                        "confirm-reset-provider",
-                        tr!(
-                            cx,
-                            "providers_page.confirm_reset_title",
-                            name = name.as_str()
-                        ),
-                        tr!(cx, "providers_page.confirm_reset_message"),
-                    )
-                    .confirm_label(tr!(cx, "providers_page.reset_default"))
-                    .cancel_label(tr!(cx, "common.cancel"))
-                    .destructive(true)
-                    .on_cancel(move |_window, cx| {
-                        entity_cancel.update(cx, |this, cx| {
-                            this.submodal = None;
-
-                            cx.notify();
-                        });
-                    })
-                    .on_confirm(move |_window, cx| {
-                        let id = id_confirm.clone();
-
-                        entity_confirm.update(cx, |this, cx| {
-                            this.confirm_reset_provider(id, cx);
-                        });
-                    })
-                    .into_any_element(),
-                )
-            }
-            ProvidersSubmodal::ConfirmDelete { provider_id, name } => {
-                let id_confirm = provider_id.clone();
-                let entity_cancel = cx.entity().clone();
-                let entity_confirm = cx.entity().clone();
-
-                Some(
-                    ConfirmDialog::new(
+            ProvidersSubmodal::ConfirmReset { provider_id, name }
+            | ProvidersSubmodal::ConfirmDelete { provider_id, name } => {
+                let is_delete = matches!(submodal, ProvidersSubmodal::ConfirmDelete { .. });
+                let (dialog_id, title, message, confirm_label) = if is_delete {
+                    (
                         "confirm-delete-provider",
                         tr!(
                             cx,
@@ -4995,25 +4764,46 @@ impl ProvidersSettingsPanel {
                             name = name.as_str()
                         ),
                         tr!(cx, "providers_page.confirm_delete_message"),
+                        tr!(cx, "common.delete"),
                     )
-                    .confirm_label(tr!(cx, "common.delete"))
-                    .cancel_label(tr!(cx, "common.cancel"))
-                    .destructive(true)
-                    .on_cancel(move |_window, cx| {
-                        entity_cancel.update(cx, |this, cx| {
-                            this.submodal = None;
+                } else {
+                    (
+                        "confirm-reset-provider",
+                        tr!(
+                            cx,
+                            "providers_page.confirm_reset_title",
+                            name = name.as_str()
+                        ),
+                        tr!(cx, "providers_page.confirm_reset_message"),
+                        tr!(cx, "providers_page.reset_default"),
+                    )
+                };
+                let id_confirm = provider_id.clone();
+                let entity_cancel = cx.entity().clone();
+                let entity_confirm = cx.entity().clone();
 
-                            cx.notify();
-                        });
-                    })
-                    .on_confirm(move |_window, cx| {
-                        let id = id_confirm.clone();
-
-                        entity_confirm.update(cx, |this, cx| {
-                            this.confirm_delete_provider(id, cx);
-                        });
-                    })
-                    .into_any_element(),
+                Some(
+                    ConfirmDialog::new(dialog_id, title, message)
+                        .confirm_label(confirm_label)
+                        .cancel_label(tr!(cx, "common.cancel"))
+                        .destructive(true)
+                        .on_cancel(move |_window, cx| {
+                            entity_cancel.update(cx, |this, cx| {
+                                this.submodal = None;
+                                cx.notify();
+                            });
+                        })
+                        .on_confirm(move |_window, cx| {
+                            let id = id_confirm.clone();
+                            entity_confirm.update(cx, |this, cx| {
+                                if is_delete {
+                                    this.confirm_delete_provider(id, cx);
+                                } else {
+                                    this.confirm_reset_provider(id, cx);
+                                }
+                            });
+                        })
+                        .into_any_element(),
                 )
             }
         }
@@ -5294,7 +5084,7 @@ impl ProvidersSettingsPanel {
                 }
 
                 let (wizard_endpoint_label, wizard_key_label) = template
-                    .map(|tpl| wizard_template_api_field_labels(tpl, cx))
+                    .map(|tpl| custom_api_field_labels(&tpl.default_options(), cx))
                     .unwrap_or_else(|| {
                         (
                             tr!(cx, "providers_page.custom_api_endpoint"),
@@ -6123,7 +5913,7 @@ impl ProvidersSettingsPanel {
     pub(crate) fn provider_env_row_ids_for_test(&self) -> Vec<String> {
         self.provider_draft
             .as_ref()
-            .map(|draft| draft.env_rows.iter().map(|row| row.id.clone()).collect())
+            .map(|draft| draft.env.rows.iter().map(|row| row.id.clone()).collect())
             .unwrap_or_default()
     }
 
@@ -6138,21 +5928,32 @@ impl ProvidersSettingsPanel {
     }
 
     #[cfg(test)]
+    fn replace_input_for_test(
+        input: Option<Entity<TextInputView>>,
+        value: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(input) = input {
+            input.update(cx, |view, cx| {
+                view.clear(window, cx);
+                EntityInputHandler::replace_text_in_range(view, None, value, window, cx);
+            });
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) fn set_api_endpoint_input_for_test(
         &mut self,
         value: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(draft) = &self.provider_draft {
-            let input = draft.api_endpoint_input.clone();
-
-            input.update(cx, |view, cx| {
-                view.clear(window, cx);
-
-                EntityInputHandler::replace_text_in_range(view, None, value, window, cx);
-            });
-        }
+        let input = self
+            .provider_draft
+            .as_ref()
+            .map(|d| d.api_endpoint_input.clone());
+        Self::replace_input_for_test(input, value, window, cx);
     }
 
     #[cfg(test)]
@@ -6162,15 +5963,11 @@ impl ProvidersSettingsPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(draft) = &self.provider_draft {
-            let input = draft.api_key_input.clone();
-
-            input.update(cx, |view, cx| {
-                view.clear(window, cx);
-
-                EntityInputHandler::replace_text_in_range(view, None, value, window, cx);
-            });
-        }
+        let input = self
+            .provider_draft
+            .as_ref()
+            .map(|d| d.api_key_input.clone());
+        Self::replace_input_for_test(input, value, window, cx);
     }
 
     #[cfg(test)]
@@ -6180,15 +5977,8 @@ impl ProvidersSettingsPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(draft) = &self.provider_draft {
-            let input = draft.binary_input.clone();
-
-            input.update(cx, |view, cx| {
-                view.clear(window, cx);
-
-                EntityInputHandler::replace_text_in_range(view, None, value, window, cx);
-            });
-        }
+        let input = self.provider_draft.as_ref().map(|d| d.binary_input.clone());
+        Self::replace_input_for_test(input, value, window, cx);
     }
 
     #[cfg(test)]
@@ -6198,15 +5988,8 @@ impl ProvidersSettingsPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(draft) = &self.provider_draft {
-            let input = draft.name_input.clone();
-
-            input.update(cx, |view, cx| {
-                view.clear(window, cx);
-
-                EntityInputHandler::replace_text_in_range(view, None, value, window, cx);
-            });
-        }
+        let input = self.provider_draft.as_ref().map(|d| d.name_input.clone());
+        Self::replace_input_for_test(input, value, window, cx);
     }
 
     #[cfg(test)]
@@ -6219,18 +6002,12 @@ impl ProvidersSettingsPanel {
     ) {
         let target = self
             .global_env_draft
+            .env
             .rows
             .iter()
             .find(|row| row.name_input.read(cx).text().trim() == var_name)
             .map(|row| row.value_input.clone());
-
-        if let Some(input) = target {
-            input.update(cx, |view, cx| {
-                view.clear(window, cx);
-
-                EntityInputHandler::replace_text_in_range(view, None, value, window, cx);
-            });
-        }
+        Self::replace_input_for_test(target, value, window, cx);
     }
 
     #[cfg(test)]
@@ -6506,69 +6283,6 @@ fn custom_api_endpoint_placeholder(options: &ProviderOptions) -> &'static str {
         }
         ProviderOptions::Acp(_) => "https://api.openai.com/v1",
     }
-}
-
-fn wizard_template_api_endpoint_placeholder(template: WizardTemplate) -> &'static str {
-    match template {
-        WizardTemplate::Native(ProviderKind::Codex) => "https://api.openai.com/v1",
-        WizardTemplate::Native(ProviderKind::Claude) => "https://api.anthropic.com",
-        WizardTemplate::Native(ProviderKind::Dsh) => "https://api.deepseek.com",
-        WizardTemplate::Native(ProviderKind::Antigravity) => {
-            "https://daily-cloudcode-pa.googleapis.com"
-        }
-        WizardTemplate::Acp(preset) if preset.id == "gemini-cli" => {
-            "https://generativelanguage.googleapis.com"
-        }
-        WizardTemplate::Native(ProviderKind::Acp) | WizardTemplate::Acp(_) => {
-            "https://api.openai.com/v1"
-        }
-    }
-}
-
-fn wizard_template_api_field_labels(
-    template: WizardTemplate,
-    cx: &App,
-) -> (SharedString, SharedString) {
-    let (ep_target, key_target) = match template {
-        WizardTemplate::Native(ProviderKind::Codex) => {
-            (Some("OPENAI_BASE_URL"), Some("OPENAI_API_KEY"))
-        }
-        WizardTemplate::Native(ProviderKind::Claude) => {
-            (Some("ANTHROPIC_BASE_URL"), Some("ANTHROPIC_API_KEY"))
-        }
-        WizardTemplate::Native(ProviderKind::Dsh) => {
-            (Some("DSH_BASE_URL"), Some("DEEPSEEK_API_KEY"))
-        }
-        WizardTemplate::Native(ProviderKind::Antigravity) => {
-            (Some("--cloud_code_endpoint"), Some("GEMINI_API_KEY"))
-        }
-        WizardTemplate::Acp(preset) if preset.id == "gemini-cli" => {
-            (Some("GOOGLE_GEMINI_BASE_URL"), Some("GEMINI_API_KEY"))
-        }
-        WizardTemplate::Native(ProviderKind::Acp) | WizardTemplate::Acp(_) => {
-            (Some("OPENAI_BASE_URL"), Some("OPENAI_API_KEY"))
-        }
-    };
-
-    let endpoint_label = match ep_target {
-        Some(target) => tr!(
-            cx,
-            "providers_page.custom_api_endpoint_with_target",
-            target = target
-        ),
-        None => tr!(cx, "providers_page.custom_api_endpoint"),
-    };
-
-    let key_label = match key_target {
-        Some(target) => tr!(
-            cx,
-            "providers_page.custom_api_key_with_target",
-            target = target
-        ),
-        None => tr!(cx, "providers_page.custom_api_key"),
-    };
-
-    (endpoint_label, key_label)
 }
 
 fn quick_add_env_presets(kind: Option<ProviderKind>) -> &'static [&'static str] {

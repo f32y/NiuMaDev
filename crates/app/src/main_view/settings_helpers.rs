@@ -9,6 +9,7 @@ use gpui::{
     px,
 };
 use nmd_protocol::id::ProviderId;
+use nmd_protocol::provider::ProviderStatusState;
 use nmd_protocol::terminal::TerminalPreferencesPatch;
 use nmd_ui::{
     Button, Disableable, SegmentOption, SegmentedControl, SettingRow, Theme, ToastTone,
@@ -179,6 +180,48 @@ pub(super) fn refresh_provider_models_silently(
                 store.set_provider_discovered_models(target_id.clone(), models, cx);
             }
         });
+    });
+}
+
+/// Probes a provider's local installation/auth status and optionally warms its empty model cache
+/// once the probe reports `ProviderStatusState::Ready`.
+pub(super) fn probe_provider_and_warm_models(
+    store: &Entity<AppStore>,
+    provider_id: ProviderId,
+    warm_if_ready: bool,
+    cx: &mut App,
+) {
+    let bridge = store.read(cx).bridge().clone();
+    let store_ref = store.clone();
+
+    bridge.probe_provider(provider_id, cx, move |snapshot, async_cx| {
+        let Some(snap) = snapshot else {
+            return;
+        };
+
+        let ready_id =
+            (warm_if_ready && snap.installed && snap.status == ProviderStatusState::Ready)
+                .then(|| snap.provider_id.clone());
+
+        store_ref.update(async_cx, |store, cx| {
+            store.apply_provider_status(snap, cx);
+        });
+
+        let Some(ready_id) = ready_id else {
+            return;
+        };
+
+        let should_refresh = store_ref.read_with(async_cx, |store, _| {
+            store.runtime_ready()
+                && store.provider_models(&ready_id).is_empty()
+                && !store.is_provider_models_refreshing(&ready_id)
+        });
+
+        if should_refresh {
+            async_cx.update(|cx| {
+                refresh_provider_models_silently(&store_ref, ready_id, cx);
+            });
+        }
     });
 }
 
