@@ -211,6 +211,7 @@ pub(crate) struct SidebarView {
     store: Entity<AppStore>,
     overlays: Entity<ShellOverlayState>,
     last_slice: SidebarSlice,
+    last_data_revision: u64,
     scroll_handle: ScrollHandle,
     disclosures: AnimatedDisclosureSet,
     editing_target: Option<SidebarInlineEdit>,
@@ -231,7 +232,10 @@ impl SidebarView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let last_slice = store.read(cx).sidebar_slice();
+        let (last_slice, last_data_revision) = {
+            let s = store.read(cx);
+            (s.sidebar_slice(), s.data_revision())
+        };
 
         let rename_input = cx.new(|cx| {
             TextInputView::new(cx)
@@ -242,7 +246,15 @@ impl SidebarView {
         let rename_focus = rename_input.read(cx).focus_handle(cx);
 
         let store_sub = cx.observe(&store, |this, store, cx| {
-            let next = store.read(cx).sidebar_slice();
+            let s = store.read(cx);
+            let data_rev = s.data_revision();
+
+            if data_rev == this.last_data_revision {
+                return;
+            }
+
+            this.last_data_revision = data_rev;
+            let next = s.sidebar_slice();
 
             if this.last_slice != next {
                 this.sync_workspace_disclosures(&next, cx);
@@ -312,6 +324,7 @@ impl SidebarView {
             store,
             overlays,
             last_slice,
+            last_data_revision,
             scroll_handle: ScrollHandle::new(),
             disclosures,
             editing_target: None,

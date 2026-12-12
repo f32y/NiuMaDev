@@ -152,6 +152,9 @@ pub(crate) struct WorkspaceView {
     pending_terminal_paste: HashMap<TerminalId, String>,
     last_terminal_cmd_seq: u64,
     last_terminal_prefs_revision: u64,
+    last_data_revision: u64,
+    last_drawer_height_revision: u64,
+    last_running_tray_fingerprint: Option<u64>,
     active_terminal_id: Option<TerminalId>,
     auth_overrides: HashMap<ChatId, AuthRequiredOverride>,
     reconnecting_auth_chats: HashSet<ChatId>,
@@ -186,7 +189,14 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let last_slice = store.read(cx).active_content_slice();
+        let (last_slice, last_data_revision, last_drawer_height_revision) = {
+            let s = store.read(cx);
+            (
+                s.active_content_slice(),
+                s.data_revision(),
+                s.drawer_height_revision(),
+            )
+        };
         let last_terminal_prefs_revision = last_slice.terminal_prefs_revision;
         let window_handle = window.window_handle();
         let window_visible = window.is_visible();
@@ -199,6 +209,31 @@ impl WorkspaceView {
         let composer_height = composer.read(cx).desired_height(cx);
 
         let store_sub = cx.observe(&store, |this, store, cx| {
+            let (data_rev, drawer_rev, live_drawer_height) = {
+                let s = store.read(cx);
+                (
+                    s.data_revision(),
+                    s.drawer_height_revision(),
+                    s.terminal_drawer_height(),
+                )
+            };
+
+            if data_rev == this.last_data_revision {
+                if drawer_rev != this.last_drawer_height_revision {
+                    this.last_drawer_height_revision = drawer_rev;
+
+                    if this.last_slice.terminal_drawer_height != live_drawer_height {
+                        this.last_slice.terminal_drawer_height = live_drawer_height;
+                        cx.notify();
+                    }
+                }
+
+                return;
+            }
+
+            this.last_data_revision = data_rev;
+            this.last_drawer_height_revision = drawer_rev;
+
             let next = store.read(cx).active_content_slice();
 
             if this.last_slice != next {
@@ -226,21 +261,8 @@ impl WorkspaceView {
                     this.last_slice == normalized
                 };
 
-                let active_chat_updated_at_only =
-                    match (&this.last_slice.active_chat, &next.active_chat) {
-                        (Some(prev_chat), Some(next_chat))
-                            if prev_chat.updated_at_ms != next_chat.updated_at_ms =>
-                        {
-                            let mut normalized = next.clone();
-
-                            if let Some(chat) = normalized.active_chat.as_mut() {
-                                chat.updated_at_ms = prev_chat.updated_at_ms;
-                            }
-
-                            this.last_slice == normalized
-                        }
-                        _ => false,
-                    };
+                let non_structural_metadata_only =
+                    active_content_non_structural_only(&this.last_slice, &next);
 
                 this.last_slice = next;
 
@@ -254,7 +276,7 @@ impl WorkspaceView {
                     this.propagate_terminal_preferences(cx);
                 }
 
-                if !frame_rate_only && !terminal_prefs_only && !active_chat_updated_at_only {
+                if !frame_rate_only && !terminal_prefs_only && !non_structural_metadata_only {
                     this.sync_active_chat(cx);
                     this.sync_active_terminals(cx);
 
@@ -334,6 +356,9 @@ impl WorkspaceView {
             pending_terminal_paste: HashMap::new(),
             last_terminal_cmd_seq: 0,
             last_terminal_prefs_revision,
+            last_data_revision,
+            last_drawer_height_revision,
+            last_running_tray_fingerprint: None,
             active_terminal_id: None,
             auth_overrides: HashMap::new(),
             reconnecting_auth_chats: HashSet::new(),
@@ -2016,8 +2041,17 @@ impl WorkspaceView {
                     }
                 }
 
-                if *composer_slots_changed && self.active_chat_id.as_ref() == Some(chat_id) {
-                    cx.notify();
+                if self.active_chat_id.as_ref() == Some(chat_id) {
+                    let subagents_docked = self
+                        .cached_views
+                        .get(chat_id)
+                        .is_some_and(|entry| entry.pane.read(cx).is_subagents_docked());
+                    let next_tray_fp = running_tray_fingerprint(&slots, subagents_docked);
+
+                    if next_tray_fp != self.last_running_tray_fingerprint {
+                        self.last_running_tray_fingerprint = next_tray_fp;
+                        cx.notify();
+                    }
                 }
             }
             ChatViewEvent::MetricsChanged { chat_id, metrics } => {
@@ -2040,6 +2074,13 @@ impl WorkspaceView {
             }
             ChatViewEvent::SubagentsDockedChanged { chat_id, .. } => {
                 if self.active_chat_id.as_ref() == Some(chat_id) {
+                    if let Some(entry) = self.cached_views.get(chat_id) {
+                        let pane_ref = entry.pane.read(cx);
+                        self.last_running_tray_fingerprint = running_tray_fingerprint(
+                            pane_ref.slots(),
+                            pane_ref.is_subagents_docked(),
+                        );
+                    }
                     cx.notify();
                 }
             }
@@ -5119,43 +5160,66 @@ impl WorkspaceView {
         if let Some(pane) = chat_view {
             let pane_ref = pane.read(cx);
             let slots = pane_ref.slots();
+            let subagents_docked = pane_ref.is_subagents_docked();
 
-            let active_subagents: Vec<SubagentSummary> = slots
-                .subagents
-                .as_deref()
-                .unwrap_or(&[])
-                .iter()
-                .filter(|item| item.status.is_active())
-                .cloned()
-                .collect();
+            let has_active_subagents = subagents_docked
+                && slots
+                    .subagents
+                    .as_deref()
+                    .unwrap_or(&[])
+                    .iter()
+                    .any(|item| item.status.is_active());
 
-            let active_tasks: Vec<BackgroundTask> = slots
+            let has_active_tasks = slots
                 .background_tasks
                 .as_deref()
                 .unwrap_or(&[])
                 .iter()
-                .filter(|task| is_background_task_active(task.status))
-                .cloned()
-                .collect();
+                .any(|task| is_background_task_active(task.status));
 
-            let attention_subagents: HashSet<SubagentId> = slots
-                .pending_permissions
-                .iter()
-                .filter_map(|p| p.subagent_id.clone())
-                .chain(
+            if has_active_subagents || has_active_tasks {
+                let active_subagents: Vec<SubagentSummary> = if has_active_subagents {
                     slots
-                        .pending_questions
+                        .subagents
                         .as_deref()
                         .unwrap_or(&[])
                         .iter()
-                        .filter_map(|q| q.subagent_id.clone()),
-                )
-                .collect();
+                        .filter(|item| item.status.is_active())
+                        .cloned()
+                        .collect()
+                } else {
+                    Vec::new()
+                };
 
-            let subagents_docked = pane_ref.is_subagents_docked();
-            let main_idle = !slots.phase.is_working();
+                let active_tasks: Vec<BackgroundTask> = if has_active_tasks {
+                    slots
+                        .background_tasks
+                        .as_deref()
+                        .unwrap_or(&[])
+                        .iter()
+                        .filter(|task| is_background_task_active(task.status))
+                        .cloned()
+                        .collect()
+                } else {
+                    Vec::new()
+                };
 
-            if (subagents_docked && !active_subagents.is_empty()) || !active_tasks.is_empty() {
+                let attention_subagents: HashSet<SubagentId> = slots
+                    .pending_permissions
+                    .iter()
+                    .filter_map(|p| p.subagent_id.clone())
+                    .chain(
+                        slots
+                            .pending_questions
+                            .as_deref()
+                            .unwrap_or(&[])
+                            .iter()
+                            .filter_map(|q| q.subagent_id.clone()),
+                    )
+                    .collect();
+
+                let main_idle = !slots.phase.is_working();
+
                 chat_column = chat_column.child(self.render_running_items_tray(
                     &chat.chat_id,
                     &active_subagents,
@@ -5199,6 +5263,7 @@ impl WorkspaceView {
             .clamp(MIN_TERMINAL_DRAWER_HEIGHT as f32, max_height);
 
         let store_resize = self.store.clone();
+        let store_resize_end = self.store.clone();
 
         div()
             .flex()
@@ -5217,7 +5282,12 @@ impl WorkspaceView {
                 .direction(SplitDirection::Reverse)
                 .on_resize(move |next_height, _window, cx| {
                     store_resize.update(cx, |store, cx| {
-                        store.set_terminal_drawer_height(next_height.round() as u32, cx);
+                        store.set_terminal_drawer_height_live(next_height.round() as u32, cx);
+                    });
+                })
+                .on_resize_end(move |final_height, _window, cx| {
+                    store_resize_end.update(cx, |store, cx| {
+                        store.set_terminal_drawer_height(final_height.round() as u32, cx);
                     });
                 }),
             )
@@ -6165,6 +6235,97 @@ impl Render for WorkspaceView {
 
         root
     }
+}
+
+/// Returns `true` when `prev` and `next` differ only in non-structural runtime metadata
+/// (chat `updated_at_ms` / `activity`, or non-hibernated terminal OSC `title` / `cwd` / `busy` /
+/// grid size / `updated_at_ms`) that does not affect `WorkspaceView` layout or pane mounting.
+fn active_content_non_structural_only(
+    prev: &ActiveContentSlice,
+    next: &ActiveContentSlice,
+) -> bool {
+    let mut normalized = next.clone();
+
+    if let (Some(prev_chat), Some(next_chat)) = (&prev.active_chat, normalized.active_chat.as_mut())
+        && prev_chat.chat_id == next_chat.chat_id
+    {
+        next_chat.updated_at_ms = prev_chat.updated_at_ms;
+        next_chat.activity = prev_chat.activity.clone();
+    }
+
+    let normalize_term = |prev_term: &Option<TerminalSummary>,
+                          next_term: &mut Option<TerminalSummary>| {
+        if let (Some(prev_t), Some(next_t)) = (prev_term, next_term.as_mut())
+            && prev_t.id == next_t.id
+            && !prev_t.hibernated
+            && !next_t.hibernated
+        {
+            next_t.title = prev_t.title.clone();
+            next_t.cwd = prev_t.cwd.clone();
+            next_t.busy = prev_t.busy;
+            next_t.cols = prev_t.cols;
+            next_t.rows = prev_t.rows;
+            next_t.updated_at_ms = prev_t.updated_at_ms;
+        }
+    };
+
+    normalize_term(&prev.active_terminal, &mut normalized.active_terminal);
+    normalize_term(&prev.active_chat_drawer, &mut normalized.active_chat_drawer);
+
+    prev == &normalized
+}
+
+/// Computes a lightweight fingerprint of the docked `RunningItemsTray` state rendered directly by
+/// `WorkspaceView::render_active_chat`, returning `None` when the tray is hidden.
+fn running_tray_fingerprint(slots: &ViewSlots, subagents_docked: bool) -> Option<u64> {
+    use std::hash::{Hash, Hasher};
+
+    let subagents = slots.subagents.as_deref().unwrap_or(&[]);
+    let tasks = slots.background_tasks.as_deref().unwrap_or(&[]);
+
+    let has_active_subagents = subagents_docked && subagents.iter().any(|s| s.status.is_active());
+    let has_active_tasks = tasks.iter().any(|t| is_background_task_active(t.status));
+
+    if !has_active_subagents && !has_active_tasks {
+        return None;
+    }
+
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let main_idle = !slots.phase.is_working();
+    main_idle.hash(&mut hasher);
+    subagents_docked.hash(&mut hasher);
+
+    if has_active_subagents {
+        for s in subagents.iter().filter(|s| s.status.is_active()) {
+            s.subagent_id.hash(&mut hasher);
+            s.label.hash(&mut hasher);
+            s.agent_type.hash(&mut hasher);
+            if let Some(op) = &s.current_operation {
+                op.tool_name.hash(&mut hasher);
+                op.summary.hash(&mut hasher);
+            }
+            s.status.hash(&mut hasher);
+        }
+    }
+
+    if has_active_tasks {
+        for t in tasks.iter().filter(|t| is_background_task_active(t.status)) {
+            t.task_id.hash(&mut hasher);
+            t.label.hash(&mut hasher);
+            t.command.hash(&mut hasher);
+            t.status.hash(&mut hasher);
+        }
+    }
+
+    for p in &slots.pending_permissions {
+        p.subagent_id.hash(&mut hasher);
+    }
+
+    for q in slots.pending_questions.as_deref().unwrap_or(&[]) {
+        q.subagent_id.hash(&mut hasher);
+    }
+
+    Some(hasher.finish())
 }
 
 fn format_byte_delta(delta: i64) -> String {

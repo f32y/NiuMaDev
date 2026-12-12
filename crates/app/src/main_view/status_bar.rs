@@ -34,6 +34,7 @@ const TTFT_PULSE_PERIOD_MS: u64 = 1_400;
 pub(crate) struct StatusBar {
     store: Entity<AppStore>,
     prefs: StatusBarPrefsSlice,
+    last_data_revision: u64,
     git_branch: Option<WorkspaceGitBranch>,
     has_workspace: bool,
     phase: ChatPhase,
@@ -45,10 +46,21 @@ pub(crate) struct StatusBar {
 
 impl StatusBar {
     pub fn new(store: Entity<AppStore>, window_visible: bool, cx: &mut Context<Self>) -> Self {
-        let prefs = store.read(cx).status_bar_prefs_slice();
+        let (prefs, last_data_revision) = {
+            let s = store.read(cx);
+            (s.status_bar_prefs_slice(), s.data_revision())
+        };
 
         let store_sub = cx.observe(&store, |this, store, cx| {
-            let next = store.read(cx).status_bar_prefs_slice();
+            let s = store.read(cx);
+            let data_rev = s.data_revision();
+
+            if data_rev == this.last_data_revision {
+                return;
+            }
+
+            this.last_data_revision = data_rev;
+            let next = s.status_bar_prefs_slice();
 
             if this.prefs != next {
                 this.prefs = next;
@@ -63,6 +75,7 @@ impl StatusBar {
         Self {
             store,
             prefs,
+            last_data_revision,
             git_branch: None,
             has_workspace: false,
             phase: ChatPhase::Idle,

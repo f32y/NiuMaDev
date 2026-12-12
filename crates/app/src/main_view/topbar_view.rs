@@ -42,6 +42,8 @@ pub(crate) struct TopbarView {
     store: Entity<AppStore>,
     overlays: Entity<ShellOverlayState>,
     last_slice: TopbarSlice,
+    last_data_revision: u64,
+    last_sidebar_width_revision: u64,
     rename_chat_id: Option<ChatId>,
     rename_terminal_id: Option<TerminalId>,
     rename_input: Entity<TextInputView>,
@@ -65,7 +67,14 @@ impl TopbarView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let last_slice = store.read(cx).topbar_slice();
+        let (last_slice, last_data_revision, last_sidebar_width_revision) = {
+            let s = store.read(cx);
+            (
+                s.topbar_slice(),
+                s.data_revision(),
+                s.sidebar_width_revision(),
+            )
+        };
 
         let rename_input = cx.new(|cx| {
             TextInputView::new(cx)
@@ -76,7 +85,19 @@ impl TopbarView {
         let rename_focus = rename_input.read(cx).focus_handle(cx);
 
         let store_sub = cx.observe(&store, |this, store, cx| {
-            let next = store.read(cx).topbar_slice();
+            let s = store.read(cx);
+            let data_rev = s.data_revision();
+            let width_rev = s.sidebar_width_revision();
+
+            if data_rev == this.last_data_revision && width_rev == this.last_sidebar_width_revision
+            {
+                return;
+            }
+
+            this.last_data_revision = data_rev;
+            this.last_sidebar_width_revision = width_rev;
+
+            let next = s.topbar_slice();
 
             if this.last_slice != next {
                 if next.sidebar_open != this.last_slice.sidebar_open {
@@ -178,6 +199,8 @@ impl TopbarView {
             store,
             overlays,
             last_slice,
+            last_data_revision,
+            last_sidebar_width_revision,
             rename_chat_id: None,
             rename_terminal_id: None,
             rename_input,

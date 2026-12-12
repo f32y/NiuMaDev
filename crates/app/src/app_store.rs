@@ -7,7 +7,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, bail};
-use gpui::{App, Context, SharedString, TextRenderingMode, WindowAppearance};
+use gpui::{App, Context, SharedString, Task, TextRenderingMode, WindowAppearance};
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::ChatPhase;
 use nmd_protocol::id::{
@@ -473,6 +473,18 @@ pub struct ShellLayoutSlice {
     pub active_surface: ActiveSurface,
 }
 
+/// Minimal terminal chrome metadata projected to `TopbarView` so OSC title/CWD/busy churn
+/// does not trigger topbar re-renders.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TopbarTerminalSummary {
+    pub id: TerminalId,
+    pub hibernated: bool,
+    pub state: TerminalRuntimeState,
+    pub cols: u16,
+    pub rows: u16,
+    pub uses_conpty: bool,
+}
+
 /// Narrow projection observed by `TopbarView` so background chat/terminal updates cause zero topbar redraws.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TopbarSlice {
@@ -484,7 +496,7 @@ pub struct TopbarSlice {
     pub chat_title: Option<String>,
     pub active_chat_hibernated: bool,
     pub active_chat_drawer_open: bool,
-    pub active_terminal: Option<TerminalSummary>,
+    pub active_terminal: Option<TopbarTerminalSummary>,
     pub active_terminal_display_title: Option<String>,
     pub active_terminal_profile_icon: Option<TerminalProfileIcon>,
     pub active_surface: ActiveSurface,
@@ -551,7 +563,7 @@ pub struct ComposerPrefsSlice {
     pub busy_submit_behavior: BusySubmitBehavior,
     pub codex_merge_skills_in_slash: bool,
     pub chat_width: ChatWidthPreference,
-    pub providers: Vec<ProviderConfig>,
+    pub providers_revision: u64,
 }
 
 /// Narrow projection observed by `StatusBar` for metric visibility toggles and column width.
@@ -720,6 +732,13 @@ pub struct AppStore {
     window_active: bool,
     display_refresh_interval: Option<Duration>,
     notification_sink: Option<DesktopNotificationSink>,
+    /// Monotonic counter incremented on every non-layout-drag store mutation so observers can
+    /// skip expensive slice projections during 120Hz sidebar/drawer live drags in O(1).
+    data_revision: u64,
+    sidebar_width_revision: u64,
+    drawer_height_revision: u64,
+    pending_terminal_meta_writes: HashMap<TerminalId, (String, String, String)>,
+    terminal_meta_flush_task: Option<Task<()>>,
 }
 
 impl AppStore {
@@ -880,6 +899,11 @@ impl AppStore {
             window_active: true,
             display_refresh_interval: None,
             notification_sink: None,
+            data_revision: 0,
+            sidebar_width_revision: 0,
+            drawer_height_revision: 0,
+            pending_terminal_meta_writes: HashMap::new(),
+            terminal_meta_flush_task: None,
         };
 
         store.apply_theme(cx);
@@ -902,6 +926,21 @@ impl AppStore {
 
     pub fn bridge(&self) -> &RuntimeBridge {
         &self.bridge
+    }
+
+    /// Monotonic revision incremented on every non-live-drag mutation to `AppStore`.
+    pub fn data_revision(&self) -> u64 {
+        self.data_revision
+    }
+
+    /// Monotonic revision incremented on live sidebar width drags.
+    pub fn sidebar_width_revision(&self) -> u64 {
+        self.sidebar_width_revision
+    }
+
+    /// Monotonic revision incremented on live terminal drawer height drags.
+    pub fn drawer_height_revision(&self) -> u64 {
+        self.drawer_height_revision
     }
 
     pub fn workspaces(&self) -> &[WorkspaceConfig] {
@@ -1249,17 +1288,20 @@ impl AppStore {
     pub fn topbar_slice(&self) -> TopbarSlice {
         let workspace_name = self.active_workspace().map(|ws| ws.name.clone());
         let active_chat = self.active_chat();
-        let active_terminal = self.active_terminal().cloned();
-        let merged_profiles = self.merged_terminal_profiles();
+        let active_terminal = self.active_terminal();
 
-        let active_terminal_display_title = active_terminal
-            .as_ref()
-            .map(|term| term.display_title(&merged_profiles, "Terminal"));
+        let (active_terminal_display_title, active_terminal_profile_icon) =
+            if let Some(term) = active_terminal {
+                let merged_profiles = self.merged_terminal_profiles();
 
-        let active_terminal_profile_icon = active_terminal.as_ref().and_then(|term| {
-            find_terminal_profile(&merged_profiles, term.profile_id.as_deref())
-                .map(|profile| profile.icon)
-        });
+                let title = term.display_title(&merged_profiles, "Terminal");
+                let icon = find_terminal_profile(&merged_profiles, term.profile_id.as_deref())
+                    .map(|profile| profile.icon);
+
+                (Some(title), icon)
+            } else {
+                (None, None)
+            };
 
         let active_chat_drawer_open = active_chat
             .and_then(|chat| self.chat_drawer(&chat.chat_id))
@@ -1274,7 +1316,14 @@ impl AppStore {
             chat_title: active_chat.map(|chat| chat.title.clone()),
             active_chat_hibernated: active_chat.is_some_and(|chat| chat.hibernated),
             active_chat_drawer_open,
-            active_terminal,
+            active_terminal: active_terminal.map(|term| TopbarTerminalSummary {
+                id: term.id.clone(),
+                hibernated: term.hibernated,
+                state: term.state,
+                cols: term.cols,
+                rows: term.rows,
+                uses_conpty: term.uses_conpty,
+            }),
             active_terminal_display_title,
             active_terminal_profile_icon,
             active_surface: self.active_surface,
@@ -1392,7 +1441,7 @@ impl AppStore {
             busy_submit_behavior: self.preferences.busy_submit_behavior,
             codex_merge_skills_in_slash: self.preferences.codex_merge_skills_in_slash,
             chat_width: self.preferences.chat_width,
-            providers: self.providers.clone(),
+            providers_revision: self.providers_revision,
         }
     }
 
@@ -1661,21 +1710,23 @@ impl AppStore {
         }
 
         self.sidebar_width = clamped;
+        self.sidebar_width_revision = self.sidebar_width_revision.wrapping_add(1);
 
-        self.notify_if_visible(cx);
+        self.notify_layout_only_if_visible(cx);
     }
 
     pub fn commit_sidebar_width(&mut self, width: f32, cx: &mut Context<Self>) {
         let clamped = clamp_sidebar_width(width);
 
         self.sidebar_width = clamped;
+        self.sidebar_width_revision = self.sidebar_width_revision.wrapping_add(1);
 
         self.persist_desktop_ui(DesktopUiStatePatch {
             sidebar_width: Some(clamped.round() as u32),
             ..DesktopUiStatePatch::default()
         });
 
-        self.notify_if_visible(cx);
+        self.notify_layout_only_if_visible(cx);
     }
 
     pub fn toggle_workspace_collapsed(
@@ -3432,7 +3483,7 @@ impl AppStore {
         Ok(true)
     }
 
-    pub fn set_terminal_drawer_height(&mut self, height_px: u32, cx: &mut Context<Self>) {
+    pub fn set_terminal_drawer_height_live(&mut self, height_px: u32, cx: &mut Context<Self>) {
         let clamped = clamp_terminal_drawer_height(height_px);
 
         if self.terminal_drawer_height == clamped {
@@ -3440,13 +3491,26 @@ impl AppStore {
         }
 
         self.terminal_drawer_height = clamped;
+        self.drawer_height_revision = self.drawer_height_revision.wrapping_add(1);
+
+        self.notify_layout_only_if_visible(cx);
+    }
+
+    pub fn set_terminal_drawer_height(&mut self, height_px: u32, cx: &mut Context<Self>) {
+        let clamped = clamp_terminal_drawer_height(height_px);
+
+        let changed = self.terminal_drawer_height != clamped;
+        self.terminal_drawer_height = clamped;
+        self.drawer_height_revision = self.drawer_height_revision.wrapping_add(1);
 
         self.persist_desktop_ui(DesktopUiStatePatch {
             terminal_drawer_height: Some(clamped),
             ..DesktopUiStatePatch::default()
         });
 
-        self.notify_if_visible(cx);
+        if changed {
+            self.notify_layout_only_if_visible(cx);
+        }
     }
 
     /// Updates runtime lifecycle fields for one terminal, skipping notifications on no-op updates.
@@ -3556,11 +3620,53 @@ impl AppStore {
 
         term.updated_at_ms = now_ms();
 
-        let _ = self
-            .bridge
-            .update_terminal_meta(&term.id, &term.title, &term.cwd, &term.shell);
+        let pending_entry = (term.title.clone(), term.cwd.clone(), term.shell.clone());
+        self.pending_terminal_meta_writes
+            .insert(terminal_id.clone(), pending_entry);
+        self.schedule_terminal_meta_flush(cx);
 
         self.notify_if_visible(cx);
+    }
+
+    fn schedule_terminal_meta_flush(&mut self, cx: &mut Context<Self>) {
+        if self.terminal_meta_flush_task.is_some() {
+            return;
+        }
+
+        self.terminal_meta_flush_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(500))
+                .await;
+
+            let batch = this
+                .update(cx, |store, _cx| {
+                    store.terminal_meta_flush_task = None;
+
+                    if store.pending_terminal_meta_writes.is_empty() {
+                        return None;
+                    }
+
+                    let entries: Vec<(TerminalId, String, String, String)> = store
+                        .pending_terminal_meta_writes
+                        .drain()
+                        .map(|(id, (title, cwd, shell))| (id, title, cwd, shell))
+                        .collect();
+
+                    Some((store.bridge.clone(), entries))
+                })
+                .ok()
+                .flatten();
+
+            if let Some((bridge, entries)) = batch {
+                cx.background_executor()
+                    .spawn(async move {
+                        for (id, title, cwd, shell) in entries {
+                            let _ = bridge.update_terminal_meta(&id, &title, &cwd, &shell);
+                        }
+                    })
+                    .await;
+            }
+        }));
     }
 
     pub fn patch_terminal_preferences(
@@ -4813,7 +4919,15 @@ impl AppStore {
         let _ = self.bridge.patch_app_state(None, Some(patch));
     }
 
-    fn notify_if_visible(&self, cx: &mut Context<Self>) {
+    fn notify_if_visible(&mut self, cx: &mut Context<Self>) {
+        self.data_revision = self.data_revision.wrapping_add(1);
+
+        if self.window_visible {
+            cx.notify();
+        }
+    }
+
+    fn notify_layout_only_if_visible(&self, cx: &mut Context<Self>) {
         if self.window_visible {
             cx.notify();
         }

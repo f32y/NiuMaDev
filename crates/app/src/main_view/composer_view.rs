@@ -301,6 +301,8 @@ const QUESTION_DISCLOSURE_KEY: &str = "composer-question";
 pub(crate) struct ComposerView {
     bridge: RuntimeBridge,
     prefs: ComposerPrefsSlice,
+    providers: Vec<ProviderConfig>,
+    last_data_revision: u64,
     session: ComposerSessionState,
     input: Entity<TextAreaView>,
     attachments: Vec<DraftAttachment>,
@@ -340,8 +342,15 @@ impl EventEmitter<ComposerEvent> for ComposerView {}
 
 impl ComposerView {
     pub fn new(store: Entity<AppStore>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let bridge = store.read(cx).bridge().clone();
-        let prefs = store.read(cx).composer_prefs_slice();
+        let (bridge, prefs, providers, last_data_revision) = {
+            let s = store.read(cx);
+            (
+                s.bridge().clone(),
+                s.composer_prefs_slice(),
+                s.providers().to_vec(),
+                s.data_revision(),
+            )
+        };
         let placeholder = composer_placeholder(prefs.send_shortcut, cx);
         let shortcut = map_submit_shortcut(prefs.send_shortcut);
 
@@ -450,14 +459,26 @@ impl ComposerView {
         );
 
         let store_sub = cx.observe(&store, |this, store, cx| {
-            let next = store.read(cx).composer_prefs_slice();
+            let s = store.read(cx);
+            let data_rev = s.data_revision();
+
+            if data_rev == this.last_data_revision {
+                return;
+            }
+
+            this.last_data_revision = data_rev;
+            let next = s.composer_prefs_slice();
 
             if this.prefs != next {
                 let shortcut_changed = this.prefs.send_shortcut != next.send_shortcut;
-                let providers_changed = this.prefs.providers != next.providers;
+                let providers_changed = this.prefs.providers_revision != next.providers_revision;
 
                 let merge_skills_changed =
                     this.prefs.codex_merge_skills_in_slash != next.codex_merge_skills_in_slash;
+
+                if providers_changed {
+                    this.providers = s.providers().to_vec();
+                }
 
                 this.prefs = next;
 
@@ -526,6 +547,8 @@ impl ComposerView {
         Self {
             bridge,
             prefs,
+            providers,
+            last_data_revision,
             session: ComposerSessionState::default(),
             input,
             attachments: Vec::new(),
@@ -572,8 +595,7 @@ impl ComposerView {
     fn active_provider(&self) -> Option<&ProviderConfig> {
         let provider_id = self.session.provider_id.as_ref()?;
 
-        self.prefs
-            .providers
+        self.providers
             .iter()
             .find(|provider| &provider.id == provider_id)
     }
@@ -4142,7 +4164,7 @@ impl ComposerView {
 
     fn render_provider_selector(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let enabled_providers: Vec<&ProviderConfig> =
-            self.prefs.providers.iter().filter(|p| p.enabled).collect();
+            self.providers.iter().filter(|p| p.enabled).collect();
 
         if enabled_providers.is_empty() {
             return None;
