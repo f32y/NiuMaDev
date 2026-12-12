@@ -192,6 +192,11 @@ khronos-egl = { git = "https://github.com/zed-industries/khronos-egl", rev = "42
 # Proc-macros use build-override unless explicitly overridden by package name.
 gpui-macros = { opt-level = 3 }
 
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+
 [profile.wasm-release]
 inherits = "release"
 opt-level = "z"
