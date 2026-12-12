@@ -18,7 +18,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use rusqlite::Connection;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
-use tracing::warn;
+use tracing::{info, warn};
 
 use crate::error::StorageError;
 use crate::migrations::{get_schema_version, run_migrations};
@@ -34,6 +34,90 @@ pub struct SqliteDatabase {
 }
 
 impl SqliteDatabase {
+    /// Migrates a SQLite database file (together with any `-wal` or `-journal` sidecars) from
+    /// `legacy_path` to `target_path` when `target_path` does not yet exist and `legacy_path`
+    /// does. Returns `Ok(true)` if migration was performed, or `Ok(false)` if skipped.
+    ///
+    /// Durable sidecars (`-wal`, `-journal`) are moved before the main database file so an
+    /// interrupted migration can resume on the next launch without losing uncheckpointed WAL
+    /// frames. Any `-shm` shared-memory index files are removed so SQLite rebuilds a fresh index
+    /// from the migrated WAL on open.
+    pub fn migrate_file_if_needed(
+        legacy_path: impl AsRef<Path>,
+        target_path: impl AsRef<Path>,
+    ) -> Result<bool, StorageError> {
+        let legacy_path = legacy_path.as_ref();
+        let target_path = target_path.as_ref();
+
+        if legacy_path == target_path {
+            return Ok(false);
+        }
+
+        if target_path.try_exists()? {
+            if legacy_path.try_exists()? {
+                warn!(
+                    legacy = %legacy_path.display(),
+                    target = %target_path.display(),
+                    "both legacy and target SQLite databases exist; keeping target database unchanged"
+                );
+            }
+
+            return Ok(false);
+        }
+
+        if !legacy_path.try_exists()? {
+            return Ok(false);
+        }
+
+        if let Some(parent) = target_path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+
+        remove_file_if_exists(&sqlite_sidecar_path(target_path, "-shm"))?;
+
+        let mut moved_sidecars = Vec::new();
+
+        for suffix in ["-wal", "-journal"] {
+            let legacy_sidecar = sqlite_sidecar_path(legacy_path, suffix);
+
+            if legacy_sidecar.try_exists()? {
+                let target_sidecar = sqlite_sidecar_path(target_path, suffix);
+
+                if let Err(error) = fs::rename(&legacy_sidecar, &target_sidecar) {
+                    rollback_renamed_files(&moved_sidecars);
+
+                    return Err(error.into());
+                }
+
+                moved_sidecars.push((legacy_sidecar, target_sidecar));
+            }
+        }
+
+        if let Err(error) = fs::rename(legacy_path, target_path) {
+            rollback_renamed_files(&moved_sidecars);
+
+            return Err(error.into());
+        }
+
+        let legacy_shm = sqlite_sidecar_path(legacy_path, "-shm");
+
+        if let Err(error) = remove_file_if_exists(&legacy_shm) {
+            warn!(
+                path = %legacy_shm.display(),
+                %error,
+                "failed to remove legacy SQLite -shm sidecar after migration"
+            );
+        }
+
+        info!(
+            legacy = %legacy_path.display(),
+            target = %target_path.display(),
+            "migrated legacy SQLite database file"
+        );
+
+        Ok(true)
+    }
+
     pub fn open(db_path: impl AsRef<Path>) -> Result<Self, StorageError> {
         let path = db_path.as_ref().to_path_buf();
 
@@ -191,6 +275,34 @@ impl SqliteDatabase {
         self.incremental_vacuum(200);
 
         Ok(changes)
+    }
+}
+
+fn sqlite_sidecar_path(db_path: &Path, suffix: &str) -> PathBuf {
+    let mut os = db_path.as_os_str().to_os_string();
+    os.push(suffix);
+
+    PathBuf::from(os)
+}
+
+fn remove_file_if_exists(path: &Path) -> std::io::Result<()> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+fn rollback_renamed_files(moved: &[(PathBuf, PathBuf)]) {
+    for (legacy, target) in moved.iter().rev() {
+        if let Err(error) = fs::rename(target, legacy) {
+            warn!(
+                from = %target.display(),
+                to = %legacy.display(),
+                %error,
+                "failed to roll back moved SQLite sidecar during migration failure"
+            );
+        }
     }
 }
 

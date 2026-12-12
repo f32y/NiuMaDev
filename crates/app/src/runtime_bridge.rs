@@ -105,6 +105,7 @@ use uuid::Uuid;
 pub const DEFAULT_HISTORY_TAIL_SIZE: usize = 100;
 pub const HISTORY_PAGE_SIZE: usize = 200;
 pub const DATABASE_FILE_NAME: &str = "nmd.sqlite";
+pub const LEGACY_DATABASE_FILE_NAME: &str = "niumadev.sqlite";
 
 /// Structured error returned by prompt submission and authentication reconnect actions.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -274,6 +275,15 @@ impl RuntimeBridge {
             .with_context(|| format!("failed to create data directory {}", data_dir.display()))?;
 
         let db_path = data_dir.join(DATABASE_FILE_NAME);
+        let legacy_db_path = data_dir.join(LEGACY_DATABASE_FILE_NAME);
+
+        SqliteDatabase::migrate_file_if_needed(&legacy_db_path, &db_path).with_context(|| {
+            format!(
+                "failed to migrate legacy SQLite database {} to {}",
+                legacy_db_path.display(),
+                db_path.display()
+            )
+        })?;
 
         let db = SqliteDatabase::open(&db_path)
             .with_context(|| format!("failed to open SQLite database {}", db_path.display()))?;
@@ -4487,5 +4497,85 @@ mod tests {
 
         assert!(fresh_dir.path().join(DATABASE_FILE_NAME).is_file());
         drop(fresh_bridge);
+    }
+
+    #[test]
+    fn open_at_migrates_legacy_niumadev_sqlite() {
+        let dir = TempDir::new().expect("legacy dir");
+        let legacy_path = dir.path().join(LEGACY_DATABASE_FILE_NAME);
+
+        {
+            let db = SqliteDatabase::open(&legacy_path).expect("open legacy db");
+            db.upsert_workspace(
+                &WorkspaceConfig {
+                    id: WorkspaceId::from("ws-legacy"),
+                    name: "Legacy Workspace".to_string(),
+                    root_path: "/tmp/legacy-ws".to_string(),
+                    additional_dirs: Vec::new(),
+                    trust_policy: None,
+                    default_provider_id: None,
+                    temporary: false,
+                    created_at_ms: 1,
+                    updated_at_ms: 1,
+                },
+                Some(0),
+            )
+            .expect("seed legacy workspace");
+        }
+
+        let bridge = RuntimeBridge::open_at(dir.path().to_path_buf()).expect("open migrated");
+
+        assert!(dir.path().join(DATABASE_FILE_NAME).is_file());
+        assert!(!legacy_path.exists());
+
+        let state = bridge.hydrate_initial_state().expect("hydrate shell state");
+        assert!(
+            state
+                .workspaces
+                .iter()
+                .any(|ws| ws.id == WorkspaceId::from("ws-legacy"))
+        );
+    }
+
+    #[test]
+    fn open_at_keeps_existing_nmd_sqlite_when_legacy_also_exists() {
+        let dir = TempDir::new().expect("both db dir");
+        let legacy_path = dir.path().join(LEGACY_DATABASE_FILE_NAME);
+        let current_path = dir.path().join(DATABASE_FILE_NAME);
+
+        for (path, ws_id, name) in [
+            (&legacy_path, "ws-legacy", "Legacy Workspace"),
+            (&current_path, "ws-current", "Current Workspace"),
+        ] {
+            let db = SqliteDatabase::open(path).expect("open db");
+            db.upsert_workspace(
+                &WorkspaceConfig {
+                    id: WorkspaceId::from(ws_id),
+                    name: name.to_string(),
+                    root_path: format!("/tmp/{ws_id}"),
+                    additional_dirs: Vec::new(),
+                    trust_policy: None,
+                    default_provider_id: None,
+                    temporary: false,
+                    created_at_ms: 1,
+                    updated_at_ms: 1,
+                },
+                Some(0),
+            )
+            .expect("seed workspace");
+        }
+
+        let bridge = RuntimeBridge::open_at(dir.path().to_path_buf()).expect("open existing");
+
+        assert!(current_path.is_file());
+        assert!(legacy_path.is_file());
+
+        let state = bridge.hydrate_initial_state().expect("hydrate shell state");
+        let ws_ids: Vec<String> = state
+            .workspaces
+            .iter()
+            .map(|ws| ws.id.to_string())
+            .collect();
+        assert_eq!(ws_ids, vec!["ws-current"]);
     }
 }
