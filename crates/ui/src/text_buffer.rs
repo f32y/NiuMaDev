@@ -793,6 +793,7 @@ pub(crate) trait EditableTextView: EventEmitter<TextInputEvent> + Sized + 'stati
     fn after_cursor_move(&mut self, _scroll: bool, _cx: &mut Context<Self>) {}
     fn after_selection_extend(&mut self) {}
     fn after_line_or_word_delete(&mut self) {}
+    fn before_open_context_menu(&mut self, _cx: &Context<Self>) {}
 
     fn emit_text_change(&mut self, window: &Window, cx: &mut Context<Self>) {
         *self.context_menu_pos_mut() = None;
@@ -1279,6 +1280,8 @@ pub(crate) trait EditableTextView: EventEmitter<TextInputEvent> + Sized + 'stati
             window.notify_text_selection_changed(self.focus_handle_ref());
             self.after_cursor_move(false, cx);
         }
+
+        self.before_open_context_menu(cx);
 
         let epoch = self.context_menu_epoch_mut();
 

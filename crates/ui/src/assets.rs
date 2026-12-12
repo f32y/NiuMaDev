@@ -108,11 +108,37 @@ define_svg_enum!(
     X => "x",
 );
 
+/// Embedded geometric SVG primitives used by GPU-animated indicators (`TimedTransformation`).
+pub(crate) const PRIMITIVE_DOT_CIRCLE_SVG: &str = "primitives/dot-circle.svg";
+pub(crate) const PRIMITIVE_TERMINAL_CHEVRON_SVG: &str = "primitives/terminal-chevron.svg";
+pub(crate) const PRIMITIVE_TERMINAL_CARET_SVG: &str = "primitives/terminal-caret.svg";
+
+const PRIMITIVE_SVG_ASSETS: &[(&str, &[u8])] = &[
+    (
+        PRIMITIVE_DOT_CIRCLE_SVG,
+        br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="8" fill="currentColor"/></svg>"#,
+    ),
+    (
+        PRIMITIVE_TERMINAL_CHEVRON_SVG,
+        br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3.7 5.2L6.7 8L3.7 10.8"/></svg>"#,
+    ),
+    (
+        PRIMITIVE_TERMINAL_CARET_SVG,
+        br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8.3 10.8H12.3"/></svg>"#,
+    ),
+];
+
 /// Embedded Lucide SVG icon asset source registered on the GPUI application instance.
 pub struct UiAssets;
 
 impl AssetSource for UiAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        for &(prim_path, bytes) in PRIMITIVE_SVG_ASSETS {
+            if prim_path == path {
+                return Ok(Some(Cow::Borrowed(bytes)));
+            }
+        }
+
         for icon in IconName::ALL {
             if icon.path() == path {
                 return Ok(Some(Cow::Borrowed(icon.bytes())));

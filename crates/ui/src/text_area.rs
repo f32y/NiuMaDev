@@ -1,6 +1,8 @@
+use std::cell::RefCell;
 use std::mem;
 use std::ops::Range;
 use std::panic::Location;
+use std::rc::Rc;
 
 use gpui::{
     App, AvailableSpace, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId,
@@ -51,6 +53,7 @@ pub enum TextAreaEvent {
     PasteIntercepted(ClipboardItem),
     SecondarySubmit(SharedString),
     UpAtEmpty,
+    HeightChanged(Pixels),
 }
 
 /// Snapshot of editable `TextAreaView` state for isolating drafts per tab.
@@ -98,6 +101,7 @@ pub struct TextAreaView {
     pending_ime_sync: bool,
     context_menu_position: Option<Point<Pixels>>,
     context_menu_epoch: u64,
+    context_menu_can_paste: bool,
 }
 
 impl EventEmitter<TextInputEvent> for TextAreaView {}
@@ -131,6 +135,7 @@ impl TextAreaView {
             pending_ime_sync: false,
             context_menu_position: None,
             context_menu_epoch: 0,
+            context_menu_can_paste: false,
         }
     }
 
@@ -624,6 +629,16 @@ impl EditableTextView for TextAreaView {
         TextAreaView::index_for_mouse_position(self, position)
     }
 
+    fn before_open_context_menu(&mut self, cx: &Context<Self>) {
+        self.context_menu_can_paste = !self.disabled
+            && cx.read_from_clipboard().is_some_and(|item| {
+                self.paste_interceptor
+                    .as_ref()
+                    .is_some_and(|predicate| predicate(&item))
+                    || item.text().is_some_and(|text| !text.is_empty())
+            });
+    }
+
     fn paste_from_clipboard_impl(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.disabled {
             return;
@@ -791,8 +806,10 @@ struct MultiLinePrepaint {
     selections: Vec<PaintQuad>,
 }
 
+type MeasuredParagraphCache = Rc<RefCell<Option<(Pixels, Vec<ParagraphLayout>)>>>;
+
 impl Element for MultiLineTextElement {
-    type RequestLayoutState = ();
+    type RequestLayoutState = MeasuredParagraphCache;
 
     type PrepaintState = MultiLinePrepaint;
 
@@ -817,6 +834,8 @@ impl Element for MultiLineTextElement {
 
         let input = self.input.clone();
         let min_height = self.min_height;
+        let measured_cache: MeasuredParagraphCache = Rc::new(RefCell::new(None));
+        let cache_for_measure = Rc::clone(&measured_cache);
 
         let layout_id = window.request_measured_layout(
             style,
@@ -835,11 +854,13 @@ impl Element for MultiLineTextElement {
                     .last()
                     .map_or(px(LINE_HEIGHT), |p| p.y_offset + p.height);
 
+                *cache_for_measure.borrow_mut() = Some((wrap_width, paragraphs));
+
                 size(width, content_height.max(min_height))
             },
         );
 
-        (layout_id, ())
+        (layout_id, measured_cache)
     }
 
     fn prepaint(
@@ -847,7 +868,7 @@ impl Element for MultiLineTextElement {
         _id: Option<&GlobalElementId>,
         _inspector_id: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
-        _request_layout: &mut Self::RequestLayoutState,
+        measured_cache: &mut Self::RequestLayoutState,
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
@@ -856,7 +877,17 @@ impl Element for MultiLineTextElement {
         let selection_bg = theme.accent.opacity(0.22);
         let line_height = px(LINE_HEIGHT);
         let wrap_width = bounds.size.width.max(px(40.0));
-        let paragraphs = shape_paragraphs(&self.input, wrap_width, window, cx);
+
+        // Reuse the shaped paragraphs produced during request_layout when the resolved wrap
+        // width matches, avoiding redundant CoreText/DirectWrite shaping on every frame.
+        let paragraphs = match measured_cache.borrow_mut().take() {
+            Some((cached_width, cached_paragraphs))
+                if (f32::from(cached_width) - f32::from(wrap_width)).abs() < 0.5 =>
+            {
+                cached_paragraphs
+            }
+            _ => shape_paragraphs(&self.input, wrap_width, window, cx),
+        };
 
         let view = self.input.read(cx);
         let is_empty = view.buffer.is_empty();
@@ -1032,7 +1063,7 @@ impl Element for MultiLineTextElement {
             if (f32::from(input.measured_content_height) - f32::from(clamped)).abs() > 0.5 {
                 input.measured_content_height = clamped;
 
-                cx.emit(TextInputEvent::Changed(input.buffer.shared_text()));
+                cx.emit(TextAreaEvent::HeightChanged(clamped));
             }
         });
     }
@@ -1114,14 +1145,6 @@ impl Render for TextAreaView {
             let has_selection = self.buffer.selected_text().is_some();
             let has_content = !self.buffer.is_empty();
 
-            let can_paste = !self.disabled
-                && cx.read_from_clipboard().is_some_and(|item| {
-                    self.paste_interceptor
-                        .as_ref()
-                        .is_some_and(|predicate| predicate(&item))
-                        || item.text().is_some_and(|text| !text.is_empty())
-                });
-
             rendered = rendered.child(render_shared_text_edit_context_menu(
                 "text-area-context-menu",
                 "text-area-menu",
@@ -1129,7 +1152,7 @@ impl Render for TextAreaView {
                 self.context_menu_epoch,
                 !self.disabled && has_selection,
                 has_selection,
-                can_paste,
+                !self.disabled && self.context_menu_can_paste,
                 has_content,
                 cx,
             ));

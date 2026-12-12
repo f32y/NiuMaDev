@@ -3,7 +3,7 @@ use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use gpui::{
-    Animation, AnimationExt, App, Bounds, DecorationRun, Element, ElementId, FontFeatures,
+    Animation, AnimationExt, App, Bounds, DecorationRun, Element, ElementId, Font, FontFeatures,
     FontWeight, GlobalElementId, Hsla, InspectorElementId, InteractiveElement, IntoElement,
     LayoutId, LineLayout, ParentElement, Pixels, RenderOnce, SharedString, Style, TextAlign,
     TextRun, Window, div, px, size,
@@ -88,6 +88,7 @@ impl RenderOnce for ShimmerText {
             return div()
                 .debug_selector(|| "shimmer-text".to_string())
                 .child(ShimmerLineElement {
+                    id: (self.id, "line").into(),
                     text,
                     font_size,
                     font_weight,
@@ -104,12 +105,15 @@ impl RenderOnce for ShimmerText {
             .repeat()
             .with_max_fps(SHIMMER_MAX_FPS);
 
+        let line_id: ElementId = (self.id.clone(), "line").into();
+
         div()
             .debug_selector(|| "shimmer-text".to_string())
             .with_animation(self.id, anim, move |el, _delta| {
                 let phase = AnimationClock::cycle_phase(period);
 
                 el.child(ShimmerLineElement {
+                    id: line_id.clone(),
                     text: text.clone(),
                     font_size,
                     font_weight,
@@ -122,7 +126,17 @@ impl RenderOnce for ShimmerText {
     }
 }
 
+struct ShimmerLineCache {
+    text: SharedString,
+    font_size: Pixels,
+    rem_size: Pixels,
+    font: Font,
+    layout: Arc<LineLayout>,
+    line_height: Pixels,
+}
+
 struct ShimmerLineElement {
+    id: ElementId,
     text: SharedString,
     font_size: Pixels,
     font_weight: FontWeight,
@@ -137,7 +151,7 @@ impl Element for ShimmerLineElement {
     type PrepaintState = ();
 
     fn id(&self) -> Option<ElementId> {
-        None
+        Some(self.id.clone())
     }
 
     fn source_location(&self) -> Option<&'static Location<'static>> {
@@ -146,39 +160,76 @@ impl Element for ShimmerLineElement {
 
     fn request_layout(
         &mut self,
-        _id: Option<&GlobalElementId>,
+        id: Option<&GlobalElementId>,
         _inspector_id: Option<&InspectorElementId>,
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
         let text_style = window.text_style();
+        let rem_size = window.rem_size();
 
         let mut font = text_style.font();
 
         font.weight = self.font_weight;
         font.features = TABULAR_FEATURES.clone();
 
-        // Shape the entire string in one single TextRun so moving shimmer color boundaries
-        // never break kerning pairs or subpixel glyph positioning.
-        let layout = window.text_system().layout_line(
-            self.text.clone(),
-            self.font_size,
-            &[TextRun {
-                len: self.text.len(),
-                font,
-                color: self.base_color,
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            }],
-            None,
-        );
+        let text = self.text.clone();
+        let font_size = self.font_size;
+        let base_color = self.base_color;
+        let line_height_def = text_style.line_height;
 
-        let line_height = text_style
-            .line_height
-            .to_pixels(self.font_size.into(), window.rem_size())
-            .max(layout.ascent + layout.descent)
-            .ceil();
+        let shape_fresh = |window: &mut Window| {
+            // Shape the entire string in one single TextRun so moving shimmer color boundaries
+            // never break kerning pairs or subpixel glyph positioning.
+            let layout = window.text_system().layout_line(
+                text.clone(),
+                font_size,
+                &[TextRun {
+                    len: text.len(),
+                    font: font.clone(),
+                    color: base_color,
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                }],
+                None,
+            );
+
+            let line_height = line_height_def
+                .to_pixels(font_size.into(), rem_size)
+                .max(layout.ascent + layout.descent)
+                .ceil();
+
+            (layout, line_height)
+        };
+
+        let (layout, line_height) = if let Some(global_id) = id {
+            window.with_element_state(global_id, |prev: Option<ShimmerLineCache>, window| {
+                if let Some(cache) = prev
+                    && cache.text == text
+                    && cache.font_size == font_size
+                    && cache.rem_size == rem_size
+                    && cache.font == font
+                {
+                    let res = (Arc::clone(&cache.layout), cache.line_height);
+                    return (res, cache);
+                }
+
+                let (layout, line_height) = shape_fresh(window);
+                let cache = ShimmerLineCache {
+                    text: text.clone(),
+                    font_size,
+                    rem_size,
+                    font: font.clone(),
+                    layout: Arc::clone(&layout),
+                    line_height,
+                };
+
+                ((layout, line_height), cache)
+            })
+        } else {
+            shape_fresh(window)
+        };
 
         let style = Style {
             size: size(layout.width.ceil().into(), line_height.into()),

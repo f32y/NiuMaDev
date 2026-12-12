@@ -1,9 +1,9 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, BorderStyle, Bounds, Corners, DispatchPhase, Edges, Hsla, InteractiveElement, IntoElement,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point,
-    RenderOnce, SharedString, Styled, Window, canvas, div, point, px, quad, size,
+    App, DispatchPhase, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, RenderOnce, SharedString, Styled,
+    Window, canvas, div, px,
 };
 
 use crate::theme::ActiveTheme;
@@ -28,7 +28,6 @@ pub enum SplitDirection {
 
 struct SplitDragState {
     dragging: bool,
-    hovered: bool,
     start_coord: f32,
     start_size: f32,
     last_size: f32,
@@ -121,7 +120,6 @@ impl RenderOnce for ResizableSplit {
         let drag_state =
             window.use_keyed_state((self.id.clone(), 1usize), cx, |_, _| SplitDragState {
                 dragging: false,
-                hovered: false,
                 start_coord: 0.0,
                 start_size: self.current_size,
                 last_size: self.current_size,
@@ -135,54 +133,11 @@ impl RenderOnce for ResizableSplit {
         let default_size = self.default_size;
         let on_resize = self.on_resize.clone();
         let on_resize_end = self.on_resize_end.clone();
-
-        let (is_dragging, is_hovered) = {
-            let state = drag_state.read(cx);
-
-            (state.dragging, state.hovered)
-        };
-
-        let indicator_color = if is_dragging {
-            drag_color
-        } else if is_hovered {
-            hover_color
-        } else {
-            Hsla::transparent_black()
-        };
+        let is_dragging = drag_state.read(cx).dragging;
 
         let handle = canvas(
             |_bounds, _window, _cx| {},
             move |bounds, _state, window, _cx| {
-                if indicator_color.a > 0.0 {
-                    let line_bounds = match axis {
-                        SplitAxis::Horizontal => {
-                            let center_x = bounds.center().x;
-
-                            Bounds::new(
-                                point(center_x - px(0.5), bounds.top() + px(10.0)),
-                                size(px(1.5), (bounds.size.height - px(20.0)).max(px(0.0))),
-                            )
-                        }
-                        SplitAxis::Vertical => {
-                            let center_y = bounds.center().y;
-
-                            Bounds::new(
-                                point(bounds.left() + px(10.0), center_y - px(0.5)),
-                                size((bounds.size.width - px(20.0)).max(px(0.0)), px(1.5)),
-                            )
-                        }
-                    };
-
-                    window.paint_quad(quad(
-                        line_bounds,
-                        Corners::all(px(1.0)),
-                        indicator_color,
-                        Edges::default(),
-                        Hsla::transparent_black(),
-                        BorderStyle::default(),
-                    ));
-                }
-
                 let coord_of = move |pos: Point<Pixels>| -> f32 {
                     match axis {
                         SplitAxis::Horizontal => f32::from(pos.x),
@@ -243,27 +198,20 @@ impl RenderOnce for ResizableSplit {
                         return;
                     }
 
-                    let inside = bounds.contains(&event.position);
-
-                    let (dragging, hovered, start_coord, start_size, last_size) = {
+                    let (dragging, start_coord, start_size, last_size) = {
                         let state = drag_move.read(cx);
+
+                        if !state.dragging {
+                            return;
+                        }
 
                         (
                             state.dragging,
-                            state.hovered,
                             state.start_coord,
                             state.start_size,
                             state.last_size,
                         )
                     };
-
-                    if hovered != inside {
-                        drag_move.update(cx, |state, cx| {
-                            state.hovered = inside;
-
-                            cx.notify();
-                        });
-                    }
 
                     if !dragging {
                         return;
@@ -322,21 +270,50 @@ impl RenderOnce for ResizableSplit {
             },
         );
 
+        let group_name = self.id.clone();
+
+        let mut hairline = div().rounded(px(1.0));
+
+        hairline = match axis {
+            SplitAxis::Horizontal => hairline.w(px(1.5)).h_full(),
+            SplitAxis::Vertical => hairline.h(px(1.5)).w_full(),
+        };
+
+        if is_dragging {
+            hairline = hairline.bg(drag_color);
+        } else {
+            hairline = hairline.group_hover(group_name.clone(), move |s| s.bg(hover_color));
+        }
+
         match axis {
             SplitAxis::Horizontal => div()
                 .id(self.id)
+                .group(group_name)
+                .relative()
+                .flex()
+                .items_center()
+                .justify_center()
+                .py(px(10.0))
                 .w(self.thickness)
                 .h_full()
                 .flex_shrink_0()
                 .cursor_col_resize()
-                .child(handle.size_full()),
+                .child(hairline)
+                .child(handle.absolute().inset_0()),
             SplitAxis::Vertical => div()
                 .id(self.id)
+                .group(group_name)
+                .relative()
+                .flex()
+                .items_center()
+                .justify_center()
+                .px(px(10.0))
                 .h(self.thickness)
                 .w_full()
                 .flex_shrink_0()
                 .cursor_row_resize()
-                .child(handle.size_full()),
+                .child(hairline)
+                .child(handle.absolute().inset_0()),
         }
     }
 }

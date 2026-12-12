@@ -447,6 +447,9 @@ impl ComposerView {
                 TextAreaEvent::UpAtEmpty => {
                     this.edit_last_queued_prompt_if_empty(window, cx);
                 }
+                TextAreaEvent::HeightChanged(_) => {
+                    this.report_height_if_changed(cx);
+                }
             },
         );
 

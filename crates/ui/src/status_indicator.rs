@@ -2,11 +2,14 @@ use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Animation, AnimationExt, AnyElement, App, Bounds, ElementId, Hsla, InteractiveElement,
-    IntoElement, LineCap, LineJoin, ParentElement, Path, PathBuilder, PathStyle, Pixels,
-    RenderOnce, StrokeOptions, Styled, Window, canvas, div, point, px,
+    Animation, AnimationExt, AnyElement, App, Easing, ElementId, Hsla, InteractiveElement,
+    IntoElement, ParentElement, Pixels, RenderOnce, Styled, TimedTransformation, Transformation,
+    Window, div, px, size, svg,
 };
 
+use crate::assets::{
+    PRIMITIVE_DOT_CIRCLE_SVG, PRIMITIVE_TERMINAL_CARET_SVG, PRIMITIVE_TERMINAL_CHEVRON_SVG,
+};
 use crate::theme::ActiveTheme;
 
 /// Global cycle period for the 2x2 clockwise dot-chase spinner (`1400ms`).
@@ -263,94 +266,40 @@ impl TerminalCaretIndicator {
 impl RenderOnce for TerminalCaretIndicator {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let color = self.color.unwrap_or(cx.theme().fg_secondary);
-        let size = self.size;
+        let icon_size = self.size;
+        let animate = self.active && !cx.reduce_motion();
 
-        if !self.active || cx.reduce_motion() {
-            return render_terminal_caret_canvas(size, color, 1.0).into_any_element();
+        let chevron = svg()
+            .path(PRIMITIVE_TERMINAL_CHEVRON_SVG)
+            .size(icon_size)
+            .text_color(color);
+
+        let mut caret = svg()
+            .path(PRIMITIVE_TERMINAL_CARET_SVG)
+            .size(icon_size)
+            .text_color(color);
+
+        if animate {
+            caret = caret.with_timed_transformation(
+                TimedTransformation::new(Duration::from_millis(TERMINAL_CARET_PERIOD_MS))
+                    .from(Transformation::alpha(1.0))
+                    .to(Transformation::alpha(0.0))
+                    .alternate()
+                    .with_alpha_easing(Easing::EaseInOut)
+                    .with_max_fps(STATUS_INDICATOR_MAX_FPS),
+            );
         }
 
-        let period = Duration::from_millis(TERMINAL_CARET_PERIOD_MS);
-
-        let anim = Animation::new(period)
-            .repeat()
-            .with_max_fps(STATUS_INDICATOR_MAX_FPS);
-
         div()
+            .id(self.id)
             .debug_selector(|| "terminal-caret-indicator".to_string())
+            .relative()
+            .size(icon_size)
             .flex_shrink_0()
-            .with_animation(self.id, anim, move |slot, _delta| {
-                let phase = AnimationClock::cycle_phase(period);
-                let caret_opacity = compute_terminal_caret_opacity(phase);
-
-                slot.child(render_terminal_caret_canvas(size, color, caret_opacity))
-            })
+            .child(div().absolute().inset_0().child(chevron))
+            .child(div().absolute().inset_0().child(caret))
             .into_any_element()
     }
-}
-
-fn render_terminal_caret_canvas(size: Pixels, color: Hsla, caret_opacity: f32) -> impl IntoElement {
-    canvas(
-        |_bounds, _window, _cx| {},
-        move |bounds, _state, window, _cx| {
-            if let Some(chevron) = build_terminal_chevron_path(bounds) {
-                window.paint_path(chevron, color);
-            }
-
-            if caret_opacity > 0.01
-                && let Some(caret) = build_terminal_caret_path(bounds)
-            {
-                window.paint_path(caret, color.opacity(color.a * caret_opacity));
-            }
-        },
-    )
-    .size(size)
-    .flex_shrink_0()
-}
-
-fn terminal_viewbox_metrics(bounds: Bounds<Pixels>) -> (f32, f32, f32, f32) {
-    let w = f32::from(bounds.size.width);
-    let h = f32::from(bounds.size.height);
-    let side = w.min(h).max(1.0);
-    let scale = side / 16.0;
-    let ox = f32::from(bounds.origin.x) + (w - side) * 0.5;
-    let oy = f32::from(bounds.origin.y) + (h - side) * 0.5;
-
-    (ox, oy, scale, (1.4 * scale).max(1.0))
-}
-
-fn build_terminal_chevron_path(bounds: Bounds<Pixels>) -> Option<Path> {
-    let (ox, oy, scale, line_width) = terminal_viewbox_metrics(bounds);
-    let pt = |x: f32, y: f32| point(px(ox + x * scale), px(oy + y * scale));
-
-    let mut builder = PathBuilder::default().with_style(PathStyle::Stroke(StrokeOptions {
-        line_width,
-        line_cap: LineCap::Round,
-        line_join: LineJoin::Round,
-        ..Default::default()
-    }));
-
-    builder.move_to(pt(3.7, 5.2));
-    builder.line_to(pt(6.7, 8.0));
-    builder.line_to(pt(3.7, 10.8));
-
-    builder.build().ok()
-}
-
-fn build_terminal_caret_path(bounds: Bounds<Pixels>) -> Option<Path> {
-    let (ox, oy, scale, line_width) = terminal_viewbox_metrics(bounds);
-    let pt = |x: f32, y: f32| point(px(ox + x * scale), px(oy + y * scale));
-
-    let mut builder = PathBuilder::default().with_style(PathStyle::Stroke(StrokeOptions {
-        line_width,
-        line_cap: LineCap::Round,
-        line_join: LineJoin::Round,
-        ..Default::default()
-    }));
-
-    builder.move_to(pt(8.3, 10.8));
-    builder.line_to(pt(12.3, 10.8));
-
-    builder.build().ok()
 }
 
 /// Pulsing attention ping dot (`warn` or `accent`) used on pending-interaction badges.
@@ -397,47 +346,34 @@ impl RenderOnce for UnreadPingDot {
         let core_px = f32::from(self.size).max(4.0);
         let outer_px = core_px * 2.0;
 
-        if !self.animate || cx.reduce_motion() {
-            return div()
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(outer_px))
-                .flex_shrink_0()
-                .child(div().size(px(core_px)).rounded_full().bg(color))
-                .into_any_element();
+        let mut container = div()
+            .id(self.id)
+            .relative()
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(outer_px))
+            .flex_shrink_0();
+
+        if self.animate && !cx.reduce_motion() {
+            container = container.child(
+                svg()
+                    .path(PRIMITIVE_DOT_CIRCLE_SVG)
+                    .absolute()
+                    .size(px(core_px))
+                    .text_color(color)
+                    .with_timed_transformation(
+                        TimedTransformation::new(Duration::from_millis(PING_DOT_PERIOD_MS))
+                            .from(Transformation::scale(size(1.0, 1.0)).with_alpha(0.55))
+                            .to(Transformation::scale(size(2.0, 2.0)).with_alpha(0.0))
+                            .with_alpha_easing(Easing::Quadratic)
+                            .with_max_fps(STATUS_INDICATOR_MAX_FPS),
+                    ),
+            );
         }
 
-        let period = Duration::from_millis(PING_DOT_PERIOD_MS);
-
-        let anim = Animation::new(period)
-            .repeat()
-            .with_max_fps(STATUS_INDICATOR_MAX_FPS);
-
-        div()
-            .flex_shrink_0()
-            .with_animation(self.id, anim, move |slot, _delta| {
-                let phase = AnimationClock::cycle_phase(period);
-                let ring_px = core_px + (outer_px - core_px) * phase;
-                let ring_alpha = (1.0 - phase).powi(2) * 0.55;
-
-                slot.child(
-                    div()
-                        .relative()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .size(px(outer_px))
-                        .child(
-                            div()
-                                .absolute()
-                                .size(px(ring_px))
-                                .rounded_full()
-                                .bg(color.opacity(ring_alpha)),
-                        )
-                        .child(div().size(px(core_px)).rounded_full().bg(color)),
-                )
-            })
+        container
+            .child(div().size(px(core_px)).rounded_full().bg(color))
             .into_any_element()
     }
 }

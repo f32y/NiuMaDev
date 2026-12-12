@@ -36,6 +36,7 @@ pub struct TextInputView {
     is_selecting: bool,
     context_menu_position: Option<Point<Pixels>>,
     context_menu_epoch: u64,
+    context_menu_can_paste: bool,
 }
 
 impl EventEmitter<TextInputEvent> for TextInputView {}
@@ -65,6 +66,7 @@ impl TextInputView {
             is_selecting: false,
             context_menu_position: None,
             context_menu_epoch: 0,
+            context_menu_can_paste: false,
         }
     }
 
@@ -315,6 +317,14 @@ impl EditableTextView for TextInputView {
 
     fn index_for_mouse_position(&self, position: Point<Pixels>) -> usize {
         TextInputView::index_for_mouse_position(self, position)
+    }
+
+    fn before_open_context_menu(&mut self, cx: &Context<Self>) {
+        self.context_menu_can_paste = !self.disabled
+            && cx
+                .read_from_clipboard()
+                .and_then(|item| item.text())
+                .is_some_and(|text| !text.is_empty());
     }
 
     fn paste_from_clipboard_impl(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -837,12 +847,6 @@ impl Render for TextInputView {
         if let Some(menu_pos) = self.context_menu_position {
             let has_selection = self.buffer.selected_text().is_some();
 
-            let can_paste = !self.disabled
-                && cx
-                    .read_from_clipboard()
-                    .and_then(|item| item.text())
-                    .is_some_and(|text| !text.is_empty());
-
             container = container.child(render_shared_text_edit_context_menu(
                 "text-input-context-menu",
                 "text-input-menu",
@@ -850,7 +854,7 @@ impl Render for TextInputView {
                 self.context_menu_epoch,
                 !self.disabled && !self.masked && has_selection,
                 !self.masked && has_selection,
-                can_paste,
+                !self.disabled && self.context_menu_can_paste,
                 has_content,
                 cx,
             ));
