@@ -41,14 +41,7 @@ impl ProgressBar {
 impl RenderOnce for ProgressBar {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-
-        let fill = match self.tone {
-            UiTone::Neutral => theme.fg_muted,
-            UiTone::Accent => theme.accent,
-            UiTone::Ok => theme.ok,
-            UiTone::Warn => theme.warn,
-            UiTone::Danger => theme.danger,
-        };
+        let fill = self.tone.color(theme);
 
         div()
             .w_full()
@@ -94,7 +87,6 @@ impl ContextUsageRing {
 impl RenderOnce for ContextUsageRing {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let track_color = theme.border_strong;
 
         let fill_color = if self.ratio >= 0.85 {
             theme.danger
@@ -104,29 +96,11 @@ impl RenderOnce for ContextUsageRing {
             theme.accent
         };
 
-        let ratio = self.ratio;
-        let stroke_width = self.stroke_width;
-
-        canvas(
-            |_bounds, _window, _cx| {},
-            move |bounds, _state, window, _cx| {
-                let center = bounds.center();
-                let diameter = bounds.size.width.min(bounds.size.height);
-                let radius = (f32::from(diameter) - stroke_width).max(2.0) * 0.5;
-
-                if let Some(track) = build_arc_path(center, radius, 1.0, stroke_width) {
-                    window.paint_path(track, track_color);
-                }
-
-                if ratio > 0.005
-                    && let Some(progress) = build_arc_path(center, radius, ratio, stroke_width)
-                {
-                    window.paint_path(progress, fill_color);
-                }
-            },
-        )
-        .size(px(self.size))
-        .flex_shrink_0()
+        ProgressRing::new(self.ratio)
+            .size(self.size)
+            .stroke_width(self.stroke_width)
+            .color(fill_color)
+            .track_color(theme.border_strong)
     }
 }
 

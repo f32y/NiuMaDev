@@ -1,25 +1,19 @@
 use std::ops::Range;
 use std::panic::Location;
-use std::rc::Rc;
 
 use gpui::{
-    App, AvailableSpace, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId,
-    ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
-    FontWeight, GlobalElementId, InspectorElementId, InteractiveElement, IntoElement, LayoutId,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, ParentElement, Pixels,
-    Point, Render, ShapedLine, SharedString, Style, Styled, TextAlign, TextRun, UTF16Selection,
-    Window, div, fill, point, px, relative, size,
+    App, AvailableSpace, Bounds, Context, CursorStyle, Element, ElementId, ElementInputHandler,
+    Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, FontWeight, GlobalElementId,
+    InspectorElementId, InteractiveElement, IntoElement, LayoutId, MouseButton, PaintQuad,
+    ParentElement, Pixels, Point, Render, ShapedLine, SharedString, Style, Styled, TextAlign,
+    TextRun, UTF16Selection, Window, div, fill, point, px, relative, size,
 };
 
 use crate::assets::IconName;
-use crate::context_menu::{TextEditContextMenuParams, build_text_edit_context_menu};
 use crate::icon::Icon;
 use crate::text_buffer::{
-    Backspace, Copy, Cut, Delete, DeleteToBeginningOfLine, DeleteToEndOfLine, DeleteToNextWordEnd,
-    DeleteToPreviousWordStart, End, EnterKey, EscapeKey, Home, Left, MoveToEnd, MoveToNextWord,
-    MoveToPreviousWord, MoveToStart, Paste, Redo, Right, SelectAll, SelectLeft, SelectRight,
-    SelectToEnd, SelectToEndOfLine, SelectToNextWordEnd, SelectToPreviousWordStart, SelectToStart,
-    SelectToStartOfLine, ShowCharacterPalette, TextBuffer, TextInputEvent, Undo, build_text_runs,
+    EditableTextView, EnterKey, TextBuffer, TextInputEvent, attach_shared_text_edit_handlers,
+    build_text_runs, render_shared_text_edit_context_menu,
 };
 use crate::theme::ActiveTheme;
 
@@ -173,10 +167,7 @@ impl TextInputView {
     }
 
     pub fn select_all_text(&mut self, window: &Window, cx: &mut Context<Self>) {
-        self.buffer.select_all();
-        window.notify_text_selection_changed(&self.focus_handle);
-
-        cx.notify();
+        self.select_all_text_impl(window, cx);
     }
 
     pub fn set_value(&mut self, value: impl AsRef<str>, cx: &mut Context<Self>) {
@@ -213,363 +204,6 @@ impl TextInputView {
         }
     }
 
-    fn emit_change(&mut self, window: &Window, cx: &mut Context<Self>) {
-        self.context_menu_position = None;
-
-        window.notify_text_input_changed(&self.focus_handle);
-
-        cx.emit(TextInputEvent::Changed(self.buffer.shared_text()));
-
-        cx.notify();
-    }
-
-    fn dismiss_context_menu_if_epoch(&mut self, epoch: u64, cx: &mut Context<Self>) {
-        if self.context_menu_epoch == epoch && self.context_menu_position.take().is_some() {
-            cx.notify();
-        }
-    }
-
-    fn left(&mut self, _: &Left, window: &mut Window, cx: &mut Context<Self>) {
-        self.context_menu_position = None;
-
-        if self.buffer.selected_range().is_empty() {
-            let prev = self.buffer.previous_boundary(self.buffer.cursor_offset());
-
-            self.buffer.move_to(prev);
-        } else {
-            self.buffer.move_to(self.buffer.selected_range().start);
-        }
-
-        window.notify_text_selection_changed(&self.focus_handle);
-
-        cx.notify();
-    }
-
-    fn right(&mut self, _: &Right, window: &mut Window, cx: &mut Context<Self>) {
-        self.context_menu_position = None;
-
-        if self.buffer.selected_range().is_empty() {
-            let next = self.buffer.next_boundary(self.buffer.cursor_offset());
-
-            self.buffer.move_to(next);
-        } else {
-            self.buffer.move_to(self.buffer.selected_range().end);
-        }
-
-        window.notify_text_selection_changed(&self.focus_handle);
-
-        cx.notify();
-    }
-
-    fn select_left(&mut self, _: &SelectLeft, window: &mut Window, cx: &mut Context<Self>) {
-        self.context_menu_position = None;
-
-        let prev = self.buffer.previous_boundary(self.buffer.cursor_offset());
-
-        self.buffer.select_to(prev);
-        window.notify_text_selection_changed(&self.focus_handle);
-
-        cx.notify();
-    }
-
-    fn select_right(&mut self, _: &SelectRight, window: &mut Window, cx: &mut Context<Self>) {
-        self.context_menu_position = None;
-
-        let next = self.buffer.next_boundary(self.buffer.cursor_offset());
-
-        self.buffer.select_to(next);
-        window.notify_text_selection_changed(&self.focus_handle);
-
-        cx.notify();
-    }
-
-    fn move_to_previous_word(
-        &mut self,
-        _: &MoveToPreviousWord,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.context_menu_position = None;
-
-        let target = self
-            .buffer
-            .previous_word_start(self.buffer.selected_range().start);
-
-        self.buffer.move_to(target);
-        window.notify_text_selection_changed(&self.focus_handle);
-
-        cx.notify();
-    }
-
-    fn move_to_next_word(
-        &mut self,
-        _: &MoveToNextWord,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.context_menu_position = None;
-
-        let target = self.buffer.next_word_end(self.buffer.selected_range().end);
-
-        self.buffer.move_to(target);
-        window.notify_text_selection_changed(&self.focus_handle);
-
-        cx.notify();
-    }
-
-    fn move_to_start(&mut self, _: &MoveToStart, window: &mut Window, cx: &mut Context<Self>) {
-        self.context_menu_position = None;
-
-        self.buffer.move_to(0);
-        window.notify_text_selection_changed(&self.focus_handle);
-
-        cx.notify();
-    }
-
-    fn move_to_end(&mut self, _: &MoveToEnd, window: &mut Window, cx: &mut Context<Self>) {
-        self.context_menu_position = None;
-
-        self.buffer.move_to(self.buffer.len());
-        window.notify_text_selection_changed(&self.focus_handle);
-
-        cx.notify();
-    }
-
-    fn select_to_start_of_line(
-        &mut self,
-        _: &SelectToStartOfLine,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.context_menu_position = None;
-
-        self.buffer.select_to(0);
-        window.notify_text_selection_changed(&self.focus_handle);
-
-        cx.notify();
-    }
-
-    fn select_to_end_of_line(
-        &mut self,
-        _: &SelectToEndOfLine,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.context_menu_position = None;
-
-        self.buffer.select_to(self.buffer.len());
-        window.notify_text_selection_changed(&self.focus_handle);
-
-        cx.notify();
-    }
-
-    fn select_to_previous_word_start(
-        &mut self,
-        _: &SelectToPreviousWordStart,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.context_menu_position = None;
-
-        let target = self.buffer.previous_word_start(self.buffer.cursor_offset());
-
-        self.buffer.select_to(target);
-        window.notify_text_selection_changed(&self.focus_handle);
-
-        cx.notify();
-    }
-
-    fn select_to_next_word_end(
-        &mut self,
-        _: &SelectToNextWordEnd,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.context_menu_position = None;
-
-        let target = self.buffer.next_word_end(self.buffer.cursor_offset());
-
-        self.buffer.select_to(target);
-        window.notify_text_selection_changed(&self.focus_handle);
-
-        cx.notify();
-    }
-
-    fn select_to_start(&mut self, _: &SelectToStart, window: &mut Window, cx: &mut Context<Self>) {
-        self.context_menu_position = None;
-
-        self.buffer.select_to(0);
-        window.notify_text_selection_changed(&self.focus_handle);
-
-        cx.notify();
-    }
-
-    fn select_to_end(&mut self, _: &SelectToEnd, window: &mut Window, cx: &mut Context<Self>) {
-        self.context_menu_position = None;
-
-        self.buffer.select_to(self.buffer.len());
-        window.notify_text_selection_changed(&self.focus_handle);
-
-        cx.notify();
-    }
-
-    fn select_all(&mut self, _: &SelectAll, window: &mut Window, cx: &mut Context<Self>) {
-        self.context_menu_position = None;
-
-        self.buffer.select_all();
-        window.notify_text_selection_changed(&self.focus_handle);
-
-        cx.notify();
-    }
-
-    fn home(&mut self, _: &Home, window: &mut Window, cx: &mut Context<Self>) {
-        self.context_menu_position = None;
-
-        self.buffer.move_to(0);
-        window.notify_text_selection_changed(&self.focus_handle);
-
-        cx.notify();
-    }
-
-    fn end(&mut self, _: &End, window: &mut Window, cx: &mut Context<Self>) {
-        self.context_menu_position = None;
-
-        self.buffer.move_to(self.buffer.len());
-        window.notify_text_selection_changed(&self.focus_handle);
-
-        cx.notify();
-    }
-
-    fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
-        if self.disabled {
-            return;
-        }
-
-        if self.buffer.backspace() {
-            self.emit_change(window, cx);
-        }
-    }
-
-    fn delete(&mut self, _: &Delete, window: &mut Window, cx: &mut Context<Self>) {
-        if self.disabled {
-            return;
-        }
-
-        if self.buffer.delete() {
-            self.emit_change(window, cx);
-        }
-    }
-
-    fn delete_to_beginning_of_line(
-        &mut self,
-        _: &DeleteToBeginningOfLine,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.disabled && self.buffer.delete_to_beginning_of_line() {
-            self.emit_change(window, cx);
-        }
-    }
-
-    fn delete_to_end_of_line(
-        &mut self,
-        _: &DeleteToEndOfLine,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.disabled && self.buffer.delete_to_end_of_line() {
-            self.emit_change(window, cx);
-        }
-    }
-
-    fn delete_previous_word(
-        &mut self,
-        _: &DeleteToPreviousWordStart,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.disabled && self.buffer.delete_previous_word() {
-            self.emit_change(window, cx);
-        }
-    }
-
-    fn delete_next_word(
-        &mut self,
-        _: &DeleteToNextWordEnd,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.disabled && self.buffer.delete_next_word() {
-            self.emit_change(window, cx);
-        }
-    }
-
-    fn undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.disabled && self.buffer.undo() {
-            self.emit_change(window, cx);
-        }
-    }
-
-    fn redo(&mut self, _: &Redo, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.disabled && self.buffer.redo() {
-            self.emit_change(window, cx);
-        }
-    }
-
-    fn copy_selection(&mut self, cx: &mut Context<Self>) {
-        if self.masked {
-            return;
-        }
-
-        if let Some(selected) = self.buffer.selected_text() {
-            cx.write_to_clipboard(ClipboardItem::new_string(selected.to_string()));
-        }
-    }
-
-    fn cut_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.disabled || self.masked {
-            return;
-        }
-
-        if let Some(selected) = self.buffer.selected_text() {
-            cx.write_to_clipboard(ClipboardItem::new_string(selected.to_string()));
-
-            if self.buffer.replace_text_in_range(None, "") {
-                self.emit_change(window, cx);
-            }
-        }
-    }
-
-    fn paste_from_clipboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.disabled {
-            return;
-        }
-
-        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text())
-            && self.buffer.replace_text_in_range(None, &text)
-        {
-            self.emit_change(window, cx);
-        }
-    }
-
-    fn copy(&mut self, _: &Copy, _window: &mut Window, cx: &mut Context<Self>) {
-        self.context_menu_position = None;
-
-        self.copy_selection(cx);
-    }
-
-    fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
-        self.context_menu_position = None;
-
-        self.cut_selection(window, cx);
-    }
-
-    fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
-        self.context_menu_position = None;
-
-        self.paste_from_clipboard(window, cx);
-    }
-
     fn submit(&mut self, _: &EnterKey, _window: &mut Window, cx: &mut Context<Self>) {
         if self.disabled {
             return;
@@ -578,107 +212,6 @@ impl TextInputView {
         self.context_menu_position = None;
 
         cx.emit(TextInputEvent::Submit(self.buffer.shared_text()));
-    }
-
-    fn escape(&mut self, _: &EscapeKey, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.context_menu_position.take().is_some() {
-            cx.notify();
-
-            return;
-        }
-
-        cx.emit(TextInputEvent::Escape);
-    }
-
-    fn show_character_palette(
-        &mut self,
-        _: &ShowCharacterPalette,
-        window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) {
-        window.show_character_palette();
-    }
-
-    fn on_mouse_down(
-        &mut self,
-        event: &MouseDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.disabled {
-            return;
-        }
-
-        self.context_menu_position = None;
-        self.is_selecting = true;
-
-        window.focus(&self.focus_handle, cx);
-        window.request_virtual_keyboard();
-
-        let index = self.index_for_mouse_position(event.position);
-
-        if event.click_count >= 3 {
-            self.buffer.select_all();
-        } else if event.click_count == 2 {
-            self.buffer.select_word_at(index);
-        } else if event.modifiers.shift {
-            self.buffer.select_to(index);
-        } else {
-            self.buffer.move_to(index);
-        }
-
-        window.notify_text_selection_changed(&self.focus_handle);
-
-        cx.notify();
-    }
-
-    fn on_right_mouse_down(
-        &mut self,
-        event: &MouseDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.disabled {
-            return;
-        }
-
-        cx.stop_propagation();
-
-        self.is_selecting = false;
-
-        window.focus(&self.focus_handle, cx);
-
-        if self.buffer.selected_range().is_empty() && self.last_bounds.is_some() {
-            let index = self.index_for_mouse_position(event.position);
-
-            self.buffer.move_to(index);
-            window.notify_text_selection_changed(&self.focus_handle);
-        }
-
-        self.context_menu_epoch = self.context_menu_epoch.wrapping_add(1);
-        self.context_menu_position = Some(event.position);
-
-        cx.notify();
-    }
-
-    fn on_mouse_up(&mut self, _: &MouseUpEvent, _window: &mut Window, _cx: &mut Context<Self>) {
-        self.is_selecting = false;
-    }
-
-    fn on_mouse_move(
-        &mut self,
-        event: &MouseMoveEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.is_selecting {
-            let index = self.index_for_mouse_position(event.position);
-
-            self.buffer.select_to(index);
-            window.notify_text_selection_changed(&self.focus_handle);
-
-            cx.notify();
-        }
     }
 
     fn display_content(&self) -> SharedString {
@@ -743,6 +276,60 @@ impl TextInputView {
     }
 }
 
+impl EditableTextView for TextInputView {
+    fn buffer(&self) -> &TextBuffer {
+        &self.buffer
+    }
+
+    fn buffer_mut(&mut self) -> &mut TextBuffer {
+        &mut self.buffer
+    }
+
+    fn focus_handle_ref(&self) -> &FocusHandle {
+        &self.focus_handle
+    }
+
+    fn is_disabled(&self) -> bool {
+        self.disabled
+    }
+
+    fn is_masked(&self) -> bool {
+        self.masked
+    }
+
+    fn context_menu_pos_mut(&mut self) -> &mut Option<Point<Pixels>> {
+        &mut self.context_menu_position
+    }
+
+    fn context_menu_epoch_mut(&mut self) -> &mut u64 {
+        &mut self.context_menu_epoch
+    }
+
+    fn is_selecting_mut(&mut self) -> &mut bool {
+        &mut self.is_selecting
+    }
+
+    fn has_last_bounds(&self) -> bool {
+        self.last_bounds.is_some()
+    }
+
+    fn index_for_mouse_position(&self, position: Point<Pixels>) -> usize {
+        TextInputView::index_for_mouse_position(self, position)
+    }
+
+    fn paste_from_clipboard_impl(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.disabled {
+            return;
+        }
+
+        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text())
+            && self.buffer.replace_text_in_range(None, &text)
+        {
+            self.emit_text_change(window, cx);
+        }
+    }
+}
+
 impl EntityInputHandler for TextInputView {
     fn text_for_range(
         &mut self,
@@ -751,11 +338,7 @@ impl EntityInputHandler for TextInputView {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<String> {
-        let range = self.buffer.range_from_utf16(&range_utf16);
-
-        actual_range.replace(self.buffer.range_to_utf16(&range));
-
-        self.buffer.text().get(range).map(str::to_string)
+        self.ime_text_for_range(range_utf16, actual_range)
     }
 
     fn selected_text_range(
@@ -764,10 +347,7 @@ impl EntityInputHandler for TextInputView {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
-        Some(UTF16Selection {
-            range: self.buffer.range_to_utf16(&self.buffer.selected_range()),
-            reversed: self.buffer.selection_reversed(),
-        })
+        self.ime_selected_text_range()
     }
 
     fn set_selected_text_range(
@@ -776,10 +356,7 @@ impl EntityInputHandler for TextInputView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.buffer.set_selected_range_utf16(range_utf16);
-        window.notify_text_selection_changed(&self.focus_handle);
-
-        cx.notify();
+        self.ime_set_selected_text_range(range_utf16, window, cx);
     }
 
     fn text_length_utf16(
@@ -787,7 +364,7 @@ impl EntityInputHandler for TextInputView {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
-        Some(self.buffer.text_length_utf16())
+        self.ime_text_length_utf16()
     }
 
     fn marked_text_range(
@@ -795,17 +372,11 @@ impl EntityInputHandler for TextInputView {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<Range<usize>> {
-        self.buffer
-            .marked_range()
-            .as_ref()
-            .map(|range| self.buffer.range_to_utf16(range))
+        self.ime_marked_text_range()
     }
 
     fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.buffer.unmark();
-        window.notify_text_input_changed(&self.focus_handle);
-
-        cx.notify();
+        self.ime_unmark_text(window, cx);
     }
 
     fn replace_text_in_range(
@@ -815,13 +386,7 @@ impl EntityInputHandler for TextInputView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.disabled {
-            return;
-        }
-
-        if self.buffer.replace_text_in_range(range_utf16, new_text) {
-            self.emit_change(window, cx);
-        }
+        self.ime_replace_text_in_range(range_utf16, new_text, window, cx);
     }
 
     fn replace_and_mark_text_in_range(
@@ -832,14 +397,13 @@ impl EntityInputHandler for TextInputView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.disabled {
-            return;
-        }
-
-        self.buffer
-            .replace_and_mark_text_in_range(range_utf16, new_text, new_selected_range_utf16);
-
-        self.emit_change(window, cx);
+        self.ime_replace_and_mark_text_in_range(
+            range_utf16,
+            new_text,
+            new_selected_range_utf16,
+            window,
+            cx,
+        );
     }
 
     fn bounds_for_range(
@@ -1175,54 +739,22 @@ impl Render for TextInputView {
             px(8.0)
         };
 
-        let mut container = div()
-            .flex()
-            .items_center()
-            .gap(inner_gap)
-            .h(self.height)
-            .px(horizontal_padding)
-            .bg(bg)
-            .text_size(px(13.0))
-            .line_height(px(18.0))
-            .key_context("NmtTextInput")
-            .track_focus(&self.focus_handle)
-            .cursor(CursorStyle::IBeam)
-            .on_action(cx.listener(Self::backspace))
-            .on_action(cx.listener(Self::delete))
-            .on_action(cx.listener(Self::delete_to_beginning_of_line))
-            .on_action(cx.listener(Self::delete_to_end_of_line))
-            .on_action(cx.listener(Self::delete_previous_word))
-            .on_action(cx.listener(Self::delete_next_word))
-            .on_action(cx.listener(Self::left))
-            .on_action(cx.listener(Self::right))
-            .on_action(cx.listener(Self::move_to_previous_word))
-            .on_action(cx.listener(Self::move_to_next_word))
-            .on_action(cx.listener(Self::move_to_start))
-            .on_action(cx.listener(Self::move_to_end))
-            .on_action(cx.listener(Self::select_left))
-            .on_action(cx.listener(Self::select_right))
-            .on_action(cx.listener(Self::select_to_start_of_line))
-            .on_action(cx.listener(Self::select_to_end_of_line))
-            .on_action(cx.listener(Self::select_to_previous_word_start))
-            .on_action(cx.listener(Self::select_to_next_word_end))
-            .on_action(cx.listener(Self::select_to_start))
-            .on_action(cx.listener(Self::select_to_end))
-            .on_action(cx.listener(Self::select_all))
-            .on_action(cx.listener(Self::home))
-            .on_action(cx.listener(Self::end))
-            .on_action(cx.listener(Self::undo))
-            .on_action(cx.listener(Self::redo))
-            .on_action(cx.listener(Self::copy))
-            .on_action(cx.listener(Self::cut))
-            .on_action(cx.listener(Self::paste))
-            .on_action(cx.listener(Self::submit))
-            .on_action(cx.listener(Self::escape))
-            .on_action(cx.listener(Self::show_character_palette))
-            .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
-            .on_mouse_down(MouseButton::Right, cx.listener(Self::on_right_mouse_down))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
-            .on_mouse_move(cx.listener(Self::on_mouse_move));
+        let mut container = attach_shared_text_edit_handlers(
+            div()
+                .flex()
+                .items_center()
+                .gap(inner_gap)
+                .h(self.height)
+                .px(horizontal_padding)
+                .bg(bg)
+                .text_size(px(13.0))
+                .line_height(px(18.0))
+                .key_context("NmtTextInput")
+                .track_focus(&self.focus_handle)
+                .cursor(CursorStyle::IBeam),
+            cx,
+        )
+        .on_action(cx.listener(Self::submit));
 
         if self.inline_style {
             container = container
@@ -1311,50 +843,15 @@ impl Render for TextInputView {
                     .and_then(|item| item.text())
                     .is_some_and(|text| !text.is_empty());
 
-            let expected_epoch = self.context_menu_epoch;
-            let entity_cut = cx.entity().clone();
-            let entity_copy = cx.entity().clone();
-            let entity_paste = cx.entity().clone();
-            let entity_select_all = cx.entity().clone();
-            let entity_dismiss = cx.entity().clone();
-
-            container = container.child(build_text_edit_context_menu(
-                TextEditContextMenuParams {
-                    menu_id: "text-input-context-menu",
-                    item_id_prefix: "text-input-menu",
-                    position: menu_pos,
-                    transition_key: expected_epoch,
-                    can_cut: !self.disabled && !self.masked && has_selection,
-                    can_copy: !self.masked && has_selection,
-                    can_paste,
-                    can_select_all: has_content,
-                    on_cut: Rc::new(move |window, cx| {
-                        entity_cut.update(cx, |this, cx| {
-                            this.cut_selection(window, cx);
-                        });
-                    }),
-                    on_copy: Rc::new(move |_window, cx| {
-                        entity_copy.update(cx, |this, cx| {
-                            this.copy_selection(cx);
-                        });
-                    }),
-                    on_paste: Rc::new(move |window, cx| {
-                        entity_paste.update(cx, |this, cx| {
-                            this.paste_from_clipboard(window, cx);
-                        });
-                    }),
-                    on_select_all: Rc::new(move |window, cx| {
-                        entity_select_all.update(cx, |this, cx| {
-                            window.focus(&this.focus_handle, cx);
-                            this.select_all_text(window, cx);
-                        });
-                    }),
-                    on_dismiss: Rc::new(move |_window, cx| {
-                        entity_dismiss.update(cx, |this, cx| {
-                            this.dismiss_context_menu_if_epoch(expected_epoch, cx);
-                        });
-                    }),
-                },
+            container = container.child(render_shared_text_edit_context_menu(
+                "text-input-context-menu",
+                "text-input-menu",
+                menu_pos,
+                self.context_menu_epoch,
+                !self.disabled && !self.masked && has_selection,
+                !self.masked && has_selection,
+                can_paste,
+                has_content,
                 cx,
             ));
         }

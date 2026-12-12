@@ -341,13 +341,7 @@ impl RenderOnce for PopoverMenu {
                     let content = builder(window, cx);
                     let theme = cx.theme();
 
-                    let mut sheet = div()
-                        .rounded(px(12.0))
-                        .border_1()
-                        .border_color(theme.border_strong)
-                        .bg(theme.bg_popover)
-                        .shadow(theme.shadow_popover.clone())
-                        .child(content);
+                    let mut sheet = popover_surface_div(theme).child(content);
 
                     if let Some(selector) = debug_selector {
                         sheet = sheet.debug_selector(move || selector.to_string());
@@ -400,6 +394,15 @@ impl RenderOnce for PopoverMenu {
 
         container
     }
+}
+
+pub(crate) fn popover_surface_div(theme: &crate::theme::Theme) -> gpui::Div {
+    div()
+        .rounded(px(12.0))
+        .border_1()
+        .border_color(theme.border_strong)
+        .bg(theme.bg_popover)
+        .shadow(theme.shadow_popover.clone())
 }
 
 pub(crate) fn popover_motion_params(anchor: Anchor) -> (Point<f32>, Pixels) {

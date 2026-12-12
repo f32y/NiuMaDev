@@ -316,23 +316,14 @@ impl Theme {
     }
 
     pub fn default_light() -> Self {
-        let default_file = builtin_themes()
-            .into_iter()
-            .next()
-            .expect("builtin default theme exists");
-
-        Self::resolve(
-            &default_file,
-            ThemeAppearance::Light,
-            ThemeContrast::Default,
-            None,
-            DiffPalettePreference::FollowTheme,
-            MotionConfig::default(),
-            TypographyScale::default(),
-        )
+        Self::default_for_appearance(ThemeAppearance::Light)
     }
 
     pub fn default_dark() -> Self {
+        Self::default_for_appearance(ThemeAppearance::Dark)
+    }
+
+    fn default_for_appearance(appearance: ThemeAppearance) -> Self {
         let default_file = builtin_themes()
             .into_iter()
             .next()
@@ -340,7 +331,7 @@ impl Theme {
 
         Self::resolve(
             &default_file,
-            ThemeAppearance::Dark,
+            appearance,
             ThemeContrast::Default,
             None,
             DiffPalettePreference::FollowTheme,

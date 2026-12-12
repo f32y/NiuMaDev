@@ -175,69 +175,29 @@ impl RenderOnce for Button {
         let style = resolve_button_colors(theme, self.variant, self.selected);
         let inactive = self.disabled || self.loading;
 
-        let mut element = div()
-            .id(self.id)
-            .relative()
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap(px(6.0))
-            .h(self.size.height())
-            .px(self.size.padding_x())
-            .bg(style.bg)
-            .text_color(style.fg)
-            .text_size(self.size.text_size())
-            .font_weight(FontWeight::MEDIUM)
-            .flex_shrink_0();
-
-        let corner_radius = if self.pill {
-            self.size.height() * 0.5
-        } else {
-            px(8.0)
-        };
-
-        if self.pill {
-            element = element.rounded_full();
-        } else {
-            element = element.rounded(px(8.0));
-        }
-
-        if let Some(border) = style.border {
-            element = element.border_1().border_color(border);
-        }
-
-        if style.use_shadow && !inactive {
-            if self.variant == ButtonVariant::Primary {
-                element = element.shadow(theme.shadow_send_button.clone()).child(
-                    SurfaceRim::button_bevel(
-                        corner_radius,
-                        theme.button_bevel_top,
-                        theme.button_bevel_bottom,
-                    ),
-                );
-            } else {
-                element = element.shadow(theme.shadow_button.clone());
-            }
-        }
-
-        if inactive {
-            element = element.opacity(0.5);
-        } else {
-            let hover_bg = style.hover_bg;
-            let hover_fg = style.hover_fg;
-
-            element = element
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover_bg).text_color(hover_fg));
-
-            if let Some(handler) = self.on_click {
-                element = element.on_click(move |event, window, cx| handler(event, window, cx));
-            }
-        }
-
-        if let Some(builder) = self.tooltip {
-            element = element.tooltip(move |window, cx| builder(window, cx));
-        }
+        let mut element = apply_button_chrome(
+            div()
+                .id(self.id)
+                .relative()
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(px(6.0))
+                .h(self.size.height())
+                .px(self.size.padding_x())
+                .text_color(style.fg)
+                .text_size(self.size.text_size())
+                .font_weight(FontWeight::MEDIUM)
+                .flex_shrink_0(),
+            theme,
+            self.variant,
+            &style,
+            self.pill,
+            self.size.height(),
+            inactive,
+            self.on_click,
+            self.tooltip,
+        );
 
         if self.loading {
             element = element.child(Spinner::new().size(self.size.icon_size()).color(style.fg));
@@ -364,61 +324,24 @@ impl RenderOnce for IconButton {
         let style = resolve_button_colors(theme, self.variant, self.selected);
         let side = self.size.height();
 
-        let mut element = div()
-            .id(self.id)
-            .relative()
-            .flex()
-            .items_center()
-            .justify_center()
-            .size(side)
-            .bg(style.bg)
-            .flex_shrink_0();
-
-        let corner_radius = if self.rounded_full {
-            side * 0.5
-        } else {
-            px(8.0)
-        };
-
-        if self.rounded_full {
-            element = element.rounded_full();
-        } else {
-            element = element.rounded(px(8.0));
-        }
-
-        if let Some(border) = style.border {
-            element = element.border_1().border_color(border);
-        }
-
-        if style.use_shadow && !self.disabled {
-            if self.variant == ButtonVariant::Primary {
-                element = element.shadow(theme.shadow_send_button.clone()).child(
-                    SurfaceRim::button_bevel(
-                        corner_radius,
-                        theme.button_bevel_top,
-                        theme.button_bevel_bottom,
-                    ),
-                );
-            } else {
-                element = element.shadow(theme.shadow_button.clone());
-            }
-        }
-
-        if self.disabled {
-            element = element.opacity(0.45);
-        } else {
-            let hover_bg = style.hover_bg;
-
-            element = element.cursor_pointer().hover(move |s| s.bg(hover_bg));
-
-            if let Some(handler) = self.on_click {
-                element = element.on_click(move |event, window, cx| handler(event, window, cx));
-            }
-        }
-
-        if let Some(builder) = self.tooltip {
-            element = element.tooltip(move |window, cx| builder(window, cx));
-        }
+        let element = apply_button_chrome(
+            div()
+                .id(self.id)
+                .relative()
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(side)
+                .flex_shrink_0(),
+            theme,
+            self.variant,
+            &style,
+            self.rounded_full,
+            side,
+            self.disabled,
+            self.on_click,
+            self.tooltip,
+        );
 
         element.child(
             Icon::new(self.icon)
@@ -426,6 +349,71 @@ impl RenderOnce for IconButton {
                 .color(style.fg),
         )
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_button_chrome(
+    mut element: gpui::Stateful<gpui::Div>,
+    theme: &Theme,
+    variant: ButtonVariant,
+    style: &ResolvedButtonColors,
+    rounded_full: bool,
+    height: gpui::Pixels,
+    inactive: bool,
+    on_click: Option<ClickHandler>,
+    tooltip: Option<TooltipBuilder>,
+) -> gpui::Stateful<gpui::Div> {
+    element = element.bg(style.bg);
+
+    let corner_radius = if rounded_full {
+        element = element.rounded_full();
+
+        height * 0.5
+    } else {
+        element = element.rounded(px(8.0));
+
+        px(8.0)
+    };
+
+    if let Some(border) = style.border {
+        element = element.border_1().border_color(border);
+    }
+
+    if style.use_shadow && !inactive {
+        if variant == ButtonVariant::Primary {
+            element =
+                element
+                    .shadow(theme.shadow_send_button.clone())
+                    .child(SurfaceRim::button_bevel(
+                        corner_radius,
+                        theme.button_bevel_top,
+                        theme.button_bevel_bottom,
+                    ));
+        } else {
+            element = element.shadow(theme.shadow_button.clone());
+        }
+    }
+
+    if inactive {
+        element = element.opacity(0.5);
+    } else {
+        let hover_bg = style.hover_bg;
+        let hover_fg = style.hover_fg;
+
+        element = element
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover_bg).text_color(hover_fg));
+
+        if let Some(handler) = on_click {
+            element = element.on_click(move |event, window, cx| handler(event, window, cx));
+        }
+    }
+
+    if let Some(builder) = tooltip {
+        element = element.tooltip(move |window, cx| builder(window, cx));
+    }
+
+    element
 }
 
 struct ResolvedButtonColors {

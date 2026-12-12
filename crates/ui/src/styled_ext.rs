@@ -1,4 +1,6 @@
-use gpui::{Pixels, px};
+use gpui::{Hsla, Pixels, px};
+
+use crate::theme::Theme;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum UiSize {
@@ -55,6 +57,28 @@ pub enum UiTone {
     Ok,
     Warn,
     Danger,
+}
+
+impl UiTone {
+    pub const fn color(self, theme: &Theme) -> Hsla {
+        match self {
+            Self::Neutral => theme.fg_muted,
+            Self::Accent => theme.accent,
+            Self::Ok => theme.ok,
+            Self::Warn => theme.warn,
+            Self::Danger => theme.danger,
+        }
+    }
+
+    pub const fn soft_colors(self, theme: &Theme) -> (Hsla, Hsla) {
+        match self {
+            Self::Neutral => (theme.bg_control, theme.fg_muted),
+            Self::Accent => (theme.accent_soft, theme.accent),
+            Self::Ok => (theme.ok_soft, theme.ok),
+            Self::Warn => (theme.warn_soft, theme.warn),
+            Self::Danger => (theme.danger_soft, theme.danger),
+        }
+    }
 }
 
 pub trait Disableable: Sized {

@@ -91,19 +91,15 @@ pub fn translate_shared_args_for(
     key: &'static str,
     args: &[(&str, &str)],
 ) -> SharedString {
-    let template = translate_for(locale, key);
-
-    if args.is_empty() || !template.contains("%{") {
-        return cow_to_shared(template);
-    }
-
-    SharedString::from(interpolate_template(&template, args))
+    translate_template_args(translate_for(locale, key), args)
 }
 
 /// Looks up a static translation key for the current process locale and replaces `%{name}` placeholders.
 pub fn translate_shared_args(key: &'static str, args: &[(&str, &str)]) -> SharedString {
-    let template = t!(key);
+    translate_template_args(t!(key), args)
+}
 
+fn translate_template_args(template: Cow<'static, str>, args: &[(&str, &str)]) -> SharedString {
     if args.is_empty() || !template.contains("%{") {
         return cow_to_shared(template);
     }

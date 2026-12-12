@@ -588,16 +588,7 @@ impl RenderOnce for AgentStatusIcon {
                     .justify_center()
                     .size(px(size_px))
                     .flex_shrink_0()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .size(px(ring))
-                            .rounded_full()
-                            .bg(accent.opacity(0.20))
-                            .child(div().size(px(core)).rounded_full().bg(accent)),
-                    )
+                    .child(render_status_dot_ring(accent, px(ring)))
                     .into_any_element()
             }
             AgentVisualStatus::Completed => Icon::new(IconName::CircleCheck)

@@ -1,12 +1,11 @@
 use gpui::{
-    App, FontWeight, Hsla, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window,
-    div, px,
+    App, FontWeight, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div, px,
 };
 
 use crate::assets::IconName;
 use crate::icon::Icon;
 use crate::styled_ext::UiTone;
-use crate::theme::{ActiveTheme, Theme};
+use crate::theme::ActiveTheme;
 
 /// Compact pill status badge using semantic surface tints.
 #[derive(IntoElement)]
@@ -40,7 +39,7 @@ impl Badge {
 
 impl RenderOnce for Badge {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (bg, fg) = tone_colors(cx.theme(), self.tone);
+        let (bg, fg) = self.tone.soft_colors(cx.theme());
 
         let mut badge = div()
             .flex()
@@ -147,15 +146,7 @@ impl StatusDot {
 
 impl RenderOnce for StatusDot {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = cx.theme();
-
-        let color = match self.tone {
-            UiTone::Neutral => theme.fg_muted,
-            UiTone::Accent => theme.accent,
-            UiTone::Ok => theme.ok,
-            UiTone::Warn => theme.warn,
-            UiTone::Danger => theme.danger,
-        };
+        let color = self.tone.color(cx.theme());
 
         div()
             .size(px(self.size))
@@ -198,15 +189,5 @@ impl RenderOnce for Kbd {
             .text_color(theme.fg_muted)
             .flex_shrink_0()
             .child(self.label)
-    }
-}
-
-fn tone_colors(theme: &Theme, tone: UiTone) -> (Hsla, Hsla) {
-    match tone {
-        UiTone::Neutral => (theme.bg_control, theme.fg_muted),
-        UiTone::Accent => (theme.accent_soft, theme.accent),
-        UiTone::Ok => (theme.ok_soft, theme.ok),
-        UiTone::Warn => (theme.warn_soft, theme.warn),
-        UiTone::Danger => (theme.danger_soft, theme.danger),
     }
 }

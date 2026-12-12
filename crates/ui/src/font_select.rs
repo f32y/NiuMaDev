@@ -1,4 +1,3 @@
-use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use gpui::{
@@ -155,20 +154,18 @@ impl SystemFontCatalog {
     /// Normalizes raw platform font names into a clean, deduplicated, case-insensitively sorted catalog.
     /// Hidden system aliases starting with `.` (such as `.AppleSystemUIFont`) are excluded.
     pub fn from_font_names(raw_names: Vec<String>) -> Self {
-        let mut seen: HashSet<String> = HashSet::with_capacity(raw_names.len());
-        let mut all: Vec<SystemFontEntry> = Vec::with_capacity(raw_names.len());
+        let mut all: Vec<SystemFontEntry> = raw_names
+            .into_iter()
+            .filter_map(|raw| {
+                let trimmed = raw.trim();
 
-        for raw in raw_names {
-            let trimmed = raw.trim();
-
-            if trimmed.is_empty() || trimmed.starts_with('.') {
-                continue;
-            }
-
-            if seen.insert(trimmed.to_string()) {
-                all.push(SystemFontEntry::new(trimmed.to_string()));
-            }
-        }
+                if trimmed.is_empty() || trimmed.starts_with('.') {
+                    None
+                } else {
+                    Some(SystemFontEntry::new(trimmed.to_string()))
+                }
+            })
+            .collect();
 
         all.sort_unstable_by(|a, b| {
             a.search_key
@@ -176,21 +173,18 @@ impl SystemFontCatalog {
                 .then_with(|| a.name.cmp(&b.name))
         });
 
-        let mut index_by_lower: HashMap<&str, usize> = HashMap::with_capacity(all.len());
-
-        for (idx, entry) in all.iter().enumerate() {
-            index_by_lower
-                .entry(entry.search_key.as_str())
-                .or_insert(idx);
-        }
+        all.dedup_by(|a, b| a.name == b.name);
 
         let mut recommended = Vec::new();
 
         for &candidate in CURATED_FONT_FAMILIES {
             let key = candidate.to_lowercase();
+            let pos = all.partition_point(|entry| entry.search_key.as_str() < key.as_str());
 
-            if let Some(&idx) = index_by_lower.get(key.as_str()) {
-                recommended.push(all[idx].clone());
+            if let Some(entry) = all.get(pos)
+                && entry.search_key == key
+            {
+                recommended.push(entry.clone());
             }
         }
 
@@ -1097,16 +1091,11 @@ impl Render for FontSelect {
                 viewport.into_any_element()
             };
 
-            let mut menu = div()
+            let mut menu = crate::popover_menu::popover_surface_div(theme)
                 .flex()
                 .flex_col()
                 .w(self.menu_width)
                 .p(px(6.0))
-                .rounded(px(12.0))
-                .border_1()
-                .border_color(theme.border_strong)
-                .bg(theme.bg_popover)
-                .shadow(theme.shadow_popover.clone())
                 .child(header)
                 .child(list_area);
 

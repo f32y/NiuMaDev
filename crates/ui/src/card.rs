@@ -408,12 +408,18 @@ impl RenderOnce for Banner {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
 
-        let (bg, fg, icon) = match self.tone {
-            UiTone::Neutral => (theme.bg_control, theme.fg_primary, IconName::Info),
-            UiTone::Accent => (theme.accent_soft, theme.accent, IconName::Info),
-            UiTone::Ok => (theme.ok_soft, theme.ok, IconName::CircleCheck),
-            UiTone::Warn => (theme.warn_soft, theme.warn, IconName::TriangleAlert),
-            UiTone::Danger => (theme.danger_soft, theme.danger, IconName::CircleAlert),
+        let (bg, tone_fg) = self.tone.soft_colors(theme);
+        let fg = if self.tone == UiTone::Neutral {
+            theme.fg_primary
+        } else {
+            tone_fg
+        };
+
+        let icon = match self.tone {
+            UiTone::Neutral | UiTone::Accent => IconName::Info,
+            UiTone::Ok => IconName::CircleCheck,
+            UiTone::Warn => IconName::TriangleAlert,
+            UiTone::Danger => IconName::CircleAlert,
         };
 
         let mut text_col = div().flex().flex_col().gap(px(2.0)).flex_1().min_w_0();

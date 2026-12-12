@@ -425,17 +425,12 @@ impl RenderOnce for Select {
 
             let row_hover_bg = theme.bg_control;
 
-            let mut menu = div()
+            let mut menu = crate::popover_menu::popover_surface_div(theme)
                 .flex()
                 .flex_col()
                 .gap(px(2.0))
                 .min_w(menu_min_width)
-                .p(px(5.0))
-                .rounded(px(12.0))
-                .border_1()
-                .border_color(theme.border_strong)
-                .bg(theme.bg_popover)
-                .shadow(theme.shadow_popover.clone());
+                .p(px(5.0));
 
             if self.open {
                 menu = menu
