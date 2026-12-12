@@ -26,7 +26,9 @@ fn init_terminal_test_app(cx: &mut TestAppContext) {
 
     cx.update(|cx| {
         gpui_tokio::init(cx);
-        nmd_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
+        nmd_ui::init(cx, WindowAppearance::Light);
+        nmd_i18n::UiLocale::init(cx, ResolvedLocale::En);
+        crate::app_store::sync_ui_labels(cx);
     });
 }
 

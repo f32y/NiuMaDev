@@ -18,6 +18,7 @@ use image::{ImageBuffer, ImageFormat as RasterImageFormat, Rgba};
 use nmd_chat_ui::{
     MINIMAP_RESTING_MAX_BARS, MessageActionTarget, PreparedRow, clear_mermaid_cache,
 };
+use nmd_i18n::ActiveLocale;
 use nmd_protocol::chat::{
     AssistantMessageItem, ChatBackendMeta, ChatConfigOption, ChatConfigOptionType, ChatPatch,
     ChatPhase, ChatSnapshot, ConfigSelectOption, ContextUsage, FileReference, FileReferenceKind,
@@ -64,7 +65,7 @@ use nmd_runtime::workspace::{McpImportConflictStrategy, parse_mcp_config_json};
 use nmd_storage::database::SqliteDatabase;
 use nmd_storage::records::ChatRecord;
 use nmd_ui::{
-    ActiveLocale, ActiveTheme, CollapsibleMotion, EditPaste, OverlayMotion, ThemeContrast,
+    ActiveTheme, CollapsibleMotion, EditPaste, OverlayMotion, ThemeContrast,
     set_system_font_catalog,
 };
 use nmd_updater::{WINDOWS_EXECUTABLE_NAME, install_zip_package};
@@ -115,7 +116,9 @@ fn init_test_app(cx: &mut TestAppContext) {
 
     cx.update(|cx| {
         gpui_tokio::init(cx);
-        nmd_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
+        nmd_ui::init(cx, WindowAppearance::Light);
+        nmd_i18n::UiLocale::init(cx, ResolvedLocale::En);
+        crate::app_store::sync_ui_labels(cx);
     });
 }
 

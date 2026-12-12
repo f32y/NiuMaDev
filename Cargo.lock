@@ -4611,6 +4611,7 @@ dependencies = [
  "image",
  "mimalloc",
  "nmd_chat_ui",
+ "nmd_i18n",
  "nmd_profiling",
  "nmd_protocol",
  "nmd_remote",
@@ -4647,6 +4648,7 @@ dependencies = [
  "image",
  "imara-diff",
  "merman",
+ "nmd_i18n",
  "nmd_protocol",
  "nmd_ui",
  "parking_lot",
@@ -4656,6 +4658,16 @@ dependencies = [
  "smallvec",
  "syntect",
  "two-face",
+]
+
+[[package]]
+name = "nmd_i18n"
+version = "3.0.56"
+dependencies = [
+ "gpui",
+ "nmd_protocol",
+ "rust-i18n",
+ "serde_json",
 ]
 
 [[package]]
@@ -4867,10 +4879,7 @@ name = "nmd_ui"
 version = "3.0.56"
 dependencies = [
  "gpui",
- "nmd_protocol",
- "rust-i18n",
  "rustc-hash 2.1.4",
- "serde_json",
  "unicode-segmentation",
 ]
 

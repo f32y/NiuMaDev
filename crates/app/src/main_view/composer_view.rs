@@ -19,6 +19,7 @@ use nmd_chat_ui::{
     ContextUsageRing, ImageGalleryItem, ImageLightboxRequest, ImageSourceRef, ProviderIcon,
     ProviderLogo, format_quote_block,
 };
+use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::{
     BlobRef, ChatConfigOption, ChatConfigOptionType, ChatPhase, ConfigSelectOption, ContextUsage,
     FileReference, FileReferenceKind, PermissionDecision, PermissionPrompt, PlanStep,
@@ -39,8 +40,8 @@ use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, AnimatedPresence, Badge, Disableable, Icon, IconName,
     OVERLAY_PRIORITY_SELECT, OverlayMotion, SegmentOption, SegmentedControl, Select, SelectAlign,
     SelectOption, Spinner, SubmitShortcut, SurfaceRim, TextAreaEvent, TextAreaKey,
-    TextAreaSnapshot, TextAreaView, TextInputEvent, TextInputView, Theme, ToggleSwitch, UiLocale,
-    UiTone, overlay_surface_transition, tooltip_text, tr,
+    TextAreaSnapshot, TextAreaView, TextInputEvent, TextInputView, Theme, ToggleSwitch, UiTone,
+    overlay_surface_transition, tooltip_text,
 };
 
 use super::cache_expiry::{

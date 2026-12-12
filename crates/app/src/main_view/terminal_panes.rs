@@ -9,6 +9,7 @@ use gpui::{
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
     div, px,
 };
+use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::id::{ChatId, TerminalId, TerminalProfileId};
 use nmd_protocol::terminal::{
     TERMINAL_COLOR_SCHEME_FOLLOW_APP, TerminalColorScheme, TerminalProfile, TerminalProfileIcon,
@@ -18,8 +19,8 @@ use nmd_protocol::theme::ThemeAppearance;
 use nmd_terminal::CursorShape;
 use nmd_terminal_ui::{TerminalActionLabels, TerminalConfig, TerminalPane, TerminalTheme};
 use nmd_ui::{
-    ActiveTheme, Badge, Icon, IconName, TerminalCaretIndicator, Theme, UiLocale, UiTone,
-    default_font_fallbacks, tooltip_text, tr,
+    ActiveTheme, Badge, Icon, IconName, TerminalCaretIndicator, Theme, UiTone,
+    default_font_fallbacks, tooltip_text,
 };
 
 use crate::app_store::{AppStore, TerminalRuntimeState, TerminalSummary};

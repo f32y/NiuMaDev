@@ -9,10 +9,11 @@ use gpui::{
     MouseButton, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled,
     Window, div, px, relative,
 };
+use nmd_i18n::tr;
 use nmd_protocol::id::ChatId;
 use nmd_ui::{
     ActiveTheme, Button, DotPulseSpinner, Icon, IconName, ProgressBar, ShimmerText, SurfaceRim,
-    UiSize, UiTone, render_status_dot_ring, tr,
+    UiSize, UiTone, render_status_dot_ring,
 };
 
 use crate::provider_assets::{ProviderIcon, ProviderLogo};

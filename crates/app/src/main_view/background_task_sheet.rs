@@ -15,13 +15,14 @@ use nmd_chat_ui::{
     background_task_status_icon, background_task_status_label, format_background_task_elapsed,
     highlight_code_blocking, is_background_task_active, resolve_syntax_theme,
 };
+use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::{
     BackgroundTask, BackgroundTaskOutputChannel, BackgroundTaskOutputSnapshot, BackgroundTaskStatus,
 };
 use nmd_protocol::id::{BackgroundTaskId, ChatId};
 use nmd_ui::{
-    ActiveTheme, Badge, Button, Disableable, Icon, IconName, Scrollbar, SurfaceRim, Theme,
-    UiLocale, UiSize, UiTone, tooltip_text, tr,
+    ActiveTheme, Badge, Button, Disableable, Icon, IconName, Scrollbar, SurfaceRim, Theme, UiSize,
+    UiTone, tooltip_text,
 };
 
 use crate::runtime_bridge::RuntimeBridge;

@@ -6,12 +6,12 @@ use gpui::{
     InteractiveElement, IntoElement, KeyDownEvent, Keystroke, ParentElement, Render, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
+use nmd_i18n::{UiLocale, tr, translate_in_app};
 use nmd_protocol::state::SendShortcut;
-use nmd_ui::i18n::translate_in_app;
 use nmd_ui::{
     ActiveTheme, Badge, Button, Disableable, Icon, IconButton, IconName, Kbd, SegmentOption,
-    SegmentedControl, SettingGroup, SettingRow, TextInputEvent, TextInputView, Theme, UiLocale,
-    UiSize, UiTone, tr,
+    SegmentedControl, SettingGroup, SettingRow, TextInputEvent, TextInputView, Theme, UiSize,
+    UiTone,
 };
 
 use crate::app_store::AppStore;

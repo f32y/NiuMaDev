@@ -7,8 +7,8 @@ use gpui::{
 };
 
 use crate::assets::IconName;
-use crate::i18n::translate_in_app;
 use crate::icon::Icon;
+use crate::labels::ActiveUiLabels;
 use crate::overlay_host::OVERLAY_PRIORITY_CONTEXT_MENU;
 use crate::overlay_transition::{OverlayMotion, overlay_surface_transition};
 use crate::popover_menu::popover_motion_params;
@@ -57,32 +57,31 @@ pub(crate) fn build_text_edit_context_menu(
     let on_select_all = params.on_select_all;
     let on_dismiss = params.on_dismiss;
 
+    let labels = cx.ui_labels();
+
     let items = vec![
-        ContextMenuItem::action(translate_in_app(cx, "menu.cut"), move |window, cx| {
+        ContextMenuItem::action(labels.menu_cut, move |window, cx| {
             on_cut(window, cx);
         })
         .with_shortcut(primary_shortcut_label("X"))
         .with_debug_selector(format!("{prefix}-cut"))
         .disabled(!params.can_cut),
-        ContextMenuItem::action(translate_in_app(cx, "menu.copy"), move |window, cx| {
+        ContextMenuItem::action(labels.menu_copy, move |window, cx| {
             on_copy(window, cx);
         })
         .with_shortcut(primary_shortcut_label("C"))
         .with_debug_selector(format!("{prefix}-copy"))
         .disabled(!params.can_copy),
-        ContextMenuItem::action(translate_in_app(cx, "menu.paste"), move |window, cx| {
+        ContextMenuItem::action(labels.menu_paste, move |window, cx| {
             on_paste(window, cx);
         })
         .with_shortcut(primary_shortcut_label("V"))
         .with_debug_selector(format!("{prefix}-paste"))
         .disabled(!params.can_paste),
         ContextMenuItem::Separator,
-        ContextMenuItem::action(
-            translate_in_app(cx, "menu.select_all"),
-            move |window, cx| {
-                on_select_all(window, cx);
-            },
-        )
+        ContextMenuItem::action(labels.menu_select_all, move |window, cx| {
+            on_select_all(window, cx);
+        })
         .with_shortcut(primary_shortcut_label("A"))
         .with_debug_selector(format!("{prefix}-select-all"))
         .disabled(!params.can_select_all),

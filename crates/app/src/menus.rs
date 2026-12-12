@@ -1,7 +1,8 @@
 //! Native application menu bar construction and app-level window/lifecycle action handlers.
 
 use gpui::{App, Menu, MenuItem, OperatingSystem, OsAction, SystemMenuType};
-use nmd_ui::{EditCopy, EditCut, EditPaste, EditRedo, EditSelectAll, EditUndo, tr};
+use nmd_i18n::tr;
+use nmd_ui::{EditCopy, EditCut, EditPaste, EditRedo, EditSelectAll, EditUndo};
 
 use crate::main_view::MainView;
 use crate::shortcuts::{

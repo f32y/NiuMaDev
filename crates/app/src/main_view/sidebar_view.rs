@@ -17,14 +17,15 @@ use gpui::{
 use nmd_chat_ui::{
     AgentStatusIcon, AgentVisualStatus, ProviderIcon, ProviderLogo, resolve_agent_visual_status,
 };
+use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::ChatPhase;
 use nmd_protocol::id::{ChatId, ProviderId, TerminalId, TerminalProfileId, WorkspaceId};
 use nmd_protocol::workspace::WorkspaceConfig;
 use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, AnimatedPresence, Badge, CollapsibleReveal, ContextMenu,
     ContextMenuItem, Icon, IconButton, IconName, MenuTrigger, OverlayMotion, Scrollbar,
-    TerminalCaretIndicator, TextInputEvent, TextInputView, Theme, ToastTone, UiLocale, UiSize,
-    UiTone, blend_hsla, hex_hsla, render_rotating_chevron, tooltip_text, tr,
+    TerminalCaretIndicator, TextInputEvent, TextInputView, Theme, ToastTone, UiSize, UiTone,
+    blend_hsla, hex_hsla, render_rotating_chevron, tooltip_text,
 };
 
 use super::ShellOverlayState;

@@ -10,6 +10,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
 use nmd_chat_ui::CURATED_CODE_THEMES;
+use nmd_i18n::{ActiveLocale, UiLocale, tr, translate_in_app};
 use nmd_protocol::id::ThemeId;
 use nmd_protocol::state::{
     CHAT_FONT_SIZE_DEFAULT, CHAT_FONT_SIZE_MAX, CHAT_FONT_SIZE_MIN, CHAT_FONT_SIZE_STEP,
@@ -21,13 +22,12 @@ use nmd_protocol::state::{
 use nmd_protocol::theme::{
     CustomThemeFile, DiffPalettePreference, ThemeAppearance, builtin_themes,
 };
-use nmd_ui::i18n::translate_in_app;
 use nmd_ui::{
-    ActiveLocale, ActiveTheme, Button, FontSelect, FontSelectEvent, FontSelectPreset, Icon,
-    IconButton, IconName, OVERLAY_PRIORITY_DIALOG, SegmentOption, SegmentedControl, Select,
-    SelectAlign, SelectOption, SettingGroup, SettingRow, TextAreaView, TextInputEvent,
-    TextInputView, Theme, ThemeContrast, ToastTone, UiLocale, UiSize, ValueStepper,
-    ensure_system_fonts_loaded, parse_css_color, tr, ui_font_display_name,
+    ActiveTheme, Button, FontSelect, FontSelectEvent, FontSelectPreset, Icon, IconButton, IconName,
+    OVERLAY_PRIORITY_DIALOG, SegmentOption, SegmentedControl, Select, SelectAlign, SelectOption,
+    SettingGroup, SettingRow, TextAreaView, TextInputEvent, TextInputView, Theme, ThemeContrast,
+    ToastTone, UiSize, ValueStepper, ensure_system_fonts_loaded, parse_css_color,
+    ui_font_display_name,
 };
 
 use super::ShellOverlayState;

@@ -7,10 +7,11 @@ use gpui::{
     AnyElement, App, ClickEvent, ElementId, FontWeight, InteractiveElement, IntoElement,
     ParentElement, SharedString, StatefulInteractiveElement, Styled, StyledText, Window, div, px,
 };
+use nmd_i18n::tr;
 use nmd_protocol::chat::{ToolCallKind, ToolCallStatus, ToolDiffChangeKind, TurnOutcome};
 use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, CollapsibleReveal, DotPulseSpinner, Icon, IconName,
-    ShimmerText, Theme, render_rotating_chevron, tr,
+    ShimmerText, Theme, render_rotating_chevron,
 };
 
 use crate::diff_card::{

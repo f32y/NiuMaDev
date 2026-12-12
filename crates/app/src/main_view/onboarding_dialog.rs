@@ -11,6 +11,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Subscription, Window, div, img, px,
 };
 use nmd_chat_ui::{APP_ICON_ASSET_PATH, ProviderIcon, ProviderLogo};
+use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::id::ProviderId;
 use nmd_protocol::provider::{ProviderKind, ProviderOptions};
 use nmd_protocol::state::{LocalePreference, ThemePreference};
@@ -20,7 +21,7 @@ use nmd_runtime::provider_ops::{
 use nmd_ui::{
     ActiveTheme, Badge, Banner, Button, Disableable, Icon, IconButton, IconName, ModalDialog,
     Scrollbar, SegmentOption, SegmentedControl, SettingGroup, SettingRow, Spinner, Theme,
-    ToastTone, ToggleSwitch, UiLocale, UiSize, UiTone, tooltip_text, tr,
+    ToastTone, ToggleSwitch, UiSize, UiTone, tooltip_text,
 };
 
 use super::ShellOverlayState;

@@ -265,7 +265,8 @@ fn grouper_merges_work_groups_and_aggregates_turn_diffs() {
 #[gpui::test]
 async fn chat_view_applies_streaming_patches_and_history_prepends(cx: &mut TestAppContext) {
     cx.update(|cx| {
-        nmd_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
+        nmd_ui::init(cx, WindowAppearance::Light);
+        nmd_i18n::UiLocale::init(cx, ResolvedLocale::En);
     });
 
     let chat_id = ChatId::from("chat-stream-1");
@@ -387,7 +388,8 @@ async fn chat_view_applies_streaming_patches_and_history_prepends(cx: &mut TestA
 #[gpui::test]
 async fn chat_view_wheel_scroll_handler_does_not_reborrow_list_state(cx: &mut TestAppContext) {
     cx.update(|cx| {
-        nmd_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
+        nmd_ui::init(cx, WindowAppearance::Light);
+        nmd_i18n::UiLocale::init(cx, ResolvedLocale::En);
     });
 
     let chat_id = ChatId::from("chat-scroll-reborrow");
@@ -459,7 +461,8 @@ async fn chat_view_wheel_scroll_handler_does_not_reborrow_list_state(cx: &mut Te
 #[gpui::test]
 async fn chat_view_optimistic_user_message_reconciles_without_duplicates(cx: &mut TestAppContext) {
     cx.update(|cx| {
-        nmd_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
+        nmd_ui::init(cx, WindowAppearance::Light);
+        nmd_i18n::UiLocale::init(cx, ResolvedLocale::En);
     });
 
     let chat_id = ChatId::from("chat-optimistic");
@@ -626,7 +629,8 @@ async fn chat_view_exclusively_fades_hovered_historical_and_latest_actions(
     cx: &mut TestAppContext,
 ) {
     cx.update(|cx| {
-        nmd_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
+        nmd_ui::init(cx, WindowAppearance::Light);
+        nmd_i18n::UiLocale::init(cx, ResolvedLocale::En);
     });
 
     let chat_id = ChatId::from("chat-hover-actions");
@@ -1025,7 +1029,8 @@ async fn chat_view_keeps_working_shimmer_until_normal_stop_and_inserts_interrupt
     cx: &mut TestAppContext,
 ) {
     cx.update(|cx| {
-        nmd_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
+        nmd_ui::init(cx, WindowAppearance::Light);
+        nmd_i18n::UiLocale::init(cx, ResolvedLocale::En);
     });
 
     let chat_id = ChatId::from("chat-work-and-interrupt");
@@ -1380,7 +1385,8 @@ fn imara_diff_computes_hunks_separators_shared_cache_and_bounds() {
 #[gpui::test]
 async fn diff_card_caps_initial_lines_at_160_expands_and_copies_patch(cx: &mut TestAppContext) {
     cx.update(|cx| {
-        nmd_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
+        nmd_ui::init(cx, WindowAppearance::Light);
+        nmd_i18n::UiLocale::init(cx, ResolvedLocale::En);
     });
 
     let chat_id = ChatId::from("chat-diff-card");
@@ -1538,7 +1544,8 @@ fn diff_body_culls_offscreen_lines_and_reuses_shaped_line_cache(cx: &mut TestApp
     clear_diff_shaped_line_cache();
 
     cx.update(|cx| {
-        nmd_ui::init(cx, WindowAppearance::Dark, ResolvedLocale::En);
+        nmd_ui::init(cx, WindowAppearance::Dark);
+        nmd_i18n::UiLocale::init(cx, ResolvedLocale::En);
     });
 
     let chat_id = ChatId::from("chat-diff-culling");
@@ -1759,7 +1766,8 @@ async fn chat_view_lazy_highlights_closed_code_blocks_and_diffs_in_background(
     clear_highlight_cache();
 
     cx.update(|cx| {
-        nmd_ui::init(cx, WindowAppearance::Dark, ResolvedLocale::En);
+        nmd_ui::init(cx, WindowAppearance::Dark);
+        nmd_i18n::UiLocale::init(cx, ResolvedLocale::En);
     });
 
     let chat_id = ChatId::from("chat-syntax-highlight");
@@ -2470,7 +2478,8 @@ async fn chat_view_docks_plan_bar_only_when_inline_plan_card_scrolls_out_of_view
     cx: &mut TestAppContext,
 ) {
     cx.update(|cx| {
-        nmd_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
+        nmd_ui::init(cx, WindowAppearance::Light);
+        nmd_i18n::UiLocale::init(cx, ResolvedLocale::En);
     });
 
     let chat_id = ChatId::from("chat-plan-dock");
@@ -2701,7 +2710,8 @@ async fn chat_view_work_group_and_diff_collapsibles_animate_smoothly_and_unmount
     cx: &mut TestAppContext,
 ) {
     cx.update(|cx| {
-        nmd_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
+        nmd_ui::init(cx, WindowAppearance::Light);
+        nmd_i18n::UiLocale::init(cx, ResolvedLocale::En);
     });
 
     let chat_id = ChatId::from("chat-collapsible-anim");
@@ -3000,7 +3010,8 @@ async fn chat_view_streaming_text_fades_smoothly_settles_and_respects_reduce_mot
     use nmd_ui::init as init_ui;
 
     cx.update(|cx| {
-        init_ui(cx, WindowAppearance::Light, ResolvedLocale::En);
+        init_ui(cx, WindowAppearance::Light);
+        nmd_i18n::UiLocale::init(cx, ResolvedLocale::En);
     });
 
     let chat_id = ChatId::from("chat-stream-fade");
@@ -3427,7 +3438,8 @@ fn chat_view_fork_banner_renders_and_emits_open_parent_event(cx: &mut TestAppCon
     use nmd_ui::init as init_ui;
 
     cx.update(|cx| {
-        init_ui(cx, WindowAppearance::Light, ResolvedLocale::En);
+        init_ui(cx, WindowAppearance::Light);
+        nmd_i18n::UiLocale::init(cx, ResolvedLocale::En);
     });
 
     let parent_id = ChatId::from("parent-origin");
@@ -3560,7 +3572,8 @@ fn chat_view_renders_upgraded_markdown_tables_footnotes_linked_images_and_code_s
     use nmd_ui::init as init_ui;
 
     cx.update(|cx| {
-        init_ui(cx, WindowAppearance::Light, ResolvedLocale::En);
+        init_ui(cx, WindowAppearance::Light);
+        nmd_i18n::UiLocale::init(cx, ResolvedLocale::En);
     });
 
     let chat_id = ChatId::from("chat-markdown-upgrades");
@@ -3656,7 +3669,8 @@ fn chat_view_turn_diff_summary_paginates_beyond_20_files(cx: &mut TestAppContext
     use nmd_ui::init as init_ui;
 
     cx.update(|cx| {
-        init_ui(cx, WindowAppearance::Light, ResolvedLocale::En);
+        init_ui(cx, WindowAppearance::Light);
+        nmd_i18n::UiLocale::init(cx, ResolvedLocale::En);
     });
 
     let chat_id = ChatId::from("chat-diff-pagination");
@@ -3769,7 +3783,8 @@ fn chat_view_turn_diff_rows_expose_hover_open_and_reveal_actions(cx: &mut TestAp
     use nmd_ui::init as init_ui;
 
     cx.update(|cx| {
-        init_ui(cx, WindowAppearance::Light, ResolvedLocale::En);
+        init_ui(cx, WindowAppearance::Light);
+        nmd_i18n::UiLocale::init(cx, ResolvedLocale::En);
     });
 
     let chat_id = ChatId::from("chat-diff-row-actions");
@@ -3966,7 +3981,8 @@ async fn lightbox_open_source_file_button_and_controls_hint_render_and_emit(
     ];
 
     cx.update(|cx| {
-        nmd_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
+        nmd_ui::init(cx, WindowAppearance::Light);
+        nmd_i18n::UiLocale::init(cx, ResolvedLocale::En);
     });
 
     let expected_path = PathBuf::from("/tmp/sample-preview.png");
@@ -4113,7 +4129,8 @@ async fn work_group_read_and_image_view_tools_render_local_image_fallback_previe
     ];
 
     cx.update(|cx| {
-        nmd_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
+        nmd_ui::init(cx, WindowAppearance::Light);
+        nmd_i18n::UiLocale::init(cx, ResolvedLocale::En);
         clear_image_cache(cx);
     });
 
@@ -4398,7 +4415,8 @@ async fn link_menu_exposes_preview_image_only_for_local_image_links(cx: &mut Tes
     use nmd_chat_ui::{ImageLightboxRequest, ImageSourceRef};
 
     cx.update(|cx| {
-        nmd_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
+        nmd_ui::init(cx, WindowAppearance::Light);
+        nmd_i18n::UiLocale::init(cx, ResolvedLocale::En);
     });
 
     let chat_id = ChatId::from("chat-link-preview-image");
@@ -4525,7 +4543,8 @@ async fn right_clicking_transcript_links_opens_and_switches_link_menu(cx: &mut T
     use gpui::MouseButton;
 
     cx.update(|cx| {
-        nmd_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
+        nmd_ui::init(cx, WindowAppearance::Light);
+        nmd_i18n::UiLocale::init(cx, ResolvedLocale::En);
     });
 
     let chat_id = ChatId::from("chat-right-click-links");
@@ -4737,7 +4756,8 @@ async fn right_clicking_transcript_links_opens_and_switches_link_menu(cx: &mut T
 #[gpui::test]
 async fn streaming_work_group_hides_live_tool_preview_until_expanded(cx: &mut TestAppContext) {
     cx.update(|cx| {
-        nmd_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
+        nmd_ui::init(cx, WindowAppearance::Light);
+        nmd_i18n::UiLocale::init(cx, ResolvedLocale::En);
     });
 
     let chat_id = ChatId::from("chat-streaming-work-group-collapsed");
@@ -4877,7 +4897,8 @@ async fn scroll_to_bottom_button_hides_at_bottom_across_scroll_click_and_scrollb
     use gpui::MouseButton;
 
     cx.update(|cx| {
-        nmd_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
+        nmd_ui::init(cx, WindowAppearance::Light);
+        nmd_i18n::UiLocale::init(cx, ResolvedLocale::En);
     });
 
     let chat_id = ChatId::from("chat-scroll-to-bottom-sync");
@@ -5056,7 +5077,8 @@ async fn chat_view_optimistic_ready_chat_transitions_to_prompting_and_rolls_back
     cx: &mut TestAppContext,
 ) {
     cx.update(|cx| {
-        nmd_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
+        nmd_ui::init(cx, WindowAppearance::Light);
+        nmd_i18n::UiLocale::init(cx, ResolvedLocale::En);
     });
 
     let chat_id = ChatId::from("chat-optimistic-ready");
@@ -5178,7 +5200,8 @@ async fn chat_view_optimistic_ready_chat_transitions_to_prompting_and_rolls_back
 #[gpui::test]
 async fn question_answer_card_wraps_long_text_and_folds_optional_freeform(cx: &mut TestAppContext) {
     cx.update(|cx| {
-        nmd_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
+        nmd_ui::init(cx, WindowAppearance::Light);
+        nmd_i18n::UiLocale::init(cx, ResolvedLocale::En);
     });
 
     let chat_id = ChatId::from("chat-question-answer-card");
@@ -5359,7 +5382,8 @@ fn context_compacted_and_interrupted_render_as_unified_dividers_without_breaking
     use gpui::MouseButton;
 
     cx.update(|cx| {
-        nmd_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
+        nmd_ui::init(cx, WindowAppearance::Light);
+        nmd_i18n::UiLocale::init(cx, ResolvedLocale::En);
     });
 
     let chat_id = ChatId::from("chat-dividers");

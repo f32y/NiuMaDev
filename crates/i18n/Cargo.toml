@@ -1,0 +1,22 @@
+[package]
+name = "nmd_i18n"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "nmd_i18n"
+path = "src/lib.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+gpui.workspace = true
+nmd_protocol.workspace = true
+rust-i18n.workspace = true
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+serde_json.workspace = true

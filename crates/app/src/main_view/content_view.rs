@@ -9,6 +9,7 @@ use nmd_chat_ui::{
     FeedCardData, FeedCardStatus, FeedPlanPreview, FeedTaskCard, FeedWorkingProgress,
     PlanArtifactCard, PlanArtifactCardData, ProviderIcon, ProviderLogo,
 };
+use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::{ArtifactKind, ArtifactStatus};
 use nmd_protocol::id::ChatId;
 use nmd_protocol::state::SendShortcut;
@@ -19,8 +20,7 @@ use nmd_ui::{
     Radio, Scrollbar, SegmentOption, SegmentedControl, Select, SelectAlign, SelectOption,
     SettingGroup, SettingRow, ShimmerText, Slider, Spinner, StatusDot, SubmitShortcut, SurfaceRim,
     TerminalCaretIndicator, TextAreaView, TextInputEvent, TextInputView, Theme, ToastQueue,
-    ToastTone, ToastViewport, ToggleSwitch, UiLocale, UiTone, tooltip_text, tooltip_with_shortcut,
-    tr,
+    ToastTone, ToastViewport, ToggleSwitch, UiTone, tooltip_text, tooltip_with_shortcut,
 };
 
 use super::INSET_MARGIN;

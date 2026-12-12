@@ -16,6 +16,7 @@ use nmd_chat_ui::{
     format_compact_tokens, format_subagent_elapsed, subagent_status_colors,
     subagent_status_icon_for, subagent_status_label,
 };
+use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::{
     PermissionDecision, PermissionOptionKind, PermissionPrompt, QuestionDecision, QuestionPrompt,
     SubagentStatus, SubagentStreamEvent, SubagentSummary, TranscriptItem, UrlDecision, UrlPrompt,
@@ -26,7 +27,7 @@ use nmd_protocol::state::{ChatWidthPreference, FrameRateLimit};
 use nmd_runtime::SubagentStreamHandle;
 use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, Badge, Button, Disableable, DotPulseSpinner, Icon,
-    IconName, Theme, UiLocale, UiSize, UiTone, blend_hsla, tooltip_text, tr,
+    IconName, Theme, UiSize, UiTone, blend_hsla, tooltip_text,
 };
 use tokio::sync::broadcast;
 use tokio::sync::broadcast::error::RecvError;

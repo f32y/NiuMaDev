@@ -18,11 +18,8 @@ pub use crate::font_select::{
     SystemFontEntry, ensure_system_fonts_loaded, set_system_font_catalog,
     system_font_catalog_snapshot,
 };
-pub use crate::i18n::{
-    ActiveLocale, UiLocale, locale_code, translate_dynamic_for, translate_for, translate_shared,
-    translate_shared_args, translate_shared_args_for, translate_shared_for,
-};
 pub use crate::icon::{Icon, Spinner};
+pub use crate::labels::{ActiveUiLabels, UiLabels};
 pub use crate::modal::{ConfirmDialog, ConfirmTone, ModalDialog};
 pub use crate::overlay_host::{
     OVERLAY_PRIORITY_CONFIRM, OVERLAY_PRIORITY_CONTEXT_MENU, OVERLAY_PRIORITY_DIALOG,
@@ -80,8 +77,8 @@ pub mod collapsible;
 pub mod color_swatch;
 pub mod context_menu;
 pub mod font_select;
-pub mod i18n;
 pub mod icon;
+pub mod labels;
 pub mod modal;
 pub mod overlay_host;
 pub mod overlay_transition;
@@ -108,15 +105,11 @@ pub mod tooltip;
 pub mod value_stepper;
 
 use gpui::{App, WindowAppearance};
-use nmd_protocol::state::ResolvedLocale;
-use rust_i18n::i18n;
 
-i18n!("../../assets/locales", fallback = "en");
-
-/// Initializes `nmd_ui` globals (`Theme`, `UiLocale`) and text input keybindings.
-pub fn init(cx: &mut App, appearance: WindowAppearance, locale: ResolvedLocale) {
+/// Initializes pure design-system globals (`Theme`, `UiLabels`, font catalog) and text input keybindings.
+pub fn init(cx: &mut App, appearance: WindowAppearance) {
     Theme::init(cx, appearance);
-    UiLocale::init(cx, locale);
+    UiLabels::init(cx);
 
     cx.set_global(SystemFontCatalogStore::default());
 

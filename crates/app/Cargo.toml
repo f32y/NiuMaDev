@@ -25,6 +25,7 @@ gpui_tokio.workspace = true
 image.workspace = true
 mimalloc.workspace = true
 nmd_chat_ui.workspace = true
+nmd_i18n.workspace = true
 nmd_profiling.workspace = true
 nmd_protocol.workspace = true
 nmd_remote = { workspace = true, features = ["host"] }

@@ -16,12 +16,12 @@ use nmd_chat_ui::{
     FEED_CARD_COMPLETE_UNDO_MS, FeedBlockerPreview, FeedCardAction, FeedCardData, FeedCardStatus,
     FeedPlanPreview, FeedTaskCard, FeedWorkingProgress, ProviderLogo,
 };
+use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::{ChatPhase, PermissionDecision};
 use nmd_protocol::id::ChatId;
 use nmd_protocol::path::local_path_to_native_path_buf;
 use nmd_ui::{
-    ActiveTheme, Badge, EmptyState, Icon, IconName, InsetCanvas, Scrollbar, Theme, UiLocale,
-    UiTone, tr,
+    ActiveTheme, Badge, EmptyState, Icon, IconName, InsetCanvas, Scrollbar, Theme, UiTone,
 };
 
 use super::INSET_MARGIN;

@@ -18,6 +18,7 @@ use nmd_chat_ui::{
     parse_markdown_blocks, render_markdown_blocks, render_plan_dots_indicator,
     render_plan_step_row,
 };
+use nmd_i18n::tr;
 use nmd_protocol::chat::{
     BlobRef, FileReference, MCP_ALLOW_ALWAYS_OPTION_ID, MCP_ALLOW_SESSION_OPTION_ID,
     PermissionDecision, PermissionOptionKind, PermissionPrompt, PlanStep, PlanStepStatus,
@@ -31,7 +32,7 @@ use nmd_ui::{
     ActiveTheme, Badge, Button, CollapsibleMotion, CollapsibleReveal, Disableable, Icon,
     IconButton, IconName, ModalDialog, OVERLAY_PRIORITY_DIALOG, SubmitShortcut, SurfaceRim,
     TextAreaView, TextInputEvent, TextInputView, Theme, UiSize, UiTone, blend_hsla,
-    render_rotating_chevron, tooltip_text, tr,
+    render_rotating_chevron, tooltip_text,
 };
 use serde_json::{Number, Value};
 

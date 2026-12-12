@@ -25,12 +25,13 @@ use gpui::{
 };
 use image::imageops::{FilterType, resize};
 use image::{DynamicImage, Frame, ImageDecoder, ImageFormat, ImageReader};
+use nmd_i18n::tr;
 use nmd_protocol::chat::BlobRef;
 use nmd_protocol::id::BlobId;
 use nmd_protocol::path::{
     is_windows_drive_path, parse_file_uri_to_local_path, strip_windows_drive_leading_slash,
 };
-use nmd_ui::{ActiveTheme, Icon, IconName, tooltip_text, tr};
+use nmd_ui::{ActiveTheme, Icon, IconName, tooltip_text};
 use parking_lot::Mutex;
 use smallvec::SmallVec;
 

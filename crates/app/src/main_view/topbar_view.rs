@@ -15,11 +15,12 @@ use gpui::{
 };
 #[cfg(target_os = "windows")]
 use gpui::{Hsla, Rgba, svg};
+use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::id::{ChatId, TerminalId};
 use nmd_ui::{
     ActiveTheme, Badge, ContextMenuItem, Disableable, Icon, IconButton, IconName, PopoverMenu,
-    TerminalCaretIndicator, TextInputEvent, TextInputView, Theme, ToastTone, TooltipView, UiLocale,
-    UiSize, UiTone, tooltip_text, tr,
+    TerminalCaretIndicator, TextInputEvent, TextInputView, Theme, ToastTone, TooltipView, UiSize,
+    UiTone, tooltip_text,
 };
 
 use super::{SIDEBAR_SPRING, ShellOverlayState};

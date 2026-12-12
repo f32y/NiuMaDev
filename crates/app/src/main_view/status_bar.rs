@@ -11,14 +11,15 @@ use gpui::{
     InteractiveElement, IntoElement, ParentElement, Render, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, div, point, px,
 };
+use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::{ChatPhase, ChatTurnMetrics};
 use nmd_protocol::state::{
     CHAT_WIDTH_COMFORTABLE_PX, CHAT_WIDTH_WIDE_PX, ChatWidthPreference, StatusBarItemId,
 };
 use nmd_protocol::workspace::WorkspaceGitBranch;
 use nmd_ui::{
-    ActiveTheme, Checkbox, Icon, IconName, OVERLAY_PRIORITY_POPOVER, PopoverMenu, Theme, UiLocale,
-    tooltip_text, tr,
+    ActiveTheme, Checkbox, Icon, IconName, OVERLAY_PRIORITY_POPOVER, PopoverMenu, Theme,
+    tooltip_text,
 };
 
 use crate::app_store::{AppStore, StatusBarPrefsSlice};
@@ -695,8 +696,8 @@ pub(crate) fn format_tokens_per_sec_display(
 #[cfg(test)]
 mod tests {
     use gpui::TestAppContext;
+    use nmd_i18n::UiLocale;
     use nmd_protocol::state::ResolvedLocale;
-    use nmd_ui::UiLocale;
 
     use super::*;
 

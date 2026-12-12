@@ -56,6 +56,7 @@ use nmd_chat_ui::{
     ImageLightboxEvent, ImageLightboxRequest, ImageLightboxView, LightboxPayload,
     MermaidLightboxRequest,
 };
+use nmd_i18n::tr;
 use nmd_protocol::chat::{
     BlobRef, FileReference, RewindCapabilities, RewindRuntimeOutcome, RewindScope,
 };
@@ -66,7 +67,7 @@ use nmd_terminal::detect_terminal_profiles;
 use nmd_ui::{
     ActiveTheme, AnimatedPresence, Button, ConfirmDialog, ConfirmTone, Icon, IconName, ModalDialog,
     OVERLAY_PRIORITY_CONFIRM, OverlayHost, OverlayLayer, OverlayMotion, PaneSlot, ResizableSplit,
-    TextInputEvent, TextInputView, ToastQueue, ToastTone, ToastViewport, UiSize, tr,
+    TextInputEvent, TextInputView, ToastQueue, ToastTone, ToastViewport, UiSize,
 };
 #[cfg(not(test))]
 use tracing::warn;

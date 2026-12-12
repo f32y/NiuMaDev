@@ -5,9 +5,10 @@ use gpui::{
     AnyElement, App, Entity, FontWeight, InteractiveElement, IntoElement, MouseButton,
     ParentElement, SharedString, Styled, deferred, div, px,
 };
+use nmd_i18n::tr;
 use nmd_protocol::state::AppUpdateStatus;
 use nmd_ui::{
-    ActiveTheme, Button, Icon, IconName, OVERLAY_PRIORITY_TOAST, ProgressBar, Spinner, UiSize, tr,
+    ActiveTheme, Button, Icon, IconName, OVERLAY_PRIORITY_TOAST, ProgressBar, Spinner, UiSize,
 };
 
 use super::settings_about::format_progress_bytes;

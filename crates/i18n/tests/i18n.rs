@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use gpui::{TestAppContext, WindowAppearance};
+use gpui::TestAppContext;
+use nmd_i18n::{ActiveLocale, UiLocale, tr, translate_dynamic_for, translate_shared_args_for};
 use nmd_protocol::state::ResolvedLocale;
-use nmd_ui::{ActiveLocale, UiLocale, tr, translate_dynamic_for, translate_shared_args_for};
 use serde_json::Value;
 
 const EN_JSON: &str = include_str!("../../../assets/locales/en.json");
@@ -119,7 +119,7 @@ fn interpolation_formats_named_placeholders_across_locales() {
 #[gpui::test]
 fn tr_macro_tracks_gpui_locale_global_and_formats_arguments(cx: &mut TestAppContext) {
     cx.update(|cx| {
-        nmd_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
+        UiLocale::init(cx, ResolvedLocale::En);
 
         assert_eq!(tr!(cx, "nav.new_chat").as_ref(), "New Chat");
         assert_eq!(

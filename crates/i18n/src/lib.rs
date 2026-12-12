@@ -1,8 +1,12 @@
+//! Application-wide localization table, GPUI `UiLocale` global, and `tr!` macro.
+
 use std::borrow::Cow;
 
 use gpui::{App, Global, SharedString};
 use nmd_protocol::state::ResolvedLocale;
-use rust_i18n::{set_locale, t};
+use rust_i18n::{i18n, set_locale, t};
+
+i18n!("../../assets/locales", fallback = "en");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct UiLocale(pub ResolvedLocale);
@@ -160,7 +164,7 @@ pub fn translate_in_app_args(cx: &App, key: &'static str, args: &[(&str, &str)])
 #[macro_export]
 macro_rules! tr {
     ($key:literal) => {
-        $crate::i18n::translate_shared($key)
+        $crate::translate_shared($key)
     };
     ($key:literal, $( $name:ident = $value:expr ),+ $(,)?) => {{
         let args: &[(&str, String)] = &[
@@ -172,10 +176,10 @@ macro_rules! tr {
             .map(|(k, v)| (*k, v.as_str()))
             .collect();
 
-        $crate::i18n::translate_shared_args($key, &borrowed)
+        $crate::translate_shared_args($key, &borrowed)
     }};
     ($cx:expr, $key:literal) => {
-        $crate::i18n::translate_in_app($cx, $key)
+        $crate::translate_in_app($cx, $key)
     };
     ($cx:expr, $key:literal, $( $name:ident = $value:expr ),+ $(,)?) => {{
         let args: &[(&str, String)] = &[
@@ -187,6 +191,6 @@ macro_rules! tr {
             .map(|(k, v)| (*k, v.as_str()))
             .collect();
 
-        $crate::i18n::translate_in_app_args($cx, $key, &borrowed)
+        $crate::translate_in_app_args($cx, $key, &borrowed)
     }};
 }

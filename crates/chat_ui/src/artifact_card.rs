@@ -8,10 +8,11 @@ use gpui::{
     MouseButton, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled,
     Window, div, px,
 };
+use nmd_i18n::tr;
 use nmd_protocol::chat::{ArtifactKind, ArtifactStatus};
 use nmd_ui::{
     ActiveTheme, Badge, Button, Icon, IconName, Kbd, SurfaceRim, UiSize, UiTone,
-    primary_shortcut_label, tr,
+    primary_shortcut_label,
 };
 
 pub type ArtifactActionHandler = Rc<dyn Fn(&mut Window, &mut App)>;

@@ -13,7 +13,8 @@ use gpui::{
     GlobalElementId, Hsla, InspectorElementId, LayoutId, Pixels, ShapedLine, SharedString, Style,
     TextAlign, TextRun, Window, fill, point, px, relative, size,
 };
-use nmd_ui::{Theme, tr};
+use nmd_i18n::tr;
+use nmd_ui::Theme;
 use smallvec::SmallVec;
 use two_face::theme::EmbeddedThemeName;
 

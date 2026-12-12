@@ -6,14 +6,15 @@ use gpui::{
     IntoElement, MouseButton, ParentElement, PathPromptOptions, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, div, point, px,
 };
+use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::id::{ProviderId, WorkspaceId};
 use nmd_protocol::trust::WorkspaceTrustPolicy;
 use nmd_protocol::workspace::WorkspaceConfig;
 use nmd_ui::{
     ActiveTheme, Badge, Button, Divider, Icon, IconButton, IconName, OVERLAY_PRIORITY_DIALOG,
     Scrollbar, SegmentOption, SegmentedControl, Select, SelectAlign, SelectOption, SettingGroup,
-    SettingRow, TextInputEvent, TextInputView, Theme, ToastTone, ToggleSwitch, UiLocale, UiSize,
-    UiTone, tooltip_text, tr,
+    SettingRow, TextInputEvent, TextInputView, Theme, ToastTone, ToggleSwitch, UiSize, UiTone,
+    tooltip_text,
 };
 
 use super::ShellOverlayState;

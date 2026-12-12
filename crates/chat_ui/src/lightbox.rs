@@ -16,9 +16,10 @@ use gpui::{
     Point, Render, RenderImage, ScrollDelta, ScrollEvent, SharedString, StatefulInteractiveElement,
     Styled, StyledImage, Task, Window, canvas, div, img, px,
 };
+use nmd_i18n::tr;
 use nmd_ui::{
     ActiveTheme, Icon, IconButton, IconName, OverlayMotion, Spinner, UiSize,
-    overlay_backdrop_transition, overlay_surface_transition, tooltip_text, tr,
+    overlay_backdrop_transition, overlay_surface_transition, tooltip_text,
 };
 
 use crate::image_cache::{

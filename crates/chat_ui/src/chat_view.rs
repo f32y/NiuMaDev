@@ -15,6 +15,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, StyledText, Subscription, Task, Window, canvas, div, list,
     px,
 };
+use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::{
     BlobRef, ChatPatch, ChatPhase, ChatSnapshot, ChatTurnMetrics, FileReference, NoticeKind,
     NoticeLevel, OutlineEntry, QuestionAnswerOutcome, RewindCapabilities, TranscriptItem,
@@ -28,7 +29,7 @@ use nmd_protocol::state::{
 };
 use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, EdgeFadeMask, Icon, IconName, Scrollbar, ShimmerText,
-    Spinner, SurfaceRim, Theme, UiLocale, blend_hsla, tr,
+    Spinner, SurfaceRim, Theme, blend_hsla,
 };
 use rustc_hash::FxHashSet;
 

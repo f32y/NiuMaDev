@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use gpui::{App, Context, SharedString, TextRenderingMode, WindowAppearance};
+use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::ChatPhase;
 use nmd_protocol::id::{
     ChatId, McpServerId, ProviderId, TerminalId, TerminalProfileId, ThemeId, TranscriptItemId,
@@ -45,8 +46,8 @@ use nmd_terminal::{
 };
 use nmd_ui::{
     DiffPalette, MotionConfig, Theme, ThemeColorSpec, ThemeContrast, ThemeDiffSpec, ThemeMode,
-    ThemeSpec, TypographyScale, UiLocale, is_dark_window, parse_css_color,
-    resolve_default_mono_font_family, resolve_default_ui_font_family, tr,
+    ThemeSpec, TypographyScale, UiLabels, is_dark_window, parse_css_color,
+    resolve_default_mono_font_family, resolve_default_ui_font_family,
 };
 use uuid::Uuid;
 
@@ -1560,6 +1561,7 @@ impl AppStore {
 
     pub fn apply_locale(&self, cx: &mut App) {
         UiLocale::set(cx, self.resolved_locale());
+        sync_ui_labels(cx);
         refresh_app_menus(cx);
     }
 
@@ -5370,6 +5372,27 @@ pub fn next_relative_time_refresh_delay_ms(updated_at_ms: u64, current_ms: u64) 
     };
 
     remaining_ms.saturating_add(SAFETY_BUFFER_MS).max(1_000)
+}
+
+pub fn sync_ui_labels(cx: &mut App) {
+    UiLabels::set(
+        cx,
+        UiLabels {
+            menu_cut: tr!(cx, "menu.cut"),
+            menu_copy: tr!(cx, "menu.copy"),
+            menu_paste: tr!(cx, "menu.paste"),
+            menu_select_all: tr!(cx, "menu.select_all"),
+            font_search_placeholder: tr!(cx, "settings.font_search_placeholder"),
+            font_system_default: tr!(cx, "settings.font_system_default"),
+            font_default_with_name: tr!(cx, "settings.font_default_with_name"),
+            font_refresh: tr!(cx, "settings.font_refresh"),
+            font_no_results: tr!(cx, "settings.font_no_results"),
+            font_loading: tr!(cx, "settings.font_loading"),
+            font_not_installed: tr!(cx, "settings.font_not_installed"),
+            font_group_recommended: tr!(cx, "settings.font_group_recommended"),
+            font_group_all: tr!(cx, "settings.font_group_all"),
+        },
+    );
 }
 
 pub fn text_rendering_mode_for_antialiasing(mode: FontAntialiasing) -> TextRenderingMode {

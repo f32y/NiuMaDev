@@ -9,6 +9,7 @@ use gpui::{
     IntoElement, ParentElement, Pixels, Render, SharedString, Styled, Subscription, Task, Window,
     canvas, div, fill, hsla, point, px, size,
 };
+use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::id::DeviceId;
 use nmd_protocol::remote::{
     RemoteConnectionPath, RemoteDevicePlatform, RemoteHostConfigPatch, RemoteHostStatus,
@@ -17,7 +18,7 @@ use nmd_protocol::remote::{
 use nmd_remote_core::format_grouped_device_id;
 use nmd_ui::{
     ActiveTheme, Badge, Button, Disableable, Icon, IconName, Selectable, SettingGroup, SettingRow,
-    TextInputView, Theme, ToastTone, ToggleSwitch, UiLocale, UiSize, UiTone, tr,
+    TextInputView, Theme, ToastTone, ToggleSwitch, UiSize, UiTone,
 };
 use qrcode::{Color, QrCode};
 

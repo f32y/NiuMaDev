@@ -3,8 +3,8 @@
 use std::collections::HashSet;
 
 use gpui::App;
+use nmd_i18n::tr;
 use nmd_protocol::chat::SlashCommand;
-use nmd_ui::tr;
 
 /// Runtime capability flags controlling which client-side built-in slash commands are active.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

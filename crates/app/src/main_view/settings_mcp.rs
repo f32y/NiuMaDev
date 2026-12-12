@@ -8,6 +8,7 @@ use gpui::{
     AnyElement, AppContext, Context, Entity, Focusable, FontWeight, InteractiveElement,
     IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Window, div, px,
 };
+use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::id::{McpServerId, WorkspaceId};
 use nmd_protocol::mcp::{
     McpKeyValueEntry, McpServerApproval, McpServerConfig, McpServerScope, McpServerTransport,
@@ -20,8 +21,8 @@ use nmd_runtime::workspace::{
 use nmd_ui::{
     ActiveTheme, Badge, Button, Disableable, Icon, IconButton, IconName, OVERLAY_PRIORITY_DIALOG,
     SegmentOption, SegmentedControl, Select, SelectAlign, SelectOption, SettingGroup, SettingRow,
-    Spinner, TextAreaView, TextInputEvent, TextInputView, Theme, ToastTone, ToggleSwitch, UiLocale,
-    UiSize, UiTone, tr,
+    Spinner, TextAreaView, TextInputEvent, TextInputView, Theme, ToastTone, ToggleSwitch, UiSize,
+    UiTone,
 };
 
 use super::ShellOverlayState;

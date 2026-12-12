@@ -150,7 +150,9 @@ pub fn run_application(started_at: Instant) {
     app.run(move |cx: &mut App| {
         gpui_tokio::init(cx);
         ipc::spawn_ipc_server(cx);
-        nmd_ui::init(cx, WindowAppearance::Light, detect_os_system_locale());
+        nmd_ui::init(cx, WindowAppearance::Light);
+        nmd_i18n::UiLocale::init(cx, detect_os_system_locale());
+        app_store::sync_ui_labels(cx);
         menus::register_app_actions(cx);
         shortcuts::apply_keybindings(&BTreeMap::new(), cx);
 

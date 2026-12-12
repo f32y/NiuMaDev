@@ -10,8 +10,8 @@ use gpui::{
 
 use crate::assets::IconName;
 use crate::button::IconButton;
-use crate::i18n::{ActiveLocale, UiLocale};
 use crate::icon::{Icon, Spinner};
+use crate::labels::{ActiveUiLabels, UiLabels};
 use crate::overlay_host::OVERLAY_PRIORITY_SELECT;
 use crate::overlay_transition::{AnimatedPresence, OverlayMotion, overlay_surface_transition};
 use crate::scrollbar::Scrollbar;
@@ -367,7 +367,7 @@ impl FontSelect {
         let search_input = cx.new(|cx| {
             TextInputView::new(cx)
                 .search()
-                .placeholder(cx.t("settings.font_search_placeholder"))
+                .placeholder(cx.ui_labels().font_search_placeholder)
         });
 
         let input_sub =
@@ -428,8 +428,8 @@ impl FontSelect {
 
         let input_for_locale = search_input.clone();
 
-        let locale_sub = cx.observe_global::<UiLocale>(move |this, cx| {
-            let placeholder = cx.t("settings.font_search_placeholder");
+        let locale_sub = cx.observe_global::<UiLabels>(move |this, cx| {
+            let placeholder = cx.ui_labels().font_search_placeholder;
 
             input_for_locale.update(cx, |input, cx| {
                 input.set_placeholder(placeholder, cx);
@@ -762,12 +762,11 @@ impl FontSelect {
     }
 
     fn default_option_label(&self, cx: &App) -> SharedString {
+        let labels = cx.ui_labels();
+
         match &self.default_font_name {
-            Some(name) => cx.t_args(
-                "settings.font_default_with_name",
-                &[("name", name.as_ref())],
-            ),
-            None => cx.t("settings.font_system_default"),
+            Some(name) => labels.format_font_default_with_name(name.as_ref()),
+            None => labels.font_system_default,
         }
     }
 }
@@ -879,7 +878,7 @@ impl Render for FontSelect {
                     .child(Spinner::new().size(px(13.0)))
                     .into_any_element()
             } else {
-                let refresh_tooltip = cx.t("settings.font_refresh");
+                let refresh_tooltip = cx.ui_labels().font_refresh;
 
                 IconButton::new(
                     (ElementId::from(self.id.clone()), "refresh"),
@@ -912,7 +911,7 @@ impl Render for FontSelect {
                     .justify_center()
                     .text_size(px(12.0))
                     .text_color(theme.fg_muted)
-                    .child(cx.t("settings.font_no_results"))
+                    .child(cx.ui_labels().font_no_results)
                     .into_any_element()
             } else {
                 let entity = cx.entity();
@@ -953,7 +952,7 @@ impl Render for FontSelect {
                                     .text_size(px(12.0))
                                     .text_color(theme.fg_muted)
                                     .child(Spinner::new().size(px(12.0)))
-                                    .child(cx.t("settings.font_loading"))
+                                    .child(cx.ui_labels().font_loading)
                                     .into_any_element(),
                                 FontPickerRow::Option {
                                     family,
@@ -1218,6 +1217,7 @@ fn build_font_picker_rows(
     });
 
     if needle.is_empty() {
+        let labels = cx.ui_labels();
         let mut rows = Vec::new();
 
         rows.push(FontPickerRow::Option {
@@ -1230,7 +1230,7 @@ fn build_font_picker_rows(
             rows.push(FontPickerRow::Option {
                 family: Some(missing.clone()),
                 label: missing.clone(),
-                badge: Some(cx.t("settings.font_not_installed")),
+                badge: Some(labels.font_not_installed.clone()),
             });
         }
 
@@ -1242,7 +1242,7 @@ fn build_font_picker_rows(
 
         if !recommended.is_empty() {
             rows.push(FontPickerRow::SectionHeader(
-                cx.t("settings.font_group_recommended"),
+                labels.font_group_recommended.clone(),
             ));
 
             for entry in recommended {
@@ -1254,7 +1254,7 @@ fn build_font_picker_rows(
             }
         } else if loading || !has_installed_all {
             rows.push(FontPickerRow::SectionHeader(
-                cx.t("settings.font_group_recommended"),
+                labels.font_group_recommended.clone(),
             ));
 
             for entry in fallback_entries(preset) {
@@ -1267,12 +1267,9 @@ fn build_font_picker_rows(
         }
 
         if let Some(cat) = catalog.filter(|cat| !cat.all.is_empty()) {
-            let count_str = cat.all.len().to_string();
-
-            rows.push(FontPickerRow::SectionHeader(cx.t_args(
-                "settings.font_group_all",
-                &[("count", count_str.as_str())],
-            )));
+            rows.push(FontPickerRow::SectionHeader(
+                labels.format_font_group_all(cat.all.len()),
+            ));
 
             for entry in &cat.all {
                 rows.push(FontPickerRow::Option {
@@ -1288,6 +1285,7 @@ fn build_font_picker_rows(
         return rows;
     }
 
+    let labels = cx.ui_labels();
     let mut rows = Vec::new();
 
     if system_default_label.to_lowercase().contains(&needle) || "system default".contains(&needle) {
@@ -1304,7 +1302,7 @@ fn build_font_picker_rows(
         rows.push(FontPickerRow::Option {
             family: Some(missing.clone()),
             label: missing.clone(),
-            badge: Some(cx.t("settings.font_not_installed")),
+            badge: Some(labels.font_not_installed),
         });
     }
 
@@ -1351,7 +1349,6 @@ mod tests {
     use std::rc::Rc;
 
     use gpui::{TestAppContext, WindowAppearance};
-    use nmd_protocol::state::ResolvedLocale;
 
     use super::*;
 
@@ -1404,7 +1401,7 @@ mod tests {
     #[gpui::test]
     async fn font_select_async_load_search_ranking_keyboard_and_preview(cx: &mut TestAppContext) {
         cx.update(|cx| {
-            crate::init(cx, WindowAppearance::Light, ResolvedLocale::En);
+            crate::init(cx, WindowAppearance::Light);
         });
 
         cx.update(|cx| {
@@ -1551,7 +1548,7 @@ mod tests {
     #[gpui::test]
     fn ui_and_mono_presets_recommend_matching_families(cx: &mut TestAppContext) {
         cx.update(|cx| {
-            crate::init(cx, WindowAppearance::Light, ResolvedLocale::En);
+            crate::init(cx, WindowAppearance::Light);
 
             set_system_font_catalog(
                 vec![

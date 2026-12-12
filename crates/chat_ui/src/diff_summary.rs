@@ -9,10 +9,11 @@ use gpui::{
     IntoElement, ParentElement, SharedString, SpringAnimation, SpringConfig,
     StatefulInteractiveElement, Styled, Window, div, px, svg,
 };
+use nmd_i18n::tr;
 use nmd_protocol::chat::ToolDiffChangeKind;
 use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, CollapsibleReveal, Icon, IconName, Theme,
-    render_rotating_chevron, tooltip_text, tr,
+    render_rotating_chevron, tooltip_text,
 };
 
 use crate::diff_card::{

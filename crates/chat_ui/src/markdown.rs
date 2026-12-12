@@ -13,7 +13,8 @@ use gpui::{
     StrikethroughStyle, Styled, StyledImage, StyledText, UnderlineStyle, Window, div, img, px,
     transparent_black,
 };
-use nmd_ui::{ActiveTheme, Icon, IconName, Spinner, Theme, tooltip_text, tr};
+use nmd_i18n::tr;
+use nmd_ui::{ActiveTheme, Icon, IconName, Spinner, Theme, tooltip_text};
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
 use crate::highlight::{HighlightRequest, peek_or_queue_code_highlight};

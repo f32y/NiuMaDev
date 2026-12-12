@@ -7,10 +7,11 @@ use gpui::{
     AnyElement, App, ClickEvent, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement,
     ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
+use nmd_i18n::tr;
 use nmd_protocol::chat::{PlanStep, PlanStepStatus};
 use nmd_ui::{
     ActiveTheme, CollapsibleReveal, DotPulseSpinner, Icon, IconName, ProgressRing,
-    render_rotating_chevron, tr,
+    render_rotating_chevron,
 };
 
 use crate::grouper::{PlanCardRow, PlanChipRow};

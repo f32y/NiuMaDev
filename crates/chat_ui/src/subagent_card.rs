@@ -7,11 +7,12 @@ use gpui::{
     AnyElement, App, ClickEvent, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
     ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
+use nmd_i18n::tr;
 use nmd_protocol::chat::{SubagentStatus, SubagentSummary};
 use nmd_protocol::id::SubagentId;
 use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, CollapsibleReveal, Icon, IconName, ShimmerText, SurfaceRim,
-    Theme, render_rotating_chevron, tooltip_text, tr,
+    Theme, render_rotating_chevron, tooltip_text,
 };
 
 use crate::agent_status::{AgentStatusIcon, AgentVisualStatus, resolve_agent_visual_status};

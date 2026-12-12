@@ -6,11 +6,12 @@ use gpui::{
     Styled, Subscription, Window, div, px,
 };
 use nmd_chat_ui::{ProviderIcon, ProviderLogo};
+use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::id::{ChatId, WorkspaceId};
 use nmd_protocol::workspace::ChatLifecycle;
 use nmd_ui::{
     ActiveTheme, Badge, Icon, IconName, ModalDialog, Scrollbar, TextInputEvent, TextInputView,
-    Theme, ToastTone, UiLocale, UiTone, tr,
+    Theme, ToastTone, UiTone,
 };
 
 use super::ShellOverlayState;

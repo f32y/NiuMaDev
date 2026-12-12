@@ -7,9 +7,10 @@ use gpui::{
     IntoElement, MouseButton, ParentElement, Pixels, Point, SharedString,
     StatefulInteractiveElement, Styled, Window, anchored, deferred, div, point, px,
 };
+use nmd_i18n::tr;
 use nmd_ui::{
     ActiveTheme, ContextMenu, ContextMenuItem, Icon, IconName, Kbd, OVERLAY_PRIORITY_POPOVER,
-    OverlayMotion, overlay_surface_transition, primary_shortcut_label, tr,
+    OverlayMotion, overlay_surface_transition, primary_shortcut_label,
 };
 
 use crate::selection::DetectedTarget;

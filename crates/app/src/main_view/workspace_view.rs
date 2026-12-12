@@ -22,6 +22,7 @@ use nmd_chat_ui::{
     format_background_task_elapsed, format_subagent_elapsed, is_background_task_active,
     subagent_status_icon_for,
 };
+use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::{
     ArtifactStatus, BackgroundTask, BackgroundTaskStatus, BlobRef, ChatPatch, ChatPhase,
     FileReference, PermissionOptionKind, PlanStepStatus, RewoundPromptDraft, SubagentStopOutcome,
@@ -58,8 +59,8 @@ use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, AnimatedPresence, Badge, Button, Card, CollapsibleReveal,
     ContextMenuItem, Disableable, DotPulseSpinner, EdgeFadeMask, Icon, IconName, InsetCanvas,
     OVERLAY_PRIORITY_POPOVER, OverlayMotion, PaneSlot, PopoverMenu, ResizableSplit, ShimmerText,
-    SplitDirection, SurfaceRim, TerminalCaretIndicator, Theme, ToastTone, UiLocale, UiSize, UiTone,
-    render_rotating_chevron, tooltip_text, tr,
+    SplitDirection, SurfaceRim, TerminalCaretIndicator, Theme, ToastTone, UiSize, UiTone,
+    render_rotating_chevron, tooltip_text,
 };
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 use tokio::sync::{broadcast, mpsc};

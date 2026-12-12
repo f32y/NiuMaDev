@@ -12,13 +12,14 @@ use gpui::{
     ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, deferred,
     div, px,
 };
+use nmd_i18n::{UiLocale, tr};
 use nmd_profiling::memory::{MemorySnapshot, read_process_memory};
 use nmd_protocol::state::{BusySubmitBehavior, FrameRateLimit, SendShortcut};
 use nmd_ui::{
     ActiveTheme, Badge, Button, Icon, IconButton, IconName, Kbd, OVERLAY_PRIORITY_DIALOG,
     OverlayMotion, Scrollbar, SegmentOption, SegmentedControl, Select, SelectAlign, SelectOption,
-    SettingGroup, SettingRow, Theme, ToastTone, ToggleSwitch, UiLocale, UiSize, UiTone,
-    ensure_system_fonts_loaded, overlay_backdrop_transition, overlay_surface_transition, tr,
+    SettingGroup, SettingRow, Theme, ToastTone, ToggleSwitch, UiSize, UiTone,
+    ensure_system_fonts_loaded, overlay_backdrop_transition, overlay_surface_transition,
 };
 #[cfg(windows)]
 use tracing::warn;

@@ -7,6 +7,7 @@ use gpui::{
     IntoElement, ParentElement, PathPromptOptions, Render, SharedString, Styled, Subscription,
     Window, div, px,
 };
+use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::terminal::{
     TERMINAL_COLOR_SCHEME_FOLLOW_APP, TERMINAL_FONT_SIZE_DEFAULT, TERMINAL_FONT_SIZE_MAX,
     TERMINAL_FONT_SIZE_MIN, TERMINAL_LINE_HEIGHT_DEFAULT, TERMINAL_LINE_HEIGHT_MAX,
@@ -23,8 +24,8 @@ use nmd_protocol::theme::ThemeAppearance;
 use nmd_ui::{
     ActiveTheme, Badge, Button, FontSelect, FontSelectEvent, FontSelectPreset, IconButton,
     IconName, OVERLAY_PRIORITY_DIALOG, SegmentOption, SegmentedControl, Select, SelectAlign,
-    SelectOption, SettingGroup, SettingRow, TextAreaView, TextInputView, Theme, ToastTone,
-    UiLocale, UiSize, UiTone, ValueStepper, parse_css_color, tr,
+    SelectOption, SettingGroup, SettingRow, TextAreaView, TextInputView, Theme, ToastTone, UiSize,
+    UiTone, ValueStepper, parse_css_color,
 };
 use uuid::Uuid;
 

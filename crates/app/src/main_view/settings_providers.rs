@@ -14,6 +14,7 @@ use gpui::{
 #[cfg(test)]
 use gpui::{EntityInputHandler, point};
 use nmd_chat_ui::{ProviderIcon, ProviderLogo};
+use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::is_thought_level_option_id;
 use nmd_protocol::id::ProviderId;
 use nmd_protocol::provider::{
@@ -35,7 +36,7 @@ use nmd_ui::{
     IconButton, IconName, ModalDialog, OVERLAY_PRIORITY_DIALOG, Scrollbar, SegmentOption,
     SegmentedControl, Select, SelectAlign, SelectOption, Selectable, SettingGroup, SettingRow,
     Spinner, StatusDot, TextAreaView, TextInputEvent, TextInputView, Theme, ToastTone,
-    ToggleSwitch, UiLocale, UiSize, UiTone, tr,
+    ToggleSwitch, UiSize, UiTone,
 };
 use uuid::Uuid;
 
