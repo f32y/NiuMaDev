@@ -52,7 +52,7 @@ use crate::image_cache::{
     ImageByteLoader, ImageDecodeRequest, ImageGalleryItem, ImageLightboxRequest, ImageOpenHandler,
     dispatch_image_requests, render_inline_image_gallery, resolve_local_image_gallery_item,
 };
-use crate::markdown::{MarkdownPendingRequests, MarkdownRenderContext, render_markdown_blocks};
+use crate::markdown::{MarkdownPendingRequests, MarkdownRenderContext, render_markdown_block_iter};
 use crate::mermaid::{MermaidLightboxRequest, MermaidRenderRequest, dispatch_mermaid_requests};
 use crate::minimap::{
     ActiveTurnQuery, MINIMAP_MIN_TURNS, MinimapSyncState, MinimapTurn, derive_loaded_minimap_turns,
@@ -3480,8 +3480,8 @@ impl ChatView {
                         mermaid: pending_mermaid,
                     };
 
-                    body = body.child(render_markdown_blocks(
-                        &assistant.blocks,
+                    body = body.child(render_markdown_block_iter(
+                        assistant.blocks.iter().map(Arc::as_ref),
                         &md_ctx,
                         &mut pending_md,
                         cx,
@@ -4845,12 +4845,7 @@ fn render_question_answer_row(
             if !entry.question.is_empty() {
                 let q_el: AnyElement = if let Some(sel_ctx) = selection {
                     sel_ctx
-                        .wrap_text(
-                            StyledText::new(entry.question.clone()),
-                            SharedString::from(entry.question.clone()),
-                            Vec::new(),
-                            None,
-                        )
+                        .wrap_plain_text(SharedString::from(entry.question.clone()))
                         .into_any_element()
                 } else {
                     entry.question.clone().into_any_element()
@@ -4876,12 +4871,7 @@ fn render_question_answer_row(
             let (answer_fg, answer_el): (_, AnyElement) = if !entry.answer.is_empty() {
                 let a_el: AnyElement = if let Some(sel_ctx) = selection {
                     sel_ctx
-                        .wrap_text(
-                            StyledText::new(entry.answer.clone()),
-                            SharedString::from(entry.answer.clone()),
-                            Vec::new(),
-                            None,
-                        )
+                        .wrap_plain_text(SharedString::from(entry.answer.clone()))
                         .into_any_element()
                 } else {
                     entry.answer.clone().into_any_element()

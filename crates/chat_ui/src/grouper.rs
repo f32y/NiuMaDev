@@ -1,8 +1,8 @@
 //! Incremental transcript grouping and reference reconciliation for `ListState`.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::collections::hash_map::DefaultHasher;
-use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::sync::Arc;
@@ -13,10 +13,11 @@ use nmd_protocol::chat::{
     BackgroundTaskKind, BackgroundTaskStatus, BlobRef, FileReference, NoticeItem, NoticeKind,
     NoticeLevel, PlanStep, PlanStepStatus, QuestionAnswerItem, QuestionAnswerOutcome,
     QuestionAnswerReceiptEntry, SubagentItem, SubagentSummary, ThoughtItem, ToolCallItem,
-    ToolCallKind, ToolCallStatus, TranscriptItem, TurnOutcome, UserMessageItem,
+    ToolCallKind, ToolCallStatus, ToolDiff, TranscriptItem, TurnOutcome, UserMessageItem,
     normalize_question_receipt_entries, settle_turn_plan_steps,
 };
 use nmd_protocol::id::{BackgroundTaskId, ChatId, TranscriptItemId};
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::diff_stats::{
     FileDiffSummary, FileExtBadge, compute_tool_diff_summary, short_display_path,
@@ -50,7 +51,7 @@ pub struct AssistantRow {
     pub item_id: TranscriptItemId,
     pub turn: u32,
     pub raw_text: SharedString,
-    pub blocks: Vec<MarkdownBlock>,
+    pub blocks: Vec<Arc<MarkdownBlock>>,
     pub stable_block_count: usize,
     pub images: Vec<BlobRef>,
     pub streaming: bool,
@@ -329,7 +330,48 @@ struct CachedRow {
 struct AssistantStreamCache {
     item_id: TranscriptItemId,
     stable_prefix_len: usize,
-    prefix_blocks: Vec<MarkdownBlock>,
+    prefix_blocks: Vec<Arc<MarkdownBlock>>,
+}
+
+type PrevRowsByKey = FxHashMap<SharedString, (u64, Arc<PreparedRow>)>;
+
+fn reuse_or_build(
+    key: SharedString,
+    fp: u64,
+    prev_by_key: &PrevRowsByKey,
+    build: impl FnOnce(&SharedString) -> PreparedRow,
+) -> CachedRow {
+    let row = if let Some((prev_fp, prev_row)) = prev_by_key.get(&key)
+        && *prev_fp == fp
+    {
+        Arc::clone(prev_row)
+    } else {
+        Arc::new(build(&key))
+    };
+
+    CachedRow {
+        key,
+        fingerprint: fp,
+        row,
+    }
+}
+
+fn hash_tool_diff_identity(diff: &ToolDiff, hasher: &mut DefaultHasher) {
+    diff.path.hash(hasher);
+    diff.change_kind.hash(hasher);
+    diff.truncated.hash(hasher);
+
+    if let Some(pre) = &diff.precomputed {
+        true.hash(hasher);
+        pre.added.hash(hasher);
+        pre.deleted.hash(hasher);
+        pre.content_hash.hash(hasher);
+        pre.hunks.len().hash(hasher);
+    } else {
+        false.hash(hasher);
+        diff.old_text.hash(hasher);
+        diff.new_text.hash(hasher);
+    }
 }
 
 /// Groups raw `TranscriptItem` records into immutable `Arc<PreparedRow>` entries while keeping
@@ -380,8 +422,8 @@ impl TranscriptGrouper {
         turn_active: bool,
         fork_info: Option<&ForkBannerInfo>,
     ) -> GrouperUpdate {
-        let mut prev_by_key: HashMap<SharedString, (u64, Arc<PreparedRow>)> =
-            HashMap::with_capacity(self.cached.len());
+        let mut prev_by_key: PrevRowsByKey =
+            FxHashMap::with_capacity_and_hasher(self.cached.len(), Default::default());
 
         for entry in &self.cached {
             prev_by_key.insert(
@@ -390,17 +432,30 @@ impl TranscriptGrouper {
             );
         }
 
-        let mut turn_outcomes: HashMap<u32, TurnOutcome> = HashMap::new();
+        let mut turn_outcomes: FxHashMap<u32, TurnOutcome> = FxHashMap::default();
         let mut turn_plans: BTreeMap<u32, Cow<'_, [PlanStep]>> = BTreeMap::new();
+        let mut last_work_idx_by_turn: FxHashMap<u32, usize> = FxHashMap::default();
+        let mut last_content_idx_by_turn: FxHashMap<u32, usize> = FxHashMap::default();
 
-        for item in items {
-            if let TranscriptItem::TurnStatus(status) = item {
-                turn_outcomes.insert(status.turn, status.status);
+        for (idx, item) in items.iter().enumerate() {
+            let turn = item.turn();
+            match item {
+                TranscriptItem::TurnStatus(status) => {
+                    turn_outcomes.insert(status.turn, status.status);
 
-                if let Some(steps) = status.plan.as_deref()
-                    && !steps.is_empty()
-                {
-                    turn_plans.insert(status.turn, settle_turn_plan_steps(steps, status.status));
+                    if let Some(steps) = status.plan.as_deref()
+                        && !steps.is_empty()
+                    {
+                        turn_plans
+                            .insert(status.turn, settle_turn_plan_steps(steps, status.status));
+                    }
+                }
+                TranscriptItem::Thought(_) | TranscriptItem::ToolCall(_) => {
+                    last_work_idx_by_turn.insert(turn, idx);
+                    last_content_idx_by_turn.insert(turn, idx);
+                }
+                _ => {
+                    last_content_idx_by_turn.insert(turn, idx);
                 }
             }
         }
@@ -442,7 +497,7 @@ impl TranscriptGrouper {
             None
         };
 
-        let mut turn_plan_attached: HashSet<u32> = HashSet::new();
+        let mut turn_plan_attached: FxHashSet<u32> = FxHashSet::default();
 
         let mut next_cached: Vec<CachedRow> = Vec::with_capacity(items.len() + 2);
 
@@ -465,90 +520,78 @@ impl TranscriptGrouper {
         let mut fork_item_was_last_in_turn = false;
         let mut index = 0usize;
         let mut current_turn: Option<u32> = None;
-        let mut turn_copy_parts: Vec<String> = Vec::new();
-        let mut turn_diffs: Vec<(String, usize, usize, Option<FileDiffSummary>)> = Vec::new();
-        let mut turn_diff_indices: HashMap<String, usize> = HashMap::new();
+        let mut turn_copy_parts: Vec<&str> = Vec::new();
+        let mut turn_diffs: Vec<&ToolDiff> = Vec::new();
+        let mut turn_diff_indices: FxHashMap<&str, usize> = FxHashMap::default();
         let mut turn_last_ts: u64 = 0;
         let mut turn_has_streaming = false;
         let mut turn_footer_emitted = false;
         let mut active_stream_item_id: Option<TranscriptItemId> = None;
 
-        let flush_turn_footer =
-            |next_cached: &mut Vec<CachedRow>,
-             prev_by_key: &HashMap<SharedString, (u64, Arc<PreparedRow>)>,
-             turn: u32,
-             copy_parts: &mut Vec<String>,
-             diffs: &mut Vec<(String, usize, usize, Option<FileDiffSummary>)>,
-             diff_indices: &mut HashMap<String, usize>,
-             ended_at_ms: u64,
-             duration_ms: Option<u64>,
-             outcome: Option<TurnOutcome>| {
-                if copy_parts.is_empty() && diffs.is_empty() {
-                    return;
+        let flush_turn_footer = |next_cached: &mut Vec<CachedRow>,
+                                 prev_by_key: &PrevRowsByKey,
+                                 turn: u32,
+                                 copy_parts: &mut Vec<&str>,
+                                 diffs: &mut Vec<&ToolDiff>,
+                                 diff_indices: &mut FxHashMap<&str, usize>,
+                                 ended_at_ms: u64,
+                                 duration_ms: Option<u64>,
+                                 outcome: Option<TurnOutcome>| {
+            if copy_parts.is_empty() && diffs.is_empty() {
+                return;
+            }
+
+            let key = SharedString::from(format!("turn-footer-{turn}"));
+
+            let mut hasher = DefaultHasher::new();
+
+            turn.hash(&mut hasher);
+            ended_at_ms.hash(&mut hasher);
+            duration_ms.hash(&mut hasher);
+            outcome.hash(&mut hasher);
+
+            for part in copy_parts.iter() {
+                part.hash(&mut hasher);
+            }
+
+            diffs.len().hash(&mut hasher);
+            for diff in diffs.iter() {
+                hash_tool_diff_identity(diff, &mut hasher);
+            }
+
+            let fp = hasher.finish();
+
+            let cached = reuse_or_build(key, fp, prev_by_key, |key| {
+                let mut total_added = 0usize;
+                let mut total_deleted = 0usize;
+                let mut files = Vec::with_capacity(diffs.len());
+
+                for diff in diffs.iter() {
+                    let summary = compute_tool_diff_summary(diff);
+                    total_added += summary.added;
+                    total_deleted += summary.deleted;
+                    files.push(summary);
                 }
 
-                let key = SharedString::from(format!("turn-footer-{turn}"));
+                PreparedRow::TurnFooter(TurnFooterRow {
+                    key: key.clone(),
+                    turn,
+                    copy_text: SharedString::from(copy_parts.join("\n\n")),
+                    diff_files: files,
+                    total_added,
+                    total_deleted,
+                    ended_at_ms,
+                    duration_ms,
+                    outcome,
+                })
+            });
 
-                let mut hasher = DefaultHasher::new();
+            copy_parts.clear();
+            diffs.clear();
+            diff_indices.clear();
 
-                turn.hash(&mut hasher);
-                ended_at_ms.hash(&mut hasher);
-                duration_ms.hash(&mut hasher);
-                outcome.hash(&mut hasher);
-
-                for part in copy_parts.iter() {
-                    part.hash(&mut hasher);
-                }
-
-                for (path, added, deleted, _) in diffs.iter() {
-                    path.hash(&mut hasher);
-                    added.hash(&mut hasher);
-                    deleted.hash(&mut hasher);
-                }
-
-                let fp = hasher.finish();
-
-                let row = if let Some((prev_fp, prev_row)) = prev_by_key.get(&key)
-                    && *prev_fp == fp
-                {
-                    Arc::clone(prev_row)
-                } else {
-                    let mut total_added = 0usize;
-                    let mut total_deleted = 0usize;
-                    let mut files = Vec::with_capacity(diffs.len());
-
-                    for (_, added, deleted, summary) in diffs.drain(..) {
-                        total_added += added;
-                        total_deleted += deleted;
-
-                        if let Some(summary) = summary {
-                            files.push(summary);
-                        }
-                    }
-
-                    Arc::new(PreparedRow::TurnFooter(TurnFooterRow {
-                        key: key.clone(),
-                        turn,
-                        copy_text: SharedString::from(copy_parts.join("\n\n")),
-                        diff_files: files,
-                        total_added,
-                        total_deleted,
-                        ended_at_ms,
-                        duration_ms,
-                        outcome,
-                    }))
-                };
-
-                copy_parts.clear();
-                diffs.clear();
-                diff_indices.clear();
-
-                next_cached.push(CachedRow {
-                    key,
-                    fingerprint: fp,
-                    row,
-                });
-            };
+            next_cached.push(cached);
+        };
 
         while index < items.len() {
             let item = &items[index];
@@ -605,7 +648,7 @@ impl TranscriptGrouper {
                     }
 
                     if !msg.text.is_empty() {
-                        turn_copy_parts.push(msg.text.clone());
+                        turn_copy_parts.push(msg.text.as_str());
                     }
 
                     let has_images = msg.images.as_ref().is_some_and(|imgs| !imgs.is_empty());
@@ -638,13 +681,9 @@ impl TranscriptGrouper {
                         .filter(|next| next.turn() == item_turn)
                         .map(TranscriptItem::created_at_ms);
 
-                    let is_last_work_in_turn = !items[index..].iter().any(|later| {
-                        later.turn() == item_turn
-                            && matches!(
-                                later,
-                                TranscriptItem::Thought(_) | TranscriptItem::ToolCall(_)
-                            )
-                    });
+                    let is_last_work_in_turn = last_work_idx_by_turn
+                        .get(&item_turn)
+                        .is_none_or(|&last| last < index);
 
                     let is_latest_turn = latest_turn == Some(item_turn);
                     let turn_is_live_latest = is_latest_turn && show_live_plan_card;
@@ -691,27 +730,15 @@ impl TranscriptGrouper {
 
                                 if let Some(diffs) = &tool.diffs {
                                     for diff in diffs {
-                                        let summary = compute_tool_diff_summary(diff);
-                                        let path_key = diff.path.clone();
+                                        let path_key = diff.path.as_str();
 
-                                        if let Some(&pos) = turn_diff_indices.get(&path_key) {
-                                            turn_diffs[pos] = (
-                                                path_key,
-                                                summary.added,
-                                                summary.deleted,
-                                                Some(summary),
-                                            );
+                                        if let Some(&pos) = turn_diff_indices.get(path_key) {
+                                            turn_diffs[pos] = diff;
                                         } else {
                                             let pos = turn_diffs.len();
 
-                                            turn_diff_indices.insert(path_key.clone(), pos);
-
-                                            turn_diffs.push((
-                                                path_key,
-                                                summary.added,
-                                                summary.deleted,
-                                                Some(summary),
-                                            ));
+                                            turn_diff_indices.insert(path_key, pos);
+                                            turn_diffs.push(diff);
                                         }
                                     }
                                 }
@@ -722,9 +749,9 @@ impl TranscriptGrouper {
 
                     let turn_outcome = turn_outcomes.get(&item_turn).copied();
 
-                    let has_following_content = items[index..].iter().any(|later| {
-                        later.turn() == item_turn && !matches!(later, TranscriptItem::TurnStatus(_))
-                    });
+                    let has_following_content = last_content_idx_by_turn
+                        .get(&item_turn)
+                        .is_some_and(|&last| last >= index);
 
                     let is_active_tail = turn_active
                         && turn_outcome.is_none()
@@ -948,26 +975,16 @@ impl TranscriptGrouper {
 
             let fp = hasher.finish();
 
-            let row = if let Some((prev_fp, prev_row)) = prev_by_key.get(&key)
-                && *prev_fp == fp
-            {
-                Arc::clone(prev_row)
-            } else {
-                Arc::new(PreparedRow::PendingStatus(PendingStatusRow {
+            next_cached.push(reuse_or_build(key, fp, &prev_by_key, |key| {
+                PreparedRow::PendingStatus(PendingStatusRow {
                     key: key.clone(),
                     label: status.label.clone(),
                     started_at_ms: status.started_at_ms,
                     stopping: status.stopping,
                     waiting_approval: status.waiting_approval,
                     waiting_input: status.waiting_input,
-                }))
-            };
-
-            next_cached.push(CachedRow {
-                key,
-                fingerprint: fp,
-                row,
-            });
+                })
+            }));
         }
 
         let next_rows: Vec<Arc<PreparedRow>> = next_cached
@@ -986,7 +1003,7 @@ impl TranscriptGrouper {
     fn build_or_reuse_assistant_row(
         &mut self,
         msg: &AssistantMessageItem,
-        prev_by_key: &HashMap<SharedString, (u64, Arc<PreparedRow>)>,
+        prev_by_key: &PrevRowsByKey,
     ) -> CachedRow {
         let key = SharedString::from(format!("assistant-{}", msg.id.as_str()));
 
@@ -1006,57 +1023,46 @@ impl TranscriptGrouper {
 
         let fp = hasher.finish();
 
-        if let Some((prev_fp, prev_row)) = prev_by_key.get(&key)
-            && *prev_fp == fp
-        {
-            return CachedRow {
-                key,
-                fingerprint: fp,
-                row: Arc::clone(prev_row),
+        reuse_or_build(key, fp, prev_by_key, |key| {
+            let (blocks, stable_block_count) = if msg.streaming {
+                self.parse_streaming_assistant_blocks(&msg.id, &msg.text)
+            } else {
+                if self
+                    .stream_cache
+                    .as_ref()
+                    .is_some_and(|cache| cache.item_id == msg.id)
+                {
+                    self.stream_cache = None;
+                }
+
+                let parsed: Vec<Arc<MarkdownBlock>> = parse_markdown_blocks(&msg.text, false)
+                    .into_iter()
+                    .map(Arc::new)
+                    .collect();
+                let count = parsed.len();
+
+                (parsed, count)
             };
-        }
 
-        let (blocks, stable_block_count) = if msg.streaming {
-            self.parse_streaming_assistant_blocks(&msg.id, &msg.text)
-        } else {
-            if self
-                .stream_cache
-                .as_ref()
-                .is_some_and(|cache| cache.item_id == msg.id)
-            {
-                self.stream_cache = None;
-            }
-
-            let parsed = parse_markdown_blocks(&msg.text, false);
-            let count = parsed.len();
-
-            (parsed, count)
-        };
-
-        let row = Arc::new(PreparedRow::AssistantMarkdown(AssistantRow {
-            key: key.clone(),
-            item_id: msg.id.clone(),
-            turn: msg.turn,
-            raw_text: SharedString::from(msg.text.clone()),
-            blocks,
-            stable_block_count,
-            images: msg.images.clone().unwrap_or_default(),
-            streaming: msg.streaming,
-            created_at_ms: msg.created_at_ms,
-        }));
-
-        CachedRow {
-            key,
-            fingerprint: fp,
-            row,
-        }
+            PreparedRow::AssistantMarkdown(AssistantRow {
+                key: key.clone(),
+                item_id: msg.id.clone(),
+                turn: msg.turn,
+                raw_text: SharedString::from(msg.text.clone()),
+                blocks,
+                stable_block_count,
+                images: msg.images.clone().unwrap_or_default(),
+                streaming: msg.streaming,
+                created_at_ms: msg.created_at_ms,
+            })
+        })
     }
 
     fn parse_streaming_assistant_blocks(
         &mut self,
         item_id: &TranscriptItemId,
         text: &str,
-    ) -> (Vec<MarkdownBlock>, usize) {
+    ) -> (Vec<Arc<MarkdownBlock>>, usize) {
         let reuse = self.stream_cache.as_ref().is_some_and(|cache| {
             cache.item_id == *item_id && text.len() >= cache.stable_prefix_len
         });
@@ -1064,8 +1070,11 @@ impl TranscriptGrouper {
         if !reuse {
             let split = find_stable_markdown_split(text);
 
-            let prefix_blocks = if split > 0 {
+            let prefix_blocks: Vec<Arc<MarkdownBlock>> = if split > 0 {
                 parse_markdown_blocks(&text[..split], false)
+                    .into_iter()
+                    .map(Arc::new)
+                    .collect()
             } else {
                 Vec::new()
             };
@@ -1075,8 +1084,8 @@ impl TranscriptGrouper {
 
             let mut combined = Vec::with_capacity(prefix_blocks.len() + tail_blocks.len());
 
-            combined.extend(prefix_blocks.iter().cloned());
-            combined.extend(tail_blocks);
+            combined.extend(prefix_blocks.iter().map(Arc::clone));
+            combined.extend(tail_blocks.into_iter().map(Arc::new));
 
             self.stream_cache = Some(AssistantStreamCache {
                 item_id: item_id.clone(),
@@ -1098,9 +1107,11 @@ impl TranscriptGrouper {
         if additional_split > 0 {
             let newly_closed = &unparsed[..additional_split];
 
-            cache
-                .prefix_blocks
-                .extend(parse_markdown_blocks(newly_closed, false));
+            cache.prefix_blocks.extend(
+                parse_markdown_blocks(newly_closed, false)
+                    .into_iter()
+                    .map(Arc::new),
+            );
 
             cache.stable_prefix_len += additional_split;
         }
@@ -1111,8 +1122,8 @@ impl TranscriptGrouper {
 
         let mut combined = Vec::with_capacity(cache.prefix_blocks.len() + tail_blocks.len());
 
-        combined.extend(cache.prefix_blocks.iter().cloned());
-        combined.extend(tail_blocks);
+        combined.extend(cache.prefix_blocks.iter().map(Arc::clone));
+        combined.extend(tail_blocks.into_iter().map(Arc::new));
 
         (combined, stable_count)
     }
@@ -1154,10 +1165,7 @@ fn diff_row_lists(old: &[Arc<PreparedRow>], new: &[Arc<PreparedRow>]) -> Grouper
     }
 }
 
-fn build_or_reuse_fork_banner(
-    info: &ForkBannerInfo,
-    prev_by_key: &HashMap<SharedString, (u64, Arc<PreparedRow>)>,
-) -> CachedRow {
+fn build_or_reuse_fork_banner(info: &ForkBannerInfo, prev_by_key: &PrevRowsByKey) -> CachedRow {
     let key = SharedString::from("fork-context-banner");
 
     let mut hasher = DefaultHasher::new();
@@ -1167,53 +1175,23 @@ fn build_or_reuse_fork_banner(
     info.parent_available.hash(&mut hasher);
     info.forked_from_turn.hash(&mut hasher);
 
-    let fp = hasher.finish();
-
-    let row = if let Some((prev_fp, prev_row)) = prev_by_key.get(&key)
-        && *prev_fp == fp
-    {
-        Arc::clone(prev_row)
-    } else {
-        Arc::new(PreparedRow::ForkBanner(ForkBannerRow {
+    reuse_or_build(key, hasher.finish(), prev_by_key, |key| {
+        PreparedRow::ForkBanner(ForkBannerRow {
             key: key.clone(),
             info: info.clone(),
-        }))
-    };
-
-    CachedRow {
-        key,
-        fingerprint: fp,
-        row,
-    }
+        })
+    })
 }
 
-fn build_or_reuse_fork_boundary(
-    prev_by_key: &HashMap<SharedString, (u64, Arc<PreparedRow>)>,
-) -> CachedRow {
+fn build_or_reuse_fork_boundary(prev_by_key: &PrevRowsByKey) -> CachedRow {
     let key = SharedString::from("fork-boundary-divider");
-    let fp = 1u64;
 
-    let row = if let Some((prev_fp, prev_row)) = prev_by_key.get(&key)
-        && *prev_fp == fp
-    {
-        Arc::clone(prev_row)
-    } else {
-        Arc::new(PreparedRow::ForkBoundary(ForkBoundaryRow {
-            key: key.clone(),
-        }))
-    };
-
-    CachedRow {
-        key,
-        fingerprint: fp,
-        row,
-    }
+    reuse_or_build(key, 1u64, prev_by_key, |key| {
+        PreparedRow::ForkBoundary(ForkBoundaryRow { key: key.clone() })
+    })
 }
 
-fn build_or_reuse_user_row(
-    user: &UserMessageItem,
-    prev_by_key: &HashMap<SharedString, (u64, Arc<PreparedRow>)>,
-) -> CachedRow {
+fn build_or_reuse_user_row(user: &UserMessageItem, prev_by_key: &PrevRowsByKey) -> CachedRow {
     let key = SharedString::from(format!("user-{}", user.id.as_str()));
 
     let mut hasher = DefaultHasher::new();
@@ -1229,39 +1207,23 @@ fn build_or_reuse_user_row(
 
     user.created_at_ms.hash(&mut hasher);
 
-    let fp = hasher.finish();
-
-    if let Some((prev_fp, prev_row)) = prev_by_key.get(&key)
-        && *prev_fp == fp
-    {
-        return CachedRow {
-            key,
-            fingerprint: fp,
-            row: Arc::clone(prev_row),
-        };
-    }
-
-    let row = Arc::new(PreparedRow::UserMessage(UserRow {
-        key: key.clone(),
-        item_id: user.id.clone(),
-        turn: user.turn,
-        text: SharedString::from(user.text.clone()),
-        attachments: user.attachments.clone(),
-        references: user.references.clone().unwrap_or_default(),
-        created_at_ms: user.created_at_ms,
-    }));
-
-    CachedRow {
-        key,
-        fingerprint: fp,
-        row,
-    }
+    reuse_or_build(key, hasher.finish(), prev_by_key, |key| {
+        PreparedRow::UserMessage(UserRow {
+            key: key.clone(),
+            item_id: user.id.clone(),
+            turn: user.turn,
+            text: SharedString::from(user.text.clone()),
+            attachments: user.attachments.clone(),
+            references: user.references.clone().unwrap_or_default(),
+            created_at_ms: user.created_at_ms,
+        })
+    })
 }
 
 fn build_or_reuse_turn_interrupted(
     turn: u32,
     duration_ms: u64,
-    prev_by_key: &HashMap<SharedString, (u64, Arc<PreparedRow>)>,
+    prev_by_key: &PrevRowsByKey,
 ) -> CachedRow {
     let key = SharedString::from(format!("turn-interrupted-{turn}"));
 
@@ -1270,29 +1232,13 @@ fn build_or_reuse_turn_interrupted(
     turn.hash(&mut hasher);
     duration_ms.hash(&mut hasher);
 
-    let fp = hasher.finish();
-
-    if let Some((prev_fp, prev_row)) = prev_by_key.get(&key)
-        && *prev_fp == fp
-    {
-        return CachedRow {
-            key,
-            fingerprint: fp,
-            row: Arc::clone(prev_row),
-        };
-    }
-
-    let row = Arc::new(PreparedRow::TurnInterrupted(TurnInterruptedRow {
-        key: key.clone(),
-        turn,
-        duration_ms,
-    }));
-
-    CachedRow {
-        key,
-        fingerprint: fp,
-        row,
-    }
+    reuse_or_build(key, hasher.finish(), prev_by_key, |key| {
+        PreparedRow::TurnInterrupted(TurnInterruptedRow {
+            key: key.clone(),
+            turn,
+            duration_ms,
+        })
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1307,7 +1253,7 @@ fn build_or_reuse_work_group(
     plan_total: usize,
     plan_steps: &[PlanStep],
     active_plan_step: Option<&str>,
-    prev_by_key: &HashMap<SharedString, (u64, Arc<PreparedRow>)>,
+    prev_by_key: &PrevRowsByKey,
 ) -> CachedRow {
     let first_id = slice.first().map_or("empty", |item| item.id().as_str());
     let key = SharedString::from(format!("work-{turn}-{first_id}"));
@@ -1373,74 +1319,58 @@ fn build_or_reuse_work_group(
         }
     }
 
-    let fp = hasher.finish();
+    reuse_or_build(key, hasher.finish(), prev_by_key, |key| {
+        let started_at_ms = slice.first().map_or(0, TranscriptItem::created_at_ms);
 
-    if let Some((prev_fp, prev_row)) = prev_by_key.get(&key)
-        && *prev_fp == fp
-    {
-        return CachedRow {
-            key,
-            fingerprint: fp,
-            row: Arc::clone(prev_row),
+        let last_item_ts = slice
+            .last()
+            .map_or(started_at_ms, TranscriptItem::created_at_ms);
+
+        let has_streaming_item = slice.iter().any(|item| match item {
+            TranscriptItem::Thought(thought) => thought.streaming,
+            TranscriptItem::ToolCall(tool) => {
+                matches!(
+                    tool.status,
+                    ToolCallStatus::Pending | ToolCallStatus::InProgress
+                )
+            }
+            _ => false,
+        });
+
+        let streaming = outcome.is_none() && (has_streaming_item || is_active_tail);
+
+        let ended_at_ms = if streaming {
+            None
+        } else {
+            Some(next_item_ts.unwrap_or(last_item_ts).max(started_at_ms))
         };
-    }
 
-    let started_at_ms = slice.first().map_or(0, TranscriptItem::created_at_ms);
+        let focus_label = derive_focus_label(slice, streaming, active_plan_step);
 
-    let last_item_ts = slice
-        .last()
-        .map_or(started_at_ms, TranscriptItem::created_at_ms);
+        let semantic_groups = build_semantic_groups(key, slice);
 
-    let has_streaming_item = slice.iter().any(|item| match item {
-        TranscriptItem::Thought(thought) => thought.streaming,
-        TranscriptItem::ToolCall(tool) => {
-            matches!(
-                tool.status,
-                ToolCallStatus::Pending | ToolCallStatus::InProgress
-            )
-        }
-        _ => false,
-    });
-
-    let streaming = outcome.is_none() && (has_streaming_item || is_active_tail);
-
-    let ended_at_ms = if streaming {
-        None
-    } else {
-        Some(next_item_ts.unwrap_or(last_item_ts).max(started_at_ms))
-    };
-
-    let focus_label = derive_focus_label(slice, streaming, active_plan_step);
-
-    let semantic_groups = build_semantic_groups(&key, slice);
-
-    let row = Arc::new(PreparedRow::WorkGroup(WorkGroupRow {
-        key: key.clone(),
-        turn,
-        streaming,
-        waiting_approval: streaming && waiting_approval,
-        outcome,
-        started_at_ms,
-        ended_at_ms,
-        focus_label,
-        semantic_groups,
-        plan_completed,
-        plan_total,
-        plan_steps: plan_steps.to_vec(),
-    }));
-
-    CachedRow {
-        key,
-        fingerprint: fp,
-        row,
-    }
+        PreparedRow::WorkGroup(WorkGroupRow {
+            key: key.clone(),
+            turn,
+            streaming,
+            waiting_approval: streaming && waiting_approval,
+            outcome,
+            started_at_ms,
+            ended_at_ms,
+            focus_label,
+            semantic_groups,
+            plan_completed,
+            plan_total,
+            plan_steps: plan_steps.to_vec(),
+        })
+    })
 }
 
 fn build_or_reuse_plan_card(
     turn: u32,
     plan: &[PlanStep],
     streaming: bool,
-    prev_by_key: &HashMap<SharedString, (u64, Arc<PreparedRow>)>,
+    prev_by_key: &PrevRowsByKey,
 ) -> CachedRow {
     let key = SharedString::from(format!("plan-card-{turn}"));
 
@@ -1455,36 +1385,20 @@ fn build_or_reuse_plan_card(
         step.priority.hash(&mut hasher);
     }
 
-    let fp = hasher.finish();
-
-    if let Some((prev_fp, prev_row)) = prev_by_key.get(&key)
-        && *prev_fp == fp
-    {
-        return CachedRow {
-            key,
-            fingerprint: fp,
-            row: Arc::clone(prev_row),
-        };
-    }
-
-    let row = Arc::new(PreparedRow::PlanCard(PlanCardRow {
-        key: key.clone(),
-        turn,
-        steps: plan.to_vec(),
-        streaming,
-    }));
-
-    CachedRow {
-        key,
-        fingerprint: fp,
-        row,
-    }
+    reuse_or_build(key, hasher.finish(), prev_by_key, |key| {
+        PreparedRow::PlanCard(PlanCardRow {
+            key: key.clone(),
+            turn,
+            steps: plan.to_vec(),
+            streaming,
+        })
+    })
 }
 
 fn build_or_reuse_plan_chip(
     turn: u32,
     steps: &[PlanStep],
-    prev_by_key: &HashMap<SharedString, (u64, Arc<PreparedRow>)>,
+    prev_by_key: &PrevRowsByKey,
 ) -> CachedRow {
     let key = SharedString::from(format!("plan-chip-{turn}"));
 
@@ -1498,29 +1412,13 @@ fn build_or_reuse_plan_chip(
         step.priority.hash(&mut hasher);
     }
 
-    let fp = hasher.finish();
-
-    if let Some((prev_fp, prev_row)) = prev_by_key.get(&key)
-        && *prev_fp == fp
-    {
-        return CachedRow {
-            key,
-            fingerprint: fp,
-            row: Arc::clone(prev_row),
-        };
-    }
-
-    let row = Arc::new(PreparedRow::PlanChip(PlanChipRow {
-        key: key.clone(),
-        turn,
-        steps: steps.to_vec(),
-    }));
-
-    CachedRow {
-        key,
-        fingerprint: fp,
-        row,
-    }
+    reuse_or_build(key, hasher.finish(), prev_by_key, |key| {
+        PreparedRow::PlanChip(PlanChipRow {
+            key: key.clone(),
+            turn,
+            steps: steps.to_vec(),
+        })
+    })
 }
 
 fn turn_content_range(rows: &[CachedRow], target_turn: u32) -> Option<(usize, usize)> {
@@ -1939,7 +1837,7 @@ fn extract_tool_local_image_paths(tool: &ToolCallItem) -> Vec<SharedString> {
         return Vec::new();
     }
 
-    let mut seen = HashSet::new();
+    let mut seen = FxHashSet::default();
     let mut paths = Vec::new();
 
     for loc in &tool.locations {
@@ -2021,10 +1919,7 @@ fn summarize_semantic_group(category: SemanticCategory, steps: &[WorkStep]) -> S
     }
 }
 
-fn build_or_reuse_notice(
-    notice: &NoticeItem,
-    prev_by_key: &HashMap<SharedString, (u64, Arc<PreparedRow>)>,
-) -> CachedRow {
+fn build_or_reuse_notice(notice: &NoticeItem, prev_by_key: &PrevRowsByKey) -> CachedRow {
     let key = SharedString::from(format!("notice-{}", notice.id.as_str()));
 
     let mut hasher = DefaultHasher::new();
@@ -2035,36 +1930,20 @@ fn build_or_reuse_notice(
     notice.notice_kind.hash(&mut hasher);
     notice.message.hash(&mut hasher);
 
-    let fp = hasher.finish();
-
-    if let Some((prev_fp, prev_row)) = prev_by_key.get(&key)
-        && *prev_fp == fp
-    {
-        return CachedRow {
-            key,
-            fingerprint: fp,
-            row: Arc::clone(prev_row),
-        };
-    }
-
-    let row = Arc::new(PreparedRow::Notice(NoticeRow {
-        key: key.clone(),
-        turn: notice.turn,
-        level: notice.level,
-        notice_kind: notice.notice_kind,
-        message: SharedString::from(notice.message.clone()),
-    }));
-
-    CachedRow {
-        key,
-        fingerprint: fp,
-        row,
-    }
+    reuse_or_build(key, hasher.finish(), prev_by_key, |key| {
+        PreparedRow::Notice(NoticeRow {
+            key: key.clone(),
+            turn: notice.turn,
+            level: notice.level,
+            notice_kind: notice.notice_kind,
+            message: SharedString::from(notice.message.clone()),
+        })
+    })
 }
 
 fn build_or_reuse_question_answer(
     qa: &QuestionAnswerItem,
-    prev_by_key: &HashMap<SharedString, (u64, Arc<PreparedRow>)>,
+    prev_by_key: &PrevRowsByKey,
 ) -> CachedRow {
     let key = SharedString::from(format!("qa-{}", qa.id.as_str()));
 
@@ -2082,38 +1961,22 @@ fn build_or_reuse_question_answer(
         entry.skipped.hash(&mut hasher);
     }
 
-    let fp = hasher.finish();
-
-    if let Some((prev_fp, prev_row)) = prev_by_key.get(&key)
-        && *prev_fp == fp
-    {
-        return CachedRow {
-            key,
-            fingerprint: fp,
-            row: Arc::clone(prev_row),
-        };
-    }
-
-    let row = Arc::new(PreparedRow::QuestionAnswer(QuestionAnswerRow {
-        key: key.clone(),
-        turn: qa.turn,
-        title: qa.title.clone().map(SharedString::from),
-        outcome: qa.outcome,
-        entries: normalize_question_receipt_entries(&qa.entries),
-    }));
-
-    CachedRow {
-        key,
-        fingerprint: fp,
-        row,
-    }
+    reuse_or_build(key, hasher.finish(), prev_by_key, |key| {
+        PreparedRow::QuestionAnswer(QuestionAnswerRow {
+            key: key.clone(),
+            turn: qa.turn,
+            title: qa.title.clone().map(SharedString::from),
+            outcome: qa.outcome,
+            entries: normalize_question_receipt_entries(&qa.entries),
+        })
+    })
 }
 
 fn build_or_reuse_subagent_group(
     slice: &[TranscriptItem],
     anchor_id: &TranscriptItemId,
     turn: u32,
-    prev_by_key: &HashMap<SharedString, (u64, Arc<PreparedRow>)>,
+    prev_by_key: &PrevRowsByKey,
 ) -> CachedRow {
     let key = SharedString::from(format!("subagent-{}", anchor_id.as_str()));
 
@@ -2156,37 +2019,21 @@ fn build_or_reuse_subagent_group(
         }
     }
 
-    let fp = hasher.finish();
+    reuse_or_build(key, hasher.finish(), prev_by_key, |key| {
+        let entries = slice
+            .iter()
+            .filter_map(|item| match item {
+                TranscriptItem::Subagent(sub) => Some(subagent_entry(sub)),
+                _ => None,
+            })
+            .collect();
 
-    if let Some((prev_fp, prev_row)) = prev_by_key.get(&key)
-        && *prev_fp == fp
-    {
-        return CachedRow {
-            key,
-            fingerprint: fp,
-            row: Arc::clone(prev_row),
-        };
-    }
-
-    let entries = slice
-        .iter()
-        .filter_map(|item| match item {
-            TranscriptItem::Subagent(sub) => Some(subagent_entry(sub)),
-            _ => None,
+        PreparedRow::SubagentGroup(SubagentGroupRow {
+            key: key.clone(),
+            turn,
+            entries,
         })
-        .collect();
-
-    let row = Arc::new(PreparedRow::SubagentGroup(SubagentGroupRow {
-        key: key.clone(),
-        turn,
-        entries,
-    }));
-
-    CachedRow {
-        key,
-        fingerprint: fp,
-        row,
-    }
+    })
 }
 
 fn subagent_entry(sub: &SubagentItem) -> SubagentEntry {
@@ -2210,7 +2057,7 @@ fn build_or_reuse_background_group(
     anchor_id: &TranscriptItemId,
     group_id: &str,
     turn: u32,
-    prev_by_key: &HashMap<SharedString, (u64, Arc<PreparedRow>)>,
+    prev_by_key: &PrevRowsByKey,
 ) -> CachedRow {
     let key = SharedString::from(format!("bgtask-grp-{}", anchor_id.as_str()));
 
@@ -2239,37 +2086,21 @@ fn build_or_reuse_background_group(
         }
     }
 
-    let fp = hasher.finish();
+    reuse_or_build(key, hasher.finish(), prev_by_key, |key| {
+        let entries = slice
+            .iter()
+            .filter_map(|item| match item {
+                TranscriptItem::BackgroundTask(task) => Some(background_task_entry(task)),
+                _ => None,
+            })
+            .collect();
 
-    if let Some((prev_fp, prev_row)) = prev_by_key.get(&key)
-        && *prev_fp == fp
-    {
-        return CachedRow {
-            key,
-            fingerprint: fp,
-            row: Arc::clone(prev_row),
-        };
-    }
-
-    let entries = slice
-        .iter()
-        .filter_map(|item| match item {
-            TranscriptItem::BackgroundTask(task) => Some(background_task_entry(task)),
-            _ => None,
+        PreparedRow::BackgroundTaskGroup(BackgroundTaskGroupRow {
+            key: key.clone(),
+            turn,
+            entries,
         })
-        .collect();
-
-    let row = Arc::new(PreparedRow::BackgroundTaskGroup(BackgroundTaskGroupRow {
-        key: key.clone(),
-        turn,
-        entries,
-    }));
-
-    CachedRow {
-        key,
-        fingerprint: fp,
-        row,
-    }
+    })
 }
 
 fn background_task_entry(task: &BackgroundTaskItem) -> BackgroundTaskEntry {
@@ -2301,10 +2132,7 @@ fn background_task_entry(task: &BackgroundTaskItem) -> BackgroundTaskEntry {
     }
 }
 
-fn build_or_reuse_artifact_row(
-    artifact: &ArtifactItem,
-    prev_by_key: &HashMap<SharedString, (u64, Arc<PreparedRow>)>,
-) -> CachedRow {
+fn build_or_reuse_artifact_row(artifact: &ArtifactItem, prev_by_key: &PrevRowsByKey) -> CachedRow {
     let key = SharedString::from(format!("artifact-{}", artifact.artifact_id));
 
     let mut hasher = DefaultHasher::new();
@@ -2319,35 +2147,19 @@ fn build_or_reuse_artifact_row(
     artifact.request_feedback.hash(&mut hasher);
     artifact.status.hash(&mut hasher);
 
-    let fp = hasher.finish();
-
-    if let Some((prev_fp, prev_row)) = prev_by_key.get(&key)
-        && *prev_fp == fp
-    {
-        return CachedRow {
-            key,
-            fingerprint: fp,
-            row: Arc::clone(prev_row),
-        };
-    }
-
-    let row = Arc::new(PreparedRow::Artifact(ArtifactRow {
-        key: key.clone(),
-        turn: artifact.turn,
-        artifact_id: SharedString::from(artifact.artifact_id.clone()),
-        artifact_kind: artifact.artifact_kind,
-        title: SharedString::from(artifact.title.clone()),
-        summary: artifact.summary.clone().map(SharedString::from),
-        path: artifact.path.clone().map(SharedString::from),
-        request_feedback: artifact.request_feedback,
-        status: artifact.status,
-    }));
-
-    CachedRow {
-        key,
-        fingerprint: fp,
-        row,
-    }
+    reuse_or_build(key, hasher.finish(), prev_by_key, |key| {
+        PreparedRow::Artifact(ArtifactRow {
+            key: key.clone(),
+            turn: artifact.turn,
+            artifact_id: SharedString::from(artifact.artifact_id.clone()),
+            artifact_kind: artifact.artifact_kind,
+            title: SharedString::from(artifact.title.clone()),
+            summary: artifact.summary.clone().map(SharedString::from),
+            path: artifact.path.clone().map(SharedString::from),
+            request_feedback: artifact.request_feedback,
+            status: artifact.status,
+        })
+    })
 }
 
 /// Formats an elapsed duration in compact human form (`<1s`, `14s`, `3m`, `1h 12m`).

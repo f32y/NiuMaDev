@@ -3,6 +3,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
+use std::mem;
 use std::ops::Range;
 use std::panic::Location;
 use std::rc::Rc;
@@ -20,7 +21,10 @@ use nmd_protocol::path::{
 use nmd_ui::AnimatedDisclosureSet;
 
 use crate::grouper::{PreparedRow, WorkStep};
-use crate::markdown::{INITIAL_VISIBLE_CODE_LINES, ListItemBlock, MarkdownBlock};
+use crate::markdown::{
+    INITIAL_VISIBLE_CODE_LINES, ListItemBlock, MarkdownBlock, blockquote_child_block_idx,
+    footnote_child_block_idx, list_item_child_block_idx,
+};
 use crate::stream_fade::{
     StreamFadeConfig, StreamFadeElementState, StreamFadeSpec, apply_stream_fade_to_highlights,
 };
@@ -28,24 +32,29 @@ use crate::work_group::{format_command_output_display, format_tool_input_display
 
 const MAX_DETECTION_CANDIDATE_CHARS: usize = 512;
 
+const SHELL_CODE_LANGUAGES: &[&str] = &[
+    "sh",
+    "bash",
+    "zsh",
+    "shell",
+    "shellsession",
+    "console",
+    "terminal",
+    "fish",
+    "powershell",
+    "pwsh",
+    "ps1",
+    "cmd",
+    "bat",
+    "dos",
+];
+
 /// Returns `true` when a Markdown fenced code block language tag represents a shell command.
 pub fn is_shell_code_language(lang: &str) -> bool {
-    matches!(
-        lang.trim().to_ascii_lowercase().as_str(),
-        "sh" | "bash"
-            | "zsh"
-            | "shell"
-            | "shellsession"
-            | "console"
-            | "terminal"
-            | "fish"
-            | "powershell"
-            | "pwsh"
-            | "ps1"
-            | "cmd"
-            | "bat"
-            | "dos"
-    )
+    let trimmed = lang.trim();
+    SHELL_CODE_LANGUAGES
+        .iter()
+        .any(|candidate| trimmed.eq_ignore_ascii_case(candidate))
 }
 
 /// Unique logical identity for one selectable text block inside a transcript row.
@@ -426,6 +435,10 @@ impl<'a> SelectionRenderContext<'a> {
         }
     }
 
+    pub fn wrap_plain_text(&self, text: SharedString) -> SelectableTextElement {
+        self.wrap_text(StyledText::new(text.clone()), text, Vec::new(), None)
+    }
+
     pub fn wrap_text(
         &self,
         styled_text: StyledText,
@@ -599,19 +612,19 @@ impl Element for SelectableTextElement {
                     .map(|(_, alpha)| *alpha)
                     .reduce(f32::min);
 
-                let base = self.base_highlights.clone().unwrap_or_default();
+                let base = self.base_highlights.take().unwrap_or_default();
                 let merged = apply_stream_fade_to_highlights(text, base, &frame.ranges);
 
                 self.styled_text = StyledText::new(self.text.clone()).with_highlights(merged);
-            } else if let Some(base) = self.base_highlights.as_ref()
+            } else if let Some(base) = self.base_highlights.take()
                 && !base.is_empty()
             {
-                self.styled_text = StyledText::new(self.text.clone()).with_highlights(base.clone());
+                self.styled_text = StyledText::new(self.text.clone()).with_highlights(base);
             }
-        } else if let Some(base) = self.base_highlights.as_ref()
+        } else if let Some(base) = self.base_highlights.take()
             && !base.is_empty()
         {
-            self.styled_text = StyledText::new(self.text.clone()).with_highlights(base.clone());
+            self.styled_text = StyledText::new(self.text.clone()).with_highlights(base);
         }
 
         self.styled_text
@@ -651,13 +664,16 @@ impl Element for SelectableTextElement {
             .unwrap_or_default();
 
         self.registry.borrow_mut().push(RegisteredTextSegment {
-            id: self.segment_id.clone(),
+            id: TextSegmentId {
+                row_key: mem::take(&mut self.segment_id.row_key),
+                segment_index: self.segment_id.segment_index,
+            },
             row_index: self.row_index,
             layout,
-            text: self.text.clone(),
+            text: mem::take(&mut self.text),
             bounds,
-            links: self.links.clone(),
-            code_language: self.code_language.clone(),
+            links: mem::take(&mut self.links),
+            code_language: self.code_language.take(),
             min_fade_alpha: self.min_fade_alpha,
         });
 
@@ -1136,6 +1152,7 @@ fn collect_markdown_block_pieces(
         }
         MarkdownBlock::CodeBlock {
             code,
+            collapsed_preview,
             line_count,
             is_closed,
             ..
@@ -1145,13 +1162,15 @@ fn collect_markdown_block_pieces(
 
             let visible_code =
                 if *is_closed && !is_expanded && *line_count > INITIAL_VISIBLE_CODE_LINES {
-                    let truncated: String = code
-                        .lines()
-                        .take(INITIAL_VISIBLE_CODE_LINES)
-                        .collect::<Vec<_>>()
-                        .join("\n");
+                    collapsed_preview.clone().unwrap_or_else(|| {
+                        let truncated: String = code
+                            .lines()
+                            .take(INITIAL_VISIBLE_CODE_LINES)
+                            .collect::<Vec<_>>()
+                            .join("\n");
 
-                    SharedString::from(truncated)
+                        SharedString::from(truncated)
+                    })
                 } else {
                     code.clone()
                 };
@@ -1177,7 +1196,7 @@ fn collect_markdown_block_pieces(
             for (idx, child) in children.iter().enumerate() {
                 collect_markdown_block_pieces(
                     child,
-                    block_idx * 17 + idx + 1,
+                    blockquote_child_block_idx(block_idx, idx),
                     row_key,
                     expanded_code_blocks,
                     out,
@@ -1206,7 +1225,7 @@ fn collect_markdown_block_pieces(
                 for (child_idx, child) in item.blocks.iter().enumerate() {
                     collect_markdown_block_pieces(
                         child,
-                        block_idx * 41 + item_idx * 11 + child_idx + 1,
+                        footnote_child_block_idx(block_idx, item_idx, child_idx),
                         row_key,
                         expanded_code_blocks,
                         out,
@@ -1236,7 +1255,7 @@ fn collect_list_item_pieces(
     for (child_idx, child) in item.children.iter().enumerate() {
         collect_markdown_block_pieces(
             child,
-            block_idx * 31 + item_idx * 7 + child_idx + 1,
+            list_item_child_block_idx(block_idx, item_idx, child_idx),
             row_key,
             expanded_code_blocks,
             out,
@@ -1297,16 +1316,16 @@ pub fn classify_markdown_href(raw_href: &str) -> Option<DetectedTarget> {
         return None;
     }
 
-    let lower = trimmed.to_ascii_lowercase();
-
-    if lower.starts_with("http://") || lower.starts_with("https://") {
+    if starts_with_ignore_ascii_case(trimmed, "http://")
+        || starts_with_ignore_ascii_case(trimmed, "https://")
+    {
         return Some(DetectedTarget::ExternalUrl {
             url: SharedString::from(trimmed.to_string()),
             is_mailto: false,
         });
     }
 
-    if lower.starts_with("mailto:") {
+    if starts_with_ignore_ascii_case(trimmed, "mailto:") {
         return Some(DetectedTarget::ExternalUrl {
             url: SharedString::from(trimmed.to_string()),
             is_mailto: true,
@@ -1328,35 +1347,36 @@ pub fn detect_target_from_selection(raw_text: &str) -> Option<DetectedTarget> {
         return None;
     }
 
-    let lower = candidate.to_ascii_lowercase();
-
-    if (lower.starts_with("http://") || lower.starts_with("https://"))
+    if (starts_with_ignore_ascii_case(candidate, "http://")
+        || starts_with_ignore_ascii_case(candidate, "https://"))
         && !candidate.chars().any(char::is_whitespace)
     {
         return Some(DetectedTarget::ExternalUrl {
-            url: SharedString::from(candidate),
+            url: SharedString::from(candidate.to_string()),
             is_mailto: false,
         });
     }
 
-    if lower.starts_with("mailto:") && !candidate.chars().any(char::is_whitespace) {
+    if starts_with_ignore_ascii_case(candidate, "mailto:")
+        && !candidate.chars().any(char::is_whitespace)
+    {
         return Some(DetectedTarget::ExternalUrl {
-            url: SharedString::from(candidate),
+            url: SharedString::from(candidate.to_string()),
             is_mailto: true,
         });
     }
 
-    if looks_like_email(&candidate) {
+    if looks_like_email(candidate) {
         return Some(DetectedTarget::ExternalUrl {
             url: SharedString::from(format!("mailto:{candidate}")),
             is_mailto: true,
         });
     }
 
-    parse_local_file_target(&candidate, false)
+    parse_local_file_target(candidate, false)
 }
 
-fn strip_selection_wrappers(raw: &str) -> String {
+fn strip_selection_wrappers(raw: &str) -> &str {
     let mut value = raw.trim();
 
     for (open, close) in [
@@ -1377,7 +1397,6 @@ fn strip_selection_wrappers(raw: &str) -> String {
     value
         .trim_end_matches([',', ';', '。', '，', '；', '、'])
         .trim()
-        .to_string()
 }
 
 fn looks_like_email(candidate: &str) -> bool {
@@ -1537,61 +1556,70 @@ fn looks_like_local_path(base_path: &str, has_location: bool) -> bool {
 
     // POSIX absolute path (reject single-segment slash commands like `/help` unless it has ext/line).
     if base_path.starts_with('/') && !base_path.starts_with("//") {
-        let segments: Vec<&str> = base_path.split('/').filter(|s| !s.is_empty()).collect();
+        let mut count = 0usize;
+        let mut last = "";
+        for seg in base_path.split('/').filter(|s| !s.is_empty()) {
+            count += 1;
+            last = seg;
+        }
 
-        if segments.is_empty() {
+        if count == 0 {
             return false;
         }
 
-        let last = segments[segments.len() - 1];
-
-        return segments.len() >= 2 || has_known_extension(last) || has_location;
+        return count >= 2 || has_known_extension(last) || has_location;
     }
 
     // Relative path with path separators (`crates/chat_ui/src/minimap.rs`).
     if base_path.contains('/') || base_path.contains('\\') {
-        let segments: Vec<&str> = base_path
-            .split(['/', '\\'])
-            .filter(|s| !s.is_empty())
-            .collect();
+        let mut count = 0usize;
+        let mut last = "";
+        let mut all_numeric = true;
+        for seg in base_path.split(['/', '\\']).filter(|s| !s.is_empty()) {
+            count += 1;
+            last = seg;
+            if all_numeric && !seg.bytes().all(|b| b.is_ascii_digit()) {
+                all_numeric = false;
+            }
+        }
 
-        if segments.len() < 2 {
+        if count < 2 || all_numeric {
             return false;
         }
 
-        // Reject pure numeric dates/ratios like `2026/12/05` or `1/2`.
-        if segments
-            .iter()
-            .all(|seg| seg.bytes().all(|b| b.is_ascii_digit()))
-        {
-            return false;
-        }
-
-        let last = segments[segments.len() - 1];
-
-        return has_known_extension(last) || has_location || segments.len() >= 3;
+        return has_known_extension(last) || has_location || count >= 3;
     }
 
     // Bare filename (`Cargo.toml`, `README.md`, `minimap.rs:42`).
-    let lower = base_path.to_ascii_lowercase();
+    const JS_FRAMEWORK_NAMES: &[&str] = &[
+        "node.js",
+        "next.js",
+        "react.js",
+        "vue.js",
+        "nuxt.js",
+        "three.js",
+        "d3.js",
+        "express.js",
+        "electron.js",
+    ];
 
-    if matches!(
-        lower.as_str(),
-        "node.js"
-            | "next.js"
-            | "react.js"
-            | "vue.js"
-            | "nuxt.js"
-            | "three.js"
-            | "d3.js"
-            | "express.js"
-            | "electron.js"
-    ) {
+    if JS_FRAMEWORK_NAMES
+        .iter()
+        .any(|name| base_path.eq_ignore_ascii_case(name))
+    {
         return false;
     }
 
     has_known_extension(base_path)
 }
+
+const KNOWN_FILE_EXTENSIONS: &[&str] = &[
+    "rs", "ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs", "json", "jsonc", "toml", "yaml",
+    "yml", "md", "mdx", "css", "scss", "html", "htm", "svg", "png", "jpg", "jpeg", "webp", "gif",
+    "pdf", "sql", "sh", "bash", "zsh", "py", "go", "java", "kt", "cpp", "cc", "cxx", "hpp", "h",
+    "c", "cs", "rb", "php", "swift", "vue", "svelte", "txt", "xml", "ini", "cfg", "conf", "lock",
+    "env", "zig", "lua", "wgsl",
+];
 
 fn has_known_extension(filename: &str) -> bool {
     let Some((stem, ext)) = filename.rsplit_once('.') else {
@@ -1602,65 +1630,9 @@ fn has_known_extension(filename: &str) -> bool {
         return false;
     }
 
-    matches!(
-        ext.to_ascii_lowercase().as_str(),
-        "rs" | "ts"
-            | "tsx"
-            | "mts"
-            | "cts"
-            | "js"
-            | "jsx"
-            | "mjs"
-            | "cjs"
-            | "json"
-            | "jsonc"
-            | "toml"
-            | "yaml"
-            | "yml"
-            | "md"
-            | "mdx"
-            | "css"
-            | "scss"
-            | "html"
-            | "htm"
-            | "svg"
-            | "png"
-            | "jpg"
-            | "jpeg"
-            | "webp"
-            | "gif"
-            | "pdf"
-            | "sql"
-            | "sh"
-            | "bash"
-            | "zsh"
-            | "py"
-            | "go"
-            | "java"
-            | "kt"
-            | "cpp"
-            | "cc"
-            | "cxx"
-            | "hpp"
-            | "h"
-            | "c"
-            | "cs"
-            | "rb"
-            | "php"
-            | "swift"
-            | "vue"
-            | "svelte"
-            | "txt"
-            | "xml"
-            | "ini"
-            | "cfg"
-            | "conf"
-            | "lock"
-            | "env"
-            | "zig"
-            | "lua"
-            | "wgsl"
-    )
+    KNOWN_FILE_EXTENSIONS
+        .iter()
+        .any(|known| ext.eq_ignore_ascii_case(known))
 }
 
 #[cfg(test)]
@@ -1797,7 +1769,10 @@ mod tests {
         }));
 
         let md = "First paragraph.\n\n```rust\nfn foo() {}\n```\n\nClosing note.";
-        let blocks = parse_markdown_blocks(md, false);
+        let blocks = parse_markdown_blocks(md, false)
+            .into_iter()
+            .map(Arc::new)
+            .collect();
 
         let assistant_row = Arc::new(PreparedRow::AssistantMarkdown(AssistantRow {
             key: SharedString::from("a-1"),

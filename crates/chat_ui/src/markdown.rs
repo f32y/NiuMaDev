@@ -98,6 +98,7 @@ pub enum MarkdownBlock {
     CodeBlock {
         language: Option<SharedString>,
         code: SharedString,
+        collapsed_preview: Option<SharedString>,
         line_count: usize,
         is_closed: bool,
     },
@@ -110,6 +111,7 @@ pub enum MarkdownBlock {
         alignments: Vec<TableAlignment>,
         headers: Vec<StyledSpans>,
         rows: Vec<Vec<StyledSpans>>,
+        col_min_widths_bits: Vec<u32>,
     },
     Image {
         alt: SharedString,
@@ -192,6 +194,7 @@ pub fn parse_markdown_blocks(source: &str, streaming: bool) -> Vec<MarkdownBlock
         blocks.push(MarkdownBlock::CodeBlock {
             language: split.language,
             code,
+            collapsed_preview: None,
             line_count,
             is_closed: false,
         });
@@ -572,17 +575,8 @@ fn compute_dangling_delimiter_suffix(tail: &str) -> String {
         if bytes[idx..].starts_with(b"**") {
             let next_byte = bytes.get(idx + 2).copied();
             let prev_byte = idx.checked_sub(1).and_then(|p| bytes.get(p).copied());
-
-            if let Some(pos) = open_delims.iter().rposition(|&d| d == "**") {
-                if !prev_byte.is_some_and(|b| b.is_ascii_whitespace()) {
-                    open_delims.remove(pos);
-                }
-            } else if next_byte.is_some_and(|b| !b.is_ascii_whitespace()) {
-                open_delims.push("**");
-            }
-
+            toggle_dangling_delim(&mut open_delims, "**", prev_byte, next_byte);
             idx += 2;
-
             continue;
         }
 
@@ -595,35 +589,18 @@ fn compute_dangling_delimiter_suffix(tail: &str) -> String {
             if !is_bullet {
                 let next_byte = bytes.get(idx + 1).copied();
                 let prev_byte = idx.checked_sub(1).and_then(|p| bytes.get(p).copied());
-
-                if let Some(pos) = open_delims.iter().rposition(|&d| d == "*") {
-                    if !prev_byte.is_some_and(|b| b.is_ascii_whitespace()) {
-                        open_delims.remove(pos);
-                    }
-                } else if next_byte.is_some_and(|b| !b.is_ascii_whitespace()) {
-                    open_delims.push("*");
-                }
+                toggle_dangling_delim(&mut open_delims, "*", prev_byte, next_byte);
             }
 
             idx += 1;
-
             continue;
         }
 
         if bytes[idx..].starts_with(b"~~") {
             let next_byte = bytes.get(idx + 2).copied();
             let prev_byte = idx.checked_sub(1).and_then(|p| bytes.get(p).copied());
-
-            if let Some(pos) = open_delims.iter().rposition(|&d| d == "~~") {
-                if !prev_byte.is_some_and(|b| b.is_ascii_whitespace()) {
-                    open_delims.remove(pos);
-                }
-            } else if next_byte.is_some_and(|b| !b.is_ascii_whitespace()) {
-                open_delims.push("~~");
-            }
-
+            toggle_dangling_delim(&mut open_delims, "~~", prev_byte, next_byte);
             idx += 2;
-
             continue;
         }
 
@@ -643,6 +620,21 @@ fn compute_dangling_delimiter_suffix(tail: &str) -> String {
     }
 
     suffix
+}
+
+fn toggle_dangling_delim(
+    open_delims: &mut Vec<&'static str>,
+    delim: &'static str,
+    prev_byte: Option<u8>,
+    next_byte: Option<u8>,
+) {
+    if let Some(pos) = open_delims.iter().rposition(|&d| d == delim) {
+        if !prev_byte.is_some_and(|b| b.is_ascii_whitespace()) {
+            open_delims.remove(pos);
+        }
+    } else if next_byte.is_some_and(|b| !b.is_ascii_whitespace()) {
+        open_delims.push(delim);
+    }
 }
 
 fn count_byte_run(bytes: &[u8], start: usize, target: u8) -> usize {
@@ -677,6 +669,52 @@ fn count_code_lines(code: &str) -> usize {
     } else {
         code.lines().count().max(1)
     }
+}
+
+fn build_collapsed_code_preview(code: &str, line_count: usize) -> Option<SharedString> {
+    if line_count <= INITIAL_VISIBLE_CODE_LINES {
+        return None;
+    }
+
+    if !code.contains('\r') {
+        let mut lines_seen = 0usize;
+        for (idx, byte) in code.bytes().enumerate() {
+            if byte == b'\n' {
+                lines_seen += 1;
+                if lines_seen == INITIAL_VISIBLE_CODE_LINES {
+                    return Some(SharedString::from(code[..idx].to_string()));
+                }
+            }
+        }
+    }
+
+    let truncated: String = code
+        .lines()
+        .take(INITIAL_VISIBLE_CODE_LINES)
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    Some(SharedString::from(truncated))
+}
+
+pub(crate) const fn blockquote_child_block_idx(block_idx: usize, idx: usize) -> usize {
+    block_idx * 17 + idx + 1
+}
+
+pub(crate) const fn list_item_child_block_idx(
+    block_idx: usize,
+    item_idx: usize,
+    child_idx: usize,
+) -> usize {
+    block_idx * 31 + item_idx * 7 + child_idx + 1
+}
+
+pub(crate) const fn footnote_child_block_idx(
+    block_idx: usize,
+    item_idx: usize,
+    child_idx: usize,
+) -> usize {
+    block_idx * 41 + item_idx * 11 + child_idx + 1
 }
 
 #[derive(Default)]
@@ -949,18 +987,9 @@ fn trim_autolink_trailing(text: &str, start: usize, mut end: usize) -> usize {
 
         let should_trim = match last {
             '.' | ',' | ';' | ':' | '!' | '?' | '*' | '~' | '_' => true,
-            ')' => {
-                candidate.chars().filter(|&c| c == ')').count()
-                    > candidate.chars().filter(|&c| c == '(').count()
-            }
-            ']' => {
-                candidate.chars().filter(|&c| c == ']').count()
-                    > candidate.chars().filter(|&c| c == '[').count()
-            }
-            '}' => {
-                candidate.chars().filter(|&c| c == '}').count()
-                    > candidate.chars().filter(|&c| c == '{').count()
-            }
+            ')' => has_unmatched_closing(candidate.as_bytes(), b'(', b')'),
+            ']' => has_unmatched_closing(candidate.as_bytes(), b'[', b']'),
+            '}' => has_unmatched_closing(candidate.as_bytes(), b'{', b'}'),
             _ => false,
         };
 
@@ -972,6 +1001,18 @@ fn trim_autolink_trailing(text: &str, start: usize, mut end: usize) -> usize {
     }
 
     end
+}
+
+fn has_unmatched_closing(bytes: &[u8], open: u8, close: u8) -> bool {
+    let mut balance = 0isize;
+    for &b in bytes {
+        if b == open {
+            balance += 1;
+        } else if b == close {
+            balance -= 1;
+        }
+    }
+    balance < 0
 }
 
 fn is_valid_autolink_candidate(candidate: &str, is_www: bool) -> bool {
@@ -1258,12 +1299,14 @@ fn parse_complete_gfm(source: &str) -> Vec<MarkdownBlock> {
                         }
 
                         let line_count = count_code_lines(&code);
+                        let collapsed_preview = build_collapsed_code_preview(&code, line_count);
 
                         push_block(
                             &mut stack,
                             MarkdownBlock::CodeBlock {
                                 language,
                                 code: SharedString::from(code),
+                                collapsed_preview,
                                 line_count,
                                 is_closed: true,
                             },
@@ -1380,12 +1423,16 @@ fn parse_complete_gfm(source: &str) -> Vec<MarkdownBlock> {
                             }
                         }
 
+                        let col_min_widths_bits =
+                            compute_table_column_min_widths(col_count, &headers, &rows);
+
                         push_block(
                             &mut stack,
                             MarkdownBlock::Table {
                                 alignments,
                                 headers,
                                 rows,
+                                col_min_widths_bits,
                             },
                         );
                     }
@@ -1559,6 +1606,7 @@ fn parse_complete_gfm(source: &str) -> Vec<MarkdownBlock> {
                     MarkdownBlock::CodeBlock {
                         language,
                         code: SharedString::from(code),
+                        collapsed_preview: None,
                         line_count,
                         is_closed: false,
                     },
@@ -1673,11 +1721,20 @@ pub fn render_markdown_blocks(
     pending: &mut MarkdownPendingRequests<'_>,
     cx: &App,
 ) -> AnyElement {
+    render_markdown_block_iter(blocks.iter(), ctx, pending, cx)
+}
+
+pub(crate) fn render_markdown_block_iter<'a>(
+    blocks: impl Iterator<Item = &'a MarkdownBlock>,
+    ctx: &MarkdownRenderContext<'_>,
+    pending: &mut MarkdownPendingRequests<'_>,
+    cx: &App,
+) -> AnyElement {
     let theme = cx.theme();
 
     let mut column = div().flex().flex_col().gap(px(8.0)).w_full();
 
-    for (idx, block) in blocks.iter().enumerate() {
+    for (idx, block) in blocks.enumerate() {
         let block_fade = ctx.stream_fade.map(|params| {
             if idx < ctx.stable_block_count {
                 params.with_animate_initial(false)
@@ -1735,15 +1792,26 @@ fn render_markdown_block(
         MarkdownBlock::CodeBlock {
             language,
             code,
+            collapsed_preview,
             line_count,
             is_closed,
         } => {
             if *is_closed && is_mermaid_language(language.as_ref()) {
-                render_mermaid_block(code, *line_count, block_idx, ctx, theme, pending, cx)
+                render_mermaid_block(
+                    code,
+                    collapsed_preview.as_ref(),
+                    *line_count,
+                    block_idx,
+                    ctx,
+                    theme,
+                    pending,
+                    cx,
+                )
             } else {
                 render_code_block(
                     language.as_ref(),
                     code,
+                    collapsed_preview.as_ref(),
                     *line_count,
                     *is_closed,
                     block_idx,
@@ -1812,7 +1880,7 @@ fn render_markdown_block(
                 for (child_idx, child) in item.children.iter().enumerate() {
                     body = body.child(render_markdown_block(
                         child,
-                        block_idx * 31 + item_idx * 7 + child_idx + 1,
+                        list_item_child_block_idx(block_idx, item_idx, child_idx),
                         fade,
                         ctx,
                         theme,
@@ -1848,7 +1916,7 @@ fn render_markdown_block(
             for (idx, child) in children.iter().enumerate() {
                 inner = inner.child(render_markdown_block(
                     child,
-                    block_idx * 17 + idx + 1,
+                    blockquote_child_block_idx(block_idx, idx),
                     fade,
                     ctx,
                     theme,
@@ -1863,7 +1931,17 @@ fn render_markdown_block(
             alignments,
             headers,
             rows,
-        } => render_table(alignments, headers, rows, block_idx, fade, ctx, theme),
+            col_min_widths_bits,
+        } => render_table(
+            alignments,
+            headers,
+            rows,
+            col_min_widths_bits,
+            block_idx,
+            fade,
+            ctx,
+            theme,
+        ),
         MarkdownBlock::Image { alt, src, href } => render_markdown_image(
             alt,
             src,
@@ -2309,6 +2387,7 @@ fn merge_highlight_style(mut base: HighlightStyle, overlay: HighlightStyle) -> H
 fn render_code_block(
     language: Option<&SharedString>,
     code: &SharedString,
+    collapsed_preview: Option<&SharedString>,
     line_count: usize,
     is_closed: bool,
     block_idx: usize,
@@ -2336,6 +2415,7 @@ fn render_code_block(
     let code_body = render_code_body_section(
         language,
         code,
+        collapsed_preview,
         line_count,
         is_closed,
         block_idx,
@@ -2383,8 +2463,10 @@ fn render_code_block(
     card.into_any_element()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_mermaid_block(
     code: &SharedString,
+    collapsed_preview: Option<&SharedString>,
     line_count: usize,
     block_idx: usize,
     ctx: &MarkdownRenderContext<'_>,
@@ -2404,6 +2486,7 @@ fn render_mermaid_block(
     if let Some(MermaidCacheEntry::Failed(reason)) = cache_entry {
         return render_mermaid_fallback_block(
             code,
+            collapsed_preview,
             line_count,
             block_idx,
             reason,
@@ -2531,6 +2614,7 @@ fn render_mermaid_block(
         let code_body = render_code_body_section(
             Some(&SharedString::from("mermaid")),
             code,
+            collapsed_preview,
             line_count,
             true,
             block_idx,
@@ -2644,6 +2728,7 @@ fn render_mermaid_block(
 #[allow(clippy::too_many_arguments)]
 fn render_mermaid_fallback_block(
     code: &SharedString,
+    collapsed_preview: Option<&SharedString>,
     line_count: usize,
     block_idx: usize,
     reason: SharedString,
@@ -2666,6 +2751,7 @@ fn render_mermaid_fallback_block(
     let code_body = render_code_body_section(
         Some(&SharedString::from("mermaid")),
         code,
+        collapsed_preview,
         line_count,
         true,
         block_idx,
@@ -2835,6 +2921,7 @@ fn render_mermaid_tab_button(
 fn render_code_body_section(
     language: Option<&SharedString>,
     code: &SharedString,
+    collapsed_preview: Option<&SharedString>,
     line_count: usize,
     is_closed: bool,
     block_idx: usize,
@@ -2856,13 +2943,10 @@ fn render_code_body_section(
     };
 
     let visible_code: SharedString = if hidden_lines > 0 {
-        let truncated: String = code
-            .lines()
-            .take(INITIAL_VISIBLE_CODE_LINES)
-            .collect::<Vec<_>>()
-            .join("\n");
-
-        SharedString::from(truncated)
+        collapsed_preview
+            .cloned()
+            .or_else(|| build_collapsed_code_preview(code, line_count))
+            .unwrap_or_else(|| code.clone())
     } else {
         code.clone()
     };
@@ -2972,8 +3056,8 @@ fn compute_table_column_min_widths(
     col_count: usize,
     headers: &[StyledSpans],
     rows: &[Vec<StyledSpans>],
-) -> Vec<f32> {
-    let mut widths = vec![88.0f32; col_count];
+) -> Vec<u32> {
+    let mut widths = vec![88.0f32.to_bits(); col_count];
 
     for (col_idx, slot) in widths.iter_mut().enumerate() {
         let mut max_units = headers
@@ -2986,28 +3070,28 @@ fn compute_table_column_min_widths(
             }
         }
 
-        *slot = (max_units.clamp(6.0, 28.0) * 8.2 + 24.0).clamp(88.0, 250.0);
+        let width = (max_units.clamp(6.0, 28.0) * 8.2 + 24.0).clamp(88.0, 250.0);
+        *slot = width.to_bits();
     }
 
     widths
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_table(
     alignments: &[TableAlignment],
     headers: &[StyledSpans],
     rows: &[Vec<StyledSpans>],
+    col_min_widths_bits: &[u32],
     block_idx: usize,
     fade: Option<StreamFadeParams>,
     ctx: &MarkdownRenderContext<'_>,
     theme: &Theme,
 ) -> AnyElement {
-    let col_count = headers
-        .len()
-        .max(alignments.len())
-        .max(rows.iter().map(Vec::len).max().unwrap_or(0));
-
-    let col_min_widths = compute_table_column_min_widths(col_count, headers, rows);
-    let total_min_w: f32 = col_min_widths.iter().sum();
+    let total_min_w: f32 = col_min_widths_bits
+        .iter()
+        .map(|&bits| f32::from_bits(bits))
+        .sum();
     let table_id = SharedString::from(format!("{}-table-scroll-{block_idx}", ctx.row_key));
     let debug_id = SharedString::from(format!("{}-table-{block_idx}", ctx.row_key));
 
@@ -3023,7 +3107,9 @@ fn render_table(
 
         for (col_idx, cell) in headers.iter().enumerate() {
             let align = alignments.get(col_idx).copied().unwrap_or_default();
-            let min_w = col_min_widths.get(col_idx).copied().unwrap_or(88.0);
+            let min_w = col_min_widths_bits
+                .get(col_idx)
+                .map_or(88.0, |&bits| f32::from_bits(bits));
 
             let mut cell_el = div()
                 .flex()
@@ -3066,7 +3152,9 @@ fn render_table(
 
         for (col_idx, cell) in row.iter().enumerate() {
             let align = alignments.get(col_idx).copied().unwrap_or_default();
-            let min_w = col_min_widths.get(col_idx).copied().unwrap_or(88.0);
+            let min_w = col_min_widths_bits
+                .get(col_idx)
+                .map_or(88.0, |&bits| f32::from_bits(bits));
 
             let mut cell_el = div()
                 .flex()
@@ -3146,7 +3234,7 @@ fn render_footnotes(
                     .into_any_element(),
                 other => render_markdown_block(
                     other,
-                    block_idx * 41 + item_idx * 11 + child_idx + 1,
+                    footnote_child_block_idx(block_idx, item_idx, child_idx),
                     fade,
                     ctx,
                     theme,
@@ -3262,6 +3350,7 @@ mod tests {
             alignments,
             headers,
             rows,
+            ..
         } = &blocks[0]
         else {
             panic!("expected table");

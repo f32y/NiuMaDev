@@ -107,6 +107,7 @@ fn streaming_markdown_handles_unclosed_code_fences_and_inline_markers() {
             code,
             line_count,
             is_closed,
+            ..
         } => {
             assert_eq!(language.as_deref(), Some("rust"));
             assert!(!*is_closed);

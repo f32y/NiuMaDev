@@ -424,29 +424,32 @@ fn push_wave_chunks(
     let desired_slices = (delta_len / WAVE_SLICE_TARGET_BYTES).clamp(2, MAX_WAVE_SLICES);
     let step_ms = WAVE_STAGGER_MS.min(MAX_WAVE_STAGGER_MS / ((desired_slices - 1) as u64).max(1));
 
-    let mut slice_bounds = Vec::with_capacity(desired_slices);
+    out.reserve(desired_slices);
+
     let mut cursor = start;
+    let mut wave_idx = 0u64;
 
     for slice_idx in 1..desired_slices {
         let approx = start + (delta_len * slice_idx) / desired_slices;
         let split = snap_wave_split_point(text, cursor, end, approx);
 
         if split > cursor && split < end {
-            slice_bounds.push(cursor..split);
+            out.push(StreamFadeChunk {
+                start: cursor,
+                end: split,
+                started_at: now + Duration::from_millis(wave_idx * step_ms),
+            });
 
             cursor = split;
+            wave_idx += 1;
         }
     }
 
     if cursor < end {
-        slice_bounds.push(cursor..end);
-    }
-
-    for (idx, range) in slice_bounds.into_iter().enumerate() {
         out.push(StreamFadeChunk {
-            start: range.start,
-            end: range.end,
-            started_at: now + Duration::from_millis((idx as u64) * step_ms),
+            start: cursor,
+            end,
+            started_at: now + Duration::from_millis(wave_idx * step_ms),
         });
     }
 }

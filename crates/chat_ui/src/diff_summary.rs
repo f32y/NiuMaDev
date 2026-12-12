@@ -442,7 +442,8 @@ fn render_micro_action_row(
     let copy_text = row.copy_text.clone();
     let copy_tooltip = tr!(cx, "chat.copy");
     let fork_tooltip = tr!(cx, "chat.fork");
-    let timestamp = format_exact_timestamp(row.ended_at_ms, ctx.now_ms);
+    let ended_at_ms = row.ended_at_ms;
+    let now_ms = ctx.now_ms;
     let row_key = row.key.clone();
     let turn = row.turn;
     let show_actions = ctx.show_actions;
@@ -543,7 +544,7 @@ fn render_micro_action_row(
 
                 actions = actions.child(fork_btn);
 
-                if let Some(timestamp) = timestamp {
+                if let Some(timestamp) = format_exact_timestamp(ended_at_ms, now_ms) {
                     actions = actions.child(
                         div()
                             .ml(px(2.0))

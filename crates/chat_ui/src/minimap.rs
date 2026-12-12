@@ -2,8 +2,7 @@
 //! continuous fisheye bar stretching, accurate single-turn position tracking, and
 //! floating turn preview cards.
 
-use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::cell::Cell;
 use std::f32::consts::PI;
 use std::panic::Location;
 use std::rc::Rc;
@@ -25,6 +24,8 @@ use nmd_protocol::chat::{
 };
 use nmd_protocol::id::TranscriptItemId;
 use nmd_ui::{ActiveTheme, OVERLAY_PRIORITY_POPOVER, Spinner, Theme, blend_hsla};
+use rustc_hash::{FxHashMap, FxHashSet};
+use smallvec::SmallVec;
 
 use crate::grouper::PreparedRow;
 
@@ -155,11 +156,11 @@ pub fn derive_loaded_minimap_turns(
     items: &[TranscriptItem],
     start_index: usize,
 ) -> Vec<MinimapTurn> {
-    let mut seq_by_id = Vec::new();
+    let mut seq_by_id: FxHashMap<&TranscriptItemId, usize> = FxHashMap::default();
 
     for (offset, item) in items.iter().enumerate() {
         if let TranscriptItem::UserMessage(user) = item {
-            seq_by_id.push((&user.id, start_index + offset));
+            seq_by_id.insert(&user.id, start_index + offset);
         }
     }
 
@@ -201,10 +202,7 @@ pub fn derive_loaded_minimap_turns(
             OUTLINE_PREVIEW_MAX_CHARS,
         );
 
-        let seq = seq_by_id
-            .iter()
-            .find(|(id, _)| **id == user.item_id)
-            .map(|(_, seq)| *seq);
+        let seq = seq_by_id.get(&user.item_id).copied();
 
         turns.push(MinimapTurn {
             item_id: user.item_id.clone(),
@@ -229,7 +227,7 @@ pub fn merge_outline_with_loaded_turns(
         return loaded.to_vec();
     }
 
-    let loaded_ids: HashSet<&TranscriptItemId> = loaded.iter().map(|t| &t.item_id).collect();
+    let loaded_ids: FxHashSet<&TranscriptItemId> = loaded.iter().map(|t| &t.item_id).collect();
 
     let mut merged = Vec::with_capacity(outline.len().max(loaded.len()));
 
@@ -291,20 +289,33 @@ pub fn resolve_active_turn_index(query: &ActiveTurnQuery<'_>) -> Option<usize> {
     let viewport_height = (query.viewport_bottom - query.viewport_top).max(1.0);
 
     // Build per-turn rendered vertical spans from the exact prepainted row bounds.
-    let mut turn_spans: Vec<(usize, f32, f32)> = Vec::new();
+    let mut turn_spans: SmallVec<[(usize, f32, f32); 16]> = SmallVec::new();
+    let mut sorted = true;
 
     for &(row_ix, top, bottom) in query.prepainted_rows {
         let turn_idx = turn_index_for_row(query.turns, first_loaded, row_ix);
 
-        if let Some(existing) = turn_spans.iter_mut().find(|(idx, _, _)| *idx == turn_idx) {
+        if let Some(last) = turn_spans.last_mut()
+            && last.0 == turn_idx
+        {
+            last.1 = last.1.min(top);
+            last.2 = last.2.max(bottom);
+        } else if let Some(existing) = turn_spans.iter_mut().find(|(idx, _, _)| *idx == turn_idx) {
             existing.1 = existing.1.min(top);
             existing.2 = existing.2.max(bottom);
         } else {
+            if let Some(last) = turn_spans.last()
+                && turn_idx < last.0
+            {
+                sorted = false;
+            }
             turn_spans.push((turn_idx, top, bottom));
         }
     }
 
-    turn_spans.sort_unstable_by_key(|(idx, _, _)| *idx);
+    if !sorted {
+        turn_spans.sort_unstable_by_key(|(idx, _, _)| *idx);
+    }
 
     // Keep a clicked minimap bar highlighted while its turn stays visible in the viewport.
     if let Some(pinned) = query.pinned_jump_turn
@@ -516,16 +527,17 @@ pub fn compute_minimap_bars(
     }
 
     // Pick `resting_count` evenly distributed major slots inside `0..expanded_count`.
-    let major_slots: Vec<usize> = if expanded_count <= resting_count {
-        (0..expanded_count).collect()
-    } else {
-        (0..resting_count)
-            .map(|rank| {
-                ((rank * (expanded_count - 1) + (resting_count - 1) / 2) / (resting_count - 1))
-                    .min(expanded_count - 1)
-            })
-            .collect()
-    };
+    let major_slots: SmallVec<[usize; MINIMAP_RESTING_MAX_BARS]> =
+        if expanded_count <= resting_count {
+            (0..expanded_count).collect()
+        } else {
+            (0..resting_count)
+                .map(|rank| {
+                    ((rank * (expanded_count - 1) + (resting_count - 1) / 2) / (resting_count - 1))
+                        .min(expanded_count - 1)
+                })
+                .collect()
+        };
 
     let active_turn = active_turn_index
         .unwrap_or(turn_count.saturating_sub(1))
@@ -566,7 +578,8 @@ pub fn compute_minimap_bars(
     };
 
     // First compute every bar's exact Y coordinate so we can identify the single closest hovered bar.
-    let mut bar_coords: Vec<(usize, bool, f32, f32, bool)> = Vec::with_capacity(expanded_count);
+    let mut bar_coords: SmallVec<[(usize, bool, f32, f32, bool); MINIMAP_EXPANDED_MAX_BARS]> =
+        SmallVec::with_capacity(expanded_count);
     let mut major_cursor = 0usize;
 
     for slot_index in 0..expanded_count {
@@ -706,16 +719,27 @@ struct RailGeometry {
     view_top: f32,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct MinimapLastFrameParams {
+    center_y: f32,
+    expand_progress: f32,
+    hover_wave_progress: f32,
+    animated_pointer_y: Option<f32>,
+    compact_gutter: bool,
+    hovered: bool,
+    hovered_turn_index: Option<usize>,
+}
+
 /// Independent leaf GPUI view rendering the floating horizontal-bar minimap and hover preview card.
 pub struct MinimapView {
     sync: MinimapSyncState,
     hovered: bool,
-    pointer_y: Option<f32>,
+    pointer_y: Rc<Cell<Option<f32>>>,
     hovered_turn_index: Option<usize>,
     dragging: bool,
     pending_jump_item_id: Option<TranscriptItemId>,
     last_rail_geometry: Rc<Cell<Option<RailGeometry>>>,
-    last_debug_snapshot: Rc<RefCell<MinimapDebugSnapshot>>,
+    last_frame_params: Rc<Cell<Option<MinimapLastFrameParams>>>,
     render_count: Cell<usize>,
     _subscriptions: Vec<Subscription>,
 }
@@ -730,12 +754,12 @@ impl MinimapView {
         Self {
             sync: MinimapSyncState::default(),
             hovered: false,
-            pointer_y: None,
+            pointer_y: Rc::new(Cell::new(None)),
             hovered_turn_index: None,
             dragging: false,
             pending_jump_item_id: None,
             last_rail_geometry: Rc::new(Cell::new(None)),
-            last_debug_snapshot: Rc::new(RefCell::new(MinimapDebugSnapshot::default())),
+            last_frame_params: Rc::new(Cell::new(None)),
             render_count: Cell::new(0),
             _subscriptions: vec![theme_sub, locale_sub],
         }
@@ -786,14 +810,13 @@ impl MinimapView {
 
         self.sync = MinimapSyncState::default();
         self.hovered = false;
-        self.pointer_y = None;
+        self.pointer_y.set(None);
         self.hovered_turn_index = None;
         self.dragging = false;
         self.pending_jump_item_id = None;
 
         self.last_rail_geometry.set(None);
-
-        *self.last_debug_snapshot.borrow_mut() = MinimapDebugSnapshot::default();
+        self.last_frame_params.set(None);
 
         cx.notify();
     }
@@ -807,7 +830,39 @@ impl MinimapView {
     }
 
     pub fn debug_snapshot(&self) -> MinimapDebugSnapshot {
-        self.last_debug_snapshot.borrow().clone()
+        let Some(frame) = self.last_frame_params.get() else {
+            return MinimapDebugSnapshot::default();
+        };
+
+        let layout = compute_minimap_bars(
+            &self.sync.turns,
+            self.sync.active_turn_index,
+            self.sync.viewport_height_px,
+            frame.center_y,
+            frame.expand_progress,
+            frame.hover_wave_progress,
+            frame.animated_pointer_y,
+            frame.compact_gutter,
+        );
+
+        let visible_bar_count = layout.bars.iter().filter(|bar| bar.opacity > 0.02).count();
+        let active_bar_count = layout
+            .bars
+            .iter()
+            .filter(|bar| bar.is_active && bar.opacity > 0.02)
+            .count();
+
+        MinimapDebugSnapshot {
+            turn_count: self.sync.turns.len(),
+            active_turn_index: self.sync.active_turn_index,
+            hovered: frame.hovered,
+            hovered_turn_index: frame.hovered_turn_index,
+            expand_progress: frame.expand_progress,
+            hover_wave_progress: frame.hover_wave_progress,
+            visible_bar_count,
+            active_bar_count,
+            bars: layout.bars,
+        }
     }
 
     fn resolve_turn_for_window_y(&self, window_y: f32) -> Option<usize> {
@@ -829,7 +884,7 @@ impl MinimapView {
         self.hovered = is_hovered;
 
         if !is_hovered {
-            self.pointer_y = None;
+            self.pointer_y.set(None);
             self.hovered_turn_index = None;
             self.dragging = false;
         }
@@ -837,7 +892,12 @@ impl MinimapView {
         cx.notify();
     }
 
-    fn handle_mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+    fn handle_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let window_y = f32::from(event.position.y);
         let next_turn = self.resolve_turn_for_window_y(window_y);
 
@@ -849,6 +909,7 @@ impl MinimapView {
 
         let pointer_changed = self
             .pointer_y
+            .get()
             .is_none_or(|prev| (prev - window_y).abs() >= 2.0);
 
         let turn_changed = self.hovered_turn_index != next_turn;
@@ -858,7 +919,7 @@ impl MinimapView {
         }
 
         if pointer_changed || !was_hovered || turn_changed {
-            self.pointer_y = Some(window_y);
+            self.pointer_y.set(Some(window_y));
         }
 
         self.hovered_turn_index = next_turn;
@@ -870,8 +931,10 @@ impl MinimapView {
             self.emit_jump(turn_index, cx);
         }
 
-        if !was_hovered || pointer_changed || turn_changed {
+        if !was_hovered || turn_changed {
             cx.notify();
+        } else if pointer_changed {
+            window.request_animation_frame();
         }
     }
 
@@ -883,7 +946,7 @@ impl MinimapView {
 
         self.hovered = true;
         self.dragging = true;
-        self.pointer_y = Some(window_y);
+        self.pointer_y.set(Some(window_y));
         self.hovered_turn_index = next_turn;
 
         if let Some(turn_index) = next_turn {
@@ -1071,8 +1134,7 @@ impl Render for MinimapView {
 
         if self.sync.turns.len() < MINIMAP_MIN_TURNS {
             self.last_rail_geometry.set(None);
-
-            *self.last_debug_snapshot.borrow_mut() = MinimapDebugSnapshot::default();
+            self.last_frame_params.set(None);
 
             return div().size_0().into_any_element();
         }
@@ -1105,6 +1167,7 @@ impl Render for MinimapView {
 
         let effective_hovered_turn = if self.hovered {
             self.pointer_y
+                .get()
                 .and_then(|py| self.resolve_turn_for_window_y(py))
                 .or(self.hovered_turn_index)
         } else {
@@ -1116,7 +1179,7 @@ impl Render for MinimapView {
             turns: Arc::clone(&self.sync.turns),
             active_turn_index: self.sync.active_turn_index,
             hovered: self.hovered,
-            pointer_y: self.pointer_y,
+            pointer_y: Rc::clone(&self.pointer_y),
             viewport_height: self.sync.viewport_height_px,
             compact_gutter,
             rail_left_in_hit,
@@ -1125,7 +1188,7 @@ impl Render for MinimapView {
             wave_color: theme.fg_secondary,
             inactive_color: theme.fg_muted,
             last_rail_geometry: Rc::clone(&self.last_rail_geometry),
-            last_debug_snapshot: Rc::clone(&self.last_debug_snapshot),
+            last_frame_params: Rc::clone(&self.last_frame_params),
             hovered_turn_index: effective_hovered_turn,
         };
 
@@ -1140,8 +1203,8 @@ impl Render for MinimapView {
             .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
                 this.update_hover(*hovered, cx);
             }))
-            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _window, cx| {
-                this.handle_mouse_move(event, cx);
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                this.handle_mouse_move(event, window, cx);
             }))
             .on_mouse_down(
                 MouseButton::Left,
@@ -1197,7 +1260,7 @@ struct MinimapTrackElement {
     turns: Arc<Vec<MinimapTurn>>,
     active_turn_index: Option<usize>,
     hovered: bool,
-    pointer_y: Option<f32>,
+    pointer_y: Rc<Cell<Option<f32>>>,
     viewport_height: f32,
     compact_gutter: bool,
     rail_left_in_hit: f32,
@@ -1206,7 +1269,7 @@ struct MinimapTrackElement {
     wave_color: Hsla,
     inactive_color: Hsla,
     last_rail_geometry: Rc<Cell<Option<RailGeometry>>>,
-    last_debug_snapshot: Rc<RefCell<MinimapDebugSnapshot>>,
+    last_frame_params: Rc<Cell<Option<MinimapLastFrameParams>>>,
     hovered_turn_index: Option<usize>,
 }
 
@@ -1247,16 +1310,16 @@ impl Element for MinimapTrackElement {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
+        let pointer_target = self.pointer_y.get();
         let target_expand = if self.hovered { 1.0 } else { 0.0 };
 
-        let target_wave = if self.hovered && self.pointer_y.is_some() {
+        let target_wave = if self.hovered && pointer_target.is_some() {
             1.0
         } else {
             0.0
         };
 
         let center_y = f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5;
-        let pointer_target = self.pointer_y;
 
         let (expand_progress, hover_wave_progress, animated_pointer_y) = window.with_element_state(
             global_id.expect("MinimapTrackElement requires an ElementId"),
@@ -1437,25 +1500,15 @@ impl Element for MinimapTrackElement {
             view_top,
         }));
 
-        let visible_bar_count = layout.bars.iter().filter(|bar| bar.opacity > 0.02).count();
-
-        let active_bar_count = layout
-            .bars
-            .iter()
-            .filter(|bar| bar.is_active && bar.opacity > 0.02)
-            .count();
-
-        *self.last_debug_snapshot.borrow_mut() = MinimapDebugSnapshot {
-            turn_count: self.turns.len(),
-            active_turn_index: self.active_turn_index,
-            hovered: self.hovered,
-            hovered_turn_index: self.hovered_turn_index,
+        self.last_frame_params.set(Some(MinimapLastFrameParams {
+            center_y,
             expand_progress,
             hover_wave_progress,
-            visible_bar_count,
-            active_bar_count,
-            bars: layout.bars.clone(),
-        };
+            animated_pointer_y,
+            compact_gutter: self.compact_gutter,
+            hovered: self.hovered,
+            hovered_turn_index: self.hovered_turn_index,
+        }));
 
         MinimapTrackPrepaint {
             layout,

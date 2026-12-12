@@ -154,13 +154,15 @@ pub fn render_user_bubble(
 
     let has_copy = !row.text.is_empty();
     let has_rewind = ctx.on_rewind.is_some();
-    let timestamp = format_exact_timestamp(row.created_at_ms, ctx.now_ms);
+    let created_at_ms = row.created_at_ms;
+    let now_ms = ctx.now_ms;
+    let has_timestamp = created_at_ms > 0;
     let show_actions = ctx.show_actions;
     let on_copy = ctx.on_copy.clone();
     let on_rewind = ctx.on_rewind.clone();
     let turn = row.turn;
 
-    if has_copy || has_rewind || timestamp.is_some() {
+    if has_copy || has_rewind || has_timestamp {
         if let Some(on_hover) = ctx.on_hover.clone() {
             column = column.on_hover(move |hovered, window, cx| {
                 on_hover(*hovered, window, cx);
@@ -200,7 +202,7 @@ pub fn render_user_bubble(
                         .h_full()
                         .opacity(alpha);
 
-                    if let Some(timestamp) = timestamp {
+                    if let Some(timestamp) = format_exact_timestamp(created_at_ms, now_ms) {
                         actions = actions.child(
                             div()
                                 .text_size(px(12.0))
