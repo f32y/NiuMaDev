@@ -6,20 +6,19 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use nmd_protocol::chat::{
-    BackgroundTaskOutputSnapshot, BlobRef, ChatPhase, ChatSnapshot, ConversationOutline,
-    FileReference, SubagentSummary, SubagentViewSnapshot, ToolDiff, ViewSlots,
-    fold_optional_freeform_fields, normalize_question_receipt_entries,
+    BackgroundTaskOutputSnapshot, BlobRef, ChatSnapshot, ConversationOutline, FileReference,
+    SubagentSummary, SubagentViewSnapshot,
 };
 use nmd_protocol::id::{BackgroundTaskId, ChatId, SubagentId};
 use nmd_protocol::remote::{RemoteAttachResult, RemoteChatSummary, RemoteCommand, RemoteEvent};
 use nmd_remote::{ClientHostEvent, HostConnectionState, RemoteHostClient};
 use nmd_remote_core::{
-    ChatViewReplica, DiffLine, DiffLineKind, GroupedRow, PatchApplyOutcome, WorkStep,
-    compute_diff_lines, format_unified_patch, group_transcript,
+    ChatViewReplica, DiffPayloadError, GroupedRowPayload, PatchApplyOutcome,
+    compute_diff_payload_json, group_replica_rows, render_chat_payload_json,
 };
 use parking_lot::Mutex;
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio::runtime::Handle as TokioHandle;
 use tokio::sync::{broadcast, watch};
 use tokio::time::sleep;
@@ -34,113 +33,6 @@ const INITIAL_PAGE_SIZE: u32 = 25;
 const OLDER_PAGE_SIZE: u32 = 40;
 const COALESCE_INTERVAL: Duration = Duration::from_millis(16);
 const MAX_OUTLINE_JUMP_PAGES: usize = 50;
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ChatRenderPayload<'a> {
-    chat_id: &'a str,
-    revision: u64,
-    start_index: usize,
-    end_index: usize,
-    total_items: usize,
-    has_older: bool,
-    is_hibernated_preview: bool,
-    is_loading: bool,
-    error_message: Option<&'a str>,
-    slots: &'a ViewSlots,
-    rows: Vec<MobileGroupedRow>,
-}
-
-#[derive(Serialize)]
-#[serde(
-    tag = "kind",
-    rename_all = "snake_case",
-    rename_all_fields = "camelCase"
-)]
-enum MobileGroupedRow {
-    User {
-        item: Value,
-    },
-    Assistant {
-        item: Value,
-    },
-    WorkGroup {
-        id: String,
-        turn: u32,
-        is_streaming: bool,
-        completed_count: usize,
-        failed_count: usize,
-        active_preview: Option<String>,
-        steps: Vec<Value>,
-    },
-    SingleThought {
-        item: Value,
-    },
-    SingleToolCall {
-        item: Value,
-    },
-    TurnDiffRollup {
-        id: String,
-        turn: u32,
-        total_added: u32,
-        total_deleted: u32,
-        partial: bool,
-        files: Vec<MobileFileDiffSummary>,
-    },
-    QuestionAnswer {
-        item: Value,
-    },
-    Notice {
-        item: Value,
-    },
-    TurnStatus {
-        item: Value,
-    },
-    SubagentGroup {
-        id: String,
-        turn: u32,
-        items: Vec<Value>,
-    },
-    BackgroundTaskGroup {
-        id: String,
-        turn: u32,
-        items: Vec<Value>,
-    },
-    Artifact {
-        item: Value,
-    },
-    TurnDivider {
-        id: String,
-        turn: u32,
-    },
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct MobileFileDiffSummary {
-    path: String,
-    change_kind: String,
-    added: u32,
-    deleted: u32,
-    truncated: bool,
-    diff: ToolDiff,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct DiffResultPayload {
-    lines: Vec<MobileDiffLine>,
-    unified_patch: String,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct MobileDiffLine {
-    kind: &'static str,
-    old_line: Option<u32>,
-    new_line: Option<u32>,
-    text: String,
-}
 
 struct ChatState {
     replica: Option<ChatViewReplica>,
@@ -432,72 +324,14 @@ impl ChatSessionHandle {
     /// Returns the full render-ready JSON payload (slots + grouped rows + paging cursor).
     pub fn render_state_json(&self) -> String {
         let st = self.state.lock();
-        let default_slots = ViewSlots::default();
 
-        let (revision, start_index, end_index, total_items, has_older, slots, rows) =
-            if let Some(replica) = &st.replica {
-                let cursor = replica.cursor();
-
-                let active_turn = if matches!(
-                    replica.slots().phase,
-                    ChatPhase::Prompting | ChatPhase::AwaitingPermission | ChatPhase::Cancelling
-                ) {
-                    replica.items().last().map(|item| item.turn())
-                } else {
-                    None
-                };
-
-                let grouped = group_transcript(replica.items(), active_turn)
-                    .into_iter()
-                    .map(to_mobile_row)
-                    .collect();
-
-                (
-                    cursor.revision,
-                    cursor.start_index,
-                    cursor.end_index,
-                    cursor.total_items,
-                    replica.has_older_items(),
-                    replica.slots(),
-                    grouped,
-                )
-            } else {
-                (0, 0, 0, 0, false, &default_slots, Vec::new())
-            };
-
-        let mut normalized_slots;
-
-        let slots_ref = if slots.pending_questions.is_some() {
-            normalized_slots = slots.clone();
-
-            if let Some(questions) = normalized_slots.pending_questions.as_mut() {
-                for prompt in questions {
-                    let existing = std::mem::take(&mut prompt.questions);
-
-                    prompt.questions = fold_optional_freeform_fields(existing);
-                }
-            }
-
-            &normalized_slots
-        } else {
-            slots
-        };
-
-        let payload = ChatRenderPayload {
-            chat_id: self.chat_id.as_str(),
-            revision,
-            start_index,
-            end_index,
-            total_items,
-            has_older,
-            is_hibernated_preview: st.is_hibernated_preview,
-            is_loading: st.is_loading,
-            error_message: st.error_message.as_deref(),
-            slots: slots_ref,
-            rows,
-        };
-
-        serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string())
+        render_chat_payload_json(
+            self.chat_id.as_str(),
+            st.replica.as_ref(),
+            st.is_hibernated_preview,
+            st.is_loading,
+            st.error_message.as_deref(),
+        )
     }
 
     pub fn reload(&self) -> Result<(), MobileError> {
@@ -917,7 +751,7 @@ struct SubagentRenderPayload<'a> {
     has_older: bool,
     is_loading: bool,
     error_message: Option<&'a str>,
-    rows: Vec<MobileGroupedRow>,
+    rows: Vec<GroupedRowPayload>,
 }
 
 /// Live handle to a v3 Subagent transcript stream.
@@ -1082,12 +916,7 @@ impl SubagentSessionHandle {
         let st = self.state.lock();
 
         let (has_older, rows) = if let Some(replica) = &st.replica {
-            let grouped = group_transcript(replica.items(), None)
-                .into_iter()
-                .map(to_mobile_row)
-                .collect();
-
-            (replica.has_older_items(), grouped)
+            (replica.has_older_items(), group_replica_rows(replica, None))
         } else {
             (false, Vec::new())
         };
@@ -1352,238 +1181,12 @@ impl Drop for BackgroundTaskHandle {
 /// Computes render-ready unified diff lines and unified patch string from a serialized `ToolDiff`.
 #[uniffi::export]
 pub fn compute_tool_diff_json(diff_json: String) -> Result<String, MobileError> {
-    let diff: ToolDiff =
-        serde_json::from_str(&diff_json).map_err(|err| MobileError::InvalidInput {
+    compute_diff_payload_json(&diff_json).map_err(|err| match err {
+        DiffPayloadError::InvalidInput(err) => MobileError::InvalidInput {
             message: err.to_string(),
-        })?;
-
-    let lines = compute_diff_lines(&diff)
-        .into_iter()
-        .map(to_mobile_diff_line)
-        .collect();
-
-    let unified_patch = format_unified_patch(&diff);
-
-    serde_json::to_string(&DiffResultPayload {
-        lines,
-        unified_patch,
+        },
+        DiffPayloadError::Serialize(err) => MobileError::Internal {
+            message: err.to_string(),
+        },
     })
-    .map_err(|err| MobileError::Internal {
-        message: err.to_string(),
-    })
-}
-
-fn to_mobile_diff_line(line: DiffLine) -> MobileDiffLine {
-    let kind = match line.kind {
-        DiffLineKind::Context => "context",
-        DiffLineKind::Added => "added",
-        DiffLineKind::Deleted => "deleted",
-        DiffLineKind::Gap => "gap",
-    };
-
-    MobileDiffLine {
-        kind,
-        old_line: line.old_line,
-        new_line: line.new_line,
-        text: line.text,
-    }
-}
-
-fn to_mobile_row(row: GroupedRow) -> MobileGroupedRow {
-    match row {
-        GroupedRow::User(item) => MobileGroupedRow::User {
-            item: serde_json::to_value(item).unwrap_or(Value::Null),
-        },
-        GroupedRow::Assistant(item) => MobileGroupedRow::Assistant {
-            item: serde_json::to_value(item).unwrap_or(Value::Null),
-        },
-        GroupedRow::WorkGroup(group) => MobileGroupedRow::WorkGroup {
-            id: group.id,
-            turn: group.turn,
-            is_streaming: group.is_streaming,
-            completed_count: group.completed_count,
-            failed_count: group.failed_count,
-            active_preview: group.active_preview,
-            steps: group
-                .steps
-                .into_iter()
-                .map(|step| match step {
-                    WorkStep::Thought(t) => json!({ "kind": "thought", "item": t }),
-                    WorkStep::ToolCall(tc) => json!({ "kind": "tool_call", "item": tc }),
-                })
-                .collect(),
-        },
-        GroupedRow::SingleThought(item) => MobileGroupedRow::SingleThought {
-            item: serde_json::to_value(item).unwrap_or(Value::Null),
-        },
-        GroupedRow::SingleToolCall(item) => MobileGroupedRow::SingleToolCall {
-            item: serde_json::to_value(item).unwrap_or(Value::Null),
-        },
-        GroupedRow::TurnDiffRollup(rollup) => MobileGroupedRow::TurnDiffRollup {
-            id: rollup.id,
-            turn: rollup.turn,
-            total_added: rollup.total_added,
-            total_deleted: rollup.total_deleted,
-            partial: rollup.partial,
-            files: rollup
-                .files
-                .into_iter()
-                .map(|f| MobileFileDiffSummary {
-                    path: f.path,
-                    change_kind: format!("{:?}", f.change_kind).to_ascii_lowercase(),
-                    added: f.added,
-                    deleted: f.deleted,
-                    truncated: f.truncated,
-                    diff: f.diff,
-                })
-                .collect(),
-        },
-        GroupedRow::QuestionAnswer(mut item) => {
-            item.entries = normalize_question_receipt_entries(&item.entries);
-
-            MobileGroupedRow::QuestionAnswer {
-                item: serde_json::to_value(item).unwrap_or(Value::Null),
-            }
-        }
-        GroupedRow::Notice(item) => MobileGroupedRow::Notice {
-            item: serde_json::to_value(item).unwrap_or(Value::Null),
-        },
-        GroupedRow::TurnStatus(item) => MobileGroupedRow::TurnStatus {
-            item: serde_json::to_value(item).unwrap_or(Value::Null),
-        },
-        GroupedRow::SubagentGroup { id, turn, items } => MobileGroupedRow::SubagentGroup {
-            id,
-            turn,
-            items: items
-                .into_iter()
-                .map(|item| serde_json::to_value(item).unwrap_or(Value::Null))
-                .collect(),
-        },
-        GroupedRow::BackgroundTaskGroup { id, turn, items } => {
-            MobileGroupedRow::BackgroundTaskGroup {
-                id,
-                turn,
-                items: items
-                    .into_iter()
-                    .map(|item| serde_json::to_value(item).unwrap_or(Value::Null))
-                    .collect(),
-            }
-        }
-        GroupedRow::Artifact(item) => MobileGroupedRow::Artifact {
-            item: serde_json::to_value(item).unwrap_or(Value::Null),
-        },
-        GroupedRow::TurnDivider { id, turn } => MobileGroupedRow::TurnDivider { id, turn },
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use nmd_protocol::chat::{
-        NoticeItem, NoticeKind, NoticeLevel, PlanStep, PlanStepStatus, QuestionAnswerItem,
-        QuestionAnswerOutcome, QuestionAnswerReceiptEntry, QuestionAnswerRequestKind, ToolCallItem,
-        ToolCallKind, ToolCallStatus, TurnOutcome, TurnStatusItem,
-    };
-    use nmd_protocol::id::{ToolCallId, TranscriptItemId};
-
-    use super::*;
-
-    #[test]
-    fn normalizes_question_receipt_entries_in_mobile_row() {
-        let item = QuestionAnswerItem {
-            id: TranscriptItemId::from("qa-1"),
-            turn: 1,
-            request_kind: QuestionAnswerRequestKind::Form,
-            title: Some("Clarify".to_string()),
-            entries: vec![
-                QuestionAnswerReceiptEntry {
-                    question: "Which target?".to_string(),
-                    answer: "iOS".to_string(),
-                    skipped: None,
-                },
-                QuestionAnswerReceiptEntry {
-                    question: "Optional free-form answer to: Which target?".to_string(),
-                    answer: "Need iPad too".to_string(),
-                    skipped: None,
-                },
-            ],
-            outcome: QuestionAnswerOutcome::Answered,
-            url: None,
-            display_host: None,
-            elicitation_id: None,
-            completed_at_ms: Some(100),
-            created_at_ms: 100,
-        };
-
-        let row = to_mobile_row(GroupedRow::QuestionAnswer(Box::new(item)));
-        let json = serde_json::to_value(&row).unwrap();
-        let entries = json["item"]["entries"].as_array().unwrap();
-
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0]["question"], "Which target?");
-        assert_eq!(entries[0]["answer"], "iOS, Need iPad too (write-in)");
-    }
-
-    #[test]
-    fn serializes_recent_tool_notice_and_turn_status_fields() {
-        let tool = ToolCallItem {
-            id: TranscriptItemId::from("tc-1"),
-            turn: 1,
-            tool_call_id: ToolCallId::from("call-1"),
-            name: "mcp__github__search".to_string(),
-            title: "Search issues".to_string(),
-            tool_kind: ToolCallKind::Search,
-            status: ToolCallStatus::Completed,
-            locations: vec![],
-            diffs: None,
-            images: None,
-            html_render: None,
-            input_text: Some("{\"q\":\"ios\"}".to_string()),
-            output_text: Some("ok".to_string()),
-            exit_code: None,
-            created_at_ms: 10,
-        };
-
-        let tool_json =
-            serde_json::to_value(to_mobile_row(GroupedRow::SingleToolCall(Box::new(tool))))
-                .unwrap();
-
-        assert_eq!(tool_json["item"]["inputText"], "{\"q\":\"ios\"}");
-
-        let notice = NoticeItem {
-            id: TranscriptItemId::from("n-1"),
-            turn: 1,
-            level: NoticeLevel::Info,
-            notice_kind: NoticeKind::ContextCompacted,
-            message: "Context compacted".to_string(),
-            created_at_ms: 20,
-        };
-
-        let notice_json =
-            serde_json::to_value(to_mobile_row(GroupedRow::Notice(Box::new(notice)))).unwrap();
-
-        assert_eq!(notice_json["item"]["noticeKind"], "context_compacted");
-
-        let status = TurnStatusItem {
-            id: TranscriptItemId::from("ts-1"),
-            turn: 1,
-            status: TurnOutcome::Completed,
-            started_at_ms: 10,
-            ended_at_ms: 30,
-            duration_ms: 20,
-            plan: Some(vec![PlanStep {
-                content: "Sync iOS features".to_string(),
-                status: PlanStepStatus::Completed,
-                priority: None,
-            }]),
-            created_at_ms: 30,
-        };
-
-        let status_json =
-            serde_json::to_value(to_mobile_row(GroupedRow::TurnStatus(Box::new(status)))).unwrap();
-
-        assert_eq!(
-            status_json["item"]["plan"][0]["content"],
-            "Sync iOS features"
-        );
-    }
 }

@@ -1,8 +1,6 @@
 //! WebAssembly bridge exposing NiuMaDev v3 Noise cryptography, framing, pairing,
 //! chat replica state projection, and diff computation to the Cloudflare Pages SPA.
 
-mod render;
-
 use std::fmt::Write as _;
 
 use base64::Engine;
@@ -14,14 +12,13 @@ use nmd_protocol::remote::{RemoteClientHello, RemoteHostHello, RemoteRelayHint};
 use nmd_remote_core::{
     BinaryTransferAssembler, ChatViewReplica, DeviceKey, FrameKind, FrameReassembler,
     NoiseHandshake, NoiseTransport, PREFACE_LEN, PairingUri, PatchApplyOutcome, Preface,
-    PrefaceKind, build_noise_prologue, decode_frame, decode_public_key_b64, encode_binary_chunks,
-    encode_frames, encode_public_key_b64, format_grouped_device_id, open_push_payload,
+    PrefaceKind, build_noise_prologue, compute_diff_payload_json, decode_frame,
+    decode_public_key_b64, encode_binary_chunks, encode_frames, encode_public_key_b64,
+    format_grouped_device_id, open_push_payload, render_replica_json, render_subagent_rows_json,
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use wasm_bindgen::prelude::*;
-
-use crate::render::{compute_diff_payload_json, render_replica_json, render_subagent_rows_json};
 
 fn js_err(message: impl ToString) -> JsValue {
     JsValue::from_str(&message.to_string())
