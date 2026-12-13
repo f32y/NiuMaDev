@@ -634,8 +634,7 @@ impl AppStore {
         }
     }
 
-    /// Clears a stale `Modified` external sync banner and sidebar dot when a local turn starts.
-    pub fn clear_external_sync_modified(&mut self, chat_id: &ChatId, cx: &mut Context<Self>) {
+    fn apply_clear_external_sync_modified_mut(&mut self, chat_id: &ChatId) -> bool {
         let mut changed = false;
 
         if let Some(status) = self.external_sync_statuses.get_mut(chat_id)
@@ -653,7 +652,12 @@ impl AppStore {
             changed = true;
         }
 
-        if changed {
+        changed
+    }
+
+    /// Clears a stale `Modified` external sync banner and sidebar dot when a local turn starts.
+    pub fn clear_external_sync_modified(&mut self, chat_id: &ChatId, cx: &mut Context<Self>) {
+        if self.apply_clear_external_sync_modified_mut(chat_id) {
             self.notify_if_visible(cx);
         }
     }
@@ -981,12 +985,24 @@ impl AppStore {
         approval_subagent_label: Option<&str>,
         cx: &mut Context<Self>,
     ) {
+        if self.apply_chat_phase_mut(chat_id, phase, approval_subagent_label, cx) {
+            self.notify_if_visible(cx);
+        }
+    }
+
+    fn apply_chat_phase_mut(
+        &mut self,
+        chat_id: &ChatId,
+        phase: ChatPhase,
+        approval_subagent_label: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(chat) = self.chats.iter_mut().find(|chat| &chat.chat_id == chat_id) else {
-            return;
+            return false;
         };
 
         if chat.phase == phase {
-            return;
+            return false;
         }
 
         let prev_phase = chat.phase;
@@ -1088,7 +1104,28 @@ impl AppStore {
             );
         }
 
-        self.notify_if_visible(cx);
+        true
+    }
+
+    fn apply_chat_activity_mut(
+        &mut self,
+        chat_id: &ChatId,
+        mut activity: ChatActivitySummary,
+    ) -> bool {
+        let Some(chat) = self.chats.iter_mut().find(|c| &c.chat_id == chat_id) else {
+            return false;
+        };
+
+        // Preserve unread flag until cleared via `mark_chat_read` or `select_chat`.
+        activity.has_unread = chat.activity.has_unread || activity.has_unread;
+
+        if chat.activity == activity {
+            return false;
+        }
+
+        chat.activity = activity;
+
+        true
     }
 
     /// Updates a chat's aggregated live activity (subagents, background tasks, plan progress,
@@ -1096,23 +1133,12 @@ impl AppStore {
     pub fn sync_chat_activity(
         &mut self,
         chat_id: &ChatId,
-        mut activity: ChatActivitySummary,
+        activity: ChatActivitySummary,
         cx: &mut Context<Self>,
     ) {
-        let Some(chat) = self.chats.iter_mut().find(|c| &c.chat_id == chat_id) else {
-            return;
-        };
-
-        // Preserve unread flag until cleared via `mark_chat_read` or `select_chat`.
-        activity.has_unread = chat.activity.has_unread || activity.has_unread;
-
-        if chat.activity == activity {
-            return;
+        if self.apply_chat_activity_mut(chat_id, activity) {
+            self.notify_if_visible(cx);
         }
-
-        chat.activity = activity;
-
-        self.notify_if_visible(cx);
     }
 
     /// Clears the unread indicator on `chat_id`.
@@ -1155,20 +1181,44 @@ impl AppStore {
         let _ = (notification, cx);
     }
 
-    pub fn sync_chat_title(&mut self, chat_id: &ChatId, title: String, cx: &mut Context<Self>) {
+    fn apply_chat_title_mut(&mut self, chat_id: &ChatId, title: &str) -> bool {
         let trimmed = title.trim();
 
         let Some(chat) = self.chats.iter_mut().find(|chat| &chat.chat_id == chat_id) else {
-            return;
+            return false;
         };
 
         if chat.title == trimmed {
-            return;
+            return false;
         }
 
         chat.title = trimmed.to_string();
 
-        self.notify_if_visible(cx);
+        true
+    }
+
+    pub fn sync_chat_title(&mut self, chat_id: &ChatId, title: String, cx: &mut Context<Self>) {
+        if self.apply_chat_title_mut(chat_id, &title) {
+            self.notify_if_visible(cx);
+        }
+    }
+
+    fn apply_chat_updated_at_mut(&mut self, chat_id: &ChatId, updated_at_ms: u64) -> bool {
+        if updated_at_ms == 0 {
+            return false;
+        }
+
+        let Some(chat) = self.chats.iter_mut().find(|chat| &chat.chat_id == chat_id) else {
+            return false;
+        };
+
+        if updated_at_ms <= chat.updated_at_ms {
+            return false;
+        }
+
+        chat.updated_at_ms = updated_at_ms;
+
+        true
     }
 
     /// Advances a chat's last-activity timestamp monotonically when newer user prompts or agent
@@ -1179,21 +1229,43 @@ impl AppStore {
         updated_at_ms: u64,
         cx: &mut Context<Self>,
     ) {
-        if updated_at_ms == 0 {
-            return;
+        if self.apply_chat_updated_at_mut(chat_id, updated_at_ms) {
+            self.notify_if_visible(cx);
+        }
+    }
+
+    /// Coalesces activity, timestamp, phase, external-sync reset, and title updates from a single
+    /// `ChatViewEvent::SlotsChanged` into one `AppStore` notification.
+    pub fn sync_chat_slots_batch(
+        &mut self,
+        chat_id: &ChatId,
+        activity: ChatActivitySummary,
+        updated_at_ms: Option<u64>,
+        phase_update: Option<(ChatPhase, Option<&str>)>,
+        title_update: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut changed = self.apply_chat_activity_mut(chat_id, activity);
+
+        if let Some(ts) = updated_at_ms {
+            changed |= self.apply_chat_updated_at_mut(chat_id, ts);
         }
 
-        let Some(chat) = self.chats.iter_mut().find(|chat| &chat.chat_id == chat_id) else {
-            return;
-        };
+        if let Some((phase, approval_label)) = phase_update {
+            changed |= self.apply_chat_phase_mut(chat_id, phase, approval_label, cx);
 
-        if updated_at_ms <= chat.updated_at_ms {
-            return;
+            if phase.is_working() {
+                changed |= self.apply_clear_external_sync_modified_mut(chat_id);
+            }
         }
 
-        chat.updated_at_ms = updated_at_ms;
+        if let Some(title) = title_update {
+            changed |= self.apply_chat_title_mut(chat_id, title);
+        }
 
-        self.notify_if_visible(cx);
+        if changed {
+            self.notify_if_visible(cx);
+        }
     }
 
     pub fn switch_chat_provider(

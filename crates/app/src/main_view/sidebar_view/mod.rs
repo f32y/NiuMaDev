@@ -29,8 +29,8 @@ use nmd_ui::{
 use self::section_header::{WorkspacesHeaderEvent, WorkspacesSectionHeader};
 use super::ShellOverlayState;
 use crate::app_store::{
-    ActiveSurface, AppStore, SidebarSlice, WorkspaceTabRef, is_chat_busy,
-    next_relative_time_refresh_delay_ms, resolve_workspace_tabs,
+    ActiveSurface, AppStore, ChatSummary, SidebarSlice, TerminalSummary, WorkspaceTabRef,
+    is_chat_busy, next_relative_time_refresh_delay_ms, resolve_workspace_tabs,
 };
 use crate::runtime_bridge::now_ms;
 
@@ -230,7 +230,7 @@ impl SidebarView {
 
             let next = s.sidebar_slice();
 
-            if this.last_slice != next {
+            if !sidebar_slices_visually_equal(&this.last_slice, &next) {
                 this.sync_workspace_disclosures(&next, cx);
 
                 match &this.editing_target {
@@ -849,4 +849,62 @@ impl Render for SidebarView {
 
         root
     }
+}
+
+/// Compares two `SidebarSlice` snapshots strictly on fields rendered by `SidebarView`,
+/// ignoring volatile fields like streaming previews, plan step counts, changed file counts,
+/// and terminal CWD/grid dimensions that cannot change sidebar pixels.
+fn sidebar_slices_visually_equal(a: &SidebarSlice, b: &SidebarSlice) -> bool {
+    a.active_surface == b.active_surface
+        && a.active_workspace_id == b.active_workspace_id
+        && a.active_chat_id == b.active_chat_id
+        && a.active_terminal_id == b.active_terminal_id
+        && a.default_provider_id == b.default_provider_id
+        && a.default_terminal_profile_id == b.default_terminal_profile_id
+        && a.collapsed_workspaces == b.collapsed_workspaces
+        && a.workspace_tab_order == b.workspace_tab_order
+        && a.workspaces == b.workspaces
+        && a.providers == b.providers
+        && a.terminal_profiles == b.terminal_profiles
+        && a.chats.len() == b.chats.len()
+        && a.terminals.len() == b.terminals.len()
+        && a.chats
+            .iter()
+            .zip(b.chats.iter())
+            .all(|(lhs, rhs)| sidebar_chat_visually_equal(lhs, rhs))
+        && a.terminals
+            .iter()
+            .zip(b.terminals.iter())
+            .all(|(lhs, rhs)| sidebar_terminal_visually_equal(lhs, rhs))
+}
+
+fn sidebar_chat_visually_equal(a: &ChatSummary, b: &ChatSummary) -> bool {
+    a.chat_id == b.chat_id
+        && a.workspace_id == b.workspace_id
+        && a.provider_id == b.provider_id
+        && a.provider_kind == b.provider_kind
+        && a.title == b.title
+        && a.hibernated == b.hibernated
+        && a.phase == b.phase
+        && a.updated_at_ms == b.updated_at_ms
+        && a.parent_chat_id.is_some() == b.parent_chat_id.is_some()
+        && a.has_external_update == b.has_external_update
+        && (a.activity.active_subagent_count > 0) == (b.activity.active_subagent_count > 0)
+        && (a.activity.active_background_task_count > 0)
+            == (b.activity.active_background_task_count > 0)
+        && a.activity.pending_blocker_title.is_some() == b.activity.pending_blocker_title.is_some()
+        && a.activity.plan_artifact_awaiting_review == b.activity.plan_artifact_awaiting_review
+        && a.activity.has_unread == b.activity.has_unread
+}
+
+fn sidebar_terminal_visually_equal(a: &TerminalSummary, b: &TerminalSummary) -> bool {
+    a.id == b.id
+        && a.workspace_id == b.workspace_id
+        && a.profile_id == b.profile_id
+        && a.title == b.title
+        && a.custom_title == b.custom_title
+        && a.hibernated == b.hibernated
+        && a.state == b.state
+        && a.busy == b.busy
+        && a.updated_at_ms == b.updated_at_ms
 }

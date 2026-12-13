@@ -432,15 +432,7 @@ impl WorkspaceView {
 
                 let activity = derive_chat_activity(&slots, latest_preview, changed_files);
 
-                self.store.update(cx, |store, cx| {
-                    store.sync_chat_activity(chat_id, activity, cx);
-
-                    if let Some(updated_at_ms) = latest_activity_at_ms {
-                        store.sync_chat_updated_at(chat_id, updated_at_ms, cx);
-                    }
-                });
-
-                if *phase_changed {
+                let phase_update = if *phase_changed {
                     let phase = slots.phase;
 
                     if matches!(
@@ -454,20 +446,26 @@ impl WorkspaceView {
                         self.auth_overrides.remove(chat_id);
                     }
 
-                    let approval_subagent_label = first_pending_subagent_label(&slots);
+                    Some((phase, first_pending_subagent_label(&slots)))
+                } else {
+                    None
+                };
 
-                    self.store.update(cx, |store, cx| {
-                        store.update_chat_phase_with_approval_subagent(
-                            chat_id,
-                            phase,
-                            approval_subagent_label,
-                            cx,
-                        );
+                let title_update = title_changed.then_some(slots.title.as_str());
 
-                        if phase.is_working() {
-                            store.clear_external_sync_modified(chat_id, cx);
-                        }
-                    });
+                self.store.update(cx, |store, cx| {
+                    store.sync_chat_slots_batch(
+                        chat_id,
+                        activity,
+                        latest_activity_at_ms,
+                        phase_update,
+                        title_update,
+                        cx,
+                    );
+                });
+
+                if *phase_changed {
+                    let phase = slots.phase;
 
                     if self.active_chat_id.as_ref() == Some(chat_id) {
                         self.status_bar.update(cx, |bar, cx| {
@@ -509,14 +507,6 @@ impl WorkspaceView {
                         })
                         .detach();
                     }
-                }
-
-                if *title_changed {
-                    let title = slots.title.clone();
-
-                    self.store.update(cx, |store, cx| {
-                        store.sync_chat_title(chat_id, title, cx);
-                    });
                 }
 
                 if self.window_visible

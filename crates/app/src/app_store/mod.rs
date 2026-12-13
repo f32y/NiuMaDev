@@ -731,7 +731,9 @@ impl AppStore {
         self.sync_stream_coalesce();
 
         if visible {
-            self.clear_foreground_chat_unread();
+            if self.clear_foreground_chat_unread() {
+                self.data_revision = self.data_revision.wrapping_add(1);
+            }
 
             cx.notify();
         }
