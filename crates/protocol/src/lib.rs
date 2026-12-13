@@ -1,3 +1,5 @@
+pub use self::time::now_ms;
+
 pub mod chat;
 pub mod diff;
 pub mod error;
@@ -11,5 +13,6 @@ pub mod state;
 pub mod terminal;
 pub mod terminal_theme;
 pub mod theme;
+pub mod time;
 pub mod trust;
 pub mod workspace;

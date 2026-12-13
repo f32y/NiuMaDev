@@ -4,7 +4,7 @@
 //! Owns its own 1-second elapsed timer so ticking an active subagent redraws only this 28px bar
 //! instead of rebuilding the entire `SubagentSheet` drawer.
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use gpui::{
     AnyElement, Context, FontWeight, IntoElement, ParentElement, Render, SharedString, Styled,
@@ -216,7 +216,5 @@ fn render_meta_chip(label: SharedString, mono: bool, theme: &Theme) -> AnyElemen
 }
 
 fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64)
+    nmd_protocol::now_ms()
 }

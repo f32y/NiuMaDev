@@ -1,6 +1,6 @@
 //! Single-use 5-minute pairing session manager for `nmd://pair?v=3&...` QR pairing.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use nmd_protocol::now_ms;
 
 use nmd_protocol::id::DeviceId;
 use nmd_protocol::remote::{RemoteActivePairing, RemoteRelayHint};
@@ -131,11 +131,4 @@ impl PairingSessionManager {
             self.active = None;
         }
     }
-}
-
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
 }

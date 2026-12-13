@@ -4,7 +4,7 @@
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use gpui::{
     AnyElement, App, AsyncApp, ClickEvent, Context, EventEmitter, FocusHandle, Focusable,
@@ -408,9 +408,7 @@ fn flatten_output_lines(snapshot: &BackgroundTaskOutputSnapshot) -> Vec<LogLine>
 }
 
 fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64)
+    nmd_protocol::now_ms()
 }
 
 impl Render for BackgroundTaskSheet {

@@ -3,11 +3,13 @@ use std::path::PathBuf;
 use gpui::{FontFallbacks, Hsla, Rgba, SharedString, hsla, rgb};
 use nmd_protocol::id::TerminalProfileId;
 use nmd_protocol::terminal::{
-    TERMINAL_COLOR_SCHEME_FOLLOW_APP, TERMINAL_FONT_SIZE_DEFAULT, TERMINAL_LINE_HEIGHT_DEFAULT,
-    TerminalColorScheme, TerminalPreferences, TerminalProfile, TerminalProfileIcon,
-    TerminalPromptPosition,
+    TERMINAL_FONT_SIZE_DEFAULT, TERMINAL_LINE_HEIGHT_DEFAULT, TerminalColorScheme,
+    TerminalPreferences, TerminalProfile, TerminalProfileIcon, TerminalPromptPosition,
 };
-use nmd_protocol::terminal_theme::builtin_terminal_color_schemes;
+use nmd_protocol::terminal_theme::{
+    ResolveTerminalColorSchemeParams, builtin_terminal_color_schemes,
+    resolve_effective_terminal_color_scheme,
+};
 use nmd_protocol::theme::ThemeAppearance;
 use nmd_terminal::{CursorShape, Rgb, TerminalPalette, find_terminal_profile};
 use nmd_ui::{IconName, Theme, default_font_fallbacks, default_mono_font_family};
@@ -250,28 +252,13 @@ pub fn resolve_terminal_color_scheme(
             .map(str::trim)
             .filter(|id| !id.is_empty());
 
-    let slot_id = profile_scheme_id.unwrap_or(match appearance {
-        ThemeAppearance::Light => prefs.light_scheme_id.as_str(),
-        ThemeAppearance::Dark => prefs.dark_scheme_id.as_str(),
-    });
-
-    if slot_id.is_empty()
-        || slot_id.eq_ignore_ascii_case(TERMINAL_COLOR_SCHEME_FOLLOW_APP)
-        || slot_id.eq_ignore_ascii_case("follow-theme")
-    {
-        return None;
-    }
-
-    prefs
-        .color_schemes
-        .iter()
-        .find(|scheme| scheme.id == slot_id)
-        .or_else(|| {
-            builtin_terminal_color_schemes()
-                .iter()
-                .find(|scheme| scheme.id == slot_id)
-        })
-        .cloned()
+    resolve_effective_terminal_color_scheme(&ResolveTerminalColorSchemeParams {
+        profile_scheme_id,
+        light_scheme_id: &prefs.light_scheme_id,
+        dark_scheme_id: &prefs.dark_scheme_id,
+        app_appearance: appearance,
+        custom_schemes: &prefs.color_schemes,
+    })
 }
 
 /// Builds a pure value-type `TerminalConfig` from `TerminalPreferences`, fallback monospace font,

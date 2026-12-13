@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::{fs, process};
 
 use nmd_protocol::id::ThemeId;
 use nmd_protocol::theme::{
@@ -10,6 +11,7 @@ use nmd_protocol::theme::{
 use crate::error::StorageError;
 
 pub const MAX_THEME_FILE_BYTES: usize = 256 * 1024;
+static THEME_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ThemeImportResult {
@@ -100,9 +102,13 @@ impl ThemeStore {
 
         let target_path = self.themes_dir.join(format!("{}.json", theme.id.as_str()));
 
-        let temp_path = self
-            .themes_dir
-            .join(format!("{}.json.tmp", theme.id.as_str()));
+        let seq = THEME_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+
+        let temp_path = self.themes_dir.join(format!(
+            "{}.json.tmp-{}-{seq}",
+            theme.id.as_str(),
+            process::id()
+        ));
 
         let formatted = format!("{}\n", serde_json::to_string_pretty(&theme)?);
 

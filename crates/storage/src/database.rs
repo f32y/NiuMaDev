@@ -13,7 +13,6 @@ pub mod workspaces;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 use std::{fs, io};
 
 use rusqlite::Connection;
@@ -327,9 +326,7 @@ fn configure_connection(conn: &Connection, is_file: bool) -> Result<(), StorageE
 }
 
 pub(super) fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |duration| duration.as_millis() as u64)
+    nmd_protocol::now_ms()
 }
 
 pub(super) fn u64_to_i64(value: u64) -> i64 {

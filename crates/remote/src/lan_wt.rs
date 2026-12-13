@@ -7,7 +7,7 @@ use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -38,9 +38,6 @@ pub const WT_CERT_PREGEN_REMAINING_MS: u64 = 6 * 24 * 60 * 60 * 1000;
 
 /// Cut over to the pre-generated cert 24 hours before expiry (Day 12).
 pub const WT_CERT_SWITCH_REMAINING_MS: u64 = 24 * 60 * 60 * 1000;
-
-/// Safety margin when accepting a stored cert as still usable.
-const WT_CERT_MIN_USABLE_MS: u64 = 5 * 60 * 1000;
 
 /// Unsealed in-memory representation of a generated WebTransport ECDSA P-256 certificate.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -177,17 +174,8 @@ where
 
     let (curr, mut next_slot, mut changed, current_replaced) = match current {
         Some(c) if is_valid(&c, WT_CERT_SWITCH_REMAINING_MS) => (c, valid_next, false, false),
-        Some(c) if is_valid(&c, WT_CERT_MIN_USABLE_MS) => {
-            // Within 24h of expiry: promote valid `next` if available, else mint fresh cert.
-            if let Some(promoted) = valid_next {
-                (promoted, None, true, true)
-            } else {
-                let fresh = generate_sealed(now_ms)?;
-
-                (fresh, None, true, true)
-            }
-        }
         _ => {
+            // Missing, expired, or within 24h of expiry: promote valid `next` or mint fresh cert.
             if let Some(promoted) = valid_next {
                 (promoted, None, true, true)
             } else {
@@ -395,10 +383,7 @@ fn build_server_config(bind_addr: SocketAddr, identity: Identity) -> ServerConfi
 }
 
 pub fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
+    nmd_protocol::now_ms()
 }
 
 #[cfg(test)]

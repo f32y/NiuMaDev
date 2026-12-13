@@ -11,7 +11,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use gpui::{
     AnyWindowHandle, App, Bounds, ClickEvent, Context, EntityId, EventEmitter, FocusHandle,
@@ -777,10 +777,6 @@ impl ChatView {
 
     pub fn latest_activity_at_ms(&self) -> Option<u64> {
         self.latest_activity_at_ms
-    }
-
-    pub fn is_loading_older_history(&self) -> bool {
-        self.loading_older_history
     }
 
     pub fn show_scroll_to_bottom(&self) -> bool {
@@ -1734,7 +1730,5 @@ fn chat_max_width_px(chat_width: ChatWidthPreference) -> Option<f32> {
 }
 
 fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |duration| duration.as_millis() as u64)
+    nmd_protocol::now_ms()
 }

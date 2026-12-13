@@ -80,24 +80,27 @@ pub fn list_all_terminal_color_schemes(
     result
 }
 
+fn is_follow_app_scheme_id(id: &str) -> bool {
+    id.is_empty()
+        || id.eq_ignore_ascii_case(TERMINAL_COLOR_SCHEME_FOLLOW_APP)
+        || id.eq_ignore_ascii_case("follow-theme")
+}
+
 pub fn find_terminal_color_scheme_by_id(
     scheme_id: Option<&str>,
     custom_schemes: &[TerminalColorScheme],
 ) -> Option<TerminalColorScheme> {
     let id = scheme_id?.trim();
 
-    if id.is_empty() || id == TERMINAL_COLOR_SCHEME_FOLLOW_APP {
+    if is_follow_app_scheme_id(id) {
         return None;
     }
 
-    if let Some(builtin) = builtin_terminal_color_schemes()
-        .iter()
-        .find(|scheme| scheme.id == id)
-    {
-        return Some(builtin.clone());
+    if let Some(custom) = custom_schemes.iter().find(|scheme| scheme.id == id) {
+        return Some(custom.clone());
     }
 
-    custom_schemes
+    builtin_terminal_color_schemes()
         .iter()
         .find(|scheme| scheme.id == id)
         .cloned()
@@ -108,23 +111,24 @@ pub fn find_terminal_color_scheme_by_id(
 pub fn resolve_effective_terminal_color_scheme(
     params: &ResolveTerminalColorSchemeParams<'_>,
 ) -> Option<TerminalColorScheme> {
-    if params.profile_scheme_id == Some(TERMINAL_COLOR_SCHEME_FOLLOW_APP) {
-        return None;
-    }
+    if let Some(profile_id) = params.profile_scheme_id.map(str::trim) {
+        if is_follow_app_scheme_id(profile_id) {
+            return None;
+        }
 
-    if let Some(profile_id) = params.profile_scheme_id
-        && let Some(profile_match) =
+        if let Some(profile_match) =
             find_terminal_color_scheme_by_id(Some(profile_id), params.custom_schemes)
-    {
-        return Some(profile_match);
+        {
+            return Some(profile_match);
+        }
     }
 
     let global_id = match params.app_appearance {
-        ThemeAppearance::Dark => params.dark_scheme_id,
-        ThemeAppearance::Light => params.light_scheme_id,
+        ThemeAppearance::Dark => params.dark_scheme_id.trim(),
+        ThemeAppearance::Light => params.light_scheme_id.trim(),
     };
 
-    if global_id == TERMINAL_COLOR_SCHEME_FOLLOW_APP {
+    if is_follow_app_scheme_id(global_id) {
         return None;
     }
 
