@@ -3,16 +3,19 @@ use std::ptr;
 
 use bitflags::bitflags;
 use libghostty_vt_sys::{
-    Key as VtKey, KeyAction as VtKeyAction, KeyEncoder as VtKeyEncoder,
-    KeyEncoderOption as VtKeyEncoderOption, KeyEvent as VtKeyEvent, MODS_ALT, MODS_ALT_SIDE,
-    MODS_CAPS_LOCK, MODS_CTRL, MODS_CTRL_SIDE, MODS_NUM_LOCK, MODS_SHIFT, MODS_SHIFT_SIDE,
-    MODS_SUPER, MODS_SUPER_SIDE, OptionAsAlt as VtOptionAsAlt, Result as VtResultCode,
-    Terminal as VtTerminal, ghostty_key_encoder_encode, ghostty_key_encoder_free,
-    ghostty_key_encoder_new, ghostty_key_encoder_setopt, ghostty_key_encoder_setopt_from_terminal,
-    ghostty_key_event_free, ghostty_key_event_new, ghostty_key_event_set_action,
-    ghostty_key_event_set_composing, ghostty_key_event_set_consumed_mods,
-    ghostty_key_event_set_key, ghostty_key_event_set_mods,
+    Key as VtKey, KeyAction as VtKeyAction, KeyEncoder as VtKeyEncoder, KeyEvent as VtKeyEvent,
+    MODS_ALT, MODS_ALT_SIDE, MODS_CAPS_LOCK, MODS_CTRL, MODS_CTRL_SIDE, MODS_NUM_LOCK, MODS_SHIFT,
+    MODS_SHIFT_SIDE, MODS_SUPER, MODS_SUPER_SIDE, Result as VtResultCode, Terminal as VtTerminal,
+    ghostty_key_encoder_encode, ghostty_key_encoder_free, ghostty_key_encoder_new,
+    ghostty_key_encoder_setopt_from_terminal, ghostty_key_event_free, ghostty_key_event_new,
+    ghostty_key_event_set_action, ghostty_key_event_set_composing,
+    ghostty_key_event_set_consumed_mods, ghostty_key_event_set_key, ghostty_key_event_set_mods,
     ghostty_key_event_set_unshifted_codepoint, ghostty_key_event_set_utf8,
+};
+#[cfg(target_os = "macos")]
+use libghostty_vt_sys::{
+    KeyEncoderOption as VtKeyEncoderOption, OptionAsAlt as VtOptionAsAlt,
+    ghostty_key_encoder_setopt,
 };
 
 use crate::ghostty::error::{VtError, VtResult};
@@ -156,6 +159,7 @@ pub enum OptionAsAlt {
     Right,
 }
 
+#[cfg(target_os = "macos")]
 impl OptionAsAlt {
     fn to_vt(self) -> VtOptionAsAlt::Type {
         match self {
@@ -223,17 +227,23 @@ impl KeyEncoder {
         option_as_alt: OptionAsAlt,
         input: &KeyInput,
     ) -> Option<Vec<u8>> {
-        let opt_alt = option_as_alt.to_vt();
-
         unsafe {
             ghostty_key_encoder_setopt_from_terminal(self.encoder, terminal);
 
-            ghostty_key_encoder_setopt(
-                self.encoder,
-                VtKeyEncoderOption::MACOS_OPTION_AS_ALT,
-                (&opt_alt as *const VtOptionAsAlt::Type).cast(),
-            );
+            #[cfg(target_os = "macos")]
+            {
+                let opt_alt = option_as_alt.to_vt();
+
+                ghostty_key_encoder_setopt(
+                    self.encoder,
+                    VtKeyEncoderOption::MACOS_OPTION_AS_ALT,
+                    (&opt_alt as *const VtOptionAsAlt::Type).cast(),
+                );
+            }
         }
+
+        #[cfg(not(target_os = "macos"))]
+        let _ = option_as_alt;
 
         self.encode_event(input)
     }

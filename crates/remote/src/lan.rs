@@ -68,6 +68,8 @@ fn is_ignored_interface(name: &str) -> bool {
         || lower.starts_with("docker")
         || lower.starts_with("br-")
         || lower.starts_with("veth")
+        || lower.starts_with("vethernet")
+        || lower.starts_with("wsl")
         || lower.starts_with("awdl")
         || lower.starts_with("llw")
         || lower.starts_with("bridge")
@@ -228,5 +230,22 @@ impl Drop for LanWebSocketServer {
         if let Some(task) = self.task.take() {
             task.abort();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_ignored_interface;
+
+    #[test]
+    fn ignores_virtual_and_tunnel_interfaces_across_platforms() {
+        assert!(is_ignored_interface("vEthernet (WSL)"));
+        assert!(is_ignored_interface("vEthernet (Default Switch)"));
+        assert!(is_ignored_interface("WSL"));
+        assert!(is_ignored_interface("utun3"));
+        assert!(is_ignored_interface("docker0"));
+        assert!(!is_ignored_interface("Ethernet"));
+        assert!(!is_ignored_interface("Wi-Fi"));
+        assert!(!is_ignored_interface("en0"));
     }
 }

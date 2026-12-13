@@ -66,6 +66,10 @@ impl Default for PtySize {
 }
 
 /// Parameters for launching a local PTY child shell.
+///
+/// Platform-specific fields (`starting_title` on Windows ConPTY, `bootstrap` on Unix PTYs) are
+/// always present so cross-platform callers do not need `#[cfg]` blocks; each backend ignores
+/// fields that do not apply to its platform.
 #[derive(Clone, Debug)]
 pub struct PtySpawnOptions {
     pub shell: String,
@@ -73,9 +77,7 @@ pub struct PtySpawnOptions {
     pub cwd: Option<PathBuf>,
     pub env: Vec<(String, String)>,
     pub size: PtySize,
-    #[cfg(windows)]
     pub starting_title: Option<String>,
-    #[cfg(unix)]
     pub bootstrap: Option<String>,
 }
 

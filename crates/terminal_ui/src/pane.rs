@@ -9,18 +9,18 @@ use gpui::{
     App, AppContext, Bounds, ClipboardItem, Context, CursorStyle, Entity, EntityInputHandler,
     EventEmitter, ExternalPaths, FocusHandle, Focusable, FollowMode, InteractiveElement,
     IntoElement, KeyDownEvent, KeyUpEvent, ListAlignment, ListOffset, ListState, Modifiers,
-    MouseButton as GpuiMouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement,
-    Pixels, Point, Render, ScrollDelta, ScrollEvent, Styled, Subscription, Task, UTF16Selection,
-    Window, div, px,
+    MouseButton as GpuiMouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, OperatingSystem,
+    ParentElement, Pixels, Point, Render, ScrollDelta, ScrollEvent, Styled, Subscription, Task,
+    UTF16Selection, Window, div, px,
 };
 use nmd_protocol::terminal::TerminalPromptPosition;
 use nmd_terminal::{
     AutoScrollDir, BlockEntry, KeyAction, KeyGuardDecision, KeyInput, LinkTarget, MouseAction,
     MouseButton, MouseEventInput, OptionAsAlt, PaneController, ProgressReport, PublishedFrame,
-    RowLinkInput, SearchMatch, SearchMatchLocation, TerminalEvent, TerminalEventReceiver,
-    TerminalKey, TerminalModes, TerminalModifiers, TerminalSession, UnifiedSurface, WakeHook,
-    WakeReceiver, WakeSignal, WheelOutcome, escape_path_for_shell, extract_selected_text,
-    format_shell_command_for_input, resolve_link, wake_channel,
+    RowLinkInput, SearchMatch, SearchMatchLocation, TargetPlatform, TerminalEvent,
+    TerminalEventReceiver, TerminalKey, TerminalModes, TerminalModifiers, TerminalSession,
+    UnifiedSurface, WakeHook, WakeReceiver, WakeSignal, WheelOutcome, escape_path_for_shell,
+    extract_selected_text, format_shell_command_for_input, resolve_link, wake_channel,
 };
 use nmd_ui::{ActiveTheme, Scrollbar, TextInputEvent, TextInputView};
 use parking_lot::Mutex;
@@ -897,13 +897,17 @@ impl TerminalPane {
 
         let key = TerminalKey::from_key_name(&event.keystroke.key);
         let mods = gpui_modifiers_to_terminal(event.keystroke.modifiers);
+        let os = cx.platform_info().os;
+        let platform = match os {
+            OperatingSystem::Windows => TargetPlatform::Windows,
+            OperatingSystem::Mac => TargetPlatform::MacOs,
+            _ => TargetPlatform::Linux,
+        };
 
-        match self.controller.classify_key_down(
-            key,
-            mods,
-            event.prefer_character_input,
-            cfg!(target_os = "windows"),
-        ) {
+        match self
+            .controller
+            .classify_key_down(key, mods, event.prefer_character_input, platform)
+        {
             KeyGuardDecision::IgnoreForCharacterInput | KeyGuardDecision::PassThroughToSystem => {
                 return;
             }
@@ -921,8 +925,10 @@ impl TerminalPane {
 
         // Do not hijack macOS Cmd shortcuts unless the action system left them unhandled;
         // pure Cmd+key sequences without an action should not send stray chars to the shell.
-        #[cfg(target_os = "macos")]
-        if event.keystroke.modifiers.platform && !event.keystroke.modifiers.control {
+        if os == OperatingSystem::Mac
+            && event.keystroke.modifiers.platform
+            && !event.keystroke.modifiers.control
+        {
             return;
         }
 
@@ -960,7 +966,7 @@ impl TerminalPane {
         self.controller.record_key_press(key);
         self.controller.clear_selection();
         self.scroll_to_bottom();
-        self.session.send_key(key_input, self.option_as_alt());
+        self.session.send_key(key_input, self.option_as_alt(cx));
 
         // Stop propagation immediately so Windows does not also synthesize a duplicate WM_CHAR.
         cx.stop_propagation();
@@ -972,7 +978,7 @@ impl TerminalPane {
         }
     }
 
-    fn handle_key_up(&mut self, event: &KeyUpEvent, _window: &mut Window, _cx: &mut Context<Self>) {
+    fn handle_key_up(&mut self, event: &KeyUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let key = TerminalKey::from_key_name(&event.keystroke.key);
 
         if !self.controller.take_key_release(key) {
@@ -997,7 +1003,7 @@ impl TerminalPane {
             composing: false,
         };
 
-        self.session.send_key(key_input, self.option_as_alt());
+        self.session.send_key(key_input, self.option_as_alt(cx));
     }
 
     fn handle_mouse_down(
@@ -1076,7 +1082,7 @@ impl TerminalPane {
         }
 
         // Cmd/Ctrl + Click opens hovered link.
-        if nmd_ui::is_primary_modifier(event.modifiers)
+        if nmd_ui::is_primary_modifier(event.modifiers, cx.platform_info().os)
             && let Some(link) = self.resolve_link_at_point(event.position, &frame)
         {
             cx.emit(TerminalPaneEvent::OpenLink(link.target));
@@ -1227,7 +1233,7 @@ impl TerminalPane {
             changed = true;
         }
 
-        if nmd_ui::is_primary_modifier(event.modifiers) {
+        if nmd_ui::is_primary_modifier(event.modifiers, cx.platform_info().os) {
             let hit = self
                 .render_state
                 .borrow()
@@ -1550,7 +1556,7 @@ impl TerminalPane {
                 unshifted_codepoint: Some('\t'),
                 composing: false,
             },
-            self.option_as_alt(),
+            self.option_as_alt(cx),
         );
 
         if had_selection || scrolled {
@@ -1558,8 +1564,8 @@ impl TerminalPane {
         }
     }
 
-    fn option_as_alt(&self) -> OptionAsAlt {
-        if self.config.option_as_meta {
+    fn option_as_alt(&self, cx: &App) -> OptionAsAlt {
+        if cx.platform_info().os == OperatingSystem::Mac && self.config.option_as_meta {
             OptionAsAlt::True
         } else {
             OptionAsAlt::False

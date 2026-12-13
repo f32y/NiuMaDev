@@ -2,8 +2,8 @@ use std::rc::Rc;
 
 use gpui::{
     Anchor, App, Bounds, FontWeight, InteractiveElement, IntoElement, Modifiers, MouseButton,
-    ParentElement, Pixels, Point, RenderOnce, SharedString, Styled, Window, anchored, deferred,
-    div, point, px,
+    OperatingSystem, ParentElement, Pixels, Point, RenderOnce, SharedString, Styled, Window,
+    anchored, deferred, div, point, px,
 };
 
 use crate::assets::IconName;
@@ -16,30 +16,22 @@ use crate::theme::ActiveTheme;
 
 type ActionHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
-/// Returns `true` when the active platform's primary shortcut modifier is held
+/// Returns `true` when `os`'s primary shortcut modifier is held
 /// (`Cmd` / `platform` on macOS, `Ctrl` on Windows and Linux).
-pub const fn is_primary_modifier(mods: Modifiers) -> bool {
-    #[cfg(target_os = "macos")]
-    {
+pub const fn is_primary_modifier(mods: Modifiers, os: OperatingSystem) -> bool {
+    if matches!(os, OperatingSystem::Mac) {
         mods.platform
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    {
+    } else {
         mods.control
     }
 }
 
-/// Formats a primary-modifier shortcut label for the active platform
+/// Formats a primary-modifier shortcut label for `os`
 /// (for example `⌘C` on macOS, `Ctrl+C` on Windows and Linux).
-pub fn primary_shortcut_label(key: &str) -> SharedString {
-    #[cfg(target_os = "macos")]
-    {
+pub fn primary_shortcut_label(key: &str, os: OperatingSystem) -> SharedString {
+    if matches!(os, OperatingSystem::Mac) {
         SharedString::from(format!("⌘{key}"))
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    {
+    } else {
         SharedString::from(format!("Ctrl+{key}"))
     }
 }
@@ -72,31 +64,32 @@ pub(crate) fn build_text_edit_context_menu(
     let on_dismiss = params.on_dismiss;
 
     let labels = cx.ui_labels();
+    let os = cx.platform_info().os;
 
     let items = vec![
         ContextMenuItem::action(labels.menu_cut.clone(), move |window, cx| {
             on_cut(window, cx);
         })
-        .with_shortcut(primary_shortcut_label("X"))
+        .with_shortcut(primary_shortcut_label("X", os))
         .with_debug_selector(format!("{prefix}-cut"))
         .disabled(!params.can_cut),
         ContextMenuItem::action(labels.menu_copy.clone(), move |window, cx| {
             on_copy(window, cx);
         })
-        .with_shortcut(primary_shortcut_label("C"))
+        .with_shortcut(primary_shortcut_label("C", os))
         .with_debug_selector(format!("{prefix}-copy"))
         .disabled(!params.can_copy),
         ContextMenuItem::action(labels.menu_paste.clone(), move |window, cx| {
             on_paste(window, cx);
         })
-        .with_shortcut(primary_shortcut_label("V"))
+        .with_shortcut(primary_shortcut_label("V", os))
         .with_debug_selector(format!("{prefix}-paste"))
         .disabled(!params.can_paste),
         ContextMenuItem::Separator,
         ContextMenuItem::action(labels.menu_select_all.clone(), move |window, cx| {
             on_select_all(window, cx);
         })
-        .with_shortcut(primary_shortcut_label("A"))
+        .with_shortcut(primary_shortcut_label("A", os))
         .with_debug_selector(format!("{prefix}-select-all"))
         .disabled(!params.can_select_all),
     ];

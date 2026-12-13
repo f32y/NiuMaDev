@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Window, div, px,
+    OperatingSystem, ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement,
+    Styled, Subscription, Window, div, px,
 };
 use gpui_tokio::Tokio;
 use nmd_i18n::{UiLocale, tr};
@@ -688,7 +688,7 @@ impl TerminalSettingsPanel {
         let store_integration = self.store.clone();
         let store_meta = self.store.clone();
 
-        SettingGroup::new()
+        let mut group = SettingGroup::new()
             .title(tr!(cx, "terminal_settings.behavior_group"))
             .row(
                 SettingRow::new(tr!(cx, "terminal_settings.prompt_position")).control(
@@ -736,8 +736,10 @@ impl TerminalSettingsPanel {
                                 });
                             }),
                     ),
-            )
-            .row(
+            );
+
+        if cx.platform_info().os == OperatingSystem::Mac {
+            group = group.row(
                 SettingRow::new(tr!(cx, "terminal_settings.option_as_meta"))
                     .description(tr!(cx, "terminal_settings.option_as_meta_desc"))
                     .control(
@@ -748,8 +750,10 @@ impl TerminalSettingsPanel {
                                 });
                             }),
                     ),
-            )
-            .into_any_element()
+            );
+        }
+
+        group.into_any_element()
     }
 
     fn render_profiles_section(&self, cx: &Context<Self>) -> AnyElement {

@@ -33,12 +33,12 @@ pub use crate::osc133::{
 };
 pub use crate::profiles::{
     TargetPlatform, detect_terminal_profiles, detect_terminal_profiles_with, escape_path_for_shell,
-    format_args, is_powershell_command, merge_profiles, parse_args, parse_wsl_distro_list_output,
-    resolve_effective_default_profile, resolve_profile_cwd,
+    format_args, merge_profiles, parse_args, resolve_effective_default_profile,
+    resolve_profile_cwd,
 };
 pub use crate::pty::{
     AsyncPty, LocalPty, MockPty, MockPtyController, ProcessTree, PtySize, PtySpawnOptions,
-    USES_CONPTY, resolve_cwd, resolve_default_shell, spawn_pty,
+    resolve_cwd, resolve_default_shell, spawn_pty,
 };
 pub use crate::search::{SearchCache, SearchMatch, SearchMatchLocation, SearchOptions};
 pub use crate::selection::{
@@ -49,9 +49,7 @@ pub use crate::session::{
     SessionConfig, TerminalEventReceiver, TerminalRuntimeRegistry, TerminalSession,
 };
 pub use crate::shell_integration::{
-    BASH_INTEGRATION_SCRIPT, POWERSHELL_INTEGRATION_SCRIPT, ShellIntegrationLaunch,
-    ZSH_INTEGRATION_SCRIPT, encode_powershell_command, resolve_shell_integration,
-    resolve_shell_integration_for_platform,
+    ShellIntegrationLaunch, resolve_shell_integration, resolve_shell_integration_for_platform,
 };
 pub use crate::termio::{TerminalEvent, WakeHook};
 pub use crate::viewport::{

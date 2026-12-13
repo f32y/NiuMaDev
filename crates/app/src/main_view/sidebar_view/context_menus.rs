@@ -1,10 +1,9 @@
 //! Context menu and New-Tab dropdown builders for workspaces, chats, and terminals.
 
-use std::path::Path;
-
 use gpui::{Anchor, ClipboardItem, Context, SharedString, Window, point, px};
 use nmd_i18n::tr;
 use nmd_protocol::id::{ChatId, ProviderId, TerminalId, WorkspaceId};
+use nmd_protocol::path::local_path_to_native_path_buf;
 use nmd_terminal_ui::terminal_profile_icon;
 use nmd_ui::{ContextMenu, ContextMenuItem, IconName, OverlayMotion};
 
@@ -448,7 +447,9 @@ impl SidebarView {
                     ContextMenuItem::Separator,
                     ContextMenuItem::action(
                         tr!(cx, "workspace.open_in_file_manager"),
-                        move |_window, cx| cx.open_with_system(Path::new(&ws_root_open)),
+                        move |_window, cx| {
+                            cx.open_with_system(&local_path_to_native_path_buf(&ws_root_open));
+                        },
                     )
                     .with_icon(IconName::FolderOpen)
                     .with_debug_selector("sidebar-ws-menu-reveal"),

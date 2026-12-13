@@ -19,6 +19,7 @@ pub use crate::self_update::{
     InstallError, ReplaceFilesError, cleanup_updates_dir, discard_previous,
     is_install_dir_writable, is_permission_denied, replace_files,
 };
+#[cfg(windows)]
 pub use crate::zip_install::{
     WINDOWS_EXECUTABLE_NAME, WINDOWS_SHELL_EXTENSION_NAME, install_zip_package, unpack_zip_safely,
 };
@@ -32,6 +33,7 @@ pub mod manifest;
 pub mod self_update;
 #[cfg(windows)]
 pub mod windows;
+#[cfg(windows)]
 pub mod zip_install;
 
 use std::env;

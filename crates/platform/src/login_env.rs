@@ -289,25 +289,32 @@ impl LoginShellEnv {
         Some((resolved_node, script_path))
     }
 
-    /// Resolves a Windows npm `.cmd` shim into direct `node <script> <args...>` invocation,
-    /// or returns `(resolved, args)` unchanged when no shim applies.
+    /// On Windows, resolves a Windows npm `.cmd` shim into direct `node <script> <args...>`
+    /// invocation; on non-Windows platforms returns `(resolved, args)` unchanged without touching
+    /// the filesystem.
     pub fn prepare_command_with_windows_shim(
         resolved: PathBuf,
         args: Vec<String>,
         env_map: &BTreeMap<String, String>,
     ) -> (PathBuf, Vec<String>) {
-        if let Some((node_bin, script_path)) =
-            Self::unwrap_windows_npm_shim_with_env(&resolved, env_map)
+        #[cfg(windows)]
         {
-            let mut wrapped = Vec::with_capacity(args.len() + 1);
+            if let Some((node_bin, script_path)) =
+                Self::unwrap_windows_npm_shim_with_env(&resolved, env_map)
+            {
+                let mut wrapped = Vec::with_capacity(args.len() + 1);
 
-            wrapped.push(script_path.to_string_lossy().into_owned());
-            wrapped.extend(args);
+                wrapped.push(script_path.to_string_lossy().into_owned());
+                wrapped.extend(args);
 
-            (node_bin, wrapped)
-        } else {
-            (resolved, args)
+                return (node_bin, wrapped);
+            }
         }
+
+        #[cfg(not(windows))]
+        let _ = env_map;
+
+        (resolved, args)
     }
 }
 

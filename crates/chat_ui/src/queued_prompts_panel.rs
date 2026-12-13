@@ -5,8 +5,8 @@ use std::collections::HashSet;
 
 use gpui::{
     AppContext, ClickEvent, Context, EventEmitter, FontWeight, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Window, div, px,
+    MouseButton, OperatingSystem, ParentElement, Render, SharedString, StatefulInteractiveElement,
+    Styled, Subscription, Window, div, px,
 };
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::{QueuePauseReason, QueuedPromptItem};
@@ -329,7 +329,7 @@ impl Render for QueuedPromptsPanel {
             tr!(
                 cx,
                 "composer.steer_queued_interrupt_shortcut",
-                shortcut = alternate_submit_chord_label()
+                shortcut = alternate_submit_chord_label(cx.platform_info().os)
             )
         } else {
             steer_tip.clone()
@@ -808,8 +808,8 @@ pub fn is_queued_item_expandable(text: &str) -> bool {
     text.contains('\n') || text.chars().count() > EXPANDABLE_QUEUE_TEXT_CHARS
 }
 
-fn alternate_submit_chord_label() -> &'static str {
-    if cfg!(target_os = "macos") {
+fn alternate_submit_chord_label(os: OperatingSystem) -> &'static str {
+    if os == OperatingSystem::Mac {
         "⇧⌘↩"
     } else {
         "Ctrl+Shift+Enter"

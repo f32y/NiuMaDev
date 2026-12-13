@@ -28,7 +28,13 @@ pub const DEFAULT_UI_FONT_CANDIDATES: &[&str] = &["Segoe UI Variable Text", "Seg
 pub const DEFAULT_UI_FONT_CANDIDATES: &[&str] = &[".SystemUIFont"];
 
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-pub const DEFAULT_UI_FONT_CANDIDATES: &[&str] = &[".SystemUIFont"];
+pub const DEFAULT_UI_FONT_CANDIDATES: &[&str] = &[
+    "Inter",
+    "Noto Sans",
+    "DejaVu Sans",
+    "Liberation Sans",
+    "sans-serif",
+];
 
 /// Ordered platform default monospace font candidates.
 #[cfg(target_os = "windows")]

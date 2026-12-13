@@ -133,7 +133,6 @@ impl TerminalSession {
 
         let mut args = config.args.clone();
         let mut env = config.env.clone();
-        #[cfg(unix)]
         let mut bootstrap = None;
 
         if config.shell_integration
@@ -144,10 +143,7 @@ impl TerminalSession {
 
             env.extend(integration.env);
 
-            #[cfg(unix)]
-            {
-                bootstrap = integration.bootstrap;
-            }
+            bootstrap = integration.bootstrap;
         }
 
         let spawn_opts = PtySpawnOptions {
@@ -156,9 +152,7 @@ impl TerminalSession {
             cwd: resolve_cwd(config.cwd.as_deref()),
             env,
             size: config.size,
-            #[cfg(windows)]
             starting_title: config.starting_title.clone(),
-            #[cfg(unix)]
             bootstrap,
         };
 

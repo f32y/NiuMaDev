@@ -31,7 +31,6 @@ members = [
 ]
 default-members = [
     "crates/app",
-    "crates/shell_extension",
 ]
 
 [workspace.dependencies]

@@ -1,5 +1,6 @@
 //! Windows File Explorer context-menu registration and DLL path verification.
 
+#[cfg(any(windows, test))]
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
@@ -7,10 +8,12 @@ use anyhow::Result;
 use anyhow::bail;
 
 /// File name of the in-process COM DLL shipped beside `NiuMaDev.exe`.
-pub const SHELL_EXTENSION_DLL_NAME: &str = "NmdShellExt.dll";
+#[cfg(any(windows, test))]
+pub(crate) const SHELL_EXTENSION_DLL_NAME: &str = "NmdShellExt.dll";
 
 /// Shared COM CLSID reused from v1 so enabling v3 integration supersedes legacy entries cleanly.
-pub const SHELL_EXTENSION_CLSID: &str = "{f1d94feb-1aa5-4b27-9440-c3bc16247c61}";
+#[cfg(any(windows, test))]
+pub(crate) const SHELL_EXTENSION_CLSID: &str = "{f1d94feb-1aa5-4b27-9440-c3bc16247c61}";
 
 #[cfg(any(windows, test))]
 pub(crate) const CLASSES_ROOT: &str = r"Software\Classes";
@@ -31,12 +34,14 @@ pub(crate) const LEGACY_SUFFIXES: [&str; 5] = [
 ];
 
 /// Resolves the expected `NmdShellExt.dll` path located alongside `exe_path`.
-pub fn shell_extension_path(exe_path: &Path) -> PathBuf {
+#[cfg(any(windows, test))]
+pub(crate) fn shell_extension_path(exe_path: &Path) -> PathBuf {
     exe_path.with_file_name(SHELL_EXTENSION_DLL_NAME)
 }
 
 /// Checks whether a registry `InprocServer32` DLL value points to `expected_dll`.
-pub fn dll_path_matches(registered_dll: &str, expected_dll: &Path) -> bool {
+#[cfg(any(windows, test))]
+pub(crate) fn dll_path_matches(registered_dll: &str, expected_dll: &Path) -> bool {
     let registered = normalize_windows_path(registered_dll);
     let expected = normalize_windows_path(&expected_dll.to_string_lossy());
 
@@ -120,12 +125,14 @@ pub(crate) fn owned_registry_roots(root: &str) -> Vec<String> {
     roots
 }
 
+#[cfg(any(windows, test))]
 pub(crate) fn normalize_windows_path(raw: &str) -> String {
     let trimmed = raw.trim().trim_matches('"');
 
     strip_windows_verbatim_prefix(trimmed).replace('/', r"\")
 }
 
+#[cfg(any(windows, test))]
 fn strip_windows_verbatim_prefix(raw: &str) -> String {
     if let Some(rest) = raw.strip_prefix(r"\\?\") {
         if rest.len() >= 4

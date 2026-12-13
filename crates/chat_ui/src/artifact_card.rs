@@ -5,8 +5,8 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, ClickEvent, ElementId, FontWeight, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled,
-    Window, div, px,
+    MouseButton, OperatingSystem, ParentElement, RenderOnce, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, px,
 };
 use nmd_i18n::tr;
 use nmd_protocol::chat::{ArtifactKind, ArtifactStatus};
@@ -42,7 +42,6 @@ pub struct PlanArtifactCard {
     id: ElementId,
     data: PlanArtifactCardData,
     variant: ArtifactCardVariant,
-    proceed_shortcut: Option<SharedString>,
     on_proceed: Option<ArtifactActionHandler>,
     on_open: Option<ArtifactActionHandler>,
 }
@@ -53,11 +52,6 @@ impl PlanArtifactCard {
             id: id.into(),
             data,
             variant: ArtifactCardVariant::Card,
-            proceed_shortcut: Some(SharedString::new_static(if cfg!(target_os = "macos") {
-                "⌘↩"
-            } else {
-                "Ctrl+Enter"
-            })),
             on_proceed: None,
             on_open: None,
         }
@@ -276,9 +270,13 @@ fn render_standard_card(card: PlanArtifactCard, cx: &App) -> AnyElement {
             },
         );
 
-        if let Some(shortcut) = card.proceed_shortcut {
-            proceed_wrap = proceed_wrap.child(Kbd::new(shortcut));
-        }
+        let proceed_shortcut = if cx.platform_info().os == OperatingSystem::Mac {
+            "⌘↩"
+        } else {
+            "Ctrl+Enter"
+        };
+
+        proceed_wrap = proceed_wrap.child(Kbd::new(proceed_shortcut));
 
         proceed_wrap = proceed_wrap.child(
             Button::new((card.id.clone(), "proceed"), tr!(cx, "artifact.proceed"))

@@ -982,7 +982,7 @@ fn resolve_agent_home(options: &WorkspaceTrustEnvOptions) -> PathBuf {
         return home;
     }
 
-    PathBuf::from("/")
+    env::current_dir().unwrap_or_else(|_| env::temp_dir())
 }
 
 fn collect_local_home_paths(options: &WorkspaceTrustEnvOptions) -> Vec<PathBuf> {

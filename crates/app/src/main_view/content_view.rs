@@ -1,7 +1,7 @@
 use gpui::{
     Anchor, AnyElement, AppContext, Bounds, Context, Entity, FontWeight, InteractiveElement,
-    IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render, ScrollHandle,
-    SharedString, Styled, Subscription, Task, Window, div, point, px,
+    IntoElement, MouseButton, MouseDownEvent, OperatingSystem, ParentElement, Pixels, Point,
+    Render, ScrollHandle, SharedString, Styled, Subscription, Task, Window, div, point, px,
 };
 use gpui_tokio::Tokio;
 use nmd_chat_ui::{
@@ -551,7 +551,7 @@ impl ContentView {
                                     .ghost()
                                     .tooltip(tooltip_with_shortcut(
                                         "Search",
-                                        primary_shortcut_label("K"),
+                                        primary_shortcut_label("K", cx.platform_info().os),
                                     )),
                             )
                             .child(
@@ -782,11 +782,13 @@ impl ContentView {
                                     "gallery-segment",
                                     vec![
                                         SegmentOption::text("Enter"),
-                                        SegmentOption::text(if cfg!(target_os = "macos") {
-                                            "⌘↩"
-                                        } else {
-                                            "Ctrl+Enter"
-                                        }),
+                                        SegmentOption::text(
+                                            if cx.platform_info().os == OperatingSystem::Mac {
+                                                "⌘↩"
+                                            } else {
+                                                "Ctrl+Enter"
+                                            },
+                                        ),
                                     ],
                                     segment_idx,
                                 )
@@ -1097,7 +1099,7 @@ impl ContentView {
                 });
             })
             .with_icon(IconName::Copy)
-            .with_shortcut(primary_shortcut_label("C")),
+            .with_shortcut(primary_shortcut_label("C", cx.platform_info().os)),
             ContextMenuItem::Separator,
             ContextMenuItem::action("Delete Chat", move |_window, cx| {
                 entity_delete.update(cx, |this, cx| {
@@ -1105,7 +1107,7 @@ impl ContentView {
                 });
             })
             .with_icon(IconName::Trash)
-            .with_shortcut(primary_shortcut_label("Del"))
+            .with_shortcut(primary_shortcut_label("Del", cx.platform_info().os))
             .danger(),
         ];
 

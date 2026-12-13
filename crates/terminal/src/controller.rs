@@ -3,6 +3,7 @@ use std::sync::Arc;
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
+use crate::profiles::TargetPlatform;
 use crate::viewport::HoveredLink;
 use crate::{
     BlockReader, BlockSnapshot, MouseAction, MouseButton, MouseEventInput, PublishedFrame,
@@ -106,19 +107,21 @@ pub struct PaneController {
 }
 
 impl PaneController {
-    /// Classifies a keyboard down event applying Windows/IME/smart-copy guards.
+    /// Classifies a keyboard down event applying platform-specific system, IME, and smart-copy
+    /// guards. Smart `Ctrl+C` selection copy applies only on Windows and Linux; on macOS, `Cmd+C`
+    /// copies and `Ctrl+C` always sends `SIGINT` to the PTY.
     pub fn classify_key_down(
         &self,
         key: TerminalKey,
         mods: TerminalModifiers,
         prefer_character_input: bool,
-        is_windows: bool,
+        platform: TargetPlatform,
     ) -> KeyGuardDecision {
         if prefer_character_input {
             return KeyGuardDecision::IgnoreForCharacterInput;
         }
 
-        if is_windows
+        if platform == TargetPlatform::Windows
             && mods.contains(TerminalModifiers::ALT)
             && !mods.contains(TerminalModifiers::CTRL)
             && !mods.contains(TerminalModifiers::SUPER)
@@ -127,7 +130,8 @@ impl PaneController {
             return KeyGuardDecision::PassThroughToSystem;
         }
 
-        if key == TerminalKey::C
+        if platform != TargetPlatform::MacOs
+            && key == TerminalKey::C
             && mods.contains(TerminalModifiers::CTRL)
             && !mods.contains(TerminalModifiers::ALT)
             && !mods.contains(TerminalModifiers::SUPER)
@@ -562,27 +566,48 @@ mod tests {
         let mut ctrl = PaneController::default();
 
         assert_eq!(
-            ctrl.classify_key_down(TerminalKey::A, TerminalModifiers::empty(), true, true),
+            ctrl.classify_key_down(
+                TerminalKey::A,
+                TerminalModifiers::empty(),
+                true,
+                TargetPlatform::Windows,
+            ),
             KeyGuardDecision::IgnoreForCharacterInput
         );
 
         assert_eq!(
-            ctrl.classify_key_down(TerminalKey::F4, TerminalModifiers::ALT, false, true),
+            ctrl.classify_key_down(
+                TerminalKey::F4,
+                TerminalModifiers::ALT,
+                false,
+                TargetPlatform::Windows,
+            ),
             KeyGuardDecision::PassThroughToSystem
         );
 
         assert_eq!(
-            ctrl.classify_key_down(TerminalKey::Space, TerminalModifiers::ALT, false, true),
+            ctrl.classify_key_down(
+                TerminalKey::Space,
+                TerminalModifiers::ALT,
+                false,
+                TargetPlatform::Windows,
+            ),
             KeyGuardDecision::PassThroughToSystem
         );
 
         // Without selection, Ctrl+C goes straight to PTY as SIGINT.
         assert_eq!(
-            ctrl.classify_key_down(TerminalKey::C, TerminalModifiers::CTRL, false, true),
+            ctrl.classify_key_down(
+                TerminalKey::C,
+                TerminalModifiers::CTRL,
+                false,
+                TargetPlatform::Windows,
+            ),
             KeyGuardDecision::EncodeToPty
         );
 
-        // With an active selection, Ctrl+C copies and clears selection.
+        // With an active selection, Ctrl+C copies and clears selection on Windows and Linux,
+        // while macOS keeps Ctrl+C as SIGINT (Cmd+C handles copy).
         ctrl.selection = Some(SelectionRange::new(
             SelectionPoint::new(0, 0),
             SelectionPoint::new(0, 3),
@@ -590,8 +615,33 @@ mod tests {
         ));
 
         assert_eq!(
-            ctrl.classify_key_down(TerminalKey::C, TerminalModifiers::CTRL, false, true),
+            ctrl.classify_key_down(
+                TerminalKey::C,
+                TerminalModifiers::CTRL,
+                false,
+                TargetPlatform::Windows,
+            ),
             KeyGuardDecision::SmartCopyAndClearSelection
+        );
+
+        assert_eq!(
+            ctrl.classify_key_down(
+                TerminalKey::C,
+                TerminalModifiers::CTRL,
+                false,
+                TargetPlatform::Linux,
+            ),
+            KeyGuardDecision::SmartCopyAndClearSelection
+        );
+
+        assert_eq!(
+            ctrl.classify_key_down(
+                TerminalKey::C,
+                TerminalModifiers::CTRL,
+                false,
+                TargetPlatform::MacOs,
+            ),
+            KeyGuardDecision::EncodeToPty
         );
     }
 

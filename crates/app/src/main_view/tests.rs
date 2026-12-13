@@ -1,6 +1,10 @@
 use std::collections::{BTreeMap, HashSet};
-use std::fs::{self, File};
-use std::io::{Cursor, Write};
+use std::fs;
+#[cfg(windows)]
+use std::fs::File;
+use std::io::Cursor;
+#[cfg(windows)]
+use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc as std_mpsc};
@@ -72,6 +76,7 @@ use nmd_ui::{
     ActiveTheme, CollapsibleMotion, EditPaste, OverlayMotion, ThemeContrast,
     set_system_font_catalog,
 };
+#[cfg(windows)]
 use nmd_updater::{WINDOWS_EXECUTABLE_NAME, install_zip_package};
 use parking_lot::Mutex;
 use serde_json::Value;
@@ -81,7 +86,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::sleep;
+#[cfg(windows)]
 use zip::ZipWriter;
+#[cfg(windows)]
 use zip::write::SimpleFileOptions;
 
 use super::test_support::{
@@ -14380,20 +14387,28 @@ async fn shortcut_recording_pauses_global_hotkeys_and_captures_existing_chords(
 }
 
 fn build_mock_update_zip(exe_bytes: &[u8]) -> Vec<u8> {
-    let dir = TempDir::new().expect("temp zip dir");
-    let zip_path = dir.path().join("mock-release.zip");
-    let file = File::create(&zip_path).expect("create zip");
+    #[cfg(windows)]
+    {
+        let dir = TempDir::new().expect("temp zip dir");
+        let zip_path = dir.path().join("mock-release.zip");
+        let file = File::create(&zip_path).expect("create zip");
 
-    let mut writer = ZipWriter::new(file);
+        let mut writer = ZipWriter::new(file);
 
-    writer
-        .start_file(WINDOWS_EXECUTABLE_NAME, SimpleFileOptions::default())
-        .expect("start zip entry");
+        writer
+            .start_file(WINDOWS_EXECUTABLE_NAME, SimpleFileOptions::default())
+            .expect("start zip entry");
 
-    writer.write_all(exe_bytes).expect("write exe bytes");
-    writer.finish().expect("finish zip");
+        writer.write_all(exe_bytes).expect("write exe bytes");
+        writer.finish().expect("finish zip");
 
-    fs::read(&zip_path).expect("read zip bytes")
+        fs::read(&zip_path).expect("read zip bytes")
+    }
+
+    #[cfg(not(windows))]
+    {
+        exe_bytes.to_vec()
+    }
 }
 
 fn spawn_mock_update_feed_server(
@@ -14558,9 +14573,14 @@ async fn updater_mock_flow_downloads_waits_for_busy_chat_and_installs_when_idle(
     let updates_dir = temp_dir.path().join("updates");
     let workspace_dir = temp_dir.path().join("workspace");
 
+    #[cfg(windows)]
+    let mock_binary_name = WINDOWS_EXECUTABLE_NAME;
+    #[cfg(not(windows))]
+    let mock_binary_name = "NiuMaDev";
+
     fs::create_dir_all(&install_dir).expect("create install dir");
     fs::create_dir_all(&workspace_dir).expect("create workspace dir");
-    fs::write(install_dir.join(WINDOWS_EXECUTABLE_NAME), b"old-v3-exe").expect("seed old exe");
+    fs::write(install_dir.join(mock_binary_name), b"old-v3-exe").expect("seed old exe");
 
     let bridge = RuntimeBridge::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
 
@@ -14611,7 +14631,16 @@ async fn updater_mock_flow_downloads_waits_for_busy_chat_and_installs_when_idle(
         auto_schedule: false,
         quit_on_install: false,
         install_hook: Some(Arc::new(move |archive, target_install| {
+            #[cfg(windows)]
             install_zip_package(archive, &staging_dir, target_install)?;
+
+            #[cfg(not(windows))]
+            {
+                let _ = &staging_dir;
+
+                fs::copy(archive, target_install.join(mock_binary_name))
+                    .map_err(nmd_updater::InstallError::Io)?;
+            }
 
             *installed_capture.lock() = Some(archive.to_path_buf());
 
@@ -14680,7 +14709,7 @@ async fn updater_mock_flow_downloads_waits_for_busy_chat_and_installs_when_idle(
 
     assert!(installed_archive.lock().is_some());
     assert_eq!(
-        fs::read(install_dir.join(WINDOWS_EXECUTABLE_NAME)).expect("read updated exe"),
+        fs::read(install_dir.join(mock_binary_name)).expect("read updated exe"),
         b"updated-v3-0-1-exe"
     );
 }

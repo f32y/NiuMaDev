@@ -243,14 +243,40 @@ fn effective_env_merges_global_provider_secrets_unset_and_driver_dir() {
         Some("/tmp/claude-cfg")
     );
 
-    let preview = build_command_preview(&provider, &global_sanitized.sanitized_env);
+    let posix_preview = super::shell::build_command_preview_for_platform(
+        &provider,
+        &global_sanitized.sanitized_env,
+        false,
+    );
 
-    assert!(preview.contains("env -u DROP_ME"));
-    assert!(preview.contains("ANTHROPIC_API_KEY=***"));
-    assert!(preview.contains("SHARED_TOKEN=***"));
-    assert!(!preview.contains("sk-ant-999"));
-    assert!(preview.contains("--allow-dangerously-skip-permissions"));
-    assert!(preview.contains("--verbose"));
+    assert!(posix_preview.contains("env -u DROP_ME"));
+    assert!(posix_preview.contains("ANTHROPIC_API_KEY=***"));
+    assert!(posix_preview.contains("SHARED_TOKEN=***"));
+    assert!(!posix_preview.contains("sk-ant-999"));
+    assert!(posix_preview.contains("--allow-dangerously-skip-permissions"));
+    assert!(posix_preview.contains("--verbose"));
+
+    let windows_preview = super::shell::build_command_preview_for_platform(
+        &provider,
+        &global_sanitized.sanitized_env,
+        true,
+    );
+
+    assert!(windows_preview.contains("Remove-Item Env:DROP_ME"));
+    assert!(!windows_preview.contains("env -u"));
+    assert!(windows_preview.contains("$env:ANTHROPIC_API_KEY=***"));
+    assert!(windows_preview.contains("$env:SHARED_TOKEN=***"));
+    assert!(!windows_preview.contains("sk-ant-999"));
+    assert!(windows_preview.contains("--allow-dangerously-skip-permissions"));
+    assert!(windows_preview.contains("--verbose"));
+
+    let host_preview = build_command_preview(&provider, &global_sanitized.sanitized_env);
+
+    if cfg!(windows) {
+        assert_eq!(host_preview, windows_preview);
+    } else {
+        assert_eq!(host_preview, posix_preview);
+    }
 }
 
 #[test]

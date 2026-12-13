@@ -23,7 +23,7 @@ mod paint;
 mod pane;
 mod viewport;
 
-use gpui::{App, KeyBinding, actions};
+use gpui::{App, KeyBinding, OperatingSystem, actions};
 
 actions!(
     terminal,
@@ -46,37 +46,37 @@ actions!(
 /// Registers context-scoped (`"Terminal"`) keybindings for copy, paste, clear,
 /// find, block jumping, font zoom, and focus-preserving Tab pass-through.
 pub fn bind_terminal_keys(cx: &mut App) {
-    #[cfg(target_os = "macos")]
-    let bindings = [
-        KeyBinding::new("cmd-c", Copy, Some("Terminal")),
-        KeyBinding::new("cmd-v", Paste, Some("Terminal")),
-        KeyBinding::new("cmd-k", Clear, Some("Terminal")),
-        KeyBinding::new("cmd-f", Find, Some("Terminal")),
-        KeyBinding::new("cmd-a", SelectAll, Some("Terminal")),
-        KeyBinding::new("cmd-up", PrevBlock, Some("Terminal")),
-        KeyBinding::new("cmd-down", NextBlock, Some("Terminal")),
-        KeyBinding::new("cmd-=", ZoomIn, Some("Terminal")),
-        KeyBinding::new("cmd--", ZoomOut, Some("Terminal")),
-        KeyBinding::new("cmd-0", ZoomReset, Some("Terminal")),
-        KeyBinding::new("tab", SendTab, Some("Terminal")),
-        KeyBinding::new("shift-tab", SendShiftTab, Some("Terminal")),
-    ];
-
-    #[cfg(not(target_os = "macos"))]
-    let bindings = [
-        KeyBinding::new("ctrl-shift-c", Copy, Some("Terminal")),
-        KeyBinding::new("ctrl-shift-v", Paste, Some("Terminal")),
-        KeyBinding::new("ctrl-shift-k", Clear, Some("Terminal")),
-        KeyBinding::new("ctrl-shift-f", Find, Some("Terminal")),
-        KeyBinding::new("ctrl-shift-a", SelectAll, Some("Terminal")),
-        KeyBinding::new("ctrl-shift-up", PrevBlock, Some("Terminal")),
-        KeyBinding::new("ctrl-shift-down", NextBlock, Some("Terminal")),
-        KeyBinding::new("ctrl-=", ZoomIn, Some("Terminal")),
-        KeyBinding::new("ctrl--", ZoomOut, Some("Terminal")),
-        KeyBinding::new("ctrl-0", ZoomReset, Some("Terminal")),
-        KeyBinding::new("tab", SendTab, Some("Terminal")),
-        KeyBinding::new("shift-tab", SendShiftTab, Some("Terminal")),
-    ];
+    let bindings = if cx.platform_info().os == OperatingSystem::Mac {
+        [
+            KeyBinding::new("cmd-c", Copy, Some("Terminal")),
+            KeyBinding::new("cmd-v", Paste, Some("Terminal")),
+            KeyBinding::new("cmd-k", Clear, Some("Terminal")),
+            KeyBinding::new("cmd-f", Find, Some("Terminal")),
+            KeyBinding::new("cmd-a", SelectAll, Some("Terminal")),
+            KeyBinding::new("cmd-up", PrevBlock, Some("Terminal")),
+            KeyBinding::new("cmd-down", NextBlock, Some("Terminal")),
+            KeyBinding::new("cmd-=", ZoomIn, Some("Terminal")),
+            KeyBinding::new("cmd--", ZoomOut, Some("Terminal")),
+            KeyBinding::new("cmd-0", ZoomReset, Some("Terminal")),
+            KeyBinding::new("tab", SendTab, Some("Terminal")),
+            KeyBinding::new("shift-tab", SendShiftTab, Some("Terminal")),
+        ]
+    } else {
+        [
+            KeyBinding::new("ctrl-shift-c", Copy, Some("Terminal")),
+            KeyBinding::new("ctrl-shift-v", Paste, Some("Terminal")),
+            KeyBinding::new("ctrl-shift-k", Clear, Some("Terminal")),
+            KeyBinding::new("ctrl-shift-f", Find, Some("Terminal")),
+            KeyBinding::new("ctrl-shift-a", SelectAll, Some("Terminal")),
+            KeyBinding::new("ctrl-shift-up", PrevBlock, Some("Terminal")),
+            KeyBinding::new("ctrl-shift-down", NextBlock, Some("Terminal")),
+            KeyBinding::new("ctrl-=", ZoomIn, Some("Terminal")),
+            KeyBinding::new("ctrl--", ZoomOut, Some("Terminal")),
+            KeyBinding::new("ctrl-0", ZoomReset, Some("Terminal")),
+            KeyBinding::new("tab", SendTab, Some("Terminal")),
+            KeyBinding::new("shift-tab", SendShiftTab, Some("Terminal")),
+        ]
+    };
 
     cx.bind_keys(bindings);
 }

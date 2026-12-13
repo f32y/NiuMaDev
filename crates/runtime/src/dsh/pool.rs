@@ -1479,6 +1479,7 @@ fn build_dsh_spawn_program_and_args(
     combined_args.extend(prefix_args.iter().cloned());
     combined_args.extend(web_cli_args.iter().cloned());
 
+    #[cfg(windows)]
     if let Some((node_bin, script_path)) =
         LoginShellEnv::unwrap_windows_npm_shim_with_env(resolved, env)
     {

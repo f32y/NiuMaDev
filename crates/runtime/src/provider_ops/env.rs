@@ -63,15 +63,7 @@ pub fn antigravity_args_have_endpoint(args: &[String]) -> bool {
 }
 
 fn remove_unset_key(unset_set: &mut BTreeSet<String>, key: &str) {
-    #[cfg(windows)]
-    {
-        unset_set.retain(|existing| !existing.eq_ignore_ascii_case(key));
-    }
-
-    #[cfg(not(windows))]
-    {
-        unset_set.remove(key);
-    }
+    unset_set.retain(|existing| !env_key_eq(existing, key));
 }
 
 fn insert_unset_key(unset_set: &mut BTreeSet<String>, key: String) {

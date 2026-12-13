@@ -275,7 +275,7 @@ pub fn render_link_menu(
         DetectedTarget::ExternalUrl { url, is_mailto } => (url.clone(), false, *is_mailto),
     };
 
-    let shortcut_hint = primary_shortcut_label("Click");
+    let shortcut_hint = primary_shortcut_label("Click", cx.platform_info().os);
 
     let copy_header = Rc::clone(&callbacks.on_copy_primary);
 
@@ -571,7 +571,7 @@ fn build_selection_action_specs(
             icon: IconName::Copy,
             accent_icon: false,
             label: tr!(cx, "chat.copy"),
-            shortcut: Some(primary_shortcut_label("C")),
+            shortcut: Some(primary_shortcut_label("C", cx.platform_info().os)),
             action: callbacks.on_copy,
         },
         SelectionActionSpec::Action {

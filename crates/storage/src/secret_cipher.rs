@@ -7,9 +7,11 @@ use aes_gcm::aead::rand_core::RngCore;
 use aes_gcm::aead::{AeadCore, AeadInPlace, KeyInit, OsRng};
 use aes_gcm::{Aes256Gcm, Key, Nonce, Tag};
 use nmd_platform::fs::{AtomicWriteOptions, write_file_atomically};
+use nmd_platform::secret_protect::{
+    KEY_TAG_LINUX_SECRET_SERVICE, KEY_TAG_MACOS_KEYCHAIN, KEY_TAG_WINDOWS_DPAPI, SealedMasterKey,
+    seal_master_key, unseal_master_key,
+};
 use nmd_protocol::provider::{ProviderApiConfig, ProviderEnvVar};
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-use tracing::warn;
 
 use crate::error::StorageError;
 
@@ -19,9 +21,6 @@ const TAG_BYTES: usize = 16;
 const KEY_BYTES: usize = 32;
 
 const KEY_FILE_MAGIC: &[u8; 4] = b"NMDK";
-const KEY_TAG_WINDOWS_DPAPI: u8 = 1;
-const KEY_TAG_MACOS_KEYCHAIN: u8 = 2;
-const KEY_TAG_LINUX_SECRET_SERVICE: u8 = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SecretKeyProtection {
@@ -89,135 +88,21 @@ fn unseal_protected_key(raw: &[u8]) -> Result<[u8; KEY_BYTES], StorageError> {
     let tag = raw[KEY_FILE_MAGIC.len()];
     let payload = &raw[KEY_FILE_MAGIC.len() + 1..];
 
-    match tag {
-        KEY_TAG_WINDOWS_DPAPI => {
-            #[cfg(windows)]
-            {
-                nmd_platform::secret_protect::unprotect_windows_dpapi(payload)
-                    .map_err(StorageError::Crypto)
-            }
-
-            #[cfg(not(windows))]
-            {
-                let _ = payload;
-
-                Err(StorageError::Crypto(
-                    "secret key protected by Windows DPAPI cannot be opened on this OS".to_string(),
-                ))
-            }
-        }
-        KEY_TAG_MACOS_KEYCHAIN => {
-            #[cfg(target_os = "macos")]
-            {
-                let account = str::from_utf8(payload).map_err(|_| {
-                    StorageError::Crypto("invalid macOS keychain key handle".into())
-                })?;
-
-                nmd_platform::secret_protect::load_macos_keychain_key(account)
-                    .map_err(StorageError::Crypto)
-            }
-
-            #[cfg(not(target_os = "macos"))]
-            {
-                let _ = payload;
-
-                Err(StorageError::Crypto(
-                    "secret key protected by macOS Keychain cannot be opened on this OS"
-                        .to_string(),
-                ))
-            }
-        }
-        KEY_TAG_LINUX_SECRET_SERVICE => {
-            #[cfg(target_os = "linux")]
-            {
-                let account = str::from_utf8(payload).map_err(|_| {
-                    StorageError::Crypto("invalid Linux secret service key handle".into())
-                })?;
-
-                nmd_platform::secret_protect::load_linux_secret_service_key(account)
-                    .map_err(StorageError::Crypto)
-            }
-
-            #[cfg(not(target_os = "linux"))]
-            {
-                let _ = payload;
-
-                Err(StorageError::Crypto(
-                    "secret key protected by Linux Secret Service cannot be opened on this OS"
-                        .to_string(),
-                ))
-            }
-        }
-        _ => Err(StorageError::Crypto(
-            "unsupported secret key protection header".to_string(),
-        )),
-    }
+    unseal_master_key(tag, payload).map_err(StorageError::Crypto)
 }
 
 fn persist_secret_key(path: &Path, key: &[u8; KEY_BYTES]) -> Result<(), StorageError> {
-    #[cfg(windows)]
-    {
-        let protected = nmd_platform::secret_protect::protect_windows_dpapi(key)
-            .map_err(StorageError::Crypto)?;
+    match seal_master_key(key).map_err(StorageError::Crypto)? {
+        SealedMasterKey::Protected { tag, payload } => {
+            let mut framed = Vec::with_capacity(KEY_FILE_MAGIC.len() + 1 + payload.len());
 
-        let mut payload = Vec::with_capacity(KEY_FILE_MAGIC.len() + 1 + protected.len());
+            framed.extend_from_slice(KEY_FILE_MAGIC);
+            framed.push(tag);
+            framed.extend_from_slice(&payload);
 
-        payload.extend_from_slice(KEY_FILE_MAGIC);
-        payload.push(KEY_TAG_WINDOWS_DPAPI);
-        payload.extend_from_slice(&protected);
-
-        write_key_file_atomic(path, &payload)
-    }
-
-    #[cfg(target_os = "macos")]
-    {
-        let account = random_keychain_account_id();
-
-        if let Err(error) = nmd_platform::secret_protect::store_macos_keychain_key(&account, key) {
-            warn!(
-                ?error,
-                "macOS Keychain storage unavailable; falling back to local 0600 key file"
-            );
-
-            return write_key_file_atomic(path, key);
+            write_key_file_atomic(path, &framed)
         }
-
-        let mut payload = Vec::with_capacity(KEY_FILE_MAGIC.len() + 1 + account.len());
-
-        payload.extend_from_slice(KEY_FILE_MAGIC);
-        payload.push(KEY_TAG_MACOS_KEYCHAIN);
-        payload.extend_from_slice(account.as_bytes());
-
-        write_key_file_atomic(path, &payload)
-    }
-
-    #[cfg(target_os = "linux")]
-    {
-        let account = random_keychain_account_id();
-
-        if let Err(error) =
-            nmd_platform::secret_protect::store_linux_secret_service_key(&account, key)
-        {
-            warn!(
-                ?error,
-                "Linux Secret Service storage unavailable; falling back to local 0600 key file"
-            );
-
-            return write_key_file_atomic(path, key);
-        }
-
-        let mut payload = Vec::with_capacity(KEY_FILE_MAGIC.len() + 1 + account.len());
-
-        payload.extend_from_slice(KEY_FILE_MAGIC);
-        payload.push(KEY_TAG_LINUX_SECRET_SERVICE);
-        payload.extend_from_slice(account.as_bytes());
-
-        write_key_file_atomic(path, &payload)
-    }
-
-    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-    {
-        write_key_file_atomic(path, key)
+        SealedMasterKey::FallbackPlaintext => write_key_file_atomic(path, key),
     }
 }
 
@@ -232,15 +117,6 @@ fn write_key_file_atomic(path: &Path, payload: &[u8]) -> Result<(), StorageError
         },
     )
     .map_err(StorageError::Io)
-}
-
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-fn random_keychain_account_id() -> String {
-    let mut raw = [0u8; 16];
-
-    OsRng.fill_bytes(&mut raw);
-
-    format!("nmt-{}", hex::encode(raw))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

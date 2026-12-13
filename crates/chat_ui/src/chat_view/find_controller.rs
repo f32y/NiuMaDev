@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, App, AppContext, Bounds, Context, Entity, Focusable, InteractiveElement,
-    IntoElement, KeyDownEvent, ListOffset, ParentElement, Pixels, SharedString, Subscription,
-    Window, div, px,
+    IntoElement, KeyDownEvent, ListOffset, OperatingSystem, ParentElement, Pixels, SharedString,
+    Subscription, Window, div, px,
 };
 use nmd_i18n::{tr, translate_in_app};
 use nmd_ui::{ActiveTheme, FindBar, TextInputEvent, TextInputView};
@@ -401,7 +401,7 @@ impl ChatView {
         let key = event.keystroke.key.as_str();
         let mods = event.keystroke.modifiers;
 
-        let is_find_again = if cfg!(target_os = "macos") {
+        let is_find_again = if cx.platform_info().os == OperatingSystem::Mac {
             (mods.platform && !mods.control && !mods.alt && key.eq_ignore_ascii_case("g"))
                 || key == "f3"
         } else {

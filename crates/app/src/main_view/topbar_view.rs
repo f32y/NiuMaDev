@@ -55,7 +55,7 @@ pub(crate) struct TopbarView {
     animate_left_zone: bool,
     #[cfg(target_os = "windows")]
     is_maximized: bool,
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     is_fullscreen: bool,
     #[cfg(target_os = "windows")]
     is_window_active: bool,
@@ -153,7 +153,10 @@ impl TopbarView {
             this.cancel_inline_rename(window, cx);
         });
 
-        #[cfg_attr(not(target_os = "windows"), allow(unused_mut))]
+        #[cfg_attr(
+            not(any(target_os = "windows", target_os = "macos")),
+            allow(unused_mut)
+        )]
         let mut subscriptions = vec![
             store_sub,
             theme_sub,
@@ -204,6 +207,27 @@ impl TopbarView {
             )
         };
 
+        #[cfg(target_os = "macos")]
+        let is_fullscreen = {
+            let is_fullscreen = window.is_fullscreen();
+
+            // macOS hides native traffic lights in fullscreen; notify only when fullscreen flips
+            // so TopbarView collapses or restores the left inset without redrawing during resize.
+            let bounds_sub = cx.observe_window_bounds(window, |this, window, cx| {
+                let next_fullscreen = window.is_fullscreen();
+
+                if this.is_fullscreen != next_fullscreen {
+                    this.is_fullscreen = next_fullscreen;
+
+                    cx.notify();
+                }
+            });
+
+            subscriptions.push(bounds_sub);
+
+            is_fullscreen
+        };
+
         Self {
             store,
             overlays,
@@ -215,7 +239,7 @@ impl TopbarView {
             animate_left_zone: false,
             #[cfg(target_os = "windows")]
             is_maximized,
-            #[cfg(target_os = "windows")]
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
             is_fullscreen,
             #[cfg(target_os = "windows")]
             is_window_active,
@@ -535,12 +559,11 @@ impl Render for TopbarView {
         let show_windows_controls = !window.is_fullscreen();
 
         #[cfg(not(target_os = "windows"))]
-        let _ = window;
-
-        #[cfg(not(target_os = "windows"))]
         let show_windows_controls = false;
 
-        let left_inset = if cfg!(target_os = "macos") {
+        let show_macos_traffic_lights = cfg!(target_os = "macos") && !window.is_fullscreen();
+
+        let left_inset = if show_macos_traffic_lights {
             px(MACOS_TITLEBAR_LEFT_INSET + 6.0)
         } else {
             px(12.0)
@@ -548,7 +571,7 @@ impl Render for TopbarView {
 
         let left_zone_width = if slice.sidebar_open {
             px(slice.sidebar_width_px as f32)
-        } else if cfg!(target_os = "macos") {
+        } else if show_macos_traffic_lights {
             px(MACOS_TITLEBAR_LEFT_INSET + 120.0)
         } else {
             px(128.0)
@@ -895,26 +918,25 @@ impl Render for TopbarView {
 
         right_controls = right_controls.child(more_menu);
 
-        let root = div()
-            .flex()
-            .items_center()
-            .size_full()
-            .bg(theme.bg_frame)
-            .window_control_area(WindowControlArea::Drag)
-            .child(left_zone)
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_w_0()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(12.0))
-                    .pl(px(8.0))
-                    .pr(middle_right_padding)
-                    .child(breadcrumb)
-                    .child(right_controls),
-            );
+        let mut root = div().flex().items_center().size_full().bg(theme.bg_frame);
+
+        if cfg!(any(target_os = "macos", target_os = "windows")) {
+            root = root.window_control_area(WindowControlArea::Drag);
+        }
+
+        let root = root.child(left_zone).child(
+            div()
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .justify_between()
+                .gap(px(12.0))
+                .pl(px(8.0))
+                .pr(middle_right_padding)
+                .child(breadcrumb)
+                .child(right_controls),
+        );
 
         #[cfg(target_os = "windows")]
         let root = if show_windows_controls {

@@ -184,7 +184,7 @@ impl ChatView {
         let had_selection = self.selection.take().is_some();
 
         self.drag_origin = Some(event.position);
-        self.drag_primary_modifier = is_primary_modifier(event.modifiers);
+        self.drag_primary_modifier = is_primary_modifier(event.modifiers, cx.platform_info().os);
 
         if let Some(pt) = hit {
             self.selection = Some(TranscriptSelection {
@@ -321,7 +321,7 @@ impl ChatView {
         if event.pressed_button != Some(MouseButton::Left) {
             self.finish_drag(
                 event.position,
-                is_primary_modifier(event.modifiers),
+                is_primary_modifier(event.modifiers, cx.platform_info().os),
                 window,
                 cx,
             );
@@ -356,7 +356,7 @@ impl ChatView {
 
         self.finish_drag(
             event.position,
-            is_primary_modifier(event.modifiers),
+            is_primary_modifier(event.modifiers, cx.platform_info().os),
             window,
             cx,
         );
@@ -726,7 +726,7 @@ impl ChatView {
             }
         }
 
-        let copy_mod = is_primary_modifier(event.keystroke.modifiers);
+        let copy_mod = is_primary_modifier(event.keystroke.modifiers, cx.platform_info().os);
 
         if copy_mod
             && key.eq_ignore_ascii_case("c")

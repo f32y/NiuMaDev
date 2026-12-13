@@ -445,7 +445,9 @@ fn infer_archive_extension(url: &Url) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
     use std::fs::{self, File};
+    #[cfg(windows)]
     use std::io::Write;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -455,10 +457,13 @@ mod tests {
     use tempfile::TempDir;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+    #[cfg(windows)]
     use zip::ZipWriter;
+    #[cfg(windows)]
     use zip::write::SimpleFileOptions;
 
     use super::{CheckOutcome, UpdaterError, check_for_update, download_and_verify};
+    #[cfg(windows)]
     use crate::zip_install::{WINDOWS_EXECUTABLE_NAME, install_zip_package};
 
     async fn spawn_mock_update_server(
@@ -526,20 +531,28 @@ mod tests {
     }
 
     fn build_sample_zip_bytes(exe_content: &[u8]) -> Vec<u8> {
-        let dir = TempDir::new().unwrap();
-        let path = dir.path().join("pkg.zip");
-        let file = File::create(&path).unwrap();
+        #[cfg(windows)]
+        {
+            let dir = TempDir::new().unwrap();
+            let path = dir.path().join("pkg.zip");
+            let file = File::create(&path).unwrap();
 
-        let mut writer = ZipWriter::new(file);
+            let mut writer = ZipWriter::new(file);
 
-        writer
-            .start_file(WINDOWS_EXECUTABLE_NAME, SimpleFileOptions::default())
-            .unwrap();
+            writer
+                .start_file(WINDOWS_EXECUTABLE_NAME, SimpleFileOptions::default())
+                .unwrap();
 
-        writer.write_all(exe_content).unwrap();
-        writer.finish().unwrap();
+            writer.write_all(exe_content).unwrap();
+            writer.finish().unwrap();
 
-        fs::read(&path).unwrap()
+            fs::read(&path).unwrap()
+        }
+
+        #[cfg(not(windows))]
+        {
+            exe_content.to_vec()
+        }
     }
 
     #[tokio::test]
@@ -578,11 +591,6 @@ mod tests {
 
         let temp = TempDir::new().unwrap();
         let updates_dir = temp.path().join("updates");
-        let staging_dir = temp.path().join("staging");
-        let install_dir = temp.path().join("install");
-
-        fs::create_dir_all(&install_dir).unwrap();
-        fs::write(install_dir.join(WINDOWS_EXECUTABLE_NAME), b"old-exe").unwrap();
 
         let mut progress_events = Vec::new();
 
@@ -605,13 +613,22 @@ mod tests {
         assert!(!progress_events.is_empty());
         assert_eq!(progress_events.last().unwrap().percent, 100.0);
 
-        install_zip_package(&downloaded.archive_path, &staging_dir, &install_dir)
-            .expect("install should swap executable");
+        #[cfg(windows)]
+        {
+            let staging_dir = temp.path().join("staging");
+            let install_dir = temp.path().join("install");
 
-        assert_eq!(
-            fs::read(install_dir.join(WINDOWS_EXECUTABLE_NAME)).unwrap(),
-            b"new-niumadev-exe"
-        );
+            fs::create_dir_all(&install_dir).unwrap();
+            fs::write(install_dir.join(WINDOWS_EXECUTABLE_NAME), b"old-exe").unwrap();
+
+            install_zip_package(&downloaded.archive_path, &staging_dir, &install_dir)
+                .expect("install should swap executable");
+
+            assert_eq!(
+                fs::read(install_dir.join(WINDOWS_EXECUTABLE_NAME)).unwrap(),
+                b"new-niumadev-exe"
+            );
+        }
     }
 
     #[tokio::test]

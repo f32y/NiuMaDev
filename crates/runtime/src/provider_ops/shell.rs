@@ -118,6 +118,14 @@ pub fn resolve_provider_command(options: &ProviderOptions) -> (String, Vec<Strin
 
 /// Builds a human-readable shell launch preview with sensitive values masked.
 pub fn build_command_preview(provider: &ProviderConfig, global_env: &[ProviderEnvVar]) -> String {
+    build_command_preview_for_platform(provider, global_env, cfg!(windows))
+}
+
+pub(super) fn build_command_preview_for_platform(
+    provider: &ProviderConfig,
+    global_env: &[ProviderEnvVar],
+    windows_shell: bool,
+) -> String {
     let mut env_entries: BTreeMap<String, PreviewEnvValue> = BTreeMap::new();
 
     for entry in global_env {
@@ -180,6 +188,41 @@ pub fn build_command_preview(provider: &ProviderConfig, global_env: &[ProviderEn
         _ => {}
     }
 
+    let (command, args) = resolve_provider_command(&provider.options);
+    let mut cmd_parts: Vec<String> = Vec::new();
+
+    if command.is_empty() {
+        cmd_parts.push("<command>".to_string());
+    } else {
+        cmd_parts.push(quote_shell_token(&command));
+    }
+
+    for arg in args {
+        let trimmed = arg.trim();
+
+        if !trimmed.is_empty() {
+            cmd_parts.push(quote_shell_token(trimmed));
+        }
+    }
+
+    if windows_shell {
+        let mut statements: Vec<String> = Vec::new();
+
+        for (name, value) in env_entries {
+            match value {
+                PreviewEnvValue::Unset => statements.push(format!("Remove-Item Env:{name}")),
+                PreviewEnvValue::Masked => statements.push(format!("$env:{name}=***")),
+                PreviewEnvValue::Plain(val) => {
+                    statements.push(format!("$env:{name}={}", quote_shell_token(&val)));
+                }
+            }
+        }
+
+        statements.push(cmd_parts.join(" "));
+
+        return statements.join("; ");
+    }
+
     let mut parts: Vec<String> = Vec::new();
     let mut unset_names: Vec<String> = Vec::new();
     let mut set_pairs: Vec<String> = Vec::new();
@@ -204,22 +247,7 @@ pub fn build_command_preview(provider: &ProviderConfig, global_env: &[ProviderEn
     }
 
     parts.extend(set_pairs);
-
-    let (command, args) = resolve_provider_command(&provider.options);
-
-    if command.is_empty() {
-        parts.push("<command>".to_string());
-    } else {
-        parts.push(quote_shell_token(&command));
-    }
-
-    for arg in args {
-        let trimmed = arg.trim();
-
-        if !trimmed.is_empty() {
-            parts.push(quote_shell_token(trimmed));
-        }
-    }
+    parts.extend(cmd_parts);
 
     parts.join(" ")
 }
