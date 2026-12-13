@@ -20,7 +20,7 @@ use nmd_protocol::id::{ChatId, TerminalId};
 use nmd_terminal_ui::terminal_profile_icon;
 use nmd_ui::{
     ActiveTheme, Badge, ContextMenuItem, Disableable, Icon, IconButton, IconName, PopoverMenu,
-    TerminalCaretIndicator, TextInputEvent, TextInputView, Theme, ToastTone, TooltipView, UiSize,
+    PromptCaretIndicator, TextInputEvent, TextInputView, Theme, ToastTone, TooltipView, UiSize,
     UiTone, tooltip_text,
 };
 
@@ -1101,7 +1101,7 @@ impl TopbarView {
                 }
             } else if term.state == TerminalRuntimeState::Spawning {
                 title_chip = title_chip.child(
-                    TerminalCaretIndicator::new("topbar-term-spawning")
+                    PromptCaretIndicator::new("topbar-term-spawning")
                         .size(px(13.0))
                         .color(theme.accent),
                 );

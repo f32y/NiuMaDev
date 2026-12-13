@@ -55,7 +55,7 @@ pub use crate::shortcut::{
 };
 pub use crate::slider::Slider;
 pub use crate::status_indicator::{
-    AnimationClock, DotPulseSpinner, TerminalCaretIndicator, UnreadPingDot, render_status_dot_ring,
+    AnimationClock, DotPulseSpinner, PromptCaretIndicator, UnreadPingDot, render_status_dot_ring,
 };
 pub use crate::stream_fade::{
     INITIAL_FADE_MAX_BYTES, MAX_STREAM_FADE_CHUNKS, MAX_WAVE_SLICES, MAX_WAVE_STAGGER_MS,
@@ -73,11 +73,10 @@ pub use crate::text_buffer::{
 pub use crate::text_input::TextInputView;
 pub use crate::theme::{
     ActiveTheme, DEFAULT_FONT_FALLBACKS, DEFAULT_MONO_FONT_CANDIDATES, DEFAULT_UI_FONT_CANDIDATES,
-    DiffPalette, DiffThemeColors, MotionConfig, Theme, ThemeColorSpec, ThemeContrast,
-    ThemeDiffSpec, ThemeMode, ThemeSpec, TypographyScale, blend_hsla, contrast_foreground,
-    default_font_fallbacks, default_mono_font_family, default_ui_font_display_name,
-    default_ui_font_family, hex_hsla, is_dark_window, parse_css_color,
-    resolve_default_mono_font_family, resolve_default_ui_font_family, rgba_hsla,
+    MotionConfig, Theme, ThemeColorSpec, ThemeContrast, ThemeMode, ThemeSpec, TypographyScale,
+    blend_hsla, contrast_foreground, default_font_fallbacks, default_mono_font_family,
+    default_ui_font_display_name, default_ui_font_family, hex_hsla, is_dark_window,
+    parse_css_color, resolve_default_mono_font_family, resolve_default_ui_font_family, rgba_hsla,
     ui_font_display_name,
 };
 pub use crate::toast::{MAX_TOASTS, ToastEntry, ToastQueue, ToastTone, ToastViewport};

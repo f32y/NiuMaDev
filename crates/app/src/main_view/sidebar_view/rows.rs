@@ -6,7 +6,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, div, linear_color_stop, linear_gradient, point, px,
     svg,
 };
-use nmd_chat_ui::{AgentStatusIcon, AgentVisualStatus, ProviderLogo, resolve_agent_visual_status};
+use nmd_chat_ui::{AgentStatusIcon, AgentVisualStatus, resolve_agent_visual_status};
 use nmd_i18n::tr;
 use nmd_protocol::chat::ChatPhase;
 use nmd_protocol::id::WorkspaceId;
@@ -14,8 +14,7 @@ use nmd_protocol::workspace::WorkspaceConfig;
 use nmd_terminal::find_terminal_profile;
 use nmd_terminal_ui::terminal_profile_icon;
 use nmd_ui::{
-    ActiveTheme, CollapsibleReveal, Icon, IconName, MenuTrigger, TerminalCaretIndicator,
-    tooltip_text,
+    ActiveTheme, CollapsibleReveal, Icon, IconName, MenuTrigger, PromptCaretIndicator, tooltip_text,
 };
 
 use super::super::settings_helpers::OverlayToastExt;
@@ -780,7 +779,7 @@ impl SidebarView {
 
         let provider_meta = self.provider_meta(&chat.provider_id);
 
-        let provider_logo = ProviderLogo::resolve(
+        let provider_logo = crate::utils::resolve_provider_logo(
             Some(chat.provider_kind),
             provider_meta.map(|meta| meta.icon.as_str()),
         );
@@ -1165,7 +1164,7 @@ fn render_terminal_trailing_status(
     }
 
     if term.state == TerminalRuntimeState::Spawning || term.busy {
-        return TerminalCaretIndicator::new(SharedString::from(format!(
+        return PromptCaretIndicator::new(SharedString::from(format!(
             "sidebar-term-caret-{}",
             term.id.as_str()
         )))

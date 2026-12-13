@@ -17,6 +17,7 @@ use nmd_ui::{
 use crate::diff_card::{
     DiffCardRenderContext, render_diff_card, render_diff_quick_actions, render_diff_stat_counts,
 };
+use crate::diff_theme::ActiveDiffTheme;
 use crate::grouper::{SemanticWorkGroup, WorkGroupRow, WorkStep, format_elapsed_duration};
 use crate::highlight::HighlightRequest;
 use crate::image_cache::{
@@ -46,7 +47,7 @@ struct WorkGroupTypography {
 
 impl WorkGroupTypography {
     fn from_theme(theme: &Theme) -> Self {
-        let primary = theme.typography.transcript_font_size;
+        let primary = theme.typography.compact_font_size;
         let io_code = (primary - 1.5).max(9.5);
 
         Self {
@@ -732,7 +733,7 @@ fn render_work_step(
                     summary.added,
                     summary.deleted,
                     px(typo.detail),
-                    theme,
+                    cx.diff_theme(),
                 ));
 
             if matches!(status, ToolCallStatus::Pending | ToolCallStatus::InProgress) {

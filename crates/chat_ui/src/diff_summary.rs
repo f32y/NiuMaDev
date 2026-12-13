@@ -19,6 +19,7 @@ use crate::diff_card::{
     DiffCardRenderContext, render_diff_card, render_diff_quick_actions, render_diff_stat_counts,
 };
 use crate::diff_stats::split_display_file_path;
+use crate::diff_theme::ActiveDiffTheme;
 use crate::grouper::TurnFooterRow;
 use crate::highlight::HighlightRequest;
 
@@ -117,7 +118,7 @@ fn render_diff_summary_card(
             row.total_added,
             row.total_deleted,
             px(13.0),
-            theme,
+            cx.diff_theme(),
         ))
         .child(render_rotating_chevron(
             SharedString::from(format!("{}-summary-chevron", row.key)),
@@ -314,7 +315,7 @@ fn render_diff_summary_card(
                             file.added,
                             file.deleted,
                             px(12.0),
-                            theme,
+                            cx.diff_theme(),
                         ))
                         .child(render_rotating_chevron(
                             SharedString::from(format!("{file_key}-chevron")),

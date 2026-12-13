@@ -14,7 +14,7 @@ use gpui::{
 };
 use nmd_chat_ui::{
     FEED_CARD_COMPLETE_UNDO_MS, FeedBlockerPreview, FeedCardAction, FeedCardData, FeedCardStatus,
-    FeedPlanPreview, FeedTaskCard, FeedWorkingProgress, ProviderLogo,
+    FeedPlanPreview, FeedTaskCard, FeedWorkingProgress,
 };
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::{ChatPhase, PermissionDecision};
@@ -301,7 +301,7 @@ impl FeedView {
     ) -> FeedCardData {
         let status = classify_feed_status(chat);
 
-        let provider_logo = ProviderLogo::resolve(Some(chat.provider_kind), None);
+        let provider_logo = crate::utils::resolve_provider_logo(Some(chat.provider_kind), None);
 
         let working = if status == FeedCardStatus::Working {
             let current_step = chat

@@ -1851,7 +1851,7 @@ impl Render for ComposerView {
 
             if has_content {
                 send_btn = send_btn
-                    .shadow(theme.shadow_send_button.clone())
+                    .shadow(theme.shadow_primary_cta.clone())
                     .child(SurfaceRim::button_bevel(
                         px(16.0),
                         theme.button_bevel_top,
@@ -1890,7 +1890,7 @@ impl Render for ComposerView {
             .border_1()
             .border_color(border_color)
             .bg(surface)
-            .shadow(theme.shadow_composer_card.clone())
+            .shadow(theme.shadow_elevated_input.clone())
             .child(SurfaceRim::specular_top(px(20.0), card_specular))
             .drag_over::<ExternalPaths>(move |style, _paths, _window, _cx| {
                 style.border_color(drop_border).bg(drop_bg)

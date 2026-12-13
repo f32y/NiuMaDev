@@ -8,9 +8,11 @@ use nmd_i18n::tr;
 use nmd_protocol::id::TerminalProfileId;
 use nmd_protocol::terminal::TerminalProfileIcon;
 use nmd_terminal_ui::{
-    TerminalActionLabels, TerminalConfig, TerminalDrawerLabels, TerminalHeaderState,
-    TerminalHeaderStatus, TerminalTheme,
+    TerminalActionLabels, TerminalConfig, TerminalCustomAction, TerminalDrawerLabels,
+    TerminalHeaderState, TerminalHeaderStatus, TerminalTheme,
 };
+
+pub const ASK_AGENT_BLOCK_ACTION_ID: &str = "ask-agent";
 use nmd_ui::Theme;
 
 use crate::app_store::{AppStore, TerminalRuntimeState, TerminalSummary};
@@ -46,7 +48,10 @@ pub fn build_terminal_action_labels(cx: &App) -> TerminalActionLabels {
         copy_command: tr!(cx, "terminal.copy_command"),
         copy_output: tr!(cx, "terminal.copy_output"),
         rerun: tr!(cx, "terminal.rerun"),
-        ask_agent: tr!(cx, "terminal.ask_agent"),
+        custom_action: Some(TerminalCustomAction {
+            id: SharedString::new_static(ASK_AGENT_BLOCK_ACTION_ID),
+            label: tr!(cx, "terminal.ask_agent"),
+        }),
         find_placeholder: tr!(cx, "terminal.find_placeholder"),
         find_no_results: tr!(cx, "terminal.find_no_results"),
         match_case: tr!(cx, "terminal.match_case"),
@@ -99,7 +104,7 @@ pub fn build_terminal_header_state(
 
     TerminalHeaderState {
         id: summary.id.clone(),
-        drawer_chat_id: summary.drawer_chat_id().cloned(),
+        show_drawer_controls: summary.drawer_chat_id().is_some(),
         display_title,
         profile_icon,
         status,

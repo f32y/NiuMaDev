@@ -552,7 +552,7 @@ impl TypographySection {
                 Some(Some(family)) => family.clone(),
                 Some(None) => default_ui_font.clone(),
                 None => theme
-                    .chat_font_family
+                    .prose_font_family
                     .clone()
                     .unwrap_or_else(|| theme.ui_font_family.clone()),
             },
@@ -586,7 +586,7 @@ impl TypographySection {
                 .unwrap_or_else(|| tr!(cx, "settings.font_system_default"))
         } else {
             theme
-                .chat_font_family
+                .prose_font_family
                 .clone()
                 .unwrap_or_else(|| ui_font_display_name(theme.ui_font_family.as_ref()))
         };
@@ -623,9 +623,9 @@ impl TypographySection {
         let preview_sample = div()
             .w_full()
             .font_family(effective_preview_font)
-            .text_size(px(theme.typography.chat_font_size))
+            .text_size(px(theme.typography.body_font_size))
             .line_height(px(
-                theme.typography.chat_font_size * theme.typography.chat_line_height
+                theme.typography.body_font_size * theme.typography.body_line_height
             ))
             .text_color(theme.fg_primary)
             .child(tr!(cx, "settings.typography_preview_sample"));

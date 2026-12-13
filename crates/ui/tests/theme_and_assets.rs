@@ -2,8 +2,8 @@ use std::str;
 
 use gpui::{AssetSource, Rgba};
 use nmd_ui::{
-    DiffPalette, IconName, MotionConfig, Theme, ThemeColorSpec, ThemeContrast, ThemeMode,
-    ThemeSpec, TypographyScale, UiAssets, contrast_foreground, hex_hsla, parse_css_color,
+    IconName, MotionConfig, Theme, ThemeColorSpec, ThemeContrast, ThemeMode, ThemeSpec,
+    TypographyScale, UiAssets, contrast_foreground, hex_hsla, parse_css_color,
 };
 
 #[test]
@@ -81,8 +81,6 @@ fn contrast_and_builtin_theme_resolution_work_for_light_and_dark() {
             contrast: ThemeContrast::Default,
             colors: ThemeColorSpec::default(),
             accent_override: None,
-            diff: None,
-            diff_palette: DiffPalette::FollowTheme,
             code_theme: None,
             motion: MotionConfig::default(),
             typography: TypographyScale::default(),
@@ -95,8 +93,6 @@ fn contrast_and_builtin_theme_resolution_work_for_light_and_dark() {
             contrast: ThemeContrast::Strong,
             colors: ThemeColorSpec::default(),
             accent_override: Some("#10b981"),
-            diff: None,
-            diff_palette: DiffPalette::HighContrast,
             code_theme: None,
             motion: MotionConfig::default(),
             typography: TypographyScale::default(),
@@ -107,8 +103,8 @@ fn contrast_and_builtin_theme_resolution_work_for_light_and_dark() {
         assert_ne!(normal.border_subtle, strong.border_subtle);
         assert_ne!(normal.accent, strong.accent);
         assert_eq!(normal.shadow_glass.len(), 2);
-        assert_eq!(normal.shadow_composer_card.len(), 2);
-        assert_eq!(normal.shadow_send_button.len(), 2);
+        assert_eq!(normal.shadow_elevated_input.len(), 2);
+        assert_eq!(normal.shadow_primary_cta.len(), 2);
         assert_eq!(normal.shadow_chip.len(), 2);
         assert_ne!(normal.surface_hairline, strong.surface_hairline);
     }

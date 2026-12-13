@@ -958,7 +958,7 @@ impl AppStore {
             self.preferences.transcript_font_size,
         );
 
-        let resolved = resolve_theme_from_file(
+        let (resolved, diff_theme) = resolve_theme_from_file(
             selected,
             appearance,
             self.contrast,
@@ -966,21 +966,24 @@ impl AppStore {
             self.preferences.diff_palette,
             motion,
             typography,
-        )
-        .with_default_font_families(
-            self.default_ui_font_family.clone(),
-            self.default_mono_font_family.clone(),
-        )
-        .with_ui_font_family(self.preferences.ui_font_family.as_deref())
-        .with_mono_font_family(self.preferences.mono_font_family.as_deref())
-        .with_chat_font_family(self.preferences.chat_font_family.as_deref())
-        .with_code_theme(Some(self.preferences.code_theme.as_str()));
+        );
+
+        let resolved = resolved
+            .with_default_font_families(
+                self.default_ui_font_family.clone(),
+                self.default_mono_font_family.clone(),
+            )
+            .with_ui_font_family(self.preferences.ui_font_family.as_deref())
+            .with_mono_font_family(self.preferences.mono_font_family.as_deref())
+            .with_prose_font_family(self.preferences.chat_font_family.as_deref())
+            .with_code_theme(Some(self.preferences.code_theme.as_str()));
 
         cx.set_text_rendering_mode(text_rendering_mode_for_antialiasing(
             self.preferences.font_antialiasing,
         ));
 
         cx.set_global(resolved);
+        cx.set_global(diff_theme);
     }
 
     pub fn default_ui_font_family(&self) -> &SharedString {

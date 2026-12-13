@@ -9,7 +9,7 @@ use gpui::{
     AnyElement, AppContext, Context, Entity, FocusHandle, Focusable, Hsla, InteractiveElement,
     IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Window, div, px,
 };
-use nmd_chat_ui::CURATED_CODE_THEMES;
+use nmd_chat_ui::{ActiveDiffTheme, CURATED_CODE_THEMES};
 use nmd_i18n::{UiLocale, tr, translate_in_app};
 use nmd_protocol::id::ThemeId;
 use nmd_protocol::state::{LocalePreference, ThemePreference};
@@ -436,9 +436,10 @@ impl AppearanceSettingsPanel {
             DiffPalettePreference::ColorblindSafe,
         ];
 
+        let diff_theme = cx.diff_theme();
         let diff_palette_options = vec![
             SelectOption::new(tr!(cx, "settings.follow_theme"))
-                .leading_split_color(theme.diff.add_fg, theme.diff.del_fg),
+                .leading_split_color(diff_theme.add_fg, diff_theme.del_fg),
             SelectOption::new(tr!(cx, "settings.diff_github_classic")).leading_split_color(
                 parse_css_color("#16a34a").unwrap_or(theme.ok),
                 parse_css_color("#dc2626").unwrap_or(theme.danger),

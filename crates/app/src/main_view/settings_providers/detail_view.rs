@@ -171,7 +171,10 @@ impl ProvidersSettingsPanel {
                 (UiTone::Neutral, tr!(cx, "providers_page.status_unknown"))
             };
 
-            let logo = ProviderLogo::resolve(Some(provider.kind()), Some(provider.icon.as_str()));
+            let logo = crate::utils::resolve_provider_logo(
+                Some(provider.kind()),
+                Some(provider.icon.as_str()),
+            );
             let provider_id_select = provider.id.clone();
             let provider_id_toggle = provider.id.clone();
 
@@ -370,7 +373,10 @@ impl ProvidersSettingsPanel {
             provider_name
         };
 
-        let logo = ProviderLogo::resolve(Some(draft.base.kind()), Some(draft.base.icon.as_str()));
+        let logo = crate::utils::resolve_provider_logo(
+            Some(draft.base.kind()),
+            Some(draft.base.icon.as_str()),
+        );
         let driver_label = driver_display_label(draft.base.kind());
 
         let mut left_actions = div().flex().items_center().gap(px(6.0));
@@ -541,7 +547,7 @@ impl ProvidersSettingsPanel {
                 .w_full();
 
             for (index, &(key, logo)) in ACP_ICON_OPTIONS.iter().enumerate() {
-                let selected = ProviderLogo::resolve(None, Some(&draft.base.icon)) == Some(logo);
+                let selected = ProviderLogo::from_icon_key(&draft.base.icon) == Some(logo);
 
                 let mut chip = div()
                     .id(("acp-icon-choice", index))

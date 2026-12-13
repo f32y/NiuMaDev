@@ -10,8 +10,8 @@ use gpui::{
     EventEmitter, ExternalPaths, FocusHandle, Focusable, FollowMode, InteractiveElement,
     IntoElement, KeyDownEvent, KeyUpEvent, ListAlignment, ListOffset, ListState, Modifiers,
     MouseButton as GpuiMouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, OperatingSystem,
-    ParentElement, Pixels, Point, Render, ScrollDelta, ScrollEvent, Styled, Subscription, Task,
-    UTF16Selection, Window, div, px,
+    ParentElement, Pixels, Point, Render, ScrollDelta, ScrollEvent, SharedString, Styled,
+    Subscription, Task, UTF16Selection, Window, div, px,
 };
 use nmd_protocol::terminal::TerminalPromptPosition;
 use nmd_terminal::{
@@ -68,7 +68,8 @@ pub enum TerminalPaneEvent {
     ProgressReport(ProgressReport),
     Exited(Option<i32>),
     OpenLink(LinkTarget),
-    AskAgent {
+    CustomBlockAction {
+        action_id: SharedString,
         command: Option<String>,
         cwd: Option<String>,
         exit_code: Option<i32>,
@@ -278,16 +279,12 @@ impl TerminalPane {
         }
     }
 
-    pub fn session(&self) -> &TerminalSession {
-        &self.session
-    }
-
     pub fn config(&self) -> &TerminalConfig {
         &self.config
     }
 
-    pub fn release_queue(&self) -> &ReleaseQueue {
-        &self.release_queue
+    pub fn pending_image_release_count(&self) -> usize {
+        self.release_queue.borrow().pending_count()
     }
 
     pub fn find_matches(&self) -> &[SearchMatch] {
@@ -620,10 +617,11 @@ impl TerminalPane {
                     self.session.send_input(payload);
                 }
             }
-            BlockPillAction::AskAgent => {
+            BlockPillAction::CustomAction(action_id) => {
                 let output = self.read_block_plain_text(&entry).unwrap_or_default();
 
-                cx.emit(TerminalPaneEvent::AskAgent {
+                cx.emit(TerminalPaneEvent::CustomBlockAction {
+                    action_id,
                     command: entry.meta.command,
                     cwd: entry.meta.cwd.or_else(|| self.last_cwd.clone()),
                     exit_code: entry.meta.exit_code,
@@ -633,12 +631,17 @@ impl TerminalPane {
         }
     }
 
-    pub(crate) fn ask_agent_from_selection(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn trigger_custom_action_from_selection(
+        &mut self,
+        action_id: SharedString,
+        cx: &mut Context<Self>,
+    ) {
         let Some(output) = self.extract_selected_text() else {
             return;
         };
 
-        cx.emit(TerminalPaneEvent::AskAgent {
+        cx.emit(TerminalPaneEvent::CustomBlockAction {
+            action_id,
             command: None,
             cwd: self.last_cwd.clone(),
             exit_code: None,

@@ -10,10 +10,10 @@ use gpui::{
     Window, div, px,
 };
 use nmd_chat_ui::{
-    ChatView, ChatViewEvent, ImageByteLoader, PromptCardsPanel, PromptCardsPanelEvent,
-    PromptCardsPanelStyle, SubagentHeaderHandlers, SubagentHeaderProps, SubagentMetadataBar,
-    SubagentSwitcherHandlers, SubagentSwitcherProps, SubagentTreeGroup, display_subagent_label,
-    render_cross_agent_needs_you_banner, render_subagent_sheet_header,
+    ChatTranscriptHost, ChatView, ChatViewEvent, ImageByteLoader, PromptCardsPanel,
+    PromptCardsPanelEvent, PromptCardsPanelStyle, SubagentHeaderHandlers, SubagentHeaderProps,
+    SubagentMetadataBar, SubagentSwitcherHandlers, SubagentSwitcherProps, SubagentTreeGroup,
+    display_subagent_label, render_cross_agent_needs_you_banner, render_subagent_sheet_header,
     render_subagent_tree_switcher,
 };
 use nmd_i18n::{UiLocale, tr};
@@ -24,10 +24,7 @@ use nmd_protocol::chat::{
 use nmd_protocol::id::{BackgroundTaskId, ChatId, SubagentId};
 use nmd_protocol::state::{ChatWidthPreference, FrameRateLimit};
 use nmd_runtime::SubagentStreamHandle;
-use nmd_ui::{
-    ActiveTheme, BottomSheet, DotPulseSpinner, ListScrollbarView, PaneSlot, SCROLLBAR_TRACK_WIDTH,
-    Scrollbar, Theme,
-};
+use nmd_ui::{ActiveTheme, BottomSheet, DotPulseSpinner, Theme};
 use tokio::sync::broadcast;
 use tokio::sync::broadcast::error::RecvError;
 
@@ -99,7 +96,7 @@ pub(crate) struct SubagentSheet {
     pending_url_elicitations: Vec<UrlPrompt>,
     prompt_cards: Entity<PromptCardsPanel>,
     chat_view: Entity<ChatView>,
-    chat_scrollbar: Entity<ListScrollbarView>,
+    chat_host: ChatTranscriptHost,
     metadata_bar: Entity<SubagentMetadataBar>,
     stream_handle: Option<SubagentStreamHandle>,
     stream_task: Option<Task<()>>,
@@ -138,8 +135,7 @@ impl SubagentSheet {
         let frame_rate_limit = init.frame_rate_limit;
         let window_visible = init.window_visible;
 
-        let chat_scrollbar = cx.new(ListScrollbarView::new);
-        let scrollbar_view_id = chat_scrollbar.entity_id();
+        let chat_host = ChatTranscriptHost::new(cx);
 
         let chat_view = cx.new(|cx| {
             let mut view = ChatView::new(chat_id.clone(), workspace_name, chat_width, cx);
@@ -153,28 +149,11 @@ impl SubagentSheet {
 
             view.set_frame_rate_limit(frame_rate_limit, cx);
             view.set_window_visible(window_visible, cx);
-            view.set_external_scrollbar(Some(scrollbar_view_id));
 
             view
         });
 
-        let (list_state, list_padding) = {
-            let pane_ref = chat_view.read(cx);
-
-            (pane_ref.list_state(), pane_ref.list_vertical_padding())
-        };
-
-        let chat_view_id = chat_view.entity_id();
-
-        chat_scrollbar.update(cx, |sb, cx| {
-            sb.set_target(
-                list_state,
-                chat_view_id,
-                list_padding,
-                Some(Scrollbar::DEFAULT_AUTO_HIDE_DELAY),
-                cx,
-            );
-        });
+        chat_host.bind_chat(&chat_view, cx);
 
         let chat_sub = cx.subscribe(&chat_view, |this, _view, event, cx| {
             this.handle_chat_view_event(event, cx);
@@ -234,7 +213,7 @@ impl SubagentSheet {
             pending_url_elicitations: init.pending_url_elicitations,
             prompt_cards,
             chat_view,
-            chat_scrollbar,
+            chat_host,
             metadata_bar,
             stream_handle: None,
             stream_task: None,
@@ -959,17 +938,8 @@ impl Render for SubagentSheet {
                 .child(tr!(cx, "subagent.empty"))
                 .into_any_element()
         } else {
-            div()
-                .relative()
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .overflow_hidden()
-                .child(PaneSlot::fill(self.chat_view.clone()))
-                .child(PaneSlot::overlay_right(
-                    self.chat_scrollbar.clone(),
-                    SCROLLBAR_TRACK_WIDTH,
-                ))
+            self.chat_host
+                .render_stage(self.chat_view.clone(), None)
                 .into_any_element()
         };
 

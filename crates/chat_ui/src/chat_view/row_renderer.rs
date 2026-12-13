@@ -581,8 +581,8 @@ fn render_question_answer_row(
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
-    let chat_size = theme.typography.chat_font_size;
-    let chat_line_height = px(chat_size * theme.typography.chat_line_height);
+    let chat_size = theme.typography.body_font_size;
+    let chat_line_height = px(chat_size * theme.typography.body_line_height);
     let has_entries = !qa.entries.is_empty();
 
     let header_title: SharedString = if has_entries {

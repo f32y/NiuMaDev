@@ -9,7 +9,6 @@
 
 use std::cell::RefCell;
 use std::collections::hash_map::DefaultHasher;
-use std::fs;
 use std::hash::{Hash, Hasher};
 use std::io::Cursor;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -350,7 +349,7 @@ pub fn image_cache_stats() -> ImageCacheStats {
 
 /// Drains any evicted `Arc<RenderImage>` handles from the image cache and releases their GPU
 /// atlas textures through GPUI.
-pub fn flush_pending_image_gpu_drops(cx: &mut App) {
+pub(crate) fn flush_pending_image_gpu_drops(cx: &mut App) {
     let retired = IMAGE_CACHE.with(|cache| cache.borrow_mut().cache.take_pending_gpu_drops());
 
     for render_image in retired {
@@ -744,32 +743,6 @@ fn join_local_path(root: &str, relative: &str) -> String {
     }
 }
 
-/// Default local-file reader used by `nmd_app` when constructing its `ImageByteLoader`.
-pub fn read_local_image_file(path: &Path) -> Result<LoadedImageBytes, String> {
-    let meta = fs::metadata(path).map_err(|err| format!("Could not read file: {err}"))?;
-
-    if !meta.is_file() {
-        return Err("Target path is not a regular file".to_string());
-    }
-
-    if meta.len() > MAX_LOCAL_IMAGE_FILE_BYTES {
-        return Err(format!(
-            "Image exceeds {} MiB size limit",
-            MAX_LOCAL_IMAGE_FILE_BYTES / (1024 * 1024)
-        ));
-    }
-
-    let bytes = fs::read(path).map_err(|err| format!("Could not read image: {err}"))?;
-
-    let media_type = detect_media_type_from_bytes_and_path(&bytes, Some(path));
-
-    Ok(LoadedImageBytes {
-        bytes,
-        media_type,
-        reveal_path: Some(path.to_path_buf()),
-    })
-}
-
 fn load_and_decode_image(
     source: &ImageSourceRef,
     tier: ImageLoadTier,
@@ -806,7 +779,7 @@ fn load_raw_image_bytes(
     }
 
     match source {
-        ImageSourceRef::LocalFile { path } => read_local_image_file(Path::new(path.as_ref())),
+        ImageSourceRef::LocalFile { .. } => Err("Image loader unavailable".to_string()),
         ImageSourceRef::Blob { .. } => Err("Blob store unavailable".to_string()),
         ImageSourceRef::DataUri { .. } => unreachable!("handled above"),
     }
@@ -1013,7 +986,7 @@ fn decode_data_uri(uri: &str) -> Result<LoadedImageBytes, String> {
 
 use nmd_protocol::utils::looks_like_svg;
 
-fn detect_media_type_from_bytes_and_path(bytes: &[u8], path: Option<&Path>) -> Option<String> {
+pub fn detect_media_type_from_bytes_and_path(bytes: &[u8], path: Option<&Path>) -> Option<String> {
     if looks_like_svg(bytes) {
         return Some("image/svg+xml".to_string());
     }

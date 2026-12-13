@@ -1,4 +1,4 @@
-//! Embedded application brand icon and AI provider logos (`AssetSource` + `ProviderIcon` widget).
+//! Embedded AI provider logos (`AssetSource` + `ProviderIcon` widget).
 
 use std::borrow::Cow;
 
@@ -6,13 +6,7 @@ use gpui::{
     App, AssetSource, Hsla, IntoElement, ParentElement, Pixels, RenderOnce, Result, SharedString,
     Styled, Window, div, px, svg,
 };
-use nmd_protocol::provider::ProviderKind;
 use nmd_ui::{ActiveTheme, IconName, parse_css_color};
-
-/// Embedded brand application icon rendered in the About & Onboarding panels.
-pub const APP_ICON_ASSET_PATH: &str = "brand/app-icon.png";
-
-const APP_ICON_ASSET_BYTES: &[u8] = include_bytes!("../../../assets/brand/app-icon.png");
 
 macro_rules! define_provider_logos {
     ($( $variant:ident => $file:literal ),+ $(,)?) => {
@@ -23,6 +17,12 @@ macro_rules! define_provider_logos {
 
         impl ProviderLogo {
             pub const ALL: &'static [Self] = &[ $( Self::$variant, )+ ];
+
+            pub const fn icon_key(self) -> &'static str {
+                match self {
+                    $( Self::$variant => $file, )+
+                }
+            }
 
             pub const fn path(self) -> &'static str {
                 match self {
@@ -65,62 +65,40 @@ impl ProviderLogo {
         }
     }
 
-    pub fn resolve(kind: Option<ProviderKind>, hint: Option<&str>) -> Option<Self> {
-        if let Some(kind) = kind {
-            match kind {
-                ProviderKind::Antigravity => return Some(Self::Antigravity),
-                ProviderKind::Claude => return Some(Self::ClaudeCode),
-                ProviderKind::Codex => return Some(Self::Codex),
-                ProviderKind::Dsh => return Some(Self::DeepSeek),
-                ProviderKind::Acp => {}
-            }
-        }
+    /// Resolves a [`ProviderLogo`] from a canonical icon key (case-insensitive, ignoring `-`, `_`,
+    /// and whitespace separators).
+    pub fn from_icon_key(key: &str) -> Option<Self> {
+        let normalized: String = key
+            .chars()
+            .filter(|ch| !matches!(ch, '-' | '_') && !ch.is_whitespace())
+            .map(|ch| ch.to_ascii_lowercase())
+            .collect();
 
-        let lower = hint?.trim().to_ascii_lowercase();
-
-        if lower.contains("antigravity") || lower == "agy" {
-            Some(Self::Antigravity)
-        } else if lower.contains("claude") {
-            Some(Self::ClaudeCode)
-        } else if lower.contains("codex") || lower.contains("openai") {
-            Some(Self::Codex)
-        } else if lower.contains("deepseek") || lower == "dsh" {
-            Some(Self::DeepSeek)
-        } else if lower.contains("gemini") {
-            Some(Self::GeminiCli)
-        } else if lower.contains("opencode") {
-            Some(Self::OpenCode)
-        } else if lower.contains("cursor") {
-            Some(Self::Cursor)
-        } else if lower.contains("copilot") {
-            Some(Self::GitHubCopilot)
-        } else if lower.contains("kiro") {
-            Some(Self::Kiro)
-        } else if lower.contains("goose") {
-            Some(Self::Goose)
-        } else if lower == "amp" || lower.contains("amp-") {
-            Some(Self::Amp)
-        } else if lower.contains("cline") {
-            Some(Self::Cline)
-        } else if lower.contains("roo") {
-            Some(Self::RooCode)
-        } else if lower.contains("windsurf") {
-            Some(Self::Windsurf)
-        } else {
-            None
+        match normalized.as_str() {
+            "amp" => Some(Self::Amp),
+            "antigravity" | "agy" => Some(Self::Antigravity),
+            "claudecode" | "claude" => Some(Self::ClaudeCode),
+            "cline" => Some(Self::Cline),
+            "codex" => Some(Self::Codex),
+            "cursor" => Some(Self::Cursor),
+            "deepseek" | "dsh" => Some(Self::DeepSeek),
+            "geminicli" | "gemini" => Some(Self::GeminiCli),
+            "githubcopilot" | "copilot" => Some(Self::GitHubCopilot),
+            "goose" => Some(Self::Goose),
+            "kiro" => Some(Self::Kiro),
+            "opencode" => Some(Self::OpenCode),
+            "roocode" | "roo" => Some(Self::RooCode),
+            "windsurf" => Some(Self::Windsurf),
+            _ => None,
         }
     }
 }
 
-/// Embedded brand & AI provider SVG/PNG asset source composed with `nmd_ui::UiAssets` at app startup.
+/// Embedded AI provider SVG asset source composed with `nmd_ui::UiAssets` at app startup.
 pub struct ProviderAssets;
 
 impl AssetSource for ProviderAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        if path == APP_ICON_ASSET_PATH {
-            return Ok(Some(Cow::Borrowed(APP_ICON_ASSET_BYTES)));
-        }
-
         for logo in ProviderLogo::ALL {
             if logo.path() == path {
                 return Ok(Some(Cow::Borrowed(logo.bytes())));
@@ -132,10 +110,6 @@ impl AssetSource for ProviderAssets {
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
         let mut results = Vec::new();
-
-        if APP_ICON_ASSET_PATH.starts_with(path) {
-            results.push(SharedString::from(APP_ICON_ASSET_PATH));
-        }
 
         for logo in ProviderLogo::ALL {
             if logo.path().starts_with(path) {
@@ -253,48 +227,42 @@ mod tests {
         let listed = assets.list("icons/").expect("list succeeds");
 
         assert_eq!(listed.len(), ProviderLogo::ALL.len());
-
-        let app_icon = assets
-            .load(APP_ICON_ASSET_PATH)
-            .expect("app icon load succeeds")
-            .expect("app icon exists");
-
-        assert!(app_icon.starts_with(b"\x89PNG\r\n\x1a\n"));
     }
 
     #[test]
-    fn provider_logo_resolves_kinds_and_acp_presets() {
+    fn provider_logo_resolves_canonical_icon_keys() {
+        for logo in ProviderLogo::ALL {
+            assert_eq!(ProviderLogo::from_icon_key(logo.icon_key()), Some(*logo));
+        }
+
         assert_eq!(
-            ProviderLogo::resolve(Some(ProviderKind::Antigravity), None),
+            ProviderLogo::from_icon_key("antigravity"),
             Some(ProviderLogo::Antigravity)
         );
         assert_eq!(
-            ProviderLogo::resolve(Some(ProviderKind::Claude), None),
+            ProviderLogo::from_icon_key("claude-code"),
             Some(ProviderLogo::ClaudeCode)
         );
         assert_eq!(
-            ProviderLogo::resolve(Some(ProviderKind::Codex), None),
+            ProviderLogo::from_icon_key("codex"),
             Some(ProviderLogo::Codex)
         );
         assert_eq!(
-            ProviderLogo::resolve(Some(ProviderKind::Dsh), None),
+            ProviderLogo::from_icon_key("deepseek"),
             Some(ProviderLogo::DeepSeek)
         );
         assert_eq!(
-            ProviderLogo::resolve(Some(ProviderKind::Acp), Some("gemini-cli")),
+            ProviderLogo::from_icon_key("gemini-cli"),
             Some(ProviderLogo::GeminiCli)
         );
         assert_eq!(
-            ProviderLogo::resolve(Some(ProviderKind::Acp), Some("GitHub Copilot")),
+            ProviderLogo::from_icon_key("GitHub Copilot"),
             Some(ProviderLogo::GitHubCopilot)
         );
         assert_eq!(
-            ProviderLogo::resolve(Some(ProviderKind::Acp), Some("opencode")),
+            ProviderLogo::from_icon_key("opencode"),
             Some(ProviderLogo::OpenCode)
         );
-        assert_eq!(
-            ProviderLogo::resolve(Some(ProviderKind::Acp), Some("unknown-agent")),
-            None
-        );
+        assert_eq!(ProviderLogo::from_icon_key("unknown-agent"), None);
     }
 }

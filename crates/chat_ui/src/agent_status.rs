@@ -4,7 +4,7 @@ use gpui::{
     App, ElementId, Hsla, IntoElement, ParentElement, Pixels, RenderOnce, Styled, Window, div, px,
 };
 use nmd_ui::{
-    ActiveTheme, DotPulseSpinner, Icon, IconName, ProgressRing, TerminalCaretIndicator,
+    ActiveTheme, DotPulseSpinner, Icon, IconName, ProgressRing, PromptCaretIndicator,
     UnreadPingDot, render_status_dot_ring,
 };
 
@@ -131,7 +131,7 @@ impl RenderOnce for AgentStatusIcon {
                     )
                     .into_any_element()
             }
-            AgentVisualStatus::BackgroundWorking => TerminalCaretIndicator::new(self.id)
+            AgentVisualStatus::BackgroundWorking => PromptCaretIndicator::new(self.id)
                 .size(self.size)
                 .color(self.color.unwrap_or(theme.accent))
                 .active(self.active)

@@ -5,12 +5,13 @@
 use std::collections::{HashMap, HashSet};
 use std::mem;
 
+use crate::APP_ICON_ASSET_PATH;
 use gpui::{
     AnyElement, App, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement,
     IntoElement, ParentElement, PathPromptOptions, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, div, img, px,
 };
-use nmd_chat_ui::{APP_ICON_ASSET_PATH, ProviderIcon, ProviderLogo};
+use nmd_chat_ui::ProviderIcon;
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::id::ProviderId;
 use nmd_protocol::provider::{ProviderKind, ProviderOptions};
@@ -1213,8 +1214,8 @@ impl OnboardingDialog {
         let is_default = self.selected_default_key.as_deref() == Some(row.key.as_str());
         let is_not_found = row.detect_state == OnboardingDetectState::NotFound;
 
-        let logo = ProviderLogo::resolve(Some(row.kind), Some(&row.icon))
-            .or_else(|| ProviderLogo::resolve(Some(row.kind), Some(&row.name)));
+        let logo = crate::utils::resolve_provider_logo(Some(row.kind), Some(&row.icon))
+            .or_else(|| crate::utils::resolve_provider_logo(Some(row.kind), Some(&row.name)));
 
         let mut title_line = div().flex().items_center().gap(px(6.0)).min_w_0().child(
             div()

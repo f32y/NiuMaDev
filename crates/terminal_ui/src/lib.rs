@@ -1,8 +1,8 @@
 pub use nmd_terminal::{WakeReceiver, WakeSignal};
 
 pub use crate::config::{
-    TerminalActionLabels, TerminalConfig, TerminalDrawerLabels, TerminalTheme,
-    build_terminal_config, build_terminal_theme, resolve_terminal_color_scheme,
+    TerminalActionLabels, TerminalConfig, TerminalCustomAction, TerminalDrawerLabels,
+    TerminalTheme, build_terminal_config, build_terminal_theme, resolve_terminal_color_scheme,
     terminal_profile_icon,
 };
 pub use crate::drawer::{

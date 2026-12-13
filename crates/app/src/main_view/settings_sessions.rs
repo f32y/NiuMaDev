@@ -8,7 +8,7 @@ use gpui::{
     IntoElement, MouseButton, ParentElement, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
-use nmd_chat_ui::{ProviderIcon, ProviderLogo};
+use nmd_chat_ui::ProviderIcon;
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::id::{ExternalChatId, ProviderId, WorkspaceId};
 use nmd_protocol::provider::{ProviderConfig, ProviderKind};
@@ -1331,7 +1331,7 @@ impl ExternalSessionsSettingsPanel {
                 let is_checked = self.checked_keys.contains(&key);
                 let has_provider = !self.matching_providers(candidate, cx).is_empty();
 
-                let logo = ProviderLogo::resolve(
+                let logo = crate::utils::resolve_provider_logo(
                     Some(candidate.provider_kind),
                     Some(candidate.provider_kind.as_str()),
                 );

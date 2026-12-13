@@ -8438,7 +8438,7 @@ async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
     visual_cx.run_until_parked();
 
     visual_cx.update(|_window, cx| {
-        assert!((cx.theme().typography.chat_font_size - 20.5).abs() < 0.01);
+        assert!((cx.theme().typography.body_font_size - 20.5).abs() < 0.01);
     });
 
     let reset_bounds = visual_cx
@@ -8478,7 +8478,7 @@ async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
     visual_cx.run_until_parked();
 
     visual_cx.update(|_window, cx| {
-        assert!((cx.theme().typography.chat_font_size - 24.0).abs() < 0.01);
+        assert!((cx.theme().typography.body_font_size - 24.0).abs() < 0.01);
     });
 
     assert_eq!(
@@ -8491,7 +8491,7 @@ async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
     visual_cx.run_until_parked();
 
     visual_cx.update(|_window, cx| {
-        assert!((cx.theme().typography.chat_font_size - 23.5).abs() < 0.01);
+        assert!((cx.theme().typography.body_font_size - 23.5).abs() < 0.01);
     });
 
     assert_eq!(
@@ -8577,7 +8577,7 @@ async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
     visual_cx.run_until_parked();
 
     visual_cx.update(|_window, cx| {
-        assert!((cx.theme().typography.transcript_font_size - 16.5).abs() < 0.01);
+        assert!((cx.theme().typography.compact_font_size - 16.5).abs() < 0.01);
     });
 
     let transcript_reset_bounds = visual_cx
@@ -8597,7 +8597,7 @@ async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
     visual_cx.run_until_parked();
 
     visual_cx.update(|_window, cx| {
-        assert!((cx.theme().typography.transcript_font_size - 17.0).abs() < 0.01);
+        assert!((cx.theme().typography.compact_font_size - 17.0).abs() < 0.01);
     });
 
     assert_eq!(
@@ -8697,7 +8697,7 @@ async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
 
     visual_cx.update(|_window, cx| {
         assert_eq!(
-            cx.theme().chat_font_family.as_deref(),
+            cx.theme().prose_font_family.as_deref(),
             Some("JetBrains Mono")
         );
     });
@@ -8757,11 +8757,11 @@ async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
         let theme = cx.theme();
 
         assert_eq!(theme.id.as_ref(), "amber-lab");
-        assert!((theme.typography.chat_font_size - 18.5).abs() < 0.01);
-        assert!((theme.typography.transcript_font_size - 15.5).abs() < 0.01);
+        assert!((theme.typography.body_font_size - 18.5).abs() < 0.01);
+        assert!((theme.typography.compact_font_size - 15.5).abs() < 0.01);
         assert_eq!(theme.ui_font_family.as_ref(), "Inter");
         assert_eq!(theme.mono_font_family.as_ref(), "Cascadia Mono");
-        assert_eq!(theme.chat_font_family.as_deref(), Some("Georgia"));
+        assert_eq!(theme.prose_font_family.as_deref(), Some("Georgia"));
         assert_eq!(theme.code_theme.as_deref(), Some("dracula"));
         assert_eq!(cx.text_rendering_mode(), TextRenderingMode::Aliased);
     });

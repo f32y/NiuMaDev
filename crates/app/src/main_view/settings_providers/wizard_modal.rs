@@ -429,7 +429,8 @@ impl ProvidersSettingsPanel {
                         continue;
                     }
 
-                    let logo = ProviderLogo::resolve(Some(kind), Some(meta.default_icon));
+                    let logo =
+                        crate::utils::resolve_provider_logo(Some(kind), Some(meta.default_icon));
 
                     native_grid = native_grid.child(
                         div()
@@ -471,7 +472,7 @@ impl ProvidersSettingsPanel {
                         continue;
                     }
 
-                    let logo = ProviderLogo::resolve(Some(ProviderKind::Acp), Some(preset.id));
+                    let logo = ProviderLogo::from_icon_key(preset.id);
 
                     acp_grid = acp_grid.child(
                         div()

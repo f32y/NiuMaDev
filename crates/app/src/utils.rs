@@ -4,11 +4,26 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use gpui::{App, Context, SharedString, Task, WeakEntity};
-use nmd_chat_ui::ChatView;
+use nmd_chat_ui::{ChatView, ProviderLogo};
 use nmd_protocol::chat::BackgroundTask;
 use nmd_protocol::id::{BackgroundTaskId, ChatId};
+use nmd_protocol::provider::ProviderKind;
+use nmd_runtime::drivers::driver_for_kind;
 
 use crate::runtime_bridge::RuntimeBridge;
+
+/// Resolves a provider's icon logo from its configured icon key, falling back to the driver's
+/// default icon key when `kind` is provided.
+pub(crate) fn resolve_provider_logo(
+    kind: Option<ProviderKind>,
+    icon_hint: Option<&str>,
+) -> Option<ProviderLogo> {
+    icon_hint.and_then(ProviderLogo::from_icon_key).or_else(|| {
+        kind.and_then(|provider_kind| {
+            ProviderLogo::from_icon_key(driver_for_kind(provider_kind).metadata().default_icon)
+        })
+    })
+}
 
 /// Normalizes a local path or `file://` URI into a host-native `PathBuf`.
 pub(crate) fn local_path_to_native_path_buf(raw: &str) -> PathBuf {

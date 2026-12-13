@@ -13,11 +13,12 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyWindowHandle, App, Bounds, ClickEvent, Context, EntityId, EventEmitter, FocusHandle,
-    Focusable, FollowMode, InteractiveElement, IntoElement, KeyDownEvent, ListAlignment,
-    ListOffset, ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement, Pixels, Point, Render, ScrollDelta, ScrollEvent, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Task, Window, canvas, div, list, px,
+    AnyWindowHandle, App, AppContext, Bounds, ClickEvent, Context, Div, Entity, EntityId,
+    EventEmitter, FocusHandle, Focusable, FollowMode, InteractiveElement, IntoElement,
+    KeyDownEvent, ListAlignment, ListOffset, ListState, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollDelta, ScrollEvent,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, canvas, div,
+    list, px,
 };
 use nmd_chat_core::format_assistant_reply_preview;
 use nmd_i18n::{UiLocale, tr};
@@ -30,7 +31,8 @@ use nmd_protocol::state::{
     CHAT_WIDTH_COMFORTABLE_PX, CHAT_WIDTH_WIDE_PX, ChatWidthPreference, FrameRateLimit,
 };
 use nmd_ui::{
-    ActiveTheme, AnimatedDisclosureSet, EdgeFadeMask, FloatingScrollPill, Scrollbar, Spinner, Theme,
+    ActiveTheme, AnimatedDisclosureSet, EdgeFadeMask, FloatingScrollPill, ListScrollbarView,
+    PaneSlot, SCROLLBAR_TRACK_WIDTH, Scrollbar, Spinner, Theme,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
@@ -299,6 +301,74 @@ impl Focusable for ChatView {
     }
 }
 
+/// Self-contained host managing a `ChatView`'s isolated flat-`PaneSlot` scrollbar overlay so
+/// callers never touch `ListState`, padding constants, or raw scrollbar `EntityId` wiring.
+pub struct ChatTranscriptHost {
+    scrollbar: Entity<ListScrollbarView>,
+}
+
+impl ChatTranscriptHost {
+    pub fn new(cx: &mut App) -> Self {
+        Self {
+            scrollbar: cx.new(ListScrollbarView::new),
+        }
+    }
+
+    pub fn bind_chat(&self, chat: &Entity<ChatView>, cx: &mut App) {
+        let scrollbar_id = self.scrollbar.entity_id();
+        let (list_state, list_padding) = chat.update(cx, |view, _| {
+            view.set_external_scrollbar(Some(scrollbar_id));
+            (view.list_state(), view.list_vertical_padding())
+        });
+
+        let chat_entity_id = chat.entity_id();
+
+        self.scrollbar.update(cx, |sb, cx| {
+            sb.set_target(
+                list_state,
+                chat_entity_id,
+                list_padding,
+                Some(Scrollbar::DEFAULT_AUTO_HIDE_DELAY),
+                cx,
+            );
+        });
+    }
+
+    pub fn clear(&self, cx: &mut App) {
+        self.scrollbar.update(cx, |sb, cx| {
+            sb.clear(cx);
+        });
+    }
+
+    /// Renders `chat` and its isolated scrollbar (plus an optional left minimap) as flat,
+    /// non-nested `PaneSlot` islands inside a relative viewport container.
+    pub fn render_stage(
+        &self,
+        chat: Entity<ChatView>,
+        minimap: Option<Entity<crate::minimap::MinimapView>>,
+    ) -> Div {
+        let mut stage = div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_hidden()
+            .child(PaneSlot::fill(chat));
+
+        if let Some(minimap) = minimap {
+            stage = stage.child(PaneSlot::overlay_left(
+                minimap,
+                px(crate::minimap::MINIMAP_OVERLAY_WIDTH_PX),
+            ));
+        }
+
+        stage.child(PaneSlot::overlay_right(
+            self.scrollbar.clone(),
+            SCROLLBAR_TRACK_WIDTH,
+        ))
+    }
+}
+
 impl ChatView {
     pub fn new(
         chat_id: ChatId,
@@ -410,6 +480,13 @@ impl ChatView {
         });
 
         let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
+        let diff_theme_sub =
+            cx.observe_global::<crate::diff_theme::DiffThemeColors>(|_this, cx| cx.notify());
+
+        let release_sub = cx.on_release(|_this, cx| {
+            crate::image_cache::flush_pending_image_gpu_drops(cx);
+            crate::mermaid::flush_pending_mermaid_gpu_drops(cx);
+        });
 
         let locale_sub = cx.observe_global::<UiLocale>(|this, cx| {
             this.sync_find_input_locale(cx);
@@ -512,7 +589,7 @@ impl ChatView {
             render_count: Cell::new(0),
             external_scrollbar_view: None,
             last_scrollbar_sync: Rc::new(Cell::new((0, 0))),
-            _subscriptions: vec![theme_sub, locale_sub],
+            _subscriptions: vec![theme_sub, diff_theme_sub, release_sub, locale_sub],
         }
     }
 
@@ -520,17 +597,17 @@ impl ChatView {
         &self.chat_id
     }
 
-    pub fn list_state(&self) -> ListState {
+    pub(crate) fn list_state(&self) -> ListState {
         self.list_state.clone()
     }
 
-    pub fn list_vertical_padding(&self) -> Pixels {
+    pub(crate) fn list_vertical_padding(&self) -> Pixels {
         px(LIST_VERTICAL_PADDING_PX)
     }
 
     /// Delegates scrollbar rendering to an external sibling `ListScrollbarView` so scrollbar hover
     /// and 30 FPS auto-hide fades never invalidate this pane's `PaneSlot` cache.
-    pub fn set_external_scrollbar(&mut self, view_id: Option<EntityId>) {
+    pub(crate) fn set_external_scrollbar(&mut self, view_id: Option<EntityId>) {
         self.external_scrollbar_view = view_id;
     }
 
@@ -1156,7 +1233,7 @@ impl Render for ChatView {
                 }
             }));
 
-        if let Some(family) = theme.chat_font_family.clone() {
+        if let Some(family) = theme.prose_font_family.clone() {
             container = container.font_family(family);
         }
 

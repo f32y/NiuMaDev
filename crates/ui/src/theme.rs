@@ -5,17 +5,17 @@ use gpui::{
     hsla, px,
 };
 
-const DEFAULT_CHAT_FONT_SIZE: f32 = 14.0;
-const MIN_CHAT_FONT_SIZE: f32 = 10.0;
-const MAX_CHAT_FONT_SIZE: f32 = 24.0;
-const DEFAULT_TRANSCRIPT_FONT_SIZE: f32 = 14.0;
+const DEFAULT_BODY_FONT_SIZE: f32 = 14.0;
+const MIN_BODY_FONT_SIZE: f32 = 10.0;
+const MAX_BODY_FONT_SIZE: f32 = 24.0;
+const DEFAULT_COMPACT_FONT_SIZE: f32 = 14.0;
 
 fn snap_half_point(value: f32, default: f32) -> f32 {
     if !value.is_finite() {
         return default;
     }
 
-    ((value * 2.0).round() / 2.0).clamp(MIN_CHAT_FONT_SIZE, MAX_CHAT_FONT_SIZE)
+    ((value * 2.0).round() / 2.0).clamp(MIN_BODY_FONT_SIZE, MAX_BODY_FONT_SIZE)
 }
 
 /// Ordered platform default UI font candidates.
@@ -150,15 +150,6 @@ pub enum ThemeContrast {
     Strong,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum DiffPalette {
-    #[default]
-    FollowTheme,
-    GithubClassic,
-    HighContrast,
-    ColorblindSafe,
-}
-
 /// Optional CSS color overrides passed to [`Theme::from_spec`].
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ThemeColorSpec<'a> {
@@ -178,17 +169,6 @@ pub struct ThemeColorSpec<'a> {
     pub danger: Option<&'a str>,
 }
 
-/// Optional CSS diff color overrides passed to [`Theme::from_spec`].
-#[derive(Clone, Copy, Debug, Default)]
-pub struct ThemeDiffSpec<'a> {
-    pub add_bg: Option<&'a str>,
-    pub add_gutter: Option<&'a str>,
-    pub add_fg: Option<&'a str>,
-    pub del_bg: Option<&'a str>,
-    pub del_gutter: Option<&'a str>,
-    pub del_fg: Option<&'a str>,
-}
-
 /// Protocol-agnostic input bundle for resolving a complete design-system [`Theme`].
 #[derive(Clone, Copy, Debug)]
 pub struct ThemeSpec<'a> {
@@ -198,8 +178,6 @@ pub struct ThemeSpec<'a> {
     pub contrast: ThemeContrast,
     pub colors: ThemeColorSpec<'a>,
     pub accent_override: Option<&'a str>,
-    pub diff: Option<ThemeDiffSpec<'a>>,
-    pub diff_palette: DiffPalette,
     pub code_theme: Option<&'a str>,
     pub motion: MotionConfig,
     pub typography: TypographyScale,
@@ -235,49 +213,39 @@ impl Default for MotionConfig {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TypographyScale {
-    pub chat_font_size: f32,
-    pub transcript_font_size: f32,
+    pub body_font_size: f32,
+    pub compact_font_size: f32,
     pub code_font_size: f32,
-    pub chat_line_height: f32,
+    pub body_line_height: f32,
 }
 
 impl TypographyScale {
-    pub fn new(chat_font_size: f32, transcript_font_size: f32) -> Self {
-        let chat = snap_half_point(chat_font_size, DEFAULT_CHAT_FONT_SIZE);
-        let transcript = snap_half_point(transcript_font_size, DEFAULT_TRANSCRIPT_FONT_SIZE);
-        let code = (chat - 1.0).max(MIN_CHAT_FONT_SIZE);
+    pub fn new(body_font_size: f32, compact_font_size: f32) -> Self {
+        let body = snap_half_point(body_font_size, DEFAULT_BODY_FONT_SIZE);
+        let compact = snap_half_point(compact_font_size, DEFAULT_COMPACT_FONT_SIZE);
+        let code = (body - 1.0).max(MIN_BODY_FONT_SIZE);
 
-        let line_height = if chat <= 12.0 {
+        let line_height = if body <= 12.0 {
             1.55
-        } else if chat <= 15.0 {
+        } else if body <= 15.0 {
             1.65
         } else {
             1.72
         };
 
         Self {
-            chat_font_size: chat,
-            transcript_font_size: transcript,
+            body_font_size: body,
+            compact_font_size: compact,
             code_font_size: code,
-            chat_line_height: line_height,
+            body_line_height: line_height,
         }
     }
 }
 
 impl Default for TypographyScale {
     fn default() -> Self {
-        Self::new(DEFAULT_CHAT_FONT_SIZE, DEFAULT_TRANSCRIPT_FONT_SIZE)
+        Self::new(DEFAULT_BODY_FONT_SIZE, DEFAULT_COMPACT_FONT_SIZE)
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct DiffThemeColors {
-    pub add_bg: Hsla,
-    pub add_gutter: Hsla,
-    pub add_fg: Hsla,
-    pub del_bg: Hsla,
-    pub del_gutter: Hsla,
-    pub del_fg: Hsla,
 }
 
 /// Pre-resolved GPUI theme global. All CSS colors are parsed once on theme switch so
@@ -325,20 +293,19 @@ pub struct Theme {
     pub button_bevel_bottom: Hsla,
     pub shadow_card: Vec<BoxShadow>,
     pub shadow_glass: Vec<BoxShadow>,
-    pub shadow_composer_card: Vec<BoxShadow>,
-    pub shadow_send_button: Vec<BoxShadow>,
+    pub shadow_elevated_input: Vec<BoxShadow>,
+    pub shadow_primary_cta: Vec<BoxShadow>,
     pub shadow_chip: Vec<BoxShadow>,
     pub shadow_button: Vec<BoxShadow>,
     pub shadow_pill: Vec<BoxShadow>,
     pub shadow_popover: Vec<BoxShadow>,
     pub shadow_dialog: Vec<BoxShadow>,
-    pub diff: DiffThemeColors,
     pub motion: MotionConfig,
     pub typography: TypographyScale,
     pub ui_font_family: SharedString,
     pub mono_font_family: SharedString,
     pub font_fallbacks: FontFallbacks,
-    pub chat_font_family: Option<SharedString>,
+    pub prose_font_family: Option<SharedString>,
     pub code_theme: Option<SharedString>,
 }
 
@@ -387,26 +354,6 @@ impl Theme {
                 ..ThemeColorSpec::default()
             },
             accent_override: None,
-            diff: Some(if is_dark {
-                ThemeDiffSpec {
-                    add_bg: Some("rgba(34, 197, 94, 0.13)"),
-                    add_gutter: Some("rgba(34, 197, 94, 0.22)"),
-                    add_fg: Some("#4ade80"),
-                    del_bg: Some("rgba(222, 85, 85, 0.14)"),
-                    del_gutter: Some("rgba(222, 85, 85, 0.24)"),
-                    del_fg: Some("#f87171"),
-                }
-            } else {
-                ThemeDiffSpec {
-                    add_bg: Some("rgba(22, 163, 74, 0.11)"),
-                    add_gutter: Some("rgba(22, 163, 74, 0.18)"),
-                    add_fg: Some("#15803d"),
-                    del_bg: Some("rgba(203, 61, 61, 0.1)"),
-                    del_gutter: Some("rgba(203, 61, 61, 0.17)"),
-                    del_fg: Some("#b91c1c"),
-                }
-            }),
-            diff_palette: DiffPalette::FollowTheme,
             code_theme: Some(if is_dark {
                 "github-dark"
             } else {
@@ -574,7 +521,7 @@ impl Theme {
             ]
         };
 
-        let shadow_composer_card = if is_dark {
+        let shadow_elevated_input = if is_dark {
             vec![
                 shadow(2.0, 10.0, -2.0, dark_s(0.30)),
                 shadow(1.0, 3.0, 0.0, dark_s(0.20)),
@@ -586,7 +533,7 @@ impl Theme {
             ]
         };
 
-        let shadow_send_button = if is_dark {
+        let shadow_primary_cta = if is_dark {
             vec![
                 shadow(1.0, 2.0, 0.0, dark_s(0.38)),
                 shadow(4.0, 12.0, -4.0, dark_s(0.35)),
@@ -650,8 +597,6 @@ impl Theme {
             ]
         };
 
-        let diff = resolve_diff_colors(spec.diff, spec.diff_palette, appearance);
-
         Self {
             id: SharedString::from(spec.id.to_string()),
             name: spec.name.to_string(),
@@ -694,20 +639,19 @@ impl Theme {
             button_bevel_bottom,
             shadow_card,
             shadow_glass,
-            shadow_composer_card,
-            shadow_send_button,
+            shadow_elevated_input,
+            shadow_primary_cta,
             shadow_chip,
             shadow_button,
             shadow_pill,
             shadow_popover,
             shadow_dialog,
-            diff,
             motion: spec.motion,
             typography: spec.typography,
             ui_font_family: SharedString::new_static(default_ui_font_family()),
             mono_font_family: SharedString::new_static(default_mono_font_family()),
             font_fallbacks: default_font_fallbacks(),
-            chat_font_family: None,
+            prose_font_family: None,
             code_theme: spec
                 .code_theme
                 .map(str::trim)
@@ -749,8 +693,8 @@ impl Theme {
         self
     }
 
-    pub fn with_chat_font_family(mut self, family: Option<&str>) -> Self {
-        self.chat_font_family = family
+    pub fn with_prose_font_family(mut self, family: Option<&str>) -> Self {
+        self.prose_font_family = family
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .map(|value| SharedString::from(value.to_string()));
@@ -796,112 +740,6 @@ pub fn is_dark_window(appearance: WindowAppearance) -> bool {
         appearance,
         WindowAppearance::Dark | WindowAppearance::VibrantDark
     )
-}
-
-fn resolve_diff_colors(
-    theme_diff: Option<ThemeDiffSpec<'_>>,
-    preference: DiffPalette,
-    appearance: ThemeMode,
-) -> DiffThemeColors {
-    let is_dark = appearance == ThemeMode::Dark;
-
-    let classic = if is_dark {
-        DiffThemeColors {
-            add_bg: rgba_hsla(34, 197, 94, 0.13),
-            add_gutter: rgba_hsla(34, 197, 94, 0.22),
-            add_fg: hex_hsla(0x4ade80),
-            del_bg: rgba_hsla(239, 68, 68, 0.14),
-            del_gutter: rgba_hsla(239, 68, 68, 0.24),
-            del_fg: hex_hsla(0xf87171),
-        }
-    } else {
-        DiffThemeColors {
-            add_bg: rgba_hsla(22, 163, 74, 0.11),
-            add_gutter: rgba_hsla(22, 163, 74, 0.18),
-            add_fg: hex_hsla(0x15803d),
-            del_bg: rgba_hsla(220, 38, 38, 0.10),
-            del_gutter: rgba_hsla(220, 38, 38, 0.17),
-            del_fg: hex_hsla(0xb91c1c),
-        }
-    };
-
-    match preference {
-        DiffPalette::GithubClassic => classic,
-        DiffPalette::HighContrast => {
-            if is_dark {
-                DiffThemeColors {
-                    add_bg: rgba_hsla(34, 197, 94, 0.22),
-                    add_gutter: rgba_hsla(34, 197, 94, 0.35),
-                    add_fg: hex_hsla(0x86efac),
-                    del_bg: rgba_hsla(239, 68, 68, 0.23),
-                    del_gutter: rgba_hsla(239, 68, 68, 0.36),
-                    del_fg: hex_hsla(0xfca5a5),
-                }
-            } else {
-                DiffThemeColors {
-                    add_bg: rgba_hsla(22, 163, 74, 0.19),
-                    add_gutter: rgba_hsla(22, 163, 74, 0.30),
-                    add_fg: hex_hsla(0x166534),
-                    del_bg: rgba_hsla(220, 38, 38, 0.18),
-                    del_gutter: rgba_hsla(220, 38, 38, 0.28),
-                    del_fg: hex_hsla(0x991b1b),
-                }
-            }
-        }
-        DiffPalette::ColorblindSafe => {
-            if is_dark {
-                DiffThemeColors {
-                    add_bg: rgba_hsla(59, 130, 246, 0.18),
-                    add_gutter: rgba_hsla(59, 130, 246, 0.28),
-                    add_fg: hex_hsla(0x60a5fa),
-                    del_bg: rgba_hsla(249, 115, 22, 0.18),
-                    del_gutter: rgba_hsla(249, 115, 22, 0.28),
-                    del_fg: hex_hsla(0xfb923c),
-                }
-            } else {
-                DiffThemeColors {
-                    add_bg: rgba_hsla(37, 99, 235, 0.12),
-                    add_gutter: rgba_hsla(37, 99, 235, 0.20),
-                    add_fg: hex_hsla(0x1d4ed8),
-                    del_bg: rgba_hsla(234, 88, 12, 0.12),
-                    del_gutter: rgba_hsla(234, 88, 12, 0.20),
-                    del_fg: hex_hsla(0xc2410c),
-                }
-            }
-        }
-        DiffPalette::FollowTheme => {
-            let Some(diff) = theme_diff else {
-                return classic;
-            };
-
-            DiffThemeColors {
-                add_bg: diff
-                    .add_bg
-                    .and_then(parse_css_color)
-                    .unwrap_or(classic.add_bg),
-                add_gutter: diff
-                    .add_gutter
-                    .and_then(parse_css_color)
-                    .unwrap_or(classic.add_gutter),
-                add_fg: diff
-                    .add_fg
-                    .and_then(parse_css_color)
-                    .unwrap_or(classic.add_fg),
-                del_bg: diff
-                    .del_bg
-                    .and_then(parse_css_color)
-                    .unwrap_or(classic.del_bg),
-                del_gutter: diff
-                    .del_gutter
-                    .and_then(parse_css_color)
-                    .unwrap_or(classic.del_gutter),
-                del_fg: diff
-                    .del_fg
-                    .and_then(parse_css_color)
-                    .unwrap_or(classic.del_fg),
-            }
-        }
-    }
 }
 
 pub fn hex_hsla(hex: u32) -> Hsla {

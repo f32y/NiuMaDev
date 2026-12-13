@@ -13,7 +13,7 @@ use nmd_i18n::tr;
 use nmd_protocol::chat::BackgroundTaskStatus;
 use nmd_protocol::id::BackgroundTaskId;
 use nmd_ui::{
-    ActiveTheme, AnimatedDisclosureSet, CollapsibleReveal, Icon, IconName, TerminalCaretIndicator,
+    ActiveTheme, AnimatedDisclosureSet, CollapsibleReveal, Icon, IconName, PromptCaretIndicator,
     Theme, render_rotating_chevron, tooltip_text,
 };
 
@@ -55,7 +55,7 @@ pub fn background_task_status_icon(
     match status {
         BackgroundTaskStatus::Pending
         | BackgroundTaskStatus::Running
-        | BackgroundTaskStatus::Stopping => TerminalCaretIndicator::new(id)
+        | BackgroundTaskStatus::Stopping => PromptCaretIndicator::new(id)
             .size(size)
             .color(theme.accent)
             .into_any_element(),
@@ -206,7 +206,7 @@ fn render_inline_background_task_row(
 
     if active {
         header = header.child(
-            TerminalCaretIndicator::new(SharedString::from(format!("{entry_key}-caret")))
+            PromptCaretIndicator::new(SharedString::from(format!("{entry_key}-caret")))
                 .size(px(12.5))
                 .color(theme.fg_muted),
         );
@@ -604,7 +604,7 @@ fn render_inline_terminal_box(
             .text_size(px(11.5))
             .text_color(theme.fg_muted)
             .child(
-                TerminalCaretIndicator::new(SharedString::from(format!("{entry_key}-body-caret")))
+                PromptCaretIndicator::new(SharedString::from(format!("{entry_key}-body-caret")))
                     .size(px(12.0))
                     .color(theme.fg_muted),
             )

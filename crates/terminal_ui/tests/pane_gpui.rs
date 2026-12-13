@@ -115,14 +115,8 @@ fn ime_commit_bounds_and_selected_range_follow_cursor_and_bottom_slack(cx: &mut 
 
     controller.push_output(b"prompt> ");
 
-    wait_until(visual_cx, Duration::from_secs(3), |vcx| {
-        vcx.read(|cx| {
-            pane.read(cx)
-                .session()
-                .latest_frame()
-                .plain_text()
-                .contains("prompt>")
-        })
+    wait_until(visual_cx, Duration::from_secs(3), |_vcx| {
+        session.latest_frame().plain_text().contains("prompt>")
     });
 
     let bottom_bounds = visual_cx.update(|window, cx| {
@@ -213,14 +207,8 @@ fn selection_supports_soft_wrap_unwrap_and_rectangular_block_copy(cx: &mut TestA
 
     controller.push_output(b"abcdef\r\n123456\r\nABCDEF");
 
-    wait_until(visual_cx, Duration::from_secs(3), |vcx| {
-        vcx.read(|cx| {
-            pane.read(cx)
-                .session()
-                .latest_frame()
-                .plain_text()
-                .contains("ABCDEF")
-        })
+    wait_until(visual_cx, Duration::from_secs(3), |_vcx| {
+        session.latest_frame().plain_text().contains("ABCDEF")
     });
 
     // Full-screen select_all + copy.
@@ -374,16 +362,9 @@ fn find_bar_searches_across_frozen_command_blocks_and_live_viewport(cx: &mut Tes
           \x1b]133;A\x07$ \x1b]133;B\x07live needle line",
     );
 
-    wait_until(visual_cx, Duration::from_secs(3), |vcx| {
-        vcx.read(|cx| {
-            let p = pane.read(cx);
-
-            !p.session().block_snapshot().entries().is_empty()
-                && p.session()
-                    .latest_frame()
-                    .plain_text()
-                    .contains("live needle")
-        })
+    wait_until(visual_cx, Duration::from_secs(3), |_vcx| {
+        !session.block_snapshot().entries().is_empty()
+            && session.latest_frame().plain_text().contains("live needle")
     });
 
     visual_cx.update(|_window, cx| {
@@ -430,20 +411,16 @@ fn kitty_image_release_queue_drains_cleanly_via_window_drop_image(cx: &mut TestA
     };
 
     let (pane, visual_cx, controller, session) = setup_pane(cx, &rt, config, false);
-    let release_queue = visual_cx.read(|cx| pane.read(cx).release_queue().clone());
 
     // Transmit a 1x1 RGBA Kitty image (id 42) and wait for it to paint & upload.
     controller.push_output(b"\x1b_Ga=T,f=32,s=1,v=1,i=42;AAAAAA==\x1b\\");
 
-    wait_until(visual_cx, Duration::from_secs(3), |vcx| {
-        vcx.read(|cx| {
-            pane.read(cx)
-                .session()
-                .latest_frame()
-                .placements
-                .iter()
-                .any(|p| p.image_id == 42)
-        })
+    wait_until(visual_cx, Duration::from_secs(3), |_vcx| {
+        session
+            .latest_frame()
+            .placements
+            .iter()
+            .any(|p| p.image_id == 42)
     });
 
     // Paint one more frame so `ImageGeneration::mark_uploaded()` has definitely fired.
@@ -453,14 +430,14 @@ fn kitty_image_release_queue_drains_cleanly_via_window_drop_image(cx: &mut TestA
     // which the detached window task drains through `window.drop_image` with zero leaks.
     controller.push_output(b"\x1b_Ga=d,d=A\x1b\\");
 
-    wait_until(visual_cx, Duration::from_secs(3), |vcx| {
-        vcx.read(|cx| pane.read(cx).session().latest_frame().placements.is_empty())
+    wait_until(visual_cx, Duration::from_secs(3), |_vcx| {
+        session.latest_frame().placements.is_empty()
     });
 
     visual_cx.run_until_parked();
 
     assert_eq!(
-        release_queue.borrow().pending_count(),
+        visual_cx.read(|cx| pane.read(cx).pending_image_release_count()),
         0,
         "all released Kitty images should have drained through window.drop_image"
     );

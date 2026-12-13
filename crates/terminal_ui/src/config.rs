@@ -175,14 +175,21 @@ impl Default for TerminalTheme {
     }
 }
 
+/// Optional host-supplied custom action surfaced on command blocks and terminal selections.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TerminalCustomAction {
+    pub id: SharedString,
+    pub label: SharedString,
+}
+
 /// Host-provided labels for command block hover actions and find bar UI so
-/// `nmd_terminal_ui` stays decoupled from application i18n bundles.
+/// `nmd_terminal_ui` stays decoupled from application i18n bundles and host domains.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TerminalActionLabels {
     pub copy_command: SharedString,
     pub copy_output: SharedString,
     pub rerun: SharedString,
-    pub ask_agent: SharedString,
+    pub custom_action: Option<TerminalCustomAction>,
     pub find_placeholder: SharedString,
     pub find_no_results: SharedString,
     pub match_case: SharedString,
@@ -199,7 +206,7 @@ impl Default for TerminalActionLabels {
             copy_command: SharedString::new_static("Copy Command"),
             copy_output: SharedString::new_static("Copy Output"),
             rerun: SharedString::new_static("Rerun"),
-            ask_agent: SharedString::new_static("Ask Agent"),
+            custom_action: None,
             find_placeholder: SharedString::new_static("Find in terminal..."),
             find_no_results: SharedString::new_static("No results"),
             match_case: SharedString::new_static("Match Case"),

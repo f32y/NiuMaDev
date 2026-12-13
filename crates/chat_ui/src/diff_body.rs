@@ -309,7 +309,7 @@ struct DiffBodyTheme {
 }
 
 impl DiffBodyTheme {
-    fn from_theme(theme: &Theme) -> Self {
+    fn from_theme(theme: &Theme, diff_theme: crate::diff_theme::DiffThemeColors) -> Self {
         let code_font_size = theme.typography.code_font_size.min(12.0);
         let syntax_theme = resolve_syntax_theme(theme);
 
@@ -318,8 +318,8 @@ impl DiffBodyTheme {
         hash_hsla(theme.fg_primary, &mut theme_hasher);
         hash_hsla(theme.fg_secondary, &mut theme_hasher);
         hash_hsla(theme.fg_muted, &mut theme_hasher);
-        hash_hsla(theme.diff.add_fg, &mut theme_hasher);
-        hash_hsla(theme.diff.del_fg, &mut theme_hasher);
+        hash_hsla(diff_theme.add_fg, &mut theme_hasher);
+        hash_hsla(diff_theme.del_fg, &mut theme_hasher);
 
         syntax_theme.hash(&mut theme_hasher);
 
@@ -335,10 +335,10 @@ impl DiffBodyTheme {
             fg_muted: theme.fg_muted,
             bg_control: theme.bg_control,
             border_subtle: theme.border_subtle,
-            add_bg: theme.diff.add_bg,
-            add_fg: theme.diff.add_fg,
-            del_bg: theme.diff.del_bg,
-            del_fg: theme.diff.del_fg,
+            add_bg: diff_theme.add_bg,
+            add_fg: diff_theme.add_fg,
+            del_bg: diff_theme.del_bg,
+            del_fg: diff_theme.del_fg,
             syntax_theme,
             theme_key: theme_hasher.finish(),
             font_hash: font_hasher.finish(),
@@ -371,6 +371,7 @@ impl DiffBodyElement {
         visible_limit: usize,
         highlight_lookup: DiffHighlightLookup,
         theme: &Theme,
+        diff_theme: crate::diff_theme::DiffThemeColors,
     ) -> Self {
         let clamped_limit = file.lines.len().min(visible_limit);
 
@@ -385,7 +386,7 @@ impl DiffBodyElement {
             visible_limit: clamped_limit,
             highlighted_lines,
             enable_chunked_highlight,
-            theme: DiffBodyTheme::from_theme(theme),
+            theme: DiffBodyTheme::from_theme(theme, diff_theme),
         }
     }
 }

@@ -108,8 +108,8 @@ fn render_markdown_block(
     pending: &mut MarkdownPendingRequests<'_>,
     cx: &App,
 ) -> AnyElement {
-    let chat_size = theme.typography.chat_font_size;
-    let chat_line_height = px(chat_size * theme.typography.chat_line_height);
+    let chat_size = theme.typography.body_font_size;
+    let chat_line_height = px(chat_size * theme.typography.body_line_height);
 
     match block {
         MarkdownBlock::Heading { level, spans } => {
@@ -1650,8 +1650,8 @@ fn render_footnotes(
     pending: &mut MarkdownPendingRequests<'_>,
     cx: &App,
 ) -> AnyElement {
-    let footnote_size = (theme.typography.chat_font_size - 1.5).max(11.5);
-    let footnote_line_height = px(footnote_size * theme.typography.chat_line_height);
+    let footnote_size = (theme.typography.body_font_size - 1.5).max(11.5);
+    let footnote_line_height = px(footnote_size * theme.typography.body_line_height);
     let debug_id = SharedString::from(format!("{}-footnotes-{block_idx}", ctx.row_key));
 
     let mut container = div()

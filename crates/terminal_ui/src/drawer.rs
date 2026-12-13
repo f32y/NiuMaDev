@@ -8,11 +8,11 @@ use gpui::{
     AnyElement, AppContext, Context, Entity, EventEmitter, FontWeight, InteractiveElement,
     IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Window, div, px,
 };
-use nmd_protocol::id::{ChatId, TerminalId};
+use nmd_protocol::id::TerminalId;
 use nmd_protocol::terminal::TerminalProfileIcon;
 use nmd_ui::{
-    ActiveTheme, Badge, Icon, IconButton, IconName, PaneSlot, TerminalCaretIndicator, Theme,
-    UiSize, UiTone, tooltip_text,
+    ActiveTheme, Badge, Icon, IconButton, IconName, PaneSlot, PromptCaretIndicator, Theme, UiSize,
+    UiTone, tooltip_text,
 };
 
 use crate::config::{TerminalDrawerLabels, terminal_profile_icon};
@@ -26,8 +26,8 @@ pub enum TerminalDrawerAction {
     Promote(TerminalId),
     Clear(TerminalId),
     Restart(TerminalId),
-    Minimize(ChatId),
-    Close(ChatId),
+    Minimize(TerminalId),
+    Close(TerminalId),
 }
 
 /// Localized runtime status badge projection for a terminal header bar.
@@ -49,7 +49,7 @@ pub enum TerminalHeaderStatus {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TerminalHeaderState {
     pub id: TerminalId,
-    pub drawer_chat_id: Option<ChatId>,
+    pub show_drawer_controls: bool,
     pub display_title: SharedString,
     pub profile_icon: Option<TerminalProfileIcon>,
     pub status: TerminalHeaderStatus,
@@ -86,7 +86,7 @@ pub fn render_terminal_status_badges(
             badges
         }
         TerminalHeaderStatus::Spawning => vec![
-            TerminalCaretIndicator::new(spawning_id)
+            PromptCaretIndicator::new(spawning_id)
                 .size(px(12.0))
                 .color(theme.fg_muted)
                 .into_any_element(),
@@ -116,7 +116,7 @@ pub fn render_terminal_spawning_placeholder(
         .text_size(px(12.5))
         .text_color(theme.fg_muted)
         .child(
-            TerminalCaretIndicator::new(id)
+            PromptCaretIndicator::new(id)
                 .size(px(14.0))
                 .color(theme.fg_muted),
         )
@@ -187,7 +187,7 @@ impl Render for TerminalDrawerHeaderView {
         };
 
         let icon_name = terminal_profile_icon(header_state.profile_icon);
-        let chat_id = header_state.drawer_chat_id.clone();
+        let show_drawer_controls = header_state.show_drawer_controls;
         let term_id = header_state.id.clone();
 
         let mut left = div()
@@ -238,24 +238,24 @@ impl Render for TerminalDrawerHeaderView {
                 "terminal-drawer-restart",
                 IconName::RotateCcw,
                 self.labels.restart.clone(),
-                TerminalDrawerAction::Restart(term_id),
+                TerminalDrawerAction::Restart(term_id.clone()),
                 cx,
             ));
 
-        if let Some(chat_id) = chat_id {
+        if show_drawer_controls {
             right = right
                 .child(Self::header_icon_button(
                     "terminal-drawer-minimize",
                     IconName::Minus,
                     self.labels.minimize_drawer.clone(),
-                    TerminalDrawerAction::Minimize(chat_id.clone()),
+                    TerminalDrawerAction::Minimize(term_id.clone()),
                     cx,
                 ))
                 .child(Self::header_icon_button(
                     "terminal-drawer-close",
                     IconName::X,
                     self.labels.close_drawer.clone(),
-                    TerminalDrawerAction::Close(chat_id),
+                    TerminalDrawerAction::Close(term_id),
                     cx,
                 ));
         }

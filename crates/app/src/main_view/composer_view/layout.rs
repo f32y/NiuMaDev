@@ -52,8 +52,9 @@ pub(super) struct PartitionedConfigOptions<'a> {
 }
 
 pub(super) fn resolve_provider_logo(provider: &ProviderConfig) -> Option<ProviderLogo> {
-    ProviderLogo::resolve(Some(provider.kind()), Some(&provider.icon))
-        .or_else(|| ProviderLogo::resolve(Some(provider.kind()), Some(&provider.name)))
+    crate::utils::resolve_provider_logo(Some(provider.kind()), Some(&provider.icon)).or_else(|| {
+        crate::utils::resolve_provider_logo(Some(provider.kind()), Some(&provider.name))
+    })
 }
 
 pub(super) fn build_auth_required_card_model(

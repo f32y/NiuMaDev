@@ -543,7 +543,7 @@ pub fn mermaid_cache_stats() -> MermaidCacheStats {
 }
 
 /// Releases any retired Mermaid GPU atlas textures through GPUI.
-pub fn flush_pending_mermaid_gpu_drops(cx: &mut App) {
+pub(crate) fn flush_pending_mermaid_gpu_drops(cx: &mut App) {
     let retired = MERMAID_CACHE.with(|cache| cache.borrow_mut().cache.take_pending_gpu_drops());
 
     for render_image in retired {

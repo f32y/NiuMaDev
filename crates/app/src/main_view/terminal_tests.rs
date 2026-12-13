@@ -690,9 +690,10 @@ async fn bidirectional_send_to_terminal_and_ask_agent_integration(cx: &mut TestA
     assert!(written.contains("cargo test --locked"), "got: {written:?}");
     assert!(!written.contains('\r') && !written.contains('\n'));
 
-    // Terminal -> Agent: AskAgent appends formatted Markdown to bound chat composer.
+    // Terminal -> Agent: custom block action appends formatted Markdown to bound chat composer.
     pane.update(visual_cx, |_pane, cx| {
-        cx.emit(TerminalPaneEvent::AskAgent {
+        cx.emit(TerminalPaneEvent::CustomBlockAction {
+            action_id: super::terminal_panes::ASK_AGENT_BLOCK_ACTION_ID.into(),
             command: Some("git status".to_string()),
             cwd: Some("file:///C:/repo".to_string()),
             exit_code: Some(1),
@@ -730,7 +731,8 @@ async fn bidirectional_send_to_terminal_and_ask_agent_integration(cx: &mut TestA
     visual_cx.run_until_parked();
 
     pane.update(visual_cx, |_pane, cx| {
-        cx.emit(TerminalPaneEvent::AskAgent {
+        cx.emit(TerminalPaneEvent::CustomBlockAction {
+            action_id: super::terminal_panes::ASK_AGENT_BLOCK_ACTION_ID.into(),
             command: Some("echo hi".to_string()),
             cwd: None,
             exit_code: Some(0),

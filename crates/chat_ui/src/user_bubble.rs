@@ -47,8 +47,8 @@ pub fn render_user_bubble(
 
     let surface = theme.elevated_surface();
 
-    let chat_size = theme.typography.chat_font_size;
-    let chat_line_height = px(chat_size * theme.typography.chat_line_height);
+    let chat_size = theme.typography.body_font_size;
+    let chat_line_height = px(chat_size * theme.typography.body_line_height);
     let copy_text = row.text.clone();
     let row_key = row.key.clone();
 

@@ -338,7 +338,7 @@ fn apply_button_chrome(
 
     if variant == ButtonVariant::Primary && !inactive {
         element = element
-            .shadow(theme.shadow_send_button.clone())
+            .shadow(theme.shadow_primary_cta.clone())
             .child(SurfaceRim::button_bevel(
                 corner_radius,
                 theme.button_bevel_top,

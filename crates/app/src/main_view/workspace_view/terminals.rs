@@ -23,7 +23,7 @@ use nmd_terminal_ui::{
     WakeReceiver, WakeSignal, create_wake_hook, terminal_profile_icon,
 };
 use nmd_ui::{
-    ActiveTheme, Button, IconName, PaneSlot, StatusPlaceholderCard, TerminalCaretIndicator, UiTone,
+    ActiveTheme, Button, IconName, PaneSlot, PromptCaretIndicator, StatusPlaceholderCard, UiTone,
 };
 
 use super::super::settings_helpers::OverlayToastExt;
@@ -566,23 +566,39 @@ impl WorkspaceView {
             TerminalDrawerAction::Restart(term_id) => {
                 self.restart_terminal(term_id, cx);
             }
-            TerminalDrawerAction::Minimize(chat_id) => {
-                let chat_id = chat_id.clone();
-
-                self.store.update(cx, |store, cx| {
-                    store.minimize_chat_drawer(&chat_id, cx);
-                });
-            }
-            TerminalDrawerAction::Close(chat_id) => {
-                let chat_id = chat_id.clone();
-
-                let result = self
+            TerminalDrawerAction::Minimize(term_id) => {
+                let chat_id = self
                     .store
-                    .update(cx, |store, cx| store.close_chat_drawer(&chat_id, cx));
+                    .read(cx)
+                    .terminals()
+                    .iter()
+                    .find(|summary| &summary.id == term_id)
+                    .and_then(|summary| summary.drawer_chat_id().cloned());
 
-                if let Err(err) = result {
-                    self.overlays
-                        .toast_err("Close failed", Some(err.to_string().into()), cx);
+                if let Some(chat_id) = chat_id {
+                    self.store.update(cx, |store, cx| {
+                        store.minimize_chat_drawer(&chat_id, cx);
+                    });
+                }
+            }
+            TerminalDrawerAction::Close(term_id) => {
+                let chat_id = self
+                    .store
+                    .read(cx)
+                    .terminals()
+                    .iter()
+                    .find(|summary| &summary.id == term_id)
+                    .and_then(|summary| summary.drawer_chat_id().cloned());
+
+                if let Some(chat_id) = chat_id {
+                    let result = self
+                        .store
+                        .update(cx, |store, cx| store.close_chat_drawer(&chat_id, cx));
+
+                    if let Err(err) = result {
+                        self.overlays
+                            .toast_err("Close failed", Some(err.to_string().into()), cx);
+                    }
                 }
             }
         }
@@ -645,12 +661,13 @@ impl WorkspaceView {
             TerminalPaneEvent::OpenLink(LinkTarget::WorkspaceFile { path, .. }) => {
                 cx.open_with_system(path);
             }
-            TerminalPaneEvent::AskAgent {
+            TerminalPaneEvent::CustomBlockAction {
+                action_id,
                 command,
                 cwd,
                 exit_code,
                 output,
-            } => {
+            } if action_id.as_ref() == super::super::terminal_panes::ASK_AGENT_BLOCK_ACTION_ID => {
                 let markdown = format_terminal_context_for_agent(
                     command.as_deref(),
                     cwd.as_deref(),
@@ -691,6 +708,7 @@ impl WorkspaceView {
                     self.overlays.toast_info(msg, None, cx);
                 }
             }
+            TerminalPaneEvent::CustomBlockAction { .. } => {}
             TerminalPaneEvent::ZoomIn => {
                 let next = self
                     .store
@@ -832,7 +850,7 @@ impl WorkspaceView {
             .text_size(px(13.0))
             .text_color(theme.fg_muted)
             .child(
-                TerminalCaretIndicator::new("terminal-spawning-caret")
+                PromptCaretIndicator::new("terminal-spawning-caret")
                     .size(px(16.0))
                     .color(theme.fg_muted),
             )

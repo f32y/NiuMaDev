@@ -42,10 +42,19 @@ use tracing::error;
 use crate::app_store::detect_os_system_locale;
 use crate::window::open_main_window;
 
+/// Embedded brand application icon rendered in the About & Onboarding panels.
+pub(crate) const APP_ICON_ASSET_PATH: &str = "brand/app-icon.png";
+
+const APP_ICON_ASSET_BYTES: &[u8] = include_bytes!("../../../assets/brand/app-icon.png");
+
 struct AppAssets;
 
 impl AssetSource for AppAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        if path == APP_ICON_ASSET_PATH {
+            return Ok(Some(Cow::Borrowed(APP_ICON_ASSET_BYTES)));
+        }
+
         if let Some(bytes) = UiAssets.load(path)? {
             return Ok(Some(bytes));
         }
@@ -55,6 +64,10 @@ impl AssetSource for AppAssets {
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
         let mut results = UiAssets.list(path)?;
+
+        if APP_ICON_ASSET_PATH.starts_with(path) {
+            results.push(SharedString::from(APP_ICON_ASSET_PATH));
+        }
 
         results.extend(ProviderAssets.list(path)?);
 

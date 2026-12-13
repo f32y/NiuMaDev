@@ -1,12 +1,13 @@
 //! Theme resolution, font antialiasing mapping, UI label sync, and OS locale detection.
 
 use gpui::{App, TextRenderingMode};
+use nmd_chat_ui::{DiffPalette, DiffThemeColors, ThemeDiffSpec};
 use nmd_i18n::tr;
 use nmd_protocol::state::{FontAntialiasing, ResolvedLocale, ThemeContrastPreference};
 use nmd_protocol::theme::{CustomThemeFile, DiffPalettePreference, ThemeAppearance};
 use nmd_ui::{
-    DiffPalette, MotionConfig, Theme, ThemeColorSpec, ThemeContrast, ThemeDiffSpec, ThemeMode,
-    ThemeSpec, TypographyScale, UiLabels, parse_css_color,
+    MotionConfig, Theme, ThemeColorSpec, ThemeContrast, ThemeMode, ThemeSpec, TypographyScale,
+    UiLabels, parse_css_color,
 };
 
 pub fn sync_ui_labels(cx: &mut App) {
@@ -46,7 +47,7 @@ pub(super) fn resolve_theme_from_file(
     diff_palette: DiffPalettePreference,
     motion: MotionConfig,
     typography: TypographyScale,
-) -> Theme {
+) -> (Theme, DiffThemeColors) {
     let variant = match appearance {
         ThemeAppearance::Light => file
             .variants
@@ -82,7 +83,7 @@ pub(super) fn resolve_theme_from_file(
         DiffPalettePreference::ColorblindSafe => DiffPalette::ColorblindSafe,
     };
 
-    let diff = variant.diff.as_ref().map(|d| ThemeDiffSpec {
+    let diff_spec = variant.diff.as_ref().map(|d| ThemeDiffSpec {
         add_bg: d.add_bg.as_deref(),
         add_gutter: d.add_gutter.as_deref(),
         add_fg: d.add_fg.as_deref(),
@@ -91,7 +92,7 @@ pub(super) fn resolve_theme_from_file(
         del_fg: d.del_fg.as_deref(),
     });
 
-    Theme::from_spec(ThemeSpec {
+    let theme = Theme::from_spec(ThemeSpec {
         id: file.id.as_str(),
         name: file.name.as_str(),
         mode,
@@ -113,12 +114,14 @@ pub(super) fn resolve_theme_from_file(
             danger: colors.danger.as_deref(),
         },
         accent_override,
-        diff,
-        diff_palette: mapped_diff_palette,
         code_theme: variant.code.as_ref().and_then(|c| c.shiki_theme.as_deref()),
         motion,
         typography,
-    })
+    });
+
+    let diff_theme = DiffThemeColors::resolve(diff_spec, mapped_diff_palette, mode);
+
+    (theme, diff_theme)
 }
 
 pub(super) fn contrast_from_preference(pref: ThemeContrastPreference) -> ThemeContrast {

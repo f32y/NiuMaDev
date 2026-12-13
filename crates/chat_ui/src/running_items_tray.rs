@@ -17,8 +17,8 @@ use nmd_protocol::id::{BackgroundTaskId, ChatId, SubagentId};
 use nmd_protocol::state::{CHAT_WIDTH_COMFORTABLE_PX, CHAT_WIDTH_WIDE_PX, ChatWidthPreference};
 use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, Badge, Button, CollapsibleReveal, DotPulseSpinner,
-    EdgeFadeMask, Icon, IconName, OVERLAY_PRIORITY_POPOVER, PopoverMenu, ShimmerText, SurfaceRim,
-    TerminalCaretIndicator, UiSize, UiTone, render_rotating_chevron, tooltip_text,
+    EdgeFadeMask, Icon, IconName, OVERLAY_PRIORITY_POPOVER, PopoverMenu, PromptCaretIndicator,
+    ShimmerText, SurfaceRim, UiSize, UiTone, render_rotating_chevron, tooltip_text,
 };
 
 use crate::{
@@ -104,7 +104,7 @@ pub fn render_running_items_tray(
 
     let leading_icon: AnyElement =
         if data.active_subagents.is_empty() && !data.active_tasks.is_empty() {
-            TerminalCaretIndicator::new("running-tray-caret")
+            PromptCaretIndicator::new("running-tray-caret")
                 .size(px(14.0))
                 .color(theme.accent)
                 .into_any_element()

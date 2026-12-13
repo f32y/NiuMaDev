@@ -23,9 +23,8 @@ use gpui::{
     ParentElement, Pixels, Render, SharedString, Styled, Subscription, Task, Window, div, px,
 };
 use nmd_chat_ui::{
-    BackgroundTaskSheet, ChatView, ExternalSyncBannerHandlers, ForkBannerInfo,
-    MINIMAP_OVERLAY_WIDTH_PX, MinimapView, RunningItemsTrayEvent, RunningItemsTrayView,
-    flush_pending_image_gpu_drops, flush_pending_mermaid_gpu_drops, render_external_sync_banner,
+    BackgroundTaskSheet, ChatTranscriptHost, ChatView, ExternalSyncBannerHandlers, ForkBannerInfo,
+    MinimapView, RunningItemsTrayEvent, RunningItemsTrayView, render_external_sync_banner,
 };
 use nmd_i18n::UiLocale;
 use nmd_protocol::chat::{ChatPatch, ChatPhase, RewoundPromptDraft, SlashCommand, ViewSlots};
@@ -42,10 +41,7 @@ use nmd_runtime::provider_ops::{
 use nmd_terminal::{TerminalEventReceiver, TerminalSession};
 #[cfg(test)]
 use nmd_terminal_ui::{TerminalPane, WakeReceiver, WakeSignal};
-use nmd_ui::{
-    ActiveTheme, InsetCanvas, ListScrollbarView, PaneSlot, ResizableSplit, SCROLLBAR_TRACK_WIDTH,
-    Scrollbar, SplitDirection, Theme,
-};
+use nmd_ui::{ActiveTheme, InsetCanvas, PaneSlot, ResizableSplit, SplitDirection, Theme};
 use tokio::sync::broadcast;
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 use tracing::warn;
@@ -82,7 +78,7 @@ pub(crate) struct WorkspaceView {
     overlays: Entity<ShellOverlayState>,
     last_slice: ActiveContentSlice,
     minimap: Entity<MinimapView>,
-    chat_scrollbar: Entity<ListScrollbarView>,
+    chat_host: ChatTranscriptHost,
     composer: Entity<ComposerView>,
     status_bar: Entity<StatusBar>,
     terminal_drawer_pane: Entity<TerminalDrawerPane>,
@@ -148,7 +144,7 @@ impl WorkspaceView {
         let window_active = window.is_window_active();
         let display_refresh_interval = window.refresh_interval(cx);
         let minimap = cx.new(MinimapView::new);
-        let chat_scrollbar = cx.new(ListScrollbarView::new);
+        let chat_host = ChatTranscriptHost::new(cx);
         let composer = cx.new(|cx| ComposerView::new(store.clone(), window, cx));
         let status_bar = cx.new(|cx| StatusBar::new(store.clone(), window_visible, cx));
         let terminal_drawer_pane = cx.new(TerminalDrawerPane::new);
@@ -330,7 +326,7 @@ impl WorkspaceView {
             overlays,
             last_slice,
             minimap,
-            chat_scrollbar,
+            chat_host,
             composer,
             status_bar,
             terminal_drawer_pane,
@@ -827,9 +823,7 @@ impl WorkspaceView {
                 minimap.clear(cx);
             });
 
-            self.chat_scrollbar.update(cx, |sb, cx| {
-                sb.clear(cx);
-            });
+            self.chat_host.clear(cx);
 
             self.clear_running_items_tray(cx);
 
@@ -867,9 +861,7 @@ impl WorkspaceView {
                 minimap.clear(cx);
             });
 
-            self.chat_scrollbar.update(cx, |sb, cx| {
-                sb.clear(cx);
-            });
+            self.chat_host.clear(cx);
 
             self.clear_running_items_tray(cx);
 
@@ -945,23 +937,7 @@ impl WorkspaceView {
                 minimap.sync_state(minimap_state, cx);
             });
 
-            let (list_state, list_padding) = {
-                let pane_ref = pane.read(cx);
-
-                (pane_ref.list_state(), pane_ref.list_vertical_padding())
-            };
-
-            let pane_entity_id = pane.entity_id();
-
-            self.chat_scrollbar.update(cx, |sb, cx| {
-                sb.set_target(
-                    list_state,
-                    pane_entity_id,
-                    list_padding,
-                    Some(Scrollbar::DEFAULT_AUTO_HIDE_DELAY),
-                    cx,
-                );
-            });
+            self.chat_host.bind_chat(&pane, cx);
 
             self.sync_running_items_tray(&chat_id, &tray_slots, subagents_docked, chat_width, cx);
 
@@ -1387,65 +1363,55 @@ impl WorkspaceView {
     }
 
     fn prune_cached_views(&mut self, cx: &mut Context<Self>) {
-        let pruned = {
-            let store = self.store.read(cx);
-            let bg_lru = store.background_views();
-            let chats = store.chats();
-            let before = self.cached_views.len();
+        let store = self.store.read(cx);
+        let bg_lru = store.background_views();
+        let chats = store.chats();
 
-            self.cached_views.retain(|chat_id, _| {
-                let still_open = chats
-                    .iter()
-                    .find(|chat| &chat.chat_id == chat_id)
-                    .is_some_and(|chat| !chat.hibernated);
+        self.cached_views.retain(|chat_id, _| {
+            let still_open = chats
+                .iter()
+                .find(|chat| &chat.chat_id == chat_id)
+                .is_some_and(|chat| !chat.hibernated);
 
-                still_open && bg_lru.contains(chat_id)
-            });
+            still_open && bg_lru.contains(chat_id)
+        });
 
-            self.auth_overrides.retain(|chat_id, _| {
-                chats
-                    .iter()
-                    .any(|chat| &chat.chat_id == chat_id && !chat.hibernated)
-            });
+        self.auth_overrides.retain(|chat_id, _| {
+            chats
+                .iter()
+                .any(|chat| &chat.chat_id == chat_id && !chat.hibernated)
+        });
 
-            self.reconnecting_auth_chats.retain(|chat_id| {
-                chats
-                    .iter()
-                    .any(|chat| &chat.chat_id == chat_id && !chat.hibernated)
-            });
+        self.reconnecting_auth_chats.retain(|chat_id| {
+            chats
+                .iter()
+                .any(|chat| &chat.chat_id == chat_id && !chat.hibernated)
+        });
 
-            self.pending_trust_checks.retain(|chat_id, _| {
-                chats
-                    .iter()
-                    .any(|chat| &chat.chat_id == chat_id && !chat.hibernated)
-            });
+        self.pending_trust_checks.retain(|chat_id, _| {
+            chats
+                .iter()
+                .any(|chat| &chat.chat_id == chat_id && !chat.hibernated)
+        });
 
-            self.pending_trust_approvals.retain(|chat_id, _| {
-                chats
-                    .iter()
-                    .any(|chat| &chat.chat_id == chat_id && !chat.hibernated)
-            });
+        self.pending_trust_approvals.retain(|chat_id, _| {
+            chats
+                .iter()
+                .any(|chat| &chat.chat_id == chat_id && !chat.hibernated)
+        });
 
-            self.open_subagent_by_chat.retain(|chat_id, _| {
-                chats
-                    .iter()
-                    .any(|chat| &chat.chat_id == chat_id && !chat.hibernated)
-            });
+        self.open_subagent_by_chat.retain(|chat_id, _| {
+            chats
+                .iter()
+                .any(|chat| &chat.chat_id == chat_id && !chat.hibernated)
+        });
 
-            if let Some((sheet_chat_id, _, _)) = &self.subagent_sheet
-                && !chats
-                    .iter()
-                    .any(|chat| &chat.chat_id == sheet_chat_id && !chat.hibernated)
-            {
-                self.subagent_sheet = None;
-            }
-
-            self.cached_views.len() < before
-        };
-
-        if pruned {
-            flush_pending_image_gpu_drops(cx);
-            flush_pending_mermaid_gpu_drops(cx);
+        if let Some((sheet_chat_id, _, _)) = &self.subagent_sheet
+            && !chats
+                .iter()
+                .any(|chat| &chat.chat_id == sheet_chat_id && !chat.hibernated)
+        {
+            self.subagent_sheet = None;
         }
     }
 
@@ -1523,7 +1489,6 @@ impl WorkspaceView {
             (existing.pane, existing._pane_sub)
         } else {
             let image_loader = bridge.image_byte_loader();
-            let scrollbar_view_id = self.chat_scrollbar.entity_id();
 
             let pane = cx.new(|cx| {
                 let mut view = ChatView::new(chat_id.clone(), workspace_name, chat_width, cx);
@@ -1535,7 +1500,6 @@ impl WorkspaceView {
                 view.set_display_refresh_interval(display_refresh_interval);
                 view.set_frame_rate_limit(frame_rate_limit, cx);
                 view.set_window_visible(window_visible, cx);
-                view.set_external_scrollbar(Some(scrollbar_view_id));
 
                 view
             });
@@ -1920,21 +1884,9 @@ impl WorkspaceView {
         }
 
         if let Some(pane) = chat_view {
-            let stage = div()
-                .relative()
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .overflow_hidden()
-                .child(PaneSlot::fill(pane))
-                .child(PaneSlot::overlay_left(
-                    self.minimap.clone(),
-                    px(MINIMAP_OVERLAY_WIDTH_PX),
-                ))
-                .child(PaneSlot::overlay_right(
-                    self.chat_scrollbar.clone(),
-                    SCROLLBAR_TRACK_WIDTH,
-                ));
+            let stage = self
+                .chat_host
+                .render_stage(pane, Some(self.minimap.clone()));
 
             chat_column = chat_column.child(stage);
 

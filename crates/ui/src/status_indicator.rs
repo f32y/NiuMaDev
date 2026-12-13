@@ -40,7 +40,7 @@ const DOT_PHASE_OFFSETS: [f32; 4] = [0.0, 0.75, 0.25, 0.50];
 static GLOBAL_ANIMATION_EPOCH: LazyLock<Instant> = LazyLock::new(Instant::now);
 
 /// Process-wide shared animation clock keeping cycle timing aligned across every mounted
-/// `DotPulseSpinner`, `TerminalCaretIndicator`, `UnreadPingDot`, and `ShimmerText`.
+/// `DotPulseSpinner`, `PromptCaretIndicator`, `UnreadPingDot`, and `ShimmerText`.
 pub struct AnimationClock;
 
 impl AnimationClock {
@@ -206,7 +206,7 @@ impl RenderOnce for DotPulseSpinner {
 
         div()
             .id(self.id)
-            .debug_selector(|| "agent-dot-spinner".to_string())
+            .debug_selector(|| "dot-spinner".to_string())
             .relative()
             .size(px(size_px))
             .flex_shrink_0()
@@ -261,17 +261,17 @@ fn render_dot_grid(
     .flex_shrink_0()
 }
 
-/// Vector `>_` terminal indicator with a globally synchronized blinking underscore caret
+/// Vector `>_` command prompt indicator with a globally synchronized blinking underscore caret
 /// (`2800ms` cycle) for active background tasks and busy shells.
 #[derive(IntoElement)]
-pub struct TerminalCaretIndicator {
+pub struct PromptCaretIndicator {
     id: ElementId,
     size: Pixels,
     color: Option<Hsla>,
     active: bool,
 }
 
-impl TerminalCaretIndicator {
+impl PromptCaretIndicator {
     pub fn new(id: impl Into<ElementId>) -> Self {
         Self {
             id: id.into(),
@@ -300,7 +300,7 @@ impl TerminalCaretIndicator {
     }
 }
 
-impl RenderOnce for TerminalCaretIndicator {
+impl RenderOnce for PromptCaretIndicator {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let color = self.color.unwrap_or(cx.theme().fg_secondary);
         let icon_size = self.size;
@@ -329,7 +329,7 @@ impl RenderOnce for TerminalCaretIndicator {
 
         div()
             .id(self.id)
-            .debug_selector(|| "terminal-caret-indicator".to_string())
+            .debug_selector(|| "prompt-caret-indicator".to_string())
             .relative()
             .size(icon_size)
             .flex_shrink_0()

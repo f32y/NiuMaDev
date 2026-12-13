@@ -22,7 +22,10 @@ use std::{env, fs};
 use anyhow::{Context as _, Result};
 use gpui::{App, AsyncApp, BackgroundExecutor};
 use gpui_tokio::Tokio;
-use nmd_chat_ui::{ImageByteLoader, ImageSourceRef, LoadedImageBytes, read_local_image_file};
+use nmd_chat_ui::{
+    ImageByteLoader, ImageSourceRef, LoadedImageBytes, MAX_LOCAL_IMAGE_FILE_BYTES,
+    detect_media_type_from_bytes_and_path,
+};
 use nmd_protocol::chat::{
     BlobRef, ChatConfigOption, ChatPatch, ChatSnapshot, ConversationOutline, FileReference,
     SubagentViewSnapshot, TranscriptItem,
@@ -1412,6 +1415,32 @@ impl RuntimeBridge {
 
         Ok(page)
     }
+}
+
+/// Reads a bounded local image file off the UI thread for `nmd_chat_ui::ImageByteLoader`.
+fn read_local_image_file(path: &Path) -> std::result::Result<LoadedImageBytes, String> {
+    let meta = std::fs::metadata(path).map_err(|err| format!("Could not read file: {err}"))?;
+
+    if !meta.is_file() {
+        return Err("Target path is not a regular file".to_string());
+    }
+
+    if meta.len() > MAX_LOCAL_IMAGE_FILE_BYTES {
+        return Err(format!(
+            "Image exceeds {} MiB size limit",
+            MAX_LOCAL_IMAGE_FILE_BYTES / (1024 * 1024)
+        ));
+    }
+
+    let bytes = std::fs::read(path).map_err(|err| format!("Could not read image: {err}"))?;
+
+    let media_type = detect_media_type_from_bytes_and_path(&bytes, Some(path));
+
+    Ok(LoadedImageBytes {
+        bytes,
+        media_type,
+        reveal_path: Some(path.to_path_buf()),
+    })
 }
 
 /// Resolves the platform user-data directory, respecting `NMT_DATA_DIR` for isolated profiles.

@@ -428,10 +428,10 @@ pub(super) fn resolve_chat_provider_meta(
 
     let logo = provider
         .and_then(|p| {
-            ProviderLogo::resolve(Some(p.kind()), Some(&p.icon))
-                .or_else(|| ProviderLogo::resolve(Some(p.kind()), Some(&p.name)))
+            crate::utils::resolve_provider_logo(Some(p.kind()), Some(&p.icon))
+                .or_else(|| crate::utils::resolve_provider_logo(Some(p.kind()), Some(&p.name)))
         })
-        .or_else(|| ProviderLogo::resolve(Some(provider_kind), None));
+        .or_else(|| crate::utils::resolve_provider_logo(Some(provider_kind), None));
 
     let accent = provider.and_then(|p| p.accent_color.clone());
 

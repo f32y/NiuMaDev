@@ -9,12 +9,12 @@ use crate::config::TerminalActionLabels;
 use crate::pane::TerminalPane;
 
 /// Action triggered from the hovered command-block floating pill.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BlockPillAction {
     CopyCommand,
     CopyOutput,
     Rerun,
-    AskAgent,
+    CustomAction(SharedString),
 }
 
 /// Renders the hover action pill anchored to the top-right of the hovered frozen command block.
@@ -65,7 +65,7 @@ pub fn render_block_action_pill(
             })
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
-                this.handle_block_pill_action(block_id, action, window, cx);
+                this.handle_block_pill_action(block_id, action.clone(), window, cx);
             }))
             .child(Icon::new(icon).size(px(12.0)).color(icon_fg))
             .child(label)
@@ -124,12 +124,14 @@ fn block_action_specs(
                 BlockPillAction::Rerun,
             )
         }),
-        Some((
-            "block-ask-agent",
-            IconName::Sparkles,
-            labels.ask_agent.clone(),
-            BlockPillAction::AskAgent,
-        )),
+        labels.custom_action.as_ref().map(|action| {
+            (
+                "block-custom-action",
+                IconName::Sparkles,
+                action.label.clone(),
+                BlockPillAction::CustomAction(action.id.clone()),
+            )
+        }),
     ]
     .into_iter()
     .flatten()
@@ -252,6 +254,8 @@ pub fn render_terminal_context_menu(
 
             items.push(
                 ContextMenuItem::action(label, move |window, cx| {
+                    let action = action.clone();
+
                     action_pane.update(cx, |this, cx| {
                         this.handle_block_pill_action(bid, action, window, cx);
                     });
@@ -259,15 +263,18 @@ pub fn render_terminal_context_menu(
                 .with_icon(icon),
             );
         }
-    } else if has_selection {
+    } else if has_selection && let Some(custom_action) = labels.custom_action.as_ref() {
         items.push(ContextMenuItem::Separator);
 
-        let ask_sel_pane = pane.clone();
+        let custom_sel_pane = pane.clone();
+        let action_id = custom_action.id.clone();
 
         items.push(
-            ContextMenuItem::action(labels.ask_agent.clone(), move |_window, cx| {
-                ask_sel_pane.update(cx, |this, cx| {
-                    this.ask_agent_from_selection(cx);
+            ContextMenuItem::action(custom_action.label.clone(), move |_window, cx| {
+                let action_id = action_id.clone();
+
+                custom_sel_pane.update(cx, |this, cx| {
+                    this.trigger_custom_action_from_selection(action_id, cx);
                 });
             })
             .with_icon(IconName::Sparkles),

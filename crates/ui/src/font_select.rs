@@ -124,7 +124,7 @@ const FALLBACK_MONO_FONT_FAMILIES: &[&str] = &[
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum FontSelectPreset {
     #[default]
-    Chat,
+    Prose,
     Ui,
     Monospace,
 }
@@ -132,7 +132,7 @@ pub enum FontSelectPreset {
 impl FontSelectPreset {
     fn curated_families(self) -> &'static [&'static str] {
         match self {
-            Self::Chat => CURATED_FONT_FAMILIES,
+            Self::Prose => CURATED_FONT_FAMILIES,
             Self::Ui => CURATED_UI_FONT_FAMILIES,
             Self::Monospace => CURATED_MONO_FONT_FAMILIES,
         }
@@ -140,7 +140,7 @@ impl FontSelectPreset {
 
     fn fallback_families(self) -> &'static [&'static str] {
         match self {
-            Self::Chat => FALLBACK_FONT_FAMILIES,
+            Self::Prose => FALLBACK_FONT_FAMILIES,
             Self::Ui => FALLBACK_UI_FONT_FAMILIES,
             Self::Monospace => FALLBACK_MONO_FONT_FAMILIES,
         }
@@ -472,7 +472,7 @@ impl FontSelect {
             search_input,
             scroll_handle: UniformListScrollHandle::new(),
             selected,
-            preset: FontSelectPreset::Chat,
+            preset: FontSelectPreset::Prose,
             default_font_name: None,
             open_presence: AnimatedPresence::closed(),
             query: String::new(),
@@ -1214,7 +1214,7 @@ fn recommended_entries(
     catalog: &SystemFontCatalog,
     preset: FontSelectPreset,
 ) -> Vec<SystemFontEntry> {
-    if preset == FontSelectPreset::Chat {
+    if preset == FontSelectPreset::Prose {
         return catalog.recommended.clone();
     }
 

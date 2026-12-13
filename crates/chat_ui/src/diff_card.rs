@@ -12,6 +12,7 @@ use nmd_ui::{ActiveTheme, Icon, IconName, Theme, tooltip_text};
 
 use crate::diff_body::DiffBodyElement;
 use crate::diff_stats::{FileDiffSummary, INITIAL_VISIBLE_DIFF_LINES};
+use crate::diff_theme::{ActiveDiffTheme, DiffThemeColors};
 use crate::highlight::{HighlightRequest, peek_or_queue_diff_highlight};
 
 pub type DiffCardToggleHandler = Rc<dyn Fn(SharedString, &mut Window, &mut App)>;
@@ -55,11 +56,14 @@ pub fn render_diff_card(
     let highlight_lookup =
         peek_or_queue_diff_highlight(file, visible_limit, theme, pending_highlights);
 
+    let diff_theme = cx.diff_theme();
+
     root = root.child(DiffBodyElement::new(
         file.clone(),
         visible_limit,
         highlight_lookup,
         theme,
+        diff_theme,
     ));
 
     if total_lines > INITIAL_VISIBLE_DIFF_LINES {
@@ -173,7 +177,7 @@ pub(crate) fn render_diff_stat_counts(
     added: usize,
     deleted: usize,
     text_size: gpui::Pixels,
-    theme: &Theme,
+    diff_theme: DiffThemeColors,
 ) -> AnyElement {
     div()
         .flex()
@@ -184,12 +188,12 @@ pub(crate) fn render_diff_stat_counts(
         .font_weight(FontWeight::MEDIUM)
         .child(
             div()
-                .text_color(theme.diff.add_fg)
+                .text_color(diff_theme.add_fg)
                 .child(format!("+{added}")),
         )
         .child(
             div()
-                .text_color(theme.diff.del_fg)
+                .text_color(diff_theme.del_fg)
                 .child(format!("-{deleted}")),
         )
         .into_any_element()

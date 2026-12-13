@@ -16,7 +16,7 @@ pub use crate::chat_find::{ChatFindMatch, find_substring_ranges};
 pub use crate::chat_lifecycle::{
     chat_lifecycle_badge_label, chat_lifecycle_badge_tone, chat_lifecycle_sort_rank,
 };
-pub use crate::chat_view::{ChatView, ChatViewEvent, MessageActionTarget};
+pub use crate::chat_view::{ChatTranscriptHost, ChatView, ChatViewEvent, MessageActionTarget};
 pub use crate::client_commands::{
     ClientCommandCapabilities, ClientCommandDescriptions, ClientSlashCommand, MergedSlashCommand,
     ResetCommandKind, SideCommandKind, is_immediate_builtin_command, merge_slash_commands,
@@ -34,6 +34,9 @@ pub use crate::diff_stats::{
     compute_tool_diff_summary, diff_cache_stats,
 };
 pub use crate::diff_summary::format_exact_timestamp;
+pub use crate::diff_theme::{
+    ActiveDiffTheme, DiffPalette, DiffThemeColors, ThemeDiffSpec, resolve_diff_colors,
+};
 pub use crate::external_sync_banner::{
     ExternalSyncActionFn, ExternalSyncBannerHandlers, format_byte_delta,
     render_external_sync_banner,
@@ -53,7 +56,7 @@ pub use crate::highlight::{
 };
 pub use crate::image_cache::{
     ImageByteLoader, ImageGalleryItem, ImageLightboxRequest, ImageSourceRef, LoadedImageBytes,
-    clear_image_cache, flush_pending_image_gpu_drops, read_local_image_file,
+    MAX_LOCAL_IMAGE_FILE_BYTES, clear_image_cache, detect_media_type_from_bytes_and_path,
 };
 pub use crate::lightbox::{ImageLightboxEvent, ImageLightboxView, LightboxPayload};
 pub use crate::markdown::{
@@ -63,9 +66,7 @@ pub use crate::markdown::{
 pub use crate::markdown_export::{
     ChatExportMetadata, format_chat_as_markdown, sanitize_export_filename,
 };
-pub use crate::mermaid::{
-    MermaidLightboxRequest, clear_mermaid_cache, flush_pending_mermaid_gpu_drops,
-};
+pub use crate::mermaid::{MermaidLightboxRequest, clear_mermaid_cache};
 pub use crate::minimap::{
     MINIMAP_OVERLAY_WIDTH_PX, MINIMAP_RESTING_MAX_BARS, MinimapEvent, MinimapView,
 };
@@ -89,7 +90,7 @@ pub use crate::prompt_cards::{
     is_safe_http_url, render_auth_required_card, render_permission_card, render_plan_bar,
     render_question_card, render_url_card, render_workspace_trust_modal,
 };
-pub use crate::provider_assets::{APP_ICON_ASSET_PATH, ProviderAssets, ProviderIcon, ProviderLogo};
+pub use crate::provider_assets::{ProviderAssets, ProviderIcon, ProviderLogo};
 pub use crate::queued_prompts_panel::{
     QueuedPromptsPanel, QueuedPromptsPanelEvent, VISIBLE_QUEUE_ROWS, is_queued_item_expandable,
 };
@@ -133,6 +134,7 @@ mod diff_body;
 mod diff_card;
 mod diff_stats;
 mod diff_summary;
+mod diff_theme;
 mod external_sync_banner;
 mod feed_card;
 mod grouper;

@@ -17,9 +17,9 @@ use nmd_ui::{
     ActiveTheme, AnimatedPresence, Badge, Banner, Button, Card, Checkbox, Chip, Collapsible,
     ColorSwatchPill, ConfirmDialog, ContextMenu, ContextMenuItem, Disableable, DotPulseSpinner,
     IconButton, IconName, InsetCanvas, Kbd, MenuTrigger, ModalDialog, OverlayMotion, ProgressBar,
-    Radio, ScrollArea, SegmentOption, SegmentedControl, Select, SelectAlign, SelectOption,
-    SettingGroup, SettingRow, ShimmerText, Slider, Spinner, StatusDot, SubmitShortcut, SurfaceRim,
-    TerminalCaretIndicator, TextAreaView, TextInputEvent, TextInputView, Theme, ToastQueue,
+    PromptCaretIndicator, Radio, ScrollArea, SegmentOption, SegmentedControl, Select, SelectAlign,
+    SelectOption, SettingGroup, SettingRow, ShimmerText, Slider, Spinner, StatusDot,
+    SubmitShortcut, SurfaceRim, TextAreaView, TextInputEvent, TextInputView, Theme, ToastQueue,
     ToastTone, ToastViewport, ToggleSwitch, UiTone, primary_shortcut_label, tooltip_text,
     tooltip_with_shortcut,
 };
@@ -602,7 +602,7 @@ impl ContentView {
                                     .flex()
                                     .items_center()
                                     .gap(px(6.0))
-                                    .child(TerminalCaretIndicator::new("gal-caret").size(px(16.0)).color(theme.accent))
+                                    .child(PromptCaretIndicator::new("gal-caret").size(px(16.0)).color(theme.accent))
                                     .child(
                                         div()
                                             .text_size(px(12.0))
