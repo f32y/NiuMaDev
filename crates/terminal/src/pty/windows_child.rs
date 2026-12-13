@@ -1,6 +1,5 @@
 use std::ffi::c_void;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll, Waker};
 use std::{io, mem, ptr};
@@ -14,13 +13,8 @@ use windows_sys::Win32::System::Threading::{
 
 /// Persistent readiness flag paired with an `AtomicWaker` so a completion
 /// arriving before a task registers is still observed on the next poll.
-#[derive(Clone, Default)]
-pub(crate) struct SoftReady {
-    inner: Arc<SoftReadyInner>,
-}
-
 #[derive(Default)]
-struct SoftReadyInner {
+pub(crate) struct SoftReady {
     ready: AtomicBool,
     task_waker: AtomicWaker,
 }
@@ -31,16 +25,16 @@ impl SoftReady {
     }
 
     pub(crate) fn set_ready(&self) {
-        self.inner.ready.store(true, Ordering::SeqCst);
-        self.inner.task_waker.wake();
+        self.ready.store(true, Ordering::SeqCst);
+        self.task_waker.wake();
     }
 
     pub(crate) fn is_ready(&self) -> bool {
-        self.inner.ready.load(Ordering::SeqCst)
+        self.ready.load(Ordering::SeqCst)
     }
 
     pub(crate) fn register_task_waker(&self, waker: &Waker) {
-        self.inner.task_waker.register(waker);
+        self.task_waker.register(waker);
     }
 }
 

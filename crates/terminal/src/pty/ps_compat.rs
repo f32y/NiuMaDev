@@ -21,18 +21,6 @@ impl PowerShellCompatibility {
         }
     }
 
-    pub fn set_enabled(&mut self, enabled: bool) {
-        self.enabled = enabled;
-
-        if !enabled {
-            self.resize_deadline = None;
-        }
-    }
-
-    pub fn is_enabled(&self) -> bool {
-        self.enabled
-    }
-
     pub fn resized(&mut self, now: Instant) {
         self.resize_deadline = self.enabled.then_some(now + RESIZE_INPUT_DELAY);
     }

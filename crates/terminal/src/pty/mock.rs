@@ -1,6 +1,5 @@
 use std::collections::VecDeque;
 use std::io::{self, ErrorKind};
-use std::mem;
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 
@@ -67,12 +66,6 @@ impl MockPtyController {
         if let Some(waker) = state.read_waker.take() {
             waker.wake();
         }
-    }
-
-    pub fn take_written_input(&self) -> Vec<u8> {
-        let mut state = self.state.lock();
-
-        mem::take(&mut state.written_input)
     }
 
     pub fn written_input(&self) -> Vec<u8> {

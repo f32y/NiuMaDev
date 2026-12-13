@@ -22,12 +22,12 @@ use windows_sys::Win32::Foundation::{HANDLE, S_OK};
 use windows_sys::Win32::System::Console::{COORD, HPCON};
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows_sys::Win32::System::Threading::{
-    CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, EXTENDED_STARTUPINFO_PRESENT,
-    InitializeProcThreadAttributeList, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, PROCESS_INFORMATION,
-    ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW, TerminateProcess,
-    UpdateProcThreadAttribute,
+    CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
+    EXTENDED_STARTUPINFO_PRESENT, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
+    PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, PROCESS_INFORMATION, ResumeThread, STARTF_USESTDHANDLES,
+    STARTUPINFOEXW, STARTUPINFOW, TerminateProcess, UpdateProcThreadAttribute,
 };
-use windows_sys::core::{HRESULT, PWSTR};
+use windows_sys::core::HRESULT;
 use windows_sys::{s, w};
 
 use crate::pty::windows_child::ChildExitWatcher;
@@ -302,14 +302,66 @@ pub(crate) fn default_shell() -> String {
     DEFAULT_SHELL.to_string()
 }
 
-pub(crate) fn spawn_managed_pty(options: &PtySpawnOptions) -> Result<WindowsPty> {
-    if options.bootstrap.is_some() {
-        return Err(Error::new(
-            ErrorKind::InvalidInput,
-            "ConPTY does not support a pre-spawn bootstrap input stream",
-        ));
+/// Owns an initialized `PROC_THREAD_ATTRIBUTE_LIST` buffer and releases kernel resources on drop.
+struct ProcThreadAttributeList {
+    _storage: Box<[u8]>,
+    ptr: LPPROC_THREAD_ATTRIBUTE_LIST,
+}
+
+impl ProcThreadAttributeList {
+    fn new(attribute_count: u32) -> Result<Self> {
+        let mut attr_size: usize = 0;
+
+        unsafe {
+            if InitializeProcThreadAttributeList(
+                ptr::null_mut(),
+                attribute_count,
+                0,
+                &mut attr_size as *mut usize,
+            ) > 0
+            {
+                return Err(Error::last_os_error());
+            }
+        }
+
+        let mut storage: Box<[u8]> = vec![0; attr_size].into_boxed_slice();
+
+        #[allow(clippy::cast_ptr_alignment)]
+        let raw_ptr: LPPROC_THREAD_ATTRIBUTE_LIST = storage.as_mut_ptr().cast();
+
+        let ok = unsafe {
+            InitializeProcThreadAttributeList(
+                raw_ptr,
+                attribute_count,
+                0,
+                &mut attr_size as *mut usize,
+            )
+        };
+
+        if ok == 0 {
+            return Err(Error::last_os_error());
+        }
+
+        Ok(Self {
+            _storage: storage,
+            ptr: raw_ptr,
+        })
     }
 
+    fn as_mut_ptr(&mut self) -> LPPROC_THREAD_ATTRIBUTE_LIST {
+        self.ptr
+    }
+}
+
+impl Drop for ProcThreadAttributeList {
+    fn drop(&mut self) {
+        // SAFETY: `self.ptr` was initialized by `InitializeProcThreadAttributeList` and remains
+        // backed by `_storage` until after `Drop::drop` finishes.
+        unsafe { DeleteProcThreadAttributeList(self.ptr) };
+    }
+}
+
+pub(crate) fn spawn_managed_pty(options: &PtySpawnOptions) -> Result<WindowsPty> {
     let runtime = TokioHandle::try_current()
         .map_err(|_| Error::other("spawn_pty must be called inside a Tokio runtime context"))?;
 
@@ -363,34 +415,11 @@ pub(crate) fn spawn_managed_pty(options: &PtySpawnOptions) -> Result<WindowsPty>
     startup_info_ex.StartupInfo.cb = mem::size_of::<STARTUPINFOEXW>() as u32;
     startup_info_ex.StartupInfo.dwFlags |= STARTF_USESTDHANDLES;
 
-    let mut attr_size: usize = 0;
+    let mut attr_list = ProcThreadAttributeList::new(1)?;
+
+    startup_info_ex.lpAttributeList = attr_list.as_mut_ptr();
 
     unsafe {
-        if InitializeProcThreadAttributeList(ptr::null_mut(), 1, 0, &mut attr_size as *mut usize)
-            > 0
-        {
-            return Err(Error::last_os_error());
-        }
-    }
-
-    let mut attr_list: Box<[u8]> = vec![0; attr_size].into_boxed_slice();
-
-    #[allow(clippy::cast_ptr_alignment)]
-    {
-        startup_info_ex.lpAttributeList = attr_list.as_mut_ptr().cast();
-    }
-
-    unsafe {
-        if InitializeProcThreadAttributeList(
-            startup_info_ex.lpAttributeList,
-            1,
-            0,
-            &mut attr_size as *mut usize,
-        ) == 0
-        {
-            return Err(Error::last_os_error());
-        }
-
         if UpdateProcThreadAttribute(
             startup_info_ex.lpAttributeList,
             0,
@@ -405,7 +434,7 @@ pub(crate) fn spawn_managed_pty(options: &PtySpawnOptions) -> Result<WindowsPty>
         }
     }
 
-    let cmdline = win32_string(&command_line(&options.shell, &options.args));
+    let mut cmdline = win32_string(&command_line(&options.shell, &options.args));
     let cwd = options.cwd.as_deref().map(win32_string);
 
     let mut environment = build_environment_block(&options.env);
@@ -415,7 +444,7 @@ pub(crate) fn spawn_managed_pty(options: &PtySpawnOptions) -> Result<WindowsPty>
     unsafe {
         let ok = CreateProcessW(
             ptr::null(),
-            cmdline.as_ptr() as PWSTR,
+            cmdline.as_mut_ptr(),
             ptr::null_mut(),
             ptr::null_mut(),
             0,
