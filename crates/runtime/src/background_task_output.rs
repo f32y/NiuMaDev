@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use nmd_protocol::chat::{
     BackgroundTask, BackgroundTaskOutputChannel, BackgroundTaskOutputChunk,
-    BackgroundTaskOutputSnapshot, BackgroundTaskStatus,
+    BackgroundTaskOutputSnapshot,
 };
 use nmd_protocol::id::ChatId;
 use nmd_protocol::path::{local_path_to_native_path_buf, normalize_local_path};
@@ -114,12 +114,7 @@ pub fn load_background_task_output_blocking(
     task: BackgroundTask,
     external_chat_id: Option<&str>,
 ) -> BackgroundTaskOutputSnapshot {
-    let streaming = matches!(
-        task.status,
-        BackgroundTaskStatus::Pending
-            | BackgroundTaskStatus::Running
-            | BackgroundTaskStatus::Stopping
-    );
+    let streaming = task.status.is_active();
 
     let mut truncated = false;
     let mut chunks = Vec::new();

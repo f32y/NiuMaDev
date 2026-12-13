@@ -448,22 +448,10 @@ impl WorkspaceView {
         };
 
         let bridge = self.store.read(cx).bridge().clone();
-        let target_id = task_id.clone();
 
-        bridge.read_background_task_output(chat_id, task, cx, move |snapshot, async_cx| {
-            let combined: String = snapshot
-                .chunks
-                .iter()
-                .map(|c| c.text.as_str())
-                .collect::<Vec<_>>()
-                .join("\n");
-
-            let output = (!combined.trim().is_empty()).then(|| SharedString::from(combined));
-
-            let _ = pane_weak.update(async_cx, |pane, cx| {
-                pane.set_background_task_output(target_id, output, cx);
-            });
-        });
+        crate::utils::fetch_background_task_output_into_pane(
+            &bridge, chat_id, task, pane_weak, task_id, cx,
+        );
     }
 
     pub(super) fn schedule_focus_background_task_sheet(

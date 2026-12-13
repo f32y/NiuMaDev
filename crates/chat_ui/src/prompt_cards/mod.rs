@@ -230,13 +230,5 @@ pub fn estimate_prompt_stack_height(
 }
 
 pub(super) fn truncate_preview(raw: &str, max_chars: usize) -> String {
-    let mut chars = raw.chars();
-
-    let prefix: String = chars.by_ref().take(max_chars).collect();
-
-    if chars.next().is_some() {
-        format!("{prefix}...")
-    } else {
-        prefix
-    }
+    nmd_protocol::format::truncate_chars_ascii_ellipsis(raw, max_chars)
 }

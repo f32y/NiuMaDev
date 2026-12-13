@@ -48,12 +48,9 @@ pub fn map_prompt_to_dsh_content(submission: &PromptSubmission) -> Vec<Value> {
     }
 
     for image in &submission.images {
-        let mime = image.media_type.trim().to_ascii_lowercase();
-
-        if matches!(
-            mime.as_str(),
-            "image/png" | "image/jpeg" | "image/webp" | "image/gif"
-        ) && !image.base64_data.is_empty()
+        if let Some(mime) =
+            nmd_protocol::utils::normalize_supported_image_media_type(&image.media_type)
+            && !image.base64_data.is_empty()
         {
             parts.push(json!({
                 "type": "image",

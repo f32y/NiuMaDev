@@ -1,0 +1,50 @@
+//! Shared GPUI scheduling and bridge helpers used across multiple `nmd_app` views.
+
+use std::time::Duration;
+
+use gpui::{App, Context, SharedString, Task, WeakEntity};
+use nmd_chat_ui::ChatView;
+use nmd_protocol::chat::BackgroundTask;
+use nmd_protocol::id::{BackgroundTaskId, ChatId};
+
+use crate::runtime_bridge::RuntimeBridge;
+
+/// Schedules a single-shot timer for `delay_ms` milliseconds to refresh relative-time buckets.
+pub(crate) fn schedule_relative_time_refresh<T: 'static>(
+    delay_ms: u64,
+    cx: &mut Context<T>,
+    on_fire: impl FnOnce(&mut T, &mut Context<T>) + 'static,
+) -> Task<()> {
+    cx.spawn(async move |this, cx| {
+        cx.background_executor()
+            .timer(Duration::from_millis(delay_ms))
+            .await;
+
+        let _ = this.update(cx, on_fire);
+    })
+}
+
+/// Fetches a background task's log output via `bridge` and delivers the combined text into `pane_weak`.
+pub(crate) fn fetch_background_task_output_into_pane(
+    bridge: &RuntimeBridge,
+    chat_id: ChatId,
+    task: BackgroundTask,
+    pane_weak: WeakEntity<ChatView>,
+    task_id: BackgroundTaskId,
+    cx: &mut App,
+) {
+    bridge.read_background_task_output(chat_id, task, cx, move |snapshot, async_cx| {
+        let combined: String = snapshot
+            .chunks
+            .iter()
+            .map(|c| c.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        let output = (!combined.trim().is_empty()).then(|| SharedString::from(combined));
+
+        let _ = pane_weak.update(async_cx, |pane, cx| {
+            pane.set_background_task_output(task_id, output, cx);
+        });
+    });
+}

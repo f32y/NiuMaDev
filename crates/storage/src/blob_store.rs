@@ -1,21 +1,20 @@
 use std::collections::HashSet;
+use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::UNIX_EPOCH;
-use std::{fs, process};
 
 use nmd_protocol::chat::BlobRef;
 use nmd_protocol::id::{BlobId, is_valid_sha256_hex};
+use nmd_protocol::utils::{
+    AtomicWriteOptions, normalize_supported_image_media_type, write_file_atomically,
+};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::error::StorageError;
+use crate::utils::{file_mtime_ms, sha256_hex};
 
 pub const MAX_IMAGE_BLOB_BYTES: usize = 10 * 1024 * 1024;
 pub const MAX_ATTACHMENTS_PER_MESSAGE: usize = 5;
-
-static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoredBlob {
@@ -56,10 +55,7 @@ pub fn normalize_image_media_type(raw: &str) -> String {
 }
 
 pub fn is_supported_image_media_type(media_type: &str) -> bool {
-    matches!(
-        normalize_image_media_type(media_type).as_str(),
-        "image/png" | "image/jpeg" | "image/webp" | "image/gif"
-    )
+    normalize_supported_image_media_type(media_type).is_some()
 }
 
 pub fn sniff_image_media_type(bytes: &[u8]) -> Option<&'static str> {
@@ -107,42 +103,12 @@ pub fn validate_blob_payload(bytes: &[u8], media_type: &str) -> Result<String, S
     Ok(normalized)
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-
-    hex::encode(digest)
-}
-
 fn now_ms() -> u64 {
     nmd_protocol::now_ms()
 }
 
-fn temp_file_path(target: &Path) -> PathBuf {
-    let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-
-    let mut name = target.as_os_str().to_os_string();
-
-    name.push(format!(".tmp-{}-{seq}", process::id()));
-
-    PathBuf::from(name)
-}
-
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), StorageError> {
-    let temp = temp_file_path(path);
-
-    if let Err(error) = fs::write(&temp, bytes) {
-        let _ = fs::remove_file(&temp);
-
-        return Err(StorageError::Io(error));
-    }
-
-    if let Err(error) = fs::rename(&temp, path) {
-        let _ = fs::remove_file(&temp);
-
-        return Err(StorageError::Io(error));
-    }
-
-    Ok(())
+    write_file_atomically(path, bytes, AtomicWriteOptions::default()).map_err(StorageError::Io)
 }
 
 /// Content-addressed blob repository rooted in `<dataDir>/blobs/`.
@@ -401,11 +367,4 @@ fn read_meta(path: &Path) -> Option<BlobMetaFile> {
     let raw = fs::read_to_string(path).ok()?;
 
     serde_json::from_str::<BlobMetaFile>(&raw).ok()
-}
-
-fn file_mtime_ms(path: &Path) -> Option<u64> {
-    let modified = fs::metadata(path).ok()?.modified().ok()?;
-    let duration = modified.duration_since(UNIX_EPOCH).ok()?;
-
-    Some(duration.as_millis() as u64)
 }

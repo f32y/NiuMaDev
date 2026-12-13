@@ -1,17 +1,14 @@
 use std::collections::HashSet;
+use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::UNIX_EPOCH;
-use std::{fs, process};
 
 use nmd_protocol::id::{HtmlRenderId, is_valid_sha256_hex};
-use sha2::{Digest, Sha256};
+use nmd_protocol::utils::{AtomicWriteOptions, write_file_atomically};
 
 use crate::error::StorageError;
+use crate::utils::{file_mtime_ms, sha256_hex};
 
 pub const HTML_RENDER_MAX_ASSEMBLED_BYTES: usize = 16 * 1024 * 1024;
-
-static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoredHtmlRender {
@@ -31,18 +28,6 @@ pub struct HtmlRenderPruneResult {
 pub struct HtmlRenderPutResult {
     pub render_id: HtmlRenderId,
     pub byte_length: u64,
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    hex::encode(Sha256::digest(bytes))
-}
-
-fn file_mtime_ms(path: &Path) -> u64 {
-    fs::metadata(path)
-        .ok()
-        .and_then(|meta| meta.modified().ok())
-        .and_then(|modified| modified.duration_since(UNIX_EPOCH).ok())
-        .map_or(0, |duration| duration.as_millis() as u64)
 }
 
 fn validate_html_bytes(html: &str) -> Result<&[u8], StorageError> {
@@ -92,25 +77,7 @@ impl HtmlRenderStore {
             });
         }
 
-        let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-
-        let mut temp_name = file_path.as_os_str().to_os_string();
-
-        temp_name.push(format!(".tmp-{}-{seq}", process::id()));
-
-        let temp_path = PathBuf::from(temp_name);
-
-        if let Err(error) = fs::write(&temp_path, bytes) {
-            let _ = fs::remove_file(&temp_path);
-
-            return Err(StorageError::Io(error));
-        }
-
-        if let Err(error) = fs::rename(&temp_path, &file_path) {
-            let _ = fs::remove_file(&temp_path);
-
-            return Err(StorageError::Io(error));
-        }
+        write_file_atomically(&file_path, bytes, AtomicWriteOptions::default())?;
 
         Ok(HtmlRenderPutResult {
             render_id: HtmlRenderId::from(render_id),
@@ -148,7 +115,7 @@ impl HtmlRenderStore {
             render_id: render_id.clone(),
             html,
             byte_length: meta.len(),
-            created_at_ms: file_mtime_ms(&file_path),
+            created_at_ms: file_mtime_ms(&file_path).unwrap_or(0),
         })
     }
 
@@ -207,7 +174,7 @@ impl HtmlRenderStore {
                 continue;
             }
 
-            if min_age_ms > 0 && file_mtime_ms(&file_path) > cutoff {
+            if min_age_ms > 0 && file_mtime_ms(&file_path).unwrap_or(0) > cutoff {
                 continue;
             }
 

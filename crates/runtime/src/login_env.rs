@@ -1,7 +1,7 @@
+#[cfg(not(windows))]
+use nmd_protocol::utils::is_executable_file;
 use std::collections::BTreeMap;
 use std::io::Read;
-#[cfg(unix)]
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -562,23 +562,6 @@ fn is_windows_pe_file(path: &Path) -> bool {
     let mut magic = [0u8; 2];
 
     file.read_exact(&mut magic).is_ok() && &magic == b"MZ"
-}
-
-#[cfg(not(windows))]
-fn is_executable_file(path: &Path) -> bool {
-    let Ok(meta) = fs::metadata(path) else {
-        return false;
-    };
-
-    #[cfg(unix)]
-    {
-        meta.is_file() && meta.permissions().mode() & 0o111 != 0
-    }
-
-    #[cfg(not(unix))]
-    {
-        meta.is_file()
-    }
 }
 
 #[cfg(test)]

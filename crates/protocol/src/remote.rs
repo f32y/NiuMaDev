@@ -281,9 +281,7 @@ pub struct RemoteProviderSummary {
     pub enabled: bool,
 }
 
-fn is_false(value: &bool) -> bool {
-    !*value
-}
+use crate::utils::is_false;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -357,13 +355,8 @@ impl RemoteChatSummary {
     }
 
     pub fn is_working(&self) -> bool {
-        matches!(
-            self.phase,
-            ChatPhase::Starting
-                | ChatPhase::Replaying
-                | ChatPhase::Prompting
-                | ChatPhase::Cancelling
-        ) || self.active_subagent_count > 0
+        (!self.is_hibernated && self.phase.is_working())
+            || self.active_subagent_count > 0
             || self.active_bg_task_count > 0
     }
 }

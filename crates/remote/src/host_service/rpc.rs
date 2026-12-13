@@ -24,8 +24,8 @@ use nmd_runtime::app_runtime::{
 };
 use nmd_runtime::error::RuntimeError;
 use nmd_storage::records::{ChatRecord, RemoteDevicePushUpdate};
+use nmd_storage::utils::sha256_hex;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use tokio::task::JoinHandle;
 use tracing::warn;
 
@@ -870,7 +870,7 @@ impl RemoteHostService {
             return;
         }
 
-        let digest = hex::encode(Sha256::digest(bytes));
+        let digest = sha256_hex(bytes);
 
         if digest != meta.sha256 {
             warn!("discarded blob upload: sha256 mismatch");

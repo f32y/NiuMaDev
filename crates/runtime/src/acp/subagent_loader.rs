@@ -1284,20 +1284,7 @@ fn extract_ag_tokens(record: &Value) -> Option<u64> {
         .filter(|&val| val > 0)
 }
 
-fn extract_str_any(obj: &Map<String, Value>, keys: &[&str]) -> Option<String> {
-    for key in keys {
-        if let Some(val) = obj
-            .get(*key)
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|val| !val.is_empty())
-        {
-            return Some(val.to_string());
-        }
-    }
-
-    None
-}
+use crate::utils::extract_str_any;
 
 #[cfg(test)]
 mod tests {

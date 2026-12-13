@@ -1,8 +1,8 @@
 //! Pure chat activity summary derivation from [`ViewSlots`].
 
 use nmd_protocol::chat::{
-    ArtifactStatus, BackgroundTaskStatus, PermissionOptionKind, PlanStepStatus, ViewSlots,
-    is_client_mcp_approval_option_id,
+    PermissionOptionKind, ViewSlots, derive_view_slots_activity, is_client_mcp_approval_option_id,
+    question_prompt_title,
 };
 
 use crate::app_store::ChatActivitySummary;
@@ -12,57 +12,7 @@ pub(super) fn derive_chat_activity(
     latest_preview: Option<String>,
     changed_files: usize,
 ) -> ChatActivitySummary {
-    let active_subagent_count = slots
-        .subagents
-        .as_deref()
-        .unwrap_or(&[])
-        .iter()
-        .filter(|s| s.status.is_active())
-        .count();
-
-    let active_background_task_count = slots
-        .background_tasks
-        .as_deref()
-        .unwrap_or(&[])
-        .iter()
-        .filter(|t| {
-            matches!(
-                t.status,
-                BackgroundTaskStatus::Pending
-                    | BackgroundTaskStatus::Running
-                    | BackgroundTaskStatus::Stopping
-            )
-        })
-        .count();
-
-    let plan_total = slots.plan.len();
-
-    let plan_completed = slots
-        .plan
-        .iter()
-        .filter(|step| step.status == PlanStepStatus::Completed)
-        .count();
-
-    let active_plan_step = slots
-        .plan
-        .iter()
-        .find(|step| step.status == PlanStepStatus::InProgress)
-        .map(|step| step.content.clone());
-
-    let (
-        plan_artifact_title,
-        plan_artifact_summary,
-        plan_artifact_path,
-        plan_artifact_awaiting_review,
-    ) = match &slots.latest_plan_artifact {
-        Some(art) => (
-            Some(art.title.clone()),
-            art.summary.clone(),
-            art.path.clone(),
-            art.request_feedback && art.status == ArtifactStatus::AwaitingReview,
-        ),
-        None => (None, None, None, false),
-    };
+    let derived = derive_view_slots_activity(slots);
 
     let (
         pending_blocker_title,
@@ -109,13 +59,13 @@ pub(super) fn derive_chat_activity(
         .as_deref()
         .and_then(|list| list.first())
     {
-        let title = question
-            .message
-            .clone()
-            .or_else(|| question.questions.first().map(|q| q.prompt.clone()))
-            .unwrap_or_else(|| "Question pending".to_string());
-
-        (Some(title), None, None, None, None)
+        (
+            Some(question_prompt_title(question)),
+            None,
+            None,
+            None,
+            None,
+        )
     } else if let Some(url) = slots
         .pending_url_elicitations
         .as_deref()
@@ -133,17 +83,17 @@ pub(super) fn derive_chat_activity(
     };
 
     ChatActivitySummary {
-        active_subagent_count,
-        active_background_task_count,
+        active_subagent_count: derived.active_subagent_count,
+        active_background_task_count: derived.active_background_task_count,
         has_unread: false,
         latest_preview,
-        plan_completed,
-        plan_total,
-        active_plan_step,
-        plan_artifact_title,
-        plan_artifact_summary,
-        plan_artifact_path,
-        plan_artifact_awaiting_review,
+        plan_completed: derived.plan_completed,
+        plan_total: derived.plan_total,
+        active_plan_step: derived.active_plan_step,
+        plan_artifact_title: derived.plan_artifact_title,
+        plan_artifact_summary: derived.plan_artifact_summary,
+        plan_artifact_path: derived.plan_artifact_path,
+        plan_artifact_awaiting_review: derived.plan_artifact_awaiting_review,
         pending_blocker_title,
         pending_blocker_detail,
         pending_permission_request_id,

@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 
 use crate::id::{ChatId, TerminalId, TerminalProfileId, WorkspaceId};
 use crate::state::normalize_font_family_preference;
@@ -435,13 +435,7 @@ fn normalize_scheme_id_preference(raw: &str) -> String {
     }
 }
 
-fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
-where
-    T: Deserialize<'de>,
-    D: Deserializer<'de>,
-{
-    Deserialize::deserialize(deserializer).map(Some)
-}
+use crate::utils::deserialize_double_option;
 
 #[cfg(test)]
 mod tests {

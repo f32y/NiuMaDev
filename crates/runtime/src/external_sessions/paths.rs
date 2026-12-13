@@ -319,48 +319,14 @@ pub fn resolve_antigravity_scan_roots(
 
 /// Collapses whitespace into a single line and truncates to `max_chars` characters.
 pub fn single_line_truncate(raw: &str, max_chars: usize) -> String {
-    let mut out = String::new();
-    let mut prev_ws = false;
-    let mut count = 0usize;
+    let collapsed = nmd_protocol::format::collapse_whitespace(raw);
 
-    for ch in raw.trim().chars() {
-        if ch.is_whitespace() {
-            if !prev_ws && !out.is_empty() {
-                if count >= max_chars {
-                    break;
-                }
-
-                out.push(' ');
-
-                count += 1;
-                prev_ws = true;
-            }
-        } else {
-            if count >= max_chars {
-                break;
-            }
-
-            out.push(ch);
-
-            count += 1;
-            prev_ws = false;
-        }
-    }
-
-    out.trim_end().to_string()
+    nmd_protocol::format::truncate_chars_plain(&collapsed, max_chars)
 }
 
 /// Truncates text to at most `max_chars` Unicode scalar values, preserving valid UTF-8 boundaries.
 pub fn truncate_chars(raw: &str, max_chars: usize) -> String {
-    if raw.chars().count() <= max_chars {
-        return raw.to_string();
-    }
-
-    let mut truncated: String = raw.chars().take(max_chars).collect();
-
-    truncated.push_str("...");
-
-    truncated
+    nmd_protocol::format::truncate_chars_ascii_ellipsis(raw, max_chars)
 }
 
 /// Parses an ISO-8601 / RFC-3339 timestamp string or numeric epoch value into epoch milliseconds.

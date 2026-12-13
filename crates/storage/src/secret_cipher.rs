@@ -1,20 +1,17 @@
 use std::collections::BTreeMap;
-use std::fs::{self, OpenOptions};
-use std::io::{ErrorKind, Write};
-use std::path::{Path, PathBuf};
-use std::process;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::fs;
+use std::io::ErrorKind;
+use std::path::Path;
 
 use aes_gcm::aead::rand_core::RngCore;
 use aes_gcm::aead::{AeadCore, AeadInPlace, KeyInit, OsRng};
 use aes_gcm::{Aes256Gcm, Key, Nonce, Tag};
 use nmd_protocol::provider::{ProviderApiConfig, ProviderEnvVar};
+use nmd_protocol::utils::{AtomicWriteOptions, write_file_atomically};
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 use tracing::warn;
 
 use crate::error::StorageError;
-
-static KEY_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 const FORMAT_VERSION: u8 = 2;
 const IV_BYTES: usize = 12;
@@ -219,47 +216,16 @@ fn persist_secret_key(path: &Path, key: &[u8; KEY_BYTES]) -> Result<(), StorageE
 }
 
 fn write_key_file_atomic(path: &Path, payload: &[u8]) -> Result<(), StorageError> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-
-    let seq = KEY_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-
-    let mut temp_name = path.as_os_str().to_os_string();
-
-    temp_name.push(format!(".tmp-{}-{seq}", process::id()));
-
-    let temp_path = PathBuf::from(temp_name);
-
-    let mut options = OpenOptions::new();
-
-    options.write(true).create_new(true);
-
-    // Apply 0o600 atomically at open time to avoid a Unix umask TOCTOU window on key files.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-
-        options.mode(0o600);
-    }
-
-    let write_res = options
-        .open(&temp_path)
-        .and_then(|mut file| file.write_all(payload));
-
-    if let Err(error) = write_res {
-        let _ = fs::remove_file(&temp_path);
-
-        return Err(StorageError::Io(error));
-    }
-
-    if let Err(error) = fs::rename(&temp_path, path) {
-        let _ = fs::remove_file(&temp_path);
-
-        return Err(StorageError::Io(error));
-    }
-
-    Ok(())
+    write_file_atomically(
+        path,
+        payload,
+        AtomicWriteOptions {
+            create_parents: true,
+            mode_0600: true,
+            ..AtomicWriteOptions::default()
+        },
+    )
+    .map_err(StorageError::Io)
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]

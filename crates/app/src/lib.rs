@@ -19,6 +19,7 @@ mod runtime_bridge;
 mod shell_integration;
 mod shortcuts;
 mod update;
+pub(crate) mod utils;
 mod window;
 
 use std::borrow::Cow;

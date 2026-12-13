@@ -38,14 +38,19 @@ use crate::window::MACOS_TITLEBAR_LEFT_INSET;
 #[cfg(target_os = "windows")]
 use crate::window::WINDOWS_CAPTION_BUTTON_WIDTH;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum InlineRenameTarget {
+    Chat(ChatId),
+    Terminal(TerminalId),
+}
+
 pub(crate) struct TopbarView {
     store: Entity<AppStore>,
     overlays: Entity<ShellOverlayState>,
     last_slice: TopbarSlice,
     last_data_revision: u64,
     last_sidebar_width_revision: u64,
-    rename_chat_id: Option<ChatId>,
-    rename_terminal_id: Option<TerminalId>,
+    rename_target: Option<InlineRenameTarget>,
     rename_input: Entity<TextInputView>,
     animate_left_zone: bool,
     #[cfg(target_os = "windows")]
@@ -107,13 +112,16 @@ impl TopbarView {
                     this.animate_left_zone = false;
                 }
 
-                if this.rename_chat_id.as_ref() != next.chat_id.as_ref() {
-                    this.rename_chat_id = None;
-                }
-
-                if this.rename_terminal_id.as_ref() != next.active_terminal.as_ref().map(|t| &t.id)
-                {
-                    this.rename_terminal_id = None;
+                match &this.rename_target {
+                    Some(InlineRenameTarget::Chat(id)) if next.chat_id.as_ref() != Some(id) => {
+                        this.rename_target = None;
+                    }
+                    Some(InlineRenameTarget::Terminal(id))
+                        if next.active_terminal.as_ref().map(|t| &t.id) != Some(id) =>
+                    {
+                        this.rename_target = None;
+                    }
+                    _ => {}
                 }
 
                 this.last_slice = next;
@@ -202,8 +210,7 @@ impl TopbarView {
             last_slice,
             last_data_revision,
             last_sidebar_width_revision,
-            rename_chat_id: None,
-            rename_terminal_id: None,
+            rename_target: None,
             rename_input,
             animate_left_zone: false,
             #[cfg(target_os = "windows")]
@@ -230,18 +237,17 @@ impl TopbarView {
     }
 
     pub(crate) fn is_renaming(&self) -> bool {
-        self.rename_chat_id.is_some() || self.rename_terminal_id.is_some()
+        self.rename_target.is_some()
     }
 
     fn begin_inline_rename(
         &mut self,
-        chat_id: ChatId,
+        target: InlineRenameTarget,
         current_title: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.rename_terminal_id = None;
-        self.rename_chat_id = Some(chat_id);
+        self.rename_target = Some(target);
 
         let title = current_title.to_string();
 
@@ -257,60 +263,7 @@ impl TopbarView {
         cx.notify();
     }
 
-    fn begin_inline_terminal_rename(
-        &mut self,
-        terminal_id: TerminalId,
-        current_title: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.rename_chat_id = None;
-        self.rename_terminal_id = Some(terminal_id);
-
-        let title = current_title.to_string();
-
-        self.rename_input.update(cx, |input, cx| {
-            input.set_text(title, window, cx);
-            input.select_all_text(window, cx);
-
-            let handle = input.focus_handle(cx);
-
-            window.focus(&handle, cx);
-        });
-
-        cx.notify();
-    }
-
-    fn commit_inline_rename(&mut self, value: String, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(terminal_id) = self.rename_terminal_id.take() {
-            if self
-                .rename_input
-                .read(cx)
-                .focus_handle(cx)
-                .is_focused(window)
-            {
-                window.blur(cx);
-            }
-
-            let trimmed = value.trim();
-            let custom = (!trimmed.is_empty()).then_some(trimmed);
-
-            if let Err(err) = self.store.update(cx, |store, cx| {
-                store.rename_terminal(&terminal_id, custom, cx)
-            }) {
-                self.overlays
-                    .toast_err("Rename failed", Some(err.to_string().into()), cx);
-            }
-
-            cx.notify();
-
-            return;
-        }
-
-        let Some(chat_id) = self.rename_chat_id.take() else {
-            return;
-        };
-
+    fn blur_rename_input_if_focused(&self, window: &mut Window, cx: &mut Context<Self>) {
         if self
             .rename_input
             .read(cx)
@@ -319,15 +272,29 @@ impl TopbarView {
         {
             window.blur(cx);
         }
+    }
+
+    fn commit_inline_rename(&mut self, value: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = self.rename_target.take() else {
+            return;
+        };
+
+        self.blur_rename_input_if_focused(window, cx);
 
         // Submitting an empty custom title clears the override and restores harness auto titles.
         let trimmed = value.trim();
         let custom = (!trimmed.is_empty()).then_some(trimmed);
 
-        if let Err(err) = self
-            .store
-            .update(cx, |store, cx| store.rename_chat(&chat_id, custom, cx))
-        {
+        let result = match target {
+            InlineRenameTarget::Terminal(terminal_id) => self.store.update(cx, |store, cx| {
+                store.rename_terminal(&terminal_id, custom, cx)
+            }),
+            InlineRenameTarget::Chat(chat_id) => self
+                .store
+                .update(cx, |store, cx| store.rename_chat(&chat_id, custom, cx)),
+        };
+
+        if let Err(err) = result {
             self.overlays
                 .toast_err("Rename failed", Some(err.to_string().into()), cx);
         }
@@ -336,18 +303,38 @@ impl TopbarView {
     }
 
     fn cancel_inline_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.rename_chat_id.take().is_some() || self.rename_terminal_id.take().is_some() {
-            if self
-                .rename_input
-                .read(cx)
-                .focus_handle(cx)
-                .is_focused(window)
-            {
-                window.blur(cx);
-            }
+        if self.rename_target.take().is_some() {
+            self.blur_rename_input_if_focused(window, cx);
 
             cx.notify();
         }
+    }
+
+    fn render_inline_rename_input(&self, id: &'static str, cx: &Context<Self>) -> impl IntoElement {
+        let input = self.rename_input.clone();
+
+        // Occlude the parent Drag hitbox so clicking, dragging, or double-clicking
+        // inside the inline title input never falls through to window drag/maximize.
+        // Offset left by the 6px chip padding so the title text stays in place when
+        // switching between display and edit states while keeping `/` spacing balanced.
+        div()
+            .id(id)
+            .debug_selector(move || id.to_string())
+            .occlude()
+            .min_w_0()
+            .max_w_full()
+            .ml(px(-6.0))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down_out(cx.listener(|this, _event, window, cx| {
+                this.cancel_inline_rename(window, cx);
+            }))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" {
+                    cx.stop_propagation();
+                    this.cancel_inline_rename(window, cx);
+                }
+            }))
+            .child(input)
     }
 
     fn prepare_chat_markdown_export_context(
@@ -736,7 +723,7 @@ impl Render for TopbarView {
                         ContextMenuItem::action(tr!(cx, "chat.rename"), move |window, cx| {
                             this_rename.update(cx, |this, cx| {
                                 this.begin_inline_rename(
-                                    chat_id.clone(),
+                                    InlineRenameTarget::Chat(chat_id.clone()),
                                     &title_for_rename,
                                     window,
                                     cx,
@@ -1026,29 +1013,10 @@ impl TopbarView {
             container =
                 container.child(div().flex_shrink_0().text_color(theme.fg_muted).child("/"));
 
-            if self.rename_terminal_id.as_ref() == Some(&term.id) {
-                let input = self.rename_input.clone();
-
-                return container.child(
-                    div()
-                        .id("breadcrumb-terminal-rename")
-                        .debug_selector(|| "breadcrumb-terminal-rename".to_string())
-                        .occlude()
-                        .min_w_0()
-                        .max_w_full()
-                        .ml(px(-6.0))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_mouse_down_out(cx.listener(|this, _event, window, cx| {
-                            this.cancel_inline_rename(window, cx);
-                        }))
-                        .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                            if event.keystroke.key == "escape" {
-                                cx.stop_propagation();
-                                this.cancel_inline_rename(window, cx);
-                            }
-                        }))
-                        .child(input),
-                );
+            if matches!(&self.rename_target, Some(InlineRenameTarget::Terminal(id)) if id == &term.id)
+            {
+                return container
+                    .child(self.render_inline_rename_input("breadcrumb-terminal-rename", cx));
             }
 
             let term_id_rename = term.id.clone();
@@ -1079,8 +1047,8 @@ impl TopbarView {
                         cx.stop_propagation();
 
                         if event.click_count >= 2 {
-                            this.begin_inline_terminal_rename(
-                                term_id_rename.clone(),
+                            this.begin_inline_rename(
+                                InlineRenameTarget::Terminal(term_id_rename.clone()),
                                 &title_for_rename,
                                 window,
                                 cx,
@@ -1136,34 +1104,8 @@ impl TopbarView {
 
         container = container.child(div().flex_shrink_0().text_color(theme.fg_muted).child("/"));
 
-        if self.rename_chat_id.as_ref() == Some(&chat_id) {
-            let input = self.rename_input.clone();
-
-            // Occlude the parent Drag hitbox so clicking, dragging, or double-clicking
-            // inside the inline title input never falls through to window drag/maximize.
-            // Offset left by the 6px chip padding so the title text stays in place when
-            // switching between display and edit states while keeping `/` spacing balanced.
-            return container.child(
-                div()
-                    .id("breadcrumb-chat-rename")
-                    .debug_selector(|| "breadcrumb-chat-rename".to_string())
-                    .occlude()
-                    .min_w_0()
-                    .max_w_full()
-                    .ml(px(-6.0))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_mouse_down_out(cx.listener(|this, _event, window, cx| {
-                        this.cancel_inline_rename(window, cx);
-                    }))
-                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                        if event.keystroke.key == "escape" {
-                            cx.stop_propagation();
-
-                            this.cancel_inline_rename(window, cx);
-                        }
-                    }))
-                    .child(input),
-            );
+        if matches!(&self.rename_target, Some(InlineRenameTarget::Chat(id)) if id == &chat_id) {
+            return container.child(self.render_inline_rename_input("breadcrumb-chat-rename", cx));
         }
 
         let title_for_rename = chat_title.to_string();
@@ -1195,7 +1137,7 @@ impl TopbarView {
 
                         if event.click_count >= 2 {
                             this.begin_inline_rename(
-                                chat_id_for_rename.clone(),
+                                InlineRenameTarget::Chat(chat_id_for_rename.clone()),
                                 &title_for_rename,
                                 window,
                                 cx,

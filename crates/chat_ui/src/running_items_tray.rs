@@ -5,7 +5,6 @@ use std::collections::HashSet;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::{
     Anchor, AnyElement, App, ClickEvent, Context, Empty, EventEmitter, FontWeight,
@@ -998,10 +997,7 @@ impl Render for RunningItemsTrayView {
         let chat_open_bg = chat_id.clone();
         let chat_stop_bg = chat_id;
 
-        let now_ms = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as u64;
+        let now_ms = nmd_protocol::now_ms();
 
         render_running_items_tray(
             RunningItemsTrayData {

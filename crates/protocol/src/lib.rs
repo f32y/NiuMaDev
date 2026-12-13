@@ -15,4 +15,5 @@ pub mod terminal_theme;
 pub mod theme;
 pub mod time;
 pub mod trust;
+pub mod utils;
 pub mod workspace;

@@ -42,12 +42,7 @@ pub struct BackgroundTaskCardRenderContext<'a> {
 
 /// Returns whether a background task status represents active in-progress work.
 pub fn is_background_task_active(status: BackgroundTaskStatus) -> bool {
-    matches!(
-        status,
-        BackgroundTaskStatus::Pending
-            | BackgroundTaskStatus::Running
-            | BackgroundTaskStatus::Stopping
-    )
+    status.is_active()
 }
 
 /// Returns the canonical status icon for a background task (`>_` blinking caret while active).

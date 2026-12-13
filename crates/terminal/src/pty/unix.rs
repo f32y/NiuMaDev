@@ -4,13 +4,14 @@ use std::fs;
 use std::io::{self, Error, ErrorKind};
 use std::mem::MaybeUninit;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child as ChildProcess, Command};
 use std::sync::{Arc, Weak};
 use std::task::{Context, Poll, ready};
 use std::{env, ptr};
+
+use nmd_protocol::utils::is_executable_file;
 
 use tokio::io::unix::AsyncFd;
 use tokio::signal::unix::{Signal, SignalKind, signal};
@@ -640,11 +641,6 @@ fn require_executable_shell(shell: &str) -> io::Result<()> {
         ErrorKind::NotFound,
         format!("shell `{shell}` was not found on PATH"),
     ))
-}
-
-fn is_executable_file(path: &Path) -> bool {
-    path.metadata()
-        .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
 }
 
 fn terminal_type() -> &'static str {

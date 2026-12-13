@@ -456,15 +456,7 @@ pub fn resolve_workspace_tabs(
 }
 
 pub fn is_chat_busy(chat: &ChatSummary) -> bool {
-    !chat.hibernated
-        && matches!(
-            chat.phase,
-            ChatPhase::Starting
-                | ChatPhase::Replaying
-                | ChatPhase::Prompting
-                | ChatPhase::Cancelling
-                | ChatPhase::AwaitingPermission
-        )
+    !chat.hibernated && chat.phase.is_working()
 }
 
 pub(super) fn chat_tab_order_key(chat_id: &ChatId) -> String {

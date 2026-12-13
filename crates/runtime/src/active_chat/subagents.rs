@@ -344,14 +344,10 @@ impl ActiveChat {
         let (client, external_chat_id, is_active) = {
             let core = self.core.lock();
 
-            let active = core.background_tasks.get(&task_id).is_some_and(|task| {
-                matches!(
-                    task.status,
-                    BackgroundTaskStatus::Pending
-                        | BackgroundTaskStatus::Running
-                        | BackgroundTaskStatus::Stopping
-                )
-            });
+            let active = core
+                .background_tasks
+                .get(&task_id)
+                .is_some_and(|task| task.status.is_active());
 
             (core.client.clone(), core.external_chat_id.clone(), active)
         };

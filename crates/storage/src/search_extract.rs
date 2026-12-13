@@ -406,45 +406,9 @@ fn truncate_utf8_bytes(text: &str, max_bytes: usize) -> &str {
     &text[..end]
 }
 
-fn collapse_whitespace(text: &str) -> String {
-    let mut out = String::with_capacity(text.len().min(512));
-    let mut prev_space = true;
-
-    for ch in text.chars() {
-        if ch.is_whitespace() {
-            if !prev_space {
-                out.push(' ');
-
-                prev_space = true;
-            }
-        } else {
-            out.push(ch);
-
-            prev_space = false;
-        }
-    }
-
-    if out.ends_with(' ') {
-        out.pop();
-    }
-
-    out
-}
-
-fn truncate_chars_with_ellipsis(text: &str, max_chars: usize) -> String {
-    let mut chars = text.char_indices();
-
-    if let Some((byte_idx, _)) = chars.nth(max_chars) {
-        let mut out = String::with_capacity(byte_idx + 3);
-
-        out.push_str(&text[..byte_idx]);
-        out.push_str("...");
-
-        out
-    } else {
-        text.to_string()
-    }
-}
+use nmd_protocol::format::{
+    collapse_whitespace, truncate_chars_ascii_ellipsis as truncate_chars_with_ellipsis,
+};
 
 fn merge_overlapping_ranges(mut ranges: Vec<Range<usize>>) -> Vec<Range<usize>> {
     if ranges.len() <= 1 {

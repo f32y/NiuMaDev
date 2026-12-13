@@ -1290,15 +1290,7 @@ fn extract_text_from_tool_result_content(content: Option<&Value>) -> Option<Stri
     }
 }
 
-fn normalize_anthropic_image_media_type(raw: &str) -> Option<&'static str> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "image/jpeg" | "image/jpg" => Some("image/jpeg"),
-        "image/png" => Some("image/png"),
-        "image/gif" => Some("image/gif"),
-        "image/webp" => Some("image/webp"),
-        _ => None,
-    }
-}
+use nmd_protocol::utils::normalize_supported_image_media_type as normalize_anthropic_image_media_type;
 
 pub fn build_claude_cli_args(
     mode: ClaudeStartMode<'_>,

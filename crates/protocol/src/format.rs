@@ -117,22 +117,72 @@ pub fn format_subsec_duration(duration: Duration) -> String {
     }
 }
 
-/// Truncates `text` to at most `max_chars` Unicode scalar values, appending `…` when truncated.
-pub fn truncate_chars(text: &str, max_chars: usize) -> String {
-    let mut end = text.len();
+/// Collapses contiguous Unicode whitespace runs into single ASCII spaces and trims both ends.
+pub fn collapse_whitespace(text: &str) -> String {
+    let mut output = String::with_capacity(text.len().min(256));
+    let mut last_was_space = true;
 
-    for (count, (idx, _)) in text.char_indices().enumerate() {
-        if count == max_chars {
-            end = idx;
-
-            break;
+    for ch in text.chars() {
+        if ch.is_whitespace() {
+            if !last_was_space {
+                output.push(' ');
+                last_was_space = true;
+            }
+        } else {
+            output.push(ch);
+            last_was_space = false;
         }
     }
 
-    if end == text.len() {
-        text.to_string()
-    } else {
-        format!("{}…", text[..end].trim_end())
+    output.trim_end().to_string()
+}
+
+/// Core Unicode-scalar truncation helper returning the slice prefix up to `max_chars`
+/// (`None` if `text` already fits within `max_chars`).
+fn char_prefix_if_exceeds(text: &str, max_chars: usize) -> Option<&str> {
+    text.char_indices()
+        .nth(max_chars)
+        .map(|(byte_idx, _)| &text[..byte_idx])
+}
+
+/// Truncates `text` to at most `max_chars` Unicode scalar values, appending `…` when truncated.
+pub fn truncate_chars(text: &str, max_chars: usize) -> String {
+    match char_prefix_if_exceeds(text, max_chars) {
+        None => text.to_string(),
+        Some(prefix) => format!("{}…", prefix.trim_end()),
+    }
+}
+
+/// Truncates `text` so the returned string (including the trailing `…`) is at most `max_chars`
+/// Unicode scalar values.
+pub fn truncate_chars_bounded(text: &str, max_chars: usize) -> String {
+    if char_prefix_if_exceeds(text, max_chars).is_none() {
+        return text.to_string();
+    }
+
+    if max_chars == 0 {
+        return String::new();
+    }
+
+    let keep = max_chars.saturating_sub(1);
+    let prefix = char_prefix_if_exceeds(text, keep).unwrap_or(text);
+
+    format!("{}…", prefix.trim_end())
+}
+
+/// Truncates `text` to at most `max_chars` Unicode scalar values without appending an ellipsis.
+pub fn truncate_chars_plain(text: &str, max_chars: usize) -> String {
+    match char_prefix_if_exceeds(text, max_chars) {
+        None => text.to_string(),
+        Some(prefix) => prefix.trim_end().to_string(),
+    }
+}
+
+/// Truncates `text` to at most `max_chars` Unicode scalar values, appending `"..."` when truncated.
+pub fn truncate_chars_ascii_ellipsis(text: &str, max_chars: usize) -> String {
+    match char_prefix_if_exceeds(text, max_chars) {
+        None => text.to_string(),
+        Some(prefix) => format!("{}...", prefix.trim_end()),
     }
 }
 

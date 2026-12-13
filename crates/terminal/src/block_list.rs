@@ -264,15 +264,7 @@ pub fn format_block_header_text(entry: &BlockEntry) -> Option<String> {
 pub fn truncate_command(command: &str, max_chars: usize) -> String {
     let single_line = command.trim().replace(['\r', '\n'], " ");
 
-    let mut chars = single_line.chars();
-
-    let prefix: String = chars.by_ref().take(max_chars).collect();
-
-    if chars.next().is_some() {
-        format!("{prefix}…")
-    } else {
-        prefix
-    }
+    nmd_protocol::format::truncate_chars(&single_line, max_chars)
 }
 
 #[cfg(test)]

@@ -5,11 +5,11 @@ use serde::{Deserialize, Serialize};
 use super::background_tasks::BackgroundTask;
 use super::interactions::{PermissionPrompt, QuestionPrompt, UrlPrompt};
 use super::session::{
-    ChatConfigOption, ChatPhase, ChatTurnMetrics, ContextUsage, PlanStep, QueuePauseReason,
-    QueuedPromptItem, RewindCapabilities, SlashCommand, SteeringMode,
+    ChatConfigOption, ChatPhase, ChatTurnMetrics, ContextUsage, PlanStep, PlanStepStatus,
+    QueuePauseReason, QueuedPromptItem, RewindCapabilities, SlashCommand, SteeringMode,
 };
 use super::subagents::SubagentSummary;
-use super::transcript::{ArtifactItem, TranscriptItem};
+use super::transcript::{ArtifactItem, ArtifactStatus, TranscriptItem};
 use crate::id::{ChatId, TranscriptItemId};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -135,4 +135,145 @@ pub struct ChatPatch {
     pub from_revision: u64,
     pub to_revision: u64,
     pub ops: Vec<ViewOp>,
+}
+
+/// Canonical activity summary derived from [`ViewSlots`], shared by desktop and remote projections.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ViewSlotsActivity {
+    pub active_subagent_count: usize,
+    pub active_background_task_count: usize,
+    pub plan_completed: usize,
+    pub plan_total: usize,
+    pub active_plan_step: Option<String>,
+    pub plan_artifact_title: Option<String>,
+    pub plan_artifact_summary: Option<String>,
+    pub plan_artifact_path: Option<String>,
+    pub plan_artifact_awaiting_review: bool,
+    pub has_pending_permission: bool,
+    pub has_pending_question: bool,
+    pub has_pending_url_elicitation: bool,
+}
+
+/// Derives active counts, plan progress, plan-review status, and pending interaction flags from `slots`.
+pub fn derive_view_slots_activity(slots: &ViewSlots) -> ViewSlotsActivity {
+    let active_subagent_count = slots
+        .subagents
+        .as_deref()
+        .unwrap_or(&[])
+        .iter()
+        .filter(|s| s.status.is_active())
+        .count();
+
+    let active_background_task_count = slots
+        .background_tasks
+        .as_deref()
+        .unwrap_or(&[])
+        .iter()
+        .filter(|t| t.status.is_active())
+        .count();
+
+    let plan_total = slots.plan.len();
+
+    let plan_completed = slots
+        .plan
+        .iter()
+        .filter(|step| step.status == PlanStepStatus::Completed)
+        .count();
+
+    let active_plan_step = slots
+        .plan
+        .iter()
+        .find(|step| step.status == PlanStepStatus::InProgress)
+        .map(|step| step.content.clone());
+
+    let (
+        plan_artifact_title,
+        plan_artifact_summary,
+        plan_artifact_path,
+        plan_artifact_awaiting_review,
+    ) = match &slots.latest_plan_artifact {
+        Some(art) => (
+            Some(art.title.clone()),
+            art.summary.clone(),
+            art.path.clone(),
+            art.request_feedback && art.status == ArtifactStatus::AwaitingReview,
+        ),
+        None => (None, None, None, false),
+    };
+
+    let has_pending_permission = !slots.pending_permissions.is_empty();
+
+    let has_pending_question = slots
+        .pending_questions
+        .as_deref()
+        .is_some_and(|list| !list.is_empty());
+
+    let has_pending_url_elicitation = slots
+        .pending_url_elicitations
+        .as_deref()
+        .is_some_and(|list| !list.is_empty());
+
+    ViewSlotsActivity {
+        active_subagent_count,
+        active_background_task_count,
+        plan_completed,
+        plan_total,
+        active_plan_step,
+        plan_artifact_title,
+        plan_artifact_summary,
+        plan_artifact_path,
+        plan_artifact_awaiting_review,
+        has_pending_permission,
+        has_pending_question,
+        has_pending_url_elicitation,
+    }
+}
+
+/// Returns the canonical display title for a pending [`QuestionPrompt`].
+pub fn question_prompt_title(question: &QuestionPrompt) -> String {
+    question
+        .message
+        .clone()
+        .or_else(|| question.questions.first().map(|q| q.prompt.clone()))
+        .unwrap_or_else(|| "Question pending".to_string())
+}
+
+/// Unified feed bucket classification shared by desktop FeedView and remote host snapshots.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ChatFeedBucket {
+    NeedsYou,
+    Working,
+    Unread,
+    Earlier,
+}
+
+/// Classifies a chat into its canonical feed bucket with consistent precedence across desktop and remote:
+/// 1. Explicit pending blocker or `AwaitingPermission` -> `NeedsYou`
+/// 2. Active turn, subagent, or background task -> `Working`
+/// 3. Plan artifact awaiting user review -> `NeedsYou`
+/// 4. Unread updates -> `Unread`
+/// 5. Otherwise -> `Earlier`
+pub fn classify_chat_feed_bucket(
+    phase: ChatPhase,
+    is_hibernated: bool,
+    has_pending_blocker: bool,
+    active_subagent_count: usize,
+    active_background_task_count: usize,
+    plan_artifact_awaiting_review: bool,
+    has_unread: bool,
+) -> ChatFeedBucket {
+    if phase == ChatPhase::AwaitingPermission || has_pending_blocker {
+        ChatFeedBucket::NeedsYou
+    } else if (!is_hibernated && phase.is_working())
+        || active_subagent_count > 0
+        || active_background_task_count > 0
+    {
+        ChatFeedBucket::Working
+    } else if plan_artifact_awaiting_review {
+        ChatFeedBucket::NeedsYou
+    } else if has_unread {
+        ChatFeedBucket::Unread
+    } else {
+        ChatFeedBucket::Earlier
+    }
 }

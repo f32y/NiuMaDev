@@ -33,9 +33,7 @@ impl ExternalChatSource {
     }
 }
 
-fn is_false(value: &bool) -> bool {
-    !*value
-}
+use crate::utils::is_false;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

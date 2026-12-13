@@ -3,8 +3,9 @@
 use std::collections::HashMap;
 
 use nmd_protocol::chat::{
-    ArtifactStatus, BackgroundTaskStatus, ChatPhase, ChatSnapshot, PlanStepStatus, TranscriptItem,
-    ViewCursor, ViewSlots, format_assistant_reply_preview,
+    ArtifactStatus, ChatFeedBucket, ChatPhase, ChatSnapshot, PlanStepStatus, TranscriptItem,
+    ViewCursor, ViewSlots, classify_chat_feed_bucket, derive_view_slots_activity,
+    format_assistant_reply_preview, question_prompt_title,
 };
 use nmd_protocol::id::{ChatId, ProviderId, WorkspaceId};
 use nmd_protocol::remote::{
@@ -176,59 +177,18 @@ impl RemoteHostService {
         }
 
         if let Some(snap) = rt.chat_snapshot(&record.chat_id, Some(10)) {
+            let derived = derive_view_slots_activity(&snap.slots);
+
             phase = snap.slots.phase;
             is_hibernated = !rt.is_chat_live(&record.chat_id) && record.hibernated;
-            has_pending_permission = !snap.slots.pending_permissions.is_empty();
-
-            has_pending_question = snap
-                .slots
-                .pending_questions
-                .as_ref()
-                .is_some_and(|list| !list.is_empty());
-
-            has_pending_url_elicitation = snap
-                .slots
-                .pending_url_elicitations
-                .as_ref()
-                .is_some_and(|list| !list.is_empty());
-
-            has_artifact_review = snap.slots.latest_plan_artifact.as_ref().is_some_and(|art| {
-                art.request_feedback && art.status == ArtifactStatus::AwaitingReview
-            });
-
-            active_subagent_count = snap
-                .slots
-                .subagents
-                .as_ref()
-                .map(|list| list.iter().filter(|s| s.status.is_active()).count() as u32)
-                .unwrap_or(0);
-
-            active_bg_task_count = snap
-                .slots
-                .background_tasks
-                .as_ref()
-                .map(|list| {
-                    list.iter()
-                        .filter(|t| {
-                            matches!(
-                                t.status,
-                                BackgroundTaskStatus::Pending
-                                    | BackgroundTaskStatus::Running
-                                    | BackgroundTaskStatus::Stopping
-                            )
-                        })
-                        .count() as u32
-                })
-                .unwrap_or(0);
-
-            plan_total = snap.slots.plan.len() as u32;
-
-            plan_completed = snap
-                .slots
-                .plan
-                .iter()
-                .filter(|step| step.status == PlanStepStatus::Completed)
-                .count() as u32;
+            has_pending_permission = derived.has_pending_permission;
+            has_pending_question = derived.has_pending_question;
+            has_pending_url_elicitation = derived.has_pending_url_elicitation;
+            has_artifact_review = derived.plan_artifact_awaiting_review;
+            active_subagent_count = derived.active_subagent_count as u32;
+            active_bg_task_count = derived.active_background_task_count as u32;
+            plan_total = derived.plan_total as u32;
+            plan_completed = derived.plan_completed as u32;
 
             for item in snap.items.iter().rev() {
                 if let TranscriptItem::AssistantMessage(msg) = item {
@@ -288,14 +248,31 @@ impl RemoteHostService {
 
             let blocker = self.extract_feed_blocker(&chat.chat_id);
 
-            let bucket = if blocker.is_some() || chat.needs_attention() {
-                RemoteFeedBucket::NeedsYou
-            } else if chat.is_working() {
-                RemoteFeedBucket::Working
-            } else if chat.has_unread {
-                RemoteFeedBucket::Unread
-            } else {
-                RemoteFeedBucket::Earlier
+            let has_explicit_blocker = matches!(
+                blocker,
+                Some(
+                    RemoteFeedBlocker::Permission { .. }
+                        | RemoteFeedBlocker::Question { .. }
+                        | RemoteFeedBlocker::UrlElicitation { .. }
+                )
+            ) || chat.has_pending_permission
+                || chat.has_pending_question
+                || chat.has_pending_url_elicitation;
+
+            let bucket = match classify_chat_feed_bucket(
+                chat.phase,
+                chat.is_hibernated,
+                has_explicit_blocker,
+                chat.active_subagent_count as usize,
+                chat.active_bg_task_count as usize,
+                chat.has_artifact_review
+                    || matches!(blocker, Some(RemoteFeedBlocker::ArtifactReview { .. })),
+                chat.has_unread,
+            ) {
+                ChatFeedBucket::NeedsYou => RemoteFeedBucket::NeedsYou,
+                ChatFeedBucket::Working => RemoteFeedBucket::Working,
+                ChatFeedBucket::Unread => RemoteFeedBucket::Unread,
+                ChatFeedBucket::Earlier => RemoteFeedBucket::Earlier,
             };
 
             let workspace_name = workspaces
@@ -350,16 +327,9 @@ impl RemoteHostService {
             .as_ref()
             .and_then(|list| list.first())
         {
-            let title = question
-                .questions
-                .first()
-                .map(|q| q.prompt.clone())
-                .or_else(|| question.message.clone())
-                .unwrap_or_else(|| "Question".to_string());
-
             return Some(RemoteFeedBlocker::Question {
                 request_id: question.question_request_id.clone(),
-                title,
+                title: question_prompt_title(question),
             });
         }
 

@@ -190,17 +190,7 @@ pub fn derive_collapse_id(chat_id: &ChatId) -> String {
     hex_out
 }
 
-fn truncate_chars(text: &str, max_chars: usize) -> String {
-    if text.chars().count() <= max_chars {
-        return text.to_string();
-    }
-
-    let mut out: String = text.chars().take(max_chars.saturating_sub(1)).collect();
-
-    out.push('…');
-
-    out
-}
+use nmd_protocol::format::truncate_chars_bounded as truncate_chars;
 
 #[cfg(test)]
 mod tests {

@@ -82,43 +82,10 @@ pub fn derive_last_model_activity_at_ms(items: &[TranscriptItem]) -> Option<u64>
     None
 }
 
+use crate::format::{collapse_whitespace, truncate_chars_plain};
+
 pub fn truncate_preview_text(text: &str, max_chars: usize) -> String {
-    let mut end_byte = text.len();
-
-    for (char_count, (byte_index, _)) in text.char_indices().enumerate() {
-        if char_count == max_chars {
-            end_byte = byte_index;
-
-            break;
-        }
-    }
-
-    if end_byte == text.len() {
-        text.to_string()
-    } else {
-        text[..end_byte].trim_end().to_string()
-    }
-}
-
-fn collapse_whitespace(text: &str) -> String {
-    let mut output = String::with_capacity(text.len().min(OUTLINE_PREVIEW_MAX_CHARS + 16));
-    let mut last_was_space = true;
-
-    for ch in text.chars() {
-        if ch.is_whitespace() {
-            if !last_was_space {
-                output.push(' ');
-
-                last_was_space = true;
-            }
-        } else {
-            output.push(ch);
-
-            last_was_space = false;
-        }
-    }
-
-    output.trim().to_string()
+    truncate_chars_plain(text, max_chars)
 }
 
 fn strip_markdown_prefix(line: &str) -> &str {

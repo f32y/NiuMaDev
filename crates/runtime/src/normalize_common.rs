@@ -154,11 +154,7 @@ pub(crate) fn parse_mcp_elicitation_request(obj: &Map<String, Value>) -> ParsedM
 
 /// Truncates `text` to at most `max_chars` Unicode scalar values without splitting UTF-8 code points.
 pub(crate) fn truncate_chars(text: &str, max_chars: usize) -> String {
-    if text.chars().count() <= max_chars {
-        return text.to_string();
-    }
-
-    text.chars().take(max_chars).collect()
+    nmd_protocol::format::truncate_chars_plain(text, max_chars)
 }
 
 /// Validates that `url` uses `http://` or `https://` and extracts a non-empty host suitable

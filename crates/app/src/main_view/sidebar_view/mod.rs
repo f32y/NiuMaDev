@@ -9,7 +9,6 @@ mod section_header;
 
 use std::cell::Cell;
 use std::collections::HashMap;
-use std::time::Duration;
 
 use gpui::{
     AppContext, Bounds, Context, Entity, Focusable, FontWeight, Hsla, InteractiveElement,
@@ -505,12 +504,10 @@ impl SidebarView {
             return;
         };
 
-        self.relative_time_task = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(delay_ms))
-                .await;
-
-            let _ = this.update(cx, |this, cx| {
+        self.relative_time_task = Some(crate::utils::schedule_relative_time_refresh(
+            delay_ms,
+            cx,
+            |this, cx| {
                 this.relative_time_task = None;
 
                 if !this.window_visible {
@@ -520,8 +517,8 @@ impl SidebarView {
                 this.sync_relative_time_timer(cx);
 
                 cx.notify();
-            });
-        }));
+            },
+        ));
     }
 
     #[cfg(test)]

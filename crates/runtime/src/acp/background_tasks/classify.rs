@@ -7,12 +7,7 @@ use crate::agent_client::ClientEvent;
 use crate::mcp_approvals::{extract_mcp_target_from_acp_fields, parse_mcp_tool_name};
 
 pub(super) fn is_active_status(status: BackgroundTaskStatus) -> bool {
-    matches!(
-        status,
-        BackgroundTaskStatus::Pending
-            | BackgroundTaskStatus::Running
-            | BackgroundTaskStatus::Stopping
-    )
+    status.is_active()
 }
 
 pub(super) fn is_antigravity_bg_tool_name(lower_name: &str) -> bool {

@@ -7,6 +7,7 @@ pub mod records;
 mod search_extract;
 pub mod secret_cipher;
 pub mod theme_store;
+pub mod utils;
 
 pub use crate::database::{
     CoalesceKey, Database, DbRead, DbWrite, TemporaryWorkspacePurge, migrate_file_if_needed,

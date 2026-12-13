@@ -149,9 +149,9 @@ pub(super) fn build_or_reuse_work_group(
     })
 }
 
-fn is_internal_progress_tool(tool: &ToolCallItem) -> bool {
-    tool.name.eq_ignore_ascii_case("update_focus") || tool.name.eq_ignore_ascii_case("update_steps")
-}
+use nmd_protocol::chat::{
+    extract_focus_label, extract_thought_headline, is_internal_progress_tool,
+};
 
 fn derive_focus_label(
     slice: &[TranscriptItem],
@@ -167,11 +167,7 @@ fn derive_focus_label(
             TranscriptItem::ToolCall(tool) => {
                 if tool.name.eq_ignore_ascii_case("update_focus") {
                     if latest_focus_label.is_none() {
-                        let text = tool.title.trim();
-
-                        if !text.is_empty() && !text.eq_ignore_ascii_case("update_focus") {
-                            latest_focus_label = Some(text.chars().take(120).collect());
-                        }
+                        latest_focus_label = extract_focus_label(tool);
                     }
 
                     continue;
@@ -230,20 +226,6 @@ fn derive_focus_label(
     }
 
     SharedString::default()
-}
-
-fn extract_thought_headline(text: &str) -> Option<String> {
-    for raw_line in text.lines() {
-        let trimmed = raw_line.trim().trim_matches(['*', '#', '-', '`', ' ']);
-
-        if trimmed.len() >= 4 {
-            let clipped: String = trimmed.chars().take(72).collect();
-
-            return Some(clipped);
-        }
-    }
-
-    None
 }
 
 fn tool_verb_label(kind: ToolCallKind) -> &'static str {

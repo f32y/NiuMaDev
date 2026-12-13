@@ -8,7 +8,7 @@ pub use crate::terminal::{
 use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
 
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 
 use crate::chat::StoredComposerDraft;
 use crate::id::{ChatId, ProviderId, TerminalId, ThemeId, WorkspaceId};
@@ -498,13 +498,7 @@ fn default_transcript_font_size() -> f32 {
     TRANSCRIPT_FONT_SIZE_DEFAULT
 }
 
-fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
-where
-    T: Deserialize<'de>,
-    D: Deserializer<'de>,
-{
-    Deserialize::deserialize(deserializer).map(Some)
-}
+use crate::utils::deserialize_double_option;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

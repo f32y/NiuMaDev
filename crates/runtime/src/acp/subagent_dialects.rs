@@ -373,17 +373,4 @@ pub fn client_event_to_transcript_event(event: ClientEvent) -> Option<Transcript
     }
 }
 
-fn extract_str_any(obj: &Map<String, Value>, keys: &[&str]) -> Option<String> {
-    for key in keys {
-        if let Some(val) = obj
-            .get(*key)
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|val| !val.is_empty())
-        {
-            return Some(val.to_string());
-        }
-    }
-
-    None
-}
+use crate::utils::extract_str_any;

@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+pub use crate::utils::to_ws_origin;
 use futures::{SinkExt, StreamExt};
 use nmd_protocol::id::DeviceId;
 use nmd_protocol::remote::RemoteRelayStatus;
@@ -14,7 +15,6 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::{HeaderValue, Request};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 use tracing::{debug, warn};
-use url::Url;
 
 use crate::error::RemoteTransportError;
 
@@ -278,28 +278,4 @@ fn build_relay_request(
         .insert("x-host-token", host_token_value);
 
     Ok(request)
-}
-
-/// Converts an `http(s)://` or `ws(s)://` relay base URL into a normalized `ws(s)://origin` string.
-pub fn to_ws_origin(raw_url: &str) -> Result<String, RemoteTransportError> {
-    let mut parsed = Url::parse(raw_url.trim())
-        .map_err(|err| RemoteTransportError::Config(format!("invalid relay URL: {err}")))?;
-
-    let ws_scheme = match parsed.scheme() {
-        "https" | "wss" => "wss",
-        "http" | "ws" => "ws",
-        other => {
-            return Err(RemoteTransportError::Config(format!(
-                "unsupported relay scheme `{other}`"
-            )));
-        }
-    };
-
-    parsed
-        .set_scheme(ws_scheme)
-        .map_err(|()| RemoteTransportError::Config("failed to set relay ws scheme".into()))?;
-
-    let trimmed = parsed.as_str().trim_end_matches('/').to_string();
-
-    Ok(trimmed)
 }

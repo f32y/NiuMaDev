@@ -1,12 +1,12 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::{env, fs, io, process};
+use std::{env, fs, io};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use nmd_protocol::utils::{AtomicWriteOptions, write_file_atomically as write_atomic_with_options};
 use tracing::warn;
-use uuid::Uuid;
 
 use crate::profiles::{TargetPlatform, command_basename};
 
@@ -216,36 +216,14 @@ fn write_file_atomically(dir: &Path, target: &Path, bytes: &[u8]) -> io::Result<
         return Ok(());
     }
 
-    let tmp_name = format!(
-        ".{}.{}.{}.tmp",
-        target
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("script"),
-        process::id(),
-        Uuid::new_v4().simple()
-    );
-
-    let tmp_path = dir.join(tmp_name);
-
-    fs::write(&tmp_path, bytes)?;
-
-    if let Err(error) = fs::rename(&tmp_path, target) {
-        // Windows rename fails if the target already exists; replace cleanly.
-        let _ = fs::remove_file(target);
-
-        if let Err(retry_error) = fs::rename(&tmp_path, target) {
-            let _ = fs::remove_file(&tmp_path);
-
-            return Err(if retry_error.kind() == io::ErrorKind::NotFound {
-                error
-            } else {
-                retry_error
-            });
-        }
-    }
-
-    Ok(())
+    write_atomic_with_options(
+        target,
+        bytes,
+        AtomicWriteOptions {
+            retry_remove_on_rename_err: true,
+            ..AtomicWriteOptions::default()
+        },
+    )
 }
 
 #[cfg(test)]

@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use crate::utils::to_ws_origin;
 use futures::{SinkExt, StreamExt};
 use nmd_protocol::chat::BlobRef;
 use nmd_protocol::id::{BlobId, DeviceId, HtmlRenderId};
@@ -27,7 +28,6 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 use tracing::debug;
-use url::Url;
 
 use crate::error::RemoteTransportError;
 use crate::store::{PairedHostRecord, PairedHostStore};
@@ -1001,27 +1001,6 @@ async fn dial_relay_and_handshake(
         client_handshake(ws, device_key, host_public_key, psk, client_hello).await?;
 
     Ok((ws, transport, host_hello, RemoteConnectionPath::Relay))
-}
-
-fn to_ws_origin(raw_url: &str) -> Result<String, RemoteTransportError> {
-    let mut parsed = Url::parse(raw_url.trim())
-        .map_err(|err| RemoteTransportError::Config(format!("invalid relay URL: {err}")))?;
-
-    let scheme = match parsed.scheme() {
-        "https" | "wss" => "wss",
-        "http" | "ws" => "ws",
-        other => {
-            return Err(RemoteTransportError::Config(format!(
-                "unsupported relay scheme `{other}`"
-            )));
-        }
-    };
-
-    parsed
-        .set_scheme(scheme)
-        .map_err(|()| RemoteTransportError::Config("failed setting ws scheme".into()))?;
-
-    Ok(parsed.as_str().trim_end_matches('/').to_string())
 }
 
 fn error_priority(err: &RemoteTransportError) -> u8 {

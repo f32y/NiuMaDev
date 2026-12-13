@@ -38,7 +38,7 @@ pub fn format_terminal_context_for_agent(
     let trimmed = output.trim_end_matches(['\r', '\n']);
     let body = truncate_terminal_output(trimmed);
 
-    let fence = if body.contains("```") { "~~~~" } else { "```" };
+    let fence = nmd_protocol::utils::safe_markdown_fence(&body);
 
     let mut out = String::new();
 
@@ -47,7 +47,7 @@ pub fn format_terminal_context_for_agent(
         out.push('\n');
     }
 
-    out.push_str(fence);
+    out.push_str(&fence);
     out.push('\n');
     out.push_str(&body);
 
@@ -55,7 +55,7 @@ pub fn format_terminal_context_for_agent(
         out.push('\n');
     }
 
-    out.push_str(fence);
+    out.push_str(&fence);
 
     out
 }
@@ -150,7 +150,7 @@ mod tests {
         assert!(with_ticks.contains("Command: `cargo test`"));
         assert!(with_ticks.contains("Directory: `C:/repo`"));
         assert!(with_ticks.contains("Exit code: `1`"));
-        assert!(with_ticks.contains("~~~~\nbefore ```code``` after\n~~~~"));
+        assert!(with_ticks.contains("````\nbefore ```code``` after\n````"));
 
         let huge = "x".repeat(15_000);
         let formatted = format_terminal_context_for_agent(None, None, None, &huge);

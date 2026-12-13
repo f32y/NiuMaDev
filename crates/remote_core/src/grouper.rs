@@ -1,15 +1,18 @@
 use std::collections::HashMap;
-use std::fmt::Write;
 use std::mem;
 
 use nmd_protocol::chat::{
-    ArtifactItem, AssistantMessageItem, BackgroundTaskItem, NoticeItem, PrecomputedToolDiff,
-    QuestionAnswerItem, SubagentItem, ThoughtItem, ToolCallItem, ToolCallKind, ToolCallStatus,
-    ToolDiff, ToolDiffChangeKind, TranscriptItem, TurnStatusItem, UserMessageItem,
+    ArtifactItem, AssistantMessageItem, BackgroundTaskItem, NoticeItem, QuestionAnswerItem,
+    SubagentItem, ThoughtItem, ToolCallItem, ToolCallKind, ToolCallStatus, ToolDiff,
+    ToolDiffChangeKind, TranscriptItem, TurnStatusItem, UserMessageItem, extract_focus_label,
+    extract_thought_headline, is_internal_progress_tool,
 };
 use nmd_protocol::diff::{
-    DIFF_CONTEXT_LINES, compute_histogram_hunks, infer_diff_change_kind, split_diff_lines,
+    MaterializedDiffLineKind, format_tool_diff_unified_patch, infer_tool_diff_change_kind,
+    materialize_tool_diff,
 };
+use nmd_protocol::format::{collapse_whitespace, truncate_chars_bounded as truncate_chars};
+use nmd_protocol::path::short_display_path;
 
 const MAX_DISPLAY_DIFF_LINES: usize = 800;
 
@@ -463,49 +466,6 @@ fn flush_turn_diffs(rows: &mut Vec<GroupedRow>, turn: u32, diffs: &mut Vec<(Stri
     }
 }
 
-fn is_internal_progress_tool(tool: &ToolCallItem) -> bool {
-    tool.name.eq_ignore_ascii_case("update_focus") || tool.name.eq_ignore_ascii_case("update_steps")
-}
-
-fn extract_focus_label(tool: &ToolCallItem) -> Option<String> {
-    let title = tool.title.trim();
-
-    if !title.is_empty() && !title.eq_ignore_ascii_case("update_focus") {
-        return Some(truncate_chars(title, 120));
-    }
-
-    if let Some(input) = tool.input_text.as_deref() {
-        let trimmed = input.trim();
-
-        if let Ok(serde_json::Value::Object(map)) =
-            serde_json::from_str::<serde_json::Value>(trimmed)
-            && let Some(focus) = map.get("focus").and_then(serde_json::Value::as_str)
-        {
-            let focus = focus.trim();
-
-            if !focus.is_empty() {
-                return Some(truncate_chars(focus, 120));
-            }
-        } else if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("update_focus") {
-            return Some(truncate_chars(trimmed, 120));
-        }
-    }
-
-    None
-}
-
-fn extract_thought_headline(text: &str) -> Option<String> {
-    for raw_line in text.lines() {
-        let trimmed = raw_line.trim().trim_matches(['*', '#', '-', '`', ' ']);
-
-        if trimmed.len() >= 4 {
-            return Some(truncate_chars(trimmed, 72));
-        }
-    }
-
-    None
-}
-
 fn is_generic_tool_title(title: &str) -> bool {
     let lower = title.trim().to_ascii_lowercase();
 
@@ -549,15 +509,6 @@ fn is_generic_tool_title(title: &str) -> bool {
         )
 }
 
-fn short_display_path(path: &str) -> &str {
-    let trimmed = path.trim();
-
-    trimmed
-        .rsplit(['/', '\\'])
-        .find(|seg| !seg.is_empty())
-        .unwrap_or(trimmed)
-}
-
 fn summarize_input_text(input: &str) -> Option<String> {
     let trimmed = input.trim();
 
@@ -584,11 +535,11 @@ fn summarize_input_text(input: &str) -> Option<String> {
             "TargetFile",
         ] {
             if let Some(val) = map.get(key).and_then(serde_json::Value::as_str) {
-                let compact = val.split_whitespace().collect::<Vec<_>>().join(" ");
+                let compact = collapse_whitespace(val);
 
                 if !compact.is_empty() {
                     let display = if matches!(key, "Path" | "path" | "file_path" | "TargetFile") {
-                        short_display_path(&compact).to_string()
+                        short_display_path(&compact)
                     } else {
                         compact
                     };
@@ -604,25 +555,12 @@ fn summarize_input_text(input: &str) -> Option<String> {
         .map(str::trim)
         .find(|line| !line.is_empty())?;
 
-    let compact = first_line.split_whitespace().collect::<Vec<_>>().join(" ");
+    let compact = collapse_whitespace(first_line);
 
     if compact.is_empty() {
         None
     } else {
         Some(truncate_chars(&compact, 96))
-    }
-}
-
-fn truncate_chars(text: &str, max_chars: usize) -> String {
-    if text.chars().count() <= max_chars {
-        text.to_string()
-    } else {
-        format!(
-            "{}…",
-            text.chars()
-                .take(max_chars.saturating_sub(1))
-                .collect::<String>()
-        )
     }
 }
 
@@ -634,11 +572,11 @@ fn tool_preview_label(tc: &ToolCallItem) -> String {
     }
 
     if let Some(diff) = tc.diffs.as_ref().and_then(|d| d.first()) {
-        return short_display_path(&diff.path).to_string();
+        return short_display_path(&diff.path);
     }
 
     if let Some(loc) = tc.locations.first() {
-        return short_display_path(&loc.path).to_string();
+        return short_display_path(&loc.path);
     }
 
     if let Some(summary) = tc.input_text.as_deref().and_then(summarize_input_text) {
@@ -660,8 +598,7 @@ fn normalize_diff_key(path: &str) -> String {
 }
 
 fn infer_change_kind(diff: &ToolDiff) -> ToolDiffChangeKind {
-    diff.change_kind
-        .unwrap_or_else(|| infer_diff_change_kind(diff.old_text.as_deref(), &diff.new_text))
+    infer_tool_diff_change_kind(diff)
 }
 
 fn merge_change_kind(first: ToolDiffChangeKind, next: ToolDiffChangeKind) -> ToolDiffChangeKind {
@@ -674,218 +611,36 @@ fn merge_change_kind(first: ToolDiffChangeKind, next: ToolDiffChangeKind) -> Too
 }
 
 fn diff_line_counts(diff: &ToolDiff) -> (u32, u32) {
-    if let Some(pre) = &diff.precomputed {
-        return (pre.added, pre.deleted);
-    }
+    let materialized = materialize_tool_diff(diff, MAX_DISPLAY_DIFF_LINES);
 
-    let lines = compute_diff_lines(diff);
-
-    let mut added = 0u32;
-    let mut deleted = 0u32;
-
-    for line in &lines {
-        match line.kind {
-            DiffLineKind::Added => added = added.saturating_add(1),
-            DiffLineKind::Deleted => deleted = deleted.saturating_add(1),
-            DiffLineKind::Context | DiffLineKind::Gap => {}
-        }
-    }
-
-    (added, deleted)
+    (
+        materialized.added.min(u32::MAX as usize) as u32,
+        materialized.deleted.min(u32::MAX as usize) as u32,
+    )
 }
 
 /// Converts a `ToolDiff` into render-ready unified lines, preferring host precomputed hunks.
 pub fn compute_diff_lines(diff: &ToolDiff) -> Vec<DiffLine> {
-    if let Some(pre) = &diff.precomputed
-        && !pre.hunks.is_empty()
-    {
-        return lines_from_precomputed(pre);
-    }
-
-    let old_lines: Vec<&str> = diff
-        .old_text
-        .as_deref()
-        .map(split_diff_lines)
-        .unwrap_or_default();
-
-    let new_lines: Vec<&str> = split_diff_lines(&diff.new_text);
-
-    let computed = compute_histogram_hunks(&old_lines, &new_lines, DIFF_CONTEXT_LINES);
-
-    let mut out = Vec::new();
-
-    for (group_idx, group) in computed.groups.iter().enumerate() {
-        if out.len() >= MAX_DISPLAY_DIFF_LINES {
-            break;
-        }
-
-        if group_idx > 0 {
-            out.push(DiffLine {
-                kind: DiffLineKind::Gap,
-                old_line: None,
-                new_line: None,
-                text: group.format_header(),
-            });
-        }
-
-        let mut old_cursor = group.old_start;
-        let mut new_cursor = group.new_start;
-
-        for change in &group.changes {
-            while old_cursor < change.before.start
-                && new_cursor < change.after.start
-                && out.len() < MAX_DISPLAY_DIFF_LINES
-            {
-                out.push(DiffLine {
-                    kind: DiffLineKind::Context,
-                    old_line: Some((old_cursor + 1) as u32),
-                    new_line: Some((new_cursor + 1) as u32),
-                    text: old_lines[old_cursor].to_string(),
-                });
-
-                old_cursor += 1;
-                new_cursor += 1;
-            }
-
-            while old_cursor < change.before.end && out.len() < MAX_DISPLAY_DIFF_LINES {
-                out.push(DiffLine {
-                    kind: DiffLineKind::Deleted,
-                    old_line: Some((old_cursor + 1) as u32),
-                    new_line: None,
-                    text: old_lines[old_cursor].to_string(),
-                });
-
-                old_cursor += 1;
-            }
-
-            while new_cursor < change.after.end && out.len() < MAX_DISPLAY_DIFF_LINES {
-                out.push(DiffLine {
-                    kind: DiffLineKind::Added,
-                    old_line: None,
-                    new_line: Some((new_cursor + 1) as u32),
-                    text: new_lines[new_cursor].to_string(),
-                });
-
-                new_cursor += 1;
-            }
-        }
-
-        while old_cursor < group.old_end
-            && new_cursor < group.new_end
-            && out.len() < MAX_DISPLAY_DIFF_LINES
-        {
-            out.push(DiffLine {
-                kind: DiffLineKind::Context,
-                old_line: Some((old_cursor + 1) as u32),
-                new_line: Some((new_cursor + 1) as u32),
-                text: old_lines[old_cursor].to_string(),
-            });
-
-            old_cursor += 1;
-            new_cursor += 1;
-        }
-    }
-
-    out
-}
-
-fn lines_from_precomputed(pre: &PrecomputedToolDiff) -> Vec<DiffLine> {
-    let mut out = Vec::new();
-
-    for (hunk_idx, hunk) in pre.hunks.iter().enumerate() {
-        if out.len() >= MAX_DISPLAY_DIFF_LINES {
-            break;
-        }
-
-        if hunk_idx > 0 {
-            out.push(DiffLine {
-                kind: DiffLineKind::Gap,
-                old_line: None,
-                new_line: None,
-                text: format!(
-                    "@@ -{},{} +{},{} @@",
-                    hunk.old_start, hunk.old_count, hunk.new_start, hunk.new_count
-                ),
-            });
-        }
-
-        let mut old_no = hunk.old_start;
-        let mut new_no = hunk.new_start;
-
-        for raw in &hunk.lines {
-            if out.len() >= MAX_DISPLAY_DIFF_LINES {
-                break;
-            }
-
-            let mut chars = raw.chars();
-
-            let prefix = chars.next().unwrap_or(' ');
-            let body = chars.as_str().to_string();
-
-            match prefix {
-                '+' => {
-                    out.push(DiffLine {
-                        kind: DiffLineKind::Added,
-                        old_line: None,
-                        new_line: Some(new_no),
-                        text: body,
-                    });
-
-                    new_no = new_no.saturating_add(1);
-                }
-                '-' => {
-                    out.push(DiffLine {
-                        kind: DiffLineKind::Deleted,
-                        old_line: Some(old_no),
-                        new_line: None,
-                        text: body,
-                    });
-
-                    old_no = old_no.saturating_add(1);
-                }
-                _ => {
-                    out.push(DiffLine {
-                        kind: DiffLineKind::Context,
-                        old_line: Some(old_no),
-                        new_line: Some(new_no),
-                        text: body,
-                    });
-
-                    old_no = old_no.saturating_add(1);
-                    new_no = new_no.saturating_add(1);
-                }
-            }
-        }
-    }
-
-    out
+    materialize_tool_diff(diff, MAX_DISPLAY_DIFF_LINES)
+        .lines
+        .into_iter()
+        .map(|line| DiffLine {
+            kind: match line.kind {
+                MaterializedDiffLineKind::Context => DiffLineKind::Context,
+                MaterializedDiffLineKind::Added => DiffLineKind::Added,
+                MaterializedDiffLineKind::Removed => DiffLineKind::Deleted,
+                MaterializedDiffLineKind::HunkSeparator { .. } => DiffLineKind::Gap,
+            },
+            old_line: line.old_line.map(|n| n.min(u32::MAX as usize) as u32),
+            new_line: line.new_line.map(|n| n.min(u32::MAX as usize) as u32),
+            text: line.text,
+        })
+        .collect()
 }
 
 /// Formats a `ToolDiff` into standard unified diff text suitable for clipboard export.
 pub fn format_unified_patch(diff: &ToolDiff) -> String {
-    let mut out = String::new();
-
-    let _ = writeln!(&mut out, "--- a/{}", diff.path);
-    let _ = writeln!(&mut out, "+++ b/{}", diff.path);
-
-    for line in compute_diff_lines(diff) {
-        match line.kind {
-            DiffLineKind::Gap => {
-                let _ = writeln!(&mut out, "{}", line.text);
-            }
-            DiffLineKind::Context => {
-                let _ = writeln!(&mut out, " {}", line.text);
-            }
-            DiffLineKind::Added => {
-                let _ = writeln!(&mut out, "+{}", line.text);
-            }
-            DiffLineKind::Deleted => {
-                let _ = writeln!(&mut out, "-{}", line.text);
-            }
-        }
-    }
-
-    out
+    format_tool_diff_unified_patch(diff, MAX_DISPLAY_DIFF_LINES)
 }
 
 #[cfg(test)]

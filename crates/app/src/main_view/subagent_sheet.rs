@@ -584,25 +584,13 @@ impl SubagentSheet {
                 let target_id = task_id.clone();
 
                 if let Some(task) = maybe_task {
-                    self.bridge.read_background_task_output(
+                    crate::utils::fetch_background_task_output_into_pane(
+                        &self.bridge,
                         self.chat_id.clone(),
                         task,
+                        pane_weak,
+                        target_id,
                         cx,
-                        move |snapshot, async_cx| {
-                            let combined: String = snapshot
-                                .chunks
-                                .iter()
-                                .map(|c| c.text.as_str())
-                                .collect::<Vec<_>>()
-                                .join("\n");
-
-                            let output =
-                                (!combined.trim().is_empty()).then(|| SharedString::from(combined));
-
-                            let _ = pane_weak.update(async_cx, |pane, cx| {
-                                pane.set_background_task_output(target_id, output, cx);
-                            });
-                        },
                     );
                 } else {
                     self.chat_view.update(cx, |pane, cx| {

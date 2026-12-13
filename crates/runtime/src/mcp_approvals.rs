@@ -728,26 +728,12 @@ fn format_pretty_json_bounded(value: &Value) -> Option<String> {
     Some(truncate_chars_bounded(trimmed, MAX_TOOL_INPUT_TEXT_CHARS))
 }
 
+use nmd_protocol::format::{collapse_whitespace, truncate_chars_bounded};
+
 fn single_line_truncate(raw: &str, max_chars: usize) -> String {
-    let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    let collapsed = collapse_whitespace(raw);
 
     truncate_chars_bounded(&collapsed, max_chars)
-}
-
-fn truncate_chars_bounded(raw: &str, max_chars: usize) -> String {
-    let char_count = raw.chars().count();
-
-    if char_count <= max_chars {
-        return raw.to_string();
-    }
-
-    let keep = max_chars.saturating_sub(1);
-
-    let mut out: String = raw.chars().take(keep).collect();
-
-    out.push('…');
-
-    out
 }
 
 #[cfg(test)]

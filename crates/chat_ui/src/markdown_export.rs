@@ -406,21 +406,7 @@ fn append_fenced_block(out: &mut String, language: &str, body: &str) {
     let _ = writeln!(out, "{fence}\n");
 }
 
-fn safe_fence(body: &str) -> String {
-    let mut max_run = 0usize;
-    let mut current = 0usize;
-
-    for ch in body.chars() {
-        if ch == '`' {
-            current += 1;
-            max_run = max_run.max(current);
-        } else {
-            current = 0;
-        }
-    }
-
-    "`".repeat(max_run.max(2) + 1)
-}
+use nmd_protocol::utils::safe_markdown_fence as safe_fence;
 
 fn escape_html_summary(text: &str) -> String {
     text.replace('&', "&amp;")

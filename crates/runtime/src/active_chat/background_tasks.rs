@@ -2,7 +2,7 @@
 
 use nmd_protocol::chat::{
     ArtifactItem, ArtifactKind, ArtifactStatus, BACKGROUND_TASK_SETTLED_ID_PREFIX, BackgroundTask,
-    BackgroundTaskItem, BackgroundTaskStatus, TranscriptItem, ViewSlotPatch,
+    BackgroundTaskItem, TranscriptItem, ViewSlotPatch,
 };
 use nmd_protocol::id::{BackgroundTaskId, TranscriptItemId};
 
@@ -140,12 +140,7 @@ pub(super) fn build_background_task_item(
 pub(super) fn upsert_background_task(core: &mut ChatCore, task: BackgroundTask, now: u64) {
     let task_id = task.task_id.clone();
 
-    let is_settled = !matches!(
-        task.status,
-        BackgroundTaskStatus::Pending
-            | BackgroundTaskStatus::Running
-            | BackgroundTaskStatus::Stopping
-    );
+    let is_settled = !task.status.is_active();
 
     core.background_tasks.insert(task_id.clone(), task.clone());
 

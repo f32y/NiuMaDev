@@ -4,8 +4,6 @@
 //! Owns its own 1-second elapsed timer so ticking an active subagent redraws only this 28px bar
 //! instead of rebuilding the entire `SubagentSheet` drawer.
 
-use std::time::Duration;
-
 use gpui::{
     AnyElement, Context, FontWeight, IntoElement, ParentElement, Render, SharedString, Styled,
     Task, Window, div, px,
@@ -60,39 +58,12 @@ impl SubagentMetadataBar {
     }
 
     fn sync_elapsed_ticker(&mut self, cx: &mut Context<Self>) {
-        if !self.should_tick_elapsed() {
-            self.elapsed_ticker = None;
-
-            return;
-        }
-
-        if self.elapsed_ticker.is_some() {
-            return;
-        }
-
-        self.elapsed_ticker = Some(cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(Duration::from_secs(1)).await;
-
-                let keep_running = this
-                    .update(cx, |this, cx| {
-                        if !this.should_tick_elapsed() {
-                            this.elapsed_ticker = None;
-
-                            return false;
-                        }
-
-                        cx.notify();
-
-                        true
-                    })
-                    .unwrap_or(false);
-
-                if !keep_running {
-                    break;
-                }
-            }
-        }));
+        crate::utils::sync_elapsed_ticker(
+            self,
+            cx,
+            |this| &mut this.elapsed_ticker,
+            Self::should_tick_elapsed,
+        );
     }
 }
 

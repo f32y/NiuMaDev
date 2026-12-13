@@ -35,4 +35,6 @@ pub mod push_sender;
 pub mod relay_host;
 #[cfg(feature = "client")]
 pub mod store;
+#[cfg(any(feature = "client", feature = "host"))]
+pub(crate) mod utils;
 pub mod ws_channel;

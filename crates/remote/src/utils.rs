@@ -1,0 +1,27 @@
+//! Shared transport utilities used across `nmd_remote` modules.
+
+use url::Url;
+
+use crate::error::RemoteTransportError;
+
+/// Converts an `http(s)://` or `ws(s)://` relay base URL into a normalized `ws(s)://origin` string.
+pub fn to_ws_origin(raw_url: &str) -> Result<String, RemoteTransportError> {
+    let mut parsed = Url::parse(raw_url.trim())
+        .map_err(|err| RemoteTransportError::Config(format!("invalid relay URL: {err}")))?;
+
+    let ws_scheme = match parsed.scheme() {
+        "https" | "wss" => "wss",
+        "http" | "ws" => "ws",
+        other => {
+            return Err(RemoteTransportError::Config(format!(
+                "unsupported relay scheme `{other}`"
+            )));
+        }
+    };
+
+    parsed
+        .set_scheme(ws_scheme)
+        .map_err(|()| RemoteTransportError::Config("failed to set relay ws scheme".into()))?;
+
+    Ok(parsed.as_str().trim_end_matches('/').to_string())
+}

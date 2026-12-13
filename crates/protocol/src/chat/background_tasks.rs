@@ -48,6 +48,10 @@ pub enum BackgroundTaskStatus {
 }
 
 impl BackgroundTaskStatus {
+    pub const fn is_active(self) -> bool {
+        matches!(self, Self::Pending | Self::Running | Self::Stopping)
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Pending => "pending",
@@ -152,13 +156,7 @@ impl BackgroundTask {
     /// Returns whether this background task is still running and expected to finish
     /// (excluding long-lived daemons such as dev servers or standing cron jobs).
     pub fn is_active_awaited(&self) -> bool {
-        self.is_daemon != Some(true)
-            && matches!(
-                self.status,
-                BackgroundTaskStatus::Pending
-                    | BackgroundTaskStatus::Running
-                    | BackgroundTaskStatus::Stopping
-            )
+        self.is_daemon != Some(true) && self.status.is_active()
     }
 }
 

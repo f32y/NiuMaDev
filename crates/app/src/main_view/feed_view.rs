@@ -142,12 +142,10 @@ impl FeedView {
             return;
         };
 
-        self.relative_time_task = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(delay_ms))
-                .await;
-
-            let _ = this.update(cx, |this, cx| {
+        self.relative_time_task = Some(crate::utils::schedule_relative_time_refresh(
+            delay_ms,
+            cx,
+            |this, cx| {
                 this.relative_time_task = None;
 
                 if !this.window_visible {
@@ -159,8 +157,8 @@ impl FeedView {
                 if this.store.read(cx).active_surface() == ActiveSurface::Feed {
                     cx.notify();
                 }
-            });
-        }));
+            },
+        ));
     }
 
     fn start_mark_done(&mut self, chat_id: ChatId, cx: &mut Context<Self>) {
@@ -488,20 +486,19 @@ impl FeedView {
 }
 
 pub(crate) fn classify_feed_status(chat: &ChatSummary) -> FeedCardStatus {
-    if chat.phase == ChatPhase::AwaitingPermission || chat.activity.pending_blocker_title.is_some()
-    {
-        FeedCardStatus::NeedsYou
-    } else if is_chat_busy(chat)
-        || chat.activity.active_subagent_count > 0
-        || chat.activity.active_background_task_count > 0
-    {
-        FeedCardStatus::Working
-    } else if chat.activity.plan_artifact_awaiting_review {
-        FeedCardStatus::NeedsYou
-    } else if chat.activity.has_unread {
-        FeedCardStatus::Unread
-    } else {
-        FeedCardStatus::Done
+    match nmd_protocol::chat::classify_chat_feed_bucket(
+        chat.phase,
+        chat.hibernated,
+        chat.activity.pending_blocker_title.is_some(),
+        chat.activity.active_subagent_count,
+        chat.activity.active_background_task_count,
+        chat.activity.plan_artifact_awaiting_review,
+        chat.activity.has_unread,
+    ) {
+        nmd_protocol::chat::ChatFeedBucket::NeedsYou => FeedCardStatus::NeedsYou,
+        nmd_protocol::chat::ChatFeedBucket::Working => FeedCardStatus::Working,
+        nmd_protocol::chat::ChatFeedBucket::Unread => FeedCardStatus::Unread,
+        nmd_protocol::chat::ChatFeedBucket::Earlier => FeedCardStatus::Done,
     }
 }
 

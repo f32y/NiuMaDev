@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::env;
 use std::fs::{self, File};
-use std::io::{self, ErrorKind, Read, Write};
+use std::io::{self, ErrorKind, Read};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, OnceLock, Weak};
 
@@ -16,14 +16,14 @@ use nmd_protocol::trust::{
     WorkspaceTrustApproveResult, WorkspaceTrustDisabledReason, WorkspaceTrustPolicy,
     WorkspaceTrustPrepareResult,
 };
+use nmd_protocol::utils::{AtomicWriteOptions, write_file_atomically as write_atomic_with_options};
 use nmd_protocol::workspace::WorkspaceConfig;
 use nmd_storage::records::RepoScriptTrustRecord;
+use nmd_storage::utils::sha256_hex;
 use parking_lot::Mutex;
 use serde_json::{Map, Value};
-use sha2::{Digest, Sha256};
 use toml_edit::{DocumentMut, Item, Key, Table, value as toml_value};
 use tracing::warn;
-use uuid::Uuid;
 
 pub const WORKSPACE_PRETRUST_TARGET_KEY: &str = "workspace-pretrust-scripts";
 pub const MAX_APPROVED_SCRIPT_HASHES: usize = 20;
@@ -1258,14 +1258,6 @@ fn build_additional_dir_labels(dirs: &[String]) -> Vec<String> {
         .collect()
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
-    let mut hasher = Sha256::new();
-
-    hasher.update(bytes);
-
-    hex::encode(hasher.finalize())
-}
-
 fn with_path_lock<T, F>(path: &Path, operation: F) -> T
 where
     F: FnOnce() -> T,
@@ -1320,39 +1312,16 @@ where
 }
 
 fn write_file_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-
-    let tmp_name = format!(
-        ".{}.tmp-{}",
-        path.file_name().and_then(|s| s.to_str()).unwrap_or("trust"),
-        &Uuid::new_v4().to_string()[..8]
-    );
-
-    let tmp_path = path.with_file_name(tmp_name);
-
-    {
-        let mut file = File::create(&tmp_path)?;
-
-        file.write_all(bytes)?;
-        file.sync_all()?;
-    }
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-
-        let _ = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600));
-    }
-
-    if let Err(err) = fs::rename(&tmp_path, path) {
-        let _ = fs::remove_file(&tmp_path);
-
-        return Err(err);
-    }
-
-    Ok(())
+    write_atomic_with_options(
+        path,
+        bytes,
+        AtomicWriteOptions {
+            create_parents: true,
+            mode_0600: true,
+            sync_all: true,
+            ..AtomicWriteOptions::default()
+        },
+    )
 }
 
 #[cfg(test)]

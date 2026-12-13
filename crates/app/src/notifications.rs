@@ -150,17 +150,7 @@ fn deliver_os_notification(notification: &DesktopNotification) {
     }
 }
 
-fn truncate_chars(text: &str, max_chars: usize) -> String {
-    if text.chars().count() <= max_chars {
-        return text.to_string();
-    }
-
-    let mut out: String = text.chars().take(max_chars.saturating_sub(1)).collect();
-
-    out.push('…');
-
-    out
-}
+use nmd_protocol::format::truncate_chars_bounded as truncate_chars;
 
 /// Normalizes a notification tag to fit Windows' 64-character Toast tag limit.
 #[cfg_attr(not(windows), allow(dead_code))]

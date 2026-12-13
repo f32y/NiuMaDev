@@ -976,13 +976,7 @@ fn decode_data_uri(uri: &str) -> Result<LoadedImageBytes, String> {
     })
 }
 
-fn looks_like_svg(bytes: &[u8]) -> bool {
-    let sample_len = bytes.len().min(512);
-    let prefix = String::from_utf8_lossy(&bytes[..sample_len]);
-    let trimmed = prefix.trim_start_matches(|ch: char| ch.is_whitespace() || ch == '\u{feff}');
-
-    trimmed.starts_with("<svg") || (trimmed.starts_with("<?xml") && prefix.contains("<svg"))
-}
+use nmd_protocol::utils::looks_like_svg;
 
 fn detect_media_type_from_bytes_and_path(bytes: &[u8], path: Option<&Path>) -> Option<String> {
     if looks_like_svg(bytes) {

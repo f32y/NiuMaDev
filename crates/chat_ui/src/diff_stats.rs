@@ -4,16 +4,14 @@
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::collections::hash_map::DefaultHasher;
-use std::fmt::Write as _;
 use std::hash::{Hash, Hasher};
 use std::path::Path;
 use std::sync::Arc;
 
 use gpui::{Hsla, SharedString};
-use nmd_protocol::chat::{PrecomputedToolDiff, ToolDiff, ToolDiffChangeKind};
-use nmd_protocol::diff::{
-    DIFF_CONTEXT_LINES, compute_histogram_hunks, infer_diff_change_kind, split_diff_lines,
-};
+use nmd_protocol::chat::{ToolDiff, ToolDiffChangeKind};
+pub use nmd_protocol::diff::MaterializedDiffLineKind as DiffLineKind;
+use nmd_protocol::diff::{format_unified_patch_lines, materialize_tool_diff};
 use nmd_protocol::path::{
     short_display_path as protocol_short_display_path,
     split_display_file_path as protocol_split_display_file_path,
@@ -175,14 +173,6 @@ impl FileExtBadge {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DiffLineKind {
-    Context,
-    Added,
-    Removed,
-    HunkSeparator { omitted: usize },
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DiffPreviewLine {
     pub old_line: Option<usize>,
@@ -208,41 +198,14 @@ pub struct FileDiffSummary {
 impl FileDiffSummary {
     /// Formats the cached hunk preview into a standard unified diff patch for clipboard copy.
     pub fn to_unified_patch(&self) -> String {
-        let mut out = String::with_capacity(self.lines.len().saturating_mul(48) + 64);
-
-        let old_header = if self.change_kind == ToolDiffChangeKind::Added {
-            "/dev/null".to_string()
-        } else {
-            format!("a/{}", self.path)
-        };
-
-        let new_header = if self.change_kind == ToolDiffChangeKind::Deleted {
-            "/dev/null".to_string()
-        } else {
-            format!("b/{}", self.path)
-        };
-
-        let _ = writeln!(out, "--- {old_header}");
-        let _ = writeln!(out, "+++ {new_header}");
-
-        for line in self.lines.iter() {
-            match line.kind {
-                DiffLineKind::HunkSeparator { .. } => {
-                    let _ = writeln!(out, "{}", line.text);
-                }
-                DiffLineKind::Context => {
-                    let _ = writeln!(out, " {}", line.text);
-                }
-                DiffLineKind::Added => {
-                    let _ = writeln!(out, "+{}", line.text);
-                }
-                DiffLineKind::Removed => {
-                    let _ = writeln!(out, "-{}", line.text);
-                }
-            }
-        }
-
-        out
+        format_unified_patch_lines(
+            self.path.as_ref(),
+            self.change_kind,
+            self.lines
+                .iter()
+                .map(|line| (line.kind, line.text.as_ref())),
+            self.lines.len(),
+        )
     }
 }
 
@@ -440,240 +403,42 @@ pub fn compute_tool_diff_summary(diff: &ToolDiff) -> FileDiffSummary {
 }
 
 fn compute_tool_diff_uncached(diff: &ToolDiff, content_hash: u64) -> FileDiffSummary {
-    if let Some(pre) = &diff.precomputed {
-        return materialize_precomputed_summary(diff, pre);
-    }
+    let materialized = materialize_tool_diff(diff, MAX_STORED_DIFF_LINES);
 
-    let old_lines: Vec<&str> = diff
-        .old_text
-        .as_deref()
-        .map(split_diff_lines)
-        .unwrap_or_default();
-
-    let new_lines: Vec<&str> = split_diff_lines(&diff.new_text);
-
-    let change_kind = diff
-        .change_kind
-        .unwrap_or_else(|| infer_diff_change_kind(diff.old_text.as_deref(), &diff.new_text));
-
-    let (added, deleted, preview_lines, lines_truncated) =
-        compute_histogram_diff(&old_lines, &new_lines);
+    let preview_lines: Vec<DiffPreviewLine> = materialized
+        .lines
+        .into_iter()
+        .map(|line| DiffPreviewLine {
+            old_line: line.old_line,
+            new_line: line.new_line,
+            kind: line.kind,
+            text: SharedString::from(line.text),
+        })
+        .collect();
 
     let total_text_bytes: usize = preview_lines.iter().map(|line| line.text.len()).sum();
+    let effective_hash = diff
+        .precomputed
+        .as_ref()
+        .map_or(content_hash, |pre| pre.content_hash);
 
     FileDiffSummary {
         path: SharedString::from(diff.path.clone()),
         display_name: short_display_path(&diff.path),
         badge: FileExtBadge::from_path(&diff.path),
-        change_kind,
-        added,
-        deleted,
-        truncated: diff.truncated.unwrap_or(false) || lines_truncated,
-        content_hash,
+        change_kind: materialized.change_kind,
+        added: materialized.added,
+        deleted: materialized.deleted,
+        truncated: materialized.truncated,
+        content_hash: effective_hash,
         total_text_bytes,
         lines: Arc::new(preview_lines),
     }
-}
-
-fn materialize_precomputed_summary(diff: &ToolDiff, pre: &PrecomputedToolDiff) -> FileDiffSummary {
-    let change_kind = diff.change_kind.unwrap_or_else(|| {
-        if pre.added > 0 && pre.deleted == 0 && pre.hunks.iter().all(|hunk| hunk.old_count == 0) {
-            ToolDiffChangeKind::Added
-        } else if pre.deleted > 0
-            && pre.added == 0
-            && pre.hunks.iter().all(|hunk| hunk.new_count == 0)
-        {
-            ToolDiffChangeKind::Deleted
-        } else {
-            ToolDiffChangeKind::Edited
-        }
-    });
-
-    let capacity: usize = pre
-        .hunks
-        .iter()
-        .map(|hunk| hunk.lines.len().saturating_add(1))
-        .sum();
-
-    let mut preview_lines = Vec::with_capacity(capacity);
-
-    for (hunk_idx, hunk) in pre.hunks.iter().enumerate() {
-        let omitted = hunk.omitted_before as usize;
-
-        if hunk_idx > 0 || omitted > 0 {
-            preview_lines.push(DiffPreviewLine {
-                old_line: None,
-                new_line: None,
-                kind: DiffLineKind::HunkSeparator { omitted },
-                text: SharedString::from(format!(
-                    "@@ -{},{} +{},{} @@",
-                    hunk.old_start, hunk.old_count, hunk.new_start, hunk.new_count
-                )),
-            });
-        }
-
-        let mut old_cursor = hunk.old_start.max(1) as usize;
-        let mut new_cursor = hunk.new_start.max(1) as usize;
-
-        for raw_line in &hunk.lines {
-            match raw_line.as_bytes().first().copied() {
-                Some(b'+') => {
-                    preview_lines.push(DiffPreviewLine {
-                        old_line: None,
-                        new_line: Some(new_cursor),
-                        kind: DiffLineKind::Added,
-                        text: SharedString::from(raw_line[1..].to_string()),
-                    });
-
-                    new_cursor = new_cursor.saturating_add(1);
-                }
-                Some(b'-') => {
-                    preview_lines.push(DiffPreviewLine {
-                        old_line: Some(old_cursor),
-                        new_line: None,
-                        kind: DiffLineKind::Removed,
-                        text: SharedString::from(raw_line[1..].to_string()),
-                    });
-
-                    old_cursor = old_cursor.saturating_add(1);
-                }
-                Some(b' ') => {
-                    preview_lines.push(DiffPreviewLine {
-                        old_line: Some(old_cursor),
-                        new_line: Some(new_cursor),
-                        kind: DiffLineKind::Context,
-                        text: SharedString::from(raw_line[1..].to_string()),
-                    });
-
-                    old_cursor = old_cursor.saturating_add(1);
-                    new_cursor = new_cursor.saturating_add(1);
-                }
-                _ => {
-                    preview_lines.push(DiffPreviewLine {
-                        old_line: Some(old_cursor),
-                        new_line: Some(new_cursor),
-                        kind: DiffLineKind::Context,
-                        text: SharedString::from(raw_line.clone()),
-                    });
-
-                    old_cursor = old_cursor.saturating_add(1);
-                    new_cursor = new_cursor.saturating_add(1);
-                }
-            }
-        }
-    }
-
-    let total_text_bytes: usize = preview_lines.iter().map(|line| line.text.len()).sum();
-
-    FileDiffSummary {
-        path: SharedString::from(diff.path.clone()),
-        display_name: short_display_path(&diff.path),
-        badge: FileExtBadge::from_path(&diff.path),
-        change_kind,
-        added: pre.added as usize,
-        deleted: pre.deleted as usize,
-        truncated: diff.truncated.unwrap_or(false),
-        content_hash: pre.content_hash,
-        total_text_bytes,
-        lines: Arc::new(preview_lines),
-    }
-}
-
-fn compute_histogram_diff(
-    old_lines: &[&str],
-    new_lines: &[&str],
-) -> (usize, usize, Vec<DiffPreviewLine>, bool) {
-    let computed = compute_histogram_hunks(old_lines, new_lines, DIFF_CONTEXT_LINES);
-
-    if computed.groups.is_empty() {
-        return (0, 0, Vec::new(), false);
-    }
-
-    let mut preview = Vec::new();
-    let mut truncated = false;
-
-    let mut push_line = |line: DiffPreviewLine| {
-        if preview.len() < MAX_STORED_DIFF_LINES {
-            preview.push(line);
-        } else {
-            truncated = true;
-        }
-    };
-
-    for (group_idx, group) in computed.groups.iter().enumerate() {
-        if group_idx > 0 || group.omitted_before > 0 {
-            push_line(DiffPreviewLine {
-                old_line: None,
-                new_line: None,
-                kind: DiffLineKind::HunkSeparator {
-                    omitted: group.omitted_before,
-                },
-                text: SharedString::from(group.format_header()),
-            });
-        }
-
-        let mut old_cursor = group.old_start;
-        let mut new_cursor = group.new_start;
-
-        for hunk in &group.changes {
-            while old_cursor < hunk.before.start && new_cursor < hunk.after.start {
-                push_line(DiffPreviewLine {
-                    old_line: Some(old_cursor + 1),
-                    new_line: Some(new_cursor + 1),
-                    kind: DiffLineKind::Context,
-                    text: SharedString::from(old_lines[old_cursor].to_string()),
-                });
-
-                old_cursor += 1;
-                new_cursor += 1;
-            }
-
-            for idx in hunk.before.clone() {
-                push_line(DiffPreviewLine {
-                    old_line: Some(idx + 1),
-                    new_line: None,
-                    kind: DiffLineKind::Removed,
-                    text: SharedString::from(old_lines[idx].to_string()),
-                });
-            }
-
-            for idx in hunk.after.clone() {
-                push_line(DiffPreviewLine {
-                    old_line: None,
-                    new_line: Some(idx + 1),
-                    kind: DiffLineKind::Added,
-                    text: SharedString::from(new_lines[idx].to_string()),
-                });
-            }
-
-            old_cursor = hunk.before.end;
-            new_cursor = hunk.after.end;
-        }
-
-        while old_cursor < group.old_end && new_cursor < group.new_end {
-            push_line(DiffPreviewLine {
-                old_line: Some(old_cursor + 1),
-                new_line: Some(new_cursor + 1),
-                kind: DiffLineKind::Context,
-                text: SharedString::from(old_lines[old_cursor].to_string()),
-            });
-
-            old_cursor += 1;
-            new_cursor += 1;
-        }
-    }
-
-    (
-        computed.total_added,
-        computed.total_deleted,
-        preview,
-        truncated,
-    )
 }
 
 #[cfg(test)]
 mod tests {
-    use nmd_protocol::chat::ToolDiffHunk;
+    use nmd_protocol::chat::{PrecomputedToolDiff, ToolDiffHunk};
 
     use super::*;
 

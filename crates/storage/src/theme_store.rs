@@ -1,17 +1,16 @@
 use std::collections::BTreeMap;
+use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::{fs, process};
 
 use nmd_protocol::id::ThemeId;
 use nmd_protocol::theme::{
     CustomThemeFile, is_reserved_theme_id, is_valid_theme_id, parse_theme_import_json,
 };
+use nmd_protocol::utils::{AtomicWriteOptions, write_file_atomically};
 
 use crate::error::StorageError;
 
 pub const MAX_THEME_FILE_BYTES: usize = 256 * 1024;
-static THEME_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ThemeImportResult {
@@ -102,27 +101,13 @@ impl ThemeStore {
 
         let target_path = self.themes_dir.join(format!("{}.json", theme.id.as_str()));
 
-        let seq = THEME_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-
-        let temp_path = self.themes_dir.join(format!(
-            "{}.json.tmp-{}-{seq}",
-            theme.id.as_str(),
-            process::id()
-        ));
-
         let formatted = format!("{}\n", serde_json::to_string_pretty(&theme)?);
 
-        if let Err(error) = fs::write(&temp_path, formatted) {
-            let _ = fs::remove_file(&temp_path);
-
-            return Err(StorageError::Io(error));
-        }
-
-        if let Err(error) = fs::rename(&temp_path, &target_path) {
-            let _ = fs::remove_file(&temp_path);
-
-            return Err(StorageError::Io(error));
-        }
+        write_file_atomically(
+            &target_path,
+            formatted.as_bytes(),
+            AtomicWriteOptions::default(),
+        )?;
 
         let themes = self.list_custom_themes();
 

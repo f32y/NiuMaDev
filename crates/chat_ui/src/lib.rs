@@ -159,4 +159,5 @@ mod subagent_header;
 mod subagent_metadata_bar;
 mod subagent_switcher;
 mod user_bubble;
+pub(crate) mod utils;
 mod work_group;

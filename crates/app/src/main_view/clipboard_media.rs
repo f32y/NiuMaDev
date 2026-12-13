@@ -1,9 +1,9 @@
+use nmd_protocol::utils::looks_like_svg;
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
-use std::str::from_utf8;
 
 use gpui::{ClipboardEntry, ClipboardItem, Image};
 use image::codecs::jpeg::JpegEncoder;
@@ -211,19 +211,6 @@ fn is_convertible_raster_file(path: &Path, header: &[u8]) -> bool {
     };
 
     image::guess_format(header).ok() == Some(expected_format)
-}
-
-fn looks_like_svg(bytes: &[u8]) -> bool {
-    let prefix_len = bytes.len().min(512);
-
-    let Ok(prefix) = from_utf8(&bytes[..prefix_len]) else {
-        return false;
-    };
-
-    let trimmed = prefix.trim_start_matches('\u{feff}').trim_start();
-    let lower = trimmed.to_ascii_lowercase();
-
-    lower.starts_with("<svg") || (lower.starts_with("<?xml") && lower.contains("<svg"))
 }
 
 fn decode_image_with_bmp_repair(bytes: &[u8]) -> Result<DynamicImage, String> {

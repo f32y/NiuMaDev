@@ -50,6 +50,7 @@ pub(crate) mod normalize_common;
 pub(crate) mod subagent_coordinator;
 pub(crate) mod time;
 pub(crate) mod transcript_reducer;
+pub(crate) mod utils;
 
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
