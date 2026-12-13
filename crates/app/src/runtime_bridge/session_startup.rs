@@ -13,7 +13,7 @@ use nmd_runtime::provider_ops::{
     PendingChatOptions, normalize_provider_mode_id, resolve_provider_default_mode,
     resolve_saved_model_choice, sanitize_endpoint_for_log,
 };
-use nmd_storage::database::SqliteDatabase;
+use nmd_storage::Database;
 use parking_lot::Mutex;
 use tracing::{debug, warn};
 
@@ -26,11 +26,18 @@ pub(super) struct PreStartChatOptions {
     pub(super) saved_thought_level: Option<String>,
 }
 
-pub(super) fn load_prestart_chat_options(
-    db: &Arc<Mutex<SqliteDatabase>>,
+pub(super) async fn load_prestart_chat_options(
+    db: &Database,
     chat_id: &ChatId,
 ) -> PreStartChatOptions {
-    let Some(record) = db.lock().get_chat(chat_id).ok().flatten() else {
+    let chat_id = chat_id.clone();
+
+    let Some(record) = db
+        .read(move |db| db.get_chat(&chat_id))
+        .await
+        .ok()
+        .flatten()
+    else {
         return PreStartChatOptions::default();
     };
 
@@ -171,7 +178,7 @@ pub(super) fn resolve_startup_model_target_with_source(
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn start_or_reconnect_chat(
     runtime: &Arc<AppRuntime>,
-    db: &Arc<Mutex<SqliteDatabase>>,
+    db: &Database,
     pending_options_map: &Arc<Mutex<HashMap<ChatId, PendingChatOptions>>>,
     template_cache: &Arc<Mutex<HashMap<ProviderId, Vec<ChatConfigOption>>>>,
     chat_id: &ChatId,
@@ -179,7 +186,9 @@ pub(super) async fn start_or_reconnect_chat(
     provider: &ProviderConfig,
     force_reconnect: bool,
 ) -> Result<Arc<ActiveChat>, PromptActionError> {
-    let pre_start = load_prestart_chat_options(db, chat_id);
+    let _ = db.flush().await;
+
+    let pre_start = load_prestart_chat_options(db, chat_id).await;
 
     let queued_snapshot: Vec<(String, String)> = pending_options_map
         .lock()
@@ -214,6 +223,7 @@ pub(super) async fn start_or_reconnect_chat(
 
     let mcp_servers = runtime
         .effective_mcp_servers(workspace_id)
+        .await
         .unwrap_or_default();
 
     let request = ResumeChatRequest {
@@ -274,7 +284,9 @@ pub(super) async fn start_or_reconnect_chat(
     )
     .await;
 
-    started.record_local_external_write_and_followup(false);
+    started
+        .record_local_external_write_and_followup(false)
+        .await;
 
     let final_options = started.config_options();
 

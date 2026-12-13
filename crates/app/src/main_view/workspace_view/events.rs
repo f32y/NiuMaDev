@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use gpui::{AppContext, ClipboardItem, Context, SharedString, Window};
+use gpui::{ClipboardItem, Context, SharedString, Window};
 use nmd_chat_ui::{ChatViewEvent, ClientSlashCommand, MinimapEvent};
 use nmd_i18n::tr;
 use nmd_protocol::chat::{ArtifactStatus, ChatPhase, is_thought_level_option_id};
@@ -258,27 +258,28 @@ impl WorkspaceView {
                     return;
                 };
 
-                let bg_task = cx.background_spawn(async move {
-                    bridge.load_history_page(&target_chat, before, HISTORY_PAGE_SIZE)
-                });
+                cx.spawn(async move |_this, cx| {
+                    match bridge
+                        .load_history_page(&target_chat, before, HISTORY_PAGE_SIZE)
+                        .await
+                    {
+                        Ok(page) => {
+                            let start_index = page.cursor_start_index();
 
-                cx.spawn(async move |_this, cx| match bg_task.await {
-                    Ok(page) => {
-                        let start_index = page.cursor_start_index();
-
-                        let _ = pane_weak.update(cx, |pane, cx| {
-                            pane.prepend_history_page(
-                                page.items,
-                                start_index,
-                                page.total_items,
-                                cx,
-                            );
-                        });
-                    }
-                    Err(_) => {
-                        let _ = pane_weak.update(cx, |pane, cx| {
-                            pane.mark_history_load_failed(cx);
-                        });
+                            let _ = pane_weak.update(cx, |pane, cx| {
+                                pane.prepend_history_page(
+                                    page.items,
+                                    start_index,
+                                    page.total_items,
+                                    cx,
+                                );
+                            });
+                        }
+                        Err(_) => {
+                            let _ = pane_weak.update(cx, |pane, cx| {
+                                pane.mark_history_load_failed(cx);
+                            });
+                        }
                     }
                 })
                 .detach();
@@ -318,18 +319,15 @@ impl WorkspaceView {
                         .timer(Duration::from_millis(80))
                         .await;
 
-                    let query_bg = query_owned.clone();
-
-                    let bg_task = cx.background_spawn(async move {
-                        bridge.find_earlier_chat_matches(
+                    if let Ok(summary) = bridge
+                        .find_earlier_chat_matches(
                             &target_chat,
                             before,
-                            &query_bg,
+                            &query_owned,
                             case_sensitive,
                         )
-                    });
-
-                    if let Ok(summary) = bg_task.await {
+                        .await
+                    {
                         let _ = pane_weak.update(cx, |pane, cx| {
                             pane.set_earlier_find_match_count(
                                 &query_owned,
@@ -363,47 +361,50 @@ impl WorkspaceView {
                     return;
                 };
 
-                let bg_task = cx.background_spawn(async move {
-                    let summary = bridge.find_earlier_chat_matches(
-                        &target_chat,
-                        before,
-                        &query_owned,
-                        case_sensitive,
-                    )?;
+                cx.spawn(async move |_this, cx| {
+                    let result = async {
+                        let summary = bridge
+                            .find_earlier_chat_matches(
+                                &target_chat,
+                                before,
+                                &query_owned,
+                                case_sensitive,
+                            )
+                            .await?;
 
-                    let Some(target_seq) = summary.latest_matching_seq.filter(|&seq| seq >= 0)
-                    else {
-                        return Ok(None);
-                    };
+                        let Some(target_seq) = summary.latest_matching_seq.filter(|&seq| seq >= 0)
+                        else {
+                            return Ok(None);
+                        };
 
-                    let page = bridge.load_history_through_seq(
-                        &target_chat,
-                        before,
-                        target_seq as usize,
-                    )?;
+                        let page = bridge
+                            .load_history_through_seq(&target_chat, before, target_seq as usize)
+                            .await?;
 
-                    Ok::<_, anyhow::Error>(Some(page))
-                });
-
-                cx.spawn(async move |_this, cx| match bg_task.await {
-                    Ok(Some(page)) => {
-                        let start_index = page.cursor_start_index();
-
-                        let _ = pane_weak.update(cx, |pane, cx| {
-                            pane.prepend_history_page(
-                                page.items,
-                                start_index,
-                                page.total_items,
-                                cx,
-                            );
-
-                            pane.finish_earlier_find_load(true, cx);
-                        });
+                        Ok::<_, anyhow::Error>(Some(page))
                     }
-                    Ok(None) | Err(_) => {
-                        let _ = pane_weak.update(cx, |pane, cx| {
-                            pane.finish_earlier_find_load(false, cx);
-                        });
+                    .await;
+
+                    match result {
+                        Ok(Some(page)) => {
+                            let start_index = page.cursor_start_index();
+
+                            let _ = pane_weak.update(cx, |pane, cx| {
+                                pane.prepend_history_page(
+                                    page.items,
+                                    start_index,
+                                    page.total_items,
+                                    cx,
+                                );
+
+                                pane.finish_earlier_find_load(true, cx);
+                            });
+                        }
+                        Ok(None) | Err(_) => {
+                            let _ = pane_weak.update(cx, |pane, cx| {
+                                pane.finish_earlier_find_load(false, cx);
+                            });
+                        }
                     }
                 })
                 .detach();
@@ -485,15 +486,10 @@ impl WorkspaceView {
 
                         let bridge = self.store.read(cx).bridge().clone();
                         let provider_id = chat.provider_id.clone();
-                        let provider_id_for_bg = provider_id.clone();
                         let store_weak = self.store.downgrade();
 
-                        let bg_task = cx.background_spawn(async move {
-                            bridge.provider_discovered_models(&provider_id_for_bg)
-                        });
-
                         cx.spawn(async move |_this, cx| {
-                            let discovered = bg_task.await;
+                            let discovered = bridge.provider_discovered_models(&provider_id).await;
 
                             if !discovered.is_empty() {
                                 let _ = store_weak.update(cx, |store, cx| {
@@ -704,12 +700,10 @@ impl WorkspaceView {
                 let target_item_id = item_id.clone();
                 let pane_weak = pane.downgrade();
 
-                let bg_task = cx.background_spawn(async move {
-                    bridge.load_history_through_seq(&target_chat, before_index, target_seq)
-                });
-
                 self.minimap_jump_task = Some(cx.spawn(async move |this, cx| {
-                    let result = bg_task.await;
+                    let result = bridge
+                        .load_history_through_seq(&target_chat, before_index, target_seq)
+                        .await;
 
                     let _ = this.update(cx, |this, cx| {
                         this.minimap.update(cx, |minimap, cx| {
@@ -1190,26 +1184,39 @@ impl WorkspaceView {
                     return;
                 };
 
-                match self
+                let task = self
                     .store
-                    .update(cx, |store, cx| store.fork_chat(&chat_id, cx))
-                {
+                    .update(cx, |store, cx| store.fork_chat(&chat_id, cx));
+
+                let window_handle = window.window_handle();
+
+                cx.spawn(async move |this, cx| match task.await {
                     Ok(_) => {
-                        self.composer.update(cx, |composer, cx| {
-                            composer.clear_draft(window, cx);
+                        let _ = window_handle.update(cx, |_, window, cx| {
+                            let _ = this.update(cx, |this, cx| {
+                                this.composer.update(cx, |composer, cx| {
+                                    composer.clear_draft(window, cx);
+                                });
+
+                                let focus_handle = this.composer.read(cx).input_focus_handle(cx);
+
+                                window.focus(&focus_handle, cx);
+                            });
                         });
-
-                        let focus_handle = self.composer.read(cx).input_focus_handle(cx);
-
-                        window.focus(&focus_handle, cx);
                     }
                     Err(err) => {
-                        let msg = tr!(cx, "composer.fork_failed");
+                        let _ = this.update(cx, |this, cx| {
+                            let msg = tr!(cx, "composer.fork_failed");
 
-                        self.overlays
-                            .toast_err(msg, Some(SharedString::from(err.to_string())), cx);
+                            this.overlays.toast_err(
+                                msg,
+                                Some(SharedString::from(err.to_string())),
+                                cx,
+                            );
+                        });
                     }
-                }
+                })
+                .detach();
             }
             ClientSlashCommand::Resume => {
                 let workspace_id = self

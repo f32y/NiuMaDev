@@ -146,6 +146,7 @@ pub(crate) struct SettingsDialog {
     cold_start_duration: Duration,
     memory_snapshot: Option<MemorySnapshot>,
     storage_snapshot: Option<StorageDiagnosticsSnapshot>,
+    remote_status: Option<nmd_protocol::remote::RemoteHostStatus>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -345,6 +346,7 @@ impl SettingsDialog {
             cold_start_duration,
             memory_snapshot,
             storage_snapshot,
+            remote_status: None,
             _subscriptions: vec![store_sub, overlay_sub, theme_sub, locale_sub],
         }
     }
@@ -403,6 +405,9 @@ impl SettingsDialog {
             SettingsSection::Mcp => {
                 self.mcp_panel
                     .update(cx, |panel, cx| panel.on_activated(cx));
+            }
+            SettingsSection::Notifications => {
+                self.refresh_remote_status(cx);
             }
             SettingsSection::Diagnostics => {
                 self.refresh_diagnostics(cx);
@@ -535,16 +540,30 @@ impl SettingsDialog {
         f32::from(self.scroll_handle.max_offset().y)
     }
 
+    fn refresh_remote_status(&mut self, cx: &mut Context<Self>) {
+        let bridge = self.store.read(cx).bridge().clone();
+
+        cx.spawn(async move |this, cx| {
+            let status = bridge.remote_host_status().await;
+
+            let _ = this.update(cx, |this, cx| {
+                if this.remote_status != status {
+                    this.remote_status = status;
+
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     fn refresh_diagnostics(&mut self, cx: &mut Context<Self>) {
         self.memory_snapshot = read_process_memory();
 
         let bridge = self.store.read(cx).bridge().clone();
 
         cx.spawn(async move |this, cx| {
-            let snapshot = cx
-                .background_executor()
-                .spawn(async move { bridge.storage_diagnostics_snapshot().ok() })
-                .await;
+            let snapshot = bridge.storage_diagnostics_snapshot().await.ok();
 
             let _ = this.update(cx, |this, cx| {
                 this.storage_snapshot = snapshot;
@@ -588,42 +607,63 @@ impl SettingsDialog {
     }
 
     fn clear_transcript_cache(&mut self, cx: &mut Context<Self>) {
-        let res = self.store.read(cx).bridge().clear_transcript_cache();
+        let bridge = self.store.read(cx).bridge().clone();
 
-        self.run_maintenance_action(
-            res,
-            |cleared, cx| tr!(cx, "settings.cleared_transcript_cache", count = cleared),
-            cx,
-        );
+        cx.spawn(async move |this, cx| {
+            let res = bridge.clear_transcript_cache().await;
+
+            let _ = this.update(cx, |this, cx| {
+                this.run_maintenance_action(
+                    res,
+                    |cleared, cx| tr!(cx, "settings.cleared_transcript_cache", count = cleared),
+                    cx,
+                );
+            });
+        })
+        .detach();
     }
 
     fn clear_deleted_tombstones(&mut self, cx: &mut Context<Self>) {
-        let res = self.store.read(cx).bridge().clear_deleted_tombstones();
+        let bridge = self.store.read(cx).bridge().clone();
 
-        self.run_maintenance_action(
-            res,
-            |cleared, cx| tr!(cx, "settings.cleared_tombstones", count = cleared),
-            cx,
-        );
+        cx.spawn(async move |this, cx| {
+            let res = bridge.clear_deleted_tombstones().await;
+
+            let _ = this.update(cx, |this, cx| {
+                this.run_maintenance_action(
+                    res,
+                    |cleared, cx| tr!(cx, "settings.cleared_tombstones", count = cleared),
+                    cx,
+                );
+            });
+        })
+        .detach();
     }
 
     fn prune_orphan_blobs(&mut self, cx: &mut Context<Self>) {
-        let res = self.store.read(cx).bridge().prune_orphan_blobs();
+        let bridge = self.store.read(cx).bridge().clone();
 
-        self.run_maintenance_action(
-            res,
-            |result, cx| {
-                let freed = format_iec_bytes(result.freed_bytes);
+        cx.spawn(async move |this, cx| {
+            let res = bridge.prune_orphan_blobs().await;
 
-                tr!(
+            let _ = this.update(cx, |this, cx| {
+                this.run_maintenance_action(
+                    res,
+                    |result, cx| {
+                        let freed = format_iec_bytes(result.freed_bytes);
+
+                        tr!(
+                            cx,
+                            "settings.pruned_blobs",
+                            count = result.pruned_count,
+                            size = freed.as_str()
+                        )
+                    },
                     cx,
-                    "settings.pruned_blobs",
-                    count = result.pruned_count,
-                    size = freed.as_str()
-                )
-            },
-            cx,
-        );
+                );
+            });
+        })
+        .detach();
     }
 
     #[cfg(windows)]
@@ -836,9 +876,8 @@ impl SettingsDialog {
         let notify_approval = prefs.notify_on_approval;
         let notify_show_output = prefs.notify_show_output_preview;
         let notify_mobile_push = prefs.notify_mobile_push;
-        let remote_status = store_ref.bridge().remote_host_status();
 
-        let mobile_hint = match remote_status {
+        let mobile_hint = match &self.remote_status {
             Some(status) if status.enabled => {
                 let push_count = status
                     .paired_devices

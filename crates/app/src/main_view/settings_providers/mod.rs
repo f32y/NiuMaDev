@@ -165,7 +165,7 @@ impl ProvidersSettingsPanel {
         let locale_sub = cx.observe_global::<UiLocale>(|_this, cx| cx.notify());
 
         let quit_sub = cx.on_app_quit(|this, cx| {
-            this.flush_pending_saves_in_app(cx, false, false);
+            this.flush_pending_saves_in_app(None, cx, false, false);
 
             async {}
         });
@@ -173,14 +173,16 @@ impl ProvidersSettingsPanel {
         let panel_weak_on_close = cx.entity().downgrade();
 
         let window_closed_sub = cx.on_window_closed(move |cx, _window_id| {
+            let panel_weak = panel_weak_on_close.clone();
+
             let _ = panel_weak_on_close.update(cx, |this, cx| {
-                this.flush_pending_saves_in_app(cx, false, false);
+                this.flush_pending_saves_in_app(Some(panel_weak), cx, false, false);
             });
         });
 
         // Flush pending text edits if the panel entity is released directly.
         cx.on_release(|this, cx| {
-            this.flush_pending_saves_in_app(cx, false, false);
+            this.flush_pending_saves_in_app(None, cx, false, false);
         })
         .detach();
 
@@ -765,11 +767,12 @@ impl ProvidersSettingsPanel {
 
     fn persist_provider_config_in_app(
         &mut self,
+        panel: Option<gpui::WeakEntity<Self>>,
         config: ProviderConfig,
         allow_probe: bool,
         show_errors: bool,
         cx: &mut App,
-    ) -> Option<ProviderConfig> {
+    ) {
         let previous_base = self
             .provider_draft
             .as_ref()
@@ -781,11 +784,14 @@ impl ProvidersSettingsPanel {
             .custom_api()
             .is_some_and(|api| !api.api_key.trim().is_empty());
 
-        let result = self
+        let task = self
             .store
             .update(cx, |store, cx| store.save_provider(config, cx));
 
-        match result {
+        let store = self.store.clone();
+        let overlays = self.overlays.clone();
+
+        cx.spawn(async move |cx| match task.await {
             Ok(saved) => {
                 let provider_id = saved.id.clone();
 
@@ -794,76 +800,85 @@ impl ProvidersSettingsPanel {
                         .as_ref()
                         .is_none_or(|prev| !is_provider_runtime_equal(prev, &saved));
 
-                if let Some(draft) = &mut self.provider_draft
-                    && draft.base.id == saved.id
-                {
-                    draft.base = saved.clone();
+                if let Some(panel) = panel {
+                    let _ = panel.update(cx, |this, cx| {
+                        if let Some(draft) = &mut this.provider_draft
+                            && draft.base.id == saved.id
+                        {
+                            draft.base = saved.clone();
 
-                    Self::sync_redacted_env_rows_in_app(&mut draft.env.rows, &saved.env, cx);
+                            Self::sync_redacted_env_rows_in_app(
+                                &mut draft.env.rows,
+                                &saved.env,
+                                cx,
+                            );
 
-                    let saved_key_redacted = saved
-                        .options
-                        .custom_api()
-                        .is_some_and(|api| api.api_key_redacted == Some(true));
+                            let saved_key_redacted = saved
+                                .options
+                                .custom_api()
+                                .is_some_and(|api| api.api_key_redacted == Some(true));
 
-                    if saved_key_redacted {
-                        let placeholder_redacted =
-                            tr!(cx, "providers_page.env_redacted_placeholder");
+                            if saved_key_redacted {
+                                let placeholder_redacted =
+                                    tr!(cx, "providers_page.env_redacted_placeholder");
 
-                        draft.api_key_redacted = true;
-                        draft.api_key_revealed = false;
+                                draft.api_key_redacted = true;
+                                draft.api_key_revealed = false;
 
-                        let key_input = draft.api_key_input.clone();
+                                let key_input = draft.api_key_input.clone();
 
-                        key_input.update(cx, |input, cx| {
-                            input.set_value("", cx);
-                            input.set_masked(true, cx);
-                            input.set_placeholder(placeholder_redacted, cx);
-                        });
-                    } else if draft.api_key_redacted {
-                        let placeholder_default =
-                            tr!(cx, "providers_page.custom_api_key_placeholder");
+                                key_input.update(cx, |input, cx| {
+                                    input.set_value("", cx);
+                                    input.set_masked(true, cx);
+                                    input.set_placeholder(placeholder_redacted, cx);
+                                });
+                            } else if draft.api_key_redacted {
+                                let placeholder_default =
+                                    tr!(cx, "providers_page.custom_api_key_placeholder");
 
-                        draft.api_key_redacted = false;
-                        draft.api_key_revealed = false;
+                                draft.api_key_redacted = false;
+                                draft.api_key_revealed = false;
 
-                        let key_input = draft.api_key_input.clone();
+                                let key_input = draft.api_key_input.clone();
 
-                        key_input.update(cx, |input, cx| {
-                            input.set_masked(true, cx);
-                            input.set_placeholder(placeholder_default, cx);
-                        });
-                    }
-                }
+                                key_input.update(cx, |input, cx| {
+                                    input.set_masked(true, cx);
+                                    input.set_placeholder(placeholder_default, cx);
+                                });
+                            }
 
-                if allow_probe && runtime_changed {
-                    let bridge = self.store.read(cx).bridge().clone();
-                    let store = self.store.clone();
-
-                    bridge.probe_provider(provider_id, cx, move |snapshot, async_cx| {
-                        if let Some(snap) = snapshot {
-                            store.update(async_cx, |store, cx| {
-                                store.apply_provider_status(snap, cx);
-                            });
+                            cx.notify();
                         }
                     });
                 }
 
-                Some(saved)
+                if allow_probe && runtime_changed {
+                    let _ = cx.update(|cx| {
+                        let bridge = store.read(cx).bridge().clone();
+                        let store_for_probe = store.clone();
+
+                        bridge.probe_provider(provider_id, cx, move |snapshot, async_cx| {
+                            if let Some(snap) = snapshot {
+                                store_for_probe.update(async_cx, |store, cx| {
+                                    store.apply_provider_status(snap, cx);
+                                });
+                            }
+                        });
+                    });
+                }
             }
             Err(error) => {
                 if show_errors {
-                    let title = tr!(cx, "providers_page.toast_error");
-                    let detail = Some(SharedString::from(error.to_string()));
+                    let _ = overlays.update(cx, |overlays, cx| {
+                        let title = tr!(cx, "providers_page.toast_error");
+                        let detail = Some(SharedString::from(error.to_string()));
 
-                    self.overlays.update(cx, |overlays, cx| {
                         overlays.push_toast(ToastTone::Error, title, detail, cx);
                     });
                 }
-
-                None
             }
-        }
+        })
+        .detach();
     }
 
     fn save_discrete_provider_change(&mut self, cx: &mut Context<Self>) {
@@ -871,19 +886,29 @@ impl ProvidersSettingsPanel {
             return;
         };
 
-        self.persist_provider_config_in_app(config, true, true, cx);
+        let weak = cx.weak_entity();
+
+        self.persist_provider_config_in_app(Some(weak), config, true, true, cx);
 
         cx.notify();
     }
 
     /// Flushes any pending text-input edits for the active Provider and Global Environment.
     pub(crate) fn flush_pending_saves(&mut self, cx: &mut Context<Self>) {
-        self.flush_pending_saves_in_app(cx, true, true);
+        let weak = cx.weak_entity();
+
+        self.flush_pending_saves_in_app(Some(weak), cx, true, true);
 
         cx.notify();
     }
 
-    fn flush_pending_saves_in_app(&mut self, cx: &mut App, allow_probe: bool, show_errors: bool) {
+    fn flush_pending_saves_in_app(
+        &mut self,
+        panel: Option<gpui::WeakEntity<Self>>,
+        cx: &mut App,
+        allow_probe: bool,
+        show_errors: bool,
+    ) {
         if let Some((text_dirty, env_dirty)) = self
             .provider_draft
             .as_ref()
@@ -929,19 +954,24 @@ impl ProvidersSettingsPanel {
                     name_input.update(cx, |input, cx| input.set_value(fallback_name, cx));
                 }
 
-                if let Some(config) = next_config
-                    && self
-                        .persist_provider_config_in_app(config, allow_probe, show_errors, cx)
-                        .is_some()
-                    && let Some(draft) = &mut self.provider_draft
-                {
-                    if text_dirty {
-                        draft.text_dirty = false;
+                if let Some(config) = next_config {
+                    if let Some(draft) = &mut self.provider_draft {
+                        if text_dirty {
+                            draft.text_dirty = false;
+                        }
+
+                        if save_env {
+                            draft.env.dirty = false;
+                        }
                     }
 
-                    if save_env {
-                        draft.env.dirty = false;
-                    }
+                    self.persist_provider_config_in_app(
+                        panel.clone(),
+                        config,
+                        allow_probe,
+                        show_errors,
+                        cx,
+                    );
                 }
             }
         }
@@ -958,12 +988,9 @@ impl ProvidersSettingsPanel {
             } else {
                 let entries = self.materialize_env_rows(&self.global_env_draft.env.rows, cx);
 
-                if self
-                    .persist_global_env_in_app(entries, show_errors, cx)
-                    .is_some()
-                {
-                    self.global_env_draft.env.dirty = false;
-                }
+                self.global_env_draft.env.dirty = false;
+
+                self.persist_global_env_in_app(panel, entries, show_errors, cx);
             }
         }
     }
@@ -974,30 +1001,37 @@ impl ProvidersSettingsPanel {
         enabled: bool,
         cx: &mut Context<Self>,
     ) {
-        let result = self.store.update(cx, |store, cx| {
+        let task = self.store.update(cx, |store, cx| {
             store.set_provider_enabled(provider_id, enabled, cx)
         });
 
-        match result {
-            Ok(saved) => {
-                if let Some(draft) = &mut self.provider_draft
-                    && draft.base.id == saved.id
-                {
-                    draft.base.enabled = saved.enabled;
+        let provider_id = provider_id.clone();
+
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(saved) => {
+                    if let Some(draft) = &mut this.provider_draft
+                        && draft.base.id == saved.id
+                    {
+                        draft.base.enabled = saved.enabled;
+                    }
+
+                    probe_provider_and_warm_models(&this.store, provider_id, enabled, cx);
+
+                    cx.notify();
                 }
-
-                probe_provider_and_warm_models(&self.store, provider_id.clone(), enabled, cx);
-
-                cx.notify();
-            }
-            Err(error) => {
-                self.push_error_toast(
-                    tr!(cx, "providers_page.toast_error"),
-                    Some(SharedString::from(error.to_string())),
-                    cx,
-                );
-            }
-        }
+                Err(error) => {
+                    this.push_error_toast(
+                        tr!(cx, "providers_page.toast_error"),
+                        Some(SharedString::from(error.to_string())),
+                        cx,
+                    );
+                }
+            });
+        })
+        .detach();
     }
 
     fn set_as_default_provider(&mut self, provider_id: ProviderId, cx: &mut Context<Self>) {

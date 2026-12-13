@@ -200,10 +200,9 @@ impl ExternalSessionsSettingsPanel {
 
         let generation = self.tombstone_refresh_gen;
         let bridge = self.store.read(cx).bridge().clone();
-        let bg_task = cx.background_spawn(async move { bridge.deleted_tombstone_count() });
 
         cx.spawn(async move |this, cx| {
-            let count = bg_task.await;
+            let count = bridge.deleted_tombstone_count().await;
 
             let _ = this.update(cx, |this, cx| {
                 if this.tombstone_refresh_gen == generation && this.tombstone_count != count {
@@ -607,9 +606,9 @@ impl ExternalSessionsSettingsPanel {
                     });
                 }
                 Some(ChatLifecycle::Closed) | Some(ChatLifecycle::Archived) | None => {
-                    let _ = self
-                        .store
-                        .update(cx, |store, cx| store.reopen_chat_from_history(&chat_id, cx));
+                    self.store
+                        .update(cx, |store, cx| store.reopen_chat_from_history(&chat_id, cx))
+                        .detach();
                 }
             }
 
@@ -652,7 +651,7 @@ impl ExternalSessionsSettingsPanel {
                                         store.integrate_imported_chats(vec![record], None, cx);
                                     }
 
-                                    let _ = store.reopen_chat_from_history(&chat_id, cx);
+                                    store.reopen_chat_from_history(&chat_id, cx).detach();
                                 });
                             } else if record.lifecycle == ChatLifecycle::Open {
                                 this.store.update(cx, |store, cx| {
@@ -807,20 +806,25 @@ impl ExternalSessionsSettingsPanel {
     fn clear_tombstones(&mut self, cx: &mut Context<Self>) {
         let bridge = self.store.read(cx).bridge().clone();
 
-        if let Ok(cleared) = bridge.clear_deleted_tombstones() {
-            self.tombstone_count = 0;
+        cx.spawn(async move |this, cx| {
+            if let Ok(cleared) = bridge.clear_deleted_tombstones().await {
+                let _ = this.update(cx, |this, cx| {
+                    this.tombstone_count = 0;
 
-            self.overlays.update(cx, |overlays, cx| {
-                overlays.push_toast(
-                    ToastTone::Success,
-                    tr!(cx, "external_sessions.tombstones_cleared", count = cleared),
-                    None,
-                    cx,
-                );
-            });
+                    this.overlays.update(cx, |overlays, cx| {
+                        overlays.push_toast(
+                            ToastTone::Success,
+                            tr!(cx, "external_sessions.tombstones_cleared", count = cleared),
+                            None,
+                            cx,
+                        );
+                    });
 
-            self.trigger_disk_scan(cx);
-        }
+                    this.trigger_disk_scan(cx);
+                });
+            }
+        })
+        .detach();
     }
 
     fn render_toolbar(

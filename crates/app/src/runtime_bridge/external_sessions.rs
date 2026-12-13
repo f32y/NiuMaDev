@@ -17,7 +17,7 @@ use nmd_protocol::workspace::{
 use nmd_runtime::external_sessions::ExternalScanRootsOverride;
 use nmd_runtime::external_sessions::{
     DEFAULT_MAX_FILES_PER_SOURCE, build_local_activity_sync_status,
-    commit_external_scan_cache_updates, dismiss_chat_external_sync, import_external_chat_into_db,
+    commit_external_scan_cache_updates, dismiss_chat_external_sync, import_external_chat,
     inspect_chat_external_sync, load_external_scan_db_snapshot, merge_remote_external_chats,
     preview_external_chat_file, run_parallel_external_disk_scan,
 };
@@ -39,39 +39,52 @@ impl RuntimeBridge {
         cx: &mut App,
         on_result: impl FnOnce(Vec<ExternalChatCandidate>, &mut AsyncApp) + 'static,
     ) {
-        let db = Arc::clone(&self.inner.db);
+        let db = self.inner.db.clone();
         let overrides = self.inner.external_scan_roots_override.lock().clone();
         let bridge = self.clone();
 
-        spawn_bg(
-            cx,
-            move || {
-                let scan_now = now_ms();
-                let snapshot = load_external_scan_db_snapshot(&db.lock());
+        cx.spawn(async move |cx| {
+            let scan_now = now_ms();
+            let _ = db.flush().await;
 
-                let (mut candidates, cache_updates) = run_parallel_external_disk_scan(
-                    &snapshot,
-                    &workspace,
-                    &providers,
-                    overrides.as_ref(),
-                    DEFAULT_MAX_FILES_PER_SOURCE,
-                );
+            let snapshot = db
+                .read(|db| Ok(load_external_scan_db_snapshot(db)))
+                .await
+                .unwrap_or_default();
 
-                for candidate in &mut candidates {
-                    if candidate.has_external_update == Some(true)
-                        && let Some(existing_id) = candidate.existing_chat_id.as_ref()
-                        && bridge.is_chat_starting_or_locally_active(existing_id, scan_now)
-                    {
-                        candidate.has_external_update = None;
-                    }
+            let (mut candidates, cache_updates) = cx
+                .background_executor()
+                .spawn(async move {
+                    run_parallel_external_disk_scan(
+                        &snapshot,
+                        &workspace,
+                        &providers,
+                        overrides.as_ref(),
+                        DEFAULT_MAX_FILES_PER_SOURCE,
+                    )
+                })
+                .await;
+
+            for candidate in &mut candidates {
+                if candidate.has_external_update == Some(true)
+                    && let Some(existing_id) = candidate.existing_chat_id.as_ref()
+                    && bridge.is_chat_starting_or_locally_active(existing_id, scan_now)
+                {
+                    candidate.has_external_update = None;
                 }
+            }
 
-                commit_external_scan_cache_updates(&db.lock(), &cache_updates);
+            let _ = db
+                .write(move |db| {
+                    commit_external_scan_cache_updates(db, &cache_updates);
 
-                candidates
-            },
-            on_result,
-        );
+                    Ok(())
+                })
+                .await;
+
+            on_result(candidates, cx);
+        })
+        .detach();
     }
 
     /// Queries enabled ACP and DSH providers via `list_chats` and merges results with disk candidates.
@@ -84,7 +97,7 @@ impl RuntimeBridge {
         on_result: impl FnOnce(Vec<ExternalChatCandidate>, &mut AsyncApp) + 'static,
     ) {
         let runtime = self.runtime();
-        let db = Arc::clone(&self.inner.db);
+        let db = self.inner.db.clone();
 
         let tokio_task = Tokio::spawn(cx, async move {
             let Some(runtime) = runtime else {
@@ -95,7 +108,16 @@ impl RuntimeBridge {
                 .list_remote_external_chats(&providers, workspace.root_path.clone())
                 .await;
 
-            merge_remote_external_chats(current_candidates, remote, &db.lock(), &workspace)
+            db.read(move |db| {
+                Ok(merge_remote_external_chats(
+                    current_candidates,
+                    remote,
+                    db,
+                    &workspace,
+                ))
+            })
+            .await
+            .unwrap_or_default()
         });
 
         cx.spawn(async move |cx| {
@@ -140,13 +162,17 @@ impl RuntimeBridge {
         on_result: impl FnOnce(Result<(ChatRecord, ExternalChatImportOutcome), String>, &mut AsyncApp)
         + 'static,
     ) {
-        let db = Arc::clone(&self.inner.db);
+        let db = self.inner.db.clone();
         let blobs = Arc::clone(&self.inner.blobs);
 
-        spawn_bg(
+        spawn_tokio_result(
             cx,
-            move || {
-                import_external_chat_into_db(&db.lock(), &blobs, &workspace, &provider, &candidate)
+            "External chat import failed",
+            async move {
+                let _ = db.flush().await;
+
+                import_external_chat(&db, blobs, workspace, provider, candidate)
+                    .await
                     .map_err(|err| err.to_string())
             },
             on_result,
@@ -161,55 +187,70 @@ impl RuntimeBridge {
         cx: &mut App,
         on_result: impl FnOnce(Vec<ChatRecord>, ExternalChatBatchImportOutcome, &mut AsyncApp) + 'static,
     ) {
-        let db = Arc::clone(&self.inner.db);
+        let db = self.inner.db.clone();
         let blobs = Arc::clone(&self.inner.blobs);
 
-        spawn_bg(
-            cx,
-            move || {
-                let mut records = Vec::new();
-                let mut batch = ExternalChatBatchImportOutcome::default();
+        let tokio_task = Tokio::spawn(cx, async move {
+            let _ = db.flush().await;
 
-                for (provider, candidate) in items {
-                    let result = import_external_chat_into_db(
-                        &db.lock(),
-                        &blobs,
-                        &workspace,
-                        &provider,
-                        &candidate,
-                    );
+            let mut records = Vec::new();
+            let mut batch = ExternalChatBatchImportOutcome::default();
 
-                    match result {
-                        Ok((record, outcome)) => {
-                            if outcome.already_existed {
-                                if outcome.restored_from_lifecycle.is_some() {
-                                    batch.reopened_chat_ids.push(outcome.chat_id);
-                                }
-                            } else {
-                                batch.imported_chat_ids.push(outcome.chat_id);
+            for (provider, candidate) in items {
+                let external_chat_id = candidate.external_chat_id.clone();
+                let title = candidate.title.clone();
+
+                let result = import_external_chat(
+                    &db,
+                    Arc::clone(&blobs),
+                    workspace.clone(),
+                    provider,
+                    candidate,
+                )
+                .await;
+
+                match result {
+                    Ok((record, outcome)) => {
+                        if outcome.already_existed {
+                            if outcome.restored_from_lifecycle.is_some() {
+                                batch.reopened_chat_ids.push(outcome.chat_id);
                             }
+                        } else {
+                            batch.imported_chat_ids.push(outcome.chat_id);
+                        }
 
-                            records.push(record);
-                        }
-                        Err(err) => {
-                            batch.failed.push(ExternalChatBatchImportFailure {
-                                external_chat_id: candidate.external_chat_id,
-                                title: candidate.title,
-                                error: err.to_string(),
-                            });
-                        }
+                        records.push(record);
+                    }
+                    Err(err) => {
+                        batch.failed.push(ExternalChatBatchImportFailure {
+                            external_chat_id,
+                            title,
+                            error: err.to_string(),
+                        });
                     }
                 }
+            }
 
-                (records, batch)
-            },
-            move |(records, batch), cx| on_result(records, batch, cx),
-        );
+            (records, batch)
+        });
+
+        cx.spawn(async move |cx| {
+            if let Ok((records, batch)) = tokio_task.await {
+                on_result(records, batch, cx);
+            }
+        })
+        .detach();
     }
 
     /// Returns the number of deleted external session tombstones recorded in SQLite.
-    pub fn deleted_tombstone_count(&self) -> u64 {
-        self.inner.db.lock().count_deleted_tombstones().unwrap_or(0)
+    pub async fn deleted_tombstone_count(&self) -> u64 {
+        let _ = self.inner.db.flush().await;
+
+        self.inner
+            .db
+            .read(|db| db.count_deleted_tombstones())
+            .await
+            .unwrap_or(0)
     }
 
     fn is_chat_starting_or_locally_active(&self, chat_id: &ChatId, check_now: u64) -> bool {
@@ -235,37 +276,43 @@ impl RuntimeBridge {
         cx: &mut App,
         on_result: impl FnOnce(Vec<ExternalChatSyncStatus>, &mut AsyncApp) + 'static,
     ) {
-        let db = Arc::clone(&self.inner.db);
+        let db = self.inner.db.clone();
         let bridge = self.clone();
 
-        spawn_bg(
-            cx,
-            move || {
-                let check_now = now_ms();
+        cx.spawn(async move |cx| {
+            let check_now = now_ms();
 
-                let records: Vec<ChatRecord> = {
-                    let guard = db.lock();
-
-                    chat_ids
+            let records: Vec<ChatRecord> = db
+                .read(move |db| {
+                    Ok(chat_ids
                         .into_iter()
-                        .filter_map(|chat_id| guard.get_chat(&chat_id).ok().flatten())
+                        .filter_map(|chat_id| db.get_chat(&chat_id).ok().flatten())
                         .filter(|record| record.backend_meta.external_import.is_some())
-                        .collect()
-                };
+                        .collect())
+                })
+                .await
+                .unwrap_or_default();
 
-                records
-                    .iter()
-                    .map(|record| {
-                        if bridge.is_chat_starting_or_locally_active(&record.chat_id, check_now) {
-                            build_local_activity_sync_status(record)
-                        } else {
-                            inspect_chat_external_sync(record, check_now)
-                        }
-                    })
-                    .collect()
-            },
-            on_result,
-        );
+            let statuses = cx
+                .background_executor()
+                .spawn(async move {
+                    records
+                        .iter()
+                        .map(|record| {
+                            if bridge.is_chat_starting_or_locally_active(&record.chat_id, check_now)
+                            {
+                                build_local_activity_sync_status(record)
+                            } else {
+                                inspect_chat_external_sync(record, check_now)
+                            }
+                        })
+                        .collect()
+                })
+                .await;
+
+            on_result(statuses, cx);
+        })
+        .detach();
     }
 
     /// Reloads an imported chat from its external JSONL file and updates its sync watermark.
@@ -278,18 +325,18 @@ impl RuntimeBridge {
         + 'static,
     ) {
         let runtime = Arc::clone(&self.inner.runtime);
-
-        let mcp_servers = self
-            .inner
-            .db
-            .lock()
-            .list_mcp_servers(&self.inner.cipher)
-            .unwrap_or_default();
+        let db = self.inner.db.clone();
+        let cipher = Arc::clone(&self.inner.cipher);
 
         spawn_tokio_result(
             cx,
             "Reload task failed",
             async move {
+                let mcp_servers = db
+                    .read(move |db| db.list_mcp_servers(&cipher))
+                    .await
+                    .unwrap_or_default();
+
                 runtime
                     .reload_external_chat(&chat_id, provider, mcp_servers)
                     .await
@@ -306,11 +353,16 @@ impl RuntimeBridge {
         cx: &mut App,
         on_result: impl FnOnce(Result<Option<ExternalChatSyncStatus>, String>, &mut AsyncApp) + 'static,
     ) {
-        let db = Arc::clone(&self.inner.db);
+        let db = self.inner.db.clone();
 
-        spawn_bg(
+        spawn_tokio_result(
             cx,
-            move || dismiss_chat_external_sync(&db.lock(), &chat_id).map_err(|err| err.to_string()),
+            "Dismiss external sync task failed",
+            async move {
+                dismiss_chat_external_sync(&db, &chat_id)
+                    .await
+                    .map_err(|err| err.to_string())
+            },
             on_result,
         );
     }

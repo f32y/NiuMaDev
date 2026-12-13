@@ -140,15 +140,21 @@ impl SidebarView {
                         {
                             let id = chat_id.clone();
                             move |this, _window, cx| {
-                                if let Err(err) =
-                                    this.store.update(cx, |store, cx| store.fork_chat(&id, cx))
-                                {
-                                    this.overlays.toast_err(
-                                        "Fork failed",
-                                        Some(err.to_string().into()),
-                                        cx,
-                                    );
-                                }
+                                let task =
+                                    this.store.update(cx, |store, cx| store.fork_chat(&id, cx));
+
+                                cx.spawn(async move |this, cx| {
+                                    if let Err(err) = task.await {
+                                        let _ = this.update(cx, |this, cx| {
+                                            this.overlays.toast_err(
+                                                "Fork failed",
+                                                Some(err.to_string().into()),
+                                                cx,
+                                            );
+                                        });
+                                    }
+                                })
+                                .detach();
                             }
                         },
                         cx,

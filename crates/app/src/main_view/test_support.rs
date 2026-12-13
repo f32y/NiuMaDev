@@ -103,6 +103,16 @@ where
             .background_executor
             .timer(Duration::from_millis(step_ms))
             .await;
+
+        let real_yield = visual_cx.update(|_window, cx| {
+            let real_ms = step_ms.clamp(2, 8);
+
+            Tokio::spawn(cx, async move {
+                sleep(Duration::from_millis(real_ms)).await;
+            })
+        });
+
+        let _ = real_yield.await;
     }
 
     false

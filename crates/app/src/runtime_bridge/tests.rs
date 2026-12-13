@@ -349,7 +349,7 @@ async fn startup_model_switch_failure_aborts_explicit_and_default_models_but_tol
     }
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let db = Arc::new(Mutex::new(SqliteDatabase::open_in_memory().expect("db")));
+    let db = Database::open_in_memory().expect("db");
     let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blobs"));
 
     let html_renders =
@@ -362,7 +362,7 @@ async fn startup_model_switch_failure_aborts_explicit_and_default_models_but_tol
 
     let model_calls = Arc::new(Mutex::new(Vec::new()));
 
-    let mut config = AppRuntimeConfig::new(Arc::clone(&db), blobs, html_renders);
+    let mut config = AppRuntimeConfig::new(db.clone(), blobs, html_renders);
 
     let reject_error_for_factory = Arc::clone(&reject_error);
     let model_calls_for_factory = Arc::clone(&model_calls);
@@ -379,21 +379,20 @@ async fn startup_model_switch_failure_aborts_explicit_and_default_models_but_tol
 
     fs::create_dir_all(&ws_dir).expect("create repo dir");
 
-    db.lock()
-        .upsert_workspace(
-            &WorkspaceConfig {
-                id: ws_id.clone(),
-                name: "Repo".to_string(),
-                root_path: ws_dir.to_string_lossy().to_string(),
-                additional_dirs: Vec::new(),
-                trust_policy: None,
-                default_provider_id: None,
-                temporary: false,
-                created_at_ms: 1,
-                updated_at_ms: 1,
-            },
-            Some(0),
-        )
+    let ws_seed = WorkspaceConfig {
+        id: ws_id.clone(),
+        name: "Repo".to_string(),
+        root_path: ws_dir.to_string_lossy().to_string(),
+        additional_dirs: Vec::new(),
+        trust_policy: None,
+        default_provider_id: None,
+        temporary: false,
+        created_at_ms: 1,
+        updated_at_ms: 1,
+    };
+
+    db.write(move |db| db.upsert_workspace(&ws_seed, Some(0)))
+        .await
         .expect("insert workspace");
 
     let mut provider = ProviderConfig {
@@ -424,8 +423,10 @@ async fn startup_model_switch_failure_aborts_explicit_and_default_models_but_tol
         sort_order: 1,
     };
 
-    db.lock()
-        .upsert_provider(&provider, 1)
+    let provider_seed = provider.clone();
+
+    db.write(move |db| db.upsert_provider(&provider_seed, 1))
+        .await
         .expect("save provider");
 
     let pending_map: Arc<Mutex<HashMap<ChatId, PendingChatOptions>>> =
@@ -442,6 +443,7 @@ async fn startup_model_switch_failure_aborts_explicit_and_default_models_but_tol
             ws_dir.to_string_lossy().to_string(),
             None,
         )
+        .await
         .expect("create explicit chat");
 
     pending_map
@@ -485,8 +487,10 @@ async fn startup_model_switch_failure_aborts_explicit_and_default_models_but_tol
 
     provider.models.as_mut().expect("models").default_model = Some("deepseek-flash".to_string());
 
-    db.lock()
-        .upsert_provider(&provider, 2)
+    let provider_update = provider.clone();
+
+    db.write(move |db| db.upsert_provider(&provider_update, 2))
+        .await
         .expect("update provider default_model");
 
     let chat_default = runtime
@@ -496,6 +500,7 @@ async fn startup_model_switch_failure_aborts_explicit_and_default_models_but_tol
             ws_dir.to_string_lossy().to_string(),
             None,
         )
+        .await
         .expect("create default-model chat");
 
     let auth_err = match start_or_reconnect_chat(
@@ -540,17 +545,22 @@ async fn startup_model_switch_failure_aborts_explicit_and_default_models_but_tol
             ws_dir.to_string_lossy().to_string(),
             None,
         )
+        .await
         .expect("create resumed chat");
 
-    db.lock()
-        .update_chat(
-            &chat_resumed.chat_id,
+    let resumed_chat_id = chat_resumed.chat_id.clone();
+
+    db.write(move |db| {
+        db.update_chat(
+            &resumed_chat_id,
             &ChatRecordPatch {
                 last_model_id: Some(Some("retired-model".to_string())),
                 ..ChatRecordPatch::default()
             },
         )
-        .expect("persist stale saved model");
+    })
+    .await
+    .expect("persist stale saved model");
 
     let resumed_active = start_or_reconnect_chat(
         &runtime,
@@ -585,23 +595,25 @@ fn open_at_migrates_legacy_niumadev_sqlite() {
     let legacy_path = dir.path().join(LEGACY_DATABASE_FILE_NAME);
 
     {
-        let db = SqliteDatabase::open(&legacy_path).expect("open legacy db");
+        let (db, ()) = Database::open_and_hydrate(&legacy_path, |db| {
+            db.upsert_workspace(
+                &WorkspaceConfig {
+                    id: WorkspaceId::from("ws-legacy"),
+                    name: "Legacy Workspace".to_string(),
+                    root_path: "/tmp/legacy-ws".to_string(),
+                    additional_dirs: Vec::new(),
+                    trust_policy: None,
+                    default_provider_id: None,
+                    temporary: false,
+                    created_at_ms: 1,
+                    updated_at_ms: 1,
+                },
+                Some(0),
+            )
+        })
+        .expect("open legacy db");
 
-        db.upsert_workspace(
-            &WorkspaceConfig {
-                id: WorkspaceId::from("ws-legacy"),
-                name: "Legacy Workspace".to_string(),
-                root_path: "/tmp/legacy-ws".to_string(),
-                additional_dirs: Vec::new(),
-                trust_policy: None,
-                default_provider_id: None,
-                temporary: false,
-                created_at_ms: 1,
-                updated_at_ms: 1,
-            },
-            Some(0),
-        )
-        .expect("seed legacy workspace");
+        drop(db);
     }
 
     let bridge = RuntimeBridge::open_at(dir.path().to_path_buf()).expect("open migrated");
@@ -629,23 +641,28 @@ fn open_at_keeps_existing_nmd_sqlite_when_legacy_also_exists() {
         (&legacy_path, "ws-legacy", "Legacy Workspace"),
         (&current_path, "ws-current", "Current Workspace"),
     ] {
-        let db = SqliteDatabase::open(path).expect("open db");
+        let ws_id = ws_id.to_string();
+        let name = name.to_string();
 
-        db.upsert_workspace(
-            &WorkspaceConfig {
-                id: WorkspaceId::from(ws_id),
-                name: name.to_string(),
-                root_path: format!("/tmp/{ws_id}"),
-                additional_dirs: Vec::new(),
-                trust_policy: None,
-                default_provider_id: None,
-                temporary: false,
-                created_at_ms: 1,
-                updated_at_ms: 1,
-            },
-            Some(0),
-        )
-        .expect("seed workspace");
+        let (db, ()) = Database::open_and_hydrate(path, move |db| {
+            db.upsert_workspace(
+                &WorkspaceConfig {
+                    id: WorkspaceId::from(ws_id.clone()),
+                    name,
+                    root_path: format!("/tmp/{ws_id}"),
+                    additional_dirs: Vec::new(),
+                    trust_policy: None,
+                    default_provider_id: None,
+                    temporary: false,
+                    created_at_ms: 1,
+                    updated_at_ms: 1,
+                },
+                Some(0),
+            )
+        })
+        .expect("open db");
+
+        drop(db);
     }
 
     let bridge = RuntimeBridge::open_at(dir.path().to_path_buf()).expect("open existing");

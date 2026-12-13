@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use anyhow::{Result, anyhow, bail};
-use gpui::Context;
+use gpui::{Context, Task};
 use nmd_protocol::id::{McpServerId, ProviderId, ThemeId, WorkspaceId};
 use nmd_protocol::mcp::{McpServerConfig, McpServerScope, McpTransportConfig};
 use nmd_protocol::provider::{
@@ -361,7 +361,7 @@ impl AppStore {
 
         updated.additional_dirs = deduped_dirs;
 
-        self.bridge.upsert_workspace(&updated)?;
+        self.bridge.upsert_workspace(&updated);
 
         if let Some(slot) = self.workspaces.iter_mut().find(|ws| ws.id == updated.id) {
             *slot = updated.clone();
@@ -375,11 +375,18 @@ impl AppStore {
     }
 
     pub fn refresh_repo_script_trusts(&mut self, cx: &mut Context<Self>) {
-        if let Ok(trusts) = self.bridge.list_repo_script_trusts() {
-            self.repo_script_trusts = trusts;
+        let bridge = self.bridge.clone();
 
-            self.notify_if_visible(cx);
-        }
+        cx.spawn(async move |this, cx| {
+            if let Ok(trusts) = bridge.list_repo_script_trusts().await {
+                let _ = this.update(cx, |this, cx| {
+                    this.repo_script_trusts = trusts;
+
+                    this.notify_if_visible(cx);
+                });
+            }
+        })
+        .detach();
     }
 
     pub fn revoke_workspace_trust(
@@ -387,10 +394,14 @@ impl AppStore {
         workspace_id: &WorkspaceId,
         cx: &mut Context<Self>,
     ) -> Result<bool> {
-        let revoked = self.bridge.delete_repo_script_trust(workspace_id)?;
+        self.bridge.delete_repo_script_trust(workspace_id);
+
+        let before = self.repo_script_trusts.len();
 
         self.repo_script_trusts
             .retain(|record| &record.workspace_id != workspace_id);
+
+        let revoked = self.repo_script_trusts.len() != before;
 
         self.notify_if_visible(cx);
 
@@ -507,7 +518,7 @@ impl AppStore {
 
         server.updated_at_ms = now_ms();
 
-        self.bridge.upsert_mcp_server(&server)?;
+        self.bridge.upsert_mcp_server(&server);
 
         if let Some(slot) = self
             .mcp_servers
@@ -557,9 +568,13 @@ impl AppStore {
         server_id: &McpServerId,
         cx: &mut Context<Self>,
     ) -> Result<bool> {
-        let deleted = self.bridge.delete_mcp_server(server_id)?;
+        self.bridge.delete_mcp_server(server_id);
+
+        let before = self.mcp_servers.len();
 
         self.mcp_servers.retain(|entry| &entry.id != server_id);
+
+        let deleted = self.mcp_servers.len() != before;
 
         self.notify_if_visible(cx);
 
@@ -571,14 +586,20 @@ impl AppStore {
         incoming: ParsedMcpImport,
         strategy: McpImportConflictStrategy,
         cx: &mut Context<Self>,
-    ) -> Result<McpImportReport> {
-        let report = self.bridge.import_mcp_servers(incoming, strategy)?;
+    ) -> Task<Result<McpImportReport>> {
+        let bridge = self.bridge.clone();
 
-        self.mcp_servers = report.servers.clone();
+        cx.spawn(async move |this, cx| {
+            let report = bridge.import_mcp_servers(incoming, strategy).await?;
 
-        self.notify_if_visible(cx);
+            this.update(cx, |this, cx| {
+                this.mcp_servers = report.servers.clone();
 
-        Ok(report)
+                this.notify_if_visible(cx);
+
+                Ok(report)
+            })?
+        })
     }
 
     pref_setter!(pub fn set_frame_rate_limit(limit: FrameRateLimit) -> frame_rate_limit, after: |this: &mut Self, _: &mut Context<Self>| {
@@ -641,11 +662,11 @@ impl AppStore {
         &mut self,
         mut provider: ProviderConfig,
         cx: &mut Context<Self>,
-    ) -> Result<ProviderConfig> {
+    ) -> Task<Result<ProviderConfig>> {
         let trimmed_name = provider.name.trim().to_string();
 
         if trimmed_name.is_empty() {
-            bail!("provider name must not be empty");
+            return Task::ready(Err(anyhow!("provider name must not be empty")));
         }
 
         provider.name = trimmed_name;
@@ -664,30 +685,36 @@ impl AppStore {
                 .count();
 
             if remaining_enabled == 0 {
-                bail!("at least one provider must remain enabled");
+                return Task::ready(Err(anyhow!("at least one provider must remain enabled")));
             }
         }
 
-        let saved = self.bridge.save_provider(&provider, cx)?;
+        let bridge = self.bridge.clone();
 
-        if let Some(slot) = self.providers.iter_mut().find(|entry| entry.id == saved.id) {
-            *slot = saved.clone();
-        } else {
-            self.providers.push(saved.clone());
-        }
+        cx.spawn(async move |this, cx| {
+            let saved = bridge.save_provider(provider).await?;
 
-        self.providers.sort_by(|left, right| {
-            left.sort_order
-                .cmp(&right.sort_order)
-                .then_with(|| left.id.as_str().cmp(right.id.as_str()))
-        });
+            this.update(cx, |this, cx| {
+                if let Some(slot) = this.providers.iter_mut().find(|entry| entry.id == saved.id) {
+                    *slot = saved.clone();
+                } else {
+                    this.providers.push(saved.clone());
+                }
 
-        self.providers_revision = self.providers_revision.wrapping_add(1);
+                this.providers.sort_by(|left, right| {
+                    left.sort_order
+                        .cmp(&right.sort_order)
+                        .then_with(|| left.id.as_str().cmp(right.id.as_str()))
+                });
 
-        self.ensure_valid_default_provider();
-        self.notify_if_visible(cx);
+                this.providers_revision = this.providers_revision.wrapping_add(1);
 
-        Ok(saved)
+                this.ensure_valid_default_provider();
+                this.notify_if_visible(cx);
+
+                Ok(saved)
+            })?
+        })
     }
 
     pub fn set_provider_enabled(
@@ -695,13 +722,13 @@ impl AppStore {
         provider_id: &ProviderId,
         enabled: bool,
         cx: &mut Context<Self>,
-    ) -> Result<ProviderConfig> {
+    ) -> Task<Result<ProviderConfig>> {
         let Some(mut provider) = self.provider_by_id(provider_id).cloned() else {
-            bail!("provider not found");
+            return Task::ready(Err(anyhow!("provider not found")));
         };
 
         if provider.enabled == enabled {
-            return Ok(provider);
+            return Task::ready(Ok(provider));
         }
 
         provider.enabled = enabled;
@@ -734,7 +761,7 @@ impl AppStore {
             }
         }
 
-        self.bridge.delete_provider(provider_id, cx)?;
+        self.bridge.delete_provider(provider_id, cx);
 
         self.providers.retain(|entry| &entry.id != provider_id);
         self.provider_statuses.remove(provider_id);
@@ -754,7 +781,13 @@ impl AppStore {
         provider_id: &ProviderId,
         cx: &mut Context<Self>,
     ) -> Result<ProviderConfig> {
-        let restored = self.bridge.reset_builtin_provider(provider_id, cx)?;
+        let existing_sort_order = self
+            .provider_by_id(provider_id)
+            .map(|entry| entry.sort_order);
+
+        let restored = self
+            .bridge
+            .reset_builtin_provider(provider_id, existing_sort_order, cx)?;
 
         if let Some(slot) = self
             .providers
@@ -778,14 +811,20 @@ impl AppStore {
         &mut self,
         env: Vec<ProviderEnvVar>,
         cx: &mut Context<Self>,
-    ) -> Result<Vec<ProviderEnvVar>> {
-        let saved = self.bridge.set_global_env(&env, cx)?;
+    ) -> Task<Result<Vec<ProviderEnvVar>>> {
+        let bridge = self.bridge.clone();
 
-        self.global_env = saved.clone();
+        cx.spawn(async move |this, cx| {
+            let saved = bridge.set_global_env(env).await?;
 
-        self.notify_if_visible(cx);
+            this.update(cx, |this, cx| {
+                this.global_env = saved.clone();
 
-        Ok(saved)
+                this.notify_if_visible(cx);
+
+                Ok(saved)
+            })?
+        })
     }
 
     pub fn apply_provider_status(

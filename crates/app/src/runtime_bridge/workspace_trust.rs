@@ -32,21 +32,25 @@ impl RuntimeBridge {
             && resolve_agent_trust_preset(provider.kind()).is_some()
     }
 
-    pub fn prepare_workspace_trust(
+    pub async fn prepare_workspace_trust(
         &self,
         workspace: &WorkspaceConfig,
         provider: &ProviderConfig,
         global_auto_pre_trust: bool,
     ) -> WorkspaceTrustPrepareResult {
+        let _ = self.inner.db.flush().await;
+
+        let ws_id = workspace.id.clone();
+
         let stored_trust = self
             .inner
             .db
-            .lock()
-            .get_repo_script_trust(&workspace.id, WORKSPACE_PRETRUST_TARGET_KEY)
+            .read(move |db| db.get_repo_script_trust(&ws_id, WORKSPACE_PRETRUST_TARGET_KEY))
+            .await
             .ok()
             .flatten();
 
-        let env_opts = self.trust_env_options_for_provider(provider);
+        let env_opts = self.trust_env_options_for_provider(provider).await;
 
         prepare_workspace_pre_trust(
             workspace,
@@ -57,7 +61,7 @@ impl RuntimeBridge {
         )
     }
 
-    pub fn approve_workspace_trust(
+    pub async fn approve_workspace_trust(
         &self,
         workspace: &WorkspaceConfig,
         provider: &ProviderConfig,
@@ -66,18 +70,22 @@ impl RuntimeBridge {
         files: Vec<RepoScriptFileDigest>,
         mode: RepoScriptApprovalMode,
     ) -> WorkspaceTrustApproveResult {
+        let _ = self.inner.db.flush().await;
+
+        let ws_id = workspace.id.clone();
+
         let existing = self
             .inner
             .db
-            .lock()
-            .get_repo_script_trust(&workspace.id, WORKSPACE_PRETRUST_TARGET_KEY)
+            .read(move |db| db.get_repo_script_trust(&ws_id, WORKSPACE_PRETRUST_TARGET_KEY))
+            .await
             .ok()
             .flatten();
 
-        let env_opts = self.trust_env_options_for_provider(provider);
-        let db = Arc::clone(&self.inner.db);
+        let env_opts = self.trust_env_options_for_provider(provider).await;
+        let mut to_persist = None;
 
-        approve_workspace_scripts_and_pre_trust(
+        let result = approve_workspace_scripts_and_pre_trust(
             workspace,
             Some(provider.kind()),
             global_auto_pre_trust,
@@ -87,13 +95,23 @@ impl RuntimeBridge {
             mode,
             now_ms(),
             |record| {
-                let _ = db.lock().upsert_repo_script_trust(record);
+                to_persist = Some(record.clone());
             },
             &env_opts,
-        )
+        );
+
+        if let Some(record) = to_persist {
+            let _ = self
+                .inner
+                .db
+                .write(move |db| db.upsert_repo_script_trust(&record))
+                .await;
+        }
+
+        result
     }
 
-    pub(super) fn trust_env_options_for_provider(
+    pub(super) async fn trust_env_options_for_provider(
         &self,
         provider: &ProviderConfig,
     ) -> WorkspaceTrustEnvOptions {
@@ -110,23 +128,30 @@ impl RuntimeBridge {
             (None, env::vars().collect())
         };
 
-        let effective = {
-            let db = self.inner.db.lock();
+        let provider_clone = provider.clone();
+        let cipher = Arc::clone(&self.inner.cipher);
 
-            let provider_secrets = db.list_provider_secrets(&provider.id).unwrap_or_default();
+        let effective = self
+            .inner
+            .db
+            .read(move |db| {
+                let provider_secrets = db
+                    .list_provider_secrets(&provider_clone.id)
+                    .unwrap_or_default();
 
-            let global_env = db.get_global_env().unwrap_or_default();
+                let global_env = db.get_global_env().unwrap_or_default();
+                let global_secrets = db.list_global_secrets().unwrap_or_default();
 
-            let global_secrets = db.list_global_secrets().unwrap_or_default();
-
-            resolve_effective_provider_env(
-                provider,
-                &provider_secrets,
-                &global_env,
-                &global_secrets,
-                &self.inner.cipher,
-            )
-        };
+                Ok(resolve_effective_provider_env(
+                    &provider_clone,
+                    &provider_secrets,
+                    &global_env,
+                    &global_secrets,
+                    &cipher,
+                ))
+            })
+            .await
+            .unwrap_or_default();
 
         apply_resolved_env(&mut env_map, &effective);
 

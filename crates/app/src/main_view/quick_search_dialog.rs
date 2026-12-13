@@ -200,7 +200,7 @@ impl QuickSearchDialog {
         query: impl Into<String>,
         window: &Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> gpui::Task<()> {
         let value = query.into();
 
         self.query = value.clone();
@@ -210,20 +210,29 @@ impl QuickSearchDialog {
             input.set_text(value, window, cx);
         });
 
-        self.run_search_sync(cx);
+        let task = self.run_search_for_test(cx);
 
         cx.notify();
+
+        task
     }
 
     #[cfg(test)]
-    pub(crate) fn set_scope_for_test(&mut self, scope: GlobalSearchScope, cx: &mut Context<Self>) {
+    pub(crate) fn set_scope_for_test(
+        &mut self,
+        scope: GlobalSearchScope,
+        cx: &mut Context<Self>,
+    ) -> gpui::Task<()> {
         self.scope = scope;
         self.selected_index = 0;
 
         self.sync_input_placeholder(cx);
-        self.run_search_sync(cx);
+
+        let task = self.run_search_for_test(cx);
 
         cx.notify();
+
+        task
     }
 
     #[cfg(test)]
@@ -234,20 +243,22 @@ impl QuickSearchDialog {
         titles_only: bool,
         include_tool_outputs: bool,
         cx: &mut Context<Self>,
-    ) {
+    ) -> gpui::Task<()> {
         self.include_closed = include_closed;
         self.include_archived = include_archived;
         self.titles_only = titles_only;
         self.include_tool_outputs = include_tool_outputs;
         self.selected_index = 0;
 
-        self.run_search_sync(cx);
+        let task = self.run_search_for_test(cx);
 
         cx.notify();
+
+        task
     }
 
     #[cfg(test)]
-    pub(crate) fn match_count(&self, _cx: &Context<Self>) -> usize {
+    pub(crate) fn match_count(&self, _cx: &App) -> usize {
         self.total_row_count()
     }
 
@@ -257,16 +268,32 @@ impl QuickSearchDialog {
     }
 
     #[cfg(test)]
-    fn run_search_sync(&mut self, cx: &Context<Self>) {
+    fn run_search_for_test(&mut self, cx: &mut Context<Self>) -> gpui::Task<()> {
         self.debounce_task = None;
         self.search_generation = self.search_generation.wrapping_add(1);
 
+        let generation = self.search_generation;
         let query = self.build_query(cx);
         let bridge = self.store.read(cx).bridge().clone();
 
-        self.response = bridge.global_search_sync(&query).unwrap_or_default();
+        cx.spawn(async move |this, cx| {
+            let response = bridge
+                .global_search_for_test(query)
+                .await
+                .unwrap_or_default();
 
-        self.clamp_selection();
+            let _ = this.update(cx, |this, cx| {
+                if this.search_generation != generation {
+                    return;
+                }
+
+                this.response = response;
+
+                this.clamp_selection();
+
+                cx.notify();
+            });
+        })
     }
 
     fn sync_input_placeholder(&self, cx: &mut Context<Self>) {
@@ -452,7 +479,7 @@ impl QuickSearchDialog {
                 matched_seq,
                 matched_turn,
             } => {
-                let open_result = self.store.update(cx, |store, cx| {
+                let reopen_task = self.store.update(cx, |store, cx| {
                     if let Some(item_id) = matched_item_id {
                         store.queue_chat_jump(
                             chat_id.clone(),
@@ -465,18 +492,32 @@ impl QuickSearchDialog {
                     if *lifecycle == ChatLifecycle::Open {
                         store.select_chat(chat_id, cx);
 
-                        Ok(())
+                        None
                     } else {
-                        store.reopen_chat_from_history(chat_id, cx).map(|_| ())
+                        Some(store.reopen_chat_from_history(chat_id, cx))
                     }
                 });
 
-                if let Err(err) = open_result {
-                    self.overlays.toast_err(
-                        tr!(cx, "resume.restore_failed"),
-                        Some(SharedString::from(err.to_string())),
-                        cx,
-                    );
+                if let Some(task) = reopen_task {
+                    cx.spawn(async move |this, cx| {
+                        let res = task.await;
+
+                        let _ = this.update(cx, |this, cx| match res {
+                            Ok(_) => {
+                                this.overlays.update(cx, |overlays, cx| {
+                                    overlays.dismiss_dialogs(cx);
+                                });
+                            }
+                            Err(err) => {
+                                this.overlays.toast_err(
+                                    tr!(cx, "resume.restore_failed"),
+                                    Some(SharedString::from(err.to_string())),
+                                    cx,
+                                );
+                            }
+                        });
+                    })
+                    .detach();
 
                     return;
                 }

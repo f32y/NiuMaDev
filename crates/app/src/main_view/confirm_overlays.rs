@@ -448,19 +448,38 @@ impl ShellOverlayHostView {
                     preview,
                     focus,
                     move |window, cx| {
-                        let res = store
+                        let task = store
                             .update(cx, |s, cx| s.fork_chat_from_turn(&chat_id, Some(turn), cx));
 
-                        let ok = res.is_ok();
-                        let ok_toast = tr!(cx, "chat.forked_toast", turn = turn);
+                        let overlays = overlays.clone();
+                        let workspace_focus = workspace_focus.clone();
+                        let window_handle = window.window_handle();
 
-                        finish_confirm_result(&overlays, res, Some(ok_toast), "Fork failed", cx);
+                        cx.spawn(async move |cx| {
+                            let res = task.await;
+                            let ok = res.is_ok();
 
-                        if ok {
-                            let handle = workspace_focus.read(cx).composer_focus_handle(cx);
+                            let _ = cx.update(|cx| {
+                                let ok_toast = tr!(cx, "chat.forked_toast", turn = turn);
 
-                            window.focus(&handle, cx);
-                        }
+                                finish_confirm_result(
+                                    &overlays,
+                                    res,
+                                    Some(ok_toast),
+                                    "Fork failed",
+                                    cx,
+                                );
+                            });
+
+                            if ok {
+                                let _ = window_handle.update(cx, |_, window, cx| {
+                                    let handle = workspace_focus.read(cx).composer_focus_handle(cx);
+
+                                    window.focus(&handle, cx);
+                                });
+                            }
+                        })
+                        .detach();
                     },
                     cx,
                 )

@@ -1047,7 +1047,7 @@ impl AppStore {
 
         let now = now_ms();
 
-        self.bridge.activate_workspace(workspace_id, now)?;
+        self.bridge.activate_workspace(workspace_id, now);
 
         self.workspaces[index].temporary = false;
         self.workspaces[index].updated_at_ms = now;
@@ -1091,7 +1091,7 @@ impl AppStore {
             if !temporary && self.workspaces[existing_idx].temporary {
                 let now = now_ms();
 
-                self.bridge.activate_workspace(&existing_id, now)?;
+                self.bridge.activate_workspace(&existing_id, now);
 
                 self.workspaces[existing_idx].temporary = false;
                 self.workspaces[existing_idx].updated_at_ms = now;
@@ -1132,7 +1132,7 @@ impl AppStore {
             updated_at_ms: now,
         };
 
-        self.bridge.upsert_workspace(&workspace)?;
+        self.bridge.upsert_workspace(&workspace);
         self.workspaces.push(workspace.clone());
 
         self.active_workspace_id = Some(workspace.id.clone());
@@ -1172,7 +1172,14 @@ impl AppStore {
             }
         }
 
-        let deleted_chat_ids = self.bridge.delete_workspace(workspace_id)?;
+        let deleted_chat_ids: Vec<ChatId> = self
+            .chats
+            .iter()
+            .filter(|chat| &chat.workspace_id == workspace_id)
+            .map(|chat| chat.chat_id.clone())
+            .collect();
+
+        self.bridge.delete_workspace(workspace_id);
 
         self.workspaces.retain(|ws| &ws.id != workspace_id);
         self.collapsed_workspaces.remove(workspace_id);
@@ -1257,7 +1264,7 @@ impl AppStore {
         let ordered_ids: Vec<WorkspaceId> =
             self.workspaces.iter().map(|ws| ws.id.clone()).collect();
 
-        self.bridge.reorder_workspaces(&ordered_ids)?;
+        self.bridge.reorder_workspaces(&ordered_ids);
 
         self.notify_if_visible(cx);
 
@@ -1329,11 +1336,11 @@ impl AppStore {
     }
 
     fn persist_preferences(&self, patch: AppPreferencesPatch) {
-        let _ = self.bridge.patch_app_state(Some(patch), None);
+        self.bridge.patch_app_state(Some(patch), None);
     }
 
     fn persist_desktop_ui(&self, patch: DesktopUiStatePatch) {
-        let _ = self.bridge.patch_app_state(None, Some(patch));
+        self.bridge.patch_app_state(None, Some(patch));
     }
 
     fn notify_if_visible(&mut self, cx: &mut Context<Self>) {

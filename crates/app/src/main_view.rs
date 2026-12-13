@@ -331,7 +331,7 @@ impl MainView {
                 bridge.shutdown_all_terminals();
 
                 if cx.platform_info().os != OperatingSystem::Mac {
-                    let _ = bridge.cleanup_temporary_workspaces();
+                    bridge.cleanup_temporary_workspaces_detached();
                 }
 
                 return true;
@@ -352,7 +352,7 @@ impl MainView {
                 bridge.shutdown_all_terminals();
 
                 if cx.platform_info().os != OperatingSystem::Mac {
-                    let _ = bridge.cleanup_temporary_workspaces();
+                    bridge.cleanup_temporary_workspaces_detached();
                 }
 
                 return true;
@@ -370,9 +370,10 @@ impl MainView {
 
             bridge.shutdown_all_terminals();
 
-            let _ = bridge.cleanup_temporary_workspaces();
-
-            async {}
+            async move {
+                let _ = bridge.cleanup_temporary_workspaces().await;
+                bridge.shutdown_db().await;
+            }
         });
 
         let focus_handle = cx.focus_handle();
@@ -742,7 +743,7 @@ impl MainView {
         bridge.shutdown_all_terminals();
 
         if quit_app || cx.platform_info().os != OperatingSystem::Mac {
-            let _ = bridge.cleanup_temporary_workspaces();
+            bridge.cleanup_temporary_workspaces_detached();
         }
 
         self.allow_window_close.set(true);

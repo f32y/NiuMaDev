@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result};
 use gpui::{App, AsyncApp};
 use gpui_tokio::Tokio;
 use nmd_protocol::id::{McpServerId, ProviderId};
@@ -16,78 +16,94 @@ use nmd_protocol::provider::{
 };
 use nmd_protocol::workspace::WorkspaceConfig;
 use nmd_runtime::app_runtime::default_builtin_providers;
+use nmd_runtime::host_events::HostEvent;
 use nmd_runtime::login_env::LoginShellEnv;
 use nmd_runtime::provider_ops::{
     OnboardingHarnessCandidate, detect_onboarding_harnesses as run_detect_onboarding_harnesses,
-    is_provider_runtime_equal, sanitize_endpoint_for_log,
 };
 use nmd_runtime::workspace::{
     DiscoveredExternalMcp, McpImportConflictStrategy, McpImportReport, ParsedMcpImport,
     discover_external_mcp_configs, import_mcp_servers_into_db, validate_mcp_http_url,
 };
-use nmd_storage::secret_cipher::{
-    PROVIDER_CUSTOM_API_KEY_SECRET_NAME, SecretScope, prepare_custom_api_for_storage,
-    prepare_env_vars_for_storage, redact_custom_api_for_client, redact_env_vars_for_client,
-};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
-use tracing::debug;
 
 use super::{
-    McpVerifyOutcome, RuntimeBridge, now_ms, spawn_tokio_opt, spawn_tokio_or_else,
+    McpVerifyOutcome, RuntimeBridge, now_ms, spawn_bg, spawn_tokio_opt, spawn_tokio_or_else,
     spawn_tokio_result,
 };
 
 impl RuntimeBridge {
-    pub fn upsert_mcp_server(&self, server: &McpServerConfig) -> Result<()> {
-        Ok(self
-            .inner
+    pub fn upsert_mcp_server(&self, server: &McpServerConfig) {
+        let server = server.clone();
+        let cipher = Arc::clone(&self.inner.cipher);
+
+        self.inner
             .db
-            .lock()
-            .upsert_mcp_server(server, &self.inner.cipher)?)
+            .write_detached(move |db| db.upsert_mcp_server(&server, &cipher));
     }
 
-    pub fn delete_mcp_server(&self, server_id: &McpServerId) -> Result<bool> {
-        Ok(self.inner.db.lock().delete_mcp_server(server_id)?)
+    pub fn delete_mcp_server(&self, server_id: &McpServerId) {
+        let server_id = server_id.clone();
+
+        self.inner.db.write_detached(move |db| {
+            let _ = db.delete_mcp_server(&server_id)?;
+
+            Ok(())
+        });
     }
 
     pub fn list_always_allowed_mcp_servers(&self) -> Vec<McpServerApproval> {
         self.inner.runtime.list_always_allowed_mcp_servers()
     }
 
-    pub fn revoke_mcp_server_approval(&self, server_name: &str) -> Result<bool> {
-        Ok(self.inner.runtime.revoke_mcp_server_approval(server_name)?)
+    pub async fn revoke_mcp_server_approval(&self, server_name: &str) -> Result<bool> {
+        Ok(self
+            .inner
+            .runtime
+            .revoke_mcp_server_approval(server_name)
+            .await?)
     }
 
-    pub fn clear_all_mcp_server_approvals(&self) -> Result<bool> {
-        Ok(self.inner.runtime.clear_all_mcp_server_approvals()?)
+    pub async fn clear_all_mcp_server_approvals(&self) -> Result<bool> {
+        Ok(self.inner.runtime.clear_all_mcp_server_approvals().await?)
     }
 
     pub fn discover_external_mcp(
         &self,
-        workspace: Option<&WorkspaceConfig>,
-    ) -> Vec<DiscoveredExternalMcp> {
-        let home_dir = nmd_protocol::path::resolve_home_dir();
+        workspace: Option<WorkspaceConfig>,
+        cx: &mut App,
+        on_result: impl FnOnce(Vec<DiscoveredExternalMcp>, &mut AsyncApp) + 'static,
+    ) {
+        spawn_bg(
+            cx,
+            move || {
+                let home_dir = nmd_protocol::path::resolve_home_dir();
+                let ws_root = workspace
+                    .as_ref()
+                    .map(|ws| Path::new(ws.root_path.as_str()));
+                let ws_id = workspace.as_ref().map(|ws| &ws.id);
 
-        let ws_root = workspace.map(|ws| Path::new(ws.root_path.as_str()));
-        let ws_id = workspace.map(|ws| &ws.id);
-
-        discover_external_mcp_configs(home_dir.as_deref(), ws_root, ws_id, now_ms())
+                discover_external_mcp_configs(home_dir.as_deref(), ws_root, ws_id, now_ms())
+            },
+            on_result,
+        );
     }
 
-    pub fn import_mcp_servers(
+    pub async fn import_mcp_servers(
         &self,
         incoming: ParsedMcpImport,
         strategy: McpImportConflictStrategy,
     ) -> Result<McpImportReport> {
-        let db = self.inner.db.lock();
+        let cipher = Arc::clone(&self.inner.cipher);
 
-        Ok(import_mcp_servers_into_db(
-            &db,
-            &self.inner.cipher,
-            incoming,
-            strategy,
-        )?)
+        let report = self
+            .inner
+            .db
+            .write(move |db| Ok(import_mcp_servers_into_db(db, &cipher, incoming, strategy)))
+            .await??;
+
+        Ok(report)
     }
 
     /// Probes an MCP server's executable path or HTTP/SSE socket reachability off the UI thread.
@@ -114,148 +130,31 @@ impl RuntimeBridge {
         .detach();
     }
 
-    pub fn save_provider(&self, submitted: &ProviderConfig, cx: &App) -> Result<ProviderConfig> {
-        let now = now_ms();
+    pub async fn save_provider(&self, submitted: ProviderConfig) -> Result<ProviderConfig> {
+        Ok(self.inner.runtime.save_provider(&submitted).await?)
+    }
 
-        let (redacted, runtime_changed, prev_models) = {
-            let db = self.inner.db.lock();
+    pub fn delete_provider(&self, provider_id: &ProviderId, cx: &App) {
+        let provider_id_write = provider_id.clone();
 
-            let previous = db
-                .list_providers()?
-                .into_iter()
-                .find(|entry| entry.id == submitted.id);
+        self.inner.db.write_detached(move |db| {
+            let _ = db.delete_provider(&provider_id_write)?;
 
-            let existing_secrets = db.list_provider_secrets(&submitted.id)?;
-
-            let mut prepared = prepare_env_vars_for_storage(
-                SecretScope::Provider(submitted.id.as_str()),
-                &submitted.env,
-                &existing_secrets,
-                &self.inner.cipher,
-            )?;
-
-            let sanitized_api = prepare_custom_api_for_storage(
-                SecretScope::Provider(submitted.id.as_str()),
-                submitted.options.custom_api(),
-                &existing_secrets,
-                &mut prepared.encrypted_secrets,
-                &self.inner.cipher,
-            )?;
-
-            let mut sanitized = submitted.clone();
-
-            sanitized.env = prepared.sanitized_env;
-
-            sanitized.options.set_custom_api(sanitized_api);
-
-            let runtime_changed = previous
-                .as_ref()
-                .is_none_or(|prev| !is_provider_runtime_equal(prev, &sanitized))
-                || prepared.encrypted_secrets != existing_secrets;
-
-            db.upsert_provider(&sanitized, now)?;
-            db.replace_provider_secrets(&submitted.id, &prepared.encrypted_secrets, now)?;
-
-            let custom_api_key_submitted = submitted
-                .options
-                .custom_api()
-                .is_some_and(|api| !api.api_key.trim().is_empty());
-
-            let custom_api_key_stored = prepared
-                .encrypted_secrets
-                .contains_key(PROVIDER_CUSTOM_API_KEY_SECRET_NAME);
-
-            let custom_models: Vec<&str> = sanitized
-                .models
-                .as_ref()
-                .map(|m| m.custom_models.iter().map(|c| c.slug.as_str()).collect())
-                .unwrap_or_default();
-
-            let env_keys: Vec<String> = sanitized
-                .env
-                .iter()
-                .filter(|entry| entry.enabled)
-                .map(|entry| {
-                    if entry.unset == Some(true) {
-                        format!("!{}", entry.name)
-                    } else {
-                        entry.name.clone()
-                    }
-                })
-                .collect();
-
-            debug!(
-                provider_id = sanitized.id.as_str(),
-                provider_kind = sanitized.kind().as_str(),
-                custom_api_endpoint = %sanitize_endpoint_for_log(sanitized.options.custom_api_endpoint()),
-                custom_api_key_submitted,
-                custom_api_key_stored,
-                default_model = ?sanitized.models.as_ref().and_then(|m| m.default_model.as_deref()),
-                custom_models = ?custom_models,
-                env_keys = ?env_keys,
-                runtime_changed,
-                "saved provider configuration"
-            );
-
-            let prev_models = previous.and_then(|prev| prev.models);
-
-            let mut redacted = sanitized;
-
-            redacted.env = redact_env_vars_for_client(&redacted.env, &prepared.encrypted_secrets);
-
-            let redacted_api = redact_custom_api_for_client(
-                redacted.options.custom_api(),
-                &prepared.encrypted_secrets,
-            );
-
-            redacted.options.set_custom_api(redacted_api);
-
-            (redacted, runtime_changed, prev_models)
-        };
+            Ok(())
+        });
 
         self.inner
             .runtime
-            .invalidate_thought_level_memory_on_provider_update(
-                &redacted.id,
-                prev_models.as_ref(),
-                redacted.models.as_ref(),
-            );
+            .host_events()
+            .emit(HostEvent::ProvidersChanged);
 
-        self.inner.runtime.sync_provider_mcp_auto_allow(&redacted);
-
-        if runtime_changed {
-            self.invalidate_provider_pools_async(Some(redacted.id.clone()), cx);
-        }
-
-        Ok(redacted)
-    }
-
-    pub fn delete_provider(&self, provider_id: &ProviderId, cx: &App) -> Result<bool> {
-        let deleted = {
-            let db = self.inner.db.lock();
-
-            if db
-                .list_providers()?
-                .into_iter()
-                .find(|entry| &entry.id == provider_id)
-                .is_some_and(|entry| entry.is_builtin)
-            {
-                bail!("built-in providers cannot be deleted");
-            }
-
-            db.delete_provider(provider_id)?
-        };
-
-        if deleted {
-            self.invalidate_provider_pools_async(Some(provider_id.clone()), cx);
-        }
-
-        Ok(deleted)
+        self.invalidate_provider_pools_async(Some(provider_id.clone()), cx);
     }
 
     pub fn reset_builtin_provider(
         &self,
         provider_id: &ProviderId,
+        existing_sort_order: Option<u32>,
         cx: &App,
     ) -> Result<ProviderConfig> {
         let mut template = default_builtin_providers()
@@ -263,56 +162,48 @@ impl RuntimeBridge {
             .find(|entry| &entry.id == provider_id)
             .with_context(|| format!("built-in provider '{}' not found", provider_id.as_str()))?;
 
-        let now = now_ms();
-
-        {
-            let db = self.inner.db.lock();
-
-            if let Some(existing) = db
-                .list_providers()?
-                .into_iter()
-                .find(|entry| &entry.id == provider_id)
-            {
-                template.sort_order = existing.sort_order;
-            }
-
-            db.upsert_provider(&template, now)?;
-            db.delete_provider_secrets(provider_id)?;
+        if let Some(sort_order) = existing_sort_order {
+            template.sort_order = sort_order;
         }
 
+        let now = now_ms();
+        let pid = provider_id.clone();
+        let template_write = template.clone();
+
+        self.inner.db.write_detached(move |db| {
+            db.transaction(|tx| {
+                let mut record = template_write;
+
+                if existing_sort_order.is_none()
+                    && let Some(existing) = tx
+                        .read()
+                        .list_providers()?
+                        .into_iter()
+                        .find(|entry| entry.id == pid)
+                {
+                    record.sort_order = existing.sort_order;
+                }
+
+                tx.upsert_provider(&record, now)?;
+                tx.delete_provider_secrets(&pid)
+            })
+        });
+
         self.inner.runtime.sync_provider_mcp_auto_allow(&template);
+        self.inner
+            .runtime
+            .host_events()
+            .emit(HostEvent::ProvidersChanged);
         self.invalidate_provider_pools_async(Some(provider_id.clone()), cx);
 
         Ok(template)
     }
 
-    pub fn set_global_env(
+    pub async fn set_global_env(
         &self,
-        submitted: &[ProviderEnvVar],
-        cx: &App,
+        submitted: Vec<ProviderEnvVar>,
     ) -> Result<Vec<ProviderEnvVar>> {
-        let now = now_ms();
-
-        let redacted = {
-            let db = self.inner.db.lock();
-            let existing_secrets = db.list_global_secrets()?;
-
-            let prepared = prepare_env_vars_for_storage(
-                SecretScope::Global,
-                submitted,
-                &existing_secrets,
-                &self.inner.cipher,
-            )?;
-
-            db.set_global_env(&prepared.sanitized_env, now)?;
-            db.replace_global_secrets(&prepared.encrypted_secrets, now)?;
-
-            redact_env_vars_for_client(&prepared.sanitized_env, &prepared.encrypted_secrets)
-        };
-
-        self.invalidate_provider_pools_async(None, cx);
-
-        Ok(redacted)
+        Ok(self.inner.runtime.set_global_env(&submitted).await?)
     }
 
     /// Verifies a saved or unsaved provider draft CLI on Tokio and relays the status snapshot.
@@ -376,28 +267,28 @@ impl RuntimeBridge {
             return;
         }
 
-        let db = Arc::clone(&self.inner.db);
+        let db = self.inner.db.clone();
         let cipher = Arc::clone(&self.inner.cipher);
 
         let tokio_task = gpui_tokio::Tokio::spawn(cx, async move {
-            let (providers, secrets_by_provider, global_env, global_secrets) = {
-                let guard = db.lock();
-                let providers = guard.list_providers().unwrap_or_default();
-                let global_env = guard.get_global_env().unwrap_or_default();
-                let global_secrets = guard.list_global_secrets().unwrap_or_default();
+            let (providers, secrets_by_provider, global_env, global_secrets) = db
+                .read(|db| {
+                    let providers = db.list_providers().unwrap_or_default();
+                    let global_env = db.get_global_env().unwrap_or_default();
+                    let global_secrets = db.list_global_secrets().unwrap_or_default();
 
-                let mut secrets_by_provider = BTreeMap::new();
+                    let mut secrets_by_provider = BTreeMap::new();
 
-                for provider in &providers {
-                    let secrets = guard
-                        .list_provider_secrets(&provider.id)
-                        .unwrap_or_default();
+                    for provider in &providers {
+                        let secrets = db.list_provider_secrets(&provider.id).unwrap_or_default();
 
-                    secrets_by_provider.insert(provider.id.clone(), secrets);
-                }
+                        secrets_by_provider.insert(provider.id.clone(), secrets);
+                    }
 
-                (providers, secrets_by_provider, global_env, global_secrets)
-            };
+                    Ok((providers, secrets_by_provider, global_env, global_secrets))
+                })
+                .await
+                .unwrap_or_default();
 
             run_detect_onboarding_harnesses(
                 providers,

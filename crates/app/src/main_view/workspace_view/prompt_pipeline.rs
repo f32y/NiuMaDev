@@ -189,11 +189,9 @@ impl WorkspaceView {
                 let optimistic_for_cancel = optimistic_entry.clone();
 
                 let bg_task = cx.background_spawn(async move {
-                    trust_bridge.prepare_workspace_trust(
-                        &trust_workspace,
-                        &trust_provider,
-                        auto_pre_trust,
-                    )
+                    trust_bridge
+                        .prepare_workspace_trust(&trust_workspace, &trust_provider, auto_pre_trust)
+                        .await
                 });
 
                 let task_chat_id = chat_id.clone();
@@ -656,14 +654,16 @@ impl WorkspaceView {
             let bundle_hash = pending.bundle_hash.clone();
 
             let bg_task = cx.background_spawn(async move {
-                let _ = bridge.approve_workspace_trust(
-                    &approve_workspace,
-                    &approve_provider,
-                    auto_pre_trust,
-                    bundle_hash,
-                    digests,
-                    mode,
-                );
+                let _ = bridge
+                    .approve_workspace_trust(
+                        &approve_workspace,
+                        &approve_provider,
+                        auto_pre_trust,
+                        bundle_hash,
+                        digests,
+                        mode,
+                    )
+                    .await;
             });
 
             let chat_id = pending.chat_id.clone();

@@ -456,6 +456,8 @@ impl OnboardingDialog {
 
         // 1. Create any newly enabled ACP preset providers first so at least one provider is
         //    enabled before disabling uninstalled built-in providers.
+        let mut pending_preset_saves = Vec::new();
+
         for row in &mut self.rows {
             if row.enabled && row.existing_provider_id.is_none() {
                 let Some(preset_id) = row.acp_preset_id else {
@@ -486,81 +488,114 @@ impl OnboardingDialog {
                 if let Some(config) = build_acp_preset_provider_config(preset_id, next_sort_order) {
                     next_sort_order = next_sort_order.saturating_add(1);
 
-                    let saved = self
+                    let task = self
                         .store
                         .update(cx, |store, cx| store.save_provider(config, cx));
 
-                    if let Ok(saved) = saved {
-                        row.existing_provider_id = Some(saved.id);
-                    }
+                    pending_preset_saves.push((row.key.clone(), task));
                 }
             }
         }
 
-        // 2. Enable all checked existing providers.
-        for row in &self.rows {
-            if row.enabled
-                && let Some(provider_id) = &row.existing_provider_id
-            {
-                let _ = self.store.update(cx, |store, cx| {
-                    store.set_provider_enabled(provider_id, true, cx)
-                });
-            }
-        }
+        let store = self.store.clone();
+        let selected_default_key = self.selected_default_key.clone();
 
-        // 3. Disable unchecked existing providers only when at least one provider remains enabled.
-        if any_enabled {
-            for row in &self.rows {
-                if !row.enabled
-                    && let Some(provider_id) = &row.existing_provider_id
-                {
-                    let _ = self.store.update(cx, |store, cx| {
-                        store.set_provider_enabled(provider_id, false, cx)
+        cx.spawn(async move |this, cx| {
+            for (row_key, task) in pending_preset_saves {
+                if let Ok(saved) = task.await {
+                    let _ = this.update(cx, |this, _cx| {
+                        if let Some(row) = this.rows.iter_mut().find(|r| r.key == row_key) {
+                            row.existing_provider_id = Some(saved.id);
+                        }
                     });
                 }
             }
-        }
 
-        // 4. Persist selected default provider.
-        if let Some(default_key) = &self.selected_default_key
-            && let Some(default_id) = self
-                .rows
-                .iter()
-                .find(|row| &row.key == default_key && row.enabled)
-                .and_then(|row| row.existing_provider_id.clone())
-        {
-            let _ = self.store.update(cx, |store, cx| {
-                store.set_default_provider_id(default_id, cx)
-            });
-        }
+            let rows_snapshot = this
+                .read_with(cx, |this, _cx| {
+                    this.rows
+                        .iter()
+                        .map(|r| {
+                            (
+                                r.key.clone(),
+                                r.enabled,
+                                r.existing_provider_id.clone(),
+                                r.detect_state,
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
 
-        // 5. Silently kick off concurrent background model list discovery for every enabled
-        //    runnable Harness whose model cache is still empty.
-        let targets: Vec<ProviderId> = self
-            .rows
-            .iter()
-            .filter(|row| row.enabled && row.detect_state != OnboardingDetectState::NotFound)
-            .filter_map(|row| row.existing_provider_id.clone())
-            .collect();
+            // 2. Enable all checked existing providers.
+            for (_key, enabled, provider_id, _) in &rows_snapshot {
+                if *enabled && let Some(provider_id) = provider_id {
+                    let task = store.update(cx, |store, cx| {
+                        store.set_provider_enabled(provider_id, true, cx)
+                    });
 
-        for provider_id in targets {
-            let already_cached_or_running = {
-                let state = self.store.read(cx);
-
-                !state.provider_models(&provider_id).is_empty()
-                    || state.is_provider_models_refreshing(&provider_id)
-            };
-
-            if already_cached_or_running
-                || !self.triggered_model_refreshes.insert(provider_id.clone())
-            {
-                continue;
+                    let _ = task.await;
+                }
             }
 
-            self.enqueue_or_dispatch_model_refresh(provider_id, cx);
-        }
+            // 3. Disable unchecked existing providers only when at least one provider remains enabled.
+            if any_enabled {
+                for (_key, enabled, provider_id, _) in &rows_snapshot {
+                    if !*enabled && let Some(provider_id) = provider_id {
+                        let task = store.update(cx, |store, cx| {
+                            store.set_provider_enabled(provider_id, false, cx)
+                        });
 
-        self.go_to_step(OnboardingStep::Workspace, cx);
+                        let _ = task.await;
+                    }
+                }
+            }
+
+            // 4. Persist selected default provider.
+            if let Some(default_key) = &selected_default_key
+                && let Some(default_id) = rows_snapshot
+                    .iter()
+                    .find(|(key, enabled, _, _)| key == default_key && *enabled)
+                    .and_then(|(_, _, id, _)| id.clone())
+            {
+                let _ = store.update(cx, |store, cx| {
+                    let _ = store.set_default_provider_id(default_id, cx);
+                });
+            }
+
+            // 5. Silently kick off concurrent background model list discovery for every enabled
+            //    runnable Harness whose model cache is still empty.
+            let _ = this.update(cx, |this, cx| {
+                let targets: Vec<ProviderId> = this
+                    .rows
+                    .iter()
+                    .filter(|row| {
+                        row.enabled && row.detect_state != OnboardingDetectState::NotFound
+                    })
+                    .filter_map(|row| row.existing_provider_id.clone())
+                    .collect();
+
+                for provider_id in targets {
+                    let already_cached_or_running = {
+                        let state = this.store.read(cx);
+
+                        !state.provider_models(&provider_id).is_empty()
+                            || state.is_provider_models_refreshing(&provider_id)
+                    };
+
+                    if already_cached_or_running
+                        || !this.triggered_model_refreshes.insert(provider_id.clone())
+                    {
+                        continue;
+                    }
+
+                    this.enqueue_or_dispatch_model_refresh(provider_id, cx);
+                }
+
+                this.go_to_step(OnboardingStep::Workspace, cx);
+            });
+        })
+        .detach();
     }
 
     fn enqueue_or_dispatch_model_refresh(

@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use anyhow::{Context as _, Result, anyhow, bail};
+use anyhow::{Context as _, Result, anyhow};
 use gpui::{App, AsyncApp};
 use gpui_tokio::Tokio;
 #[cfg(test)]
@@ -20,7 +20,9 @@ use nmd_protocol::id::{
 };
 use nmd_protocol::provider::{DiscoveredProviderModel, ProviderConfig};
 use nmd_protocol::workspace::{ChatKind, ChatLifecycle};
-use nmd_runtime::app_runtime::RewindRuntimeRequest;
+use nmd_runtime::agent_client::normalize_chat_title;
+use nmd_runtime::app_runtime::{RewindRuntimeRequest, rename_chat_in_db};
+use nmd_runtime::host_events::HostEvent;
 use nmd_runtime::load_background_task_output_blocking;
 use nmd_runtime::provider_ops::{PendingChatOptions, sanitize_endpoint_for_log};
 use nmd_runtime::thought_level_memory::ModelThoughtLevelMemory;
@@ -35,8 +37,8 @@ use super::session_startup::{
     start_or_reconnect_chat,
 };
 use super::{
-    AttachedChat, OpenedSubagent, PromptActionError, RuntimeBridge, now_ms, spawn_bg,
-    spawn_tokio_opt, spawn_tokio_result,
+    AttachedChat, OpenedSubagent, PromptActionError, RuntimeBridge, now_ms, spawn_tokio_opt,
+    spawn_tokio_result,
 };
 
 impl RuntimeBridge {
@@ -46,17 +48,65 @@ impl RuntimeBridge {
         provider: &ProviderConfig,
         cwd: String,
         title: Option<String>,
-    ) -> Result<ChatRecord> {
+    ) -> ChatRecord {
         let custom_models: Vec<&str> = provider
             .models
             .as_ref()
             .map(|m| m.custom_models.iter().map(|c| c.slug.as_str()).collect())
             .unwrap_or_default();
 
-        let record = self
-            .inner
+        let now = now_ms();
+        let chat_id = ChatId::from(Uuid::new_v4().to_string());
+
+        let resolved_title = title
+            .as_deref()
+            .map(normalize_chat_title)
+            .unwrap_or_default();
+
+        let record = ChatRecord {
+            chat_id: chat_id.clone(),
+            workspace_id: workspace_id.clone(),
+            provider_id: Some(provider.id.clone()),
+            provider_kind: provider.kind(),
+            external_chat_id: ExternalChatId::from(format!("local-{}", chat_id.as_str())),
+            cwd,
+            title: resolved_title,
+            custom_title: None,
+            lifecycle: ChatLifecycle::Open,
+            hibernated: false,
+            chat_kind: ChatKind::Main,
+            parent_chat_id: None,
+            forked_from_turn: None,
+            forked_from_item_id: None,
+            pending_handoff_text: None,
+            tab_order: now as i64,
+            last_mode_id: None,
+            last_model_id: None,
+            last_thought_level: None,
+            usage: None,
+            plan: Vec::new(),
+            backend_meta: ChatBackendMeta::default(),
+            created_at_ms: now,
+            updated_at_ms: now,
+            archived_at_ms: None,
+        };
+
+        let record_for_write = record.clone();
+
+        self.inner
+            .db
+            .write_detached(move |db| db.upsert_chat(&record_for_write));
+
+        self.inner
             .runtime
-            .create_local_chat(workspace_id, provider, cwd, title)?;
+            .register_new_local_chat(record.clone(), provider);
+
+        self.inner
+            .runtime
+            .host_events()
+            .emit(HostEvent::ChatSummaryChanged {
+                chat_id: record.chat_id.clone(),
+            });
 
         debug!(
             chat_id = record.chat_id.as_str(),
@@ -73,63 +123,91 @@ impl RuntimeBridge {
             "created local chat"
         );
 
-        Ok(record)
+        record
     }
 
-    pub fn fork_local_chat(
+    pub async fn fork_local_chat(
         &self,
         source_chat_id: &ChatId,
         title: Option<String>,
         up_to_turn: Option<u32>,
     ) -> Result<ChatRecord> {
+        let _ = self.inner.db.flush().await;
+
         Ok(self
             .inner
             .runtime
-            .fork_local_chat(source_chat_id, title, up_to_turn)?)
+            .fork_local_chat(source_chat_id, title, up_to_turn)
+            .await?)
     }
 
     pub fn rename_chat(
         &self,
         chat_id: &ChatId,
         custom_title: Option<&str>,
-    ) -> Result<Option<ChatRecord>> {
-        Ok(self.inner.runtime.rename_chat(chat_id, custom_title)?)
+    ) -> (Option<String>, Option<String>, u64) {
+        let normalized = custom_title
+            .map(normalize_chat_title)
+            .filter(|value| !value.is_empty());
+
+        let now = now_ms();
+
+        let live_effective_title = self
+            .inner
+            .runtime
+            .get_active_chat(chat_id)
+            .map(|active| active.apply_custom_title(normalized.as_deref()));
+
+        let chat_id_write = chat_id.clone();
+        let custom_for_write = normalized.clone();
+
+        self.inner.db.write_detached(move |db| {
+            let _ = rename_chat_in_db(db, &chat_id_write, custom_for_write.as_deref())?;
+
+            Ok(())
+        });
+
+        self.inner
+            .runtime
+            .host_events()
+            .emit(HostEvent::ChatSummaryChanged {
+                chat_id: chat_id.clone(),
+            });
+
+        (normalized, live_effective_title, now)
     }
 
-    pub fn update_chat_provider(
-        &self,
-        chat_id: &ChatId,
-        provider: &ProviderConfig,
-    ) -> Result<Option<ChatRecord>> {
+    pub fn update_chat_provider(&self, chat_id: &ChatId, provider: &ProviderConfig) {
         self.clear_pending_chat_options(chat_id);
 
-        let db = self.inner.db.lock();
+        let chat_id_write = chat_id.clone();
+        let provider_id = provider.id.clone();
+        let provider_kind = provider.kind();
+        let now = now_ms();
 
-        let Some(mut record) = db.get_chat(chat_id)? else {
-            return Ok(None);
-        };
+        self.inner.db.write_detached(move |db| {
+            let Some(mut record) = db.read().get_chat(&chat_id_write)? else {
+                return Ok(());
+            };
 
-        record.provider_id = Some(provider.id.clone());
-        record.provider_kind = provider.kind();
-        record.last_mode_id = None;
-        record.last_model_id = None;
-        record.last_thought_level = None;
-        record.updated_at_ms = now_ms();
+            record.provider_id = Some(provider_id);
+            record.provider_kind = provider_kind;
+            record.last_mode_id = None;
+            record.last_model_id = None;
+            record.last_thought_level = None;
+            record.updated_at_ms = now;
 
-        db.upsert_chat(&record)?;
-
-        drop(db);
+            db.upsert_chat(&record)
+        });
 
         self.inner.runtime.update_dormant_chat_provider(
             chat_id,
             provider.id.clone(),
             provider.kind(),
         );
-
-        Ok(Some(record))
     }
 
-    pub fn delete_chat_record(&self, chat_id: &ChatId, cx: &mut App) -> Result<bool> {
+    pub fn delete_chat_record(&self, chat_id: &ChatId, cx: &mut App) {
         self.clear_pending_chat_options(chat_id);
         self.inner.pending_warm_chats.lock().remove(chat_id);
         self.inner.chat_start_locks.lock().remove(chat_id);
@@ -138,26 +216,41 @@ impl RuntimeBridge {
             let target = chat_id.clone();
 
             gpui_tokio::Tokio::handle(cx).spawn(async move {
-                let _ = runtime.delete_chat(&target).await;
+                runtime.close_chat_without_db(&target, false).await;
             });
         }
 
-        Ok(self
-            .inner
-            .db
-            .lock()
-            .delete_chat(chat_id, &ChatDeleteOptions::default())?)
+        let chat_id_write = chat_id.clone();
+
+        self.inner.db.write_detached(move |db| {
+            let _ = db.delete_chat(&chat_id_write, &ChatDeleteOptions::default())?;
+
+            Ok(())
+        });
+
+        self.inner
+            .runtime
+            .host_events()
+            .emit(HostEvent::ChatDeleted {
+                chat_id: chat_id.clone(),
+            });
     }
 
     /// Resets an open conversation in place: persists non-empty history as `Closed` (or deletes
     /// empty records), tears down any live agent process, and creates a fresh chat at the same
     /// tab order inheriting mode, model, and thought-level selections.
+    #[allow(clippy::too_many_arguments)]
     pub fn reset_local_chat(
         &self,
         chat_id: &ChatId,
+        workspace_id: WorkspaceId,
+        cwd: String,
+        saved_mode: Option<String>,
+        saved_model: Option<String>,
+        saved_thought_level: Option<String>,
         provider: &ProviderConfig,
         cx: &App,
-    ) -> Result<ChatRecord> {
+    ) -> ChatRecord {
         let old_pending = self.inner.pending_options.lock().remove(chat_id);
 
         self.inner.chat_start_locks.lock().remove(chat_id);
@@ -165,180 +258,188 @@ impl RuntimeBridge {
         let active_chat = self.runtime().and_then(|rt| rt.get_active_chat(chat_id));
 
         let (live_has_items, live_options) = if let Some(active) = active_chat.as_ref() {
-            let item_count = active.transcript_item_count();
-
-            if item_count > 0 {
-                active.checkpoint_to_storage();
-            }
-
-            (item_count > 0, active.config_options())
+            (active.transcript_item_count() > 0, active.config_options())
         } else {
             (false, Vec::new())
         };
 
+        let inherited_mode = old_pending
+            .as_ref()
+            .and_then(|pending| pending.mode.clone())
+            .or_else(|| find_config_option_value(&live_options, "mode"))
+            .or(saved_mode);
+
+        let inherited_model = old_pending
+            .as_ref()
+            .and_then(|pending| {
+                pending
+                    .config_options
+                    .iter()
+                    .find(|(id, _)| id.eq_ignore_ascii_case("model"))
+                    .map(|(_, val)| val.clone())
+            })
+            .or_else(|| find_config_option_value(&live_options, "model"))
+            .or(saved_model);
+
+        let inherited_thought = old_pending
+            .as_ref()
+            .and_then(|pending| {
+                pending
+                    .config_options
+                    .iter()
+                    .find(|(id, _)| {
+                        id.eq_ignore_ascii_case("thought_level")
+                            || id.eq_ignore_ascii_case("thoughtlevel")
+                    })
+                    .map(|(_, val)| val.clone())
+            })
+            .or_else(|| find_config_option_value(&live_options, "thought_level"))
+            .or(saved_thought_level);
+
         let now = now_ms();
+        let new_chat_id = ChatId::from(Uuid::new_v4().to_string());
 
-        let (new_record, inherited_pending) = {
-            let db = self.inner.db.lock();
-
-            let Some(old_record) = db.get_chat(chat_id)? else {
-                bail!("conversation not found");
-            };
-
-            if old_record.chat_kind != ChatKind::Main {
-                bail!("cannot reset a side conversation");
-            }
-
-            let db_has_items = db
-                .get_transcript_tail(chat_id, 1)
-                .map(|tail| tail.total_items > 0)
-                .unwrap_or(false);
-
-            let has_messages = live_has_items || db_has_items;
-
-            let inherited_mode = old_pending
-                .as_ref()
-                .and_then(|pending| pending.mode.clone())
-                .or_else(|| find_config_option_value(&live_options, "mode"))
-                .or_else(|| old_record.last_mode_id.clone());
-
-            let inherited_model = old_pending
-                .as_ref()
-                .and_then(|pending| {
-                    pending
-                        .config_options
-                        .iter()
-                        .find(|(id, _)| id.eq_ignore_ascii_case("model"))
-                        .map(|(_, val)| val.clone())
-                })
-                .or_else(|| find_config_option_value(&live_options, "model"))
-                .or_else(|| old_record.last_model_id.clone());
-
-            let inherited_thought = old_pending
-                .as_ref()
-                .and_then(|pending| {
-                    pending
-                        .config_options
-                        .iter()
-                        .find(|(id, _)| {
-                            id.eq_ignore_ascii_case("thought_level")
-                                || id.eq_ignore_ascii_case("thoughtlevel")
-                        })
-                        .map(|(_, val)| val.clone())
-                })
-                .or_else(|| find_config_option_value(&live_options, "thought_level"))
-                .or_else(|| old_record.last_thought_level.clone());
-
-            if has_messages {
-                db.close_chat_tab(chat_id, now)?;
-            } else {
-                db.delete_chat(chat_id, &ChatDeleteOptions::default())?;
-            }
-
-            let new_chat_id = ChatId::from(Uuid::new_v4().to_string());
-
-            let record = ChatRecord {
-                chat_id: new_chat_id.clone(),
-                workspace_id: old_record.workspace_id,
-                provider_id: Some(provider.id.clone()),
-                provider_kind: provider.kind(),
-                external_chat_id: ExternalChatId::from(format!("local-{}", new_chat_id.as_str())),
-                cwd: old_record.cwd,
-                title: String::new(),
-                custom_title: None,
-                lifecycle: ChatLifecycle::Open,
-                hibernated: false,
-                chat_kind: ChatKind::Main,
-                parent_chat_id: None,
-                forked_from_turn: None,
-                forked_from_item_id: None,
-                pending_handoff_text: None,
-                tab_order: old_record.tab_order,
-                last_mode_id: inherited_mode.clone(),
-                last_model_id: inherited_model.clone(),
-                last_thought_level: inherited_thought.clone(),
-                usage: None,
-                plan: Vec::new(),
-                backend_meta: ChatBackendMeta::default(),
-                created_at_ms: now,
-                updated_at_ms: now,
-                archived_at_ms: None,
-            };
-
-            db.upsert_chat(&record)?;
-
-            let mut next_pending = PendingChatOptions::default();
-
-            if let Some(mode) = inherited_mode {
-                next_pending.set_mode(mode);
-            }
-
-            if let Some(model) = inherited_model {
-                next_pending.set_config_option("model".to_string(), model);
-            }
-
-            if let Some(thought) = inherited_thought {
-                next_pending.set_config_option("thought_level".to_string(), thought);
-            }
-
-            if let Some(prev) = old_pending {
-                for (id, value) in prev.config_options {
-                    if !id.eq_ignore_ascii_case("model")
-                        && !id.eq_ignore_ascii_case("thought_level")
-                        && !id.eq_ignore_ascii_case("thoughtlevel")
-                    {
-                        next_pending.set_config_option(id, value);
-                    }
-                }
-            }
-
-            (record, next_pending)
+        let record = ChatRecord {
+            chat_id: new_chat_id.clone(),
+            workspace_id,
+            provider_id: Some(provider.id.clone()),
+            provider_kind: provider.kind(),
+            external_chat_id: ExternalChatId::from(format!("local-{}", new_chat_id.as_str())),
+            cwd,
+            title: String::new(),
+            custom_title: None,
+            lifecycle: ChatLifecycle::Open,
+            hibernated: false,
+            chat_kind: ChatKind::Main,
+            parent_chat_id: None,
+            forked_from_turn: None,
+            forked_from_item_id: None,
+            pending_handoff_text: None,
+            tab_order: now as i64,
+            last_mode_id: inherited_mode.clone(),
+            last_model_id: inherited_model.clone(),
+            last_thought_level: inherited_thought.clone(),
+            usage: None,
+            plan: Vec::new(),
+            backend_meta: ChatBackendMeta::default(),
+            created_at_ms: now,
+            updated_at_ms: now,
+            archived_at_ms: None,
         };
 
-        if !inherited_pending.is_empty() {
+        let mut next_pending = PendingChatOptions::default();
+
+        if let Some(mode) = inherited_mode {
+            next_pending.set_mode(mode);
+        }
+
+        if let Some(model) = inherited_model {
+            next_pending.set_config_option("model".to_string(), model);
+        }
+
+        if let Some(thought) = inherited_thought {
+            next_pending.set_config_option("thought_level".to_string(), thought);
+        }
+
+        if let Some(prev) = old_pending {
+            for (id, value) in prev.config_options {
+                if !id.eq_ignore_ascii_case("model")
+                    && !id.eq_ignore_ascii_case("thought_level")
+                    && !id.eq_ignore_ascii_case("thoughtlevel")
+                {
+                    next_pending.set_config_option(id, value);
+                }
+            }
+        }
+
+        if !next_pending.is_empty() {
             self.inner
                 .pending_options
                 .lock()
-                .insert(new_record.chat_id.clone(), inherited_pending);
+                .insert(record.chat_id.clone(), next_pending);
         }
+
+        let old_chat_id = chat_id.clone();
+        let record_for_write = record.clone();
+
+        self.inner.db.write_detached(move |db| {
+            db.transaction(|tx| {
+                let mut next_record = record_for_write;
+
+                if let Some(old_record) = tx.read().get_chat(&old_chat_id)? {
+                    next_record.tab_order = old_record.tab_order;
+
+                    let db_has_items = tx
+                        .read()
+                        .get_transcript_tail(&old_chat_id, 1)
+                        .map(|tail| tail.total_items > 0)
+                        .unwrap_or(false);
+
+                    if live_has_items || db_has_items {
+                        let _ = tx.close_chat_tab(&old_chat_id, now)?;
+                    } else {
+                        let _ = tx.delete_chat(&old_chat_id, &ChatDeleteOptions::default())?;
+                    }
+                }
+
+                tx.upsert_chat(&next_record)
+            })
+        });
+
+        self.inner
+            .runtime
+            .register_new_local_chat(record.clone(), provider);
 
         if let Some(runtime) = self.runtime() {
             let target = chat_id.clone();
 
             gpui_tokio::Tokio::handle(cx).spawn(async move {
-                // Live transcript items were already checkpointed synchronously above; skip
-                // a trailing checkpoint during teardown so dormant chats do not clobber DB state.
-                runtime.close_chat_without_db(&target, false).await;
+                runtime.close_chat_without_db(&target, live_has_items).await;
             });
         }
 
-        Ok(new_record)
+        record
     }
 
-    pub fn list_workspace_chat_history(
+    pub async fn list_workspace_chat_history(
         &self,
         workspace_id: &WorkspaceId,
     ) -> Result<Vec<ChatRecord>> {
-        Ok(self.inner.db.lock().list_chats(&ChatListFilter {
-            workspace_id: Some(workspace_id.clone()),
-            include_archived: true,
-            chat_kind: Some(ChatKind::Main),
-            parent_chat_id: None,
-        })?)
+        let _ = self.inner.db.flush().await;
+
+        let workspace_id = workspace_id.clone();
+
+        Ok(self
+            .inner
+            .db
+            .read(move |db| {
+                db.list_chats(&ChatListFilter {
+                    workspace_id: Some(workspace_id),
+                    include_archived: true,
+                    chat_kind: Some(ChatKind::Main),
+                    parent_chat_id: None,
+                })
+            })
+            .await?)
     }
 
     #[cfg(test)]
-    pub fn seed_transcript_for_test(
+    pub async fn seed_transcript_for_test(
         &self,
         chat_id: &ChatId,
         items: Vec<TranscriptItem>,
     ) -> Result<()> {
-        self.inner.db.lock().replace_transcript(chat_id, &items)?;
+        let chat_id = chat_id.clone();
+
+        self.inner
+            .db
+            .write(move |db| db.replace_transcript(&chat_id, &items))
+            .await?;
 
         Ok(())
     }
 
-    pub fn close_chat_tab(&self, chat_id: &ChatId, cx: &mut App) -> Result<Option<ChatRecord>> {
+    pub fn close_chat_tab(&self, chat_id: &ChatId, cx: &mut App) {
         self.clear_pending_chat_options(chat_id);
         self.inner.pending_warm_chats.lock().remove(chat_id);
 
@@ -350,10 +451,17 @@ impl RuntimeBridge {
             });
         }
 
-        Ok(self.inner.db.lock().close_chat_tab(chat_id, now_ms())?)
+        let chat_id_write = chat_id.clone();
+        let now = now_ms();
+
+        self.inner.db.write_detached(move |db| {
+            let _ = db.close_chat_tab(&chat_id_write, now)?;
+
+            Ok(())
+        });
     }
 
-    pub fn archive_chat(&self, chat_id: &ChatId, cx: &mut App) -> Result<Option<ChatRecord>> {
+    pub fn archive_chat(&self, chat_id: &ChatId, cx: &mut App) {
         self.clear_pending_chat_options(chat_id);
         self.inner.pending_warm_chats.lock().remove(chat_id);
 
@@ -365,10 +473,20 @@ impl RuntimeBridge {
             });
         }
 
-        Ok(self.inner.db.lock().archive_chat(chat_id, now_ms())?)
+        let chat_id_write = chat_id.clone();
+        let now = now_ms();
+
+        self.inner.db.write_detached(move |db| {
+            let _ = db.archive_chat(&chat_id_write, now)?;
+
+            Ok(())
+        });
     }
 
-    pub fn reopen_chat_tab(&self, chat_id: &ChatId) -> Result<Option<ChatRecord>> {
+    pub async fn reopen_chat_tab(&self, chat_id: &ChatId) -> Result<Option<ChatRecord>> {
+        let _ = self.inner.db.flush().await;
+
+        let chat_id = chat_id.clone();
         let patch = ChatRecordPatch {
             lifecycle: Some(ChatLifecycle::Open),
             hibernated: Some(false),
@@ -377,7 +495,11 @@ impl RuntimeBridge {
             ..ChatRecordPatch::default()
         };
 
-        Ok(self.inner.db.lock().update_chat(chat_id, &patch)?)
+        Ok(self
+            .inner
+            .db
+            .write(move |db| db.update_chat(&chat_id, &patch))
+            .await?)
     }
 
     pub fn hibernate_chat(&self, chat_id: &ChatId, cx: &mut App) {
@@ -425,7 +547,7 @@ impl RuntimeBridge {
             return;
         };
 
-        let db = Arc::clone(&self.inner.db);
+        let db = self.inner.db.clone();
         let pending_options_map = Arc::clone(&self.inner.pending_options);
         let template_cache = Arc::clone(&self.inner.provider_option_templates);
         let start_lock = self.chat_start_lock(&chat_id);
@@ -514,11 +636,19 @@ impl RuntimeBridge {
         self.inner.pending_options.lock().remove(chat_id);
     }
 
-    pub fn chat_saved_options(
+    pub async fn chat_saved_options(
         &self,
         chat_id: &ChatId,
     ) -> Option<(Option<String>, Option<String>, Option<String>)> {
-        let record = self.inner.db.lock().get_chat(chat_id).ok().flatten()?;
+        let chat_id = chat_id.clone();
+
+        let record = self
+            .inner
+            .db
+            .read(move |db| db.get_chat(&chat_id))
+            .await
+            .ok()
+            .flatten()?;
 
         Some((
             record.last_mode_id,
@@ -587,21 +717,52 @@ impl RuntimeBridge {
             .cloned()
     }
 
-    pub fn provider_discovered_models(
+    pub async fn provider_discovered_models(
         &self,
         provider_id: &ProviderId,
     ) -> Vec<DiscoveredProviderModel> {
+        let _ = self.inner.db.flush().await;
+
+        let provider_id = provider_id.clone();
+
         self.inner
             .db
-            .lock()
-            .list_provider_model_caches()
-            .ok()
-            .and_then(|map| map.get(provider_id).cloned())
+            .read(move |db| {
+                let map = db.list_provider_model_caches()?;
+
+                Ok(map.get(&provider_id).cloned().unwrap_or_default())
+            })
+            .await
             .unwrap_or_default()
     }
 
-    pub fn attach_chat(&self, chat_id: &ChatId, page_size: usize) -> Result<AttachedChat> {
-        let (snapshot, patches_rx) = self.inner.runtime.attach_chat(chat_id, Some(page_size))?;
+    /// Synchronously attaches to an already-loaded `ActiveChat` in memory without touching SQLite.
+    pub fn attach_chat_if_active(
+        &self,
+        chat_id: &ChatId,
+        page_size: usize,
+    ) -> Option<AttachedChat> {
+        let active = self.inner.runtime.get_active_chat(chat_id)?;
+        let (snapshot, patches_rx) = active.attach(Some(page_size));
+
+        Some(AttachedChat::Live {
+            snapshot,
+            patches_rx,
+        })
+    }
+
+    pub async fn attach_chat(&self, chat_id: &ChatId, page_size: usize) -> Result<AttachedChat> {
+        if let Some(attached) = self.attach_chat_if_active(chat_id, page_size) {
+            return Ok(attached);
+        }
+
+        let _ = self.inner.db.flush().await;
+
+        let (snapshot, patches_rx) = self
+            .inner
+            .runtime
+            .attach_chat(chat_id, Some(page_size))
+            .await?;
 
         Ok(AttachedChat::Live {
             snapshot,
@@ -634,7 +795,7 @@ impl RuntimeBridge {
         on_result: impl FnOnce(Result<(), PromptActionError>, &mut AsyncApp) + 'static,
     ) {
         let runtime = self.runtime();
-        let db = Arc::clone(&self.inner.db);
+        let db = self.inner.db.clone();
         let pending_options_map = Arc::clone(&self.inner.pending_options);
         let template_cache = Arc::clone(&self.inner.provider_option_templates);
         let start_lock = self.chat_start_lock(&chat_id);
@@ -769,7 +930,7 @@ impl RuntimeBridge {
         on_result: impl FnOnce(Result<(), PromptActionError>, &mut AsyncApp) + 'static,
     ) {
         let runtime = self.runtime();
-        let db = Arc::clone(&self.inner.db);
+        let db = self.inner.db.clone();
         let pending_options_map = Arc::clone(&self.inner.pending_options);
         let template_cache = Arc::clone(&self.inner.provider_option_templates);
         let start_lock = self.chat_start_lock(&chat_id);
@@ -861,6 +1022,7 @@ impl RuntimeBridge {
 
                 let mcp_servers = runtime
                     .effective_mcp_servers(&workspace_id)
+                    .await
                     .unwrap_or_default();
 
                 runtime
@@ -1138,6 +1300,7 @@ impl RuntimeBridge {
             async move {
                 runtime
                     .open_subagent(&chat_id, subagent_id, page_size)
+                    .await
                     .map(|(snapshot, handle)| OpenedSubagent { snapshot, handle })
             },
             on_result,
@@ -1157,7 +1320,11 @@ impl RuntimeBridge {
 
         spawn_tokio_opt(
             cx,
-            async move { runtime.load_subagent_page(&chat_id, &subagent_id, before_index, page_size) },
+            async move {
+                runtime
+                    .load_subagent_page(&chat_id, &subagent_id, before_index, page_size)
+                    .await
+            },
             on_result,
         );
     }
@@ -1224,22 +1391,28 @@ impl RuntimeBridge {
         cx: &mut App,
         on_loaded: impl FnOnce(BackgroundTaskOutputSnapshot, &mut AsyncApp) + 'static,
     ) {
-        let db = Arc::clone(&self.inner.db);
+        let db = self.inner.db.clone();
 
-        spawn_bg(
-            cx,
-            move || {
-                let external_chat_id = db
-                    .lock()
-                    .get_chat(&chat_id)
-                    .ok()
-                    .flatten()
-                    .map(|chat| chat.external_chat_id.as_str().to_string());
+        cx.spawn(async move |cx| {
+            let chat_id_read = chat_id.clone();
 
-                load_background_task_output_blocking(chat_id, task, external_chat_id.as_deref())
-            },
-            on_loaded,
-        );
+            let external_chat_id = db
+                .read(move |db| db.get_chat(&chat_id_read))
+                .await
+                .ok()
+                .flatten()
+                .map(|chat| chat.external_chat_id.as_str().to_string());
+
+            let snapshot = cx
+                .background_executor()
+                .spawn(async move {
+                    load_background_task_output_blocking(chat_id, task, external_chat_id.as_deref())
+                })
+                .await;
+
+            on_loaded(snapshot, cx);
+        })
+        .detach();
     }
 
     pub fn respond_question(

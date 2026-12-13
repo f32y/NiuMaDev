@@ -234,13 +234,21 @@ impl McpSettingsPanel {
     }
 
     fn refresh_discovered(&mut self, cx: &mut Context<Self>) {
-        let store = self.store.read(cx);
-        let active_ws = store.active_workspace().cloned();
-        let bridge = store.bridge().clone();
+        let (active_ws, bridge) = {
+            let store = self.store.read(cx);
 
-        self.discovered = bridge.discover_external_mcp(active_ws.as_ref());
+            (store.active_workspace().cloned(), store.bridge().clone())
+        };
 
-        cx.notify();
+        let weak = cx.weak_entity();
+
+        bridge.discover_external_mcp(active_ws, cx, move |discovered, cx| {
+            let _ = weak.update(cx, |this, cx| {
+                this.discovered = discovered;
+
+                cx.notify();
+            });
+        });
     }
 
     fn open_editor(
@@ -431,36 +439,43 @@ impl McpSettingsPanel {
     ) {
         let strategy = self.import_strategy;
 
-        let res = self.store.update(cx, |store, cx| {
+        let task = self.store.update(cx, |store, cx| {
             store.import_mcp_servers(incoming, strategy, cx)
         });
 
-        match res {
-            Ok(report) => {
-                if close_drawer {
-                    self.import_error = None;
-                    self.import_open = false;
+        cx.spawn(async move |this, cx| {
+            let res = task.await;
 
-                    self.import_json_input
-                        .update(cx, |i, cx| i.set_text_and_emit("", None, cx));
+            let _ = this.update(cx, |this, cx| {
+                match res {
+                    Ok(report) => {
+                        if close_drawer {
+                            this.import_error = None;
+                            this.import_open = false;
+
+                            this.import_json_input
+                                .update(cx, |i, cx| i.set_text_and_emit("", None, cx));
+                        }
+
+                        let title = tr!(
+                            cx,
+                            "mcp.import_summary",
+                            imported = report.imported_count,
+                            updated = report.updated_count,
+                            skipped = report.skipped_count
+                        );
+
+                        this.overlays.toast_ok(title, None, cx);
+                    }
+                    Err(err) => {
+                        this.import_error = Some(SharedString::from(err.to_string()));
+                    }
                 }
 
-                let title = tr!(
-                    cx,
-                    "mcp.import_summary",
-                    imported = report.imported_count,
-                    updated = report.updated_count,
-                    skipped = report.skipped_count
-                );
-
-                self.overlays.toast_ok(title, None, cx);
-            }
-            Err(err) => {
-                self.import_error = Some(SharedString::from(err.to_string()));
-            }
-        }
-
-        cx.notify();
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn import_discovered(&mut self, source: DiscoveredExternalMcp, cx: &mut Context<Self>) {
@@ -897,19 +912,22 @@ impl McpSettingsPanel {
                         .ghost()
                         .on_click(cx.listener(
                             |this, _event, _window, cx| {
-                                let res = this
-                                    .store
-                                    .read(cx)
-                                    .bridge()
-                                    .clear_all_mcp_server_approvals();
+                                let bridge = this.store.read(cx).bridge().clone();
 
-                                if matches!(res, Ok(true)) {
-                                    let title = tr!(cx, "mcp.approvals_cleared_toast");
+                                cx.spawn(async move |this, cx| {
+                                    let res = bridge.clear_all_mcp_server_approvals().await;
 
-                                    this.overlays.toast_info(title, None, cx);
+                                    if matches!(res, Ok(true)) {
+                                        let _ = this.update(cx, |this, cx| {
+                                            let title = tr!(cx, "mcp.approvals_cleared_toast");
 
-                                    cx.notify();
-                                }
+                                            this.overlays.toast_info(title, None, cx);
+
+                                            cx.notify();
+                                        });
+                                    }
+                                })
+                                .detach();
                             },
                         )),
                     ),
@@ -971,23 +989,29 @@ impl McpSettingsPanel {
                                     .secondary()
                                     .on_click(cx.listener(
                                         move |this, _event, _window, cx| {
-                                            let res = this
-                                                .store
-                                                .read(cx)
-                                                .bridge()
-                                                .revoke_mcp_server_approval(&server_name);
+                                            let bridge = this.store.read(cx).bridge().clone();
+                                            let server_name = server_name.clone();
 
-                                            if matches!(res, Ok(true)) {
-                                                let title = tr!(
-                                                    cx,
-                                                    "mcp.approval_revoked_toast",
-                                                    name = server_name.as_str()
-                                                );
+                                            cx.spawn(async move |this, cx| {
+                                                let res = bridge
+                                                    .revoke_mcp_server_approval(&server_name)
+                                                    .await;
 
-                                                this.overlays.toast_info(title, None, cx);
+                                                if matches!(res, Ok(true)) {
+                                                    let _ = this.update(cx, |this, cx| {
+                                                        let title = tr!(
+                                                            cx,
+                                                            "mcp.approval_revoked_toast",
+                                                            name = server_name.as_str()
+                                                        );
 
-                                                cx.notify();
-                                            }
+                                                        this.overlays.toast_info(title, None, cx);
+
+                                                        cx.notify();
+                                                    });
+                                                }
+                                            })
+                                            .detach();
                                         },
                                     )),
                                 ),

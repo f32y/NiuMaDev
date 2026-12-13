@@ -66,7 +66,7 @@ use nmd_runtime::handoff::FORK_HANDOFF_OPEN_TAG;
 use nmd_runtime::metrics_tracker::parse_cached_turn_metrics;
 use nmd_runtime::test_support::{TestAgentClient, fn_client_factory, simple_client_factory};
 use nmd_runtime::workspace::{McpImportConflictStrategy, parse_mcp_config_json};
-use nmd_storage::database::SqliteDatabase;
+use nmd_storage::Database;
 use nmd_storage::records::ChatRecord;
 use nmd_ui::{
     ActiveTheme, CollapsibleMotion, EditPaste, OverlayMotion, ThemeContrast,
@@ -151,6 +151,10 @@ async fn main_view_mounts_switches_surfaces_and_persists_theme_and_locale(cx: &m
     assert_eq!(locale, ResolvedLocale::ZhCn);
 
     // Reopen SQLite from disk and verify preferences survived restart.
+    view.read_with(visual_cx, |mv, cx| mv.store().read(cx).bridge().clone())
+        .flush_db()
+        .await;
+
     let reopened = RuntimeBridge::open_at(temp_dir.path().to_path_buf()).expect("reopen bridge");
     let hydrated = reopened.hydrate_initial_state().expect("rehydrate");
 
@@ -175,7 +179,7 @@ async fn workspace_chat_lifecycle_persistence_and_nav_history(cx: &mut TestAppCo
 
     let store = view.read_with(visual_cx, |main_view, _| main_view.store().clone());
 
-    let (ws_alpha, chat_1, chat_2, forked) = store.update(visual_cx, |store, cx| {
+    let (ws_alpha, chat_1, chat_2, fork_task) = store.update(visual_cx, |store, cx| {
         assert!(!store.providers().is_empty(), "default providers seeded");
 
         let ws_a = store
@@ -210,12 +214,14 @@ async fn workspace_chat_lifecycle_persistence_and_nav_history(cx: &mut TestAppCo
             .rename_chat(&c1.chat_id, Some("Renamed Alpha Task"), cx)
             .expect("rename chat 1");
 
-        let fork = store.fork_chat(&c1.chat_id, cx).expect("fork chat 1");
+        let fork_task = store.fork_chat(&c1.chat_id, cx);
 
-        assert!(fork.title.contains("Renamed Alpha Task"));
-
-        (ws_a, c1, c2, fork)
+        (ws_a, c1, c2, fork_task)
     });
+
+    let forked = fork_task.await.expect("fork chat 1");
+
+    assert!(forked.title.contains("Renamed Alpha Task"));
 
     visual_cx.run_until_parked();
 
@@ -289,6 +295,11 @@ async fn workspace_chat_lifecycle_persistence_and_nav_history(cx: &mut TestAppCo
     });
 
     visual_cx.run_until_parked();
+
+    store
+        .read_with(visual_cx, |s, _| s.bridge().clone())
+        .flush_db()
+        .await;
 
     let reopened = RuntimeBridge::open_at(temp_dir.path().to_path_buf()).expect("reopen bridge");
     let hydrated = reopened.hydrate_initial_state().expect("rehydrate");
@@ -802,9 +813,13 @@ async fn quick_search_dialog_renders_centered_filters_and_selects_match(cx: &mut
         "quick search modal must be centered, got {modal_bounds:?}"
     );
 
-    quick_search.update_in(visual_cx, |dialog, window, cx| {
-        dialog.set_query_for_test("Renderer", window, cx);
+    let search_task = quick_search.update_in(visual_cx, |dialog, window, cx| {
+        dialog.set_query_for_test("Renderer", window, cx)
+    });
 
+    search_task.await;
+
+    quick_search.update_in(visual_cx, |dialog, _window, cx| {
         assert_eq!(dialog.match_count(cx), 1);
 
         dialog.activate_selected(cx);
@@ -890,11 +905,11 @@ async fn quick_search_dialog_searches_transcript_content_filters_and_reopens_arc
 
     {
         let db = bridge.db_for_test();
-        let guard = db.lock();
+        let archived_id = chat_archived.chat_id.clone();
 
-        guard
-            .append_transcript_items(
-                &chat_archived.chat_id,
+        db.write(move |db| {
+            db.append_transcript_items(
+                &archived_id,
                 0,
                 &[
                     TranscriptItem::UserMessage(Box::new(UserMessageItem {
@@ -915,7 +930,9 @@ async fn quick_search_dialog_searches_transcript_content_filters_and_reopens_arc
                     })),
                 ],
             )
-            .expect("seed archived transcript");
+        })
+        .await
+        .expect("seed archived transcript");
     }
 
     overlays.update(visual_cx, |overlays, cx| {
@@ -925,9 +942,13 @@ async fn quick_search_dialog_searches_transcript_content_filters_and_reopens_arc
     visual_cx.run_until_parked();
 
     // 1. Substring content match ("test" hits "TestFlight" inside archived chat) with highlight ranges
-    quick_search.update_in(visual_cx, |dialog, window, cx| {
-        dialog.set_query_for_test("test", window, cx);
+    let search_task = quick_search.update_in(visual_cx, |dialog, window, cx| {
+        dialog.set_query_for_test("test", window, cx)
+    });
 
+    search_task.await;
+
+    quick_search.update_in(visual_cx, |dialog, _window, cx| {
         assert_eq!(dialog.match_count(cx), 1);
 
         let hit = &dialog.response_for_test().conversations[0];
@@ -946,9 +967,13 @@ async fn quick_search_dialog_searches_transcript_content_filters_and_reopens_arc
     });
 
     // 2. Two-character Chinese content query ("修复") matches the user message
-    quick_search.update_in(visual_cx, |dialog, window, cx| {
-        dialog.set_query_for_test("修复", window, cx);
+    let search_task = quick_search.update_in(visual_cx, |dialog, window, cx| {
+        dialog.set_query_for_test("修复", window, cx)
+    });
 
+    search_task.await;
+
+    quick_search.update_in(visual_cx, |dialog, _window, cx| {
         assert_eq!(dialog.match_count(cx), 1);
         assert_eq!(
             dialog.response_for_test().conversations[0].matched_item_id,
@@ -957,38 +982,84 @@ async fn quick_search_dialog_searches_transcript_content_filters_and_reopens_arc
     });
 
     // 3. Filtering out archived or enabling titles_only excludes the archived content hit
-    quick_search.update_in(visual_cx, |dialog, _window, cx| {
-        dialog.set_filters_for_test(true, false, false, false, cx);
-
-        assert_eq!(dialog.match_count(cx), 0);
-
-        dialog.set_filters_for_test(true, true, true, false, cx);
-
-        assert_eq!(dialog.match_count(cx), 0);
-
-        dialog.set_filters_for_test(true, true, false, false, cx);
-
-        assert_eq!(dialog.match_count(cx), 1);
+    let search_task = quick_search.update_in(visual_cx, |dialog, _window, cx| {
+        dialog.set_filters_for_test(true, false, false, false, cx)
     });
 
-    // 4. Switching scope to Workspaces searches workspaces instead of conversations
-    quick_search.update_in(visual_cx, |dialog, window, cx| {
-        dialog.set_scope_for_test(GlobalSearchScope::Workspaces, cx);
-        dialog.set_query_for_test("NiuMaDev", window, cx);
+    search_task.await;
 
+    assert_eq!(
+        quick_search.read_with(visual_cx, |dialog, cx| dialog.match_count(cx)),
+        0
+    );
+
+    let search_task = quick_search.update_in(visual_cx, |dialog, _window, cx| {
+        dialog.set_filters_for_test(true, true, true, false, cx)
+    });
+
+    search_task.await;
+
+    assert_eq!(
+        quick_search.read_with(visual_cx, |dialog, cx| dialog.match_count(cx)),
+        0
+    );
+
+    let search_task = quick_search.update_in(visual_cx, |dialog, _window, cx| {
+        dialog.set_filters_for_test(true, true, false, false, cx)
+    });
+
+    search_task.await;
+
+    assert_eq!(
+        quick_search.read_with(visual_cx, |dialog, cx| dialog.match_count(cx)),
+        1
+    );
+
+    // 4. Switching scope to Workspaces searches workspaces instead of conversations
+    quick_search
+        .update_in(visual_cx, |dialog, _window, cx| {
+            dialog.set_scope_for_test(GlobalSearchScope::Workspaces, cx)
+        })
+        .await;
+
+    let search_task = quick_search.update_in(visual_cx, |dialog, window, cx| {
+        dialog.set_query_for_test("NiuMaDev", window, cx)
+    });
+
+    search_task.await;
+
+    quick_search.read_with(visual_cx, |dialog, _| {
         assert_eq!(dialog.response_for_test().workspaces.len(), 1);
         assert!(dialog.response_for_test().conversations.is_empty());
+    });
 
-        dialog.set_scope_for_test(GlobalSearchScope::Conversations, cx);
-        dialog.set_query_for_test("TestFlight", window, cx);
+    quick_search
+        .update_in(visual_cx, |dialog, _window, cx| {
+            dialog.set_scope_for_test(GlobalSearchScope::Conversations, cx)
+        })
+        .await;
 
+    let search_task = quick_search.update_in(visual_cx, |dialog, window, cx| {
+        dialog.set_query_for_test("TestFlight", window, cx)
+    });
+
+    search_task.await;
+
+    quick_search.update_in(visual_cx, |dialog, _window, cx| {
         assert_eq!(dialog.match_count(cx), 1);
 
         // Activating the archived hit reopens it and switches active chat
         dialog.activate_selected(cx);
     });
 
-    visual_cx.run_until_parked();
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            store.read_with(vcx, |store, _| store.active_chat_id().cloned())
+                == Some(chat_archived.chat_id.clone())
+        })
+        .await,
+        "activating archived search hit should reopen it and switch active chat"
+    );
 
     assert_eq!(
         store.read_with(visual_cx, |store, _| store.active_chat_id().cloned()),
@@ -1010,6 +1081,8 @@ async fn find_in_chat_shortcut_opens_find_bar_and_loads_earlier_history_matches(
     let temp_dir = TempDir::new().expect("temp data dir");
     let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
 
+    init_test_app(cx);
+
     // Seed workspace, chat, and 120 transcript items before mounting MainView so the initial
     // 100-item tail window leaves seq 0..20 unloaded in SQLite.
     let ws_id = WorkspaceId::from("ws-find-chat");
@@ -1017,10 +1090,11 @@ async fn find_in_chat_shortcut_opens_find_bar_and_loads_earlier_history_matches(
 
     {
         let db = bridge.db_for_test();
-        let guard = db.lock();
+        let ws_id = ws_id.clone();
+        let chat_id = chat_id.clone();
 
-        guard
-            .upsert_workspace(
+        db.write(move |db| {
+            db.upsert_workspace(
                 &WorkspaceConfig {
                     id: ws_id.clone(),
                     name: "FindRepo".to_string(),
@@ -1033,11 +1107,9 @@ async fn find_in_chat_shortcut_opens_find_bar_and_loads_earlier_history_matches(
                     updated_at_ms: 1_000,
                 },
                 None,
-            )
-            .expect("seed workspace");
+            )?;
 
-        guard
-            .upsert_chat(&ChatRecord {
+            db.upsert_chat(&ChatRecord {
                 chat_id: chat_id.clone(),
                 workspace_id: ws_id,
                 provider_id: None,
@@ -1063,57 +1135,68 @@ async fn find_in_chat_shortcut_opens_find_bar_and_loads_earlier_history_matches(
                 created_at_ms: 1_000,
                 updated_at_ms: 2_000,
                 archived_at_ms: None,
-            })
-            .expect("seed chat");
+            })?;
 
-        let mut items = Vec::with_capacity(120);
+            let mut items = Vec::with_capacity(120);
 
-        for seq in 0..120u32 {
-            let id = TranscriptItemId::from(format!("item-{seq}"));
-            let turn = (seq / 2) + 1;
+            for seq in 0..120u32 {
+                let id = TranscriptItemId::from(format!("item-{seq}"));
+                let turn = (seq / 2) + 1;
 
-            let text = if seq == 5 {
-                "Early needle_marker_alpha inside unloaded history".to_string()
-            } else if seq == 115 {
-                "Recent needle_marker_alpha inside loaded tail".to_string()
-            } else {
-                format!("Regular transcript filler message #{seq}")
-            };
+                let text = if seq == 5 {
+                    "Early needle_marker_alpha inside unloaded history".to_string()
+                } else if seq == 115 {
+                    "Recent needle_marker_alpha inside loaded tail".to_string()
+                } else {
+                    format!("Regular transcript filler message #{seq}")
+                };
 
-            if seq % 2 == 0 {
-                items.push(TranscriptItem::UserMessage(Box::new(UserMessageItem {
-                    id,
-                    turn,
-                    text,
-                    attachments: Vec::new(),
-                    references: None,
-                    created_at_ms: 1_000 + u64::from(seq),
-                })));
-            } else {
-                items.push(TranscriptItem::AssistantMessage(Box::new(
-                    AssistantMessageItem {
+                if seq % 2 == 0 {
+                    items.push(TranscriptItem::UserMessage(Box::new(UserMessageItem {
                         id,
                         turn,
                         text,
-                        images: None,
-                        streaming: false,
+                        attachments: Vec::new(),
+                        references: None,
                         created_at_ms: 1_000 + u64::from(seq),
-                    },
-                )));
+                    })));
+                } else {
+                    items.push(TranscriptItem::AssistantMessage(Box::new(
+                        AssistantMessageItem {
+                            id,
+                            turn,
+                            text,
+                            images: None,
+                            streaming: false,
+                            created_at_ms: 1_000 + u64::from(seq),
+                        },
+                    )));
+                }
             }
-        }
 
-        guard
-            .append_transcript_items(&chat_id, 0, &items)
-            .expect("seed long transcript");
+            db.append_transcript_items(&chat_id, 0, &items)
+        })
+        .await
+        .expect("seed long transcript");
     }
 
-    init_test_app(cx);
+    bridge
+        .refresh_initial_hydration_for_test()
+        .await
+        .expect("refresh initial hydration");
 
     let (view, visual_cx) = mount_main_view(bridge, cx);
     let workspace_view = view.read_with(visual_cx, |mv, _| mv.workspace_view().clone());
 
-    visual_cx.run_until_parked();
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            workspace_view
+                .read_with(vcx, |ws, _| ws.active_chat_view_for_test())
+                .is_some_and(|pane| pane.read_with(vcx, |p, _| p.items().len() == 100))
+        })
+        .await,
+        "initial 100-item transcript tail should hydrate before find-in-chat"
+    );
 
     visual_cx.update(|window, cx| {
         window.dispatch_action(Box::new(FindInChat), cx);
@@ -1135,7 +1218,13 @@ async fn find_in_chat_shortcut_opens_find_bar_and_loads_earlier_history_matches(
         .background_executor
         .advance_clock(Duration::from_millis(100));
 
-    visual_cx.run_until_parked();
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            pane.read_with(vcx, |pane, _| pane.find_earlier_match_count() == 1)
+        })
+        .await,
+        "earlier unloaded SQLite match count should arrive"
+    );
 
     // 1 match in the loaded tail + 1 earlier match reported from SQLite unloaded history.
     assert_eq!(
@@ -1152,7 +1241,13 @@ async fn find_in_chat_shortcut_opens_find_bar_and_loads_earlier_history_matches(
         pane.find_prev(cx);
     });
 
-    visual_cx.run_until_parked();
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            pane.read_with(vcx, |pane, _| pane.find_match_count() == 2)
+        })
+        .await,
+        "find_prev should load earlier history page containing seq 5"
+    );
 
     assert_eq!(
         pane.read_with(visual_cx, |pane, _| pane.find_match_count()),
@@ -1399,6 +1494,10 @@ async fn settings_dialog_opens_as_modal_and_persists_preferences(cx: &mut TestAp
 
     assert!(!overlays.read_with(visual_cx, |overlays, _| overlays.is_settings_open()));
     assert!(!overlays.read_with(visual_cx, |overlays, _| overlays.is_settings_mounted()));
+
+    view.read_with(visual_cx, |mv, cx| mv.store().read(cx).bridge().clone())
+        .flush_db()
+        .await;
 
     let reopened = RuntimeBridge::open_at(temp_dir.path().to_path_buf()).expect("reopen bridge");
     let hydrated = reopened.hydrate_initial_state().expect("rehydrate");
@@ -2732,12 +2831,12 @@ async fn workspace_trust_modal_prompts_for_repo_scripts_and_persists_approval(
         composer.submit_current(window, cx);
     });
 
-    visual_cx.run_until_parked();
-
     assert!(
-        visual_cx
-            .debug_bounds("modal-card:workspace-trust-modal")
-            .is_some(),
+        pump_until(visual_cx, |vcx| {
+            vcx.debug_bounds("modal-card:workspace-trust-modal")
+                .is_some()
+        })
+        .await,
         "WorkspaceTrust modal must open when repo contains unapproved .mcp.json"
     );
 
@@ -2798,7 +2897,9 @@ async fn workspace_trust_modal_prompts_for_repo_scripts_and_persists_approval(
         opts.home_path = custom_codex_home.to_string_lossy().to_string();
     }
 
-    let prepared = bridge.prepare_workspace_trust(&ws, &codex_provider, true);
+    let prepared = bridge
+        .prepare_workspace_trust(&ws, &codex_provider, true)
+        .await;
 
     assert!(matches!(
         prepared,
@@ -3206,6 +3307,8 @@ async fn composer_toolbar_positions_mode_left_and_model_with_effort_radio_group_
     let bridge = RuntimeBridge::open_in_memory(dir.path()).expect("open bridge");
 
     let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
+
+    wait_for_runtime(&bridge, visual_cx).await;
 
     let store = view.read_with(visual_cx, |v, _| v.store().clone());
 
@@ -4362,7 +4465,21 @@ async fn settings_agent_providers_navigation_and_master_detail_render(cx: &mut T
         );
     });
 
-    visual_cx.run_until_parked();
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            store.read_with(vcx, |s, _| {
+                s.provider_by_id(&ProviderId::from("claude"))
+                    .and_then(|p| p.models.as_ref())
+                    .is_some_and(|m| {
+                        m.custom_models
+                            .iter()
+                            .any(|entry| entry.slug == "claude-sonnet-custom")
+                    })
+            })
+        })
+        .await,
+        "custom model edit should persist to store"
+    );
 
     let claude_models = store.read_with(visual_cx, |s, _| {
         s.provider_by_id(&ProviderId::from("claude"))
@@ -4431,7 +4548,20 @@ async fn settings_providers_wizard_secrets_global_env_and_restart_persistence(
         panel.create_acp_provider_for_test("gemini-cli", "My Gemini", cx);
     });
 
-    visual_cx.run_until_parked();
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            view.read_with(vcx, |main_view, cx| {
+                main_view
+                    .store()
+                    .read(cx)
+                    .providers()
+                    .iter()
+                    .any(|p| p.name == "My Gemini")
+            })
+        })
+        .await,
+        "custom ACP provider must be persisted"
+    );
 
     let created_id = view.read_with(visual_cx, |main_view, cx| {
         main_view
@@ -4455,7 +4585,19 @@ async fn settings_providers_wizard_secrets_global_env_and_restart_persistence(
         );
     });
 
-    visual_cx.run_until_parked();
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            view.read_with(vcx, |main_view, cx| {
+                main_view
+                    .store()
+                    .read(cx)
+                    .provider_by_id(&created_id)
+                    .is_some_and(|p| p.env.iter().any(|entry| entry.name == "GEMINI_API_KEY"))
+            })
+        })
+        .await,
+        "imported dotenv vars must persist"
+    );
 
     // Verify client-side state receives redacted secret immediately without manual Save.
     let saved_provider = view.read_with(visual_cx, |main_view, cx| {
@@ -4509,7 +4651,22 @@ async fn settings_providers_wizard_secrets_global_env_and_restart_persistence(
         panel.select_provider_for_test(ProviderId::from("claude"), cx);
     });
 
-    visual_cx.run_until_parked();
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            view.read_with(vcx, |main_view, cx| {
+                matches!(
+                    main_view
+                        .store()
+                        .read(cx)
+                        .provider_by_id(&created_id)
+                        .map(|p| &p.options),
+                    Some(ProviderOptions::Acp(opts)) if opts.command == "gemini-custom-cmd"
+                )
+            })
+        })
+        .await,
+        "switching to another provider must auto-save pending text edits"
+    );
 
     let after_switch_cmd = view.read_with(visual_cx, |main_view, cx| {
         match &main_view
@@ -4542,7 +4699,19 @@ async fn settings_providers_wizard_secrets_global_env_and_restart_persistence(
         dlg.set_section_for_test(SettingsSection::General, cx);
     });
 
-    visual_cx.run_until_parked();
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            view.read_with(vcx, |main_view, cx| {
+                main_view
+                    .store()
+                    .read(cx)
+                    .provider_by_id(&ProviderId::from("claude"))
+                    .is_some_and(|p| p.name == "Claude Renamed")
+            })
+        })
+        .await,
+        "switching Settings section must auto-save pending text edits"
+    );
 
     let claude_name_after_section = view.read_with(visual_cx, |main_view, cx| {
         main_view
@@ -4576,7 +4745,22 @@ async fn settings_providers_wizard_secrets_global_env_and_restart_persistence(
         overlays.dismiss_dialogs(cx);
     });
 
-    visual_cx.run_until_parked();
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            view.read_with(vcx, |main_view, cx| {
+                matches!(
+                    main_view
+                        .store()
+                        .read(cx)
+                        .provider_by_id(&ProviderId::from("claude"))
+                        .map(|p| &p.options),
+                    Some(ProviderOptions::Claude(opts)) if opts.binary_path == "/opt/bin/claude-custom"
+                )
+            })
+        })
+        .await,
+        "closing Settings dialog must auto-save pending text edits"
+    );
 
     let claude_bin_after_close = view.read_with(visual_cx, |main_view, cx| {
         match &main_view
@@ -4606,6 +4790,21 @@ async fn settings_providers_wizard_secrets_global_env_and_restart_persistence(
         panel.select_global_env_for_test(cx);
         panel.import_dotenv_for_test("SHARED_API_TOKEN=global-tok-99\nNO_PROXY=localhost", cx);
     });
+
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            view.read_with(vcx, |main_view, cx| {
+                main_view
+                    .store()
+                    .read(cx)
+                    .global_env()
+                    .iter()
+                    .any(|entry| entry.name == "NO_PROXY" && entry.value == "localhost")
+            })
+        })
+        .await,
+        "global env dotenv import must persist"
+    );
 
     visual_cx.update(|window, cx| {
         panel.update(cx, |panel, cx| {
@@ -4637,11 +4836,15 @@ async fn settings_providers_wizard_secrets_global_env_and_restart_persistence(
     });
 
     drop(panel);
+    let bridge_for_flush = view.read_with(visual_cx, |mv, cx| mv.store().read(cx).bridge().clone());
+
     drop(settings_dialog);
     drop(overlays);
     drop(view);
 
     cx.run_until_parked();
+
+    bridge_for_flush.flush_db().await;
 
     // 7. Reopen SQLite + secret.key from disk and verify everything survived & decrypts.
     let reopened = RuntimeBridge::open_at(temp_dir.path().to_path_buf()).expect("reopen bridge");
@@ -4710,10 +4913,13 @@ async fn settings_providers_enable_guard_default_reassignment_reset_and_delete(
     // Disabling the current default provider automatically reassigns default_provider_id.
     let initial_default = store.read_with(visual_cx, |s, _| s.default_provider_id().clone());
 
-    store.update(visual_cx, |s, cx| {
+    let disable_task = store.update(visual_cx, |s, cx| {
         s.set_provider_enabled(&initial_default, false, cx)
-            .expect("disable default when others are enabled");
     });
+
+    disable_task
+        .await
+        .expect("disable default when others are enabled");
 
     let reassigned = store.read_with(visual_cx, |s, _| s.default_provider_id().clone());
 
@@ -4732,16 +4938,17 @@ async fn settings_providers_enable_guard_default_reassignment_reset_and_delete(
     let last_enabled = enabled_remaining.pop().expect("at least one remaining");
 
     for id in enabled_remaining {
-        store.update(visual_cx, |s, cx| {
-            s.set_provider_enabled(&id, false, cx)
-                .expect("disable secondary provider");
-        });
+        let disable_task = store.update(visual_cx, |s, cx| s.set_provider_enabled(&id, false, cx));
+
+        disable_task.await.expect("disable secondary provider");
     }
 
     // Disabling the final enabled provider must be rejected.
-    let disable_last_err = store.update(visual_cx, |s, cx| {
-        s.set_provider_enabled(&last_enabled, false, cx)
-    });
+    let disable_last_err = store
+        .update(visual_cx, |s, cx| {
+            s.set_provider_enabled(&last_enabled, false, cx)
+        })
+        .await;
 
     assert!(
         disable_last_err.is_err(),
@@ -4764,9 +4971,10 @@ async fn settings_providers_enable_guard_default_reassignment_reset_and_delete(
     modified_claude.name = "Custom Claude".to_string();
     modified_claude.enabled = true;
 
-    store.update(visual_cx, |s, cx| {
-        s.save_provider(modified_claude, cx).expect("save modified");
-    });
+    store
+        .update(visual_cx, |s, cx| s.save_provider(modified_claude, cx))
+        .await
+        .expect("save modified");
 
     let restored = store.update(visual_cx, |s, cx| {
         s.reset_builtin_provider(&ProviderId::from("claude"), cx)
@@ -4992,6 +5200,8 @@ async fn new_chat_shows_prestart_selectors_queues_options_and_locks_mode_while_w
     init_test_app(cx);
 
     let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
+
+    wait_for_runtime(&bridge, visual_cx).await;
 
     let (store, composer) = view.read_with(visual_cx, |main_view, cx| {
         (
@@ -5936,6 +6146,17 @@ async fn fork_from_historical_turn_confirms_truncates_and_sends_handoff_context(
 
     click_debug(visual_cx, "confirm-ok:confirm-fork-turn");
 
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            store.read_with(vcx, |s, _| {
+                s.active_chat_id()
+                    .is_some_and(|id| id != &source_chat.chat_id)
+            })
+        })
+        .await,
+        "confirming fork from turn should switch to forked chat"
+    );
+
     let forked_chat_id = store
         .read_with(visual_cx, |s, _| s.active_chat_id().cloned())
         .expect("active forked chat id");
@@ -5966,6 +6187,14 @@ async fn fork_from_historical_turn_confirms_truncates_and_sends_handoff_context(
             .active_chat_view()
             .expect("forked active chat view")
     });
+
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            forked_view.read_with(vcx, |pane, _| !pane.items().is_empty())
+        })
+        .await,
+        "forked chat view should hydrate inherited turns from SQLite"
+    );
 
     assert!(
         forked_view.read_with(visual_cx, |pane, _| {
@@ -7992,7 +8221,8 @@ async fn frame_rate_limit_setting_and_display_refresh_update_coalescing(cx: &mut
         assert_eq!(bridge.desired_stream_coalesce_ms(), expected_ms);
 
         let hydrated = bridge
-            .hydrate_initial_state()
+            .rehydrate_state_for_test()
+            .await
             .expect("rehydrate saved preferences");
 
         assert_eq!(
@@ -8561,7 +8791,10 @@ async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
 
     visual_cx.run_until_parked();
 
-    let rehydrated = bridge.hydrate_initial_state().expect("rehydrate state");
+    let rehydrated = bridge
+        .rehydrate_state_for_test()
+        .await
+        .expect("rehydrate state");
 
     assert_eq!(
         rehydrated.persisted_app_state.preferences.light_theme_id,
@@ -8950,7 +9183,8 @@ async fn settings_workspaces_shortcuts_mcp_and_diagnostics_roundtrip(cx: &mut Te
     );
 
     let rehydrated_ws = bridge
-        .hydrate_initial_state()
+        .rehydrate_state_for_test()
+        .await
         .expect("rehydrate ws")
         .workspaces
         .into_iter()
@@ -9128,11 +9362,12 @@ async fn settings_workspaces_shortcuts_mcp_and_diagnostics_roundtrip(cx: &mut Te
     let parsed_skip = parse_mcp_config_json(import_json, McpServerScope::Global, None, now_ms())
         .expect("parse mcp json");
 
-    let skip_report = store.update(visual_cx, |store, cx| {
-        store
-            .import_mcp_servers(parsed_skip, McpImportConflictStrategy::Skip, cx)
-            .expect("import with skip")
-    });
+    let skip_report = store
+        .update(visual_cx, |store, cx| {
+            store.import_mcp_servers(parsed_skip, McpImportConflictStrategy::Skip, cx)
+        })
+        .await
+        .expect("import with skip");
 
     assert_eq!(skip_report.imported_count, 1);
     assert_eq!(skip_report.skipped_count, 1);
@@ -9142,11 +9377,12 @@ async fn settings_workspaces_shortcuts_mcp_and_diagnostics_roundtrip(cx: &mut Te
         parse_mcp_config_json(import_json, McpServerScope::Global, None, now_ms())
             .expect("parse mcp json overwrite");
 
-    let overwrite_report = store.update(visual_cx, |store, cx| {
-        store
-            .import_mcp_servers(parsed_overwrite, McpImportConflictStrategy::Overwrite, cx)
-            .expect("import with overwrite")
-    });
+    let overwrite_report = store
+        .update(visual_cx, |store, cx| {
+            store.import_mcp_servers(parsed_overwrite, McpImportConflictStrategy::Overwrite, cx)
+        })
+        .await
+        .expect("import with overwrite");
 
     assert_eq!(overwrite_report.updated_count, 2);
 
@@ -9157,7 +9393,8 @@ async fn settings_workspaces_shortcuts_mcp_and_diagnostics_roundtrip(cx: &mut Te
     });
 
     let hydrated_mcp = bridge
-        .hydrate_initial_state()
+        .rehydrate_state_for_test()
+        .await
         .expect("rehydrate mcp")
         .mcp_servers;
 
@@ -9191,17 +9428,22 @@ async fn settings_workspaces_shortcuts_mcp_and_diagnostics_roundtrip(cx: &mut Te
 
     let diag_before = bridge
         .storage_diagnostics_snapshot()
+        .await
         .expect("diagnostics snapshot before prune");
 
     assert!(diag_before.blobs.count >= 1);
     assert!(diag_before.db.workspace_count >= 1);
 
-    let prune_result = bridge.prune_orphan_blobs().expect("prune orphan blobs");
+    let prune_result = bridge
+        .prune_orphan_blobs()
+        .await
+        .expect("prune orphan blobs");
 
     assert!(prune_result.pruned_count >= 1);
 
     let diag_after = bridge
         .storage_diagnostics_snapshot()
+        .await
         .expect("diagnostics snapshot after prune");
 
     assert_eq!(diag_after.blobs.count, 0);
@@ -9216,53 +9458,57 @@ async fn empty_chat_title_falls_back_to_localized_default_in_sidebar_and_topbar(
     let ws_path = ws_dir.path().to_string_lossy().to_string();
 
     {
-        let db = SqliteDatabase::open(temp_dir.path().join("nmd.sqlite")).expect("open sqlite");
-
         let now = now_ms();
+        let ws_path_seed = ws_path.clone();
 
-        let ws = WorkspaceConfig {
-            id: WorkspaceId::from("ws-legacy"),
-            name: "LegacyRepo".to_string(),
-            root_path: ws_path.clone(),
-            additional_dirs: Vec::new(),
-            trust_policy: None,
-            default_provider_id: None,
-            temporary: false,
-            created_at_ms: now,
-            updated_at_ms: now,
-        };
+        let (db, ()) = Database::open_and_hydrate(temp_dir.path().join("nmd.sqlite"), move |db| {
+            let ws = WorkspaceConfig {
+                id: WorkspaceId::from("ws-legacy"),
+                name: "LegacyRepo".to_string(),
+                root_path: ws_path_seed.clone(),
+                additional_dirs: Vec::new(),
+                trust_policy: None,
+                default_provider_id: None,
+                temporary: false,
+                created_at_ms: now,
+                updated_at_ms: now,
+            };
 
-        db.upsert_workspace(&ws, None).expect("seed workspace");
+            db.upsert_workspace(&ws, None)?;
 
-        let untitled_chat = ChatRecord {
-            chat_id: ChatId::from("chat-legacy-untitled"),
-            workspace_id: ws.id.clone(),
-            provider_id: None,
-            provider_kind: ProviderKind::Antigravity,
-            external_chat_id: ExternalChatId::from("ext-legacy-untitled"),
-            cwd: ws_path,
-            title: String::new(),
-            custom_title: None,
-            lifecycle: ChatLifecycle::Open,
-            hibernated: false,
-            chat_kind: ChatKind::Main,
-            parent_chat_id: None,
-            forked_from_turn: None,
-            forked_from_item_id: None,
-            pending_handoff_text: None,
-            tab_order: 0,
-            last_mode_id: None,
-            last_model_id: None,
-            last_thought_level: None,
-            usage: None,
-            plan: Vec::new(),
-            backend_meta: ChatBackendMeta::default(),
-            created_at_ms: now,
-            updated_at_ms: now,
-            archived_at_ms: None,
-        };
+            let untitled_chat = ChatRecord {
+                chat_id: ChatId::from("chat-legacy-untitled"),
+                workspace_id: ws.id.clone(),
+                provider_id: None,
+                provider_kind: ProviderKind::Antigravity,
+                external_chat_id: ExternalChatId::from("ext-legacy-untitled"),
+                cwd: ws_path_seed,
+                title: String::new(),
+                custom_title: None,
+                lifecycle: ChatLifecycle::Open,
+                hibernated: false,
+                chat_kind: ChatKind::Main,
+                parent_chat_id: None,
+                forked_from_turn: None,
+                forked_from_item_id: None,
+                pending_handoff_text: None,
+                tab_order: 0,
+                last_mode_id: None,
+                last_model_id: None,
+                last_thought_level: None,
+                usage: None,
+                plan: Vec::new(),
+                backend_meta: ChatBackendMeta::default(),
+                created_at_ms: now,
+                updated_at_ms: now,
+                archived_at_ms: None,
+            };
 
-        db.upsert_chat(&untitled_chat).expect("seed untitled chat");
+            db.upsert_chat(&untitled_chat)
+        })
+        .expect("open sqlite");
+
+        drop(db);
     }
 
     let bridge = RuntimeBridge::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
@@ -9303,11 +9549,12 @@ async fn empty_chat_title_falls_back_to_localized_default_in_sidebar_and_topbar(
 
     let store = view.read_with(visual_cx, |v, _| v.store().clone());
 
-    let forked = store.update(visual_cx, |store, cx| {
-        store
-            .fork_chat(&ChatId::from("chat-legacy-untitled"), cx)
-            .expect("fork untitled chat")
-    });
+    let forked = store
+        .update(visual_cx, |store, cx| {
+            store.fork_chat(&ChatId::from("chat-legacy-untitled"), cx)
+        })
+        .await
+        .expect("fork untitled chat");
 
     assert_eq!(forked.title, "New Chat (Fork)");
 
@@ -10716,17 +10963,19 @@ async fn prompt_cache_expiry_shows_banner_and_confirms_before_sending(cx: &mut T
     let claude_id = ProviderId::from("claude");
 
     // Configure 5-minute prompt cache TTL on Claude provider.
-    store.update(visual_cx, |s, cx| {
-        let mut provider = s
-            .provider_by_id(&claude_id)
-            .expect("claude provider")
-            .clone();
+    store
+        .update(visual_cx, |s, cx| {
+            let mut provider = s
+                .provider_by_id(&claude_id)
+                .expect("claude provider")
+                .clone();
 
-        provider.prompt_cache_ttl = Some(PromptCacheTtl::FiveMinutes);
+            provider.prompt_cache_ttl = Some(PromptCacheTtl::FiveMinutes);
 
-        s.save_provider(provider, cx)
-            .expect("save claude prompt cache ttl");
-    });
+            s.save_provider(provider, cx)
+        })
+        .await
+        .expect("save claude prompt cache ttl");
 
     let chat = store.update(visual_cx, |s, cx| {
         s.create_chat(
@@ -11149,7 +11398,8 @@ async fn status_bar_tracks_live_ttft_cache_hit_rate_and_exact_throughput(cx: &mu
 
     // 4. Persisted metrics survive reload from SQLite backend_meta.
     let reloaded = bridge
-        .hydrate_initial_state()
+        .rehydrate_state_for_test()
+        .await
         .expect("hydrate initial state")
         .chats
         .into_iter()
@@ -11293,6 +11543,8 @@ async fn composer_model_picker_search_keyboard_nav_and_descriptions(cx: &mut Tes
     let bridge = RuntimeBridge::open_in_memory(data_dir.path()).expect("open runtime");
 
     let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
+
+    wait_for_runtime(&bridge, visual_cx).await;
 
     let store = view.read_with(visual_cx, |v, _| v.store().clone());
 
@@ -11556,6 +11808,8 @@ async fn composer_queue_expand_drag_reorder_up_edit_and_alternate_submit(cx: &mu
 
     let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
 
+    wait_for_runtime(&bridge, visual_cx).await;
+
     let store = view.read_with(visual_cx, |v, _| v.store().clone());
 
     let ws = store.update(visual_cx, |store, cx| {
@@ -11813,6 +12067,8 @@ async fn composer_builtin_slash_commands_reset_fork_resume_and_tab_complete(
 
     let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
 
+    wait_for_runtime(&bridge, visual_cx).await;
+
     let store = view.read_with(visual_cx, |v, _| v.store().clone());
 
     let ws = store.update(visual_cx, |store, cx| {
@@ -11949,6 +12205,7 @@ async fn composer_builtin_slash_commands_reset_fork_resume_and_tab_complete(
 
     let history_after_empty = bridge
         .list_workspace_chat_history(&ws.id)
+        .await
         .expect("workspace history");
 
     assert!(
@@ -11969,7 +12226,7 @@ async fn composer_builtin_slash_commands_reset_fork_resume_and_tab_complete(
             .clone()
     });
 
-    store.update(visual_cx, |store, cx| {
+    let save_ttl_task = store.update(visual_cx, |store, cx| {
         let mut provider = store
             .provider_by_id(&provider_id)
             .expect("provider")
@@ -11977,12 +12234,16 @@ async fn composer_builtin_slash_commands_reset_fork_resume_and_tab_complete(
 
         provider.prompt_cache_ttl = Some(PromptCacheTtl::FiveMinutes);
 
-        store.save_provider(provider, cx).expect("update ttl");
+        let task = store.save_provider(provider, cx);
 
         store
             .rename_chat(&after_empty_reset_id, Some("Important History"), cx)
             .expect("rename chat");
+
+        task
     });
+
+    save_ttl_task.await.expect("update ttl");
 
     bridge.queue_pending_mode(&after_empty_reset_id, "plan".to_string());
 
@@ -12010,6 +12271,7 @@ async fn composer_builtin_slash_commands_reset_fork_resume_and_tab_complete(
                 created_at_ms: now_ms(),
             }))],
         )
+        .await
         .expect("seed transcript");
 
     let expired_slots = ViewSlots {
@@ -12078,6 +12340,7 @@ async fn composer_builtin_slash_commands_reset_fork_resume_and_tab_complete(
 
     let history = bridge
         .list_workspace_chat_history(&ws.id)
+        .await
         .expect("workspace history after /clear");
 
     let closed_entry = history
@@ -12106,7 +12369,13 @@ async fn composer_builtin_slash_commands_reset_fork_resume_and_tab_complete(
         dialog.set_query_for_test("Important History", window, cx);
     });
 
-    visual_cx.run_until_parked();
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            resume_dialog.read_with(vcx, |d, cx| d.match_count(cx) == 1)
+        })
+        .await,
+        "resume dialog should load closed conversation asynchronously"
+    );
 
     assert_eq!(
         resume_dialog.read_with(visual_cx, |d, cx| d.match_count(cx)),
@@ -12117,7 +12386,14 @@ async fn composer_builtin_slash_commands_reset_fork_resume_and_tab_complete(
         dialog.activate_selected(cx);
     });
 
-    visual_cx.run_until_parked();
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            store.read_with(vcx, |s, _| s.active_chat_id().cloned())
+                == Some(after_empty_reset_id.clone())
+        })
+        .await,
+        "activating resume entry should reopen closed conversation"
+    );
 
     assert!(!view.read_with(visual_cx, |v, cx| {
         v.overlays().read(cx).is_resume_session_open()
@@ -12135,7 +12411,13 @@ async fn composer_builtin_slash_commands_reset_fork_resume_and_tab_complete(
         composer.submit_current(window, cx);
     });
 
-    visual_cx.run_until_parked();
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            store.read_with(vcx, |s, _| s.chats().len() == count_before_fork + 1)
+        })
+        .await,
+        "/fork should asynchronously branch active conversation into new tab"
+    );
 
     let forked_id = store
         .read_with(visual_cx, |s, _| s.active_chat_id().cloned())
@@ -12157,6 +12439,8 @@ async fn codex_skill_completion_slash_merge_toggle_and_prestart_cache(cx: &mut T
     let bridge = RuntimeBridge::open_in_memory(data_dir.path()).expect("open runtime");
 
     let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
+
+    wait_for_runtime(&bridge, visual_cx).await;
 
     let store = view.read_with(visual_cx, |v, _| v.store().clone());
 
@@ -12395,7 +12679,10 @@ async fn theme_contrast_non_active_workspace_provider_and_shortcut_recording_pau
         ThemeContrast::Strong
     );
 
-    let hydrated = bridge.hydrate_initial_state().expect("hydrate state");
+    let hydrated = bridge
+        .rehydrate_state_for_test()
+        .await
+        .expect("hydrate state");
 
     let rehydrated_store = visual_cx.update(|window, cx| {
         cx.new(|cx| AppStore::hydrate(bridge.clone(), hydrated, window.appearance(), cx))
@@ -12867,7 +13154,8 @@ async fn sidebar_workspace_and_chat_reorder_persists_across_rehydration(cx: &mut
 
     // Rehydrate a fresh AppStore from the same SQLite bridge and confirm both orders persist.
     let hydrated = bridge
-        .hydrate_initial_state()
+        .rehydrate_state_for_test()
+        .await
         .expect("rehydrate shell state");
 
     let rehydrated_store = visual_cx.update(|window, cx| {
@@ -13034,6 +13322,13 @@ async fn sidebar_workspace_context_menu_rename_settings_history_and_bulk_actions
     click_debug(visual_cx, "sidebar-ws-menu-history");
 
     assert!(overlays.read_with(visual_cx, |o, _| o.is_project_history_open()));
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            project_history.read_with(vcx, |h, cx| h.visible_record_count(cx) == 2)
+        })
+        .await,
+        "project history dialog should asynchronously load closed records"
+    );
     assert_eq!(
         project_history.read_with(visual_cx, |h, cx| h.visible_record_count(cx)),
         2
@@ -13057,6 +13352,16 @@ async fn sidebar_workspace_context_menu_rename_settings_history_and_bulk_actions
 
     click_debug(visual_cx, reopen_sel);
 
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            store.read_with(vcx, |store, _| {
+                store.chats().len() == 1 && store.active_chat_id() == Some(&chat_b.chat_id)
+            })
+        })
+        .await,
+        "reopening chat from project history should complete asynchronously"
+    );
+
     store.read_with(visual_cx, |store, _| {
         assert_eq!(store.chats().len(), 1);
         assert_eq!(store.active_chat_id(), Some(&chat_b.chat_id));
@@ -13075,7 +13380,7 @@ async fn sidebar_chat_row_indicators_and_lifecycle_menus(cx: &mut TestAppContext
     let (store, overlays) =
         view.read_with(visual_cx, |v, _| (v.store().clone(), v.overlays().clone()));
 
-    let (ws, parent_chat, forked_chat) = store.update(visual_cx, |store, cx| {
+    let (ws, parent_chat, fork_task) = store.update(visual_cx, |store, cx| {
         let ws = store
             .add_workspace(
                 "/tmp/niumadev-chat-menus".to_string(),
@@ -13088,12 +13393,14 @@ async fn sidebar_chat_row_indicators_and_lifecycle_menus(cx: &mut TestAppContext
             .create_chat(Some(ws.id.clone()), None, Some("Parent".to_string()), cx)
             .expect("parent chat");
 
-        let forked = store.fork_chat(&parent.chat_id, cx).expect("forked chat");
+        let fork_task = store.fork_chat(&parent.chat_id, cx);
 
         store.set_chat_external_update(&parent.chat_id, true, cx);
 
-        (ws, parent, forked)
+        (ws, parent, fork_task)
     });
+
+    let forked_chat = fork_task.await.expect("forked chat");
 
     visual_cx.run_until_parked();
 
@@ -13155,7 +13462,7 @@ async fn sidebar_chat_row_indicators_and_lifecycle_menus(cx: &mut TestAppContext
     // 3. Hover Archive button removes the forked chat from open tabs while keeping it in history.
     click_debug(visual_cx, archive_btn_sel);
 
-    store.read_with(visual_cx, |store, _| {
+    let archive_bridge = store.read_with(visual_cx, |store, _| {
         assert!(
             !store
                 .chats()
@@ -13163,18 +13470,20 @@ async fn sidebar_chat_row_indicators_and_lifecycle_menus(cx: &mut TestAppContext
                 .any(|c| c.chat_id == forked_chat.chat_id)
         );
 
-        let history = store
-            .bridge()
-            .list_workspace_chat_history(&ws.id)
-            .expect("history records");
-
-        let archived = history
-            .iter()
-            .find(|r| r.chat_id == forked_chat.chat_id)
-            .expect("archived record still persisted");
-
-        assert_eq!(archived.lifecycle, ChatLifecycle::Archived);
+        store.bridge().clone()
     });
+
+    let history = archive_bridge
+        .list_workspace_chat_history(&ws.id)
+        .await
+        .expect("history records");
+
+    let archived = history
+        .iter()
+        .find(|r| r.chat_id == forked_chat.chat_id)
+        .expect("archived record still persisted");
+
+    assert_eq!(archived.lifecycle, ChatLifecycle::Archived);
 
     // 4. Right-click Close Tab respects confirm_before_close_tab preference when enabled.
     store.update(visual_cx, |store, cx| {
@@ -13249,6 +13558,11 @@ async fn hibernated_chat_persists_across_restart_closes_and_resumes_with_backgro
         assert!(visual_cx.debug_bounds("hibernated-resume-btn").is_some());
         assert!(visual_cx.debug_bounds("hibernated-close-btn").is_some());
 
+        store
+            .read_with(visual_cx, |s, _| s.bridge().clone())
+            .flush_db()
+            .await;
+
         (ws.id, chat_a.chat_id)
     };
 
@@ -13291,22 +13605,24 @@ async fn hibernated_chat_persists_across_restart_closes_and_resumes_with_backgro
 
         click_debug(visual_cx, "confirm-ok:confirm-close-chat");
 
-        store.read_with(visual_cx, |s, _| {
+        let close_bridge = store.read_with(visual_cx, |s, _| {
             assert!(!s.chats().iter().any(|c| c.chat_id == chat_a_id));
 
-            let history = s
-                .bridge()
-                .list_workspace_chat_history(&ws_id)
-                .expect("history records");
-
-            let closed = history
-                .iter()
-                .find(|r| r.chat_id == chat_a_id)
-                .expect("closed chat preserved in history");
-
-            assert_eq!(closed.lifecycle, ChatLifecycle::Closed);
-            assert!(!closed.hibernated);
+            s.bridge().clone()
         });
+
+        let history = close_bridge
+            .list_workspace_chat_history(&ws_id)
+            .await
+            .expect("history records");
+
+        let closed = history
+            .iter()
+            .find(|r| r.chat_id == chat_a_id)
+            .expect("closed chat preserved in history");
+
+        assert_eq!(closed.lifecycle, ChatLifecycle::Closed);
+        assert!(!closed.hibernated);
     }
 
     // Part 2: Resuming immediately loads persisted messages, kicks off background harness startup
@@ -13466,6 +13782,19 @@ async fn hibernated_chat_persists_across_restart_closes_and_resumes_with_backgro
     // 2. Persisted turn 1 messages are already loaded in ChatView.
     assert!(visual_cx.debug_bounds("hibernated-chat-card").is_none());
 
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            view.read_with(vcx, |v, cx| {
+                v.workspace_view()
+                    .read(cx)
+                    .active_chat_view()
+                    .is_some_and(|pane| pane.read(cx).items().len() >= 2)
+            })
+        })
+        .await,
+        "resumed chat must load persisted messages from SQLite while harness warms up"
+    );
+
     let loaded_count = view.read_with(visual_cx, |v, cx| {
         v.workspace_view()
             .read(cx)
@@ -13606,7 +13935,13 @@ async fn workspace_trust_modal_switches_file_tabs_copies_full_preview_and_shows_
         composer.submit_current(window, cx);
     });
 
-    visual_cx.run_until_parked();
+    assert!(
+        pump_until(visual_cx, |vcx| vcx
+            .debug_bounds("trust-file-tab:0")
+            .is_some())
+        .await,
+        "workspace trust modal script tabs should render once background scan completes"
+    );
 
     let tab_0 = visual_cx
         .debug_bounds("trust-file-tab:0")
@@ -13728,6 +14063,11 @@ async fn window_bounds_close_guard_and_dont_ask_again_roundtrip(cx: &mut TestApp
     store.update(visual_cx, |s, _| {
         s.set_window_bounds(saved);
     });
+
+    store
+        .read_with(visual_cx, |s, _| s.bridge().clone())
+        .flush_db()
+        .await;
 
     let reopened = RuntimeBridge::open_at(temp_dir.path().to_path_buf()).expect("reopen bridge");
 
@@ -14184,6 +14524,11 @@ async fn settings_about_copies_system_info_and_persists_update_preferences(
     });
 
     visual_cx.run_until_parked();
+
+    store
+        .read_with(visual_cx, |s, _| s.bridge().clone())
+        .flush_db()
+        .await;
 
     let reopened = RuntimeBridge::open_at(data_path).expect("reopen bridge");
     let hydrated = reopened.hydrate_initial_state().expect("hydrate state");
@@ -14911,12 +15256,12 @@ async fn submitting_prompt_shows_optimistic_bubble_before_background_trust_and_d
     assert!(remaining_draft.is_empty());
 
     // Once background trust scanning finishes, the trust modal opens for .mcp.json.
-    visual_cx.run_until_parked();
-
     assert!(
-        visual_cx
-            .debug_bounds("modal-card:workspace-trust-modal")
-            .is_some(),
+        pump_until(visual_cx, |vcx| {
+            vcx.debug_bounds("modal-card:workspace-trust-modal")
+                .is_some()
+        })
+        .await,
         "WorkspaceTrust modal must open after background trust scanning completes"
     );
 
@@ -15218,6 +15563,7 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
 
         imported_claude_id = bridge
             .list_workspace_chat_history(&ws.id)
+            .await
             .expect("list workspace history")
             .into_iter()
             .find(|c| c.title.contains("Inspect the build script"))
@@ -15293,6 +15639,7 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
 
         imported_codex_id = bridge
             .list_workspace_chat_history(&ws.id)
+            .await
             .expect("list workspace history")
             .into_iter()
             .find(|c| c.title.contains("Summarize codex history"))
@@ -15411,6 +15758,7 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
         .update(visual_cx, |s, cx| {
             s.reopen_chat_from_history(&claude_chat_id, cx)
         })
+        .await
         .expect("reopen imported claude chat from history");
 
     let claude_phase = store.read_with(visual_cx, |s, _| {
@@ -15426,7 +15774,26 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
         "reopening an imported session must stay idle without starting a live subprocess"
     );
 
-    visual_cx.run_until_parked();
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            view.read_with(vcx, |v, cx| {
+                v.workspace_view()
+                    .read(cx)
+                    .active_chat_view()
+                    .is_some_and(|pane| {
+                        pane.read(cx).rows().iter().any(|row| {
+                            matches!(
+                                row.as_ref(),
+                                PreparedRow::AssistantMarkdown(msg)
+                                    if msg.raw_text.contains("The build script looks healthy.")
+                            )
+                        })
+                    })
+            })
+        })
+        .await,
+        "hydrated Claude assistant message must load into ChatView"
+    );
 
     let initial_assistant_texts: Vec<String> = view.read_with(visual_cx, |v, cx| {
         v.workspace_view()
@@ -16492,6 +16859,8 @@ async fn antigravity_startup_and_resume_preserve_provider_defaults_and_saved_opt
 
     let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
 
+    wait_for_runtime(&bridge, visual_cx).await;
+
     let (store, composer) = view.read_with(visual_cx, |main_view, cx| {
         (
             main_view.store().clone(),
@@ -16500,7 +16869,7 @@ async fn antigravity_startup_and_resume_preserve_provider_defaults_and_saved_opt
     });
 
     // Configure Antigravity with default_mode = None (UI Auto) and per-model Extra thought level.
-    let ws_id = store.update(visual_cx, |s, cx| {
+    let (save_antigravity_task, ws_id) = store.update(visual_cx, |s, cx| {
         let mut antigravity = s
             .provider_by_id(&ProviderId::from("antigravity"))
             .cloned()
@@ -16522,7 +16891,7 @@ async fn antigravity_startup_and_resume_preserve_provider_defaults_and_saved_opt
             ..ProviderModelSettings::default()
         });
 
-        s.save_provider(antigravity, cx).expect("save antigravity");
+        let save_task = s.save_provider(antigravity, cx);
 
         s.set_provider_discovered_models(
             ProviderId::from("antigravity"),
@@ -16560,10 +16929,15 @@ async fn antigravity_startup_and_resume_preserve_provider_defaults_and_saved_opt
             cx,
         );
 
-        s.add_workspace(workspace_dir.to_string_lossy().into_owned(), None, cx)
+        let ws_id = s
+            .add_workspace(workspace_dir.to_string_lossy().into_owned(), None, cx)
             .expect("add workspace")
-            .id
+            .id;
+
+        (save_task, ws_id)
     });
+
+    save_antigravity_task.await.expect("save antigravity");
 
     // 1. Fresh Antigravity tab must show Auto + Extra before start and preserve them after start.
     let fresh_chat_id = store
@@ -16745,6 +17119,8 @@ async fn composer_clipboard_paste_images_files_limit_and_generation_guard(cx: &m
     let bridge = RuntimeBridge::open_in_memory(data_dir.path()).expect("open runtime");
 
     let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
+
+    wait_for_runtime(&bridge, visual_cx).await;
 
     let store = view.read_with(visual_cx, |v, _| v.store().clone());
 
@@ -17158,25 +17534,31 @@ async fn antigravity_live_resume_and_working_turn_do_not_trigger_false_external_
     // Seed the chat record as an up-to-date imported Antigravity session.
     {
         let db = bridge.db_for_test();
-        let guard = db.lock();
+        let seed_chat_id = chat_id.clone();
+        let ws_path_seed = workspace_dir.to_string_lossy().to_string();
+        let log_path_seed = log_path.to_string_lossy().to_string();
 
-        let mut record = guard.get_chat(&chat_id).unwrap().unwrap();
+        db.write(move |db| {
+            let mut record = db.read().get_chat(&seed_chat_id)?.expect("chat record");
 
-        record.external_chat_id = ExternalChatId::from("ag-live-sync-1");
+            record.external_chat_id = ExternalChatId::from("ag-live-sync-1");
 
-        record.backend_meta.external_import = Some(ExternalImportMeta {
-            source: ExternalChatSource::Antigravity,
-            imported_at_ms: now_ms(),
-            source_cwd: Some(workspace_dir.to_string_lossy().to_string()),
-            file_path: Some(log_path.to_string_lossy().to_string()),
-            synced_mtime_ms: Some(initial_watermark.mtime_ms),
-            synced_size_bytes: Some(initial_watermark.size_bytes),
-            dismissed_mtime_ms: None,
-            dismissed_size_bytes: None,
-            last_local_write_at_ms: None,
-        });
+            record.backend_meta.external_import = Some(ExternalImportMeta {
+                source: ExternalChatSource::Antigravity,
+                imported_at_ms: now_ms(),
+                source_cwd: Some(ws_path_seed),
+                file_path: Some(log_path_seed),
+                synced_mtime_ms: Some(initial_watermark.mtime_ms),
+                synced_size_bytes: Some(initial_watermark.size_bytes),
+                dismissed_mtime_ms: None,
+                dismissed_size_bytes: None,
+                last_local_write_at_ms: None,
+            });
 
-        guard.upsert_chat(&record).unwrap();
+            db.upsert_chat(&record)
+        })
+        .await
+        .unwrap();
     }
 
     // 0. With default monitoring off, resuming performs zero watermark disk sync or banner checks.
@@ -17205,10 +17587,12 @@ async fn antigravity_live_resume_and_working_turn_do_not_trigger_false_external_
         "off-mode resume must attach live client"
     );
 
+    let read_id = chat_id.clone();
+
     let off_mode_record = bridge
         .db_for_test()
-        .lock()
-        .get_chat(&chat_id)
+        .read(move |db| db.get_chat(&read_id))
+        .await
         .unwrap()
         .unwrap();
 
@@ -17290,10 +17674,12 @@ async fn antigravity_live_resume_and_working_turn_do_not_trigger_false_external_
         "resume-induced disk write must not surface external-sync-banner on window focus"
     );
 
+    let read_id = chat_id.clone();
+
     let post_resume_record = bridge
         .db_for_test()
-        .lock()
-        .get_chat(&chat_id)
+        .read(move |db| db.get_chat(&read_id))
+        .await
         .unwrap()
         .unwrap();
 
@@ -17327,23 +17713,27 @@ async fn antigravity_live_resume_and_working_turn_do_not_trigger_false_external_
     // Expire SQLite last_local_write_at_ms to prove live ActiveChat busy state alone suppresses it.
     {
         let db = bridge.db_for_test();
-        let guard = db.lock();
+        let write_id = chat_id.clone();
 
-        let mut rec = guard.get_chat(&chat_id).unwrap().unwrap();
+        db.write(move |db| {
+            let mut rec = db.read().get_chat(&write_id)?.expect("chat record");
 
-        if let Some(meta) = rec.backend_meta.external_import.as_mut() {
-            meta.last_local_write_at_ms = Some(1);
-        }
+            if let Some(meta) = rec.backend_meta.external_import.as_mut() {
+                meta.last_local_write_at_ms = Some(1);
+            }
 
-        guard
-            .update_chat(
-                &chat_id,
+            db.update_chat(
+                &write_id,
                 &ChatRecordPatch {
                     backend_meta: Some(rec.backend_meta),
                     ..ChatRecordPatch::default()
                 },
-            )
-            .unwrap();
+            )?;
+
+            Ok(())
+        })
+        .await
+        .unwrap();
     }
 
     ws_view.update(visual_cx, |ws, cx| {
@@ -17393,23 +17783,27 @@ async fn antigravity_live_resume_and_working_turn_do_not_trigger_false_external_
 
     {
         let db = bridge.db_for_test();
-        let guard = db.lock();
+        let write_id = chat_id.clone();
 
-        let mut rec = guard.get_chat(&chat_id).unwrap().unwrap();
+        db.write(move |db| {
+            let mut rec = db.read().get_chat(&write_id)?.expect("chat record");
 
-        if let Some(meta) = rec.backend_meta.external_import.as_mut() {
-            meta.last_local_write_at_ms = Some(1);
-        }
+            if let Some(meta) = rec.backend_meta.external_import.as_mut() {
+                meta.last_local_write_at_ms = Some(1);
+            }
 
-        guard
-            .update_chat(
-                &chat_id,
+            db.update_chat(
+                &write_id,
                 &ChatRecordPatch {
                     backend_meta: Some(rec.backend_meta),
                     ..ChatRecordPatch::default()
                 },
-            )
-            .unwrap();
+            )?;
+
+            Ok(())
+        })
+        .await
+        .unwrap();
     }
 
     {
@@ -17536,6 +17930,8 @@ async fn harness_title_update_refreshes_topbar_and_sidebar_and_manual_rename_loc
 
     let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
 
+    wait_for_runtime(&bridge, visual_cx).await;
+
     let store = view.read_with(visual_cx, |v, _| v.store().clone());
 
     let ws = store.update(visual_cx, |store, cx| {
@@ -17613,20 +18009,40 @@ async fn harness_title_update_refreshes_topbar_and_sidebar_and_manual_rename_loc
         composer.submit_current(window, cx);
     });
 
+    let mut title_updated = false;
+
+    for _ in 0..80 {
+        visual_cx.run_until_parked();
+
+        let check_id = chat_id.clone();
+
+        if bridge
+            .db_for_test()
+            .read(move |db| db.get_chat(&check_id))
+            .await
+            .ok()
+            .flatten()
+            .is_some_and(|rec| {
+                rec.title == "Harness Late Override"
+                    && rec.custom_title.as_deref() == Some("My Pinned Tab")
+            })
+        {
+            title_updated = true;
+
+            break;
+        }
+
+        let real_yield = visual_cx.update(|_window, cx| {
+            Tokio::spawn(cx, async {
+                sleep(Duration::from_millis(12)).await;
+            })
+        });
+
+        let _ = real_yield.await;
+    }
+
     assert!(
-        pump_until(visual_cx, |_| {
-            bridge
-                .db_for_test()
-                .lock()
-                .get_chat(&chat_id)
-                .ok()
-                .flatten()
-                .is_some_and(|rec| {
-                    rec.title == "Harness Late Override"
-                        && rec.custom_title.as_deref() == Some("My Pinned Tab")
-                })
-        })
-        .await,
+        title_updated,
         "locked chat must keep updating the orthogonal harness title column in SQLite"
     );
 
@@ -17691,6 +18107,8 @@ async fn chat_tab_updated_at_tracks_user_messages_and_agent_replies_across_turns
     let bridge = RuntimeBridge::open_in_memory(dir.path()).expect("open in-memory db");
 
     let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
+
+    wait_for_runtime(&bridge, visual_cx).await;
 
     let store = view.read_with(visual_cx, |v, _| v.store().clone());
 
@@ -17984,7 +18402,7 @@ async fn clicking_composer_send_and_stop_buttons_preserve_focus_and_sibling_cach
 
     init_test_app(cx);
 
-    let (view, visual_cx) = mount_main_view(bridge, cx);
+    let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
 
     let store = view.read_with(visual_cx, |main_view, _| main_view.store().clone());
 
@@ -18106,6 +18524,10 @@ async fn clicking_composer_send_and_stop_buttons_preserve_focus_and_sibling_cach
         composer_2 > composer_1,
         "MouseUp on Send should redraw ComposerView to clear active state"
     );
+
+    // Allow the Send click's background pre-trust check to settle before isolating Stop clicks.
+    bridge.flush_db().await;
+    visual_cx.run_until_parked();
 
     visual_cx.update(|window, cx| {
         composer.update(cx, |composer, cx| {
@@ -18879,23 +19301,26 @@ async fn onboarding_fresh_vs_existing_user_hydration(cx: &mut TestAppContext) {
     let existing_dir = TempDir::new().expect("existing temp dir");
 
     let existing_bridge =
-        RuntimeBridge::open_in_memory(existing_dir.path()).expect("open existing in-memory bridge");
+        RuntimeBridge::open_at(existing_dir.path().to_path_buf()).expect("open existing bridge");
 
     let ws_root = TempDir::new().expect("ws root");
 
-    existing_bridge
-        .upsert_workspace(&WorkspaceConfig {
-            id: WorkspaceId::from("ws-legacy"),
-            name: "Legacy".to_string(),
-            root_path: ws_root.path().to_string_lossy().into_owned(),
-            additional_dirs: Vec::new(),
-            trust_policy: None,
-            default_provider_id: None,
-            temporary: false,
-            created_at_ms: 1,
-            updated_at_ms: 1,
-        })
-        .expect("seed legacy workspace");
+    existing_bridge.upsert_workspace(&WorkspaceConfig {
+        id: WorkspaceId::from("ws-legacy"),
+        name: "Legacy".to_string(),
+        root_path: ws_root.path().to_string_lossy().into_owned(),
+        additional_dirs: Vec::new(),
+        trust_policy: None,
+        default_provider_id: None,
+        temporary: false,
+        created_at_ms: 1,
+        updated_at_ms: 1,
+    });
+
+    existing_bridge.flush_db().await;
+
+    let existing_bridge =
+        RuntimeBridge::open_at(existing_dir.path().to_path_buf()).expect("reopen seeded bridge");
 
     let (existing_view, existing_visual_cx) = cx.add_window_view(|window, cx| {
         MainView::new_with_bridge(Instant::now(), existing_bridge.clone(), window, cx)
@@ -18912,7 +19337,8 @@ async fn onboarding_fresh_vs_existing_user_hydration(cx: &mut TestAppContext) {
 
     // Persisted desktop UI state should also reflect onboarding_completed = true.
     let hydrated_again = existing_bridge
-        .hydrate_initial_state()
+        .rehydrate_state_for_test()
+        .await
         .expect("re-hydrate legacy bridge");
 
     assert!(
@@ -19281,8 +19707,10 @@ async fn onboarding_wizard_commits_harnesses_and_prewarms_models(cx: &mut TestAp
     assert_eq!(gemini_models[0].slug, "gemini-2.5-pro");
 
     // Verify caches were persisted to SQLite.
-    let persisted_claude = bridge.provider_discovered_models(&ProviderId::from("claude"));
-    let persisted_gemini = bridge.provider_discovered_models(&gemini_ids[0]);
+    let persisted_claude = bridge
+        .provider_discovered_models(&ProviderId::from("claude"))
+        .await;
+    let persisted_gemini = bridge.provider_discovered_models(&gemini_ids[0]).await;
 
     assert_eq!(persisted_claude.len(), 2);
     assert_eq!(persisted_gemini.len(), 1);
@@ -19457,7 +19885,21 @@ async fn provider_settings_custom_api_endpoint_and_key_persist_encrypted_and_cle
         panel.select_provider_for_test(ProviderId::from("claude"), cx);
     });
 
-    visual_cx.run_until_parked();
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            view.read_with(vcx, |main_view, cx| {
+                main_view
+                    .store()
+                    .read(cx)
+                    .provider_by_id(&codex_id)
+                    .is_some_and(|p| {
+                        p.options.custom_api_endpoint() == "https://custom-codex.example/v1"
+                    })
+            })
+        })
+        .await,
+        "switching provider should persist custom API endpoint"
+    );
 
     let saved_codex = view.read_with(visual_cx, |main_view, cx| {
         main_view
@@ -19503,7 +19945,22 @@ async fn provider_settings_custom_api_endpoint_and_key_persist_encrypted_and_cle
         overlays.dismiss_dialogs(cx);
     });
 
-    visual_cx.run_until_parked();
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            view.read_with(vcx, |main_view, cx| {
+                matches!(
+                    main_view
+                        .store()
+                        .read(cx)
+                        .provider_by_id(&codex_id)
+                        .map(|p| &p.options),
+                    Some(ProviderOptions::Codex(opts)) if opts.binary_path == "codex-custom"
+                )
+            })
+        })
+        .await,
+        "dismissing settings dialog should flush binary_path edit"
+    );
 
     let codex_after_edit = view.read_with(visual_cx, |main_view, cx| {
         main_view
@@ -19712,7 +20169,7 @@ async fn live_composer_mouse_click_model_switch_updates_backend_and_turn_after_p
 
     // Configure Custom API endpoint & key on Codex, create chat on default Antigravity,
     // then switch the dormant chat to Codex before starting the harness.
-    let chat_id = store.update(visual_cx, |s, cx| {
+    let (save_codex_task, chat_id) = store.update(visual_cx, |s, cx| {
         let mut codex = s
             .provider_by_id(&ProviderId::from("codex"))
             .cloned()
@@ -19724,7 +20181,7 @@ async fn live_composer_mouse_click_model_switch_updates_backend_and_turn_after_p
             api_key_redacted: None,
         }));
 
-        s.save_provider(codex, cx).expect("save codex");
+        let save_task = s.save_provider(codex, cx);
 
         let ws = s
             .add_workspace(project_dir.path().to_string_lossy().into_owned(), None, cx)
@@ -19734,8 +20191,10 @@ async fn live_composer_mouse_click_model_switch_updates_backend_and_turn_after_p
             .create_chat(Some(ws.id), Some(ProviderId::from("antigravity")), None, cx)
             .expect("create chat");
 
-        chat.chat_id
+        (save_task, chat.chat_id)
     });
+
+    save_codex_task.await.expect("save codex");
 
     visual_cx.run_until_parked();
 
@@ -20210,7 +20669,23 @@ async fn provider_env_editor_uses_preset_select_and_type_dropdown_after_checkbox
         panel.set_env_row_unset_for_test(&row_id, true, cx);
     });
 
-    visual_cx.run_until_parked();
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            view.read_with(vcx, |main_view, cx| {
+                main_view
+                    .store()
+                    .read(cx)
+                    .provider_by_id(&claude_id)
+                    .is_some_and(|p| {
+                        p.env
+                            .iter()
+                            .any(|e| e.name == "ANTHROPIC_AUTH_TOKEN" && e.unset == Some(true))
+                    })
+            })
+        })
+        .await,
+        "unset env toggle should persist to store"
+    );
 
     let env_after_unset = view.read_with(visual_cx, |main_view, cx| {
         main_view
@@ -20230,7 +20705,23 @@ async fn provider_env_editor_uses_preset_select_and_type_dropdown_after_checkbox
         panel.set_env_row_unset_for_test(&row_id, false, cx);
     });
 
-    visual_cx.run_until_parked();
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            view.read_with(vcx, |main_view, cx| {
+                main_view
+                    .store()
+                    .read(cx)
+                    .provider_by_id(&claude_id)
+                    .is_some_and(|p| {
+                        p.env
+                            .iter()
+                            .any(|e| e.name == "ANTHROPIC_AUTH_TOKEN" && e.unset.is_none())
+                    })
+            })
+        })
+        .await,
+        "clearing unset env toggle should persist to store"
+    );
 
     let env_after_set = view.read_with(visual_cx, |main_view, cx| {
         main_view

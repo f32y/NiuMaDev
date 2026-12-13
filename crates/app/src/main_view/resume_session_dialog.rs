@@ -145,56 +145,69 @@ impl ResumeSessionDialog {
         cx.notify();
     }
 
-    fn reload_entries(&mut self, cx: &Context<Self>) {
-        let Some(workspace_id) = self.workspace_id.as_ref() else {
+    fn reload_entries(&mut self, cx: &mut Context<Self>) {
+        let Some(workspace_id) = self.workspace_id.clone() else {
             self.entries.clear();
 
             return;
         };
 
-        let store = self.store.read(cx);
-        let active_chat_id = store.active_chat_id().cloned();
+        let bridge = self.store.read(cx).bridge().clone();
 
-        let records = store
-            .bridge()
-            .list_workspace_chat_history(workspace_id)
-            .unwrap_or_default();
+        cx.spawn(async move |this, cx| {
+            let records = bridge
+                .list_workspace_chat_history(&workspace_id)
+                .await
+                .unwrap_or_default();
 
-        let mut rows: Vec<ResumeSessionRow> = records
-            .into_iter()
-            .map(|record| {
-                let (provider_name, provider_logo, _) = resolve_chat_provider_meta(
-                    store,
-                    record.provider_id.as_ref(),
-                    record.provider_kind,
-                );
-
-                let is_active = active_chat_id.as_ref() == Some(&record.chat_id);
-                let title = display_chat_title(record.effective_title(), cx).to_string();
-
-                ResumeSessionRow {
-                    chat_id: record.chat_id,
-                    title,
-                    provider_name,
-                    provider_logo,
-                    lifecycle: record.lifecycle,
-                    is_active,
-                    updated_at_ms: record.updated_at_ms,
+            let _ = this.update(cx, |this, cx| {
+                if this.workspace_id.as_ref() != Some(&workspace_id) {
+                    return;
                 }
-            })
-            .collect();
 
-        rows.sort_by(|left, right| {
-            chat_lifecycle_sort_rank(left.lifecycle, left.is_active)
-                .cmp(&chat_lifecycle_sort_rank(right.lifecycle, right.is_active))
-                .then_with(|| right.updated_at_ms.cmp(&left.updated_at_ms))
-        });
+                let store = this.store.read(cx);
+                let active_chat_id = store.active_chat_id().cloned();
 
-        self.entries = rows;
+                let mut rows: Vec<ResumeSessionRow> = records
+                    .into_iter()
+                    .map(|record| {
+                        let (provider_name, provider_logo, _) = resolve_chat_provider_meta(
+                            store,
+                            record.provider_id.as_ref(),
+                            record.provider_kind,
+                        );
 
-        if self.selected_index >= self.entries.len() {
-            self.selected_index = 0;
-        }
+                        let is_active = active_chat_id.as_ref() == Some(&record.chat_id);
+                        let title = display_chat_title(record.effective_title(), cx).to_string();
+
+                        ResumeSessionRow {
+                            chat_id: record.chat_id,
+                            title,
+                            provider_name,
+                            provider_logo,
+                            lifecycle: record.lifecycle,
+                            is_active,
+                            updated_at_ms: record.updated_at_ms,
+                        }
+                    })
+                    .collect();
+
+                rows.sort_by(|left, right| {
+                    chat_lifecycle_sort_rank(left.lifecycle, left.is_active)
+                        .cmp(&chat_lifecycle_sort_rank(right.lifecycle, right.is_active))
+                        .then_with(|| right.updated_at_ms.cmp(&left.updated_at_ms))
+                });
+
+                this.entries = rows;
+
+                if this.selected_index >= this.entries.len() {
+                    this.selected_index = 0;
+                }
+
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn filtered_entries(&self, cx: &App) -> Vec<&ResumeSessionRow> {
@@ -261,23 +274,28 @@ impl ResumeSessionDialog {
     }
 
     fn activate_chat(&self, chat_id: &ChatId, cx: &mut Context<Self>) {
-        let result = self
+        let task = self
             .store
             .update(cx, |store, cx| store.reopen_chat_from_history(chat_id, cx));
 
-        match result {
-            Ok(_) => {
-                self.overlays.update(cx, |overlays, cx| {
-                    overlays.dismiss_dialogs(cx);
-                });
-            }
-            Err(err) => {
-                let title = tr!(cx, "resume.restore_failed");
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
 
-                self.overlays
-                    .toast_err(title, Some(SharedString::from(err.to_string())), cx);
-            }
-        }
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(_) => {
+                    this.overlays.update(cx, |overlays, cx| {
+                        overlays.dismiss_dialogs(cx);
+                    });
+                }
+                Err(err) => {
+                    let title = tr!(cx, "resume.restore_failed");
+
+                    this.overlays
+                        .toast_err(title, Some(SharedString::from(err.to_string())), cx);
+                }
+            });
+        })
+        .detach();
     }
 
     fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {

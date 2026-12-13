@@ -1001,12 +1001,16 @@ async fn temporary_shell_workspace_shows_badge_activates_and_purges_on_cleanup(
     // Purging on exit or next startup removes remaining temporary workspaces and their tabs.
     let purge = bridge
         .cleanup_temporary_workspaces()
+        .await
         .expect("purge temporary workspaces");
 
     assert_eq!(purge.workspace_ids, vec![temp_drop_ws.id.clone()]);
     assert_eq!(purge.terminal_ids.len(), 1);
 
-    let hydrated = bridge.hydrate_initial_state().expect("re-hydrate state");
+    let hydrated = bridge
+        .rehydrate_state_for_test()
+        .await
+        .expect("re-hydrate state");
     let remaining_ids: Vec<_> = hydrated.workspaces.iter().map(|ws| ws.id.clone()).collect();
 
     assert!(remaining_ids.contains(&perm_ws.id));

@@ -40,6 +40,7 @@ pub(crate) struct RemoteSettingsPanel {
     relay_key_input: Entity<TextInputView>,
     show_web_qr: bool,
     status: Option<RemoteHostStatus>,
+    status_refresh_gen: u64,
     busy: bool,
     inputs_hydrated: bool,
     poll_task: Option<Task<()>>,
@@ -116,6 +117,7 @@ impl RemoteSettingsPanel {
             relay_key_input,
             show_web_qr: false,
             status: None,
+            status_refresh_gen: 0,
             busy: false,
             inputs_hydrated: false,
             poll_task: None,
@@ -153,8 +155,26 @@ impl RemoteSettingsPanel {
     }
 
     fn refresh_status(&mut self, cx: &mut Context<Self>) {
-        let next = self.store.read(cx).bridge().remote_host_status();
+        self.status_refresh_gen = self.status_refresh_gen.wrapping_add(1);
 
+        let generation = self.status_refresh_gen;
+        let bridge = self.store.read(cx).bridge().clone();
+
+        cx.spawn(async move |this, cx| {
+            let next = bridge.remote_host_status().await;
+
+            let _ = this.update(cx, |this, cx| {
+                if this.status_refresh_gen != generation {
+                    return;
+                }
+
+                this.apply_refreshed_status(next, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn apply_refreshed_status(&mut self, next: Option<RemoteHostStatus>, cx: &mut Context<Self>) {
         if let Some(ref status) = next
             && !self.inputs_hydrated
         {
@@ -316,10 +336,17 @@ impl RemoteSettingsPanel {
     }
 
     fn start_pairing(&mut self, cx: &mut Context<Self>) {
-        match self.store.read(cx).bridge().start_remote_pairing() {
-            Ok(_) => self.refresh_status(cx),
-            Err(err) => self.overlays.toast_err(err, None, cx),
-        }
+        let bridge = self.store.read(cx).bridge().clone();
+
+        cx.spawn(async move |this, cx| {
+            let res = bridge.start_remote_pairing().await;
+
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(_) => this.refresh_status(cx),
+                Err(err) => this.overlays.toast_err(err, None, cx),
+            });
+        })
+        .detach();
     }
 
     fn cancel_pairing(&mut self, cx: &mut Context<Self>) {
@@ -328,15 +355,17 @@ impl RemoteSettingsPanel {
     }
 
     fn revoke_device(&mut self, device_id: DeviceId, cx: &mut Context<Self>) {
-        match self
-            .store
-            .read(cx)
-            .bridge()
-            .revoke_remote_device(&device_id)
-        {
-            Ok(_) => self.refresh_status(cx),
-            Err(err) => self.overlays.toast_err(err, None, cx),
-        }
+        let bridge = self.store.read(cx).bridge().clone();
+
+        cx.spawn(async move |this, cx| {
+            let res = bridge.revoke_remote_device(&device_id).await;
+
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(_) => this.refresh_status(cx),
+                Err(err) => this.overlays.toast_err(err, None, cx),
+            });
+        })
+        .detach();
     }
 
     fn toggle_patch_row(
@@ -397,6 +426,7 @@ impl RemoteSettingsPanel {
 
     #[cfg(test)]
     pub(crate) fn set_status_for_test(&mut self, status: RemoteHostStatus, cx: &mut Context<Self>) {
+        self.status_refresh_gen = self.status_refresh_gen.wrapping_add(1);
         self.status = Some(status);
 
         cx.notify();

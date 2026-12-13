@@ -118,7 +118,7 @@ impl AppStore {
             cwd,
         );
 
-        self.bridge.upsert_terminal(&record)?;
+        self.bridge.upsert_terminal(&record);
 
         let summary = TerminalSummary::from(record);
 
@@ -175,7 +175,7 @@ impl AppStore {
         let normalized = normalize_terminal_custom_title(raw_title);
 
         self.bridge
-            .rename_terminal(terminal_id, normalized.as_deref())?;
+            .rename_terminal(terminal_id, normalized.as_deref());
 
         if let Some(term) = self.terminals.iter_mut().find(|t| &t.id == terminal_id) {
             term.custom_title = normalized;
@@ -198,7 +198,7 @@ impl AppStore {
             registry.remove_and_shutdown(terminal_id);
         }
 
-        let _ = self.bridge.set_terminal_hibernated(terminal_id, true);
+        self.bridge.set_terminal_hibernated(terminal_id, true);
 
         if let Some(term) = self.terminals.iter_mut().find(|t| &t.id == terminal_id) {
             term.hibernated = true;
@@ -235,7 +235,7 @@ impl AppStore {
             return;
         };
 
-        let _ = self.bridge.set_terminal_hibernated(&drawer_id, false);
+        self.bridge.set_terminal_hibernated(&drawer_id, false);
 
         if let Some(term) = self.terminals.iter_mut().find(|t| t.id == drawer_id) {
             term.hibernated = false;
@@ -254,7 +254,7 @@ impl AppStore {
             return;
         };
 
-        let _ = self.bridge.set_terminal_hibernated(terminal_id, false);
+        self.bridge.set_terminal_hibernated(terminal_id, false);
 
         if let Some(term) = self.terminals.iter_mut().find(|t| &t.id == terminal_id) {
             term.hibernated = false;
@@ -303,7 +303,7 @@ impl AppStore {
             registry.remove_and_shutdown(terminal_id);
         }
 
-        self.bridge.delete_terminal(terminal_id)?;
+        self.bridge.delete_terminal(terminal_id);
 
         let workspace_id = self
             .terminals
@@ -340,7 +340,7 @@ impl AppStore {
             let next_open = !existing.is_drawer_open();
 
             self.bridge
-                .set_terminal_drawer_open(&existing.id, next_open)?;
+                .set_terminal_drawer_open(&existing.id, next_open);
 
             if let Some(slot) = self.terminals.iter_mut().find(|t| t.id == existing.id) {
                 slot.placement = TerminalPlacement::ChatDrawer {
@@ -349,7 +349,7 @@ impl AppStore {
                 };
 
                 if next_open && slot.hibernated {
-                    let _ = self.bridge.set_terminal_hibernated(&slot.id, false);
+                    self.bridge.set_terminal_hibernated(&slot.id, false);
 
                     slot.hibernated = false;
                     slot.state = TerminalRuntimeState::Dormant;
@@ -383,10 +383,10 @@ impl AppStore {
             .cloned()
         {
             if !existing.is_drawer_open() || existing.hibernated {
-                self.bridge.set_terminal_drawer_open(&existing.id, true)?;
+                self.bridge.set_terminal_drawer_open(&existing.id, true);
 
                 if existing.hibernated {
-                    let _ = self.bridge.set_terminal_hibernated(&existing.id, false);
+                    self.bridge.set_terminal_hibernated(&existing.id, false);
                 }
 
                 if let Some(slot) = self.terminals.iter_mut().find(|t| t.id == existing.id) {
@@ -440,7 +440,7 @@ impl AppStore {
             cwd,
         );
 
-        self.bridge.upsert_terminal(&record)?;
+        self.bridge.upsert_terminal(&record);
 
         let summary = TerminalSummary::from(record);
 
@@ -461,7 +461,7 @@ impl AppStore {
             return;
         };
 
-        let _ = self.bridge.set_terminal_drawer_open(&drawer_id, false);
+        self.bridge.set_terminal_drawer_open(&drawer_id, false);
 
         if let Some(slot) = self.terminals.iter_mut().find(|t| t.id == drawer_id) {
             slot.placement = TerminalPlacement::ChatDrawer {
@@ -490,7 +490,7 @@ impl AppStore {
             registry.remove_and_shutdown(&drawer_id);
         }
 
-        self.bridge.delete_terminal(&drawer_id)?;
+        self.bridge.delete_terminal(&drawer_id);
         self.terminals.retain(|term| term.id != drawer_id);
         self.notify_if_visible(cx);
 
@@ -514,7 +514,7 @@ impl AppStore {
             return Ok(false);
         };
 
-        self.bridge.promote_drawer_to_tab(terminal_id, now)?;
+        self.bridge.promote_drawer_to_tab(terminal_id, now);
 
         let workspace_id = self.terminals[pos].workspace_id.clone();
 

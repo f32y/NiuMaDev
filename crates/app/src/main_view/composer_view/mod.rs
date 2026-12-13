@@ -678,21 +678,66 @@ impl ComposerView {
 
         self.attachments.clear();
 
-        let blobs = self.bridge.blob_store();
+        let generation = self.draft_generation;
 
         for blob_ref in attachments {
-            let preview = blobs.get(&blob_ref.blob_id).map(|stored| {
-                let format =
-                    image_format_from_media_type(&blob_ref.media_type).unwrap_or(ImageFormat::Png);
-
-                Arc::new(Image::from_bytes(format, stored.bytes))
-            });
-
             self.attachments.push(DraftAttachment {
                 blob: blob_ref.clone(),
-                preview,
+                preview: None,
                 label: SharedString::from("image"),
             });
+        }
+
+        if !attachments.is_empty() {
+            let blobs = Arc::clone(self.bridge.blob_store());
+            let pending_blobs: Vec<BlobRef> = attachments.to_vec();
+
+            cx.spawn(async move |this, cx| {
+                let loaded = cx
+                    .background_executor()
+                    .spawn(async move {
+                        pending_blobs
+                            .into_iter()
+                            .filter_map(|blob_ref| {
+                                let stored = blobs.get(&blob_ref.blob_id)?;
+                                let format = image_format_from_media_type(&blob_ref.media_type)
+                                    .unwrap_or(ImageFormat::Png);
+
+                                Some((
+                                    blob_ref.blob_id,
+                                    Arc::new(Image::from_bytes(format, stored.bytes)),
+                                ))
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .await;
+
+                if loaded.is_empty() {
+                    return;
+                }
+
+                let _ = this.update(cx, |this, cx| {
+                    if this.draft_generation != generation {
+                        return;
+                    }
+
+                    let mut updated = false;
+
+                    for (blob_id, image) in loaded {
+                        for attachment in &mut this.attachments {
+                            if attachment.blob.blob_id == blob_id && attachment.preview.is_none() {
+                                attachment.preview = Some(Arc::clone(&image));
+                                updated = true;
+                            }
+                        }
+                    }
+
+                    if updated {
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
         }
 
         self.refresh_completion_trigger(cx);

@@ -350,11 +350,15 @@ impl TopbarView {
         }
     }
 
-    fn build_chat_markdown_export(
+    fn prepare_chat_markdown_export_context(
         &self,
         chat_id: &ChatId,
         cx: &App,
-    ) -> Result<(String, String, PathBuf)> {
+    ) -> Result<(
+        crate::runtime_bridge::RuntimeBridge,
+        ChatExportMetadata,
+        PathBuf,
+    )> {
         let store = self.store.read(cx);
 
         let chat = store
@@ -373,8 +377,6 @@ impl TopbarView {
             .provider_by_id(&chat.provider_id)
             .map(|provider| provider.name.clone());
 
-        let items = store.bridge().load_full_transcript(chat_id)?;
-
         let meta = ChatExportMetadata {
             title: chat.title.clone(),
             workspace_name: workspace.map(|ws| ws.name.clone()),
@@ -383,38 +385,63 @@ impl TopbarView {
             exported_at_ms: now_ms(),
         };
 
-        let markdown = format_chat_as_markdown(&meta, &items);
-        let filename = sanitize_export_filename(&meta.title);
-
         let default_dir = resolve_export_directory(
             workspace.map(|ws| ws.root_path.as_str()),
             meta.cwd.as_deref(),
         );
 
-        Ok((markdown, filename, default_dir))
+        Ok((store.bridge().clone(), meta, default_dir))
     }
 
     fn copy_chat_markdown(&mut self, chat_id: &ChatId, cx: &mut Context<Self>) {
-        match self.build_chat_markdown_export(chat_id, cx) {
-            Ok((markdown, _, _)) => {
-                cx.write_to_clipboard(ClipboardItem::new_string(markdown));
-
-                let title = tr!(cx, "chat.copied_markdown_toast");
-
-                self.overlays.toast_ok(title, None, cx);
-            }
+        let (bridge, meta, _) = match self.prepare_chat_markdown_export_context(chat_id, cx) {
+            Ok(bundle) => bundle,
             Err(err) => {
                 let title = tr!(cx, "chat.export_failed");
 
                 self.overlays
                     .toast_err(title, Some(SharedString::from(err.to_string())), cx);
+
+                return;
             }
-        }
+        };
+
+        let chat_id = chat_id.clone();
+        let overlays = self.overlays.downgrade();
+
+        cx.spawn(
+            async move |_this, cx| match bridge.load_full_transcript(&chat_id).await {
+                Ok(items) => {
+                    let markdown = format_chat_as_markdown(&meta, &items);
+
+                    let _ = cx.update(|cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(markdown));
+                    });
+
+                    let _ = overlays.update(cx, |overlays, cx| {
+                        let title = tr!(cx, "chat.copied_markdown_toast");
+
+                        overlays.push_toast(ToastTone::Success, title, None, cx);
+                    });
+                }
+                Err(err) => {
+                    let _ = overlays.update(cx, |overlays, cx| {
+                        overlays.push_toast(
+                            ToastTone::Error,
+                            tr!(cx, "chat.export_failed"),
+                            Some(SharedString::from(err.to_string())),
+                            cx,
+                        );
+                    });
+                }
+            },
+        )
+        .detach();
     }
 
     fn export_chat_markdown(&mut self, chat_id: &ChatId, cx: &mut Context<Self>) {
-        let (markdown, suggested_name, default_dir) =
-            match self.build_chat_markdown_export(chat_id, cx) {
+        let (bridge, meta, default_dir) =
+            match self.prepare_chat_markdown_export_context(chat_id, cx) {
                 Ok(bundle) => bundle,
                 Err(err) => {
                     let title = tr!(cx, "chat.export_failed");
@@ -426,10 +453,32 @@ impl TopbarView {
                 }
             };
 
-        let path_rx = cx.prompt_for_new_path(&default_dir, Some(&suggested_name));
+        let suggested_name = sanitize_export_filename(&meta.title);
+        let chat_id = chat_id.clone();
         let overlays = self.overlays.downgrade();
 
         cx.spawn(async move |_this, cx| {
+            let items = match bridge.load_full_transcript(&chat_id).await {
+                Ok(items) => items,
+                Err(err) => {
+                    let _ = overlays.update(cx, |overlays, cx| {
+                        overlays.push_toast(
+                            ToastTone::Error,
+                            tr!(cx, "chat.export_failed"),
+                            Some(SharedString::from(err.to_string())),
+                            cx,
+                        );
+                    });
+
+                    return;
+                }
+            };
+
+            let markdown = format_chat_as_markdown(&meta, &items);
+
+            let path_rx =
+                cx.update(|cx| cx.prompt_for_new_path(&default_dir, Some(&suggested_name)));
+
             let Ok(prompt_result) = path_rx.await else {
                 return;
             };

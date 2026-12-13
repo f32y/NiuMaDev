@@ -377,36 +377,42 @@ impl ProvidersSettingsPanel {
 
         self.flush_pending_saves(cx);
 
-        match self
+        let task = self
             .store
-            .update(cx, |store, cx| store.save_provider(config, cx))
-        {
-            Ok(saved) => {
-                let saved_id = saved.id.clone();
+            .update(cx, |store, cx| store.save_provider(config, cx));
 
-                self.submodal = None;
-                self.selection = RailSelection::Provider(saved_id.clone());
-                self.provider_draft = Some(self.build_provider_draft(saved, cx));
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
 
-                self.push_toast(
-                    ToastTone::Success,
-                    tr!(cx, "providers_page.toast_created"),
-                    None,
-                    cx,
-                );
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(saved) => {
+                    let saved_id = saved.id.clone();
 
-                probe_provider_and_warm_models(&self.store, saved_id, true, cx);
+                    this.submodal = None;
+                    this.selection = RailSelection::Provider(saved_id.clone());
+                    this.provider_draft = Some(this.build_provider_draft(saved, cx));
 
-                cx.notify();
-            }
-            Err(error) => {
-                self.push_error_toast(
-                    tr!(cx, "providers_page.toast_error"),
-                    Some(SharedString::from(error.to_string())),
-                    cx,
-                );
-            }
-        }
+                    this.push_toast(
+                        ToastTone::Success,
+                        tr!(cx, "providers_page.toast_created"),
+                        None,
+                        cx,
+                    );
+
+                    probe_provider_and_warm_models(&this.store, saved_id, true, cx);
+
+                    cx.notify();
+                }
+                Err(error) => {
+                    this.push_error_toast(
+                        tr!(cx, "providers_page.toast_error"),
+                        Some(SharedString::from(error.to_string())),
+                        cx,
+                    );
+                }
+            });
+        })
+        .detach();
     }
 
     pub(super) fn render_wizard_modal(

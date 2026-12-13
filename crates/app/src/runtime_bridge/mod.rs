@@ -29,18 +29,19 @@ use nmd_protocol::chat::{
 };
 use nmd_protocol::error::DomainErrorCode;
 use nmd_protocol::id::{ChatId, DeviceId, ProviderId, TerminalId, ThemeId, WorkspaceId};
-use nmd_protocol::mcp::McpServerConfig;
+use nmd_protocol::mcp::{McpServerConfig, PersistedMcpApprovals};
 use nmd_protocol::provider::{DiscoveredProviderModel, ProviderConfig, ProviderEnvVar};
 use nmd_protocol::remote::{RemoteActivePairing, RemoteHostConfigPatch, RemoteHostStatus};
 use nmd_protocol::state::{
-    AppPreferencesPatch, DesktopUiStatePatch, PatchedAppState, PersistedAppState,
-    PersistedWindowBounds,
+    AppPreferencesPatch, DesktopUiStatePatch, PersistedAppState, PersistedWindowBounds,
 };
 use nmd_protocol::terminal::TerminalRecord;
 use nmd_protocol::theme::CustomThemeFile;
 use nmd_protocol::workspace::{ChatKind, WorkspaceConfig, WorkspaceGitBranch};
 use nmd_remote::RemoteHostService;
-use nmd_runtime::app_runtime::{AgentClientFactory, AppRuntime, AppRuntimeConfig};
+use nmd_runtime::app_runtime::{
+    AgentClientFactory, AppRuntime, AppRuntimeConfig, ensure_default_providers_in_db,
+};
 use nmd_runtime::builtin_mcp::discover_mcp_bridge_binary;
 use nmd_runtime::error::RuntimeError;
 use nmd_runtime::external_sessions::ExternalScanRootsOverride;
@@ -53,9 +54,6 @@ use nmd_runtime::workspace::{
 };
 use nmd_runtime::{DEFAULT_COALESCE_MS, SubagentStreamHandle};
 use nmd_storage::blob_store::{BlobPruneResult, BlobStore, BlobStoreStats};
-use nmd_storage::database::SqliteDatabase;
-use nmd_storage::database::search::SearchReader;
-use nmd_storage::database::workspaces::TemporaryWorkspacePurge;
 use nmd_storage::error::StorageError;
 use nmd_storage::html_render_store::HtmlRenderStore;
 use nmd_storage::records::{
@@ -67,11 +65,13 @@ use nmd_storage::secret_cipher::{
     redact_env_vars_for_client,
 };
 use nmd_storage::theme_store::{ThemeDeleteResult, ThemeImportResult, ThemeStore};
+use nmd_storage::{
+    CoalesceKey, Database, DbRead, DbWrite, TemporaryWorkspacePurge, migrate_file_if_needed,
+};
 use nmd_terminal::TerminalRuntimeRegistry;
 use parking_lot::Mutex;
 use tokio::runtime::Handle as TokioHandle;
 use tokio::sync::{Mutex as AsyncMutex, broadcast};
-use tokio::task::spawn_blocking;
 use tokio::time::sleep;
 use tracing::warn;
 
@@ -132,6 +132,12 @@ pub struct HydratedShellState {
     pub repo_script_trusts: Vec<RepoScriptTrustRecord>,
 }
 
+struct StartupDbHydration {
+    state: HydratedShellState,
+    persisted_mcp_approvals: PersistedMcpApprovals,
+    purge: TemporaryWorkspacePurge,
+}
+
 /// Combined SQLite, blob store, and terminal diagnostics shown in Settings -> Diagnostics.
 #[derive(Clone, Debug)]
 pub struct StorageDiagnosticsSnapshot {
@@ -154,11 +160,10 @@ type WorkspaceCommandsCache = HashMap<(ProviderId, WorkspaceId), Vec<SlashComman
 struct RuntimeBridgeInner {
     data_dir: Option<PathBuf>,
     trust_agent_home: Option<PathBuf>,
-    db: Arc<Mutex<SqliteDatabase>>,
-    search_reader: Option<Arc<SearchReader>>,
+    db: Database,
     search_backfill_started: AtomicBool,
     blobs: Arc<BlobStore>,
-    themes: Arc<ThemeStore>,
+    themes: ThemeStore,
     cipher: Arc<SecretCipher>,
     has_custom_client_factory: bool,
     runtime: Arc<AppRuntime>,
@@ -166,14 +171,17 @@ struct RuntimeBridgeInner {
     runtime_error: Mutex<Option<String>>,
     terminal_registry: OnceLock<Arc<TerminalRuntimeRegistry>>,
     remote_host: Mutex<Option<RemoteHostService>>,
+    initial_hydration: Mutex<Option<HydratedShellState>>,
+    saved_window_bounds: Option<PersistedWindowBounds>,
+    startup_purge_needs_blob_prune: AtomicBool,
     pending_options: Arc<Mutex<HashMap<ChatId, PendingChatOptions>>>,
     pending_warm_chats: Mutex<HashSet<ChatId>>,
-    chat_start_locks: Arc<Mutex<HashMap<ChatId, Arc<AsyncMutex<()>>>>>,
+    chat_start_locks: Mutex<HashMap<ChatId, Arc<AsyncMutex<()>>>>,
     provider_option_templates: Arc<Mutex<HashMap<ProviderId, Vec<ChatConfigOption>>>>,
-    workspace_commands_cache: Arc<Mutex<WorkspaceCommandsCache>>,
-    external_scan_roots_override: Arc<Mutex<Option<ExternalScanRootsOverride>>>,
+    workspace_commands_cache: Mutex<WorkspaceCommandsCache>,
+    external_scan_roots_override: Mutex<Option<ExternalScanRootsOverride>>,
     #[cfg(test)]
-    onboarding_candidates_override: Arc<Mutex<Option<Vec<OnboardingHarnessCandidate>>>>,
+    onboarding_candidates_override: Mutex<Option<Vec<OnboardingHarnessCandidate>>>,
 }
 
 fn spawn_tokio_result<T: Send + 'static>(
@@ -235,6 +243,157 @@ fn spawn_bg<T: Send + 'static>(
     .detach();
 }
 
+fn cleanup_temporary_workspaces_in_db(
+    db: &mut DbWrite<'_>,
+) -> Result<TemporaryWorkspacePurge, StorageError> {
+    let purge = db.delete_temporary_workspaces()?;
+
+    if !purge.workspace_ids.is_empty() {
+        let removed_ws: HashSet<&WorkspaceId> = purge.workspace_ids.iter().collect();
+        let removed_chats: HashSet<&ChatId> = purge.chat_ids.iter().collect();
+        let removed_terms: HashSet<&TerminalId> = purge.terminal_ids.iter().collect();
+
+        if let Ok(app_state) = db.read().get_persisted_app_state() {
+            let ui = app_state.desktop_ui;
+
+            let mut patch = DesktopUiStatePatch::default();
+            let mut changed = false;
+
+            if ui
+                .active_workspace_id
+                .as_ref()
+                .is_some_and(|id| removed_ws.contains(id))
+            {
+                patch.active_workspace_id = Some(None);
+                changed = true;
+            }
+
+            if ui
+                .active_chat_id
+                .as_ref()
+                .is_some_and(|id| removed_chats.contains(id))
+            {
+                patch.active_chat_id = Some(None);
+                changed = true;
+            }
+
+            if ui
+                .active_terminal_id
+                .as_ref()
+                .is_some_and(|id| removed_terms.contains(id))
+            {
+                patch.active_terminal_id = Some(None);
+                changed = true;
+            }
+
+            let filtered_collapsed: Vec<WorkspaceId> = ui
+                .collapsed_workspace_ids
+                .iter()
+                .filter(|id| !removed_ws.contains(id))
+                .cloned()
+                .collect();
+
+            if filtered_collapsed.len() != ui.collapsed_workspace_ids.len() {
+                patch.collapsed_workspace_ids = Some(filtered_collapsed);
+                changed = true;
+            }
+
+            let filtered_tab_order: BTreeMap<WorkspaceId, Vec<String>> = ui
+                .workspace_tab_order
+                .iter()
+                .filter(|(id, _)| !removed_ws.contains(id))
+                .map(|(id, order)| (id.clone(), order.clone()))
+                .collect();
+
+            if filtered_tab_order.len() != ui.workspace_tab_order.len() {
+                patch.workspace_tab_order = Some(filtered_tab_order);
+                changed = true;
+            }
+
+            if changed {
+                let _ = db.patch_persisted_app_state(None, Some(patch), now_ms());
+            }
+        }
+    }
+
+    Ok(purge)
+}
+
+fn hydrate_shell_state_from_db(
+    db: DbRead<'_>,
+    cipher: &SecretCipher,
+) -> Result<HydratedShellState, StorageError> {
+    let workspaces = db.list_workspaces()?;
+    let mut providers = db.list_providers()?;
+
+    for provider in &mut providers {
+        let secrets = db.list_provider_secrets(&provider.id)?;
+
+        provider.env = redact_env_vars_for_client(&provider.env, &secrets);
+
+        let redacted_api = redact_custom_api_for_client(provider.options.custom_api(), &secrets);
+
+        provider.options.set_custom_api(redacted_api);
+    }
+
+    let raw_global_env = db.get_global_env()?;
+    let global_secrets = db.list_global_secrets()?;
+    let global_env = redact_env_vars_for_client(&raw_global_env, &global_secrets);
+    let provider_model_caches = db.list_provider_model_caches()?;
+
+    let chats = db.list_chats(&ChatListFilter {
+        workspace_id: None,
+        include_archived: false,
+        chat_kind: Some(ChatKind::Main),
+        parent_chat_id: None,
+    })?;
+
+    let terminals = db.list_terminals()?;
+    let persisted_app_state = db.get_persisted_app_state()?;
+    let mcp_servers = sort_mcp_servers(&db.list_mcp_servers(cipher)?);
+    let repo_script_trusts = db.list_repo_script_trusts(Some(WORKSPACE_PRETRUST_TARGET_KEY))?;
+
+    Ok(HydratedShellState {
+        workspaces,
+        providers,
+        global_env,
+        provider_model_caches,
+        chats,
+        terminals,
+        persisted_app_state,
+        custom_themes: Vec::new(),
+        mcp_servers,
+        repo_script_trusts,
+    })
+}
+
+fn run_startup_db_hydration(
+    db: &mut DbWrite<'_>,
+    cipher: &SecretCipher,
+) -> Result<StartupDbHydration, StorageError> {
+    ensure_default_providers_in_db(db)?;
+
+    // Purge any temporary workspaces left behind by an earlier crash or forced exit before
+    // hydrating the shell state so ephemeral directories never survive across restarts.
+    let purge = cleanup_temporary_workspaces_in_db(db).unwrap_or_else(|err| {
+        warn!(
+            ?err,
+            "failed to purge stale temporary workspaces on startup"
+        );
+
+        TemporaryWorkspacePurge::default()
+    });
+
+    let persisted_mcp_approvals = db.read().get_mcp_approvals()?;
+    let state = hydrate_shell_state_from_db(db.read(), cipher)?;
+
+    Ok(StartupDbHydration {
+        state,
+        persisted_mcp_approvals,
+        purge,
+    })
+}
+
 /// Shared handle to persisted storage and the lazily started async `AppRuntime`.
 #[derive(Clone)]
 pub struct RuntimeBridge {
@@ -257,7 +416,7 @@ impl RuntimeBridge {
         let db_path = data_dir.join(DATABASE_FILE_NAME);
         let legacy_db_path = data_dir.join(LEGACY_DATABASE_FILE_NAME);
 
-        SqliteDatabase::migrate_file_if_needed(&legacy_db_path, &db_path).with_context(|| {
+        migrate_file_if_needed(&legacy_db_path, &db_path).with_context(|| {
             format!(
                 "failed to migrate legacy SQLite database {} to {}",
                 legacy_db_path.display(),
@@ -265,8 +424,16 @@ impl RuntimeBridge {
             )
         })?;
 
-        let db = SqliteDatabase::open(&db_path)
-            .with_context(|| format!("failed to open SQLite database {}", db_path.display()))?;
+        let secret_key = load_or_create_secret_key(&data_dir.join("secret.key"))
+            .context("failed to load or create secret encryption key")?;
+
+        let cipher = Arc::new(SecretCipher::new(&secret_key));
+        let cipher_for_init = Arc::clone(&cipher);
+
+        let (db, startup) = Database::open_and_hydrate(&db_path, move |db| {
+            run_startup_db_hydration(db, &cipher_for_init)
+        })
+        .with_context(|| format!("failed to open SQLite database {}", db_path.display()))?;
 
         let blobs = BlobStore::open(data_dir.join("blobs"))
             .context("failed to open blob store directory")?;
@@ -276,15 +443,11 @@ impl RuntimeBridge {
 
         let themes = ThemeStore::open(data_dir.join("themes"));
 
-        let secret_key = load_or_create_secret_key(&data_dir.join("secret.key"))
-            .context("failed to load or create secret encryption key")?;
-
-        let cipher = Arc::new(SecretCipher::new(&secret_key));
-
         Self::from_parts(
             Some(data_dir),
             None,
             db,
+            startup,
             blobs,
             html_renders,
             themes,
@@ -305,17 +468,24 @@ impl RuntimeBridge {
     ) -> Result<Self> {
         fs::create_dir_all(scratch_dir)?;
 
-        let db = SqliteDatabase::open_in_memory().context("failed to open in-memory SQLite")?;
+        let cipher = Arc::new(SecretCipher::ephemeral());
+        let cipher_for_init = Arc::clone(&cipher);
+
+        let (db, startup) = Database::open_in_memory_and_hydrate(move |db| {
+            run_startup_db_hydration(db, &cipher_for_init)
+        })
+        .context("failed to open in-memory SQLite")?;
+
         let blobs = BlobStore::open(scratch_dir.join("blobs"))?;
         let html_renders = HtmlRenderStore::open(scratch_dir.join("html-renders"))?;
         let themes = ThemeStore::open(scratch_dir.join("themes"));
-        let cipher = Arc::new(SecretCipher::ephemeral());
         let trust_agent_home = Some(scratch_dir.join("agent-home"));
 
         Self::from_parts(
             None,
             trust_agent_home,
             db,
+            startup,
             blobs,
             html_renders,
             themes,
@@ -325,60 +495,68 @@ impl RuntimeBridge {
     }
 
     #[cfg(test)]
-    pub(crate) fn db_for_test(&self) -> Arc<Mutex<SqliteDatabase>> {
-        Arc::clone(&self.inner.db)
+    pub(crate) fn db_for_test(&self) -> Database {
+        self.inner.db.clone()
+    }
+
+    /// Flushes all queued and coalesced writes on `nmd-db-writer`.
+    #[cfg(test)]
+    pub async fn flush_db(&self) {
+        let _ = self.inner.db.flush().await;
+    }
+
+    /// Drains all writes, checkpoints WAL, and shuts down database OS threads cleanly.
+    pub async fn shutdown_db(&self) {
+        self.inner.db.shutdown().await;
     }
 
     #[allow(clippy::too_many_arguments)]
     fn from_parts(
         data_dir: Option<PathBuf>,
         trust_agent_home: Option<PathBuf>,
-        db: SqliteDatabase,
+        db: Database,
+        mut startup: StartupDbHydration,
         blobs: BlobStore,
         html_renders: HtmlRenderStore,
         themes: ThemeStore,
         cipher: Arc<SecretCipher>,
         client_factory: Option<Arc<dyn AgentClientFactory>>,
     ) -> Result<Self> {
-        let search_reader = db.db_path().and_then(|path| match SearchReader::open(path) {
-            Ok(reader) => Some(Arc::new(reader)),
-            Err(error) => {
-                warn!(path = %path.display(), %error, "failed to open dedicated WAL search reader; falling back to shared DB");
-
-                None
-            }
-        });
-
-        let db = Arc::new(Mutex::new(db));
         let blobs = Arc::new(blobs);
         let html_renders = Arc::new(html_renders);
         let has_custom_client_factory = client_factory.is_some();
 
-        let mut config = AppRuntimeConfig::new(
-            Arc::clone(&db),
-            Arc::clone(&blobs),
-            Arc::clone(&html_renders),
-        );
+        startup.state.custom_themes = themes.list_custom_themes();
+
+        let saved_window_bounds = startup.state.persisted_app_state.desktop_ui.window_bounds;
+        let monitor_external_sync = startup
+            .state
+            .persisted_app_state
+            .preferences
+            .monitor_external_session_changes;
+        let startup_purge_needs_blob_prune = !startup.purge.chat_ids.is_empty();
+
+        let mut config =
+            AppRuntimeConfig::new(db.clone(), Arc::clone(&blobs), Arc::clone(&html_renders));
 
         config.cipher = Arc::clone(&cipher);
         config.client_factory = client_factory;
         config.coalesce_ms = DEFAULT_COALESCE_MS;
         config.mcp_bridge_binary = discover_mcp_bridge_binary();
         config.debug_log_dir = data_dir.as_ref().map(|dir| dir.join("logs"));
+        config.initial_mcp_approvals = Some(startup.persisted_mcp_approvals);
+        config.initial_external_sync_monitoring_enabled = Some(monitor_external_sync);
 
         let runtime = AppRuntime::new(config);
-
-        runtime.ensure_default_providers()?;
 
         Ok(Self {
             inner: Arc::new(RuntimeBridgeInner {
                 data_dir,
                 trust_agent_home,
                 db,
-                search_reader,
                 search_backfill_started: AtomicBool::new(false),
                 blobs,
-                themes: Arc::new(themes),
+                themes,
                 cipher,
                 has_custom_client_factory,
                 runtime,
@@ -386,14 +564,17 @@ impl RuntimeBridge {
                 runtime_error: Mutex::new(None),
                 terminal_registry: OnceLock::new(),
                 remote_host: Mutex::new(None),
+                initial_hydration: Mutex::new(Some(startup.state)),
+                saved_window_bounds,
+                startup_purge_needs_blob_prune: AtomicBool::new(startup_purge_needs_blob_prune),
                 pending_options: Arc::new(Mutex::new(HashMap::new())),
                 pending_warm_chats: Mutex::new(HashSet::new()),
-                chat_start_locks: Arc::new(Mutex::new(HashMap::new())),
+                chat_start_locks: Mutex::new(HashMap::new()),
                 provider_option_templates: Arc::new(Mutex::new(HashMap::new())),
-                workspace_commands_cache: Arc::new(Mutex::new(HashMap::new())),
-                external_scan_roots_override: Arc::new(Mutex::new(None)),
+                workspace_commands_cache: Mutex::new(HashMap::new()),
+                external_scan_roots_override: Mutex::new(None),
                 #[cfg(test)]
-                onboarding_candidates_override: Arc::new(Mutex::new(None)),
+                onboarding_candidates_override: Mutex::new(None),
             }),
         })
     }
@@ -413,8 +594,10 @@ impl RuntimeBridge {
         self.inner.remote_host.lock().clone()
     }
 
-    pub fn remote_host_status(&self) -> Option<RemoteHostStatus> {
-        self.remote_host().map(|host| host.status())
+    pub async fn remote_host_status(&self) -> Option<RemoteHostStatus> {
+        let host = self.remote_host()?;
+
+        Some(host.status().await)
     }
 
     fn invalidate_provider_pools_async(&self, provider_id: Option<ProviderId>, cx: &App) {
@@ -455,12 +638,12 @@ impl RuntimeBridge {
         );
     }
 
-    pub fn start_remote_pairing(&self) -> Result<RemoteActivePairing, String> {
+    pub async fn start_remote_pairing(&self) -> Result<RemoteActivePairing, String> {
         let host = self
             .remote_host()
             .ok_or_else(|| "Remote host is still starting".to_string())?;
 
-        host.start_pairing().map_err(|err| err.to_string())
+        host.start_pairing().await.map_err(|err| err.to_string())
     }
 
     pub fn cancel_remote_pairing(&self) {
@@ -469,12 +652,14 @@ impl RuntimeBridge {
         }
     }
 
-    pub fn revoke_remote_device(&self, device_id: &DeviceId) -> Result<bool, String> {
+    pub async fn revoke_remote_device(&self, device_id: &DeviceId) -> Result<bool, String> {
         let host = self
             .remote_host()
             .ok_or_else(|| "Remote host is still starting".to_string())?;
 
-        host.revoke_device(device_id).map_err(|err| err.to_string())
+        host.revoke_device(device_id)
+            .await
+            .map_err(|err| err.to_string())
     }
 
     #[cfg(test)]
@@ -561,50 +746,37 @@ impl RuntimeBridge {
         );
     }
 
-    /// Runs a synchronous global search directly against SQLite (used by tests and fallback paths).
+    /// Runs an async global search directly against the `Database` search worker (used by tests).
     #[cfg(test)]
-    pub fn global_search_sync(&self, query: &GlobalSearchQuery) -> Result<GlobalSearchResponse> {
-        if let Some(reader) = &self.inner.search_reader {
-            return Ok(reader.search(query)?);
-        }
+    pub async fn global_search_for_test(
+        &self,
+        query: GlobalSearchQuery,
+    ) -> Result<GlobalSearchResponse> {
+        let _ = self.inner.db.flush().await;
 
-        Ok(self.inner.db.lock().global_search(query)?)
+        Ok(self.inner.db.search_global(query).await?)
     }
 
-    /// Executes a global conversation/workspace full-text search on a background thread using a
-    /// dedicated WAL read-only connection when backed by a file database, cancelling any previous
-    /// in-flight search query first.
+    /// Executes a global conversation/workspace full-text search on the dedicated interruptible
+    /// WAL search worker, cancelling any previous in-flight search query automatically.
     pub fn global_search(
         &self,
         query: GlobalSearchQuery,
         cx: &mut App,
         on_result: impl FnOnce(Result<GlobalSearchResponse, String>, &mut AsyncApp) + 'static,
     ) {
-        let reader = self.inner.search_reader.clone();
+        let db = self.inner.db.clone();
 
-        if let Some(r) = &reader {
-            r.interrupt();
-        }
+        cx.spawn(async move |cx| {
+            let outcome = db.search_global(query).await.map_err(|err| err.to_string());
 
-        let db = Arc::clone(&self.inner.db);
-
-        spawn_bg(
-            cx,
-            move || {
-                let res = if let Some(reader) = reader {
-                    reader.search(&query)
-                } else {
-                    db.lock().global_search(&query)
-                };
-
-                res.map_err(|err| err.to_string())
-            },
-            on_result,
-        );
+            on_result(outcome, cx);
+        })
+        .detach();
     }
 
     /// Counts matches in unloaded earlier transcript rows (`seq < before_seq`) for a single chat.
-    pub fn find_earlier_chat_matches(
+    pub async fn find_earlier_chat_matches(
         &self,
         chat_id: &ChatId,
         before_seq: usize,
@@ -613,15 +785,11 @@ impl RuntimeBridge {
     ) -> Result<EarlierChatFindSummary> {
         let before = i64::try_from(before_seq).unwrap_or(i64::MAX);
 
-        if let Some(reader) = &self.inner.search_reader {
-            return Ok(reader.find_earlier_in_chat(chat_id, before, query, case_sensitive)?);
-        }
-
         Ok(self
             .inner
             .db
-            .lock()
-            .find_earlier_in_chat(chat_id, before, query, case_sensitive)?)
+            .find_earlier_in_chat(chat_id.clone(), before, query.to_string(), case_sensitive)
+            .await?)
     }
 
     /// Starts the one-time background incremental search-index backfill for pre-v8 databases.
@@ -634,39 +802,35 @@ impl RuntimeBridge {
             return;
         }
 
-        let db = Arc::clone(&self.inner.db);
+        let db = self.inner.db.clone();
 
         Tokio::spawn(cx, async move {
             const BACKFILL_BATCH_SIZE: usize = 40;
 
             loop {
-                let db_step = Arc::clone(&db);
-
-                let step_result = spawn_blocking(move || {
-                    let guard = db_step.lock();
-
-                    if !guard.is_search_index_backfill_pending()? {
-                        return Ok(true);
-                    }
-
-                    let progress = guard.backfill_search_index_batch(BACKFILL_BATCH_SIZE)?;
-
-                    Ok::<bool, StorageError>(progress.done)
-                })
-                .await;
-
-                match step_result {
-                    Ok(Ok(true)) => break,
-                    Ok(Ok(false)) => {
-                        sleep(Duration::from_millis(35)).await;
-                    }
-                    Ok(Err(error)) => {
-                        warn!(%error, "background search index backfill failed");
+                let pending = match db.read(|db| db.is_search_index_backfill_pending()).await {
+                    Ok(pending) => pending,
+                    Err(error) => {
+                        warn!(%error, "background search index backfill check failed");
 
                         break;
                     }
+                };
+
+                if !pending {
+                    break;
+                }
+
+                match db
+                    .write(|db| db.backfill_search_index_batch(BACKFILL_BATCH_SIZE))
+                    .await
+                {
+                    Ok(progress) if progress.done => break,
+                    Ok(_) => {
+                        sleep(Duration::from_millis(35)).await;
+                    }
                     Err(error) => {
-                        warn!(%error, "background search index backfill task aborted");
+                        warn!(%error, "background search index backfill failed");
 
                         break;
                     }
@@ -688,8 +852,18 @@ impl RuntimeBridge {
         let bridge = self.clone();
         let runtime = Arc::clone(&self.inner.runtime);
         let in_memory_mode = self.inner.data_dir.is_none();
+        let needs_blob_prune = self
+            .inner
+            .startup_purge_needs_blob_prune
+            .swap(false, Ordering::AcqRel);
+
+        let bridge_for_prune = self.clone();
 
         let tokio_task = gpui_tokio::Tokio::spawn(cx, async move {
+            if needs_blob_prune {
+                let _ = bridge_for_prune.prune_orphan_blobs().await;
+            }
+
             runtime.start_services().await?;
 
             let remote_host = if in_memory_mode {
@@ -747,74 +921,46 @@ impl RuntimeBridge {
         .detach();
     }
 
+    /// Consumes the one-shot startup hydration snapshot captured when the database was opened.
     pub fn hydrate_initial_state(&self) -> Result<HydratedShellState> {
-        // Purge any temporary workspaces left behind by an earlier crash or forced exit before
-        // hydrating the shell state so ephemeral directories never survive across restarts.
-        if let Err(err) = self.cleanup_temporary_workspaces() {
-            warn!(
-                ?err,
-                "failed to purge stale temporary workspaces on startup"
-            );
-        }
+        self.inner
+            .initial_hydration
+            .lock()
+            .take()
+            .context("startup hydration state was already consumed")
+    }
 
-        let db = self.inner.db.lock();
-        let workspaces = db.list_workspaces()?;
+    /// Asynchronously re-hydrates persisted state after flushing pending writes (used by tests).
+    #[cfg(test)]
+    pub async fn rehydrate_state_for_test(&self) -> Result<HydratedShellState> {
+        let _ = self.inner.db.flush().await;
 
-        let mut providers = db.list_providers()?;
+        let cipher = Arc::clone(&self.inner.cipher);
 
-        for provider in &mut providers {
-            let secrets = db.list_provider_secrets(&provider.id)?;
+        let mut state = self
+            .inner
+            .db
+            .read(move |db| hydrate_shell_state_from_db(db, &cipher))
+            .await?;
 
-            provider.env = redact_env_vars_for_client(&provider.env, &secrets);
+        state.custom_themes = self.inner.themes.list_custom_themes();
 
-            let redacted_api =
-                redact_custom_api_for_client(provider.options.custom_api(), &secrets);
+        Ok(state)
+    }
 
-            provider.options.set_custom_api(redacted_api);
-        }
+    /// Re-populates the cached startup hydration snapshot after tests seed SQLite directly before
+    /// mounting `MainView`.
+    #[cfg(test)]
+    pub async fn refresh_initial_hydration_for_test(&self) -> Result<()> {
+        let state = self.rehydrate_state_for_test().await?;
 
-        let raw_global_env = db.get_global_env()?;
-        let global_secrets = db.list_global_secrets()?;
-        let global_env = redact_env_vars_for_client(&raw_global_env, &global_secrets);
-        let provider_model_caches = db.list_provider_model_caches()?;
+        *self.inner.initial_hydration.lock() = Some(state);
 
-        let chats = db.list_chats(&ChatListFilter {
-            workspace_id: None,
-            include_archived: false,
-            chat_kind: Some(ChatKind::Main),
-            parent_chat_id: None,
-        })?;
-
-        let terminals = db.list_terminals()?;
-        let persisted_app_state = db.get_persisted_app_state()?;
-        let mcp_servers = sort_mcp_servers(&db.list_mcp_servers(&self.inner.cipher)?);
-        let repo_script_trusts = db.list_repo_script_trusts(Some(WORKSPACE_PRETRUST_TARGET_KEY))?;
-
-        drop(db);
-
-        let custom_themes = self.inner.themes.list_custom_themes();
-
-        Ok(HydratedShellState {
-            workspaces,
-            providers,
-            global_env,
-            provider_model_caches,
-            chats,
-            terminals,
-            persisted_app_state,
-            custom_themes,
-            mcp_servers,
-            repo_script_trusts,
-        })
+        Ok(())
     }
 
     pub fn load_saved_window_bounds(&self) -> Option<PersistedWindowBounds> {
-        self.inner
-            .db
-            .lock()
-            .get_persisted_app_state()
-            .ok()
-            .and_then(|state| state.desktop_ui.window_bounds)
+        self.inner.saved_window_bounds
     }
 
     pub fn themes_dir(&self) -> PathBuf {
@@ -833,24 +979,31 @@ impl RuntimeBridge {
         Ok(self.inner.themes.delete_custom_theme(theme_id)?)
     }
 
-    pub fn list_repo_script_trusts(&self) -> Result<Vec<RepoScriptTrustRecord>> {
+    pub async fn list_repo_script_trusts(&self) -> Result<Vec<RepoScriptTrustRecord>> {
+        let _ = self.inner.db.flush().await;
+
         Ok(self
             .inner
             .db
-            .lock()
-            .list_repo_script_trusts(Some(WORKSPACE_PRETRUST_TARGET_KEY))?)
+            .read(|db| db.list_repo_script_trusts(Some(WORKSPACE_PRETRUST_TARGET_KEY)))
+            .await?)
     }
 
-    pub fn delete_repo_script_trust(&self, workspace_id: &WorkspaceId) -> Result<bool> {
-        Ok(self
-            .inner
-            .db
-            .lock()
-            .delete_repo_script_trust(workspace_id, Some(WORKSPACE_PRETRUST_TARGET_KEY))?)
+    pub fn delete_repo_script_trust(&self, workspace_id: &WorkspaceId) {
+        let workspace_id = workspace_id.clone();
+
+        self.inner.db.write_detached(move |db| {
+            let _ =
+                db.delete_repo_script_trust(&workspace_id, Some(WORKSPACE_PRETRUST_TARGET_KEY))?;
+
+            Ok(())
+        });
     }
 
-    pub fn storage_diagnostics_snapshot(&self) -> Result<StorageDiagnosticsSnapshot> {
-        let db = self.inner.db.lock().get_storage_stats()?;
+    pub async fn storage_diagnostics_snapshot(&self) -> Result<StorageDiagnosticsSnapshot> {
+        let _ = self.inner.db.flush().await;
+
+        let db = self.inner.db.read(|db| db.get_storage_stats()).await?;
         let blobs = self.inner.blobs.get_stats();
         let (active_terminal_ptys, terminal_blocks_bytes) = self.terminal_diagnostics();
 
@@ -895,192 +1048,185 @@ impl RuntimeBridge {
         }
     }
 
-    pub fn upsert_terminal(&self, record: &TerminalRecord) -> Result<()> {
-        self.inner.db.lock().upsert_terminal(record)?;
+    pub fn upsert_terminal(&self, record: &TerminalRecord) {
+        let record = record.clone();
 
-        Ok(())
+        self.inner
+            .db
+            .write_detached(move |db| db.upsert_terminal(&record));
     }
 
-    pub fn update_terminal_meta(
-        &self,
-        id: &TerminalId,
-        title: &str,
-        cwd: &str,
-        shell: &str,
-    ) -> Result<bool> {
+    pub fn update_terminal_meta(&self, id: &TerminalId, title: &str, cwd: &str, shell: &str) {
+        let id_key = id.clone();
+        let id_write = id.clone();
+        let title = title.to_string();
+        let cwd = cwd.to_string();
+        let shell = shell.to_string();
+        let now = now_ms();
+
+        self.inner
+            .db
+            .write_coalesced(CoalesceKey::TerminalMeta(id_key), move |db| {
+                let _ = db.update_terminal_meta(&id_write, &title, &cwd, &shell, now)?;
+
+                Ok(())
+            });
+    }
+
+    pub fn rename_terminal(&self, id: &TerminalId, custom_title: Option<&str>) {
+        let id = id.clone();
+        let custom_title = custom_title.map(str::to_string);
+        let now = now_ms();
+
+        self.inner.db.write_detached(move |db| {
+            let _ = db.rename_terminal(&id, custom_title.as_deref(), now)?;
+
+            Ok(())
+        });
+    }
+
+    pub fn set_terminal_hibernated(&self, id: &TerminalId, hibernated: bool) {
+        let id_key = id.clone();
+        let id_write = id.clone();
+        let now = now_ms();
+
+        self.inner
+            .db
+            .write_coalesced(CoalesceKey::TerminalHibernated(id_key), move |db| {
+                let _ = db.set_terminal_hibernated(&id_write, hibernated, now)?;
+
+                Ok(())
+            });
+    }
+
+    pub fn set_terminal_drawer_open(&self, id: &TerminalId, open: bool) {
+        let id_key = id.clone();
+        let id_write = id.clone();
+        let now = now_ms();
+
+        self.inner
+            .db
+            .write_coalesced(CoalesceKey::TerminalDrawerOpen(id_key), move |db| {
+                let _ = db.set_terminal_drawer_open(&id_write, open, now)?;
+
+                Ok(())
+            });
+    }
+
+    pub fn promote_drawer_to_tab(&self, id: &TerminalId, promoted_at_ms: u64) {
+        let id = id.clone();
+
+        self.inner.db.write_detached(move |db| {
+            let _ = db.promote_drawer_to_tab(&id, promoted_at_ms)?;
+
+            Ok(())
+        });
+    }
+
+    pub fn rebind_chat_drawer(&self, from_chat_id: &ChatId, to_chat_id: &ChatId) {
+        let from_chat_id = from_chat_id.clone();
+        let to_chat_id = to_chat_id.clone();
+        let now = now_ms();
+
+        self.inner.db.write_detached(move |db| {
+            let _ = db.rebind_chat_drawer(&from_chat_id, &to_chat_id, now)?;
+
+            Ok(())
+        });
+    }
+
+    pub fn delete_terminal(&self, id: &TerminalId) {
+        let id = id.clone();
+
+        self.inner.db.write_detached(move |db| {
+            let _ = db.delete_terminal(&id)?;
+
+            Ok(())
+        });
+    }
+
+    pub async fn clear_transcript_cache(&self) -> Result<usize> {
         Ok(self
             .inner
             .db
-            .lock()
-            .update_terminal_meta(id, title, cwd, shell, now_ms())?)
+            .write(|db| db.clear_transcript_cache())
+            .await?)
     }
 
-    pub fn rename_terminal(&self, id: &TerminalId, custom_title: Option<&str>) -> Result<bool> {
+    pub async fn clear_deleted_tombstones(&self) -> Result<usize> {
         Ok(self
             .inner
             .db
-            .lock()
-            .rename_terminal(id, custom_title, now_ms())?)
+            .write(|db| db.clear_deleted_tombstones())
+            .await?)
     }
 
-    pub fn set_terminal_hibernated(&self, id: &TerminalId, hibernated: bool) -> Result<bool> {
-        Ok(self
+    pub async fn prune_orphan_blobs(&self) -> Result<BlobPruneResult> {
+        let _ = self.inner.db.flush().await;
+
+        let referenced = self
             .inner
             .db
-            .lock()
-            .set_terminal_hibernated(id, hibernated, now_ms())?)
-    }
+            .read(|db| db.list_referenced_blob_ids())
+            .await?;
 
-    pub fn set_terminal_drawer_open(&self, id: &TerminalId, open: bool) -> Result<bool> {
-        Ok(self
-            .inner
-            .db
-            .lock()
-            .set_terminal_drawer_open(id, open, now_ms())?)
-    }
-
-    pub fn promote_drawer_to_tab(&self, id: &TerminalId, promoted_at_ms: u64) -> Result<bool> {
-        Ok(self
-            .inner
-            .db
-            .lock()
-            .promote_drawer_to_tab(id, promoted_at_ms)?)
-    }
-
-    pub fn rebind_chat_drawer(&self, from_chat_id: &ChatId, to_chat_id: &ChatId) -> Result<bool> {
-        Ok(self
-            .inner
-            .db
-            .lock()
-            .rebind_chat_drawer(from_chat_id, to_chat_id, now_ms())?)
-    }
-
-    pub fn delete_terminal(&self, id: &TerminalId) -> Result<bool> {
-        Ok(self.inner.db.lock().delete_terminal(id)?)
-    }
-
-    pub fn clear_transcript_cache(&self) -> Result<usize> {
-        Ok(self.inner.db.lock().clear_transcript_cache()?)
-    }
-
-    pub fn clear_deleted_tombstones(&self) -> Result<usize> {
-        Ok(self.inner.db.lock().clear_deleted_tombstones()?)
-    }
-
-    pub fn prune_orphan_blobs(&self) -> Result<BlobPruneResult> {
-        let referenced = self.inner.db.lock().list_referenced_blob_ids()?;
         let result = self.inner.blobs.prune_unreferenced(&referenced, 0);
 
         Ok(result)
     }
 
-    pub fn upsert_workspace(&self, workspace: &WorkspaceConfig) -> Result<()> {
-        self.inner.db.lock().upsert_workspace(workspace, None)?;
+    pub fn upsert_workspace(&self, workspace: &WorkspaceConfig) {
+        let workspace_write = workspace.clone();
+
+        self.inner
+            .db
+            .write_detached(move |db| db.upsert_workspace(&workspace_write, None));
 
         self.inner
             .runtime
             .file_index()
             .invalidate(Some(&workspace.id));
-
-        Ok(())
     }
 
-    pub fn delete_workspace(&self, workspace_id: &WorkspaceId) -> Result<Vec<ChatId>> {
+    pub fn delete_workspace(&self, workspace_id: &WorkspaceId) {
         self.inner
             .runtime
             .file_index()
             .invalidate(Some(workspace_id));
 
-        Ok(self.inner.db.lock().delete_workspace(workspace_id)?)
+        let workspace_id = workspace_id.clone();
+
+        self.inner.db.write_detached(move |db| {
+            let _ = db.delete_workspace(&workspace_id)?;
+
+            Ok(())
+        });
     }
 
-    pub fn activate_workspace(
-        &self,
-        workspace_id: &WorkspaceId,
-        updated_at_ms: u64,
-    ) -> Result<bool> {
-        Ok(self
+    pub fn activate_workspace(&self, workspace_id: &WorkspaceId, updated_at_ms: u64) {
+        let workspace_id = workspace_id.clone();
+
+        self.inner.db.write_detached(move |db| {
+            let _ = db.set_workspace_temporary(&workspace_id, false, updated_at_ms)?;
+
+            Ok(())
+        });
+    }
+
+    pub fn cleanup_temporary_workspaces_detached(&self) {
+        self.inner.db.write_detached(move |db| {
+            let _ = cleanup_temporary_workspaces_in_db(db)?;
+
+            Ok(())
+        });
+    }
+
+    pub async fn cleanup_temporary_workspaces(&self) -> Result<TemporaryWorkspacePurge> {
+        let purge = self
             .inner
             .db
-            .lock()
-            .set_workspace_temporary(workspace_id, false, updated_at_ms)?)
-    }
-
-    pub fn cleanup_temporary_workspaces(&self) -> Result<TemporaryWorkspacePurge> {
-        let purge = {
-            let db = self.inner.db.lock();
-            let purge = db.delete_temporary_workspaces()?;
-
-            if !purge.workspace_ids.is_empty() {
-                let removed_ws: HashSet<&WorkspaceId> = purge.workspace_ids.iter().collect();
-                let removed_chats: HashSet<&ChatId> = purge.chat_ids.iter().collect();
-                let removed_terms: HashSet<&TerminalId> = purge.terminal_ids.iter().collect();
-
-                if let Ok(app_state) = db.get_persisted_app_state() {
-                    let ui = app_state.desktop_ui;
-
-                    let mut patch = DesktopUiStatePatch::default();
-                    let mut changed = false;
-
-                    if ui
-                        .active_workspace_id
-                        .as_ref()
-                        .is_some_and(|id| removed_ws.contains(id))
-                    {
-                        patch.active_workspace_id = Some(None);
-                        changed = true;
-                    }
-
-                    if ui
-                        .active_chat_id
-                        .as_ref()
-                        .is_some_and(|id| removed_chats.contains(id))
-                    {
-                        patch.active_chat_id = Some(None);
-                        changed = true;
-                    }
-
-                    if ui
-                        .active_terminal_id
-                        .as_ref()
-                        .is_some_and(|id| removed_terms.contains(id))
-                    {
-                        patch.active_terminal_id = Some(None);
-                        changed = true;
-                    }
-
-                    let filtered_collapsed: Vec<WorkspaceId> = ui
-                        .collapsed_workspace_ids
-                        .iter()
-                        .filter(|id| !removed_ws.contains(id))
-                        .cloned()
-                        .collect();
-
-                    if filtered_collapsed.len() != ui.collapsed_workspace_ids.len() {
-                        patch.collapsed_workspace_ids = Some(filtered_collapsed);
-                        changed = true;
-                    }
-
-                    let filtered_tab_order: BTreeMap<WorkspaceId, Vec<String>> = ui
-                        .workspace_tab_order
-                        .iter()
-                        .filter(|(id, _)| !removed_ws.contains(id))
-                        .map(|(id, order)| (id.clone(), order.clone()))
-                        .collect();
-
-                    if filtered_tab_order.len() != ui.workspace_tab_order.len() {
-                        patch.workspace_tab_order = Some(filtered_tab_order);
-                        changed = true;
-                    }
-
-                    if changed {
-                        let _ = db.patch_persisted_app_state(None, Some(patch), now_ms());
-                    }
-                }
-            }
-
-            purge
-        };
+            .write(cleanup_temporary_workspaces_in_db)
+            .await?;
 
         if purge.workspace_ids.is_empty() {
             return Ok(purge);
@@ -1100,14 +1246,18 @@ impl RuntimeBridge {
         }
 
         if !purge.chat_ids.is_empty() {
-            let _ = self.prune_orphan_blobs();
+            let _ = self.prune_orphan_blobs().await;
         }
 
         Ok(purge)
     }
 
-    pub fn reorder_workspaces(&self, workspace_ids: &[WorkspaceId]) -> Result<()> {
-        Ok(self.inner.db.lock().reorder_workspaces(workspace_ids)?)
+    pub fn reorder_workspaces(&self, workspace_ids: &[WorkspaceId]) {
+        let workspace_ids = workspace_ids.to_vec();
+
+        self.inner
+            .db
+            .write_detached(move |db| db.reorder_workspaces(&workspace_ids));
     }
 
     pub fn read_git_branch(
@@ -1123,28 +1273,44 @@ impl RuntimeBridge {
         &self,
         preferences_patch: Option<AppPreferencesPatch>,
         desktop_ui_patch: Option<DesktopUiStatePatch>,
-    ) -> Result<PatchedAppState> {
-        Ok(self
-            .inner
-            .runtime
-            .patch_app_state(preferences_patch, desktop_ui_patch)?)
+    ) {
+        if let Some(enabled) = preferences_patch
+            .as_ref()
+            .and_then(|patch| patch.monitor_external_session_changes)
+        {
+            self.inner
+                .runtime
+                .set_external_sync_monitoring_enabled(enabled);
+        }
+
+        let now = now_ms();
+
+        self.inner.db.write_detached(move |db| {
+            let _ = db.patch_persisted_app_state(preferences_patch, desktop_ui_patch, now)?;
+
+            Ok(())
+        });
     }
 
-    pub fn load_full_transcript(&self, chat_id: &ChatId) -> Result<Vec<TranscriptItem>> {
+    pub async fn load_full_transcript(&self, chat_id: &ChatId) -> Result<Vec<TranscriptItem>> {
         if let Some(snapshot) = self.inner.runtime.chat_snapshot(chat_id, None) {
             return Ok(snapshot.items);
         }
 
+        let _ = self.inner.db.flush().await;
+
+        let chat_id = chat_id.clone();
+
         let slice = self
             .inner
             .db
-            .lock()
-            .get_transcript_slice(chat_id, &TranscriptSliceFilter::default())?;
+            .read(move |db| db.get_transcript_slice(&chat_id, &TranscriptSliceFilter::default()))
+            .await?;
 
         Ok(slice.items)
     }
 
-    pub fn load_history_page(
+    pub async fn load_history_page(
         &self,
         chat_id: &ChatId,
         before_seq: usize,
@@ -1153,78 +1319,88 @@ impl RuntimeBridge {
         Ok(self
             .inner
             .runtime
-            .load_history_page_before(chat_id, before_seq as i64, page_size)?)
+            .load_history_page_before(chat_id, before_seq as i64, page_size)
+            .await?)
     }
 
-    pub fn outline(&self, chat_id: &ChatId) -> Result<ConversationOutline> {
-        Ok(self.inner.runtime.outline(chat_id)?)
+    pub async fn outline(&self, chat_id: &ChatId) -> Result<ConversationOutline> {
+        Ok(self.inner.runtime.outline(chat_id).await?)
     }
 
     /// Loads all history pages from `before_seq` back through `target_seq` in one batched result.
-    pub fn load_history_through_seq(
+    pub async fn load_history_through_seq(
         &self,
         chat_id: &ChatId,
         before_seq: usize,
         target_seq: usize,
     ) -> Result<TranscriptPage> {
-        let db = self.inner.db.lock();
+        let chat_id = chat_id.clone();
 
-        let mut pages: Vec<TranscriptPage> = Vec::new();
-        let mut cursor = before_seq as i64;
-        let mut total_items = before_seq;
+        let page = self
+            .inner
+            .db
+            .read(move |db| {
+                let mut pages: Vec<TranscriptPage> = Vec::new();
+                let mut cursor = before_seq as i64;
+                let mut total_items = before_seq;
 
-        while cursor > target_seq as i64 {
-            let page = db.get_transcript_page_before(chat_id, cursor, HISTORY_PAGE_SIZE)?;
+                while cursor > target_seq as i64 {
+                    let page =
+                        db.get_transcript_page_before(&chat_id, cursor, HISTORY_PAGE_SIZE)?;
 
-            total_items = total_items.max(page.total_items);
+                    total_items = total_items.max(page.total_items);
 
-            let Some(oldest_seq) = page.first_seq else {
-                break;
-            };
+                    let Some(oldest_seq) = page.first_seq else {
+                        break;
+                    };
 
-            if page.items.is_empty() || oldest_seq >= cursor {
-                break;
-            }
+                    if page.items.is_empty() || oldest_seq >= cursor {
+                        break;
+                    }
 
-            cursor = oldest_seq;
+                    cursor = oldest_seq;
 
-            let reached_start = !page.has_more_before;
+                    let reached_start = !page.has_more_before;
 
-            pages.push(page);
+                    pages.push(page);
 
-            if reached_start {
-                break;
-            }
-        }
+                    if reached_start {
+                        break;
+                    }
+                }
 
-        if pages.is_empty() {
-            return Ok(TranscriptPage {
-                first_seq: None,
-                last_seq: None,
-                has_more_before: false,
-                total_items,
-                items: Vec::new(),
-            });
-        }
+                if pages.is_empty() {
+                    return Ok(TranscriptPage {
+                        first_seq: None,
+                        last_seq: None,
+                        has_more_before: false,
+                        total_items,
+                        items: Vec::new(),
+                    });
+                }
 
-        let total_len: usize = pages.iter().map(|page| page.items.len()).sum();
-        let first_seq = pages.last().and_then(|oldest| oldest.first_seq);
-        let last_seq = pages.first().and_then(|newest| newest.last_seq);
-        let has_more_before = pages.last().is_some_and(|oldest| oldest.has_more_before);
+                let total_len: usize = pages.iter().map(|page| page.items.len()).sum();
+                let first_seq = pages.last().and_then(|oldest| oldest.first_seq);
+                let last_seq = pages.first().and_then(|newest| newest.last_seq);
+                let has_more_before = pages.last().is_some_and(|oldest| oldest.has_more_before);
 
-        let mut combined = Vec::with_capacity(total_len);
+                let mut combined = Vec::with_capacity(total_len);
 
-        for mut page in pages.into_iter().rev() {
-            combined.append(&mut page.items);
-        }
+                for mut page in pages.into_iter().rev() {
+                    combined.append(&mut page.items);
+                }
 
-        Ok(TranscriptPage {
-            first_seq,
-            last_seq,
-            has_more_before,
-            total_items,
-            items: combined,
-        })
+                Ok(TranscriptPage {
+                    first_seq,
+                    last_seq,
+                    has_more_before,
+                    total_items,
+                    items: combined,
+                })
+            })
+            .await?;
+
+        Ok(page)
     }
 }
 

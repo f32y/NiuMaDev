@@ -1005,16 +1005,15 @@ impl WorkspaceView {
                         let target_turn = jump.turn;
                         let pane_weak = pane.downgrade();
 
-                        let bg_task = cx.background_spawn(async move {
-                            bridge.load_history_through_seq(
-                                &target_chat,
-                                before_index,
-                                target_seq_usize,
-                            )
-                        });
-
                         self.minimap_jump_task = Some(cx.spawn(async move |_this, cx| {
-                            if let Ok(page) = bg_task.await {
+                            if let Ok(page) = bridge
+                                .load_history_through_seq(
+                                    &target_chat,
+                                    before_index,
+                                    target_seq_usize,
+                                )
+                                .await
+                            {
                                 let start_index = page.cursor_start_index();
 
                                 let _ = pane_weak.update(cx, |pane, cx| {
@@ -1101,7 +1100,9 @@ impl WorkspaceView {
             let cwd = chat.cwd.clone();
 
             let bg_task = cx.background_spawn(async move {
-                trust_bridge.prepare_workspace_trust(&workspace, &trust_provider, auto_pre_trust)
+                trust_bridge
+                    .prepare_workspace_trust(&workspace, &trust_provider, auto_pre_trust)
+                    .await
             });
 
             cx.spawn(async move |this, cx| {
@@ -1550,73 +1551,175 @@ impl WorkspaceView {
             (pane, sub)
         };
 
-        let attached = bridge.attach_chat(&chat_id, DEFAULT_HISTORY_TAIL_SIZE);
+        if let Some(AttachedChat::Live {
+            snapshot,
+            patches_rx,
+        }) = bridge.attach_chat_if_active(&chat_id, DEFAULT_HISTORY_TAIL_SIZE)
+        {
+            let has_unloaded_history = snapshot.cursor.start_index > 0;
+            let title = snapshot.slots.title.clone();
 
-        let (attached_live, patch_task, needs_outline, snapshot_title) = match attached {
-            Ok(AttachedChat::Live {
-                snapshot,
-                patches_rx,
-            }) => {
-                let has_unloaded_history = snapshot.cursor.start_index > 0;
-                let title = snapshot.slots.title.clone();
+            pane.update(cx, |pane, cx| {
+                pane.apply_snapshot(snapshot, cx);
+            });
 
-                pane.update(cx, |pane, cx| {
-                    pane.apply_snapshot(snapshot, cx);
-                });
+            let patch_task = self.spawn_patch_pump(chat_id.clone(), pane.clone(), patches_rx, cx);
 
-                let task = self.spawn_patch_pump(chat_id.clone(), pane.clone(), patches_rx, cx);
-
-                (true, Some(task), has_unloaded_history, Some(title))
+            if has_unloaded_history {
+                self.spawn_outline_load(bridge.clone(), chat_id.clone(), pane.downgrade(), cx);
             }
-            Err(err) => {
-                self.overlays.toast_err(
-                    "Failed to load conversation",
-                    Some(SharedString::from(err.to_string())),
-                    cx,
-                );
 
-                (false, None, false, None)
-            }
-        };
+            let snapshot_activity_at_ms = pane.read(cx).latest_activity_at_ms();
 
-        if needs_outline {
-            let outline_bridge = bridge.clone();
-            let outline_chat = chat_id.clone();
-            let pane_weak = pane.downgrade();
-            let bg_task = cx.background_spawn(async move { outline_bridge.outline(&outline_chat) });
+            self.cached_views.insert(
+                chat_id.clone(),
+                CachedChatEntry {
+                    pane,
+                    attached_live: true,
+                    _pane_sub: pane_sub,
+                    _patch_task: Some(patch_task),
+                },
+            );
 
-            cx.spawn(async move |_this, cx| {
-                if let Ok(outline) = bg_task.await {
-                    let _ = pane_weak.update(cx, |pane, cx| {
-                        pane.set_outline_entries(outline.entries, cx);
-                    });
-                }
-            })
-            .detach();
+            self.sync_attached_chat_metadata(&chat_id, Some(title), snapshot_activity_at_ms, cx);
+
+            return;
         }
 
-        let snapshot_activity_at_ms = pane.read(cx).latest_activity_at_ms();
+        let pane_weak = pane.downgrade();
 
         self.cached_views.insert(
             chat_id.clone(),
             CachedChatEntry {
                 pane,
-                attached_live,
+                attached_live: false,
                 _pane_sub: pane_sub,
-                _patch_task: patch_task,
+                _patch_task: None,
             },
         );
 
+        let attach_bridge = bridge.clone();
+        let attach_chat_id = chat_id.clone();
+
+        cx.spawn(async move |this, cx| {
+            let attached = attach_bridge
+                .attach_chat(&attach_chat_id, DEFAULT_HISTORY_TAIL_SIZE)
+                .await;
+
+            let _ = this.update(cx, |this, cx| {
+                let Some(pane) = pane_weak.upgrade() else {
+                    return;
+                };
+
+                let still_matches = this
+                    .cached_views
+                    .get(&attach_chat_id)
+                    .is_some_and(|entry| entry.pane == pane);
+
+                if !still_matches {
+                    return;
+                }
+
+                match attached {
+                    Ok(AttachedChat::Live {
+                        snapshot,
+                        patches_rx,
+                    }) => {
+                        let has_unloaded_history = snapshot.cursor.start_index > 0;
+                        let title = snapshot.slots.title.clone();
+
+                        let existing_has_content = {
+                            let pane_ref = pane.read(cx);
+
+                            pane_ref.cursor().revision > 0 || !pane_ref.items().is_empty()
+                        };
+
+                        let incoming_is_empty =
+                            snapshot.cursor.revision == 0 && snapshot.items.is_empty();
+
+                        if !(existing_has_content && incoming_is_empty) {
+                            pane.update(cx, |pane, cx| {
+                                pane.apply_snapshot(snapshot, cx);
+                            });
+                        }
+
+                        let patch_task = this.spawn_patch_pump(
+                            attach_chat_id.clone(),
+                            pane.clone(),
+                            patches_rx,
+                            cx,
+                        );
+
+                        let snapshot_activity_at_ms = pane.read(cx).latest_activity_at_ms();
+
+                        if let Some(entry) = this.cached_views.get_mut(&attach_chat_id) {
+                            entry.attached_live = true;
+                            entry._patch_task = Some(patch_task);
+                        }
+
+                        if has_unloaded_history {
+                            this.spawn_outline_load(
+                                attach_bridge.clone(),
+                                attach_chat_id.clone(),
+                                pane.downgrade(),
+                                cx,
+                            );
+                        }
+
+                        this.sync_attached_chat_metadata(
+                            &attach_chat_id,
+                            Some(title),
+                            snapshot_activity_at_ms,
+                            cx,
+                        );
+                    }
+                    Err(err) => {
+                        this.overlays.toast_err(
+                            "Failed to load conversation",
+                            Some(SharedString::from(err.to_string())),
+                            cx,
+                        );
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn spawn_outline_load(
+        &self,
+        bridge: crate::runtime_bridge::RuntimeBridge,
+        chat_id: ChatId,
+        pane_weak: gpui::WeakEntity<ChatView>,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn(async move |_this, cx| {
+            if let Ok(outline) = bridge.outline(&chat_id).await {
+                let _ = pane_weak.update(cx, |pane, cx| {
+                    pane.set_outline_entries(outline.entries, cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn sync_attached_chat_metadata(
+        &self,
+        chat_id: &ChatId,
+        snapshot_title: Option<String>,
+        snapshot_activity_at_ms: Option<u64>,
+        cx: &mut Context<Self>,
+    ) {
         let sync_title = snapshot_title.filter(|title| !title.trim().is_empty());
 
         if sync_title.is_some() || snapshot_activity_at_ms.is_some() {
             self.store.update(cx, |store, cx| {
                 if let Some(title) = sync_title {
-                    store.sync_chat_title(&chat_id, title, cx);
+                    store.sync_chat_title(chat_id, title, cx);
                 }
 
                 if let Some(updated_at_ms) = snapshot_activity_at_ms {
-                    store.sync_chat_updated_at(&chat_id, updated_at_ms, cx);
+                    store.sync_chat_updated_at(chat_id, updated_at_ms, cx);
                 }
             });
         }
@@ -1693,10 +1796,10 @@ impl WorkspaceView {
             return;
         }
 
-        if let Ok(AttachedChat::Live {
+        if let Some(AttachedChat::Live {
             snapshot,
             patches_rx,
-        }) = bridge.attach_chat(chat_id, DEFAULT_HISTORY_TAIL_SIZE)
+        }) = bridge.attach_chat_if_active(chat_id, DEFAULT_HISTORY_TAIL_SIZE)
         {
             pane.update(cx, |pane, cx| {
                 pane.apply_snapshot(snapshot, cx);
@@ -1708,7 +1811,49 @@ impl WorkspaceView {
                 entry.attached_live = true;
                 entry._patch_task = Some(task);
             }
+
+            return;
         }
+
+        let target_chat_id = chat_id.clone();
+        let pane_weak = pane.downgrade();
+
+        cx.spawn(async move |this, cx| {
+            if let Ok(AttachedChat::Live {
+                snapshot,
+                patches_rx,
+            }) = bridge
+                .attach_chat(&target_chat_id, DEFAULT_HISTORY_TAIL_SIZE)
+                .await
+            {
+                let _ = this.update(cx, |this, cx| {
+                    let Some(pane) = pane_weak.upgrade() else {
+                        return;
+                    };
+
+                    let still_matches = this
+                        .cached_views
+                        .get(&target_chat_id)
+                        .is_some_and(|entry| entry.pane == pane);
+
+                    if !still_matches {
+                        return;
+                    }
+
+                    pane.update(cx, |pane, cx| {
+                        pane.apply_snapshot(snapshot, cx);
+                    });
+
+                    let task = this.spawn_patch_pump(target_chat_id.clone(), pane, patches_rx, cx);
+
+                    if let Some(entry) = this.cached_views.get_mut(&target_chat_id) {
+                        entry.attached_live = true;
+                        entry._patch_task = Some(task);
+                    }
+                });
+            }
+        })
+        .detach();
     }
 
     fn resolve_diff_path(&self, raw_path: &str) -> PathBuf {

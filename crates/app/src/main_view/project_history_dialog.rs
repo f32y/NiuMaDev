@@ -189,19 +189,30 @@ impl ProjectHistoryDialog {
         cx.notify();
     }
 
-    fn reload_records(&mut self, cx: &Context<Self>) {
-        let Some(workspace_id) = &self.workspace_id else {
+    fn reload_records(&mut self, cx: &mut Context<Self>) {
+        let Some(workspace_id) = self.workspace_id.clone() else {
             self.records.clear();
 
             return;
         };
 
-        self.records = self
-            .store
-            .read(cx)
-            .bridge()
-            .list_workspace_chat_history(workspace_id)
-            .unwrap_or_default();
+        let bridge = self.store.read(cx).bridge().clone();
+
+        cx.spawn(async move |this, cx| {
+            let records = bridge
+                .list_workspace_chat_history(&workspace_id)
+                .await
+                .unwrap_or_default();
+
+            let _ = this.update(cx, |this, cx| {
+                if this.workspace_id.as_ref() == Some(&workspace_id) {
+                    this.records = records;
+
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     fn filtered_records(&self, cx: &App) -> Vec<&ChatRecord> {
@@ -248,41 +259,48 @@ impl ProjectHistoryDialog {
         lifecycle: ChatLifecycle,
         cx: &mut Context<Self>,
     ) {
-        let result = if lifecycle == ChatLifecycle::Open {
+        if lifecycle == ChatLifecycle::Open {
             self.store.update(cx, |store, cx| {
                 store.select_chat(chat_id, cx);
             });
 
-            Ok(false)
-        } else {
-            self.store
-                .update(cx, |store, cx| store.reopen_chat_from_history(chat_id, cx))
-                .map(|_| true)
-        };
+            self.overlays.update(cx, |overlays, cx| {
+                overlays.dismiss_dialogs(cx);
+            });
 
-        match result {
-            Ok(reopened) => {
-                self.overlays.update(cx, |overlays, cx| {
-                    overlays.dismiss_dialogs(cx);
+            return;
+        }
 
-                    if reopened {
+        let task = self
+            .store
+            .update(cx, |store, cx| store.reopen_chat_from_history(chat_id, cx));
+
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(_) => {
+                    this.overlays.update(cx, |overlays, cx| {
+                        overlays.dismiss_dialogs(cx);
+
                         overlays.push_toast(
                             ToastTone::Success,
                             tr!(cx, "history.reopened_toast"),
                             None,
                             cx,
                         );
-                    }
-                });
-            }
-            Err(err) => {
-                self.overlays.toast_err(
-                    "Failed to open conversation",
-                    Some(SharedString::from(err.to_string())),
-                    cx,
-                );
-            }
-        }
+                    });
+                }
+                Err(err) => {
+                    this.overlays.toast_err(
+                        "Failed to open conversation",
+                        Some(SharedString::from(err.to_string())),
+                        cx,
+                    );
+                }
+            });
+        })
+        .detach();
     }
 }
 

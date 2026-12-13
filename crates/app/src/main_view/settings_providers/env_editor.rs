@@ -264,39 +264,45 @@ impl ProvidersSettingsPanel {
 
     pub(super) fn persist_global_env_in_app(
         &mut self,
+        panel: Option<gpui::WeakEntity<Self>>,
         entries: Vec<ProviderEnvVar>,
         show_errors: bool,
         cx: &mut App,
-    ) -> Option<Vec<ProviderEnvVar>> {
-        let result = self
+    ) {
+        let task = self
             .store
             .update(cx, |store, cx| store.set_global_env(entries, cx));
 
-        match result {
+        let overlays = self.overlays.clone();
+
+        cx.spawn(async move |cx| match task.await {
             Ok(saved) => {
-                Self::sync_redacted_env_rows_in_app(
-                    &mut self.global_env_draft.env.rows,
-                    &saved,
-                    cx,
-                );
+                if let Some(panel) = panel {
+                    let _ = panel.update(cx, |this, cx| {
+                        Self::sync_redacted_env_rows_in_app(
+                            &mut this.global_env_draft.env.rows,
+                            &saved,
+                            cx,
+                        );
 
-                self.global_env_draft.last_saved = saved.clone();
+                        this.global_env_draft.last_saved = saved;
 
-                Some(saved)
+                        cx.notify();
+                    });
+                }
             }
             Err(error) => {
                 if show_errors {
-                    let title = tr!(cx, "providers_page.toast_error");
-                    let detail = Some(SharedString::from(error.to_string()));
+                    let _ = overlays.update(cx, |overlays, cx| {
+                        let title = tr!(cx, "providers_page.toast_error");
+                        let detail = Some(SharedString::from(error.to_string()));
 
-                    self.overlays.update(cx, |overlays, cx| {
                         overlays.push_toast(ToastTone::Error, title, detail, cx);
                     });
                 }
-
-                None
             }
-        }
+        })
+        .detach();
     }
 
     /// Persists an immediate discrete environment-row change when all variable names are valid;
@@ -314,6 +320,8 @@ impl ProvidersSettingsPanel {
             return;
         }
 
+        let weak = cx.weak_entity();
+
         match target {
             EnvEditorTarget::Provider => {
                 let Some(mut config) = self.provider_draft.as_ref().map(|draft| draft.base.clone())
@@ -325,20 +333,18 @@ impl ProvidersSettingsPanel {
                     config.env = self.materialize_env_rows(&draft.env.rows, cx);
                 }
 
-                if self
-                    .persist_provider_config_in_app(config, true, true, cx)
-                    .is_some()
-                    && let Some(draft) = &mut self.provider_draft
-                {
+                if let Some(draft) = &mut self.provider_draft {
                     draft.env.dirty = false;
                 }
+
+                self.persist_provider_config_in_app(Some(weak), config, true, true, cx);
             }
             EnvEditorTarget::Global => {
                 let entries = self.materialize_env_rows(&self.global_env_draft.env.rows, cx);
 
-                if self.persist_global_env_in_app(entries, true, cx).is_some() {
-                    self.global_env_draft.env.dirty = false;
-                }
+                self.global_env_draft.env.dirty = false;
+
+                self.persist_global_env_in_app(Some(weak), entries, true, cx);
             }
         }
 

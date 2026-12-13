@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use anyhow::{Context as _, Result, bail};
-use gpui::Context;
+use gpui::{Context, Task};
 use nmd_i18n::tr;
 use nmd_protocol::chat::ChatPhase;
 use nmd_protocol::id::{ChatId, ProviderId, TerminalId, WorkspaceId};
@@ -140,7 +140,7 @@ impl AppStore {
             &provider,
             workspace.root_path.clone(),
             title,
-        )?;
+        );
 
         let summary = ChatSummary::from(record);
 
@@ -167,16 +167,27 @@ impl AppStore {
         raw_title: Option<&str>,
         cx: &mut Context<Self>,
     ) -> Result<()> {
-        let updated = self.bridge.rename_chat(chat_id, raw_title)?;
-
-        let Some(record) = updated else {
+        let Some(pos) = self.chats.iter().position(|chat| &chat.chat_id == chat_id) else {
             bail!("conversation not found");
         };
 
-        if let Some(slot) = self.chats.iter_mut().find(|chat| &chat.chat_id == chat_id) {
-            slot.title = record.effective_title().to_string();
-            slot.updated_at_ms = record.updated_at_ms;
+        let (custom, live_effective_title, updated_at_ms) =
+            self.bridge.rename_chat(chat_id, raw_title);
+
+        let slot = &mut self.chats[pos];
+
+        if let Some(custom_title) = custom {
+            slot.title = custom_title;
+        } else {
+            let restored = live_effective_title
+                .filter(|t| !t.is_empty())
+                .unwrap_or_else(|| slot.auto_title.clone());
+
+            slot.auto_title = restored.clone();
+            slot.title = restored;
         }
+
+        slot.updated_at_ms = updated_at_ms;
 
         self.notify_if_visible(cx);
 
@@ -187,7 +198,7 @@ impl AppStore {
         &mut self,
         source_chat_id: &ChatId,
         cx: &mut Context<Self>,
-    ) -> Result<ChatSummary> {
+    ) -> Task<Result<ChatSummary>> {
         self.fork_chat_from_turn(source_chat_id, None, cx)
     }
 
@@ -196,11 +207,20 @@ impl AppStore {
         source_chat_id: &ChatId,
         up_to_turn: Option<u32>,
         cx: &mut Context<Self>,
-    ) -> Result<ChatSummary> {
-        let forked = self
-            .bridge
-            .fork_local_chat(source_chat_id, None, up_to_turn)?;
+    ) -> Task<Result<ChatSummary>> {
+        let bridge = self.bridge.clone();
+        let source_chat_id = source_chat_id.clone();
 
+        cx.spawn(async move |this, cx| {
+            let forked = bridge
+                .fork_local_chat(&source_chat_id, None, up_to_turn)
+                .await?;
+
+            this.update(cx, |this, cx| Ok(this.apply_forked_chat(forked, cx)))?
+        })
+    }
+
+    fn apply_forked_chat(&mut self, forked: ChatRecord, cx: &mut Context<Self>) -> ChatSummary {
         let summary = ChatSummary::from(forked);
 
         self.chats.insert(0, summary.clone());
@@ -226,7 +246,7 @@ impl AppStore {
 
         self.notify_if_visible(cx);
 
-        Ok(summary)
+        summary
     }
 
     pub fn hibernate_chat(&mut self, chat_id: &ChatId, cx: &mut Context<Self>) {
@@ -256,16 +276,8 @@ impl AppStore {
     pub fn resume_chat(&mut self, chat_id: &ChatId, cx: &mut Context<Self>) {
         let mut found_workspace = None;
 
-        let saved_options = self.bridge.chat_saved_options(chat_id);
-
         if let Some(chat) = self.chats.iter_mut().find(|chat| &chat.chat_id == chat_id) {
             chat.hibernated = false;
-
-            if let Some((last_mode_id, last_model_id, last_thought_level)) = saved_options {
-                chat.last_mode_id = last_mode_id;
-                chat.last_model_id = last_model_id;
-                chat.last_thought_level = last_thought_level;
-            }
 
             found_workspace = Some(chat.workspace_id.clone());
         }
@@ -276,6 +288,35 @@ impl AppStore {
 
         self.bridge.mark_chat_resumed(chat_id);
         self.resume_chat_drawer_inner(chat_id);
+
+        let bridge = self.bridge.clone();
+        let target_chat_id = chat_id.clone();
+
+        cx.spawn(async move |this, cx| {
+            let Some((last_mode_id, last_model_id, last_thought_level)) =
+                bridge.chat_saved_options(&target_chat_id).await
+            else {
+                return;
+            };
+
+            let _ = this.update(cx, |this, cx| {
+                if let Some(chat) = this
+                    .chats
+                    .iter_mut()
+                    .find(|chat| chat.chat_id == target_chat_id)
+                    && (chat.last_mode_id != last_mode_id
+                        || chat.last_model_id != last_model_id
+                        || chat.last_thought_level != last_thought_level)
+                {
+                    chat.last_mode_id = last_mode_id;
+                    chat.last_model_id = last_model_id;
+                    chat.last_thought_level = last_thought_level;
+
+                    this.notify_if_visible(cx);
+                }
+            });
+        })
+        .detach();
 
         self.active_workspace_id = Some(workspace_id.clone());
         self.active_chat_id = Some(chat_id.clone());
@@ -300,16 +341,29 @@ impl AppStore {
     /// Resets a conversation in place inside the sidebar tab list, preserving tab order,
     /// provider, and any bound bottom terminal drawer (zero PTY restart).
     pub fn reset_chat(&mut self, chat_id: &ChatId, cx: &mut Context<Self>) -> Result<ChatSummary> {
-        let provider = self
+        let old_chat = self
             .chats
             .iter()
             .find(|chat| &chat.chat_id == chat_id)
-            .and_then(|chat| self.provider_by_id(&chat.provider_id))
+            .cloned()
+            .context("conversation not found")?;
+
+        let provider = self
+            .provider_by_id(&old_chat.provider_id)
             .or_else(|| self.default_provider())
             .cloned()
             .context("no provider configured")?;
 
-        let record = self.bridge.reset_local_chat(chat_id, &provider, cx)?;
+        let record = self.bridge.reset_local_chat(
+            chat_id,
+            old_chat.workspace_id,
+            old_chat.cwd,
+            old_chat.last_mode_id,
+            old_chat.last_model_id,
+            old_chat.last_thought_level,
+            &provider,
+            cx,
+        );
         let summary = ChatSummary::from(record);
 
         if let Some(pos) = self.chats.iter().position(|chat| &chat.chat_id == chat_id) {
@@ -319,7 +373,7 @@ impl AppStore {
         }
 
         // Preserve any bound bottom terminal drawer across `/new` and `/clear` resets.
-        let _ = self.bridge.rebind_chat_drawer(chat_id, &summary.chat_id);
+        self.bridge.rebind_chat_drawer(chat_id, &summary.chat_id);
 
         for term in &mut self.terminals {
             if let TerminalPlacement::ChatDrawer {
@@ -420,7 +474,7 @@ impl AppStore {
     }
 
     pub fn close_chat_tab(&mut self, chat_id: &ChatId, cx: &mut Context<Self>) -> Result<()> {
-        self.bridge.close_chat_tab(chat_id, cx)?;
+        self.bridge.close_chat_tab(chat_id, cx);
         self.remove_open_chat_from_shell(chat_id);
 
         self.persist_desktop_ui(DesktopUiStatePatch {
@@ -459,7 +513,7 @@ impl AppStore {
         }
 
         for chat_id in &target_ids {
-            self.bridge.close_chat_tab(chat_id, cx)?;
+            self.bridge.close_chat_tab(chat_id, cx);
             self.remove_open_chat_from_shell(chat_id);
         }
 
@@ -481,7 +535,7 @@ impl AppStore {
     }
 
     pub fn archive_chat(&mut self, chat_id: &ChatId, cx: &mut Context<Self>) -> Result<()> {
-        self.bridge.archive_chat(chat_id, cx)?;
+        self.bridge.archive_chat(chat_id, cx);
         self.remove_open_chat_from_shell(chat_id);
 
         self.persist_desktop_ui(DesktopUiStatePatch {
@@ -501,7 +555,7 @@ impl AppStore {
         &mut self,
         chat_id: &ChatId,
         cx: &mut Context<Self>,
-    ) -> Result<ChatSummary> {
+    ) -> Task<Result<ChatSummary>> {
         if let Some(existing) = self
             .chats
             .iter()
@@ -514,13 +568,37 @@ impl AppStore {
                 self.select_chat(chat_id, cx);
             }
 
-            return Ok(existing);
+            return Task::ready(Ok(existing));
         }
 
-        let record = self
-            .bridge
-            .reopen_chat_tab(chat_id)?
-            .context("conversation not found")?;
+        let bridge = self.bridge.clone();
+        let chat_id = chat_id.clone();
+
+        cx.spawn(async move |this, cx| {
+            let record = bridge
+                .reopen_chat_tab(&chat_id)
+                .await?
+                .context("conversation not found")?;
+
+            this.update(cx, |this, cx| Ok(this.apply_reopened_chat(record, cx)))?
+        })
+    }
+
+    fn apply_reopened_chat(&mut self, record: ChatRecord, cx: &mut Context<Self>) -> ChatSummary {
+        if let Some(existing) = self
+            .chats
+            .iter()
+            .find(|chat| chat.chat_id == record.chat_id)
+            .cloned()
+        {
+            if existing.hibernated {
+                self.resume_chat(&existing.chat_id, cx);
+            } else {
+                self.select_chat(&existing.chat_id, cx);
+            }
+
+            return existing;
+        }
 
         let summary = ChatSummary::from(record);
 
@@ -547,11 +625,11 @@ impl AppStore {
 
         self.notify_if_visible(cx);
 
-        Ok(summary)
+        summary
     }
 
     pub fn delete_chat(&mut self, chat_id: &ChatId, cx: &mut Context<Self>) -> Result<()> {
-        self.bridge.delete_chat_record(chat_id, cx)?;
+        self.bridge.delete_chat_record(chat_id, cx);
         self.remove_open_chat_from_shell(chat_id);
 
         self.persist_desktop_ui(DesktopUiStatePatch {
@@ -754,7 +832,7 @@ impl AppStore {
                 registry.remove_and_shutdown(&drawer_id);
             }
 
-            let _ = self.bridge.delete_terminal(&drawer_id);
+            self.bridge.delete_terminal(&drawer_id);
 
             self.terminals.retain(|term| term.id != drawer_id);
         }
@@ -1275,7 +1353,7 @@ impl AppStore {
             bail!("provider not found");
         };
 
-        self.bridge.update_chat_provider(chat_id, &provider)?;
+        self.bridge.update_chat_provider(chat_id, &provider);
 
         let provider_kind = provider.kind();
 
