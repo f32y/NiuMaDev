@@ -246,7 +246,9 @@ impl StdioLineTransport {
             }
         }
 
-        self.notify.notify_waiters();
+        // Store a wakeup permit so the single writer task cannot miss shutdown if it
+        // released `queue` before registering `notified()`.
+        self.notify.notify_one();
 
         let writer = self.writer_task.lock().take();
 
