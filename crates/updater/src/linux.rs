@@ -5,8 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::{env, fs};
 
-use crate::self_update::{is_install_dir_writable, is_permission_denied};
-use crate::zip_install::InstallError;
+use crate::self_update::{InstallError, is_install_dir_writable, is_permission_denied};
 
 /// Returns the active AppImage path when running from an AppImage bundle.
 pub fn current_appimage_path() -> Option<PathBuf> {
@@ -45,17 +44,17 @@ pub fn install_and_relaunch(downloaded_path: &Path) -> Result<(), InstallError> 
                 install_dir: install_dir.clone(),
             }
         } else {
-            InstallError::Unpack(err.to_string())
+            InstallError::Install(err.to_string())
         }
     })?;
 
     let mut perms = fs::metadata(&incoming)
-        .map_err(|err| InstallError::Unpack(err.to_string()))?
+        .map_err(|err| InstallError::Install(err.to_string()))?
         .permissions();
 
     perms.set_mode(0o755);
 
-    fs::set_permissions(&incoming, perms).map_err(|err| InstallError::Unpack(err.to_string()))?;
+    fs::set_permissions(&incoming, perms).map_err(|err| InstallError::Install(err.to_string()))?;
 
     fs::rename(&incoming, &appimage_path).map_err(|err| {
         let _ = fs::remove_file(&incoming);
@@ -65,7 +64,7 @@ pub fn install_and_relaunch(downloaded_path: &Path) -> Result<(), InstallError> 
                 install_dir: install_dir.clone(),
             }
         } else {
-            InstallError::Unpack(err.to_string())
+            InstallError::Install(err.to_string())
         }
     })?;
 

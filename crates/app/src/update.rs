@@ -699,9 +699,9 @@ impl UpdaterController {
                     run_platform_install(&archive_path, &staging_dir, &install_dir)
                 })
                 .await
-                .map_err(|err| InstallError::Unpack(format!("install task panicked: {err}")))?
+                .map_err(|err| InstallError::Install(format!("install task panicked: {err}")))?
             },
-            |err| InstallError::Unpack(format!("install task failed: {err}")),
+            |err| InstallError::Install(format!("install task failed: {err}")),
             move |controller, result, cx| match result {
                 Ok(()) => {
                     info!("update applied successfully; exiting for relaunch");

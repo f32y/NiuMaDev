@@ -11,17 +11,16 @@ pub use crate::client::{
 };
 pub use crate::manifest::{
     AvailableUpdate, DEFAULT_DOWNLOAD_ORIGIN, DEFAULT_FEED_BASE_URL, FEED_URL_OVERRIDE_ENV,
-    GITHUB_RELEASES_URL, MACOS_SPARKLE_APPCAST_URL, UpdateManifest, UpdateTargetAsset,
-    current_target_key, feed_url_for_channel, is_newer_version, is_valid_sha256,
-    resolve_feed_base_url, validate_download_url, validate_release_page_url,
+    GITHUB_RELEASES_URL, UpdateManifest, UpdateTargetAsset, current_target_key,
+    feed_url_for_channel, is_newer_version, is_valid_sha256, resolve_feed_base_url,
+    validate_download_url, validate_release_page_url,
 };
 pub use crate::self_update::{
-    ReplaceFilesError, discard_previous, is_install_dir_writable, is_permission_denied,
-    replace_files,
+    InstallError, ReplaceFilesError, cleanup_updates_dir, discard_previous,
+    is_install_dir_writable, is_permission_denied, replace_files,
 };
 pub use crate::zip_install::{
-    InstallError, WINDOWS_EXECUTABLE_NAME, WINDOWS_SHELL_EXTENSION_NAME, cleanup_updates_dir,
-    install_zip_package, unpack_zip_safely,
+    WINDOWS_EXECUTABLE_NAME, WINDOWS_SHELL_EXTENSION_NAME, install_zip_package, unpack_zip_safely,
 };
 
 pub mod client;
@@ -79,16 +78,21 @@ pub fn wait_for_startup_predecessor() {
     }
 }
 
-/// Removes `.nmt-previous` backup files from the installation directory and clears completed
-/// update archives under `<data_dir>/updates`.
+/// Removes `.nmt-previous` backup files from the Windows installation directory and clears
+/// completed update archives under `<data_dir>/updates` on non-macOS platforms.
 pub fn cleanup_startup_update(data_dir: Option<&Path>) {
+    #[cfg(windows)]
     if let Some(install_dir) = current_install_dir() {
         discard_previous(&install_dir);
     }
 
+    #[cfg(not(target_os = "macos"))]
     if let Some(dir) = data_dir {
         cleanup_updates_dir(&dir.join("updates"));
     }
+
+    #[cfg(target_os = "macos")]
+    let _ = data_dir;
 }
 
 #[cfg(test)]

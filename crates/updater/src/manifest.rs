@@ -15,11 +15,6 @@ pub const DEFAULT_FEED_BASE_URL: &str = "https://nmd-updates.f32.io";
 /// Default download origin hosting release zip and dmg binaries.
 pub const DEFAULT_DOWNLOAD_ORIGIN: &str = "https://nmd-downloads.f32.io";
 
-/// Legacy-compatible macOS Sparkle Appcast URL stamped into `Info.plist` as `SUFeedURL`.
-/// Existing v1 macOS installations poll this path directly; stable items omit `<sparkle:channel>`
-/// and nightly items declare `<sparkle:channel>nightly</sparkle:channel>`.
-pub const MACOS_SPARKLE_APPCAST_URL: &str = "https://nmd-updates.f32.io/appcast.xml";
-
 /// Public GitHub releases listing used for manual downloads and release notes fallback.
 pub const GITHUB_RELEASES_URL: &str = "https://github.com/f32y/NiuMaDev/releases";
 

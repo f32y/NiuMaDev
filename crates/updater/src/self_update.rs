@@ -7,8 +7,10 @@
 
 use std::error::Error;
 use std::fs::OpenOptions;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::{fmt, fs, io, process};
+
+use thiserror::Error;
 
 pub const PREVIOUS_SUFFIX: &str = ".nmt-previous";
 pub const INCOMING_SUFFIX: &str = ".nmt-incoming";
@@ -62,6 +64,30 @@ impl Error for ReplaceFilesError {
         match self {
             Self::Copy { source, .. } | Self::Replace { source, .. } => Some(source),
         }
+    }
+}
+
+/// Errors produced while staging, replacing, or relaunching an in-place application update.
+#[derive(Debug, Error)]
+pub enum InstallError {
+    #[error("installation directory is not writable: {}", install_dir.display())]
+    NotWritable { install_dir: PathBuf },
+    #[error("invalid update archive: {0}")]
+    InvalidArchive(String),
+    #[error("failed to unpack update archive: {0}")]
+    Unpack(String),
+    #[error("failed to install update: {0}")]
+    Install(String),
+    #[error("failed to replace installed files: {0}")]
+    Replace(#[from] ReplaceFilesError),
+    #[error("failed to relaunch updated application: {0}")]
+    Relaunch(String),
+}
+
+impl InstallError {
+    pub fn is_not_writable(&self) -> bool {
+        matches!(self, Self::NotWritable { .. })
+            || matches!(self, Self::Replace(err) if err.is_permission_denied())
     }
 }
 
@@ -269,6 +295,23 @@ pub fn discard_previous(install: &Path) {
             && install.join(original).is_file()
         {
             let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Removes downloaded update packages, `.part` files, and staging folders under `updates_dir`.
+pub fn cleanup_updates_dir(updates_dir: &Path) {
+    let Ok(entries) = fs::read_dir(updates_dir) else {
+        return;
+    };
+
+    for entry in entries.flatten() {
+        let path = entry.path();
+
+        if path.is_dir() {
+            let _ = fs::remove_dir_all(&path);
+        } else {
+            let _ = fs::remove_file(&path);
         }
     }
 }

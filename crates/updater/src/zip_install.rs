@@ -3,14 +3,12 @@
 use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use thiserror::Error;
 use zip::ZipArchive;
 
-use crate::self_update::{
-    ReplaceFilesError, is_install_dir_writable, is_permission_denied, replace_files,
-};
+pub use crate::self_update::{InstallError, cleanup_updates_dir};
+use crate::self_update::{is_install_dir_writable, is_permission_denied, replace_files};
 #[cfg(windows)]
 use crate::windows::file_version::version_string;
 
@@ -25,27 +23,6 @@ pub const MAX_UNPACKED_BYTES: u64 = 512 * 1024 * 1024;
 
 /// Maximum number of file entries permitted inside a release zip archive.
 pub const MAX_ARCHIVE_FILES: usize = 128;
-
-#[derive(Debug, Error)]
-pub enum InstallError {
-    #[error("installation directory is not writable: {}", install_dir.display())]
-    NotWritable { install_dir: PathBuf },
-    #[error("invalid update archive: {0}")]
-    InvalidArchive(String),
-    #[error("failed to unpack update archive: {0}")]
-    Unpack(String),
-    #[error("failed to replace installed files: {0}")]
-    Replace(#[from] ReplaceFilesError),
-    #[error("failed to relaunch updated application: {0}")]
-    Relaunch(String),
-}
-
-impl InstallError {
-    pub fn is_not_writable(&self) -> bool {
-        matches!(self, Self::NotWritable { .. })
-            || matches!(self, Self::Replace(err) if err.is_permission_denied())
-    }
-}
 
 /// Safely unpacks a Windows release zip into `staging_dir` and returns the extracted file names.
 ///
@@ -209,23 +186,6 @@ fn should_replace_shell_extension(
     match (staged_version, installed_version) {
         (Some(staged), Some(installed)) => staged != installed,
         _ => true,
-    }
-}
-
-/// Removes downloaded zip packages, `.part` files, and staging folders under `updates_dir`.
-pub fn cleanup_updates_dir(updates_dir: &Path) {
-    let Ok(entries) = fs::read_dir(updates_dir) else {
-        return;
-    };
-
-    for entry in entries.flatten() {
-        let path = entry.path();
-
-        if path.is_dir() {
-            let _ = fs::remove_dir_all(&path);
-        } else {
-            let _ = fs::remove_file(&path);
-        }
     }
 }
 
