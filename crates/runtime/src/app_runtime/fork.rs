@@ -8,8 +8,8 @@ use nmd_protocol::chat::{
 use nmd_protocol::id::{ChatId, ExternalChatId, TranscriptItemId};
 use nmd_protocol::provider::ProviderConfig;
 use nmd_protocol::workspace::{ChatKind, ChatLifecycle};
-use nmd_storage::database::SqliteDatabase;
 use nmd_storage::records::{ChatRecord, ChatRecordPatch, TranscriptSliceFilter};
+use nmd_storage::{DbWrite, StorageError};
 use tracing::warn;
 use uuid::Uuid;
 
@@ -21,7 +21,7 @@ use crate::handoff::{DEFAULT_HANDOFF_CHAR_BUDGET, build_fork_handoff_digest};
 use crate::time::now_ms;
 
 impl AppRuntime {
-    pub(super) fn is_pending_native_fork_eligible(
+    pub(super) async fn is_pending_native_fork_eligible(
         &self,
         pending: &PendingNativeFork,
         provider: &ProviderConfig,
@@ -49,25 +49,30 @@ impl AppRuntime {
             }
         }
 
-        let db = self.db.lock();
+        let expected_ext_id = pending.source_external_chat_id.clone();
+        let expected_total = pending.source_total_items;
+        let expected_last_id = pending.source_last_item_id.clone();
 
-        let Ok(Some(source_record)) = db.get_chat(&source_chat_id) else {
-            return false;
-        };
+        self.db
+            .read(move |db| {
+                let Some(source_record) = db.get_chat(&source_chat_id)? else {
+                    return Ok(false);
+                };
 
-        if source_record.external_chat_id.as_str() != pending.source_external_chat_id {
-            return false;
-        }
+                if source_record.external_chat_id.as_str() != expected_ext_id {
+                    return Ok(false);
+                }
 
-        let Ok(tail) = db.get_transcript_tail(&source_chat_id, 1) else {
-            return false;
-        };
+                let tail = db.get_transcript_tail(&source_chat_id, 1)?;
 
-        if tail.total_items != pending.source_total_items {
-            return false;
-        }
+                if tail.total_items != expected_total {
+                    return Ok(false);
+                }
 
-        tail.items.last().map(|item| item.id().as_str()) == pending.source_last_item_id.as_deref()
+                Ok(tail.items.last().map(|item| item.id().as_str()) == expected_last_id.as_deref())
+            })
+            .await
+            .unwrap_or(false)
     }
 
     pub async fn fork_chat(
@@ -81,23 +86,29 @@ impl AppRuntime {
         {
             source_working = source_active.phase().is_working();
 
-            source_active.checkpoint_to_storage();
+            source_active.checkpoint_to_storage().await;
         }
 
-        let (source_record, source_total) = {
-            let db = self.db.lock();
+        let source_id_read = request.source_chat_id.clone();
 
-            let Some(record) = db.get_chat(&request.source_chat_id)? else {
-                return Err(RuntimeError::not_found(format!(
+        let (source_record, source_total) = self
+            .db
+            .read(move |db| {
+                let Some(record) = db.get_chat(&source_id_read)? else {
+                    return Ok(None);
+                };
+
+                let tail = db.get_transcript_tail(&source_id_read, 1)?;
+
+                Ok(Some((record, tail.total_items)))
+            })
+            .await?
+            .ok_or_else(|| {
+                RuntimeError::not_found(format!(
                     "Source chat {} not found",
                     request.source_chat_id.as_str()
-                )));
-            };
-
-            let tail = db.get_transcript_tail(&request.source_chat_id, 1)?;
-
-            (record, tail.total_items)
-        };
+                ))
+            })?;
 
         let new_chat_id = ChatId::from(Uuid::new_v4().to_string());
 
@@ -218,27 +229,36 @@ impl AppRuntime {
             archived_at_ms: None,
         };
 
-        let fork_result = {
-            let db = self.db.lock();
+        let source_id_write = request.source_chat_id.clone();
+        let new_id_write = new_chat_id.clone();
 
-            if max_seq_i64 >= 0
-                && let Ok(boundary_page) = db.get_transcript_page_before(
-                    &request.source_chat_id,
-                    max_seq_i64.saturating_add(1),
-                    1,
-                )
-                && let Some(last_item) = boundary_page.items.last()
-            {
-                fork_record.forked_from_turn = Some(last_item.turn());
-                fork_record.forked_from_item_id = Some(last_item.id().clone());
-            }
+        let fork_result = self
+            .db
+            .write(move |db| {
+                if max_seq_i64 >= 0
+                    && let Ok(boundary_page) = db.read().get_transcript_page_before(
+                        &source_id_write,
+                        max_seq_i64.saturating_add(1),
+                        1,
+                    )
+                    && let Some(last_item) = boundary_page.items.last()
+                {
+                    fork_record.forked_from_turn = Some(last_item.turn());
+                    fork_record.forked_from_item_id = Some(last_item.id().clone());
+                }
 
-            db.fork_chat_record(&fork_record, &request.source_chat_id, max_seq_i64)
-                .and_then(|_| db.get_transcript_tail(&new_chat_id, MAX_HYDRATED_TRANSCRIPT_ITEMS))
-        };
+                db.fork_chat_record(&fork_record, &source_id_write, max_seq_i64)?;
 
-        let copied_items = match fork_result {
-            Ok(page) => page.items,
+                let page = db
+                    .read()
+                    .get_transcript_tail(&new_id_write, MAX_HYDRATED_TRANSCRIPT_ITEMS)?;
+
+                Ok((fork_record, page.items))
+            })
+            .await;
+
+        let (mut fork_record, copied_items) = match fork_result {
+            Ok(pair) => pair,
             Err(error) => {
                 self.abort_client_setup(&client, &new_chat_id, None).await;
 
@@ -257,13 +277,21 @@ impl AppRuntime {
             if handoff.is_some() {
                 fork_record.pending_handoff_text = handoff.clone();
 
-                let patch = ChatRecordPatch {
-                    pending_handoff_text: Some(handoff),
-                    updated_at_ms: Some(now_ms()),
-                    ..ChatRecordPatch::default()
-                };
+                let new_id_patch = new_chat_id.clone();
+                let now = now_ms();
 
-                let _ = self.db.lock().update_chat(&new_chat_id, &patch);
+                let _ = self
+                    .db
+                    .write(move |db| {
+                        let patch = ChatRecordPatch {
+                            pending_handoff_text: Some(handoff),
+                            updated_at_ms: Some(now),
+                            ..ChatRecordPatch::default()
+                        };
+
+                        db.update_chat(&new_id_patch, &patch)
+                    })
+                    .await;
             }
         }
 
@@ -279,17 +307,19 @@ impl AppRuntime {
             ..ViewSlots::default()
         };
 
-        Ok(self.open_and_register_active_chat(
-            new_chat_id,
-            fork_record,
-            copied_items,
-            initial_slots,
-            init_outcome.capabilities,
-            client,
-            events_rx,
-            &request.provider,
-            self.is_external_sync_monitoring_enabled(),
-        ))
+        Ok(self
+            .open_and_register_active_chat(
+                new_chat_id,
+                fork_record,
+                copied_items,
+                initial_slots,
+                init_outcome.capabilities,
+                client,
+                events_rx,
+                &request.provider,
+                self.is_external_sync_monitoring_enabled(),
+            )
+            .await)
     }
 }
 
@@ -334,34 +364,38 @@ pub(super) fn resolve_pending_native_fork(
 /// Sets or clears a persisted chat's user-authored `custom_title`.
 /// Passing `None` or a blank string clears the override and restores the harness auto title.
 pub fn rename_chat_in_db(
-    db: &SqliteDatabase,
+    db: &mut DbWrite<'_>,
     chat_id: &ChatId,
     custom_title: Option<&str>,
-) -> Result<Option<ChatRecord>, RuntimeError> {
+) -> Result<Option<ChatRecord>, StorageError> {
     let normalized = custom_title
         .map(normalize_chat_title)
         .filter(|value| !value.is_empty());
 
-    Ok(db.rename_chat(chat_id, normalized.as_deref(), now_ms())?)
+    db.rename_chat(chat_id, normalized.as_deref(), now_ms())
 }
 
 /// Duplicates a persisted chat record and its transcript prefix up to an optional `up_to_turn`
 /// boundary inside SQLite, attaching both native-fork metadata (when non-truncated) and a bounded
 /// context handoff digest fallback for the branched chat.
 pub(super) fn fork_local_chat_in_db_with_options(
-    db: &SqliteDatabase,
+    db: &mut DbWrite<'_>,
     source_chat_id: &ChatId,
     title: Option<String>,
     up_to_turn: Option<u32>,
     allow_native_fork: bool,
 ) -> Result<ChatRecord, RuntimeError> {
     let source = db
+        .read()
         .get_chat(source_chat_id)?
         .ok_or_else(|| RuntimeError::not_found("Source chat not found"))?;
 
-    let total_items = db.get_transcript_tail(source_chat_id, 1)?.total_items;
+    let total_items = db
+        .read()
+        .get_transcript_tail(source_chat_id, 1)?
+        .total_items;
 
-    let slice = db.get_transcript_slice(
+    let slice = db.read().get_transcript_slice(
         source_chat_id,
         &TranscriptSliceFilter {
             max_turn: up_to_turn,

@@ -1,6 +1,7 @@
 //! Background task output loading, remote external session discovery, and external chat reload.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+use std::sync::Arc;
 
 use nmd_protocol::chat::BackgroundTaskOutputSnapshot;
 use nmd_protocol::id::{BackgroundTaskId, ChatId};
@@ -22,7 +23,7 @@ use crate::time::now_ms;
 
 impl AppRuntime {
     /// Loads bounded background task log output from disk or task summary previews.
-    pub fn load_background_task_output(
+    pub async fn load_background_task_output(
         &self,
         chat_id: &ChatId,
         task_id: &BackgroundTaskId,
@@ -37,28 +38,42 @@ impl AppRuntime {
 
             (found, Some(active.external_chat_id().as_str().to_string()))
         } else {
-            let db = self.db.lock();
-            let tasks = db.list_chat_background_tasks(chat_id)?;
+            let chat_id_read = chat_id.clone();
+            let task_id_read = task_id.clone();
 
-            let found = tasks
-                .into_iter()
-                .find(|entry| &entry.summary.task_id == task_id)
-                .map(|entry| entry.summary);
+            self.db
+                .read(move |db| {
+                    let tasks = db.list_chat_background_tasks(&chat_id_read)?;
 
-            let ext = db
-                .get_chat(chat_id)?
-                .map(|record| record.external_chat_id.as_str().to_string());
+                    let found = tasks
+                        .into_iter()
+                        .find(|entry| entry.summary.task_id == task_id_read)
+                        .map(|entry| entry.summary);
 
-            (found, ext)
+                    let ext = db
+                        .get_chat(&chat_id_read)?
+                        .map(|record| record.external_chat_id.as_str().to_string());
+
+                    Ok((found, ext))
+                })
+                .await?
         };
 
-        Ok(task.map(|entry| {
-            load_background_task_output_blocking(
-                chat_id.clone(),
-                entry,
-                external_chat_id.as_deref(),
-            )
-        }))
+        let Some(entry) = task else {
+            return Ok(None);
+        };
+
+        let chat_id_owned = chat_id.clone();
+
+        let snapshot = tokio::task::spawn_blocking(move || {
+            load_background_task_output_blocking(chat_id_owned, entry, external_chat_id.as_deref())
+        })
+        .await
+        .map_err(|err| {
+            RuntimeError::invalid_request(format!("Background task worker failed: {err}"))
+        })?;
+
+        Ok(Some(snapshot))
     }
 
     /// Queries enabled ACP and DSH providers via their native `list_chats` RPC.
@@ -76,7 +91,7 @@ impl AppRuntime {
                 continue;
             }
 
-            let Ok((env_overrides, unset_env)) = self.resolve_provider_env(provider) else {
+            let Ok((env_overrides, unset_env)) = self.resolve_provider_env(provider).await else {
                 continue;
             };
 
@@ -142,9 +157,15 @@ impl AppRuntime {
             .get_active_chat(chat_id)
             .is_some_and(|active| active.is_live());
 
-        let record = self.db.lock().get_chat(chat_id)?.ok_or_else(|| {
-            RuntimeError::not_found(format!("Chat {} not found", chat_id.as_str()))
-        })?;
+        let chat_id_read = chat_id.clone();
+
+        let record = self
+            .db
+            .read(move |db| db.get_chat(&chat_id_read))
+            .await?
+            .ok_or_else(|| {
+                RuntimeError::not_found(format!("Chat {} not found", chat_id.as_str()))
+            })?;
 
         let import_meta = record.backend_meta.external_import.clone().ok_or_else(|| {
             RuntimeError::invalid_request("Chat is not an imported external session")
@@ -155,51 +176,69 @@ impl AppRuntime {
             .clone()
             .ok_or_else(|| RuntimeError::invalid_request("External session has no local file"))?;
 
-        let items =
-            hydrate_external_chat_file(import_meta.source, Path::new(&file_path), &self.blobs);
+        let blobs = Arc::clone(&self.blobs);
+        let source = import_meta.source;
+        let path_buf = PathBuf::from(&file_path);
 
-        let disk_watermark = read_file_watermark(Path::new(&file_path));
+        let (items, disk_watermark) = tokio::task::spawn_blocking(move || {
+            let items = hydrate_external_chat_file(source, &path_buf, &blobs);
+            let watermark = read_file_watermark(&path_buf);
+
+            (items, watermark)
+        })
+        .await
+        .map_err(|err| {
+            RuntimeError::invalid_request(format!("External reload worker failed: {err}"))
+        })?;
 
         // Close any active instance without overwriting SQLite with stale in-memory items.
         self.close_chat_locked(chat_id, false).await;
 
-        let updated_record = {
-            let db = self.db.lock();
+        let chat_id_write = chat_id.clone();
 
-            if !items.is_empty() {
-                db.replace_transcript(chat_id, &items)?;
-            }
+        let updated_record = self
+            .db
+            .write(move |db| {
+                db.transaction(|tx| {
+                    if !items.is_empty() {
+                        tx.replace_transcript(&chat_id_write, &items)?;
+                    }
 
-            let mut next_record = db.get_chat(chat_id)?.ok_or_else(|| {
+                    let Some(mut next_record) = tx.read().get_chat(&chat_id_write)? else {
+                        return Ok(None);
+                    };
+
+                    if let Some(meta) = next_record.backend_meta.external_import.as_mut() {
+                        if let Some(disk) = disk_watermark {
+                            meta.synced_mtime_ms = Some(disk.mtime_ms);
+                            meta.synced_size_bytes = Some(disk.size_bytes);
+                        }
+
+                        meta.dismissed_mtime_ms = None;
+                        meta.dismissed_size_bytes = None;
+                        meta.last_local_write_at_ms = None;
+                    }
+
+                    let reload_now = now_ms();
+
+                    next_record.updated_at_ms = next_record.updated_at_ms.max(reload_now);
+
+                    tx.update_chat(
+                        &chat_id_write,
+                        &ChatRecordPatch {
+                            backend_meta: Some(next_record.backend_meta.clone()),
+                            updated_at_ms: Some(next_record.updated_at_ms),
+                            ..ChatRecordPatch::default()
+                        },
+                    )?;
+
+                    Ok(Some(next_record))
+                })
+            })
+            .await?
+            .ok_or_else(|| {
                 RuntimeError::not_found(format!("Chat {} not found", chat_id.as_str()))
             })?;
-
-            if let Some(meta) = next_record.backend_meta.external_import.as_mut() {
-                if let Some(disk) = disk_watermark {
-                    meta.synced_mtime_ms = Some(disk.mtime_ms);
-                    meta.synced_size_bytes = Some(disk.size_bytes);
-                }
-
-                meta.dismissed_mtime_ms = None;
-                meta.dismissed_size_bytes = None;
-                meta.last_local_write_at_ms = None;
-            }
-
-            let reload_now = now_ms();
-
-            next_record.updated_at_ms = next_record.updated_at_ms.max(reload_now);
-
-            db.update_chat(
-                chat_id,
-                &ChatRecordPatch {
-                    backend_meta: Some(next_record.backend_meta.clone()),
-                    updated_at_ms: Some(next_record.updated_at_ms),
-                    ..ChatRecordPatch::default()
-                },
-            )?;
-
-            next_record
-        };
 
         if was_live && let Some(provider_cfg) = provider {
             let _ = self
@@ -212,7 +251,14 @@ impl AppRuntime {
                 .await;
         }
 
-        let final_record = self.db.lock().get_chat(chat_id)?.unwrap_or(updated_record);
+        let chat_id_final = chat_id.clone();
+
+        let final_record = self
+            .db
+            .read(move |db| db.get_chat(&chat_id_final))
+            .await?
+            .unwrap_or(updated_record);
+
         let sync_status = inspect_chat_external_sync(&final_record, now_ms());
 
         Ok((final_record, sync_status))

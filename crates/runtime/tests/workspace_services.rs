@@ -22,7 +22,7 @@ use nmd_runtime::workspace::{
     prepare_workspace_pre_trust, resolve_effective_mcp_servers, scan_workspace_repo_scripts,
     strip_windows_verbatim_prefix, upsert_codex_project_trust_content,
 };
-use nmd_storage::database::SqliteDatabase;
+use nmd_storage::Database;
 use nmd_storage::secret_cipher::SecretCipher;
 use serde_json::Value;
 use tempfile::TempDir;
@@ -238,8 +238,8 @@ async fn git_branch_reader_symbolic_detached_worktree_nested_and_cache_recovery(
     assert_eq!(wt_info.commit_short.as_deref(), Some("deadbee"));
 }
 
-#[test]
-fn workspace_trust_policy_script_scanning_toctou_and_native_writers() {
+#[tokio::test]
+async fn workspace_trust_policy_script_scanning_toctou_and_native_writers() {
     let temp = TempDir::new().expect("temp dir");
     let fake_home = temp.path().join("home");
     let project = fake_home.join("workspace/demo-app");
@@ -376,9 +376,14 @@ fn workspace_trust_policy_script_scanning_toctou_and_native_writers() {
 
     fs::write(fake_home.join(".codex/config.toml"), initial_toml).expect("write initial toml");
 
-    let db = SqliteDatabase::open(temp.path().join("trust.db")).expect("open db");
+    let db = Database::open(temp.path().join("trust.db")).expect("open db");
+    let ws_seed = ws.clone();
 
-    db.upsert_workspace(&ws, None).expect("insert workspace");
+    db.write(move |db| db.upsert_workspace(&ws_seed, None))
+        .await
+        .expect("insert workspace");
+
+    let mut persisted_record = None;
 
     let approve_res = approve_workspace_scripts_and_pre_trust(
         &ws,
@@ -389,9 +394,15 @@ fn workspace_trust_policy_script_scanning_toctou_and_native_writers() {
         digests.clone(),
         RepoScriptApprovalMode::Hash,
         100,
-        |rec| db.upsert_repo_script_trust(rec).expect("save trust"),
+        |rec| persisted_record = Some(rec.clone()),
         &env_opts,
     );
+
+    if let Some(rec) = persisted_record {
+        db.write(move |db| db.upsert_repo_script_trust(&rec))
+            .await
+            .expect("save trust");
+    }
 
     assert!(approve_res.approved);
     assert!(!approve_res.always_trust);
@@ -416,8 +427,11 @@ fn workspace_trust_policy_script_scanning_toctou_and_native_writers() {
     );
 
     // 5. TOCTOU protection: mutating .mcp.json causes re-hash check to reject stale approval.
+    let ws_id_read = ws.id.clone();
+
     let saved_trust = db
-        .get_repo_script_trust(&ws.id, WORKSPACE_PRETRUST_TARGET_KEY)
+        .read(move |db| db.get_repo_script_trust(&ws_id_read, WORKSPACE_PRETRUST_TARGET_KEY))
+        .await
         .expect("load trust")
         .expect("trust exists");
 
@@ -501,8 +515,8 @@ fn workspace_trust_policy_script_scanning_toctou_and_native_writers() {
     );
 }
 
-#[test]
-fn external_mcp_json_toml_discovery_override_and_sqlite_import() {
+#[tokio::test]
+async fn external_mcp_json_toml_discovery_override_and_sqlite_import() {
     let temp = TempDir::new().expect("temp dir");
     let home = temp.path().join("home");
     let workspace_dir = temp.path().join("proj");
@@ -640,45 +654,10 @@ enabled = true
     );
 
     // 4. SQLite import conflict strategies (Overwrite vs Skip) and workspace override precedence.
-    let db = SqliteDatabase::open(temp.path().join("mcp.db")).expect("open db");
-    let cipher = SecretCipher::ephemeral();
+    let db = Database::open(temp.path().join("mcp.db")).expect("open db");
+    let cipher = std::sync::Arc::new(SecretCipher::ephemeral());
     let ws_cfg = make_workspace("ws-mcp", workspace_dir.clone(), Vec::new());
 
-    db.upsert_workspace(&ws_cfg, None).expect("upsert ws");
-
-    let rep1 = import_mcp_servers_into_db(
-        &db,
-        &cipher,
-        parsed_json.clone(),
-        McpImportConflictStrategy::Overwrite,
-    )
-    .expect("initial import");
-
-    assert_eq!(rep1.imported_count, 3);
-    assert_eq!(rep1.updated_count, 0);
-
-    let rep_skip = import_mcp_servers_into_db(
-        &db,
-        &cipher,
-        parsed_json.clone(),
-        McpImportConflictStrategy::Skip,
-    )
-    .expect("skip conflict import");
-
-    assert_eq!(rep_skip.imported_count, 0);
-    assert_eq!(rep_skip.skipped_count, 3);
-
-    let rep_overwrite = import_mcp_servers_into_db(
-        &db,
-        &cipher,
-        parsed_json,
-        McpImportConflictStrategy::Overwrite,
-    )
-    .expect("overwrite import");
-
-    assert_eq!(rep_overwrite.updated_count, 3);
-
-    // Import workspace-scoped `github` overriding global `github` (case-insensitive).
     let ws_override = parse_mcp_config_json(
         "{\"mcpServers\":{\"GitHub\":{\"command\":\"override-cmd\"}}}",
         McpServerScope::Workspace,
@@ -687,15 +666,57 @@ enabled = true
     )
     .expect("parse override");
 
-    import_mcp_servers_into_db(
-        &db,
-        &cipher,
-        ws_override,
-        McpImportConflictStrategy::Overwrite,
-    )
-    .expect("import override");
+    let cipher_write = std::sync::Arc::clone(&cipher);
 
-    let all = db.list_mcp_servers(&cipher).expect("list mcp");
+    let (rep1, rep_skip, rep_overwrite, all) = db
+        .write(move |db| {
+            db.upsert_workspace(&ws_cfg, None)?;
+
+            let rep1 = import_mcp_servers_into_db(
+                db,
+                &cipher_write,
+                parsed_json.clone(),
+                McpImportConflictStrategy::Overwrite,
+            )
+            .expect("initial import");
+
+            let rep_skip = import_mcp_servers_into_db(
+                db,
+                &cipher_write,
+                parsed_json.clone(),
+                McpImportConflictStrategy::Skip,
+            )
+            .expect("skip conflict import");
+
+            let rep_overwrite = import_mcp_servers_into_db(
+                db,
+                &cipher_write,
+                parsed_json,
+                McpImportConflictStrategy::Overwrite,
+            )
+            .expect("overwrite import");
+
+            import_mcp_servers_into_db(
+                db,
+                &cipher_write,
+                ws_override,
+                McpImportConflictStrategy::Overwrite,
+            )
+            .expect("import override");
+
+            let all = db.read().list_mcp_servers(&cipher_write)?;
+
+            Ok((rep1, rep_skip, rep_overwrite, all))
+        })
+        .await
+        .expect("mcp import checks");
+
+    assert_eq!(rep1.imported_count, 3);
+    assert_eq!(rep1.updated_count, 0);
+    assert_eq!(rep_skip.imported_count, 0);
+    assert_eq!(rep_skip.skipped_count, 3);
+    assert_eq!(rep_overwrite.updated_count, 3);
+
     let effective = resolve_effective_mcp_servers(&all, &ws_id);
 
     // disabled_one is excluded; GitHub resolves to workspace override.

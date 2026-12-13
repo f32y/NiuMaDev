@@ -1,7 +1,7 @@
 //! Conversation turn rewind (chat-only and filesystem + chat checkpoint rollback).
 
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 
 use nmd_protocol::chat::{
@@ -108,7 +108,7 @@ impl ActiveChat {
 
         if scope.includes_conversation() {
             let (chat_id, has_external_file, monitoring_enabled) = {
-                let _checkpoint_guard = self.checkpoint_lock.lock();
+                let _checkpoint_guard = self.checkpoint_lock.lock().await;
 
                 let (chat_id, new_ext_id, transcript_plan, checkpoints) = {
                     let mut core = self.core.lock();
@@ -211,49 +211,85 @@ impl ActiveChat {
                     )
                 };
 
-                let db = self.db.lock();
-
-                let transcript_failed =
-                    apply_transcript_persistence_plan(&db, &chat_id, &transcript_plan);
-
                 let monitoring_enabled = self.is_external_sync_monitoring_enabled();
 
-                let mut has_external_file = false;
+                let external_disk_watermark = if monitoring_enabled {
+                    let chat_id_read = chat_id.clone();
 
-                if let Ok(Some(mut record)) = db.get_chat(&chat_id) {
-                    if let Some(new_ext) = new_ext_id {
-                        record.external_chat_id = new_ext;
+                    let file_path = self
+                        .db
+                        .read(move |db| {
+                            Ok(db
+                                .get_chat(&chat_id_read)?
+                                .and_then(|record| record.backend_meta.external_import)
+                                .and_then(|meta| meta.file_path))
+                        })
+                        .await
+                        .ok()
+                        .flatten();
+
+                    match file_path {
+                        Some(path) => {
+                            let path_buf = PathBuf::from(path);
+
+                            tokio::task::spawn_blocking(move || read_file_watermark(&path_buf))
+                                .await
+                                .unwrap_or(None)
+                        }
+                        None => None,
                     }
+                } else {
+                    None
+                };
 
-                    let rewind_now = now_ms();
+                let chat_id_write = chat_id.clone();
 
-                    record.backend_meta.turn_checkpoints = checkpoints;
+                let (transcript_failed, has_external_file) = self
+                    .db
+                    .write(move |db| {
+                        let transcript_failed =
+                            apply_transcript_persistence_plan(db, &chat_id_write, &transcript_plan);
 
-                    if monitoring_enabled
-                        && let Some(import_meta) = record.backend_meta.external_import.as_mut()
-                    {
-                        import_meta.last_local_write_at_ms = Some(rewind_now);
+                        let mut has_external_file = false;
 
-                        if let Some(file_path) = import_meta.file_path.as_deref() {
-                            if let Some(disk) = read_file_watermark(Path::new(file_path)) {
-                                import_meta.synced_mtime_ms = Some(disk.mtime_ms);
-                                import_meta.synced_size_bytes = Some(disk.size_bytes);
-                                import_meta.dismissed_mtime_ms = None;
-                                import_meta.dismissed_size_bytes = None;
+                        if let Ok(Some(mut record)) = db.read().get_chat(&chat_id_write) {
+                            if let Some(new_ext) = new_ext_id {
+                                record.external_chat_id = new_ext;
                             }
 
-                            has_external_file = true;
+                            let rewind_now = now_ms();
+
+                            record.backend_meta.turn_checkpoints = checkpoints;
+
+                            if monitoring_enabled
+                                && let Some(import_meta) =
+                                    record.backend_meta.external_import.as_mut()
+                            {
+                                import_meta.last_local_write_at_ms = Some(rewind_now);
+
+                                if import_meta.file_path.is_some() {
+                                    if let Some(disk) = external_disk_watermark {
+                                        import_meta.synced_mtime_ms = Some(disk.mtime_ms);
+                                        import_meta.synced_size_bytes = Some(disk.size_bytes);
+                                        import_meta.dismissed_mtime_ms = None;
+                                        import_meta.dismissed_size_bytes = None;
+                                    }
+
+                                    has_external_file = true;
+                                }
+                            }
+
+                            record.usage = None;
+                            record.plan = Vec::new();
+                            record.updated_at_ms = rewind_now;
+
+                            let _ = db.upsert_chat(&record);
                         }
-                    }
 
-                    record.usage = None;
-                    record.plan = Vec::new();
-                    record.updated_at_ms = rewind_now;
-
-                    let _ = db.upsert_chat(&record);
-                }
-
-                drop(db);
+                        Ok((transcript_failed, has_external_file))
+                    })
+                    .await
+                    .unwrap_or((true, false));
 
                 if transcript_failed {
                     self.core.lock().publisher.mark_full_replace_needed();

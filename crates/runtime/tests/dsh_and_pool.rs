@@ -2206,8 +2206,15 @@ async fn dsh_config_mutations_not_found_resume_and_pool_key_isolation() {
         }],
     );
 
-    runtime.upsert_provider(&provider_a).expect("seed dsh-a");
-    runtime.upsert_provider(&provider_b).expect("seed dsh-b");
+    runtime
+        .upsert_provider(&provider_a)
+        .await
+        .expect("seed dsh-a");
+
+    runtime
+        .upsert_provider(&provider_b)
+        .await
+        .expect("seed dsh-b");
 
     let chat_a = runtime
         .create_chat(CreateChatRequest {
@@ -2539,6 +2546,7 @@ async fn dsh_session_title_projection_updates_and_syncs_manual_rename() {
 
     let record = runtime
         .get_chat(&chat_id)
+        .await
         .expect("get record")
         .expect("chat record");
 
@@ -2587,6 +2595,7 @@ async fn dsh_session_title_projection_updates_and_syncs_manual_rename() {
 
     let stored = runtime
         .get_chat(&chat_id)
+        .await
         .expect("read record")
         .expect("stored");
 
@@ -2596,6 +2605,7 @@ async fn dsh_session_title_projection_updates_and_syncs_manual_rename() {
     // 2. Manual user rename forwards session/rename to DSH and locks via custom_title.
     runtime
         .rename_chat(&chat_id, Some("Pinned DSH Chat"))
+        .await
         .expect("rename DSH chat");
 
     let rename_deadline = Instant::now() + Duration::from_secs(5);
@@ -2632,6 +2642,7 @@ async fn dsh_session_title_projection_updates_and_syncs_manual_rename() {
 
     let locked_record = runtime
         .get_chat(&chat_id)
+        .await
         .expect("read locked record")
         .expect("record");
 
@@ -2659,6 +2670,7 @@ async fn dsh_session_title_projection_updates_and_syncs_manual_rename() {
 
     let chat2_sid = runtime
         .get_chat(&chat2_id)
+        .await
         .expect("read chat2")
         .expect("chat2 record")
         .external_chat_id

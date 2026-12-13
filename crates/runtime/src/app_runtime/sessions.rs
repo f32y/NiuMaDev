@@ -12,6 +12,7 @@ use nmd_protocol::id::{ChatId, ExternalChatId, ProviderId, WorkspaceId};
 use nmd_protocol::mcp::McpServerConfig;
 use nmd_protocol::provider::{ProviderConfig, ProviderOptions};
 use nmd_protocol::workspace::{ChatKind, ChatLifecycle, ExternalChatSyncState};
+use nmd_storage::CoalesceKey;
 use nmd_storage::records::{ChatDeleteOptions, ChatRecord, ChatRecordPatch};
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard, broadcast, mpsc};
 use tracing::warn;
@@ -60,12 +61,14 @@ impl AppRuntime {
         resolve_provider_debug_log_path(self.debug_log_dir.as_deref(), provider, now_ms())
     }
 
-    pub(super) fn resolve_workspace_additional_dirs(
+    pub(super) async fn resolve_workspace_additional_dirs(
         &self,
         workspace_id: &WorkspaceId,
         cwd: &str,
     ) -> Result<Vec<String>, RuntimeError> {
-        let Some(workspace) = self.db.lock().get_workspace(workspace_id)? else {
+        let ws_id = workspace_id.clone();
+
+        let Some(workspace) = self.db.read(move |db| db.get_workspace(&ws_id)).await? else {
             return Ok(Vec::new());
         };
 
@@ -143,8 +146,11 @@ impl AppRuntime {
         ),
         RuntimeError,
     > {
-        let (env_overrides, unset_env) = self.resolve_provider_env(provider)?;
-        let additional_dirs = self.resolve_workspace_additional_dirs(workspace_id, cwd)?;
+        let (env_overrides, unset_env) = self.resolve_provider_env(provider).await?;
+
+        let additional_dirs = self
+            .resolve_workspace_additional_dirs(workspace_id, cwd)
+            .await?;
 
         let merged_mcp = self
             .prepare_chat_mcp_servers(
@@ -213,7 +219,7 @@ impl AppRuntime {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn open_and_register_active_chat(
+    pub(super) async fn open_and_register_active_chat(
         &self,
         chat_id: ChatId,
         record: ChatRecord,
@@ -233,12 +239,13 @@ impl AppRuntime {
             client: Some(client),
             events_rx: Some(events_rx),
             publisher_config: self.publisher_config(),
-            db: Arc::clone(&self.db),
+            db: self.db.clone(),
             blobs: Arc::clone(&self.blobs),
             thought_level_memory: Some(Arc::clone(&self.thought_level_memory)),
             mcp_approvals: Some(Arc::clone(&self.mcp_approvals)),
             auto_allow_mcp_in_auto_mode: provider_auto_allow_mcp_in_auto_mode(provider),
-        });
+        })
+        .await;
 
         active.set_external_sync_monitoring_enabled(monitoring_enabled);
         self.register_active_chat(chat_id, Arc::clone(&active));
@@ -312,7 +319,12 @@ impl AppRuntime {
             archived_at_ms: None,
         };
 
-        let upsert_result = self.db.lock().upsert_chat(&record);
+        let record_for_write = record.clone();
+
+        let upsert_result = self
+            .db
+            .write(move |db| db.upsert_chat(&record_for_write))
+            .await;
 
         if let Err(error) = upsert_result {
             self.abort_client_setup(&client, &chat_id, None).await;
@@ -335,17 +347,19 @@ impl AppRuntime {
             ..ViewSlots::default()
         };
 
-        Ok(self.open_and_register_active_chat(
-            chat_id,
-            record,
-            Vec::new(),
-            initial_slots,
-            init_outcome.capabilities,
-            client,
-            events_rx,
-            &request.provider,
-            self.is_external_sync_monitoring_enabled(),
-        ))
+        Ok(self
+            .open_and_register_active_chat(
+                chat_id,
+                record,
+                Vec::new(),
+                initial_slots,
+                init_outcome.capabilities,
+                client,
+                events_rx,
+                &request.provider,
+                self.is_external_sync_monitoring_enabled(),
+            )
+            .await)
     }
 
     pub async fn resume_chat(
@@ -367,20 +381,23 @@ impl AppRuntime {
             return Ok(existing);
         }
 
-        let (record, persisted_items) = {
-            let db = self.db.lock();
+        let req_chat_id = request.chat_id.clone();
 
-            let Some(record) = db.get_chat(&request.chat_id)? else {
-                return Err(RuntimeError::not_found(format!(
-                    "Chat {} not found",
-                    request.chat_id.as_str()
-                )));
-            };
+        let (record, persisted_items) = self
+            .db
+            .read(move |db| {
+                let Some(record) = db.get_chat(&req_chat_id)? else {
+                    return Ok(None);
+                };
 
-            let page = db.get_transcript_tail(&request.chat_id, MAX_HYDRATED_TRANSCRIPT_ITEMS)?;
+                let page = db.get_transcript_tail(&req_chat_id, MAX_HYDRATED_TRANSCRIPT_ITEMS)?;
 
-            (record, page.items)
-        };
+                Ok(Some((record, page.items)))
+            })
+            .await?
+            .ok_or_else(|| {
+                RuntimeError::not_found(format!("Chat {} not found", request.chat_id.as_str()))
+            })?;
 
         let (client, events_rx, init_outcome, additional_dirs, merged_mcp) = self
             .spawn_and_init_chat_client(
@@ -408,14 +425,18 @@ impl AppRuntime {
 
         let native_fork_source_id =
             if is_local_placeholder && init_outcome.capabilities.supports_fork {
-                record
-                    .backend_meta
-                    .pending_native_fork
-                    .as_ref()
-                    .and_then(|pending| {
-                        self.is_pending_native_fork_eligible(pending, &request.provider)
-                            .then(|| ExternalChatId::from(pending.source_external_chat_id.clone()))
-                    })
+                match record.backend_meta.pending_native_fork.as_ref() {
+                    Some(pending)
+                        if self
+                            .is_pending_native_fork_eligible(pending, &request.provider)
+                            .await =>
+                    {
+                        Some(ExternalChatId::from(
+                            pending.source_external_chat_id.clone(),
+                        ))
+                    }
+                    _ => None,
+                }
             } else {
                 None
             };
@@ -556,15 +577,18 @@ impl AppRuntime {
             (started, false, fallback_handoff)
         };
 
-        let updated_record = {
-            let db = self.db.lock();
+        let req_chat_id = request.chat_id.clone();
+        let next_ext_id = session_start.external_chat_id.clone();
+        let fallback_for_write = imported_handoff_fallback.clone();
 
-            match db.get_chat(&request.chat_id)? {
+        let updated_record = self
+            .db
+            .write(move |db| match db.read().get_chat(&req_chat_id)? {
                 Some(mut latest) => {
                     let mut dirty = false;
 
-                    if session_start.external_chat_id != latest.external_chat_id {
-                        latest.external_chat_id = session_start.external_chat_id.clone();
+                    if next_ext_id != latest.external_chat_id {
+                        latest.external_chat_id = next_ext_id;
                         latest.lifecycle = ChatLifecycle::Open;
                         dirty = true;
                     }
@@ -582,7 +606,7 @@ impl AppRuntime {
                         dirty = true;
                     }
 
-                    if let Some(ref digest) = imported_handoff_fallback {
+                    if let Some(ref digest) = fallback_for_write {
                         latest.pending_handoff_text = Some(digest.clone());
                         dirty = true;
                     }
@@ -593,11 +617,11 @@ impl AppRuntime {
                         let _ = db.upsert_chat(&latest);
                     }
 
-                    Some(latest)
+                    Ok(Some(latest))
                 }
-                None => None,
-            }
-        };
+                None => Ok(None),
+            })
+            .await?;
 
         let Some(updated_record) = updated_record else {
             client.close().await;
@@ -615,6 +639,11 @@ impl AppRuntime {
         );
 
         if let Some(dormant) = self.get_active_chat(&request.chat_id) {
+            let handle = self.resolve_tokio_handle();
+
+            dormant.set_tokio_handle(handle.clone());
+            self.ensure_chat_event_observer(&dormant, handle);
+
             dormant.sync_provider(
                 request.provider.id.clone(),
                 request.provider.kind(),
@@ -644,7 +673,7 @@ impl AppRuntime {
             dormant.apply_session_start_slots(session_start.config_options, session_start.commands);
 
             if external_was_up_to_date {
-                dormant.record_local_external_write_and_followup(true);
+                dormant.record_local_external_write_and_followup(true).await;
             }
 
             return Ok(dormant);
@@ -662,28 +691,86 @@ impl AppRuntime {
             ..ViewSlots::default()
         };
 
-        let active = self.open_and_register_active_chat(
-            request.chat_id,
-            updated_record,
-            persisted_items,
-            initial_slots,
-            init_outcome.capabilities,
-            client,
-            events_rx,
-            &request.provider,
-            monitoring_enabled,
-        );
+        let active = self
+            .open_and_register_active_chat(
+                request.chat_id,
+                updated_record,
+                persisted_items,
+                initial_slots,
+                init_outcome.capabilities,
+                client,
+                events_rx,
+                &request.provider,
+                monitoring_enabled,
+            )
+            .await;
 
         active.set_allow_local_external_watermark_sync(allow_watermark_sync);
 
         if external_was_up_to_date {
-            active.record_local_external_write_and_followup(true);
+            active.record_local_external_write_and_followup(true).await;
         }
 
         Ok(active)
     }
 
-    pub fn attach_chat(
+    /// Synchronously registers an empty dormant `ActiveChat` for a newly created local chat so
+    /// immediate UI attachment hits the O(1) in-memory fast path without a SQLite roundtrip.
+    pub fn register_new_local_chat(
+        &self,
+        record: ChatRecord,
+        provider: &ProviderConfig,
+    ) -> Arc<ActiveChat> {
+        let chat_id = record.chat_id.clone();
+
+        let initial_slots = ViewSlots {
+            phase: ChatPhase::Idle,
+            title: record.effective_title().to_string(),
+            plan: record.plan.clone(),
+            usage: record.usage,
+            ..ViewSlots::default()
+        };
+
+        let dormant = ActiveChat::open_empty(ActiveChatInit {
+            record,
+            initial_items: Vec::new(),
+            initial_slots,
+            capabilities: ClientCapabilities::default(),
+            client: None,
+            events_rx: None,
+            publisher_config: self.publisher_config(),
+            db: self.db.clone(),
+            blobs: Arc::clone(&self.blobs),
+            thought_level_memory: Some(Arc::clone(&self.thought_level_memory)),
+            mcp_approvals: Some(Arc::clone(&self.mcp_approvals)),
+            auto_allow_mcp_in_auto_mode: provider_auto_allow_mcp_in_auto_mode(provider),
+        });
+
+        let handle = self.resolve_tokio_handle();
+
+        dormant.set_tokio_handle(handle.clone());
+        dormant.set_external_sync_monitoring_enabled(self.is_external_sync_monitoring_enabled());
+
+        let (registered, was_inserted) = {
+            let mut chats = self.active_chats.lock();
+
+            if let Some(existing) = chats.get(&chat_id) {
+                (Arc::clone(existing), false)
+            } else {
+                chats.insert(chat_id.clone(), Arc::clone(&dormant));
+
+                (dormant, true)
+            }
+        };
+
+        if was_inserted {
+            self.ensure_chat_event_observer(&registered, handle);
+        }
+
+        registered
+    }
+
+    pub async fn attach_chat(
         &self,
         chat_id: &ChatId,
         page_size: Option<usize>,
@@ -692,31 +779,34 @@ impl AppRuntime {
             return Ok(active.attach(page_size));
         }
 
-        let (record, persisted_items, auto_allow_mcp_in_auto_mode) = {
-            let db = self.db.lock();
+        let chat_id_read = chat_id.clone();
 
-            let Some(record) = db.get_chat(chat_id)? else {
-                return Err(RuntimeError::not_found(format!(
-                    "Chat {} not found",
-                    chat_id.as_str()
-                )));
-            };
+        let (record, persisted_items, auto_allow_mcp_in_auto_mode) = self
+            .db
+            .read(move |db| {
+                let Some(record) = db.get_chat(&chat_id_read)? else {
+                    return Ok(None);
+                };
 
-            let page = db.get_transcript_tail(chat_id, MAX_HYDRATED_TRANSCRIPT_ITEMS)?;
+                let page = db.get_transcript_tail(&chat_id_read, MAX_HYDRATED_TRANSCRIPT_ITEMS)?;
 
-            let resolved_provider_id = record
-                .provider_id
-                .clone()
-                .unwrap_or_else(|| ProviderId::from(record.provider_kind.as_str()));
+                let resolved_provider_id = record
+                    .provider_id
+                    .clone()
+                    .unwrap_or_else(|| ProviderId::from(record.provider_kind.as_str()));
 
-            let auto_allow_mcp = db
-                .get_provider(&resolved_provider_id)
-                .ok()
-                .flatten()
-                .is_some_and(|provider| provider_auto_allow_mcp_in_auto_mode(&provider));
+                let auto_allow_mcp = db
+                    .get_provider(&resolved_provider_id)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|provider| provider_auto_allow_mcp_in_auto_mode(&provider));
 
-            (record, page.items, auto_allow_mcp)
-        };
+                Ok(Some((record, page.items, auto_allow_mcp)))
+            })
+            .await?
+            .ok_or_else(|| {
+                RuntimeError::not_found(format!("Chat {} not found", chat_id.as_str()))
+            })?;
 
         let initial_slots = ViewSlots {
             phase: ChatPhase::Idle,
@@ -734,12 +824,13 @@ impl AppRuntime {
             client: None,
             events_rx: None,
             publisher_config: self.publisher_config(),
-            db: Arc::clone(&self.db),
+            db: self.db.clone(),
             blobs: Arc::clone(&self.blobs),
             thought_level_memory: Some(Arc::clone(&self.thought_level_memory)),
             mcp_approvals: Some(Arc::clone(&self.mcp_approvals)),
             auto_allow_mcp_in_auto_mode,
-        });
+        })
+        .await;
 
         dormant.set_tokio_handle(self.resolve_tokio_handle());
         dormant.set_external_sync_monitoring_enabled(self.is_external_sync_monitoring_enabled());
@@ -857,19 +948,24 @@ impl AppRuntime {
         }
     }
 
-    /// Synchronously records hibernation intent in SQLite and returns an epoch token for
+    /// Synchronously records hibernation intent via coalesced write and returns an epoch token for
     /// [`Self::finish_hibernate_chat`], preventing out-of-order teardown if the user resumes
     /// before the async hibernation task starts.
     pub fn begin_hibernate_chat(&self, chat_id: &ChatId) -> u64 {
         let epoch = self.bump_chat_lifecycle_epoch(chat_id, true);
+        let chat_id_write = chat_id.clone();
 
-        let _ = self.db.lock().update_chat(
-            chat_id,
-            &ChatRecordPatch {
-                hibernated: Some(true),
-                ..ChatRecordPatch::default()
-            },
-        );
+        self.db
+            .write_coalesced(CoalesceKey::ChatHibernated(chat_id.clone()), move |db| {
+                let _ = db.update_chat(
+                    &chat_id_write,
+                    &ChatRecordPatch {
+                        hibernated: Some(true),
+                        ..ChatRecordPatch::default()
+                    },
+                );
+                Ok(())
+            });
 
         self.host_events.emit(HostEvent::ChatSummaryChanged {
             chat_id: chat_id.clone(),
@@ -878,18 +974,23 @@ impl AppRuntime {
         epoch
     }
 
-    /// Synchronously clears the persisted hibernation flag and advances the lifecycle epoch
-    /// so any queued hibernation teardown for an older epoch becomes a no-op.
+    /// Synchronously clears the persisted hibernation flag via coalesced write and advances the
+    /// lifecycle epoch so any queued hibernation teardown for an older epoch becomes a no-op.
     pub fn begin_resume_chat(&self, chat_id: &ChatId) -> u64 {
         let epoch = self.bump_chat_lifecycle_epoch(chat_id, false);
+        let chat_id_write = chat_id.clone();
 
-        let _ = self.db.lock().update_chat(
-            chat_id,
-            &ChatRecordPatch {
-                hibernated: Some(false),
-                ..ChatRecordPatch::default()
-            },
-        );
+        self.db
+            .write_coalesced(CoalesceKey::ChatHibernated(chat_id.clone()), move |db| {
+                let _ = db.update_chat(
+                    &chat_id_write,
+                    &ChatRecordPatch {
+                        hibernated: Some(false),
+                        ..ChatRecordPatch::default()
+                    },
+                );
+                Ok(())
+            });
 
         self.host_events.emit(HostEvent::ChatSummaryChanged {
             chat_id: chat_id.clone(),
@@ -921,6 +1022,8 @@ impl AppRuntime {
                 chats.remove(chat_id);
             }
         }
+
+        let _ = self.db.flush().await;
     }
 
     pub async fn hibernate_chat(&self, chat_id: &ChatId) {
@@ -987,7 +1090,13 @@ impl AppRuntime {
 
         self.close_chat_locked(chat_id, true).await;
 
-        let _ = self.db.lock().close_chat_tab(chat_id, now_ms());
+        let chat_id_write = chat_id.clone();
+        let now = now_ms();
+
+        let _ = self
+            .db
+            .write(move |db| db.close_chat_tab(&chat_id_write, now))
+            .await;
 
         self.host_events.emit(HostEvent::ChatSummaryChanged {
             chat_id: chat_id.clone(),
@@ -1027,7 +1136,13 @@ impl AppRuntime {
             active.close().await;
         }
 
-        let _ = self.db.lock().archive_chat(chat_id, now_ms());
+        let chat_id_write = chat_id.clone();
+        let now = now_ms();
+
+        let _ = self
+            .db
+            .write(move |db| db.archive_chat(&chat_id_write, now))
+            .await;
 
         self.host_events.emit(HostEvent::ChatSummaryChanged {
             chat_id: chat_id.clone(),
@@ -1046,10 +1161,12 @@ impl AppRuntime {
             active.close().await;
         }
 
+        let chat_id_write = chat_id.clone();
+
         let deleted = self
             .db
-            .lock()
-            .delete_chat(chat_id, &ChatDeleteOptions::default())?;
+            .write(move |db| db.delete_chat(&chat_id_write, &ChatDeleteOptions::default()))
+            .await?;
 
         if deleted {
             self.host_events.emit(HostEvent::ChatDeleted {

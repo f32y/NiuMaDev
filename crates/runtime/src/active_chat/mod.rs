@@ -38,9 +38,9 @@ use nmd_protocol::id::{
     BackgroundTaskId, ChatId, ExternalChatId, ProviderId, SubagentId, TranscriptItemId, WorkspaceId,
 };
 use nmd_protocol::provider::ProviderKind;
+use nmd_storage::Database;
 use nmd_storage::blob_store::BlobStore;
-use nmd_storage::database::SqliteDatabase;
-use nmd_storage::records::{ChatRecord, ChatRecordPatch};
+use nmd_storage::records::{ChatRecord, ChatRecordPatch, StoredSubagentRecord};
 use parking_lot::Mutex;
 use tokio::runtime::Handle as TokioHandle;
 use tokio::sync::{Mutex as AsyncMutex, broadcast, mpsc, oneshot};
@@ -114,6 +114,7 @@ struct ChatCore {
     auto_title: String,
     custom_title: Option<String>,
     flush_scheduled: bool,
+    tearing_down: bool,
     closed: bool,
 }
 
@@ -253,6 +254,7 @@ impl ChatCore {
 
     fn is_ready_for_turn(&self) -> bool {
         !self.closed
+            && !self.tearing_down
             && self.client.is_some()
             && matches!(
                 self.publisher.slots().phase,
@@ -490,7 +492,7 @@ pub struct ActiveChatInit {
     pub client: Option<SharedAgentClient>,
     pub events_rx: Option<mpsc::UnboundedReceiver<ClientEvent>>,
     pub publisher_config: ViewPublisherConfig,
-    pub db: Arc<Mutex<SqliteDatabase>>,
+    pub db: Database,
     pub blobs: Arc<BlobStore>,
     pub thought_level_memory: Option<Arc<Mutex<ModelThoughtLevelMemory>>>,
     pub mcp_approvals: Option<Arc<Mutex<McpApprovalStore>>>,
@@ -519,11 +521,11 @@ pub struct ActiveChat {
     workspace_id: WorkspaceId,
     cwd: String,
     core: Mutex<ChatCore>,
-    db: Arc<Mutex<SqliteDatabase>>,
+    db: Database,
     blobs: Arc<BlobStore>,
     tokio_handle: Mutex<Option<TokioHandle>>,
     config_mutation_lock: AsyncMutex<()>,
-    checkpoint_lock: Mutex<()>,
+    checkpoint_lock: AsyncMutex<()>,
     tasks: Mutex<ActiveChatTasks>,
     external_sync: Arc<ExternalSyncState>,
     host_observer_attached: AtomicBool,
@@ -531,7 +533,43 @@ pub struct ActiveChat {
 }
 
 impl ActiveChat {
-    pub fn open(init: ActiveChatInit) -> Arc<Self> {
+    /// Synchronously constructs a dormant `ActiveChat` for a brand-new empty local conversation
+    /// without issuing any SQLite reads.
+    pub fn open_empty(init: ActiveChatInit) -> Arc<Self> {
+        Self::build_active_chat(init, Vec::new(), true)
+    }
+
+    pub async fn open(init: ActiveChatInit) -> Arc<Self> {
+        let initial_item_len = init.initial_items.len();
+        let chat_id_for_open = init.record.chat_id.clone();
+
+        let (stored_subagents, matches_persisted_len) = init
+            .db
+            .read(move |db| {
+                let subs = db
+                    .list_chat_subagents(&chat_id_for_open)
+                    .unwrap_or_default();
+
+                let matches = if initial_item_len > 0 {
+                    db.transcript_matches_contiguous_len(&chat_id_for_open, initial_item_len)
+                        .unwrap_or(false)
+                } else {
+                    false
+                };
+
+                Ok((subs, matches))
+            })
+            .await
+            .unwrap_or_default();
+
+        Self::build_active_chat(init, stored_subagents, matches_persisted_len)
+    }
+
+    fn build_active_chat(
+        init: ActiveChatInit,
+        stored_subagents: Vec<StoredSubagentRecord>,
+        matches_persisted_len: bool,
+    ) -> Arc<Self> {
         let ActiveChatInit {
             record,
             initial_items,
@@ -580,9 +618,7 @@ impl ActiveChat {
 
         let mut subagents = SubagentCoordinator::new(record.chat_id.clone());
 
-        if let Ok(stored_subagents) = db.lock().list_chat_subagents(&record.chat_id)
-            && !stored_subagents.is_empty()
-        {
+        if !stored_subagents.is_empty() {
             subagents.seed_from_storage(stored_subagents);
         }
 
@@ -667,12 +703,7 @@ impl ActiveChat {
             publisher_config,
         );
 
-        if !publisher.items().is_empty()
-            && db
-                .lock()
-                .transcript_matches_contiguous_len(&record.chat_id, publisher.items().len())
-                .unwrap_or(false)
-        {
+        if matches_persisted_len {
             publisher.mark_all_persisted();
         }
 
@@ -713,6 +744,7 @@ impl ActiveChat {
             auto_title,
             custom_title,
             flush_scheduled: false,
+            tearing_down: false,
             closed: false,
         });
 
@@ -725,7 +757,7 @@ impl ActiveChat {
             blobs,
             tokio_handle: Mutex::new(TokioHandle::try_current().ok()),
             config_mutation_lock: AsyncMutex::new(()),
-            checkpoint_lock: Mutex::new(()),
+            checkpoint_lock: AsyncMutex::new(()),
             tasks: Mutex::new(ActiveChatTasks::default()),
             external_sync: Arc::new(ExternalSyncState::new()),
             host_observer_attached: AtomicBool::new(false),
@@ -1193,7 +1225,7 @@ impl ActiveChat {
         self.note_local_external_activity();
 
         if settled_background_wait {
-            self.checkpoint_to_storage();
+            self.checkpoint_to_storage().await;
         }
 
         client.cancel_turn(external_chat_id).await
@@ -1257,6 +1289,7 @@ impl ActiveChat {
         let client = {
             let mut core = self.core.lock();
 
+            core.tearing_down = true;
             core.closed = mark_closed;
             core.pending_steer = None;
             core.turn_in_flight = false;
@@ -1299,13 +1332,13 @@ impl ActiveChat {
 
             core.publisher.flush();
 
-            core.client.take()
+            core.client.clone()
         };
 
         if persist_checkpoint {
             let _ = self.tasks.lock().background_checkpoint.take();
 
-            self.checkpoint_to_storage();
+            self.checkpoint_to_storage_inner(false, false).await;
         } else {
             let pending_checkpoint = self.tasks.lock().background_checkpoint.take();
 
@@ -1314,16 +1347,21 @@ impl ActiveChat {
             }
 
             // Wait for any earlier background checkpoint already past the `core.closed` check.
-            drop(self.checkpoint_lock.lock());
+            drop(self.checkpoint_lock.lock().await);
         }
 
         if let Some(client) = client {
             client.close().await;
 
             if persist_checkpoint {
-                self.record_local_external_write_and_followup(false);
+                self.record_local_external_write_and_followup(false).await;
             }
         }
+
+        let mut core = self.core.lock();
+
+        core.client = None;
+        core.tearing_down = false;
     }
 
     fn start_turn(
@@ -1456,7 +1494,7 @@ impl ActiveChat {
             // Ensure every `ClientEvent` enqueued before `send_prompt` resolved is processed
             // before finalizing streaming blocks, pushing `TurnStatus`, or starting queued work.
             active.drain_pending_events().await;
-            active.finish_turn(result, started_at_ms);
+            active.finish_turn(result, started_at_ms).await;
         });
 
         self.tasks.lock().turn = Some(handle);
@@ -1543,13 +1581,13 @@ impl ActiveChat {
         let handle = runtime_handle.spawn(async move {
             sleep(Duration::from_millis(delay_ms)).await;
 
-            active.try_settle_reactive_turn(expected_epoch);
+            active.try_settle_reactive_turn(expected_epoch).await;
         });
 
         self.tasks.lock().reactive_settle = Some(handle);
     }
 
-    fn try_settle_reactive_turn(self: &Arc<Self>, expected_epoch: u64) {
+    async fn try_settle_reactive_turn(self: &Arc<Self>, expected_epoch: u64) {
         let ended_at_ms = now_ms();
 
         let (settled, next_queued, clear_persisted_handoff_chat) = {
@@ -1623,15 +1661,20 @@ impl ActiveChat {
         }
 
         self.cancel_background_work_poller();
-        self.checkpoint_to_storage();
+        self.checkpoint_to_storage().await;
 
         if let Some(chat_id) = clear_persisted_handoff_chat {
-            let patch = ChatRecordPatch {
-                pending_handoff_text: Some(None),
-                ..ChatRecordPatch::default()
-            };
+            let _ = self
+                .db
+                .write(move |db| {
+                    let patch = ChatRecordPatch {
+                        pending_handoff_text: Some(None),
+                        ..ChatRecordPatch::default()
+                    };
 
-            let _ = self.db.lock().update_chat(&chat_id, &patch);
+                    db.update_chat(&chat_id, &patch)
+                })
+                .await;
         }
 
         if let Some(item) = next_queued {
@@ -1643,7 +1686,7 @@ impl ActiveChat {
         }
     }
 
-    fn finish_turn(
+    async fn finish_turn(
         self: &Arc<Self>,
         result: Result<PromptOutcome, RuntimeError>,
         started_at_ms: u64,
@@ -1859,7 +1902,7 @@ impl ActiveChat {
             }
         };
 
-        self.checkpoint_to_storage();
+        self.checkpoint_to_storage().await;
 
         if held_for_background {
             self.start_background_work_poller();
@@ -1868,12 +1911,17 @@ impl ActiveChat {
         }
 
         if let Some(chat_id) = clear_persisted_handoff_chat {
-            let patch = ChatRecordPatch {
-                pending_handoff_text: Some(None),
-                ..ChatRecordPatch::default()
-            };
+            let _ = self
+                .db
+                .write(move |db| {
+                    let patch = ChatRecordPatch {
+                        pending_handoff_text: Some(None),
+                        ..ChatRecordPatch::default()
+                    };
 
-            let _ = self.db.lock().update_chat(&chat_id, &patch);
+                    db.update_chat(&chat_id, &patch)
+                })
+                .await;
         }
 
         if let Some(item) = next_queued {

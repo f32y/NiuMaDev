@@ -1101,7 +1101,11 @@ async fn claude_client_full_stream_json_e2e_diffs_config_resume_and_fork() {
         .expect("create claude chat");
 
     let chat_id = chat.chat_id();
-    let (snap0, _) = harness.runtime.attach_chat(&chat_id, None).expect("attach");
+    let (snap0, _) = harness
+        .runtime
+        .attach_chat(&chat_id, None)
+        .await
+        .expect("attach");
 
     assert_eq!(snap0.slots.phase, ChatPhase::Ready);
     assert_eq!(snap0.slots.supports_images, Some(true));
@@ -1297,9 +1301,8 @@ async fn claude_client_full_stream_json_e2e_diffs_config_resume_and_fork() {
 
     let truncated_record = harness
         .runtime
-        .db()
-        .lock()
         .get_chat(&truncated_forked.chat_id())
+        .await
         .expect("load truncated fork record")
         .expect("truncated fork record must exist");
 
@@ -1777,9 +1780,8 @@ async fn claude_native_rewind_supports_files_only_and_conversation_plus_files() 
 
     let persisted_tail = harness
         .runtime
-        .db()
-        .lock()
-        .get_transcript_tail(&chat_id, 50)
+        .load_history_tail(&chat_id, 50)
+        .await
         .expect("load persisted transcript");
 
     assert!(persisted_tail.items.iter().all(|item| item.turn() < 2));
@@ -1902,6 +1904,7 @@ async fn claude_forwards_workspace_additional_dirs_across_lifecycle_and_rewind()
             },
             None,
         )
+        .await
         .expect("update workspace");
 
     let extract_add_dirs = |args: &[String]| -> Vec<String> {
@@ -2085,6 +2088,7 @@ async fn claude_generates_session_title_skips_slash_retries_short_and_syncs_rena
     let stored = harness
         .runtime
         .get_chat(&chat_id)
+        .await
         .expect("read record")
         .expect("stored");
 
@@ -2116,6 +2120,7 @@ async fn claude_generates_session_title_skips_slash_retries_short_and_syncs_rena
     harness
         .runtime
         .rename_chat(&chat_id, Some("Pinned Claude Title"))
+        .await
         .expect("rename Claude chat");
 
     let rename_deadline = Instant::now() + Duration::from_secs(5);

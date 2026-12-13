@@ -13,8 +13,10 @@ use nmd_protocol::provider::{
     ProviderEnvVar, ProviderOptions, ProviderStatusSnapshot,
 };
 use nmd_storage::secret_cipher::{
-    SecretScope, prepare_env_vars_for_storage, redact_env_vars_for_client,
+    SecretScope, prepare_custom_api_for_storage, prepare_env_vars_for_storage,
+    redact_custom_api_for_client, redact_env_vars_for_client,
 };
+use nmd_storage::{CoalesceKey, DbWrite, StorageError};
 
 use super::AppRuntime;
 use crate::client_factory::ClientSpawnRequest;
@@ -27,22 +29,27 @@ use crate::provider_ops::{
 use crate::time::now_ms;
 
 impl AppRuntime {
-    pub fn list_providers(&self) -> Result<Vec<ProviderConfig>, RuntimeError> {
-        let db = self.db.lock();
+    pub async fn list_providers(&self) -> Result<Vec<ProviderConfig>, RuntimeError> {
+        let providers = self
+            .db
+            .read(|db| {
+                let mut providers = db.list_providers()?;
 
-        let mut providers = db.list_providers()?;
+                for provider in &mut providers {
+                    let secrets = db.list_provider_secrets(&provider.id)?;
 
-        for provider in &mut providers {
-            let secrets = db.list_provider_secrets(&provider.id)?;
+                    provider.env = redact_env_vars_for_client(&provider.env, &secrets);
+                }
 
-            provider.env = redact_env_vars_for_client(&provider.env, &secrets);
-        }
+                Ok(providers)
+            })
+            .await?;
 
         Ok(providers)
     }
 
-    pub fn upsert_provider(&self, provider: &ProviderConfig) -> Result<(), RuntimeError> {
-        let _ = self.upsert_provider_with_secrets(provider)?;
+    pub async fn upsert_provider(&self, provider: &ProviderConfig) -> Result<(), RuntimeError> {
+        let _ = self.upsert_provider_with_secrets(provider).await?;
 
         Ok(())
     }
@@ -50,40 +57,74 @@ impl AppRuntime {
     /// Saves a provider configuration, encrypting sensitive environment variables while
     /// preserving existing ciphertexts for untouched redacted entries. Returns the saved
     /// redacted configuration and whether runtime-relevant settings changed.
-    pub fn upsert_provider_with_secrets(
+    pub async fn upsert_provider_with_secrets(
         &self,
         submitted: &ProviderConfig,
     ) -> Result<(ProviderConfig, bool), RuntimeError> {
         let now = now_ms();
-        let db = self.db.lock();
+        let submitted_clone = submitted.clone();
+        let cipher = Arc::clone(&self.cipher);
 
-        let previous = db
-            .list_providers()?
-            .into_iter()
-            .find(|entry| entry.id == submitted.id);
+        let (previous, sanitized, redacted, runtime_changed) = self
+            .db
+            .write(move |db| {
+                let previous = db
+                    .read()
+                    .list_providers()?
+                    .into_iter()
+                    .find(|entry| entry.id == submitted_clone.id);
 
-        let existing_secrets = db.list_provider_secrets(&submitted.id)?;
+                let existing_secrets = db.read().list_provider_secrets(&submitted_clone.id)?;
 
-        let prepared = prepare_env_vars_for_storage(
-            SecretScope::Provider(submitted.id.as_str()),
-            &submitted.env,
-            &existing_secrets,
-            &self.cipher,
-        )?;
+                let mut prepared = prepare_env_vars_for_storage(
+                    SecretScope::Provider(submitted_clone.id.as_str()),
+                    &submitted_clone.env,
+                    &existing_secrets,
+                    &cipher,
+                )?;
 
-        let mut sanitized = submitted.clone();
+                let sanitized_api = prepare_custom_api_for_storage(
+                    SecretScope::Provider(submitted_clone.id.as_str()),
+                    submitted_clone.options.custom_api(),
+                    &existing_secrets,
+                    &mut prepared.encrypted_secrets,
+                    &cipher,
+                )?;
 
-        sanitized.env = prepared.sanitized_env;
+                let mut sanitized = submitted_clone.clone();
 
-        let runtime_changed = previous
-            .as_ref()
-            .is_none_or(|prev| !is_provider_runtime_equal(prev, &sanitized))
-            || prepared.encrypted_secrets != existing_secrets;
+                sanitized.env = prepared.sanitized_env;
+                sanitized.options.set_custom_api(sanitized_api);
 
-        db.upsert_provider(&sanitized, now)?;
-        db.replace_provider_secrets(&submitted.id, &prepared.encrypted_secrets, now)?;
+                let runtime_changed = previous
+                    .as_ref()
+                    .is_none_or(|prev| !is_provider_runtime_equal(prev, &sanitized))
+                    || prepared.encrypted_secrets != existing_secrets;
 
-        drop(db);
+                db.transaction(|tx| {
+                    tx.upsert_provider(&sanitized, now)?;
+                    tx.replace_provider_secrets(
+                        &submitted_clone.id,
+                        &prepared.encrypted_secrets,
+                        now,
+                    )
+                })?;
+
+                let mut redacted = sanitized.clone();
+
+                redacted.env =
+                    redact_env_vars_for_client(&redacted.env, &prepared.encrypted_secrets);
+
+                let redacted_api = redact_custom_api_for_client(
+                    redacted.options.custom_api(),
+                    &prepared.encrypted_secrets,
+                );
+
+                redacted.options.set_custom_api(redacted_api);
+
+                Ok((previous, sanitized, redacted, runtime_changed))
+            })
+            .await?;
 
         self.invalidate_thought_level_memory_on_provider_update(
             &sanitized.id,
@@ -92,10 +133,6 @@ impl AppRuntime {
         );
 
         self.sync_provider_mcp_auto_allow(&sanitized);
-
-        let mut redacted = sanitized;
-
-        redacted.env = redact_env_vars_for_client(&redacted.env, &prepared.encrypted_secrets);
 
         self.host_events.emit(HostEvent::ProvidersChanged);
 
@@ -106,7 +143,7 @@ impl AppRuntime {
         &self,
         submitted: &ProviderConfig,
     ) -> Result<ProviderConfig, RuntimeError> {
-        let (saved, runtime_changed) = self.upsert_provider_with_secrets(submitted)?;
+        let (saved, runtime_changed) = self.upsert_provider_with_secrets(submitted).await?;
 
         if runtime_changed {
             self.invalidate_provider_pools(Some(&saved.id)).await;
@@ -116,22 +153,26 @@ impl AppRuntime {
     }
 
     pub async fn delete_provider(&self, provider_id: &ProviderId) -> Result<bool, RuntimeError> {
-        let deleted = {
-            let db = self.db.lock();
-            let providers = db.list_providers()?;
+        let pid = provider_id.clone();
 
-            if providers
-                .iter()
-                .find(|entry| &entry.id == provider_id)
-                .is_some_and(|entry| entry.is_builtin)
-            {
-                return Err(RuntimeError::invalid_request(
-                    "Built-in providers cannot be deleted",
-                ));
-            }
+        let deleted = self
+            .db
+            .write(move |db| {
+                let providers = db.read().list_providers()?;
 
-            db.delete_provider(provider_id)?
-        };
+                if providers
+                    .iter()
+                    .find(|entry| entry.id == pid)
+                    .is_some_and(|entry| entry.is_builtin)
+                {
+                    return Ok(Err(RuntimeError::invalid_request(
+                        "Built-in providers cannot be deleted",
+                    )));
+                }
+
+                Ok(Ok(db.delete_provider(&pid)?))
+            })
+            .await??;
 
         if deleted {
             self.invalidate_provider_pools(Some(provider_id)).await;
@@ -146,7 +187,7 @@ impl AppRuntime {
         &self,
         provider_id: &ProviderId,
     ) -> Result<ProviderConfig, RuntimeError> {
-        let mut template = default_builtin_providers()
+        let template = default_builtin_providers()
             .into_iter()
             .find(|entry| &entry.id == provider_id)
             .ok_or_else(|| {
@@ -157,22 +198,32 @@ impl AppRuntime {
             })?;
 
         let now = now_ms();
+        let pid = provider_id.clone();
 
-        {
-            let db = self.db.lock();
+        let template = self
+            .db
+            .write(move |db| {
+                let mut template = template;
 
-            if let Some(existing) = db
-                .list_providers()?
-                .into_iter()
-                .find(|entry| &entry.id == provider_id)
-            {
-                template.sort_order = existing.sort_order;
-            }
+                if let Some(existing) = db
+                    .read()
+                    .list_providers()?
+                    .into_iter()
+                    .find(|entry| entry.id == pid)
+                {
+                    template.sort_order = existing.sort_order;
+                }
 
-            db.upsert_provider(&template, now)?;
-            db.delete_provider_secrets(provider_id)?;
-        }
+                db.transaction(|tx| {
+                    tx.upsert_provider(&template, now)?;
+                    tx.delete_provider_secrets(&pid)
+                })?;
 
+                Ok(template)
+            })
+            .await?;
+
+        self.sync_provider_mcp_auto_allow(&template);
         self.invalidate_provider_pools(Some(provider_id)).await;
 
         self.host_events.emit(HostEvent::ProvidersChanged);
@@ -180,12 +231,18 @@ impl AppRuntime {
         Ok(template)
     }
 
-    pub fn get_global_env(&self) -> Result<Vec<ProviderEnvVar>, RuntimeError> {
-        let db = self.db.lock();
-        let env = db.get_global_env()?;
-        let secrets = db.list_global_secrets()?;
+    pub async fn get_global_env(&self) -> Result<Vec<ProviderEnvVar>, RuntimeError> {
+        let env = self
+            .db
+            .read(|db| {
+                let env = db.get_global_env()?;
+                let secrets = db.list_global_secrets()?;
 
-        Ok(redact_env_vars_for_client(&env, &secrets))
+                Ok(redact_env_vars_for_client(&env, &secrets))
+            })
+            .await?;
+
+        Ok(env)
     }
 
     pub async fn set_global_env(
@@ -193,23 +250,32 @@ impl AppRuntime {
         submitted: &[ProviderEnvVar],
     ) -> Result<Vec<ProviderEnvVar>, RuntimeError> {
         let now = now_ms();
+        let submitted_vec = submitted.to_vec();
+        let cipher = Arc::clone(&self.cipher);
 
-        let redacted = {
-            let db = self.db.lock();
-            let existing_secrets = db.list_global_secrets()?;
+        let redacted = self
+            .db
+            .write(move |db| {
+                let existing_secrets = db.read().list_global_secrets()?;
 
-            let prepared = prepare_env_vars_for_storage(
-                SecretScope::Global,
-                submitted,
-                &existing_secrets,
-                &self.cipher,
-            )?;
+                let prepared = prepare_env_vars_for_storage(
+                    SecretScope::Global,
+                    &submitted_vec,
+                    &existing_secrets,
+                    &cipher,
+                )?;
 
-            db.set_global_env(&prepared.sanitized_env, now)?;
-            db.replace_global_secrets(&prepared.encrypted_secrets, now)?;
+                db.transaction(|tx| {
+                    tx.set_global_env(&prepared.sanitized_env, now)?;
+                    tx.replace_global_secrets(&prepared.encrypted_secrets, now)
+                })?;
 
-            redact_env_vars_for_client(&prepared.sanitized_env, &prepared.encrypted_secrets)
-        };
+                Ok(redact_env_vars_for_client(
+                    &prepared.sanitized_env,
+                    &prepared.encrypted_secrets,
+                ))
+            })
+            .await?;
 
         self.invalidate_provider_pools(None).await;
 
@@ -226,15 +292,18 @@ impl AppRuntime {
         &self,
         draft: &ProviderConfig,
     ) -> Result<ProviderStatusSnapshot, RuntimeError> {
-        let (provider_secrets, global_env, global_secrets) = {
-            let db = self.db.lock();
+        let pid = draft.id.clone();
 
-            (
-                db.list_provider_secrets(&draft.id)?,
-                db.get_global_env()?,
-                db.list_global_secrets()?,
-            )
-        };
+        let (provider_secrets, global_env, global_secrets) = self
+            .db
+            .read(move |db| {
+                Ok((
+                    db.list_provider_secrets(&pid)?,
+                    db.get_global_env()?,
+                    db.list_global_secrets()?,
+                ))
+            })
+            .await?;
 
         Ok(run_verify_provider_draft(
             draft,
@@ -251,33 +320,36 @@ impl AppRuntime {
         &self,
         provider_id: &ProviderId,
     ) -> Result<ProviderStatusSnapshot, RuntimeError> {
-        let (provider, provider_secrets, global_env, global_secrets, cached_models) = {
-            let db = self.db.lock();
+        let pid = provider_id.clone();
 
-            let provider = db
-                .list_providers()?
-                .into_iter()
-                .find(|entry| &entry.id == provider_id)
-                .ok_or_else(|| {
-                    RuntimeError::not_found(format!(
-                        "Provider '{}' not found",
-                        provider_id.as_str()
-                    ))
-                })?;
+        let (provider, provider_secrets, global_env, global_secrets, cached_models) = self
+            .db
+            .read(move |db| {
+                let Some(provider) = db
+                    .list_providers()?
+                    .into_iter()
+                    .find(|entry| entry.id == pid)
+                else {
+                    return Ok(None);
+                };
 
-            let provider_secrets = db.list_provider_secrets(provider_id)?;
-            let global_env = db.get_global_env()?;
-            let global_secrets = db.list_global_secrets()?;
-            let cached_models = db.list_provider_model_caches()?.remove(provider_id);
+                let provider_secrets = db.list_provider_secrets(&pid)?;
+                let global_env = db.get_global_env()?;
+                let global_secrets = db.list_global_secrets()?;
+                let cached_models = db.list_provider_model_caches()?.remove(&pid);
 
-            (
-                provider,
-                provider_secrets,
-                global_env,
-                global_secrets,
-                cached_models,
-            )
-        };
+                Ok(Some((
+                    provider,
+                    provider_secrets,
+                    global_env,
+                    global_secrets,
+                    cached_models,
+                )))
+            })
+            .await?
+            .ok_or_else(|| {
+                RuntimeError::not_found(format!("Provider '{}' not found", provider_id.as_str()))
+            })?;
 
         let mut snapshot = run_verify_provider_draft(
             &provider,
@@ -295,29 +367,31 @@ impl AppRuntime {
     }
 
     pub async fn probe_all_providers(&self) -> Result<Vec<ProviderStatusSnapshot>, RuntimeError> {
-        let (providers, global_env, global_secrets, mut model_caches, secrets_by_provider) = {
-            let db = self.db.lock();
-            let providers = db.list_providers()?;
-            let global_env = db.get_global_env()?;
-            let global_secrets = db.list_global_secrets()?;
-            let model_caches = db.list_provider_model_caches()?;
+        let (providers, global_env, global_secrets, mut model_caches, secrets_by_provider) = self
+            .db
+            .read(|db| {
+                let providers = db.list_providers()?;
+                let global_env = db.get_global_env()?;
+                let global_secrets = db.list_global_secrets()?;
+                let model_caches = db.list_provider_model_caches()?;
 
-            let mut secrets_by_provider = BTreeMap::new();
+                let mut secrets_by_provider = BTreeMap::new();
 
-            for provider in &providers {
-                let secrets = db.list_provider_secrets(&provider.id)?;
+                for provider in &providers {
+                    let secrets = db.list_provider_secrets(&provider.id)?;
 
-                secrets_by_provider.insert(provider.id.clone(), secrets);
-            }
+                    secrets_by_provider.insert(provider.id.clone(), secrets);
+                }
 
-            (
-                providers,
-                global_env,
-                global_secrets,
-                model_caches,
-                secrets_by_provider,
-            )
-        };
+                Ok((
+                    providers,
+                    global_env,
+                    global_secrets,
+                    model_caches,
+                    secrets_by_provider,
+                ))
+            })
+            .await?;
 
         let mut handles = Vec::with_capacity(providers.len());
 
@@ -364,34 +438,38 @@ impl AppRuntime {
         &self,
         provider_id: &ProviderId,
     ) -> Result<Vec<DiscoveredProviderModel>, RuntimeError> {
-        let (provider, effective_env) = {
-            let db = self.db.lock();
+        let pid = provider_id.clone();
+        let cipher = Arc::clone(&self.cipher);
 
-            let provider = db
-                .list_providers()?
-                .into_iter()
-                .find(|entry| &entry.id == provider_id)
-                .ok_or_else(|| {
-                    RuntimeError::not_found(format!(
-                        "Provider '{}' not found",
-                        provider_id.as_str()
-                    ))
-                })?;
+        let (provider, effective_env) = self
+            .db
+            .read(move |db| {
+                let Some(provider) = db
+                    .list_providers()?
+                    .into_iter()
+                    .find(|entry| entry.id == pid)
+                else {
+                    return Ok(None);
+                };
 
-            let provider_secrets = db.list_provider_secrets(provider_id)?;
-            let global_env = db.get_global_env()?;
-            let global_secrets = db.list_global_secrets()?;
+                let provider_secrets = db.list_provider_secrets(&pid)?;
+                let global_env = db.get_global_env()?;
+                let global_secrets = db.list_global_secrets()?;
 
-            let effective_env = resolve_effective_provider_env(
-                &provider,
-                &provider_secrets,
-                &global_env,
-                &global_secrets,
-                &self.cipher,
-            );
+                let effective_env = resolve_effective_provider_env(
+                    &provider,
+                    &provider_secrets,
+                    &global_env,
+                    &global_secrets,
+                    &cipher,
+                );
 
-            (provider, effective_env)
-        };
+                Ok(Some((provider, effective_env)))
+            })
+            .await?
+            .ok_or_else(|| {
+                RuntimeError::not_found(format!("Provider '{}' not found", provider_id.as_str()))
+            })?;
 
         let cwd = env::temp_dir();
 
@@ -412,30 +490,41 @@ impl AppRuntime {
             .await?;
 
         if !models.is_empty() {
+            let pid = provider_id.clone();
+            let models_write = models.clone();
+            let now = now_ms();
+
             self.db
-                .lock()
-                .set_provider_model_cache(provider_id, &models, now_ms())?;
+                .write(move |db| db.set_provider_model_cache(&pid, &models_write, now))
+                .await?;
         }
 
         Ok(models)
     }
 
-    pub(super) fn resolve_provider_env(
+    pub(super) async fn resolve_provider_env(
         &self,
         provider: &ProviderConfig,
     ) -> Result<(BTreeMap<String, String>, Vec<String>), RuntimeError> {
-        let db = self.db.lock();
-        let provider_secrets = db.list_provider_secrets(&provider.id)?;
-        let global_env = db.get_global_env()?;
-        let global_secrets = db.list_global_secrets()?;
+        let provider_clone = provider.clone();
+        let cipher = Arc::clone(&self.cipher);
 
-        let effective = resolve_effective_provider_env(
-            provider,
-            &provider_secrets,
-            &global_env,
-            &global_secrets,
-            &self.cipher,
-        );
+        let effective = self
+            .db
+            .read(move |db| {
+                let provider_secrets = db.list_provider_secrets(&provider_clone.id)?;
+                let global_env = db.get_global_env()?;
+                let global_secrets = db.list_global_secrets()?;
+
+                Ok(resolve_effective_provider_env(
+                    &provider_clone,
+                    &provider_secrets,
+                    &global_env,
+                    &global_secrets,
+                    &cipher,
+                ))
+            })
+            .await?;
 
         Ok((effective.overrides, effective.unset_env))
     }
@@ -448,33 +537,44 @@ impl AppRuntime {
         let discovered = extract_discovered_models_from_config_options(config_options);
 
         if !discovered.is_empty() {
-            let _ = self
-                .db
-                .lock()
-                .set_provider_model_cache(provider_id, &discovered, now_ms());
+            let pid = provider_id.clone();
+            let now = now_ms();
+
+            self.db
+                .write_coalesced(CoalesceKey::ProviderModelCache(pid.clone()), move |db| {
+                    let _ = db.set_provider_model_cache(&pid, &discovered, now);
+                    Ok(())
+                });
         }
     }
 
-    pub fn ensure_default_providers(&self) -> Result<Vec<ProviderConfig>, RuntimeError> {
-        let existing = self.db.lock().list_providers()?;
-
-        if !existing.is_empty() {
-            return Ok(existing);
-        }
-
-        let defaults = default_builtin_providers();
-        let now = now_ms();
-
-        {
-            let db = self.db.lock();
-
-            for provider in &defaults {
-                db.upsert_provider(provider, now)?;
-            }
-        }
-
-        Ok(defaults)
+    pub async fn ensure_default_providers(&self) -> Result<Vec<ProviderConfig>, RuntimeError> {
+        Ok(self.db.write(ensure_default_providers_in_db).await?)
     }
+}
+
+/// Seeds built-in providers inside a write transaction when the `providers` table is empty.
+pub fn ensure_default_providers_in_db(
+    db: &mut DbWrite<'_>,
+) -> Result<Vec<ProviderConfig>, StorageError> {
+    let existing = db.read().list_providers()?;
+
+    if !existing.is_empty() {
+        return Ok(existing);
+    }
+
+    let defaults = default_builtin_providers();
+    let now = now_ms();
+
+    db.transaction(|tx| {
+        for provider in &defaults {
+            tx.upsert_provider(provider, now)?;
+        }
+
+        Ok(())
+    })?;
+
+    Ok(defaults)
 }
 
 pub fn default_builtin_providers() -> Vec<ProviderConfig> {

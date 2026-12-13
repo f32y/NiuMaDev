@@ -7,7 +7,7 @@ use nmd_protocol::chat::{
 use nmd_protocol::mcp::{
     McpPermissionTarget, McpServerApproval, PersistedMcpApprovals, normalize_mcp_server_key,
 };
-use nmd_storage::database::SqliteDatabase;
+use nmd_storage::DbRead;
 use serde_json::{Map, Value};
 use tracing::warn;
 
@@ -336,7 +336,7 @@ impl McpApprovalStore {
         store
     }
 
-    pub fn load_from_db(db: &SqliteDatabase) -> Self {
+    pub fn load_from_db(db: DbRead<'_>) -> Self {
         match db.get_mcp_approvals() {
             Ok(persisted) => Self::from_persisted(persisted),
             Err(error) => {
@@ -889,25 +889,28 @@ mod tests {
 
     #[test]
     fn approval_store_matches_case_insensitively_and_roundtrips_sqlite() {
-        let db = SqliteDatabase::open_in_memory().expect("in-memory sqlite");
+        let _ = nmd_storage::Database::open_in_memory_and_hydrate(|db| {
+            let mut store = McpApprovalStore::load_from_db(db.read());
 
-        let mut store = McpApprovalStore::load_from_db(&db);
+            assert!(!store.is_always_allowed("fastsh"));
 
-        assert!(!store.is_always_allowed("fastsh"));
+            store.grant_always_allow("FastSh", 1234);
 
-        store.grant_always_allow("FastSh", 1234);
+            assert!(store.is_always_allowed("fastsh"));
+            assert!(store.is_always_allowed("FASTSH"));
 
-        assert!(store.is_always_allowed("fastsh"));
-        assert!(store.is_always_allowed("FASTSH"));
+            db.set_mcp_approvals(&store.to_persisted(), 1234)
+                .expect("persist");
 
-        db.set_mcp_approvals(&store.to_persisted(), 1234)
-            .expect("persist");
+            let reloaded = McpApprovalStore::load_from_db(db.read());
 
-        let reloaded = McpApprovalStore::load_from_db(&db);
+            assert!(reloaded.is_always_allowed("fastsh"));
+            assert_eq!(reloaded.list_approvals().len(), 1);
+            assert_eq!(reloaded.list_approvals()[0].server_name, "FastSh");
 
-        assert!(reloaded.is_always_allowed("fastsh"));
-        assert_eq!(reloaded.list_approvals().len(), 1);
-        assert_eq!(reloaded.list_approvals()[0].server_name, "FastSh");
+            Ok(())
+        })
+        .expect("in-memory sqlite");
     }
 
     #[test]

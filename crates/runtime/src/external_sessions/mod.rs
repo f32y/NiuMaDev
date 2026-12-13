@@ -6,8 +6,9 @@ pub use paths::{
 pub use service::{
     DEFAULT_MAX_FILES_PER_SOURCE, DEFAULT_PREVIEW_MAX_MESSAGES, DiscoveredRemoteChat,
     ExternalScanCacheUpdates, ExternalScanDbSnapshot, MAX_PREVIEW_MESSAGES,
-    commit_external_scan_cache_updates, hydrate_external_chat_file, import_external_chat_into_db,
-    load_external_scan_db_snapshot, merge_remote_external_chats, preview_external_chat_file,
+    PreparedExternalChatImport, commit_external_scan_cache_updates, commit_prepared_external_chat,
+    hydrate_external_chat_file, import_external_chat, load_external_scan_db_snapshot,
+    merge_remote_external_chats, prepare_external_chat_import, preview_external_chat_file,
     resolve_resume_cwd, run_parallel_external_disk_scan, scan_external_chats_on_disk,
 };
 pub use sync::{
@@ -29,6 +30,7 @@ pub(crate) mod sync;
 #[cfg(test)]
 mod tests {
     use std::path::Path;
+    use std::sync::Arc;
     use std::{fs, slice};
 
     use base64::Engine;
@@ -42,8 +44,8 @@ mod tests {
     use nmd_protocol::workspace::{
         ChatLifecycle, ExternalChatSource, ExternalChatSyncState, WorkspaceConfig,
     };
+    use nmd_storage::Database;
     use nmd_storage::blob_store::BlobStore;
-    use nmd_storage::database::SqliteDatabase;
     use nmd_storage::records::{ChatDeleteOptions, ChatRecordPatch};
     use rusqlite::{Connection, params};
     use serde_json::json;
@@ -145,8 +147,8 @@ mod tests {
         STANDARD.encode(bytes)
     }
 
-    #[test]
-    fn scans_previews_hydrates_and_syncs_claude_codex_and_antigravity() {
+    #[tokio::test]
+    async fn scans_previews_hydrates_and_syncs_claude_codex_and_antigravity() {
         let tmp = TempDir::new().expect("tempdir");
         let ws_dir = tmp.path().join("repo");
         let claude_dir = tmp.path().join("custom-claude");
@@ -383,20 +385,32 @@ mod tests {
         )
         .unwrap();
 
-        let db = SqliteDatabase::open_in_memory().expect("db");
-        let blobs = BlobStore::open(tmp.path().join("blobs")).expect("blobs");
+        let db = Database::open_in_memory().expect("db");
+        let blobs = Arc::new(BlobStore::open(tmp.path().join("blobs")).expect("blobs"));
         let workspace = sample_workspace(&ws_dir);
 
-        db.upsert_workspace(&workspace, None).unwrap();
+        let ws_clone = workspace.clone();
+
+        db.write(move |db| db.upsert_workspace(&ws_clone, None))
+            .await
+            .unwrap();
 
         let p_claude = claude_provider("prov-claude", &claude_dir);
         let p_codex = codex_provider("prov-codex", &codex_dir);
         let p_ag = antigravity_provider("prov-ag");
         let providers = vec![p_claude.clone(), p_codex.clone(), p_ag.clone()];
 
-        for provider in &providers {
-            db.upsert_provider(provider, now_ms()).unwrap();
-        }
+        let providers_seed = providers.clone();
+
+        db.write(move |db| {
+            for provider in &providers_seed {
+                db.upsert_provider(provider, now_ms())?;
+            }
+
+            Ok(())
+        })
+        .await
+        .unwrap();
 
         let overrides = ExternalScanRootsOverride {
             claude_dirs: Some(vec![claude_dir.clone()]),
@@ -410,7 +424,8 @@ mod tests {
             &providers,
             Some(&overrides),
             DEFAULT_MAX_FILES_PER_SOURCE,
-        );
+        )
+        .await;
 
         assert_eq!(candidates.len(), 3, "subagent must be skipped");
         assert!(candidates.iter().all(|c| c.cwd_matches_workspace));
@@ -452,15 +467,26 @@ mod tests {
         assert_eq!(preview.messages[0].text, "Inspect main.rs");
 
         // Import Claude session lazily into SQLite history (Closed) and verify hydrated items.
-        let (record, outcome) =
-            import_external_chat_into_db(&db, &blobs, &workspace, &p_claude, claude_cand)
-                .expect("import claude");
+        let (record, outcome) = import_external_chat(
+            &db,
+            Arc::clone(&blobs),
+            workspace.clone(),
+            p_claude.clone(),
+            claude_cand.clone(),
+        )
+        .await
+        .expect("import claude");
 
         assert!(!outcome.already_existed);
         assert_eq!(record.lifecycle, ChatLifecycle::Closed);
         assert_eq!(outcome.imported_item_count, 4);
 
-        let stored_page = db.get_transcript_tail(&record.chat_id, 50).unwrap();
+        let rec_id = record.chat_id.clone();
+
+        let stored_page = db
+            .read(move |db| db.get_transcript_tail(&rec_id, 50))
+            .await
+            .unwrap();
 
         assert_eq!(stored_page.items.len(), 4);
 
@@ -482,12 +508,24 @@ mod tests {
         }
 
         // Import Antigravity and verify Thought + ToolCall reconstruction.
-        let (ag_rec, _) =
-            import_external_chat_into_db(&db, &blobs, &workspace, &p_ag, ag_cand).expect("ag");
+        let (ag_rec, _) = import_external_chat(
+            &db,
+            Arc::clone(&blobs),
+            workspace.clone(),
+            p_ag.clone(),
+            ag_cand.clone(),
+        )
+        .await
+        .expect("ag");
 
         assert_eq!(ag_rec.lifecycle, ChatLifecycle::Closed);
 
-        let ag_page = db.get_transcript_tail(&ag_rec.chat_id, 50).unwrap();
+        let ag_id = ag_rec.chat_id.clone();
+
+        let ag_page = db
+            .read(move |db| db.get_transcript_tail(&ag_id, 50))
+            .await
+            .unwrap();
 
         assert!(
             ag_page
@@ -529,20 +567,28 @@ mod tests {
 
         // Dismiss hides banner until file changes again.
         let dismissed = dismiss_chat_external_sync(&db, &record.chat_id)
+            .await
             .unwrap()
             .expect("dismiss status");
 
         assert_eq!(dismissed.status, ExternalChatSyncState::UpToDate);
 
         // Deleting imported chat records tombstone and shows was_deleted on next scan.
-        db.delete_chat(
-            &record.chat_id,
-            &ChatDeleteOptions {
-                provider_kind: Some(record.provider_kind),
-                external_chat_id: Some(record.external_chat_id.clone()),
-                deleted_at_ms: Some(now_ms()),
-            },
-        )
+        let del_chat_id = record.chat_id.clone();
+        let del_kind = record.provider_kind;
+        let del_ext_id = record.external_chat_id.clone();
+
+        db.write(move |db| {
+            db.delete_chat(
+                &del_chat_id,
+                &ChatDeleteOptions {
+                    provider_kind: Some(del_kind),
+                    external_chat_id: Some(del_ext_id),
+                    deleted_at_ms: Some(now_ms()),
+                },
+            )
+        })
+        .await
         .unwrap();
 
         let rescanned = scan_external_chats_on_disk(
@@ -551,7 +597,8 @@ mod tests {
             &providers,
             Some(&overrides),
             DEFAULT_MAX_FILES_PER_SOURCE,
-        );
+        )
+        .await;
 
         let deleted_cand = rescanned
             .iter()
@@ -563,20 +610,31 @@ mod tests {
         assert_eq!(deleted_cand.existing_lifecycle, None);
 
         // Re-importing clears the tombstone cleanly without opening the session.
-        let (reimported_rec, reimported) =
-            import_external_chat_into_db(&db, &blobs, &workspace, &p_claude, deleted_cand)
-                .expect("reimport");
+        let (reimported_rec, reimported) = import_external_chat(
+            &db,
+            Arc::clone(&blobs),
+            workspace.clone(),
+            p_claude.clone(),
+            deleted_cand.clone(),
+        )
+        .await
+        .expect("reimport");
 
         assert!(!reimported.already_existed);
         assert_eq!(reimported_rec.lifecycle, ChatLifecycle::Closed);
+
+        let check_kind = p_claude.kind();
+        let check_ext_id = deleted_cand.external_chat_id.clone();
+
         assert!(
-            !db.is_chat_deleted(p_claude.kind(), &deleted_cand.external_chat_id)
+            !db.read(move |db| db.is_chat_deleted(check_kind, &check_ext_id))
+                .await
                 .unwrap()
         );
     }
 
-    #[test]
-    fn reimporting_closed_or_archived_chat_restores_without_duplicating() {
+    #[tokio::test]
+    async fn reimporting_closed_or_archived_chat_restores_without_duplicating() {
         let tmp = TempDir::new().expect("tempdir");
         let ws_dir = tmp.path().join("repo");
         let claude_dir = tmp.path().join("claude");
@@ -598,13 +656,20 @@ mod tests {
         )
         .unwrap();
 
-        let db = SqliteDatabase::open_in_memory().unwrap();
-        let blobs = BlobStore::open(tmp.path().join("blobs")).unwrap();
+        let db = Database::open_in_memory().unwrap();
+        let blobs = Arc::new(BlobStore::open(tmp.path().join("blobs")).unwrap());
         let workspace = sample_workspace(&ws_dir);
         let provider = claude_provider("p-claude", &claude_dir);
 
-        db.upsert_workspace(&workspace, None).unwrap();
-        db.upsert_provider(&provider, now_ms()).unwrap();
+        let ws_seed = workspace.clone();
+        let prov_seed = provider.clone();
+
+        db.write(move |db| {
+            db.upsert_workspace(&ws_seed, None)?;
+            db.upsert_provider(&prov_seed, now_ms())
+        })
+        .await
+        .unwrap();
 
         let overrides = ExternalScanRootsOverride {
             claude_dirs: Some(vec![claude_dir.clone()]),
@@ -618,19 +683,32 @@ mod tests {
             slice::from_ref(&provider),
             Some(&overrides),
             DEFAULT_MAX_FILES_PER_SOURCE,
-        );
+        )
+        .await;
 
-        let (first, out1) =
-            import_external_chat_into_db(&db, &blobs, &workspace, &provider, &candidates[0])
-                .unwrap();
+        let (first, out1) = import_external_chat(
+            &db,
+            Arc::clone(&blobs),
+            workspace.clone(),
+            provider.clone(),
+            candidates[0].clone(),
+        )
+        .await
+        .unwrap();
 
         assert!(!out1.already_existed);
         assert_eq!(first.lifecycle, ChatLifecycle::Closed);
 
         // Re-importing an already-closed chat deduplicates and keeps it closed.
-        let (closed_again, out_closed) =
-            import_external_chat_into_db(&db, &blobs, &workspace, &provider, &candidates[0])
-                .unwrap();
+        let (closed_again, out_closed) = import_external_chat(
+            &db,
+            Arc::clone(&blobs),
+            workspace.clone(),
+            provider.clone(),
+            candidates[0].clone(),
+        )
+        .await
+        .unwrap();
 
         assert!(out_closed.already_existed);
         assert_eq!(out_closed.restored_from_lifecycle, None);
@@ -638,19 +716,30 @@ mod tests {
         assert_eq!(closed_again.lifecycle, ChatLifecycle::Closed);
 
         // Re-importing an archived chat restores it into history (Closed) without auto-opening.
-        db.update_chat(
-            &first.chat_id,
-            &ChatRecordPatch {
-                lifecycle: Some(ChatLifecycle::Archived),
-                archived_at_ms: Some(Some(now_ms())),
-                ..Default::default()
-            },
-        )
+        let first_id = first.chat_id.clone();
+
+        db.write(move |db| {
+            db.update_chat(
+                &first_id,
+                &ChatRecordPatch {
+                    lifecycle: Some(ChatLifecycle::Archived),
+                    archived_at_ms: Some(Some(now_ms())),
+                    ..Default::default()
+                },
+            )
+        })
+        .await
         .unwrap();
 
-        let (second, out2) =
-            import_external_chat_into_db(&db, &blobs, &workspace, &provider, &candidates[0])
-                .unwrap();
+        let (second, out2) = import_external_chat(
+            &db,
+            Arc::clone(&blobs),
+            workspace.clone(),
+            provider.clone(),
+            candidates[0].clone(),
+        )
+        .await
+        .unwrap();
 
         assert!(out2.already_existed);
         assert_eq!(out2.restored_from_lifecycle, Some(ChatLifecycle::Archived));
@@ -659,18 +748,29 @@ mod tests {
         assert_eq!(second.archived_at_ms, None);
 
         // Re-importing an already-open chat preserves its Open lifecycle.
-        db.update_chat(
-            &first.chat_id,
-            &ChatRecordPatch {
-                lifecycle: Some(ChatLifecycle::Open),
-                ..Default::default()
-            },
-        )
+        let first_id = first.chat_id.clone();
+
+        db.write(move |db| {
+            db.update_chat(
+                &first_id,
+                &ChatRecordPatch {
+                    lifecycle: Some(ChatLifecycle::Open),
+                    ..Default::default()
+                },
+            )
+        })
+        .await
         .unwrap();
 
-        let (third, out3) =
-            import_external_chat_into_db(&db, &blobs, &workspace, &provider, &candidates[0])
-                .unwrap();
+        let (third, out3) = import_external_chat(
+            &db,
+            Arc::clone(&blobs),
+            workspace.clone(),
+            provider.clone(),
+            candidates[0].clone(),
+        )
+        .await
+        .unwrap();
 
         assert!(out3.already_existed);
         assert_eq!(out3.restored_from_lifecycle, None);
@@ -678,8 +778,8 @@ mod tests {
         assert_eq!(third.lifecycle, ChatLifecycle::Open);
     }
 
-    #[test]
-    fn large_file_head_tail_summary_parallel_scan_and_early_preview_work() {
+    #[tokio::test]
+    async fn large_file_head_tail_summary_parallel_scan_and_early_preview_work() {
         let tmp = TempDir::new().unwrap();
         let ws_dir = tmp.path().join("repo");
         let claude_dir = tmp.path().join("claude");
@@ -792,7 +892,7 @@ mod tests {
             .unwrap();
         }
 
-        let db = SqliteDatabase::open_in_memory().unwrap();
+        let db = Database::open_in_memory().unwrap();
         let workspace = sample_workspace(&ws_dir);
         let provider = claude_provider("p-claude", &claude_dir);
 
@@ -808,7 +908,8 @@ mod tests {
             slice::from_ref(&provider),
             Some(&overrides),
             DEFAULT_MAX_FILES_PER_SOURCE,
-        );
+        )
+        .await;
 
         assert_eq!(candidates.len(), 13);
 
@@ -844,8 +945,8 @@ mod tests {
         assert_eq!(preview.title, "Renamed Large Session");
     }
 
-    #[test]
-    fn antigravity_real_cli_schema_parses_source_title_cwd_and_skips_internal() {
+    #[tokio::test]
+    async fn antigravity_real_cli_schema_parses_source_title_cwd_and_skips_internal() {
         let tmp = TempDir::new().unwrap();
         let ws_dir = tmp.path().join("project-a");
         let ag_dir = tmp.path().join("antigravity-cli");
@@ -947,7 +1048,7 @@ mod tests {
         fs::write(main_logs.join("transcript_full.jsonl"), &main_transcript).unwrap();
         fs::write(sub_logs.join("transcript.jsonl"), &main_transcript).unwrap();
 
-        let db = SqliteDatabase::open_in_memory().unwrap();
+        let db = Database::open_in_memory().unwrap();
         let blobs = BlobStore::open(tmp.path().join("blobs")).unwrap();
         let workspace = sample_workspace(&ws_dir);
         let provider = antigravity_provider("p-ag");
@@ -964,7 +1065,8 @@ mod tests {
             slice::from_ref(&provider),
             Some(&overrides),
             DEFAULT_MAX_FILES_PER_SOURCE,
-        );
+        )
+        .await;
 
         assert_eq!(candidates.len(), 1);
         assert_eq!(candidates[0].external_chat_id.as_str(), "ag-main-1");
@@ -1000,8 +1102,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn antigravity_desktop_summaries_db_enriches_brain_and_lists_pb_sessions() {
+    #[tokio::test]
+    async fn antigravity_desktop_summaries_db_enriches_brain_and_lists_pb_sessions() {
         let tmp = TempDir::new().unwrap();
         let ws_dir = tmp.path().join("desktop-ws");
         let desktop_root = tmp.path().join("antigravity");
@@ -1131,7 +1233,7 @@ mod tests {
         fs::write(sub_logs.join("transcript.jsonl"), &line).unwrap();
         fs::write(convs_dir.join("desk-pb-1.pb"), b"fake-pb-bytes").unwrap();
 
-        let db = SqliteDatabase::open_in_memory().unwrap();
+        let db = Database::open_in_memory().unwrap();
         let workspace = sample_workspace(&ws_dir);
         let provider = antigravity_provider("p-ag");
 
@@ -1147,7 +1249,8 @@ mod tests {
             slice::from_ref(&provider),
             Some(&overrides),
             DEFAULT_MAX_FILES_PER_SOURCE,
-        );
+        )
+        .await;
 
         assert_eq!(candidates.len(), 2);
 
@@ -1171,8 +1274,8 @@ mod tests {
         assert_eq!(pb_cand.message_count, Some(86));
     }
 
-    #[test]
-    fn refresh_if_changed_and_local_activity_sync_status_preserve_watermarks() {
+    #[tokio::test]
+    async fn refresh_if_changed_and_local_activity_sync_status_preserve_watermarks() {
         let dir = TempDir::new().expect("tempdir");
         let ws_dir = dir.path().join("repo");
         let ag_root = dir.path().join("antigravity");
@@ -1199,13 +1302,20 @@ mod tests {
 
         fs::write(&ag_file, format!("{initial_line}\n")).unwrap();
 
-        let db = SqliteDatabase::open_in_memory().unwrap();
-        let blobs = BlobStore::open(dir.path().join("blobs")).unwrap();
+        let db = Database::open_in_memory().unwrap();
+        let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).unwrap());
         let workspace = sample_workspace(&ws_dir);
         let provider = antigravity_provider("p-ag");
 
-        db.upsert_workspace(&workspace, None).unwrap();
-        db.upsert_provider(&provider, now_ms()).unwrap();
+        let ws_seed = workspace.clone();
+        let prov_seed = provider.clone();
+
+        db.write(move |db| {
+            db.upsert_workspace(&ws_seed, None)?;
+            db.upsert_provider(&prov_seed, now_ms())
+        })
+        .await
+        .unwrap();
 
         let overrides = ExternalScanRootsOverride {
             claude_dirs: Some(Vec::new()),
@@ -1219,15 +1329,19 @@ mod tests {
             slice::from_ref(&provider),
             Some(&overrides),
             DEFAULT_MAX_FILES_PER_SOURCE,
-        );
+        )
+        .await;
 
         let ag_cand = candidates.into_iter().next().expect("ag candidate");
 
-        let (record, _) =
-            import_external_chat_into_db(&db, &blobs, &workspace, &provider, &ag_cand).unwrap();
+        let (record, _) = import_external_chat(&db, blobs, workspace, provider, ag_cand)
+            .await
+            .unwrap();
 
         assert!(
-            !refresh_chat_sync_watermark_if_changed(&db, &record.chat_id, false).unwrap(),
+            !refresh_chat_sync_watermark_if_changed(&db, &record.chat_id, false)
+                .await
+                .unwrap(),
             "unchanged disk file must not report a watermark change"
         );
 
@@ -1245,18 +1359,29 @@ mod tests {
         assert_eq!(suppressed.size_delta_bytes, Some(0));
 
         assert!(
-            refresh_chat_sync_watermark_if_changed(&db, &record.chat_id, false).unwrap(),
+            refresh_chat_sync_watermark_if_changed(&db, &record.chat_id, false)
+                .await
+                .unwrap(),
             "grown disk file must advance watermark and return true"
         );
 
-        let updated = db.get_chat(&record.chat_id).unwrap().unwrap();
+        let rec_id = record.chat_id.clone();
+
+        let updated = db
+            .read(move |db| db.get_chat(&rec_id))
+            .await
+            .unwrap()
+            .unwrap();
+
         let check_after_window = now_ms().saturating_add(LOCAL_WRITE_SUPPRESSION_MS + 10_000);
         let synced_status = inspect_chat_external_sync(&updated, check_after_window);
 
         assert_eq!(synced_status.status, ExternalChatSyncState::UpToDate);
         assert_eq!(synced_status.size_delta_bytes, Some(0));
         assert!(
-            !refresh_chat_sync_watermark_if_changed(&db, &record.chat_id, false).unwrap(),
+            !refresh_chat_sync_watermark_if_changed(&db, &record.chat_id, false)
+                .await
+                .unwrap(),
             "subsequent check without new disk write must return false"
         );
     }

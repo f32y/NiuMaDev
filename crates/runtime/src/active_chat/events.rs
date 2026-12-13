@@ -77,7 +77,7 @@ impl ActiveChat {
                     biased;
                     maybe_event = rx.recv() => {
                         match maybe_event {
-                            Some(event) => active.handle_client_event(event),
+                            Some(event) => active.handle_client_event(event).await,
                             None => break,
                         }
                     }
@@ -88,7 +88,7 @@ impl ActiveChat {
                         };
 
                         while let Ok(event) = rx.try_recv() {
-                            active.handle_client_event(event);
+                            active.handle_client_event(event).await;
                         }
 
                         let _ = ack.send(());
@@ -117,7 +117,7 @@ impl ActiveChat {
         }
     }
 
-    pub(super) fn handle_client_event(self: &Arc<Self>, mut event: ClientEvent) {
+    pub(super) async fn handle_client_event(self: &Arc<Self>, mut event: ClientEvent) {
         if self
             .external_sync
             .allow_local_watermark_sync
@@ -169,15 +169,18 @@ impl ActiveChat {
                     .is_some_and(|prompt| !prompt.trim().is_empty()) =>
             {
                 self.rehydrate_subagent_items_if_needed(&delta.subagent_id, true)
+                    .await
             }
             ClientEvent::SubagentTranscript { subagent_id, .. } => {
                 self.rehydrate_subagent_items_if_needed(subagent_id, false)
+                    .await
             }
             ClientEvent::SubagentRebound {
                 from_subagent_id,
                 to_subagent_id,
             } => {
-                self.prepare_db_for_subagent_rebind(from_subagent_id, to_subagent_id);
+                self.prepare_db_for_subagent_rebind(from_subagent_id, to_subagent_id)
+                    .await;
 
                 None
             }
@@ -834,16 +837,18 @@ impl ActiveChat {
         }
 
         if checkpoint_needed {
-            self.checkpoint_to_storage();
+            self.checkpoint_to_storage().await;
         } else {
-            self.flush_subagent_persists(&pending_evicted_subagents);
+            self.flush_subagent_persists(pending_evicted_subagents)
+                .await;
 
             if let Some((chat_id, title, updated_at_ms)) = auto_title_persist {
-                let _ = self.db.lock().update_chat_auto_title(
-                    &chat_id,
-                    &title,
-                    updated_at_ms.unwrap_or_else(now_ms),
-                );
+                let ts = updated_at_ms.unwrap_or_else(now_ms);
+
+                let _ = self
+                    .db
+                    .write(move |db| db.update_chat_auto_title(&chat_id, &title, ts))
+                    .await;
             }
 
             if self.is_external_sync_monitoring_enabled()
@@ -861,18 +866,24 @@ impl ActiveChat {
                     .then(|| self.chat_id.clone())
                 };
 
-                if let Some(chat_id) = idle_live_chat
-                    && self
+                if let Some(chat_id) = idle_live_chat {
+                    let chat_id_read = chat_id.clone();
+
+                    let has_external_file = self
                         .db
-                        .lock()
-                        .get_chat(&chat_id)
-                        .ok()
-                        .flatten()
-                        .and_then(|record| record.backend_meta.external_import)
-                        .and_then(|meta| meta.file_path)
-                        .is_some()
-                {
-                    self.schedule_external_watermark_followup(chat_id);
+                        .read(move |db| {
+                            Ok(db
+                                .get_chat(&chat_id_read)?
+                                .and_then(|record| record.backend_meta.external_import)
+                                .and_then(|meta| meta.file_path)
+                                .is_some())
+                        })
+                        .await
+                        .unwrap_or(false);
+
+                    if has_external_file {
+                        self.schedule_external_watermark_followup(chat_id);
+                    }
                 }
             }
         }

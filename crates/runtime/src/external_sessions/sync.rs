@@ -1,10 +1,9 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use nmd_protocol::id::ChatId;
 use nmd_protocol::workspace::{ExternalChatSyncState, ExternalChatSyncStatus};
-use nmd_storage::database::SqliteDatabase;
-use nmd_storage::error::StorageError;
 use nmd_storage::records::{ChatRecord, ChatRecordPatch};
+use nmd_storage::{Database, StorageError};
 
 use super::jsonl::read_file_watermark;
 use crate::time::now_ms;
@@ -143,42 +142,50 @@ pub fn inspect_chat_external_sync(
 }
 
 /// Refreshes the persisted external file watermark after local writes or reload.
-pub fn refresh_chat_sync_watermark(
-    db: &SqliteDatabase,
+pub async fn refresh_chat_sync_watermark(
+    db: &Database,
     chat_id: &ChatId,
     mark_local_write: bool,
 ) -> Result<bool, StorageError> {
-    refresh_chat_sync_watermark_inner(db, chat_id, mark_local_write, false)
+    refresh_chat_sync_watermark_inner(db, chat_id, mark_local_write, false).await
 }
 
 /// Refreshes the persisted external file watermark only when disk metadata changed (or when
 /// `mark_local_write` is set). Returns `true` when the disk file watermark advanced.
-pub fn refresh_chat_sync_watermark_if_changed(
-    db: &SqliteDatabase,
+pub async fn refresh_chat_sync_watermark_if_changed(
+    db: &Database,
     chat_id: &ChatId,
     mark_local_write: bool,
 ) -> Result<bool, StorageError> {
-    refresh_chat_sync_watermark_inner(db, chat_id, mark_local_write, true)
+    refresh_chat_sync_watermark_inner(db, chat_id, mark_local_write, true).await
 }
 
-fn refresh_chat_sync_watermark_inner(
-    db: &SqliteDatabase,
+async fn refresh_chat_sync_watermark_inner(
+    db: &Database,
     chat_id: &ChatId,
     mark_local_write: bool,
     only_when_disk_changed: bool,
 ) -> Result<bool, StorageError> {
-    let Some(mut record) = db.get_chat(chat_id)? else {
+    let chat_id_read = chat_id.clone();
+
+    let Some(record) = db.read(move |db| db.get_chat(&chat_id_read)).await? else {
         return Ok(false);
     };
 
-    let Some(import_meta) = record.backend_meta.external_import.as_mut() else {
+    let Some(import_meta) = record.backend_meta.external_import.as_ref() else {
         return Ok(false);
     };
 
-    let disk = import_meta
-        .file_path
-        .as_deref()
-        .and_then(|file_path| read_file_watermark(Path::new(file_path)));
+    let disk = match import_meta.file_path.as_deref() {
+        Some(file_path) => {
+            let path = PathBuf::from(file_path);
+
+            tokio::task::spawn_blocking(move || read_file_watermark(&path))
+                .await
+                .unwrap_or(None)
+        }
+        None => None,
+    };
 
     let disk_changed = disk.is_some_and(|wm| {
         import_meta.synced_mtime_ms != Some(wm.mtime_ms)
@@ -189,24 +196,44 @@ fn refresh_chat_sync_watermark_inner(
         return Ok(false);
     }
 
-    if mark_local_write || disk_changed {
-        import_meta.last_local_write_at_ms = Some(now_ms());
-    }
+    let chat_id_write = chat_id.clone();
 
-    if let Some(disk) = disk {
-        import_meta.synced_mtime_ms = Some(disk.mtime_ms);
-        import_meta.synced_size_bytes = Some(disk.size_bytes);
-        import_meta.dismissed_mtime_ms = None;
-        import_meta.dismissed_size_bytes = None;
-    }
+    let updated = db
+        .write(move |db| {
+            let Some(mut fresh) = db.read().get_chat(&chat_id_write)? else {
+                return Ok(false);
+            };
 
-    db.update_chat(
-        chat_id,
-        &ChatRecordPatch {
-            backend_meta: Some(record.backend_meta),
-            ..ChatRecordPatch::default()
-        },
-    )?;
+            let Some(meta) = fresh.backend_meta.external_import.as_mut() else {
+                return Ok(false);
+            };
+
+            if mark_local_write || disk_changed {
+                meta.last_local_write_at_ms = Some(now_ms());
+            }
+
+            if let Some(disk) = disk {
+                meta.synced_mtime_ms = Some(disk.mtime_ms);
+                meta.synced_size_bytes = Some(disk.size_bytes);
+                meta.dismissed_mtime_ms = None;
+                meta.dismissed_size_bytes = None;
+            }
+
+            db.update_chat(
+                &chat_id_write,
+                &ChatRecordPatch {
+                    backend_meta: Some(fresh.backend_meta),
+                    ..ChatRecordPatch::default()
+                },
+            )?;
+
+            Ok(true)
+        })
+        .await?;
+
+    if !updated {
+        return Ok(false);
+    }
 
     Ok(if only_when_disk_changed {
         disk_changed
@@ -217,32 +244,57 @@ fn refresh_chat_sync_watermark_inner(
 
 /// Records the current disk watermark as dismissed so the sync banner stays hidden
 /// until the external log file is modified again.
-pub fn dismiss_chat_external_sync(
-    db: &SqliteDatabase,
+pub async fn dismiss_chat_external_sync(
+    db: &Database,
     chat_id: &ChatId,
 ) -> Result<Option<ExternalChatSyncStatus>, StorageError> {
-    let Some(mut record) = db.get_chat(chat_id)? else {
+    let chat_id_read = chat_id.clone();
+
+    let Some(record) = db.read(move |db| db.get_chat(&chat_id_read)).await? else {
         return Ok(None);
     };
 
-    let Some(import_meta) = record.backend_meta.external_import.as_mut() else {
+    let Some(import_meta) = record.backend_meta.external_import.as_ref() else {
         return Ok(Some(inspect_chat_external_sync(&record, now_ms())));
     };
 
-    if let Some(file_path) = import_meta.file_path.as_deref()
-        && let Some(disk) = read_file_watermark(Path::new(file_path))
-    {
-        import_meta.dismissed_mtime_ms = Some(disk.mtime_ms);
-        import_meta.dismissed_size_bytes = Some(disk.size_bytes);
-    }
+    let disk = match import_meta.file_path.as_deref() {
+        Some(file_path) => {
+            let path = PathBuf::from(file_path);
 
-    db.update_chat(
-        chat_id,
-        &ChatRecordPatch {
-            backend_meta: Some(record.backend_meta.clone()),
-            ..ChatRecordPatch::default()
-        },
-    )?;
+            tokio::task::spawn_blocking(move || read_file_watermark(&path))
+                .await
+                .unwrap_or(None)
+        }
+        None => None,
+    };
 
-    Ok(Some(inspect_chat_external_sync(&record, now_ms())))
+    let chat_id_write = chat_id.clone();
+
+    let updated = db
+        .write(move |db| {
+            let Some(mut fresh) = db.read().get_chat(&chat_id_write)? else {
+                return Ok(None);
+            };
+
+            if let Some(meta) = fresh.backend_meta.external_import.as_mut()
+                && let Some(disk) = disk
+            {
+                meta.dismissed_mtime_ms = Some(disk.mtime_ms);
+                meta.dismissed_size_bytes = Some(disk.size_bytes);
+            }
+
+            db.update_chat(
+                &chat_id_write,
+                &ChatRecordPatch {
+                    backend_meta: Some(fresh.backend_meta.clone()),
+                    ..ChatRecordPatch::default()
+                },
+            )?;
+
+            Ok(Some(fresh))
+        })
+        .await?;
+
+    Ok(updated.map(|rec| inspect_chat_external_sync(&rec, now_ms())))
 }

@@ -2,7 +2,7 @@
 //! providers, workspaces, MCP approvals, and host lifecycle events.
 
 pub use self::fork::rename_chat_in_db;
-pub use self::providers::default_builtin_providers;
+pub use self::providers::{default_builtin_providers, ensure_default_providers_in_db};
 pub use crate::client_factory::{
     AgentClientFactory, ClientSpawnRequest, DefaultAgentClientFactory,
 };
@@ -25,12 +25,12 @@ use nmd_protocol::chat::{
 use nmd_protocol::id::{
     BackgroundTaskId, ChatId, ExternalChatId, ProviderId, SubagentId, WorkspaceId,
 };
-use nmd_protocol::mcp::{McpServerApproval, McpServerConfig};
+use nmd_protocol::mcp::{McpServerApproval, McpServerConfig, PersistedMcpApprovals};
 use nmd_protocol::provider::{ProviderConfig, ProviderKind, ProviderModelSettings};
 use nmd_protocol::state::{AppPreferencesPatch, DesktopUiStatePatch, PatchedAppState};
 use nmd_protocol::workspace::{ChatKind, ChatLifecycle, WorkspaceConfig};
+use nmd_storage::Database;
 use nmd_storage::blob_store::BlobStore;
-use nmd_storage::database::SqliteDatabase;
 use nmd_storage::html_render_store::HtmlRenderStore;
 use nmd_storage::records::{ChatListFilter, ChatRecord, ChatRecordPatch, TranscriptPage};
 use nmd_storage::secret_cipher::SecretCipher;
@@ -64,7 +64,7 @@ use crate::workspace::{GitBranchReader, WorkspaceFileIndex, resolve_effective_mc
 const MAX_HYDRATED_TRANSCRIPT_ITEMS: usize = 50_000;
 
 pub struct AppRuntimeConfig {
-    pub db: Arc<Mutex<SqliteDatabase>>,
+    pub db: Database,
     pub blobs: Arc<BlobStore>,
     pub html_renders: Arc<HtmlRenderStore>,
     pub cipher: Arc<SecretCipher>,
@@ -73,15 +73,12 @@ pub struct AppRuntimeConfig {
     pub debug_log_dir: Option<PathBuf>,
     pub client_factory: Option<Arc<dyn AgentClientFactory>>,
     pub thought_level_memory: Option<Arc<Mutex<ModelThoughtLevelMemory>>>,
-    pub mcp_approvals: Option<Arc<Mutex<McpApprovalStore>>>,
+    pub initial_mcp_approvals: Option<PersistedMcpApprovals>,
+    pub initial_external_sync_monitoring_enabled: Option<bool>,
 }
 
 impl AppRuntimeConfig {
-    pub fn new(
-        db: Arc<Mutex<SqliteDatabase>>,
-        blobs: Arc<BlobStore>,
-        html_renders: Arc<HtmlRenderStore>,
-    ) -> Self {
+    pub fn new(db: Database, blobs: Arc<BlobStore>, html_renders: Arc<HtmlRenderStore>) -> Self {
         Self {
             db,
             blobs,
@@ -92,7 +89,8 @@ impl AppRuntimeConfig {
             debug_log_dir: None,
             client_factory: None,
             thought_level_memory: None,
-            mcp_approvals: None,
+            initial_mcp_approvals: None,
+            initial_external_sync_monitoring_enabled: None,
         }
     }
 }
@@ -137,7 +135,7 @@ pub struct RewindRuntimeRequest {
 /// Top-level runtime host coordinating active chats, SQLite persistence, built-in MCP server,
 /// and provider client lifecycle.
 pub struct AppRuntime {
-    db: Arc<Mutex<SqliteDatabase>>,
+    db: Database,
     blobs: Arc<BlobStore>,
     html_renders: Arc<HtmlRenderStore>,
     cipher: Arc<SecretCipher>,
@@ -148,6 +146,8 @@ pub struct AppRuntime {
     next_lifecycle_epoch: AtomicU64,
     thought_level_memory: Arc<Mutex<ModelThoughtLevelMemory>>,
     mcp_approvals: Arc<Mutex<McpApprovalStore>>,
+    needs_mcp_approvals_hydrate: AtomicBool,
+    needs_external_sync_hydrate: AtomicBool,
     host_events: HostEventBus,
     tokio_handle: Mutex<Option<TokioHandle>>,
     file_index: WorkspaceFileIndex,
@@ -159,8 +159,8 @@ pub struct AppRuntime {
 }
 
 impl AppRuntime {
-    /// Synchronously constructs an `AppRuntime` backed by SQLite, stores, and workspace caches
-    /// so UI callers can use storage/cache APIs immediately before async services boot.
+    /// Synchronously constructs an `AppRuntime` backed by the `Database` actor handle, stores,
+    /// and workspace caches without performing any blocking database I/O.
     pub fn new(config: AppRuntimeConfig) -> Arc<Self> {
         let html_renders = Arc::clone(&config.html_renders);
 
@@ -172,17 +172,19 @@ impl AppRuntime {
             .thought_level_memory
             .unwrap_or_else(|| Arc::new(Mutex::new(ModelThoughtLevelMemory::new())));
 
-        let mcp_approvals = config.mcp_approvals.unwrap_or_else(|| {
-            Arc::new(Mutex::new(McpApprovalStore::load_from_db(
-                &config.db.lock(),
-            )))
-        });
+        let (mcp_approvals, needs_mcp_approvals_hydrate) = match config.initial_mcp_approvals {
+            Some(persisted) => (
+                Arc::new(Mutex::new(McpApprovalStore::from_persisted(persisted))),
+                false,
+            ),
+            None => (Arc::new(Mutex::new(McpApprovalStore::default())), true),
+        };
 
-        let external_sync_monitoring_enabled = config
-            .db
-            .lock()
-            .get_persisted_app_state()
-            .is_ok_and(|state| state.preferences.monitor_external_session_changes);
+        let (external_sync_monitoring_enabled, needs_external_sync_hydrate) =
+            match config.initial_external_sync_monitoring_enabled {
+                Some(enabled) => (enabled, false),
+                None => (false, true),
+            };
 
         Arc::new(Self {
             db: config.db,
@@ -196,6 +198,8 @@ impl AppRuntime {
             next_lifecycle_epoch: AtomicU64::new(1),
             thought_level_memory,
             mcp_approvals,
+            needs_mcp_approvals_hydrate: AtomicBool::new(needs_mcp_approvals_hydrate),
+            needs_external_sync_hydrate: AtomicBool::new(needs_external_sync_hydrate),
             host_events: HostEventBus::new(),
             tokio_handle: Mutex::new(TokioHandle::try_current().ok()),
             file_index: WorkspaceFileIndex::default(),
@@ -207,9 +211,43 @@ impl AppRuntime {
         })
     }
 
-    /// Starts async background services (the built-in MCP server and Tokio handle propagation)
-    /// for a runtime constructed via [`Self::new`]. Safe to call multiple times.
+    /// Starts async background services (the built-in MCP server, Tokio handle propagation, and
+    /// deferred startup state hydration) for a runtime constructed via [`Self::new`]. Safe to call
+    /// multiple times.
     pub async fn start_services(&self) -> Result<(), RuntimeError> {
+        let hydrate_mcp = self
+            .needs_mcp_approvals_hydrate
+            .swap(false, Ordering::AcqRel);
+
+        let hydrate_sync = self
+            .needs_external_sync_hydrate
+            .swap(false, Ordering::AcqRel);
+
+        if hydrate_mcp || hydrate_sync {
+            if let Ok((loaded_mcp, loaded_sync)) = self
+                .db
+                .read(move |db| {
+                    let mcp = hydrate_mcp.then(|| McpApprovalStore::load_from_db(db));
+
+                    let sync = hydrate_sync.then(|| {
+                        db.get_persisted_app_state()
+                            .is_ok_and(|state| state.preferences.monitor_external_session_changes)
+                    });
+
+                    Ok((mcp, sync))
+                })
+                .await
+            {
+                if let Some(store) = loaded_mcp {
+                    *self.mcp_approvals.lock() = store;
+                }
+
+                if let Some(enabled) = loaded_sync {
+                    self.set_external_sync_monitoring_enabled(enabled);
+                }
+            }
+        }
+
         if let Ok(handle) = TokioHandle::try_current() {
             *self.tokio_handle.lock() = Some(handle.clone());
 
@@ -267,11 +305,21 @@ impl AppRuntime {
 
         let chats: Vec<Arc<ActiveChat>> = self.active_chats.lock().values().cloned().collect();
 
+        let handle = self.resolve_tokio_handle();
+
         for active in chats {
             active.set_external_sync_monitoring_enabled(enabled);
 
             if enabled && active.is_live() {
-                active.record_local_external_write_and_followup(true);
+                if let Some(ref rt_handle) = handle {
+                    let active_for_sync = Arc::clone(&active);
+
+                    rt_handle.spawn(async move {
+                        active_for_sync
+                            .record_local_external_write_and_followup(true)
+                            .await;
+                    });
+                }
             }
         }
     }
@@ -287,7 +335,7 @@ impl AppRuntime {
         }
     }
 
-    pub fn db(&self) -> &Arc<Mutex<SqliteDatabase>> {
+    pub fn db(&self) -> &Database {
         &self.db
     }
 
@@ -355,15 +403,14 @@ impl AppRuntime {
         &self.thought_level_memory
     }
 
-    pub fn mcp_approvals(&self) -> &Arc<Mutex<McpApprovalStore>> {
-        &self.mcp_approvals
-    }
-
     pub fn list_always_allowed_mcp_servers(&self) -> Vec<McpServerApproval> {
         self.mcp_approvals.lock().list_approvals()
     }
 
-    pub fn revoke_mcp_server_approval(&self, server_name: &str) -> Result<bool, RuntimeError> {
+    pub async fn revoke_mcp_server_approval(
+        &self,
+        server_name: &str,
+    ) -> Result<bool, RuntimeError> {
         let (removed, persisted) = {
             let mut store = self.mcp_approvals.lock();
 
@@ -373,7 +420,11 @@ impl AppRuntime {
         };
 
         if let Some(persisted) = persisted {
-            self.db.lock().set_mcp_approvals(&persisted, now_ms())?;
+            let now = now_ms();
+
+            self.db
+                .write(move |db| db.set_mcp_approvals(&persisted, now))
+                .await?;
         }
 
         let chats: Vec<Arc<ActiveChat>> = self.active_chats.lock().values().cloned().collect();
@@ -385,7 +436,7 @@ impl AppRuntime {
         Ok(removed)
     }
 
-    pub fn clear_all_mcp_server_approvals(&self) -> Result<bool, RuntimeError> {
+    pub async fn clear_all_mcp_server_approvals(&self) -> Result<bool, RuntimeError> {
         let (cleared, persisted) = {
             let mut store = self.mcp_approvals.lock();
 
@@ -395,7 +446,11 @@ impl AppRuntime {
         };
 
         if let Some(persisted) = persisted {
-            self.db.lock().set_mcp_approvals(&persisted, now_ms())?;
+            let now = now_ms();
+
+            self.db
+                .write(move |db| db.set_mcp_approvals(&persisted, now))
+                .await?;
         }
 
         let chats: Vec<Arc<ActiveChat>> = self.active_chats.lock().values().cloned().collect();
@@ -486,16 +541,21 @@ impl AppRuntime {
         &self.git_branch
     }
 
-    pub fn list_workspaces(&self) -> Result<Vec<WorkspaceConfig>, RuntimeError> {
-        Ok(self.db.lock().list_workspaces()?)
+    pub async fn list_workspaces(&self) -> Result<Vec<WorkspaceConfig>, RuntimeError> {
+        Ok(self.db.read(|db| db.list_workspaces()).await?)
     }
 
-    pub fn upsert_workspace(
+    pub async fn upsert_workspace(
         &self,
         workspace: &WorkspaceConfig,
         sort_order: Option<i64>,
     ) -> Result<(), RuntimeError> {
-        self.db.lock().upsert_workspace(workspace, sort_order)?;
+        let ws = workspace.clone();
+
+        self.db
+            .write(move |db| db.upsert_workspace(&ws, sort_order))
+            .await?;
+
         self.file_index.invalidate(Some(&workspace.id));
 
         self.host_events.emit(HostEvent::WorkspacesChanged);
@@ -503,13 +563,15 @@ impl AppRuntime {
         Ok(())
     }
 
-    pub fn delete_workspace(
+    pub async fn delete_workspace(
         &self,
         workspace_id: &WorkspaceId,
     ) -> Result<Vec<ChatId>, RuntimeError> {
         self.file_index.invalidate(Some(workspace_id));
 
-        let deleted_chats = self.db.lock().delete_workspace(workspace_id)?;
+        let ws_id = workspace_id.clone();
+
+        let deleted_chats = self.db.write(move |db| db.delete_workspace(&ws_id)).await?;
 
         self.host_events.emit(HostEvent::WorkspacesChanged);
 
@@ -522,7 +584,7 @@ impl AppRuntime {
         Ok(deleted_chats)
     }
 
-    pub fn patch_app_state(
+    pub async fn patch_app_state(
         &self,
         preferences_patch: Option<AppPreferencesPatch>,
         desktop_ui_patch: Option<DesktopUiStatePatch>,
@@ -531,11 +593,12 @@ impl AppRuntime {
             .as_ref()
             .and_then(|patch| patch.monitor_external_session_changes);
 
-        let patched = self.db.lock().patch_persisted_app_state(
-            preferences_patch,
-            desktop_ui_patch,
-            now_ms(),
-        )?;
+        let now = now_ms();
+
+        let patched = self
+            .db
+            .write(move |db| db.patch_persisted_app_state(preferences_patch, desktop_ui_patch, now))
+            .await?;
 
         if let Some(enabled) = monitor_toggle {
             self.set_external_sync_monitoring_enabled(enabled);
@@ -544,11 +607,13 @@ impl AppRuntime {
         Ok(patched)
     }
 
-    pub fn effective_mcp_servers(
+    pub async fn effective_mcp_servers(
         &self,
         workspace_id: &WorkspaceId,
     ) -> Result<Vec<McpServerConfig>, RuntimeError> {
-        let all = self.db.lock().list_mcp_servers(&self.cipher)?;
+        let cipher = Arc::clone(&self.cipher);
+
+        let all = self.db.read(move |db| db.list_mcp_servers(&cipher)).await?;
 
         Ok(resolve_effective_mcp_servers(&all, workspace_id))
     }
@@ -601,12 +666,18 @@ impl AppRuntime {
             .map(|active| active.subscribe_subagent_events())
     }
 
-    pub fn set_draft(
+    pub async fn set_draft(
         &self,
         chat_id: &ChatId,
         draft: &StoredComposerDraft,
     ) -> Result<(), RuntimeError> {
-        self.db.lock().set_draft(chat_id, draft, now_ms())?;
+        let chat_id = chat_id.clone();
+        let draft = draft.clone();
+        let now = now_ms();
+
+        self.db
+            .write(move |db| db.set_draft(&chat_id, &draft, now))
+            .await?;
 
         Ok(())
     }
@@ -616,16 +687,23 @@ impl AppRuntime {
             .is_some_and(|active| active.is_likely_local_external_write(check_now_ms))
     }
 
-    pub fn get_chat(&self, chat_id: &ChatId) -> Result<Option<ChatRecord>, RuntimeError> {
-        Ok(self.db.lock().get_chat(chat_id)?)
+    pub async fn get_chat(&self, chat_id: &ChatId) -> Result<Option<ChatRecord>, RuntimeError> {
+        let chat_id = chat_id.clone();
+
+        Ok(self.db.read(move |db| db.get_chat(&chat_id)).await?)
     }
 
-    pub fn list_chats(&self, filter: &ChatListFilter) -> Result<Vec<ChatRecord>, RuntimeError> {
-        Ok(self.db.lock().list_chats(filter)?)
+    pub async fn list_chats(
+        &self,
+        filter: &ChatListFilter,
+    ) -> Result<Vec<ChatRecord>, RuntimeError> {
+        let filter = filter.clone();
+
+        Ok(self.db.read(move |db| db.list_chats(&filter)).await?)
     }
 
     /// Creates a persisted local chat record immediately without launching the CLI yet.
-    pub fn create_local_chat(
+    pub async fn create_local_chat(
         &self,
         workspace_id: &WorkspaceId,
         provider: &ProviderConfig,
@@ -668,7 +746,11 @@ impl AppRuntime {
             archived_at_ms: None,
         };
 
-        self.db.lock().upsert_chat(&record)?;
+        let record_for_write = record.clone();
+
+        self.db
+            .write(move |db| db.upsert_chat(&record_for_write))
+            .await?;
 
         self.host_events.emit(HostEvent::ChatSummaryChanged {
             chat_id: record.chat_id.clone(),
@@ -679,7 +761,7 @@ impl AppRuntime {
 
     /// Duplicates a persisted chat record and its transcript history up to an optional turn
     /// without requiring a live CLI, generating a context handoff digest for the forked branch.
-    pub fn fork_local_chat(
+    pub async fn fork_local_chat(
         &self,
         source_chat_id: &ChatId,
         title: Option<String>,
@@ -692,30 +774,36 @@ impl AppRuntime {
         {
             allow_native_fork = !active.phase().is_working();
 
-            active.checkpoint_to_storage();
+            active.checkpoint_to_storage().await;
         }
 
-        let db = self.db.lock();
+        let source_id = source_chat_id.clone();
 
-        fork_local_chat_in_db_with_options(
-            &db,
-            source_chat_id,
-            title,
-            up_to_turn,
-            allow_native_fork,
-        )
+        self.db
+            .write(move |db| {
+                Ok(fork_local_chat_in_db_with_options(
+                    db,
+                    &source_id,
+                    title,
+                    up_to_turn,
+                    allow_native_fork,
+                ))
+            })
+            .await?
     }
 
-    pub fn rename_chat(
+    pub async fn rename_chat(
         &self,
         chat_id: &ChatId,
         custom_title: Option<&str>,
     ) -> Result<Option<ChatRecord>, RuntimeError> {
-        let updated = {
-            let db = self.db.lock();
+        let chat_id_write = chat_id.clone();
+        let custom_owned = custom_title.map(str::to_string);
 
-            rename_chat_in_db(&db, chat_id, custom_title)?
-        };
+        let updated = self
+            .db
+            .write(move |db| rename_chat_in_db(db, &chat_id_write, custom_owned.as_deref()))
+            .await?;
 
         if let Some(ref record) = updated
             && let Some(active) = self.get_active_chat(chat_id)
@@ -732,18 +820,26 @@ impl AppRuntime {
         Ok(updated)
     }
 
-    pub fn set_chat_lifecycle(
+    pub async fn set_chat_lifecycle(
         &self,
         chat_id: &ChatId,
         lifecycle: ChatLifecycle,
     ) -> Result<Option<ChatRecord>, RuntimeError> {
-        let patch = ChatRecordPatch {
-            lifecycle: Some(lifecycle),
-            updated_at_ms: Some(now_ms()),
-            ..ChatRecordPatch::default()
-        };
+        let chat_id_write = chat_id.clone();
+        let now = now_ms();
 
-        let updated = self.db.lock().update_chat(chat_id, &patch)?;
+        let updated = self
+            .db
+            .write(move |db| {
+                let patch = ChatRecordPatch {
+                    lifecycle: Some(lifecycle),
+                    updated_at_ms: Some(now),
+                    ..ChatRecordPatch::default()
+                };
+
+                db.update_chat(&chat_id_write, &patch)
+            })
+            .await?;
 
         if updated.is_some() {
             self.host_events.emit(HostEvent::ChatSummaryChanged {
@@ -754,27 +850,34 @@ impl AppRuntime {
         Ok(updated)
     }
 
-    pub fn load_history_tail(
+    pub async fn load_history_tail(
         &self,
         chat_id: &ChatId,
         page_size: usize,
     ) -> Result<TranscriptPage, RuntimeError> {
-        Ok(self.db.lock().get_transcript_tail(chat_id, page_size)?)
+        let chat_id = chat_id.clone();
+
+        Ok(self
+            .db
+            .read(move |db| db.get_transcript_tail(&chat_id, page_size))
+            .await?)
     }
 
-    pub fn load_history_page_before(
+    pub async fn load_history_page_before(
         &self,
         chat_id: &ChatId,
         before_seq: i64,
         page_size: usize,
     ) -> Result<TranscriptPage, RuntimeError> {
+        let chat_id = chat_id.clone();
+
         Ok(self
             .db
-            .lock()
-            .get_transcript_page_before(chat_id, before_seq, page_size)?)
+            .read(move |db| db.get_transcript_page_before(&chat_id, before_seq, page_size))
+            .await?)
     }
 
-    pub fn open_subagent(
+    pub async fn open_subagent(
         &self,
         chat_id: &ChatId,
         subagent_id: SubagentId,
@@ -782,7 +885,7 @@ impl AppRuntime {
     ) -> Option<(SubagentViewSnapshot, SubagentStreamHandle)> {
         if let Some(active) = self.get_active_chat(chat_id)
             && let Some((snapshot, handle, needs_history_load)) =
-                active.open_subagent(&subagent_id, page_size)
+                active.open_subagent(&subagent_id, page_size).await
         {
             if needs_history_load && let Some(runtime_handle) = self.resolve_tokio_handle() {
                 let target_active = Arc::clone(&active);
@@ -798,17 +901,28 @@ impl AppRuntime {
             return Some((snapshot, handle));
         }
 
-        let snapshot = load_dormant_subagent_snapshot(
-            chat_id,
-            &subagent_id,
-            page_size.unwrap_or(DEFAULT_PAGE_SIZE),
-            &self.db.lock(),
-        )?;
+        let chat_id_read = chat_id.clone();
+        let sub_id_read = subagent_id.clone();
+        let limit = page_size.unwrap_or(DEFAULT_PAGE_SIZE);
+
+        let snapshot = self
+            .db
+            .read(move |db| {
+                Ok(load_dormant_subagent_snapshot(
+                    &chat_id_read,
+                    &sub_id_read,
+                    limit,
+                    db,
+                ))
+            })
+            .await
+            .ok()
+            .flatten()?;
 
         Some((snapshot, SubagentStreamHandle::read_only(subagent_id)))
     }
 
-    pub fn load_subagent_page(
+    pub async fn load_subagent_page(
         &self,
         chat_id: &ChatId,
         subagent_id: &SubagentId,
@@ -816,19 +930,36 @@ impl AppRuntime {
         page_size: usize,
     ) -> Option<ChatSnapshot> {
         if let Some(active) = self.get_active_chat(chat_id) {
-            return active.load_subagent_page(subagent_id, before_index, page_size);
+            return active
+                .load_subagent_page(subagent_id, before_index, page_size)
+                .await;
         }
 
-        let db = self.db.lock();
+        let chat_id_read = chat_id.clone();
+        let sub_id_read = subagent_id.clone();
 
-        let summary = db
-            .list_chat_subagents(chat_id)
-            .ok()?
-            .into_iter()
-            .find(|rec| &rec.summary.subagent_id == subagent_id)?
-            .summary;
+        self.db
+            .read(move |db| {
+                let Some(summary) = db.list_chat_subagents(&chat_id_read).ok().and_then(|subs| {
+                    subs.into_iter()
+                        .find(|rec| rec.summary.subagent_id == sub_id_read)
+                        .map(|rec| rec.summary)
+                }) else {
+                    return Ok(None);
+                };
 
-        load_dormant_subagent_page(chat_id, subagent_id, &summary, before_index, page_size, &db)
+                Ok(load_dormant_subagent_page(
+                    &chat_id_read,
+                    &sub_id_read,
+                    &summary,
+                    before_index,
+                    page_size,
+                    db,
+                ))
+            })
+            .await
+            .ok()
+            .flatten()
     }
 
     pub async fn stop_subagent(
@@ -855,14 +986,16 @@ impl AppRuntime {
         active.stop_background_task(task_id).await
     }
 
-    pub fn outline(&self, chat_id: &ChatId) -> Result<ConversationOutline, RuntimeError> {
+    pub async fn outline(&self, chat_id: &ChatId) -> Result<ConversationOutline, RuntimeError> {
         if let Some(active) = self.get_active_chat(chat_id) {
             return Ok(active.outline());
         }
 
+        let chat_id_read = chat_id.clone();
+
         self.db
-            .lock()
-            .get_conversation_outline(chat_id)?
+            .read(move |db| db.get_conversation_outline(&chat_id_read))
+            .await?
             .ok_or_else(|| RuntimeError::not_found(format!("Chat {} not found", chat_id.as_str())))
     }
 
@@ -915,8 +1048,9 @@ impl AppRuntime {
         let active_cwd = active.cwd();
         let active_workspace_id = active.workspace_id();
 
-        let additional_dirs =
-            self.resolve_workspace_additional_dirs(&active_workspace_id, &active_cwd)?;
+        let additional_dirs = self
+            .resolve_workspace_additional_dirs(&active_workspace_id, &active_cwd)
+            .await?;
 
         let merged_mcp = self
             .prepare_chat_mcp_servers(
@@ -1264,9 +1398,7 @@ mod tests {
 
         let dir = TempDir::new().expect("temp dir");
 
-        let db = Arc::new(Mutex::new(
-            SqliteDatabase::open_in_memory().expect("in-memory sqlite"),
-        ));
+        let db = Database::open_in_memory().expect("in-memory sqlite");
 
         let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blobs"));
 
@@ -1285,15 +1417,19 @@ mod tests {
             updated_at_ms: 1,
         };
 
-        db.lock().upsert_workspace(&ws, None).expect("insert ws");
+        let ws_seed = ws.clone();
 
-        let runtime =
-            AppRuntime::start(AppRuntimeConfig::new(Arc::clone(&db), blobs, html_renders))
-                .await
-                .expect("start runtime");
+        db.write(move |db| db.upsert_workspace(&ws_seed, None))
+            .await
+            .expect("insert ws");
+
+        let runtime = AppRuntime::start(AppRuntimeConfig::new(db, blobs, html_renders))
+            .await
+            .expect("start runtime");
 
         let claude_provider = runtime
             .ensure_default_providers()
+            .await
             .expect("seed default providers")
             .into_iter()
             .find(|p| p.kind() == ProviderKind::Claude)
@@ -1306,6 +1442,7 @@ mod tests {
                 ws.root_path.clone(),
                 Some("Lifecycle Test".to_string()),
             )
+            .await
             .expect("create local chat");
 
         let chat_id = record.chat_id.clone();
@@ -1313,12 +1450,14 @@ mod tests {
         // 1. attach_chat inserts dormant once; second attach returns the same ActiveChat instance.
         let _ = runtime
             .attach_chat(&chat_id, Some(20))
+            .await
             .expect("first attach");
 
         let first_active = runtime.get_active_chat(&chat_id).expect("registered");
 
         let _ = runtime
             .attach_chat(&chat_id, Some(20))
+            .await
             .expect("second attach");
 
         let second_active = runtime.get_active_chat(&chat_id).expect("still registered");

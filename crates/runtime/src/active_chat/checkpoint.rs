@@ -1,12 +1,12 @@
 //! Background storage checkpointing, custom title application, and metrics snapshot persistence.
 
-use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use nmd_protocol::chat::ViewSlotPatch;
 use nmd_protocol::id::ChatId;
-use nmd_storage::database::SqliteDatabase;
+use nmd_storage::DbWrite;
 use nmd_storage::records::ChatRecordPatch;
 use tokio::runtime::Handle as TokioHandle;
 
@@ -21,12 +21,13 @@ use crate::view_publisher::TranscriptPersistencePlan;
 impl ActiveChat {
     /// Applies a user-authored custom title override (`Some`) or clears it (`None`) to restore
     /// the latest harness auto title, syncing the resulting visible title to the live harness.
-    pub fn apply_custom_title(&self, custom_title: Option<&str>) {
+    /// Returns the resulting effective display title.
+    pub fn apply_custom_title(&self, custom_title: Option<&str>) -> String {
         let normalized_custom = custom_title
             .map(normalize_chat_title)
             .filter(|value| !value.is_empty());
 
-        let rename_target = {
+        let (effective, rename_target) = {
             let mut core = self.core.lock();
 
             core.custom_title = normalized_custom;
@@ -40,13 +41,15 @@ impl ActiveChat {
                 core.publisher.flush();
             }
 
-            (!core.closed && !effective.is_empty())
+            let target = (!core.closed && !effective.is_empty())
                 .then(|| {
                     core.client
                         .clone()
-                        .map(|client| (client, core.external_chat_id.clone(), effective))
+                        .map(|client| (client, core.external_chat_id.clone(), effective.clone()))
                 })
-                .flatten()
+                .flatten();
+
+            (effective, target)
         };
 
         if let Some((client, external_chat_id, target_title)) = rename_target
@@ -60,35 +63,35 @@ impl ActiveChat {
                 client.rename_session(external_chat_id, target_title).await;
             });
         }
+
+        effective
     }
 
     pub(super) fn schedule_background_checkpoint(self: &Arc<Self>) {
-        let handle = self
-            .tokio_handle
-            .lock()
-            .clone()
-            .or_else(|| TokioHandle::try_current().ok());
+        let Some(handle) = self.resolve_tokio_handle() else {
+            return;
+        };
 
-        if let Some(handle) = handle {
-            let active = Arc::clone(self);
+        let active = Arc::clone(self);
 
-            let task = handle.spawn_blocking(move || {
-                active.checkpoint_to_storage_inner(true);
-            });
+        let task = handle.spawn(async move {
+            active.checkpoint_to_storage_inner(true, true).await;
+        });
 
-            self.tasks.lock().background_checkpoint = Some(task);
-        } else {
-            self.checkpoint_to_storage_inner(true);
-        }
+        self.tasks.lock().background_checkpoint = Some(task);
     }
 
-    pub fn checkpoint_to_storage(&self) {
-        self.checkpoint_to_storage_inner(false);
+    pub async fn checkpoint_to_storage(&self) {
+        self.checkpoint_to_storage_inner(false, true).await;
     }
 
-    pub(super) fn checkpoint_to_storage_inner(&self, skip_if_closed: bool) {
+    pub(super) async fn checkpoint_to_storage_inner(
+        &self,
+        skip_if_closed: bool,
+        schedule_followup: bool,
+    ) {
         let (chat_id, has_external_file) = {
-            let _checkpoint_guard = self.checkpoint_lock.lock();
+            let _checkpoint_guard = self.checkpoint_lock.lock().await;
 
             let (
                 chat_id,
@@ -122,30 +125,6 @@ impl ActiveChat {
             };
 
             let checkpoint_now = now_ms();
-            let db = self.db.lock();
-
-            let transcript_failed =
-                apply_transcript_persistence_plan(&db, &chat_id, &transcript_plan);
-
-            let failed_subagents = if dirty_subagents.is_empty() {
-                Vec::new()
-            } else {
-                persist_dirty_subagents(&db, &chat_id, &dirty_subagents)
-            };
-
-            let existing_meta = db
-                .get_chat(&chat_id)
-                .ok()
-                .flatten()
-                .map(|record| record.backend_meta)
-                .unwrap_or_default();
-
-            let mut next_meta = existing_meta.clone();
-
-            next_meta.turn_checkpoints = turn_checkpoints;
-
-            write_cached_turn_metrics(&mut next_meta, last_turn_metrics.as_ref());
-
             let monitoring_enabled = self.is_external_sync_monitoring_enabled();
 
             let allow_external_sync = monitoring_enabled
@@ -158,45 +137,109 @@ impl ActiveChat {
                 self.note_local_external_activity();
             }
 
-            let has_external_file = if allow_external_sync
-                && let Some(import_meta) = next_meta.external_import.as_mut()
-            {
-                import_meta.last_local_write_at_ms = Some(checkpoint_now);
+            let external_disk_watermark = if allow_external_sync {
+                let chat_id_read = chat_id.clone();
 
-                if let Some(file_path) = import_meta.file_path.as_deref() {
-                    if let Some(disk) = read_file_watermark(Path::new(file_path)) {
-                        import_meta.synced_mtime_ms = Some(disk.mtime_ms);
-                        import_meta.synced_size_bytes = Some(disk.size_bytes);
-                        import_meta.dismissed_mtime_ms = None;
-                        import_meta.dismissed_size_bytes = None;
+                let file_path = self
+                    .db
+                    .read(move |db| {
+                        Ok(db
+                            .get_chat(&chat_id_read)?
+                            .and_then(|record| record.backend_meta.external_import)
+                            .and_then(|meta| meta.file_path))
+                    })
+                    .await
+                    .ok()
+                    .flatten();
+
+                match file_path {
+                    Some(path) => {
+                        let path_buf = PathBuf::from(path);
+
+                        tokio::task::spawn_blocking(move || read_file_watermark(&path_buf))
+                            .await
+                            .unwrap_or(None)
                     }
-
-                    true
-                } else {
-                    false
+                    None => None,
                 }
             } else {
-                false
+                None
             };
 
-            let backend_meta = (next_meta != existing_meta).then_some(next_meta);
+            let chat_id_write = chat_id.clone();
 
-            let has_activity_changes =
-                !matches!(transcript_plan, TranscriptPersistencePlan::NoChange)
-                    || !dirty_subagents.is_empty();
+            let write_result = self
+                .db
+                .write(move |db| {
+                    let transcript_failed =
+                        apply_transcript_persistence_plan(db, &chat_id_write, &transcript_plan);
 
-            let patch = ChatRecordPatch {
-                title: (!auto_title.is_empty()).then_some(auto_title),
-                usage: Some(usage),
-                plan: Some(plan),
-                backend_meta,
-                updated_at_ms: has_activity_changes.then_some(checkpoint_now),
-                ..ChatRecordPatch::default()
+                    let failed_subagents = if dirty_subagents.is_empty() {
+                        Vec::new()
+                    } else {
+                        persist_dirty_subagents(db, &chat_id_write, &dirty_subagents)
+                    };
+
+                    let existing_meta = db
+                        .read()
+                        .get_chat(&chat_id_write)
+                        .ok()
+                        .flatten()
+                        .map(|record| record.backend_meta)
+                        .unwrap_or_default();
+
+                    let mut next_meta = existing_meta.clone();
+
+                    next_meta.turn_checkpoints = turn_checkpoints;
+
+                    write_cached_turn_metrics(&mut next_meta, last_turn_metrics.as_ref());
+
+                    let has_external_file = if allow_external_sync
+                        && let Some(import_meta) = next_meta.external_import.as_mut()
+                    {
+                        import_meta.last_local_write_at_ms = Some(checkpoint_now);
+
+                        if import_meta.file_path.is_some() {
+                            if let Some(disk) = external_disk_watermark {
+                                import_meta.synced_mtime_ms = Some(disk.mtime_ms);
+                                import_meta.synced_size_bytes = Some(disk.size_bytes);
+                                import_meta.dismissed_mtime_ms = None;
+                                import_meta.dismissed_size_bytes = None;
+                            }
+
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    };
+
+                    let backend_meta = (next_meta != existing_meta).then_some(next_meta);
+
+                    let has_activity_changes =
+                        !matches!(transcript_plan, TranscriptPersistencePlan::NoChange)
+                            || !dirty_subagents.is_empty();
+
+                    let patch = ChatRecordPatch {
+                        title: (!auto_title.is_empty()).then_some(auto_title),
+                        usage: Some(usage),
+                        plan: Some(plan),
+                        backend_meta,
+                        updated_at_ms: has_activity_changes.then_some(checkpoint_now),
+                        ..ChatRecordPatch::default()
+                    };
+
+                    let _ = db.update_chat(&chat_id_write, &patch);
+
+                    Ok((transcript_failed, failed_subagents, has_external_file))
+                })
+                .await;
+
+            let (transcript_failed, failed_subagents, has_external_file) = match write_result {
+                Ok(outcome) => outcome,
+                Err(_) => (true, Vec::new(), false),
             };
-
-            let _ = db.update_chat(&chat_id, &patch);
-
-            drop(db);
 
             if transcript_failed || !failed_subagents.is_empty() {
                 let mut core = self.core.lock();
@@ -214,14 +257,14 @@ impl ActiveChat {
             (chat_id, has_external_file)
         };
 
-        if has_external_file {
+        if schedule_followup && has_external_file {
             self.schedule_external_watermark_followup(chat_id);
         }
     }
 }
 
 pub(super) fn apply_transcript_persistence_plan(
-    db: &SqliteDatabase,
+    db: &mut DbWrite<'_>,
     chat_id: &ChatId,
     plan: &TranscriptPersistencePlan,
 ) -> bool {

@@ -195,15 +195,20 @@ impl ActiveChat {
             }
         }
 
-        let patch = ChatRecordPatch {
-            last_mode_id: Some(Some(mode_id)),
-            updated_at_ms: Some(now_ms()),
-            ..ChatRecordPatch::default()
-        };
+        let _ = self
+            .db
+            .write(move |db| {
+                let patch = ChatRecordPatch {
+                    last_mode_id: Some(Some(mode_id)),
+                    updated_at_ms: Some(now_ms()),
+                    ..ChatRecordPatch::default()
+                };
 
-        let _ = self.db.lock().update_chat(&chat_id, &patch);
+                db.update_chat(&chat_id, &patch)
+            })
+            .await;
 
-        self.record_local_external_write_and_followup(false);
+        self.record_local_external_write_and_followup(false).await;
 
         Ok(())
     }
@@ -349,13 +354,14 @@ impl ActiveChat {
                     .seed_if_absent(active_model.as_deref(), Some(&value));
             }
         } else if is_model_change && sync_thought_on_model_switch {
+            let provider_id_read = provider_id.clone();
+
             let provider_settings = self
                 .db
-                .lock()
-                .get_provider(&provider_id)
+                .read(move |db| Ok(db.get_provider(&provider_id_read)?.and_then(|p| p.models)))
+                .await
                 .ok()
-                .flatten()
-                .and_then(|provider| provider.models);
+                .flatten();
 
             let spec = provider_settings
                 .as_ref()
@@ -533,10 +539,13 @@ impl ActiveChat {
         if persist_patch {
             patch.updated_at_ms = Some(now_ms());
 
-            let _ = self.db.lock().update_chat(&chat_id, &patch);
+            let _ = self
+                .db
+                .write(move |db| db.update_chat(&chat_id, &patch))
+                .await;
         }
 
-        self.record_local_external_write_and_followup(false);
+        self.record_local_external_write_and_followup(false).await;
 
         Ok(())
     }

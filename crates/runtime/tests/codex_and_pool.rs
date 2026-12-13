@@ -36,8 +36,8 @@ use nmd_runtime::codex::{
 use nmd_runtime::error::RuntimeError;
 use nmd_runtime::json_rpc::{DEFAULT_JSON_RPC_TIMEOUT, JsonRpcClient};
 use nmd_runtime::stdio_transport::{StdioLineTransport, StdioTransportConfig, WriteCancelOutcome};
+use nmd_storage::Database;
 use nmd_storage::blob_store::BlobStore;
-use nmd_storage::database::SqliteDatabase;
 use nmd_storage::html_render_store::HtmlRenderStore;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
@@ -1835,10 +1835,12 @@ async fn codex_config_mutations_serialized_and_pool_key_isolation() {
 
     runtime
         .upsert_provider(&provider_restricted)
+        .await
         .expect("seed codex-a");
 
     runtime
         .upsert_provider(&provider_other_home)
+        .await
         .expect("seed codex-b");
 
     let chat_a = runtime
@@ -2765,43 +2767,39 @@ async fn codex_forwards_workspace_additional_dirs_to_thread_and_sandbox_policy()
         &pool,
     )));
 
-    let db = Arc::new(Mutex::new(
-        SqliteDatabase::open(dir.path().join("runtime.db")).expect("open sqlite"),
-    ));
+    let db = Database::open(dir.path().join("runtime.db")).expect("open sqlite");
 
-    db.lock()
-        .upsert_provider(&make_codex_provider("codex", "", true, Vec::new()), 1)
-        .expect("seed codex provider");
+    let ws_seed = WorkspaceConfig {
+        id: WorkspaceId::from("ws-codex-dirs"),
+        name: "Codex Dirs".to_string(),
+        root_path: root.clone(),
+        additional_dirs: vec![
+            extra_a.clone(),
+            "  ".to_string(),
+            root.clone(),
+            extra_b.clone(),
+            extra_a.clone(),
+        ],
+        trust_policy: None,
+        default_provider_id: None,
+        temporary: false,
+        created_at_ms: 1,
+        updated_at_ms: 1,
+    };
 
-    db.lock()
-        .upsert_workspace(
-            &WorkspaceConfig {
-                id: WorkspaceId::from("ws-codex-dirs"),
-                name: "Codex Dirs".to_string(),
-                root_path: root.clone(),
-                additional_dirs: vec![
-                    extra_a.clone(),
-                    "  ".to_string(),
-                    root.clone(),
-                    extra_b.clone(),
-                    extra_a.clone(),
-                ],
-                trust_policy: None,
-                default_provider_id: None,
-                temporary: false,
-                created_at_ms: 1,
-                updated_at_ms: 1,
-            },
-            None,
-        )
-        .expect("insert workspace");
+    db.write(move |db| {
+        db.upsert_provider(&make_codex_provider("codex", "", true, Vec::new()), 1)?;
+        db.upsert_workspace(&ws_seed, None)
+    })
+    .await
+    .expect("seed codex dirs");
 
     let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("open blobs"));
 
     let html_renders =
         Arc::new(HtmlRenderStore::open(dir.path().join("html")).expect("open html renders"));
 
-    let mut config = AppRuntimeConfig::new(Arc::clone(&db), blobs, html_renders);
+    let mut config = AppRuntimeConfig::new(db, blobs, html_renders);
 
     config.coalesce_ms = 5;
     config.client_factory = Some(factory);
@@ -2809,7 +2807,10 @@ async fn codex_forwards_workspace_additional_dirs_to_thread_and_sandbox_policy()
     let runtime = AppRuntime::start(config).await.expect("start runtime");
     let provider = make_codex_provider("codex-dirs", "", true, Vec::new());
 
-    runtime.upsert_provider(&provider).expect("seed provider");
+    runtime
+        .upsert_provider(&provider)
+        .await
+        .expect("seed provider");
 
     let expected_roots = json!([root, extra_a, extra_b]);
 
@@ -2921,37 +2922,33 @@ async fn codex_sticky_thought_level_persists_across_switches_chats_and_invalidat
         &pool,
     )));
 
-    let db = Arc::new(Mutex::new(
-        SqliteDatabase::open(dir.path().join("runtime.db")).expect("open sqlite"),
-    ));
+    let db = Database::open(dir.path().join("runtime.db")).expect("open sqlite");
 
-    db.lock()
-        .upsert_provider(&make_codex_provider("codex", "", true, Vec::new()), 1)
-        .expect("seed codex provider");
+    let ws_seed = WorkspaceConfig {
+        id: WorkspaceId::from("ws-sticky"),
+        name: "Sticky".to_string(),
+        root_path: root.clone(),
+        additional_dirs: Vec::new(),
+        trust_policy: None,
+        default_provider_id: None,
+        temporary: false,
+        created_at_ms: 1,
+        updated_at_ms: 1,
+    };
 
-    db.lock()
-        .upsert_workspace(
-            &WorkspaceConfig {
-                id: WorkspaceId::from("ws-sticky"),
-                name: "Sticky".to_string(),
-                root_path: root.clone(),
-                additional_dirs: Vec::new(),
-                trust_policy: None,
-                default_provider_id: None,
-                temporary: false,
-                created_at_ms: 1,
-                updated_at_ms: 1,
-            },
-            None,
-        )
-        .expect("insert workspace");
+    db.write(move |db| {
+        db.upsert_provider(&make_codex_provider("codex", "", true, Vec::new()), 1)?;
+        db.upsert_workspace(&ws_seed, None)
+    })
+    .await
+    .expect("seed sticky test");
 
     let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("open blobs"));
 
     let html_renders =
         Arc::new(HtmlRenderStore::open(dir.path().join("html")).expect("open html renders"));
 
-    let mut config = AppRuntimeConfig::new(Arc::clone(&db), blobs, html_renders);
+    let mut config = AppRuntimeConfig::new(db, blobs, html_renders);
 
     config.coalesce_ms = 5;
     config.client_factory = Some(factory);
@@ -3117,6 +3114,7 @@ async fn codex_generates_ephemeral_title_syncs_rename_and_handles_thread_name_up
 
     let primary_tid = runtime
         .get_chat(&chat_id)
+        .await
         .expect("read record")
         .expect("record")
         .external_chat_id
@@ -3209,6 +3207,7 @@ async fn codex_generates_ephemeral_title_syncs_rename_and_handles_thread_name_up
     // 4. Manual rename syncs thread/name/set and locks against subsequent thread/name/updated.
     runtime
         .rename_chat(&chat_id, Some("Pinned Codex Title"))
+        .await
         .expect("manual Codex rename");
 
     let rename_deadline = Instant::now() + Duration::from_secs(5);
@@ -3263,6 +3262,7 @@ async fn codex_generates_ephemeral_title_syncs_rename_and_handles_thread_name_up
 
     let chat2_tid = runtime
         .get_chat(&chat2_id)
+        .await
         .expect("read chat2")
         .expect("chat2 record")
         .external_chat_id

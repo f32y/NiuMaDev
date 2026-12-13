@@ -1,7 +1,7 @@
 //! Comprehensive unit and async integration tests for `ActiveChat`.
 
+use std::fs;
 use std::sync::mpsc as std_mpsc;
-use std::{fs, thread};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
@@ -110,9 +110,7 @@ impl TestAgentClient for ImmediateReplyClient {
 async fn finish_turn_drains_enqueued_client_events_before_turn_status() {
     let dir = TempDir::new().expect("temp dir");
 
-    let db = Arc::new(Mutex::new(
-        SqliteDatabase::open_in_memory().expect("in-memory sqlite"),
-    ));
+    let db = Database::open_in_memory().expect("in-memory sqlite");
 
     let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blob store"));
     let (events_tx, events_rx) = mpsc::unbounded_channel();
@@ -148,7 +146,8 @@ async fn finish_turn_drains_enqueued_client_events_before_turn_status() {
         thought_level_memory: None,
         mcp_approvals: None,
         auto_allow_mcp_in_auto_mode: false,
-    });
+    })
+    .await;
 
     let (_, mut patches) = active.attach(None);
 
@@ -413,9 +412,7 @@ async fn persists_assistant_and_tool_inline_images_deduplicated_and_rejects_inva
 
     fs::write(dir.path().join("local_shot.gif"), &gif_bytes).expect("write local gif");
 
-    let db = Arc::new(Mutex::new(
-        SqliteDatabase::open_in_memory().expect("in-memory sqlite"),
-    ));
+    let db = Database::open_in_memory().expect("in-memory sqlite");
 
     let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blob store"));
     let (events_tx, events_rx) = mpsc::unbounded_channel();
@@ -437,15 +434,14 @@ async fn persists_assistant_and_tool_inline_images_deduplicated_and_rejects_inva
         dir.path().to_string_lossy().to_string(),
     );
 
-    {
-        let db_guard = db.lock();
+    let record_seed = record.clone();
 
-        db_guard
-            .upsert_workspace(&workspace, Some(0))
-            .expect("insert workspace");
-
-        db_guard.upsert_chat(&record).expect("insert chat record");
-    }
+    db.write(move |db| {
+        db.upsert_workspace(&workspace, Some(0))?;
+        db.upsert_chat(&record_seed)
+    })
+    .await
+    .expect("seed workspace and chat");
 
     let active = ActiveChat::open(ActiveChatInit {
         record,
@@ -461,12 +457,13 @@ async fn persists_assistant_and_tool_inline_images_deduplicated_and_rejects_inva
             coalesce_ms: 10,
             ..ViewPublisherConfig::default()
         },
-        db: Arc::clone(&db),
+        db: db.clone(),
         blobs: Arc::clone(&blobs),
         thought_level_memory: None,
         mcp_approvals: None,
         auto_allow_mcp_in_auto_mode: false,
-    });
+    })
+    .await;
 
     let (_, mut patches) = active.attach(None);
 
@@ -526,9 +523,11 @@ async fn persists_assistant_and_tool_inline_images_deduplicated_and_rejects_inva
     assert!(blobs.has(&assistant_images[0].blob_id));
 
     // Verify persisted SQLite transcript retains both tool and assistant image references.
+    let chat_id_read = chat_id.clone();
+
     let reloaded = db
-        .lock()
-        .get_transcript_tail(&chat_id, 32)
+        .read(move |db| db.get_transcript_tail(&chat_id_read, 32))
+        .await
         .expect("reload transcript");
 
     assert!(reloaded.items.iter().any(|item| matches!(
@@ -561,9 +560,7 @@ async fn active_chat_open_hydrates_last_model_activity_and_error_turn_preserves_
 
     let dir = TempDir::new().expect("temp dir");
 
-    let db = Arc::new(Mutex::new(
-        SqliteDatabase::open_in_memory().expect("in-memory sqlite"),
-    ));
+    let db = Database::open_in_memory().expect("in-memory sqlite");
 
     let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blob store"));
     let (_events_tx, events_rx) = mpsc::unbounded_channel();
@@ -618,7 +615,8 @@ async fn active_chat_open_hydrates_last_model_activity_and_error_turn_preserves_
         thought_level_memory: None,
         mcp_approvals: None,
         auto_allow_mcp_in_auto_mode: false,
-    });
+    })
+    .await;
 
     let (initial_snap, mut patches) = active.attach(None);
 
@@ -705,7 +703,7 @@ impl TestAgentClient for BackgroundTurnClient {
 #[tokio::test]
 async fn background_task_keeps_phase_prompting_until_reactive_followup_settles() {
     let dir = TempDir::new().expect("temp dir");
-    let db = Arc::new(Mutex::new(SqliteDatabase::open_in_memory().expect("db")));
+    let db = Database::open_in_memory().expect("db");
     let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blobs"));
     let (events_tx, events_rx) = mpsc::unbounded_channel();
 
@@ -717,8 +715,6 @@ async fn background_task_keeps_phase_prompting_until_reactive_followup_settles()
 
     let workspace = test_workspace("ws-bg", "Bg", dir.path().to_string_lossy().to_string());
 
-    db.lock().upsert_workspace(&workspace, None).expect("ws");
-
     let record = test_chat_record(
         "chat-bg-hold",
         workspace.id.as_str(),
@@ -728,7 +724,14 @@ async fn background_task_keeps_phase_prompting_until_reactive_followup_settles()
         "Bg Hold",
     );
 
-    db.lock().upsert_chat(&record).expect("chat");
+    let rec_seed = record.clone();
+
+    db.write(move |db| {
+        db.upsert_workspace(&workspace, None)?;
+        db.upsert_chat(&rec_seed)
+    })
+    .await
+    .expect("seed");
 
     let active = ActiveChat::open(ActiveChatInit {
         record,
@@ -746,7 +749,8 @@ async fn background_task_keeps_phase_prompting_until_reactive_followup_settles()
         thought_level_memory: None,
         mcp_approvals: None,
         auto_allow_mcp_in_auto_mode: false,
-    });
+    })
+    .await;
 
     active
         .submit_prompt("Run tests".to_string(), Vec::new(), Vec::new())
@@ -832,12 +836,15 @@ async fn background_task_keeps_phase_prompting_until_reactive_followup_settles()
 #[tokio::test]
 async fn background_wait_cancel_and_daemon_task_return_to_ready() {
     let dir = TempDir::new().expect("temp dir");
-    let db = Arc::new(Mutex::new(SqliteDatabase::open_in_memory().expect("db")));
+    let db = Database::open_in_memory().expect("db");
     let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blobs"));
 
     let workspace = test_workspace("ws-bg-2", "Bg2", dir.path().to_string_lossy().to_string());
+    let ws_seed = workspace.clone();
 
-    db.lock().upsert_workspace(&workspace, None).expect("ws");
+    db.write(move |db| db.upsert_workspace(&ws_seed, None))
+        .await
+        .expect("ws");
 
     // 1. Clicking Stop while awaiting a background task returns immediately to Ready.
     let (events_tx, events_rx) = mpsc::unbounded_channel();
@@ -857,7 +864,11 @@ async fn background_wait_cancel_and_daemon_task_return_to_ready() {
         "Bg Cancel",
     );
 
-    db.lock().upsert_chat(&record).expect("chat");
+    let rec_seed = record.clone();
+
+    db.write(move |db| db.upsert_chat(&rec_seed))
+        .await
+        .expect("chat");
 
     let active = ActiveChat::open(ActiveChatInit {
         record,
@@ -870,12 +881,13 @@ async fn background_wait_cancel_and_daemon_task_return_to_ready() {
         client: Some(client),
         events_rx: Some(events_rx),
         publisher_config: ViewPublisherConfig::default(),
-        db: Arc::clone(&db),
+        db: db.clone(),
         blobs: Arc::clone(&blobs),
         thought_level_memory: None,
         mcp_approvals: None,
         auto_allow_mcp_in_auto_mode: false,
-    });
+    })
+    .await;
 
     active
         .submit_prompt("Run long job".to_string(), Vec::new(), Vec::new())
@@ -909,7 +921,11 @@ async fn background_wait_cancel_and_daemon_task_return_to_ready() {
         "Bg Daemon",
     );
 
-    db.lock().upsert_chat(&daemon_record).expect("daemon chat");
+    let daemon_seed = daemon_record.clone();
+
+    db.write(move |db| db.upsert_chat(&daemon_seed))
+        .await
+        .expect("daemon chat");
 
     let daemon_active = ActiveChat::open(ActiveChatInit {
         record: daemon_record,
@@ -927,7 +943,8 @@ async fn background_wait_cancel_and_daemon_task_return_to_ready() {
         thought_level_memory: None,
         mcp_approvals: None,
         auto_allow_mcp_in_auto_mode: false,
-    });
+    })
+    .await;
 
     daemon_active
         .submit_prompt("Start dev server".to_string(), Vec::new(), Vec::new())
@@ -1015,7 +1032,7 @@ async fn active_chat_multi_step_tool_turn_tracks_model_time_without_inflated_tps
     }
 
     let dir = TempDir::new().expect("tempdir");
-    let db = Arc::new(Mutex::new(SqliteDatabase::open_in_memory().expect("db")));
+    let db = Database::open_in_memory().expect("db");
     let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blobs"));
 
     let workspace = test_workspace(
@@ -1023,10 +1040,6 @@ async fn active_chat_multi_step_tool_turn_tracks_model_time_without_inflated_tps
         "MultiStep",
         dir.path().to_string_lossy().to_string(),
     );
-
-    db.lock()
-        .upsert_workspace(&workspace, None)
-        .expect("workspace");
 
     let (events_tx, events_rx) = mpsc::unbounded_channel();
 
@@ -1041,7 +1054,14 @@ async fn active_chat_multi_step_tool_turn_tracks_model_time_without_inflated_tps
         "Multi-step metrics",
     );
 
-    db.lock().upsert_chat(&record).expect("chat");
+    let rec_seed = record.clone();
+
+    db.write(move |db| {
+        db.upsert_workspace(&workspace, None)?;
+        db.upsert_chat(&rec_seed)
+    })
+    .await
+    .expect("seed");
 
     let active = ActiveChat::open(ActiveChatInit {
         record,
@@ -1059,7 +1079,8 @@ async fn active_chat_multi_step_tool_turn_tracks_model_time_without_inflated_tps
         thought_level_memory: None,
         mcp_approvals: None,
         auto_allow_mcp_in_auto_mode: false,
-    });
+    })
+    .await;
 
     active
         .submit_prompt("Read Cargo.toml".to_string(), Vec::new(), Vec::new())
@@ -1197,7 +1218,7 @@ async fn background_poller_and_task_rebind_settle_antigravity_turn_to_ready() {
     }
 
     let dir = TempDir::new().expect("temp dir");
-    let db = Arc::new(Mutex::new(SqliteDatabase::open_in_memory().expect("db")));
+    let db = Database::open_in_memory().expect("db");
     let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blobs"));
     let (events_tx, events_rx) = mpsc::unbounded_channel();
     let poll_count = Arc::new(AtomicUsize::new(0));
@@ -1209,8 +1230,6 @@ async fn background_poller_and_task_rebind_settle_antigravity_turn_to_ready() {
 
     let workspace = test_workspace("ws-poll", "Poll", dir.path().to_string_lossy().to_string());
 
-    db.lock().upsert_workspace(&workspace, None).expect("ws");
-
     let record = test_chat_record(
         "chat-poll-settle",
         workspace.id.as_str(),
@@ -1220,7 +1239,14 @@ async fn background_poller_and_task_rebind_settle_antigravity_turn_to_ready() {
         "Poll Settle",
     );
 
-    db.lock().upsert_chat(&record).expect("chat");
+    let rec_seed = record.clone();
+
+    db.write(move |db| {
+        db.upsert_workspace(&workspace, None)?;
+        db.upsert_chat(&rec_seed)
+    })
+    .await
+    .expect("seed");
 
     let active = ActiveChat::open(ActiveChatInit {
         record,
@@ -1238,7 +1264,8 @@ async fn background_poller_and_task_rebind_settle_antigravity_turn_to_ready() {
         thought_level_memory: None,
         mcp_approvals: None,
         auto_allow_mcp_in_auto_mode: false,
-    });
+    })
+    .await;
 
     active
         .submit_prompt("Analyze files".to_string(), Vec::new(), Vec::new())
@@ -1341,7 +1368,7 @@ async fn incremental_checkpoint_preserves_untouched_rows_and_start_turn_does_not
     }
 
     let dir = TempDir::new().expect("temp dir");
-    let db = Arc::new(Mutex::new(SqliteDatabase::open_in_memory().expect("db")));
+    let db = Database::open_in_memory().expect("db");
     let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blobs"));
     let chat_id = ChatId::from("chat-incremental");
 
@@ -1392,32 +1419,29 @@ async fn incremental_checkpoint_preserves_untouched_rows_and_start_turn_does_not
         archived_at_ms: None,
     };
 
-    {
-        let guard = db.lock();
+    let ws_seed = WorkspaceConfig {
+        id: WorkspaceId::from("ws-inc"),
+        name: "WS".to_string(),
+        root_path: dir.path().to_string_lossy().to_string(),
+        additional_dirs: Vec::new(),
+        trust_policy: None,
+        default_provider_id: None,
+        temporary: false,
+        created_at_ms: 1,
+        updated_at_ms: 1,
+    };
 
-        guard
-            .upsert_workspace(
-                &WorkspaceConfig {
-                    id: WorkspaceId::from("ws-inc"),
-                    name: "WS".to_string(),
-                    root_path: dir.path().to_string_lossy().to_string(),
-                    additional_dirs: Vec::new(),
-                    trust_policy: None,
-                    default_provider_id: None,
-                    temporary: false,
-                    created_at_ms: 1,
-                    updated_at_ms: 1,
-                },
-                None,
-            )
-            .expect("upsert workspace");
+    let rec_seed = record.clone();
+    let chat_seed = chat_id.clone();
+    let items_seed = seed_items.clone();
 
-        guard.upsert_chat(&record).expect("upsert chat");
-
-        guard
-            .replace_transcript(&chat_id, &seed_items)
-            .expect("seed transcript");
-    }
+    db.write(move |db| {
+        db.upsert_workspace(&ws_seed, None)?;
+        db.upsert_chat(&rec_seed)?;
+        db.replace_transcript(&chat_seed, &items_seed)
+    })
+    .await
+    .expect("seed incremental test");
 
     let (events_tx, events_rx) = mpsc::unbounded_channel();
     let (prompt_started_tx, prompt_started_rx) = oneshot::channel();
@@ -1440,12 +1464,13 @@ async fn incremental_checkpoint_preserves_untouched_rows_and_start_turn_does_not
         client: Some(client),
         events_rx: Some(events_rx),
         publisher_config: ViewPublisherConfig::default(),
-        db: Arc::clone(&db),
+        db: db.clone(),
         blobs,
         thought_level_memory: None,
         mcp_approvals: None,
         auto_allow_mcp_in_auto_mode: false,
-    });
+    })
+    .await;
 
     // Stamp a sentinel directly onto seq 0 in SQLite AFTER ActiveChat::open. If subsequent
     // checkpoints run incrementally (not FullReplace), seq 0 stays untouched in SQLite.
@@ -1458,36 +1483,42 @@ async fn incremental_checkpoint_preserves_untouched_rows_and_start_turn_does_not
         created_at_ms: 100,
     }));
 
-    db.lock()
-        .upsert_transcript_item(&chat_id, 0, &sentinel_row)
+    let chat_sentinel = chat_id.clone();
+
+    db.write(move |db| db.upsert_transcript_item(&chat_sentinel, 0, &sentinel_row))
+        .await
         .expect("write sentinel");
 
-    // Hold `db.lock()` on a separate OS thread while calling `submit_prompt` to prove
+    // Hold the DB writer thread busy while calling `submit_prompt` to prove
     // `start_turn` returns immediately and dispatches `send_prompt` without blocking on SQLite.
     let (db_locked_tx, db_locked_rx) = oneshot::channel();
     let (release_db_tx, release_db_rx) = std_mpsc::channel::<()>();
-    let db_blocker_ref = Arc::clone(&db);
+    let db_blocker_ref = db.clone();
 
-    let db_blocker = thread::spawn(move || {
-        let _guard = db_blocker_ref.lock();
-        let _ = db_locked_tx.send(());
-        let _ = release_db_rx.recv();
+    let db_blocker = tokio::spawn(async move {
+        let _ = db_blocker_ref
+            .write(move |_| {
+                let _ = db_locked_tx.send(());
+                let _ = release_db_rx.recv();
+                Ok(())
+            })
+            .await;
     });
 
-    db_locked_rx.await.expect("db blocker acquired lock");
+    db_locked_rx.await.expect("db blocker acquired writer");
 
     active
         .submit_prompt("turn 2 prompt".to_string(), Vec::new(), Vec::new())
-        .expect("submit prompt while db is locked");
+        .expect("submit prompt while db writer is busy");
 
     timeout(Duration::from_secs(2), prompt_started_rx)
         .await
-        .expect("send_prompt must start even while db.lock() is held")
+        .expect("send_prompt must start even while db writer is busy")
         .expect("started channel");
 
     let _ = release_db_tx.send(());
 
-    db_blocker.join().expect("join db blocker");
+    db_blocker.await.expect("join db blocker");
 
     // Release the mock turn reply and wait until turn 2 settles.
     let _ = release_reply_tx.send(());
@@ -1506,9 +1537,11 @@ async fn incremental_checkpoint_preserves_untouched_rows_and_start_turn_does_not
 
     assert!(settled, "turn 2 must complete cleanly");
 
+    let chat_read = chat_id.clone();
+
     let persisted = db
-        .lock()
-        .get_transcript_tail(&chat_id, 20)
+        .read(move |db| db.get_transcript_tail(&chat_read, 20))
+        .await
         .expect("read persisted tail");
 
     // seq 0 still keeps the sentinel -> proves incremental delta was used, not FullReplace!
@@ -1534,12 +1567,15 @@ async fn client_managed_mcp_permissions_support_session_and_always_allow() {
 
     let dir = tempfile::tempdir().expect("tempdir");
 
-    let db = Arc::new(Mutex::new(
-        SqliteDatabase::open_in_memory().expect("in-memory sqlite"),
-    ));
+    let db = Database::open_in_memory().expect("in-memory sqlite");
 
     let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blobs"));
-    let mcp_approvals = Arc::new(Mutex::new(McpApprovalStore::load_from_db(&db.lock())));
+
+    let mcp_approvals = Arc::new(Mutex::new(
+        db.read(|db| Ok(McpApprovalStore::load_from_db(db)))
+            .await
+            .expect("load approvals"),
+    ));
 
     let (events_tx, events_rx) = mpsc::unbounded_channel();
 
@@ -1582,12 +1618,13 @@ async fn client_managed_mcp_permissions_support_session_and_always_allow() {
         client: None,
         events_rx: Some(events_rx),
         publisher_config: ViewPublisherConfig::default(),
-        db: Arc::clone(&db),
+        db: db.clone(),
         blobs,
         thought_level_memory: None,
         mcp_approvals: Some(Arc::clone(&mcp_approvals)),
         auto_allow_mcp_in_auto_mode: false,
-    });
+    })
+    .await;
 
     let make_mcp_prompt = |req_id: &str, server: &str, tool: &str| PermissionPrompt {
         permission_request_id: req_id.to_string(),
@@ -1725,8 +1762,8 @@ async fn client_managed_mcp_permissions_support_session_and_always_allow() {
         }
     );
     assert!(
-        db.lock()
-            .get_mcp_approvals()
+        db.read(|db| db.get_mcp_approvals())
+            .await
             .unwrap()
             .always_allowed_servers
             .is_empty()
@@ -1804,9 +1841,11 @@ async fn client_managed_mcp_permissions_support_session_and_always_allow() {
         }
     );
 
+    db.flush().await.expect("flush coalesced approvals");
+
     let persisted = db
-        .lock()
-        .get_mcp_approvals()
+        .read(|db| db.get_mcp_approvals())
+        .await
         .expect("read persisted approvals");
 
     assert_eq!(persisted.always_allowed_servers.len(), 1);
@@ -1862,9 +1901,7 @@ async fn antigravity_auto_allow_mcp_in_auto_mode_respects_mode_and_live_toggle()
 
     let dir = tempfile::tempdir().expect("tempdir");
 
-    let db = Arc::new(Mutex::new(
-        SqliteDatabase::open_in_memory().expect("in-memory sqlite"),
-    ));
+    let db = Database::open_in_memory().expect("in-memory sqlite");
 
     let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blobs"));
     let (events_tx, events_rx) = mpsc::unbounded_channel();
@@ -1939,7 +1976,8 @@ async fn antigravity_auto_allow_mcp_in_auto_mode_respects_mode_and_live_toggle()
         thought_level_memory: None,
         mcp_approvals: None,
         auto_allow_mcp_in_auto_mode: false,
-    });
+    })
+    .await;
 
     let make_mcp = |req_id: &str, server: &str| PermissionPrompt {
         permission_request_id: req_id.to_string(),
@@ -2325,7 +2363,7 @@ fn build_question_receipt_resolves_option_labels_and_folds_optional_freeform() {
 #[tokio::test]
 async fn context_compacted_client_event_emits_deduplicated_notice() {
     let dir = TempDir::new().expect("temp dir");
-    let db = Arc::new(Mutex::new(SqliteDatabase::open_in_memory().expect("db")));
+    let db = Database::open_in_memory().expect("db");
     let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blobs"));
     let chat_id = ChatId::from("chat-compacted");
 
@@ -2357,28 +2395,26 @@ async fn context_compacted_client_event_emits_deduplicated_notice() {
         archived_at_ms: None,
     };
 
-    {
-        let guard = db.lock();
+    let ws_seed = WorkspaceConfig {
+        id: WorkspaceId::from("ws-cmp"),
+        name: "WS".to_string(),
+        root_path: dir.path().to_string_lossy().to_string(),
+        additional_dirs: Vec::new(),
+        trust_policy: None,
+        default_provider_id: None,
+        temporary: false,
+        created_at_ms: 1,
+        updated_at_ms: 1,
+    };
 
-        guard
-            .upsert_workspace(
-                &WorkspaceConfig {
-                    id: WorkspaceId::from("ws-cmp"),
-                    name: "WS".to_string(),
-                    root_path: dir.path().to_string_lossy().to_string(),
-                    additional_dirs: Vec::new(),
-                    trust_policy: None,
-                    default_provider_id: None,
-                    temporary: false,
-                    created_at_ms: 1,
-                    updated_at_ms: 1,
-                },
-                None,
-            )
-            .expect("upsert workspace");
+    let rec_seed = record.clone();
 
-        guard.upsert_chat(&record).expect("upsert chat");
-    }
+    db.write(move |db| {
+        db.upsert_workspace(&ws_seed, None)?;
+        db.upsert_chat(&rec_seed)
+    })
+    .await
+    .expect("seed");
 
     let (events_tx, events_rx) = mpsc::unbounded_channel();
 
@@ -2393,12 +2429,13 @@ async fn context_compacted_client_event_emits_deduplicated_notice() {
         client: None,
         events_rx: Some(events_rx),
         publisher_config: ViewPublisherConfig::default(),
-        db: Arc::clone(&db),
+        db: db.clone(),
         blobs,
         thought_level_memory: None,
         mcp_approvals: None,
         auto_allow_mcp_in_auto_mode: false,
-    });
+    })
+    .await;
 
     let _ = events_tx.send(ClientEvent::AssistantTextDelta {
         delta: "Before compaction".to_string(),
@@ -2458,7 +2495,7 @@ async fn context_compacted_client_event_emits_deduplicated_notice() {
 async fn continuing_conversation_dismisses_pending_artifact_review_while_explicit_approval_is_preserved()
  {
     let dir = TempDir::new().expect("temp dir");
-    let db = Arc::new(Mutex::new(SqliteDatabase::open_in_memory().expect("db")));
+    let db = Database::open_in_memory().expect("db");
     let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blobs"));
 
     let record = ChatRecord {
@@ -2489,28 +2526,26 @@ async fn continuing_conversation_dismisses_pending_artifact_review_while_explici
         archived_at_ms: None,
     };
 
-    {
-        let guard = db.lock();
+    let ws_seed = WorkspaceConfig {
+        id: WorkspaceId::from("ws-art"),
+        name: "WS".to_string(),
+        root_path: dir.path().to_string_lossy().to_string(),
+        additional_dirs: Vec::new(),
+        trust_policy: None,
+        default_provider_id: None,
+        temporary: false,
+        created_at_ms: 1,
+        updated_at_ms: 1,
+    };
 
-        guard
-            .upsert_workspace(
-                &WorkspaceConfig {
-                    id: WorkspaceId::from("ws-art"),
-                    name: "WS".to_string(),
-                    root_path: dir.path().to_string_lossy().to_string(),
-                    additional_dirs: Vec::new(),
-                    trust_policy: None,
-                    default_provider_id: None,
-                    temporary: false,
-                    created_at_ms: 1,
-                    updated_at_ms: 1,
-                },
-                None,
-            )
-            .expect("upsert workspace");
+    let rec_seed = record.clone();
 
-        guard.upsert_chat(&record).expect("upsert chat");
-    }
+    db.write(move |db| {
+        db.upsert_workspace(&ws_seed, None)?;
+        db.upsert_chat(&rec_seed)
+    })
+    .await
+    .expect("seed");
 
     let (events_tx, events_rx) = mpsc::unbounded_channel();
 
@@ -2529,12 +2564,13 @@ async fn continuing_conversation_dismisses_pending_artifact_review_while_explici
         client: Some(client),
         events_rx: Some(events_rx),
         publisher_config: ViewPublisherConfig::default(),
-        db: Arc::clone(&db),
+        db: db.clone(),
         blobs,
         thought_level_memory: None,
         mcp_approvals: None,
         auto_allow_mcp_in_auto_mode: false,
-    });
+    })
+    .await;
 
     let _ = events_tx.send(ClientEvent::ArtifactUpserted(ArtifactUpsertData {
         artifact_id: "plan-1".to_string(),
@@ -2738,7 +2774,7 @@ async fn turn_status_persists_completed_plan_and_clears_slot_on_next_turn() {
     }
 
     let dir = TempDir::new().expect("temp dir");
-    let db = Arc::new(Mutex::new(SqliteDatabase::open_in_memory().expect("db")));
+    let db = Database::open_in_memory().expect("db");
     let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blobs"));
 
     let record = ChatRecord {
@@ -2769,28 +2805,26 @@ async fn turn_status_persists_completed_plan_and_clears_slot_on_next_turn() {
         archived_at_ms: None,
     };
 
-    {
-        let guard = db.lock();
+    let ws_seed = WorkspaceConfig {
+        id: WorkspaceId::from("ws-plan"),
+        name: "WS".to_string(),
+        root_path: dir.path().to_string_lossy().to_string(),
+        additional_dirs: Vec::new(),
+        trust_policy: None,
+        default_provider_id: None,
+        temporary: false,
+        created_at_ms: 1,
+        updated_at_ms: 1,
+    };
 
-        guard
-            .upsert_workspace(
-                &WorkspaceConfig {
-                    id: WorkspaceId::from("ws-plan"),
-                    name: "WS".to_string(),
-                    root_path: dir.path().to_string_lossy().to_string(),
-                    additional_dirs: Vec::new(),
-                    trust_policy: None,
-                    default_provider_id: None,
-                    temporary: false,
-                    created_at_ms: 1,
-                    updated_at_ms: 1,
-                },
-                None,
-            )
-            .expect("upsert workspace");
+    let rec_seed = record.clone();
 
-        guard.upsert_chat(&record).expect("upsert chat");
-    }
+    db.write(move |db| {
+        db.upsert_workspace(&ws_seed, None)?;
+        db.upsert_chat(&rec_seed)
+    })
+    .await
+    .expect("seed");
 
     let (events_tx, events_rx) = mpsc::unbounded_channel();
 
@@ -2810,12 +2844,13 @@ async fn turn_status_persists_completed_plan_and_clears_slot_on_next_turn() {
         client: Some(client),
         events_rx: Some(events_rx),
         publisher_config: ViewPublisherConfig::default(),
-        db: Arc::clone(&db),
+        db: db.clone(),
         blobs,
         thought_level_memory: None,
         mcp_approvals: None,
         auto_allow_mcp_in_auto_mode: false,
-    });
+    })
+    .await;
 
     active
         .submit_prompt("Turn 1".to_string(), Vec::new(), Vec::new())
@@ -2991,9 +3026,7 @@ async fn completed_turn_promotes_trailing_in_progress_plan_step_in_slot_and_snap
 
     let dir = TempDir::new().expect("temp dir");
 
-    let db = Arc::new(Mutex::new(
-        SqliteDatabase::open_in_memory().expect("open db"),
-    ));
+    let db = Database::open_in_memory().expect("open db");
 
     let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blobs"));
     let chat_id = ChatId::from("chat-plan-trailing-settle");
@@ -3026,28 +3059,26 @@ async fn completed_turn_promotes_trailing_in_progress_plan_step_in_slot_and_snap
         archived_at_ms: None,
     };
 
-    {
-        let guard = db.lock();
+    let ws_seed = WorkspaceConfig {
+        id: WorkspaceId::from("ws-plan-trailing"),
+        name: "WS".to_string(),
+        root_path: dir.path().to_string_lossy().to_string(),
+        additional_dirs: Vec::new(),
+        trust_policy: None,
+        default_provider_id: None,
+        temporary: false,
+        created_at_ms: 1,
+        updated_at_ms: 1,
+    };
 
-        guard
-            .upsert_workspace(
-                &WorkspaceConfig {
-                    id: WorkspaceId::from("ws-plan-trailing"),
-                    name: "WS".to_string(),
-                    root_path: dir.path().to_string_lossy().to_string(),
-                    additional_dirs: Vec::new(),
-                    trust_policy: None,
-                    default_provider_id: None,
-                    temporary: false,
-                    created_at_ms: 1,
-                    updated_at_ms: 1,
-                },
-                None,
-            )
-            .expect("upsert workspace");
+    let rec_seed = record.clone();
 
-        guard.upsert_chat(&record).expect("upsert chat");
-    }
+    db.write(move |db| {
+        db.upsert_workspace(&ws_seed, None)?;
+        db.upsert_chat(&rec_seed)
+    })
+    .await
+    .expect("seed");
 
     let (events_tx, events_rx) = mpsc::unbounded_channel();
 
@@ -3067,12 +3098,13 @@ async fn completed_turn_promotes_trailing_in_progress_plan_step_in_slot_and_snap
         client: Some(client),
         events_rx: Some(events_rx),
         publisher_config: ViewPublisherConfig::default(),
-        db: Arc::clone(&db),
+        db: db.clone(),
         blobs,
         thought_level_memory: None,
         mcp_approvals: None,
         auto_allow_mcp_in_auto_mode: false,
-    });
+    })
+    .await;
 
     // Turn 1: completed with trailing InProgress and no Pending -> promoted to Completed.
     active
@@ -3235,7 +3267,7 @@ async fn sync_provider_updates_identity_and_model_switch_serializes_before_turn(
     }
 
     let dir = tempfile::tempdir().expect("temp dir");
-    let db = Arc::new(Mutex::new(SqliteDatabase::open_in_memory().expect("db")));
+    let db = Database::open_in_memory().expect("db");
     let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blobs"));
     let memory = Arc::new(Mutex::new(ModelThoughtLevelMemory::new()));
 
@@ -3270,28 +3302,26 @@ async fn sync_provider_updates_identity_and_model_switch_serializes_before_turn(
         archived_at_ms: None,
     };
 
-    {
-        let guard = db.lock();
+    let ws_seed = WorkspaceConfig {
+        id: ws_id.clone(),
+        name: "Test".to_string(),
+        root_path: dir.path().to_string_lossy().to_string(),
+        additional_dirs: Vec::new(),
+        trust_policy: None,
+        default_provider_id: None,
+        temporary: false,
+        created_at_ms: 1,
+        updated_at_ms: 1,
+    };
 
-        guard
-            .upsert_workspace(
-                &WorkspaceConfig {
-                    id: ws_id.clone(),
-                    name: "Test".to_string(),
-                    root_path: dir.path().to_string_lossy().to_string(),
-                    additional_dirs: Vec::new(),
-                    trust_policy: None,
-                    default_provider_id: None,
-                    temporary: false,
-                    created_at_ms: 1,
-                    updated_at_ms: 1,
-                },
-                None,
-            )
-            .expect("ws");
+    let rec_seed = record.clone();
 
-        guard.upsert_chat(&record).expect("chat");
-    }
+    db.write(move |db| {
+        db.upsert_workspace(&ws_seed, None)?;
+        db.upsert_chat(&rec_seed)
+    })
+    .await
+    .expect("seed");
 
     // Open dormant ActiveChat initially associated with antigravity.
     let active = ActiveChat::open(ActiveChatInit {
@@ -3302,12 +3332,13 @@ async fn sync_provider_updates_identity_and_model_switch_serializes_before_turn(
         client: None,
         events_rx: None,
         publisher_config: ViewPublisherConfig::default(),
-        db: Arc::clone(&db),
+        db: db.clone(),
         blobs,
         thought_level_memory: Some(Arc::clone(&memory)),
         mcp_approvals: None,
         auto_allow_mcp_in_auto_mode: false,
-    });
+    })
+    .await;
 
     // Switch provider on dormant chat before attaching Codex client.
     active.sync_provider(
@@ -3449,9 +3480,7 @@ async fn cancelling_subagent_history_load_releases_in_flight_slot_and_non_tokio_
 
     let dir = TempDir::new().expect("temp dir");
 
-    let db = Arc::new(Mutex::new(
-        SqliteDatabase::open_in_memory().expect("in-memory sqlite"),
-    ));
+    let db = Database::open_in_memory().expect("in-memory sqlite");
 
     let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blob store"));
 
@@ -3514,7 +3543,8 @@ async fn cancelling_subagent_history_load_releases_in_flight_slot_and_non_tokio_
         thought_level_memory: None,
         mcp_approvals: None,
         auto_allow_mcp_in_auto_mode: false,
-    });
+    })
+    .await;
 
     // Register a subagent via event so apply_loaded_history has a target entry.
     let sub_id = SubagentId::from("sub-cancel-test");

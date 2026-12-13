@@ -2,6 +2,7 @@ use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
@@ -13,8 +14,8 @@ use nmd_protocol::workspace::{
     ExternalChatSource, ExternalChatSyncState, WorkspaceConfig,
 };
 use nmd_storage::blob_store::BlobStore;
-use nmd_storage::database::SqliteDatabase;
 use nmd_storage::records::{ChatListFilter, ChatRecord, ChatRecordPatch, ExternalChatCacheRecord};
+use nmd_storage::{Database, DbRead, DbWrite, StorageError};
 use uuid::Uuid;
 
 use crate::agent_client::ListedExternalChat;
@@ -53,13 +54,14 @@ pub struct DiscoveredRemoteChat {
 }
 
 /// Snapshot of SQLite tables needed for a lock-free external session scan.
+#[derive(Default)]
 pub struct ExternalScanDbSnapshot {
     cache_by_path: HashMap<String, ExternalChatCacheRecord>,
     existing_index: HashMap<(ProviderKind, ExternalChatId), ChatRecord>,
     tombstones: HashSet<(ProviderKind, ExternalChatId)>,
 }
 
-/// Cache mutations produced by a lock-free disk scan, ready to commit under a brief DB lock.
+/// Cache mutations produced by a lock-free disk scan, ready to commit under a brief DB transaction.
 #[derive(Default)]
 pub struct ExternalScanCacheUpdates {
     pub upserts: Vec<ExternalChatCacheRecord>,
@@ -67,7 +69,7 @@ pub struct ExternalScanCacheUpdates {
 }
 
 /// Loads cached external summaries, existing imported chats, and deletion tombstones from SQLite.
-pub fn load_external_scan_db_snapshot(db: &SqliteDatabase) -> ExternalScanDbSnapshot {
+pub fn load_external_scan_db_snapshot(db: DbRead<'_>) -> ExternalScanDbSnapshot {
     let cache_by_path = db
         .list_external_chat_cache(None)
         .unwrap_or_default()
@@ -86,7 +88,10 @@ pub fn load_external_scan_db_snapshot(db: &SqliteDatabase) -> ExternalScanDbSnap
 }
 
 /// Commits external summary cache insertions and stale path prunes back to SQLite.
-pub fn commit_external_scan_cache_updates(db: &SqliteDatabase, updates: &ExternalScanCacheUpdates) {
+pub fn commit_external_scan_cache_updates(
+    db: &mut DbWrite<'_>,
+    updates: &ExternalScanCacheUpdates,
+) {
     if !updates.upserts.is_empty() {
         let _ = db.upsert_external_chat_cache(&updates.upserts);
     }
@@ -497,24 +502,42 @@ fn execute_parse_job(
 
 /// Scans Claude Code, Codex, and Antigravity local session stores across all configured provider
 /// directories, using `external_chat_cache` to skip unchanged files.
-pub fn scan_external_chats_on_disk(
-    db: &SqliteDatabase,
+pub async fn scan_external_chats_on_disk(
+    db: &Database,
     workspace: &WorkspaceConfig,
     providers: &[ProviderConfig],
     roots_override: Option<&ExternalScanRootsOverride>,
     max_files_per_source: usize,
 ) -> Vec<ExternalChatCandidate> {
-    let snapshot = load_external_scan_db_snapshot(db);
+    let snapshot = db
+        .read(|db| Ok(load_external_scan_db_snapshot(db)))
+        .await
+        .unwrap_or_default();
 
-    let (candidates, updates) = run_parallel_external_disk_scan(
-        &snapshot,
-        workspace,
-        providers,
-        roots_override,
-        max_files_per_source,
-    );
+    let workspace = workspace.clone();
+    let providers = providers.to_vec();
+    let roots_override = roots_override.cloned();
 
-    commit_external_scan_cache_updates(db, &updates);
+    let (candidates, updates) = tokio::task::spawn_blocking(move || {
+        run_parallel_external_disk_scan(
+            &snapshot,
+            &workspace,
+            &providers,
+            roots_override.as_ref(),
+            max_files_per_source,
+        )
+    })
+    .await
+    .unwrap_or_default();
+
+    if !updates.upserts.is_empty() || !updates.stale_paths.is_empty() {
+        let _ = db
+            .write(move |db| {
+                commit_external_scan_cache_updates(db, &updates);
+                Ok(())
+            })
+            .await;
+    }
 
     candidates
 }
@@ -523,7 +546,7 @@ pub fn scan_external_chats_on_disk(
 pub fn merge_remote_external_chats(
     mut existing: Vec<ExternalChatCandidate>,
     remote: Vec<DiscoveredRemoteChat>,
-    db: &SqliteDatabase,
+    db: DbRead<'_>,
     workspace: &WorkspaceConfig,
 ) -> Vec<ExternalChatCandidate> {
     let existing_index = build_existing_chat_index(db);
@@ -642,49 +665,70 @@ pub fn hydrate_external_chat_file(
     }
 }
 
-/// Performs lazy SQLite-only import into history (`ChatLifecycle::Closed`) without spawning any
-/// agent subprocess or automatically opening a tab.
-///
-/// Re-importing an existing conversation keeps `Open`/`Closed` lifecycles intact and unarchives
-/// `Archived` records back to `Closed`.
-pub fn import_external_chat_into_db(
-    db: &SqliteDatabase,
+/// Disk and blob-store artifacts prepared off the SQLite writer thread before committing an import.
+#[derive(Default)]
+pub struct PreparedExternalChatImport {
+    pub items: Vec<TranscriptItem>,
+    pub disk_watermark: Option<FileWatermark>,
+}
+
+/// Performs pure disk and `BlobStore` hydration for an external chat import without touching SQLite.
+pub fn prepare_external_chat_import(
     blobs: &BlobStore,
+    candidate: &ExternalChatCandidate,
+    should_hydrate: bool,
+) -> PreparedExternalChatImport {
+    let Some(file_path) = candidate.file_path.as_deref() else {
+        return PreparedExternalChatImport::default();
+    };
+
+    let path = Path::new(file_path);
+
+    let items = if should_hydrate {
+        hydrate_external_chat_file(candidate.source, path, blobs)
+    } else {
+        Vec::new()
+    };
+
+    let disk_watermark = read_file_watermark(path);
+
+    PreparedExternalChatImport {
+        items,
+        disk_watermark,
+    }
+}
+
+/// Commits a prepared external chat import inside a SQLite write transaction.
+///
+/// No filesystem or `BlobStore` I/O occurs inside this function.
+pub fn commit_prepared_external_chat(
+    tx: &mut DbWrite<'_>,
     workspace: &WorkspaceConfig,
     provider: &ProviderConfig,
     candidate: &ExternalChatCandidate,
-) -> Result<(ChatRecord, ExternalChatImportOutcome), RuntimeError> {
+    prepared: PreparedExternalChatImport,
+) -> Result<(ChatRecord, ExternalChatImportOutcome), StorageError> {
     let import_now = now_ms();
 
-    if candidate.provider_kind != provider.kind() {
-        return Err(RuntimeError::invalid_request(format!(
-            "Provider kind {} does not match session kind {}",
-            provider.kind().as_str(),
-            candidate.provider_kind.as_str()
-        )));
-    }
+    let _ = tx.clear_deleted_tombstone(candidate.provider_kind, &candidate.external_chat_id);
 
-    let _ = db.clear_deleted_tombstone(candidate.provider_kind, &candidate.external_chat_id);
-
-    if let Some(mut existing) =
-        db.find_chat_by_external_id(candidate.provider_kind, &candidate.external_chat_id)?
+    if let Some(mut existing) = tx
+        .read()
+        .find_chat_by_external_id(candidate.provider_kind, &candidate.external_chat_id)?
     {
         let prev_lifecycle = existing.lifecycle;
-
         let mut imported_item_count = 0usize;
 
         if candidate.has_external_update == Some(true)
             && let Some(file_path) = candidate.file_path.as_deref()
         {
-            let items = hydrate_external_chat_file(candidate.source, Path::new(file_path), blobs);
+            imported_item_count = prepared.items.len();
 
-            imported_item_count = items.len();
-
-            if !items.is_empty() {
-                db.replace_transcript(&existing.chat_id, &items)?;
+            if !prepared.items.is_empty() {
+                tx.replace_transcript(&existing.chat_id, &prepared.items)?;
             }
 
-            if let Some(disk) = read_file_watermark(Path::new(file_path)) {
+            if let Some(disk) = prepared.disk_watermark {
                 let meta =
                     existing
                         .backend_meta
@@ -728,7 +772,7 @@ pub fn import_external_chat_into_db(
 
         existing.updated_at_ms = existing.updated_at_ms.max(candidate.updated_at_ms);
 
-        db.update_chat(
+        tx.update_chat(
             &existing.chat_id,
             &ChatRecordPatch {
                 provider_id: Some(existing.provider_id.clone()),
@@ -752,24 +796,16 @@ pub fn import_external_chat_into_db(
         return Ok((existing, outcome));
     }
 
-    let items = candidate
-        .file_path
-        .as_deref()
-        .map(|path| hydrate_external_chat_file(candidate.source, Path::new(path), blobs))
-        .unwrap_or_default();
-
+    let items = prepared.items;
     let preferred_chat_id = ChatId::from(candidate.external_chat_id.as_str().to_string());
 
-    let chat_id = if db.get_chat(&preferred_chat_id)?.is_none() {
+    let chat_id = if tx.read().get_chat(&preferred_chat_id)?.is_none() {
         preferred_chat_id
     } else {
         ChatId::from(Uuid::new_v4().to_string())
     };
 
-    let disk_watermark = candidate
-        .file_path
-        .as_deref()
-        .and_then(|path| read_file_watermark(Path::new(path)));
+    let disk_watermark = prepared.disk_watermark;
 
     let title = {
         let trimmed = single_line_truncate(&candidate.title, 120);
@@ -855,10 +891,10 @@ pub fn import_external_chat_into_db(
         archived_at_ms: None,
     };
 
-    db.upsert_chat(&record)?;
+    tx.upsert_chat(&record)?;
 
     if !items.is_empty() {
-        db.replace_transcript(&chat_id, &items)?;
+        tx.replace_transcript(&chat_id, &items)?;
     }
 
     let outcome = ExternalChatImportOutcome {
@@ -871,8 +907,62 @@ pub fn import_external_chat_into_db(
     Ok((record, outcome))
 }
 
+/// Performs lazy SQLite import into history (`ChatLifecycle::Closed`) without spawning any
+/// agent subprocess or automatically opening a tab.
+///
+/// Disk hydration and `BlobStore` writes execute on a blocking worker before the brief SQLite
+/// write transaction commits the imported records.
+pub async fn import_external_chat(
+    db: &Database,
+    blobs: Arc<BlobStore>,
+    workspace: WorkspaceConfig,
+    provider: ProviderConfig,
+    candidate: ExternalChatCandidate,
+) -> Result<(ChatRecord, ExternalChatImportOutcome), RuntimeError> {
+    if candidate.provider_kind != provider.kind() {
+        return Err(RuntimeError::invalid_request(format!(
+            "Provider kind {} does not match session kind {}",
+            provider.kind().as_str(),
+            candidate.provider_kind.as_str()
+        )));
+    }
+
+    let kind = candidate.provider_kind;
+    let ext_id = candidate.external_chat_id.clone();
+
+    let exists = db
+        .read(move |db| Ok(db.find_chat_by_external_id(kind, &ext_id)?.is_some()))
+        .await?;
+
+    let should_hydrate = !exists || candidate.has_external_update == Some(true);
+
+    let prepared = if candidate.file_path.is_some() {
+        let candidate_for_io = candidate.clone();
+
+        tokio::task::spawn_blocking(move || {
+            prepare_external_chat_import(&blobs, &candidate_for_io, should_hydrate)
+        })
+        .await
+        .map_err(|err| {
+            RuntimeError::invalid_request(format!("External import worker failed: {err}"))
+        })?
+    } else {
+        PreparedExternalChatImport::default()
+    };
+
+    let result = db
+        .write(move |db| {
+            db.transaction(|tx| {
+                commit_prepared_external_chat(tx, &workspace, &provider, &candidate, prepared)
+            })
+        })
+        .await?;
+
+    Ok(result)
+}
+
 fn build_existing_chat_index(
-    db: &SqliteDatabase,
+    db: DbRead<'_>,
 ) -> HashMap<(ProviderKind, ExternalChatId), ChatRecord> {
     let chats = db
         .list_chats(&ChatListFilter {

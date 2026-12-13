@@ -23,16 +23,18 @@ use crate::subagent_coordinator::{
 use crate::time::now_ms;
 
 impl ActiveChat {
-    pub(super) fn flush_subagent_persists(&self, dirty: &[DirtySubagentPersist]) {
+    pub(super) async fn flush_subagent_persists(&self, dirty: Vec<DirtySubagentPersist>) {
         if dirty.is_empty() {
             return;
         }
 
-        let failed = {
-            let db = self.db.lock();
+        let chat_id = self.chat_id.clone();
 
-            persist_dirty_subagents(&db, &self.chat_id, dirty)
-        };
+        let failed = self
+            .db
+            .write(move |db| Ok(persist_dirty_subagents(db, &chat_id, &dirty)))
+            .await
+            .unwrap_or_default();
 
         if !failed.is_empty() {
             self.core
@@ -42,7 +44,7 @@ impl ActiveChat {
         }
     }
 
-    pub(super) fn rehydrate_subagent_items_if_needed(
+    pub(super) async fn rehydrate_subagent_items_if_needed(
         &self,
         subagent_id: &SubagentId,
         only_for_initial_prompt: bool,
@@ -61,31 +63,40 @@ impl ActiveChat {
             return None;
         }
 
-        let db = self.db.lock();
+        let chat_id = self.chat_id.clone();
+        let sub_id = subagent_id.clone();
 
-        Some(load_subagent_tail_items(&db, &self.chat_id, subagent_id))
+        self.db
+            .read(move |db| Ok(load_subagent_tail_items(db, &chat_id, &sub_id)))
+            .await
+            .ok()
     }
 
-    pub(super) fn prepare_db_for_subagent_rebind(&self, from: &SubagentId, to: &SubagentId) {
+    pub(super) async fn prepare_db_for_subagent_rebind(&self, from: &SubagentId, to: &SubagentId) {
         if from == to {
             return;
         }
 
         let dirty = self.core.lock().subagents.take_dirty_for_persist();
+        let chat_id = self.chat_id.clone();
+        let from_id = from.clone();
+        let to_id = to.clone();
 
-        let failed = {
-            let db = self.db.lock();
+        let failed = self
+            .db
+            .write(move |db| {
+                let failed = if dirty.is_empty() {
+                    Vec::new()
+                } else {
+                    persist_dirty_subagents(db, &chat_id, &dirty)
+                };
 
-            let failed = if dirty.is_empty() {
-                Vec::new()
-            } else {
-                persist_dirty_subagents(&db, &self.chat_id, &dirty)
-            };
+                let _ = db.rebind_subagent_id(&chat_id, &from_id, &to_id);
 
-            let _ = db.rebind_subagent_id(&self.chat_id, from, to);
-
-            failed
-        };
+                Ok(failed)
+            })
+            .await
+            .unwrap_or_default();
 
         if !failed.is_empty() {
             self.core
@@ -95,12 +106,14 @@ impl ActiveChat {
         }
     }
 
-    pub fn open_subagent(
+    pub async fn open_subagent(
         &self,
         subagent_id: &SubagentId,
         page_size: Option<usize>,
     ) -> Option<(SubagentViewSnapshot, SubagentStreamHandle, bool)> {
-        let rehydrated = self.rehydrate_subagent_items_if_needed(subagent_id, false);
+        let rehydrated = self
+            .rehydrate_subagent_items_if_needed(subagent_id, false)
+            .await;
 
         let (result, evicted) = {
             let mut core = self.core.lock();
@@ -119,7 +132,7 @@ impl ActiveChat {
             (res, evicted)
         };
 
-        self.flush_subagent_persists(&evicted);
+        self.flush_subagent_persists(evicted).await;
 
         result
     }
@@ -180,6 +193,7 @@ impl ActiveChat {
 
         let rehydrated = if history.events.is_empty() {
             self.rehydrate_subagent_items_if_needed(&subagent_id, false)
+                .await
         } else {
             None
         };
@@ -217,12 +231,12 @@ impl ActiveChat {
             (snap, dirty)
         };
 
-        self.flush_subagent_persists(&dirty);
+        self.flush_subagent_persists(dirty).await;
 
         snap
     }
 
-    pub fn load_subagent_page(
+    pub async fn load_subagent_page(
         &self,
         subagent_id: &SubagentId,
         before_index: usize,
@@ -241,14 +255,23 @@ impl ActiveChat {
             }
         };
 
-        load_dormant_subagent_page(
-            &self.chat_id,
-            subagent_id,
-            &summary,
-            before_index,
-            page_size,
-            &self.db.lock(),
-        )
+        let chat_id = self.chat_id.clone();
+        let sub_id = subagent_id.clone();
+
+        self.db
+            .read(move |db| {
+                Ok(load_dormant_subagent_page(
+                    &chat_id,
+                    &sub_id,
+                    &summary,
+                    before_index,
+                    page_size,
+                    db,
+                ))
+            })
+            .await
+            .ok()
+            .flatten()
     }
 
     pub async fn stop_subagent(
@@ -304,7 +327,7 @@ impl ActiveChat {
                 core.note_background_work_updated()
             };
 
-            self.checkpoint_to_storage();
+            self.checkpoint_to_storage().await;
 
             if let ReactiveSettleAction::Schedule { epoch, delay_ms } = reschedule {
                 self.schedule_reactive_settle(epoch, delay_ms);
@@ -364,7 +387,7 @@ impl ActiveChat {
                 core.note_background_work_updated()
             };
 
-            self.checkpoint_to_storage();
+            self.checkpoint_to_storage().await;
 
             if let ReactiveSettleAction::Schedule { epoch, delay_ms } = reschedule {
                 self.schedule_reactive_settle(epoch, delay_ms);

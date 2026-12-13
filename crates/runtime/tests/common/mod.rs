@@ -11,10 +11,9 @@ use nmd_protocol::provider::ProviderConfig;
 use nmd_protocol::workspace::WorkspaceConfig;
 use nmd_runtime::active_chat::ActiveChat;
 use nmd_runtime::app_runtime::{AgentClientFactory, AppRuntime, AppRuntimeConfig};
+use nmd_storage::Database;
 use nmd_storage::blob_store::BlobStore;
-use nmd_storage::database::SqliteDatabase;
 use nmd_storage::html_render_store::HtmlRenderStore;
-use parking_lot::Mutex;
 use tempfile::TempDir;
 use tokio::time::{Instant, sleep};
 
@@ -42,9 +41,7 @@ pub async fn start_runtime_env(
 
     fs::create_dir_all(&workspace_dir).expect("create workspace");
 
-    let db = Arc::new(Mutex::new(
-        SqliteDatabase::open(temp.path().join("nmd.sqlite")).expect("open sqlite"),
-    ));
+    let db = Database::open(temp.path().join("nmd.sqlite")).expect("open sqlite");
 
     let blobs = Arc::new(BlobStore::open(temp.path().join("blobs")).expect("open blobs"));
 
@@ -52,29 +49,29 @@ pub async fn start_runtime_env(
         Arc::new(HtmlRenderStore::open(temp.path().join("html-renders")).expect("open renders"));
 
     let workspace_id = WorkspaceId::from(workspace_id);
+    let seed_provider_owned = seed_provider.cloned();
 
-    if let Some(provider) = seed_provider {
-        db.lock()
-            .upsert_provider(provider, provider.sort_order.into())
-            .expect("seed provider");
-    }
+    let ws_seed = WorkspaceConfig {
+        id: workspace_id.clone(),
+        name: workspace_name.to_string(),
+        root_path: workspace_dir.to_string_lossy().to_string(),
+        additional_dirs: Vec::new(),
+        trust_policy: None,
+        default_provider_id: default_provider_id.map(ProviderId::from),
+        temporary: false,
+        created_at_ms: 1,
+        updated_at_ms: 1,
+    };
 
-    db.lock()
-        .upsert_workspace(
-            &WorkspaceConfig {
-                id: workspace_id.clone(),
-                name: workspace_name.to_string(),
-                root_path: workspace_dir.to_string_lossy().to_string(),
-                additional_dirs: Vec::new(),
-                trust_policy: None,
-                default_provider_id: default_provider_id.map(ProviderId::from),
-                temporary: false,
-                created_at_ms: 1,
-                updated_at_ms: 1,
-            },
-            None,
-        )
-        .expect("upsert workspace");
+    db.write(move |db| {
+        if let Some(provider) = seed_provider_owned.as_ref() {
+            db.upsert_provider(provider, provider.sort_order.into())?;
+        }
+
+        db.upsert_workspace(&ws_seed, None)
+    })
+    .await
+    .expect("seed runtime env");
 
     let mut config = AppRuntimeConfig::new(db, Arc::clone(&blobs), Arc::clone(&html_renders));
 

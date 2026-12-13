@@ -9,6 +9,7 @@ use nmd_protocol::chat::{
 };
 use nmd_protocol::id::TranscriptItemId;
 use nmd_protocol::mcp::{PersistedMcpApprovals, normalize_mcp_server_key};
+use nmd_storage::CoalesceKey;
 use serde_json::Value;
 use tokio::sync::oneshot;
 use uuid::Uuid;
@@ -185,10 +186,14 @@ impl ActiveChat {
             )
         };
 
-        if let Some(persisted) = persisted_mcp_approvals
-            && let Err(error) = self.db.lock().set_mcp_approvals(&persisted, now)
-        {
-            tracing::warn!(%error, "failed to persist mcp_approvals update");
+        if let Some(persisted) = persisted_mcp_approvals {
+            self.db
+                .write_coalesced(CoalesceKey::McpApprovals, move |db| {
+                    if let Err(error) = db.set_mcp_approvals(&persisted, now) {
+                        tracing::warn!(%error, "failed to persist mcp_approvals update");
+                    }
+                    Ok(())
+                });
         }
 
         if let Some((epoch, delay_ms)) = reschedule {

@@ -802,6 +802,7 @@ async fn end_to_end_acp_streaming_mcp_hibernate_resume_and_fork() {
     let (initial_snap, mut patches_rx) = harness
         .runtime
         .attach_chat(&chat_id, None)
+        .await
         .expect("attach chat");
 
     assert_eq!(initial_snap.slots.phase, ChatPhase::Ready);
@@ -933,6 +934,7 @@ async fn end_to_end_acp_streaming_mcp_hibernate_resume_and_fork() {
         harness
             .runtime
             .get_chat(&chat_id)
+            .await
             .expect("load hibernated record")
             .expect("record exists")
             .hibernated,
@@ -969,6 +971,7 @@ async fn end_to_end_acp_streaming_mcp_hibernate_resume_and_fork() {
         !harness
             .runtime
             .get_chat(&chat_id)
+            .await
             .expect("load resumed record")
             .expect("record exists")
             .hibernated,
@@ -1872,6 +1875,7 @@ async fn fork_local_chat_truncates_by_turn_and_delivers_handoff_once() {
     let forked_record = harness
         .runtime
         .fork_local_chat(&source_id, None, Some(2))
+        .await
         .expect("fork at turn 2");
 
     assert_ne!(forked_record.chat_id, source_id);
@@ -1966,9 +1970,8 @@ async fn fork_local_chat_truncates_by_turn_and_delivers_handoff_once() {
     // Persisted pending_handoff_text must be cleared in SQLite after turn completion.
     let reloaded = harness
         .runtime
-        .db()
-        .lock()
         .get_chat(&forked_record.chat_id)
+        .await
         .expect("load forked chat")
         .expect("forked chat exists");
 
@@ -2011,6 +2014,7 @@ async fn fork_local_chat_truncates_by_turn_and_delivers_handoff_once() {
         harness
             .runtime
             .fork_local_chat(&source_id, None, Some(0))
+            .await
             .is_err()
     );
 
@@ -2050,6 +2054,7 @@ async fn fork_local_chat_prefers_native_fork_for_latest_turn_and_clears_handoff(
     let forked_record = harness
         .runtime
         .fork_local_chat(&source_id, None, Some(2))
+        .await
         .expect("fork at latest turn");
 
     assert_eq!(forked_record.title, "Native Fork Source (Fork)");
@@ -2062,6 +2067,7 @@ async fn fork_local_chat_prefers_native_fork_for_latest_turn_and_clears_handoff(
     let (_dormant_snap, _rx) = harness
         .runtime
         .attach_chat(&forked_record.chat_id, None)
+        .await
         .expect("attach dormant forked chat");
 
     let forked_active = harness
@@ -2093,9 +2099,8 @@ async fn fork_local_chat_prefers_native_fork_for_latest_turn_and_clears_handoff(
 
     let reloaded = harness
         .runtime
-        .db()
-        .lock()
         .get_chat(&forked_record.chat_id)
+        .await
         .expect("load forked chat")
         .expect("forked chat exists");
 
@@ -2171,6 +2176,7 @@ async fn fork_local_chat_falls_back_to_handoff_when_harness_lacks_fork() {
     let forked_record = harness
         .runtime
         .fork_local_chat(&source_id, None, None)
+        .await
         .expect("fork full chat");
 
     let forked_active = harness
@@ -2263,11 +2269,13 @@ async fn fork_local_chat_falls_back_to_handoff_when_native_fork_fails() {
     let forked_record = harness
         .runtime
         .fork_local_chat(&source_id, None, None)
+        .await
         .expect("fork full chat");
 
     let _ = harness
         .runtime
         .attach_chat(&forked_record.chat_id, None)
+        .await
         .expect("attach dormant forked chat");
 
     let forked_active = harness
@@ -2295,9 +2303,8 @@ async fn fork_local_chat_falls_back_to_handoff_when_native_fork_fails() {
 
     let reloaded = harness
         .runtime
-        .db()
-        .lock()
         .get_chat(&forked_record.chat_id)
+        .await
         .expect("load forked chat")
         .expect("forked chat exists");
 
@@ -2368,6 +2375,7 @@ async fn fork_local_chat_skips_native_fork_when_parent_chat_diverges() {
     let forked_record = harness
         .runtime
         .fork_local_chat(&source_id, None, Some(2))
+        .await
         .expect("fork at turn 2");
 
     // Advance the parent chat to Turn 3 before the forked chat sends its first prompt.
@@ -2800,6 +2808,7 @@ async fn acp_forwards_workspace_additional_dirs_when_advertised_and_omits_otherw
             },
             None,
         )
+        .await
         .expect("update workspace with additional_dirs");
 
     let chat = harness
@@ -2928,6 +2937,7 @@ async fn acp_session_info_update_updates_and_locks_title_across_manual_rename() 
     let stored1 = harness
         .runtime
         .get_chat(&chat_id)
+        .await
         .expect("read chat")
         .expect("stored chat");
 
@@ -2939,6 +2949,7 @@ async fn acp_session_info_update_updates_and_locks_title_across_manual_rename() 
     let renamed = harness
         .runtime
         .rename_chat(&chat_id, Some("Pinned Manual Title"))
+        .await
         .expect("manual rename")
         .expect("updated record");
 
@@ -2966,6 +2977,7 @@ async fn acp_session_info_update_updates_and_locks_title_across_manual_rename() 
     let stored2 = harness
         .runtime
         .get_chat(&chat_id)
+        .await
         .expect("read chat after turn 2")
         .expect("stored chat");
 
@@ -2977,6 +2989,7 @@ async fn acp_session_info_update_updates_and_locks_title_across_manual_rename() 
     let unlocked = harness
         .runtime
         .rename_chat(&chat_id, None)
+        .await
         .expect("clear custom title")
         .expect("unlocked record");
 

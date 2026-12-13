@@ -105,7 +105,7 @@ impl ActiveChat {
                 .is_some_and(|handle| !handle.is_finished())
     }
 
-    pub fn record_local_external_write_and_followup(&self, force_enable_sync: bool) {
+    pub async fn record_local_external_write_and_followup(&self, force_enable_sync: bool) {
         if force_enable_sync {
             self.external_sync
                 .allow_local_watermark_sync
@@ -122,10 +122,28 @@ impl ActiveChat {
         }
 
         self.note_local_external_activity();
+        self.cancel_external_watermark_followup();
 
-        if refresh_chat_sync_watermark(&self.db.lock(), &self.chat_id, true).unwrap_or(false) {
-            self.schedule_external_watermark_followup(self.chat_id.clone());
+        if !refresh_chat_sync_watermark(&self.db, &self.chat_id, true)
+            .await
+            .unwrap_or(false)
+        {
+            return;
         }
+
+        let Some(handle) = self.resolve_tokio_handle() else {
+            return;
+        };
+
+        let db = self.db.clone();
+        let chat_id = self.chat_id.clone();
+        let sync_state = Arc::clone(&self.external_sync);
+
+        let task = handle.spawn(async move {
+            run_external_watermark_followup_loop(db, chat_id, sync_state).await;
+        });
+
+        self.tasks.lock().external_watermark = Some(task);
     }
 
     pub(super) fn cancel_external_watermark_followup(&self) {
@@ -166,69 +184,79 @@ impl ActiveChat {
             return;
         };
 
-        let followup_db = Arc::clone(&self.db);
+        let followup_db = self.db.clone();
         let sync_state = Arc::clone(&self.external_sync);
 
         let task = handle.spawn(async move {
-            sleep(Duration::from_millis(EXTERNAL_WATERMARK_FOLLOWUP_MS)).await;
-
-            if !sync_state.monitoring_enabled.load(Ordering::Relaxed)
-                || !sync_state
-                    .allow_local_watermark_sync
-                    .load(Ordering::Relaxed)
-            {
-                return;
-            }
-
-            if refresh_chat_sync_watermark_if_changed(&followup_db.lock(), &chat_id, false)
-                .unwrap_or(false)
-            {
-                sync_state
-                    .last_local_activity_ms
-                    .store(now_ms(), Ordering::Relaxed);
-            }
-
-            sleep(Duration::from_millis(
-                EXTERNAL_WATERMARK_SECONDARY_FOLLOWUP_MS,
-            ))
-            .await;
-
-            if !sync_state.monitoring_enabled.load(Ordering::Relaxed)
-                || !sync_state
-                    .allow_local_watermark_sync
-                    .load(Ordering::Relaxed)
-            {
-                return;
-            }
-
-            let second_changed =
-                refresh_chat_sync_watermark_if_changed(&followup_db.lock(), &chat_id, false)
-                    .unwrap_or(false);
-
-            if second_changed {
-                sync_state
-                    .last_local_activity_ms
-                    .store(now_ms(), Ordering::Relaxed);
-
-                sleep(Duration::from_millis(
-                    EXTERNAL_WATERMARK_SECONDARY_FOLLOWUP_MS,
-                ))
-                .await;
-
-                if sync_state.monitoring_enabled.load(Ordering::Relaxed)
-                    && sync_state
-                        .allow_local_watermark_sync
-                        .load(Ordering::Relaxed)
-                    && refresh_chat_sync_watermark_if_changed(&followup_db.lock(), &chat_id, false)
-                        .unwrap_or(false)
-                {
-                    sync_state
-                        .last_local_activity_ms
-                        .store(now_ms(), Ordering::Relaxed);
-                }
-            }
+            run_external_watermark_followup_loop(followup_db, chat_id, sync_state).await;
         });
 
         self.tasks.lock().external_watermark = Some(task);
+    }
+}
+
+async fn run_external_watermark_followup_loop(
+    followup_db: nmd_storage::Database,
+    chat_id: ChatId,
+    sync_state: Arc<ExternalSyncState>,
+) {
+    sleep(Duration::from_millis(EXTERNAL_WATERMARK_FOLLOWUP_MS)).await;
+
+    if !sync_state.monitoring_enabled.load(Ordering::Relaxed)
+        || !sync_state
+            .allow_local_watermark_sync
+            .load(Ordering::Relaxed)
+    {
+        return;
+    }
+
+    if refresh_chat_sync_watermark_if_changed(&followup_db, &chat_id, false)
+        .await
+        .unwrap_or(false)
+    {
+        sync_state
+            .last_local_activity_ms
+            .store(now_ms(), Ordering::Relaxed);
+    }
+
+    sleep(Duration::from_millis(
+        EXTERNAL_WATERMARK_SECONDARY_FOLLOWUP_MS,
+    ))
+    .await;
+
+    if !sync_state.monitoring_enabled.load(Ordering::Relaxed)
+        || !sync_state
+            .allow_local_watermark_sync
+            .load(Ordering::Relaxed)
+    {
+        return;
+    }
+
+    let second_changed = refresh_chat_sync_watermark_if_changed(&followup_db, &chat_id, false)
+        .await
+        .unwrap_or(false);
+
+    if second_changed {
+        sync_state
+            .last_local_activity_ms
+            .store(now_ms(), Ordering::Relaxed);
+
+        sleep(Duration::from_millis(
+            EXTERNAL_WATERMARK_SECONDARY_FOLLOWUP_MS,
+        ))
+        .await;
+
+        if sync_state.monitoring_enabled.load(Ordering::Relaxed)
+            && sync_state
+                .allow_local_watermark_sync
+                .load(Ordering::Relaxed)
+            && refresh_chat_sync_watermark_if_changed(&followup_db, &chat_id, false)
+                .await
+                .unwrap_or(false)
+        {
+            sync_state
+                .last_local_activity_ms
+                .store(now_ms(), Ordering::Relaxed);
+        }
     }
 }

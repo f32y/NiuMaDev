@@ -9,8 +9,8 @@ use nmd_protocol::chat::{
     ViewSlotPatch, ViewSlots, truncate_preview_text,
 };
 use nmd_protocol::id::{ChatId, SubagentId, TranscriptItemId};
-use nmd_storage::database::SqliteDatabase;
 use nmd_storage::records::StoredSubagentRecord;
+use nmd_storage::{DbRead, DbWrite};
 use tokio::sync::broadcast;
 use uuid::Uuid;
 
@@ -86,7 +86,7 @@ pub enum SubagentPageLookup {
 
 /// Loads persisted child transcript items used to rehydrate a cold subagent stream.
 pub(crate) fn load_subagent_tail_items(
-    db: &SqliteDatabase,
+    db: DbRead<'_>,
     chat_id: &ChatId,
     subagent_id: &SubagentId,
 ) -> Vec<TranscriptItem> {
@@ -106,7 +106,7 @@ pub struct DirtySubagentPersist {
 /// Persists extracted dirty subagent records to SQLite and returns `(id, meta_failed, items_failed)`
 /// for any writes that errored so callers can re-mark those entries dirty after releasing `db`.
 pub fn persist_dirty_subagents(
-    db: &SqliteDatabase,
+    db: &mut DbWrite<'_>,
     chat_id: &ChatId,
     dirty: &[DirtySubagentPersist],
 ) -> Vec<(SubagentId, bool, bool)> {
@@ -525,7 +525,7 @@ impl SubagentCoordinator {
     /// Rebinds a provisional subagent ID to its canonical ID across memory, host cards,
     /// child `parent_subagent_id` links, and live UI subscribers.
     ///
-    /// Callers should flush dirty state and call `SqliteDatabase::rebind_subagent_id` outside
+    /// Callers should flush dirty state and call `DbWrite::rebind_subagent_id` outside
     /// `ChatCore`'s lock before invoking this in-memory rebind.
     ///
     /// Returns the resolved label of the canonical subagent so `ActiveChat` can re-attribute any
@@ -1021,7 +1021,7 @@ impl SubagentCoordinator {
 
     /// Persists all modified subagent summaries and child transcripts to SQLite (test helper).
     #[cfg(test)]
-    pub fn persist_dirty(&mut self, db: &SqliteDatabase) {
+    pub fn persist_dirty(&mut self, db: &mut DbWrite<'_>) {
         let dirty = self.take_dirty_for_persist();
 
         if dirty.is_empty() {
@@ -1279,7 +1279,7 @@ pub fn load_dormant_subagent_snapshot(
     chat_id: &ChatId,
     subagent_id: &SubagentId,
     page_size: usize,
-    db: &SqliteDatabase,
+    db: DbRead<'_>,
 ) -> Option<SubagentViewSnapshot> {
     let records = db.list_chat_subagents(chat_id).ok()?;
 
@@ -1327,7 +1327,7 @@ pub fn load_dormant_subagent_page(
     summary: &SubagentSummary,
     before_index: usize,
     page_size: usize,
-    db: &SqliteDatabase,
+    db: DbRead<'_>,
 ) -> Option<ChatSnapshot> {
     let before_seq = i64::try_from(before_index).unwrap_or(i64::MAX);
 
@@ -1529,197 +1529,201 @@ mod tests {
     use crate::transcript_reducer::TranscriptReducer;
     use crate::view_publisher::ViewPublisherConfig;
 
-    fn test_db(chat_id: &ChatId) -> (SqliteDatabase, TempDir) {
+    fn with_test_db(chat_id: &ChatId, f: impl FnOnce(&mut DbWrite<'_>)) {
         let dir = TempDir::new().expect("tempdir");
-        let db = SqliteDatabase::open_in_memory().expect("in-memory db");
-        let ws_id = WorkspaceId::from("ws-sub-test");
+        let _ = nmd_storage::Database::open_in_memory_and_hydrate(|db| {
+            let ws_id = WorkspaceId::from("ws-sub-test");
 
-        db.upsert_workspace(
-            &WorkspaceConfig {
-                id: ws_id.clone(),
-                name: "SubTest".to_string(),
-                root_path: dir.path().to_string_lossy().to_string(),
-                additional_dirs: Vec::new(),
-                default_provider_id: None,
-                trust_policy: Default::default(),
-                temporary: false,
+            db.upsert_workspace(
+                &WorkspaceConfig {
+                    id: ws_id.clone(),
+                    name: "SubTest".to_string(),
+                    root_path: dir.path().to_string_lossy().to_string(),
+                    additional_dirs: Vec::new(),
+                    default_provider_id: None,
+                    trust_policy: Default::default(),
+                    temporary: false,
+                    created_at_ms: 1,
+                    updated_at_ms: 1,
+                },
+                None,
+            )
+            .expect("workspace");
+
+            db.upsert_chat(&ChatRecord {
+                chat_id: chat_id.clone(),
+                workspace_id: ws_id,
+                provider_id: None,
+                provider_kind: ProviderKind::Claude,
+                external_chat_id: ExternalChatId::from("ext-sub-test"),
+                cwd: dir.path().to_string_lossy().to_string(),
+                title: "Subagent Test".to_string(),
+                custom_title: None,
+                lifecycle: ChatLifecycle::Open,
+                hibernated: false,
+                chat_kind: ChatKind::Main,
+                parent_chat_id: None,
+                forked_from_turn: None,
+                forked_from_item_id: None,
+                pending_handoff_text: None,
+                tab_order: 0,
+                last_mode_id: None,
+                last_model_id: None,
+                last_thought_level: None,
+                usage: None,
+                plan: Vec::new(),
+                backend_meta: ChatBackendMeta::default(),
                 created_at_ms: 1,
                 updated_at_ms: 1,
-            },
-            None,
-        )
-        .expect("workspace");
+                archived_at_ms: None,
+            })
+            .expect("chat");
 
-        db.upsert_chat(&ChatRecord {
-            chat_id: chat_id.clone(),
-            workspace_id: ws_id,
-            provider_id: None,
-            provider_kind: ProviderKind::Claude,
-            external_chat_id: ExternalChatId::from("ext-sub-test"),
-            cwd: dir.path().to_string_lossy().to_string(),
-            title: "Subagent Test".to_string(),
-            custom_title: None,
-            lifecycle: ChatLifecycle::Open,
-            hibernated: false,
-            chat_kind: ChatKind::Main,
-            parent_chat_id: None,
-            forked_from_turn: None,
-            forked_from_item_id: None,
-            pending_handoff_text: None,
-            tab_order: 0,
-            last_mode_id: None,
-            last_model_id: None,
-            last_thought_level: None,
-            usage: None,
-            plan: Vec::new(),
-            backend_meta: ChatBackendMeta::default(),
-            created_at_ms: 1,
-            updated_at_ms: 1,
-            archived_at_ms: None,
+            f(db);
+
+            Ok(())
         })
-        .expect("chat");
-
-        (db, dir)
+        .expect("in-memory db");
     }
 
     #[test]
     fn coordinator_merges_monotonically_projects_nested_cards_rebinds_and_loads_dormant() {
         let chat_id = ChatId::from("chat-coord-1");
-        let (db, _dir) = test_db(&chat_id);
+        with_test_db(&chat_id, |db| {
+            let mut main = TranscriptReducer::new(
+                chat_id.clone(),
+                Vec::new(),
+                ViewSlots::default(),
+                ViewPublisherConfig::default(),
+            );
 
-        let mut main = TranscriptReducer::new(
-            chat_id.clone(),
-            Vec::new(),
-            ViewSlots::default(),
-            ViewPublisherConfig::default(),
-        );
+            let mut coord = SubagentCoordinator::new(chat_id.clone());
 
-        let mut coord = SubagentCoordinator::new(chat_id.clone());
+            // 1. Provisional upsert + initial prompt + child transcript streaming.
+            let prov_id = SubagentId::from("provisional:tu-1");
 
-        // 1. Provisional upsert + initial prompt + child transcript streaming.
-        let prov_id = SubagentId::from("provisional:tu-1");
+            let mut delta = SubagentDelta::new(prov_id.clone());
 
-        let mut delta = SubagentDelta::new(prov_id.clone());
+            delta.label = Some("Audit Auth".to_string());
+            delta.agent_type = Some("Explore".to_string());
+            delta.status = Some(SubagentStatus::Running);
+            delta.started_at_ms = Some(10_000);
+            delta.initial_prompt = Some("Check tokens".to_string());
+            delta.can_stop = Some(false);
+            delta.has_transcript = Some(true);
 
-        delta.label = Some("Audit Auth".to_string());
-        delta.agent_type = Some("Explore".to_string());
-        delta.status = Some(SubagentStatus::Running);
-        delta.started_at_ms = Some(10_000);
-        delta.initial_prompt = Some("Check tokens".to_string());
-        delta.can_stop = Some(false);
-        delta.has_transcript = Some(true);
+            coord.upsert(delta, 1, 10_000, &mut main, None);
 
-        coord.upsert(delta, 1, 10_000, &mut main, None);
+            assert_eq!(main.items().len(), 1);
+            assert_eq!(coord.ordered_summaries()[0].started_at_ms, 10_000);
 
-        assert_eq!(main.items().len(), 1);
-        assert_eq!(coord.ordered_summaries()[0].started_at_ms, 10_000);
+            // Open handle before rebind so we verify live Rebound event and RAII Drop.
+            let (snapshot, mut handle, _) = coord
+                .open_stream(&prov_id, Some(50), false, None)
+                .expect("open provisional");
 
-        // Open handle before rebind so we verify live Rebound event and RAII Drop.
-        let (snapshot, mut handle, _) = coord
-            .open_stream(&prov_id, Some(50), false, None)
-            .expect("open provisional");
+            let mut rx = handle.take_receiver().expect("rx");
 
-        let mut rx = handle.take_receiver().expect("rx");
+            assert_eq!(snapshot.view.items.len(), 1);
 
-        assert_eq!(snapshot.view.items.len(), 1);
+            coord.apply_transcript_event(
+                &prov_id,
+                None,
+                TranscriptEvent::AssistantTextDelta("Checking middleware...".to_string()),
+                Vec::new(),
+                1,
+                10_500,
+                &mut main,
+                None,
+            );
 
-        coord.apply_transcript_event(
-            &prov_id,
-            None,
-            TranscriptEvent::AssistantTextDelta("Checking middleware...".to_string()),
-            Vec::new(),
-            1,
-            10_500,
-            &mut main,
-            None,
-        );
+            // 2. Rebind provisional -> canonical ID (persists + DB rebind + broadcasts Rebound).
+            let canonical_id = SubagentId::from("agent-real-1");
 
-        // 2. Rebind provisional -> canonical ID (persists + DB rebind + broadcasts Rebound).
-        let canonical_id = SubagentId::from("agent-real-1");
+            coord.persist_dirty(db);
 
-        coord.persist_dirty(&db);
+            let _ = db.rebind_subagent_id(&chat_id, &prov_id, &canonical_id);
 
-        let _ = db.rebind_subagent_id(&chat_id, &prov_id, &canonical_id);
+            assert!(
+                coord
+                    .rebind(&prov_id, &canonical_id, 10_800, &mut main)
+                    .is_some()
+            );
 
-        assert!(
-            coord
-                .rebind(&prov_id, &canonical_id, 10_800, &mut main)
-                .is_some()
-        );
+            let mut saw_rebound = false;
 
-        let mut saw_rebound = false;
+            while let Ok(ev) = rx.try_recv() {
+                if let SubagentStreamEvent::Rebound {
+                    from_subagent_id,
+                    to_subagent_id,
+                } = ev
+                {
+                    assert_eq!(from_subagent_id, prov_id);
+                    assert_eq!(to_subagent_id, canonical_id);
 
-        while let Ok(ev) = rx.try_recv() {
-            if let SubagentStreamEvent::Rebound {
-                from_subagent_id,
-                to_subagent_id,
-            } = ev
-            {
-                assert_eq!(from_subagent_id, prov_id);
-                assert_eq!(to_subagent_id, canonical_id);
-
-                saw_rebound = true;
+                    saw_rebound = true;
+                }
             }
-        }
 
-        assert!(saw_rebound, "open subscriber must receive Rebound event");
+            assert!(saw_rebound, "open subscriber must receive Rebound event");
 
-        // 3. Nested grandchild card projects into parent's hot stream, NOT main transcript.
-        let grandchild_id = SubagentId::from("grandchild-1");
+            // 3. Nested grandchild card projects into parent's hot stream, NOT main transcript.
+            let grandchild_id = SubagentId::from("grandchild-1");
 
-        let mut gc = SubagentDelta::new(grandchild_id.clone());
+            let mut gc = SubagentDelta::new(grandchild_id.clone());
 
-        gc.parent_subagent_id = Some(canonical_id.clone());
-        gc.label = Some("Leaf Reader".to_string());
-        gc.status = Some(SubagentStatus::Running);
-        gc.started_at_ms = Some(11_000);
+            gc.parent_subagent_id = Some(canonical_id.clone());
+            gc.label = Some("Leaf Reader".to_string());
+            gc.status = Some(SubagentStatus::Running);
+            gc.started_at_ms = Some(11_000);
 
-        coord.upsert(gc, 1, 11_000, &mut main, None);
+            coord.upsert(gc, 1, 11_000, &mut main, None);
 
-        assert_eq!(
-            main.items().len(),
-            1,
-            "grandchild must not be inserted into main transcript"
-        );
-        assert_eq!(coord.ordered_summaries().len(), 2);
+            assert_eq!(
+                main.items().len(),
+                1,
+                "grandchild must not be inserted into main transcript"
+            );
+            assert_eq!(coord.ordered_summaries().len(), 2);
 
-        // 4. Settle parent; late Running delta without reopen must not regress status.
-        let mut done = SubagentDelta::new(canonical_id.clone());
+            // 4. Settle parent; late Running delta without reopen must not regress status.
+            let mut done = SubagentDelta::new(canonical_id.clone());
 
-        done.status = Some(SubagentStatus::Completed);
-        done.settled_at_ms = Some(15_000);
-        done.last_message = Some("All clear.".to_string());
+            done.status = Some(SubagentStatus::Completed);
+            done.settled_at_ms = Some(15_000);
+            done.last_message = Some("All clear.".to_string());
 
-        coord.upsert(done, 1, 15_000, &mut main, None);
+            coord.upsert(done, 1, 15_000, &mut main, None);
 
-        let mut stale_running = SubagentDelta::new(canonical_id.clone());
+            let mut stale_running = SubagentDelta::new(canonical_id.clone());
 
-        stale_running.status = Some(SubagentStatus::Running);
-        stale_running.started_at_ms = Some(99_999);
+            stale_running.status = Some(SubagentStatus::Running);
+            stale_running.started_at_ms = Some(99_999);
 
-        coord.upsert(stale_running, 1, 16_000, &mut main, None);
+            coord.upsert(stale_running, 1, 16_000, &mut main, None);
 
-        let parent_summary = coord.get_summary(&canonical_id).expect("parent summary");
+            let parent_summary = coord.get_summary(&canonical_id).expect("parent summary");
 
-        assert_eq!(parent_summary.status, SubagentStatus::Completed);
-        assert_eq!(parent_summary.started_at_ms, 10_000);
-        assert_eq!(parent_summary.settled_at_ms, Some(15_000));
-        assert!(!parent_summary.can_stop);
+            assert_eq!(parent_summary.status, SubagentStatus::Completed);
+            assert_eq!(parent_summary.started_at_ms, 10_000);
+            assert_eq!(parent_summary.settled_at_ms, Some(15_000));
+            assert!(!parent_summary.can_stop);
 
-        // 5. Drop handle and persist; dormant SQLite loader reads the subagent cleanly.
-        drop(handle);
+            // 5. Drop handle and persist; dormant SQLite loader reads the subagent cleanly.
+            drop(handle);
 
-        coord.persist_dirty(&db);
+            coord.persist_dirty(db);
 
-        let dormant = load_dormant_subagent_snapshot(&chat_id, &canonical_id, 50, &db)
-            .expect("dormant snapshot");
+            let dormant = load_dormant_subagent_snapshot(&chat_id, &canonical_id, 50, db.read())
+                .expect("dormant snapshot");
 
-        assert_eq!(dormant.summary.label, "Audit Auth");
-        assert_eq!(dormant.summary.status, SubagentStatus::Completed);
-        assert!(
-            dormant.view.items.len() >= 3,
-            "expected prompt + assistant + grandchild card in dormant DB"
-        );
+            assert_eq!(dormant.summary.label, "Audit Auth");
+            assert_eq!(dormant.summary.status, SubagentStatus::Completed);
+            assert!(
+                dormant.view.items.len() >= 3,
+                "expected prompt + assistant + grandchild card in dormant DB"
+            );
+        });
     }
 
     #[test]
@@ -1802,74 +1806,75 @@ mod tests {
     #[test]
     fn lru_eviction_queues_dirty_snapshots_for_deferred_persistence_and_marks_rehydration() {
         let chat_id = ChatId::from("chat-evict-queue");
-        let (db, _dir) = test_db(&chat_id);
-
-        let mut main = TranscriptReducer::new(
-            chat_id.clone(),
-            Vec::new(),
-            ViewSlots::default(),
-            ViewPublisherConfig::default(),
-        );
-
-        let mut coord = SubagentCoordinator::new(chat_id.clone());
-
-        // Create MAX_HOT_SUBAGENT_STREAMS + 1 completed subagents with transcripts so the oldest
-        // hot stream gets evicted without touching SQLite inside the coordinator.
-        for idx in 0..=MAX_HOT_SUBAGENT_STREAMS {
-            let id = SubagentId::from(format!("sub-{idx}"));
-
-            let mut delta = SubagentDelta::new(id.clone());
-
-            delta.label = Some(format!("Worker {idx}"));
-            delta.status = Some(SubagentStatus::Running);
-            delta.started_at_ms = Some(1_000 + idx as u64);
-
-            coord.upsert(delta, 1, 1_000 + idx as u64, &mut main, None);
-
-            coord.apply_transcript_event(
-                &id,
-                None,
-                TranscriptEvent::AssistantTextDelta(format!("output-{idx}")),
+        with_test_db(&chat_id, |db| {
+            let mut main = TranscriptReducer::new(
+                chat_id.clone(),
                 Vec::new(),
-                1,
-                2_000 + idx as u64,
-                &mut main,
-                None,
+                ViewSlots::default(),
+                ViewPublisherConfig::default(),
             );
 
-            let mut done = SubagentDelta::new(id);
+            let mut coord = SubagentCoordinator::new(chat_id.clone());
 
-            done.status = Some(SubagentStatus::Completed);
-            done.settled_at_ms = Some(3_000 + idx as u64);
+            // Create MAX_HOT_SUBAGENT_STREAMS + 1 completed subagents with transcripts so the oldest
+            // hot stream gets evicted without touching SQLite inside the coordinator.
+            for idx in 0..=MAX_HOT_SUBAGENT_STREAMS {
+                let id = SubagentId::from(format!("sub-{idx}"));
 
-            coord.upsert(done, 1, 3_000 + idx as u64, &mut main, None);
-        }
+                let mut delta = SubagentDelta::new(id.clone());
 
-        let evicted = coord.take_pending_evicted_persists();
+                delta.label = Some(format!("Worker {idx}"));
+                delta.status = Some(SubagentStatus::Running);
+                delta.started_at_ms = Some(1_000 + idx as u64);
 
-        assert_eq!(evicted.len(), 1);
-        assert_eq!(evicted[0].subagent_id, SubagentId::from("sub-0"));
-        assert!(
-            evicted[0]
-                .items
-                .as_ref()
-                .is_some_and(|items| !items.is_empty())
-        );
-        assert!(coord.needs_rehydration(&SubagentId::from("sub-0")));
+                coord.upsert(delta, 1, 1_000 + idx as u64, &mut main, None);
 
-        // Flush deferred snapshots outside the coordinator, then rehydrate cold stream cleanly.
-        let failed = persist_dirty_subagents(&db, &chat_id, &evicted);
+                coord.apply_transcript_event(
+                    &id,
+                    None,
+                    TranscriptEvent::AssistantTextDelta(format!("output-{idx}")),
+                    Vec::new(),
+                    1,
+                    2_000 + idx as u64,
+                    &mut main,
+                    None,
+                );
 
-        assert!(failed.is_empty());
+                let mut done = SubagentDelta::new(id);
 
-        let reloaded = load_subagent_tail_items(&db, &chat_id, &SubagentId::from("sub-0"));
+                done.status = Some(SubagentStatus::Completed);
+                done.settled_at_ms = Some(3_000 + idx as u64);
 
-        assert!(!reloaded.is_empty());
+                coord.upsert(done, 1, 3_000 + idx as u64, &mut main, None);
+            }
 
-        let (snap, _handle, _) = coord
-            .open_stream(&SubagentId::from("sub-0"), Some(20), false, Some(reloaded))
-            .expect("reopen evicted stream");
+            let evicted = coord.take_pending_evicted_persists();
 
-        assert!(!snap.view.items.is_empty());
+            assert_eq!(evicted.len(), 1);
+            assert_eq!(evicted[0].subagent_id, SubagentId::from("sub-0"));
+            assert!(
+                evicted[0]
+                    .items
+                    .as_ref()
+                    .is_some_and(|items| !items.is_empty())
+            );
+            assert!(coord.needs_rehydration(&SubagentId::from("sub-0")));
+
+            // Flush deferred snapshots outside the coordinator, then rehydrate cold stream cleanly.
+            let failed = persist_dirty_subagents(db, &chat_id, &evicted);
+
+            assert!(failed.is_empty());
+
+            let reloaded =
+                load_subagent_tail_items(db.read(), &chat_id, &SubagentId::from("sub-0"));
+
+            assert!(!reloaded.is_empty());
+
+            let (snap, _handle, _) = coord
+                .open_stream(&SubagentId::from("sub-0"), Some(20), false, Some(reloaded))
+                .expect("reopen evicted stream");
+
+            assert!(!snap.view.items.is_empty());
+        });
     }
 }
