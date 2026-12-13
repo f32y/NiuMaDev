@@ -12,6 +12,7 @@ use nmd_protocol::remote::{
 use nmd_remote_core::{DeviceKey, decode_public_key_b64};
 use nmd_runtime::app_runtime::AppRuntime;
 use nmd_storage::records::StoredRemoteHostConfig;
+use zeroize::Zeroizing;
 
 use super::{
     HOST_PRIVKEY_AAD, RELAY_ACCESS_KEY_AAD, RELAY_HOST_TOKEN_AAD, RemoteHostService, now_ms,
@@ -413,10 +414,16 @@ pub(super) fn load_or_create_host_identity(
         && !existing.device_private_key_enc.is_empty()
         && let Some(priv_bytes) =
             cipher.decrypt_bytes_with_aad(&existing.device_private_key_enc, HOST_PRIVKEY_AAD)
-        && let Ok(priv_arr) = <[u8; 32]>::try_from(priv_bytes)
-        && let Ok(pub_arr) = decode_public_key_b64(&existing.device_public_key_b64)
     {
-        return Ok(DeviceKey::from_parts(priv_arr, pub_arr));
+        let priv_bytes = Zeroizing::new(priv_bytes);
+
+        if let Ok(priv_arr) = <[u8; 32]>::try_from(priv_bytes.as_slice())
+            && let Ok(pub_arr) = decode_public_key_b64(&existing.device_public_key_b64)
+        {
+            let priv_arr = Zeroizing::new(priv_arr);
+
+            return Ok(DeviceKey::from_parts(*priv_arr, pub_arr));
+        }
     }
 
     let key = DeviceKey::generate()?;

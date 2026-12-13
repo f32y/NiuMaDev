@@ -1,13 +1,16 @@
 use std::collections::BTreeMap;
-use std::io::ErrorKind;
+use std::fs::{self, OpenOptions};
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
+use std::process;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::{fs, process};
 
 use aes_gcm::aead::rand_core::RngCore;
 use aes_gcm::aead::{AeadCore, AeadInPlace, KeyInit, OsRng};
 use aes_gcm::{Aes256Gcm, Key, Nonce, Tag};
 use nmd_protocol::provider::{ProviderApiConfig, ProviderEnvVar};
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use tracing::warn;
 
 use crate::error::StorageError;
 
@@ -169,34 +172,44 @@ fn persist_secret_key(path: &Path, key: &[u8; KEY_BYTES]) -> Result<(), StorageE
     {
         let account = random_keychain_account_id();
 
-        if macos_keychain::store_key(&account, key).is_ok() {
-            let mut payload = Vec::with_capacity(KEY_FILE_MAGIC.len() + 1 + account.len());
+        if let Err(error) = macos_keychain::store_key(&account, key) {
+            warn!(
+                ?error,
+                "macOS Keychain storage unavailable; falling back to local 0600 key file"
+            );
 
-            payload.extend_from_slice(KEY_FILE_MAGIC);
-            payload.push(KEY_TAG_MACOS_KEYCHAIN);
-            payload.extend_from_slice(account.as_bytes());
-
-            return write_key_file_atomic(path, &payload);
+            return write_key_file_atomic(path, key);
         }
 
-        write_key_file_atomic(path, key)
+        let mut payload = Vec::with_capacity(KEY_FILE_MAGIC.len() + 1 + account.len());
+
+        payload.extend_from_slice(KEY_FILE_MAGIC);
+        payload.push(KEY_TAG_MACOS_KEYCHAIN);
+        payload.extend_from_slice(account.as_bytes());
+
+        write_key_file_atomic(path, &payload)
     }
 
     #[cfg(target_os = "linux")]
     {
         let account = random_keychain_account_id();
 
-        if linux_secret_service::store_key(&account, key).is_ok() {
-            let mut payload = Vec::with_capacity(KEY_FILE_MAGIC.len() + 1 + account.len());
+        if let Err(error) = linux_secret_service::store_key(&account, key) {
+            warn!(
+                ?error,
+                "Linux Secret Service storage unavailable; falling back to local 0600 key file"
+            );
 
-            payload.extend_from_slice(KEY_FILE_MAGIC);
-            payload.push(KEY_TAG_LINUX_SECRET_SERVICE);
-            payload.extend_from_slice(account.as_bytes());
-
-            return write_key_file_atomic(path, &payload);
+            return write_key_file_atomic(path, key);
         }
 
-        write_key_file_atomic(path, key)
+        let mut payload = Vec::with_capacity(KEY_FILE_MAGIC.len() + 1 + account.len());
+
+        payload.extend_from_slice(KEY_FILE_MAGIC);
+        payload.push(KEY_TAG_LINUX_SECRET_SERVICE);
+        payload.extend_from_slice(account.as_bytes());
+
+        write_key_file_atomic(path, &payload)
     }
 
     #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
@@ -218,21 +231,26 @@ fn write_key_file_atomic(path: &Path, payload: &[u8]) -> Result<(), StorageError
 
     let temp_path = PathBuf::from(temp_name);
 
-    if let Err(error) = fs::write(&temp_path, payload) {
+    let mut options = OpenOptions::new();
+
+    options.write(true).create_new(true);
+
+    // Apply 0o600 atomically at open time to avoid a Unix umask TOCTOU window on key files.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+
+        options.mode(0o600);
+    }
+
+    let write_res = options
+        .open(&temp_path)
+        .and_then(|mut file| file.write_all(payload));
+
+    if let Err(error) = write_res {
         let _ = fs::remove_file(&temp_path);
 
         return Err(StorageError::Io(error));
-    }
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-
-        if let Err(error) = fs::set_permissions(&temp_path, fs::Permissions::from_mode(0o600)) {
-            let _ = fs::remove_file(&temp_path);
-
-            return Err(StorageError::Io(error));
-        }
     }
 
     if let Err(error) = fs::rename(&temp_path, path) {

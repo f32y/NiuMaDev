@@ -1,7 +1,10 @@
 //! Client-side identity and paired host persistence sealed with an Apple Keychain key on Apple OSes.
 
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::process;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
@@ -10,9 +13,11 @@ use nmd_protocol::remote::{RemoteDevicePlatform, RemoteHostHello, RemoteRelayHin
 use nmd_remote_core::{DeviceKey, decode_public_key_b64, encode_public_key_b64};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::error::RemoteTransportError;
+
+static STORE_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 const IDENTITY_FILE: &str = "identity.sealed";
 const HOSTS_FILE: &str = "hosts.sealed";
@@ -119,13 +124,14 @@ impl ClientSecretStore {
 
         if path.exists() {
             let raw = fs::read(&path)?;
-            let plain = self.unseal(&raw, IDENTITY_AAD)?;
+            let plain = Zeroizing::new(self.unseal(&raw, IDENTITY_AAD)?);
 
             return Ok(DeviceKey::from_combined_bytes(&plain)?);
         }
 
         let key = DeviceKey::generate()?;
-        let sealed = self.seal(&key.to_combined_bytes(), IDENTITY_AAD)?;
+        let combined = Zeroizing::new(key.to_combined_bytes());
+        let sealed = self.seal(&*combined, IDENTITY_AAD)?;
 
         write_atomic(&path, &sealed)?;
 
@@ -326,10 +332,40 @@ impl PairedHostStore {
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), RemoteTransportError> {
-    let tmp = path.with_extension("tmp");
+    let seq = STORE_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let mut temp_name = path.as_os_str().to_os_string();
 
-    fs::write(&tmp, bytes)?;
-    fs::rename(&tmp, path)?;
+    temp_name.push(format!(".tmp-{}-{seq}", process::id()));
+
+    let tmp = PathBuf::from(temp_name);
+
+    let mut options = OpenOptions::new();
+
+    options.write(true).create_new(true);
+
+    // Set 0o600 at file creation so secret fallback files are never briefly world-readable.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+
+        options.mode(0o600);
+    }
+
+    let write_res = options
+        .open(&tmp)
+        .and_then(|mut file| file.write_all(bytes));
+
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp);
+
+        return Err(err.into());
+    }
+
+    if let Err(err) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+
+        return Err(err.into());
+    }
 
     Ok(())
 }
@@ -368,9 +404,9 @@ fn load_or_create_file_sealing_key(state_dir: &Path) -> Result<[u8; 32], RemoteT
     let key_path = state_dir.join("sealing.key");
 
     if key_path.exists() {
-        let raw = fs::read(&key_path)?;
+        let raw = Zeroizing::new(fs::read(&key_path)?);
 
-        if let Ok(arr) = <[u8; 32]>::try_from(raw) {
+        if let Ok(arr) = <[u8; 32]>::try_from(raw.as_slice()) {
             return Ok(arr);
         }
     }

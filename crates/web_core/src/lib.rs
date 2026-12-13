@@ -20,6 +20,7 @@ use nmd_remote_core::{
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use wasm_bindgen::prelude::*;
+use zeroize::{Zeroize, Zeroizing};
 
 fn js_err(message: impl ToString) -> JsValue {
     JsValue::from_str(&message.to_string())
@@ -171,6 +172,14 @@ struct HandshakeCore {
     noise: Option<NoiseHandshake>,
 }
 
+impl Drop for HandshakeCore {
+    fn drop(&mut self) {
+        if let Some(psk) = self.psk.as_mut() {
+            psk.zeroize();
+        }
+    }
+}
+
 impl HandshakeCore {
     fn new(
         local_key: DeviceKey,
@@ -181,11 +190,14 @@ impl HandshakeCore {
 
         let psk = match psk_b64 {
             Some(raw) => {
-                let decoded = STANDARD
-                    .decode(raw.trim())
-                    .map_err(|_| "invalid base64 PSK".to_string())?;
+                let decoded = Zeroizing::new(
+                    STANDARD
+                        .decode(raw.trim())
+                        .map_err(|_| "invalid base64 PSK".to_string())?,
+                );
 
                 let arr: [u8; 32] = decoded
+                    .as_slice()
                     .try_into()
                     .map_err(|_| "PSK must be 32 bytes".to_string())?;
 
