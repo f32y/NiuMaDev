@@ -76,7 +76,7 @@ impl ClaudeStreamConnector for ProcessClaudeConnector {
         let launch = self.launch.clone();
 
         Box::pin(async move {
-            let mut env = LoginShellEnv::resolve();
+            let mut env = LoginShellEnv::resolve_async().await;
 
             apply_env_overrides(
                 &mut env,
@@ -114,17 +114,8 @@ impl ClaudeStreamConnector for ProcessClaudeConnector {
                 cli_args.push(debug_path.to_string_lossy().into_owned());
             }
 
-            let (program, final_args) = if let Some((node_bin, script_path)) =
-                LoginShellEnv::unwrap_windows_npm_shim_with_env(&resolved, &env)
-            {
-                let mut wrapped = vec![script_path.to_string_lossy().to_string()];
-
-                wrapped.extend(cli_args);
-
-                (node_bin, wrapped)
-            } else {
-                (resolved, cli_args)
-            };
+            let (program, final_args) =
+                LoginShellEnv::prepare_command_with_windows_shim(resolved, cli_args, &env);
 
             log_claude_process_launch(
                 &program,

@@ -230,8 +230,13 @@ enum PreviewEnvValue {
     Unset,
 }
 
-/// Splits a shell-style argument string supporting single quotes, double quotes, and backslash escapes.
+/// Splits a shell-style argument string supporting single quotes, double quotes, and escapes.
+/// On Windows, unquoted backslashes stay literal path separators unless escaping whitespace or quotes.
 pub fn parse_shell_args(raw: &str) -> Vec<String> {
+    parse_shell_args_for_platform(raw, cfg!(windows))
+}
+
+pub(super) fn parse_shell_args_for_platform(raw: &str, windows_paths: bool) -> Vec<String> {
     let mut args = Vec::new();
     let mut current = String::new();
     let mut in_token = false;
@@ -280,7 +285,15 @@ pub fn parse_shell_args(raw: &str) -> Vec<String> {
             '\\' => {
                 in_token = true;
 
-                if let Some(escaped) = chars.next() {
+                if windows_paths {
+                    if let Some(&next) = chars.peek()
+                        && (next.is_whitespace() || matches!(next, '"' | '\''))
+                    {
+                        current.push(chars.next().unwrap_or(ch));
+                    } else {
+                        current.push(ch);
+                    }
+                } else if let Some(escaped) = chars.next() {
                     current.push(escaped);
                 }
             }

@@ -42,6 +42,20 @@ impl LoginShellEnv {
         Self::resolve_for_platform(current_platform())
     }
 
+    /// Async wrapper around `resolve()` that returns immediately on cache hit and offloads
+    /// cold-start or expired login-shell subprocess probes to Tokio's blocking pool.
+    pub async fn resolve_async() -> BTreeMap<String, String> {
+        let platform = current_platform();
+
+        if let Some(cached) = cached_env_for_platform(platform) {
+            return cached;
+        }
+
+        tokio::task::spawn_blocking(move || Self::resolve_for_platform(platform))
+            .await
+            .unwrap_or_else(|_| env::vars().collect())
+    }
+
     /// Resolves environment variables for the specified platform key, reusing the cache
     /// when the caller targets the active host platform.
     pub fn resolve_for_platform(platform: &'static str) -> BTreeMap<String, String> {
@@ -186,6 +200,27 @@ impl LoginShellEnv {
 
         Some((resolved_node, script_path))
     }
+
+    /// Resolves a Windows npm `.cmd` shim into direct `node <script> <args...>` invocation,
+    /// or returns `(resolved, args)` unchanged when no shim applies.
+    pub fn prepare_command_with_windows_shim(
+        resolved: PathBuf,
+        args: Vec<String>,
+        env_map: &BTreeMap<String, String>,
+    ) -> (PathBuf, Vec<String>) {
+        if let Some((node_bin, script_path)) =
+            Self::unwrap_windows_npm_shim_with_env(&resolved, env_map)
+        {
+            let mut wrapped = Vec::with_capacity(args.len() + 1);
+
+            wrapped.push(script_path.to_string_lossy().into_owned());
+            wrapped.extend(args);
+
+            (node_bin, wrapped)
+        } else {
+            (resolved, args)
+        }
+    }
 }
 
 fn cached_env_for_platform(platform: &'static str) -> Option<BTreeMap<String, String>> {
@@ -215,7 +250,17 @@ fn capture_unix_login_shell_env() -> Option<BTreeMap<String, String>> {
         return None;
     }
 
-    let shell = env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string());
+    // macOS ships `/bin/zsh` as default login shell; Linux systems often omit zsh.
+    let fallback_shell = if cfg!(target_os = "macos") {
+        "/bin/zsh"
+    } else {
+        "/bin/sh"
+    };
+
+    let shell = env::var("SHELL")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| fallback_shell.to_string());
 
     let mut command = Command::new(&shell);
 
@@ -229,12 +274,26 @@ fn capture_unix_login_shell_env() -> Option<BTreeMap<String, String>> {
 fn expand_leading_tilde(raw: &str, env_map: &BTreeMap<String, String>) -> Option<String> {
     let rest = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\"))?;
 
-    let home = env_map
-        .get("HOME")
-        .or_else(|| env_map.get("USERPROFILE"))
-        .map(String::as_str)
-        .map(str::trim)
-        .filter(|val| !val.is_empty())?;
+    let env_lookup = |target: &str| {
+        env_map
+            .iter()
+            .find(|(k, _)| {
+                if cfg!(windows) {
+                    k.eq_ignore_ascii_case(target)
+                } else {
+                    k.as_str() == target
+                }
+            })
+            .map(|(_, v)| v.trim())
+            .filter(|val| !val.is_empty())
+    };
+
+    // Prioritize USERPROFILE on Windows so Git Bash/MSYS HOME does not override native home paths.
+    let home = if cfg!(windows) {
+        env_lookup("USERPROFILE").or_else(|| env_lookup("HOME"))
+    } else {
+        env_lookup("HOME").or_else(|| env_lookup("USERPROFILE"))
+    }?;
 
     Some(Path::new(home).join(rest).to_string_lossy().into_owned())
 }

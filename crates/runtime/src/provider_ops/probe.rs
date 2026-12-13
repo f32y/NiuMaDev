@@ -15,7 +15,10 @@ use tokio::task::spawn_blocking;
 use tokio::time::timeout;
 use uuid::Uuid;
 
-use super::env::{apply_driver_dir_env, apply_resolved_env, resolve_effective_provider_env};
+use super::env::{
+    apply_driver_dir_env, apply_resolved_env, remove_env_key, resolve_effective_provider_env,
+    set_env_key,
+};
 use super::shell::{parse_shell_args, resolve_provider_command};
 use crate::dsh::normalize::{
     DSH_DEFAULT_COMMAND, ensure_npx_yes_arg, extract_pinned_dsh_package_version,
@@ -155,7 +158,7 @@ pub async fn verify_provider_draft(
     cipher: &SecretCipher,
     ignore_disabled: bool,
 ) -> ProviderStatusSnapshot {
-    let base_env = LoginShellEnv::resolve();
+    let base_env = LoginShellEnv::resolve_async().await;
 
     verify_provider_draft_with_base_env(
         provider,
@@ -319,17 +322,11 @@ async fn probe_resolved_cli_version(
 ) -> ProviderStatusSnapshot {
     let resolved_display = resolved_path.to_string_lossy().into_owned();
 
-    let (program, mut args) = if let Some((node_bin, script_path)) =
-        LoginShellEnv::unwrap_windows_npm_shim_with_env(&resolved_path, full_env)
-    {
-        let mut wrapped = vec![script_path.to_string_lossy().into_owned()];
-
-        wrapped.extend(probe_prefix_args);
-
-        (node_bin, wrapped)
-    } else {
-        (resolved_path, probe_prefix_args)
-    };
+    let (program, mut args) = LoginShellEnv::prepare_command_with_windows_shim(
+        resolved_path,
+        probe_prefix_args,
+        full_env,
+    );
 
     args.push("--version".to_string());
 
@@ -515,9 +512,9 @@ pub async fn detect_onboarding_harnesses_with_env(
         }
 
         if entry.unset {
-            global_only_env.remove(&entry.name);
+            remove_env_key(&mut global_only_env, &entry.name);
         } else {
-            global_only_env.insert(entry.name, entry.value);
+            set_env_key(&mut global_only_env, entry.name, entry.value);
         }
     }
 

@@ -181,24 +181,15 @@ impl AcpClient {
     pub async fn spawn(
         config: AcpLaunchConfig,
     ) -> Result<(Arc<Self>, mpsc::UnboundedReceiver<ClientEvent>), RuntimeError> {
-        let mut env = LoginShellEnv::resolve();
+        let mut env = LoginShellEnv::resolve_async().await;
 
         apply_env_overrides_and_unsets(&mut env, &config.env_overrides, &config.unset_env);
 
         let resolved = LoginShellEnv::resolve_executable(&config.command, &env)
             .unwrap_or_else(|| PathBuf::from(config.command.trim()));
 
-        let (program, args) = if let Some((node_bin, script_path)) =
-            LoginShellEnv::unwrap_windows_npm_shim_with_env(&resolved, &env)
-        {
-            let mut wrapped = vec![script_path.to_string_lossy().to_string()];
-
-            wrapped.extend(config.args);
-
-            (node_bin, wrapped)
-        } else {
-            (resolved, config.args)
-        };
+        let (program, args) =
+            LoginShellEnv::prepare_command_with_windows_shim(resolved, config.args, &env);
 
         let env_overrides = config.env_overrides.clone();
 

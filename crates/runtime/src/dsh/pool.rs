@@ -151,7 +151,7 @@ impl DshServerConnector for ProcessDshConnector {
         let cfg = config.clone();
 
         Box::pin(async move {
-            let mut env = LoginShellEnv::resolve();
+            let mut env = LoginShellEnv::resolve_async().await;
 
             apply_env_overrides_and_unsets(&mut env, &cfg.key.env_overrides, &cfg.key.unset_env);
 
@@ -1474,14 +1474,18 @@ fn build_dsh_spawn_program_and_args(
     web_cli_args: &[String],
     env: &BTreeMap<String, String>,
 ) -> (PathBuf, Vec<String>) {
+    let mut combined_args = Vec::with_capacity(prefix_args.len() + web_cli_args.len());
+
+    combined_args.extend(prefix_args.iter().cloned());
+    combined_args.extend(web_cli_args.iter().cloned());
+
     if let Some((node_bin, script_path)) =
         LoginShellEnv::unwrap_windows_npm_shim_with_env(resolved, env)
     {
-        let mut args = Vec::with_capacity(1 + prefix_args.len() + web_cli_args.len());
+        let mut args = Vec::with_capacity(combined_args.len() + 1);
 
-        args.push(script_path.to_string_lossy().to_string());
-        args.extend(prefix_args.iter().cloned());
-        args.extend(web_cli_args.iter().cloned());
+        args.push(script_path.to_string_lossy().into_owned());
+        args.extend(combined_args);
 
         return (node_bin, args);
     }
@@ -1492,21 +1496,15 @@ fn build_dsh_spawn_program_and_args(
     if is_dsh_js_entrypoint(&canonical_str) {
         let node_bin = resolve_node_for_dsh_script(resolved, env);
 
-        let mut args = Vec::with_capacity(1 + prefix_args.len() + web_cli_args.len());
+        let mut args = Vec::with_capacity(combined_args.len() + 1);
 
         args.push(canonical_str.into_owned());
-        args.extend(prefix_args.iter().cloned());
-        args.extend(web_cli_args.iter().cloned());
+        args.extend(combined_args);
 
         return (node_bin, args);
     }
 
-    let mut args = Vec::with_capacity(prefix_args.len() + web_cli_args.len());
-
-    args.extend(prefix_args.iter().cloned());
-    args.extend(web_cli_args.iter().cloned());
-
-    (resolved.to_path_buf(), args)
+    (resolved.to_path_buf(), combined_args)
 }
 
 fn resolve_node_for_dsh_script(script_path: &Path, env: &BTreeMap<String, String>) -> PathBuf {

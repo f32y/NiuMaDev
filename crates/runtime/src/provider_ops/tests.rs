@@ -58,6 +58,25 @@ fn shell_args_and_dotenv_parsing_handle_quotes_comments_and_exports() {
         vec!["--flag", "hello world", "single quoted", "--dir=/a b"]
     );
 
+    assert_eq!(
+        super::shell::parse_shell_args_for_platform(
+            r#"C:\Tools\agy --config C:\Users\alice\cfg \\server\share\bin --dir=/a\ b"#,
+            true,
+        ),
+        vec![
+            r"C:\Tools\agy",
+            "--config",
+            r"C:\Users\alice\cfg",
+            r"\\server\share\bin",
+            "--dir=/a b",
+        ]
+    );
+
+    assert_eq!(
+        super::shell::parse_shell_args_for_platform(r"echo a\\b --dir=/a\ b", false),
+        vec!["echo", r"a\b", "--dir=/a b"]
+    );
+
     let dotenv = r#"
         # comment
         export OPENAI_API_KEY="sk-test-123"
