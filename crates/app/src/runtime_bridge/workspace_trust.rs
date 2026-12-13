@@ -51,14 +51,19 @@ impl RuntimeBridge {
             .flatten();
 
         let env_opts = self.trust_env_options_for_provider(provider).await;
+        let workspace = workspace.clone();
+        let provider_kind = provider.kind();
 
-        prepare_workspace_pre_trust(
-            workspace,
-            provider.kind(),
-            global_auto_pre_trust,
-            stored_trust.as_ref(),
-            &env_opts,
-        )
+        self.run_on_background(move || {
+            prepare_workspace_pre_trust(
+                &workspace,
+                provider_kind,
+                global_auto_pre_trust,
+                stored_trust.as_ref(),
+                &env_opts,
+            )
+        })
+        .await
     }
 
     pub async fn approve_workspace_trust(
@@ -83,22 +88,32 @@ impl RuntimeBridge {
             .flatten();
 
         let env_opts = self.trust_env_options_for_provider(provider).await;
-        let mut to_persist = None;
+        let workspace = workspace.clone();
+        let provider_kind = provider.kind();
+        let timestamp_ms = now_ms();
 
-        let result = approve_workspace_scripts_and_pre_trust(
-            workspace,
-            Some(provider.kind()),
-            global_auto_pre_trust,
-            existing.as_ref(),
-            bundle_hash,
-            files,
-            mode,
-            now_ms(),
-            |record| {
-                to_persist = Some(record.clone());
-            },
-            &env_opts,
-        );
+        let (result, to_persist) = self
+            .run_on_background(move || {
+                let mut to_persist = None;
+
+                let result = approve_workspace_scripts_and_pre_trust(
+                    &workspace,
+                    Some(provider_kind),
+                    global_auto_pre_trust,
+                    existing.as_ref(),
+                    bundle_hash,
+                    files,
+                    mode,
+                    timestamp_ms,
+                    |record| {
+                        to_persist = Some(record.clone());
+                    },
+                    &env_opts,
+                );
+
+                (result, to_persist)
+            })
+            .await;
 
         if let Some(record) = to_persist {
             let _ = self
@@ -109,6 +124,23 @@ impl RuntimeBridge {
         }
 
         result
+    }
+
+    async fn run_on_background<T: Send + 'static>(
+        &self,
+        f: impl FnOnce() -> T + Send + 'static,
+    ) -> T {
+        if let Some(bg) = self.inner.background_executor.get() {
+            return bg.spawn(async move { f() }).await;
+        }
+
+        if tokio::runtime::Handle::try_current().is_ok() {
+            return nmd_platform::blocking::run_blocking(f)
+                .await
+                .expect("workspace trust blocking task must not panic");
+        }
+
+        f()
     }
 
     pub(super) async fn trust_env_options_for_provider(

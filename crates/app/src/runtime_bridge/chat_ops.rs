@@ -11,8 +11,7 @@ use nmd_protocol::chat::TranscriptItem;
 use nmd_protocol::chat::{
     ArtifactStatus, BackgroundTask, BackgroundTaskOutputSnapshot, BlobRef, ChatBackendMeta,
     ChatConfigOption, ChatPatch, ChatPhase, ChatSnapshot, FileReference, PermissionDecision,
-    QuestionDecision, RewindRuntimeOutcome, RewindScope, SlashCommand, SubagentStopOutcome,
-    UrlDecision,
+    QuestionDecision, RewindRuntimeOutcome, RewindScope, SubagentStopOutcome, UrlDecision,
 };
 use nmd_protocol::error::DomainErrorCode;
 use nmd_protocol::id::{
@@ -209,7 +208,6 @@ impl RuntimeBridge {
 
     pub fn delete_chat_record(&self, chat_id: &ChatId, cx: &mut App) {
         self.clear_pending_chat_options(chat_id);
-        self.inner.pending_warm_chats.lock().remove(chat_id);
         self.inner.chat_start_locks.lock().remove(chat_id);
 
         if let Some(runtime) = self.runtime() {
@@ -441,7 +439,6 @@ impl RuntimeBridge {
 
     pub fn close_chat_tab(&self, chat_id: &ChatId, cx: &mut App) {
         self.clear_pending_chat_options(chat_id);
-        self.inner.pending_warm_chats.lock().remove(chat_id);
 
         if let Some(runtime) = self.runtime() {
             let target = chat_id.clone();
@@ -463,7 +460,6 @@ impl RuntimeBridge {
 
     pub fn archive_chat(&self, chat_id: &ChatId, cx: &mut App) {
         self.clear_pending_chat_options(chat_id);
-        self.inner.pending_warm_chats.lock().remove(chat_id);
 
         if let Some(runtime) = self.runtime() {
             let target = chat_id.clone();
@@ -504,7 +500,6 @@ impl RuntimeBridge {
 
     pub fn hibernate_chat(&self, chat_id: &ChatId, cx: &mut App) {
         self.clear_pending_chat_options(chat_id);
-        self.inner.pending_warm_chats.lock().remove(chat_id);
 
         let runtime = Arc::clone(&self.inner.runtime);
         let epoch = runtime.begin_hibernate_chat(chat_id);
@@ -515,15 +510,9 @@ impl RuntimeBridge {
         });
     }
 
-    /// Synchronously clears the persisted hibernation flag and queues a background harness warm-up
-    /// to run once the conversation view is attached.
+    /// Synchronously clears the persisted hibernation flag on the runtime.
     pub fn mark_chat_resumed(&self, chat_id: &ChatId) {
         self.inner.runtime.begin_resume_chat(chat_id);
-        self.inner.pending_warm_chats.lock().insert(chat_id.clone());
-    }
-
-    pub fn take_pending_warm_chat(&self, chat_id: &ChatId) -> bool {
-        self.inner.pending_warm_chats.lock().remove(chat_id)
     }
 
     /// Quietly warms up a resumed chat's harness in the background without altering its UI phase
@@ -543,13 +532,10 @@ impl RuntimeBridge {
             return;
         };
 
-        let has_custom_client_factory = self.inner.has_custom_client_factory;
-        let db = self.inner.db.clone();
-        let pending_options_map = Arc::clone(&self.inner.pending_options);
-        let template_cache = Arc::clone(&self.inner.provider_option_templates);
+        let inner = Arc::clone(&self.inner);
         let start_lock = self.chat_start_lock(&chat_id);
 
-        let dir_check = if has_custom_client_factory {
+        let dir_check = if inner.has_custom_client_factory {
             None
         } else {
             Some(
@@ -575,9 +561,9 @@ impl RuntimeBridge {
 
                     start_or_reconnect_chat(
                         &runtime,
-                        &db,
-                        &pending_options_map,
-                        &template_cache,
+                        &inner.db,
+                        &inner.pending_options,
+                        &inner.provider_option_templates,
                         &chat_id,
                         &workspace_id,
                         &provider,
@@ -705,32 +691,6 @@ impl RuntimeBridge {
             .cloned()
     }
 
-    pub fn cache_workspace_commands(
-        &self,
-        provider_id: &ProviderId,
-        workspace_id: &WorkspaceId,
-        commands: Vec<SlashCommand>,
-    ) {
-        if !commands.is_empty() {
-            self.inner
-                .workspace_commands_cache
-                .lock()
-                .insert((provider_id.clone(), workspace_id.clone()), commands);
-        }
-    }
-
-    pub fn cached_workspace_commands(
-        &self,
-        provider_id: &ProviderId,
-        workspace_id: &WorkspaceId,
-    ) -> Option<Vec<SlashCommand>> {
-        self.inner
-            .workspace_commands_cache
-            .lock()
-            .get(&(provider_id.clone(), workspace_id.clone()))
-            .cloned()
-    }
-
     pub async fn provider_discovered_models(
         &self,
         provider_id: &ProviderId,
@@ -809,9 +769,7 @@ impl RuntimeBridge {
         on_result: impl FnOnce(Result<(), PromptActionError>, &mut AsyncApp) + 'static,
     ) {
         let runtime = self.runtime();
-        let db = self.inner.db.clone();
-        let pending_options_map = Arc::clone(&self.inner.pending_options);
-        let template_cache = Arc::clone(&self.inner.provider_option_templates);
+        let inner = Arc::clone(&self.inner);
         let start_lock = self.chat_start_lock(&chat_id);
 
         let tokio_task = Tokio::spawn(cx, async move {
@@ -825,7 +783,7 @@ impl RuntimeBridge {
 
                 match existing {
                     Some(chat) if chat.is_live() && chat.phase() != ChatPhase::AuthRequired => {
-                        if pending_options_map.lock().contains_key(&chat_id) {
+                        if inner.pending_options.lock().contains_key(&chat_id) {
                             let pre_start = PreStartChatOptions::default();
 
                             flush_pending_options_after_start(
@@ -834,7 +792,7 @@ impl RuntimeBridge {
                                 &provider,
                                 &pre_start,
                                 false,
-                                &pending_options_map,
+                                &inner.pending_options,
                             )
                             .await?;
                         }
@@ -848,9 +806,9 @@ impl RuntimeBridge {
 
                         start_or_reconnect_chat(
                             &runtime,
-                            &db,
-                            &pending_options_map,
-                            &template_cache,
+                            &inner.db,
+                            &inner.pending_options,
+                            &inner.provider_option_templates,
                             &chat_id,
                             &workspace_id,
                             &provider,
@@ -944,9 +902,7 @@ impl RuntimeBridge {
         on_result: impl FnOnce(Result<(), PromptActionError>, &mut AsyncApp) + 'static,
     ) {
         let runtime = self.runtime();
-        let db = self.inner.db.clone();
-        let pending_options_map = Arc::clone(&self.inner.pending_options);
-        let template_cache = Arc::clone(&self.inner.provider_option_templates);
+        let inner = Arc::clone(&self.inner);
         let start_lock = self.chat_start_lock(&chat_id);
 
         let tokio_task = Tokio::spawn(cx, async move {
@@ -958,9 +914,9 @@ impl RuntimeBridge {
 
             let started = start_or_reconnect_chat(
                 &runtime,
-                &db,
-                &pending_options_map,
-                &template_cache,
+                &inner.db,
+                &inner.pending_options,
+                &inner.provider_option_templates,
                 &chat_id,
                 &workspace_id,
                 &provider,
@@ -1064,7 +1020,7 @@ impl RuntimeBridge {
     ) {
         let runtime = self.runtime();
         let start_lock = self.chat_start_lock(&chat_id);
-        let pending_options_map = Arc::clone(&self.inner.pending_options);
+        let inner = Arc::clone(&self.inner);
 
         spawn_tokio_result(
             cx,
@@ -1077,7 +1033,8 @@ impl RuntimeBridge {
                 let _start_guard = start_lock.lock().await;
 
                 if !runtime.is_chat_live(&chat_id) {
-                    pending_options_map
+                    inner
+                        .pending_options
                         .lock()
                         .entry(chat_id)
                         .or_default()
@@ -1105,7 +1062,7 @@ impl RuntimeBridge {
     ) {
         let runtime = self.runtime();
         let start_lock = self.chat_start_lock(&chat_id);
-        let pending_options_map = Arc::clone(&self.inner.pending_options);
+        let inner = Arc::clone(&self.inner);
 
         spawn_tokio_result(
             cx,
@@ -1125,7 +1082,8 @@ impl RuntimeBridge {
                         "set_config_option deferred to pending_options (chat not live)"
                     );
 
-                    pending_options_map
+                    inner
+                        .pending_options
                         .lock()
                         .entry(chat_id)
                         .or_default()

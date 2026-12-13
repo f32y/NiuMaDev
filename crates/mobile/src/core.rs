@@ -275,14 +275,22 @@ impl MobileCore {
 
     pub fn hosts(&self) -> Vec<PairedHostRecordView> {
         let records = self.store.list();
-        let st = self.state.lock();
+
+        let clients: Vec<Option<RemoteHostClient>> = {
+            let st = self.state.lock();
+
+            records
+                .iter()
+                .map(|rec| st.clients.get(&rec.host_id).cloned())
+                .collect()
+        };
 
         records
             .iter()
-            .map(|rec| {
-                let status = st
-                    .clients
-                    .get(&rec.host_id)
+            .zip(clients)
+            .map(|(rec, client)| {
+                let status = client
+                    .as_ref()
                     .map(RemoteHostClient::state)
                     .unwrap_or(HostConnectionState::Disconnected);
 
@@ -335,22 +343,24 @@ impl MobileCore {
             .map(|h| (h.host_id, h.host_name))
             .collect();
 
-        let st = self.state.lock();
-
         let mut out = Vec::new();
 
-        for (host_id, cache) in &st.cache {
-            let host_name = hosts
-                .get(host_id)
-                .cloned()
-                .unwrap_or_else(|| host_id.as_str().to_string());
+        {
+            let st = self.state.lock();
 
-            for entry in &cache.feed {
-                out.push(FeedEntryRecord::from_entry(
-                    host_id.as_str(),
-                    &host_name,
-                    entry,
-                ));
+            for (host_id, cache) in &st.cache {
+                let host_name = hosts
+                    .get(host_id)
+                    .cloned()
+                    .unwrap_or_else(|| host_id.as_str().to_string());
+
+                for entry in &cache.feed {
+                    out.push(FeedEntryRecord::from_entry(
+                        host_id.as_str(),
+                        &host_name,
+                        entry,
+                    ));
+                }
             }
         }
 

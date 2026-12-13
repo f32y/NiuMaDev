@@ -4703,7 +4703,6 @@ dependencies = [
  "nmd_protocol",
  "nmd_terminal",
  "nmd_ui",
- "parking_lot",
  "rustc-hash 2.1.4",
  "smallvec",
  "tokio",

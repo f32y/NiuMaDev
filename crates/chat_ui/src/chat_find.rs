@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 use std::ops::Range;
-use std::sync::Arc;
+use std::rc::Rc;
 
 use gpui::SharedString;
 use nmd_ui::AnimatedDisclosureSet;
@@ -149,7 +149,7 @@ fn find_exact_ranges(haystack: &str, needle: &str) -> Vec<Range<usize>> {
 /// Scans all loaded `PreparedRow`s in render order to produce per-row match ordinals matching
 /// `SelectableTextElement` paint order.
 pub fn collect_row_find_matches(
-    rows: &[Arc<PreparedRow>],
+    rows: &[Rc<PreparedRow>],
     expanded_code_blocks: &HashSet<SharedString>,
     expanded_work_groups: &AnimatedDisclosureSet,
     needle: FindNeedle<'_>,

@@ -1,7 +1,8 @@
 //! Mobile/client connection manager: pairing, Happy Eyeballs racing, Relay->LAN upgrade, and RPCs.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::mem;
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
@@ -45,11 +46,22 @@ const BACKOFF_SECS: &[u64] = &[1, 2, 4, 8, 15, 30];
 const OFFLINE_BACKOFF_SECS: &[u64] = &[15, 20, 30];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
 pub enum NetworkPreference {
     #[default]
-    Auto,
-    RelayOnly,
-    LanOnly,
+    Auto = 0,
+    RelayOnly = 1,
+    LanOnly = 2,
+}
+
+impl NetworkPreference {
+    fn from_u8(raw: u8) -> Self {
+        match raw {
+            1 => Self::RelayOnly,
+            2 => Self::LanOnly,
+            _ => Self::Auto,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -107,7 +119,7 @@ struct ClientInner {
     device_key: DeviceKey,
     identity: ClientIdentityMeta,
     store: Arc<PairedHostStore>,
-    preference: Mutex<NetworkPreference>,
+    preference: AtomicU8,
     state: Mutex<HostConnectionState>,
     active: Mutex<Option<ActiveChannelHandle>>,
     waiters: Mutex<PendingWaiters>,
@@ -185,7 +197,7 @@ impl RemoteHostClient {
             device_key,
             identity,
             store,
-            preference: Mutex::new(preference),
+            preference: AtomicU8::new(preference as u8),
             state: Mutex::new(HostConnectionState::Disconnected),
             active: Mutex::new(None),
             waiters: Mutex::new(PendingWaiters {
@@ -217,7 +229,7 @@ impl RemoteHostClient {
     }
 
     pub fn set_network_preference(&self, pref: NetworkPreference) {
-        *self.inner.preference.lock() = pref;
+        self.inner.preference.store(pref as u8, Ordering::Relaxed);
 
         if let Some(active) = self.inner.active.lock().as_ref() {
             let incompatible = matches!(
@@ -487,7 +499,8 @@ impl RemoteHostClient {
                 let Ok(hello_ms) = client
                     .inner
                     .store
-                    .allocate_hello_ms(&client.inner.host_id, now_ms())
+                    .allocate_hello_ms_async(client.inner.host_id.clone(), now_ms())
+                    .await
                 else {
                     break;
                 };
@@ -500,7 +513,8 @@ impl RemoteHostClient {
                     hello_ms,
                 };
 
-                let pref = *client.inner.preference.lock();
+                let pref =
+                    NetworkPreference::from_u8(client.inner.preference.load(Ordering::Relaxed));
 
                 let dial_res = race_dial_and_handshake(
                     &record.host_id,
@@ -519,11 +533,16 @@ impl RemoteHostClient {
                         attempt = 0;
                         consecutive_preface_drops = 0;
 
-                        if let Ok(Some(updated)) = client.inner.store.apply_host_hello(
-                            &client.inner.host_id,
-                            &host_hello,
-                            now_ms(),
-                        ) {
+                        if let Ok(Some(updated)) = client
+                            .inner
+                            .store
+                            .apply_host_hello_async(
+                                client.inner.host_id.clone(),
+                                host_hello,
+                                now_ms(),
+                            )
+                            .await
+                        {
                             let _ = client.inner.events_tx.send(ClientHostEvent::HostUpdated {
                                 record: Box::new(updated),
                             });
@@ -719,15 +738,25 @@ impl RemoteHostClient {
 
                     match inbound {
                         Some(ChannelInbound::Control(msg)) => {
-                            client.handle_control_message(*msg);
+                            client.handle_control_message(*msg).await;
                         }
                         Some(ChannelInbound::Binary { transfer_id, bytes }) => {
-                            let mut waiters = client.inner.waiters.lock();
+                            let waiter = {
+                                let mut waiters = client.inner.waiters.lock();
 
-                            if let Some(tx) = waiters.binaries.remove(&transfer_id) {
+                                if let Some(tx) = waiters.binaries.remove(&transfer_id) {
+                                    Some((tx, bytes))
+                                } else {
+                                    if waiters.early_binaries.len() < 16 {
+                                        waiters.early_binaries.insert(transfer_id, bytes);
+                                    }
+
+                                    None
+                                }
+                            };
+
+                            if let Some((tx, bytes)) = waiter {
                                 let _ = tx.send(bytes);
-                            } else if waiters.early_binaries.len() < 16 {
-                                waiters.early_binaries.insert(transfer_id, bytes);
                             }
                         }
                         Some(ChannelInbound::Closed(reason)) => {
@@ -752,7 +781,9 @@ impl RemoteHostClient {
     }
 
     async fn try_lan_upgrade(&self) -> Option<(EncryptedChannel, EncryptedChannelRx)> {
-        if *self.inner.preference.lock() == NetworkPreference::RelayOnly {
+        if NetworkPreference::from_u8(self.inner.preference.load(Ordering::Relaxed))
+            == NetworkPreference::RelayOnly
+        {
             return None;
         }
 
@@ -767,7 +798,8 @@ impl RemoteHostClient {
         let hello_ms = self
             .inner
             .store
-            .allocate_hello_ms(&self.inner.host_id, now_ms())
+            .allocate_hello_ms_async(self.inner.host_id.clone(), now_ms())
+            .await
             .ok()?;
 
         let hello = RemoteClientHello {
@@ -791,10 +823,11 @@ impl RemoteHostClient {
         .await
         .ok()?;
 
-        if let Ok(Some(updated)) =
-            self.inner
-                .store
-                .apply_host_hello(&self.inner.host_id, &host_hello, now_ms())
+        if let Ok(Some(updated)) = self
+            .inner
+            .store
+            .apply_host_hello_async(self.inner.host_id.clone(), host_hello, now_ms())
+            .await
         {
             let _ = self.inner.events_tx.send(ClientHostEvent::HostUpdated {
                 record: Box::new(updated),
@@ -804,7 +837,7 @@ impl RemoteHostClient {
         Some(spawn_encrypted_channel(ws, transport))
     }
 
-    fn handle_control_message(&self, msg: RemoteControlMessage) {
+    async fn handle_control_message(&self, msg: RemoteControlMessage) {
         match msg {
             RemoteControlMessage::Response { id, result } => {
                 if let Some(tx) = self.inner.waiters.lock().rpcs.remove(&id) {
@@ -823,7 +856,8 @@ impl RemoteHostClient {
                     let _ = self
                         .inner
                         .store
-                        .rename(&self.inner.host_id, host_name.clone());
+                        .rename_async(self.inner.host_id.clone(), host_name.clone())
+                        .await;
                 }
 
                 let _ = self.inner.events_tx.send(ClientHostEvent::RemoteEvent {
@@ -849,14 +883,22 @@ impl RemoteHostClient {
     }
 
     fn fail_all_waiters(&self, reason: &str) {
-        let mut waiters = self.inner.waiters.lock();
+        let (rpcs, binaries, early_binaries) = {
+            let mut waiters = self.inner.waiters.lock();
 
-        for (_, tx) in waiters.rpcs.drain() {
+            (
+                mem::take(&mut waiters.rpcs),
+                mem::take(&mut waiters.binaries),
+                mem::take(&mut waiters.early_binaries),
+            )
+        };
+
+        for (_, tx) in rpcs {
             let _ = tx.send(Err(RemoteTransportError::ChannelClosed(reason.to_string())));
         }
 
-        waiters.binaries.clear();
-        waiters.early_binaries.clear();
+        drop(binaries);
+        drop(early_binaries);
     }
 }
 

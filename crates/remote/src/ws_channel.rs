@@ -79,7 +79,7 @@ pub enum ChannelInbound {
 
 #[cfg_attr(not(any(feature = "client", feature = "host")), allow(dead_code))]
 enum OutboundPacket {
-    Control(Arc<Vec<u8>>),
+    Control(Arc<[u8]>),
     Binary { transfer_id: u64, bytes: Vec<u8> },
     Close(u16, String),
 }
@@ -99,10 +99,10 @@ impl EncryptedChannel {
         let json =
             serde_json::to_vec(message).map_err(|err| RemoteTransportError::Core(err.into()))?;
 
-        self.send_control_preencoded(Arc::new(json))
+        self.send_control_preencoded(Arc::from(json))
     }
 
-    pub fn send_control_preencoded(&self, json: Arc<Vec<u8>>) -> Result<(), RemoteTransportError> {
+    pub fn send_control_preencoded(&self, json: Arc<[u8]>) -> Result<(), RemoteTransportError> {
         self.out_tx
             .try_send(OutboundPacket::Control(json))
             .map_err(|_| {
@@ -118,7 +118,7 @@ impl EncryptedChannel {
             serde_json::to_vec(message).map_err(|err| RemoteTransportError::Core(err.into()))?;
 
         self.out_tx
-            .send(OutboundPacket::Control(Arc::new(json)))
+            .send(OutboundPacket::Control(Arc::from(json)))
             .await
             .map_err(|_| RemoteTransportError::ChannelClosed("channel closed".into()))
     }
@@ -284,7 +284,7 @@ fn spawn_encrypted_socket<S: RawChannelSocket>(
                 outbound = out_rx.recv() => {
                     match outbound {
                         Some(OutboundPacket::Control(json)) => {
-                            if let Err(err) = encrypt_and_send_raw(&mut sock, &mut transport, 0, FrameKind::ControlJson, json.as_slice()).await {
+                            if let Err(err) = encrypt_and_send_raw(&mut sock, &mut transport, 0, FrameKind::ControlJson, &json).await {
                                 break ChannelCloseReason::Transport(err.to_string());
                             }
                         }

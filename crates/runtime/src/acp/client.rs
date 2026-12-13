@@ -267,7 +267,7 @@ impl AcpClient {
         let shared = Arc::new(Mutex::new(AcpSharedState::default()));
         let perm_shared = Arc::clone(&shared);
         let notif_shared = Arc::clone(&shared);
-        let notif_ag_roots = Arc::new(resolve_antigravity_roots(&env_overrides));
+        let notif_ag_roots: Arc<[PathBuf]> = Arc::from(resolve_antigravity_roots(&env_overrides));
 
         let driver_task = tokio::spawn(async move {
             let mut conn_tx = Some(conn_tx);
@@ -1213,7 +1213,7 @@ fn emit_changed_brain_subagents(
 }
 
 fn trigger_antigravity_brain_scan(
-    roots: Arc<Vec<PathBuf>>,
+    roots: Arc<[PathBuf]>,
     parent_session_id: String,
     shared: Arc<Mutex<AcpSharedState>>,
     events_tx: mpsc::UnboundedSender<ClientEvent>,

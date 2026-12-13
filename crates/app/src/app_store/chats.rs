@@ -250,6 +250,7 @@ impl AppStore {
     }
 
     pub fn hibernate_chat(&mut self, chat_id: &ChatId, cx: &mut Context<Self>) {
+        self.pending_warm_chats.remove(chat_id);
         self.bridge.hibernate_chat(chat_id, cx);
         self.background_views.remove(chat_id);
 
@@ -287,6 +288,7 @@ impl AppStore {
         };
 
         self.bridge.mark_chat_resumed(chat_id);
+        self.pending_warm_chats.insert(chat_id.clone());
         self.resume_chat_drawer_inner(chat_id);
 
         let bridge = self.bridge.clone();
@@ -443,6 +445,7 @@ impl AppStore {
         }
 
         for chat_id in &target_ids {
+            self.pending_warm_chats.remove(chat_id);
             self.bridge.hibernate_chat(chat_id, cx);
             self.background_views.remove(chat_id);
 
@@ -838,6 +841,7 @@ impl AppStore {
         }
 
         self.chats.retain(|chat| &chat.chat_id != chat_id);
+        self.pending_warm_chats.remove(chat_id);
         self.external_sync_statuses.remove(chat_id);
         self.background_views.remove(chat_id);
         self.nav_history.remove_chat(chat_id);
@@ -1234,12 +1238,18 @@ impl AppStore {
         self.notify_changed(StoreChange::FEED, cx);
     }
 
+    /// Consumes a queued background harness warm-up marker for a resumed chat.
+    pub fn take_pending_warm_chat(&mut self, chat_id: &ChatId) -> bool {
+        self.pending_warm_chats.remove(chat_id)
+    }
+
     pub(super) fn dispatch_desktop_notification(
         &self,
         notification: DesktopNotification,
         cx: &mut Context<Self>,
     ) {
-        if let Some(sink) = self.notification_sink.clone() {
+        #[cfg(test)]
+        if let Some(sink) = self.notification_sink.as_ref() {
             sink(notification);
 
             return;

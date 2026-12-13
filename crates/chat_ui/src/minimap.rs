@@ -6,7 +6,6 @@ use std::cell::Cell;
 use std::f32::consts::PI;
 use std::panic::Location;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::time::Instant;
 
 use gpui::{
@@ -79,7 +78,7 @@ pub struct MinimapTurn {
 /// Diff-guarded snapshot pushed from `ChatView` to `MinimapView`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MinimapSyncState {
-    pub turns: Arc<Vec<MinimapTurn>>,
+    pub turns: Rc<[MinimapTurn]>,
     pub active_turn_index: Option<usize>,
     pub left_gutter_px: f32,
     pub viewport_height_px: f32,
@@ -88,7 +87,7 @@ pub struct MinimapSyncState {
 impl Default for MinimapSyncState {
     fn default() -> Self {
         Self {
-            turns: Arc::new(Vec::new()),
+            turns: Rc::from([]),
             active_turn_index: None,
             left_gutter_px: 80.0,
             viewport_height_px: 640.0,
@@ -148,7 +147,7 @@ pub struct MinimapDebugSnapshot {
 
 /// Derives loaded minimap turns from grouped `PreparedRow`s and raw `TranscriptItem`s.
 pub fn derive_loaded_minimap_turns(
-    rows: &[Arc<PreparedRow>],
+    rows: &[Rc<PreparedRow>],
     items: &[TranscriptItem],
     start_index: usize,
 ) -> Vec<MinimapTurn> {
@@ -1171,7 +1170,7 @@ impl Render for MinimapView {
 
         let track = MinimapTrackElement {
             id: ElementId::Name(SharedString::from("transcript-minimap-track")),
-            turns: Arc::clone(&self.sync.turns),
+            turns: Rc::clone(&self.sync.turns),
             active_turn_index: self.sync.active_turn_index,
             hovered: self.hovered,
             pointer_y: Rc::clone(&self.pointer_y),
@@ -1252,7 +1251,7 @@ struct MinimapTrackPrepaint {
 
 struct MinimapTrackElement {
     id: ElementId,
-    turns: Arc<Vec<MinimapTurn>>,
+    turns: Rc<[MinimapTurn]>,
     active_turn_index: Option<usize>,
     hovered: bool,
     pointer_y: Rc<Cell<Option<f32>>>,

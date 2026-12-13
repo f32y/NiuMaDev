@@ -1,7 +1,7 @@
 //! Prepared transcript row models and grouper diff updates consumed by `ChatView`.
 
 use std::ops::Range;
-use std::sync::Arc;
+use std::rc::Rc;
 
 use gpui::SharedString;
 use nmd_protocol::chat::{
@@ -31,7 +31,7 @@ pub struct AssistantRow {
     pub item_id: TranscriptItemId,
     pub turn: u32,
     pub raw_text: SharedString,
-    pub blocks: Vec<Arc<MarkdownBlock>>,
+    pub blocks: Vec<Rc<MarkdownBlock>>,
     pub stable_block_count: usize,
     pub images: Vec<BlobRef>,
     pub streaming: bool,

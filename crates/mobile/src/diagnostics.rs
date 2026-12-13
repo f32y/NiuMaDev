@@ -11,7 +11,7 @@ use tracing_subscriber::fmt::MakeWriter;
 const MAX_LOG_BYTES: usize = 256 * 1024;
 const MAX_LINE_CHARS: usize = 512;
 
-static RING: OnceLock<Mutex<LogRing>> = OnceLock::new();
+static RING: Mutex<LogRing> = Mutex::new(LogRing::new());
 static INIT: OnceLock<()> = OnceLock::new();
 
 struct LogRing {
@@ -20,17 +20,15 @@ struct LogRing {
 }
 
 impl LogRing {
-    fn new() -> Self {
+    const fn new() -> Self {
         Self {
             lines: VecDeque::new(),
             total_bytes: 0,
         }
     }
 
-    fn push_raw(&mut self, chunk: &str) {
-        for raw_line in chunk.lines() {
-            let redacted = redact_secrets(raw_line);
-            let line: String = redacted.chars().take(MAX_LINE_CHARS).collect();
+    fn push_lines(&mut self, lines: Vec<String>) {
+        for line in lines {
             let bytes = line.len() + 1;
 
             self.total_bytes += bytes;
@@ -69,7 +67,18 @@ impl LogRing {
 }
 
 fn ring() -> &'static Mutex<LogRing> {
-    RING.get_or_init(|| Mutex::new(LogRing::new()))
+    &RING
+}
+
+fn sanitize_chunk_lines(chunk: &str) -> Vec<String> {
+    chunk
+        .lines()
+        .map(|raw_line| {
+            let redacted = redact_secrets(raw_line);
+
+            redacted.chars().take(MAX_LINE_CHARS).collect()
+        })
+        .collect()
 }
 
 #[derive(Clone, Copy)]
@@ -88,8 +97,11 @@ impl<'a> MakeWriter<'a> for RingMakeWriter {
 impl Write for RingWriter {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let text = String::from_utf8_lossy(buf);
+        let lines = sanitize_chunk_lines(&text);
 
-        ring().lock().push_raw(&text);
+        if !lines.is_empty() {
+            ring().lock().push_lines(lines);
+        }
 
         Ok(buf.len())
     }

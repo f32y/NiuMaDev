@@ -206,6 +206,28 @@ pub struct IncomingWebTransportStream {
     pub peer_addr: SocketAddr,
 }
 
+/// Cloneable handle for hot-reloading a running `LanWebTransportServer` TLS identity without
+/// holding any outer transport mutex.
+#[derive(Clone)]
+pub struct LanWebTransportReloadHandle {
+    endpoint: Arc<Endpoint<endpoint_side::Server>>,
+    bound_addr: SocketAddr,
+}
+
+impl LanWebTransportReloadHandle {
+    /// Hot-reloads the server TLS certificate on Day-12 cutover without interrupting active sessions.
+    pub fn reload_identity(&self, identity: Identity) -> Result<(), RemoteTransportError> {
+        let config = build_server_config(self.bound_addr, identity);
+
+        self.endpoint.reload_config(config, false).map_err(|err| {
+            RemoteTransportError::Io(io::Error::new(
+                err.kind(),
+                format!("WebTransport certificate reload failed: {err}"),
+            ))
+        })
+    }
+}
+
 /// Running LAN WebTransport (HTTP/3 QUIC) server sharing the configured UDP `lan_port`.
 pub struct LanWebTransportServer {
     endpoint: Option<Arc<Endpoint<endpoint_side::Server>>>,
@@ -308,23 +330,26 @@ impl LanWebTransportServer {
         })
     }
 
+    /// Returns a cloneable reload handle so callers can release outer locks before hot-reloading.
+    pub fn reload_handle(&self) -> Option<LanWebTransportReloadHandle> {
+        self.endpoint
+            .as_ref()
+            .map(|endpoint| LanWebTransportReloadHandle {
+                endpoint: Arc::clone(endpoint),
+                bound_addr: self.bound_addr,
+            })
+    }
+
     /// Hot-reloads the server TLS certificate on Day-12 cutover without interrupting active sessions.
     pub fn reload_identity(&self, identity: Identity) -> Result<(), RemoteTransportError> {
-        let Some(endpoint) = self.endpoint.as_ref() else {
+        let Some(handle) = self.reload_handle() else {
             return Err(RemoteTransportError::Io(io::Error::new(
                 io::ErrorKind::BrokenPipe,
                 "WebTransport endpoint already shut down",
             )));
         };
 
-        let config = build_server_config(self.bound_addr, identity);
-
-        endpoint.reload_config(config, false).map_err(|err| {
-            RemoteTransportError::Io(io::Error::new(
-                err.kind(),
-                format!("WebTransport certificate reload failed: {err}"),
-            ))
-        })
+        handle.reload_identity(identity)
     }
 
     pub fn local_addr(&self) -> SocketAddr {

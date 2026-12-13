@@ -7,7 +7,6 @@ use std::mem;
 use std::ops::Range;
 use std::panic::Location;
 use std::rc::Rc;
-use std::sync::Arc;
 
 use gpui::{
     App, Bounds, Corners, CursorStyle, Element, ElementId, GlobalElementId, HighlightStyle, Hitbox,
@@ -143,7 +142,7 @@ impl TranscriptSelection {
     /// Updates `row_index` fields after rows shift (e.g. history prepend).
     /// Returns `false` if either endpoint row no longer exists.
     #[cfg(test)]
-    pub fn reconcile_row_indices(&mut self, rows: &[Arc<PreparedRow>]) -> bool {
+    pub fn reconcile_row_indices(&mut self, rows: &[Rc<PreparedRow>]) -> bool {
         let anchor_ix = rows
             .iter()
             .position(|row| row.key() == &self.anchor.row_key);
@@ -580,13 +579,13 @@ impl<'a> SelectionRenderContext<'a> {
     pub fn wrap_streaming_text_shared(
         &self,
         text: SharedString,
-        base_highlights: Option<SharedHighlightSpans>,
+        base_highlights: Option<&[(Range<usize>, HighlightStyle)]>,
         links: Vec<(Range<usize>, SharedString)>,
         code_language: Option<SharedString>,
         stream_fade: Option<StreamFadeSpec>,
     ) -> SelectableTextElement {
         let source = match base_highlights {
-            Some(arc) => HighlightSource::Shared(arc),
+            Some(spans) => HighlightSource::Borrowed(spans),
             None => HighlightSource::Owned(Vec::new()),
         };
 
@@ -596,7 +595,7 @@ impl<'a> SelectionRenderContext<'a> {
     fn wrap_streaming_text_inner(
         &self,
         text: SharedString,
-        base_highlights: HighlightSource,
+        base_highlights: HighlightSource<'_>,
         links: Vec<(Range<usize>, SharedString)>,
         code_language: Option<SharedString>,
         stream_fade: Option<StreamFadeSpec>,
@@ -631,9 +630,11 @@ impl<'a> SelectionRenderContext<'a> {
             let styled = match base_highlights {
                 HighlightSource::Owned(v) if v.is_empty() => StyledText::new(text.clone()),
                 HighlightSource::Owned(v) => StyledText::new(text.clone()).with_highlights(v),
-                HighlightSource::Shared(arc) if arc.is_empty() => StyledText::new(text.clone()),
-                HighlightSource::Shared(arc) => {
-                    StyledText::new(text.clone()).with_highlights(arc.iter().cloned())
+                HighlightSource::Borrowed(spans) if spans.is_empty() => {
+                    StyledText::new(text.clone())
+                }
+                HighlightSource::Borrowed(spans) => {
+                    StyledText::new(text.clone()).with_highlights(spans.iter().cloned())
                 }
             };
 
@@ -661,24 +662,22 @@ impl<'a> SelectionRenderContext<'a> {
     }
 }
 
-pub type SharedHighlightSpans = Arc<Vec<(Range<usize>, HighlightStyle)>>;
-
-enum HighlightSource {
+enum HighlightSource<'a> {
     Owned(Vec<(Range<usize>, HighlightStyle)>),
-    Shared(SharedHighlightSpans),
+    Borrowed(&'a [(Range<usize>, HighlightStyle)]),
 }
 
-impl From<Vec<(Range<usize>, HighlightStyle)>> for HighlightSource {
+impl From<Vec<(Range<usize>, HighlightStyle)>> for HighlightSource<'_> {
     fn from(v: Vec<(Range<usize>, HighlightStyle)>) -> Self {
         Self::Owned(v)
     }
 }
 
-impl HighlightSource {
+impl HighlightSource<'_> {
     fn into_vec(self) -> Vec<(Range<usize>, HighlightStyle)> {
         match self {
             Self::Owned(v) => v,
-            Self::Shared(arc) => arc.as_ref().clone(),
+            Self::Borrowed(spans) => spans.to_vec(),
         }
     }
 }
@@ -1138,7 +1137,7 @@ struct RowTextPiece {
 /// Extracts complete text for `selection` directly from `PreparedRow` entries, even when
 /// intermediate rows or endpoints have scrolled out of the `ListState` viewport.
 pub fn extract_selected_text(
-    rows: &[Arc<PreparedRow>],
+    rows: &[Rc<PreparedRow>],
     selection: &TranscriptSelection,
     expanded_code_blocks: &HashSet<SharedString>,
     expanded_work_groups: &AnimatedDisclosureSet,
@@ -1959,7 +1958,7 @@ mod tests {
 
     #[test]
     fn extract_selected_text_spans_user_bubble_paragraphs_and_code_block() {
-        let user_row = Arc::new(PreparedRow::UserMessage(UserRow {
+        let user_row = Rc::new(PreparedRow::UserMessage(UserRow {
             key: SharedString::from("u-1"),
             item_id: TranscriptItemId::from("u-1"),
             turn: 1,
@@ -1973,10 +1972,10 @@ mod tests {
 
         let blocks = parse_markdown_blocks(md, false)
             .into_iter()
-            .map(Arc::new)
+            .map(Rc::new)
             .collect();
 
-        let assistant_row = Arc::new(PreparedRow::AssistantMarkdown(AssistantRow {
+        let assistant_row = Rc::new(PreparedRow::AssistantMarkdown(AssistantRow {
             key: SharedString::from("a-1"),
             item_id: TranscriptItemId::from("a-1"),
             turn: 1,

@@ -23,7 +23,6 @@ use nmd_terminal::{
     extract_selected_text, format_shell_command_for_input, resolve_link, wake_channel,
 };
 use nmd_ui::{ActiveTheme, Scrollbar, TextInputEvent, TextInputView};
-use parking_lot::Mutex;
 use rustc_hash::FxHashSet;
 
 use crate::block_list::{BlockListMirror, ListOp};
@@ -157,13 +156,13 @@ impl TerminalPane {
         cx: &mut Context<Self>,
     ) -> Self {
         let focus_handle = cx.focus_handle();
-        let release_queue: ReleaseQueue = Arc::new(Mutex::new(ImageReleases::default()));
+        let release_queue: ReleaseQueue = Rc::new(RefCell::new(ImageReleases::default()));
 
-        let render_state = Rc::new(RefCell::new(TerminalRenderState::new(Arc::clone(
+        let render_state = Rc::new(RefCell::new(TerminalRenderState::new(Rc::clone(
             &release_queue,
         ))));
 
-        let generations = Rc::new(RefCell::new(GenerationStore::new(Arc::clone(
+        let generations = Rc::new(RefCell::new(GenerationStore::new(Rc::clone(
             &release_queue,
         ))));
 
@@ -828,7 +827,7 @@ impl TerminalPane {
 
         // Detach a window-owned Kitty atlas release drain so dropped `ImageGeneration`s
         // release GPU textures via `window.drop_image` even if this pane is hidden or destroyed.
-        if let Some(mut rx) = self.release_queue.lock().attach() {
+        if let Some(mut rx) = self.release_queue.borrow_mut().attach() {
             window
                 .spawn(cx, async move |cx| {
                     while let Some(image) = rx.next().await {

@@ -3,6 +3,7 @@
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
+use nmd_platform::blocking::run_blocking;
 use nmd_protocol::remote::RemoteRelayStatus;
 use nmd_storage::records::StoredRemoteHostConfig;
 use tokio::sync::watch;
@@ -91,10 +92,16 @@ impl RemoteHostService {
         };
 
         if current_replaced {
-            let transport = self.inner.transport.lock();
+            let reload_handle = self
+                .inner
+                .transport
+                .lock()
+                .lan_wt_server
+                .as_ref()
+                .and_then(|wt_server| wt_server.reload_handle());
 
-            if let Some(wt_server) = transport.lan_wt_server.as_ref()
-                && let Err(err) = wt_server.reload_identity(identity)
+            if let Some(handle) = reload_handle
+                && let Err(err) = handle.reload_identity(identity)
             {
                 warn!(error = %err, "failed to hot-reload WebTransport LAN certificate");
             }
@@ -130,7 +137,7 @@ impl RemoteHostService {
             None
         };
 
-        let (keep_lan, keep_wt, keep_relay, old_lan, old_wt, old_relay) = {
+        let (keep_lan, keep_wt, keep_relay, old_lan, old_wt, old_relay, old_announcer) = {
             let mut transport = self.inner.transport.lock();
 
             let keep_lan = desired_lan_addr.is_some_and(|want| {
@@ -178,13 +185,28 @@ impl RemoteHostService {
                 transport.relay_client.take()
             };
 
-            if desired_lan_addr.is_none() {
-                transport.announcer = None;
+            let old_announcer = if desired_lan_addr.is_none() {
                 transport.announcer_key = None;
-            }
 
-            (keep_lan, keep_wt, keep_relay, old_lan, old_wt, old_relay)
+                transport.announcer.take()
+            } else {
+                None
+            };
+
+            (
+                keep_lan,
+                keep_wt,
+                keep_relay,
+                old_lan,
+                old_wt,
+                old_relay,
+                old_announcer,
+            )
         };
+
+        if let Some(announcer) = old_announcer {
+            let _ = run_blocking(move || drop(announcer)).await;
+        }
 
         // Always await clean socket teardown before rebinding the same TCP/UDP port.
         if let Some(wt) = old_wt {
@@ -336,32 +358,59 @@ impl RemoteHostService {
             return Ok(());
         }
 
-        let mut transport = self.inner.transport.lock();
+        let (announcer_needs_update, replaced_announcer) = {
+            let mut transport = self.inner.transport.lock();
 
-        if !keep_lan {
-            transport.lan_server = new_lan_server;
-            transport.bound_lan_addr = new_bound_lan_addr;
-        }
-
-        if !keep_wt {
-            transport.lan_wt_server = new_lan_wt_server;
-            transport.bound_lan_wt_addr = new_bound_lan_wt_addr;
-        }
-
-        if transport.announcer_key != desired_announcer_key {
-            transport.announcer = None;
-            transport.announcer_key = None;
-
-            if let Some((ref name, port)) = desired_announcer_key {
-                transport.announcer = LanAnnouncer::start(&self.host_id(), name, port);
-                transport.announcer_key = Some((name.clone(), port));
+            if !keep_lan {
+                transport.lan_server = new_lan_server;
+                transport.bound_lan_addr = new_bound_lan_addr;
             }
-        }
 
-        if !keep_relay && let Some((client, key, status_rx)) = new_relay {
-            transport.relay_client = Some(client);
-            transport.relay_key = Some(key);
-            transport.relay_status_rx = status_rx;
+            if !keep_wt {
+                transport.lan_wt_server = new_lan_wt_server;
+                transport.bound_lan_wt_addr = new_bound_lan_wt_addr;
+            }
+
+            if !keep_relay && let Some((client, key, status_rx)) = new_relay {
+                transport.relay_client = Some(client);
+                transport.relay_key = Some(key);
+                transport.relay_status_rx = status_rx;
+            }
+
+            if transport.announcer_key != desired_announcer_key {
+                transport.announcer_key = None;
+
+                (true, transport.announcer.take())
+            } else {
+                (false, None)
+            }
+        };
+
+        if announcer_needs_update {
+            let host_id = self.host_id();
+            let next_key = desired_announcer_key.clone();
+
+            let next_announcer = run_blocking(move || {
+                drop(replaced_announcer);
+
+                next_key.and_then(|(name, port)| LanAnnouncer::start(&host_id, &name, port))
+            })
+            .await
+            .ok()
+            .flatten();
+
+            if *self.inner.shutdown_tx.borrow() {
+                if let Some(announcer) = next_announcer {
+                    let _ = run_blocking(move || drop(announcer)).await;
+                }
+
+                return Ok(());
+            }
+
+            let mut transport = self.inner.transport.lock();
+
+            transport.announcer = next_announcer;
+            transport.announcer_key = desired_announcer_key;
         }
 
         Ok(())

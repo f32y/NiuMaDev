@@ -689,21 +689,27 @@ pub(super) fn handle_child_thread_notification(
 ) {
     let subagent_id = SubagentId::from(child_tid);
 
-    let parent_subagent_id = {
+    let (parent_subagent_id, child_parent_to_register) = {
         let mut guard = state.lock();
 
-        if let Some(parent_tid) = extract_codex_parent_thread_id(params)
+        let register = if let Some(parent_tid) = extract_codex_parent_thread_id(params)
             && parent_tid != child_tid
         {
             guard
                 .child_parent_threads
                 .insert(child_tid.to_string(), parent_tid.clone());
 
-            server.register_child_thread(child_tid.to_string(), parent_tid);
-        }
+            Some((child_tid.to_string(), parent_tid))
+        } else {
+            None
+        };
 
-        resolve_child_parent_subagent(&guard, child_tid)
+        (resolve_child_parent_subagent(&guard, child_tid), register)
     };
+
+    if let Some((child_id, parent_tid)) = child_parent_to_register {
+        server.register_child_thread(child_id, parent_tid);
+    }
 
     if handle_codex_item_notification(
         server,

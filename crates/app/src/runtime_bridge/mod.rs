@@ -25,7 +25,7 @@ use gpui_tokio::Tokio;
 use nmd_chat_ui::{ImageByteLoader, ImageSourceRef, LoadedImageBytes, read_local_image_file};
 use nmd_protocol::chat::{
     BlobRef, ChatConfigOption, ChatPatch, ChatSnapshot, ConversationOutline, FileReference,
-    SlashCommand, SubagentViewSnapshot, TranscriptItem,
+    SubagentViewSnapshot, TranscriptItem,
 };
 use nmd_protocol::error::DomainErrorCode;
 use nmd_protocol::id::{ChatId, DeviceId, ProviderId, TerminalId, ThemeId, WorkspaceId};
@@ -44,6 +44,7 @@ use nmd_runtime::app_runtime::{
 };
 use nmd_runtime::builtin_mcp::discover_mcp_bridge_binary;
 use nmd_runtime::error::RuntimeError;
+#[cfg(test)]
 use nmd_runtime::external_sessions::ExternalScanRootsOverride;
 #[cfg(test)]
 use nmd_runtime::provider_ops::OnboardingHarnessCandidate;
@@ -154,8 +155,6 @@ pub struct McpVerifyOutcome {
     pub latency_ms: u64,
 }
 
-type WorkspaceCommandsCache = HashMap<(ProviderId, WorkspaceId), Vec<SlashCommand>>;
-
 struct RuntimeBridgeInner {
     data_dir: Option<PathBuf>,
     trust_agent_home: Option<PathBuf>,
@@ -167,18 +166,16 @@ struct RuntimeBridgeInner {
     has_custom_client_factory: bool,
     runtime: Arc<AppRuntime>,
     runtime_services_ready: AtomicBool,
-    runtime_error: Mutex<Option<String>>,
     background_executor: OnceLock<BackgroundExecutor>,
     terminal_registry: OnceLock<Arc<TerminalRuntimeRegistry>>,
     remote_host: Mutex<Option<RemoteHostService>>,
     initial_hydration: Mutex<Option<HydratedShellState>>,
     saved_window_bounds: Option<PersistedWindowBounds>,
     startup_purge_needs_blob_prune: AtomicBool,
-    pending_options: Arc<Mutex<HashMap<ChatId, PendingChatOptions>>>,
-    pending_warm_chats: Mutex<HashSet<ChatId>>,
+    pending_options: Mutex<HashMap<ChatId, PendingChatOptions>>,
     chat_start_locks: Mutex<HashMap<ChatId, Arc<AsyncMutex<()>>>>,
-    provider_option_templates: Arc<Mutex<HashMap<ProviderId, Vec<ChatConfigOption>>>>,
-    workspace_commands_cache: Mutex<WorkspaceCommandsCache>,
+    provider_option_templates: Mutex<HashMap<ProviderId, Vec<ChatConfigOption>>>,
+    #[cfg(test)]
     external_scan_roots_override: Mutex<Option<ExternalScanRootsOverride>>,
     #[cfg(test)]
     onboarding_candidates_override: Mutex<Option<Vec<OnboardingHarnessCandidate>>>,
@@ -586,18 +583,16 @@ impl RuntimeBridge {
                 has_custom_client_factory,
                 runtime,
                 runtime_services_ready: AtomicBool::new(false),
-                runtime_error: Mutex::new(None),
                 background_executor: OnceLock::new(),
                 terminal_registry: OnceLock::new(),
                 remote_host: Mutex::new(None),
                 initial_hydration: Mutex::new(Some(startup.state)),
                 saved_window_bounds,
                 startup_purge_needs_blob_prune: AtomicBool::new(startup_purge_needs_blob_prune),
-                pending_options: Arc::new(Mutex::new(HashMap::new())),
-                pending_warm_chats: Mutex::new(HashSet::new()),
+                pending_options: Mutex::new(HashMap::new()),
                 chat_start_locks: Mutex::new(HashMap::new()),
-                provider_option_templates: Arc::new(Mutex::new(HashMap::new())),
-                workspace_commands_cache: Mutex::new(HashMap::new()),
+                provider_option_templates: Mutex::new(HashMap::new()),
+                #[cfg(test)]
                 external_scan_roots_override: Mutex::new(None),
                 #[cfg(test)]
                 onboarding_candidates_override: Mutex::new(None),
@@ -924,7 +919,6 @@ impl RuntimeBridge {
             let outcome = match tokio_task.await {
                 Ok(Ok(remote_host)) => {
                     *bridge.inner.remote_host.lock() = remote_host;
-                    *bridge.inner.runtime_error.lock() = None;
 
                     bridge
                         .inner
@@ -933,20 +927,8 @@ impl RuntimeBridge {
 
                     Ok(())
                 }
-                Ok(Err(err)) => {
-                    let message = err.to_string();
-
-                    *bridge.inner.runtime_error.lock() = Some(message.clone());
-
-                    Err(message)
-                }
-                Err(err) => {
-                    let message = format!("Tokio runtime join error: {err}");
-
-                    *bridge.inner.runtime_error.lock() = Some(message.clone());
-
-                    Err(message)
-                }
+                Ok(Err(err)) => Err(err.to_string()),
+                Err(err) => Err(format!("Tokio runtime join error: {err}")),
             };
 
             on_finished(outcome, cx);

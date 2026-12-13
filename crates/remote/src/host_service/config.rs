@@ -50,14 +50,17 @@ impl RemoteHostService {
                 )
             });
 
-        let (lan_addresses, lan_wt_active, relay_state) = {
+        let (bound_lan_addr, lan_wt_active, relay_state) = {
             let transport = self.inner.transport.lock();
-            let addrs = self.resolve_advertised_lan_addresses(&cfg, transport.bound_lan_addr);
-            let wt_active = transport.bound_lan_wt_addr.is_some();
-            let relay = transport.relay_status_rx.borrow().clone();
 
-            (addrs, wt_active, relay)
+            (
+                transport.bound_lan_addr,
+                transport.bound_lan_wt_addr.is_some(),
+                transport.relay_status_rx.borrow().clone(),
+            )
         };
+
+        let lan_addresses = self.resolve_advertised_lan_addresses(&cfg, bound_lan_addr);
 
         let lan_wt_cert_hashes = if lan_wt_active {
             advertised_cert_hashes(cfg.wt_cert_current.as_ref(), cfg.wt_cert_next.as_ref())

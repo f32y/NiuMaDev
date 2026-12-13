@@ -696,35 +696,43 @@ impl AgentClient for CodexClient {
 
             let (done_tx, mut done_rx) = oneshot::channel();
 
-            {
+            let rejection = {
                 let mut guard = self.state.lock();
 
                 if guard.closed {
-                    let _ = pending_call.cancel_token.cancel();
+                    Some((
+                        pending_call.cancel_token,
+                        RuntimeError::not_ready("Codex client is closed"),
+                    ))
+                } else if guard.active_turn.is_some() {
+                    Some((
+                        pending_call.cancel_token,
+                        RuntimeError::busy("Codex turn is already in progress"),
+                    ))
+                } else {
+                    guard.streamed_agent_items.clear();
+                    guard.streamed_reasoning_items.clear();
+                    guard.command_output_tails.clear();
 
-                    return Err(RuntimeError::not_ready("Codex client is closed"));
+                    guard.last_turn_usage = None;
+
+                    guard.active_turn = Some(ActiveCodexTurn {
+                        thread_id: thread_id.clone(),
+                        turn_id: None,
+                        cancel_token: Some(pending_call.cancel_token),
+                        cancel_requested: false,
+                        interrupt_sent: false,
+                        done_tx: Some(done_tx),
+                    });
+
+                    None
                 }
+            };
 
-                if guard.active_turn.is_some() {
-                    let _ = pending_call.cancel_token.cancel();
+            if let Some((cancel_token, error)) = rejection {
+                let _ = cancel_token.cancel();
 
-                    return Err(RuntimeError::busy("Codex turn is already in progress"));
-                }
-
-                guard.streamed_agent_items.clear();
-                guard.streamed_reasoning_items.clear();
-                guard.command_output_tails.clear();
-
-                guard.last_turn_usage = None;
-
-                guard.active_turn = Some(ActiveCodexTurn {
-                    thread_id: thread_id.clone(),
-                    turn_id: None,
-                    cancel_token: Some(pending_call.cancel_token),
-                    cancel_requested: false,
-                    interrupt_sent: false,
-                    done_tx: Some(done_tx),
-                });
+                return Err(error);
             }
 
             let start_result = pending_call.response.await;
@@ -832,7 +840,7 @@ impl AgentClient for CodexClient {
         _external_chat_id: ExternalChatId,
     ) -> BoxFuture<'_, Result<(), RuntimeError>> {
         Box::pin(async move {
-            let interrupt_target = {
+            let cancel_token = {
                 let mut guard = self.state.lock();
 
                 let Some(turn) = guard.active_turn.as_mut() else {
@@ -841,22 +849,31 @@ impl AgentClient for CodexClient {
 
                 turn.cancel_requested = true;
 
-                if let Some(token) = turn.cancel_token.take()
-                    && token.cancel() == WriteCancelOutcome::RemovedFromQueue
-                {
-                    if let Some(mut finished) = guard.active_turn.take()
-                        && let Some(tx) = finished.done_tx.take()
-                    {
-                        let _ = tx.send(Ok(PromptOutcome {
-                            stop_reason: PromptStopReason::Cancelled,
-                            usage: None,
-                        }));
-                    }
+                turn.cancel_token.take()
+            };
 
-                    return Ok(());
+            if let Some(token) = cancel_token
+                && token.cancel() == WriteCancelOutcome::RemovedFromQueue
+            {
+                let finished = self.state.lock().active_turn.take();
+
+                if let Some(mut finished) = finished
+                    && let Some(tx) = finished.done_tx.take()
+                {
+                    let _ = tx.send(Ok(PromptOutcome {
+                        stop_reason: PromptStopReason::Cancelled,
+                        usage: None,
+                    }));
                 }
 
-                if !turn.interrupt_sent
+                return Ok(());
+            }
+
+            let interrupt_target = {
+                let mut guard = self.state.lock();
+
+                if let Some(turn) = guard.active_turn.as_mut()
+                    && !turn.interrupt_sent
                     && let Some(turn_id) = turn.turn_id.clone()
                 {
                     turn.interrupt_sent = true;
@@ -1120,7 +1137,7 @@ impl AgentClient for CodexClient {
 
     fn close(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
-            {
+            let active_turn = {
                 let mut guard = self.state.lock();
 
                 if guard.closed {
@@ -1129,20 +1146,22 @@ impl AgentClient for CodexClient {
 
                 guard.closed = true;
 
-                if let Some(mut turn) = guard.active_turn.take() {
-                    if let Some(token) = turn.cancel_token.take() {
-                        let _ = token.cancel();
-                    }
+                guard.pending_server_requests.cancel_all();
 
-                    if let Some(tx) = turn.done_tx.take() {
-                        let _ = tx.send(Ok(PromptOutcome {
-                            stop_reason: PromptStopReason::Cancelled,
-                            usage: None,
-                        }));
-                    }
+                guard.active_turn.take()
+            };
+
+            if let Some(mut turn) = active_turn {
+                if let Some(token) = turn.cancel_token.take() {
+                    let _ = token.cancel();
                 }
 
-                guard.pending_server_requests.cancel_all();
+                if let Some(tx) = turn.done_tx.take() {
+                    let _ = tx.send(Ok(PromptOutcome {
+                        stop_reason: PromptStopReason::Cancelled,
+                        usage: None,
+                    }));
+                }
             }
 
             self.title_gen.close();

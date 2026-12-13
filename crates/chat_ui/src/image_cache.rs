@@ -7,13 +7,15 @@
 //! `Arc<RenderImage>` handles are queued and dropped via `cx.drop_image(...)` so Metal sprite
 //! atlas textures never leak.
 
+use std::cell::RefCell;
 use std::collections::hash_map::DefaultHasher;
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::io::Cursor;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::{Arc, LazyLock, OnceLock};
+use std::sync::{Arc, OnceLock};
 
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD as BASE64_STANDARD, URL_SAFE as BASE64_URL_SAFE};
@@ -32,7 +34,6 @@ use nmd_protocol::path::{
     strip_windows_drive_leading_slash,
 };
 use nmd_ui::{ActiveTheme, Icon, IconName, tooltip_text};
-use parking_lot::Mutex;
 use rustc_hash::FxHashSet;
 use smallvec::SmallVec;
 
@@ -274,8 +275,41 @@ impl ImageCacheState {
     }
 }
 
-static IMAGE_CACHE: LazyLock<Mutex<ImageCacheState>> =
-    LazyLock::new(|| Mutex::new(ImageCacheState::new()));
+thread_local! {
+    static IMAGE_CACHE: RefCell<ImageCacheState> = RefCell::new(ImageCacheState::new());
+}
+
+struct ImageInFlightBatchGuard {
+    remaining: FxHashSet<ImageCacheKey>,
+}
+
+impl ImageInFlightBatchGuard {
+    fn new(keys: impl IntoIterator<Item = ImageCacheKey>) -> Self {
+        Self {
+            remaining: keys.into_iter().collect(),
+        }
+    }
+
+    fn mark_completed(&mut self, key: &ImageCacheKey) {
+        self.remaining.remove(key);
+    }
+}
+
+impl Drop for ImageInFlightBatchGuard {
+    fn drop(&mut self) {
+        if self.remaining.is_empty() {
+            return;
+        }
+
+        IMAGE_CACHE.with(|cache| {
+            let mut cache = cache.borrow_mut();
+
+            for key in self.remaining.drain() {
+                cache.in_flight.remove(&key);
+            }
+        });
+    }
+}
 
 pub fn compute_image_cache_key(source: &ImageSourceRef, tier: ImageLoadTier) -> ImageCacheKey {
     let mut sip = DefaultHasher::new();
@@ -302,20 +336,22 @@ pub fn compute_image_cache_key(source: &ImageSourceRef, tier: ImageLoadTier) -> 
 
 #[cfg(test)]
 pub fn image_cache_stats() -> ImageCacheStats {
-    let state = IMAGE_CACHE.lock();
+    IMAGE_CACHE.with(|cache| {
+        let state = cache.borrow();
 
-    ImageCacheStats {
-        entries: state.cache.len(),
-        total_gpu_bytes: state.cache.total_gpu_bytes(),
-        in_flight: state.in_flight.len(),
-        pending_gpu_drops: state.cache.pending_gpu_drops_len(),
-    }
+        ImageCacheStats {
+            entries: state.cache.len(),
+            total_gpu_bytes: state.cache.total_gpu_bytes(),
+            in_flight: state.in_flight.len(),
+            pending_gpu_drops: state.cache.pending_gpu_drops_len(),
+        }
+    })
 }
 
 /// Drains any evicted `Arc<RenderImage>` handles from the image cache and releases their GPU
 /// atlas textures through GPUI.
 pub fn flush_pending_image_gpu_drops(cx: &mut App) {
-    let retired = IMAGE_CACHE.lock().cache.take_pending_gpu_drops();
+    let retired = IMAGE_CACHE.with(|cache| cache.borrow_mut().cache.take_pending_gpu_drops());
 
     for render_image in retired {
         cx.drop_image(render_image, None);
@@ -324,13 +360,13 @@ pub fn flush_pending_image_gpu_drops(cx: &mut App) {
 
 /// Clears the transcript image cache and drops all cached GPU atlas textures.
 pub fn clear_image_cache(cx: &mut App) {
-    let retired = {
-        let mut cache = IMAGE_CACHE.lock();
+    let retired = IMAGE_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
 
         cache.clear();
 
         cache.cache.take_pending_gpu_drops()
-    };
+    });
 
     for render_image in retired {
         cx.drop_image(render_image, None);
@@ -340,11 +376,13 @@ pub fn clear_image_cache(cx: &mut App) {
 /// Test-only cache reset when no GPUI `App` context is available.
 #[cfg(test)]
 pub fn clear_image_cache_without_app() {
-    let mut cache = IMAGE_CACHE.lock();
+    IMAGE_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
 
-    cache.clear();
+        cache.clear();
 
-    let _ = cache.cache.take_pending_gpu_drops();
+        let _ = cache.cache.take_pending_gpu_drops();
+    });
 }
 
 /// Read-only cache lookup used during `render()`. On cache miss, pushes an `ImageDecodeRequest`
@@ -356,7 +394,7 @@ pub fn peek_or_queue_image(
 ) -> Option<ImageCacheEntry> {
     let key = compute_image_cache_key(source, tier);
 
-    match IMAGE_CACHE.lock().peek_status(&key) {
+    match IMAGE_CACHE.with(|cache| cache.borrow_mut().peek_status(&key)) {
         ImagePeek::Hit(entry) => return Some(entry),
         ImagePeek::InFlight => return None,
         ImagePeek::Miss => {}
@@ -389,8 +427,8 @@ pub fn dispatch_image_requests<T: 'static>(
 
     let mut to_run = Vec::new();
 
-    {
-        let mut cache = IMAGE_CACHE.lock();
+    IMAGE_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
 
         for req in requests {
             if cache.cache.contains_key(&req.key) || cache.in_flight.contains(&req.key) {
@@ -404,7 +442,7 @@ pub fn dispatch_image_requests<T: 'static>(
             cache.in_flight.insert(req.key);
             to_run.push(req);
         }
-    }
+    });
 
     if to_run.is_empty() {
         return;
@@ -412,6 +450,7 @@ pub fn dispatch_image_requests<T: 'static>(
 
     let svg_renderer = cx.svg_renderer();
     let bg_executor = cx.background_executor().clone();
+    let mut in_flight_guard = ImageInFlightBatchGuard::new(to_run.iter().map(|req| req.key));
 
     cx.spawn(async move |cx| {
         let mut remaining = to_run.into_iter();
@@ -427,12 +466,19 @@ pub fn dispatch_image_requests<T: 'static>(
                 let key = req.key;
 
                 batch_tasks.push(bg_executor.spawn(async move {
-                    let entry = load_and_decode_image(
-                        &source_clone,
-                        tier,
-                        loader_clone.as_ref(),
-                        &svg_clone,
-                    );
+                    let entry = match catch_unwind(AssertUnwindSafe(|| {
+                        load_and_decode_image(
+                            &source_clone,
+                            tier,
+                            loader_clone.as_ref(),
+                            &svg_clone,
+                        )
+                    })) {
+                        Ok(entry) => entry,
+                        Err(_) => {
+                            ImageCacheEntry::Failed(SharedString::from("image decode panicked"))
+                        }
+                    };
 
                     (key, entry)
                 }));
@@ -448,10 +494,12 @@ pub fn dispatch_image_requests<T: 'static>(
                 decoded_batch.push(task.await);
             }
 
-            let retired = {
-                let mut cache = IMAGE_CACHE.lock();
+            let retired = IMAGE_CACHE.with(|cache| {
+                let mut cache = cache.borrow_mut();
 
                 for (key, entry) in decoded_batch {
+                    in_flight_guard.mark_completed(&key);
+
                     let still_tracked = cache.in_flight.remove(&key);
 
                     if still_tracked {
@@ -462,7 +510,7 @@ pub fn dispatch_image_requests<T: 'static>(
                 }
 
                 cache.cache.take_pending_gpu_drops()
-            };
+            });
 
             cx.update(|cx| {
                 for render_image in retired {
@@ -1522,8 +1570,8 @@ mod tests {
         )
         .expect("decode sample");
 
-        {
-            let mut cache = IMAGE_CACHE.lock();
+        IMAGE_CACHE.with(|cache| {
+            let mut cache = cache.borrow_mut();
 
             for idx in 0..(MAX_IMAGE_CACHE_ENTRIES + 6) {
                 let source = ImageSourceRef::LocalFile {
@@ -1536,7 +1584,7 @@ mod tests {
                     .cache
                     .insert(key, ImageCacheEntry::Ready(asset.clone()));
             }
-        }
+        });
 
         let stats = image_cache_stats();
 

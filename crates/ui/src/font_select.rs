@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::rc::Rc;
 
 use gpui::{
     Anchor, App, AppContext, BorrowAppContext, Context, CursorStyle, ElementId, Entity,
@@ -227,7 +227,7 @@ impl SystemFontCatalog {
 /// Global cache holding the background-loaded system font catalog for the lifetime of the app.
 #[derive(Default)]
 pub struct SystemFontCatalogStore {
-    catalog: Option<Arc<SystemFontCatalog>>,
+    catalog: Option<Rc<SystemFontCatalog>>,
     loading: bool,
     generation: u64,
     load_task: Option<Task<()>>,
@@ -265,9 +265,11 @@ pub fn ensure_system_fonts_loaded(cx: &mut App, force: bool) {
             .background_spawn(async move {
                 let raw_names = text_system.all_font_names();
 
-                Arc::new(SystemFontCatalog::from_font_names(raw_names))
+                SystemFontCatalog::from_font_names(raw_names)
             })
             .await;
+
+        let catalog = Rc::new(catalog);
 
         cx.update_global::<SystemFontCatalogStore, _>(|store, _cx| {
             if store.generation == generation {
@@ -290,7 +292,7 @@ pub fn set_system_font_catalog(names: Vec<String>, cx: &mut App) {
         cx.set_global(SystemFontCatalogStore::default());
     }
 
-    let catalog = Arc::new(SystemFontCatalog::from_font_names(names));
+    let catalog = Rc::new(SystemFontCatalog::from_font_names(names));
 
     cx.update_global::<SystemFontCatalogStore, _>(|store, _cx| {
         store.generation = store.generation.wrapping_add(1);
@@ -301,7 +303,7 @@ pub fn set_system_font_catalog(names: Vec<String>, cx: &mut App) {
 }
 
 /// Returns the current cached system font catalog snapshot and whether a background scan is active.
-pub fn system_font_catalog_snapshot(cx: &App) -> (Option<Arc<SystemFontCatalog>>, bool) {
+pub fn system_font_catalog_snapshot(cx: &App) -> (Option<Rc<SystemFontCatalog>>, bool) {
     cx.try_global::<SystemFontCatalogStore>()
         .map(|store| (store.catalog.clone(), store.loading))
         .unwrap_or((None, false))

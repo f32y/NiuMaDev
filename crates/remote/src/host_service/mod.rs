@@ -304,16 +304,26 @@ impl RemoteHostService {
 
         self.disconnect_all_clients(1000, "host shutting down");
 
-        let mut transport = self.inner.transport.lock();
+        let (lan_server, lan_wt_server, announcer, relay_client) = {
+            let mut transport = self.inner.transport.lock();
 
-        transport.lan_server = None;
-        transport.lan_wt_server = None;
-        transport.announcer = None;
-        transport.announcer_key = None;
-        transport.relay_client = None;
-        transport.relay_key = None;
-        transport.bound_lan_addr = None;
-        transport.bound_lan_wt_addr = None;
+            transport.announcer_key = None;
+            transport.relay_key = None;
+            transport.bound_lan_addr = None;
+            transport.bound_lan_wt_addr = None;
+
+            (
+                transport.lan_server.take(),
+                transport.lan_wt_server.take(),
+                transport.announcer.take(),
+                transport.relay_client.take(),
+            )
+        };
+
+        drop(lan_server);
+        drop(lan_wt_server);
+        drop(relay_client);
+        drop(announcer);
     }
 
     async fn handle_host_event(&self, event: HostEvent) {
@@ -402,7 +412,7 @@ impl RemoteHostService {
             return;
         };
 
-        let shared = Arc::new(encoded);
+        let shared: Arc<[u8]> = Arc::from(encoded);
 
         for ch in channels {
             let _ = ch.send_control_preencoded(Arc::clone(&shared));

@@ -121,6 +121,10 @@ static LOGIN_ENV_CACHE: Mutex<LoginEnvCacheState> = Mutex::new(LoginEnvCacheStat
 // Serializes cold-start and expired login-shell probes so concurrent callers share one subprocess.
 static LOGIN_ENV_PROBE_LOCK: Mutex<()> = Mutex::new(());
 
+// Deduplicates concurrent async cold-start probes before dispatching to the blocking pool so
+// only one OS worker thread executes the shell subprocess while peer async callers suspend.
+static ASYNC_LOGIN_ENV_PROBE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// Resolves and caches the user's login-shell environment variables for spawning CLI agents.
 pub struct LoginShellEnv;
 
@@ -131,9 +135,16 @@ impl LoginShellEnv {
     }
 
     /// Async wrapper around `resolve()` that returns immediately on cache hit and offloads
-    /// cold-start or expired login-shell subprocess probes to the active blocking pool.
+    /// cold-start or expired login-shell subprocess probes to the active blocking pool with
+    /// async singleflight deduplication.
     pub async fn resolve_async() -> BTreeMap<String, String> {
         let platform = current_os_tag();
+
+        if let Some(cached) = cached_env_for_platform(platform) {
+            return cached;
+        }
+
+        let _async_guard = ASYNC_LOGIN_ENV_PROBE_LOCK.lock().await;
 
         if let Some(cached) = cached_env_for_platform(platform) {
             return cached;

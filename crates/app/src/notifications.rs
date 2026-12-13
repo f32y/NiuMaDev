@@ -1,6 +1,7 @@
 //! App-domain desktop notification evaluation and GPUI bridge to `nmd_platform::notifications`.
 
-use std::sync::Arc;
+#[cfg(test)]
+use std::rc::Rc;
 
 use gpui::App;
 use nmd_protocol::chat::ChatPhase;
@@ -28,8 +29,10 @@ pub struct DesktopNotification {
     pub body: String,
 }
 
-/// Optional test/observer hook capturing desktop notifications before OS delivery.
-pub type DesktopNotificationSink = Arc<dyn Fn(DesktopNotification) + Send + Sync + 'static>;
+/// Optional test observer hook capturing desktop notifications on the foreground thread before OS
+/// delivery.
+#[cfg(test)]
+pub type DesktopNotificationSink = Rc<dyn Fn(DesktopNotification) + 'static>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PhaseNotificationInput {

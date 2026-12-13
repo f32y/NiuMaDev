@@ -1,7 +1,7 @@
 //! Snapshot/patch ingestion, streaming frame pacing, optimistic turns, minimap sync, and caches.
 
 use std::mem;
-use std::sync::Arc;
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{AnyWindowHandle, Context, FollowMode, SharedString};
@@ -57,7 +57,7 @@ impl ChatView {
         let prev_len = self.minimap_turns.len();
 
         if turns_changed {
-            self.minimap_turns = Arc::new(merged);
+            self.minimap_turns = Rc::from(merged);
 
             if self.minimap_turns.len() > prev_len {
                 self.pinned_jump_turn = None;

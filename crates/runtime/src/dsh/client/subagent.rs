@@ -335,7 +335,9 @@ pub(super) fn spawn_child_follow_stream(
 
         impl Drop for ChildFollowCleanupGuard {
             fn drop(&mut self) {
-                self.state.lock().child_follows.remove(&self.session_id);
+                let removed = self.state.lock().child_follows.remove(&self.session_id);
+
+                drop(removed);
             }
         }
 
@@ -361,22 +363,24 @@ pub(super) fn spawn_child_follow_stream(
             return;
         };
 
-        {
+        let rejected_handle = {
             let mut guard = st.lock();
 
             if guard.closed {
-                stream_handle.cancel();
-
-                return;
-            }
-
-            if let Some(entry) = guard.child_follows.get_mut(&sid_clone) {
+                Some(stream_handle)
+            } else if let Some(entry) = guard.child_follows.get_mut(&sid_clone) {
                 entry.stream = Some(stream_handle);
-            } else {
-                stream_handle.cancel();
 
-                return;
+                None
+            } else {
+                Some(stream_handle)
             }
+        };
+
+        if let Some(handle) = rejected_handle {
+            handle.cancel();
+
+            return;
         }
 
         let mut streamed_seqs: VecDeque<i64> = VecDeque::new();

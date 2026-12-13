@@ -10,7 +10,7 @@ mod sheets;
 mod terminals;
 mod trust_modal_host;
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -27,8 +27,8 @@ use nmd_chat_ui::{
     flush_pending_image_gpu_drops, flush_pending_mermaid_gpu_drops, render_external_sync_banner,
 };
 use nmd_i18n::UiLocale;
-use nmd_protocol::chat::{ChatPatch, ChatPhase, RewoundPromptDraft, ViewSlots};
-use nmd_protocol::id::{ChatId, SubagentId, TerminalId, WorkspaceId};
+use nmd_protocol::chat::{ChatPatch, ChatPhase, RewoundPromptDraft, SlashCommand, ViewSlots};
+use nmd_protocol::id::{ChatId, ProviderId, SubagentId, TerminalId, WorkspaceId};
 use nmd_protocol::path::local_path_to_native_path_buf;
 use nmd_protocol::provider::ProviderConfig;
 use nmd_protocol::state::{ChatWidthPreference, StatusBarItemId};
@@ -108,6 +108,7 @@ pub(crate) struct WorkspaceView {
     next_trust_check_gen: u64,
     reloading_external_chats: HashSet<ChatId>,
     last_external_sync_check_at: Option<Instant>,
+    workspace_commands_cache: RefCell<HashMap<(ProviderId, WorkspaceId), Vec<SlashCommand>>>,
     active_chat_id: Option<ChatId>,
     open_subagent_by_chat: HashMap<ChatId, SubagentId>,
     subagent_sheet: Option<(ChatId, Entity<SubagentSheet>, Subscription)>,
@@ -355,6 +356,7 @@ impl WorkspaceView {
             next_trust_check_gen: 0,
             reloading_external_chats: HashSet::new(),
             last_external_sync_check_at: None,
+            workspace_commands_cache: RefCell::new(HashMap::new()),
             active_chat_id: None,
             open_subagent_by_chat: HashMap::new(),
             subagent_sheet: None,
@@ -1039,9 +1041,7 @@ impl WorkspaceView {
             && !has_pending_external_update
             && self
                 .store
-                .read(cx)
-                .bridge()
-                .take_pending_warm_chat(&chat_id)
+                .update(cx, |store, _| store.take_pending_warm_chat(&chat_id))
         {
             self.warm_chat_in_background(&chat, cx);
         }
@@ -1261,21 +1261,23 @@ impl WorkspaceView {
         )
         .with_chat_id(chat.chat_id.clone());
 
-        let store = self.store.read(cx);
-        let bridge = store.bridge();
-
         if !slots.commands.is_empty() {
-            bridge.cache_workspace_commands(
-                &chat.provider_id,
-                &chat.workspace_id,
+            self.workspace_commands_cache.borrow_mut().insert(
+                (chat.provider_id.clone(), chat.workspace_id.clone()),
                 slots.commands.clone(),
             );
         } else if !is_live
-            && let Some(cached_commands) =
-                bridge.cached_workspace_commands(&chat.provider_id, &chat.workspace_id)
+            && let Some(cached_commands) = self
+                .workspace_commands_cache
+                .borrow()
+                .get(&(chat.provider_id.clone(), chat.workspace_id.clone()))
+                .cloned()
         {
             state.commands = cached_commands;
         }
+
+        let store = self.store.read(cx);
+        let bridge = store.bridge();
 
         if let Some(provider) = store.provider_by_id(&chat.provider_id) {
             state.models_refreshing = store.is_provider_models_refreshing(&provider.id);

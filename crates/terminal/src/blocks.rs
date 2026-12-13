@@ -127,7 +127,9 @@ impl BlockSnapshotStore {
         self.total_bytes
             .store(snapshot.total_bytes, Ordering::Relaxed);
 
-        *self.current.lock() = snapshot;
+        let previous = std::mem::replace(&mut *self.current.lock(), snapshot);
+
+        drop(previous);
     }
 }
 

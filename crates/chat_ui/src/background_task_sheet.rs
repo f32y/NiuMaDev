@@ -1,15 +1,13 @@
 //! Bottom sheet drawer for inspecting a background task's full syntax-highlighted command
 //! (collapsible `3lh -> 40vh`) and virtualized, line-numbered, auto-scrolling output logs.
 
-use std::ops::Range;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
     AnyElement, App, AsyncApp, ClickEvent, Context, EventEmitter, FocusHandle, Focusable,
-    FollowMode, FontWeight, HighlightStyle, InteractiveElement, IntoElement, ListAlignment,
-    ListState, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, StyledText,
+    FollowMode, FontWeight, InteractiveElement, IntoElement, ListAlignment, ListState,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, StyledText,
     Subscription, Task, Window, div, list, px,
 };
 use nmd_i18n::{UiLocale, tr};
@@ -23,7 +21,7 @@ use nmd_ui::{
 };
 
 use crate::highlight::{
-    HighlightRequest, dispatch_highlight_requests, peek_or_queue_code_highlight,
+    HighlightRequest, HighlightedCode, dispatch_highlight_requests, peek_or_queue_code_highlight,
 };
 use crate::{
     background_task_status_icon, background_task_status_label, format_background_task_elapsed,
@@ -57,18 +55,16 @@ struct LogLine {
     channel: BackgroundTaskOutputChannel,
 }
 
-type HighlightRuns = Arc<Vec<(Range<usize>, HighlightStyle)>>;
-
 pub struct BackgroundTaskSheet {
     output_loader: BackgroundTaskOutputLoader,
     chat_id: ChatId,
     task: BackgroundTask,
-    lines: Arc<Vec<LogLine>>,
+    lines: Rc<[LogLine]>,
     last_snapshot_sig: Option<(usize, usize, usize, bool)>,
     last_polled_elapsed_secs: u64,
     truncated: bool,
     command_expanded: bool,
-    command_highlights: Option<(String, HighlightRuns)>,
+    command_highlights: Option<(String, HighlightedCode)>,
     list_state: ListState,
     show_jump_bottom: bool,
     stopping: bool,
@@ -136,7 +132,7 @@ impl BackgroundTaskSheet {
             output_loader,
             chat_id,
             task,
-            lines: Arc::new(Vec::new()),
+            lines: Rc::from([]),
             last_snapshot_sig: None,
             last_polled_elapsed_secs: 0,
             truncated: false,
@@ -206,7 +202,7 @@ impl BackgroundTaskSheet {
         }
 
         self.task = task;
-        self.lines = Arc::new(Vec::new());
+        self.lines = Rc::from([]);
         self.truncated = false;
         self.command_expanded = false;
         self.command_highlights = None;
@@ -287,7 +283,7 @@ impl BackgroundTaskSheet {
 
         let was_following = self.list_state.is_following_tail() || prev_len == 0;
 
-        self.lines = Arc::new(next_lines);
+        self.lines = Rc::from(next_lines);
         self.truncated = snapshot.truncated;
 
         if next_len >= prev_len {
@@ -358,11 +354,11 @@ impl BackgroundTaskSheet {
         &mut self,
         command: &str,
         cx: &mut Context<Self>,
-    ) -> Option<HighlightRuns> {
+    ) -> Option<HighlightedCode> {
         if let Some((cached_cmd, cached)) = &self.command_highlights
             && cached_cmd == command
         {
-            return Some(Arc::clone(cached));
+            return Some(Rc::clone(cached));
         }
 
         let lang = SharedString::new_static("bash");
@@ -373,7 +369,7 @@ impl BackgroundTaskSheet {
         if let Some(runs) =
             peek_or_queue_code_highlight(Some(&lang), &code, true, cx.theme(), &mut pending)
         {
-            self.command_highlights = Some((command.to_string(), Arc::clone(&runs)));
+            self.command_highlights = Some((command.to_string(), Rc::clone(&runs)));
 
             return Some(runs);
         }
@@ -675,7 +671,7 @@ impl Render for BackgroundTaskSheet {
             });
 
         // Virtualized line-numbered log viewport.
-        let lines = Arc::clone(&self.lines);
+        let lines = Rc::clone(&self.lines);
         let gutter_color = fg_muted.opacity(0.55);
 
         let log_body: AnyElement = if lines.is_empty() {

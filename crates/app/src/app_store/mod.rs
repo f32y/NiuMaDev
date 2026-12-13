@@ -63,6 +63,7 @@ use self::theme_locale::{
     contrast_from_preference, initial_system_locale, resolve_theme_from_file,
 };
 use crate::menus::refresh_app_menus;
+#[cfg(test)]
 use crate::notifications::DesktopNotificationSink;
 #[cfg(not(test))]
 use crate::notifications::dismiss_os_notification;
@@ -143,6 +144,8 @@ pub struct AppStore {
     window_visible: bool,
     window_active: bool,
     display_refresh_interval: Option<Duration>,
+    pending_warm_chats: HashSet<ChatId>,
+    #[cfg(test)]
     notification_sink: Option<DesktopNotificationSink>,
 
     /// Monotonic counter incremented on every non-layout-drag store mutation so observers can
@@ -326,6 +329,8 @@ impl AppStore {
             window_visible: true,
             window_active: true,
             display_refresh_interval: None,
+            pending_warm_chats: HashSet::new(),
+            #[cfg(test)]
             notification_sink: None,
             data_revision: 0,
             settings_revision: 0,

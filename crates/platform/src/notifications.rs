@@ -2,7 +2,6 @@
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
-use std::sync::OnceLock;
 
 use parking_lot::Mutex;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -21,24 +20,20 @@ pub struct OsNotification {
     pub activation_id: Option<String>,
 }
 
-fn activation_sender_slot() -> &'static Mutex<Option<UnboundedSender<Option<String>>>> {
-    static SLOT: OnceLock<Mutex<Option<UnboundedSender<Option<String>>>>> = OnceLock::new();
-
-    SLOT.get_or_init(|| Mutex::new(None))
-}
+static ACTIVATION_SLOT: Mutex<Option<UnboundedSender<Option<String>>>> = Mutex::new(None);
 
 /// Registers the latest subscriber for OS notification click activations.
 pub fn subscribe_notification_activations() -> UnboundedReceiver<Option<String>> {
     let (sender, receiver) = unbounded_channel();
 
-    *activation_sender_slot().lock() = Some(sender);
+    *ACTIVATION_SLOT.lock() = Some(sender);
 
     receiver
 }
 
 /// Emits a notification click activation to the active subscriber (if any).
 pub fn emit_notification_activation(activation_id: Option<String>) {
-    let mut slot = activation_sender_slot().lock();
+    let mut slot = ACTIVATION_SLOT.lock();
 
     if let Some(sender) = slot.as_ref()
         && sender.send(activation_id).is_err()

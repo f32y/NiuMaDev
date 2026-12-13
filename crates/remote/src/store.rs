@@ -1,10 +1,12 @@
 //! Client-side identity and paired host persistence sealed with an Apple Keychain key on Apple OSes.
 
-use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::{fs, mem};
 
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
+use nmd_platform::blocking::run_blocking;
 use nmd_platform::fs::{AtomicWriteOptions, write_file_atomically};
 use nmd_protocol::id::DeviceId;
 use nmd_protocol::remote::{RemoteDevicePlatform, RemoteHostHello, RemoteRelayHint};
@@ -210,9 +212,14 @@ impl ClientSecretStore {
 }
 
 /// Thread-safe paired hosts store maintaining monotonic `hello_ms` per host.
+///
+/// In-memory reads (`list`, `get`) acquire only `hosts` and never stall behind encryption or
+/// atomic disk fsync. Disk writes are serialized by `persist_lock` and committed to `hosts` only
+/// after `save_paired_hosts` succeeds.
 pub struct PairedHostStore {
     secrets: ClientSecretStore,
     hosts: Mutex<Vec<PairedHostRecord>>,
+    persist_lock: Mutex<()>,
 }
 
 impl PairedHostStore {
@@ -222,6 +229,7 @@ impl PairedHostStore {
         Ok(Self {
             secrets,
             hosts: Mutex::new(hosts),
+            persist_lock: Mutex::new(()),
         })
     }
 
@@ -241,46 +249,73 @@ impl PairedHostStore {
             .cloned()
     }
 
-    pub fn upsert(&self, record: PairedHostRecord) -> Result<(), RemoteTransportError> {
-        let mut hosts = self.hosts.lock();
+    fn mutate_and_persist<T>(
+        &self,
+        mutate: impl FnOnce(&mut Vec<PairedHostRecord>) -> (bool, T),
+    ) -> Result<T, RemoteTransportError> {
+        let _persist_guard = self.persist_lock.lock();
+        let mut candidate = self.hosts.lock().clone();
+        let (changed, output) = mutate(&mut candidate);
 
-        if let Some(existing) = hosts.iter_mut().find(|h| h.host_id == record.host_id) {
-            *existing = record;
-        } else {
-            hosts.push(record);
+        if changed {
+            self.secrets.save_paired_hosts(&candidate)?;
+
+            let previous = mem::replace(&mut *self.hosts.lock(), candidate);
+
+            drop(previous);
         }
 
-        self.secrets.save_paired_hosts(&hosts)
+        Ok(output)
+    }
+
+    pub fn upsert(&self, record: PairedHostRecord) -> Result<(), RemoteTransportError> {
+        self.mutate_and_persist(|hosts| {
+            if let Some(existing) = hosts.iter_mut().find(|h| h.host_id == record.host_id) {
+                *existing = record;
+            } else {
+                hosts.push(record);
+            }
+
+            (true, ())
+        })
     }
 
     pub fn remove(&self, host_id: &DeviceId) -> Result<bool, RemoteTransportError> {
-        let mut hosts = self.hosts.lock();
+        self.mutate_and_persist(|hosts| {
+            let before = hosts.len();
 
-        let before = hosts.len();
+            hosts.retain(|h| &h.host_id != host_id);
 
-        hosts.retain(|h| &h.host_id != host_id);
+            let removed = hosts.len() != before;
 
-        let removed = hosts.len() != before;
-
-        if removed {
-            self.secrets.save_paired_hosts(&hosts)?;
-        }
-
-        Ok(removed)
+            (removed, removed)
+        })
     }
 
     pub fn rename(&self, host_id: &DeviceId, name: String) -> Result<bool, RemoteTransportError> {
-        let mut hosts = self.hosts.lock();
+        self.mutate_and_persist(|hosts| {
+            let Some(existing) = hosts.iter_mut().find(|h| &h.host_id == host_id) else {
+                return (false, false);
+            };
 
-        let Some(existing) = hosts.iter_mut().find(|h| &h.host_id == host_id) else {
-            return Ok(false);
-        };
+            existing.host_name = name;
 
-        existing.host_name = name;
+            (true, true)
+        })
+    }
 
-        self.secrets.save_paired_hosts(&hosts)?;
+    /// Async wrapper around `rename` that offloads encryption and atomic disk persistence to the
+    /// active blocking pool.
+    pub async fn rename_async(
+        self: &Arc<Self>,
+        host_id: DeviceId,
+        name: String,
+    ) -> Result<bool, RemoteTransportError> {
+        let store = Arc::clone(self);
 
-        Ok(true)
+        run_blocking(move || store.rename(&host_id, name))
+            .await
+            .map_err(|err| RemoteTransportError::Storage(format!("store worker failed: {err}")))?
     }
 
     /// Allocates a strictly increasing `hello_ms` for `host_id` so backward clock skew never fails
@@ -290,19 +325,31 @@ impl PairedHostStore {
         host_id: &DeviceId,
         now_ms: u64,
     ) -> Result<u64, RemoteTransportError> {
-        let mut hosts = self.hosts.lock();
+        self.mutate_and_persist(|hosts| {
+            let Some(existing) = hosts.iter_mut().find(|h| &h.host_id == host_id) else {
+                return (false, now_ms.max(1));
+            };
 
-        let Some(existing) = hosts.iter_mut().find(|h| &h.host_id == host_id) else {
-            return Ok(now_ms.max(1));
-        };
+            let next = now_ms.max(existing.last_sent_hello_ms.saturating_add(1));
 
-        let next = now_ms.max(existing.last_sent_hello_ms.saturating_add(1));
+            existing.last_sent_hello_ms = next;
 
-        existing.last_sent_hello_ms = next;
+            (true, next)
+        })
+    }
 
-        self.secrets.save_paired_hosts(&hosts)?;
+    /// Async wrapper around `allocate_hello_ms` that offloads encryption and atomic disk
+    /// persistence to the active blocking pool.
+    pub async fn allocate_hello_ms_async(
+        self: &Arc<Self>,
+        host_id: DeviceId,
+        now_ms: u64,
+    ) -> Result<u64, RemoteTransportError> {
+        let store = Arc::clone(self);
 
-        Ok(next)
+        run_blocking(move || store.allocate_hello_ms(&host_id, now_ms))
+            .await
+            .map_err(|err| RemoteTransportError::Storage(format!("store worker failed: {err}")))?
     }
 
     pub fn apply_host_hello(
@@ -311,19 +358,30 @@ impl PairedHostStore {
         hello: &RemoteHostHello,
         connected_at_ms: u64,
     ) -> Result<Option<PairedHostRecord>, RemoteTransportError> {
-        let mut hosts = self.hosts.lock();
+        self.mutate_and_persist(|hosts| {
+            let Some(existing) = hosts.iter_mut().find(|h| &h.host_id == host_id) else {
+                return (false, None);
+            };
 
-        let Some(existing) = hosts.iter_mut().find(|h| &h.host_id == host_id) else {
-            return Ok(None);
-        };
+            existing.apply_host_hello(hello, connected_at_ms);
 
-        existing.apply_host_hello(hello, connected_at_ms);
+            (true, Some(existing.clone()))
+        })
+    }
 
-        let updated = existing.clone();
+    /// Async wrapper around `apply_host_hello` that offloads encryption and atomic disk
+    /// persistence to the active blocking pool.
+    pub async fn apply_host_hello_async(
+        self: &Arc<Self>,
+        host_id: DeviceId,
+        hello: RemoteHostHello,
+        connected_at_ms: u64,
+    ) -> Result<Option<PairedHostRecord>, RemoteTransportError> {
+        let store = Arc::clone(self);
 
-        self.secrets.save_paired_hosts(&hosts)?;
-
-        Ok(Some(updated))
+        run_blocking(move || store.apply_host_hello(&host_id, &hello, connected_at_ms))
+            .await
+            .map_err(|err| RemoteTransportError::Storage(format!("store worker failed: {err}")))?
     }
 }
 

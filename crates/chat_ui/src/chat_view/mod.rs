@@ -10,7 +10,6 @@ mod selection_controller;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -250,7 +249,7 @@ pub struct ChatView {
     plan_docked: bool,
     subagents_docked: bool,
     outline_entries: Vec<OutlineEntry>,
-    minimap_turns: Arc<Vec<MinimapTurn>>,
+    minimap_turns: Rc<[MinimapTurn]>,
     active_turn_index: Option<usize>,
     pinned_jump_turn: Option<usize>,
     minimap_left_gutter_px: f32,
@@ -471,7 +470,7 @@ impl ChatView {
             plan_docked: false,
             subagents_docked: false,
             outline_entries: Vec::new(),
-            minimap_turns: Arc::new(Vec::new()),
+            minimap_turns: Rc::from([]),
             active_turn_index: None,
             pinned_jump_turn: None,
             minimap_left_gutter_px: 80.0,
@@ -737,7 +736,7 @@ impl ChatView {
         self.grouper.len()
     }
 
-    pub fn rows(&self) -> &[Arc<PreparedRow>] {
+    pub fn rows(&self) -> &[Rc<PreparedRow>] {
         self.grouper.rows()
     }
 
@@ -809,7 +808,7 @@ impl ChatView {
 
     pub fn minimap_sync_state(&self) -> MinimapSyncState {
         MinimapSyncState {
-            turns: Arc::clone(&self.minimap_turns),
+            turns: Rc::clone(&self.minimap_turns),
             active_turn_index: self.active_turn_index,
             left_gutter_px: self.minimap_left_gutter_px,
             viewport_height_px: self.minimap_viewport_height_px,
@@ -1329,7 +1328,7 @@ impl Render for ChatView {
                                 let view = entity.read(cx);
 
                                 (
-                                    Arc::clone(&view.minimap_turns),
+                                    Rc::clone(&view.minimap_turns),
                                     view.chat_width,
                                     view.has_more_history(),
                                     view.pinned_jump_turn,
@@ -1675,7 +1674,7 @@ impl Render for ChatView {
     }
 }
 
-fn latest_message_action_index(rows: &[Arc<PreparedRow>]) -> Option<usize> {
+fn latest_message_action_index(rows: &[Rc<PreparedRow>]) -> Option<usize> {
     for (idx, row) in rows.iter().enumerate().rev() {
         match row.as_ref() {
             PreparedRow::TurnFooter(_) => return Some(idx),

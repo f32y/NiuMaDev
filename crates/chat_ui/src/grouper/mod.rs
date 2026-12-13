@@ -13,7 +13,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
-use std::sync::Arc;
+use std::rc::Rc;
 
 use gpui::SharedString;
 use nmd_protocol::chat::{
@@ -39,16 +39,16 @@ use crate::markdown::{MarkdownBlock, find_stable_markdown_split, parse_markdown_
 pub(super) struct CachedRow {
     key: SharedString,
     pub(super) fingerprint: u64,
-    pub(super) row: Arc<PreparedRow>,
+    pub(super) row: Rc<PreparedRow>,
 }
 
 struct AssistantStreamCache {
     item_id: TranscriptItemId,
     stable_prefix_len: usize,
-    prefix_blocks: Vec<Arc<MarkdownBlock>>,
+    prefix_blocks: Vec<Rc<MarkdownBlock>>,
 }
 
-type PrevRowsByKey = FxHashMap<SharedString, (u64, Arc<PreparedRow>)>;
+type PrevRowsByKey = FxHashMap<SharedString, (u64, Rc<PreparedRow>)>;
 
 pub(super) fn reuse_or_build(
     key: SharedString,
@@ -59,9 +59,9 @@ pub(super) fn reuse_or_build(
     let row = if let Some((prev_fp, prev_row)) = prev_by_key.get(&key)
         && *prev_fp == fp
     {
-        Arc::clone(prev_row)
+        Rc::clone(prev_row)
     } else {
-        Arc::new(build(&key))
+        Rc::new(build(&key))
     };
 
     CachedRow {
@@ -89,12 +89,12 @@ pub(super) fn hash_tool_diff_identity(diff: &ToolDiff, hasher: &mut DefaultHashe
     }
 }
 
-/// Groups raw `TranscriptItem` records into immutable `Arc<PreparedRow>` entries while keeping
+/// Groups raw `TranscriptItem` records into immutable `Rc<PreparedRow>` entries while keeping
 /// pointer identity for untouched historical rows across streaming updates and history pagination.
 #[derive(Default)]
 pub struct TranscriptGrouper {
     cached: Vec<CachedRow>,
-    rows: Vec<Arc<PreparedRow>>,
+    rows: Vec<Rc<PreparedRow>>,
     stream_cache: Option<AssistantStreamCache>,
 }
 
@@ -103,7 +103,7 @@ impl TranscriptGrouper {
         Self::default()
     }
 
-    pub fn rows(&self) -> &[Arc<PreparedRow>] {
+    pub fn rows(&self) -> &[Rc<PreparedRow>] {
         &self.rows
     }
 
@@ -115,7 +115,7 @@ impl TranscriptGrouper {
         self.rows.is_empty()
     }
 
-    pub fn get(&self, index: usize) -> Option<&Arc<PreparedRow>> {
+    pub fn get(&self, index: usize) -> Option<&Rc<PreparedRow>> {
         self.rows.get(index)
     }
 
@@ -178,7 +178,7 @@ impl TranscriptGrouper {
         let (blocks, stable_block_count) =
             self.parse_streaming_assistant_blocks(&msg.id, &msg.text);
 
-        let row = Arc::new(PreparedRow::AssistantMarkdown(AssistantRow {
+        let row = Rc::new(PreparedRow::AssistantMarkdown(AssistantRow {
             key: key.clone(),
             item_id: msg.id.clone(),
             turn: msg.turn,
@@ -193,7 +193,7 @@ impl TranscriptGrouper {
         self.cached[target_idx] = CachedRow {
             key,
             fingerprint: fp,
-            row: Arc::clone(&row),
+            row: Rc::clone(&row),
         };
 
         self.rows[target_idx] = row;
@@ -286,14 +286,14 @@ impl TranscriptGrouper {
             return None;
         }
 
-        let row = Arc::new(PreparedRow::WorkGroup(next_wg));
+        let row = Rc::new(PreparedRow::WorkGroup(next_wg));
         let key = self.cached[target_idx].key.clone();
         let next_fp = self.cached[target_idx].fingerprint.wrapping_add(1);
 
         self.cached[target_idx] = CachedRow {
             key,
             fingerprint: next_fp,
-            row: Arc::clone(&row),
+            row: Rc::clone(&row),
         };
 
         self.rows[target_idx] = row;
@@ -316,7 +316,7 @@ impl TranscriptGrouper {
         for entry in &self.cached {
             prev_by_key.insert(
                 entry.key.clone(),
-                (entry.fingerprint, Arc::clone(&entry.row)),
+                (entry.fingerprint, Rc::clone(&entry.row)),
             );
         }
 
@@ -879,9 +879,9 @@ impl TranscriptGrouper {
             }));
         }
 
-        let next_rows: Vec<Arc<PreparedRow>> = next_cached
+        let next_rows: Vec<Rc<PreparedRow>> = next_cached
             .iter()
-            .map(|entry| Arc::clone(&entry.row))
+            .map(|entry| Rc::clone(&entry.row))
             .collect();
 
         let update = diff_row_lists(&self.rows, &next_rows);
@@ -912,13 +912,13 @@ impl TranscriptGrouper {
                         && !msg.text.contains("[^")
                 });
 
-                let parsed: Vec<Arc<MarkdownBlock>> = if let Some(mut cache) = cached_prefix {
+                let parsed: Vec<Rc<MarkdownBlock>> = if let Some(mut cache) = cached_prefix {
                     let tail = &msg.text[cache.stable_prefix_len..];
 
                     if !tail.is_empty() {
                         cache
                             .prefix_blocks
-                            .extend(parse_markdown_blocks(tail, false).into_iter().map(Arc::new));
+                            .extend(parse_markdown_blocks(tail, false).into_iter().map(Rc::new));
                     }
 
                     cache.prefix_blocks
@@ -933,7 +933,7 @@ impl TranscriptGrouper {
 
                     parse_markdown_blocks(&msg.text, false)
                         .into_iter()
-                        .map(Arc::new)
+                        .map(Rc::new)
                         .collect()
                 };
 
@@ -960,7 +960,7 @@ impl TranscriptGrouper {
         &mut self,
         item_id: &TranscriptItemId,
         text: &str,
-    ) -> (Vec<Arc<MarkdownBlock>>, usize) {
+    ) -> (Vec<Rc<MarkdownBlock>>, usize) {
         let reuse = self.stream_cache.as_ref().is_some_and(|cache| {
             cache.item_id == *item_id && text.len() >= cache.stable_prefix_len
         });
@@ -968,10 +968,10 @@ impl TranscriptGrouper {
         if !reuse {
             let split = find_stable_markdown_split(text);
 
-            let prefix_blocks: Vec<Arc<MarkdownBlock>> = if split > 0 {
+            let prefix_blocks: Vec<Rc<MarkdownBlock>> = if split > 0 {
                 parse_markdown_blocks(&text[..split], false)
                     .into_iter()
-                    .map(Arc::new)
+                    .map(Rc::new)
                     .collect()
             } else {
                 Vec::new()
@@ -982,8 +982,8 @@ impl TranscriptGrouper {
 
             let mut combined = Vec::with_capacity(prefix_blocks.len() + tail_blocks.len());
 
-            combined.extend(prefix_blocks.iter().map(Arc::clone));
-            combined.extend(tail_blocks.into_iter().map(Arc::new));
+            combined.extend(prefix_blocks.iter().map(Rc::clone));
+            combined.extend(tail_blocks.into_iter().map(Rc::new));
 
             self.stream_cache = Some(AssistantStreamCache {
                 item_id: item_id.clone(),
@@ -1008,7 +1008,7 @@ impl TranscriptGrouper {
             cache.prefix_blocks.extend(
                 parse_markdown_blocks(newly_closed, false)
                     .into_iter()
-                    .map(Arc::new),
+                    .map(Rc::new),
             );
 
             cache.stable_prefix_len += additional_split;
@@ -1020,8 +1020,8 @@ impl TranscriptGrouper {
 
         let mut combined = Vec::with_capacity(cache.prefix_blocks.len() + tail_blocks.len());
 
-        combined.extend(cache.prefix_blocks.iter().map(Arc::clone));
-        combined.extend(tail_blocks.into_iter().map(Arc::new));
+        combined.extend(cache.prefix_blocks.iter().map(Rc::clone));
+        combined.extend(tail_blocks.into_iter().map(Rc::new));
 
         (combined, stable_count)
     }
@@ -1045,13 +1045,13 @@ fn fingerprint_assistant_message(msg: &AssistantMessageItem) -> u64 {
     hasher.finish()
 }
 
-fn diff_row_lists(old: &[Arc<PreparedRow>], new: &[Arc<PreparedRow>]) -> GrouperUpdate {
+fn diff_row_lists(old: &[Rc<PreparedRow>], new: &[Rc<PreparedRow>]) -> GrouperUpdate {
     let old_len = old.len();
     let new_len = new.len();
 
     let mut prefix = 0usize;
 
-    while prefix < old_len && prefix < new_len && Arc::ptr_eq(&old[prefix], &new[prefix]) {
+    while prefix < old_len && prefix < new_len && Rc::ptr_eq(&old[prefix], &new[prefix]) {
         prefix += 1;
     }
 
@@ -1063,7 +1063,7 @@ fn diff_row_lists(old: &[Arc<PreparedRow>], new: &[Arc<PreparedRow>]) -> Grouper
 
     while suffix + prefix < old_len
         && suffix + prefix < new_len
-        && Arc::ptr_eq(&old[old_len - 1 - suffix], &new[new_len - 1 - suffix])
+        && Rc::ptr_eq(&old[old_len - 1 - suffix], &new[new_len - 1 - suffix])
     {
         suffix += 1;
     }

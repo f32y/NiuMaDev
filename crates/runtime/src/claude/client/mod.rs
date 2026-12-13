@@ -781,7 +781,7 @@ impl AgentClient for ClaudeClient {
         _external_chat_id: ExternalChatId,
     ) -> BoxFuture<'_, Result<(), RuntimeError>> {
         Box::pin(async move {
-            let removed_from_queue = {
+            let write_cancel = {
                 let mut core = self.core.lock();
 
                 let Some(turn) = core.active_turn.as_mut() else {
@@ -790,14 +790,12 @@ impl AgentClient for ClaudeClient {
 
                 turn.cancel_requested = true;
 
-                if let Some(token) = turn.write_cancel.take() {
-                    token.cancel() == WriteCancelOutcome::RemovedFromQueue
-                } else {
-                    false
-                }
+                turn.write_cancel.take()
             };
 
-            if removed_from_queue {
+            if let Some(token) = write_cancel
+                && token.cancel() == WriteCancelOutcome::RemovedFromQueue
+            {
                 return Ok(());
             }
 

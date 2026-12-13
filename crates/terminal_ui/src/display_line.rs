@@ -1,5 +1,5 @@
 use std::hash::{Hash, Hasher};
-use std::sync::Arc;
+use std::rc::Rc;
 
 use gpui::{
     Font, FontStyle, FontWeight, Hsla, Pixels, ShapedLine, SharedString, StrikethroughStyle,
@@ -60,7 +60,7 @@ pub struct DecorationSpan {
 
 /// Render-ready immutable terminal row.
 #[derive(Clone)]
-pub struct DisplayLine(Arc<DisplayLineData>);
+pub struct DisplayLine(Rc<DisplayLineData>);
 
 struct DisplayLineData {
     text: SharedString,
@@ -338,7 +338,7 @@ pub fn build_display_line(
 
     let text_hash = hash_display_line(&text, &runs);
 
-    DisplayLine(Arc::new(DisplayLineData {
+    DisplayLine(Rc::new(DisplayLineData {
         text: text.into(),
         text_hash,
         has_visible_text,

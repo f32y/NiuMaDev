@@ -460,7 +460,7 @@ fn kitty_image_release_queue_drains_cleanly_via_window_drop_image(cx: &mut TestA
     visual_cx.run_until_parked();
 
     assert_eq!(
-        release_queue.lock().pending_count(),
+        release_queue.borrow().pending_count(),
         0,
         "all released Kitty images should have drained through window.drop_image"
     );

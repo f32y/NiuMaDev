@@ -1356,7 +1356,7 @@ fn render_code_body_section(
         sel_ctx
             .wrap_streaming_text_shared(
                 visible_code,
-                highlighted_runs,
+                highlighted_runs.as_deref(),
                 Vec::new(),
                 language.cloned(),
                 code_fade.map(StreamFadeSpec::Auto),

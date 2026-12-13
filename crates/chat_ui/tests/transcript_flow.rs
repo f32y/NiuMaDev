@@ -1,3 +1,4 @@
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -196,7 +197,7 @@ fn grouper_preserves_historical_arc_pointers_during_streaming_append() {
 
     assert_eq!(grouper.len(), 5);
 
-    let before_ptrs: Vec<Arc<PreparedRow>> = grouper.rows().to_vec();
+    let before_ptrs: Vec<Rc<PreparedRow>> = grouper.rows().to_vec();
 
     if let TranscriptItem::AssistantMessage(msg) = &mut items[4] {
         msg.text.push_str(" and more streamed tokens");
@@ -208,12 +209,12 @@ fn grouper_preserves_historical_arc_pointers_during_streaming_append() {
 
     for (idx, prev_row) in before_ptrs.iter().enumerate().take(4) {
         assert!(
-            Arc::ptr_eq(prev_row, &grouper.rows()[idx]),
-            "historical row {idx} should retain identical Arc pointer"
+            Rc::ptr_eq(prev_row, &grouper.rows()[idx]),
+            "historical row {idx} should retain identical Rc pointer"
         );
     }
 
-    assert!(!Arc::ptr_eq(&before_ptrs[4], &grouper.rows()[4]));
+    assert!(!Rc::ptr_eq(&before_ptrs[4], &grouper.rows()[4]));
 }
 
 #[test]

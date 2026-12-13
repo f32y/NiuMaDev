@@ -19,7 +19,6 @@ image.workspace = true
 nmd_protocol.workspace = true
 nmd_terminal.workspace = true
 nmd_ui.workspace = true
-parking_lot.workspace = true
 rustc-hash.workspace = true
 smallvec.workspace = true
 

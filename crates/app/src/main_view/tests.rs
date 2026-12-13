@@ -6,6 +6,7 @@ use std::io::Cursor;
 #[cfg(windows)]
 use std::io::Write;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc as std_mpsc};
 use std::time::{Duration, Instant};
@@ -449,7 +450,7 @@ async fn desktop_notifications_fire_for_background_approval_and_unfocused_turn_c
     let sink = Arc::clone(&captured);
 
     let (bg_chat, active_chat) = store.update(visual_cx, |store, cx| {
-        store.set_notification_sink_for_test(Some(Arc::new(move |note| {
+        store.set_notification_sink_for_test(Some(Rc::new(move |note| {
             sink.lock().push(note);
         })));
 
@@ -620,7 +621,7 @@ async fn desktop_notifications_toggle_harness_output_preview_detail(cx: &mut Tes
             "notify_show_output_preview must default to true"
         );
 
-        store.set_notification_sink_for_test(Some(Arc::new(move |note| {
+        store.set_notification_sink_for_test(Some(Rc::new(move |note| {
             sink.lock().push(note);
         })));
 
@@ -16635,7 +16636,7 @@ async fn background_subagent_approval_notification_includes_subagent_label_prefi
     let store = view.read_with(visual_cx, |v, _| v.store().clone());
 
     let bg_chat_id = store.update(visual_cx, |store, cx| {
-        store.set_notification_sink_for_test(Some(Arc::new(move |note| {
+        store.set_notification_sink_for_test(Some(Rc::new(move |note| {
             sink.lock().push(note);
         })));
 

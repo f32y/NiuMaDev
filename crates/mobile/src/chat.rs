@@ -36,7 +36,7 @@ const COALESCE_INTERVAL: Duration = Duration::from_millis(16);
 const MAX_OUTLINE_JUMP_PAGES: usize = 50;
 
 struct ChatState {
-    replica: Option<ChatViewReplica>,
+    replica: Option<Arc<ChatViewReplica>>,
     is_hibernated_preview: bool,
     is_loading: bool,
     error_message: Option<String>,
@@ -167,7 +167,7 @@ impl ChatSessionHandle {
 
                                             if let Some(replica) = st.replica.as_mut() {
                                                 matches!(
-                                                    replica.apply_patch(&patch),
+                                                    Arc::make_mut(replica).apply_patch(&patch),
                                                     PatchApplyOutcome::RevisionGap { .. }
                                                 )
                                             } else {
@@ -184,13 +184,21 @@ impl ChatSessionHandle {
                                     RemoteEvent::ChatSnapshot { snapshot }
                                         if snapshot.chat_id == ev_handle.chat_id =>
                                     {
-                                        {
+                                        let next_replica =
+                                            Arc::new(ChatViewReplica::from_snapshot(*snapshot));
+
+                                        let previous = {
                                             let mut st = ev_handle.state.lock();
 
-                                            st.replica = Some(ChatViewReplica::from_snapshot(*snapshot));
+                                            let prev = st.replica.replace(next_replica);
+
                                             st.is_loading = false;
                                             st.error_message = None;
-                                        }
+
+                                            prev
+                                        };
+
+                                        drop(previous);
 
                                         ev_handle.notify_immediate();
                                     }
@@ -205,7 +213,7 @@ impl ChatSessionHandle {
                                     .state
                                     .lock()
                                     .replica
-                                    .as_ref()
+                                    .as_deref()
                                     .map(ChatViewReplica::revision);
 
                                 ev_handle.attach_live(rev).await;
@@ -233,12 +241,21 @@ impl ChatSessionHandle {
             {
                 Ok(val) => {
                     if let Ok(snapshot) = serde_json::from_value::<ChatSnapshot>(val) {
-                        let mut st = self.state.lock();
+                        let next_replica = Arc::new(ChatViewReplica::from_snapshot(snapshot));
 
-                        st.replica = Some(ChatViewReplica::from_snapshot(snapshot));
-                        st.is_hibernated_preview = true;
-                        st.is_loading = false;
-                        st.error_message = None;
+                        let previous = {
+                            let mut st = self.state.lock();
+
+                            let prev = st.replica.replace(next_replica);
+
+                            st.is_hibernated_preview = true;
+                            st.is_loading = false;
+                            st.error_message = None;
+
+                            prev
+                        };
+
+                        drop(previous);
                     }
                 }
                 Err(err) => {
@@ -270,12 +287,21 @@ impl ChatSessionHandle {
         match res {
             Ok(val) => match serde_json::from_value::<RemoteAttachResult>(val) {
                 Ok(RemoteAttachResult::Snapshot { snapshot }) => {
-                    let mut st = self.state.lock();
+                    let next_replica = Arc::new(ChatViewReplica::from_snapshot(*snapshot));
 
-                    st.replica = Some(ChatViewReplica::from_snapshot(*snapshot));
-                    st.is_hibernated_preview = false;
-                    st.is_loading = false;
-                    st.error_message = None;
+                    let previous = {
+                        let mut st = self.state.lock();
+
+                        let prev = st.replica.replace(next_replica);
+
+                        st.is_hibernated_preview = false;
+                        st.is_loading = false;
+                        st.error_message = None;
+
+                        prev
+                    };
+
+                    drop(previous);
                 }
                 Ok(RemoteAttachResult::Catchup { patches, .. }) => {
                     let mut gap = false;
@@ -284,6 +310,8 @@ impl ChatSessionHandle {
                         let mut st = self.state.lock();
 
                         if let Some(replica) = st.replica.as_mut() {
+                            let replica = Arc::make_mut(replica);
+
                             for patch in &patches {
                                 if matches!(
                                     replica.apply_patch(patch),
@@ -375,14 +403,23 @@ fn encode_internal<T: Serialize>(value: &T) -> Result<String, MobileError> {
 impl ChatSessionHandle {
     /// Returns the full render-ready JSON payload (slots + grouped rows + paging cursor).
     pub fn render_state_json(&self) -> String {
-        let st = self.state.lock();
+        let (replica, is_hibernated_preview, is_loading, error_message) = {
+            let st = self.state.lock();
+
+            (
+                st.replica.clone(),
+                st.is_hibernated_preview,
+                st.is_loading,
+                st.error_message.clone(),
+            )
+        };
 
         render_chat_payload_json(
             self.chat_id.as_str(),
-            st.replica.as_ref(),
-            st.is_hibernated_preview,
-            st.is_loading,
-            st.error_message.as_deref(),
+            replica.as_deref(),
+            is_hibernated_preview,
+            is_loading,
+            error_message.as_deref(),
         )
     }
 
@@ -434,7 +471,7 @@ impl ChatSessionHandle {
             let mut st = self.state.lock();
 
             if let Some(replica) = st.replica.as_mut() {
-                replica.prepend_older_page(page);
+                Arc::make_mut(replica).prepend_older_page(page);
             }
         }
 
@@ -714,7 +751,7 @@ impl Drop for ChatSessionHandle {
 
 struct SubagentState {
     summary: Option<SubagentSummary>,
-    replica: Option<ChatViewReplica>,
+    replica: Option<Arc<ChatViewReplica>>,
     subagent_id: SubagentId,
     is_loading: bool,
     error_message: Option<String>,
@@ -794,13 +831,23 @@ impl SubagentSessionHandle {
             match res {
                 Ok(val) => match serde_json::from_value::<SubagentViewSnapshot>(val) {
                     Ok(snap) => {
-                        let mut st = init_handle.state.lock();
+                        let next_replica = Arc::new(ChatViewReplica::from_snapshot(snap.view));
 
-                        st.subagent_id = snap.subagent_id;
-                        st.summary = Some(snap.summary);
-                        st.replica = Some(ChatViewReplica::from_snapshot(snap.view));
-                        st.is_loading = false;
-                        st.error_message = None;
+                        let previous = {
+                            let mut st = init_handle.state.lock();
+
+                            st.subagent_id = snap.subagent_id;
+                            st.summary = Some(snap.summary);
+
+                            let prev = st.replica.replace(next_replica);
+
+                            st.is_loading = false;
+                            st.error_message = None;
+
+                            prev
+                        };
+
+                        drop(previous);
                     }
                     Err(err) => {
                         let mut st = init_handle.state.lock();
@@ -853,7 +900,7 @@ impl SubagentSessionHandle {
                                         if st.subagent_id == subagent_id
                                             && let Some(replica) = st.replica.as_mut()
                                         {
-                                            let _ = replica.apply_patch(&patch);
+                                            let _ = Arc::make_mut(replica).apply_patch(&patch);
 
                                             changed = true;
                                         }
@@ -902,20 +949,30 @@ impl SubagentSessionHandle {
 #[uniffi::export]
 impl SubagentSessionHandle {
     pub fn render_state_json(&self) -> String {
-        let st = self.state.lock();
+        let (subagent_id, summary, replica, is_loading, error_message) = {
+            let st = self.state.lock();
 
-        let (has_older, rows) = if let Some(replica) = &st.replica {
+            (
+                st.subagent_id.clone(),
+                st.summary.clone(),
+                st.replica.clone(),
+                st.is_loading,
+                st.error_message.clone(),
+            )
+        };
+
+        let (has_older, rows) = if let Some(replica) = replica.as_deref() {
             (replica.has_older_items(), group_replica_rows(replica, None))
         } else {
             (false, Vec::new())
         };
 
         let payload = SubagentRenderPayload {
-            subagent_id: st.subagent_id.as_str(),
-            summary: st.summary.as_ref(),
+            subagent_id: subagent_id.as_str(),
+            summary: summary.as_ref(),
             has_older,
-            is_loading: st.is_loading,
-            error_message: st.error_message.as_deref(),
+            is_loading,
+            error_message: error_message.as_deref(),
             rows,
         };
 
@@ -954,7 +1011,7 @@ impl SubagentSessionHandle {
             let mut st = self.state.lock();
 
             if let Some(replica) = st.replica.as_mut() {
-                replica.prepend_older_page(page);
+                Arc::make_mut(replica).prepend_older_page(page);
             }
         }
 
@@ -1007,7 +1064,7 @@ pub struct BackgroundTaskHandle {
     chat_id: ChatId,
     task_id: BackgroundTaskId,
     client: RemoteHostClient,
-    snapshot: Mutex<Option<BackgroundTaskOutputSnapshot>>,
+    snapshot: Mutex<Option<Arc<BackgroundTaskOutputSnapshot>>>,
     observer: Arc<dyn BackgroundTaskObserver>,
     shutdown_tx: watch::Sender<bool>,
 }
@@ -1074,6 +1131,8 @@ impl BackgroundTaskHandle {
                                         let mut slot = ev_handle.snapshot.lock();
 
                                         if let Some(existing) = slot.as_mut() {
+                                            let existing = Arc::make_mut(existing);
+
                                             if let Some(summary) = delta.summary {
                                                 existing.summary = summary;
                                             }
@@ -1118,8 +1177,10 @@ impl BackgroundTaskHandle {
             .await?;
 
         let snap: BackgroundTaskOutputSnapshot = decode_internal(val)?;
+        let next = Arc::new(snap);
+        let previous = self.snapshot.lock().replace(next);
 
-        *self.snapshot.lock() = Some(snap);
+        drop(previous);
 
         self.observer.changed();
 
@@ -1130,9 +1191,9 @@ impl BackgroundTaskHandle {
 #[uniffi::export]
 impl BackgroundTaskHandle {
     pub fn snapshot_json(&self) -> String {
-        let slot = self.snapshot.lock();
+        let snapshot = self.snapshot.lock().clone();
 
-        match slot.as_ref() {
+        match snapshot.as_deref() {
             Some(snap) => serde_json::to_string(snap).unwrap_or_else(|_| "{}".to_string()),
             None => "{}".to_string(),
         }

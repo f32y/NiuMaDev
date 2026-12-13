@@ -1,28 +1,21 @@
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use gpui::RenderImage;
 use image::{Frame, RgbaImage};
 use nmd_terminal::{BlockHandle, BlockReader, BlockRef, GraphicData, ImageDelta, PixelFormat};
 use nmd_ui::TwoGenCache;
-use parking_lot::Mutex;
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
 const FROZEN_IMAGE_CACHE_LIMIT: usize = 64;
 
-const _: fn() = || {
-    fn assert_send_sync<T: Send + Sync>() {}
-
-    assert_send_sync::<RenderImage>();
-    assert_send_sync::<ImageGeneration>();
-};
-
-/// Shared atlas-release queue for one pane/window. When an uploaded
-/// `ImageGeneration` drops its last `Arc`, it pushes its `RenderImage` here so
-/// the window task calls `Window::drop_image` even if the pane is hidden or gone.
-pub type ReleaseQueue = Arc<Mutex<ImageReleases>>;
+/// Shared foreground-only atlas-release queue for one pane/window. When an uploaded
+/// `ImageGeneration` drops its last `Rc`, it pushes its `RenderImage` here so the
+/// window task calls `Window::drop_image` even if the pane is hidden or gone.
+pub type ReleaseQueue = Rc<RefCell<ImageReleases>>;
 
 #[derive(Debug, Default)]
 pub struct ImageReleases {
@@ -67,7 +60,7 @@ pub struct ImageGeneration {
     image: Arc<RenderImage>,
     width: u32,
     height: u32,
-    uploaded: AtomicBool,
+    uploaded: Cell<bool>,
     release: ReleaseQueue,
 }
 
@@ -77,7 +70,7 @@ impl ImageGeneration {
             image,
             width,
             height,
-            uploaded: AtomicBool::new(false),
+            uploaded: Cell::new(false),
             release,
         }
     }
@@ -97,14 +90,14 @@ impl ImageGeneration {
     /// Marks that this generation has been passed to `Window::paint_image` so
     /// its final drop triggers `Window::drop_image`.
     pub fn mark_uploaded(&self) {
-        self.uploaded.store(true, Ordering::Release);
+        self.uploaded.set(true);
     }
 }
 
 impl Drop for ImageGeneration {
     fn drop(&mut self) {
-        if self.uploaded.load(Ordering::Acquire) {
-            self.release.lock().push(Arc::clone(&self.image));
+        if self.uploaded.get() {
+            self.release.borrow_mut().push(Arc::clone(&self.image));
         }
     }
 }
@@ -152,7 +145,7 @@ pub fn decode_graphic_to_render_image(data: &GraphicData) -> Option<Arc<RenderIm
 
 /// Live per-session Kitty image store with zero-overhead empty fast path.
 pub struct GenerationStore {
-    generations: FxHashMap<u32, Arc<ImageGeneration>>,
+    generations: FxHashMap<u32, Rc<ImageGeneration>>,
     release: ReleaseQueue,
 }
 
@@ -171,11 +164,11 @@ impl GenerationStore {
     pub fn apply_delta(&mut self, delta: &ImageDelta) {
         for &(id, ref data) in &delta.added {
             if let Some(image) = decode_graphic_to_render_image(data) {
-                let generation = Arc::new(ImageGeneration::new(
+                let generation = Rc::new(ImageGeneration::new(
                     image,
                     data.width as u32,
                     data.height as u32,
-                    Arc::clone(&self.release),
+                    Rc::clone(&self.release),
                 ));
 
                 self.generations.insert(id, generation);
@@ -187,7 +180,7 @@ impl GenerationStore {
         }
     }
 
-    pub fn get(&self, image_id: u32) -> Option<Arc<ImageGeneration>> {
+    pub fn get(&self, image_id: u32) -> Option<Rc<ImageGeneration>> {
         if !self.has_live_images() {
             return None;
         }
@@ -201,7 +194,7 @@ const FROZEN_IMAGE_CACHE_GENERATION_LIMIT: usize = FROZEN_IMAGE_CACHE_LIMIT / 2;
 /// Bounded two-generation lazy cache for Kitty images frozen inside command blocks,
 /// sharing the same `ReleaseQueue` so evicted frozen textures also drop cleanly.
 pub struct FrozenImageCache {
-    cache: TwoGenCache<(u64, u32), Arc<ImageGeneration>>,
+    cache: TwoGenCache<(u64, u32), Rc<ImageGeneration>>,
     release: ReleaseQueue,
 }
 
@@ -222,18 +215,18 @@ impl FrozenImageCache {
         key: (u64, u32),
         image_id: u32,
         block_ref: &BlockRef,
-    ) -> Option<Arc<ImageGeneration>> {
+    ) -> Option<Rc<ImageGeneration>> {
         let data = block_ref.image_pixels(image_id)?;
         let image = decode_graphic_to_render_image(&data)?;
 
-        let generation = Arc::new(ImageGeneration::new(
+        let generation = Rc::new(ImageGeneration::new(
             image,
             data.width as u32,
             data.height as u32,
-            Arc::clone(&self.release),
+            Rc::clone(&self.release),
         ));
 
-        self.cache.insert(key, Arc::clone(&generation));
+        self.cache.insert(key, Rc::clone(&generation));
 
         Some(generation)
     }
@@ -254,11 +247,11 @@ impl FrozenImageCache {
         handle: BlockHandle,
         image_id: u32,
         reader: &BlockReader,
-    ) -> Option<Arc<ImageGeneration>> {
+    ) -> Option<Rc<ImageGeneration>> {
         let key = (block_id, image_id);
 
         if let Some(existing) = self.cache.get_promoted(key) {
-            return Some(Arc::clone(existing));
+            return Some(Rc::clone(existing));
         }
 
         let block_ref = reader.acquire(handle)?;
@@ -296,9 +289,9 @@ mod tests {
 
     #[test]
     fn uploaded_generation_enqueues_atlas_release_on_last_drop() {
-        let queue: ReleaseQueue = Arc::new(Mutex::new(ImageReleases::default()));
+        let queue: ReleaseQueue = Rc::new(RefCell::new(ImageReleases::default()));
 
-        let mut store = GenerationStore::new(Arc::clone(&queue));
+        let mut store = GenerationStore::new(Rc::clone(&queue));
 
         let delta = ImageDelta {
             added: vec![(
@@ -324,7 +317,7 @@ mod tests {
 
         drop(generation);
 
-        assert_eq!(queue.lock().pending_count(), 0);
+        assert_eq!(queue.borrow().pending_count(), 0);
 
         store.apply_delta(&ImageDelta {
             added: Vec::new(),
@@ -332,7 +325,7 @@ mod tests {
         });
 
         assert!(!store.has_live_images());
-        assert_eq!(queue.lock().pending_count(), 1);
+        assert_eq!(queue.borrow().pending_count(), 1);
     }
 
     #[test]

@@ -79,7 +79,7 @@ struct IndexedEntry {
 #[derive(Clone, Debug)]
 struct WorkspaceCacheEntry {
     expires_at: Instant,
-    entries: Arc<Vec<IndexedEntry>>,
+    entries: Arc<[IndexedEntry]>,
     truncated: bool,
 }
 
@@ -167,17 +167,33 @@ impl WorkspaceFileIndex {
     pub fn invalidate(&self, workspace_id: Option<&WorkspaceId>) {
         self.generation.fetch_add(1, AtomicOrdering::SeqCst);
 
-        let mut guard = self.state.lock();
+        let (dropped_entries, dropped_in_flight) = {
+            let mut guard = self.state.lock();
 
-        if let Some(id) = workspace_id {
-            guard.cache.remove(id);
-            guard.cache_order.retain(|existing| existing != id);
-            guard.in_flight.remove(id);
-        } else {
-            guard.cache.clear();
-            guard.cache_order.clear();
-            guard.in_flight.clear();
-        }
+            if let Some(id) = workspace_id {
+                let entry = guard.cache.remove(id);
+
+                guard.cache_order.retain(|existing| existing != id);
+
+                let in_flight = guard.in_flight.remove(id);
+
+                (
+                    entry.into_iter().collect::<Vec<_>>(),
+                    in_flight.into_iter().collect::<Vec<_>>(),
+                )
+            } else {
+                let entries: Vec<_> = guard.cache.drain().map(|(_, v)| v).collect();
+
+                guard.cache_order.clear();
+
+                let in_flight: Vec<_> = guard.in_flight.drain().map(|(_, v)| v).collect();
+
+                (entries, in_flight)
+            }
+        };
+
+        drop(dropped_entries);
+        drop(dropped_in_flight);
     }
 
     pub async fn search(
@@ -299,14 +315,14 @@ impl WorkspaceFileIndex {
             Build(watch::Sender<Option<WorkspaceCacheEntry>>, u64, u64),
         }
 
-        let outcome = {
+        let (outcome, evicted) = {
             let mut guard = self.state.lock();
 
             let now = Instant::now();
 
-            prune_cache(&mut guard, now, self.options.max_cached_workspaces);
+            let evicted = prune_cache(&mut guard, now, self.options.max_cached_workspaces);
 
-            if let Some(entry) = guard.cache.get(&workspace.id).cloned() {
+            let outcome = if let Some(entry) = guard.cache.get(&workspace.id).cloned() {
                 touch_lru(&mut guard.cache_order, &workspace.id);
 
                 LookupOutcome::Hit(entry)
@@ -322,8 +338,12 @@ impl WorkspaceFileIndex {
                     .insert(workspace.id.clone(), InFlightBuild { id: build_id, rx });
 
                 LookupOutcome::Build(tx, build_gen, build_id)
-            }
+            };
+
+            (outcome, evicted)
         };
+
+        drop(evicted);
 
         match outcome {
             LookupOutcome::Hit(entry) => entry,
@@ -352,7 +372,7 @@ impl WorkspaceFileIndex {
                 let built = self.build_index_snapshot(workspace).await;
                 let current_gen = self.generation.load(AtomicOrdering::SeqCst);
 
-                {
+                let evicted = {
                     let mut guard = self.state.lock();
 
                     if guard
@@ -366,17 +386,27 @@ impl WorkspaceFileIndex {
                     in_flight_guard.disarm();
 
                     if current_gen == build_gen {
-                        guard.cache.insert(workspace.id.clone(), built.clone());
+                        let replaced = guard.cache.insert(workspace.id.clone(), built.clone());
 
                         touch_lru(&mut guard.cache_order, &workspace.id);
 
-                        prune_cache(
+                        let mut evicted = prune_cache(
                             &mut guard,
                             Instant::now(),
                             self.options.max_cached_workspaces,
                         );
+
+                        if let Some(old) = replaced {
+                            evicted.push(old);
+                        }
+
+                        evicted
+                    } else {
+                        Vec::new()
                     }
-                }
+                };
+
+                drop(evicted);
 
                 let _ = tx.send(Some(built.clone()));
 
@@ -495,7 +525,7 @@ impl WorkspaceFileIndex {
 
         WorkspaceCacheEntry {
             expires_at: Instant::now() + self.options.cache_ttl,
-            entries: Arc::new(entries),
+            entries: Arc::from(entries),
             truncated,
         }
     }
@@ -932,8 +962,26 @@ fn touch_lru(order: &mut VecDeque<WorkspaceId>, id: &WorkspaceId) {
     order.push_back(id.clone());
 }
 
-fn prune_cache(state: &mut IndexState, now: Instant, max_entries: usize) {
-    state.cache.retain(|_, entry| entry.expires_at > now);
+fn prune_cache(
+    state: &mut IndexState,
+    now: Instant,
+    max_entries: usize,
+) -> Vec<WorkspaceCacheEntry> {
+    let mut evicted = Vec::new();
+
+    let expired_ids: Vec<WorkspaceId> = state
+        .cache
+        .iter()
+        .filter(|(_, entry)| entry.expires_at <= now)
+        .map(|(id, _)| id.clone())
+        .collect();
+
+    for id in expired_ids {
+        if let Some(entry) = state.cache.remove(&id) {
+            evicted.push(entry);
+        }
+    }
+
     state.cache_order.retain(|id| state.cache.contains_key(id));
 
     while state.cache.len() > max_entries {
@@ -941,8 +989,12 @@ fn prune_cache(state: &mut IndexState, now: Instant, max_entries: usize) {
             break;
         };
 
-        state.cache.remove(&oldest);
+        if let Some(entry) = state.cache.remove(&oldest) {
+            evicted.push(entry);
+        }
     }
+
+    evicted
 }
 
 #[cfg(test)]

@@ -179,8 +179,8 @@ pub(super) fn resolve_startup_model_target_with_source(
 pub(super) async fn start_or_reconnect_chat(
     runtime: &Arc<AppRuntime>,
     db: &Database,
-    pending_options_map: &Arc<Mutex<HashMap<ChatId, PendingChatOptions>>>,
-    template_cache: &Arc<Mutex<HashMap<ProviderId, Vec<ChatConfigOption>>>>,
+    pending_options_map: &Mutex<HashMap<ChatId, PendingChatOptions>>,
+    template_cache: &Mutex<HashMap<ProviderId, Vec<ChatConfigOption>>>,
     chat_id: &ChatId,
     workspace_id: &WorkspaceId,
     provider: &ProviderConfig,
@@ -325,7 +325,7 @@ pub(super) async fn flush_pending_options_after_start(
     provider: &ProviderConfig,
     pre_start: &PreStartChatOptions,
     reconcile_defaults: bool,
-    pending_options_map: &Arc<Mutex<HashMap<ChatId, PendingChatOptions>>>,
+    pending_options_map: &Mutex<HashMap<ChatId, PendingChatOptions>>,
 ) -> Result<(), PromptActionError> {
     let mut applied_defaults = !reconcile_defaults;
     let mut applied_default_thought = !reconcile_defaults;

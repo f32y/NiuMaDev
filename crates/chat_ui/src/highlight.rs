@@ -4,20 +4,21 @@
 //! block or diff card so application startup pays zero syntax-loading overhead. Render passes use
 //! strictly read-only cache peeks and never mutate LRU state or block the UI thread.
 
+use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::mem::size_of;
 use std::ops::Range;
 use std::path::Path;
-use std::sync::{Arc, LazyLock, OnceLock};
+use std::rc::Rc;
+use std::sync::{Arc, OnceLock};
 
 use gpui::{
     App, EntityId, FontStyle, FontWeight, HighlightStyle, Hsla, Rgba, SharedString, Task,
     WeakEntity,
 };
 use nmd_ui::Theme;
-use parking_lot::Mutex;
 use rustc_hash::{FxHashMap, FxHashSet};
 use syntect::easy::HighlightLines;
 use syntect::highlighting::{FontStyle as SyntectFontStyle, Style as SyntectStyle};
@@ -38,10 +39,10 @@ pub const MAX_HIGHLIGHT_CACHE_BYTES: usize = 4 * 1024 * 1024;
 pub type HighlightRun = (Range<usize>, HighlightStyle);
 
 /// Highlighted token runs for a complete code block (byte ranges relative to the rendered string).
-pub type HighlightedCode = Arc<Vec<HighlightRun>>;
+pub type HighlightedCode = Rc<[HighlightRun]>;
 
 /// Highlighted token runs per line for an expanded diff card.
-pub type HighlightedDiffLines = Arc<Vec<Vec<HighlightRun>>>;
+pub type HighlightedDiffLines = Rc<[Vec<HighlightRun>]>;
 
 /// Diagnostic snapshot for the bounded syntax-highlight cache.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -70,6 +71,20 @@ enum CacheKind {
 enum CachedHighlightValue {
     Code(HighlightedCode),
     Diff(HighlightedDiffLines),
+}
+
+enum ComputedHighlightValue {
+    Code(Vec<HighlightRun>),
+    Diff(Vec<Vec<HighlightRun>>),
+}
+
+impl From<ComputedHighlightValue> for CachedHighlightValue {
+    fn from(value: ComputedHighlightValue) -> Self {
+        match value {
+            ComputedHighlightValue::Code(runs) => Self::Code(Rc::from(runs)),
+            ComputedHighlightValue::Diff(lines) => Self::Diff(Rc::from(lines)),
+        }
+    }
 }
 
 impl CachedHighlightValue {
@@ -147,13 +162,13 @@ impl HighlightEngine {
         code: &str,
         language: &str,
         theme_name: EmbeddedThemeName,
-    ) -> HighlightedCode {
+    ) -> Vec<HighlightRun> {
         if code.is_empty() || code.len() > MAX_HIGHLIGHT_BLOCK_BYTES {
-            return Arc::new(Vec::new());
+            return Vec::new();
         }
 
         let Some(syntax) = self.find_syntax(language) else {
-            return Arc::new(Vec::new());
+            return Vec::new();
         };
 
         let theme = self.theme_set.get(theme_name);
@@ -202,7 +217,7 @@ impl HighlightEngine {
             line_offset = line_offset.saturating_add(line_len);
         }
 
-        Arc::new(runs)
+        runs
     }
 
     fn highlight_diff_slice(
@@ -210,21 +225,21 @@ impl HighlightEngine {
         slice: &[DiffPreviewLine],
         language: &str,
         theme_name: EmbeddedThemeName,
-    ) -> HighlightedDiffLines {
+    ) -> Vec<Vec<HighlightRun>> {
         let count = slice.len();
 
         if count == 0 {
-            return Arc::new(Vec::new());
+            return Vec::new();
         }
 
         let total_bytes: usize = slice.iter().map(|line| line.text.len()).sum();
 
         if total_bytes > MAX_HIGHLIGHT_BLOCK_BYTES {
-            return Arc::new(vec![Vec::new(); count]);
+            return vec![Vec::new(); count];
         }
 
         let Some(syntax) = self.find_syntax(language) else {
-            return Arc::new(vec![Vec::new(); count]);
+            return vec![Vec::new(); count];
         };
 
         let theme = self.theme_set.get(theme_name);
@@ -279,7 +294,7 @@ impl HighlightEngine {
             }
         }
 
-        Arc::new(out)
+        out
     }
 }
 
@@ -421,14 +436,14 @@ impl HighlightCache {
     fn insert_batch(
         &mut self,
         generation: u64,
-        entries: Vec<(HighlightCacheKey, CachedHighlightValue)>,
+        entries: Vec<(HighlightCacheKey, ComputedHighlightValue)>,
     ) {
         if self.generation != generation {
             return;
         }
 
         for (key, value) in entries {
-            self.insert(key, value);
+            self.insert(key, value.into());
         }
     }
 
@@ -445,8 +460,49 @@ impl HighlightCache {
 
 static HIGHLIGHT_ENGINE: OnceLock<HighlightEngine> = OnceLock::new();
 
-static HIGHLIGHT_CACHE: LazyLock<Mutex<HighlightCache>> =
-    LazyLock::new(|| Mutex::new(HighlightCache::default()));
+thread_local! {
+    static HIGHLIGHT_CACHE: RefCell<HighlightCache> = RefCell::new(HighlightCache::default());
+}
+
+struct HighlightInFlightBatchGuard {
+    generation: u64,
+    keys: Vec<HighlightCacheKey>,
+    armed: bool,
+}
+
+impl HighlightInFlightBatchGuard {
+    fn new(generation: u64, keys: Vec<HighlightCacheKey>) -> Self {
+        Self {
+            generation,
+            keys,
+            armed: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for HighlightInFlightBatchGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+
+        HIGHLIGHT_CACHE.with(|cache| {
+            let mut cache = cache.borrow_mut();
+
+            if cache.generation != self.generation {
+                return;
+            }
+
+            for key in &self.keys {
+                cache.in_flight.remove(key);
+            }
+        });
+    }
+}
 
 /// Returns whether the background syntax packdump has been decompressed yet.
 pub fn is_highlight_engine_loaded() -> bool {
@@ -455,17 +511,19 @@ pub fn is_highlight_engine_loaded() -> bool {
 
 /// Returns current bounded entry count, estimated byte usage, and engine load status.
 pub fn highlight_cache_stats() -> HighlightCacheStats {
-    let cache = HIGHLIGHT_CACHE.lock();
+    HIGHLIGHT_CACHE.with(|cache| {
+        let cache = cache.borrow();
 
-    HighlightCacheStats {
-        entries: cache.map.len(),
-        total_bytes: cache.total_bytes,
-    }
+        HighlightCacheStats {
+            entries: cache.map.len(),
+            total_bytes: cache.total_bytes,
+        }
+    })
 }
 
 /// Clears cached highlight runs (without unloading the process-wide syntax packdump).
 pub fn clear_highlight_cache() {
-    HIGHLIGHT_CACHE.lock().clear();
+    HIGHLIGHT_CACHE.with(|cache| cache.borrow_mut().clear());
 }
 
 /// Curated syntax highlight themes exposed in Settings -> Appearance (`id`, `label`).
@@ -594,7 +652,7 @@ pub(crate) fn peek_or_queue_code_highlight_with_digest(
     let theme_name = resolve_syntax_theme(theme);
     let key = make_code_key_with_digest(lang.as_ref(), code.as_ref(), digest, theme_name);
 
-    match HIGHLIGHT_CACHE.lock().peek_status(&key) {
+    match HIGHLIGHT_CACHE.with(|cache| cache.borrow_mut().peek_status(&key)) {
         HighlightPeek::Hit(CachedHighlightValue::Code(runs)) => return Some(runs),
         HighlightPeek::Hit(_) | HighlightPeek::InFlight => return None,
         HighlightPeek::Miss => {}
@@ -640,7 +698,7 @@ pub fn peek_or_queue_diff_highlight(
     let theme_name = resolve_syntax_theme(theme);
     let key = make_diff_key(lang.as_ref(), file.content_hash, count, theme_name);
 
-    match HIGHLIGHT_CACHE.lock().peek_status(&key) {
+    match HIGHLIGHT_CACHE.with(|cache| cache.borrow_mut().peek_status(&key)) {
         HighlightPeek::Hit(CachedHighlightValue::Diff(highlighted)) => {
             return DiffHighlightLookup::Ready(highlighted);
         }
@@ -697,7 +755,7 @@ pub fn peek_or_queue_diff_chunk_highlight(
 
     let key = make_diff_chunk_key(lang.as_ref(), file.content_hash, start, end, theme_name);
 
-    match HIGHLIGHT_CACHE.lock().peek_status(&key) {
+    match HIGHLIGHT_CACHE.with(|cache| cache.borrow_mut().peek_status(&key)) {
         HighlightPeek::Hit(CachedHighlightValue::Diff(highlighted)) => return Some(highlighted),
         HighlightPeek::Hit(_) | HighlightPeek::InFlight => return None,
         HighlightPeek::Miss => {}
@@ -727,30 +785,32 @@ pub fn peek_or_queue_diff_chunk_highlight(
 }
 
 /// Synchronously highlights a code block (loads the lazy engine if needed and stores into cache).
-/// Intended for tests and background worker execution.
+/// Intended for tests and foreground execution.
 pub fn highlight_code_blocking(
     language: &str,
     code: &str,
     theme_name: EmbeddedThemeName,
 ) -> HighlightedCode {
     if code.is_empty() || code.len() > MAX_HIGHLIGHT_BLOCK_BYTES {
-        return Arc::new(Vec::new());
+        return Rc::from([]);
     }
 
     let key = make_code_key_with_digest(language, code, None, theme_name);
 
     if let HighlightPeek::Hit(CachedHighlightValue::Code(runs)) =
-        HIGHLIGHT_CACHE.lock().peek_status(&key)
+        HIGHLIGHT_CACHE.with(|cache| cache.borrow_mut().peek_status(&key))
     {
         return runs;
     }
 
     let engine = HIGHLIGHT_ENGINE.get_or_init(HighlightEngine::load);
-    let runs = engine.highlight_code(code, language, theme_name);
+    let runs: HighlightedCode = Rc::from(engine.highlight_code(code, language, theme_name));
 
-    HIGHLIGHT_CACHE
-        .lock()
-        .insert(key, CachedHighlightValue::Code(Arc::clone(&runs)));
+    HIGHLIGHT_CACHE.with(|cache| {
+        cache
+            .borrow_mut()
+            .insert(key, CachedHighlightValue::Code(Rc::clone(&runs)));
+    });
 
     runs
 }
@@ -761,12 +821,18 @@ pub fn dispatch_highlight_requests<V: 'static>(
     target: WeakEntity<V>,
     cx: &mut App,
 ) {
-    let Some(bg_task) = spawn_highlight_batch(requests, cx) else {
+    let Some((generation, mut guard, bg_task)) = spawn_highlight_batch(requests, cx) else {
         return;
     };
 
     cx.spawn(async move |cx| {
-        bg_task.await;
+        let finished = bg_task.await;
+
+        HIGHLIGHT_CACHE.with(|cache| {
+            cache.borrow_mut().insert_batch(generation, finished);
+        });
+
+        guard.disarm();
 
         let _ = target.update(cx, |_view, cx| {
             cx.notify();
@@ -782,12 +848,18 @@ pub fn dispatch_highlight_requests_for_view(
     view_id: EntityId,
     cx: &mut App,
 ) {
-    let Some(bg_task) = spawn_highlight_batch(requests, cx) else {
+    let Some((generation, mut guard, bg_task)) = spawn_highlight_batch(requests, cx) else {
         return;
     };
 
     cx.spawn(async move |cx| {
-        bg_task.await;
+        let finished = bg_task.await;
+
+        HIGHLIGHT_CACHE.with(|cache| {
+            cache.borrow_mut().insert_batch(generation, finished);
+        });
+
+        guard.disarm();
 
         let _ = cx.update(|cx| {
             cx.notify(view_id);
@@ -796,30 +868,43 @@ pub fn dispatch_highlight_requests_for_view(
     .detach();
 }
 
-fn spawn_highlight_batch(requests: Vec<HighlightRequest>, cx: &App) -> Option<Task<()>> {
+fn spawn_highlight_batch(
+    requests: Vec<HighlightRequest>,
+    cx: &App,
+) -> Option<(
+    u64,
+    HighlightInFlightBatchGuard,
+    Task<Vec<(HighlightCacheKey, ComputedHighlightValue)>>,
+)> {
     if requests.is_empty() {
         return None;
     }
 
-    let mut queued = Vec::new();
-    let generation;
-
-    {
-        let mut cache = HIGHLIGHT_CACHE.lock();
-        generation = cache.generation;
+    let (generation, queued, queued_keys) = HIGHLIGHT_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        let generation = cache.generation;
+        let mut queued = Vec::new();
+        let mut keys = Vec::new();
 
         for req in requests {
-            if cache.mark_in_flight(req.key()) {
+            let key = req.key();
+
+            if cache.mark_in_flight(key) {
+                keys.push(key);
                 queued.push(req);
             }
         }
-    }
+
+        (generation, queued, keys)
+    });
 
     if queued.is_empty() {
         return None;
     }
 
-    Some(cx.background_executor().spawn(async move {
+    let guard = HighlightInFlightBatchGuard::new(generation, queued_keys);
+
+    let bg_task = cx.background_executor().spawn(async move {
         let engine = HIGHLIGHT_ENGINE.get_or_init(HighlightEngine::load);
 
         let mut finished = Vec::with_capacity(queued.len());
@@ -834,7 +919,7 @@ fn spawn_highlight_batch(requests: Vec<HighlightRequest>, cx: &App) -> Option<Ta
                 } => {
                     let runs = engine.highlight_code(code.as_ref(), language.as_ref(), theme);
 
-                    finished.push((key, CachedHighlightValue::Code(runs)));
+                    finished.push((key, ComputedHighlightValue::Code(runs)));
                 }
                 HighlightRequest::Diff {
                     key,
@@ -848,7 +933,7 @@ fn spawn_highlight_batch(requests: Vec<HighlightRequest>, cx: &App) -> Option<Ta
                     let highlighted =
                         engine.highlight_diff_slice(&lines[..count], language.as_ref(), theme);
 
-                    finished.push((key, CachedHighlightValue::Diff(highlighted)));
+                    finished.push((key, ComputedHighlightValue::Diff(highlighted)));
                 }
                 HighlightRequest::DiffChunk {
                     key,
@@ -864,15 +949,15 @@ fn spawn_highlight_batch(requests: Vec<HighlightRequest>, cx: &App) -> Option<Ta
                     let highlighted =
                         engine.highlight_diff_slice(&lines[start..end], language.as_ref(), theme);
 
-                    finished.push((key, CachedHighlightValue::Diff(highlighted)));
+                    finished.push((key, ComputedHighlightValue::Diff(highlighted)));
                 }
             }
         }
 
-        // Discard results from batches started before `clear_highlight_cache()` so stale runs
-        // cannot repopulate an invalidated cache.
-        HIGHLIGHT_CACHE.lock().insert_batch(generation, finished);
-    }))
+        finished
+    });
+
+    Some((generation, guard, bg_task))
 }
 
 fn make_code_key_with_digest(
@@ -1155,10 +1240,8 @@ mod tests {
 
     #[test]
     fn clear_invalidates_in_flight_highlight_batch_generation() {
-        use std::sync::Arc;
-
         use super::{
-            CachedHighlightValue, HighlightCache, HighlightPeek, make_code_key_with_digest,
+            ComputedHighlightValue, HighlightCache, HighlightPeek, make_code_key_with_digest,
         };
 
         let mut cache = HighlightCache::default();
@@ -1174,7 +1257,7 @@ mod tests {
 
         cache.insert_batch(
             stale_gen,
-            vec![(key, CachedHighlightValue::Code(Arc::new(Vec::new())))],
+            vec![(key, ComputedHighlightValue::Code(Vec::new()))],
         );
 
         assert!(matches!(cache.peek_status(&key), HighlightPeek::Miss));
@@ -1183,7 +1266,7 @@ mod tests {
 
         cache.insert_batch(
             fresh_gen,
-            vec![(key, CachedHighlightValue::Code(Arc::new(Vec::new())))],
+            vec![(key, ComputedHighlightValue::Code(Vec::new()))],
         );
 
         assert!(matches!(cache.peek_status(&key), HighlightPeek::Hit(_)));

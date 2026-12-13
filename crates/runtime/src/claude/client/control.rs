@@ -367,15 +367,22 @@ pub(super) fn send_control_reply_async(core: &Arc<Mutex<ClaudeClientCore>>, payl
 }
 
 pub(super) fn fail_pending_state(core: &Arc<Mutex<ClaudeClientCore>>, reason: &str) {
-    let mut guard = core.lock();
+    let (waiters, active_turn) = {
+        let mut guard = core.lock();
 
-    for (_, waiter) in guard.pending_control_requests.drain() {
+        guard.incoming_control_cancels.cancel_all();
+
+        (
+            std::mem::take(&mut guard.pending_control_requests),
+            guard.active_turn.take(),
+        )
+    };
+
+    for (_, waiter) in waiters {
         let _ = waiter.send(Err(RuntimeError::not_ready(reason)));
     }
 
-    guard.incoming_control_cancels.cancel_all();
-
-    if let Some(mut turn) = guard.active_turn.take() {
+    if let Some(mut turn) = active_turn {
         if let Some(token) = turn.write_cancel.take() {
             let _ = token.cancel();
         }

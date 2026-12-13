@@ -6,12 +6,14 @@
 //! handles from LRU eviction or cache clears are dropped via `cx.drop_image(...)`
 //! so Metal sprite atlas memory remains bounded.
 
+use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::fmt;
 use std::hash::Hash;
 use std::io::Cursor;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 
 use gpui::{
     App, Hsla, Image as GpuiImage, ImageFormat as GpuiImageFormat, ParsedSvg, RenderImage, Rgba,
@@ -468,8 +470,45 @@ impl MermaidCacheState {
     }
 }
 
-static MERMAID_CACHE: LazyLock<Mutex<MermaidCacheState>> =
-    LazyLock::new(|| Mutex::new(MermaidCacheState::new()));
+thread_local! {
+    static MERMAID_CACHE: RefCell<MermaidCacheState> = RefCell::new(MermaidCacheState::new());
+}
+
+struct MermaidWorkerGuard;
+
+impl Drop for MermaidWorkerGuard {
+    fn drop(&mut self) {
+        MERMAID_CACHE.with(|cache| {
+            let mut cache = cache.borrow_mut();
+
+            cache.active_workers = cache.active_workers.saturating_sub(1);
+        });
+    }
+}
+
+struct MermaidInFlightGuard {
+    key: Option<MermaidCacheKey>,
+}
+
+impl MermaidInFlightGuard {
+    fn new(key: MermaidCacheKey) -> Self {
+        Self { key: Some(key) }
+    }
+
+    fn disarm(&mut self) {
+        self.key = None;
+    }
+}
+
+impl Drop for MermaidInFlightGuard {
+    fn drop(&mut self) {
+        if let Some(key) = self.key.take() {
+            MERMAID_CACHE.with(|cache| {
+                cache.borrow_mut().in_flight.remove(&key);
+            });
+        }
+    }
+}
 
 #[cfg(test)]
 pub fn compute_mermaid_cache_key(source: &str, theme_fingerprint: u64) -> MermaidCacheKey {
@@ -491,19 +530,21 @@ pub(crate) fn compute_mermaid_cache_key_with_digest(
 
 #[cfg(test)]
 pub fn mermaid_cache_stats() -> MermaidCacheStats {
-    let state = MERMAID_CACHE.lock();
+    MERMAID_CACHE.with(|cache| {
+        let state = cache.borrow();
 
-    MermaidCacheStats {
-        entries: state.cache.len(),
-        total_gpu_bytes: state.cache.total_gpu_bytes(),
-        in_flight: state.in_flight.len(),
-        pending_gpu_drops: state.cache.pending_gpu_drops_len(),
-    }
+        MermaidCacheStats {
+            entries: state.cache.len(),
+            total_gpu_bytes: state.cache.total_gpu_bytes(),
+            in_flight: state.in_flight.len(),
+            pending_gpu_drops: state.cache.pending_gpu_drops_len(),
+        }
+    })
 }
 
 /// Releases any retired Mermaid GPU atlas textures through GPUI.
 pub fn flush_pending_mermaid_gpu_drops(cx: &mut App) {
-    let retired = MERMAID_CACHE.lock().cache.take_pending_gpu_drops();
+    let retired = MERMAID_CACHE.with(|cache| cache.borrow_mut().cache.take_pending_gpu_drops());
 
     for render_image in retired {
         cx.drop_image(render_image, None);
@@ -512,13 +553,13 @@ pub fn flush_pending_mermaid_gpu_drops(cx: &mut App) {
 
 /// Cancels in-flight Mermaid renders, clears the cache, and releases all GPU atlas textures.
 pub fn clear_mermaid_cache(cx: &mut App) {
-    let retired = {
-        let mut cache = MERMAID_CACHE.lock();
+    let retired = MERMAID_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
 
         cache.clear();
 
         cache.cache.take_pending_gpu_drops()
-    };
+    });
 
     for render_image in retired {
         cx.drop_image(render_image, None);
@@ -527,11 +568,13 @@ pub fn clear_mermaid_cache(cx: &mut App) {
 
 #[cfg(test)]
 pub fn clear_mermaid_cache_without_app() {
-    let mut cache = MERMAID_CACHE.lock();
+    MERMAID_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
 
-    cache.clear();
+        cache.clear();
 
-    let _ = cache.cache.take_pending_gpu_drops();
+        let _ = cache.cache.take_pending_gpu_drops();
+    });
 }
 
 /// Read-only cache lookup used during `render()`. On cache miss, pushes a `MermaidRenderRequest`
@@ -553,7 +596,7 @@ pub(crate) fn peek_or_queue_mermaid(
     let digest = digest.unwrap_or_else(|| ContentDigest::of_str(source));
     let key = compute_mermaid_cache_key_with_digest(source, digest, fingerprint);
 
-    match MERMAID_CACHE.lock().peek_status(&key) {
+    match MERMAID_CACHE.with(|cache| cache.borrow_mut().peek_status(&key)) {
         MermaidPeek::Hit(entry) => return Some(entry),
         MermaidPeek::InFlight => return None,
         MermaidPeek::Miss => {}
@@ -570,7 +613,7 @@ pub(crate) fn peek_or_queue_mermaid(
     None
 }
 
-/// Dispatches deduplicated Mermaid render jobs through a process-wide bounded work queue
+/// Dispatches deduplicated Mermaid render jobs through a bounded foreground work queue
 /// (`<= MAX_CONCURRENT_MERMAID_JOBS` active background workers) and GPU texture cleanup.
 pub fn dispatch_mermaid_requests<T: 'static>(
     requests: Vec<MermaidRenderRequest>,
@@ -585,8 +628,8 @@ pub fn dispatch_mermaid_requests<T: 'static>(
 
     let svg_renderer = cx.svg_renderer();
 
-    let workers_to_spawn = {
-        let mut cache = MERMAID_CACHE.lock();
+    let workers_to_spawn = MERMAID_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
 
         for req in requests {
             if cache.cache.contains_key(&req.key) || cache.in_flight.contains_key(&req.key) {
@@ -620,7 +663,7 @@ pub fn dispatch_mermaid_requests<T: 'static>(
         cache.active_workers += to_spawn;
 
         to_spawn
-    };
+    });
 
     if workers_to_spawn == 0 {
         return;
@@ -632,19 +675,11 @@ pub fn dispatch_mermaid_requests<T: 'static>(
         let bg_exec = bg_executor.clone();
 
         cx.spawn(async move |cx| {
+            let _worker_guard = MermaidWorkerGuard;
+
             loop {
-                let next_job = {
-                    let mut cache = MERMAID_CACHE.lock();
-
-                    match cache.pending_queue.pop_front() {
-                        Some(job) => Some(job),
-                        None => {
-                            cache.active_workers = cache.active_workers.saturating_sub(1);
-
-                            None
-                        }
-                    }
-                };
+                let next_job =
+                    MERMAID_CACHE.with(|cache| cache.borrow_mut().pending_queue.pop_front());
 
                 let Some(job) = next_job else {
                     break;
@@ -658,25 +693,28 @@ pub fn dispatch_mermaid_requests<T: 'static>(
                 } = job;
 
                 let key = req.key;
+                let mut in_flight_guard = MermaidInFlightGuard::new(key);
 
                 let entry = bg_exec
                     .spawn(async move {
-                        match render_mermaid_blocking(
-                            &req.source,
-                            &req.theme,
-                            &svg_renderer,
-                            control,
-                        ) {
-                            Ok(diagram) => MermaidCacheEntry::Ready(diagram),
-                            Err(err) => MermaidCacheEntry::Failed(SharedString::from(err)),
+                        match catch_unwind(AssertUnwindSafe(|| {
+                            render_mermaid_blocking(&req.source, &req.theme, &svg_renderer, control)
+                        })) {
+                            Ok(Ok(diagram)) => MermaidCacheEntry::Ready(diagram),
+                            Ok(Err(err)) => MermaidCacheEntry::Failed(SharedString::from(err)),
+                            Err(_) => MermaidCacheEntry::Failed(SharedString::new_static(
+                                "Mermaid renderer panicked",
+                            )),
                         }
                     })
                     .await;
 
-                let retired = {
-                    let mut cache = MERMAID_CACHE.lock();
+                let retired = MERMAID_CACHE.with(|cache| {
+                    let mut cache = cache.borrow_mut();
 
                     let still_tracked = cache.in_flight.remove(&key).is_some();
+
+                    in_flight_guard.disarm();
 
                     if still_tracked {
                         cache.cache.insert(key, entry);
@@ -685,7 +723,7 @@ pub fn dispatch_mermaid_requests<T: 'static>(
                     }
 
                     cache.cache.take_pending_gpu_drops()
-                };
+                });
 
                 cx.update(|cx| {
                     for render_image in retired {
@@ -1059,8 +1097,8 @@ mod tests {
 
         let total_inserted = MAX_MERMAID_CACHE_ENTRIES + 4;
 
-        {
-            let mut cache = MERMAID_CACHE.lock();
+        MERMAID_CACHE.with(|cache| {
+            let mut cache = cache.borrow_mut();
 
             for idx in 0..total_inserted {
                 let key = compute_mermaid_cache_key(&format!("graph TD\nN{idx}-->M{idx}"), 1);
@@ -1069,7 +1107,7 @@ mod tests {
                     .cache
                     .insert(key, MermaidCacheEntry::Ready(rendered.clone()));
             }
-        }
+        });
 
         let stats = mermaid_cache_stats();
 

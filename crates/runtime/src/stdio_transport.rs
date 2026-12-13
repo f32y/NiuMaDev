@@ -60,11 +60,17 @@ impl WriteCancelToken {
     pub fn cancel(&self) -> WriteCancelOutcome {
         self.cancelled.store(true, Ordering::SeqCst);
 
-        let mut guard = self.queue.lock();
+        let removed = {
+            let mut guard = self.queue.lock();
 
-        if let Some(pos) = guard.entries.iter().position(|entry| entry.id == self.id)
-            && let Some(removed) = guard.entries.remove(pos)
-        {
+            guard
+                .entries
+                .iter()
+                .position(|entry| entry.id == self.id)
+                .and_then(|pos| guard.entries.remove(pos))
+        };
+
+        if let Some(removed) = removed {
             let _ = removed.ack_tx.send(Err(RuntimeError::invalid_request(
                 "Queued write was cancelled before transmission",
             )));
@@ -226,7 +232,7 @@ impl StdioLineTransport {
     }
 
     pub async fn close(&self) {
-        {
+        let drained = {
             let mut guard = self.queue.lock();
 
             guard.closed = true;
@@ -235,11 +241,13 @@ impl StdioLineTransport {
                 guard.close_reason = Some("Stdio transport closed".to_string());
             }
 
-            while let Some(entry) = guard.entries.pop_front() {
-                let _ = entry
-                    .ack_tx
-                    .send(Err(RuntimeError::not_ready("Stdio transport closed")));
-            }
+            std::mem::take(&mut guard.entries)
+        };
+
+        for entry in drained {
+            let _ = entry
+                .ack_tx
+                .send(Err(RuntimeError::not_ready("Stdio transport closed")));
         }
 
         // Store a wakeup permit so the single writer task cannot miss shutdown if it
@@ -262,7 +270,7 @@ impl StdioLineTransport {
 
 impl Drop for StdioLineTransport {
     fn drop(&mut self) {
-        {
+        let drained = {
             let mut guard = self.queue.lock();
 
             guard.closed = true;
@@ -271,11 +279,13 @@ impl Drop for StdioLineTransport {
                 guard.close_reason = Some("Stdio transport dropped".to_string());
             }
 
-            while let Some(entry) = guard.entries.pop_front() {
-                let _ = entry
-                    .ack_tx
-                    .send(Err(RuntimeError::not_ready("Stdio transport dropped")));
-            }
+            std::mem::take(&mut guard.entries)
+        };
+
+        for entry in drained {
+            let _ = entry
+                .ack_tx
+                .send(Err(RuntimeError::not_ready("Stdio transport dropped")));
         }
 
         self.notify.notify_one();
@@ -339,12 +349,16 @@ where
                     let reason = format!("Stdio write failed: {error}");
                     let _ = entry.ack_tx.send(Err(RuntimeError::Io(error)));
 
-                    let mut guard = queue.lock();
+                    let drained = {
+                        let mut guard = queue.lock();
 
-                    guard.closed = true;
-                    guard.close_reason = Some(reason.clone());
+                        guard.closed = true;
+                        guard.close_reason = Some(reason.clone());
 
-                    while let Some(pending) = guard.entries.pop_front() {
+                        std::mem::take(&mut guard.entries)
+                    };
+
+                    for pending in drained {
                         let _ = pending.ack_tx.send(Err(RuntimeError::not_ready(&reason)));
                     }
 
