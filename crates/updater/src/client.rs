@@ -163,7 +163,7 @@ where
     let prepare_dir = updates_dir.to_path_buf();
     let prepare_part = part_path.clone();
 
-    tokio::task::spawn_blocking(move || {
+    nmd_platform::blocking::spawn_blocking(move || {
         fs::create_dir_all(&prepare_dir).map_err(|err| UpdaterError::Io(err.to_string()))?;
 
         let _ = fs::remove_file(&prepare_part);
@@ -207,28 +207,29 @@ where
     let (chunk_tx, mut chunk_rx) = tokio::sync::mpsc::channel(16);
     let writer_part_path = part_path.clone();
 
-    let writer_task = tokio::task::spawn_blocking(move || -> Result<String, UpdaterError> {
-        let file =
-            File::create(&writer_part_path).map_err(|err| UpdaterError::Io(err.to_string()))?;
-        let mut writer = BufWriter::new(file);
-        let mut hasher = Sha256::new();
+    let writer_task =
+        nmd_platform::blocking::spawn_blocking(move || -> Result<String, UpdaterError> {
+            let file =
+                File::create(&writer_part_path).map_err(|err| UpdaterError::Io(err.to_string()))?;
+            let mut writer = BufWriter::new(file);
+            let mut hasher = Sha256::new();
 
-        while let Some(chunk) = chunk_rx.blocking_recv() {
-            let slice: &[u8] = AsRef::<[u8]>::as_ref(&chunk);
+            while let Some(chunk) = chunk_rx.blocking_recv() {
+                let slice: &[u8] = AsRef::<[u8]>::as_ref(&chunk);
+
+                writer
+                    .write_all(slice)
+                    .map_err(|err| UpdaterError::Io(err.to_string()))?;
+
+                hasher.update(slice);
+            }
 
             writer
-                .write_all(slice)
+                .flush()
                 .map_err(|err| UpdaterError::Io(err.to_string()))?;
 
-            hasher.update(slice);
-        }
-
-        writer
-            .flush()
-            .map_err(|err| UpdaterError::Io(err.to_string()))?;
-
-        Ok(hex::encode(hasher.finalize()))
-    });
+            Ok(hex::encode(hasher.finalize()))
+        });
 
     let mut transferred: u64 = 0;
 
@@ -283,7 +284,7 @@ where
 
     if let Err(err) = download_result {
         let cleanup_path = part_path.clone();
-        let _ = tokio::task::spawn_blocking(move || fs::remove_file(cleanup_path)).await;
+        let _ = nmd_platform::blocking::spawn_blocking(move || fs::remove_file(cleanup_path)).await;
 
         return Err(err);
     }
@@ -292,7 +293,8 @@ where
         Ok(digest) => digest,
         Err(err) => {
             let cleanup_path = part_path.clone();
-            let _ = tokio::task::spawn_blocking(move || fs::remove_file(cleanup_path)).await;
+            let _ =
+                nmd_platform::blocking::spawn_blocking(move || fs::remove_file(cleanup_path)).await;
 
             return Err(err);
         }
@@ -302,7 +304,7 @@ where
         && transferred != expected_size
     {
         let cleanup_path = part_path.clone();
-        let _ = tokio::task::spawn_blocking(move || fs::remove_file(cleanup_path)).await;
+        let _ = nmd_platform::blocking::spawn_blocking(move || fs::remove_file(cleanup_path)).await;
 
         return Err(UpdaterError::SizeMismatch {
             expected: expected_size,
@@ -314,7 +316,7 @@ where
 
     if actual_sha256 != expected_sha256 {
         let cleanup_path = part_path.clone();
-        let _ = tokio::task::spawn_blocking(move || fs::remove_file(cleanup_path)).await;
+        let _ = nmd_platform::blocking::spawn_blocking(move || fs::remove_file(cleanup_path)).await;
 
         return Err(UpdaterError::ChecksumMismatch {
             expected: expected_sha256,
@@ -331,7 +333,7 @@ where
     let part_for_rename = part_path.clone();
     let final_for_rename = final_path.clone();
 
-    tokio::task::spawn_blocking(move || {
+    nmd_platform::blocking::spawn_blocking(move || {
         if final_for_rename.exists() {
             let _ = fs::remove_file(&final_for_rename);
         }

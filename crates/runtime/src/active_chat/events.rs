@@ -142,7 +142,7 @@ impl ActiveChat {
                 let cwd =
                     matches!(source, InlineImageSource::LocalFile { .. }).then(|| self.cwd.clone());
 
-                tokio::task::spawn_blocking(move || {
+                nmd_platform::blocking::spawn_blocking(move || {
                     persist_inline_image(&blobs, &source, cwd.as_deref())
                         .into_iter()
                         .collect()
@@ -158,7 +158,7 @@ impl ActiveChat {
                 let blobs = Arc::clone(&self.blobs);
                 let cwd = needs_cwd.then(|| self.cwd.clone());
 
-                tokio::task::spawn_blocking(move || {
+                nmd_platform::blocking::spawn_blocking(move || {
                     persist_inline_images(&blobs, &raw_images, cwd.as_deref())
                 })
                 .await
@@ -176,7 +176,7 @@ impl ActiveChat {
                     let blobs = Arc::clone(&self.blobs);
                     let cwd = needs_cwd.then(|| self.cwd.clone());
 
-                    tokio::task::spawn_blocking(move || {
+                    nmd_platform::blocking::spawn_blocking(move || {
                         persist_inline_images(&blobs, &raw_images, cwd.as_deref())
                     })
                     .await

@@ -5,7 +5,7 @@ use std::{env, fs, io};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use nmd_protocol::utils::{AtomicWriteOptions, write_file_atomically as write_atomic_with_options};
+use nmd_platform::fs::{AtomicWriteOptions, write_file_atomically as write_atomic_with_options};
 use tracing::warn;
 
 use crate::profiles::{TargetPlatform, command_basename};

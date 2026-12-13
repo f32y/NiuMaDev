@@ -30,87 +30,10 @@ pub fn sanitize_endpoint_for_log(raw: &str) -> String {
     without_query_or_frag.to_string()
 }
 
-/// Returns whether two environment variable names refer to the same variable on this platform
-/// (case-insensitive on Windows, case-sensitive on Unix).
-#[inline]
-pub fn env_key_eq(left: &str, right: &str) -> bool {
-    #[cfg(windows)]
-    {
-        left.eq_ignore_ascii_case(right)
-    }
-
-    #[cfg(not(windows))]
-    {
-        left == right
-    }
-}
-
-/// Removes an environment variable from a map, matching case-insensitively on Windows so
-/// mixed-case host entries cannot shadow an override or survive an unset.
-pub fn remove_env_key(map: &mut BTreeMap<String, String>, key: &str) {
-    #[cfg(windows)]
-    {
-        map.retain(|existing, _| !existing.eq_ignore_ascii_case(key));
-    }
-
-    #[cfg(not(windows))]
-    {
-        map.remove(key);
-    }
-}
-
-/// Sets an environment variable in a map, first removing any case-variant on Windows so
-/// iteration order cannot let a stale lowercase host variable overwrite an uppercase override.
-pub fn set_env_key(
-    map: &mut BTreeMap<String, String>,
-    key: impl Into<String>,
-    value: impl Into<String>,
-) {
-    let key = key.into();
-
-    remove_env_key(map, &key);
-
-    map.insert(key, value.into());
-}
-
-/// Looks up an environment variable value from a map (case-insensitively on Windows).
-pub fn get_env_value<'a>(map: &'a BTreeMap<String, String>, key: &str) -> Option<&'a str> {
-    if let Some(exact) = map.get(key) {
-        return Some(exact.as_str());
-    }
-
-    #[cfg(windows)]
-    {
-        map.iter()
-            .find(|(existing, _)| existing.eq_ignore_ascii_case(key))
-            .map(|(_, value)| value.as_str())
-    }
-
-    #[cfg(not(windows))]
-    {
-        None
-    }
-}
-
-/// Returns whether a map contains an environment variable (case-insensitively on Windows).
-pub fn contains_env_key(map: &BTreeMap<String, String>, key: &str) -> bool {
-    get_env_value(map, key).is_some()
-}
-
-/// Applies unset names followed by overrides onto a child process environment map.
-pub fn apply_env_overrides_and_unsets(
-    base: &mut BTreeMap<String, String>,
-    overrides: &BTreeMap<String, String>,
-    unset_env: &[String],
-) {
-    for name in unset_env {
-        remove_env_key(base, name);
-    }
-
-    for (name, value) in overrides {
-        set_env_key(base, name.clone(), value.clone());
-    }
-}
+pub use nmd_platform::login_env::{
+    apply_env_overrides_and_unsets, contains_env_key, env_key_eq, get_env_value, remove_env_key,
+    set_env_key,
+};
 
 /// Returns the `(endpoint_env_var, api_key_env_var)` names mapped from a provider's dedicated
 /// Custom API endpoint / Custom API key fields.

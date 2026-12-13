@@ -10,8 +10,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use nmd_platform::blocking::run_blocking;
 use tokio::sync::{mpsc, oneshot};
-use tokio::task::{spawn_blocking, yield_now};
+use tokio::task::yield_now;
 use tokio::time::{Instant, sleep_until, timeout};
 use tracing::{error, warn};
 
@@ -369,7 +370,7 @@ impl<P: AsyncPty> Termio<P> {
         // and draining any short-lived BlockRefs never stalls Tokio worker threads.
         let ghostty = self.ghostty;
 
-        let _ = spawn_blocking(move || drop(ghostty)).await;
+        let _ = run_blocking(move || drop(ghostty)).await;
 
         for ack in self.shutdown_acks {
             let _ = ack.send(());

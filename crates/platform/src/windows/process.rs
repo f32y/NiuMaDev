@@ -1,3 +1,7 @@
+//! Windows Job Objects, process tree counting, and headless process creation flags.
+
+use std::os::windows::process::CommandExt as _;
+use std::process::Command;
 use std::sync::{Arc, Weak};
 use std::{ffi, io, mem, ptr};
 
@@ -8,6 +12,11 @@ use windows_sys::Win32::System::JobObjects::{
     JobObjectBasicProcessIdList, JobObjectExtendedLimitInformation, QueryInformationJobObject,
     SetInformationJobObject,
 };
+use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+
+pub(crate) fn configure_no_window(command: &mut Command) {
+    command.creation_flags(CREATE_NO_WINDOW);
+}
 
 /// Owns a Windows Job Object configured with `KILL_ON_JOB_CLOSE` so closing the
 /// handle (or unexpected host termination) terminates the root child and every

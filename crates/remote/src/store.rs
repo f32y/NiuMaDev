@@ -5,9 +5,9 @@ use std::path::{Path, PathBuf};
 
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
+use nmd_platform::fs::{AtomicWriteOptions, write_file_atomically};
 use nmd_protocol::id::DeviceId;
 use nmd_protocol::remote::{RemoteDevicePlatform, RemoteHostHello, RemoteRelayHint};
-use nmd_protocol::utils::{AtomicWriteOptions, write_file_atomically};
 use nmd_remote_core::{DeviceKey, decode_public_key_b64, encode_public_key_b64};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -342,14 +342,10 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), RemoteTransportError> {
 
 #[cfg(target_os = "ios")]
 fn load_or_create_sealing_key(state_dir: &Path) -> Result<[u8; 32], RemoteTransportError> {
-    use security_framework::passwords::{get_generic_password, set_generic_password};
-
     const SERVICE: &str = "io.f32.NiuMaDev.remote";
     const ACCOUNT: &str = "client-sealing-key-v3";
 
-    if let Ok(bytes) = get_generic_password(SERVICE, ACCOUNT)
-        && let Ok(key) = <[u8; 32]>::try_from(bytes)
-    {
+    if let Some(key) = nmd_platform::secret_protect::load_ios_keychain_key(SERVICE, ACCOUNT) {
         return Ok(key);
     }
 
@@ -357,7 +353,7 @@ fn load_or_create_sealing_key(state_dir: &Path) -> Result<[u8; 32], RemoteTransp
 
     getrandom::fill(&mut key).map_err(|_| RemoteTransportError::Storage("random failed".into()))?;
 
-    if set_generic_password(SERVICE, ACCOUNT, &key).is_ok() {
+    if nmd_platform::secret_protect::store_ios_keychain_key(SERVICE, ACCOUNT, &key) {
         return Ok(key);
     }
 

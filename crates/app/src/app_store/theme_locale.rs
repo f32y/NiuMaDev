@@ -1,7 +1,5 @@
 //! Theme resolution, font antialiasing mapping, UI label sync, and OS locale detection.
 
-use std::env;
-
 use gpui::{App, TextRenderingMode};
 use nmd_i18n::tr;
 use nmd_protocol::state::{FontAntialiasing, ResolvedLocale, ThemeContrastPreference};
@@ -157,15 +155,10 @@ pub fn parse_locale_tag(raw: &str) -> ResolvedLocale {
 
 /// Queries the host operating system's preferred user UI locale.
 pub fn detect_os_system_locale() -> ResolvedLocale {
-    if let Some(tag) = detect_platform_locale_tag() {
-        return parse_locale_tag(&tag);
-    }
-
-    if let Some(tag) = detect_env_locale_tag() {
-        return parse_locale_tag(&tag);
-    }
-
-    ResolvedLocale::En
+    nmd_platform::locale::detect_os_locale_tag()
+        .as_deref()
+        .map(parse_locale_tag)
+        .unwrap_or(ResolvedLocale::En)
 }
 
 pub(super) fn initial_system_locale() -> ResolvedLocale {
@@ -180,108 +173,4 @@ pub(super) fn initial_system_locale() -> ResolvedLocale {
     {
         detect_os_system_locale()
     }
-}
-
-fn detect_env_locale_tag() -> Option<String> {
-    for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
-        if let Ok(value) = env::var(key) {
-            let trimmed = value.trim();
-
-            if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("c") && trimmed != "POSIX" {
-                return Some(trimmed.to_string());
-            }
-        }
-    }
-
-    None
-}
-
-#[cfg(target_os = "windows")]
-fn detect_platform_locale_tag() -> Option<String> {
-    // kernel32::GetUserDefaultLocaleName returns a NUL-terminated BCP-47 tag (up to 85 UTF-16 units).
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn GetUserDefaultLocaleName(lp_locale_name: *mut u16, cch_locale_name: i32) -> i32;
-    }
-
-    let mut buffer = [0u16; 85];
-
-    // SAFETY: `buffer` is valid writable storage for `buffer.len()` UTF-16 code units.
-    let written = unsafe { GetUserDefaultLocaleName(buffer.as_mut_ptr(), buffer.len() as i32) };
-
-    if written <= 1 {
-        return None;
-    }
-
-    let len = (written as usize).saturating_sub(1).min(buffer.len());
-
-    Some(String::from_utf16_lossy(&buffer[..len]))
-}
-
-#[cfg(target_os = "macos")]
-fn detect_platform_locale_tag() -> Option<String> {
-    use std::ffi::{CStr, c_char, c_void};
-
-    const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
-
-    #[link(name = "CoreFoundation", kind = "framework")]
-    unsafe extern "C" {
-        fn CFLocaleCopyPreferredLanguages() -> *const c_void;
-        fn CFArrayGetCount(the_array: *const c_void) -> isize;
-        fn CFArrayGetValueAtIndex(the_array: *const c_void, idx: isize) -> *const c_void;
-        fn CFStringGetCString(
-            the_string: *const c_void,
-            buffer: *mut c_char,
-            buffer_size: isize,
-            encoding: u32,
-        ) -> bool;
-        fn CFRelease(cf: *const c_void);
-    }
-
-    // SAFETY: `CFLocaleCopyPreferredLanguages` returns a newly retained CFArray of CFString
-    // elements (or NULL), released unconditionally via `CFRelease` before returning.
-    unsafe {
-        let langs = CFLocaleCopyPreferredLanguages();
-
-        if langs.is_null() {
-            return None;
-        }
-
-        let result = if CFArrayGetCount(langs) > 0 {
-            let first = CFArrayGetValueAtIndex(langs, 0);
-
-            if first.is_null() {
-                None
-            } else {
-                let mut buffer = [0 as c_char; 128];
-
-                if CFStringGetCString(
-                    first,
-                    buffer.as_mut_ptr(),
-                    buffer.len() as isize,
-                    K_CF_STRING_ENCODING_UTF8,
-                ) {
-                    CStr::from_ptr(buffer.as_ptr())
-                        .to_str()
-                        .ok()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_owned)
-                } else {
-                    None
-                }
-            }
-        } else {
-            None
-        };
-
-        CFRelease(langs);
-
-        result
-    }
-}
-
-#[cfg(not(any(target_os = "windows", target_os = "macos")))]
-fn detect_platform_locale_tag() -> Option<String> {
-    None
 }

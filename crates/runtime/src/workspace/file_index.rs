@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::time::{Duration, Instant};
 
+use nmd_platform::blocking as task;
 use nmd_protocol::chat::{FileReference, FileReferenceKind};
 use nmd_protocol::id::WorkspaceId;
 use nmd_protocol::path::{local_path_to_native_path_buf, normalize_local_path};
@@ -15,7 +16,6 @@ use parking_lot::Mutex;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use tokio::sync::watch;
-use tokio::task;
 
 pub const DEFAULT_CACHE_TTL: Duration = Duration::from_secs(15);
 pub const DEFAULT_MAX_CACHED_WORKSPACES: usize = 8;
@@ -696,7 +696,7 @@ async fn list_files_with_git(dir_path: &Path, max_files: usize) -> Option<(Vec<S
     .stderr(Stdio::null())
     .kill_on_drop(true);
 
-    nmd_process::configure_no_window(cmd.as_std_mut());
+    nmd_platform::configure_no_window(cmd.as_std_mut());
 
     let mut child = cmd.spawn().ok()?;
     let mut stdout = child.stdout.take()?;

@@ -31,6 +31,7 @@ getrandom.workspace = true
 hex = { workspace = true, optional = true }
 if-addrs = { workspace = true, optional = true }
 mdns-sd = { workspace = true, optional = true }
+nmd_platform.workspace = true
 nmd_protocol.workspace = true
 nmd_remote_core.workspace = true
 nmd_runtime = { workspace = true, optional = true }
@@ -50,9 +51,6 @@ tracing.workspace = true
 url.workspace = true
 wtransport = { workspace = true, optional = true }
 zeroize.workspace = true
-
-[target.'cfg(target_os = "ios")'.dependencies]
-security-framework.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

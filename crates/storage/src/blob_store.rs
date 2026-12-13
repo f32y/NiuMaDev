@@ -3,11 +3,10 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
+use nmd_platform::fs::{AtomicWriteOptions, write_file_atomically};
 use nmd_protocol::chat::BlobRef;
 use nmd_protocol::id::{BlobId, is_valid_sha256_hex};
-use nmd_protocol::utils::{
-    AtomicWriteOptions, normalize_supported_image_media_type, write_file_atomically,
-};
+use nmd_protocol::utils::normalize_supported_image_media_type;
 use serde::{Deserialize, Serialize};
 
 use crate::error::StorageError;

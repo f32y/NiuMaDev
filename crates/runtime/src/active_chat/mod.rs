@@ -1481,9 +1481,11 @@ impl ActiveChat {
             } else {
                 let blobs = Arc::clone(&active.blobs);
 
-                tokio::task::spawn_blocking(move || load_prompt_images(&blobs, &prompt_attachments))
-                    .await
-                    .unwrap_or_default()
+                nmd_platform::blocking::spawn_blocking(move || {
+                    load_prompt_images(&blobs, &prompt_attachments)
+                })
+                .await
+                .unwrap_or_default()
             };
 
             let submission = PromptSubmission {

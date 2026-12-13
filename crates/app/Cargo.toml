@@ -26,6 +26,7 @@ image.workspace = true
 mimalloc.workspace = true
 nmd_chat_ui.workspace = true
 nmd_i18n.workspace = true
+nmd_platform.workspace = true
 nmd_profiling.workspace = true
 nmd_protocol.workspace = true
 nmd_remote = { workspace = true, features = ["host"] }
@@ -53,23 +54,6 @@ nmd_ui = { workspace = true, features = ["test-support"] }
 sha2.workspace = true
 tempfile.workspace = true
 zip.workspace = true
-
-[target.'cfg(not(windows))'.dependencies]
-notify-rust.workspace = true
-
-[target.'cfg(windows)'.dependencies]
-windows = { workspace = true, features = [
-    "Data_Xml_Dom",
-    "Foundation",
-    "UI_Notifications",
-    "Win32_Foundation",
-    "Win32_System_Com",
-    "Win32_System_Com_StructuredStorage",
-    "Win32_System_Threading",
-    "Win32_UI_Shell",
-    "Win32_UI_Shell_PropertiesSystem",
-] }
-windows-registry.workspace = true
 
 [target.'cfg(windows)'.build-dependencies]
 embed-resource.workspace = true

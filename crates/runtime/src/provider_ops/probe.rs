@@ -4,6 +4,7 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
+use nmd_platform::blocking::spawn_blocking;
 use nmd_protocol::id::ProviderId;
 use nmd_protocol::provider::{
     ACP_PRESETS, AcpProviderOptions, ProviderConfig, ProviderEnvVar, ProviderKind, ProviderOptions,
@@ -11,7 +12,6 @@ use nmd_protocol::provider::{
 };
 use nmd_storage::secret_cipher::{SecretCipher, SecretScope, resolve_stored_env_vars};
 use tokio::process::Command;
-use tokio::task::spawn_blocking;
 use tokio::time::timeout;
 use uuid::Uuid;
 
@@ -24,8 +24,8 @@ use crate::dsh::normalize::{
     DSH_DEFAULT_COMMAND, ensure_npx_yes_arg, extract_pinned_dsh_package_version,
     parse_dsh_command_line,
 };
-use crate::login_env::LoginShellEnv;
 use crate::time::now_ms;
+use nmd_platform::login_env::LoginShellEnv;
 
 const CLI_VERIFY_TIMEOUT: Duration = Duration::from_secs(2);
 const VERSION_PROBE_MAX_BYTES: usize = 4_096;
@@ -339,7 +339,7 @@ async fn probe_resolved_cli_version(
         .kill_on_drop(true)
         .env_clear();
 
-    nmd_process::configure_no_window(cmd.as_std_mut());
+    nmd_platform::configure_no_window(cmd.as_std_mut());
 
     for (key, value) in full_env {
         cmd.env(key, value);

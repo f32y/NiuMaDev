@@ -691,7 +691,7 @@ async fn probe_wsl_distros(wsl_executable: &str) -> Vec<String> {
         .stderr(Stdio::null())
         .kill_on_drop(true);
 
-    nmd_process::configure_no_window(cmd.as_std_mut());
+    nmd_platform::configure_no_window(cmd.as_std_mut());
 
     let Ok(Ok(output)) = timeout(WSL_PROBE_TIMEOUT, cmd.output()).await else {
         return Vec::new();

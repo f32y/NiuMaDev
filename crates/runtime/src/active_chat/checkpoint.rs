@@ -156,9 +156,11 @@ impl ActiveChat {
                     Some(path) => {
                         let path_buf = PathBuf::from(path);
 
-                        tokio::task::spawn_blocking(move || read_file_watermark(&path_buf))
-                            .await
-                            .unwrap_or(None)
+                        nmd_platform::blocking::spawn_blocking(move || {
+                            read_file_watermark(&path_buf)
+                        })
+                        .await
+                        .unwrap_or(None)
                     }
                     None => None,
                 }

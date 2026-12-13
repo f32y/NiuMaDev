@@ -23,10 +23,10 @@ use crate::json_rpc::{
     DEFAULT_JSON_RPC_TIMEOUT, JsonRpcClient, JsonRpcEvent, JsonRpcId, JsonRpcResponder,
     PendingJsonRpcCall,
 };
-use crate::login_env::LoginShellEnv;
 use crate::managed_process::{DEFAULT_TERMINATE_GRACE, ManagedProcess, ProcessLaunchSpec};
 use crate::provider_ops::{apply_env_overrides_and_unsets, get_env_value, set_env_key};
 use crate::stdio_transport::{StdioIncoming, StdioLineTransport, StdioTransportConfig};
+use nmd_platform::login_env::LoginShellEnv;
 
 pub const DEFAULT_CODEX_IDLE_SHUTDOWN: Duration = Duration::from_secs(300);
 

@@ -180,7 +180,7 @@ async fn refresh_chat_sync_watermark_inner(
         Some(file_path) => {
             let path = PathBuf::from(file_path);
 
-            tokio::task::spawn_blocking(move || read_file_watermark(&path))
+            nmd_platform::blocking::spawn_blocking(move || read_file_watermark(&path))
                 .await
                 .unwrap_or(None)
         }
@@ -262,7 +262,7 @@ pub async fn dismiss_chat_external_sync(
         Some(file_path) => {
             let path = PathBuf::from(file_path);
 
-            tokio::task::spawn_blocking(move || read_file_watermark(&path))
+            nmd_platform::blocking::spawn_blocking(move || read_file_watermark(&path))
                 .await
                 .unwrap_or(None)
         }

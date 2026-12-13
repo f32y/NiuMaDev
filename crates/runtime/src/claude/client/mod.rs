@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use nmd_platform::blocking::spawn_blocking;
 use nmd_protocol::chat::{
     ChatConfigOption, SlashCommand, SlashCommandKind, SteeringMode, SubagentStopOutcome,
 };
@@ -19,7 +20,7 @@ use nmd_protocol::mcp::McpServerConfig;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot};
-use tokio::task::{JoinHandle, spawn_blocking};
+use tokio::task::JoinHandle;
 use uuid::Uuid;
 
 use self::connector::{ProcessClaudeConnector, summarize_claude_account_for_log};

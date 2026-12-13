@@ -1,4 +1,4 @@
-pub use nmd_process::ProcessTree;
+pub use nmd_platform::ProcessTree;
 
 use std::ffi::{self, OsStr, OsString};
 use std::future::Future;
@@ -13,9 +13,9 @@ use std::task::{Context, Poll, ready};
 use std::time::Duration;
 use std::{env, mem, ptr};
 
-use nmd_process::KillOnCloseJob;
+use nmd_platform::KillOnCloseJob;
+use nmd_platform::blocking::{BlockingHandle, spawn_blocking};
 use tokio::runtime::Handle as TokioHandle;
-use tokio::task::{JoinHandle, spawn_blocking};
 use tokio::time::timeout;
 use tracing::{info, warn};
 use windows_sys::Win32::Foundation::{HANDLE, S_OK};
@@ -199,7 +199,7 @@ impl Drop for Conpty {
 
 enum Console {
     Owned(Conpty),
-    Resizing(JoinHandle<Conpty>),
+    Resizing(BlockingHandle<Conpty>),
     Closing(Pin<Box<dyn Future<Output = ()> + Send>>),
     Closed,
 }

@@ -5,10 +5,10 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use nmd_platform::blocking as task;
 use nmd_protocol::workspace::WorkspaceGitBranch;
 use parking_lot::Mutex;
 use tokio::sync::watch;
-use tokio::task;
 
 const MAX_ASCEND_DEPTH: usize = 64;
 const MAX_DOT_GIT_FILE_BYTES: usize = 8 * 1024;

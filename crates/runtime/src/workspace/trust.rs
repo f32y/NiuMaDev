@@ -5,6 +5,7 @@ use std::io::{self, ErrorKind, Read};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, OnceLock, Weak};
 
+use nmd_platform::fs::{AtomicWriteOptions, write_file_atomically as write_atomic_with_options};
 use nmd_protocol::id::WorkspaceId;
 pub use nmd_protocol::path::strip_windows_verbatim_prefix;
 use nmd_protocol::path::{
@@ -16,7 +17,6 @@ use nmd_protocol::trust::{
     WorkspaceTrustApproveResult, WorkspaceTrustDisabledReason, WorkspaceTrustPolicy,
     WorkspaceTrustPrepareResult,
 };
-use nmd_protocol::utils::{AtomicWriteOptions, write_file_atomically as write_atomic_with_options};
 use nmd_protocol::workspace::WorkspaceConfig;
 use nmd_storage::records::RepoScriptTrustRecord;
 use nmd_storage::utils::sha256_hex;

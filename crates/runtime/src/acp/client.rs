@@ -9,6 +9,7 @@ use agent_client_protocol::{
     Agent, ByteStreams, Client, Error as AcpError, UntypedMessage, on_receive_notification,
     on_receive_request,
 };
+use nmd_platform::blocking::spawn_blocking;
 use nmd_protocol::chat::{ChatConfigOption, SteeringMode, SubagentStatus};
 use nmd_protocol::id::{ExternalChatId, SubagentId, ToolCallId};
 use nmd_protocol::mcp::{
@@ -19,7 +20,7 @@ use parking_lot::Mutex;
 use serde_json::{Map, Value};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, oneshot};
-use tokio::task::{JoinHandle, spawn_blocking};
+use tokio::task::JoinHandle;
 use tokio::time::sleep;
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 
@@ -47,9 +48,9 @@ use crate::agent_client::{
 };
 use crate::builtin_mcp::{MCP_BRIDGE_TOKEN_ENV, is_loopback_http_url};
 use crate::error::RuntimeError;
-use crate::login_env::LoginShellEnv;
 use crate::managed_process::{DEFAULT_TERMINATE_GRACE, ManagedProcess, ProcessLaunchSpec};
 use crate::provider_ops::apply_env_overrides_and_unsets;
+use nmd_platform::login_env::LoginShellEnv;
 
 const ACP_AUTH_REQUIRED_CODE: i32 = -32000;
 const CLIENT_NAME: &str = "NiuMaDev";

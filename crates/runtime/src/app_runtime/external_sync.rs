@@ -65,7 +65,7 @@ impl AppRuntime {
 
         let chat_id_owned = chat_id.clone();
 
-        let snapshot = tokio::task::spawn_blocking(move || {
+        let snapshot = nmd_platform::blocking::spawn_blocking(move || {
             load_background_task_output_blocking(chat_id_owned, entry, external_chat_id.as_deref())
         })
         .await
@@ -180,7 +180,7 @@ impl AppRuntime {
         let source = import_meta.source;
         let path_buf = PathBuf::from(&file_path);
 
-        let (items, disk_watermark) = tokio::task::spawn_blocking(move || {
+        let (items, disk_watermark) = nmd_platform::blocking::spawn_blocking(move || {
             let items = hydrate_external_chat_file(source, &path_buf, &blobs);
             let watermark = read_file_watermark(&path_buf);
 

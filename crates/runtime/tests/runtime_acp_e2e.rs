@@ -11,6 +11,7 @@ use agent_client_protocol::{
     Agent, ByteStreams, Client, Error as AcpError, UntypedMessage, on_receive_notification,
     on_receive_request,
 };
+use nmd_platform::login_env::LoginShellEnv;
 use nmd_protocol::chat::{
     AssistantMessageItem, ChatPhase, ContextUsage, PermissionOptionKind, QueuePauseReason,
     TranscriptItem, TurnOutcome, ViewOp, ViewSlotPatch, ViewSlots,
@@ -33,7 +34,6 @@ use nmd_runtime::builtin_mcp::{
 };
 use nmd_runtime::error::RuntimeError;
 use nmd_runtime::handoff::{FORK_HANDOFF_CLOSE_TAG, FORK_HANDOFF_OPEN_TAG};
-use nmd_runtime::login_env::LoginShellEnv;
 use nmd_runtime::managed_process::{
     DEFAULT_TERMINATE_GRACE, ManagedProcess, ProcessLaunchSpec, StderrRingBuffer,
 };

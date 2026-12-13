@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 #[cfg(windows)]
-use nmd_process::KillOnCloseJob;
+use nmd_platform::KillOnCloseJob;
 use parking_lot::Mutex;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
@@ -178,7 +178,7 @@ impl ManagedProcess {
             command.process_group(0);
         }
 
-        nmd_process::configure_no_window(command.as_std_mut());
+        nmd_platform::configure_no_window(command.as_std_mut());
 
         #[cfg(windows)]
         let pending_windows_job = match KillOnCloseJob::new() {
@@ -280,7 +280,7 @@ impl ManagedProcess {
 
         #[cfg(unix)]
         if let Some(pid) = self.pid {
-            send_unix_group_signal(pid, libc::SIGTERM);
+            nmd_platform::process::send_process_group_signal(pid, libc::SIGTERM);
         }
 
         let exited_gracefully = timeout(grace, child.wait()).await.is_ok();
@@ -288,7 +288,7 @@ impl ManagedProcess {
         if !exited_gracefully {
             #[cfg(unix)]
             if let Some(pid) = self.pid {
-                send_unix_group_signal(pid, libc::SIGKILL);
+                nmd_platform::process::send_process_group_signal(pid, libc::SIGKILL);
             }
 
             // Closing the Windows Job Object first terminates the child and every descendant
@@ -332,7 +332,7 @@ impl Drop for ManagedProcess {
         if let Some(pid) = self.pid
             && self.child.get_mut().is_some()
         {
-            send_unix_group_signal(pid, libc::SIGKILL);
+            nmd_platform::process::send_process_group_signal(pid, libc::SIGKILL);
         }
 
         #[cfg(windows)]
@@ -417,18 +417,6 @@ fn map_spawn_error(program: &Path, error: io::Error) -> RuntimeError {
     }
 
     RuntimeError::internal(format!("Failed to launch '{}': {error}", program.display()))
-}
-
-#[cfg(unix)]
-fn send_unix_group_signal(pid: u32, signal: libc::c_int) {
-    let Ok(pgid) = libc::pid_t::try_from(pid) else {
-        return;
-    };
-
-    // Negative PID targets the entire process group created via `process_group(0)`.
-    unsafe {
-        libc::kill(-pgid, signal);
-    }
 }
 
 #[cfg(test)]

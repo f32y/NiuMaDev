@@ -1,5 +1,6 @@
-#[cfg(not(windows))]
-use nmd_protocol::utils::is_executable_file;
+//! Login-shell environment resolution, executable lookup, Windows npm shim unwrapping,
+//! and platform-aware environment variable map helpers.
+
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -10,9 +11,96 @@ use std::{env, fs, str, thread};
 use parking_lot::Mutex;
 use tracing::warn;
 
+use crate::blocking::run_blocking;
+use crate::dirs::current_os_tag;
+#[cfg(not(windows))]
+use crate::fs::is_executable_file;
+
 const CACHE_TTL: Duration = Duration::from_secs(300);
 const UNIX_SHELL_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 const PROBE_WAIT_POLL_INTERVAL: Duration = Duration::from_millis(20);
+
+/// Returns whether two environment variable names refer to the same variable on this platform
+/// (case-insensitive on Windows, case-sensitive on Unix).
+#[inline]
+pub fn env_key_eq(left: &str, right: &str) -> bool {
+    #[cfg(windows)]
+    {
+        left.eq_ignore_ascii_case(right)
+    }
+
+    #[cfg(not(windows))]
+    {
+        left == right
+    }
+}
+
+/// Removes an environment variable from a map, matching case-insensitively on Windows so
+/// mixed-case host entries cannot shadow an override or survive an unset.
+pub fn remove_env_key(map: &mut BTreeMap<String, String>, key: &str) {
+    #[cfg(windows)]
+    {
+        map.retain(|existing, _| !existing.eq_ignore_ascii_case(key));
+    }
+
+    #[cfg(not(windows))]
+    {
+        map.remove(key);
+    }
+}
+
+/// Sets an environment variable in a map, first removing any case-variant on Windows so
+/// iteration order cannot let a stale lowercase host variable overwrite an uppercase override.
+pub fn set_env_key(
+    map: &mut BTreeMap<String, String>,
+    key: impl Into<String>,
+    value: impl Into<String>,
+) {
+    let key = key.into();
+
+    remove_env_key(map, &key);
+
+    map.insert(key, value.into());
+}
+
+/// Looks up an environment variable value from a map (case-insensitively on Windows).
+pub fn get_env_value<'a>(map: &'a BTreeMap<String, String>, key: &str) -> Option<&'a str> {
+    if let Some(exact) = map.get(key) {
+        return Some(exact.as_str());
+    }
+
+    #[cfg(windows)]
+    {
+        map.iter()
+            .find(|(existing, _)| existing.eq_ignore_ascii_case(key))
+            .map(|(_, value)| value.as_str())
+    }
+
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+/// Returns whether a map contains an environment variable (case-insensitively on Windows).
+pub fn contains_env_key(map: &BTreeMap<String, String>, key: &str) -> bool {
+    get_env_value(map, key).is_some()
+}
+
+/// Applies unset names followed by overrides onto a child process environment map.
+pub fn apply_env_overrides_and_unsets(
+    base: &mut BTreeMap<String, String>,
+    overrides: &BTreeMap<String, String>,
+    unset_env: &[String],
+) {
+    for name in unset_env {
+        remove_env_key(base, name);
+    }
+
+    for (name, value) in overrides {
+        set_env_key(base, name.clone(), value.clone());
+    }
+}
 
 struct CachedEnv {
     platform: &'static str,
@@ -39,19 +127,19 @@ pub struct LoginShellEnv;
 impl LoginShellEnv {
     /// Returns the merged process and login-shell environment for the current platform.
     pub fn resolve() -> BTreeMap<String, String> {
-        Self::resolve_for_platform(current_platform())
+        Self::resolve_for_platform(current_os_tag())
     }
 
     /// Async wrapper around `resolve()` that returns immediately on cache hit and offloads
-    /// cold-start or expired login-shell subprocess probes to Tokio's blocking pool.
+    /// cold-start or expired login-shell subprocess probes to the active blocking pool.
     pub async fn resolve_async() -> BTreeMap<String, String> {
-        let platform = current_platform();
+        let platform = current_os_tag();
 
         if let Some(cached) = cached_env_for_platform(platform) {
             return cached;
         }
 
-        tokio::task::spawn_blocking(move || Self::resolve_for_platform(platform))
+        run_blocking(move || Self::resolve_for_platform(platform))
             .await
             .unwrap_or_else(|_| env::vars().collect())
     }
@@ -235,16 +323,6 @@ fn cached_env_for_platform(platform: &'static str) -> Option<BTreeMap<String, St
     }
 }
 
-fn current_platform() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "macos"
-    } else if cfg!(target_os = "windows") {
-        "windows"
-    } else {
-        "linux"
-    }
-}
-
 fn capture_unix_login_shell_env() -> Option<BTreeMap<String, String>> {
     if cfg!(windows) {
         return None;
@@ -275,16 +353,8 @@ fn expand_leading_tilde(raw: &str, env_map: &BTreeMap<String, String>) -> Option
     let rest = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\"))?;
 
     let env_lookup = |target: &str| {
-        env_map
-            .iter()
-            .find(|(k, _)| {
-                if cfg!(windows) {
-                    k.eq_ignore_ascii_case(target)
-                } else {
-                    k.as_str() == target
-                }
-            })
-            .map(|(_, v)| v.trim())
+        get_env_value(env_map, target)
+            .map(str::trim)
             .filter(|val| !val.is_empty())
     };
 
@@ -298,9 +368,6 @@ fn expand_leading_tilde(raw: &str, env_map: &BTreeMap<String, String>) -> Option
     Some(Path::new(home).join(rest).to_string_lossy().into_owned())
 }
 
-/// Appends standard user/macOS CLI install directories (such as `~/.local/bin` where Antigravity
-/// and Claude installers register in `~/.zshrc`, which non-interactive login shells skip) when
-/// those directories exist on disk and are not already present in `PATH`.
 fn augment_unix_fallback_path(env_map: &mut BTreeMap<String, String>, platform: &str) {
     let home = env_map
         .get("HOME")
@@ -494,74 +561,16 @@ fn extract_dp0_js_target(line: &str) -> Option<&str> {
     }
 }
 
-#[cfg(windows)]
-const WINDOWS_EXECUTABLE_EXTENSIONS: &[&str] = &[".exe", ".cmd", ".bat", ".com"];
-
-#[cfg(windows)]
 fn resolve_candidate_path(candidate: &Path) -> Option<PathBuf> {
-    if has_windows_executable_extension(candidate) {
-        return is_regular_file(candidate).then(|| candidate.to_path_buf());
+    #[cfg(windows)]
+    {
+        crate::windows::env::resolve_candidate_path(candidate)
     }
 
-    for ext in WINDOWS_EXECUTABLE_EXTENSIONS {
-        let with_ext = append_extension(candidate, ext);
-
-        if is_regular_file(&with_ext) {
-            return Some(with_ext);
-        }
+    #[cfg(not(windows))]
+    {
+        is_executable_file(candidate).then(|| candidate.to_path_buf())
     }
-
-    if is_windows_pe_file(candidate) {
-        return Some(candidate.to_path_buf());
-    }
-
-    None
-}
-
-#[cfg(not(windows))]
-fn resolve_candidate_path(candidate: &Path) -> Option<PathBuf> {
-    is_executable_file(candidate).then(|| candidate.to_path_buf())
-}
-
-#[cfg(windows)]
-fn has_windows_executable_extension(path: &Path) -> bool {
-    path.extension()
-        .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| {
-            ext.eq_ignore_ascii_case("exe")
-                || ext.eq_ignore_ascii_case("cmd")
-                || ext.eq_ignore_ascii_case("bat")
-                || ext.eq_ignore_ascii_case("com")
-        })
-}
-
-#[cfg(windows)]
-fn append_extension(path: &Path, ext: &str) -> PathBuf {
-    let mut os = path.as_os_str().to_os_string();
-
-    os.push(ext);
-
-    PathBuf::from(os)
-}
-
-#[cfg(windows)]
-fn is_regular_file(path: &Path) -> bool {
-    fs::metadata(path).is_ok_and(|meta| meta.is_file())
-}
-
-#[cfg(windows)]
-fn is_windows_pe_file(path: &Path) -> bool {
-    if !is_regular_file(path) {
-        return false;
-    }
-
-    let Ok(mut file) = fs::File::open(path) else {
-        return false;
-    };
-
-    let mut magic = [0u8; 2];
-
-    file.read_exact(&mut magic).is_ok() && &magic == b"MZ"
 }
 
 #[cfg(test)]
@@ -697,6 +706,8 @@ mod tests {
 
             #[cfg(unix)]
             {
+                use std::os::unix::fs::PermissionsExt;
+
                 let mut perms = fs::metadata(&path).expect("metadata").permissions();
 
                 perms.set_mode(0o755);
@@ -757,7 +768,6 @@ mod tests {
             Some(cmd_path.clone())
         );
 
-        // Explicit path without extension should also prefer the runnable Windows shim.
         let explicit = bin_dir.join("codex").to_string_lossy().into_owned();
 
         assert_eq!(

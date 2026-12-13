@@ -408,7 +408,7 @@ impl MainView {
             cx.spawn_in(window, async move |_weak, cx| {
                 while let Some(chat_id) = activation_rx.recv().await {
                     let _ = cx.update(|window, cx| {
-                        if let Some(chat_id) = chat_id {
+                        if let Some(chat_id) = chat_id.map(ChatId::from) {
                             store_notify.update(cx, |store, cx| {
                                 store.select_chat(&chat_id, cx);
                             });

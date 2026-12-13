@@ -1443,44 +1443,7 @@ impl RuntimeBridge {
 
 /// Resolves the platform user-data directory, respecting `NMT_DATA_DIR` for isolated profiles.
 pub fn resolve_data_dir() -> PathBuf {
-    if let Some(override_dir) = env::var_os("NMT_DATA_DIR")
-        && !override_dir.is_empty()
-    {
-        return PathBuf::from(override_dir);
-    }
-
-    #[cfg(target_os = "macos")]
-    if let Some(home) = env::var_os("HOME") {
-        return PathBuf::from(home)
-            .join("Library")
-            .join("Application Support")
-            .join("NiuMaDev");
-    }
-
-    #[cfg(target_os = "windows")]
-    if let Some(local_app_data) = env::var_os("LOCALAPPDATA")
-        && !local_app_data.is_empty()
-    {
-        return PathBuf::from(local_app_data).join("NiuMaDev");
-    }
-
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        if let Some(xdg) = env::var_os("XDG_DATA_HOME")
-            && !xdg.is_empty()
-        {
-            return PathBuf::from(xdg).join("NiuMaDev");
-        }
-
-        if let Some(home) = env::var_os("HOME") {
-            return PathBuf::from(home)
-                .join(".local")
-                .join("share")
-                .join("NiuMaDev");
-        }
-    }
-
-    env::temp_dir().join("NiuMaDev")
+    nmd_platform::dirs::resolve_data_dir("NMT_DATA_DIR", "NiuMaDev")
 }
 
 pub fn now_ms() -> u64 {

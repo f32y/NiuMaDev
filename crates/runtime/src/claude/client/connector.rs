@@ -12,12 +12,12 @@ use super::CLAUDE_FILE_CHECKPOINTING_ENV;
 use crate::agent_client::BoxFuture;
 use crate::claude::normalize::apply_env_overrides;
 use crate::error::RuntimeError;
-use crate::login_env::LoginShellEnv;
 use crate::managed_process::{ManagedProcess, ProcessLaunchSpec};
 use crate::provider_ops::{
     contains_env_key, env_key_eq, get_env_value, sanitize_endpoint_for_log, set_env_key,
 };
 use crate::stdio_transport::{StdioIncoming, StdioLineTransport, StdioTransportConfig};
+use nmd_platform::login_env::LoginShellEnv;
 
 #[derive(Clone, Debug)]
 pub struct ClaudeLaunchConfig {

@@ -745,14 +745,15 @@ impl RemoteHostService {
                 let blobs = Arc::clone(rt.blobs());
                 let check_id = blob_id.clone();
 
-                let already_present = tokio::task::spawn_blocking(move || blobs.has(&check_id))
-                    .await
-                    .map_err(|err| {
-                        RemoteError::new(
-                            RemoteErrorCode::Internal,
-                            format!("Blob lookup failed: {err}"),
-                        )
-                    })?;
+                let already_present =
+                    nmd_platform::blocking::run_blocking(move || blobs.has(&check_id))
+                        .await
+                        .map_err(|err| {
+                            RemoteError::new(
+                                RemoteErrorCode::Internal,
+                                format!("Blob lookup failed: {err}"),
+                            )
+                        })?;
 
                 if already_present {
                     let result = RemoteBlobPutResult::AlreadyPresent {
@@ -782,7 +783,7 @@ impl RemoteHostService {
             RemoteCommand::BlobGet { blob_id } => {
                 let blobs = Arc::clone(rt.blobs());
 
-                let stored = tokio::task::spawn_blocking(move || blobs.get(&blob_id))
+                let stored = nmd_platform::blocking::run_blocking(move || blobs.get(&blob_id))
                     .await
                     .map_err(|err| {
                         RemoteError::new(
@@ -797,7 +798,7 @@ impl RemoteHostService {
             RemoteCommand::HtmlRenderGet { render_id } => {
                 let renders = Arc::clone(rt.html_renders());
 
-                let stored = tokio::task::spawn_blocking(move || renders.get(&render_id))
+                let stored = nmd_platform::blocking::run_blocking(move || renders.get(&render_id))
                     .await
                     .map_err(|err| {
                         RemoteError::new(
@@ -900,7 +901,7 @@ impl RemoteHostService {
 
         let blobs = Arc::clone(self.inner.runtime.blobs());
 
-        let result = tokio::task::spawn_blocking(move || {
+        let result = nmd_platform::blocking::run_blocking(move || {
             let digest = sha256_hex(&bytes);
 
             if digest != meta.sha256 {

@@ -1,0 +1,43 @@
+//! Cross-platform single-instance coordination and local IPC line transport.
+
+use std::io;
+
+/// Upper bound on one incoming IPC line to keep untrusted local writes bounded.
+pub const MAX_MESSAGE_BYTES: usize = 64 * 1024;
+
+/// Attempts to claim the process-wide single-instance mutex.
+///
+/// Returns `true` when this process is the primary instance (or on platforms without a native
+/// single-instance mutex), and `false` when another primary instance is already running.
+pub fn try_become_primary_instance() -> bool {
+    #[cfg(windows)]
+    {
+        crate::windows::ipc::try_become_primary_instance()
+    }
+
+    #[cfg(not(windows))]
+    {
+        true
+    }
+}
+
+/// Sends one single-line IPC message to the running primary instance.
+pub fn send_ipc_line(_line: &str) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        crate::windows::ipc::send_ipc_line(_line)
+    }
+
+    #[cfg(not(windows))]
+    {
+        Ok(())
+    }
+}
+
+/// Runs the local IPC listener loop, invoking `on_line` for each validated incoming line.
+pub async fn serve_ipc_lines(_on_line: impl FnMut(String) + Send + 'static) {
+    #[cfg(windows)]
+    {
+        crate::windows::ipc::serve_ipc_lines(_on_line).await;
+    }
+}

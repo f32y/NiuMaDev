@@ -13,7 +13,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
 use nmd_i18n::{UiLocale, tr};
-use nmd_profiling::memory::{MemorySnapshot, read_process_memory};
+use nmd_platform::memory::{MemorySnapshot, read_process_memory};
 use nmd_protocol::format::format_iec_bytes;
 use nmd_protocol::state::{BusySubmitBehavior, FrameRateLimit, SendShortcut};
 use nmd_ui::{
@@ -38,12 +38,12 @@ use super::settings_workspaces::WorkspacesSettingsPanel;
 use crate::app_store::AppStore;
 use crate::memory::{format_mib, reclaim_unused_memory};
 use crate::runtime_bridge::StorageDiagnosticsSnapshot;
-#[cfg(windows)]
-use crate::shell_integration::{
-    is_shell_integration_registered, register_shell_integration, unregister_shell_integration,
-};
 use crate::shortcuts::{ACTION_NAV_OPEN_SETTINGS, send_shortcut_label, shortcut_display_label};
 use crate::update::UpdaterController;
+#[cfg(windows)]
+use nmd_platform::shell_integration::{
+    is_shell_integration_registered, register_shell_integration, unregister_shell_integration,
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) enum SettingsSection {

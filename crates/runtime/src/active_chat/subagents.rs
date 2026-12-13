@@ -196,7 +196,7 @@ impl ActiveChat {
                 let blobs = Arc::clone(&self.blobs);
                 let cwd = self.cwd.clone();
 
-                tokio::task::spawn_blocking(move || {
+                nmd_platform::blocking::spawn_blocking(move || {
                     raw_event_images
                         .into_iter()
                         .map(|raw| {

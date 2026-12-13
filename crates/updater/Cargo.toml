@@ -10,6 +10,7 @@ workspace = true
 
 [dependencies]
 hex.workspace = true
+nmd_platform.workspace = true
 nmd_protocol.workspace = true
 reqwest = { workspace = true, features = [
     "rustls-tls-native-roots",

@@ -518,7 +518,7 @@ pub async fn scan_external_chats_on_disk(
     let providers = providers.to_vec();
     let roots_override = roots_override.cloned();
 
-    let (candidates, updates) = tokio::task::spawn_blocking(move || {
+    let (candidates, updates) = nmd_platform::blocking::spawn_blocking(move || {
         run_parallel_external_disk_scan(
             &snapshot,
             &workspace,
@@ -939,7 +939,7 @@ pub async fn import_external_chat(
     let prepared = if candidate.file_path.is_some() {
         let candidate_for_io = candidate.clone();
 
-        tokio::task::spawn_blocking(move || {
+        nmd_platform::blocking::spawn_blocking(move || {
             prepare_external_chat_import(&blobs, &candidate_for_io, should_hydrate)
         })
         .await

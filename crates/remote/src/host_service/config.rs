@@ -506,23 +506,10 @@ pub(super) fn sanitize_device_name(raw: &str) -> String {
 }
 
 pub(super) fn current_platform() -> RemoteDevicePlatform {
-    #[cfg(target_os = "macos")]
-    {
-        RemoteDevicePlatform::Macos
-    }
-
-    #[cfg(target_os = "windows")]
-    {
-        RemoteDevicePlatform::Windows
-    }
-
-    #[cfg(target_os = "linux")]
-    {
-        RemoteDevicePlatform::Linux
-    }
-
-    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
-    {
-        RemoteDevicePlatform::Other
+    match nmd_platform::dirs::current_os_tag() {
+        "macos" => RemoteDevicePlatform::Macos,
+        "windows" => RemoteDevicePlatform::Windows,
+        "linux" => RemoteDevicePlatform::Linux,
+        _ => RemoteDevicePlatform::Other,
     }
 }

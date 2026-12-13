@@ -16,7 +16,6 @@ mod memory;
 mod menus;
 mod notifications;
 mod runtime_bridge;
-mod shell_integration;
 mod shortcuts;
 mod update;
 pub(crate) mod utils;
@@ -104,6 +103,7 @@ pub fn run_application(started_at: Instant) {
 
     app.run(move |cx: &mut App| {
         gpui_tokio::init(cx);
+        install_desktop_blocking_pool(cx);
         notifications::warm_os_notification_identity(cx);
         ipc::spawn_ipc_server(cx);
         nmd_ui::init(cx, WindowAppearance::Light);
@@ -129,4 +129,32 @@ pub fn run_application(started_at: Instant) {
         })
         .detach();
     });
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn install_desktop_blocking_pool(cx: &App) {
+    use std::sync::Arc;
+
+    use gpui::{BackgroundExecutor, Priority};
+    use nmd_platform::blocking::{BlockingPool, install_blocking_pool};
+
+    struct GpuiBlockingPool(BackgroundExecutor);
+
+    impl BlockingPool for GpuiBlockingPool {
+        fn spawn_boxed(&self, job: Box<dyn FnOnce() + Send + 'static>) {
+            // Schedule backend blocking tasks at low priority so UI syntax highlighting and
+            // image decoding retain scheduling preference on OS-managed thread pools.
+            self.0
+                .spawn_with_priority(Priority::Low, async move { job() })
+                .detach();
+        }
+    }
+
+    install_blocking_pool(Arc::new(GpuiBlockingPool(cx.background_executor().clone())));
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+fn install_desktop_blocking_pool(_cx: &App) {
+    // On Linux GPUI uses a fixed-size background worker pool; leave core blocking tasks on
+    // Tokio's bounded blocking pool so heavy filesystem scans cannot starve UI background work.
 }

@@ -27,9 +27,9 @@ use crate::dsh::transport::{
     exchange_dsh_launch_token,
 };
 use crate::error::RuntimeError;
-use crate::login_env::LoginShellEnv;
 use crate::managed_process::{DEFAULT_TERMINATE_GRACE, ManagedProcess, ProcessLaunchSpec};
 use crate::provider_ops::{apply_env_overrides_and_unsets, contains_env_key, set_env_key};
+use nmd_platform::login_env::LoginShellEnv;
 
 pub const DEFAULT_DSH_IDLE_SHUTDOWN: Duration = Duration::from_secs(45);
 pub const DEFAULT_DSH_STARTUP_TIMEOUT: Duration = Duration::from_secs(20);

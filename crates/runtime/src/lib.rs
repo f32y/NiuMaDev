@@ -12,7 +12,6 @@ pub mod builtin_mcp;
 pub mod error;
 pub mod external_sessions;
 pub mod host_events;
-pub mod login_env;
 pub mod provider_ops;
 pub mod thought_level_memory;
 pub mod workspace;

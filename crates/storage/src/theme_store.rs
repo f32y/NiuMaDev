@@ -2,11 +2,11 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use nmd_platform::fs::{AtomicWriteOptions, write_file_atomically};
 use nmd_protocol::id::ThemeId;
 use nmd_protocol::theme::{
     CustomThemeFile, is_reserved_theme_id, is_valid_theme_id, parse_theme_import_json,
 };
-use nmd_protocol::utils::{AtomicWriteOptions, write_file_atomically};
 
 use crate::error::StorageError;
 

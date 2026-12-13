@@ -4612,6 +4612,7 @@ dependencies = [
  "mimalloc",
  "nmd_chat_ui",
  "nmd_i18n",
+ "nmd_platform",
  "nmd_profiling",
  "nmd_protocol",
  "nmd_remote",
@@ -4622,7 +4623,6 @@ dependencies = [
  "nmd_terminal_ui",
  "nmd_ui",
  "nmd_updater",
- "notify-rust",
  "parking_lot",
  "percent-encoding",
  "qrcode",
@@ -4633,8 +4633,6 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
- "windows 0.62.2",
- "windows-registry",
  "zip",
 ]
 
@@ -4690,19 +4688,28 @@ dependencies = [
 ]
 
 [[package]]
-name = "nmd_process"
+name = "nmd_platform"
 version = "3.1.162"
 dependencies = [
+ "anyhow",
+ "hex",
+ "libc",
+ "mach2",
+ "notify-rust",
+ "parking_lot",
+ "security-framework",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "uuid",
+ "windows 0.62.2",
+ "windows-registry",
  "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "nmd_profiling"
 version = "3.1.162"
-dependencies = [
- "libc",
- "mach2",
-]
 
 [[package]]
 name = "nmd_protocol"
@@ -4727,13 +4734,13 @@ dependencies = [
  "hex",
  "if-addrs",
  "mdns-sd",
+ "nmd_platform",
  "nmd_protocol",
  "nmd_remote_core",
  "nmd_runtime",
  "nmd_storage",
  "parking_lot",
  "reqwest",
- "security-framework",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -4782,7 +4789,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "libc",
- "nmd_process",
+ "nmd_platform",
  "nmd_protocol",
  "nmd_storage",
  "parking_lot",
@@ -4820,6 +4827,7 @@ version = "3.1.162"
 dependencies = [
  "aes-gcm",
  "hex",
+ "nmd_platform",
  "nmd_protocol",
  "parking_lot",
  "rusqlite",
@@ -4843,7 +4851,7 @@ dependencies = [
  "libc",
  "libghostty-vt-sys",
  "memchr",
- "nmd_process",
+ "nmd_platform",
  "nmd_protocol",
  "parking_lot",
  "rustc-hash 2.1.4",
@@ -4885,6 +4893,7 @@ name = "nmd_updater"
 version = "3.1.162"
 dependencies = [
  "hex",
+ "nmd_platform",
  "nmd_protocol",
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",

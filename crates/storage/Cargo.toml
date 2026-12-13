@@ -11,6 +11,7 @@ workspace = true
 [dependencies]
 aes-gcm.workspace = true
 hex.workspace = true
+nmd_platform.workspace = true
 nmd_protocol.workspace = true
 parking_lot.workspace = true
 rusqlite.workspace = true
