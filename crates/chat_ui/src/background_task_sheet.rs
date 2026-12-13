@@ -172,6 +172,10 @@ impl BackgroundTaskSheet {
     }
 
     pub fn sync_task(&mut self, task: BackgroundTask, cx: &mut Context<Self>) {
+        if self.task == task {
+            return;
+        }
+
         let changed_command = self.task.command != task.command;
         let was_active = is_background_task_active(self.task.status);
         let now_active = is_background_task_active(task.status);
@@ -353,7 +357,6 @@ impl BackgroundTaskSheet {
     fn peek_or_queue_command_highlights(
         &mut self,
         command: &str,
-        theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<HighlightRuns> {
         if let Some((cached_cmd, cached)) = &self.command_highlights
@@ -368,7 +371,7 @@ impl BackgroundTaskSheet {
         let mut pending: Vec<HighlightRequest> = Vec::new();
 
         if let Some(runs) =
-            peek_or_queue_code_highlight(Some(&lang), &code, true, theme, &mut pending)
+            peek_or_queue_code_highlight(Some(&lang), &code, true, cx.theme(), &mut pending)
         {
             self.command_highlights = Some((command.to_string(), Arc::clone(&runs)));
 
@@ -412,7 +415,13 @@ fn now_ms() -> u64 {
 
 impl Render for BackgroundTaskSheet {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
+        let fg_primary = cx.theme().fg_primary;
+        let fg_muted = cx.theme().fg_muted;
+        let fg_danger = cx.theme().danger;
+        let bg_control_hover = cx.theme().bg_control_hover;
+        let border_subtle = cx.theme().border_subtle;
+        let bg_code = cx.theme().bg_code;
+        let mono_family = cx.theme().mono_font_family.clone();
         let active = is_background_task_active(self.task.status);
         let status_label = background_task_status_label(self.task.status, cx);
 
@@ -449,7 +458,7 @@ impl Render for BackgroundTaskSheet {
                 SharedString::from(format!("bgtask-sheet-icon-{}", self.task.task_id.as_str())),
                 self.task.status,
                 px(15.0),
-                &theme,
+                cx.theme(),
             ))
             .child(
                 div()
@@ -459,7 +468,7 @@ impl Render for BackgroundTaskSheet {
                     .text_ellipsis()
                     .text_size(px(13.5))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.fg_primary)
+                    .text_color(fg_primary)
                     .child(title),
             )
             .child(Badge::new(status_label).tone(status_tone));
@@ -482,7 +491,7 @@ impl Render for BackgroundTaskSheet {
                 div()
                     .flex_shrink_0()
                     .text_size(px(11.5))
-                    .text_color(theme.fg_muted)
+                    .text_color(fg_muted)
                     .child(elapsed_text),
             );
         }
@@ -540,16 +549,12 @@ impl Render for BackgroundTaskSheet {
                 .size(px(26.0))
                 .rounded(px(7.0))
                 .cursor_pointer()
-                .hover({
-                    let hover = theme.bg_control_hover;
-
-                    move |s| s.bg(hover)
-                })
+                .hover(move |s| s.bg(bg_control_hover))
                 .tooltip(tooltip_text(tr!(cx, "lightbox.close")))
                 .on_click(cx.listener(|_this, _ev: &ClickEvent, _window, cx| {
                     cx.emit(BackgroundTaskSheetEvent::Close);
                 }))
-                .child(Icon::new(IconName::X).size(px(14.0)).color(theme.fg_muted)),
+                .child(Icon::new(IconName::X).size(px(14.0)).color(fg_muted)),
         );
 
         let header = div()
@@ -561,7 +566,7 @@ impl Render for BackgroundTaskSheet {
             .px(px(14.0))
             .py(px(10.0))
             .border_b_1()
-            .border_color(theme.border_subtle)
+            .border_color(border_subtle)
             .child(header_left)
             .child(header_right);
 
@@ -572,7 +577,7 @@ impl Render for BackgroundTaskSheet {
             .clone()
             .filter(|c| !c.trim().is_empty())
             .map(|cmd| {
-                let highlights = self.peek_or_queue_command_highlights(&cmd, &theme, cx);
+                let highlights = self.peek_or_queue_command_highlights(&cmd, cx);
                 let is_multiline = cmd.lines().count() > 3 || cmd.chars().count() > 160;
                 let expanded = self.command_expanded;
                 let win_h = f32::from(window.bounds().size.height);
@@ -594,8 +599,8 @@ impl Render for BackgroundTaskSheet {
                     .px(px(14.0))
                     .py(px(10.0))
                     .border_b_1()
-                    .border_color(theme.border_subtle)
-                    .bg(theme.bg_code);
+                    .border_color(border_subtle)
+                    .bg(bg_code);
 
                 let mut meta_bar = div().flex().items_center().justify_between().gap(px(8.0));
 
@@ -614,13 +619,9 @@ impl Render for BackgroundTaskSheet {
                             .min_w_0()
                             .flex_1()
                             .text_size(px(11.0))
-                            .font_family(theme.mono_font_family.clone())
-                            .text_color(theme.fg_muted)
-                            .child(
-                                Icon::new(IconName::Folder)
-                                    .size(px(11.5))
-                                    .color(theme.fg_muted),
-                            )
+                            .font_family(mono_family.clone())
+                            .text_color(fg_muted)
+                            .child(Icon::new(IconName::Folder).size(px(11.5)).color(fg_muted))
                             .child(
                                 div()
                                     .min_w_0()
@@ -658,10 +659,10 @@ impl Render for BackgroundTaskSheet {
                 let mut code_scroll = div()
                     .id("bgtask-sheet-cmd-scroll")
                     .w_full()
-                    .font_family(theme.mono_font_family.clone())
+                    .font_family(mono_family.clone())
                     .text_size(px(12.0))
                     .line_height(px(18.0))
-                    .text_color(theme.fg_primary)
+                    .text_color(fg_primary)
                     .child(styled_cmd);
 
                 if expanded {
@@ -677,10 +678,7 @@ impl Render for BackgroundTaskSheet {
 
         // Virtualized line-numbered log viewport.
         let lines = Arc::clone(&self.lines);
-        let mono_family = theme.mono_font_family.clone();
-        let fg_primary = theme.fg_primary;
-        let fg_danger = theme.danger;
-        let gutter_color = theme.fg_muted.opacity(0.55);
+        let gutter_color = fg_muted.opacity(0.55);
 
         let log_body: AnyElement = if lines.is_empty() {
             div()
@@ -690,7 +688,7 @@ impl Render for BackgroundTaskSheet {
                 .flex_1()
                 .size_full()
                 .text_size(px(12.5))
-                .text_color(theme.fg_muted)
+                .text_color(fg_muted)
                 .child(tr!(cx, "background_task.no_output"))
                 .into_any_element()
         } else {

@@ -1,12 +1,13 @@
 //! High-performance `imara-diff` line differ, shared 128-entry LRU cache, file type badges,
 //! and bounded unified diff hunk builder.
 
+use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::collections::hash_map::DefaultHasher;
 use std::fmt::Write as _;
 use std::hash::{Hash, Hasher};
 use std::path::Path;
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 
 use gpui::{Hsla, SharedString};
 use nmd_protocol::chat::{PrecomputedToolDiff, ToolDiff, ToolDiffChangeKind};
@@ -18,7 +19,6 @@ use nmd_protocol::path::{
     split_display_file_path as protocol_split_display_file_path,
 };
 use nmd_ui::{Theme, hex_hsla};
-use parking_lot::Mutex;
 use rustc_hash::FxHashMap;
 
 use crate::cache_util::{FNV_OFFSET_BASIS, fnv_mix};
@@ -392,17 +392,20 @@ impl SharedDiffCache {
     }
 }
 
-static SHARED_DIFF_CACHE: LazyLock<Mutex<SharedDiffCache>> =
-    LazyLock::new(|| Mutex::new(SharedDiffCache::default()));
+thread_local! {
+    // All diff summary callers run on the UI thread, so thread-local storage avoids global mutex traffic.
+    static SHARED_DIFF_CACHE: RefCell<SharedDiffCache> =
+        RefCell::new(SharedDiffCache::default());
+}
 
 /// Returns current entry count, hits, and misses for the shared `128`-entry diff cache.
 pub fn diff_cache_stats() -> DiffCacheStats {
-    SHARED_DIFF_CACHE.lock().stats()
+    SHARED_DIFF_CACHE.with(|cache| cache.borrow().stats())
 }
 
 /// Clears the shared diff cache and resets hit/miss counters (useful for deterministic tests).
 pub fn clear_diff_cache() {
-    SHARED_DIFF_CACHE.lock().clear();
+    SHARED_DIFF_CACHE.with(|cache| cache.borrow_mut().clear());
 }
 
 pub(crate) fn short_display_path(raw: &str) -> SharedString {
@@ -425,13 +428,13 @@ pub(crate) fn split_display_file_path(
 pub fn compute_tool_diff_summary(diff: &ToolDiff) -> FileDiffSummary {
     let key = DiffCacheKey::from_tool_diff(diff);
 
-    if let Some(cached) = SHARED_DIFF_CACHE.lock().get(&key) {
+    if let Some(cached) = SHARED_DIFF_CACHE.with(|cache| cache.borrow_mut().get(&key)) {
         return cached;
     }
 
     let summary = compute_tool_diff_uncached(diff, key.fnv_hash);
 
-    SHARED_DIFF_CACHE.lock().insert(key, summary.clone());
+    SHARED_DIFF_CACHE.with(|cache| cache.borrow_mut().insert(key, summary.clone()));
 
     summary
 }

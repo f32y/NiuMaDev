@@ -899,6 +899,8 @@ impl RunningItemsTrayView {
             return;
         }
 
+        let was_empty = self.fingerprint.is_none();
+
         self.chat_width = chat_width;
         self.fingerprint = next_fp;
 
@@ -911,7 +913,9 @@ impl RunningItemsTrayView {
 
             self.main_idle = !slots.phase.is_working();
 
-            cx.notify();
+            if !was_empty {
+                cx.notify();
+            }
 
             return;
         }

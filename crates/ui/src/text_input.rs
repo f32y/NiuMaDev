@@ -230,7 +230,18 @@ impl TextInputView {
     }
 
     pub fn set_text(&mut self, value: impl AsRef<str>, window: &Window, cx: &mut Context<Self>) {
-        self.buffer.set_text(value);
+        let next = value.as_ref();
+
+        let unchanged = self.buffer.text() == next
+            && self.buffer.marked_range().is_none()
+            && self.buffer.selected_range() == (next.len()..next.len())
+            && self.scroll_offset_x == px(0.0);
+
+        if unchanged {
+            return;
+        }
+
+        self.buffer.set_text(next);
 
         self.scroll_offset_x = px(0.0);
 

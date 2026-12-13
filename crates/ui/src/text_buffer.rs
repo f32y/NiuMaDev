@@ -1033,7 +1033,14 @@ pub(crate) trait EditableTextView: EventEmitter<TextInputEvent> + Sized + 'stati
     }
 
     fn select_all_text_impl(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let prev_sel = self.buffer().selected_range();
+
         self.buffer_mut().select_all();
+
+        if self.buffer().selected_range() == prev_sel {
+            return;
+        }
+
         window.notify_text_selection_changed(self.focus_handle_ref());
 
         cx.notify();
@@ -1070,20 +1077,40 @@ pub(crate) trait EditableTextView: EventEmitter<TextInputEvent> + Sized + 'stati
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        *self.context_menu_pos_mut() = None;
+        let closed_menu = self.context_menu_pos_mut().take().is_some();
+        let prev_sel = self.buffer().selected_range();
+        let prev_marked = self.buffer().marked_range().is_some();
 
         self.buffer_mut().move_to(offset);
         self.after_cursor_move(reset_goal_x, cx);
+
+        if !closed_menu
+            && self.buffer().selected_range() == prev_sel
+            && self.buffer().marked_range().is_some() == prev_marked
+        {
+            return;
+        }
+
         window.notify_text_selection_changed(self.focus_handle_ref());
 
         cx.notify();
     }
 
     fn extend_selection_to(&mut self, offset: usize, window: &mut Window, cx: &mut Context<Self>) {
-        *self.context_menu_pos_mut() = None;
+        let closed_menu = self.context_menu_pos_mut().take().is_some();
+        let prev_sel = self.buffer().selected_range();
+        let prev_marked = self.buffer().marked_range().is_some();
 
         self.buffer_mut().select_to(offset);
         self.after_selection_extend();
+
+        if !closed_menu
+            && self.buffer().selected_range() == prev_sel
+            && self.buffer().marked_range().is_some() == prev_marked
+        {
+            return;
+        }
+
         window.notify_text_selection_changed(self.focus_handle_ref());
 
         cx.notify();
@@ -1503,6 +1530,10 @@ pub(crate) trait EditableTextView: EventEmitter<TextInputEvent> + Sized + 'stati
     }
 
     fn ime_unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.buffer().marked_range().is_none() {
+            return;
+        }
+
         self.buffer_mut().unmark();
         window.notify_text_input_changed(self.focus_handle_ref());
 
