@@ -78,10 +78,6 @@ impl HtmlRenderStore {
         Ok(Self { renders_dir })
     }
 
-    pub fn renders_dir(&self) -> &Path {
-        &self.renders_dir
-    }
-
     pub fn put(&self, html: &str) -> Result<HtmlRenderPutResult, StorageError> {
         let bytes = validate_html_bytes(html)?;
         let render_id = sha256_hex(bytes);

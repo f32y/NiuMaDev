@@ -13,7 +13,7 @@ use super::search::{
     copy_search_docs_prefix, delete_search_docs_for_chat, delete_search_docs_from_seq,
     upsert_search_doc_for_item,
 };
-use super::{SqliteDatabase, i64_to_u64, u64_to_i64};
+use super::{DbRead, DbWrite, i64_to_u64, u64_to_i64};
 use crate::error::StorageError;
 use crate::records::{TranscriptPage, TranscriptSlice, TranscriptSliceFilter};
 
@@ -192,164 +192,7 @@ pub(super) fn insert_media_refs_for_item(
     Ok(())
 }
 
-impl SqliteDatabase {
-    pub fn upsert_transcript_item(
-        &self,
-        chat_id: &ChatId,
-        seq: usize,
-        item: &TranscriptItem,
-    ) -> Result<(), StorageError> {
-        let sanitized = item.without_streaming();
-        let payload_json = serde_json::to_string(&sanitized)?;
-        let seq_key = seq.to_string();
-
-        self.savepoint(|| {
-            let mut statement = self.conn.prepare_cached(
-                "INSERT INTO transcript_items (
-                   chat_id, seq, item_id, turn, kind, payload_json, created_at_ms
-                 )
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-                 ON CONFLICT(chat_id, seq) DO UPDATE SET
-                   item_id = excluded.item_id,
-                   turn = excluded.turn,
-                   kind = excluded.kind,
-                   payload_json = excluded.payload_json,
-                   created_at_ms = excluded.created_at_ms",
-            )?;
-
-            statement.execute(params![
-                chat_id.as_str(),
-                seq as i64,
-                sanitized.id().as_str(),
-                i64::from(sanitized.turn()),
-                sanitized.kind_str(),
-                payload_json,
-                u64_to_i64(sanitized.created_at_ms()),
-            ])?;
-
-            replace_media_refs_for_item(
-                &self.conn,
-                chat_id,
-                MEDIA_SOURCE_TRANSCRIPT,
-                &seq_key,
-                &sanitized,
-            )?;
-
-            upsert_search_doc_for_item(&self.conn, chat_id, seq, &sanitized)?;
-
-            Ok(())
-        })
-    }
-
-    pub fn append_transcript_items(
-        &self,
-        chat_id: &ChatId,
-        start_seq: usize,
-        items: &[TranscriptItem],
-    ) -> Result<(), StorageError> {
-        if items.is_empty() {
-            return Ok(());
-        }
-
-        self.savepoint(|| {
-            let mut statement = self.conn.prepare_cached(
-                "INSERT INTO transcript_items (
-                   chat_id, seq, item_id, turn, kind, payload_json, created_at_ms
-                 )
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-                 ON CONFLICT(chat_id, seq) DO UPDATE SET
-                   item_id = excluded.item_id,
-                   turn = excluded.turn,
-                   kind = excluded.kind,
-                   payload_json = excluded.payload_json,
-                   created_at_ms = excluded.created_at_ms",
-            )?;
-
-            for (offset, raw_item) in items.iter().enumerate() {
-                let seq = start_seq + offset;
-                let sanitized = raw_item.without_streaming();
-                let payload_json = serde_json::to_string(&sanitized)?;
-
-                statement.execute(params![
-                    chat_id.as_str(),
-                    seq as i64,
-                    sanitized.id().as_str(),
-                    i64::from(sanitized.turn()),
-                    sanitized.kind_str(),
-                    payload_json,
-                    u64_to_i64(sanitized.created_at_ms()),
-                ])?;
-
-                replace_media_refs_for_item(
-                    &self.conn,
-                    chat_id,
-                    MEDIA_SOURCE_TRANSCRIPT,
-                    &seq.to_string(),
-                    &sanitized,
-                )?;
-
-                upsert_search_doc_for_item(&self.conn, chat_id, seq, &sanitized)?;
-            }
-
-            Ok(())
-        })
-    }
-
-    pub fn replace_transcript(
-        &self,
-        chat_id: &ChatId,
-        items: &[TranscriptItem],
-    ) -> Result<(), StorageError> {
-        self.savepoint(|| {
-            self.conn
-                .prepare_cached("DELETE FROM transcript_items WHERE chat_id = ?1")?
-                .execute([chat_id.as_str()])?;
-
-            delete_search_docs_for_chat(&self.conn, chat_id)?;
-
-            self.conn
-                .prepare_cached(
-                    "DELETE FROM transcript_media_refs
-                     WHERE chat_id = ?1 AND source_kind = ?2",
-                )?
-                .execute(params![chat_id.as_str(), MEDIA_SOURCE_TRANSCRIPT])?;
-
-            let mut insert_stmt = self.conn.prepare_cached(
-                "INSERT INTO transcript_items (
-                   chat_id, seq, item_id, turn, kind, payload_json, created_at_ms
-                 )
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            )?;
-
-            for (seq, raw_item) in items.iter().enumerate() {
-                let sanitized = raw_item.without_streaming();
-                let payload_json = serde_json::to_string(&sanitized)?;
-
-                insert_stmt.execute(params![
-                    chat_id.as_str(),
-                    seq as i64,
-                    sanitized.id().as_str(),
-                    i64::from(sanitized.turn()),
-                    sanitized.kind_str(),
-                    payload_json,
-                    u64_to_i64(sanitized.created_at_ms()),
-                ])?;
-
-                insert_media_refs_for_item(
-                    &self.conn,
-                    chat_id,
-                    MEDIA_SOURCE_TRANSCRIPT,
-                    &seq.to_string(),
-                    &sanitized,
-                )?;
-
-                upsert_search_doc_for_item(&self.conn, chat_id, seq, &sanitized)?;
-            }
-
-            Ok(())
-        })
-    }
-
+impl DbRead<'_> {
     /// Checks whether SQLite already stores exactly `expected_len` contiguous transcript items
     /// with `seq` values `0..expected_len` for `chat_id`.
     pub fn transcript_matches_contiguous_len(
@@ -357,7 +200,7 @@ impl SqliteDatabase {
         chat_id: &ChatId,
         expected_len: usize,
     ) -> Result<bool, StorageError> {
-        let mut statement = self.conn.prepare_cached(
+        let mut statement = self.raw().prepare_cached(
             "SELECT COUNT(*), MIN(seq), MAX(seq)
              FROM transcript_items
              WHERE chat_id = ?1",
@@ -379,175 +222,8 @@ impl SqliteDatabase {
         Ok(count == expected_count && min_seq == Some(0) && max_seq == Some(expected_count - 1))
     }
 
-    /// Atomically applies incremental transcript mutations (optional tail truncation followed by
-    /// targeted `seq` upserts) in a single savepoint, leaving untouched historical rows intact.
-    pub fn apply_transcript_delta(
-        &self,
-        chat_id: &ChatId,
-        truncate_from_seq: Option<usize>,
-        upserts: &[(usize, TranscriptItem)],
-    ) -> Result<(), StorageError> {
-        if truncate_from_seq.is_none() && upserts.is_empty() {
-            return Ok(());
-        }
-
-        self.savepoint(|| {
-            if let Some(from_seq) = truncate_from_seq {
-                let from_seq_i64 = from_seq as i64;
-
-                self.conn
-                    .prepare_cached(
-                        "DELETE FROM transcript_items WHERE chat_id = ?1 AND seq >= ?2",
-                    )?
-                    .execute(params![chat_id.as_str(), from_seq_i64])?;
-
-                delete_search_docs_from_seq(&self.conn, chat_id, from_seq_i64)?;
-
-                self.conn
-                    .prepare_cached(
-                        "DELETE FROM transcript_media_refs
-                         WHERE chat_id = ?1
-                           AND source_kind = ?2
-                           AND CAST(source_key AS INTEGER) >= ?3",
-                    )?
-                    .execute(params![
-                        chat_id.as_str(),
-                        MEDIA_SOURCE_TRANSCRIPT,
-                        from_seq_i64
-                    ])?;
-            }
-
-            if !upserts.is_empty() {
-                let mut statement = self.conn.prepare_cached(
-                    "INSERT INTO transcript_items (
-                       chat_id, seq, item_id, turn, kind, payload_json, created_at_ms
-                     )
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-                     ON CONFLICT(chat_id, seq) DO UPDATE SET
-                       item_id = excluded.item_id,
-                       turn = excluded.turn,
-                       kind = excluded.kind,
-                       payload_json = excluded.payload_json,
-                       created_at_ms = excluded.created_at_ms",
-                )?;
-
-                for (seq, raw_item) in upserts {
-                    let sanitized = raw_item.without_streaming();
-                    let payload_json = serde_json::to_string(&sanitized)?;
-                    let seq_key = seq.to_string();
-
-                    statement.execute(params![
-                        chat_id.as_str(),
-                        *seq as i64,
-                        sanitized.id().as_str(),
-                        i64::from(sanitized.turn()),
-                        sanitized.kind_str(),
-                        payload_json,
-                        u64_to_i64(sanitized.created_at_ms()),
-                    ])?;
-
-                    replace_media_refs_for_item(
-                        &self.conn,
-                        chat_id,
-                        MEDIA_SOURCE_TRANSCRIPT,
-                        &seq_key,
-                        &sanitized,
-                    )?;
-
-                    upsert_search_doc_for_item(&self.conn, chat_id, *seq, &sanitized)?;
-                }
-            }
-
-            Ok(())
-        })
-    }
-
-    /// Truncates transcript items at or after `from_seq` (used during rewind to avoid
-    /// deleting and re-inserting all earlier untouched rows).
-    pub fn truncate_transcript_from_seq(
-        &self,
-        chat_id: &ChatId,
-        from_seq: i64,
-    ) -> Result<usize, StorageError> {
-        self.savepoint(|| {
-            let deleted = self
-                .conn
-                .prepare_cached("DELETE FROM transcript_items WHERE chat_id = ?1 AND seq >= ?2")?
-                .execute(params![chat_id.as_str(), from_seq])?;
-
-            delete_search_docs_from_seq(&self.conn, chat_id, from_seq)?;
-
-            self.conn
-                .prepare_cached(
-                    "DELETE FROM transcript_media_refs
-                     WHERE chat_id = ?1
-                       AND source_kind = ?2
-                       AND CAST(source_key AS INTEGER) >= ?3",
-                )?
-                .execute(params![chat_id.as_str(), MEDIA_SOURCE_TRANSCRIPT, from_seq])?;
-
-            Ok(deleted)
-        })
-    }
-
-    pub fn copy_transcript_prefix(
-        &self,
-        source_chat_id: &ChatId,
-        target_chat_id: &ChatId,
-        max_seq_inclusive: i64,
-    ) -> Result<usize, StorageError> {
-        if max_seq_inclusive < 0 {
-            return Ok(0);
-        }
-
-        self.savepoint(|| {
-            let mut copy_items = self.conn.prepare_cached(
-                "INSERT INTO transcript_items (
-                   chat_id, seq, item_id, turn, kind, payload_json, created_at_ms
-                 )
-                 SELECT ?1, seq, item_id, turn, kind, payload_json, created_at_ms
-                 FROM transcript_items
-                 WHERE chat_id = ?2 AND seq <= ?3
-                 ORDER BY seq ASC",
-            )?;
-
-            let copied = copy_items.execute(params![
-                target_chat_id.as_str(),
-                source_chat_id.as_str(),
-                max_seq_inclusive
-            ])?;
-
-            let mut copy_refs = self.conn.prepare_cached(
-                "INSERT OR IGNORE INTO transcript_media_refs (
-                   chat_id, source_kind, source_key, media_kind, media_id
-                 )
-                 SELECT ?1, source_kind, source_key, media_kind, media_id
-                 FROM transcript_media_refs
-                 WHERE chat_id = ?2
-                   AND source_kind = ?3
-                   AND CAST(source_key AS INTEGER) <= ?4",
-            )?;
-
-            copy_refs.execute(params![
-                target_chat_id.as_str(),
-                source_chat_id.as_str(),
-                MEDIA_SOURCE_TRANSCRIPT,
-                max_seq_inclusive
-            ])?;
-
-            copy_search_docs_prefix(
-                &self.conn,
-                source_chat_id,
-                target_chat_id,
-                max_seq_inclusive,
-            )?;
-
-            Ok(copied)
-        })
-    }
-
     pub fn list_referenced_blob_ids(&self) -> Result<HashSet<BlobId>, StorageError> {
-        let mut statement = self.conn.prepare_cached(
+        let mut statement = self.raw().prepare_cached(
             "SELECT DISTINCT media_id FROM transcript_media_refs WHERE media_kind = ?1",
         )?;
 
@@ -564,7 +240,7 @@ impl SqliteDatabase {
     }
 
     pub fn list_referenced_html_render_ids(&self) -> Result<HashSet<HtmlRenderId>, StorageError> {
-        let mut statement = self.conn.prepare_cached(
+        let mut statement = self.raw().prepare_cached(
             "SELECT DISTINCT media_id FROM transcript_media_refs WHERE media_kind = ?1",
         )?;
 
@@ -591,7 +267,7 @@ impl SqliteDatabase {
             total_items,
             page_size,
             |fetch_limit| {
-                let mut stmt = self.conn.prepare_cached(
+                let mut stmt = self.raw().prepare_cached(
                     "SELECT seq, payload_json FROM transcript_items
                      WHERE chat_id = ?1
                      ORDER BY seq DESC
@@ -620,7 +296,7 @@ impl SqliteDatabase {
             total_items,
             page_size,
             |fetch_limit| {
-                let mut stmt = self.conn.prepare_cached(
+                let mut stmt = self.raw().prepare_cached(
                     "SELECT seq, payload_json FROM transcript_items
                      WHERE chat_id = ?1 AND seq < ?2
                      ORDER BY seq DESC
@@ -666,7 +342,7 @@ impl SqliteDatabase {
     ) -> Result<Option<ConversationOutline>, StorageError> {
         let exists: Option<i64> = {
             let mut statement = self
-                .conn
+                .raw()
                 .prepare_cached("SELECT 1 FROM chats WHERE chat_id = ?1 LIMIT 1")?;
 
             statement
@@ -688,7 +364,7 @@ impl SqliteDatabase {
             }));
         }
 
-        let mut statement = self.conn.prepare_cached(
+        let mut statement = self.raw().prepare_cached(
             "SELECT seq, kind, payload_json FROM transcript_items
              WHERE chat_id = ?1 AND kind IN ('user_message', 'assistant_message')
              ORDER BY seq DESC",
@@ -733,7 +409,7 @@ impl SqliteDatabase {
 
     fn count_chat_transcript_items(&self, chat_id: &ChatId) -> Result<usize, StorageError> {
         let mut statement = self
-            .conn
+            .raw()
             .prepare_cached("SELECT COUNT(*) FROM transcript_items WHERE chat_id = ?1")?;
 
         let count: i64 = statement.query_row([chat_id.as_str()], |row| row.get(0))?;
@@ -748,7 +424,7 @@ impl SqliteDatabase {
     ) -> Result<Vec<(i64, String)>, StorageError> {
         if let Some(through_item_id) = &filter.through_item_id {
             let target_seq: Option<i64> = {
-                let mut statement = self.conn.prepare_cached(
+                let mut statement = self.raw().prepare_cached(
                     "SELECT seq FROM transcript_items WHERE chat_id = ?1 AND item_id = ?2 LIMIT 1",
                 )?;
 
@@ -763,7 +439,7 @@ impl SqliteDatabase {
                 return Ok(Vec::new());
             };
 
-            let mut statement = self.conn.prepare_cached(
+            let mut statement = self.raw().prepare_cached(
                 "SELECT seq, payload_json FROM transcript_items
                  WHERE chat_id = ?1 AND seq <= ?2
                  ORDER BY seq ASC",
@@ -779,7 +455,7 @@ impl SqliteDatabase {
         }
 
         if let Some(max_turn) = filter.max_turn {
-            let mut statement = self.conn.prepare_cached(
+            let mut statement = self.raw().prepare_cached(
                 "SELECT seq, payload_json FROM transcript_items
                  WHERE chat_id = ?1 AND turn <= ?2
                  ORDER BY seq ASC",
@@ -795,7 +471,7 @@ impl SqliteDatabase {
                 .map_err(StorageError::from);
         }
 
-        let mut statement = self.conn.prepare_cached(
+        let mut statement = self.raw().prepare_cached(
             "SELECT seq, payload_json FROM transcript_items
              WHERE chat_id = ?1
              ORDER BY seq ASC",
@@ -807,5 +483,326 @@ impl SqliteDatabase {
         mapped
             .collect::<Result<Vec<_>, _>>()
             .map_err(StorageError::from)
+    }
+}
+
+impl DbWrite<'_> {
+    pub fn upsert_transcript_item(
+        &mut self,
+        chat_id: &ChatId,
+        seq: usize,
+        item: &TranscriptItem,
+    ) -> Result<(), StorageError> {
+        let sanitized = item.without_streaming();
+        let payload_json = serde_json::to_string(&sanitized)?;
+        let seq_key = seq.to_string();
+
+        self.transaction(|tx| {
+            let mut statement = tx.raw().prepare_cached(
+                "INSERT INTO transcript_items (
+                   chat_id, seq, item_id, turn, kind, payload_json, created_at_ms
+                 )
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 ON CONFLICT(chat_id, seq) DO UPDATE SET
+                   item_id = excluded.item_id,
+                   turn = excluded.turn,
+                   kind = excluded.kind,
+                   payload_json = excluded.payload_json,
+                   created_at_ms = excluded.created_at_ms",
+            )?;
+
+            statement.execute(params![
+                chat_id.as_str(),
+                seq as i64,
+                sanitized.id().as_str(),
+                i64::from(sanitized.turn()),
+                sanitized.kind_str(),
+                payload_json,
+                u64_to_i64(sanitized.created_at_ms()),
+            ])?;
+
+            replace_media_refs_for_item(
+                tx.raw(),
+                chat_id,
+                MEDIA_SOURCE_TRANSCRIPT,
+                &seq_key,
+                &sanitized,
+            )?;
+
+            upsert_search_doc_for_item(tx.raw(), chat_id, seq, &sanitized)?;
+
+            Ok(())
+        })
+    }
+
+    pub fn append_transcript_items(
+        &mut self,
+        chat_id: &ChatId,
+        start_seq: usize,
+        items: &[TranscriptItem],
+    ) -> Result<(), StorageError> {
+        if items.is_empty() {
+            return Ok(());
+        }
+
+        self.transaction(|tx| {
+            let mut statement = tx.raw().prepare_cached(
+                "INSERT INTO transcript_items (
+                   chat_id, seq, item_id, turn, kind, payload_json, created_at_ms
+                 )
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 ON CONFLICT(chat_id, seq) DO UPDATE SET
+                   item_id = excluded.item_id,
+                   turn = excluded.turn,
+                   kind = excluded.kind,
+                   payload_json = excluded.payload_json,
+                   created_at_ms = excluded.created_at_ms",
+            )?;
+
+            for (offset, raw_item) in items.iter().enumerate() {
+                let seq = start_seq + offset;
+                let sanitized = raw_item.without_streaming();
+                let payload_json = serde_json::to_string(&sanitized)?;
+
+                statement.execute(params![
+                    chat_id.as_str(),
+                    seq as i64,
+                    sanitized.id().as_str(),
+                    i64::from(sanitized.turn()),
+                    sanitized.kind_str(),
+                    payload_json,
+                    u64_to_i64(sanitized.created_at_ms()),
+                ])?;
+
+                replace_media_refs_for_item(
+                    tx.raw(),
+                    chat_id,
+                    MEDIA_SOURCE_TRANSCRIPT,
+                    &seq.to_string(),
+                    &sanitized,
+                )?;
+
+                upsert_search_doc_for_item(tx.raw(), chat_id, seq, &sanitized)?;
+            }
+
+            Ok(())
+        })
+    }
+
+    pub fn replace_transcript(
+        &mut self,
+        chat_id: &ChatId,
+        items: &[TranscriptItem],
+    ) -> Result<(), StorageError> {
+        self.transaction(|tx| {
+            tx.raw()
+                .prepare_cached("DELETE FROM transcript_items WHERE chat_id = ?1")?
+                .execute([chat_id.as_str()])?;
+
+            delete_search_docs_for_chat(tx.raw(), chat_id)?;
+
+            tx.raw()
+                .prepare_cached(
+                    "DELETE FROM transcript_media_refs
+                     WHERE chat_id = ?1 AND source_kind = ?2",
+                )?
+                .execute(params![chat_id.as_str(), MEDIA_SOURCE_TRANSCRIPT])?;
+
+            let mut insert_stmt = tx.raw().prepare_cached(
+                "INSERT INTO transcript_items (
+                   chat_id, seq, item_id, turn, kind, payload_json, created_at_ms
+                 )
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            )?;
+
+            for (seq, raw_item) in items.iter().enumerate() {
+                let sanitized = raw_item.without_streaming();
+                let payload_json = serde_json::to_string(&sanitized)?;
+
+                insert_stmt.execute(params![
+                    chat_id.as_str(),
+                    seq as i64,
+                    sanitized.id().as_str(),
+                    i64::from(sanitized.turn()),
+                    sanitized.kind_str(),
+                    payload_json,
+                    u64_to_i64(sanitized.created_at_ms()),
+                ])?;
+
+                insert_media_refs_for_item(
+                    tx.raw(),
+                    chat_id,
+                    MEDIA_SOURCE_TRANSCRIPT,
+                    &seq.to_string(),
+                    &sanitized,
+                )?;
+
+                upsert_search_doc_for_item(tx.raw(), chat_id, seq, &sanitized)?;
+            }
+
+            Ok(())
+        })
+    }
+
+    /// Atomically applies incremental transcript mutations (optional tail truncation followed by
+    /// targeted `seq` upserts) in a single savepoint, leaving untouched historical rows intact.
+    pub fn apply_transcript_delta(
+        &mut self,
+        chat_id: &ChatId,
+        truncate_from_seq: Option<usize>,
+        upserts: &[(usize, TranscriptItem)],
+    ) -> Result<(), StorageError> {
+        if truncate_from_seq.is_none() && upserts.is_empty() {
+            return Ok(());
+        }
+
+        self.transaction(|tx| {
+            if let Some(from_seq) = truncate_from_seq {
+                let from_seq_i64 = from_seq as i64;
+
+                tx.raw()
+                    .prepare_cached(
+                        "DELETE FROM transcript_items WHERE chat_id = ?1 AND seq >= ?2",
+                    )?
+                    .execute(params![chat_id.as_str(), from_seq_i64])?;
+
+                delete_search_docs_from_seq(tx.raw(), chat_id, from_seq_i64)?;
+
+                tx.raw()
+                    .prepare_cached(
+                        "DELETE FROM transcript_media_refs
+                         WHERE chat_id = ?1
+                           AND source_kind = ?2
+                           AND CAST(source_key AS INTEGER) >= ?3",
+                    )?
+                    .execute(params![
+                        chat_id.as_str(),
+                        MEDIA_SOURCE_TRANSCRIPT,
+                        from_seq_i64
+                    ])?;
+            }
+
+            if !upserts.is_empty() {
+                let mut statement = tx.raw().prepare_cached(
+                    "INSERT INTO transcript_items (
+                       chat_id, seq, item_id, turn, kind, payload_json, created_at_ms
+                     )
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                     ON CONFLICT(chat_id, seq) DO UPDATE SET
+                       item_id = excluded.item_id,
+                       turn = excluded.turn,
+                       kind = excluded.kind,
+                       payload_json = excluded.payload_json,
+                       created_at_ms = excluded.created_at_ms",
+                )?;
+
+                for (seq, raw_item) in upserts {
+                    let sanitized = raw_item.without_streaming();
+                    let payload_json = serde_json::to_string(&sanitized)?;
+                    let seq_key = seq.to_string();
+
+                    statement.execute(params![
+                        chat_id.as_str(),
+                        *seq as i64,
+                        sanitized.id().as_str(),
+                        i64::from(sanitized.turn()),
+                        sanitized.kind_str(),
+                        payload_json,
+                        u64_to_i64(sanitized.created_at_ms()),
+                    ])?;
+
+                    replace_media_refs_for_item(
+                        tx.raw(),
+                        chat_id,
+                        MEDIA_SOURCE_TRANSCRIPT,
+                        &seq_key,
+                        &sanitized,
+                    )?;
+
+                    upsert_search_doc_for_item(tx.raw(), chat_id, *seq, &sanitized)?;
+                }
+            }
+
+            Ok(())
+        })
+    }
+
+    /// Truncates transcript items at or after `from_seq` (used during rewind to avoid
+    /// deleting and re-inserting all earlier untouched rows).
+    pub fn truncate_transcript_from_seq(
+        &mut self,
+        chat_id: &ChatId,
+        from_seq: i64,
+    ) -> Result<usize, StorageError> {
+        self.transaction(|tx| {
+            let deleted = tx
+                .raw()
+                .prepare_cached("DELETE FROM transcript_items WHERE chat_id = ?1 AND seq >= ?2")?
+                .execute(params![chat_id.as_str(), from_seq])?;
+
+            delete_search_docs_from_seq(tx.raw(), chat_id, from_seq)?;
+
+            tx.raw()
+                .prepare_cached(
+                    "DELETE FROM transcript_media_refs
+                     WHERE chat_id = ?1
+                       AND source_kind = ?2
+                       AND CAST(source_key AS INTEGER) >= ?3",
+                )?
+                .execute(params![chat_id.as_str(), MEDIA_SOURCE_TRANSCRIPT, from_seq])?;
+
+            Ok(deleted)
+        })
+    }
+
+    pub fn copy_transcript_prefix(
+        &mut self,
+        source_chat_id: &ChatId,
+        target_chat_id: &ChatId,
+        max_seq_inclusive: i64,
+    ) -> Result<usize, StorageError> {
+        if max_seq_inclusive < 0 {
+            return Ok(0);
+        }
+
+        self.transaction(|tx| {
+            let mut copy_items = tx.raw().prepare_cached(
+                "INSERT INTO transcript_items (
+                   chat_id, seq, item_id, turn, kind, payload_json, created_at_ms
+                 )
+                 SELECT ?1, seq, item_id, turn, kind, payload_json, created_at_ms
+                 FROM transcript_items
+                 WHERE chat_id = ?2 AND seq <= ?3
+                 ORDER BY seq ASC",
+            )?;
+
+            let copied = copy_items.execute(params![
+                target_chat_id.as_str(),
+                source_chat_id.as_str(),
+                max_seq_inclusive
+            ])?;
+
+            let mut copy_refs = tx.raw().prepare_cached(
+                "INSERT OR IGNORE INTO transcript_media_refs (
+                   chat_id, source_kind, source_key, media_kind, media_id
+                 )
+                 SELECT ?1, source_kind, source_key, media_kind, media_id
+                 FROM transcript_media_refs
+                 WHERE chat_id = ?2
+                   AND source_kind = ?3
+                   AND CAST(source_key AS INTEGER) <= ?4",
+            )?;
+
+            copy_refs.execute(params![
+                target_chat_id.as_str(),
+                source_chat_id.as_str(),
+                MEDIA_SOURCE_TRANSCRIPT,
+                max_seq_inclusive
+            ])?;
+
+            copy_search_docs_prefix(tx.raw(), source_chat_id, target_chat_id, max_seq_inclusive)?;
+
+            Ok(copied)
+        })
     }
 }

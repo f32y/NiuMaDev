@@ -2,7 +2,7 @@ use nmd_protocol::id::{ChatId, TerminalId, TerminalProfileId, WorkspaceId};
 use nmd_protocol::terminal::{TerminalPlacement, TerminalRecord, normalize_terminal_custom_title};
 use rusqlite::{OptionalExtension, Result as SqliteResult, Row, params};
 
-use super::{SqliteDatabase, i64_to_u64, u64_to_i64};
+use super::{DbRead, DbWrite, i64_to_u64, u64_to_i64};
 use crate::error::StorageError;
 
 const TERMINAL_SELECT_COLUMNS: &str = "id, workspace_id, chat_id, profile_id, cwd, shell,
@@ -47,13 +47,13 @@ fn map_terminal_row(row: &Row<'_>) -> SqliteResult<TerminalRecord> {
     })
 }
 
-impl SqliteDatabase {
+impl DbRead<'_> {
     pub fn list_terminals(&self) -> Result<Vec<TerminalRecord>, StorageError> {
         let sql = format!(
             "SELECT {TERMINAL_SELECT_COLUMNS} FROM terminals ORDER BY created_at_ms ASC, id ASC"
         );
 
-        let mut statement = self.conn.prepare_cached(&sql)?;
+        let mut statement = self.raw().prepare_cached(&sql)?;
 
         let rows = statement.query_map([], map_terminal_row)?;
 
@@ -71,7 +71,7 @@ impl SqliteDatabase {
              ORDER BY created_at_ms ASC, id ASC"
         );
 
-        let mut statement = self.conn.prepare_cached(&sql)?;
+        let mut statement = self.raw().prepare_cached(&sql)?;
 
         let rows = statement.query_map([workspace_id.as_str()], map_terminal_row)?;
 
@@ -82,7 +82,7 @@ impl SqliteDatabase {
     pub fn get_terminal(&self, id: &TerminalId) -> Result<Option<TerminalRecord>, StorageError> {
         let sql = format!("SELECT {TERMINAL_SELECT_COLUMNS} FROM terminals WHERE id = ?1");
 
-        let mut statement = self.conn.prepare_cached(&sql)?;
+        let mut statement = self.raw().prepare_cached(&sql)?;
 
         statement
             .query_row([id.as_str()], map_terminal_row)
@@ -96,15 +96,17 @@ impl SqliteDatabase {
     ) -> Result<Option<TerminalRecord>, StorageError> {
         let sql = format!("SELECT {TERMINAL_SELECT_COLUMNS} FROM terminals WHERE chat_id = ?1");
 
-        let mut statement = self.conn.prepare_cached(&sql)?;
+        let mut statement = self.raw().prepare_cached(&sql)?;
 
         statement
             .query_row([chat_id.as_str()], map_terminal_row)
             .optional()
             .map_err(StorageError::from)
     }
+}
 
-    pub fn upsert_terminal(&self, record: &TerminalRecord) -> Result<(), StorageError> {
+impl DbWrite<'_> {
+    pub fn upsert_terminal(&mut self, record: &TerminalRecord) -> Result<(), StorageError> {
         let (chat_id, drawer_open) = match &record.placement {
             TerminalPlacement::WorkspaceTab => (None, 0i64),
             TerminalPlacement::ChatDrawer { chat_id, open } => {
@@ -114,7 +116,7 @@ impl SqliteDatabase {
 
         let custom_title = normalize_terminal_custom_title(record.custom_title.as_deref());
 
-        let mut statement = self.conn.prepare_cached(
+        let mut statement = self.raw().prepare_cached(
             "INSERT INTO terminals (
                id, workspace_id, chat_id, profile_id, cwd, shell,
                title, custom_title, hibernated, drawer_open, created_at_ms, updated_at_ms
@@ -152,14 +154,14 @@ impl SqliteDatabase {
     }
 
     pub fn update_terminal_meta(
-        &self,
+        &mut self,
         id: &TerminalId,
         title: &str,
         cwd: &str,
         shell: &str,
         updated_at_ms: u64,
     ) -> Result<bool, StorageError> {
-        let mut statement = self.conn.prepare_cached(
+        let mut statement = self.raw().prepare_cached(
             "UPDATE terminals
              SET title = ?2, cwd = ?3, shell = ?4, updated_at_ms = ?5
              WHERE id = ?1",
@@ -177,14 +179,14 @@ impl SqliteDatabase {
     }
 
     pub fn rename_terminal(
-        &self,
+        &mut self,
         id: &TerminalId,
         custom_title: Option<&str>,
         updated_at_ms: u64,
     ) -> Result<bool, StorageError> {
         let normalized = normalize_terminal_custom_title(custom_title);
 
-        let mut statement = self.conn.prepare_cached(
+        let mut statement = self.raw().prepare_cached(
             "UPDATE terminals
              SET custom_title = ?2, updated_at_ms = ?3
              WHERE id = ?1",
@@ -200,12 +202,12 @@ impl SqliteDatabase {
     }
 
     pub fn set_terminal_hibernated(
-        &self,
+        &mut self,
         id: &TerminalId,
         hibernated: bool,
         updated_at_ms: u64,
     ) -> Result<bool, StorageError> {
-        let mut statement = self.conn.prepare_cached(
+        let mut statement = self.raw().prepare_cached(
             "UPDATE terminals
              SET hibernated = ?2, updated_at_ms = ?3
              WHERE id = ?1",
@@ -221,12 +223,12 @@ impl SqliteDatabase {
     }
 
     pub fn set_terminal_drawer_open(
-        &self,
+        &mut self,
         id: &TerminalId,
         open: bool,
         updated_at_ms: u64,
     ) -> Result<bool, StorageError> {
-        let mut statement = self.conn.prepare_cached(
+        let mut statement = self.raw().prepare_cached(
             "UPDATE terminals
              SET drawer_open = ?2, updated_at_ms = ?3
              WHERE id = ?1 AND chat_id IS NOT NULL",
@@ -242,11 +244,11 @@ impl SqliteDatabase {
     }
 
     pub fn promote_drawer_to_tab(
-        &self,
+        &mut self,
         id: &TerminalId,
         promoted_at_ms: u64,
     ) -> Result<bool, StorageError> {
-        let mut statement = self.conn.prepare_cached(
+        let mut statement = self.raw().prepare_cached(
             "UPDATE terminals
              SET chat_id = NULL, drawer_open = 0, created_at_ms = ?2, updated_at_ms = ?2
              WHERE id = ?1 AND chat_id IS NOT NULL",
@@ -258,12 +260,12 @@ impl SqliteDatabase {
     }
 
     pub fn rebind_chat_drawer(
-        &self,
+        &mut self,
         from_chat_id: &ChatId,
         to_chat_id: &ChatId,
         updated_at_ms: u64,
     ) -> Result<bool, StorageError> {
-        let mut statement = self.conn.prepare_cached(
+        let mut statement = self.raw().prepare_cached(
             "UPDATE terminals
              SET chat_id = ?2, updated_at_ms = ?3
              WHERE chat_id = ?1",
@@ -278,9 +280,9 @@ impl SqliteDatabase {
         Ok(changed > 0)
     }
 
-    pub fn delete_terminal(&self, id: &TerminalId) -> Result<bool, StorageError> {
+    pub fn delete_terminal(&mut self, id: &TerminalId) -> Result<bool, StorageError> {
         let mut statement = self
-            .conn
+            .raw()
             .prepare_cached("DELETE FROM terminals WHERE id = ?1")?;
 
         let changed = statement.execute([id.as_str()])?;

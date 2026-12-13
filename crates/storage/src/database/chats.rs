@@ -9,7 +9,7 @@ use rusqlite::{OptionalExtension, Result as SqliteResult, Row, params, params_fr
 use tracing::warn;
 
 use super::search::delete_search_docs_for_chat;
-use super::{SqliteDatabase, i64_to_u64, now_ms, parse_validated_array_json, u64_to_i64};
+use super::{DbRead, DbWrite, i64_to_u64, now_ms, parse_validated_array_json, u64_to_i64};
 use crate::error::StorageError;
 use crate::records::{ChatDeleteOptions, ChatListFilter, ChatRecord, ChatRecordPatch};
 
@@ -103,7 +103,7 @@ fn map_chat_row(row: &Row<'_>) -> SqliteResult<ChatRecord> {
     })
 }
 
-impl SqliteDatabase {
+impl DbRead<'_> {
     pub fn list_chats(&self, filter: &ChatListFilter) -> Result<Vec<ChatRecord>, StorageError> {
         let mut clauses = Vec::new();
         let mut values: Vec<SqlValue> = Vec::new();
@@ -147,7 +147,7 @@ impl SqliteDatabase {
                updated_at_ms DESC"
         );
 
-        let mut statement = self.conn.prepare(&sql)?;
+        let mut statement = self.raw().prepare(&sql)?;
 
         let rows = statement.query_map(params_from_iter(values), map_chat_row)?;
 
@@ -160,7 +160,7 @@ impl SqliteDatabase {
         workspace_id: &WorkspaceId,
     ) -> Result<Vec<ChatId>, StorageError> {
         let mut statement = self
-            .conn
+            .raw()
             .prepare_cached("SELECT chat_id FROM chats WHERE workspace_id = ?1")?;
 
         let rows = statement.query_map([workspace_id.as_str()], |row| {
@@ -178,7 +178,7 @@ impl SqliteDatabase {
              WHERE chat_id = ?1"
         );
 
-        let mut statement = self.conn.prepare_cached(&sql)?;
+        let mut statement = self.raw().prepare_cached(&sql)?;
 
         statement
             .query_row([chat_id.as_str()], map_chat_row)
@@ -206,7 +206,7 @@ impl SqliteDatabase {
              LIMIT 1"
         );
 
-        let mut statement = self.conn.prepare_cached(&sql)?;
+        let mut statement = self.raw().prepare_cached(&sql)?;
 
         statement
             .query_row(
@@ -217,7 +217,51 @@ impl SqliteDatabase {
             .map_err(StorageError::from)
     }
 
-    pub fn upsert_chat(&self, record: &ChatRecord) -> Result<(), StorageError> {
+    pub fn list_deleted_tombstones(
+        &self,
+    ) -> Result<HashSet<(ProviderKind, ExternalChatId)>, StorageError> {
+        let mut statement = self
+            .raw()
+            .prepare_cached("SELECT provider_kind, external_chat_id FROM deleted_chats")?;
+
+        let rows = statement.query_map([], |row| {
+            let kind_raw: String = row.get(0)?;
+            let external_id: String = row.get(1)?;
+
+            Ok((
+                ProviderKind::parse(&kind_raw).unwrap_or(ProviderKind::Acp),
+                ExternalChatId::from(external_id),
+            ))
+        })?;
+
+        rows.collect::<Result<HashSet<_>, _>>()
+            .map_err(StorageError::from)
+    }
+
+    pub fn is_chat_deleted(
+        &self,
+        provider_kind: ProviderKind,
+        external_chat_id: &ExternalChatId,
+    ) -> Result<bool, StorageError> {
+        let mut statement = self.raw().prepare_cached(
+            "SELECT 1 FROM deleted_chats
+             WHERE provider_kind = ?1 AND external_chat_id = ?2
+             LIMIT 1",
+        )?;
+
+        let found: Option<i64> = statement
+            .query_row(
+                params![provider_kind.as_str(), external_chat_id.as_str()],
+                |row| row.get(0),
+            )
+            .optional()?;
+
+        Ok(found == Some(1))
+    }
+}
+
+impl DbWrite<'_> {
+    pub fn upsert_chat(&mut self, record: &ChatRecord) -> Result<(), StorageError> {
         let plan_json = if record.plan.is_empty() {
             None
         } else {
@@ -226,7 +270,7 @@ impl SqliteDatabase {
 
         let backend_meta_json = serde_json::to_string(&record.backend_meta)?;
 
-        let mut statement = self.conn.prepare_cached(
+        let mut statement = self.raw().prepare_cached(
             "INSERT INTO chats (
                chat_id, workspace_id, provider_id, provider_kind,
                external_chat_id, cwd, title, custom_title, lifecycle, hibernated,
@@ -298,26 +342,26 @@ impl SqliteDatabase {
     }
 
     pub fn fork_chat_record(
-        &self,
+        &mut self,
         record: &ChatRecord,
         source_chat_id: &ChatId,
         max_seq_inclusive: i64,
     ) -> Result<usize, StorageError> {
-        self.savepoint(|| {
-            self.upsert_chat(record)?;
+        self.transaction(|tx| {
+            tx.upsert_chat(record)?;
 
             let copied =
-                self.copy_transcript_prefix(source_chat_id, &record.chat_id, max_seq_inclusive)?;
+                tx.copy_transcript_prefix(source_chat_id, &record.chat_id, max_seq_inclusive)?;
 
-            self.copy_subagents_for_fork(source_chat_id, &record.chat_id)?;
-            self.copy_background_tasks_for_fork(source_chat_id, &record.chat_id)?;
+            tx.copy_subagents_for_fork(source_chat_id, &record.chat_id)?;
+            tx.copy_background_tasks_for_fork(source_chat_id, &record.chat_id)?;
 
             Ok(copied)
         })
     }
 
     pub fn update_chat(
-        &self,
+        &mut self,
         chat_id: &ChatId,
         patch: &ChatRecordPatch,
     ) -> Result<Option<ChatRecord>, StorageError> {
@@ -425,7 +469,7 @@ impl SqliteDatabase {
         }
 
         if sets.is_empty() {
-            return self.get_chat(chat_id);
+            return self.read().get_chat(chat_id);
         }
 
         values.push(SqlValue::Text(chat_id.as_str().to_string()));
@@ -438,7 +482,7 @@ impl SqliteDatabase {
             sets.join(", ")
         );
 
-        let mut statement = self.conn.prepare(&sql)?;
+        let mut statement = self.raw().prepare(&sql)?;
 
         statement
             .query_row(params_from_iter(values), map_chat_row)
@@ -447,7 +491,7 @@ impl SqliteDatabase {
     }
 
     pub fn update_chat_auto_title(
-        &self,
+        &mut self,
         chat_id: &ChatId,
         title: &str,
         updated_at_ms: u64,
@@ -459,7 +503,7 @@ impl SqliteDatabase {
              RETURNING {CHAT_SELECT_COLUMNS}"
         );
 
-        let mut statement = self.conn.prepare_cached(&sql)?;
+        let mut statement = self.raw().prepare_cached(&sql)?;
 
         statement
             .query_row(
@@ -471,7 +515,7 @@ impl SqliteDatabase {
     }
 
     pub fn rename_chat(
-        &self,
+        &mut self,
         chat_id: &ChatId,
         custom_title: Option<&str>,
         updated_at_ms: u64,
@@ -483,7 +527,7 @@ impl SqliteDatabase {
              RETURNING {CHAT_SELECT_COLUMNS}"
         );
 
-        let mut statement = self.conn.prepare_cached(&sql)?;
+        let mut statement = self.raw().prepare_cached(&sql)?;
 
         statement
             .query_row(
@@ -495,7 +539,7 @@ impl SqliteDatabase {
     }
 
     pub fn close_chat_tab(
-        &self,
+        &mut self,
         chat_id: &ChatId,
         closed_at_ms: u64,
     ) -> Result<Option<ChatRecord>, StorageError> {
@@ -512,7 +556,7 @@ impl SqliteDatabase {
     }
 
     pub fn reopen_chat_tab(
-        &self,
+        &mut self,
         chat_id: &ChatId,
         updated_at_ms: u64,
     ) -> Result<Option<ChatRecord>, StorageError> {
@@ -528,7 +572,7 @@ impl SqliteDatabase {
     }
 
     pub fn archive_chat(
-        &self,
+        &mut self,
         chat_id: &ChatId,
         archived_at_ms: u64,
     ) -> Result<Option<ChatRecord>, StorageError> {
@@ -545,11 +589,11 @@ impl SqliteDatabase {
     }
 
     pub fn delete_chat(
-        &self,
+        &mut self,
         chat_id: &ChatId,
         options: &ChatDeleteOptions,
     ) -> Result<bool, StorageError> {
-        let existing = self.get_chat(chat_id)?;
+        let existing = self.read().get_chat(chat_id)?;
 
         let provider_kind = existing
             .as_ref()
@@ -569,9 +613,9 @@ impl SqliteDatabase {
 
         let deleted_at_ms = options.deleted_at_ms.unwrap_or_else(now_ms);
 
-        self.savepoint(|| {
+        self.transaction(|tx| {
             if let Some(provider_kind) = provider_kind {
-                let mut tombstone = self.conn.prepare_cached(UPSERT_TOMBSTONE_SQL)?;
+                let mut tombstone = tx.raw().prepare_cached(UPSERT_TOMBSTONE_SQL)?;
 
                 tombstone.execute(params![
                     provider_kind.as_str(),
@@ -583,10 +627,10 @@ impl SqliteDatabase {
 
             // Delete search docs before deleting the chat row because SQLite
             // ON DELETE CASCADE does not invoke AFTER DELETE triggers on child tables.
-            delete_search_docs_for_chat(&self.conn, chat_id)?;
+            delete_search_docs_for_chat(tx.raw(), chat_id)?;
 
-            let mut delete_stmt = self
-                .conn
+            let mut delete_stmt = tx
+                .raw()
                 .prepare_cached("DELETE FROM chats WHERE chat_id = ?1")?;
 
             let changes = delete_stmt.execute([chat_id.as_str()])?;
@@ -595,54 +639,12 @@ impl SqliteDatabase {
         })
     }
 
-    pub fn list_deleted_tombstones(
-        &self,
-    ) -> Result<HashSet<(ProviderKind, ExternalChatId)>, StorageError> {
-        let mut statement = self
-            .conn
-            .prepare_cached("SELECT provider_kind, external_chat_id FROM deleted_chats")?;
-
-        let rows = statement.query_map([], |row| {
-            let kind_raw: String = row.get(0)?;
-            let external_id: String = row.get(1)?;
-
-            Ok((
-                ProviderKind::parse(&kind_raw).unwrap_or(ProviderKind::Acp),
-                ExternalChatId::from(external_id),
-            ))
-        })?;
-
-        rows.collect::<Result<HashSet<_>, _>>()
-            .map_err(StorageError::from)
-    }
-
-    pub fn is_chat_deleted(
-        &self,
-        provider_kind: ProviderKind,
-        external_chat_id: &ExternalChatId,
-    ) -> Result<bool, StorageError> {
-        let mut statement = self.conn.prepare_cached(
-            "SELECT 1 FROM deleted_chats
-             WHERE provider_kind = ?1 AND external_chat_id = ?2
-             LIMIT 1",
-        )?;
-
-        let found: Option<i64> = statement
-            .query_row(
-                params![provider_kind.as_str(), external_chat_id.as_str()],
-                |row| row.get(0),
-            )
-            .optional()?;
-
-        Ok(found == Some(1))
-    }
-
     pub fn clear_deleted_tombstone(
-        &self,
+        &mut self,
         provider_kind: ProviderKind,
         external_chat_id: &ExternalChatId,
     ) -> Result<(), StorageError> {
-        let mut statement = self.conn.prepare_cached(
+        let mut statement = self.raw().prepare_cached(
             "DELETE FROM deleted_chats WHERE provider_kind = ?1 AND external_chat_id = ?2",
         )?;
 
@@ -651,8 +653,8 @@ impl SqliteDatabase {
         Ok(())
     }
 
-    pub fn clear_deleted_tombstones(&self) -> Result<usize, StorageError> {
-        let mut statement = self.conn.prepare_cached("DELETE FROM deleted_chats")?;
+    pub fn clear_deleted_tombstones(&mut self) -> Result<usize, StorageError> {
+        let mut statement = self.raw().prepare_cached("DELETE FROM deleted_chats")?;
 
         let changes = statement.execute([])?;
 

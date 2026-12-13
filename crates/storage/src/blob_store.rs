@@ -159,10 +159,6 @@ impl BlobStore {
         Ok(Self { blobs_dir })
     }
 
-    pub fn blobs_dir(&self) -> &Path {
-        &self.blobs_dir
-    }
-
     pub fn put(&self, bytes: &[u8], media_type: &str) -> Result<BlobRef, StorageError> {
         self.put_at(bytes, media_type, now_ms())
     }

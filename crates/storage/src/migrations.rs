@@ -529,8 +529,60 @@ fn has_column(conn: &Connection, table: &str, column: &str) -> Result<bool, Stor
     Ok(false)
 }
 
-pub fn run_migrations(conn: &Connection) -> Result<(), StorageError> {
-    let current = get_schema_version(conn)?;
+struct MigrationStep {
+    from_version: u32,
+    target_version: u32,
+    disable_foreign_keys: bool,
+    apply: fn(&Connection) -> Result<(), StorageError>,
+}
+
+const MIGRATIONS: &[MigrationStep] = &[
+    MigrationStep {
+        from_version: 1,
+        target_version: 2,
+        disable_foreign_keys: true,
+        apply: apply_v1_to_v2_migration,
+    },
+    MigrationStep {
+        from_version: 2,
+        target_version: 3,
+        disable_foreign_keys: false,
+        apply: apply_v2_to_v3_migration,
+    },
+    MigrationStep {
+        from_version: 3,
+        target_version: 4,
+        disable_foreign_keys: false,
+        apply: apply_v3_to_v4_migration,
+    },
+    MigrationStep {
+        from_version: 4,
+        target_version: 5,
+        disable_foreign_keys: false,
+        apply: apply_v4_to_v5_migration,
+    },
+    MigrationStep {
+        from_version: 5,
+        target_version: 6,
+        disable_foreign_keys: true,
+        apply: apply_v5_to_v6_migration,
+    },
+    MigrationStep {
+        from_version: 6,
+        target_version: 7,
+        disable_foreign_keys: false,
+        apply: apply_v6_to_v7_migration,
+    },
+    MigrationStep {
+        from_version: 7,
+        target_version: 8,
+        disable_foreign_keys: false,
+        apply: apply_v7_to_v8_migration,
+    },
+];
+
+pub(crate) fn run_migrations(conn: &Connection) -> Result<(), StorageError> {
+    let mut current = get_schema_version(conn)?;
 
     if current == CURRENT_SCHEMA_VERSION {
         for table in REQUIRED_CORE_TABLES {
@@ -544,89 +596,86 @@ pub fn run_migrations(conn: &Connection) -> Result<(), StorageError> {
         return Ok(());
     }
 
-    if current == 1 {
-        return run_transaction(conn, |conn| {
-            apply_v1_to_v2_migration(conn)?;
-            apply_v2_to_v3_migration(conn)?;
-            apply_v3_to_v4_migration(conn)?;
-            apply_v4_to_v5_migration(conn)?;
-            apply_v5_to_v6_migration(conn)?;
-            apply_v6_to_v7_migration(conn)?;
+    if current == 0 {
+        let existing_tables = count_user_tables(conn)?;
 
-            apply_v7_to_v8_migration(conn)
-        });
+        if existing_tables > 0 {
+            return Err(StorageError::SchemaMismatch(
+                "existing database uses an unversioned or legacy schema; recreate the database file for v3"
+                    .to_string(),
+            ));
+        }
+
+        return run_transaction(conn, apply_baseline_schema);
     }
 
-    if current == 2 {
-        return run_transaction(conn, |conn| {
-            apply_v2_to_v3_migration(conn)?;
-            apply_v3_to_v4_migration(conn)?;
-            apply_v4_to_v5_migration(conn)?;
-            apply_v5_to_v6_migration(conn)?;
-            apply_v6_to_v7_migration(conn)?;
-
-            apply_v7_to_v8_migration(conn)
-        });
-    }
-
-    if current == 3 {
-        return run_transaction(conn, |conn| {
-            apply_v3_to_v4_migration(conn)?;
-            apply_v4_to_v5_migration(conn)?;
-            apply_v5_to_v6_migration(conn)?;
-            apply_v6_to_v7_migration(conn)?;
-
-            apply_v7_to_v8_migration(conn)
-        });
-    }
-
-    if current == 4 {
-        return run_transaction(conn, |conn| {
-            apply_v4_to_v5_migration(conn)?;
-            apply_v5_to_v6_migration(conn)?;
-            apply_v6_to_v7_migration(conn)?;
-
-            apply_v7_to_v8_migration(conn)
-        });
-    }
-
-    if current == 5 {
-        return run_transaction(conn, |conn| {
-            apply_v5_to_v6_migration(conn)?;
-            apply_v6_to_v7_migration(conn)?;
-
-            apply_v7_to_v8_migration(conn)
-        });
-    }
-
-    if current == 6 {
-        return run_transaction(conn, |conn| {
-            apply_v6_to_v7_migration(conn)?;
-
-            apply_v7_to_v8_migration(conn)
-        });
-    }
-
-    if current == 7 {
-        return run_transaction(conn, apply_v7_to_v8_migration);
-    }
-
-    if current != 0 {
+    if current > CURRENT_SCHEMA_VERSION {
         return Err(StorageError::SchemaMismatch(format!(
             "unsupported schema version {current} (expected {CURRENT_SCHEMA_VERSION})"
         )));
     }
 
-    let existing_tables = count_user_tables(conn)?;
+    while current < CURRENT_SCHEMA_VERSION {
+        let Some(step) = MIGRATIONS.iter().find(|step| step.from_version == current) else {
+            return Err(StorageError::SchemaMismatch(format!(
+                "unsupported schema version {current} (expected {CURRENT_SCHEMA_VERSION})"
+            )));
+        };
 
-    if existing_tables > 0 {
-        return Err(StorageError::SchemaMismatch(
-            "existing database uses an unversioned or legacy schema; recreate the database file for v3"
-                .to_string(),
-        ));
+        run_migration_step(conn, step)?;
+
+        current = step.target_version;
     }
 
-    run_transaction(conn, apply_baseline_schema)
+    Ok(())
+}
+
+fn run_migration_step(conn: &Connection, step: &MigrationStep) -> Result<(), StorageError> {
+    if step.disable_foreign_keys {
+        // SQLite ignores PRAGMA foreign_keys changes inside an active transaction, so toggle it
+        // strictly outside BEGIN IMMEDIATE and verify integrity via PRAGMA foreign_key_check
+        // before COMMIT.
+        conn.pragma_update(None, "foreign_keys", "OFF")?;
+
+        let result = run_transaction(conn, |conn| {
+            (step.apply)(conn)?;
+            verify_foreign_keys(conn)?;
+            conn.pragma_update(None, "user_version", i64::from(step.target_version))?;
+
+            Ok(())
+        });
+
+        let restore_fk = conn.pragma_update(None, "foreign_keys", "ON");
+
+        result?;
+        restore_fk?;
+
+        return Ok(());
+    }
+
+    run_transaction(conn, |conn| {
+        (step.apply)(conn)?;
+        conn.pragma_update(None, "user_version", i64::from(step.target_version))?;
+
+        Ok(())
+    })
+}
+
+fn verify_foreign_keys(conn: &Connection) -> Result<(), StorageError> {
+    let mut stmt = conn.prepare("PRAGMA foreign_key_check")?;
+    let mut rows = stmt.query([])?;
+
+    if let Some(row) = rows.next()? {
+        let table: String = row.get(0)?;
+        let rowid: Option<i64> = row.get(1)?;
+        let parent: String = row.get(2)?;
+
+        return Err(StorageError::SchemaMismatch(format!(
+            "foreign key violation after migration in table `{table}` (rowid={rowid:?}, parent=`{parent}`)"
+        )));
+    }
+
+    Ok(())
 }
 
 fn run_transaction(
@@ -660,8 +709,7 @@ fn apply_v1_to_v2_migration(conn: &Connection) -> Result<(), StorageError> {
     // Rebuild chat_subagents to drop the obsolete group_id column and add tool_count, error,
     // and is_background while preserving any existing subagent rows and child transcripts.
     conn.execute_batch(
-        "PRAGMA foreign_keys = OFF;
-         CREATE TABLE chat_subagents_v2 (
+        "CREATE TABLE chat_subagents_v2 (
            chat_id            TEXT NOT NULL REFERENCES chats(chat_id) ON DELETE CASCADE,
            subagent_id        TEXT NOT NULL,
            parent_subagent_id TEXT,
@@ -696,18 +744,14 @@ fn apply_v1_to_v2_migration(conn: &Connection) -> Result<(), StorageError> {
          DROP TABLE chat_subagents;
          ALTER TABLE chat_subagents_v2 RENAME TO chat_subagents;
          CREATE INDEX idx_chat_subagents_order
-           ON chat_subagents(chat_id, started_at_ms ASC, subagent_id ASC);
-         PRAGMA foreign_keys = ON;",
+           ON chat_subagents(chat_id, started_at_ms ASC, subagent_id ASC);",
     )?;
-
-    conn.pragma_update(None, "user_version", 2_i64)?;
 
     Ok(())
 }
 
 fn apply_v2_to_v3_migration(conn: &Connection) -> Result<(), StorageError> {
     conn.execute_batch(V2_TO_V3_MIGRATION_SQL)?;
-    conn.pragma_update(None, "user_version", 3_i64)?;
 
     Ok(())
 }
@@ -720,7 +764,6 @@ fn apply_v3_to_v4_migration(conn: &Connection) -> Result<(), StorageError> {
     // Clear the old untitled English sentinel so untitled chats follow localized UI fallback
     // and remain eligible for automatic harness title generation.
     conn.execute("UPDATE chats SET title = '' WHERE title = 'New Chat'", [])?;
-    conn.pragma_update(None, "user_version", 4_i64)?;
 
     Ok(())
 }
@@ -731,8 +774,6 @@ fn apply_v4_to_v5_migration(conn: &Connection) -> Result<(), StorageError> {
             "ALTER TABLE remote_host_config ADD COLUMN lan_announce INTEGER NOT NULL DEFAULT 1 CHECK (lan_announce IN (0, 1));",
         )?;
     }
-
-    conn.pragma_update(None, "user_version", 5_i64)?;
 
     Ok(())
 }
@@ -760,8 +801,7 @@ fn apply_v5_to_v6_migration(conn: &Connection) -> Result<(), StorageError> {
 
     // Rebuild remote_paired_devices to expand the platform CHECK constraint with 'web'.
     conn.execute_batch(
-        "PRAGMA foreign_keys = OFF;
-         CREATE TABLE remote_paired_devices_v6 (
+        "CREATE TABLE remote_paired_devices_v6 (
            device_id        TEXT PRIMARY KEY,
            public_key_b64   TEXT NOT NULL UNIQUE,
            name             TEXT NOT NULL,
@@ -788,10 +828,9 @@ fn apply_v5_to_v6_migration(conn: &Connection) -> Result<(), StorageError> {
          FROM remote_paired_devices;
          DROP TABLE remote_paired_devices;
          ALTER TABLE remote_paired_devices_v6 RENAME TO remote_paired_devices;
-         PRAGMA foreign_keys = ON;",
+         CREATE INDEX idx_remote_devices_last_seen
+           ON remote_paired_devices(last_seen_at_ms DESC, paired_at_ms DESC);",
     )?;
-
-    conn.pragma_update(None, "user_version", 6_i64)?;
 
     Ok(())
 }
@@ -802,8 +841,6 @@ fn apply_v6_to_v7_migration(conn: &Connection) -> Result<(), StorageError> {
             "ALTER TABLE workspaces ADD COLUMN temporary INTEGER NOT NULL DEFAULT 0 CHECK (temporary IN (0, 1));",
         )?;
     }
-
-    conn.pragma_update(None, "user_version", 7_i64)?;
 
     Ok(())
 }
@@ -824,8 +861,6 @@ fn apply_v7_to_v8_migration(conn: &Connection) -> Result<(), StorageError> {
          ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
         rusqlite::params![SEARCH_INDEX_BACKFILL_STATE_KEY, backfill_done],
     )?;
-
-    conn.pragma_update(None, "user_version", i64::from(CURRENT_SCHEMA_VERSION))?;
 
     Ok(())
 }

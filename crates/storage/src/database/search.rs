@@ -1,18 +1,14 @@
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
 
 use nmd_protocol::chat::TranscriptItem;
 use nmd_protocol::id::{ChatId, ProviderId, TranscriptItemId, WorkspaceId};
 use nmd_protocol::provider::ProviderKind;
 use nmd_protocol::workspace::ChatLifecycle;
-use parking_lot::Mutex;
 use rusqlite::types::Value as SqlValue;
-use rusqlite::{
-    Connection, InterruptHandle, OpenFlags, OptionalExtension, params, params_from_iter,
-};
+use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 use serde::{Deserialize, Serialize};
 
-use super::{SqliteDatabase, i64_to_u64, now_ms, u64_to_i64};
+use super::{DbRead, DbWrite, i64_to_u64, now_ms, u64_to_i64};
 use crate::error::StorageError;
 use crate::migrations::SEARCH_INDEX_BACKFILL_STATE_KEY;
 use crate::records::{
@@ -68,63 +64,6 @@ struct BackfillItemRow {
     kind: String,
     payload_json: String,
     created_at_ms: i64,
-}
-
-/// Opens a dedicated SQLite read-only connection suitable for running background search queries
-/// concurrently with foreground writes when WAL mode is active.
-pub fn open_readonly_search_connection(db_path: &Path) -> Result<Connection, StorageError> {
-    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let conn = Connection::open_with_flags(db_path, flags)?;
-
-    conn.pragma_update(None, "busy_timeout", 3000)?;
-    conn.pragma_update(None, "temp_store", "MEMORY")?;
-    conn.pragma_update(None, "query_only", "ON")?;
-    conn.set_prepared_statement_cache_capacity(32);
-
-    Ok(conn)
-}
-
-/// Dedicated WAL read-only SQLite reader for background global search with lock-free interruption.
-pub struct SearchReader {
-    conn: Mutex<Connection>,
-    interrupt_handle: InterruptHandle,
-}
-
-impl SearchReader {
-    pub fn open(db_path: &Path) -> Result<Self, StorageError> {
-        let conn = open_readonly_search_connection(db_path)?;
-        let interrupt_handle = conn.get_interrupt_handle();
-
-        Ok(Self {
-            conn: Mutex::new(conn),
-            interrupt_handle,
-        })
-    }
-
-    /// Cooperatively cancels any currently executing query on this search connection.
-    pub fn interrupt(&self) {
-        self.interrupt_handle.interrupt();
-    }
-
-    /// Executes a global search query against the read-only WAL connection.
-    pub fn search(&self, query: &GlobalSearchQuery) -> Result<GlobalSearchResponse, StorageError> {
-        let conn = self.conn.lock();
-
-        execute_global_search(&conn, query)
-    }
-
-    /// Counts matches in unloaded earlier transcript rows (`seq < before_seq`) for a single chat.
-    pub fn find_earlier_in_chat(
-        &self,
-        chat_id: &ChatId,
-        before_seq: i64,
-        query: &str,
-        case_sensitive: bool,
-    ) -> Result<EarlierChatFindSummary, StorageError> {
-        let conn = self.conn.lock();
-
-        execute_earlier_chat_find(&conn, chat_id, before_seq, query, case_sensitive)
-    }
 }
 
 pub(super) fn upsert_search_doc_for_item(
@@ -953,12 +892,12 @@ fn count_exact_occurrences(haystack: &str, needle: &str) -> usize {
     count
 }
 
-impl SqliteDatabase {
+impl DbRead<'_> {
     pub fn global_search(
         &self,
         query: &GlobalSearchQuery,
     ) -> Result<GlobalSearchResponse, StorageError> {
-        execute_global_search(&self.conn, query)
+        execute_global_search(self.raw(), query)
     }
 
     pub fn find_earlier_in_chat(
@@ -968,20 +907,22 @@ impl SqliteDatabase {
         query: &str,
         case_sensitive: bool,
     ) -> Result<EarlierChatFindSummary, StorageError> {
-        execute_earlier_chat_find(&self.conn, chat_id, before_seq, query, case_sensitive)
+        execute_earlier_chat_find(self.raw(), chat_id, before_seq, query, case_sensitive)
     }
 
     pub fn is_search_index_backfill_pending(&self) -> Result<bool, StorageError> {
-        Ok(!read_backfill_state(&self.conn)?.done)
+        Ok(!read_backfill_state(self.raw())?.done)
     }
+}
 
+impl DbWrite<'_> {
     /// Indexes up to `batch_size` historical `transcript_items` rows (newest rowids first)
     /// into `transcript_search_docs` / `transcript_search_fts` without blocking app startup.
     pub fn backfill_search_index_batch(
-        &self,
+        &mut self,
         batch_size: usize,
     ) -> Result<SearchBackfillProgress, StorageError> {
-        let state = read_backfill_state(&self.conn)?;
+        let state = read_backfill_state(self.raw())?;
 
         if state.done {
             return Ok(SearchBackfillProgress {
@@ -993,9 +934,9 @@ impl SqliteDatabase {
 
         let safe_batch = batch_size.max(1) as i64;
 
-        self.savepoint(|| {
+        self.transaction(|tx| {
             let rows: Vec<BackfillItemRow> = {
-                let mut stmt = self.conn.prepare_cached(
+                let mut stmt = tx.raw().prepare_cached(
                     "SELECT rowid, chat_id, seq, item_id, turn, kind, payload_json, created_at_ms
                      FROM transcript_items
                      WHERE (?1 IS NULL OR rowid < ?1)
@@ -1021,7 +962,7 @@ impl SqliteDatabase {
 
             if rows.is_empty() {
                 write_backfill_state(
-                    &self.conn,
+                    tx.raw(),
                     &SearchBackfillState {
                         done: true,
                         before_rowid: None,
@@ -1035,7 +976,7 @@ impl SqliteDatabase {
                 });
             }
 
-            let mut insert_stmt = self.conn.prepare_cached(
+            let mut insert_stmt = tx.raw().prepare_cached(
                 "INSERT OR IGNORE INTO transcript_search_docs (
                    chat_id, seq, item_id, turn, kind, tier, search_text, created_at_ms
                  ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
@@ -1077,8 +1018,8 @@ impl SqliteDatabase {
             let remaining_items = if reached_end {
                 0
             } else {
-                let count: i64 = self
-                    .conn
+                let count: i64 = tx
+                    .raw()
                     .prepare_cached("SELECT COUNT(*) FROM transcript_items WHERE rowid < ?1")?
                     .query_row([min_rowid], |row| row.get(0))?;
 
@@ -1088,7 +1029,7 @@ impl SqliteDatabase {
             let done = reached_end || remaining_items == 0;
 
             write_backfill_state(
-                &self.conn,
+                tx.raw(),
                 &SearchBackfillState {
                     done,
                     before_rowid: (!done).then_some(min_rowid),
@@ -1103,66 +1044,9 @@ impl SqliteDatabase {
         })
     }
 
-    /// Rebuilds the entire `transcript_search_docs` table and FTS5 index from `transcript_items`.
-    pub fn rebuild_search_index(&self) -> Result<usize, StorageError> {
-        self.savepoint(|| {
-            delete_all_search_docs(&self.conn)?;
-
-            let mut select_stmt = self.conn.prepare_cached(
-                "SELECT chat_id, seq, item_id, turn, kind, payload_json, created_at_ms
-                 FROM transcript_items
-                 ORDER BY rowid ASC",
-            )?;
-
-            let mut insert_stmt = self.conn.prepare_cached(
-                "INSERT OR REPLACE INTO transcript_search_docs (
-                   chat_id, seq, item_id, turn, kind, tier, search_text, created_at_ms
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            )?;
-
-            let mut rows = select_stmt.query([])?;
-            let mut indexed = 0usize;
-
-            while let Some(row) = rows.next()? {
-                let chat_id: String = row.get(0)?;
-                let seq: i64 = row.get(1)?;
-                let item_id: String = row.get(2)?;
-                let turn: i64 = row.get(3)?;
-                let kind: String = row.get(4)?;
-                let payload_json: String = row.get(5)?;
-                let created_at_ms: i64 = row.get(6)?;
-
-                if let Some(doc) = extract_searchable_doc_from_json(&payload_json) {
-                    insert_stmt.execute(params![
-                        chat_id,
-                        seq,
-                        item_id,
-                        turn,
-                        kind,
-                        i64::from(doc.tier),
-                        doc.text,
-                        created_at_ms,
-                    ])?;
-
-                    indexed += 1;
-                }
-            }
-
-            write_backfill_state(
-                &self.conn,
-                &SearchBackfillState {
-                    done: true,
-                    before_rowid: None,
-                },
-            )?;
-
-            Ok(indexed)
-        })
-    }
-
     /// Runs SQLite FTS5's built-in integrity check on `transcript_search_fts`.
-    pub fn verify_search_index_integrity(&self) -> Result<(), StorageError> {
-        self.conn.execute(
+    pub fn verify_search_index_integrity(&mut self) -> Result<(), StorageError> {
+        self.raw().execute(
             "INSERT INTO transcript_search_fts(transcript_search_fts) VALUES('integrity-check')",
             [],
         )?;

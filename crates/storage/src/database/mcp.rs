@@ -6,7 +6,7 @@ use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
-use super::{SqliteDatabase, i64_to_u64, u64_to_i64};
+use super::{DbRead, DbWrite, i64_to_u64, u64_to_i64};
 use crate::error::StorageError;
 use crate::secret_cipher::{SecretCipher, mcp_secret_aad};
 
@@ -214,13 +214,13 @@ fn assemble_mcp_server(
     })
 }
 
-impl SqliteDatabase {
+impl DbRead<'_> {
     pub fn list_mcp_servers(
         &self,
         cipher: &SecretCipher,
     ) -> Result<Vec<McpServerConfig>, StorageError> {
         let raw_rows: Vec<RawMcpServerRow> = {
-            let mut statement = self.conn.prepare_cached(
+            let mut statement = self.raw().prepare_cached(
                 "SELECT id, name, scope, workspace_id, config_json, enabled, updated_at_ms
                  FROM mcp_servers
                  ORDER BY updated_at_ms DESC, id ASC",
@@ -249,7 +249,7 @@ impl SqliteDatabase {
             BTreeMap::new();
 
         {
-            let mut statement = self.conn.prepare_cached(
+            let mut statement = self.raw().prepare_cached(
                 "SELECT server_id, entry_kind, entry_name, ciphertext FROM mcp_secrets",
             )?;
 
@@ -282,9 +282,11 @@ impl SqliteDatabase {
 
         Ok(servers)
     }
+}
 
+impl DbWrite<'_> {
     pub fn upsert_mcp_server(
-        &self,
+        &mut self,
         server: &McpServerConfig,
         cipher: &SecretCipher,
     ) -> Result<(), StorageError> {
@@ -302,8 +304,8 @@ impl SqliteDatabase {
 
         let updated_at = u64_to_i64(server.updated_at_ms);
 
-        self.savepoint(|| {
-            let mut upsert_stmt = self.conn.prepare_cached(
+        self.transaction(|tx| {
+            let mut upsert_stmt = tx.raw().prepare_cached(
                 "INSERT INTO mcp_servers (
                    id, name, scope, workspace_id, transport, config_json, enabled, updated_at_ms
                  ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
@@ -328,12 +330,12 @@ impl SqliteDatabase {
                 updated_at,
             ])?;
 
-            self.conn
+            tx.raw()
                 .prepare_cached("DELETE FROM mcp_secrets WHERE server_id = ?1")?
                 .execute([server.id.as_str()])?;
 
             if !encrypted_rows.is_empty() {
-                let mut insert_secret = self.conn.prepare_cached(
+                let mut insert_secret = tx.raw().prepare_cached(
                     "INSERT INTO mcp_secrets (server_id, entry_kind, entry_name, ciphertext, updated_at_ms)
                      VALUES (?1, ?2, ?3, ?4, ?5)
                      ON CONFLICT(server_id, entry_kind, entry_name) DO UPDATE SET
@@ -356,9 +358,9 @@ impl SqliteDatabase {
         })
     }
 
-    pub fn delete_mcp_server(&self, server_id: &McpServerId) -> Result<bool, StorageError> {
+    pub fn delete_mcp_server(&mut self, server_id: &McpServerId) -> Result<bool, StorageError> {
         let mut statement = self
-            .conn
+            .raw()
             .prepare_cached("DELETE FROM mcp_servers WHERE id = ?1")?;
 
         let changes = statement.execute([server_id.as_str()])?;

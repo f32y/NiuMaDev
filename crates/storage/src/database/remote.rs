@@ -2,7 +2,7 @@ use nmd_protocol::id::DeviceId;
 use nmd_protocol::remote::{RemoteDevicePlatform, RemotePushEnvironment, RemotePushKind};
 use rusqlite::{OptionalExtension, Result as SqliteResult, Row, params};
 
-use super::{SqliteDatabase, i64_to_u64, parse_validated_array_json, u64_to_i64};
+use super::{DbRead, DbWrite, i64_to_u64, parse_validated_array_json, u64_to_i64};
 use crate::error::StorageError;
 use crate::records::{
     RemoteDeviceHandshakeUpdate, RemoteDevicePushUpdate, StoredRemoteHostConfig,
@@ -105,9 +105,9 @@ fn map_remote_paired_device_row(row: &Row<'_>) -> SqliteResult<StoredRemotePaire
     })
 }
 
-impl SqliteDatabase {
+impl DbRead<'_> {
     pub fn get_remote_host_config(&self) -> Result<Option<StoredRemoteHostConfig>, StorageError> {
-        let mut statement = self.conn.prepare_cached(
+        let mut statement = self.raw().prepare_cached(
             "SELECT enabled, device_name, lan_enabled, lan_port, lan_announce,
                     lan_wss_urls_json, web_app_url, relay_url,
                     relay_access_key_enc, relay_host_token_enc,
@@ -125,13 +125,68 @@ impl SqliteDatabase {
             .map_err(StorageError::from)
     }
 
-    pub fn upsert_remote_host_config(
+    pub fn list_remote_paired_devices(
         &self,
+    ) -> Result<Vec<StoredRemotePairedDevice>, StorageError> {
+        let sql = format!(
+            "SELECT {REMOTE_PAIRED_DEVICE_COLUMNS}
+             FROM remote_paired_devices
+             ORDER BY last_seen_at_ms DESC, paired_at_ms DESC"
+        );
+
+        let mut statement = self.raw().prepare_cached(&sql)?;
+
+        let rows = statement.query_map([], map_remote_paired_device_row)?;
+
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(StorageError::from)
+    }
+
+    pub fn get_remote_paired_device(
+        &self,
+        device_id: &DeviceId,
+    ) -> Result<Option<StoredRemotePairedDevice>, StorageError> {
+        let sql = format!(
+            "SELECT {REMOTE_PAIRED_DEVICE_COLUMNS}
+             FROM remote_paired_devices
+             WHERE device_id = ?1"
+        );
+
+        let mut statement = self.raw().prepare_cached(&sql)?;
+
+        statement
+            .query_row([device_id.as_str()], map_remote_paired_device_row)
+            .optional()
+            .map_err(StorageError::from)
+    }
+
+    pub fn find_remote_paired_device_by_public_key(
+        &self,
+        public_key_b64: &str,
+    ) -> Result<Option<StoredRemotePairedDevice>, StorageError> {
+        let sql = format!(
+            "SELECT {REMOTE_PAIRED_DEVICE_COLUMNS}
+             FROM remote_paired_devices
+             WHERE public_key_b64 = ?1"
+        );
+
+        let mut statement = self.raw().prepare_cached(&sql)?;
+
+        statement
+            .query_row([public_key_b64], map_remote_paired_device_row)
+            .optional()
+            .map_err(StorageError::from)
+    }
+}
+
+impl DbWrite<'_> {
+    pub fn upsert_remote_host_config(
+        &mut self,
         config: &StoredRemoteHostConfig,
     ) -> Result<(), StorageError> {
         let lan_wss_urls_json = serde_json::to_string(&config.lan_wss_urls)?;
 
-        let mut statement = self.conn.prepare_cached(
+        let mut statement = self.raw().prepare_cached(
             "INSERT INTO remote_host_config (
                id, enabled, device_name, lan_enabled, lan_port, lan_announce,
                lan_wss_urls_json, web_app_url, relay_url,
@@ -204,66 +259,13 @@ impl SqliteDatabase {
         Ok(())
     }
 
-    pub fn list_remote_paired_devices(
-        &self,
-    ) -> Result<Vec<StoredRemotePairedDevice>, StorageError> {
-        let sql = format!(
-            "SELECT {REMOTE_PAIRED_DEVICE_COLUMNS}
-             FROM remote_paired_devices
-             ORDER BY last_seen_at_ms DESC, paired_at_ms DESC"
-        );
-
-        let mut statement = self.conn.prepare_cached(&sql)?;
-
-        let rows = statement.query_map([], map_remote_paired_device_row)?;
-
-        rows.collect::<Result<Vec<_>, _>>()
-            .map_err(StorageError::from)
-    }
-
-    pub fn get_remote_paired_device(
-        &self,
-        device_id: &DeviceId,
-    ) -> Result<Option<StoredRemotePairedDevice>, StorageError> {
-        let sql = format!(
-            "SELECT {REMOTE_PAIRED_DEVICE_COLUMNS}
-             FROM remote_paired_devices
-             WHERE device_id = ?1"
-        );
-
-        let mut statement = self.conn.prepare_cached(&sql)?;
-
-        statement
-            .query_row([device_id.as_str()], map_remote_paired_device_row)
-            .optional()
-            .map_err(StorageError::from)
-    }
-
-    pub fn find_remote_paired_device_by_public_key(
-        &self,
-        public_key_b64: &str,
-    ) -> Result<Option<StoredRemotePairedDevice>, StorageError> {
-        let sql = format!(
-            "SELECT {REMOTE_PAIRED_DEVICE_COLUMNS}
-             FROM remote_paired_devices
-             WHERE public_key_b64 = ?1"
-        );
-
-        let mut statement = self.conn.prepare_cached(&sql)?;
-
-        statement
-            .query_row([public_key_b64], map_remote_paired_device_row)
-            .optional()
-            .map_err(StorageError::from)
-    }
-
     pub fn upsert_remote_paired_device(
-        &self,
+        &mut self,
         device: &StoredRemotePairedDevice,
     ) -> Result<(), StorageError> {
         let push_kinds_json = serde_json::to_string(&device.push_kinds)?;
 
-        let mut statement = self.conn.prepare_cached(
+        let mut statement = self.raw().prepare_cached(
             "INSERT INTO remote_paired_devices (
                device_id, public_key_b64, name, platform, app_version,
                paired_at_ms, last_seen_at_ms, last_hello_ms,
@@ -304,10 +306,10 @@ impl SqliteDatabase {
     }
 
     pub fn update_remote_paired_device_handshake(
-        &self,
+        &mut self,
         update: &RemoteDeviceHandshakeUpdate,
     ) -> Result<bool, StorageError> {
-        let mut statement = self.conn.prepare_cached(
+        let mut statement = self.raw().prepare_cached(
             "UPDATE remote_paired_devices
              SET name = ?1, platform = ?2, app_version = ?3, last_seen_at_ms = ?4, last_hello_ms = ?5
              WHERE device_id = ?6",
@@ -326,12 +328,12 @@ impl SqliteDatabase {
     }
 
     pub fn update_remote_paired_device_push(
-        &self,
+        &mut self,
         update: &RemoteDevicePushUpdate,
     ) -> Result<bool, StorageError> {
         let push_kinds_json = serde_json::to_string(&update.push_kinds)?;
 
-        let mut statement = self.conn.prepare_cached(
+        let mut statement = self.raw().prepare_cached(
             "UPDATE remote_paired_devices
              SET push_endpoint = ?1, push_token = ?2, push_environment = ?3,
                  push_key_enc = ?4, push_kinds_json = ?5
@@ -350,9 +352,12 @@ impl SqliteDatabase {
         Ok(changes > 0)
     }
 
-    pub fn delete_remote_paired_device(&self, device_id: &DeviceId) -> Result<bool, StorageError> {
+    pub fn delete_remote_paired_device(
+        &mut self,
+        device_id: &DeviceId,
+    ) -> Result<bool, StorageError> {
         let mut statement = self
-            .conn
+            .raw()
             .prepare_cached("DELETE FROM remote_paired_devices WHERE device_id = ?1")?;
 
         let changes = statement.execute([device_id.as_str()])?;

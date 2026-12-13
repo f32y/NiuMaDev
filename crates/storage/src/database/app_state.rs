@@ -13,7 +13,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 use tracing::warn;
 
-use super::{SqliteDatabase, u64_to_i64};
+use super::{DbRead, DbWrite, u64_to_i64};
 use crate::error::StorageError;
 
 pub const PREFERENCES_STATE_KEY: &str = "preferences";
@@ -23,10 +23,10 @@ pub const MCP_APPROVALS_STATE_KEY: &str = "mcp_approvals";
 const DRAFT_MEDIA_SOURCE_KIND: &str = "draft";
 const DRAFT_MEDIA_SOURCE_KEY: &str = "draft";
 
-impl SqliteDatabase {
+impl DbRead<'_> {
     pub fn get_draft(&self, chat_id: &ChatId) -> Result<Option<StoredComposerDraft>, StorageError> {
         let mut statement = self
-            .conn
+            .raw()
             .prepare_cached("SELECT draft_json FROM chat_drafts WHERE chat_id = ?1")?;
 
         let raw: Option<String> = statement
@@ -48,91 +48,9 @@ impl SqliteDatabase {
         }
     }
 
-    pub fn set_draft(
-        &self,
-        chat_id: &ChatId,
-        draft: &StoredComposerDraft,
-        updated_at_ms: u64,
-    ) -> Result<(), StorageError> {
-        if draft.is_empty() {
-            return self.delete_draft(chat_id);
-        }
-
-        let draft_json = serde_json::to_string(draft)?;
-
-        self.savepoint(|| {
-            let mut statement = self.conn.prepare_cached(
-                "INSERT INTO chat_drafts (chat_id, draft_json, updated_at_ms)
-                 VALUES (?1, ?2, ?3)
-                 ON CONFLICT(chat_id) DO UPDATE SET
-                   draft_json = excluded.draft_json,
-                   updated_at_ms = excluded.updated_at_ms",
-            )?;
-
-            statement.execute(params![
-                chat_id.as_str(),
-                draft_json,
-                u64_to_i64(updated_at_ms)
-            ])?;
-
-            self.conn
-                .prepare_cached(
-                    "DELETE FROM transcript_media_refs
-                     WHERE chat_id = ?1 AND source_kind = ?2 AND source_key = ?3",
-                )?
-                .execute(params![
-                    chat_id.as_str(),
-                    DRAFT_MEDIA_SOURCE_KIND,
-                    DRAFT_MEDIA_SOURCE_KEY
-                ])?;
-
-            if !draft.attachments.is_empty() {
-                let mut insert_ref = self.conn.prepare_cached(
-                    "INSERT OR IGNORE INTO transcript_media_refs (
-                       chat_id, source_kind, source_key, media_kind, media_id
-                     ) VALUES (?1, ?2, ?3, 'blob', ?4)",
-                )?;
-
-                for attachment in &draft.attachments {
-                    if is_valid_sha256_hex(attachment.blob_id.as_str()) {
-                        insert_ref.execute(params![
-                            chat_id.as_str(),
-                            DRAFT_MEDIA_SOURCE_KIND,
-                            DRAFT_MEDIA_SOURCE_KEY,
-                            attachment.blob_id.as_str(),
-                        ])?;
-                    }
-                }
-            }
-
-            Ok(())
-        })
-    }
-
-    pub fn delete_draft(&self, chat_id: &ChatId) -> Result<(), StorageError> {
-        self.savepoint(|| {
-            self.conn
-                .prepare_cached("DELETE FROM chat_drafts WHERE chat_id = ?1")?
-                .execute([chat_id.as_str()])?;
-
-            self.conn
-                .prepare_cached(
-                    "DELETE FROM transcript_media_refs
-                     WHERE chat_id = ?1 AND source_kind = ?2 AND source_key = ?3",
-                )?
-                .execute(params![
-                    chat_id.as_str(),
-                    DRAFT_MEDIA_SOURCE_KIND,
-                    DRAFT_MEDIA_SOURCE_KEY
-                ])?;
-
-            Ok(())
-        })
-    }
-
     pub fn get_app_state_raw(&self, key: &str) -> Result<Option<Value>, StorageError> {
         let mut statement = self
-            .conn
+            .raw()
             .prepare_cached("SELECT value_json FROM app_state WHERE key = ?1")?;
 
         let raw: Option<String> = statement.query_row([key], |row| row.get(0)).optional()?;
@@ -151,55 +69,21 @@ impl SqliteDatabase {
         }
     }
 
-    #[doc(hidden)]
-    pub fn set_app_state_raw(
-        &self,
-        key: &str,
-        value: &Value,
-        updated_at_ms: u64,
-    ) -> Result<(), StorageError> {
-        self.write_app_state_value(key, value, updated_at_ms)
-    }
-
     pub fn get_preferences(&self) -> Result<AppPreferences, StorageError> {
         self.read_merged_app_state(PREFERENCES_STATE_KEY, create_default_preferences())
-    }
-
-    pub fn set_preferences(
-        &self,
-        preferences: &AppPreferences,
-        updated_at_ms: u64,
-    ) -> Result<(), StorageError> {
-        self.write_app_state_value(PREFERENCES_STATE_KEY, preferences, updated_at_ms)
     }
 
     pub fn get_desktop_ui_state(&self) -> Result<DesktopUiState, StorageError> {
         self.read_merged_app_state(DESKTOP_UI_STATE_KEY, create_default_desktop_ui_state())
     }
 
-    pub fn set_desktop_ui_state(
-        &self,
-        state: &DesktopUiState,
-        updated_at_ms: u64,
-    ) -> Result<(), StorageError> {
-        self.write_app_state_value(DESKTOP_UI_STATE_KEY, state, updated_at_ms)
-    }
-
     pub fn get_mcp_approvals(&self) -> Result<PersistedMcpApprovals, StorageError> {
         self.read_merged_app_state(MCP_APPROVALS_STATE_KEY, PersistedMcpApprovals::default())
     }
 
-    pub fn set_mcp_approvals(
-        &self,
-        approvals: &PersistedMcpApprovals,
-        updated_at_ms: u64,
-    ) -> Result<(), StorageError> {
-        self.write_app_state_value(MCP_APPROVALS_STATE_KEY, approvals, updated_at_ms)
-    }
-
     pub fn list_drafts(&self) -> Result<BTreeMap<ChatId, StoredComposerDraft>, StorageError> {
         let mut statement = self
-            .conn
+            .raw()
             .prepare_cached("SELECT chat_id, draft_json FROM chat_drafts")?;
 
         let mut rows = statement.query([])?;
@@ -229,57 +113,6 @@ impl SqliteDatabase {
             desktop_ui: self.get_desktop_ui_state()?,
             drafts: self.list_drafts()?,
         })
-    }
-
-    pub fn patch_persisted_app_state(
-        &self,
-        preferences_patch: Option<AppPreferencesPatch>,
-        desktop_ui_patch: Option<DesktopUiStatePatch>,
-        updated_at_ms: u64,
-    ) -> Result<PatchedAppState, StorageError> {
-        self.savepoint(|| {
-            let mut preferences = self.get_preferences()?;
-
-            if let Some(patch) = preferences_patch {
-                preferences.apply_patch(patch);
-
-                self.set_preferences(&preferences, updated_at_ms)?;
-            }
-
-            let mut desktop_ui = self.get_desktop_ui_state()?;
-
-            if let Some(patch) = desktop_ui_patch {
-                desktop_ui.apply_patch(patch);
-
-                self.set_desktop_ui_state(&desktop_ui, updated_at_ms)?;
-            }
-
-            Ok(PatchedAppState {
-                preferences,
-                desktop_ui,
-            })
-        })
-    }
-
-    pub(super) fn write_app_state_value<T: Serialize + ?Sized>(
-        &self,
-        key: &str,
-        value: &T,
-        updated_at_ms: u64,
-    ) -> Result<(), StorageError> {
-        let value_json = serde_json::to_string(value)?;
-
-        let mut statement = self.conn.prepare_cached(
-            "INSERT INTO app_state (key, value_json, updated_at_ms)
-             VALUES (?1, ?2, ?3)
-             ON CONFLICT(key) DO UPDATE SET
-               value_json = excluded.value_json,
-               updated_at_ms = excluded.updated_at_ms",
-        )?;
-
-        statement.execute(params![key, value_json, u64_to_i64(updated_at_ms)])?;
-
-        Ok(())
     }
 
     fn read_merged_app_state<T>(&self, key: &str, fallback: T) -> Result<T, StorageError>
@@ -351,6 +184,175 @@ impl SqliteDatabase {
         }
 
         Ok(serde_json::from_value(Value::Object(recovered)).unwrap_or(fallback))
+    }
+}
+
+impl DbWrite<'_> {
+    pub fn set_draft(
+        &mut self,
+        chat_id: &ChatId,
+        draft: &StoredComposerDraft,
+        updated_at_ms: u64,
+    ) -> Result<(), StorageError> {
+        if draft.is_empty() {
+            return self.delete_draft(chat_id);
+        }
+
+        let draft_json = serde_json::to_string(draft)?;
+
+        self.transaction(|tx| {
+            let mut statement = tx.raw().prepare_cached(
+                "INSERT INTO chat_drafts (chat_id, draft_json, updated_at_ms)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(chat_id) DO UPDATE SET
+                   draft_json = excluded.draft_json,
+                   updated_at_ms = excluded.updated_at_ms",
+            )?;
+
+            statement.execute(params![
+                chat_id.as_str(),
+                draft_json,
+                u64_to_i64(updated_at_ms)
+            ])?;
+
+            tx.raw()
+                .prepare_cached(
+                    "DELETE FROM transcript_media_refs
+                     WHERE chat_id = ?1 AND source_kind = ?2 AND source_key = ?3",
+                )?
+                .execute(params![
+                    chat_id.as_str(),
+                    DRAFT_MEDIA_SOURCE_KIND,
+                    DRAFT_MEDIA_SOURCE_KEY
+                ])?;
+
+            if !draft.attachments.is_empty() {
+                let mut insert_ref = tx.raw().prepare_cached(
+                    "INSERT OR IGNORE INTO transcript_media_refs (
+                       chat_id, source_kind, source_key, media_kind, media_id
+                     ) VALUES (?1, ?2, ?3, 'blob', ?4)",
+                )?;
+
+                for attachment in &draft.attachments {
+                    if is_valid_sha256_hex(attachment.blob_id.as_str()) {
+                        insert_ref.execute(params![
+                            chat_id.as_str(),
+                            DRAFT_MEDIA_SOURCE_KIND,
+                            DRAFT_MEDIA_SOURCE_KEY,
+                            attachment.blob_id.as_str(),
+                        ])?;
+                    }
+                }
+            }
+
+            Ok(())
+        })
+    }
+
+    pub fn delete_draft(&mut self, chat_id: &ChatId) -> Result<(), StorageError> {
+        self.transaction(|tx| {
+            tx.raw()
+                .prepare_cached("DELETE FROM chat_drafts WHERE chat_id = ?1")?
+                .execute([chat_id.as_str()])?;
+
+            tx.raw()
+                .prepare_cached(
+                    "DELETE FROM transcript_media_refs
+                     WHERE chat_id = ?1 AND source_kind = ?2 AND source_key = ?3",
+                )?
+                .execute(params![
+                    chat_id.as_str(),
+                    DRAFT_MEDIA_SOURCE_KIND,
+                    DRAFT_MEDIA_SOURCE_KEY
+                ])?;
+
+            Ok(())
+        })
+    }
+
+    #[doc(hidden)]
+    pub fn set_app_state_raw(
+        &mut self,
+        key: &str,
+        value: &Value,
+        updated_at_ms: u64,
+    ) -> Result<(), StorageError> {
+        self.write_app_state_value(key, value, updated_at_ms)
+    }
+
+    pub fn set_preferences(
+        &mut self,
+        preferences: &AppPreferences,
+        updated_at_ms: u64,
+    ) -> Result<(), StorageError> {
+        self.write_app_state_value(PREFERENCES_STATE_KEY, preferences, updated_at_ms)
+    }
+
+    pub fn set_desktop_ui_state(
+        &mut self,
+        state: &DesktopUiState,
+        updated_at_ms: u64,
+    ) -> Result<(), StorageError> {
+        self.write_app_state_value(DESKTOP_UI_STATE_KEY, state, updated_at_ms)
+    }
+
+    pub fn set_mcp_approvals(
+        &mut self,
+        approvals: &PersistedMcpApprovals,
+        updated_at_ms: u64,
+    ) -> Result<(), StorageError> {
+        self.write_app_state_value(MCP_APPROVALS_STATE_KEY, approvals, updated_at_ms)
+    }
+
+    pub fn patch_persisted_app_state(
+        &mut self,
+        preferences_patch: Option<AppPreferencesPatch>,
+        desktop_ui_patch: Option<DesktopUiStatePatch>,
+        updated_at_ms: u64,
+    ) -> Result<PatchedAppState, StorageError> {
+        self.transaction(|tx| {
+            let mut preferences = tx.read().get_preferences()?;
+
+            if let Some(patch) = preferences_patch {
+                preferences.apply_patch(patch);
+
+                tx.set_preferences(&preferences, updated_at_ms)?;
+            }
+
+            let mut desktop_ui = tx.read().get_desktop_ui_state()?;
+
+            if let Some(patch) = desktop_ui_patch {
+                desktop_ui.apply_patch(patch);
+
+                tx.set_desktop_ui_state(&desktop_ui, updated_at_ms)?;
+            }
+
+            Ok(PatchedAppState {
+                preferences,
+                desktop_ui,
+            })
+        })
+    }
+
+    pub(super) fn write_app_state_value<T: Serialize + ?Sized>(
+        &mut self,
+        key: &str,
+        value: &T,
+        updated_at_ms: u64,
+    ) -> Result<(), StorageError> {
+        let value_json = serde_json::to_string(value)?;
+
+        let mut statement = self.raw().prepare_cached(
+            "INSERT INTO app_state (key, value_json, updated_at_ms)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(key) DO UPDATE SET
+               value_json = excluded.value_json,
+               updated_at_ms = excluded.updated_at_ms",
+        )?;
+
+        statement.execute(params![key, value_json, u64_to_i64(updated_at_ms)])?;
+
+        Ok(())
     }
 }
 

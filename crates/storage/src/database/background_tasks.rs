@@ -7,7 +7,7 @@ use nmd_protocol::id::{BackgroundTaskId, ChatId, SubagentId, ToolCallId};
 use rusqlite::{Result as SqliteResult, Row, params};
 use serde::Deserialize;
 
-use super::{SqliteDatabase, i64_to_u64, now_ms, parse_validated_array_json, u64_to_i64};
+use super::{DbRead, DbWrite, i64_to_u64, now_ms, parse_validated_array_json, u64_to_i64};
 use crate::error::StorageError;
 use crate::records::StoredBackgroundTaskRecord;
 
@@ -79,9 +79,32 @@ fn decode_background_task_row(row: &Row<'_>) -> SqliteResult<StoredBackgroundTas
     })
 }
 
-impl SqliteDatabase {
-    pub fn upsert_chat_background_task(
+impl DbRead<'_> {
+    pub fn list_chat_background_tasks(
         &self,
+        chat_id: &ChatId,
+    ) -> Result<Vec<StoredBackgroundTaskRecord>, StorageError> {
+        let mut statement = self.raw().prepare_cached(
+            "SELECT
+               task_id, group_id, turn, task_kind, label, command, cwd, status, exit_code,
+               progress, summary, error, output_preview, output_file, resource_links_json,
+               parent_tool_call_id, parent_subagent_id, started_at_ms, settled_at_ms,
+               duration_ms, can_stop, has_output, updated_at_ms
+             FROM chat_background_tasks
+             WHERE chat_id = ?1
+             ORDER BY started_at_ms ASC, task_id ASC",
+        )?;
+
+        let rows = statement.query_map([chat_id.as_str()], decode_background_task_row)?;
+
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(StorageError::from)
+    }
+}
+
+impl DbWrite<'_> {
+    pub fn upsert_chat_background_task(
+        &mut self,
         chat_id: &ChatId,
         summary: &BackgroundTask,
         updated_at_ms: Option<u64>,
@@ -93,7 +116,7 @@ impl SqliteDatabase {
             _ => None,
         };
 
-        let mut statement = self.conn.prepare_cached(
+        let mut statement = self.raw().prepare_cached(
             "INSERT INTO chat_background_tasks (
                chat_id, task_id, group_id, turn, task_kind, label, command, cwd,
                status, exit_code, progress, summary, error, output_preview, output_file,
@@ -168,29 +191,8 @@ impl SqliteDatabase {
         Ok(())
     }
 
-    pub fn list_chat_background_tasks(
-        &self,
-        chat_id: &ChatId,
-    ) -> Result<Vec<StoredBackgroundTaskRecord>, StorageError> {
-        let mut statement = self.conn.prepare_cached(
-            "SELECT
-               task_id, group_id, turn, task_kind, label, command, cwd, status, exit_code,
-               progress, summary, error, output_preview, output_file, resource_links_json,
-               parent_tool_call_id, parent_subagent_id, started_at_ms, settled_at_ms,
-               duration_ms, can_stop, has_output, updated_at_ms
-             FROM chat_background_tasks
-             WHERE chat_id = ?1
-             ORDER BY started_at_ms ASC, task_id ASC",
-        )?;
-
-        let rows = statement.query_map([chat_id.as_str()], decode_background_task_row)?;
-
-        rows.collect::<Result<Vec<_>, _>>()
-            .map_err(StorageError::from)
-    }
-
-    pub(super) fn clear_all_background_tasks(&self) -> Result<(), StorageError> {
-        self.conn
+    pub(super) fn clear_all_background_tasks(&mut self) -> Result<(), StorageError> {
+        self.raw()
             .prepare_cached("DELETE FROM chat_background_tasks")?
             .execute([])?;
 
@@ -198,12 +200,12 @@ impl SqliteDatabase {
     }
 
     pub(super) fn copy_background_tasks_for_fork(
-        &self,
+        &mut self,
         source_chat_id: &ChatId,
         target_chat_id: &ChatId,
     ) -> Result<(), StorageError> {
         let root_payloads: Vec<String> = {
-            let mut statement = self.conn.prepare_cached(
+            let mut statement = self.raw().prepare_cached(
                 "SELECT payload_json FROM transcript_items
                  WHERE chat_id = ?1 AND kind = 'background_task'",
             )?;
@@ -229,7 +231,7 @@ impl SqliteDatabase {
             return Ok(());
         }
 
-        let mut copy_task = self.conn.prepare_cached(
+        let mut copy_task = self.raw().prepare_cached(
             "INSERT OR REPLACE INTO chat_background_tasks (
                chat_id, task_id, group_id, turn, task_kind, label, command, cwd,
                status, exit_code, progress, summary, error, output_preview, output_file,

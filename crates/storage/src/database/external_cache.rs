@@ -3,7 +3,7 @@ use nmd_protocol::provider::ProviderKind;
 use nmd_protocol::workspace::ExternalChatSource;
 use rusqlite::{OptionalExtension, Result as SqliteResult, Row, params};
 
-use super::{SqliteDatabase, i64_to_u64, u64_to_i64};
+use super::{DbRead, DbWrite, i64_to_u64, u64_to_i64};
 use crate::error::StorageError;
 use crate::records::ExternalChatCacheRecord;
 
@@ -45,7 +45,7 @@ fn map_external_cache_row(row: &Row<'_>) -> SqliteResult<ExternalChatCacheRecord
     })
 }
 
-impl SqliteDatabase {
+impl DbRead<'_> {
     pub fn list_external_chat_cache(
         &self,
         source: Option<ExternalChatSource>,
@@ -58,7 +58,7 @@ impl SqliteDatabase {
                  ORDER BY updated_at_ms DESC"
             );
 
-            let mut statement = self.conn.prepare_cached(&sql)?;
+            let mut statement = self.raw().prepare_cached(&sql)?;
 
             let rows = statement.query_map([source.as_str()], map_external_cache_row)?;
 
@@ -73,7 +73,7 @@ impl SqliteDatabase {
              ORDER BY updated_at_ms DESC"
         );
 
-        let mut statement = self.conn.prepare_cached(&sql)?;
+        let mut statement = self.raw().prepare_cached(&sql)?;
 
         let rows = statement.query_map([], map_external_cache_row)?;
 
@@ -94,7 +94,7 @@ impl SqliteDatabase {
              LIMIT 1"
         );
 
-        let mut statement = self.conn.prepare_cached(&sql)?;
+        let mut statement = self.raw().prepare_cached(&sql)?;
 
         statement
             .query_row(
@@ -104,17 +104,19 @@ impl SqliteDatabase {
             .optional()
             .map_err(StorageError::from)
     }
+}
 
+impl DbWrite<'_> {
     pub fn upsert_external_chat_cache(
-        &self,
+        &mut self,
         records: &[ExternalChatCacheRecord],
     ) -> Result<(), StorageError> {
         if records.is_empty() {
             return Ok(());
         }
 
-        self.savepoint(|| {
-            let mut statement = self.conn.prepare_cached(
+        self.transaction(|tx| {
+            let mut statement = tx.raw().prepare_cached(
                 "INSERT INTO external_chat_cache (
                    file_path, source, provider_kind, external_chat_id, mtime_ms, size_bytes,
                    cwd, title, preview_snippet, message_count, created_at_ms, updated_at_ms,
@@ -159,14 +161,17 @@ impl SqliteDatabase {
         })
     }
 
-    pub fn delete_external_chat_cache(&self, file_paths: &[String]) -> Result<usize, StorageError> {
+    pub fn delete_external_chat_cache(
+        &mut self,
+        file_paths: &[String],
+    ) -> Result<usize, StorageError> {
         if file_paths.is_empty() {
             return Ok(0);
         }
 
-        self.savepoint(|| {
-            let mut statement = self
-                .conn
+        self.transaction(|tx| {
+            let mut statement = tx
+                .raw()
                 .prepare_cached("DELETE FROM external_chat_cache WHERE file_path = ?1")?;
 
             let mut deleted = 0;

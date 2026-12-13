@@ -1,0 +1,894 @@
+use std::collections::{HashMap, VecDeque};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
+
+use nmd_protocol::id::{ChatId, DeviceId, ProviderId, TerminalId};
+use parking_lot::{Condvar, Mutex};
+use rusqlite::InterruptHandle;
+use tokio::sync::oneshot;
+use tracing::{error, warn};
+
+use super::{DbRead, DbWrite, SqliteConn};
+use crate::error::StorageError;
+use crate::records::{EarlierChatFindSummary, GlobalSearchQuery, GlobalSearchResponse};
+
+const WAL_READER_THREADS: usize = 2;
+const WRITER_ORDERED_BATCH_LIMIT: usize = 64;
+
+/// Coalescing key for high-frequency non-critical writes.
+///
+/// Submitting a newer write with the same `CoalesceKey` supersedes any queued, unstarted write
+/// for that key before the writer thread executes the batch.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum CoalesceKey {
+    DesktopUiState,
+    ChatDraft(ChatId),
+    ChatHibernated(ChatId),
+    McpApprovals,
+    ProviderModelCache(ProviderId),
+    TerminalMeta(TerminalId),
+    TerminalDrawerOpen(TerminalId),
+    TerminalHibernated(TerminalId),
+    RemoteDeviceLastSeen(DeviceId),
+}
+
+type BoxedOrderedJob = Box<dyn FnOnce(&mut SqliteConn) + Send + 'static>;
+type BoxedCoalescedJob =
+    Box<dyn FnOnce(&mut DbWrite<'_>) -> Result<(), StorageError> + Send + 'static>;
+type BoxedReadJob = Box<dyn FnOnce(&SqliteConn) + Send + 'static>;
+
+enum WriterJob {
+    Ordered(BoxedOrderedJob),
+    Flush {
+        checkpoint: bool,
+        ack: oneshot::Sender<()>,
+    },
+}
+
+#[derive(Default)]
+struct WriterQueue {
+    ordered: VecDeque<WriterJob>,
+    coalesced_order: VecDeque<CoalesceKey>,
+    coalesced_jobs: HashMap<CoalesceKey, BoxedCoalescedJob>,
+    shutdown_requested: bool,
+    closed: bool,
+}
+
+struct WriterChannel {
+    queue: Mutex<WriterQueue>,
+    condvar: Condvar,
+}
+
+#[derive(Default)]
+struct ReaderQueue {
+    jobs: VecDeque<BoxedReadJob>,
+    shutdown_requested: bool,
+}
+
+struct ReaderChannel {
+    queue: Mutex<ReaderQueue>,
+    condvar: Condvar,
+}
+
+struct SearchRequest {
+    query: GlobalSearchQuery,
+    reply: oneshot::Sender<Result<GlobalSearchResponse, StorageError>>,
+}
+
+#[derive(Default)]
+struct SearchSlot {
+    pending: Option<SearchRequest>,
+    shutdown_requested: bool,
+}
+
+struct SearchChannel {
+    slot: Mutex<SearchSlot>,
+    condvar: Condvar,
+    interrupt_handle: InterruptHandle,
+}
+
+struct DatabaseInner {
+    db_path: Option<PathBuf>,
+    writer: Arc<WriterChannel>,
+    readers: Option<Arc<ReaderChannel>>,
+    search: Option<Arc<SearchChannel>>,
+    threads: Mutex<Vec<JoinHandle<()>>>,
+}
+
+/// Thread-safe, cheaply cloneable handle to the NiuMaDev SQLite actor system.
+///
+/// Owns one exclusive writer OS thread (`nmd-db-writer`), two WAL read-only OS threads
+/// (`nmd-db-reader-0/1`), and one interruptible global-search OS thread (`nmd-db-search`) for
+/// file-backed databases. In-memory databases run on a single writer thread and transparently
+/// route reads and searches to it.
+#[derive(Clone)]
+pub struct Database {
+    inner: Arc<DatabaseInner>,
+}
+
+impl Database {
+    /// Opens a file-backed WAL database, runs declarative migrations, executes a one-shot startup
+    /// hydration closure on the writer connection before spawning background worker threads, and
+    /// returns the live `Database` handle together with the hydrated payload.
+    pub fn open_and_hydrate<H, F>(
+        db_path: impl AsRef<Path>,
+        hydrate: F,
+    ) -> Result<(Self, H), StorageError>
+    where
+        F: FnOnce(&mut DbWrite<'_>) -> Result<H, StorageError>,
+    {
+        let mut conn = SqliteConn::open(db_path)?;
+
+        let hydrated = {
+            let mut tx = DbWrite { conn: &mut conn };
+
+            hydrate(&mut tx)?
+        };
+
+        let db = Self::start_actors(conn)?;
+
+        Ok((db, hydrated))
+    }
+
+    /// Opens a file-backed WAL database without a startup hydration payload.
+    pub fn open(db_path: impl AsRef<Path>) -> Result<Self, StorageError> {
+        let (db, ()) = Self::open_and_hydrate(db_path, |_| Ok(()))?;
+
+        Ok(db)
+    }
+
+    /// Opens an in-memory database and runs a one-shot startup hydration closure.
+    pub fn open_in_memory_and_hydrate<H, F>(hydrate: F) -> Result<(Self, H), StorageError>
+    where
+        F: FnOnce(&mut DbWrite<'_>) -> Result<H, StorageError>,
+    {
+        let mut conn = SqliteConn::open_in_memory()?;
+
+        let hydrated = {
+            let mut tx = DbWrite { conn: &mut conn };
+
+            hydrate(&mut tx)?
+        };
+
+        let db = Self::start_actors(conn)?;
+
+        Ok((db, hydrated))
+    }
+
+    /// Opens an in-memory database without a startup hydration payload.
+    pub fn open_in_memory() -> Result<Self, StorageError> {
+        let (db, ()) = Self::open_in_memory_and_hydrate(|_| Ok(()))?;
+
+        Ok(db)
+    }
+
+    /// Returns the filesystem path for file-backed databases, or `None` for `:memory:`.
+    pub fn db_path(&self) -> Option<&Path> {
+        self.inner.db_path.as_deref()
+    }
+
+    /// Executes a serialized read-write closure on `nmd-db-writer`.
+    pub async fn write<T, F>(&self, f: F) -> Result<T, StorageError>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut DbWrite<'_>) -> Result<T, StorageError> + Send + 'static,
+    {
+        let (tx, rx) = oneshot::channel();
+
+        let job: BoxedOrderedJob = Box::new(move |conn: &mut SqliteConn| {
+            let outcome = match catch_unwind(AssertUnwindSafe(|| {
+                let mut writer = DbWrite { conn };
+
+                f(&mut writer)
+            })) {
+                Ok(result) => result,
+                Err(_) => {
+                    error!("panic inside Database::write closure");
+
+                    Err(StorageError::Closed)
+                }
+            };
+
+            let _ = tx.send(outcome);
+        });
+
+        {
+            let mut queue = self.inner.writer.queue.lock();
+
+            if queue.closed || queue.shutdown_requested {
+                return Err(StorageError::Closed);
+            }
+
+            queue.ordered.push_back(WriterJob::Ordered(job));
+            self.inner.writer.condvar.notify_one();
+        }
+
+        rx.await.map_err(|_| StorageError::Closed)?
+    }
+
+    /// Enqueues a fire-and-forget ordered write on `nmd-db-writer`.
+    ///
+    /// Executes in strict FIFO submission order relative to `write()` and other
+    /// `write_detached()` calls; errors are logged on the writer thread.
+    pub fn write_detached<F>(&self, f: F)
+    where
+        F: FnOnce(&mut DbWrite<'_>) -> Result<(), StorageError> + Send + 'static,
+    {
+        let job: BoxedOrderedJob = Box::new(move |conn: &mut SqliteConn| {
+            let outcome = match catch_unwind(AssertUnwindSafe(|| {
+                let mut writer = DbWrite { conn };
+
+                f(&mut writer)
+            })) {
+                Ok(result) => result,
+                Err(_) => {
+                    error!("panic inside Database::write_detached closure");
+
+                    return;
+                }
+            };
+
+            if let Err(err) = outcome {
+                warn!(%err, "detached database write failed");
+            }
+        });
+
+        let mut queue = self.inner.writer.queue.lock();
+
+        if queue.closed || queue.shutdown_requested {
+            return;
+        }
+
+        queue.ordered.push_back(WriterJob::Ordered(job));
+        self.inner.writer.condvar.notify_one();
+    }
+
+    /// Enqueues a fire-and-forget write that coalesces with any unstarted write sharing `key`.
+    pub fn write_coalesced<F>(&self, key: CoalesceKey, f: F)
+    where
+        F: FnOnce(&mut DbWrite<'_>) -> Result<(), StorageError> + Send + 'static,
+    {
+        let mut queue = self.inner.writer.queue.lock();
+
+        if queue.closed || queue.shutdown_requested {
+            return;
+        }
+
+        let job: BoxedCoalescedJob = Box::new(f);
+
+        if queue.coalesced_jobs.insert(key.clone(), job).is_none() {
+            queue.coalesced_order.push_back(key);
+        }
+
+        self.inner.writer.condvar.notify_one();
+    }
+
+    /// Executes a compile-time read-only closure on the WAL reader pool (or on the writer thread
+    /// for `:memory:` databases).
+    pub async fn read<T, F>(&self, f: F) -> Result<T, StorageError>
+    where
+        T: Send + 'static,
+        F: FnOnce(DbRead<'_>) -> Result<T, StorageError> + Send + 'static,
+    {
+        let (tx, rx) = oneshot::channel();
+
+        if let Some(readers) = &self.inner.readers {
+            let job: BoxedReadJob = Box::new(move |conn: &SqliteConn| {
+                let outcome = match catch_unwind(AssertUnwindSafe(|| f(DbRead { conn }))) {
+                    Ok(result) => result,
+                    Err(_) => {
+                        error!("panic inside Database::read closure");
+
+                        Err(StorageError::Closed)
+                    }
+                };
+
+                let _ = tx.send(outcome);
+            });
+
+            {
+                let mut queue = readers.queue.lock();
+
+                if queue.shutdown_requested {
+                    return Err(StorageError::Closed);
+                }
+
+                queue.jobs.push_back(job);
+                readers.condvar.notify_one();
+            }
+        } else {
+            let job: BoxedOrderedJob = Box::new(move |conn: &mut SqliteConn| {
+                let outcome = match catch_unwind(AssertUnwindSafe(|| f(DbRead { conn }))) {
+                    Ok(result) => result,
+                    Err(_) => {
+                        error!("panic inside in-memory Database::read closure");
+
+                        Err(StorageError::Closed)
+                    }
+                };
+
+                let _ = tx.send(outcome);
+            });
+
+            {
+                let mut queue = self.inner.writer.queue.lock();
+
+                if queue.closed || queue.shutdown_requested {
+                    return Err(StorageError::Closed);
+                }
+
+                queue.ordered.push_back(WriterJob::Ordered(job));
+                self.inner.writer.condvar.notify_one();
+            }
+        }
+
+        rx.await.map_err(|_| StorageError::Closed)?
+    }
+
+    /// Executes an interruptible global FTS search. Starting a new query automatically interrupts
+    /// any previous in-flight search via SQLite's native `InterruptHandle`.
+    pub async fn search_global(
+        &self,
+        query: GlobalSearchQuery,
+    ) -> Result<GlobalSearchResponse, StorageError> {
+        if let Some(search) = &self.inner.search {
+            let (tx, rx) = oneshot::channel();
+
+            {
+                let mut slot = search.slot.lock();
+
+                if slot.shutdown_requested {
+                    return Err(StorageError::Closed);
+                }
+
+                // Supersede any queued request and interrupt any query currently executing.
+                slot.pending = Some(SearchRequest { query, reply: tx });
+                search.interrupt_handle.interrupt();
+                search.condvar.notify_one();
+            }
+
+            return match rx.await {
+                Ok(result) => result,
+                Err(_) => Err(StorageError::Database {
+                    message: "search superseded by newer query".to_string(),
+                    kind: crate::error::DatabaseErrorKind::Interrupted,
+                }),
+            };
+        }
+
+        self.read(move |db| db.global_search(&query)).await
+    }
+
+    /// Counts matches in unloaded earlier transcript rows (`seq < before_seq`) for a single chat
+    /// on the WAL reader pool.
+    pub async fn find_earlier_in_chat(
+        &self,
+        chat_id: ChatId,
+        before_seq: i64,
+        query: String,
+        case_sensitive: bool,
+    ) -> Result<EarlierChatFindSummary, StorageError> {
+        self.read(move |db| db.find_earlier_in_chat(&chat_id, before_seq, &query, case_sensitive))
+            .await
+    }
+
+    /// Waits until all previously submitted ordered and coalesced writes have committed.
+    pub async fn flush(&self) -> Result<(), StorageError> {
+        let (tx, rx) = oneshot::channel();
+
+        {
+            let mut queue = self.inner.writer.queue.lock();
+
+            if queue.closed || queue.shutdown_requested {
+                return Err(StorageError::Closed);
+            }
+
+            queue.ordered.push_back(WriterJob::Flush {
+                checkpoint: false,
+                ack: tx,
+            });
+            self.inner.writer.condvar.notify_one();
+        }
+
+        rx.await.map_err(|_| StorageError::Closed)
+    }
+
+    /// Drains all queued and coalesced writes, executes `PRAGMA wal_checkpoint(TRUNCATE)` on
+    /// file-backed databases, and signals all worker OS threads to exit cleanly.
+    pub async fn shutdown(&self) {
+        let (tx, rx) = oneshot::channel();
+
+        {
+            let mut queue = self.inner.writer.queue.lock();
+
+            if !queue.closed && !queue.shutdown_requested {
+                queue.ordered.push_back(WriterJob::Flush {
+                    checkpoint: true,
+                    ack: tx,
+                });
+                queue.shutdown_requested = true;
+                self.inner.writer.condvar.notify_one();
+            } else {
+                drop(tx);
+            }
+        }
+
+        if let Some(readers) = &self.inner.readers {
+            let mut queue = readers.queue.lock();
+            queue.shutdown_requested = true;
+            readers.condvar.notify_all();
+        }
+
+        if let Some(search) = &self.inner.search {
+            let mut slot = search.slot.lock();
+            slot.shutdown_requested = true;
+            slot.pending = None;
+            search.interrupt_handle.interrupt();
+            search.condvar.notify_all();
+        }
+
+        let _ = rx.await;
+    }
+
+    fn start_actors(writer_conn: SqliteConn) -> Result<Self, StorageError> {
+        let db_path = writer_conn.db_path().map(Path::to_path_buf);
+
+        let writer = Arc::new(WriterChannel {
+            queue: Mutex::new(WriterQueue::default()),
+            condvar: Condvar::new(),
+        });
+
+        let mut threads = Vec::new();
+
+        // Pre-open WAL reader and search connections on the calling thread so open errors are
+        // returned synchronously instead of failing silently inside spawned threads.
+        let (readers, reader_conns, search, search_conn) = if let Some(path) = db_path.as_deref() {
+            let mut reader_conns = Vec::with_capacity(WAL_READER_THREADS);
+
+            for _ in 0..WAL_READER_THREADS {
+                reader_conns.push(SqliteConn::open_readonly(path)?);
+            }
+
+            let search_conn = SqliteConn::open_readonly(path)?;
+            let interrupt_handle = search_conn.raw().get_interrupt_handle();
+
+            let readers = Arc::new(ReaderChannel {
+                queue: Mutex::new(ReaderQueue::default()),
+                condvar: Condvar::new(),
+            });
+
+            let search = Arc::new(SearchChannel {
+                slot: Mutex::new(SearchSlot::default()),
+                condvar: Condvar::new(),
+                interrupt_handle,
+            });
+
+            (Some(readers), reader_conns, Some(search), Some(search_conn))
+        } else {
+            (None, Vec::new(), None, None)
+        };
+
+        let writer_channel = Arc::clone(&writer);
+
+        threads.push(
+            thread::Builder::new()
+                .name("nmd-db-writer".to_string())
+                .spawn(move || run_writer_loop(writer_conn, writer_channel))
+                .map_err(StorageError::Io)?,
+        );
+
+        if let Some(reader_channel) = &readers {
+            for (index, reader_conn) in reader_conns.into_iter().enumerate() {
+                let channel = Arc::clone(reader_channel);
+
+                threads.push(
+                    thread::Builder::new()
+                        .name(format!("nmd-db-reader-{index}"))
+                        .spawn(move || run_reader_loop(reader_conn, channel))
+                        .map_err(StorageError::Io)?,
+                );
+            }
+        }
+
+        if let (Some(search_channel), Some(search_conn)) = (&search, search_conn) {
+            let channel = Arc::clone(search_channel);
+
+            threads.push(
+                thread::Builder::new()
+                    .name("nmd-db-search".to_string())
+                    .spawn(move || run_search_loop(search_conn, channel))
+                    .map_err(StorageError::Io)?,
+            );
+        }
+
+        Ok(Self {
+            inner: Arc::new(DatabaseInner {
+                db_path,
+                writer,
+                readers,
+                search,
+                threads: Mutex::new(threads),
+            }),
+        })
+    }
+}
+
+impl Drop for DatabaseInner {
+    fn drop(&mut self) {
+        {
+            let mut queue = self.writer.queue.lock();
+            queue.shutdown_requested = true;
+            self.writer.condvar.notify_all();
+        }
+
+        if let Some(readers) = &self.readers {
+            let mut queue = readers.queue.lock();
+            queue.shutdown_requested = true;
+            readers.condvar.notify_all();
+        }
+
+        if let Some(search) = &self.search {
+            let mut slot = search.slot.lock();
+            slot.shutdown_requested = true;
+            slot.pending = None;
+            search.interrupt_handle.interrupt();
+            search.condvar.notify_all();
+        }
+
+        let handles = std::mem::take(&mut *self.threads.lock());
+
+        for handle in handles {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn run_writer_loop(mut conn: SqliteConn, channel: Arc<WriterChannel>) {
+    loop {
+        let mut ordered_batch = Vec::new();
+        let mut coalesced_batch = Vec::new();
+        let mut should_exit = false;
+
+        {
+            let mut queue = channel.queue.lock();
+
+            while queue.ordered.is_empty()
+                && queue.coalesced_order.is_empty()
+                && !queue.shutdown_requested
+            {
+                channel.condvar.wait(&mut queue);
+            }
+
+            while ordered_batch.len() < WRITER_ORDERED_BATCH_LIMIT {
+                let Some(job) = queue.ordered.pop_front() else {
+                    break;
+                };
+
+                let is_flush = matches!(job, WriterJob::Flush { .. });
+                ordered_batch.push(job);
+
+                if is_flush {
+                    break;
+                }
+            }
+
+            let needs_coalesced_drain = ordered_batch.is_empty()
+                || matches!(ordered_batch.last(), Some(WriterJob::Flush { .. }))
+                || queue.shutdown_requested;
+
+            if needs_coalesced_drain && !queue.coalesced_order.is_empty() {
+                drain_coalesced_queue(&mut queue, &mut coalesced_batch);
+            }
+
+            if queue.shutdown_requested
+                && queue.ordered.is_empty()
+                && queue.coalesced_order.is_empty()
+            {
+                should_exit = true;
+            }
+        }
+
+        let mut pending_flush: Option<(bool, oneshot::Sender<()>)> = None;
+
+        for job in ordered_batch {
+            match job {
+                WriterJob::Ordered(run) => run(&mut conn),
+                WriterJob::Flush { checkpoint, ack } => {
+                    pending_flush = Some((checkpoint, ack));
+                }
+            }
+        }
+
+        if !coalesced_batch.is_empty() {
+            execute_coalesced_batch(&mut conn, coalesced_batch);
+        }
+
+        if let Some((checkpoint, ack)) = pending_flush {
+            if checkpoint {
+                conn.checkpoint_truncate();
+            }
+
+            let _ = ack.send(());
+        }
+
+        if should_exit {
+            // Drain any last coalesced jobs submitted just before shutdown_requested was set.
+            let mut final_coalesced = Vec::new();
+
+            {
+                let mut queue = channel.queue.lock();
+                drain_coalesced_queue(&mut queue, &mut final_coalesced);
+                queue.closed = true;
+            }
+
+            if !final_coalesced.is_empty() {
+                execute_coalesced_batch(&mut conn, final_coalesced);
+            }
+
+            conn.checkpoint_truncate();
+
+            break;
+        }
+    }
+}
+
+fn drain_coalesced_queue(queue: &mut WriterQueue, out: &mut Vec<(CoalesceKey, BoxedCoalescedJob)>) {
+    while let Some(key) = queue.coalesced_order.pop_front() {
+        if let Some(job) = queue.coalesced_jobs.remove(&key) {
+            out.push((key, job));
+        }
+    }
+}
+
+fn execute_coalesced_batch(conn: &mut SqliteConn, batch: Vec<(CoalesceKey, BoxedCoalescedJob)>) {
+    // Wrap the entire coalesced batch in one SQLite transaction to amortize WAL fsyncs while
+    // isolating each coalesced job inside its own savepoint so one error cannot poison siblings.
+    if let Err(error) = conn.raw().execute_batch("BEGIN IMMEDIATE;") {
+        warn!(%error, "failed to begin coalesced write transaction");
+
+        for (key, job) in batch {
+            run_single_coalesced_job(conn, &key, job);
+        }
+
+        return;
+    }
+
+    for (key, job) in batch {
+        run_single_coalesced_job(conn, &key, job);
+    }
+
+    if let Err(error) = conn.raw().execute_batch("COMMIT;") {
+        warn!(%error, "failed to commit coalesced write transaction");
+
+        let _ = conn.raw().execute_batch("ROLLBACK;");
+    }
+}
+
+fn run_single_coalesced_job(conn: &mut SqliteConn, key: &CoalesceKey, job: BoxedCoalescedJob) {
+    let outcome = conn.savepoint(|conn| {
+        let mut writer = DbWrite { conn };
+
+        job(&mut writer)
+    });
+
+    if let Err(error) = outcome {
+        warn!(?key, %error, "coalesced database write failed");
+    }
+}
+
+fn run_reader_loop(conn: SqliteConn, channel: Arc<ReaderChannel>) {
+    loop {
+        let job = {
+            let mut queue = channel.queue.lock();
+
+            while queue.jobs.is_empty() && !queue.shutdown_requested {
+                channel.condvar.wait(&mut queue);
+            }
+
+            if let Some(job) = queue.jobs.pop_front() {
+                job
+            } else if queue.shutdown_requested {
+                break;
+            } else {
+                continue;
+            }
+        };
+
+        job(&conn);
+    }
+}
+
+fn run_search_loop(conn: SqliteConn, channel: Arc<SearchChannel>) {
+    loop {
+        let request = {
+            let mut slot = channel.slot.lock();
+
+            while slot.pending.is_none() && !slot.shutdown_requested {
+                channel.condvar.wait(&mut slot);
+            }
+
+            if slot.shutdown_requested {
+                break;
+            }
+
+            slot.pending.take()
+        };
+
+        let Some(request) = request else {
+            continue;
+        };
+
+        let outcome = match catch_unwind(AssertUnwindSafe(|| {
+            let reader = DbRead { conn: &conn };
+
+            reader.global_search(&request.query)
+        })) {
+            Ok(result) => result,
+            Err(_) => {
+                error!("panic inside global search worker");
+
+                Err(StorageError::Closed)
+            }
+        };
+
+        let _ = request.reply.send(outcome);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+
+    use nmd_protocol::id::{ChatId, WorkspaceId};
+    use nmd_protocol::workspace::WorkspaceConfig;
+    use tempfile::tempdir;
+
+    use super::{CoalesceKey, Database};
+    use crate::records::GlobalSearchQuery;
+
+    #[tokio::test]
+    async fn wal_reads_do_not_block_behind_slow_write_transaction() {
+        let dir = tempdir().expect("tempdir");
+        let db_path = dir.path().join("wal_concurrency.sqlite");
+
+        let db = Database::open(&db_path).expect("open db");
+
+        let ws = WorkspaceConfig {
+            id: WorkspaceId::from("ws-1"),
+            name: "Alpha".to_string(),
+            root_path: "/tmp/alpha".to_string(),
+            additional_dirs: Vec::new(),
+            trust_policy: None,
+            default_provider_id: None,
+            temporary: false,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        };
+
+        db.write(move |tx| tx.upsert_workspace(&ws, Some(0)))
+            .await
+            .expect("seed workspace");
+
+        let db_writer = db.clone();
+        let writer_task = tokio::spawn(async move {
+            db_writer
+                .write(|tx| {
+                    tx.transaction(|tx| {
+                        std::thread::sleep(Duration::from_millis(250));
+                        tx.set_workspace_temporary(&WorkspaceId::from("ws-1"), false, 2)
+                    })
+                })
+                .await
+                .expect("slow write")
+        });
+
+        // Give the writer thread a moment to enter the slow transaction.
+        tokio::time::sleep(Duration::from_millis(25)).await;
+
+        let started = Instant::now();
+        let workspaces = db
+            .read(|rx| rx.list_workspaces())
+            .await
+            .expect("concurrent wal read");
+        let elapsed = started.elapsed();
+
+        assert_eq!(workspaces.len(), 1);
+        assert!(
+            elapsed < Duration::from_millis(150),
+            "WAL read waited {elapsed:?} behind slow write transaction"
+        );
+
+        let _ = writer_task.await.expect("join writer");
+        db.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn coalesced_writes_deduplicate_and_flush_on_shutdown() {
+        let dir = tempdir().expect("tempdir");
+        let db_path = dir.path().join("coalesce.sqlite");
+        let db = Database::open(&db_path).expect("open db");
+
+        let executed = Arc::new(AtomicUsize::new(0));
+
+        // Block the writer briefly so the burst of coalesced writes accumulates in the queue.
+        let barrier_db = db.clone();
+        let barrier = tokio::spawn(async move {
+            barrier_db
+                .write(|_| {
+                    std::thread::sleep(Duration::from_millis(80));
+                    Ok(())
+                })
+                .await
+                .expect("barrier")
+        });
+
+        tokio::time::sleep(Duration::from_millis(15)).await;
+
+        for idx in 0..100_u64 {
+            let counter = Arc::clone(&executed);
+            db.write_coalesced(CoalesceKey::DesktopUiState, move |tx| {
+                counter.fetch_add(1, Ordering::Relaxed);
+                tx.set_app_state_raw("coalesce_counter", &serde_json::json!(idx), idx)
+            });
+        }
+
+        let draft_chat = ChatId::from("chat-draft-coalesce");
+        for idx in 0..20_u64 {
+            let key = CoalesceKey::ChatDraft(draft_chat.clone());
+            db.write_coalesced(key, move |tx| {
+                tx.set_app_state_raw("draft_seq", &serde_json::json!(idx), idx)
+            });
+        }
+
+        barrier.await.expect("join barrier");
+        db.shutdown().await;
+
+        assert!(
+            executed.load(Ordering::Relaxed) <= 5,
+            "expected coalescing to collapse 100 writes, executed {}",
+            executed.load(Ordering::Relaxed)
+        );
+
+        // Re-open to verify the final coalesced values survived shutdown + WAL checkpoint.
+        let reopened = Database::open(&db_path).expect("reopen db");
+        let counter_val = reopened
+            .read(|rx| rx.get_app_state_raw("coalesce_counter"))
+            .await
+            .expect("read counter");
+        let draft_val = reopened
+            .read(|rx| rx.get_app_state_raw("draft_seq"))
+            .await
+            .expect("read draft");
+
+        assert_eq!(counter_val, Some(serde_json::json!(99)));
+        assert_eq!(draft_val, Some(serde_json::json!(19)));
+
+        reopened.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn search_global_works_for_file_and_in_memory_databases() {
+        let mem = Database::open_in_memory().expect("in-memory db");
+        let resp = mem
+            .search_global(GlobalSearchQuery::default())
+            .await
+            .expect("search in-memory");
+        assert!(resp.conversations.is_empty());
+        assert!(resp.workspaces.is_empty());
+        mem.shutdown().await;
+
+        let dir = tempdir().expect("tempdir");
+        let file_db = Database::open(dir.path().join("search.sqlite")).expect("file db");
+        let resp = file_db
+            .search_global(GlobalSearchQuery::default())
+            .await
+            .expect("search file");
+        assert!(resp.conversations.is_empty());
+        assert!(resp.workspaces.is_empty());
+        file_db.shutdown().await;
+    }
+}

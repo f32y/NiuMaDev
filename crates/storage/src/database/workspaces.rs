@@ -9,7 +9,7 @@ use super::search::{
     delete_search_docs_for_temporary_workspaces, delete_search_docs_for_workspace,
 };
 use super::{
-    SqliteDatabase, i64_to_u64, parse_string_array_json, parse_validated_array_json, u64_to_i64,
+    DbRead, DbWrite, i64_to_u64, parse_string_array_json, parse_validated_array_json, u64_to_i64,
 };
 use crate::error::StorageError;
 use crate::records::RepoScriptTrustRecord;
@@ -91,7 +91,7 @@ fn map_repo_script_trust_row(row: &Row<'_>) -> SqliteResult<RepoScriptTrustRecor
     })
 }
 
-impl SqliteDatabase {
+impl DbRead<'_> {
     pub fn list_workspaces(&self) -> Result<Vec<WorkspaceConfig>, StorageError> {
         let sql = format!(
             "SELECT {WORKSPACE_SELECT_COLUMNS}
@@ -99,7 +99,7 @@ impl SqliteDatabase {
              ORDER BY sort_order ASC, created_at_ms ASC"
         );
 
-        let mut statement = self.conn.prepare_cached(&sql)?;
+        let mut statement = self.raw().prepare_cached(&sql)?;
 
         let rows = statement.query_map([], map_workspace_row)?;
 
@@ -117,7 +117,7 @@ impl SqliteDatabase {
              WHERE id = ?1"
         );
 
-        let mut statement = self.conn.prepare_cached(&sql)?;
+        let mut statement = self.raw().prepare_cached(&sql)?;
 
         statement
             .query_row([workspace_id.as_str()], map_workspace_row)
@@ -125,8 +125,67 @@ impl SqliteDatabase {
             .map_err(StorageError::from)
     }
 
-    pub fn upsert_workspace(
+    pub fn get_repo_script_trust(
         &self,
+        workspace_id: &WorkspaceId,
+        target_key: &str,
+    ) -> Result<Option<RepoScriptTrustRecord>, StorageError> {
+        let sql = format!(
+            "SELECT {REPO_SCRIPT_TRUST_COLUMNS}
+             FROM repo_script_trust
+             WHERE workspace_id = ?1 AND target_key = ?2"
+        );
+
+        let mut statement = self.raw().prepare_cached(&sql)?;
+
+        statement
+            .query_row(
+                params![workspace_id.as_str(), target_key],
+                map_repo_script_trust_row,
+            )
+            .optional()
+            .map_err(StorageError::from)
+    }
+
+    pub fn list_repo_script_trusts(
+        &self,
+        target_key: Option<&str>,
+    ) -> Result<Vec<RepoScriptTrustRecord>, StorageError> {
+        if let Some(target_key) = target_key {
+            let sql = format!(
+                "SELECT {REPO_SCRIPT_TRUST_COLUMNS}
+                 FROM repo_script_trust
+                 WHERE target_key = ?1
+                 ORDER BY updated_at_ms DESC"
+            );
+
+            let mut statement = self.raw().prepare_cached(&sql)?;
+
+            let rows = statement.query_map([target_key], map_repo_script_trust_row)?;
+
+            return rows
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(StorageError::from);
+        }
+
+        let sql = format!(
+            "SELECT {REPO_SCRIPT_TRUST_COLUMNS}
+             FROM repo_script_trust
+             ORDER BY updated_at_ms DESC"
+        );
+
+        let mut statement = self.raw().prepare_cached(&sql)?;
+
+        let rows = statement.query_map([], map_repo_script_trust_row)?;
+
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(StorageError::from)
+    }
+}
+
+impl DbWrite<'_> {
+    pub fn upsert_workspace(
+        &mut self,
         workspace: &WorkspaceConfig,
         sort_order: Option<i64>,
     ) -> Result<(), StorageError> {
@@ -135,7 +194,7 @@ impl SqliteDatabase {
             None => {
                 let existing_sort_order: Option<i64> = {
                     let mut statement = self
-                        .conn
+                        .raw()
                         .prepare_cached("SELECT sort_order FROM workspaces WHERE id = ?1")?;
 
                     statement
@@ -146,7 +205,7 @@ impl SqliteDatabase {
                 match existing_sort_order {
                     Some(order) => order,
                     None => {
-                        let mut statement = self.conn.prepare_cached(
+                        let mut statement = self.raw().prepare_cached(
                             "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM workspaces",
                         )?;
 
@@ -159,7 +218,7 @@ impl SqliteDatabase {
         let root_path_key = normalize_workspace_path_key(&workspace.root_path);
         let additional_dirs_json = serde_json::to_string(&workspace.additional_dirs)?;
 
-        let mut statement = self.conn.prepare_cached(
+        let mut statement = self.raw().prepare_cached(
             "INSERT INTO workspaces (
                id, name, root_path, root_path_key, additional_dirs_json, trust_policy,
                default_provider_id, temporary, sort_order, created_at_ms, updated_at_ms
@@ -193,9 +252,9 @@ impl SqliteDatabase {
         Ok(())
     }
 
-    pub fn reorder_workspaces(&self, ordered_ids: &[WorkspaceId]) -> Result<(), StorageError> {
+    pub fn reorder_workspaces(&mut self, ordered_ids: &[WorkspaceId]) -> Result<(), StorageError> {
         let existing_ids: Vec<String> = {
-            let mut statement = self.conn.prepare_cached(
+            let mut statement = self.raw().prepare_cached(
                 "SELECT id FROM workspaces ORDER BY sort_order ASC, created_at_ms ASC",
             )?;
 
@@ -223,9 +282,9 @@ impl SqliteDatabase {
             }
         }
 
-        self.savepoint(|| {
-            let mut statement = self
-                .conn
+        self.transaction(|tx| {
+            let mut statement = tx
+                .raw()
                 .prepare_cached("UPDATE workspaces SET sort_order = ?1 WHERE id = ?2")?;
 
             for (index, id) in resolved.iter().enumerate() {
@@ -237,17 +296,17 @@ impl SqliteDatabase {
     }
 
     pub fn delete_workspace(
-        &self,
+        &mut self,
         workspace_id: &WorkspaceId,
     ) -> Result<Vec<ChatId>, StorageError> {
-        let chat_ids = self.savepoint(|| {
-            let chat_ids = self.list_workspace_chat_ids(workspace_id)?;
+        let chat_ids = self.transaction(|tx| {
+            let chat_ids = tx.read().list_workspace_chat_ids(workspace_id)?;
 
             // Purge child search docs first so FTS5 delete triggers run before CASCADE.
-            delete_search_docs_for_workspace(&self.conn, workspace_id)?;
+            delete_search_docs_for_workspace(tx.raw(), workspace_id)?;
 
-            let mut statement = self
-                .conn
+            let mut statement = tx
+                .raw()
                 .prepare_cached("DELETE FROM workspaces WHERE id = ?1")?;
 
             statement.execute([workspace_id.as_str()])?;
@@ -261,12 +320,12 @@ impl SqliteDatabase {
     }
 
     pub fn set_workspace_temporary(
-        &self,
+        &mut self,
         workspace_id: &WorkspaceId,
         temporary: bool,
         updated_at_ms: u64,
     ) -> Result<bool, StorageError> {
-        let mut statement = self.conn.prepare_cached(
+        let mut statement = self.raw().prepare_cached(
             "UPDATE workspaces SET temporary = ?1, updated_at_ms = ?2 WHERE id = ?3",
         )?;
 
@@ -279,11 +338,11 @@ impl SqliteDatabase {
         Ok(affected > 0)
     }
 
-    pub fn delete_temporary_workspaces(&self) -> Result<TemporaryWorkspacePurge, StorageError> {
-        let purge = self.savepoint(|| {
+    pub fn delete_temporary_workspaces(&mut self) -> Result<TemporaryWorkspacePurge, StorageError> {
+        let purge = self.transaction(|tx| {
             let workspace_ids: Vec<WorkspaceId> = {
-                let mut statement = self
-                    .conn
+                let mut statement = tx
+                    .raw()
                     .prepare_cached("SELECT id FROM workspaces WHERE temporary = 1")?;
 
                 let rows = statement.query_map([], |row| {
@@ -300,7 +359,7 @@ impl SqliteDatabase {
             }
 
             let chat_ids: Vec<ChatId> = {
-                let mut statement = self.conn.prepare_cached(
+                let mut statement = tx.raw().prepare_cached(
                     "SELECT chat_id
                      FROM chats
                      WHERE workspace_id IN (SELECT id FROM workspaces WHERE temporary = 1)",
@@ -316,7 +375,7 @@ impl SqliteDatabase {
             };
 
             let terminal_ids: Vec<TerminalId> = {
-                let mut statement = self.conn.prepare_cached(
+                let mut statement = tx.raw().prepare_cached(
                     "SELECT id
                      FROM terminals
                      WHERE workspace_id IN (SELECT id FROM workspaces WHERE temporary = 1)",
@@ -331,9 +390,9 @@ impl SqliteDatabase {
                 rows.collect::<Result<Vec<_>, _>>()?
             };
 
-            delete_search_docs_for_temporary_workspaces(&self.conn)?;
+            delete_search_docs_for_temporary_workspaces(tx.raw())?;
 
-            self.conn
+            tx.raw()
                 .execute("DELETE FROM workspaces WHERE temporary = 1", [])?;
 
             Ok(TemporaryWorkspacePurge {
@@ -350,71 +409,14 @@ impl SqliteDatabase {
         Ok(purge)
     }
 
-    pub fn get_repo_script_trust(
-        &self,
-        workspace_id: &WorkspaceId,
-        target_key: &str,
-    ) -> Result<Option<RepoScriptTrustRecord>, StorageError> {
-        let sql = format!(
-            "SELECT {REPO_SCRIPT_TRUST_COLUMNS}
-             FROM repo_script_trust
-             WHERE workspace_id = ?1 AND target_key = ?2"
-        );
-
-        let mut statement = self.conn.prepare_cached(&sql)?;
-
-        statement
-            .query_row(
-                params![workspace_id.as_str(), target_key],
-                map_repo_script_trust_row,
-            )
-            .optional()
-            .map_err(StorageError::from)
-    }
-
-    pub fn list_repo_script_trusts(
-        &self,
-        target_key: Option<&str>,
-    ) -> Result<Vec<RepoScriptTrustRecord>, StorageError> {
-        if let Some(target_key) = target_key {
-            let sql = format!(
-                "SELECT {REPO_SCRIPT_TRUST_COLUMNS}
-                 FROM repo_script_trust
-                 WHERE target_key = ?1
-                 ORDER BY updated_at_ms DESC"
-            );
-
-            let mut statement = self.conn.prepare_cached(&sql)?;
-
-            let rows = statement.query_map([target_key], map_repo_script_trust_row)?;
-
-            return rows
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(StorageError::from);
-        }
-
-        let sql = format!(
-            "SELECT {REPO_SCRIPT_TRUST_COLUMNS}
-             FROM repo_script_trust
-             ORDER BY updated_at_ms DESC"
-        );
-
-        let mut statement = self.conn.prepare_cached(&sql)?;
-
-        let rows = statement.query_map([], map_repo_script_trust_row)?;
-
-        rows.collect::<Result<Vec<_>, _>>()
-            .map_err(StorageError::from)
-    }
-
     pub fn upsert_repo_script_trust(
-        &self,
+        &mut self,
         record: &RepoScriptTrustRecord,
     ) -> Result<(), StorageError> {
         let previous_hashes_json = serde_json::to_string(&record.previous_hashes)?;
         let approved_files_json = serde_json::to_string(&record.approved_files)?;
 
-        let mut statement = self.conn.prepare_cached(
+        let mut statement = self.raw().prepare_cached(
             "INSERT INTO repo_script_trust (
                workspace_id, target_key, latest_hash, previous_hashes_json,
                always_trust, approved_files_json, approved_at_ms, updated_at_ms
@@ -443,19 +445,19 @@ impl SqliteDatabase {
     }
 
     pub fn delete_repo_script_trust(
-        &self,
+        &mut self,
         workspace_id: &WorkspaceId,
         target_key: Option<&str>,
     ) -> Result<bool, StorageError> {
         let changes = if let Some(target_key) = target_key {
-            let mut statement = self.conn.prepare_cached(
+            let mut statement = self.raw().prepare_cached(
                 "DELETE FROM repo_script_trust WHERE workspace_id = ?1 AND target_key = ?2",
             )?;
 
             statement.execute(params![workspace_id.as_str(), target_key])?
         } else {
             let mut statement = self
-                .conn
+                .raw()
                 .prepare_cached("DELETE FROM repo_script_trust WHERE workspace_id = ?1")?;
 
             statement.execute([workspace_id.as_str()])?
