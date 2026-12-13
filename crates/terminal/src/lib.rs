@@ -7,7 +7,7 @@ pub use crate::block_list::{
     block_item_px, format_block_header_text, plan_list_reconcile, plan_remeasure, truncate_command,
     visible_rows,
 };
-pub use crate::blocks::{BlockEntry, BlockEvent, BlockMeta, BlockStore};
+pub use crate::blocks::{BlockEntry, BlockMeta, BlockSnapshot};
 pub use crate::controller::{
     AutoScrollDir, FindState, KeyGuardDecision, PaneController, SearchMatchIndex,
     SelectionDragState, WheelOutcome,
@@ -32,20 +32,22 @@ pub use crate::osc133::{
     CommandCapture, CommandStart, PromptRegion, PromptSniffer, SnifferMark, render_command_echo,
 };
 pub use crate::profiles::{
-    ProfileCatalog, TargetPlatform, detect_terminal_profiles, detect_terminal_profiles_with,
-    escape_path_for_shell, format_args, is_powershell_command, merge_profiles, parse_args,
-    parse_wsl_distro_list_output, resolve_effective_default_profile, resolve_profile_cwd,
+    TargetPlatform, detect_terminal_profiles, detect_terminal_profiles_with, escape_path_for_shell,
+    format_args, is_powershell_command, merge_profiles, parse_args, parse_wsl_distro_list_output,
+    resolve_effective_default_profile, resolve_profile_cwd,
 };
 pub use crate::pty::{
-    AsyncPty, LocalPty, MockPty, MockPtyController, PowerShellCompatibility, ProcessTree, PtySize,
-    PtySpawnOptions, USES_CONPTY, resolve_cwd, resolve_default_shell, spawn_pty,
+    AsyncPty, LocalPty, MockPty, MockPtyController, ProcessTree, PtySize, PtySpawnOptions,
+    USES_CONPTY, resolve_cwd, resolve_default_shell, spawn_pty,
 };
 pub use crate::search::{SearchCache, SearchMatch, SearchMatchLocation, SearchOptions};
 pub use crate::selection::{
     SelectionLine, SelectionMode, SelectionPoint, SelectionRange, SelectionSurface, UnifiedSurface,
     expand_logical_line, expand_word, extract_selected_text,
 };
-pub use crate::session::{SessionConfig, TerminalRuntimeRegistry, TerminalSession};
+pub use crate::session::{
+    SessionConfig, TerminalEventReceiver, TerminalRuntimeRegistry, TerminalSession,
+};
 pub use crate::shell_integration::{
     BASH_INTEGRATION_SCRIPT, POWERSHELL_INTEGRATION_SCRIPT, ShellIntegrationLaunch,
     ZSH_INTEGRATION_SCRIPT, encode_powershell_command, resolve_shell_integration,
@@ -57,21 +59,21 @@ pub use crate::viewport::{
 };
 pub use crate::wake::{WakeReceiver, WakeSignal, wake_channel};
 
-pub mod activity;
-pub mod block_list;
-pub mod blocks;
-pub mod controller;
-pub mod format;
-pub mod frame;
-pub mod ghostty;
-pub mod links;
-pub mod osc133;
-pub mod profiles;
-pub mod pty;
-pub mod search;
-pub mod selection;
-pub mod session;
-pub mod shell_integration;
-pub mod termio;
-pub mod viewport;
-pub mod wake;
+mod activity;
+mod block_list;
+mod blocks;
+mod controller;
+mod format;
+mod frame;
+mod ghostty;
+mod links;
+mod osc133;
+mod profiles;
+mod pty;
+mod search;
+mod selection;
+mod session;
+mod shell_integration;
+mod termio;
+mod viewport;
+mod wake;

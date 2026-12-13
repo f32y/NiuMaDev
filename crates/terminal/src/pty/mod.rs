@@ -1,12 +1,14 @@
 pub use crate::pty::mock::{MockPty, MockPtyController};
-pub use crate::pty::ps_compat::PowerShellCompatibility;
+#[cfg(windows)]
+pub(crate) use crate::pty::ps_compat::PowerShellCompatibility;
 #[cfg(unix)]
 pub use crate::pty::unix::{ProcessTree, UnixPty as LocalPty};
 #[cfg(windows)]
 pub use crate::pty::windows::{ProcessTree, WindowsPty as LocalPty};
 
 pub mod mock;
-pub mod ps_compat;
+#[cfg(windows)]
+mod ps_compat;
 
 #[cfg(unix)]
 mod unix;
@@ -71,7 +73,9 @@ pub struct PtySpawnOptions {
     pub cwd: Option<PathBuf>,
     pub env: Vec<(String, String)>,
     pub size: PtySize,
+    #[cfg(windows)]
     pub starting_title: Option<String>,
+    #[cfg(unix)]
     pub bootstrap: Option<String>,
 }
 
@@ -153,24 +157,5 @@ pub fn resolve_cwd(preferred: Option<&str>) -> Option<PathBuf> {
 }
 
 pub(crate) fn home_directory() -> Option<PathBuf> {
-    #[cfg(windows)]
-    {
-        env::var_os("USERPROFILE")
-            .or_else(|| {
-                let drive = env::var_os("HOMEDRIVE")?;
-                let path = env::var_os("HOMEPATH")?;
-
-                let mut combined = drive;
-
-                combined.push(path);
-
-                Some(combined)
-            })
-            .map(PathBuf::from)
-    }
-
-    #[cfg(unix)]
-    {
-        env::var_os("HOME").map(PathBuf::from)
-    }
+    nmd_protocol::path::resolve_home_dir()
 }

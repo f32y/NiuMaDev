@@ -22,7 +22,7 @@ nmd_ui.workspace = true
 parking_lot.workspace = true
 rustc-hash.workspace = true
 smallvec.workspace = true
-tokio.workspace = true
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
+tokio.workspace = true

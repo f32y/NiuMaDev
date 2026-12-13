@@ -1,4 +1,4 @@
-use crate::blocks::BlockStore;
+use crate::blocks::BlockSnapshot;
 use crate::frame::PublishedFrame;
 use crate::ghostty::{BlockReader, CellWide, SnapshotRow};
 
@@ -220,17 +220,21 @@ impl SelectionSurface for PublishedFrame {
     }
 }
 
-/// Unified surface spanning every frozen block in `BlockStore` followed by the
+/// Unified surface spanning every frozen block in `BlockSnapshot` followed by the
 /// live `PublishedFrame`, reading frozen rows lock-free via `BlockReader`.
 pub struct UnifiedSurface<'a> {
-    blocks: &'a BlockStore,
+    blocks: &'a BlockSnapshot,
     reader: &'a BlockReader,
     frame: &'a PublishedFrame,
     frozen_total_rows: usize,
 }
 
 impl<'a> UnifiedSurface<'a> {
-    pub fn new(blocks: &'a BlockStore, reader: &'a BlockReader, frame: &'a PublishedFrame) -> Self {
+    pub fn new(
+        blocks: &'a BlockSnapshot,
+        reader: &'a BlockReader,
+        frame: &'a PublishedFrame,
+    ) -> Self {
         let frozen_total_rows = blocks.entries().iter().map(|entry| entry.rows).sum();
 
         Self {

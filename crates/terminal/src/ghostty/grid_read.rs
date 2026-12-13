@@ -23,7 +23,7 @@ pub(crate) fn resolve_style_color(color: &VtStyleColor, palette: &RawPalette) ->
         VtStyleColorTag::PALETTE => {
             let idx = unsafe { color.value.palette } as usize;
 
-            palette.get(idx).copied().map(Rgb::from_vt)
+            palette.get(idx).copied()
         }
         VtStyleColorTag::RGB => Some(Rgb::from_vt(unsafe { color.value.rgb })),
         _ => None,
@@ -270,7 +270,7 @@ pub(crate) fn read_grid_ref_row(
                     )
                 } == VtResultCode::SUCCESS
                 {
-                    style.bg = Some(Rgb::from_vt(palette[idx as usize]));
+                    style.bg = Some(palette[idx as usize]);
                 }
             } else if tag == VtCellContentTag::BG_COLOR_RGB {
                 let mut rgb = VtColorRgb::default();

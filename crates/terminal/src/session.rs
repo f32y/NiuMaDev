@@ -10,16 +10,17 @@ use nmd_protocol::terminal::{
     TERMINAL_BLOCK_BUDGET_DEFAULT_BYTES, TERMINAL_KITTY_STORAGE_LIMIT_BYTES,
     TERMINAL_SCROLLBACK_DEFAULT_BYTES,
 };
-use parking_lot::{Mutex, RwLock};
+use parking_lot::Mutex;
 use tokio::runtime::Handle as TokioHandle;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
-use crate::blocks::BlockStore;
+use crate::blocks::{BlockSnapshot, BlockSnapshotStore};
 use crate::frame::{FrameStore, PublishedFrame};
 use crate::ghostty::{
     BlockReader, CursorShape, GhosttyTerminal, KeyInput, MouseEventInput, OptionAsAlt,
     TerminalInitConfig, TerminalModes, TerminalPalette,
 };
+#[cfg(windows)]
 use crate::profiles::is_powershell_command;
 use crate::pty::{
     AsyncPty, ProcessTree, PtySize, PtySpawnOptions, USES_CONPTY, resolve_cwd,
@@ -27,6 +28,28 @@ use crate::pty::{
 };
 use crate::shell_integration::resolve_shell_integration;
 use crate::termio::{TerminalEvent, Termio, TermioCmd, TermioInit, WakeHook};
+
+/// Runtime-agnostic async receiver for `TerminalEvent` messages emitted by a `TerminalSession`.
+///
+/// Wraps the internal channel so downstream UI crates (`nmd_terminal_ui`) do not need to depend
+/// directly on `tokio`.
+pub struct TerminalEventReceiver {
+    rx: mpsc::UnboundedReceiver<TerminalEvent>,
+}
+
+impl TerminalEventReceiver {
+    pub(crate) fn new(rx: mpsc::UnboundedReceiver<TerminalEvent>) -> Self {
+        Self { rx }
+    }
+
+    pub async fn recv(&mut self) -> Option<TerminalEvent> {
+        self.rx.recv().await
+    }
+
+    pub fn try_recv(&mut self) -> Option<TerminalEvent> {
+        self.rx.try_recv().ok()
+    }
+}
 
 /// Configuration for creating a `TerminalSession`.
 #[derive(Clone)]
@@ -80,7 +103,7 @@ impl Default for SessionConfig {
 struct SessionInner {
     cmd_tx: mpsc::UnboundedSender<TermioCmd>,
     frame_store: Arc<FrameStore>,
-    block_store: Arc<RwLock<BlockStore>>,
+    block_snapshots: Arc<BlockSnapshotStore>,
     block_reader: BlockReader,
     vt_modes: Arc<AtomicU32>,
     process_tree: Option<ProcessTree>,
@@ -99,7 +122,7 @@ impl TerminalSession {
     pub fn spawn_local(
         runtime: &TokioHandle,
         config: SessionConfig,
-    ) -> io::Result<(Self, mpsc::UnboundedReceiver<TerminalEvent>)> {
+    ) -> io::Result<(Self, TerminalEventReceiver)> {
         let shell = config
             .shell
             .as_deref()
@@ -110,6 +133,7 @@ impl TerminalSession {
 
         let mut args = config.args.clone();
         let mut env = config.env.clone();
+        #[cfg(unix)]
         let mut bootstrap = None;
 
         if config.shell_integration
@@ -120,7 +144,10 @@ impl TerminalSession {
 
             env.extend(integration.env);
 
-            bootstrap = integration.bootstrap;
+            #[cfg(unix)]
+            {
+                bootstrap = integration.bootstrap;
+            }
         }
 
         let spawn_opts = PtySpawnOptions {
@@ -129,15 +156,27 @@ impl TerminalSession {
             cwd: resolve_cwd(config.cwd.as_deref()),
             env,
             size: config.size,
+            #[cfg(windows)]
             starting_title: config.starting_title.clone(),
+            #[cfg(unix)]
             bootstrap,
         };
 
         let _guard = runtime.enter();
         let pty = spawn_pty(&spawn_opts)?;
+
+        #[cfg(windows)]
         let powershell_compat = USES_CONPTY && is_powershell_command(&shell);
 
-        Self::from_pty_inner(runtime, pty, shell, USES_CONPTY, powershell_compat, config)
+        Self::from_pty_inner(
+            runtime,
+            pty,
+            shell,
+            USES_CONPTY,
+            #[cfg(windows)]
+            powershell_compat,
+            config,
+        )
     }
 
     /// Starts a `TerminalSession` backed by an arbitrary `AsyncPty` (such as `MockPty`).
@@ -145,13 +184,21 @@ impl TerminalSession {
         runtime: &TokioHandle,
         pty: P,
         config: SessionConfig,
-    ) -> io::Result<(Self, mpsc::UnboundedReceiver<TerminalEvent>)> {
+    ) -> io::Result<(Self, TerminalEventReceiver)> {
         let shell = config
             .shell
             .clone()
             .unwrap_or_else(|| "mock-shell".to_string());
 
-        Self::from_pty_inner(runtime, pty, shell, false, false, config)
+        Self::from_pty_inner(
+            runtime,
+            pty,
+            shell,
+            false,
+            #[cfg(windows)]
+            false,
+            config,
+        )
     }
 
     fn from_pty_inner<P: AsyncPty>(
@@ -159,9 +206,9 @@ impl TerminalSession {
         pty: P,
         shell: String,
         uses_conpty: bool,
-        powershell_compat: bool,
+        #[cfg(windows)] powershell_compat: bool,
         config: SessionConfig,
-    ) -> io::Result<(Self, mpsc::UnboundedReceiver<TerminalEvent>)> {
+    ) -> io::Result<(Self, TerminalEventReceiver)> {
         let mut ghostty = GhosttyTerminal::new(TerminalInitConfig {
             cols: config.size.cols.max(1),
             rows: config.size.rows.max(1),
@@ -186,7 +233,7 @@ impl TerminalSession {
             &config.palette,
         )));
 
-        let block_store = Arc::new(RwLock::new(BlockStore::default()));
+        let block_snapshots = Arc::new(BlockSnapshotStore::new());
         let vt_modes = Arc::new(AtomicU32::new(ghostty.read_modes().bits()));
 
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
@@ -196,13 +243,14 @@ impl TerminalSession {
             pty,
             ghostty,
             frame_store: Arc::clone(&frame_store),
-            block_store: Arc::clone(&block_store),
+            block_snapshots: Arc::clone(&block_snapshots),
             vt_modes: Arc::clone(&vt_modes),
             cmd_rx,
             event_tx,
             wake: config.wake,
             suppress_frame_ready_events: config.suppress_frame_ready_events,
             command_blocks: config.command_blocks,
+            #[cfg(windows)]
             powershell_compat,
             visible: config.visible,
         });
@@ -213,7 +261,7 @@ impl TerminalSession {
             inner: Arc::new(SessionInner {
                 cmd_tx,
                 frame_store,
-                block_store,
+                block_snapshots,
                 block_reader,
                 vt_modes,
                 process_tree,
@@ -222,7 +270,7 @@ impl TerminalSession {
             }),
         };
 
-        Ok((session, event_rx))
+        Ok((session, TerminalEventReceiver::new(event_rx)))
     }
 
     pub fn shell(&self) -> &str {
@@ -241,8 +289,9 @@ impl TerminalSession {
         self.inner.frame_store.load()
     }
 
-    pub fn block_store(&self) -> &Arc<RwLock<BlockStore>> {
-        &self.inner.block_store
+    /// Loads the latest immutable snapshot of frozen command blocks in O(1) without blocking `Termio`.
+    pub fn block_snapshot(&self) -> Arc<BlockSnapshot> {
+        self.inner.block_snapshots.load()
     }
 
     pub fn block_reader(&self) -> &BlockReader {
@@ -258,7 +307,7 @@ impl TerminalSession {
     }
 
     pub fn total_blocks_bytes(&self) -> usize {
-        self.inner.block_store.read().total_bytes()
+        self.inner.block_snapshots.total_bytes()
     }
 
     pub fn send_input(&self, bytes: impl Into<Cow<'static, [u8]>>) {
@@ -327,14 +376,28 @@ impl TerminalSession {
     pub fn shutdown(&self) {
         let _ = self.inner.cmd_tx.send(TermioCmd::Shutdown);
     }
+
+    /// Requests actor shutdown and awaits completion of PTY teardown and `GhosttyTerminal` drop.
+    pub async fn shutdown_and_wait(&self) {
+        let (tx, rx) = oneshot::channel();
+
+        if self.inner.cmd_tx.send(TermioCmd::ShutdownAck(tx)).is_ok() {
+            let _ = rx.await;
+        }
+    }
+}
+
+#[derive(Default)]
+struct RegistryState {
+    sessions: HashMap<TerminalId, TerminalSession>,
+    spawn_tokens: HashMap<TerminalId, u64>,
 }
 
 /// Runtime registry of live `TerminalSession`s indexed by `TerminalId`, with
 /// monotonic spawn tokens so cancelled/superseded spawns cannot leak PTYs.
 pub struct TerminalRuntimeRegistry {
     runtime: TokioHandle,
-    sessions: Mutex<HashMap<TerminalId, TerminalSession>>,
-    spawn_tokens: Mutex<HashMap<TerminalId, u64>>,
+    state: Mutex<RegistryState>,
     next_token: AtomicU64,
 }
 
@@ -342,61 +405,83 @@ impl TerminalRuntimeRegistry {
     pub fn new(runtime: TokioHandle) -> Self {
         Self {
             runtime,
-            sessions: Mutex::new(HashMap::new()),
-            spawn_tokens: Mutex::new(HashMap::new()),
+            state: Mutex::new(RegistryState::default()),
             next_token: AtomicU64::new(1),
         }
     }
 
-    /// Reserves a monotonic spawn token for `id`. If `cancel_or_remove` or a
-    /// newer spawn runs before `commit_session`, the earlier spawn is discarded.
+    /// Reserves a monotonic spawn token for `id`. If `remove_and_shutdown` or a
+    /// newer spawn runs before `spawn_local_for` commits, the earlier spawn is discarded.
     pub fn begin_spawn(&self, id: &TerminalId) -> u64 {
         let token = self.next_token.fetch_add(1, Ordering::Relaxed);
 
-        self.spawn_tokens.lock().insert(id.clone(), token);
+        self.state.lock().spawn_tokens.insert(id.clone(), token);
 
         token
     }
 
-    /// Spawns a local PTY for `id` and inserts it if `token` is still current.
-    /// If superseded or cancelled, the newly spawned session is shut down immediately.
+    /// Spawns a local PTY for `id` and atomically commits it if `token` is still current.
+    /// If superseded or cancelled, the newly spawned session is shut down outside the lock.
     pub fn spawn_local_for(
         &self,
         id: TerminalId,
         token: u64,
         config: SessionConfig,
-    ) -> io::Result<Option<(TerminalSession, mpsc::UnboundedReceiver<TerminalEvent>)>> {
+    ) -> io::Result<Option<(TerminalSession, TerminalEventReceiver)>> {
         let (session, events) = TerminalSession::spawn_local(&self.runtime, config)?;
 
-        let current = self.spawn_tokens.lock().get(&id).copied();
+        Ok(self
+            .commit_spawn(id, token, session)
+            .map(|committed| (committed, events)))
+    }
 
-        if current != Some(token) {
-            session.shutdown();
+    fn commit_spawn(
+        &self,
+        id: TerminalId,
+        token: u64,
+        session: TerminalSession,
+    ) -> Option<TerminalSession> {
+        let (committed, to_shutdown) = {
+            let mut state = self.state.lock();
 
-            return Ok(None);
+            if state.spawn_tokens.get(&id).copied() != Some(token) {
+                (None, Some(session))
+            } else {
+                let previous = state.sessions.insert(id, session.clone());
+
+                (Some(session), previous)
+            }
+        };
+
+        if let Some(old) = to_shutdown {
+            old.shutdown();
         }
 
-        if let Some(previous) = self.sessions.lock().insert(id, session.clone()) {
-            previous.shutdown();
-        }
-
-        Ok(Some((session, events)))
+        committed
     }
 
     pub fn insert_session(&self, id: TerminalId, session: TerminalSession) {
-        if let Some(previous) = self.sessions.lock().insert(id, session) {
-            previous.shutdown();
+        let previous = self.state.lock().sessions.insert(id, session);
+
+        if let Some(old) = previous {
+            old.shutdown();
         }
     }
 
     pub fn get(&self, id: &TerminalId) -> Option<TerminalSession> {
-        self.sessions.lock().get(id).cloned()
+        self.state.lock().sessions.get(id).cloned()
     }
 
     pub fn remove_and_shutdown(&self, id: &TerminalId) -> bool {
-        self.spawn_tokens.lock().remove(id);
+        let removed = {
+            let mut state = self.state.lock();
 
-        if let Some(session) = self.sessions.lock().remove(id) {
+            state.spawn_tokens.remove(id);
+
+            state.sessions.remove(id)
+        };
+
+        if let Some(session) = removed {
             session.shutdown();
 
             true
@@ -406,9 +491,13 @@ impl TerminalRuntimeRegistry {
     }
 
     pub fn shutdown_all(&self) {
-        self.spawn_tokens.lock().clear();
+        let drained: Vec<TerminalSession> = {
+            let mut state = self.state.lock();
 
-        let drained: Vec<TerminalSession> = self.sessions.lock().drain().map(|(_, s)| s).collect();
+            state.spawn_tokens.clear();
+
+            state.sessions.drain().map(|(_, s)| s).collect()
+        };
 
         for session in drained {
             session.shutdown();
@@ -416,14 +505,111 @@ impl TerminalRuntimeRegistry {
     }
 
     pub fn active_count(&self) -> usize {
-        self.sessions.lock().len()
+        self.state.lock().sessions.len()
     }
 
     pub fn total_blocks_bytes(&self) -> usize {
-        self.sessions
-            .lock()
-            .values()
+        let sessions: Vec<TerminalSession> = self.state.lock().sessions.values().cloned().collect();
+
+        sessions
+            .iter()
             .map(TerminalSession::total_blocks_bytes)
             .sum()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::runtime::Builder;
+
+    use super::*;
+    use crate::pty::MockPty;
+
+    #[test]
+    fn cancelled_and_superseded_spawns_never_leak_sessions() {
+        let rt = Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+
+        let registry = TerminalRuntimeRegistry::new(rt.handle().clone());
+        let id = TerminalId::from("term-race-1");
+
+        // 1. Spawn cancelled before commit must shut down immediately and leave registry empty.
+        let token_a = registry.begin_spawn(&id);
+        let (pty_a, ctrl_a) = MockPty::pair();
+
+        let (session_a, _events_a) =
+            TerminalSession::from_pty(rt.handle(), pty_a, SessionConfig::default())
+                .expect("mock session A");
+
+        assert!(!registry.remove_and_shutdown(&id));
+        assert!(
+            registry
+                .commit_spawn(id.clone(), token_a, session_a)
+                .is_none()
+        );
+        assert_eq!(registry.active_count(), 0);
+
+        rt.block_on(async {
+            for _ in 0..50 {
+                if ctrl_a.is_closed() {
+                    break;
+                }
+
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        });
+
+        assert!(ctrl_a.is_closed(), "cancelled spawn must shut down its PTY");
+
+        // 2. Superseded token must not overwrite newer spawn and must shut down cleanly.
+        let token_b = registry.begin_spawn(&id);
+        let token_c = registry.begin_spawn(&id);
+        let (pty_b, ctrl_b) = MockPty::pair();
+        let (pty_c, ctrl_c) = MockPty::pair();
+
+        let (session_b, _events_b) =
+            TerminalSession::from_pty(rt.handle(), pty_b, SessionConfig::default())
+                .expect("mock session B");
+
+        let (session_c, _events_c) =
+            TerminalSession::from_pty(rt.handle(), pty_c, SessionConfig::default())
+                .expect("mock session C");
+
+        assert!(
+            registry
+                .commit_spawn(id.clone(), token_b, session_b)
+                .is_none()
+        );
+
+        let committed_c = registry
+            .commit_spawn(id.clone(), token_c, session_c)
+            .expect("latest token must commit");
+
+        assert_eq!(registry.active_count(), 1);
+        assert!(!ctrl_c.is_closed());
+
+        rt.block_on(async {
+            for _ in 0..50 {
+                if ctrl_b.is_closed() {
+                    break;
+                }
+
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+
+            committed_c.shutdown_and_wait().await;
+        });
+
+        assert!(
+            ctrl_b.is_closed(),
+            "superseded spawn must shut down its PTY"
+        );
+        assert!(
+            ctrl_c.is_closed(),
+            "shutdown_and_wait must close active PTY"
+        );
     }
 }

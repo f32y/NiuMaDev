@@ -1,15 +1,13 @@
-pub use libghostty_vt_sys::BlockHandle;
-
 use std::sync::Arc;
 use std::{ptr, slice};
 
 use libghostty_vt_sys::{
-    BlockFormatOptions as VtBlockFormatOptions, BlockRef as VtBlockRef, ColorRgb as VtColorRgb,
-    GridRef as VtGridRef, KittyGraphics as VtKittyGraphics, Result as VtResultCode,
-    Terminal as VtTerminal, ghostty_block_ref_bytes, ghostty_block_ref_cols,
-    ghostty_block_ref_format_alloc, ghostty_block_ref_grid_ref, ghostty_block_ref_kitty_graphics,
-    ghostty_block_ref_release, ghostty_block_ref_row_count, ghostty_free,
-    ghostty_kitty_graphics_image, ghostty_terminal_block_acquire, sized as vt_sized,
+    BlockFormatOptions as VtBlockFormatOptions, BlockHandle as VtBlockHandle,
+    BlockRef as VtBlockRef, GridRef as VtGridRef, KittyGraphics as VtKittyGraphics,
+    Result as VtResultCode, Terminal as VtTerminal, ghostty_block_ref_bytes,
+    ghostty_block_ref_cols, ghostty_block_ref_format_alloc, ghostty_block_ref_grid_ref,
+    ghostty_block_ref_kitty_graphics, ghostty_block_ref_release, ghostty_block_ref_row_count,
+    ghostty_free, ghostty_kitty_graphics_image, ghostty_terminal_block_acquire, sized as vt_sized,
 };
 use parking_lot::{Condvar, Mutex, RwLock};
 
@@ -17,6 +15,28 @@ use crate::ghostty::error::{VtError, VtResult};
 use crate::ghostty::grid_read::read_grid_ref_row;
 use crate::ghostty::kitty::{GraphicData, kitty_image_graphic_data};
 use crate::ghostty::types::{RawPalette, SnapshotRow};
+
+/// Opaque handle identifying a frozen command block managed by `libghostty-vt`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct BlockHandle(VtBlockHandle);
+
+impl BlockHandle {
+    pub(crate) const fn from_raw(raw: VtBlockHandle) -> Self {
+        Self(raw)
+    }
+
+    pub(crate) const fn to_raw(self) -> VtBlockHandle {
+        self.0
+    }
+
+    pub const fn id(self) -> u64 {
+        self.0.id
+    }
+
+    pub const fn generation(self) -> u64 {
+        self.0.generation
+    }
+}
 
 struct LifetimeState {
     terminal: Option<usize>,
@@ -100,7 +120,8 @@ impl BlockReader {
 
         let mut raw_ref: VtBlockRef = ptr::null_mut();
 
-        let rc = unsafe { ghostty_terminal_block_acquire(raw_terminal, handle, &mut raw_ref) };
+        let rc =
+            unsafe { ghostty_terminal_block_acquire(raw_terminal, handle.to_raw(), &mut raw_ref) };
 
         if rc != VtResultCode::SUCCESS || raw_ref.is_null() {
             self.lifetime.release_ref();
@@ -117,7 +138,7 @@ impl BlockReader {
         Some(BlockRef {
             raw: raw_ref,
             cols,
-            lifetime: Some(Arc::clone(&self.lifetime)),
+            lifetime: Arc::clone(&self.lifetime),
         })
     }
 
@@ -133,7 +154,7 @@ impl BlockReader {
 pub struct BlockRef {
     pub(crate) raw: VtBlockRef,
     cols: u16,
-    lifetime: Option<Arc<BlockSetLifetime>>,
+    lifetime: Arc<BlockSetLifetime>,
 }
 
 unsafe impl Send for BlockRef {}
@@ -166,11 +187,7 @@ impl BlockRef {
     }
 
     /// Reads one styled row from the frozen block without touching the live engine.
-    pub fn read_row(
-        &self,
-        row: usize,
-        palette: &[VtColorRgb; 256],
-    ) -> VtResult<Option<SnapshotRow>> {
+    pub fn read_row(&self, row: usize, palette: &RawPalette) -> VtResult<Option<SnapshotRow>> {
         let mut grid_ref = VtGridRef::default();
 
         match unsafe { ghostty_block_ref_grid_ref(self.raw, row, &mut grid_ref) } {
@@ -297,8 +314,6 @@ impl Drop for BlockRef {
         // `BlockSet::deinit` observes `refs == 0`.
         unsafe { ghostty_block_ref_release(self.raw) };
 
-        if let Some(lifetime) = self.lifetime.take() {
-            lifetime.release_ref();
-        }
+        self.lifetime.release_ref();
     }
 }

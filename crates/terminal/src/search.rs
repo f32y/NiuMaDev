@@ -1,6 +1,6 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::blocks::BlockStore;
+use crate::blocks::BlockSnapshot;
 use crate::frame::PublishedFrame;
 use crate::ghostty::{BlockReader, CellWide, SnapshotRow};
 
@@ -52,7 +52,7 @@ impl SearchCache {
         &mut self,
         query: &str,
         options: SearchOptions,
-        blocks: &BlockStore,
+        blocks: &BlockSnapshot,
         reader: &BlockReader,
         live_frame: &PublishedFrame,
     ) -> Vec<SearchMatch> {
@@ -86,7 +86,7 @@ impl SearchCache {
         let mut palette_opt = None;
 
         for entry in blocks.entries() {
-            let key = (entry.handle.id, entry.handle.generation);
+            let key = (entry.handle.id(), entry.handle.generation());
 
             live_keys.insert(key);
 
@@ -128,7 +128,7 @@ impl SearchCache {
                         &needle_chars,
                         options.case_sensitive,
                         SearchMatchLocation::FrozenBlock {
-                            block_id: entry.handle.id,
+                            block_id: entry.handle.id(),
                             row: row_idx,
                         },
                         &mut block_hits,

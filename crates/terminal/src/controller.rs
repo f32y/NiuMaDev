@@ -5,7 +5,7 @@ use smallvec::SmallVec;
 
 use crate::viewport::HoveredLink;
 use crate::{
-    BlockReader, BlockStore, MouseAction, MouseButton, MouseEventInput, PublishedFrame,
+    BlockReader, BlockSnapshot, MouseAction, MouseButton, MouseEventInput, PublishedFrame,
     SearchCache, SearchMatch, SearchMatchLocation, SearchOptions, SelectionMode, SelectionPoint,
     SelectionRange, SelectionSurface, TerminalKey, TerminalModes, TerminalModifiers,
     expand_logical_line, expand_word,
@@ -429,7 +429,7 @@ impl PaneController {
     /// Re-runs the cached cross-block + live viewport search when the find bar is open.
     pub fn refresh_find(
         &mut self,
-        blocks: &BlockStore,
+        blocks: &BlockSnapshot,
         reader: &BlockReader,
         frame: &PublishedFrame,
     ) {

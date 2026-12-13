@@ -54,11 +54,12 @@ mod render_extract;
 mod types;
 
 use std::path::PathBuf;
+use std::ptr::NonNull;
 use std::sync::Arc;
 use std::{mem, ptr, slice};
 
 use libghostty_vt_sys::{
-    ColorRgb as VtColorRgb, FormatterFormat as VtFormatterFormat,
+    BlockHandle as VtBlockHandle, ColorRgb as VtColorRgb, FormatterFormat as VtFormatterFormat,
     FormatterTerminalExtra as VtFormatterTerminalExtra, GridRef as VtGridRef,
     KITTY_KEY_DISAMBIGUATE, KITTY_KEY_REPORT_ALL, KITTY_KEY_REPORT_ALTERNATES,
     KITTY_KEY_REPORT_ASSOCIATED, KITTY_KEY_REPORT_EVENTS, Point as VtPoint,
@@ -143,9 +144,9 @@ pub struct GhosttyTerminal {
     rows: u16,
     palette_epoch: u64,
     block_lifetime: Arc<BlockSetLifetime>,
-    // Owned behind a Box so its userdata pointer stays stable; dropped after
-    // `Drop::drop` calls `ghostty_terminal_free`.
-    callbacks: Box<Callbacks>,
+    // Raw heap allocation created via `Box::into_raw` so C `USERDATA` never aliases a live `Box`.
+    // Reclaimed via `Box::from_raw` in `Drop::drop` strictly after `ghostty_terminal_free`.
+    callbacks: NonNull<Callbacks>,
     scrollbar_override: Option<ScrollbarInfo>,
     override_stale: bool,
 }
@@ -158,6 +159,9 @@ impl Drop for GhosttyTerminal {
         self.block_lifetime.close_and_wait();
 
         unsafe { ghostty_terminal_free(self.terminal) };
+
+        // SAFETY: `self.terminal` is freed so libghostty-vt can no longer invoke callbacks.
+        unsafe { drop(Box::from_raw(self.callbacks.as_ptr())) };
     }
 }
 
@@ -265,7 +269,7 @@ impl GhosttyTerminal {
             }
         }
 
-        let initial_palette = config.palette.to_256_vt_palette();
+        let initial_palette = config.palette.to_256_palette();
         let block_lifetime = Arc::new(BlockSetLifetime::new(terminal, initial_palette));
 
         let mut instance = Self {
@@ -317,7 +321,8 @@ impl GhosttyTerminal {
         let fg = palette.foreground.to_vt();
         let bg = palette.background.to_vt();
         let cursor = palette.cursor.to_vt();
-        let raw_palette = palette.to_256_vt_palette();
+        let raw_vt_palette = palette.to_256_vt_palette();
+        let raw_palette = raw_vt_palette.map(Rgb::from_vt);
 
         unsafe {
             ghostty_terminal_set(
@@ -341,7 +346,7 @@ impl GhosttyTerminal {
             ghostty_terminal_set(
                 self.terminal,
                 VtTerminalOption::COLOR_PALETTE,
-                raw_palette.as_ptr().cast(),
+                raw_vt_palette.as_ptr().cast(),
             );
         }
 
@@ -377,7 +382,7 @@ impl GhosttyTerminal {
             );
         }
 
-        palette
+        palette.map(Rgb::from_vt)
     }
 
     pub fn mode(&self, id: u16) -> bool {
@@ -649,36 +654,48 @@ impl GhosttyTerminal {
         unsafe { ghostty_terminal_scroll_viewport(self.terminal, behavior) };
     }
 
+    fn callbacks(&self) -> &Callbacks {
+        // SAFETY: `GhosttyTerminal` owns the allocation exclusively and C callbacks only run
+        // synchronously during `write_vt(&mut self)`.
+        unsafe { self.callbacks.as_ref() }
+    }
+
+    fn callbacks_mut(&mut self) -> &mut Callbacks {
+        // SAFETY: `GhosttyTerminal` owns the allocation exclusively and no C callback is active.
+        unsafe { self.callbacks.as_mut() }
+    }
+
     pub fn take_pty_writes(&mut self) -> Vec<u8> {
-        mem::take(&mut self.callbacks.pty_writes)
+        mem::take(&mut self.callbacks_mut().pty_writes)
     }
 
     pub fn take_bell(&mut self) -> u32 {
-        mem::replace(&mut self.callbacks.bell_count, 0)
+        mem::replace(&mut self.callbacks_mut().bell_count, 0)
     }
 
     pub fn take_clipboard_writes(&mut self) -> Vec<(ClipboardKind, String)> {
-        mem::take(&mut self.callbacks.clipboard_writes)
+        mem::take(&mut self.callbacks_mut().clipboard_writes)
     }
 
     pub fn take_notifications(&mut self) -> Vec<(String, String)> {
-        mem::take(&mut self.callbacks.notifications)
+        mem::take(&mut self.callbacks_mut().notifications)
     }
 
     pub fn take_progress_report(&mut self) -> Option<ProgressReport> {
-        self.callbacks.progress.take()
+        self.callbacks_mut().progress.take()
     }
 
     pub fn progress_active(&self) -> bool {
-        self.callbacks.progress_active
+        self.callbacks().progress_active
     }
 
     pub fn take_title_change(&mut self) -> Option<String> {
-        mem::take(&mut self.callbacks.title_changed).then(|| self.title())
+        mem::take(&mut self.callbacks_mut().title_changed).then(|| self.title())
     }
 
     pub fn take_pwd_change(&mut self) -> Option<String> {
-        mem::take(&mut self.callbacks.pwd_changed).then(|| self.read_string(VtTerminalData::PWD))
+        mem::take(&mut self.callbacks_mut().pwd_changed)
+            .then(|| self.read_string(VtTerminalData::PWD))
     }
 
     pub fn title(&self) -> String {
@@ -710,13 +727,13 @@ impl GhosttyTerminal {
     }
 
     pub fn finish_block(&mut self) -> VtResult<Option<BlockHandle>> {
-        let mut handle = BlockHandle::default();
+        let mut handle = VtBlockHandle::default();
 
         let finished = VtError::optional(unsafe {
             ghostty_terminal_finish_block(self.terminal, &mut handle)
         })?;
 
-        Ok(finished.then_some(handle))
+        Ok(finished.then_some(BlockHandle::from_raw(handle)))
     }
 
     pub fn clear_blocks(&mut self) {
@@ -728,17 +745,17 @@ impl GhosttyTerminal {
     }
 
     pub fn block_at(&self, index: usize) -> Option<BlockHandle> {
-        let mut handle = BlockHandle::default();
+        let mut handle = VtBlockHandle::default();
 
         (unsafe { ghostty_terminal_block_at(self.terminal, index, &mut handle) }
             == VtResultCode::SUCCESS)
-            .then_some(handle)
+            .then_some(BlockHandle::from_raw(handle))
     }
 
     pub fn block_row_count(&self, handle: BlockHandle) -> Option<usize> {
         let mut rows: usize = 0;
 
-        (unsafe { ghostty_terminal_block_row_count(self.terminal, handle, &mut rows) }
+        (unsafe { ghostty_terminal_block_row_count(self.terminal, handle.to_raw(), &mut rows) }
             == VtResultCode::SUCCESS)
             .then_some(rows)
     }

@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use nmd_protocol::format::format_subsec_duration;
 
-use crate::{BlockEntry, BlockStore};
+use crate::{BlockEntry, BlockSnapshot};
 
 /// Vertical padding above and below each block item, measured in cell rows.
 pub const ITEM_PAD_ROWS: f32 = 0.4;
@@ -68,7 +68,7 @@ impl Default for BlockListMirror {
 impl BlockListMirror {
     pub fn sync(
         &mut self,
-        store: &BlockStore,
+        store: &BlockSnapshot,
         cols: u16,
         cell_h: f32,
         live_rows: usize,

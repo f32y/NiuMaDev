@@ -1,9 +1,7 @@
 //! GPUI chrome presentation helpers for frozen command blocks; headless mirroring,
-//! reconciliation, and row culling live in `nmd_terminal::block_list`.
+//! reconciliation, and row culling live in `nmd_terminal`.
 
-pub use nmd_terminal::block_list::{
-    BlockListMirror, ITEM_PAD_ROWS, ListOp, block_item_px, visible_rows,
-};
+pub use nmd_terminal::{BlockListMirror, ITEM_PAD_ROWS, ListOp, block_item_px, visible_rows};
 
 use gpui::{Hsla, SharedString};
 use nmd_terminal::BlockMeta;

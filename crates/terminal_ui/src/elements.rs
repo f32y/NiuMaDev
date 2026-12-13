@@ -10,7 +10,7 @@ use gpui::{
     Pixels, ScrollEvent, SharedString, Style, Styled, TextRun, Window, fill, list, px, relative,
 };
 use nmd_terminal::{
-    BlockEntry, BlockReader, BlockStore, PaneController, PtySize, PublishedFrame, Rgb,
+    BlockEntry, BlockReader, BlockSnapshot, PaneController, PtySize, PublishedFrame, Rgb,
     SearchMatchIndex, SearchMatchLocation, SelectionRange, TerminalSession,
 };
 use nmd_ui::TwoGenCache;
@@ -178,7 +178,7 @@ pub struct TerminalPaintInput {
 }
 
 /// Cached immutable catalog of frozen command blocks, prefix line offsets, and formatted
-/// header strings reused across frames while the `BlockStore` remains unchanged.
+/// header strings reused across frames while the `BlockSnapshot` remains unchanged.
 pub struct BlockCatalogSnapshot {
     key: (u64, usize, u64, usize),
     pub entries: Vec<BlockEntry>,
@@ -188,7 +188,7 @@ pub struct BlockCatalogSnapshot {
 }
 
 impl BlockCatalogSnapshot {
-    pub fn key_for(blocks: &BlockStore) -> (u64, usize, u64, usize) {
+    pub fn key_for(blocks: &BlockSnapshot) -> (u64, usize, u64, usize) {
         (
             blocks.history_epoch(),
             blocks.entries().len(),
@@ -197,7 +197,7 @@ impl BlockCatalogSnapshot {
         )
     }
 
-    pub fn from_store(blocks: &BlockStore) -> Self {
+    pub fn from_snapshot(blocks: &BlockSnapshot) -> Self {
         let entries = blocks.entries().to_vec();
 
         let mut line_offsets = Vec::with_capacity(entries.len());
@@ -220,7 +220,7 @@ impl BlockCatalogSnapshot {
         }
     }
 
-    pub fn matches(&self, blocks: &BlockStore) -> bool {
+    pub fn matches(&self, blocks: &BlockSnapshot) -> bool {
         self.key == Self::key_for(blocks)
     }
 }
@@ -682,7 +682,7 @@ impl Element for BlockListItemElement {
             (
                 entry.rows,
                 self.snapshot.catalog.line_offsets[self.item_ix],
-                Some(entry.handle.id),
+                Some(entry.handle.id()),
                 frozen_item_accent(&entry.meta, &self.input.theme),
                 self.snapshot.catalog.headers[self.item_ix].clone(),
             )
@@ -761,8 +761,8 @@ impl Element for BlockListItemElement {
             );
         } else {
             let entry = &self.snapshot.catalog.entries[self.item_ix];
-            let block_id = entry.handle.id;
-            let block_generation = entry.handle.generation;
+            let block_id = entry.handle.id();
+            let block_generation = entry.handle.generation();
             let cols = self.input.frame.cols;
             let default_fg = self.input.frame.colors.fg;
             let default_bg = self.input.frame.colors.bg;
@@ -871,7 +871,7 @@ impl Element for BlockListItemElement {
 
             if !entry.placements.is_empty() {
                 paint_frozen_block_images(
-                    entry.handle.id,
+                    entry.handle.id(),
                     entry.handle,
                     &entry.placements,
                     &self.snapshot.block_reader,

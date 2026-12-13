@@ -378,7 +378,7 @@ fn find_bar_searches_across_frozen_command_blocks_and_live_viewport(cx: &mut Tes
         vcx.read(|cx| {
             let p = pane.read(cx);
 
-            !p.session().block_store().read().entries().is_empty()
+            !p.session().block_snapshot().entries().is_empty()
                 && p.session()
                     .latest_frame()
                     .plain_text()

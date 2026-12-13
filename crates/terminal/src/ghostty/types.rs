@@ -116,6 +116,10 @@ impl TerminalPalette {
 
         palette
     }
+
+    pub(crate) fn to_256_palette(&self) -> RawPalette {
+        self.to_256_vt_palette().map(Rgb::from_vt)
+    }
 }
 
 impl Default for TerminalPalette {
@@ -141,7 +145,7 @@ impl Default for TerminalPalette {
     }
 }
 
-pub type RawPalette = [VtColorRgb; 256];
+pub type RawPalette = [Rgb; 256];
 
 /// Underline decoration style mirroring Ghostty SGR underline variants.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]

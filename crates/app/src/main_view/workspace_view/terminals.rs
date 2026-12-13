@@ -14,8 +14,8 @@ use nmd_protocol::path::{local_path_to_native_path_buf, parse_file_uri_to_local_
 use nmd_protocol::terminal::TerminalPreferencesPatch;
 use nmd_protocol::workspace::WorkspaceConfig;
 use nmd_terminal::{
-    LinkTarget, PtySize, SessionConfig, TerminalEvent, TerminalSession, find_terminal_profile,
-    format_terminal_context_for_agent,
+    LinkTarget, PtySize, SessionConfig, TerminalEventReceiver, TerminalSession,
+    find_terminal_profile, format_terminal_context_for_agent,
 };
 use nmd_terminal_ui::{
     TerminalActionLabels, TerminalConfig, TerminalPane, TerminalPaneEvent, TerminalTheme,
@@ -24,7 +24,6 @@ use nmd_terminal_ui::{
 use nmd_ui::{
     ActiveTheme, Button, IconName, PaneSlot, StatusPlaceholderCard, TerminalCaretIndicator, UiTone,
 };
-use tokio::sync::mpsc;
 
 use super::super::settings_helpers::OverlayToastExt;
 use super::super::terminal_panes::{
@@ -365,7 +364,7 @@ impl WorkspaceView {
         workspace_id: WorkspaceId,
         profile_id: Option<TerminalProfileId>,
         session: TerminalSession,
-        events: mpsc::UnboundedReceiver<TerminalEvent>,
+        events: TerminalEventReceiver,
         wake: Option<(WakeSignal, WakeReceiver)>,
         config: TerminalConfig,
         term_theme: TerminalTheme,

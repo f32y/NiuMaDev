@@ -1,8 +1,10 @@
 use std::os::raw::c_void;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::ptr::NonNull;
 use std::sync::Once;
 use std::{mem, ptr, slice, str};
 
-use image::load_from_memory;
+use image::{ImageFormat, load_from_memory_with_format};
 use libghostty_vt_sys::{
     Allocator as VtAllocator, ClipboardLocation as VtClipboardLocation,
     ClipboardWrite as VtClipboardWrite, ClipboardWriteResult as VtClipboardWriteResult,
@@ -42,12 +44,12 @@ pub(crate) fn register_png_decoder() {
     });
 }
 
-/// Installs synchronous callbacks on `terminal`. The returned `Box<Callbacks>`
-/// must remain alive until after `ghostty_terminal_free(terminal)` completes.
-pub(crate) unsafe fn install_callbacks(terminal: VtTerminal) -> Box<Callbacks> {
-    let mut callbacks = Box::new(Callbacks::default());
-
-    let userdata = (&mut *callbacks as *mut Callbacks).cast::<c_void>();
+/// Installs synchronous callbacks on `terminal`. The returned `NonNull<Callbacks>`
+/// owns a heap allocation from `Box::into_raw` that must be reclaimed via `Box::from_raw`
+/// only after `ghostty_terminal_free(terminal)` completes.
+pub(crate) unsafe fn install_callbacks(terminal: VtTerminal) -> NonNull<Callbacks> {
+    let raw = Box::into_raw(Box::new(Callbacks::default()));
+    let userdata = raw.cast::<c_void>();
 
     unsafe {
         ghostty_terminal_set(terminal, VtTerminalOption::USERDATA, userdata);
@@ -97,7 +99,8 @@ pub(crate) unsafe fn install_callbacks(terminal: VtTerminal) -> Box<Callbacks> {
         );
     }
 
-    callbacks
+    // SAFETY: `Box::into_raw` always returns a non-null pointer.
+    unsafe { NonNull::new_unchecked(raw) }
 }
 
 unsafe extern "C" fn xtversion_cb(_terminal: VtTerminal, _userdata: *mut c_void) -> VtString {
@@ -108,23 +111,27 @@ unsafe extern "C" fn xtversion_cb(_terminal: VtTerminal, _userdata: *mut c_void)
 }
 
 unsafe extern "C" fn title_changed_cb(_terminal: VtTerminal, userdata: *mut c_void) {
-    if userdata.is_null() {
-        return;
-    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if userdata.is_null() {
+            return;
+        }
 
-    let cb = unsafe { &mut *(userdata.cast::<Callbacks>()) };
+        let cb = unsafe { &mut *(userdata.cast::<Callbacks>()) };
 
-    cb.title_changed = true;
+        cb.title_changed = true;
+    }));
 }
 
 unsafe extern "C" fn pwd_changed_cb(_terminal: VtTerminal, userdata: *mut c_void) {
-    if userdata.is_null() {
-        return;
-    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if userdata.is_null() {
+            return;
+        }
 
-    let cb = unsafe { &mut *(userdata.cast::<Callbacks>()) };
+        let cb = unsafe { &mut *(userdata.cast::<Callbacks>()) };
 
-    cb.pwd_changed = true;
+        cb.pwd_changed = true;
+    }));
 }
 
 unsafe extern "C" fn write_pty_cb(
@@ -133,24 +140,28 @@ unsafe extern "C" fn write_pty_cb(
     data: *const u8,
     len: usize,
 ) {
-    if userdata.is_null() || data.is_null() || len == 0 {
-        return;
-    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if userdata.is_null() || data.is_null() || len == 0 {
+            return;
+        }
 
-    let cb = unsafe { &mut *(userdata.cast::<Callbacks>()) };
+        let cb = unsafe { &mut *(userdata.cast::<Callbacks>()) };
 
-    cb.pty_writes
-        .extend_from_slice(unsafe { slice::from_raw_parts(data, len) });
+        cb.pty_writes
+            .extend_from_slice(unsafe { slice::from_raw_parts(data, len) });
+    }));
 }
 
 unsafe extern "C" fn bell_cb(_terminal: VtTerminal, userdata: *mut c_void) {
-    if userdata.is_null() {
-        return;
-    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if userdata.is_null() {
+            return;
+        }
 
-    let cb = unsafe { &mut *(userdata.cast::<Callbacks>()) };
+        let cb = unsafe { &mut *(userdata.cast::<Callbacks>()) };
 
-    cb.bell_count = cb.bell_count.saturating_add(1);
+        cb.bell_count = cb.bell_count.saturating_add(1);
+    }));
 }
 
 unsafe extern "C" fn progress_report_cb(
@@ -158,35 +169,37 @@ unsafe extern "C" fn progress_report_cb(
     userdata: *mut c_void,
     report: *const VtProgressReport,
 ) {
-    if userdata.is_null() || report.is_null() {
-        return;
-    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if userdata.is_null() || report.is_null() {
+            return;
+        }
 
-    let size = unsafe { report.cast::<usize>().read() };
+        let size = unsafe { report.cast::<usize>().read() };
 
-    if size < mem::size_of::<VtProgressReport>() {
-        return;
-    }
+        if size < mem::size_of::<VtProgressReport>() {
+            return;
+        }
 
-    let report = unsafe { &*report };
+        let report = unsafe { &*report };
 
-    let state = match report.state {
-        VtProgressState::REMOVE => ProgressState::Remove,
-        VtProgressState::SET => ProgressState::Set,
-        VtProgressState::ERROR => ProgressState::Error,
-        VtProgressState::INDETERMINATE => ProgressState::Indeterminate,
-        VtProgressState::PAUSE => ProgressState::Pause,
-        _ => return,
-    };
+        let state = match report.state {
+            VtProgressState::REMOVE => ProgressState::Remove,
+            VtProgressState::SET => ProgressState::Set,
+            VtProgressState::ERROR => ProgressState::Error,
+            VtProgressState::INDETERMINATE => ProgressState::Indeterminate,
+            VtProgressState::PAUSE => ProgressState::Pause,
+            _ => return,
+        };
 
-    let progress = u8::try_from(report.progress)
-        .ok()
-        .map(|value| value.min(100));
+        let progress = u8::try_from(report.progress)
+            .ok()
+            .map(|value| value.min(100));
 
-    let cb = unsafe { &mut *(userdata.cast::<Callbacks>()) };
+        let cb = unsafe { &mut *(userdata.cast::<Callbacks>()) };
 
-    cb.progress_active = state != ProgressState::Remove;
-    cb.progress = Some(ProgressReport { state, progress });
+        cb.progress_active = state != ProgressState::Remove;
+        cb.progress = Some(ProgressReport { state, progress });
+    }));
 }
 
 unsafe extern "C" fn desktop_notification_cb(
@@ -194,29 +207,33 @@ unsafe extern "C" fn desktop_notification_cb(
     userdata: *mut c_void,
     notification: *const VtDesktopNotification,
 ) {
-    if userdata.is_null() || notification.is_null() {
-        return;
-    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if userdata.is_null() || notification.is_null() {
+            return;
+        }
 
-    let size = unsafe { notification.cast::<usize>().read() };
+        let size = unsafe { notification.cast::<usize>().read() };
 
-    if size < mem::size_of::<VtDesktopNotification>() {
-        return;
-    }
+        if size < mem::size_of::<VtDesktopNotification>() {
+            return;
+        }
 
-    let notification = unsafe { &*notification };
+        let notification = unsafe { &*notification };
 
-    let text = |value: &VtString| {
-        unsafe { vt_string_bytes(value) }.map(|bytes| String::from_utf8_lossy(bytes).into_owned())
-    };
+        let text = |value: &VtString| {
+            unsafe { vt_string_bytes(value) }
+                .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
+        };
 
-    let (Some(title), Some(body)) = (text(&notification.title), text(&notification.body)) else {
-        return;
-    };
+        let (Some(title), Some(body)) = (text(&notification.title), text(&notification.body))
+        else {
+            return;
+        };
 
-    let cb = unsafe { &mut *(userdata.cast::<Callbacks>()) };
+        let cb = unsafe { &mut *(userdata.cast::<Callbacks>()) };
 
-    cb.notifications.push((title, body));
+        cb.notifications.push((title, body));
+    }));
 }
 
 unsafe extern "C" fn clipboard_write_cb(
@@ -224,61 +241,66 @@ unsafe extern "C" fn clipboard_write_cb(
     userdata: *mut c_void,
     write: *const VtClipboardWrite,
 ) -> VtClipboardWriteResult::Type {
-    if userdata.is_null() || write.is_null() {
-        return VtClipboardWriteResult::INVALID_DATA;
-    }
-
-    let size = unsafe { write.cast::<usize>().read() };
-
-    if size < mem::size_of::<VtClipboardWrite>() {
-        return VtClipboardWriteResult::INVALID_DATA;
-    }
-
-    let write = unsafe { &*write };
-
-    let kind = match write.location {
-        VtClipboardLocation::STANDARD => ClipboardKind::Standard,
-        VtClipboardLocation::SELECTION | VtClipboardLocation::PRIMARY => ClipboardKind::Selection,
-        _ => return VtClipboardWriteResult::UNSUPPORTED,
-    };
-
-    let cb = unsafe { &mut *(userdata.cast::<Callbacks>()) };
-
-    if write.contents_len == 0 {
-        cb.clipboard_writes.push((kind, String::new()));
-
-        return VtClipboardWriteResult::SUCCESS;
-    }
-
-    if write.contents.is_null() {
-        return VtClipboardWriteResult::INVALID_DATA;
-    }
-
-    let contents = unsafe { slice::from_raw_parts(write.contents, write.contents_len) };
-
-    for content in contents {
-        let Some(mime) = (unsafe { vt_string_bytes(&content.mime) }) else {
+    catch_unwind(AssertUnwindSafe(|| {
+        if userdata.is_null() || write.is_null() {
             return VtClipboardWriteResult::INVALID_DATA;
-        };
-
-        if mime != b"text/plain" && !mime.starts_with(b"text/plain;") {
-            continue;
         }
 
-        let Some(data) = (unsafe { vt_string_bytes(&content.data) }) else {
+        let size = unsafe { write.cast::<usize>().read() };
+
+        if size < mem::size_of::<VtClipboardWrite>() {
             return VtClipboardWriteResult::INVALID_DATA;
+        }
+
+        let write = unsafe { &*write };
+
+        let kind = match write.location {
+            VtClipboardLocation::STANDARD => ClipboardKind::Standard,
+            VtClipboardLocation::SELECTION | VtClipboardLocation::PRIMARY => {
+                ClipboardKind::Selection
+            }
+            _ => return VtClipboardWriteResult::UNSUPPORTED,
         };
 
-        let Ok(text) = str::from_utf8(data) else {
+        let cb = unsafe { &mut *(userdata.cast::<Callbacks>()) };
+
+        if write.contents_len == 0 {
+            cb.clipboard_writes.push((kind, String::new()));
+
+            return VtClipboardWriteResult::SUCCESS;
+        }
+
+        if write.contents.is_null() {
             return VtClipboardWriteResult::INVALID_DATA;
-        };
+        }
 
-        cb.clipboard_writes.push((kind, text.to_owned()));
+        let contents = unsafe { slice::from_raw_parts(write.contents, write.contents_len) };
 
-        return VtClipboardWriteResult::SUCCESS;
-    }
+        for content in contents {
+            let Some(mime) = (unsafe { vt_string_bytes(&content.mime) }) else {
+                return VtClipboardWriteResult::INVALID_DATA;
+            };
 
-    VtClipboardWriteResult::UNSUPPORTED
+            if mime != b"text/plain" && !mime.starts_with(b"text/plain;") {
+                continue;
+            }
+
+            let Some(data) = (unsafe { vt_string_bytes(&content.data) }) else {
+                return VtClipboardWriteResult::INVALID_DATA;
+            };
+
+            let Ok(text) = str::from_utf8(data) else {
+                return VtClipboardWriteResult::INVALID_DATA;
+            };
+
+            cb.clipboard_writes.push((kind, text.to_owned()));
+
+            return VtClipboardWriteResult::SUCCESS;
+        }
+
+        VtClipboardWriteResult::UNSUPPORTED
+    }))
+    .unwrap_or(VtClipboardWriteResult::UNSUPPORTED)
 }
 
 unsafe fn vt_string_bytes(value: &VtString) -> Option<&[u8]> {
@@ -300,36 +322,39 @@ unsafe extern "C" fn decode_png_cb(
     data_len: usize,
     out: *mut VtSysImage,
 ) -> bool {
-    if data.is_null() || out.is_null() {
-        return false;
-    }
+    catch_unwind(AssertUnwindSafe(|| {
+        if data.is_null() || out.is_null() {
+            return false;
+        }
 
-    let bytes = unsafe { slice::from_raw_parts(data, data_len) };
+        let bytes = unsafe { slice::from_raw_parts(data, data_len) };
 
-    let img = match load_from_memory(bytes) {
-        Ok(img) => img.to_rgba8(),
-        Err(_) => return false,
-    };
-
-    let (width, height) = (img.width(), img.height());
-    let rgba = img.into_raw();
-
-    let buf = unsafe { ghostty_alloc(allocator, rgba.len()) };
-
-    if buf.is_null() {
-        return false;
-    }
-
-    unsafe {
-        ptr::copy_nonoverlapping(rgba.as_ptr(), buf, rgba.len());
-
-        *out = VtSysImage {
-            width,
-            height,
-            data: buf,
-            data_len: rgba.len(),
+        let img = match load_from_memory_with_format(bytes, ImageFormat::Png) {
+            Ok(img) => img.to_rgba8(),
+            Err(_) => return false,
         };
-    }
 
-    true
+        let (width, height) = (img.width(), img.height());
+        let rgba = img.into_raw();
+
+        let buf = unsafe { ghostty_alloc(allocator, rgba.len()) };
+
+        if buf.is_null() {
+            return false;
+        }
+
+        unsafe {
+            ptr::copy_nonoverlapping(rgba.as_ptr(), buf, rgba.len());
+
+            *out = VtSysImage {
+                width,
+                height,
+                data: buf,
+                data_len: rgba.len(),
+            };
+        }
+
+        true
+    }))
+    .unwrap_or(false)
 }

@@ -17,15 +17,14 @@ use nmd_protocol::terminal::TerminalPromptPosition;
 use nmd_terminal::{
     AutoScrollDir, BlockEntry, KeyAction, KeyGuardDecision, KeyInput, LinkTarget, MouseAction,
     MouseButton, MouseEventInput, OptionAsAlt, PaneController, ProgressReport, PublishedFrame,
-    RowLinkInput, SearchMatch, SearchMatchLocation, TerminalEvent, TerminalKey, TerminalModes,
-    TerminalModifiers, TerminalSession, UnifiedSurface, WakeHook, WakeReceiver, WakeSignal,
-    WheelOutcome, escape_path_for_shell, extract_selected_text, format_shell_command_for_input,
-    resolve_link, wake_channel,
+    RowLinkInput, SearchMatch, SearchMatchLocation, TerminalEvent, TerminalEventReceiver,
+    TerminalKey, TerminalModes, TerminalModifiers, TerminalSession, UnifiedSurface, WakeHook,
+    WakeReceiver, WakeSignal, WheelOutcome, escape_path_for_shell, extract_selected_text,
+    format_shell_command_for_input, resolve_link, wake_channel,
 };
 use nmd_ui::{ActiveTheme, Scrollbar, TextInputEvent, TextInputView};
 use parking_lot::Mutex;
 use rustc_hash::FxHashSet;
-use tokio::sync::mpsc;
 
 use crate::block_list::{BlockListMirror, ListOp};
 use crate::config::{TerminalActionLabels, TerminalConfig, TerminalTheme};
@@ -127,7 +126,7 @@ impl Focusable for TerminalPane {
 
 macro_rules! with_selection_surface {
     ($pane:expr, $frame:expr, |$surface:ident| $body:block) => {{
-        let blocks = $pane.session.block_store().read();
+        let blocks = $pane.session.block_snapshot();
         let reader = $pane.session.block_reader();
 
         if resolve_viewport_mode(
@@ -150,7 +149,7 @@ impl TerminalPane {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         session: TerminalSession,
-        mut events: mpsc::UnboundedReceiver<TerminalEvent>,
+        mut events: TerminalEventReceiver,
         wake: Option<(WakeSignal, WakeReceiver)>,
         config: TerminalConfig,
         theme: TerminalTheme,
@@ -212,7 +211,7 @@ impl TerminalPane {
             while let Some(first) = events.recv().await {
                 let mut batch = vec![first];
 
-                while let Ok(next) = events.try_recv() {
+                while let Some(next) = events.try_recv() {
                     batch.push(next);
                 }
 
@@ -550,7 +549,7 @@ impl TerminalPane {
     }
 
     pub fn jump_prev_block(&mut self, cx: &mut Context<Self>) {
-        let count = self.session.block_store().read().entries().len();
+        let count = self.session.block_snapshot().entries().len();
 
         if count == 0 {
             return;
@@ -568,7 +567,7 @@ impl TerminalPane {
     }
 
     pub fn jump_next_block(&mut self, cx: &mut Context<Self>) {
-        let count = self.session.block_store().read().entries().len();
+        let count = self.session.block_snapshot().entries().len();
 
         if count == 0 {
             return;
@@ -596,12 +595,7 @@ impl TerminalPane {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let entry: Option<BlockEntry> = self
-            .session
-            .block_store()
-            .read()
-            .find_by_id(block_id)
-            .cloned();
+        let entry: Option<BlockEntry> = self.session.block_snapshot().find_by_id(block_id).cloned();
 
         let Some(entry) = entry else {
             return;
@@ -724,11 +718,10 @@ impl TerminalPane {
                 if needs_prune {
                     let live_ids: FxHashSet<u64> = self
                         .session
-                        .block_store()
-                        .read()
+                        .block_snapshot()
                         .entries()
                         .iter()
-                        .map(|entry| entry.handle.id)
+                        .map(|entry| entry.handle.id())
                         .collect();
 
                     let mut state = self.render_state.borrow_mut();
@@ -762,7 +755,7 @@ impl TerminalPane {
 
     fn refresh_find_results(&mut self) {
         let frame = self.session.latest_frame();
-        let blocks = self.session.block_store().read();
+        let blocks = self.session.block_snapshot();
         let reader = self.session.block_reader();
 
         self.controller.refresh_find(&blocks, reader, &frame);
@@ -771,12 +764,12 @@ impl TerminalPane {
     fn reveal_search_match(&mut self, matched: SearchMatch) {
         match matched.location {
             SearchMatchLocation::FrozenBlock { block_id, row } => {
-                let blocks = self.session.block_store().read();
+                let blocks = self.session.block_snapshot();
 
                 if let Some(ix) = blocks
                     .entries()
                     .iter()
-                    .position(|entry| entry.handle.id == block_id)
+                    .position(|entry| entry.handle.id() == block_id)
                 {
                     let cell_h = self.render_state.borrow().last_cell.height_px;
 
@@ -1045,8 +1038,7 @@ impl TerminalPane {
 
             let block_has_command = hovered_block.is_some_and(|id| {
                 self.session
-                    .block_store()
-                    .read()
+                    .block_snapshot()
                     .find_by_id(id)
                     .is_some_and(|e| e.meta.command.is_some())
             });
@@ -1433,9 +1425,9 @@ impl TerminalPane {
 
         let resolved = if let Some(block_id) = hit.block_id {
             // Snapshot only the small wrapped-line window from the frozen block and release
-            // `BlockRef` + `block_store().read()` BEFORE running filesystem `is_file()` probes.
+            // `BlockRef` BEFORE running filesystem `is_file()` probes.
             let window_rows: [Option<RowLinkInput>; 17] = {
-                let blocks = self.session.block_store().read();
+                let blocks = self.session.block_snapshot();
                 let reader = self.session.block_reader();
                 let palette = reader.palette();
                 let entry = blocks.find_by_id(block_id)?;
@@ -1700,7 +1692,7 @@ impl Render for TerminalPane {
             .height_px;
 
         let (mode, catalog, live_rows, has_active_command, hovered_has_command, list_ops) = {
-            let blocks = self.session.block_store().read();
+            let blocks = self.session.block_snapshot();
 
             if self.controller.find.dirty {
                 let reader = self.session.block_reader();
@@ -1724,7 +1716,7 @@ impl Render for TerminalPane {
                 let catalog = match &self.cached_block_catalog {
                     Some(existing) if existing.matches(&blocks) => Rc::clone(existing),
                     _ => {
-                        let fresh = Rc::new(BlockCatalogSnapshot::from_store(&blocks));
+                        let fresh = Rc::new(BlockCatalogSnapshot::from_snapshot(&blocks));
 
                         self.cached_block_catalog = Some(Rc::clone(&fresh));
 

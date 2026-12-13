@@ -39,7 +39,7 @@ use nmd_runtime::provider_ops::{
     apply_pending_option_overlay, apply_provider_model_curation, build_prestart_config_options,
 };
 #[cfg(test)]
-use nmd_terminal::{TerminalEvent, TerminalSession};
+use nmd_terminal::{TerminalEventReceiver, TerminalSession};
 #[cfg(test)]
 use nmd_terminal_ui::{TerminalPane, WakeReceiver, WakeSignal};
 use nmd_ui::{
@@ -48,8 +48,6 @@ use nmd_ui::{
 };
 use tokio::sync::broadcast;
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
-#[cfg(test)]
-use tokio::sync::mpsc;
 use tracing::warn;
 
 use self::prompt_pipeline::{AuthRequiredOverride, PendingTrustCheck};
@@ -735,7 +733,7 @@ impl WorkspaceView {
         &mut self,
         terminal_id: TerminalId,
         session: TerminalSession,
-        events: mpsc::UnboundedReceiver<TerminalEvent>,
+        events: TerminalEventReceiver,
         wake: Option<(WakeSignal, WakeReceiver)>,
         cx: &mut Context<Self>,
     ) -> Option<Entity<TerminalPane>> {

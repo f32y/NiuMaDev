@@ -10,14 +10,13 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use parking_lot::RwLock;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::{spawn_blocking, yield_now};
 use tokio::time::{Instant, sleep_until, timeout};
 use tracing::{error, warn};
 
 use crate::activity::ActivityTracker;
-use crate::blocks::{BlockEntry, BlockEvent, BlockMeta, BlockStore};
+use crate::blocks::{BlockEntry, BlockEvent, BlockMeta, BlockSnapshotStore, BlockStore};
 use crate::frame::{FrameStore, PublishedFrame};
 use crate::ghostty::{
     BlockHandle, BlockPlacement, ClipboardKind, CursorShape, GhosttyTerminal, ImageDelta, KeyInput,
@@ -25,7 +24,9 @@ use crate::ghostty::{
     mode,
 };
 use crate::osc133::{CommandCapture, CommandStart, PromptSniffer, SnifferMark};
-use crate::pty::{AsyncPty, PowerShellCompatibility, PtySize};
+#[cfg(windows)]
+use crate::pty::PowerShellCompatibility;
+use crate::pty::{AsyncPty, PtySize};
 
 const READ_BUFFER_SIZE: usize = 64 * 1024;
 const MAX_READ_BATCH: usize = 64 * 1024;
@@ -84,6 +85,7 @@ pub(crate) enum TermioCmd {
     SetCommandBlocks(bool),
     Clear,
     Shutdown,
+    ShutdownAck(oneshot::Sender<()>),
 }
 
 #[derive(Clone, Copy)]
@@ -179,13 +181,14 @@ pub(crate) struct TermioInit<P: AsyncPty> {
     pub pty: P,
     pub ghostty: GhosttyTerminal,
     pub frame_store: Arc<FrameStore>,
-    pub block_store: Arc<RwLock<BlockStore>>,
+    pub block_snapshots: Arc<BlockSnapshotStore>,
     pub vt_modes: Arc<AtomicU32>,
     pub cmd_rx: mpsc::UnboundedReceiver<TermioCmd>,
     pub event_tx: mpsc::UnboundedSender<TerminalEvent>,
     pub wake: Option<WakeHook>,
     pub suppress_frame_ready_events: bool,
     pub command_blocks: bool,
+    #[cfg(windows)]
     pub powershell_compat: bool,
     pub visible: bool,
 }
@@ -196,7 +199,8 @@ pub(crate) struct Termio<P: AsyncPty> {
     pty: P,
     ghostty: GhosttyTerminal,
     frame_store: Arc<FrameStore>,
-    block_store: Arc<RwLock<BlockStore>>,
+    block_store: BlockStore,
+    block_snapshots: Arc<BlockSnapshotStore>,
     vt_modes: Arc<AtomicU32>,
     cmd_rx: mpsc::UnboundedReceiver<TermioCmd>,
     event_tx: mpsc::UnboundedSender<TerminalEvent>,
@@ -204,6 +208,7 @@ pub(crate) struct Termio<P: AsyncPty> {
     suppress_frame_ready_events: bool,
     pending_commands: VecDeque<(TermioCmd, Option<Instant>)>,
     pending_resize: Option<ResizeInFlight>,
+    #[cfg(windows)]
     ps_compat: PowerShellCompatibility,
     sniffer: PromptSniffer,
     activity: ActivityTracker,
@@ -220,6 +225,7 @@ pub(crate) struct Termio<P: AsyncPty> {
     capture_failed: bool,
     child_exited: bool,
     exit_code: Option<i32>,
+    shutdown_acks: Vec<oneshot::Sender<()>>,
 }
 
 impl<P: AsyncPty> Termio<P> {
@@ -232,7 +238,8 @@ impl<P: AsyncPty> Termio<P> {
             pty: init.pty,
             ghostty: init.ghostty,
             frame_store: init.frame_store,
-            block_store: init.block_store,
+            block_store: BlockStore::default(),
+            block_snapshots: init.block_snapshots,
             vt_modes: init.vt_modes,
             cmd_rx: init.cmd_rx,
             event_tx: init.event_tx,
@@ -240,6 +247,7 @@ impl<P: AsyncPty> Termio<P> {
             suppress_frame_ready_events: init.suppress_frame_ready_events,
             pending_commands: VecDeque::new(),
             pending_resize: None,
+            #[cfg(windows)]
             ps_compat: PowerShellCompatibility::new(init.powershell_compat),
             sniffer: PromptSniffer::default(),
             activity: ActivityTracker::new(Instant::now()),
@@ -256,6 +264,7 @@ impl<P: AsyncPty> Termio<P> {
             capture_failed: false,
             child_exited: false,
             exit_code: None,
+            shutdown_acks: Vec::new(),
         }
     }
 
@@ -361,6 +370,10 @@ impl<P: AsyncPty> Termio<P> {
         let ghostty = self.ghostty;
 
         let _ = spawn_blocking(move || drop(ghostty)).await;
+
+        for ack in self.shutdown_acks {
+            let _ = ack.send(());
+        }
     }
 
     fn poll_io(
@@ -455,7 +468,8 @@ impl<P: AsyncPty> Termio<P> {
         let launch_cwd = &mut self.launch_cwd;
         let mark_seq = &mut self.mark_seq;
         let command_blocks = self.command_blocks;
-        let block_store = &self.block_store;
+        let block_store = &mut self.block_store;
+        let block_snapshots = &self.block_snapshots;
         let event_tx = &self.event_tx;
         let activity = &mut self.activity;
 
@@ -480,6 +494,7 @@ impl<P: AsyncPty> Termio<P> {
                     launch_cwd,
                     mark_seq,
                     block_store,
+                    block_snapshots,
                     event_tx,
                     command_blocks,
                     mark,
@@ -679,7 +694,11 @@ impl<P: AsyncPty> Termio<P> {
                     }
                 }
                 TermioCmd::Input(bytes) => {
+                    #[cfg(windows)]
                     let limit = self.ps_compat.input_limit(Instant::now());
+
+                    #[cfg(not(windows))]
+                    let limit = None;
 
                     self.pending_commands
                         .push_back((TermioCmd::Input(bytes), limit));
@@ -712,11 +731,15 @@ impl<P: AsyncPty> Termio<P> {
                 self.pending_resize = None;
                 step = Step::Advanced;
 
+                #[cfg(windows)]
                 if self.ghostty.mode(mode::ALT_SCREEN) {
                     self.ps_compat.clear_resize();
                 } else if in_flight.grid_changed {
                     self.ps_compat.resized(Instant::now());
                 }
+
+                #[cfg(not(windows))]
+                let _ = in_flight.grid_changed;
             }
 
             if self
@@ -847,7 +870,8 @@ impl<P: AsyncPty> Termio<P> {
                         self.ghostty.clear_blocks();
                         self.ghostty.write_vt(BLOCK_BOUNDARY_CLEAR);
 
-                        self.block_store.write().apply([BlockEvent::HistoryCleared]);
+                        self.block_store.apply([BlockEvent::HistoryCleared]);
+                        self.block_snapshots.publish(self.block_store.snapshot());
 
                         self.emit(TerminalEvent::BlocksChanged);
                     }
@@ -856,6 +880,11 @@ impl<P: AsyncPty> Termio<P> {
                     self.publish_command();
                 }
                 TermioCmd::Shutdown => return Step::Shutdown,
+                TermioCmd::ShutdownAck(tx) => {
+                    self.shutdown_acks.push(tx);
+
+                    return Step::Shutdown;
+                }
             }
         }
 
@@ -878,8 +907,9 @@ impl<P: AsyncPty> Termio<P> {
             let total_bytes = self.ghostty.blocks_bytes();
 
             self.block_store
-                .write()
                 .apply([BlockEvent::Synced { live, total_bytes }]);
+
+            self.block_snapshots.publish(self.block_store.snapshot());
 
             self.emit(TerminalEvent::BlocksChanged);
         }
@@ -912,21 +942,29 @@ impl<P: AsyncPty> Termio<P> {
     }
 
     fn pending_input_deadline(&self) -> Option<Instant> {
-        if self.pending_resize.is_some() {
-            return None;
+        #[cfg(not(windows))]
+        {
+            None
         }
 
-        let (TermioCmd::Input(bytes), limit) = self.pending_commands.front()? else {
-            return None;
-        };
+        #[cfg(windows)]
+        {
+            if self.pending_resize.is_some() {
+                return None;
+            }
 
-        if bytes.is_empty() {
-            return None;
+            let (TermioCmd::Input(bytes), limit) = self.pending_commands.front()? else {
+                return None;
+            };
+
+            if bytes.is_empty() {
+                return None;
+            }
+
+            let deadline = self.ps_compat.deadline(*limit)?;
+
+            (!self.ghostty.mode(mode::ALT_SCREEN)).then_some(deadline)
         }
-
-        let deadline = self.ps_compat.deadline(*limit)?;
-
-        (!self.ghostty.mode(mode::ALT_SCREEN)).then_some(deadline)
     }
 
     fn flush_pending_on_exit(&mut self) {
@@ -986,7 +1024,8 @@ fn apply_sniffer_mark(
     engine_cell: &RefCell<&mut GhosttyTerminal>,
     launch_cwd: &mut Option<Option<PathBuf>>,
     mark_seq: &mut u64,
-    block_store: &Arc<RwLock<BlockStore>>,
+    block_store: &mut BlockStore,
+    block_snapshots: &Arc<BlockSnapshotStore>,
     event_tx: &mpsc::UnboundedSender<TerminalEvent>,
     command_blocks: bool,
     mut mark: SnifferMark<'_>,
@@ -994,6 +1033,8 @@ fn apply_sniffer_mark(
     let send = |event: TerminalEvent| {
         let _ = event_tx.send(event);
     };
+
+    let mut blocks_dirty = false;
 
     engine_cell.borrow_mut().write_vt(mark.bytes);
 
@@ -1010,7 +1051,8 @@ fn apply_sniffer_mark(
         start.cwd = cwd.clone();
         *launch_cwd = Some(cwd);
 
-        block_store.write().set_active_command(Some(start.clone()));
+        block_store.set_active_command(Some(start.clone()));
+        blocks_dirty = true;
 
         send(TerminalEvent::CommandStarted(start));
     }
@@ -1051,26 +1093,32 @@ fn apply_sniffer_mark(
                     let live = collect_live_blocks(&mut engine);
                     let total_bytes = engine.blocks_bytes();
 
-                    block_store.write().apply([
+                    block_store.apply([
                         BlockEvent::Frozen { entry },
                         BlockEvent::Synced { live, total_bytes },
                     ]);
 
+                    block_snapshots.publish(block_store.snapshot());
+                    blocks_dirty = false;
+
                     send(TerminalEvent::BlocksChanged);
                 }
                 Ok(None) => {
-                    block_store.write().set_active_command(None);
+                    block_store.set_active_command(None);
+                    blocks_dirty = true;
                 }
                 Err(error) => {
                     warn!("finish_block failed: {error}");
 
-                    block_store.write().set_active_command(None);
+                    block_store.set_active_command(None);
+                    blocks_dirty = true;
                 }
             }
 
             engine.write_vt(BLOCK_BOUNDARY_CLEAR);
         } else {
-            block_store.write().set_active_command(None);
+            block_store.set_active_command(None);
+            blocks_dirty = true;
         }
 
         send(TerminalEvent::CommandFinished(cmd));
@@ -1087,9 +1135,15 @@ fn apply_sniffer_mark(
 
             drop(engine);
 
-            block_store.write().apply([BlockEvent::HistoryCleared]);
+            block_store.apply([BlockEvent::HistoryCleared]);
+            block_snapshots.publish(block_store.snapshot());
+            blocks_dirty = false;
 
             send(TerminalEvent::BlocksChanged);
         }
+    }
+
+    if blocks_dirty {
+        block_snapshots.publish(block_store.snapshot());
     }
 }

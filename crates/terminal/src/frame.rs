@@ -60,7 +60,7 @@ impl PublishedFrame {
                 len: u64::from(rows),
             },
             placements: Vec::new(),
-            palette: palette.to_256_vt_palette(),
+            palette: palette.to_256_palette(),
             title: String::new(),
             cwd: None,
             alt_screen: false,

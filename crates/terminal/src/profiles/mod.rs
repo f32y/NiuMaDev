@@ -2,16 +2,13 @@ use std::collections::{BTreeMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Arc;
 use std::time::Duration;
 use std::{env, fs, mem};
 
 use nmd_protocol::id::TerminalProfileId;
 use nmd_protocol::terminal::{TerminalProfile, TerminalProfileIcon, TerminalProfileSource};
-use parking_lot::Mutex;
 use tokio::process::Command as AsyncCommand;
 use tokio::runtime::Handle as TokioHandle;
-use tokio::sync::Notify;
 use tokio::time::timeout;
 use tracing::warn;
 
@@ -705,79 +702,6 @@ async fn probe_wsl_distros(wsl_executable: &str) -> Vec<String> {
     }
 
     parse_wsl_distro_list_output(&output.stdout)
-}
-
-/// Single-flight cache for detected local shell profiles.
-#[derive(Clone, Default)]
-pub struct ProfileCatalog {
-    state: Arc<Mutex<CatalogState>>,
-}
-
-#[derive(Default)]
-struct CatalogState {
-    cached: Option<Vec<TerminalProfile>>,
-    in_flight: Option<Arc<Notify>>,
-}
-
-impl ProfileCatalog {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Returns cached detected profiles or runs one shared detection probe.
-    pub async fn get_or_detect(&self) -> Vec<TerminalProfile> {
-        loop {
-            let wait_for = {
-                let mut state = self.state.lock();
-
-                if let Some(cached) = &state.cached {
-                    return cached.clone();
-                }
-
-                if let Some(notify) = &state.in_flight {
-                    Some(Arc::clone(notify))
-                } else {
-                    state.in_flight = Some(Arc::new(Notify::new()));
-
-                    None
-                }
-            };
-
-            if let Some(notify) = wait_for {
-                notify.notified().await;
-
-                continue;
-            }
-
-            let detected = detect_terminal_profiles().await;
-
-            let notify = {
-                let mut state = self.state.lock();
-
-                state.cached = Some(detected.clone());
-
-                state.in_flight.take()
-            };
-
-            if let Some(notify) = notify {
-                notify.notify_waiters();
-            }
-
-            return detected;
-        }
-    }
-
-    /// Invalidates cached profiles and runs a fresh detection probe.
-    pub async fn refresh(&self) -> Vec<TerminalProfile> {
-        self.state.lock().cached = None;
-
-        self.get_or_detect().await
-    }
-
-    /// Returns cached profiles synchronously if detection has already completed.
-    pub fn cached(&self) -> Option<Vec<TerminalProfile>> {
-        self.state.lock().cached.clone()
-    }
 }
 
 /// Resolves a profile's working directory against an optional workspace fallback.

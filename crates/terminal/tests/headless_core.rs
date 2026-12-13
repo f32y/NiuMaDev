@@ -12,16 +12,15 @@ use nmd_terminal::{
     ClipboardKind, GhosttyTerminal, KeyAction, KeyInput, MockPty, MouseAction, MouseButton,
     MouseEventInput, OptionAsAlt, PasteOutcome, ProgressState, PtySize, SearchCache,
     SearchMatchLocation, SearchOptions, SelectionMode, SelectionPoint, SelectionRange,
-    SessionConfig, TerminalEvent, TerminalInitConfig, TerminalKey, TerminalModifiers,
-    TerminalRuntimeRegistry, TerminalSession, UnifiedSurface, encode_focus, encode_paste,
-    extract_selected_text, format_shell_command_for_input, is_paste_safe,
+    SessionConfig, TerminalEvent, TerminalEventReceiver, TerminalInitConfig, TerminalKey,
+    TerminalModifiers, TerminalRuntimeRegistry, TerminalSession, UnifiedSurface, encode_focus,
+    encode_paste, extract_selected_text, format_shell_command_for_input, is_paste_safe,
 };
 use tokio::runtime::Handle;
-use tokio::sync::mpsc;
 use tokio::time::{sleep, timeout};
 
 async fn wait_for_event(
-    rx: &mut mpsc::UnboundedReceiver<TerminalEvent>,
+    rx: &mut TerminalEventReceiver,
     mut predicate: impl FnMut(&TerminalEvent) -> bool,
 ) -> TerminalEvent {
     timeout(Duration::from_secs(5), async {
@@ -379,7 +378,7 @@ async fn mock_session_dirty_row_reuse_cross_block_selection_and_search() {
     );
 
     // Verify 2 frozen command blocks with accurate metadata & exit codes.
-    let store = session.block_store().read().clone();
+    let store = session.block_snapshot();
 
     assert_eq!(store.entries().len(), 2);
     assert_eq!(
