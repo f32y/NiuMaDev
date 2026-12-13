@@ -30,9 +30,7 @@ use nmd_storage::records::{
     RemoteDeviceHandshakeUpdate, RemoteDevicePushUpdate, RepoScriptTrustRecord,
     StoredRemoteHostConfig, StoredRemotePairedDevice, StoredWebTransportCert,
 };
-use nmd_storage::secret_cipher::{
-    SecretCipher, SecretScope, prepare_env_vars_for_storage, resolve_stored_env_vars,
-};
+use nmd_storage::secret_cipher::SecretCipher;
 use nmd_storage::{CURRENT_SCHEMA_VERSION, Database, StorageError};
 use rusqlite::Connection;
 use serde_json::json;
@@ -181,7 +179,7 @@ fn provider_deletion_cascades_secrets_and_nulls_workspace_and_chat_refs() {
 
         let mut provider = make_claude_provider("claude-custom");
 
-        let submitted_env = vec![ProviderEnvVar {
+        provider.env = vec![ProviderEnvVar {
             id: "env-1".to_string(),
             name: "ANTHROPIC_API_KEY".to_string(),
             value: "sk-ant-secret".to_string(),
@@ -191,20 +189,11 @@ fn provider_deletion_cascades_secrets_and_nulls_workspace_and_chat_refs() {
             redacted: None,
         }];
 
-        let prepared = prepare_env_vars_for_storage(
-            SecretScope::Provider(provider.id.as_str()),
-            &submitted_env,
-            &BTreeMap::new(),
-            &cipher,
-        )
-        .unwrap();
-
-        provider.env = prepared.sanitized_env;
-
-        db.upsert_provider(&provider, 100).unwrap();
-
-        db.replace_provider_secrets(&provider.id, &prepared.encrypted_secrets, 100)
+        let saved = db
+            .save_provider_with_secrets(&provider, &cipher, 100)
             .unwrap();
+
+        provider = saved.sanitized;
 
         db.set_provider_model_cache(
             &provider.id,
@@ -220,18 +209,14 @@ fn provider_deletion_cascades_secrets_and_nulls_workspace_and_chat_refs() {
         .unwrap();
 
         // Verify secret decryption with matching AAD succeeds.
-        let stored_secrets = db.read().list_provider_secrets(&provider.id).unwrap();
+        let resolved = db
+            .read()
+            .resolve_provider_secrets(&provider, &cipher)
+            .unwrap();
 
-        let resolved = resolve_stored_env_vars(
-            SecretScope::Provider(provider.id.as_str()),
-            &provider.env,
-            &stored_secrets,
-            &cipher,
-        );
-
-        assert_eq!(resolved.len(), 1);
-        assert_eq!(resolved[0].value, "sk-ant-secret");
-        assert!(!resolved[0].unreadable_secret);
+        assert_eq!(resolved.env_vars.len(), 1);
+        assert_eq!(resolved.env_vars[0].value, "sk-ant-secret");
+        assert!(!resolved.env_vars[0].unreadable_secret);
 
         let ws = make_workspace("ws-1", "/repo/one", Some("claude-custom"));
 
@@ -246,8 +231,9 @@ fn provider_deletion_cascades_secrets_and_nulls_workspace_and_chat_refs() {
         assert!(db.delete_provider(&provider.id).unwrap());
         assert!(
             db.read()
-                .list_provider_secrets(&provider.id)
+                .resolve_provider_secrets(&provider, &cipher)
                 .unwrap()
+                .env_vars
                 .is_empty()
         );
         assert!(db.read().list_provider_model_caches().unwrap().is_empty());
@@ -278,37 +264,24 @@ fn global_secrets_are_stored_separately_and_bound_with_global_aad() {
             redacted: None,
         }];
 
-        let prepared = prepare_env_vars_for_storage(
-            SecretScope::Global,
-            &submitted,
-            &BTreeMap::new(),
-            &cipher,
-        )
-        .unwrap();
-
-        db.set_global_env(&prepared.sanitized_env, 100).unwrap();
-
-        db.replace_global_secrets(&prepared.encrypted_secrets, 100)
+        let redacted = db
+            .save_global_env_with_secrets(&submitted, &cipher, 100)
             .unwrap();
 
-        let loaded_env = db.read().get_global_env().unwrap();
-        let loaded_secrets = db.read().list_global_secrets().unwrap();
+        assert_eq!(redacted.len(), 1);
+        assert!(redacted[0].value.is_empty());
+        assert_eq!(redacted[0].redacted, Some(true));
 
-        let resolved =
-            resolve_stored_env_vars(SecretScope::Global, &loaded_env, &loaded_secrets, &cipher);
+        let resolved = db.read().resolve_global_env(&cipher).unwrap();
 
         assert_eq!(resolved.len(), 1);
         assert_eq!(resolved[0].value, "tok-999");
 
-        // Wrong scope AAD must fail decryption.
-        let wrong_scope = resolve_stored_env_vars(
-            SecretScope::Provider("claude"),
-            &loaded_env,
-            &loaded_secrets,
-            &cipher,
-        );
+        // Decryption with a different key must fail cleanly as unreadable_secret.
+        let wrong_cipher = SecretCipher::ephemeral();
+        let wrong_resolved = db.read().resolve_global_env(&wrong_cipher).unwrap();
 
-        assert!(wrong_scope[0].unreadable_secret);
+        assert!(wrong_resolved[0].unreadable_secret);
 
         Ok(())
     })

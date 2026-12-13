@@ -42,8 +42,7 @@ use nmd_protocol::provider::{
 #[cfg(test)]
 use nmd_protocol::state::FrameRateLimit;
 use nmd_protocol::state::{
-    AppPreferences, AppPreferencesPatch, DesktopUiStatePatch, LocalePreference,
-    PersistedWindowBounds, ResolvedLocale, ThemePreference,
+    AppPreferences, AppPreferencesPatch, LocalePreference, ResolvedLocale, ThemePreference,
 };
 use nmd_protocol::terminal::TerminalProfile;
 use nmd_protocol::theme::{CustomThemeFile, ThemeAppearance, builtin_themes};
@@ -62,6 +61,7 @@ use self::models::{
 use self::theme_locale::{
     contrast_from_preference, initial_system_locale, resolve_theme_from_file,
 };
+use crate::desktop_state::{DesktopUiStatePatch, PersistedWindowBounds, effective_coalesce_ms};
 use crate::menus::refresh_app_menus;
 #[cfg(test)]
 use crate::notifications::DesktopNotificationSink;
@@ -852,10 +852,11 @@ impl AppStore {
     }
 
     fn sync_stream_coalesce(&self) {
-        let coalesce_ms = self
-            .preferences
-            .frame_rate_limit
-            .effective_coalesce_ms(self.window_visible, self.display_refresh_interval);
+        let coalesce_ms = effective_coalesce_ms(
+            self.preferences.frame_rate_limit,
+            self.window_visible,
+            self.display_refresh_interval,
+        );
 
         self.bridge.set_stream_coalesce_ms(coalesce_ms);
     }

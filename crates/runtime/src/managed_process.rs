@@ -69,6 +69,7 @@ impl StderrRingBuffer {
         self.lines.iter().cloned().collect()
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn total_bytes(&self) -> usize {
         self.total_bytes
     }

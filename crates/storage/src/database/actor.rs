@@ -24,13 +24,13 @@ const WRITER_ORDERED_BATCH_LIMIT: usize = 64;
 /// for that key before the writer thread executes the batch.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum CoalesceKey {
-    DesktopUiState,
+    AppState(&'static str),
+    ScopedState(&'static str, String),
     ChatDraft(ChatId),
     ChatHibernated(ChatId),
     McpApprovals,
     ProviderModelCache(ProviderId),
     TerminalMeta(TerminalId),
-    TerminalDrawerOpen(TerminalId),
     TerminalHibernated(TerminalId),
 }
 
@@ -921,7 +921,7 @@ mod tests {
 
         for idx in 0..100_u64 {
             let counter = Arc::clone(&executed);
-            db.write_coalesced(CoalesceKey::DesktopUiState, move |tx| {
+            db.write_coalesced(CoalesceKey::AppState("coalesce_counter"), move |tx| {
                 counter.fetch_add(1, Ordering::Relaxed);
                 tx.set_app_state_raw("coalesce_counter", &serde_json::json!(idx), idx)
             });

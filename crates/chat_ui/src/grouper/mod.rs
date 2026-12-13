@@ -16,9 +16,10 @@ use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 use gpui::SharedString;
+use nmd_chat_core::extract_thought_headline;
 use nmd_protocol::chat::{
     AssistantMessageItem, PlanStep, PlanStepStatus, ThoughtItem, ToolCallStatus, ToolDiff,
-    TranscriptItem, TurnOutcome, UserMessageItem, extract_thought_headline, settle_turn_plan_steps,
+    TranscriptItem, TurnOutcome, UserMessageItem, settle_turn_plan_steps,
 };
 use nmd_protocol::id::TranscriptItemId;
 use rustc_hash::{FxHashMap, FxHashSet};

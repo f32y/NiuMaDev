@@ -3,9 +3,7 @@
 use serde::{Deserialize, Deserializer};
 
 /// Serde helper that distinguishes an omitted field (`None`) from an explicit `null` (`Some(None)`).
-pub(crate) fn deserialize_double_option<'de, T, D>(
-    deserializer: D,
-) -> Result<Option<Option<T>>, D::Error>
+pub fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
 where
     T: Deserialize<'de>,
     D: Deserializer<'de>,

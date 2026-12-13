@@ -4,9 +4,9 @@ use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
+use nmd_platform::path::resolve_home_dir_from_lookup;
 use nmd_protocol::chat::{SubagentStatus, ToolCallStatus};
 use nmd_protocol::id::{SubagentId, ToolCallId};
-use nmd_protocol::path::resolve_home_dir_from_lookup;
 use serde_json::{Map, Value};
 
 use crate::agent_client::{

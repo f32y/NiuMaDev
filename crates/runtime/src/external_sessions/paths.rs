@@ -2,12 +2,12 @@ use std::collections::{BTreeMap, HashMap};
 use std::env;
 use std::path::{Path, PathBuf};
 
+pub use nmd_platform::path::normalize_path_for_compare;
+use nmd_platform::path::resolve_home_dir_from_lookup;
 use nmd_protocol::chat::{ToolCallKind, ToolLocation};
 use nmd_protocol::id::{ExternalChatId, ProviderId};
-pub use nmd_protocol::path::normalize_path_for_compare;
 use nmd_protocol::path::{
     is_windows_drive_path, normalize_local_path, parse_file_uri_to_local_path,
-    resolve_home_dir_from_lookup,
 };
 use nmd_protocol::provider::{ProviderConfig, ProviderKind, ProviderOptions};
 use nmd_protocol::workspace::{ExternalChatSource, WorkspaceConfig};
@@ -53,7 +53,7 @@ pub struct ExternalScanRootsOverride {
 }
 
 pub fn default_home_dir() -> Option<PathBuf> {
-    nmd_protocol::path::resolve_home_dir()
+    nmd_platform::path::resolve_home_dir()
 }
 
 /// Returns true when `candidate_cwd` matches `workspace.root_path` or any `additional_dirs`

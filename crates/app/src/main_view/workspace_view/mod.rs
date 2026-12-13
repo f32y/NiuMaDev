@@ -16,6 +16,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use crate::utils::local_path_to_native_path_buf;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyWindowHandle, App, AppContext, Context, Entity, FocusHandle, IntoElement, KeyDownEvent,
@@ -29,7 +30,6 @@ use nmd_chat_ui::{
 use nmd_i18n::UiLocale;
 use nmd_protocol::chat::{ChatPatch, ChatPhase, RewoundPromptDraft, SlashCommand, ViewSlots};
 use nmd_protocol::id::{ChatId, ProviderId, SubagentId, TerminalId, WorkspaceId};
-use nmd_protocol::path::local_path_to_native_path_buf;
 use nmd_protocol::provider::ProviderConfig;
 use nmd_protocol::state::{ChatWidthPreference, StatusBarItemId};
 use nmd_protocol::terminal::{DEFAULT_TERMINAL_DRAWER_HEIGHT, MIN_TERMINAL_DRAWER_HEIGHT};

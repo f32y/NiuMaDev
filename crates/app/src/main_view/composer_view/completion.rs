@@ -51,7 +51,7 @@ impl ComposerView {
         let descriptions = ClientCommandDescriptions::localized(cx);
 
         let hide_codex_skills = self.session.provider_kind == Some(ProviderKind::Codex)
-            && !self.prefs.codex_merge_skills_in_slash;
+            && !self.prefs.merge_provider_skills_in_slash;
 
         if hide_codex_skills {
             let filtered: Vec<SlashCommand> = self

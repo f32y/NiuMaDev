@@ -369,13 +369,14 @@ impl ProvidersSettingsPanel {
         let api_key_val = provider
             .options
             .custom_api()
-            .map(|api| api.api_key.clone())
+            .and_then(|api| api.plaintext_key())
+            .map(str::to_string)
             .unwrap_or_default();
 
         let api_key_redacted = provider
             .options
             .custom_api()
-            .is_some_and(|api| api.api_key_redacted == Some(true) && api.api_key.is_empty());
+            .is_some_and(ProviderApiConfig::is_redacted);
 
         let api_key_placeholder = if api_key_redacted {
             tr!(cx, "providers_page.env_redacted_placeholder")
@@ -508,12 +509,11 @@ impl ProvidersSettingsPanel {
         let dir = draft.dir_input.read(cx).text().trim().to_string();
         let api_endpoint = draft.api_endpoint_input.read(cx).text().trim().to_string();
         let api_key = draft.api_key_input.read(cx).text().trim().to_string();
-        let api_key_redacted = (api_key.is_empty() && draft.api_key_redacted).then_some(true);
 
-        let custom_api = Some(ProviderApiConfig {
-            endpoint: api_endpoint,
-            api_key,
-            api_key_redacted,
+        let custom_api = Some(if !api_key.is_empty() {
+            ProviderApiConfig::with_plaintext_key(api_endpoint, api_key)
+        } else {
+            ProviderApiConfig::redacted(api_endpoint, draft.api_key_redacted)
         })
         .filter(|cfg| !cfg.is_empty());
 
@@ -782,7 +782,7 @@ impl ProvidersSettingsPanel {
         let submitted_new_api_key = config
             .options
             .custom_api()
-            .is_some_and(|api| !api.api_key.trim().is_empty());
+            .is_some_and(|api| api.plaintext_key().is_some());
 
         let task = self
             .store
@@ -816,7 +816,7 @@ impl ProvidersSettingsPanel {
                             let saved_key_redacted = saved
                                 .options
                                 .custom_api()
-                                .is_some_and(|api| api.api_key_redacted == Some(true));
+                                .is_some_and(ProviderApiConfig::is_redacted);
 
                             if saved_key_redacted {
                                 let placeholder_redacted =

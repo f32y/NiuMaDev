@@ -4440,6 +4440,7 @@ dependencies = [
  "hex",
  "image",
  "mimalloc",
+ "nmd_chat_core",
  "nmd_chat_ui",
  "nmd_i18n",
  "nmd_platform",
@@ -4456,6 +4457,7 @@ dependencies = [
  "parking_lot",
  "percent-encoding",
  "qrcode",
+ "serde",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
@@ -4467,6 +4469,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "nmd_chat_core"
+version = "3.1.162"
+dependencies = [
+ "imara-diff",
+ "nmd_protocol",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "nmd_chat_ui"
 version = "3.1.162"
 dependencies = [
@@ -4475,6 +4487,7 @@ dependencies = [
  "gpui",
  "image",
  "merman",
+ "nmd_chat_core",
  "nmd_i18n",
  "nmd_protocol",
  "nmd_ui",
@@ -4545,7 +4558,6 @@ version = "3.1.162"
 name = "nmd_protocol"
 version = "3.1.162"
 dependencies = [
- "imara-diff",
  "serde",
  "serde_json",
  "smol_str",
@@ -4564,6 +4576,7 @@ dependencies = [
  "hex",
  "if-addrs",
  "mdns-sd",
+ "nmd_chat_core",
  "nmd_platform",
  "nmd_protocol",
  "nmd_remote_core",
@@ -4593,6 +4606,7 @@ dependencies = [
  "getrandom 0.2.17",
  "getrandom 0.3.4",
  "getrandom 0.4.4",
+ "nmd_chat_core",
  "nmd_protocol",
  "percent-encoding",
  "serde",
@@ -4619,6 +4633,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "libc",
+ "nmd_chat_core",
  "nmd_platform",
  "nmd_protocol",
  "nmd_runtime",
@@ -4657,6 +4672,7 @@ version = "3.1.162"
 dependencies = [
  "aes-gcm",
  "hex",
+ "nmd_chat_core",
  "nmd_platform",
  "nmd_protocol",
  "parking_lot",

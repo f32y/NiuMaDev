@@ -50,9 +50,8 @@ use nmd_protocol::provider::{
 };
 use nmd_protocol::state::{
     AppUpdateStatus, BusySubmitBehavior, ChatWidthPreference, DEFAULT_STATUS_BAR_ITEMS,
-    FontAntialiasing, FrameRateLimit, HIDDEN_PUBLISHER_COALESCE_MS, LocalePreference,
-    PersistedWindowBounds, ResolvedLocale, StatusBarItemConfig, StatusBarItemId, ThemePreference,
-    UpdateChannel,
+    FontAntialiasing, FrameRateLimit, LocalePreference, ResolvedLocale, StatusBarItemConfig,
+    StatusBarItemId, ThemePreference, UpdateChannel,
 };
 use nmd_protocol::terminal::{
     TerminalPreferencesPatch, TerminalProfile, TerminalProfileIcon, TerminalProfileSource,
@@ -103,6 +102,7 @@ use crate::app_store::{
     SIDEBAR_MIN_WIDTH, detect_os_system_locale, display_chat_title, format_relative_time,
     next_relative_time_refresh_delay_ms, parse_locale_tag,
 };
+use crate::desktop_state::{HIDDEN_PUBLISHER_COALESCE_MS, PersistedWindowBounds};
 use crate::main_view::MainView;
 use crate::main_view::composer_view::{
     ComposerEvent, ComposerSessionState, compute_composer_height_with_prompt_state,
@@ -1489,7 +1489,7 @@ async fn settings_dialog_opens_as_modal_and_persists_preferences(cx: &mut TestAp
 
     store.update(visual_cx, |store, cx| {
         store.set_auto_pre_trust_workspaces(false, cx);
-        store.set_codex_merge_skills_in_slash(true, cx);
+        store.set_merge_provider_skills_in_slash(true, cx);
         store.set_monitor_external_session_changes(true, cx);
         store.set_notify_on_turn_complete(true, cx);
         store.set_notify_on_approval(false, cx);
@@ -1514,7 +1514,7 @@ async fn settings_dialog_opens_as_modal_and_persists_preferences(cx: &mut TestAp
     let prefs = hydrated.persisted_app_state.preferences;
 
     assert!(!prefs.auto_pre_trust_workspaces);
-    assert!(prefs.codex_merge_skills_in_slash);
+    assert!(prefs.merge_provider_skills_in_slash);
     assert!(prefs.monitor_external_session_changes);
     assert!(prefs.notify_on_turn_complete);
     assert!(!prefs.notify_on_approval);
@@ -12609,7 +12609,7 @@ async fn codex_skill_completion_slash_merge_toggle_and_prestart_cache(cx: &mut T
     );
 
     store.update(visual_cx, |store, cx| {
-        store.set_codex_merge_skills_in_slash(true, cx);
+        store.set_merge_provider_skills_in_slash(true, cx);
     });
 
     visual_cx.run_until_parked();
@@ -19967,10 +19967,10 @@ async fn provider_settings_custom_api_endpoint_and_key_persist_encrypted_and_cle
         .expect("custom_api persisted");
 
     assert!(
-        saved_api.api_key.is_empty(),
+        saved_api.plaintext_key().is_none(),
         "plaintext custom API key must be redacted in client store"
     );
-    assert_eq!(saved_api.api_key_redacted, Some(true));
+    assert!(saved_api.is_redacted());
 
     // Return to Codex, edit unrelated field (binary path), and verify saved API key stays redacted.
     panel.update(visual_cx, |panel, cx| {
@@ -20021,12 +20021,11 @@ async fn provider_settings_custom_api_endpoint_and_key_persist_encrypted_and_cle
         codex_after_edit.options.custom_api_endpoint(),
         "https://custom-codex.example/v1"
     );
-    assert_eq!(
+    assert!(
         codex_after_edit
             .options
             .custom_api()
-            .and_then(|api| api.api_key_redacted),
-        Some(true),
+            .is_some_and(ProviderApiConfig::is_redacted),
         "unrelated text edit must preserve encrypted custom API key"
     );
 }
@@ -20221,11 +20220,12 @@ async fn live_composer_mouse_click_model_switch_updates_backend_and_turn_after_p
             .cloned()
             .expect("codex provider");
 
-        codex.options.set_custom_api(Some(ProviderApiConfig {
-            endpoint: "https://gw.example/v1".to_string(),
-            api_key: "sk-gw-live".to_string(),
-            api_key_redacted: None,
-        }));
+        codex
+            .options
+            .set_custom_api(Some(ProviderApiConfig::with_plaintext_key(
+                "https://gw.example/v1",
+                "sk-gw-live",
+            )));
 
         let save_task = s.save_provider(codex, cx);
 
@@ -20340,7 +20340,7 @@ async fn live_composer_mouse_click_model_switch_updates_backend_and_turn_after_p
 
 #[gpui::test]
 async fn question_card_wraps_long_text_and_folds_optional_freeform_inline(cx: &mut TestAppContext) {
-    use nmd_protocol::chat::fold_optional_freeform_fields;
+    use nmd_chat_core::fold_optional_freeform_fields;
 
     struct LongQuestionClient {
         events_tx: mpsc::UnboundedSender<ClientEvent>,

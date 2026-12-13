@@ -702,7 +702,7 @@ impl SettingsDialog {
 
         let send_shortcut = prefs.send_shortcut;
         let busy_submit = prefs.busy_submit_behavior;
-        let codex_merge_skills = prefs.codex_merge_skills_in_slash;
+        let codex_merge_skills = prefs.merge_provider_skills_in_slash;
         let auto_pre_trust = prefs.auto_pre_trust_workspaces;
         let monitor_external_sessions = prefs.monitor_external_session_changes;
         let confirm_close_tab = prefs.confirm_before_close_tab;
@@ -773,7 +773,7 @@ impl SettingsDialog {
                 codex_merge_skills,
                 Some("settings-codex-merge-skills"),
                 &self.store,
-                AppStore::set_codex_merge_skills_in_slash,
+                AppStore::set_merge_provider_skills_in_slash,
             ))
             .row(pref_toggle_row(
                 "settings-auto-pre-trust",

@@ -6,11 +6,11 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, OnceLock, Weak};
 
 use nmd_platform::fs::{AtomicWriteOptions, write_file_atomically as write_atomic_with_options};
-use nmd_protocol::id::WorkspaceId;
-pub use nmd_protocol::path::strip_windows_verbatim_prefix;
-use nmd_protocol::path::{
+use nmd_platform::path::{
     normalize_path_for_compare, resolve_home_dir, resolve_home_dir_from_lookup,
 };
+use nmd_protocol::id::WorkspaceId;
+pub use nmd_protocol::path::strip_windows_verbatim_prefix;
 use nmd_protocol::provider::ProviderKind;
 use nmd_protocol::trust::{
     InspectedRepoScriptFile, RepoScriptApprovalMode, RepoScriptFileDigest, RepoScriptFileStatus,

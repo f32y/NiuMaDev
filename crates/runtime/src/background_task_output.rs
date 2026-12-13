@@ -4,12 +4,13 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use nmd_platform::path::to_native_path_buf;
 use nmd_protocol::chat::{
     BackgroundTask, BackgroundTaskOutputChannel, BackgroundTaskOutputChunk,
     BackgroundTaskOutputSnapshot,
 };
 use nmd_protocol::id::ChatId;
-use nmd_protocol::path::{local_path_to_native_path_buf, normalize_local_path};
+use nmd_protocol::path::normalize_local_path;
 
 use crate::acp::subagent_loader::{is_valid_antigravity_id, resolve_antigravity_roots};
 
@@ -42,7 +43,7 @@ pub fn resolve_background_task_log_path(
         .filter(|s| !s.is_empty())
     {
         let normalized = normalize_local_path(raw_file);
-        let direct = local_path_to_native_path_buf(&normalized);
+        let direct = to_native_path_buf(&normalized);
 
         if direct.is_file() {
             return Some(direct);

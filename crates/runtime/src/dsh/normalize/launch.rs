@@ -15,6 +15,7 @@ use crate::provider_ops::parse_shell_args;
 pub struct DshPatchSpec {
     pub yaml: String,
     pub extra_env: BTreeMap<String, String>,
+    #[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))]
     pub mcp_fingerprint: String,
 }
 

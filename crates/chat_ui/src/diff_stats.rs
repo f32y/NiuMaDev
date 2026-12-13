@@ -9,9 +9,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use gpui::{Hsla, SharedString};
+pub use nmd_chat_core::diff::MaterializedDiffLineKind as DiffLineKind;
+use nmd_chat_core::diff::{format_unified_patch_lines, materialize_tool_diff};
 use nmd_protocol::chat::{ToolDiff, ToolDiffChangeKind};
-pub use nmd_protocol::diff::MaterializedDiffLineKind as DiffLineKind;
-use nmd_protocol::diff::{format_unified_patch_lines, materialize_tool_diff};
 use nmd_protocol::path::{
     short_display_path as protocol_short_display_path,
     split_display_file_path as protocol_split_display_file_path,

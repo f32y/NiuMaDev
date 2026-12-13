@@ -4,9 +4,10 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
 use gpui::SharedString;
+use nmd_chat_core::normalize_question_receipt_entries;
 use nmd_protocol::chat::{
     ArtifactItem, BackgroundTaskItem, NoticeItem, QuestionAnswerItem, SubagentItem, TranscriptItem,
-    UserMessageItem, normalize_question_receipt_entries,
+    UserMessageItem,
 };
 use nmd_protocol::format::format_elapsed_duration_ms;
 use nmd_protocol::id::TranscriptItemId;

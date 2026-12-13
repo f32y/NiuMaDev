@@ -224,12 +224,8 @@ impl ProvidersSettingsPanel {
         let api_endpoint = wizard.api_endpoint_input.read(cx).text().trim().to_string();
         let api_key = wizard.api_key_input.read(cx).text().trim().to_string();
 
-        let custom_api = Some(ProviderApiConfig {
-            endpoint: api_endpoint,
-            api_key,
-            api_key_redacted: None,
-        })
-        .filter(|cfg| !cfg.is_empty());
+        let custom_api = Some(ProviderApiConfig::with_plaintext_key(api_endpoint, api_key))
+            .filter(|cfg| !cfg.is_empty());
 
         let args = parse_shell_args(wizard.args_input.read(cx).text());
 

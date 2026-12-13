@@ -134,34 +134,7 @@ pub(crate) fn owned_registry_roots(spec: &ShellIntegrationSpec, root: &str) -> V
 pub(crate) fn normalize_windows_path(raw: &str) -> String {
     let trimmed = raw.trim().trim_matches('"');
 
-    strip_windows_verbatim_prefix(trimmed).replace('/', r"\")
-}
-
-#[cfg(any(windows, test))]
-fn strip_windows_verbatim_prefix(raw: &str) -> String {
-    if let Some(rest) = raw.strip_prefix(r"\\?\") {
-        if rest.len() >= 4
-            && rest.as_bytes()[..3].eq_ignore_ascii_case(b"UNC")
-            && rest.as_bytes()[3] == b'\\'
-        {
-            return format!(r"\\{}", &rest[4..]);
-        }
-
-        return rest.to_string();
-    }
-
-    if let Some(rest) = raw.strip_prefix("//?/") {
-        if rest.len() >= 4
-            && rest.as_bytes()[..3].eq_ignore_ascii_case(b"UNC")
-            && rest.as_bytes()[3] == b'/'
-        {
-            return format!("//{}", &rest[4..]);
-        }
-
-        return rest.to_string();
-    }
-
-    raw.to_string()
+    crate::path::strip_windows_verbatim_prefix(trimmed).replace('/', r"\")
 }
 
 #[cfg(test)]

@@ -5,7 +5,9 @@ use std::time::Duration;
 use anyhow::{Context as _, Result};
 use gpui::Context;
 use nmd_protocol::id::{ChatId, TerminalId, TerminalProfileId, WorkspaceId};
-use nmd_protocol::state::{AppPreferencesPatch, DesktopUiStatePatch};
+use nmd_protocol::state::AppPreferencesPatch;
+
+use crate::desktop_state::DesktopUiStatePatch;
 use nmd_protocol::terminal::{
     TerminalPlacement, TerminalPreferencesPatch, TerminalProfile, TerminalRecord,
     normalize_terminal_custom_title,

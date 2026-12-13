@@ -1,6 +1,8 @@
 //! Claude Code CLI agent client managing subprocess lifecycle, control requests, and streaming turns.
 
-pub use self::connector::{ClaudeLaunchConfig, ClaudeStreamConnector, ConnectedClaudeStreams};
+#[cfg(any(test, feature = "test-support"))]
+pub use self::connector::ConnectedClaudeStreams;
+pub use self::connector::{ClaudeLaunchConfig, ClaudeStreamConnector};
 
 mod connector;
 mod control;
@@ -130,6 +132,7 @@ impl ClaudeClient {
         )
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn with_connector(
         connector: Arc<dyn ClaudeStreamConnector>,
         allow_bypass_permissions: bool,

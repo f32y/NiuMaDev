@@ -1,7 +1,8 @@
 use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
 
-use nmd_protocol::path::{local_path_to_native_path_buf, starts_with_ignore_ascii_case};
+use nmd_platform::path::to_native_path_buf;
+use nmd_protocol::path::{normalize_local_path, starts_with_ignore_ascii_case};
 
 use crate::ghostty::HyperlinkSpan;
 
@@ -315,7 +316,7 @@ fn split_path_location(token: &str) -> (&str, Option<u32>, Option<u32>) {
 }
 
 fn resolve_existing_file(raw_path: &str, workspace_root: Option<&Path>) -> Option<PathBuf> {
-    let direct = local_path_to_native_path_buf(raw_path);
+    let direct = to_native_path_buf(&normalize_local_path(raw_path));
 
     if direct.is_absolute() {
         return direct.is_file().then_some(direct);

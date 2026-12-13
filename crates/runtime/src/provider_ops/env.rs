@@ -1,10 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use nmd_protocol::provider::{ProviderConfig, ProviderEnvVar, ProviderOptions};
-use nmd_storage::secret_cipher::{
-    PROVIDER_CUSTOM_API_KEY_SECRET_NAME, SecretCipher, SecretScope, resolve_stored_custom_api_key,
-    resolve_stored_env_vars,
-};
+use nmd_protocol::provider::{ProviderConfig, ProviderOptions};
+use nmd_storage::secret_cipher::{ResolvedEnvVar, ResolvedProviderSecrets};
 use tracing::{debug, warn};
 
 /// Sanitizes an endpoint URL for diagnostic logs by removing userinfo, query string, and fragment
@@ -85,41 +82,37 @@ pub struct EffectiveProviderEnv {
 /// `apply_driver_dir_env` during CLI verification) so backend pool keys stay normalized.
 pub fn resolve_effective_provider_env(
     provider: &ProviderConfig,
-    provider_secrets: &BTreeMap<String, Vec<u8>>,
-    global_env: &[ProviderEnvVar],
-    global_secrets: &BTreeMap<String, Vec<u8>>,
-    cipher: &SecretCipher,
+    provider_secrets: &ResolvedProviderSecrets,
+    global_env: &[ResolvedEnvVar],
 ) -> EffectiveProviderEnv {
     let mut overrides = BTreeMap::new();
     let mut unset_set = BTreeSet::new();
 
-    for entry in resolve_stored_env_vars(SecretScope::Global, global_env, global_secrets, cipher) {
+    for entry in global_env {
         if entry.unreadable_secret || entry.name.trim().is_empty() {
             continue;
         }
 
         if entry.unset {
             remove_env_key(&mut overrides, &entry.name);
-            insert_unset_key(&mut unset_set, entry.name);
+            insert_unset_key(&mut unset_set, entry.name.clone());
         } else {
             remove_unset_key(&mut unset_set, &entry.name);
-            set_env_key(&mut overrides, entry.name, entry.value);
+            set_env_key(&mut overrides, entry.name.clone(), entry.value.clone());
         }
     }
 
-    let provider_scope = SecretScope::Provider(provider.id.as_str());
-
-    for entry in resolve_stored_env_vars(provider_scope, &provider.env, provider_secrets, cipher) {
+    for entry in &provider_secrets.env_vars {
         if entry.unreadable_secret || entry.name.trim().is_empty() {
             continue;
         }
 
         if entry.unset {
             remove_env_key(&mut overrides, &entry.name);
-            insert_unset_key(&mut unset_set, entry.name);
+            insert_unset_key(&mut unset_set, entry.name.clone());
         } else {
             remove_unset_key(&mut unset_set, &entry.name);
-            set_env_key(&mut overrides, entry.name, entry.value);
+            set_env_key(&mut overrides, entry.name.clone(), entry.value.clone());
         }
     }
 
@@ -137,19 +130,16 @@ pub fn resolve_effective_provider_env(
     let mut custom_api_key_resolved_len: Option<usize> = None;
 
     if let Some(var_name) = key_env_name {
-        if let Some(api_key) =
-            resolve_stored_custom_api_key(provider_scope, custom_api, provider_secrets, cipher)
-        {
+        if let Some(api_key) = provider_secrets.custom_api_key.as_deref() {
             custom_api_key_resolved_len = Some(api_key.len());
 
             remove_unset_key(&mut unset_set, var_name);
             set_env_key(&mut overrides, var_name, api_key);
-        } else if custom_api.is_some_and(|cfg| cfg.api_key_redacted == Some(true)) {
+        } else if custom_api.is_some_and(|cfg| cfg.is_redacted()) {
             warn!(
                 provider_id = provider.id.as_str(),
                 provider_kind = provider.kind().as_str(),
-                secret_blob_present =
-                    provider_secrets.contains_key(PROVIDER_CUSTOM_API_KEY_SECRET_NAME),
+                secret_blob_present = provider_secrets.custom_api_secret_stored,
                 "custom API key marked redacted on provider config but could not be resolved from stored secrets"
             );
         }
@@ -165,8 +155,8 @@ pub fn resolve_effective_provider_env(
         custom_endpoint = %sanitize_endpoint_for_log(custom_endpoint),
         key_env = key_env_name.unwrap_or("<none>"),
         custom_api_present = custom_api.is_some(),
-        custom_api_key_redacted = custom_api.and_then(|cfg| cfg.api_key_redacted).unwrap_or(false),
-        custom_api_secret_present = provider_secrets.contains_key(PROVIDER_CUSTOM_API_KEY_SECRET_NAME),
+        custom_api_key_redacted = custom_api.is_some_and(|cfg| cfg.is_redacted()),
+        custom_api_secret_present = provider_secrets.custom_api_secret_stored,
         custom_api_key_resolved_len = ?custom_api_key_resolved_len,
         override_keys = ?override_keys,
         unset_env = ?unset_env,

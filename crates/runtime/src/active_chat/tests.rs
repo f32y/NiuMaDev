@@ -2313,7 +2313,7 @@ fn build_question_receipt_resolves_option_labels_and_folds_optional_freeform() {
     assert_eq!(receipt.entries[1].skipped, None);
 
     // Verify receipts also resolve write-in answers when fields are already folded via `other_field_id`.
-    use nmd_protocol::chat::fold_optional_freeform_fields;
+    use nmd_chat_core::fold_optional_freeform_fields;
 
     let folded_prompt = QuestionPrompt {
         questions: fold_optional_freeform_fields(prompt.questions),

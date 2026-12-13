@@ -159,5 +159,5 @@ pub fn resolve_cwd(preferred: Option<&str>) -> Option<PathBuf> {
 }
 
 pub(crate) fn home_directory() -> Option<PathBuf> {
-    nmd_protocol::path::resolve_home_dir()
+    nmd_platform::path::resolve_home_dir()
 }

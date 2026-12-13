@@ -111,7 +111,7 @@ pub struct ActiveContentSlice {
 pub struct ComposerPrefsSlice {
     pub send_shortcut: SendShortcut,
     pub busy_submit_behavior: BusySubmitBehavior,
-    pub codex_merge_skills_in_slash: bool,
+    pub merge_provider_skills_in_slash: bool,
     pub chat_width: ChatWidthPreference,
     pub providers_revision: u64,
 }
@@ -288,7 +288,7 @@ impl AppStore {
         ComposerPrefsSlice {
             send_shortcut: self.preferences.send_shortcut,
             busy_submit_behavior: self.preferences.busy_submit_behavior,
-            codex_merge_skills_in_slash: self.preferences.codex_merge_skills_in_slash,
+            merge_provider_skills_in_slash: self.preferences.merge_provider_skills_in_slash,
             chat_width: self.preferences.chat_width,
             providers_revision: self.providers_revision,
         }

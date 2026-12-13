@@ -25,6 +25,7 @@ pub struct ClaudeLaunchConfig {
     pub config_dir: Option<String>,
     pub allow_bypass_permissions: bool,
     pub extra_args: Vec<String>,
+    #[allow(dead_code)]
     pub cwd: PathBuf,
     pub env_overrides: BTreeMap<String, String>,
     pub unset_env: Vec<String>,
@@ -189,7 +190,7 @@ pub(super) fn inspect_claude_settings_json_for_log(env: &BTreeMap<String, String
         .filter(|val| !val.is_empty())
         .map(PathBuf::from)
         .or_else(|| {
-            nmd_protocol::path::resolve_home_dir_from_lookup(|key| {
+            nmd_platform::path::resolve_home_dir_from_lookup(|key| {
                 get_env_value(env, key).map(str::to_string)
             })
             .map(|home| home.join(".claude"))

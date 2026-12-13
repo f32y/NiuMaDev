@@ -478,8 +478,8 @@ impl ComposerView {
                 let shortcut_changed = this.prefs.send_shortcut != next.send_shortcut;
                 let providers_changed = this.prefs.providers_revision != next.providers_revision;
 
-                let merge_skills_changed =
-                    this.prefs.codex_merge_skills_in_slash != next.codex_merge_skills_in_slash;
+                let merge_skills_changed = this.prefs.merge_provider_skills_in_slash
+                    != next.merge_provider_skills_in_slash;
 
                 if providers_changed {
                     this.providers = s.providers().to_vec();

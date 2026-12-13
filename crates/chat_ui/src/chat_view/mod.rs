@@ -19,10 +19,11 @@ use gpui::{
     ParentElement, Pixels, Point, Render, ScrollDelta, ScrollEvent, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Task, Window, canvas, div, list, px,
 };
+use nmd_chat_core::format_assistant_reply_preview;
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::{
     ChatPhase, ChatTurnMetrics, OutlineEntry, RewindCapabilities, TranscriptItem, UserMessageItem,
-    ViewCursor, ViewSlots, format_assistant_reply_preview,
+    ViewCursor, ViewSlots,
 };
 use nmd_protocol::id::{BackgroundTaskId, ChatId, SubagentId, TranscriptItemId};
 use nmd_protocol::state::{

@@ -15,7 +15,7 @@ use std::io::Cursor;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD as BASE64_STANDARD, URL_SAFE as BASE64_URL_SAFE};
@@ -599,7 +599,7 @@ pub fn classify_markdown_image_src(
     raw_src: &str,
     workspace_root: Option<&str>,
 ) -> Option<MarkdownImageTarget> {
-    classify_markdown_image_src_with_home(raw_src, workspace_root, resolve_home_dir())
+    classify_markdown_image_src_with_home(raw_src, workspace_root, None)
 }
 
 fn classify_markdown_image_src_with_home(
@@ -653,16 +653,13 @@ fn classify_markdown_image_src_with_home(
             return None;
         }
 
-        let home = home_dir?.trim();
-
-        if home.is_empty() {
-            return None;
-        }
-
-        let joined = join_local_path(home, rel_home);
+        let resolved = match home_dir.map(str::trim).filter(|home| !home.is_empty()) {
+            Some(home) => join_local_path(home, rel_home),
+            None => format!("~/{}", rel_home.replace('\\', "/")),
+        };
 
         return Some(MarkdownImageTarget::Local(ImageSourceRef::LocalFile {
-            path: SharedString::from(joined),
+            path: SharedString::from(resolved),
         }));
     }
 
@@ -683,16 +680,6 @@ fn classify_markdown_image_src_with_home(
     Some(MarkdownImageTarget::Local(ImageSourceRef::LocalFile {
         path: SharedString::from(joined),
     }))
-}
-
-fn resolve_home_dir() -> Option<&'static str> {
-    static HOME_DIR: OnceLock<Option<String>> = OnceLock::new();
-
-    HOME_DIR
-        .get_or_init(|| {
-            nmd_protocol::path::resolve_home_dir().map(|path| path.to_string_lossy().into_owned())
-        })
-        .as_deref()
 }
 
 fn is_absolute_local_path(path: &str) -> bool {

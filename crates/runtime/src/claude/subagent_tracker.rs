@@ -2,9 +2,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::{env, fs};
 
+use nmd_platform::path::resolve_home_dir_from_lookup;
 use nmd_protocol::chat::{SubagentOperation, SubagentStatus, ToolCallStatus};
 use nmd_protocol::id::{SubagentId, ToolCallId};
-use nmd_protocol::path::resolve_home_dir_from_lookup;
 use serde_json::{Map, Value};
 
 use crate::agent_client::{

@@ -190,7 +190,7 @@ impl AppStore {
 
     pref_setter!(pub fn set_busy_submit_behavior(behavior: BusySubmitBehavior) -> busy_submit_behavior);
 
-    pref_setter!(pub fn set_codex_merge_skills_in_slash(enabled: bool) -> codex_merge_skills_in_slash);
+    pref_setter!(pub fn set_merge_provider_skills_in_slash(enabled: bool) -> merge_provider_skills_in_slash);
 
     pref_setter!(pub fn set_notify_on_turn_complete(enabled: bool) -> notify_on_turn_complete);
 

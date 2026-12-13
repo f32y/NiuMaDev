@@ -229,8 +229,8 @@ impl AppRuntime {
                     let mcp = hydrate_mcp.then(|| McpApprovalStore::load_from_db(db));
 
                     let sync = hydrate_sync.then(|| {
-                        db.get_persisted_app_state()
-                            .is_ok_and(|state| state.preferences.monitor_external_session_changes)
+                        db.get_preferences()
+                            .is_ok_and(|prefs| prefs.monitor_external_session_changes)
                     });
 
                     Ok((mcp, sync))

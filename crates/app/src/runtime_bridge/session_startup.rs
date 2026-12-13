@@ -211,8 +211,7 @@ pub(super) async fn start_or_reconnect_chat(
         custom_api_key_redacted = provider
             .options
             .custom_api()
-            .and_then(|api| api.api_key_redacted)
-            .unwrap_or(false),
+            .is_some_and(|api| api.is_redacted()),
         default_model = ?provider.models.as_ref().and_then(|m| m.default_model.as_deref()),
         custom_models = ?custom_models,
         pre_start_saved_model = ?pre_start.saved_model,

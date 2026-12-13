@@ -219,6 +219,7 @@ impl AcpClient {
     }
 
     /// Connects an `AcpClient` over arbitrary async byte streams (useful for tests or proxied transports).
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn connect_streams<R, W>(
         incoming: R,
         outgoing: W,
@@ -441,6 +442,7 @@ impl AcpClient {
         ))
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn dialect(&self) -> AcpDialect {
         self.dialect
     }

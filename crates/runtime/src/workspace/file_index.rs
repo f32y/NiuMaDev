@@ -8,9 +8,10 @@ use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::time::{Duration, Instant};
 
 use nmd_platform::blocking as task;
+use nmd_platform::path::to_native_path_buf;
 use nmd_protocol::chat::{FileReference, FileReferenceKind};
 use nmd_protocol::id::WorkspaceId;
-use nmd_protocol::path::{local_path_to_native_path_buf, normalize_local_path};
+use nmd_protocol::path::normalize_local_path;
 use nmd_protocol::workspace::WorkspaceConfig;
 use parking_lot::Mutex;
 use tokio::io::AsyncReadExt;
@@ -230,7 +231,7 @@ impl WorkspaceFileIndex {
             return None;
         }
 
-        let input_path = local_path_to_native_path_buf(&normalized);
+        let input_path = to_native_path_buf(&normalized);
 
         let candidate = if input_path.is_absolute() {
             input_path

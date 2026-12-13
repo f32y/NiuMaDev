@@ -78,7 +78,7 @@ impl RuntimeBridge {
         spawn_bg(
             cx,
             move || {
-                let home_dir = nmd_protocol::path::resolve_home_dir();
+                let home_dir = nmd_platform::path::resolve_home_dir();
                 let ws_root = workspace
                     .as_ref()
                     .map(|ws| Path::new(ws.root_path.as_str()));
@@ -178,22 +178,19 @@ impl RuntimeBridge {
         let template_write = template.clone();
 
         self.inner.db.write_detached(move |db| {
-            db.transaction(|tx| {
-                let mut record = template_write;
+            let mut record = template_write;
 
-                if existing_sort_order.is_none()
-                    && let Some(existing) = tx
-                        .read()
-                        .list_providers()?
-                        .into_iter()
-                        .find(|entry| entry.id == pid)
-                {
-                    record.sort_order = existing.sort_order;
-                }
+            if existing_sort_order.is_none()
+                && let Some(existing) = db
+                    .read()
+                    .list_providers()?
+                    .into_iter()
+                    .find(|entry| entry.id == pid)
+            {
+                record.sort_order = existing.sort_order;
+            }
 
-                tx.upsert_provider(&record, now)?;
-                tx.delete_provider_secrets(&pid)
-            })
+            db.reset_provider_clearing_secrets(&record, now)
         });
 
         self.inner.runtime.sync_provider_mcp_auto_allow(&template);
@@ -278,33 +275,27 @@ impl RuntimeBridge {
         let cipher = Arc::clone(&self.inner.cipher);
 
         let tokio_task = gpui_tokio::Tokio::spawn(cx, async move {
-            let (providers, secrets_by_provider, global_env, global_secrets) = db
-                .read(|db| {
+            let (providers, secrets_by_provider, global_env) = db
+                .read(move |db| {
                     let providers = db.list_providers().unwrap_or_default();
-                    let global_env = db.get_global_env().unwrap_or_default();
-                    let global_secrets = db.list_global_secrets().unwrap_or_default();
+                    let global_env = db.resolve_global_env(&cipher).unwrap_or_default();
 
                     let mut secrets_by_provider = BTreeMap::new();
 
                     for provider in &providers {
-                        let secrets = db.list_provider_secrets(&provider.id).unwrap_or_default();
+                        let secrets = db
+                            .resolve_provider_secrets(provider, &cipher)
+                            .unwrap_or_default();
 
                         secrets_by_provider.insert(provider.id.clone(), secrets);
                     }
 
-                    Ok((providers, secrets_by_provider, global_env, global_secrets))
+                    Ok((providers, secrets_by_provider, global_env))
                 })
                 .await
                 .unwrap_or_default();
 
-            run_detect_onboarding_harnesses(
-                providers,
-                secrets_by_provider,
-                global_env,
-                global_secrets,
-                cipher,
-            )
-            .await
+            run_detect_onboarding_harnesses(providers, secrets_by_provider, global_env).await
         });
 
         cx.spawn(async move |cx| {

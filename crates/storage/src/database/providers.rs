@@ -11,6 +11,12 @@ use tracing::warn;
 
 use super::{DbRead, DbWrite, parse_validated_array_json, u64_to_i64};
 use crate::error::StorageError;
+use crate::secret_cipher::{
+    PROVIDER_CUSTOM_API_KEY_SECRET_NAME, ResolvedEnvVar, ResolvedProviderSecrets,
+    SavedProviderSecrets, SecretCipher, SecretScope, prepare_custom_api_for_storage,
+    prepare_env_vars_for_storage, redact_custom_api_for_client, redact_env_vars_for_client,
+    resolve_stored_custom_api_key, resolve_stored_env_vars,
+};
 
 pub const GLOBAL_ENV_STATE_KEY: &str = "global_env";
 
@@ -202,7 +208,66 @@ impl DbRead<'_> {
         ))
     }
 
-    pub fn list_global_secrets(&self) -> Result<BTreeMap<String, Vec<u8>>, StorageError> {
+    pub fn list_providers_redacted(&self) -> Result<Vec<ProviderConfig>, StorageError> {
+        let mut providers = self.list_providers()?;
+
+        for provider in &mut providers {
+            let secrets = self.list_provider_secrets(&provider.id)?;
+
+            provider.env = redact_env_vars_for_client(&provider.env, &secrets);
+
+            let redacted_api =
+                redact_custom_api_for_client(provider.options.custom_api(), &secrets);
+
+            provider.options.set_custom_api(redacted_api);
+        }
+
+        Ok(providers)
+    }
+
+    pub fn get_global_env_redacted(&self) -> Result<Vec<ProviderEnvVar>, StorageError> {
+        let env = self.get_global_env()?;
+        let secrets = self.list_global_secrets()?;
+
+        Ok(redact_env_vars_for_client(&env, &secrets))
+    }
+
+    pub fn resolve_global_env(
+        &self,
+        cipher: &SecretCipher,
+    ) -> Result<Vec<ResolvedEnvVar>, StorageError> {
+        let env = self.get_global_env()?;
+        let secrets = self.list_global_secrets()?;
+
+        Ok(resolve_stored_env_vars(
+            SecretScope::Global,
+            &env,
+            &secrets,
+            cipher,
+        ))
+    }
+
+    pub fn resolve_provider_secrets(
+        &self,
+        provider: &ProviderConfig,
+        cipher: &SecretCipher,
+    ) -> Result<ResolvedProviderSecrets, StorageError> {
+        let secrets = self.list_provider_secrets(&provider.id)?;
+        let scope = SecretScope::Provider(provider.id.as_str());
+
+        let env_vars = resolve_stored_env_vars(scope, &provider.env, &secrets, cipher);
+        let custom_api_key =
+            resolve_stored_custom_api_key(scope, provider.options.custom_api(), &secrets, cipher);
+        let custom_api_secret_stored = secrets.contains_key(PROVIDER_CUSTOM_API_KEY_SECRET_NAME);
+
+        Ok(ResolvedProviderSecrets {
+            env_vars,
+            custom_api_key,
+            custom_api_secret_stored,
+        })
+    }
+
+    pub(crate) fn list_global_secrets(&self) -> Result<BTreeMap<String, Vec<u8>>, StorageError> {
         let mut statement = self
             .raw()
             .prepare_cached("SELECT env_name, ciphertext FROM global_secrets")?;
@@ -220,7 +285,7 @@ impl DbRead<'_> {
         Ok(secrets)
     }
 
-    pub fn list_provider_secrets(
+    pub(crate) fn list_provider_secrets(
         &self,
         provider_id: &ProviderId,
     ) -> Result<BTreeMap<String, Vec<u8>>, StorageError> {
@@ -346,7 +411,98 @@ impl DbWrite<'_> {
         self.write_app_state_value(GLOBAL_ENV_STATE_KEY, env, updated_at_ms)
     }
 
-    pub fn replace_global_secrets(
+    /// Sanitizes and saves a provider alongside its encrypted sensitive env vars and custom API
+    /// key in a single transaction, returning both the persisted sanitized config and a client-safe
+    /// redacted view.
+    pub fn save_provider_with_secrets(
+        &mut self,
+        submitted: &ProviderConfig,
+        cipher: &SecretCipher,
+        updated_at_ms: u64,
+    ) -> Result<SavedProviderSecrets, StorageError> {
+        let existing_secrets = self.read().list_provider_secrets(&submitted.id)?;
+        let scope = SecretScope::Provider(submitted.id.as_str());
+
+        let mut prepared =
+            prepare_env_vars_for_storage(scope, &submitted.env, &existing_secrets, cipher)?;
+
+        let sanitized_api = prepare_custom_api_for_storage(
+            scope,
+            submitted.options.custom_api(),
+            &existing_secrets,
+            &mut prepared.encrypted_secrets,
+            cipher,
+        )?;
+
+        let mut sanitized = submitted.clone();
+        sanitized.env = prepared.sanitized_env;
+        sanitized.options.set_custom_api(sanitized_api);
+
+        let secrets_changed = prepared.encrypted_secrets != existing_secrets;
+
+        self.transaction(|tx| {
+            tx.upsert_provider(&sanitized, updated_at_ms)?;
+            tx.replace_provider_secrets(&submitted.id, &prepared.encrypted_secrets, updated_at_ms)
+        })?;
+
+        let mut redacted = sanitized.clone();
+        redacted.env = redact_env_vars_for_client(&redacted.env, &prepared.encrypted_secrets);
+
+        let redacted_api = redact_custom_api_for_client(
+            redacted.options.custom_api(),
+            &prepared.encrypted_secrets,
+        );
+        redacted.options.set_custom_api(redacted_api);
+
+        Ok(SavedProviderSecrets {
+            sanitized,
+            redacted,
+            secrets_changed,
+        })
+    }
+
+    /// Sanitizes and saves global environment variables alongside their encrypted secrets in a
+    /// single transaction, returning the client-safe redacted view.
+    pub fn save_global_env_with_secrets(
+        &mut self,
+        submitted: &[ProviderEnvVar],
+        cipher: &SecretCipher,
+        updated_at_ms: u64,
+    ) -> Result<Vec<ProviderEnvVar>, StorageError> {
+        let existing_secrets = self.read().list_global_secrets()?;
+
+        let prepared = prepare_env_vars_for_storage(
+            SecretScope::Global,
+            submitted,
+            &existing_secrets,
+            cipher,
+        )?;
+
+        self.transaction(|tx| {
+            tx.set_global_env(&prepared.sanitized_env, updated_at_ms)?;
+            tx.replace_global_secrets(&prepared.encrypted_secrets, updated_at_ms)
+        })?;
+
+        Ok(redact_env_vars_for_client(
+            &prepared.sanitized_env,
+            &prepared.encrypted_secrets,
+        ))
+    }
+
+    /// Upserts a provider configuration and removes all stored secrets for that provider in one
+    /// transaction (used when resetting a built-in provider to factory defaults).
+    pub fn reset_provider_clearing_secrets(
+        &mut self,
+        provider: &ProviderConfig,
+        updated_at_ms: u64,
+    ) -> Result<(), StorageError> {
+        self.transaction(|tx| {
+            tx.upsert_provider(provider, updated_at_ms)?;
+            tx.delete_provider_secrets(&provider.id)
+        })
+    }
+
+    pub(crate) fn replace_global_secrets(
         &mut self,
         secrets: &BTreeMap<String, Vec<u8>>,
         updated_at_ms: u64,
@@ -375,7 +531,7 @@ impl DbWrite<'_> {
         })
     }
 
-    pub fn replace_provider_secrets(
+    pub(crate) fn replace_provider_secrets(
         &mut self,
         provider_id: &ProviderId,
         secrets: &BTreeMap<String, Vec<u8>>,
@@ -412,7 +568,7 @@ impl DbWrite<'_> {
         })
     }
 
-    pub fn delete_provider_secrets(
+    pub(crate) fn delete_provider_secrets(
         &mut self,
         provider_id: &ProviderId,
     ) -> Result<(), StorageError> {

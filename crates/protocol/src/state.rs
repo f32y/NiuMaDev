@@ -1,5 +1,4 @@
 pub use crate::terminal::{
-    DEFAULT_TERMINAL_DRAWER_HEIGHT, MAX_TERMINAL_DRAWER_HEIGHT, MIN_TERMINAL_DRAWER_HEIGHT,
     TERMINAL_FONT_SIZE_DEFAULT, TERMINAL_FONT_SIZE_MAX, TERMINAL_FONT_SIZE_MIN,
     TERMINAL_LINE_HEIGHT_DEFAULT, TERMINAL_LINE_HEIGHT_MAX, TERMINAL_LINE_HEIGHT_MIN,
     clamp_terminal_line_height,
@@ -10,8 +9,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::chat::StoredComposerDraft;
-use crate::id::{ChatId, ProviderId, TerminalId, ThemeId, WorkspaceId};
+use crate::id::{ProviderId, ThemeId};
 use crate::provider::DEFAULT_PROVIDER_ID;
 use crate::terminal::{TerminalPreferences, TerminalPreferencesPatch};
 use crate::theme::{DEFAULT_THEME_ID, DiffPalettePreference};
@@ -28,13 +26,8 @@ pub const TRANSCRIPT_FONT_SIZE_STEP: f32 = CHAT_FONT_SIZE_STEP;
 
 pub const MAX_FONT_FAMILY_LENGTH: usize = 240;
 
-pub const DEFAULT_SIDEBAR_WIDTH: u32 = 268;
-pub const MIN_SIDEBAR_WIDTH: u32 = 160;
-pub const MAX_SIDEBAR_WIDTH: u32 = 640;
-
 pub const CHAT_WIDTH_COMFORTABLE_PX: u32 = 768;
 pub const CHAT_WIDTH_WIDE_PX: u32 = 1024;
-pub const HIDDEN_PUBLISHER_COALESCE_MS: u64 = 150;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ResolvedLocale {
@@ -122,33 +115,6 @@ impl FrameRateLimit {
             Self::Fps120 => Duration::from_micros(8_333),
             Self::Fps60 => Duration::from_micros(16_667),
             Self::Fps30 => Duration::from_micros(33_333),
-        }
-    }
-
-    pub fn publisher_coalesce_ms_for_display(
-        self,
-        display_refresh_interval: Option<Duration>,
-    ) -> u64 {
-        match self {
-            Self::Vsync => display_refresh_interval
-                .map_or(16, |interval| interval.as_millis() as u64)
-                .clamp(4, 16),
-            Self::Fps144 => 6,
-            Self::Fps120 => 8,
-            Self::Fps60 => 16,
-            Self::Fps30 => 33,
-        }
-    }
-
-    pub fn effective_coalesce_ms(
-        self,
-        window_visible: bool,
-        display_refresh_interval: Option<Duration>,
-    ) -> u64 {
-        if !window_visible {
-            HIDDEN_PUBLISHER_COALESCE_MS
-        } else {
-            self.publisher_coalesce_ms_for_display(display_refresh_interval)
         }
     }
 }
@@ -412,8 +378,8 @@ pub struct AppPreferences {
     pub default_provider_id: ProviderId,
     pub send_shortcut: SendShortcut,
     pub busy_submit_behavior: BusySubmitBehavior,
-    #[serde(default)]
-    pub codex_merge_skills_in_slash: bool,
+    #[serde(default, alias = "codexMergeSkillsInSlash")]
+    pub merge_provider_skills_in_slash: bool,
     #[serde(default)]
     pub ui_font_family: Option<String>,
     #[serde(default)]
@@ -464,7 +430,7 @@ pub fn create_default_preferences() -> AppPreferences {
         default_provider_id: ProviderId::from(DEFAULT_PROVIDER_ID),
         send_shortcut: SendShortcut::Enter,
         busy_submit_behavior: BusySubmitBehavior::Queue,
-        codex_merge_skills_in_slash: false,
+        merge_provider_skills_in_slash: false,
         ui_font_family: None,
         mono_font_family: None,
         font_antialiasing: FontAntialiasing::Subpixel,
@@ -529,8 +495,12 @@ pub struct AppPreferencesPatch {
     pub send_shortcut: Option<SendShortcut>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub busy_submit_behavior: Option<BusySubmitBehavior>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub codex_merge_skills_in_slash: Option<bool>,
+    #[serde(
+        default,
+        alias = "codexMergeSkillsInSlash",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub merge_provider_skills_in_slash: Option<bool>,
     #[serde(
         default,
         deserialize_with = "deserialize_double_option",
@@ -635,8 +605,8 @@ impl AppPreferences {
             self.busy_submit_behavior = busy_submit_behavior;
         }
 
-        if let Some(codex_merge_skills_in_slash) = patch.codex_merge_skills_in_slash {
-            self.codex_merge_skills_in_slash = codex_merge_skills_in_slash;
+        if let Some(merge_provider_skills_in_slash) = patch.merge_provider_skills_in_slash {
+            self.merge_provider_skills_in_slash = merge_provider_skills_in_slash;
         }
 
         if let Some(ui_font_family) = patch.ui_font_family {
@@ -729,200 +699,37 @@ impl AppPreferences {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PersistedWindowBounds {
-    pub x: i32,
-    pub y: i32,
-    pub width: u32,
-    pub height: u32,
-    #[serde(default)]
-    pub maximized: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DesktopUiState {
-    pub sidebar_collapsed: bool,
-    pub sidebar_width: u32,
-    #[serde(default)]
-    pub collapsed_workspace_ids: Vec<WorkspaceId>,
-    #[serde(default)]
-    pub workspace_tab_order: BTreeMap<WorkspaceId, Vec<String>>,
-    pub active_workspace_id: Option<WorkspaceId>,
-    #[serde(rename = "activeSessionId")]
-    pub active_chat_id: Option<ChatId>,
-    #[serde(default)]
-    pub active_terminal_id: Option<TerminalId>,
-    #[serde(default = "default_terminal_drawer_height")]
-    pub terminal_drawer_height: u32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub window_bounds: Option<PersistedWindowBounds>,
-    #[serde(default)]
-    pub onboarding_completed: bool,
-}
-
-impl Default for DesktopUiState {
-    fn default() -> Self {
-        create_default_desktop_ui_state()
-    }
-}
-
-pub fn create_default_desktop_ui_state() -> DesktopUiState {
-    DesktopUiState {
-        sidebar_collapsed: false,
-        sidebar_width: DEFAULT_SIDEBAR_WIDTH,
-        collapsed_workspace_ids: Vec::new(),
-        workspace_tab_order: BTreeMap::new(),
-        active_workspace_id: None,
-        active_chat_id: None,
-        active_terminal_id: None,
-        terminal_drawer_height: DEFAULT_TERMINAL_DRAWER_HEIGHT,
-        window_bounds: None,
-        onboarding_completed: false,
-    }
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DesktopUiStatePatch {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sidebar_collapsed: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sidebar_width: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub collapsed_workspace_ids: Option<Vec<WorkspaceId>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub workspace_tab_order: Option<BTreeMap<WorkspaceId, Vec<String>>>,
-    #[serde(
-        default,
-        deserialize_with = "deserialize_double_option",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub active_workspace_id: Option<Option<WorkspaceId>>,
-    #[serde(
-        rename = "activeSessionId",
-        default,
-        deserialize_with = "deserialize_double_option",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub active_chat_id: Option<Option<ChatId>>,
-    #[serde(
-        default,
-        deserialize_with = "deserialize_double_option",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub active_terminal_id: Option<Option<TerminalId>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub terminal_drawer_height: Option<u32>,
-    #[serde(
-        default,
-        deserialize_with = "deserialize_double_option",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub window_bounds: Option<Option<PersistedWindowBounds>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub onboarding_completed: Option<bool>,
-}
-
-impl DesktopUiState {
-    pub fn apply_patch(&mut self, patch: DesktopUiStatePatch) {
-        if let Some(sidebar_collapsed) = patch.sidebar_collapsed {
-            self.sidebar_collapsed = sidebar_collapsed;
-        }
-
-        if let Some(sidebar_width) = patch.sidebar_width {
-            self.sidebar_width = sidebar_width.clamp(MIN_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH);
-        }
-
-        if let Some(collapsed_workspace_ids) = patch.collapsed_workspace_ids {
-            self.collapsed_workspace_ids = collapsed_workspace_ids;
-        }
-
-        if let Some(workspace_tab_order) = patch.workspace_tab_order {
-            self.workspace_tab_order = workspace_tab_order;
-        }
-
-        if let Some(active_workspace_id) = patch.active_workspace_id {
-            self.active_workspace_id = active_workspace_id;
-        }
-
-        if let Some(active_chat_id) = patch.active_chat_id {
-            self.active_chat_id = active_chat_id;
-        }
-
-        if let Some(active_terminal_id) = patch.active_terminal_id {
-            self.active_terminal_id = active_terminal_id;
-        }
-
-        if let Some(terminal_drawer_height) = patch.terminal_drawer_height {
-            self.terminal_drawer_height = terminal_drawer_height
-                .clamp(MIN_TERMINAL_DRAWER_HEIGHT, MAX_TERMINAL_DRAWER_HEIGHT);
-        }
-
-        if let Some(window_bounds) = patch.window_bounds {
-            self.window_bounds = window_bounds;
-        }
-
-        if let Some(onboarding_completed) = patch.onboarding_completed {
-            self.onboarding_completed = onboarding_completed;
-        }
-    }
-}
-
-fn default_terminal_drawer_height() -> u32 {
-    DEFAULT_TERMINAL_DRAWER_HEIGHT
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PatchedAppState {
-    pub preferences: AppPreferences,
-    pub desktop_ui: DesktopUiState,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PersistedAppState {
-    pub preferences: AppPreferences,
-    pub desktop_ui: DesktopUiState,
-    pub drafts: BTreeMap<ChatId, StoredComposerDraft>,
-}
-
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
-    use super::{
-        AppPreferences, AppPreferencesPatch, DesktopUiState, DesktopUiStatePatch, FrameRateLimit,
-        HIDDEN_PUBLISHER_COALESCE_MS,
-    };
+    use super::{AppPreferences, AppPreferencesPatch, FrameRateLimit};
 
     #[test]
-    fn codex_merge_skills_preference_defaults_false_and_patches() {
+    fn merge_provider_skills_preference_defaults_false_patches_and_reads_legacy_alias() {
         let mut prefs = AppPreferences::default();
 
-        assert!(!prefs.codex_merge_skills_in_slash);
+        assert!(!prefs.merge_provider_skills_in_slash);
 
         prefs.apply_patch(AppPreferencesPatch {
-            codex_merge_skills_in_slash: Some(true),
+            merge_provider_skills_in_slash: Some(true),
             ..AppPreferencesPatch::default()
         });
 
-        assert!(prefs.codex_merge_skills_in_slash);
+        assert!(prefs.merge_provider_skills_in_slash);
 
         let mut legacy_json =
             serde_json::to_value(AppPreferences::default()).expect("serialize default preferences");
 
-        legacy_json
-            .as_object_mut()
-            .expect("preferences object")
-            .remove("codexMergeSkillsInSlash");
+        let obj = legacy_json.as_object_mut().expect("preferences object");
+        obj.remove("mergeProviderSkillsInSlash");
+        obj.insert(
+            "codexMergeSkillsInSlash".to_string(),
+            serde_json::json!(true),
+        );
 
         let legacy: AppPreferences =
             serde_json::from_value(legacy_json).expect("deserialize legacy preferences");
 
-        assert!(!legacy.codex_merge_skills_in_slash);
+        assert!(legacy.merge_provider_skills_in_slash);
     }
 
     #[test]
@@ -980,7 +787,7 @@ mod tests {
     }
 
     #[test]
-    fn frame_rate_limit_intervals_and_coalesce_cover_display_rates_and_hidden_state() {
+    fn frame_rate_limit_variants_roundtrip_serde() {
         assert_eq!(
             FrameRateLimit::ALL,
             [
@@ -1010,86 +817,5 @@ mod tests {
 
             assert_eq!(decoded, variant);
         }
-
-        let hz_144 = Some(Duration::from_secs(1) / 144);
-        let hz_120 = Some(Duration::from_secs(1) / 120);
-        let hz_60 = Some(Duration::from_secs(1) / 60);
-        let hz_240 = Some(Duration::from_secs(1) / 240);
-
-        assert_eq!(
-            FrameRateLimit::Vsync.publisher_coalesce_ms_for_display(hz_144),
-            6
-        );
-        assert_eq!(
-            FrameRateLimit::Vsync.publisher_coalesce_ms_for_display(hz_120),
-            8
-        );
-        assert_eq!(
-            FrameRateLimit::Vsync.publisher_coalesce_ms_for_display(hz_60),
-            16
-        );
-        assert_eq!(
-            FrameRateLimit::Vsync.publisher_coalesce_ms_for_display(hz_240),
-            4
-        );
-        assert_eq!(
-            FrameRateLimit::Vsync.publisher_coalesce_ms_for_display(None),
-            16
-        );
-
-        assert_eq!(
-            FrameRateLimit::Fps144.publisher_coalesce_ms_for_display(hz_60),
-            6
-        );
-        assert_eq!(
-            FrameRateLimit::Fps120.publisher_coalesce_ms_for_display(hz_60),
-            8
-        );
-        assert_eq!(
-            FrameRateLimit::Fps60.publisher_coalesce_ms_for_display(hz_144),
-            16
-        );
-        assert_eq!(
-            FrameRateLimit::Fps30.publisher_coalesce_ms_for_display(hz_144),
-            33
-        );
-
-        for variant in FrameRateLimit::ALL {
-            assert_eq!(
-                variant.effective_coalesce_ms(false, hz_144),
-                HIDDEN_PUBLISHER_COALESCE_MS
-            );
-            assert_eq!(
-                variant.effective_coalesce_ms(true, hz_144),
-                variant.publisher_coalesce_ms_for_display(hz_144)
-            );
-        }
-    }
-
-    #[test]
-    fn desktop_ui_onboarding_completed_defaults_false_and_patches() {
-        let mut ui = DesktopUiState::default();
-
-        assert!(!ui.onboarding_completed);
-
-        ui.apply_patch(DesktopUiStatePatch {
-            onboarding_completed: Some(true),
-            ..DesktopUiStatePatch::default()
-        });
-
-        assert!(ui.onboarding_completed);
-
-        let mut legacy_json =
-            serde_json::to_value(DesktopUiState::default()).expect("serialize desktop ui");
-
-        legacy_json
-            .as_object_mut()
-            .expect("desktop ui object")
-            .remove("onboardingCompleted");
-
-        let legacy: DesktopUiState =
-            serde_json::from_value(legacy_json).expect("deserialize legacy desktop ui");
-
-        assert!(!legacy.onboarding_completed);
     }
 }

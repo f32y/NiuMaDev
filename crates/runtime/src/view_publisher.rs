@@ -1,9 +1,10 @@
 use std::collections::{BTreeSet, VecDeque};
 use std::mem;
 
+use nmd_chat_core::build_conversation_outline_entries;
 use nmd_protocol::chat::{
     ChatPatch, ChatSnapshot, ConversationOutline, TranscriptItem, ViewCursor, ViewOp,
-    ViewSlotPatch, ViewSlots, build_conversation_outline_entries,
+    ViewSlotPatch, ViewSlots,
 };
 use nmd_protocol::id::{ChatId, TranscriptItemId};
 use tokio::sync::broadcast;
@@ -146,6 +147,7 @@ impl ViewPublisher {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn chat_id(&self) -> &ChatId {
         &self.chat_id
     }
@@ -170,6 +172,7 @@ impl ViewPublisher {
         &self.slots
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn patch_log_bytes(&self) -> usize {
         self.patch_log_bytes
     }

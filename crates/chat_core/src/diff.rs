@@ -6,8 +6,7 @@ use std::ops::Range;
 use std::slice;
 
 use imara_diff::{Algorithm, Diff, InternedInput, TokenSource};
-
-use crate::chat::{PrecomputedToolDiff, ToolDiff, ToolDiffChangeKind};
+use nmd_protocol::chat::{PrecomputedToolDiff, ToolDiff, ToolDiffChangeKind};
 
 /// Default number of unchanged context lines retained around each changed hunk.
 pub const DIFF_CONTEXT_LINES: usize = 3;

@@ -6,10 +6,8 @@
 use std::borrow::Cow;
 use std::mem;
 
-use nmd_protocol::chat::{
-    ChatPhase, ToolDiff, ViewSlots, fold_optional_freeform_fields,
-    normalize_question_receipt_entries,
-};
+use nmd_chat_core::{fold_optional_freeform_fields, normalize_question_receipt_entries};
+use nmd_protocol::chat::{ChatPhase, ToolDiff, ViewSlots};
 use serde::Serialize;
 use serde_json::{Value, json};
 use thiserror::Error;

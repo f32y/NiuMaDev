@@ -1,5 +1,6 @@
 //! Shared GPUI scheduling and bridge helpers used across multiple `nmd_app` views.
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use gpui::{App, Context, SharedString, Task, WeakEntity};
@@ -8,6 +9,11 @@ use nmd_protocol::chat::BackgroundTask;
 use nmd_protocol::id::{BackgroundTaskId, ChatId};
 
 use crate::runtime_bridge::RuntimeBridge;
+
+/// Normalizes a local path or `file://` URI into a host-native `PathBuf`.
+pub(crate) fn local_path_to_native_path_buf(raw: &str) -> PathBuf {
+    nmd_platform::path::to_native_path_buf(&nmd_protocol::path::normalize_local_path(raw))
+}
 
 /// Schedules a single-shot timer for `delay_ms` milliseconds to refresh relative-time buckets.
 pub(crate) fn schedule_relative_time_refresh<T: 'static>(

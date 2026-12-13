@@ -8,6 +8,7 @@ pub mod locale;
 pub mod login_env;
 pub mod memory;
 pub mod notifications;
+pub mod path;
 pub mod process;
 pub mod secret_protect;
 pub mod shell_integration;

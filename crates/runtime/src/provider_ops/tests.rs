@@ -3,7 +3,6 @@ use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::path::Path;
-use std::sync::Arc;
 
 use nmd_protocol::chat::{ChatConfigOption, ChatConfigOptionType, ConfigSelectOption};
 use nmd_protocol::id::ProviderId;
@@ -12,7 +11,7 @@ use nmd_protocol::provider::{
     DshProviderOptions, ModelOptionChoice, ModelOptionDescriptor, ProviderConfig, ProviderEnvVar,
     ProviderModelSettings, ProviderOptions, ProviderStatusState,
 };
-use nmd_storage::secret_cipher::{SecretCipher, SecretScope, prepare_env_vars_for_storage};
+use nmd_storage::secret_cipher::{ResolvedEnvVar, ResolvedProviderSecrets};
 
 #[cfg(windows)]
 use super::apply_env_overrides_and_unsets;
@@ -125,9 +124,53 @@ fn cli_version_parser_extracts_semver_tokens() {
 
 #[test]
 fn effective_env_merges_global_provider_secrets_unset_and_driver_dir() {
-    let cipher = SecretCipher::ephemeral();
+    let global_env = vec![
+        ResolvedEnvVar {
+            name: "HTTP_PROXY".to_string(),
+            value: "http://global:8080".to_string(),
+            unset: false,
+            unreadable_secret: false,
+        },
+        ResolvedEnvVar {
+            name: "SHARED_TOKEN".to_string(),
+            value: "global-secret".to_string(),
+            unset: false,
+            unreadable_secret: false,
+        },
+        ResolvedEnvVar {
+            name: "DROP_ME".to_string(),
+            value: "global-val".to_string(),
+            unset: false,
+            unreadable_secret: false,
+        },
+    ];
 
-    let global_raw = vec![
+    let provider_secrets = ResolvedProviderSecrets {
+        env_vars: vec![
+            ResolvedEnvVar {
+                name: "HTTP_PROXY".to_string(),
+                value: "http://provider:9090".to_string(),
+                unset: false,
+                unreadable_secret: false,
+            },
+            ResolvedEnvVar {
+                name: "DROP_ME".to_string(),
+                value: String::new(),
+                unset: true,
+                unreadable_secret: false,
+            },
+            ResolvedEnvVar {
+                name: "ANTHROPIC_API_KEY".to_string(),
+                value: "sk-ant-999".to_string(),
+                unset: false,
+                unreadable_secret: false,
+            },
+        ],
+        custom_api_key: None,
+        custom_api_secret_stored: false,
+    };
+
+    let global_redacted = vec![
         ProviderEnvVar {
             id: "g1".to_string(),
             name: "HTTP_PROXY".to_string(),
@@ -140,11 +183,11 @@ fn effective_env_merges_global_provider_secrets_unset_and_driver_dir() {
         ProviderEnvVar {
             id: "g2".to_string(),
             name: "SHARED_TOKEN".to_string(),
-            value: "global-secret".to_string(),
+            value: String::new(),
             enabled: true,
             sensitive: true,
             unset: None,
-            redacted: None,
+            redacted: Some(true),
         },
         ProviderEnvVar {
             id: "g3".to_string(),
@@ -157,11 +200,8 @@ fn effective_env_merges_global_provider_secrets_unset_and_driver_dir() {
         },
     ];
 
-    let global_sanitized =
-        prepare_env_vars_for_storage(SecretScope::Global, &global_raw, &BTreeMap::new(), &cipher)
-            .expect("prepare global");
-
-    let provider_raw = vec![
+    let mut provider = sample_claude_provider();
+    provider.env = vec![
         ProviderEnvVar {
             id: "p1".to_string(),
             name: "HTTP_PROXY".to_string(),
@@ -183,33 +223,15 @@ fn effective_env_merges_global_provider_secrets_unset_and_driver_dir() {
         ProviderEnvVar {
             id: "p3".to_string(),
             name: "ANTHROPIC_API_KEY".to_string(),
-            value: "sk-ant-999".to_string(),
+            value: String::new(),
             enabled: true,
             sensitive: true,
             unset: None,
-            redacted: None,
+            redacted: Some(true),
         },
     ];
 
-    let provider_sanitized = prepare_env_vars_for_storage(
-        SecretScope::Provider("claude"),
-        &provider_raw,
-        &BTreeMap::new(),
-        &cipher,
-    )
-    .expect("prepare provider");
-
-    let mut provider = sample_claude_provider();
-
-    provider.env = provider_sanitized.sanitized_env.clone();
-
-    let effective = resolve_effective_provider_env(
-        &provider,
-        &provider_sanitized.encrypted_secrets,
-        &global_sanitized.sanitized_env,
-        &global_sanitized.encrypted_secrets,
-        &cipher,
-    );
+    let effective = resolve_effective_provider_env(&provider, &provider_secrets, &global_env);
 
     assert_eq!(
         effective.overrides.get("HTTP_PROXY").map(String::as_str),
@@ -243,11 +265,8 @@ fn effective_env_merges_global_provider_secrets_unset_and_driver_dir() {
         Some("/tmp/claude-cfg")
     );
 
-    let posix_preview = super::shell::build_command_preview_for_platform(
-        &provider,
-        &global_sanitized.sanitized_env,
-        false,
-    );
+    let posix_preview =
+        super::shell::build_command_preview_for_platform(&provider, &global_redacted, false);
 
     assert!(posix_preview.contains("env -u DROP_ME"));
     assert!(posix_preview.contains("ANTHROPIC_API_KEY=***"));
@@ -256,11 +275,8 @@ fn effective_env_merges_global_provider_secrets_unset_and_driver_dir() {
     assert!(posix_preview.contains("--allow-dangerously-skip-permissions"));
     assert!(posix_preview.contains("--verbose"));
 
-    let windows_preview = super::shell::build_command_preview_for_platform(
-        &provider,
-        &global_sanitized.sanitized_env,
-        true,
-    );
+    let windows_preview =
+        super::shell::build_command_preview_for_platform(&provider, &global_redacted, true);
 
     assert!(windows_preview.contains("Remove-Item Env:DROP_ME"));
     assert!(!windows_preview.contains("env -u"));
@@ -270,7 +286,7 @@ fn effective_env_merges_global_provider_secrets_unset_and_driver_dir() {
     assert!(windows_preview.contains("--allow-dangerously-skip-permissions"));
     assert!(windows_preview.contains("--verbose"));
 
-    let host_preview = build_command_preview(&provider, &global_sanitized.sanitized_env);
+    let host_preview = build_command_preview(&provider, &global_redacted);
 
     if cfg!(windows) {
         assert_eq!(host_preview, windows_preview);
@@ -360,21 +376,13 @@ fn extract_discovered_models_attaches_thought_levels() {
 
 #[tokio::test]
 async fn verify_provider_draft_handles_disabled_missing_and_real_script() {
-    let cipher = SecretCipher::ephemeral();
+    let empty_secrets = ResolvedProviderSecrets::default();
 
     let mut disabled = sample_claude_provider();
 
     disabled.enabled = false;
 
-    let snap = verify_provider_draft(
-        &disabled,
-        &BTreeMap::new(),
-        &[],
-        &BTreeMap::new(),
-        &cipher,
-        false,
-    )
-    .await;
+    let snap = verify_provider_draft(&disabled, &empty_secrets, &[], false).await;
 
     assert_eq!(snap.status, ProviderStatusState::Disabled);
 
@@ -384,15 +392,7 @@ async fn verify_provider_draft_handles_disabled_missing_and_real_script() {
         opts.binary_path = "/nonexistent/path/nmt-missing-cli-binary".to_string();
     }
 
-    let snap = verify_provider_draft(
-        &missing,
-        &BTreeMap::new(),
-        &[],
-        &BTreeMap::new(),
-        &cipher,
-        true,
-    )
-    .await;
+    let snap = verify_provider_draft(&missing, &empty_secrets, &[], true).await;
 
     assert_eq!(snap.status, ProviderStatusState::NotFound);
     assert!(!snap.installed);
@@ -414,15 +414,7 @@ async fn verify_provider_draft_handles_disabled_missing_and_real_script() {
             opts.binary_path = script.to_string_lossy().into_owned();
         }
 
-        let snap = verify_provider_draft(
-            &ready,
-            &BTreeMap::new(),
-            &[],
-            &BTreeMap::new(),
-            &cipher,
-            true,
-        )
-        .await;
+        let snap = verify_provider_draft(&ready, &empty_secrets, &[], true).await;
 
         assert_eq!(snap.status, ProviderStatusState::Ready);
         assert!(snap.installed);
@@ -1189,8 +1181,6 @@ async fn detect_onboarding_harnesses_distinguishes_installed_npx_and_acp_presets
         providers,
         BTreeMap::new(),
         Vec::new(),
-        BTreeMap::new(),
-        Arc::new(SecretCipher::ephemeral()),
         controlled_path_env(temp_dir.path()),
     )
     .await;
@@ -1254,8 +1244,6 @@ async fn detect_onboarding_harnesses_distinguishes_installed_npx_and_acp_presets
         default_builtin_providers(),
         BTreeMap::new(),
         Vec::new(),
-        BTreeMap::new(),
-        Arc::new(SecretCipher::ephemeral()),
         controlled_path_env(temp_dir.path()),
     )
     .await;
@@ -1275,12 +1263,9 @@ fn custom_api_endpoint_and_key_map_per_harness_and_precedence() {
         AcpProviderOptions, AntigravityProviderOptions, CodexProviderOptions, DshProviderOptions,
         ProviderApiConfig,
     };
-    use nmd_storage::secret_cipher::prepare_custom_api_for_storage;
-
-    let cipher = SecretCipher::ephemeral();
 
     // Codex maps to OPENAI_BASE_URL / OPENAI_API_KEY and overrides stale provider.env / unset.
-    let mut codex = ProviderConfig {
+    let codex = ProviderConfig {
         id: ProviderId::from("codex-custom"),
         name: "Custom Codex".to_string(),
         icon: "codex".to_string(),
@@ -1293,11 +1278,10 @@ fn custom_api_endpoint_and_key_map_per_harness_and_precedence() {
             allow_bypass_permissions: true,
             extra_args: Vec::new(),
             debug_log: false,
-            custom_api: Some(ProviderApiConfig {
-                endpoint: "https://codex-gw.example/v1".to_string(),
-                api_key: "sk-codex-gw".to_string(),
-                api_key_redacted: None,
-            }),
+            custom_api: Some(ProviderApiConfig::redacted(
+                "https://codex-gw.example/v1",
+                true,
+            )),
         }),
         env: vec![
             ProviderEnvVar {
@@ -1324,21 +1308,11 @@ fn custom_api_endpoint_and_key_map_per_harness_and_precedence() {
         sort_order: 2,
     };
 
-    let mut codex_secrets = BTreeMap::new();
+    let mut codex_secrets = ResolvedProviderSecrets::from_unsaved_provider(&codex);
+    codex_secrets.custom_api_key = Some("sk-codex-gw".to_string());
+    codex_secrets.custom_api_secret_stored = true;
 
-    let sanitized_api = prepare_custom_api_for_storage(
-        SecretScope::Provider(codex.id.as_str()),
-        codex.options.custom_api(),
-        &BTreeMap::new(),
-        &mut codex_secrets,
-        &cipher,
-    )
-    .expect("encrypt codex custom api");
-
-    codex.options.set_custom_api(sanitized_api);
-
-    let resolved_codex =
-        resolve_effective_provider_env(&codex, &codex_secrets, &[], &BTreeMap::new(), &cipher);
+    let resolved_codex = resolve_effective_provider_env(&codex, &codex_secrets, &[]);
 
     assert_eq!(
         resolved_codex
@@ -1364,14 +1338,15 @@ fn custom_api_endpoint_and_key_map_per_harness_and_precedence() {
     // Claude maps to ANTHROPIC_BASE_URL / ANTHROPIC_API_KEY.
     let mut claude = sample_claude_provider();
 
-    claude.options.set_custom_api(Some(ProviderApiConfig {
-        endpoint: "https://claude-gw.example".to_string(),
-        api_key: "sk-ant-gw".to_string(),
-        api_key_redacted: None,
-    }));
+    claude
+        .options
+        .set_custom_api(Some(ProviderApiConfig::with_plaintext_key(
+            "https://claude-gw.example",
+            "sk-ant-gw",
+        )));
 
-    let resolved_claude =
-        resolve_effective_provider_env(&claude, &BTreeMap::new(), &[], &BTreeMap::new(), &cipher);
+    let claude_secrets = ResolvedProviderSecrets::from_unsaved_provider(&claude);
+    let resolved_claude = resolve_effective_provider_env(&claude, &claude_secrets, &[]);
 
     assert_eq!(
         resolved_claude
@@ -1402,11 +1377,10 @@ fn custom_api_endpoint_and_key_map_per_harness_and_precedence() {
             allow_bypass_permissions: true,
             extra_args: Vec::new(),
             debug_log: false,
-            custom_api: Some(ProviderApiConfig {
-                endpoint: "https://ds-gw.example".to_string(),
-                api_key: "sk-ds-gw".to_string(),
-                api_key_redacted: None,
-            }),
+            custom_api: Some(ProviderApiConfig::with_plaintext_key(
+                "https://ds-gw.example",
+                "sk-ds-gw",
+            )),
         }),
         env: Vec::new(),
         models: None,
@@ -1414,8 +1388,8 @@ fn custom_api_endpoint_and_key_map_per_harness_and_precedence() {
         sort_order: 3,
     };
 
-    let resolved_dsh =
-        resolve_effective_provider_env(&dsh, &BTreeMap::new(), &[], &BTreeMap::new(), &cipher);
+    let dsh_secrets = ResolvedProviderSecrets::from_unsaved_provider(&dsh);
+    let resolved_dsh = resolve_effective_provider_env(&dsh, &dsh_secrets, &[]);
 
     assert_eq!(
         resolved_dsh
@@ -1439,11 +1413,10 @@ fn custom_api_endpoint_and_key_map_per_harness_and_precedence() {
         auto_allow_mcp_in_auto_mode: false,
         extra_args: Vec::new(),
         debug_log: false,
-        custom_api: Some(ProviderApiConfig {
-            endpoint: "https://agy-gw.example".to_string(),
-            api_key: "sk-agy".to_string(),
-            api_key_redacted: None,
-        }),
+        custom_api: Some(ProviderApiConfig::with_plaintext_key(
+            "https://agy-gw.example",
+            "sk-agy",
+        )),
     });
 
     let (_, agy_args) = resolve_provider_command(&agy_opts);

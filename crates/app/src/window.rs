@@ -3,12 +3,12 @@
 use std::env;
 use std::time::Instant;
 
+use crate::desktop_state::PersistedWindowBounds;
 use anyhow::Result;
 use gpui::{
     App, AppContext, Bounds, Pixels, Task, TitlebarOptions, Window, WindowBackgroundAppearance,
     WindowBounds, WindowHandle, WindowOptions, point, px, size,
 };
-use nmd_protocol::state::PersistedWindowBounds;
 use nmd_ui::Theme;
 
 use crate::main_view::MainView;

@@ -29,7 +29,7 @@ const REPO_SCRIPT_TRUST_COLUMNS: &str = "workspace_id, target_key, latest_hash,
   previous_hashes_json, always_trust, approved_files_json, approved_at_ms, updated_at_ms";
 
 pub fn normalize_workspace_path_key(raw: &str) -> String {
-    nmd_protocol::path::normalize_path_for_compare(raw)
+    nmd_platform::path::normalize_path_for_compare(raw)
 }
 
 fn map_workspace_row(row: &Row<'_>) -> SqliteResult<WorkspaceConfig> {

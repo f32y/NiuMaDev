@@ -3,10 +3,7 @@ use std::collections::BTreeMap;
 use nmd_protocol::chat::StoredComposerDraft;
 use nmd_protocol::id::{ChatId, is_valid_sha256_hex};
 use nmd_protocol::mcp::PersistedMcpApprovals;
-use nmd_protocol::state::{
-    AppPreferences, AppPreferencesPatch, DesktopUiState, DesktopUiStatePatch, PatchedAppState,
-    PersistedAppState, create_default_desktop_ui_state, create_default_preferences,
-};
+use nmd_protocol::state::{AppPreferences, AppPreferencesPatch, create_default_preferences};
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -17,7 +14,6 @@ use super::{DbRead, DbWrite, u64_to_i64};
 use crate::error::StorageError;
 
 pub const PREFERENCES_STATE_KEY: &str = "preferences";
-pub const DESKTOP_UI_STATE_KEY: &str = "desktop_ui";
 pub const MCP_APPROVALS_STATE_KEY: &str = "mcp_approvals";
 
 const DRAFT_MEDIA_SOURCE_KIND: &str = "draft";
@@ -70,15 +66,11 @@ impl DbRead<'_> {
     }
 
     pub fn get_preferences(&self) -> Result<AppPreferences, StorageError> {
-        self.read_merged_app_state(PREFERENCES_STATE_KEY, create_default_preferences())
-    }
-
-    pub fn get_desktop_ui_state(&self) -> Result<DesktopUiState, StorageError> {
-        self.read_merged_app_state(DESKTOP_UI_STATE_KEY, create_default_desktop_ui_state())
+        self.get_app_state_merged(PREFERENCES_STATE_KEY, create_default_preferences())
     }
 
     pub fn get_mcp_approvals(&self) -> Result<PersistedMcpApprovals, StorageError> {
-        self.read_merged_app_state(MCP_APPROVALS_STATE_KEY, PersistedMcpApprovals::default())
+        self.get_app_state_merged(MCP_APPROVALS_STATE_KEY, PersistedMcpApprovals::default())
     }
 
     pub fn list_drafts(&self) -> Result<BTreeMap<ChatId, StoredComposerDraft>, StorageError> {
@@ -107,15 +99,9 @@ impl DbRead<'_> {
         Ok(drafts)
     }
 
-    pub fn get_persisted_app_state(&self) -> Result<PersistedAppState, StorageError> {
-        Ok(PersistedAppState {
-            preferences: self.get_preferences()?,
-            desktop_ui: self.get_desktop_ui_state()?,
-            drafts: self.list_drafts()?,
-        })
-    }
-
-    fn read_merged_app_state<T>(&self, key: &str, fallback: T) -> Result<T, StorageError>
+    /// Reads a JSON object entry from `app_state`, deep-merging it over `fallback` and salvaging
+    /// valid fields individually if any single field fails deserialization.
+    pub fn get_app_state_merged<T>(&self, key: &str, fallback: T) -> Result<T, StorageError>
     where
         T: Serialize + DeserializeOwned,
     {
@@ -280,6 +266,37 @@ impl DbWrite<'_> {
         self.write_app_state_value(key, value, updated_at_ms)
     }
 
+    pub fn set_app_state_json<T: Serialize + ?Sized>(
+        &mut self,
+        key: &str,
+        value: &T,
+        updated_at_ms: u64,
+    ) -> Result<(), StorageError> {
+        self.write_app_state_value(key, value, updated_at_ms)
+    }
+
+    pub fn update_app_state_json<T, F>(
+        &mut self,
+        key: &str,
+        fallback: T,
+        updated_at_ms: u64,
+        mutate: F,
+    ) -> Result<T, StorageError>
+    where
+        T: Serialize + DeserializeOwned,
+        F: FnOnce(&mut T),
+    {
+        self.transaction(|tx| {
+            let mut value = tx.read().get_app_state_merged(key, fallback)?;
+
+            mutate(&mut value);
+
+            tx.write_app_state_value(key, &value, updated_at_ms)?;
+
+            Ok(value)
+        })
+    }
+
     pub fn set_preferences(
         &mut self,
         preferences: &AppPreferences,
@@ -288,12 +305,17 @@ impl DbWrite<'_> {
         self.write_app_state_value(PREFERENCES_STATE_KEY, preferences, updated_at_ms)
     }
 
-    pub fn set_desktop_ui_state(
+    pub fn patch_preferences(
         &mut self,
-        state: &DesktopUiState,
+        patch: AppPreferencesPatch,
         updated_at_ms: u64,
-    ) -> Result<(), StorageError> {
-        self.write_app_state_value(DESKTOP_UI_STATE_KEY, state, updated_at_ms)
+    ) -> Result<AppPreferences, StorageError> {
+        self.update_app_state_json(
+            PREFERENCES_STATE_KEY,
+            create_default_preferences(),
+            updated_at_ms,
+            |preferences| preferences.apply_patch(patch),
+        )
     }
 
     pub fn set_mcp_approvals(
@@ -302,36 +324,6 @@ impl DbWrite<'_> {
         updated_at_ms: u64,
     ) -> Result<(), StorageError> {
         self.write_app_state_value(MCP_APPROVALS_STATE_KEY, approvals, updated_at_ms)
-    }
-
-    pub fn patch_persisted_app_state(
-        &mut self,
-        preferences_patch: Option<AppPreferencesPatch>,
-        desktop_ui_patch: Option<DesktopUiStatePatch>,
-        updated_at_ms: u64,
-    ) -> Result<PatchedAppState, StorageError> {
-        self.transaction(|tx| {
-            let mut preferences = tx.read().get_preferences()?;
-
-            if let Some(patch) = preferences_patch {
-                preferences.apply_patch(patch);
-
-                tx.set_preferences(&preferences, updated_at_ms)?;
-            }
-
-            let mut desktop_ui = tx.read().get_desktop_ui_state()?;
-
-            if let Some(patch) = desktop_ui_patch {
-                desktop_ui.apply_patch(patch);
-
-                tx.set_desktop_ui_state(&desktop_ui, updated_at_ms)?;
-            }
-
-            Ok(PatchedAppState {
-                preferences,
-                desktop_ui,
-            })
-        })
     }
 
     pub(super) fn write_app_state_value<T: Serialize + ?Sized>(

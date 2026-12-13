@@ -11,6 +11,7 @@ pub use crate::runtime_bridge::resolve_data_dir;
 mod app_identity;
 mod app_store;
 mod cli;
+mod desktop_state;
 mod ipc;
 mod logging;
 mod main_view;

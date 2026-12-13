@@ -1,9 +1,9 @@
 //! Precomputes compact unified diff hunks in the runtime before diffs are persisted or published.
 
-pub use nmd_protocol::diff::DIFF_CONTEXT_LINES;
+pub use nmd_chat_core::diff::DIFF_CONTEXT_LINES;
 
+use nmd_chat_core::diff::{compute_histogram_hunks, infer_diff_change_kind, split_diff_lines};
 use nmd_protocol::chat::{PrecomputedToolDiff, ToolDiff, ToolDiffChangeKind, ToolDiffHunk};
-use nmd_protocol::diff::{compute_histogram_hunks, infer_diff_change_kind, split_diff_lines};
 use nmd_protocol::format::{FNV_OFFSET_BASIS, fnv_mix};
 use nmd_protocol::path::normalize_local_path;
 

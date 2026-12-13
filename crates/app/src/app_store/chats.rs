@@ -2,12 +2,12 @@
 
 use std::collections::HashSet;
 
+use crate::desktop_state::DesktopUiStatePatch;
 use anyhow::{Context as _, Result, bail};
 use gpui::{Context, Task};
 use nmd_i18n::tr;
 use nmd_protocol::chat::ChatPhase;
 use nmd_protocol::id::{ChatId, ProviderId, TerminalId, WorkspaceId};
-use nmd_protocol::state::DesktopUiStatePatch;
 use nmd_protocol::terminal::TerminalPlacement;
 use nmd_protocol::workspace::{ChatLifecycle, ExternalChatSyncState, ExternalChatSyncStatus};
 use nmd_storage::records::ChatRecord;

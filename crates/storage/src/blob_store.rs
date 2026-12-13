@@ -243,8 +243,6 @@ impl BlobStore {
 
         let _ = fs::remove_file(&meta_path);
 
-        self.remove_cached_thumbnails(blob_id.as_str());
-
         existed
     }
 
@@ -342,8 +340,6 @@ impl BlobStore {
             if fs::remove_file(&data_path).is_ok() {
                 let _ = fs::remove_file(&meta_path);
 
-                self.remove_cached_thumbnails(name);
-
                 pruned_count += 1;
                 freed_bytes = freed_bytes.saturating_add(file_meta.len());
             }
@@ -353,12 +349,6 @@ impl BlobStore {
             pruned_count,
             freed_bytes,
         }
-    }
-
-    fn remove_cached_thumbnails(&self, blob_id: &str) {
-        let thumbs_dir = self.blobs_dir.join("thumbs");
-        let _ = fs::remove_file(thumbs_dir.join(format!("{blob_id}.png")));
-        let _ = fs::remove_file(thumbs_dir.join(format!("{blob_id}.jpg")));
     }
 }
 

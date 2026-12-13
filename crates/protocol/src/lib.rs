@@ -1,7 +1,6 @@
 pub use self::time::now_ms;
 
 pub mod chat;
-pub mod diff;
 pub mod error;
 pub mod format;
 pub mod id;

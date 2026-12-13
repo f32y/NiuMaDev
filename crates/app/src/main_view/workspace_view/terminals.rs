@@ -4,13 +4,14 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use crate::utils::local_path_to_native_path_buf;
 use gpui::{
     AppContext, ClipboardItem, Context, Entity, Focusable, InteractiveElement, IntoElement,
     ParentElement, SharedString, Styled, Subscription, div, px,
 };
 use nmd_i18n::tr;
 use nmd_protocol::id::{TerminalId, TerminalProfileId, WorkspaceId};
-use nmd_protocol::path::{local_path_to_native_path_buf, parse_file_uri_to_local_path};
+use nmd_protocol::path::parse_file_uri_to_local_path;
 use nmd_protocol::terminal::TerminalPreferencesPatch;
 use nmd_protocol::workspace::WorkspaceConfig;
 use nmd_terminal::{

@@ -109,14 +109,9 @@ async fn dispatch_attention(
             let host_enabled = host_cfg.as_ref().is_some_and(|cfg| cfg.enabled);
 
             let (mobile_pref, show_output_preview) =
-                db.get_persisted_app_state()
-                    .ok()
-                    .map_or((false, true), |state| {
-                        (
-                            state.preferences.notify_mobile_push,
-                            state.preferences.notify_show_output_preview,
-                        )
-                    });
+                db.get_preferences().ok().map_or((false, true), |prefs| {
+                    (prefs.notify_mobile_push, prefs.notify_show_output_preview)
+                });
 
             if !host_enabled || !mobile_pref {
                 return Ok(None);

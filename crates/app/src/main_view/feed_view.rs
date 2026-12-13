@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use crate::utils::local_path_to_native_path_buf;
 use gpui::{
     AnyElement, App, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
     Render, ScrollHandle, SharedString, Styled, Subscription, Task, Window, div, px,
@@ -18,7 +19,6 @@ use nmd_chat_ui::{
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::{ChatPhase, PermissionDecision};
 use nmd_protocol::id::{ChatId, WorkspaceId};
-use nmd_protocol::path::local_path_to_native_path_buf;
 use nmd_ui::{
     ActiveTheme, Badge, EmptyState, Icon, IconName, InsetCanvas, ScrollArea, Theme, UiTone,
 };

@@ -663,5 +663,5 @@ pub fn next_relative_time_refresh_delay_ms(updated_at_ms: u64, current_ms: u64) 
 }
 
 pub(super) fn normalize_workspace_path_key(raw: &str) -> String {
-    nmd_protocol::path::normalize_path_for_compare(raw)
+    nmd_platform::path::normalize_path_for_compare(raw)
 }

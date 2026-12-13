@@ -7,10 +7,10 @@ use std::time::Duration;
 use nmd_platform::blocking::spawn_blocking;
 use nmd_protocol::id::ProviderId;
 use nmd_protocol::provider::{
-    ACP_PRESETS, AcpProviderOptions, ProviderConfig, ProviderEnvVar, ProviderKind, ProviderOptions,
+    ACP_PRESETS, AcpProviderOptions, ProviderConfig, ProviderKind, ProviderOptions,
     ProviderStatusSnapshot, ProviderStatusState,
 };
-use nmd_storage::secret_cipher::{SecretCipher, SecretScope, resolve_stored_env_vars};
+use nmd_storage::secret_cipher::{ResolvedEnvVar, ResolvedProviderSecrets};
 use tokio::process::Command;
 use tokio::time::timeout;
 use uuid::Uuid;
@@ -152,10 +152,8 @@ pub fn build_acp_preset_provider_config(
 /// and probing `--version` with a short bounded timeout.
 pub async fn verify_provider_draft(
     provider: &ProviderConfig,
-    provider_secrets: &BTreeMap<String, Vec<u8>>,
-    global_env: &[ProviderEnvVar],
-    global_secrets: &BTreeMap<String, Vec<u8>>,
-    cipher: &SecretCipher,
+    provider_secrets: &ResolvedProviderSecrets,
+    global_env: &[ResolvedEnvVar],
     ignore_disabled: bool,
 ) -> ProviderStatusSnapshot {
     let base_env = LoginShellEnv::resolve_async().await;
@@ -164,21 +162,16 @@ pub async fn verify_provider_draft(
         provider,
         provider_secrets,
         global_env,
-        global_secrets,
-        cipher,
         &base_env,
         ignore_disabled,
     )
     .await
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn verify_provider_draft_with_base_env(
     provider: &ProviderConfig,
-    provider_secrets: &BTreeMap<String, Vec<u8>>,
-    global_env: &[ProviderEnvVar],
-    global_secrets: &BTreeMap<String, Vec<u8>>,
-    cipher: &SecretCipher,
+    provider_secrets: &ResolvedProviderSecrets,
+    global_env: &[ResolvedEnvVar],
     base_env: &BTreeMap<String, String>,
     ignore_disabled: bool,
 ) -> ProviderStatusSnapshot {
@@ -197,13 +190,7 @@ async fn verify_provider_draft_with_base_env(
         };
     }
 
-    let resolved_env = resolve_effective_provider_env(
-        provider,
-        provider_secrets,
-        global_env,
-        global_secrets,
-        cipher,
-    );
+    let resolved_env = resolve_effective_provider_env(provider, provider_secrets, global_env);
 
     let mut full_env = base_env.clone();
 
@@ -424,39 +411,26 @@ async fn probe_resolved_cli_version(
 /// unconfigured `ACP_PRESETS` whose default CLI executable exists on `PATH`.
 pub async fn detect_onboarding_harnesses(
     providers: Vec<ProviderConfig>,
-    secrets_by_provider: BTreeMap<ProviderId, BTreeMap<String, Vec<u8>>>,
-    global_env: Vec<ProviderEnvVar>,
-    global_secrets: BTreeMap<String, Vec<u8>>,
-    cipher: Arc<SecretCipher>,
+    secrets_by_provider: BTreeMap<ProviderId, ResolvedProviderSecrets>,
+    global_env: Vec<ResolvedEnvVar>,
 ) -> Vec<OnboardingHarnessCandidate> {
     let base_env = spawn_blocking(LoginShellEnv::resolve)
         .await
         .unwrap_or_else(|_| LoginShellEnv::resolve());
 
-    detect_onboarding_harnesses_with_env(
-        providers,
-        secrets_by_provider,
-        global_env,
-        global_secrets,
-        cipher,
-        base_env,
-    )
-    .await
+    detect_onboarding_harnesses_with_env(providers, secrets_by_provider, global_env, base_env).await
 }
 
 /// Same as `detect_onboarding_harnesses` with an explicit caller-supplied base environment
 /// (used by deterministic tests).
 pub async fn detect_onboarding_harnesses_with_env(
     providers: Vec<ProviderConfig>,
-    secrets_by_provider: BTreeMap<ProviderId, BTreeMap<String, Vec<u8>>>,
-    global_env: Vec<ProviderEnvVar>,
-    global_secrets: BTreeMap<String, Vec<u8>>,
-    cipher: Arc<SecretCipher>,
+    secrets_by_provider: BTreeMap<ProviderId, ResolvedProviderSecrets>,
+    global_env: Vec<ResolvedEnvVar>,
     base_env: BTreeMap<String, String>,
 ) -> Vec<OnboardingHarnessCandidate> {
     let base_env = Arc::new(base_env);
     let global_env = Arc::new(global_env);
-    let global_secrets = Arc::new(global_secrets);
 
     let mut configured_acp_presets: HashSet<String> = HashSet::new();
     let mut configured_acp_commands: HashSet<String> = HashSet::new();
@@ -487,26 +461,16 @@ pub async fn detect_onboarding_harnesses_with_env(
 
         let base_env = Arc::clone(&base_env);
         let global_env = Arc::clone(&global_env);
-        let global_secrets = Arc::clone(&global_secrets);
-        let cipher = Arc::clone(&cipher);
 
         existing_handles.push(tokio::spawn(async move {
-            detect_existing_provider_candidate(
-                &provider,
-                &provider_secrets,
-                &global_env,
-                &global_secrets,
-                &cipher,
-                &base_env,
-            )
-            .await
+            detect_existing_provider_candidate(&provider, &provider_secrets, &global_env, &base_env)
+                .await
         }));
     }
 
     let mut global_only_env = (*base_env).clone();
 
-    for entry in resolve_stored_env_vars(SecretScope::Global, &global_env, &global_secrets, &cipher)
-    {
+    for entry in global_env.iter() {
         if entry.unreadable_secret || entry.name.trim().is_empty() {
             continue;
         }
@@ -514,7 +478,11 @@ pub async fn detect_onboarding_harnesses_with_env(
         if entry.unset {
             remove_env_key(&mut global_only_env, &entry.name);
         } else {
-            set_env_key(&mut global_only_env, entry.name, entry.value);
+            set_env_key(
+                &mut global_only_env,
+                entry.name.clone(),
+                entry.value.clone(),
+            );
         }
     }
 
@@ -588,10 +556,8 @@ pub async fn detect_onboarding_harnesses_with_env(
 
 async fn detect_existing_provider_candidate(
     provider: &ProviderConfig,
-    provider_secrets: &BTreeMap<String, Vec<u8>>,
-    global_env: &[ProviderEnvVar],
-    global_secrets: &BTreeMap<String, Vec<u8>>,
-    cipher: &SecretCipher,
+    provider_secrets: &ResolvedProviderSecrets,
+    global_env: &[ResolvedEnvVar],
     base_env: &BTreeMap<String, String>,
 ) -> OnboardingHarnessCandidate {
     let acp_preset_id = match &provider.options {
@@ -614,13 +580,8 @@ async fn detect_existing_provider_candidate(
         let parsed = parse_dsh_command_line(raw);
 
         if parsed.is_npx {
-            let resolved_env = resolve_effective_provider_env(
-                provider,
-                provider_secrets,
-                global_env,
-                global_secrets,
-                cipher,
-            );
+            let resolved_env =
+                resolve_effective_provider_env(provider, provider_secrets, global_env);
 
             let mut full_env = base_env.clone();
 
@@ -690,16 +651,9 @@ async fn detect_existing_provider_candidate(
         }
     }
 
-    let snap = verify_provider_draft_with_base_env(
-        provider,
-        provider_secrets,
-        global_env,
-        global_secrets,
-        cipher,
-        base_env,
-        true,
-    )
-    .await;
+    let snap =
+        verify_provider_draft_with_base_env(provider, provider_secrets, global_env, base_env, true)
+            .await;
 
     let detect_state = if snap.installed && snap.status == ProviderStatusState::Ready {
         OnboardingDetectState::Installed

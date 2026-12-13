@@ -2,8 +2,8 @@
 
 use serde_json::Value;
 
-use super::preview_outline::truncate_preview_text;
 use super::transcript::HtmlRenderRef;
+use crate::format::truncate_chars_plain;
 use crate::id::{HtmlRenderId, is_valid_sha256_hex};
 
 pub const HTML_RENDER_MIN_HEIGHT: u32 = 80;
@@ -44,7 +44,7 @@ pub fn parse_html_render_ref(value: &Value) -> Option<HtmlRenderRef> {
     }
 
     let byte_length = object.get("byteLength")?.as_u64()?;
-    let clean_title = truncate_preview_text(raw_title.trim(), HTML_RENDER_MAX_TITLE_LENGTH);
+    let clean_title = truncate_chars_plain(raw_title.trim(), HTML_RENDER_MAX_TITLE_LENGTH);
 
     let title = if clean_title.is_empty() {
         "HTML".to_string()

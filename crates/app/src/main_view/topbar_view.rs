@@ -1384,7 +1384,7 @@ fn resolve_export_directory(workspace_root: Option<&str>, cwd: Option<&str>) -> 
         }
     }
 
-    if let Some(home) = nmd_protocol::path::resolve_home_dir() {
+    if let Some(home) = nmd_platform::path::resolve_home_dir() {
         let desktop = home.join("Desktop");
 
         if desktop.is_dir() {

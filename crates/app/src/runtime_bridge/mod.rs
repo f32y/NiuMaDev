@@ -32,9 +32,7 @@ use nmd_protocol::id::{ChatId, DeviceId, ProviderId, TerminalId, ThemeId, Worksp
 use nmd_protocol::mcp::{McpServerConfig, PersistedMcpApprovals};
 use nmd_protocol::provider::{DiscoveredProviderModel, ProviderConfig, ProviderEnvVar};
 use nmd_protocol::remote::{RemoteActivePairing, RemoteHostConfigPatch, RemoteHostStatus};
-use nmd_protocol::state::{
-    AppPreferencesPatch, DesktopUiStatePatch, PersistedAppState, PersistedWindowBounds,
-};
+use nmd_protocol::state::AppPreferencesPatch;
 use nmd_protocol::terminal::TerminalRecord;
 use nmd_protocol::theme::CustomThemeFile;
 use nmd_protocol::workspace::{ChatKind, WorkspaceConfig, WorkspaceGitBranch};
@@ -61,10 +59,7 @@ use nmd_storage::records::{
     ChatListFilter, ChatRecord, EarlierChatFindSummary, GlobalSearchQuery, GlobalSearchResponse,
     RepoScriptTrustRecord, StorageStats, TranscriptPage, TranscriptSliceFilter,
 };
-use nmd_storage::secret_cipher::{
-    SecretCipher, load_or_create_secret_key, redact_custom_api_for_client,
-    redact_env_vars_for_client,
-};
+use nmd_storage::secret_cipher::{SecretCipher, load_or_create_secret_key};
 use nmd_storage::theme_store::{ThemeDeleteResult, ThemeImportResult, ThemeStore};
 use nmd_storage::{
     CoalesceKey, Database, DbRead, DbWrite, TemporaryWorkspacePurge, migrate_file_if_needed,
@@ -74,6 +69,11 @@ use parking_lot::Mutex;
 use tokio::runtime::Handle as TokioHandle;
 use tokio::sync::{Mutex as AsyncMutex, broadcast};
 use tracing::warn;
+
+use crate::desktop_state::{
+    DesktopUiStatePatch, PersistedAppState, PersistedWindowBounds, load_desktop_ui_state,
+    load_persisted_app_state, patch_persisted_app_state,
+};
 
 pub const DEFAULT_HISTORY_TAIL_SIZE: usize = 100;
 pub const HISTORY_PAGE_SIZE: usize = 200;
@@ -250,9 +250,7 @@ fn cleanup_temporary_workspaces_in_db(
         let removed_chats: HashSet<&ChatId> = purge.chat_ids.iter().collect();
         let removed_terms: HashSet<&TerminalId> = purge.terminal_ids.iter().collect();
 
-        if let Ok(app_state) = db.read().get_persisted_app_state() {
-            let ui = app_state.desktop_ui;
-
+        if let Ok(ui) = load_desktop_ui_state(&db.read()) {
             let mut patch = DesktopUiStatePatch::default();
             let mut changed = false;
 
@@ -308,7 +306,7 @@ fn cleanup_temporary_workspaces_in_db(
             }
 
             if changed {
-                let _ = db.patch_persisted_app_state(None, Some(patch), now_ms());
+                let _ = patch_persisted_app_state(db, None, Some(patch), now_ms());
             }
         }
     }
@@ -321,21 +319,8 @@ fn hydrate_shell_state_from_db(
     cipher: &SecretCipher,
 ) -> Result<HydratedShellState, StorageError> {
     let workspaces = db.list_workspaces()?;
-    let mut providers = db.list_providers()?;
-
-    for provider in &mut providers {
-        let secrets = db.list_provider_secrets(&provider.id)?;
-
-        provider.env = redact_env_vars_for_client(&provider.env, &secrets);
-
-        let redacted_api = redact_custom_api_for_client(provider.options.custom_api(), &secrets);
-
-        provider.options.set_custom_api(redacted_api);
-    }
-
-    let raw_global_env = db.get_global_env()?;
-    let global_secrets = db.list_global_secrets()?;
-    let global_env = redact_env_vars_for_client(&raw_global_env, &global_secrets);
+    let providers = db.list_providers_redacted()?;
+    let global_env = db.get_global_env_redacted()?;
     let provider_model_caches = db.list_provider_model_caches()?;
 
     let chats = db.list_chats(&ChatListFilter {
@@ -346,7 +331,7 @@ fn hydrate_shell_state_from_db(
     })?;
 
     let terminals = db.list_terminals()?;
-    let persisted_app_state = db.get_persisted_app_state()?;
+    let persisted_app_state = load_persisted_app_state(&db)?;
     let mcp_servers = sort_mcp_servers(&db.list_mcp_servers(cipher)?);
     let repo_script_trusts = db.list_repo_script_trusts(Some(WORKSPACE_PRETRUST_TARGET_KEY))?;
 
@@ -715,7 +700,11 @@ impl RuntimeBridge {
                     reveal_path: blobs.blob_path(blob_id),
                 })
             }
-            ImageSourceRef::LocalFile { path } => read_local_image_file(Path::new(path.as_ref())),
+            ImageSourceRef::LocalFile { path } => {
+                let expanded = nmd_platform::path::expand_leading_tilde(path.as_ref());
+
+                read_local_image_file(&expanded)
+            }
             ImageSourceRef::DataUri { .. } => {
                 Err("Data URIs are decoded directly by the image cache".to_string())
             }
@@ -1123,13 +1112,14 @@ impl RuntimeBridge {
         let id_write = id.clone();
         let now = now_ms();
 
-        self.inner
-            .db
-            .write_coalesced(CoalesceKey::TerminalDrawerOpen(id_key), move |db| {
+        self.inner.db.write_coalesced(
+            CoalesceKey::ScopedState("terminal_drawer_open", id_key.as_str().to_string()),
+            move |db| {
                 let _ = db.set_terminal_drawer_open(&id_write, open, now)?;
 
                 Ok(())
-            });
+            },
+        );
     }
 
     pub fn promote_drawer_to_tab(&self, id: &TerminalId, promoted_at_ms: u64) {
@@ -1308,9 +1298,7 @@ impl RuntimeBridge {
         let now = now_ms();
 
         self.inner.db.write_detached(move |db| {
-            let _ = db.patch_persisted_app_state(preferences_patch, desktop_ui_patch, now)?;
-
-            Ok(())
+            patch_persisted_app_state(db, preferences_patch, desktop_ui_patch, now)
         });
     }
 

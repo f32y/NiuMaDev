@@ -7,10 +7,9 @@ use gpui::{
     ParentElement, SharedString, StatefulInteractiveElement, Styled, StyledText, Window, canvas,
     div, px,
 };
+use nmd_chat_core::format_assistant_reply_preview;
 use nmd_i18n::tr;
-use nmd_protocol::chat::{
-    NoticeKind, NoticeLevel, QuestionAnswerOutcome, format_assistant_reply_preview,
-};
+use nmd_protocol::chat::{NoticeKind, NoticeLevel, QuestionAnswerOutcome};
 use nmd_protocol::state::FrameRateLimit;
 use nmd_ui::{ActiveTheme, Divider, Icon, IconName, ShimmerText};
 

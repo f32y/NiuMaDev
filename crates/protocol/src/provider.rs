@@ -363,26 +363,113 @@ fn default_allow_bypass_permissions() -> bool {
     true
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+/// Credential state for an API key across unsaved submissions and redacted client views.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum SecretFieldValue {
+    /// No credential configured (or explicitly cleared on submission).
+    #[default]
+    Unset,
+    /// A credential is stored securely in the backend secret store and withheld from client views.
+    StoredRedacted,
+    /// A newly entered plaintext credential supplied during an unsaved draft or save submission.
+    Plaintext(String),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProviderApiConfig {
-    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub endpoint: String,
+    pub api_key: SecretFieldValue,
+}
 
-    /// Plaintext key only during unsaved UI submission; always cleared in persisted/redacted copies.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProviderApiConfigWire {
     #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub api_key: String,
-
-    /// True when an encrypted custom API key is stored in `provider_secrets`.
+    endpoint: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    api_key: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub api_key_redacted: Option<bool>,
+    api_key_redacted: Option<bool>,
+}
+
+impl Serialize for ProviderApiConfig {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let (api_key, api_key_redacted) = match &self.api_key {
+            SecretFieldValue::Unset => (String::new(), None),
+            SecretFieldValue::StoredRedacted => (String::new(), Some(true)),
+            SecretFieldValue::Plaintext(key) => (key.clone(), None),
+        };
+
+        ProviderApiConfigWire {
+            endpoint: self.endpoint.clone(),
+            api_key,
+            api_key_redacted,
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for ProviderApiConfig {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let wire = ProviderApiConfigWire::deserialize(deserializer)?;
+
+        let api_key = if !wire.api_key.is_empty() {
+            SecretFieldValue::Plaintext(wire.api_key)
+        } else if wire.api_key_redacted == Some(true) {
+            SecretFieldValue::StoredRedacted
+        } else {
+            SecretFieldValue::Unset
+        };
+
+        Ok(Self {
+            endpoint: wire.endpoint,
+            api_key,
+        })
+    }
 }
 
 impl ProviderApiConfig {
+    pub fn with_plaintext_key(endpoint: impl Into<String>, api_key: impl Into<String>) -> Self {
+        let raw_key = api_key.into();
+
+        Self {
+            endpoint: endpoint.into(),
+            api_key: if raw_key.trim().is_empty() {
+                SecretFieldValue::Unset
+            } else {
+                SecretFieldValue::Plaintext(raw_key)
+            },
+        }
+    }
+
+    pub fn redacted(endpoint: impl Into<String>, has_stored_key: bool) -> Self {
+        Self {
+            endpoint: endpoint.into(),
+            api_key: if has_stored_key {
+                SecretFieldValue::StoredRedacted
+            } else {
+                SecretFieldValue::Unset
+            },
+        }
+    }
+
+    pub fn plaintext_key(&self) -> Option<&str> {
+        match &self.api_key {
+            SecretFieldValue::Plaintext(value) => {
+                let trimmed = value.trim();
+
+                (!trimmed.is_empty()).then_some(trimmed)
+            }
+            SecretFieldValue::Unset | SecretFieldValue::StoredRedacted => None,
+        }
+    }
+
+    pub fn is_redacted(&self) -> bool {
+        matches!(self.api_key, SecretFieldValue::StoredRedacted)
+    }
+
     pub fn is_empty(&self) -> bool {
-        self.endpoint.trim().is_empty()
-            && self.api_key.is_empty()
-            && self.api_key_redacted != Some(true)
+        self.endpoint.trim().is_empty() && !self.is_redacted() && self.plaintext_key().is_none()
     }
 }
 

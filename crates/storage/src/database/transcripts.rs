@@ -1,9 +1,9 @@
 use std::collections::HashSet;
 
-use nmd_protocol::chat::{
-    ConversationOutline, OUTLINE_PREVIEW_MAX_CHARS, OutlineEntry, TranscriptItem,
-    format_assistant_reply_preview, truncate_preview_text,
+use nmd_chat_core::{
+    OUTLINE_PREVIEW_MAX_CHARS, format_assistant_reply_preview, truncate_preview_text,
 };
+use nmd_protocol::chat::{ConversationOutline, OutlineEntry, TranscriptItem};
 use nmd_protocol::id::{BlobId, ChatId, HtmlRenderId, TranscriptItemId};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;

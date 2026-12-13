@@ -159,6 +159,7 @@ impl SessionMetricsTracker {
         MetricsUpdate::EmitNow(None)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn snapshot(&self, now_ms: u64) -> Option<ChatTurnMetrics> {
         if let Some(active) = self.active_turn.as_ref() {
             Some(build_snapshot(active, true, now_ms))

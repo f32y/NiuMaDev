@@ -168,18 +168,15 @@ impl RuntimeBridge {
             .db
             .read(move |db| {
                 let provider_secrets = db
-                    .list_provider_secrets(&provider_clone.id)
+                    .resolve_provider_secrets(&provider_clone, &cipher)
                     .unwrap_or_default();
 
-                let global_env = db.get_global_env().unwrap_or_default();
-                let global_secrets = db.list_global_secrets().unwrap_or_default();
+                let global_env = db.resolve_global_env(&cipher).unwrap_or_default();
 
                 Ok(resolve_effective_provider_env(
                     &provider_clone,
                     &provider_secrets,
                     &global_env,
-                    &global_secrets,
-                    &cipher,
                 ))
             })
             .await

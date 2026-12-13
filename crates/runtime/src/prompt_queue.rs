@@ -22,6 +22,7 @@ impl PromptQueue {
         self.items.is_empty()
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn len(&self) -> usize {
         self.items.len()
     }

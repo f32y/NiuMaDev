@@ -1,15 +1,15 @@
 use std::collections::HashMap;
 use std::mem;
 
+use nmd_chat_core::diff::{
+    MaterializedDiffLineKind, format_tool_diff_unified_patch, infer_tool_diff_change_kind,
+    materialize_tool_diff,
+};
+use nmd_chat_core::{extract_focus_label, extract_thought_headline, is_internal_progress_tool};
 use nmd_protocol::chat::{
     ArtifactItem, AssistantMessageItem, BackgroundTaskItem, NoticeItem, QuestionAnswerItem,
     SubagentItem, ThoughtItem, ToolCallItem, ToolCallKind, ToolCallStatus, ToolDiff,
-    ToolDiffChangeKind, TranscriptItem, TurnStatusItem, UserMessageItem, extract_focus_label,
-    extract_thought_headline, is_internal_progress_tool,
-};
-use nmd_protocol::diff::{
-    MaterializedDiffLineKind, format_tool_diff_unified_patch, infer_tool_diff_change_kind,
-    materialize_tool_diff,
+    ToolDiffChangeKind, TranscriptItem, TurnStatusItem, UserMessageItem,
 };
 use nmd_protocol::format::{collapse_whitespace, truncate_chars_bounded as truncate_chars};
 use nmd_protocol::path::short_display_path;

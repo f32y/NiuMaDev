@@ -1,9 +1,11 @@
 pub use client::DshClient;
+#[cfg(any(test, feature = "test-support"))]
 pub use pool::{
     DEFAULT_DSH_IDLE_SHUTDOWN, DEFAULT_DSH_STARTUP_TIMEOUT, DshBackendHandle, DshCatalog,
-    DshPoolKey, DshProcessPool, DshServerConfig, DshServerConnector, DshServerMessage,
-    DshSharedServer, ProcessDshConnector,
+    DshServerConfig, DshServerConnector, DshServerMessage, DshSharedServer,
 };
+pub use pool::{DshPoolKey, DshProcessPool, ProcessDshConnector};
+#[cfg(any(test, feature = "test-support"))]
 pub use transport::{
     DEFAULT_DSH_HTTP_TIMEOUT, DSH_REMOTE_STREAM_MUX_PATH, DshRpcClient, DshRpcError,
     DshSessionAuth, DshStreamEvent, DshStreamHandle, MAX_DSH_FRAME_BYTES, ParsedHttpUrl,

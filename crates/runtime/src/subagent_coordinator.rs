@@ -3,10 +3,11 @@ use std::mem;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use nmd_chat_core::truncate_preview_text;
 use nmd_protocol::chat::{
     BlobRef, ChatPhase, ChatSnapshot, SubagentStatus, SubagentStreamEvent, SubagentSummary,
     SubagentViewSnapshot, ToolCallStatus, TranscriptItem, UserMessageItem, ViewCursor,
-    ViewSlotPatch, ViewSlots, truncate_preview_text,
+    ViewSlotPatch, ViewSlots,
 };
 use nmd_protocol::id::{ChatId, SubagentId, TranscriptItemId};
 use nmd_storage::records::StoredSubagentRecord;

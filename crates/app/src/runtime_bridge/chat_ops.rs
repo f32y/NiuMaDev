@@ -117,8 +117,7 @@ impl RuntimeBridge {
             custom_api_key_redacted = provider
                 .options
                 .custom_api()
-                .and_then(|api| api.api_key_redacted)
-                .unwrap_or(false),
+                .is_some_and(|api| api.is_redacted()),
             "created local chat"
         );
 

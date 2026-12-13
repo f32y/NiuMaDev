@@ -5,10 +5,11 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{AnyWindowHandle, Context, FollowMode, SharedString};
+use nmd_chat_core::format_assistant_reply_preview;
 use nmd_protocol::chat::{
     BlobRef, ChatPatch, ChatPhase, ChatSnapshot, ChatTurnMetrics, FileReference, TranscriptItem,
     UserMessageItem, ViewOp, ViewSlotPatch, derive_last_chat_activity_at_ms,
-    format_assistant_reply_preview, transcript_item_activity_at_ms,
+    transcript_item_activity_at_ms,
 };
 use nmd_protocol::id::{BackgroundTaskId, TranscriptItemId};
 use nmd_protocol::state::{ChatWidthPreference, FrameRateLimit};
