@@ -1,8 +1,8 @@
 //! Mobile/client connection manager: pairing, Happy Eyeballs racing, Relay->LAN upgrade, and RPCs.
 
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use crate::utils::to_ws_origin;
@@ -114,9 +114,15 @@ struct ClientInner {
     next_req_id: AtomicU64,
     events_tx: broadcast::Sender<ClientHostEvent>,
     foreground_tx: watch::Sender<bool>,
-    wake_notify: Notify,
-    lan_probe_notify: Notify,
+    wake_notify: Arc<Notify>,
+    lan_probe_notify: Arc<Notify>,
     shutdown_tx: watch::Sender<bool>,
+}
+
+impl Drop for ClientInner {
+    fn drop(&mut self) {
+        let _ = self.shutdown_tx.send(true);
+    }
 }
 
 /// Pairs with a desktop host using a `nmd://pair?v=3&...` URI over LAN / Relay Happy Eyeballs.
@@ -190,8 +196,8 @@ impl RemoteHostClient {
             next_req_id: AtomicU64::new(1),
             events_tx,
             foreground_tx,
-            wake_notify: Notify::new(),
-            lan_probe_notify: Notify::new(),
+            wake_notify: Arc::new(Notify::new()),
+            lan_probe_notify: Arc::new(Notify::new()),
             shutdown_tx,
         });
 
@@ -425,7 +431,9 @@ impl RemoteHostClient {
         mut foreground_rx: watch::Receiver<bool>,
         mut shutdown_rx: watch::Receiver<bool>,
     ) {
-        let client = self.clone();
+        let weak = Arc::downgrade(&self.inner);
+        let wake_notify = Arc::clone(&self.inner.wake_notify);
+        let lan_probe_notify = Arc::clone(&self.inner.lan_probe_notify);
 
         tokio::spawn(async move {
             let mut attempt: usize = 0;
@@ -446,11 +454,17 @@ impl RemoteHostClient {
 
                         _ = foreground_rx.changed() => {}
 
-                        _ = client.inner.wake_notify.notified() => {}
+                        _ = wake_notify.notified() => {}
                     }
 
                     continue;
                 }
+
+                let Some(inner) = weak.upgrade() else {
+                    break;
+                };
+
+                let client = Self { inner };
 
                 let Some(record) = client.inner.store.get(&client.inner.host_id) else {
                     break;
@@ -517,19 +531,31 @@ impl RemoteHostClient {
 
                         let (channel, rx) = spawn_encrypted_channel(ws, transport);
 
-                        client
-                            .run_active_session(channel, rx, path, &mut shutdown_rx)
-                            .await;
+                        drop(client);
+
+                        Self::run_active_session(
+                            &weak,
+                            &lan_probe_notify,
+                            channel,
+                            rx,
+                            path,
+                            &mut shutdown_rx,
+                        )
+                        .await;
                     }
                     Err(RemoteTransportError::DeviceRevoked) => {
                         client.set_state(HostConnectionState::Refused);
-                        client.wait_for_manual_retry(&mut shutdown_rx).await;
+                        drop(client);
+
+                        wait_for_manual_retry(&wake_notify, &mut shutdown_rx).await;
 
                         attempt = 0;
                     }
                     Err(RemoteTransportError::VersionMismatch { host_major }) => {
                         client.set_state(HostConnectionState::VersionMismatch { host_major });
-                        client.wait_for_manual_retry(&mut shutdown_rx).await;
+                        drop(client);
+
+                        wait_for_manual_retry(&wake_notify, &mut shutdown_rx).await;
 
                         attempt = 0;
                     }
@@ -538,32 +564,39 @@ impl RemoteHostClient {
 
                         if consecutive_preface_drops >= 2 {
                             client.set_state(HostConnectionState::Refused);
-                            client.wait_for_manual_retry(&mut shutdown_rx).await;
+                            drop(client);
+
+                            wait_for_manual_retry(&wake_notify, &mut shutdown_rx).await;
 
                             consecutive_preface_drops = 0;
                             attempt = 0;
                         } else {
+                            drop(client);
+
                             let delay = BACKOFF_SECS[attempt.min(BACKOFF_SECS.len() - 1)];
 
                             attempt = attempt.saturating_add(1);
 
-                            client
-                                .sleep_or_wake(Duration::from_secs(delay), &mut shutdown_rx)
-                                .await;
+                            sleep_or_wake(
+                                &wake_notify,
+                                Duration::from_secs(delay),
+                                &mut shutdown_rx,
+                            )
+                            .await;
                         }
                     }
                     Err(RemoteTransportError::HostOffline) => {
                         consecutive_preface_drops = 0;
 
                         client.set_state(HostConnectionState::Offline);
+                        drop(client);
 
                         let delay =
                             OFFLINE_BACKOFF_SECS[attempt.min(OFFLINE_BACKOFF_SECS.len() - 1)];
 
                         attempt = attempt.saturating_add(1);
 
-                        client
-                            .sleep_or_wake(Duration::from_secs(delay), &mut shutdown_rx)
+                        sleep_or_wake(&wake_notify, Duration::from_secs(delay), &mut shutdown_rx)
                             .await;
                     }
                     Err(err) => {
@@ -572,13 +605,13 @@ impl RemoteHostClient {
                         client.set_state(HostConnectionState::Unreachable {
                             message: err.to_string(),
                         });
+                        drop(client);
 
                         let delay = BACKOFF_SECS[attempt.min(BACKOFF_SECS.len() - 1)];
 
                         attempt = attempt.saturating_add(1);
 
-                        client
-                            .sleep_or_wake(Duration::from_secs(delay), &mut shutdown_rx)
+                        sleep_or_wake(&wake_notify, Duration::from_secs(delay), &mut shutdown_rx)
                             .await;
                     }
                 }
@@ -587,18 +620,27 @@ impl RemoteHostClient {
     }
 
     async fn run_active_session(
-        &self,
+        weak: &Weak<ClientInner>,
+        lan_probe_notify: &Notify,
         mut channel: EncryptedChannel,
         mut rx: EncryptedChannelRx,
         mut path: RemoteConnectionPath,
         shutdown_rx: &mut watch::Receiver<bool>,
     ) {
-        *self.inner.active.lock() = Some(ActiveChannelHandle {
-            channel: channel.clone(),
-            path,
-        });
+        if let Some(inner) = weak.upgrade() {
+            let client = Self { inner };
 
-        self.set_state(HostConnectionState::Online { path });
+            *client.inner.active.lock() = Some(ActiveChannelHandle {
+                channel: channel.clone(),
+                path,
+            });
+
+            client.set_state(HostConnectionState::Online { path });
+        } else {
+            channel.close(1000, "shutdown");
+
+            return;
+        }
 
         loop {
             let upgrade_wait = if path == RemoteConnectionPath::Relay {
@@ -617,46 +659,70 @@ impl RemoteHostClient {
                 }
 
                 _ = sleep(upgrade_wait), if path == RemoteConnectionPath::Relay => {
-                    if let Some((new_ch, new_rx)) = self.try_lan_upgrade().await {
+                    let Some(inner) = weak.upgrade() else {
+                        channel.close(1000, "shutdown");
+
+                        break;
+                    };
+
+                    let client = Self { inner };
+
+                    if let Some((new_ch, new_rx)) = client.try_lan_upgrade().await {
                         channel.close(1000, "upgraded to LAN");
 
                         channel = new_ch;
                         rx = new_rx;
                         path = RemoteConnectionPath::Lan;
 
-                        *self.inner.active.lock() = Some(ActiveChannelHandle {
+                        *client.inner.active.lock() = Some(ActiveChannelHandle {
                             channel: channel.clone(),
                             path,
                         });
 
-                        self.set_state(HostConnectionState::Online { path });
+                        client.set_state(HostConnectionState::Online { path });
                     }
                 }
 
-                _ = self.inner.lan_probe_notify.notified(), if path == RemoteConnectionPath::Relay => {
-                    if let Some((new_ch, new_rx)) = self.try_lan_upgrade().await {
+                _ = lan_probe_notify.notified(), if path == RemoteConnectionPath::Relay => {
+                    let Some(inner) = weak.upgrade() else {
+                        channel.close(1000, "shutdown");
+
+                        break;
+                    };
+
+                    let client = Self { inner };
+
+                    if let Some((new_ch, new_rx)) = client.try_lan_upgrade().await {
                         channel.close(1000, "upgraded to LAN");
 
                         channel = new_ch;
                         rx = new_rx;
                         path = RemoteConnectionPath::Lan;
 
-                        *self.inner.active.lock() = Some(ActiveChannelHandle {
+                        *client.inner.active.lock() = Some(ActiveChannelHandle {
                             channel: channel.clone(),
                             path,
                         });
 
-                        self.set_state(HostConnectionState::Online { path });
+                        client.set_state(HostConnectionState::Online { path });
                     }
                 }
 
                 inbound = rx.recv() => {
+                    let Some(inner) = weak.upgrade() else {
+                        channel.close(1000, "shutdown");
+
+                        break;
+                    };
+
+                    let client = Self { inner };
+
                     match inbound {
                         Some(ChannelInbound::Control(msg)) => {
-                            self.handle_control_message(*msg);
+                            client.handle_control_message(*msg);
                         }
                         Some(ChannelInbound::Binary { transfer_id, bytes }) => {
-                            let mut waiters = self.inner.waiters.lock();
+                            let mut waiters = client.inner.waiters.lock();
 
                             if let Some(tx) = waiters.binaries.remove(&transfer_id) {
                                 let _ = tx.send(bytes);
@@ -666,7 +732,7 @@ impl RemoteHostClient {
                         }
                         Some(ChannelInbound::Closed(reason)) => {
                             if reason == ChannelCloseReason::DeviceRevoked {
-                                self.set_state(HostConnectionState::Refused);
+                                client.set_state(HostConnectionState::Refused);
                             }
 
                             break;
@@ -677,8 +743,12 @@ impl RemoteHostClient {
             }
         }
 
-        self.inner.active.lock().take();
-        self.fail_all_waiters("connection closed");
+        if let Some(inner) = weak.upgrade() {
+            let client = Self { inner };
+
+            client.inner.active.lock().take();
+            client.fail_all_waiters("connection closed");
+        }
     }
 
     async fn try_lan_upgrade(&self) -> Option<(EncryptedChannel, EncryptedChannelRx)> {
@@ -788,23 +858,27 @@ impl RemoteHostClient {
         waiters.binaries.clear();
         waiters.early_binaries.clear();
     }
+}
 
-    async fn wait_for_manual_retry(&self, shutdown_rx: &mut watch::Receiver<bool>) {
-        tokio::select! {
-            _ = shutdown_rx.changed() => {}
+async fn wait_for_manual_retry(wake_notify: &Notify, shutdown_rx: &mut watch::Receiver<bool>) {
+    tokio::select! {
+        _ = shutdown_rx.changed() => {}
 
-            _ = self.inner.wake_notify.notified() => {}
-        }
+        _ = wake_notify.notified() => {}
     }
+}
 
-    async fn sleep_or_wake(&self, duration: Duration, shutdown_rx: &mut watch::Receiver<bool>) {
-        tokio::select! {
-            _ = shutdown_rx.changed() => {}
+async fn sleep_or_wake(
+    wake_notify: &Notify,
+    duration: Duration,
+    shutdown_rx: &mut watch::Receiver<bool>,
+) {
+    tokio::select! {
+        _ = shutdown_rx.changed() => {}
 
-            _ = self.inner.wake_notify.notified() => {}
+        _ = wake_notify.notified() => {}
 
-            _ = sleep(duration) => {}
-        }
+        _ = sleep(duration) => {}
     }
 }
 

@@ -8,8 +8,8 @@
 #[path = "sparkle_tests.rs"]
 mod sparkle_tests;
 
-use std::cell::Cell;
 use std::error::Error;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::{fmt, ptr};
 
 use objc2::rc::{Retained, autoreleasepool};
@@ -21,11 +21,21 @@ use objc2_foundation::{NSBundle, NSError, NSSet, NSString, ns_string};
 ///
 /// Sparkle always evaluates the default (unnamed) channel alongside any extra channels returned
 /// here, so nightly users also receive newer stable releases automatically.
+#[repr(u8)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Channel {
     #[default]
-    Stable,
-    Nightly,
+    Stable = 0,
+    Nightly = 1,
+}
+
+impl Channel {
+    fn from_u8(raw: u8) -> Self {
+        match raw {
+            1 => Self::Nightly,
+            _ => Self::Stable,
+        }
+    }
 }
 
 fn allowed_channels(channel: Channel) -> Retained<NSSet<NSString>> {
@@ -36,7 +46,17 @@ fn allowed_channels(channel: Channel) -> Retained<NSSet<NSString>> {
 }
 
 struct DelegateState {
-    channel: Cell<Channel>,
+    channel: AtomicU8,
+}
+
+impl DelegateState {
+    fn load_channel(&self) -> Channel {
+        Channel::from_u8(self.channel.load(Ordering::Acquire))
+    }
+
+    pub(super) fn swap_channel(&self, channel: Channel) -> Channel {
+        Channel::from_u8(self.channel.swap(channel as u8, Ordering::AcqRel))
+    }
 }
 
 define_class!(
@@ -51,7 +71,7 @@ define_class!(
             &self,
             _updater: *mut AnyObject,
         ) -> Retained<NSSet<NSString>> {
-            allowed_channels(self.ivars().channel.get())
+            allowed_channels(self.ivars().load_channel())
         }
     }
 );
@@ -61,7 +81,7 @@ unsafe impl NSObjectProtocol for UpdaterDelegate {}
 impl UpdaterDelegate {
     fn new(channel: Channel) -> Retained<Self> {
         let this = Self::alloc().set_ivars(DelegateState {
-            channel: Cell::new(channel),
+            channel: AtomicU8::new(channel as u8),
         });
 
         unsafe { msg_send![super(this), init] }
@@ -124,7 +144,7 @@ impl Updater {
     }
 
     pub(super) fn set_channel(&self, channel: Channel) {
-        if self.delegate.ivars().channel.replace(channel) == channel {
+        if self.delegate.ivars().swap_channel(channel) == channel {
             return;
         }
 

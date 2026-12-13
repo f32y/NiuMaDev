@@ -317,7 +317,11 @@ impl ManagedProcess {
         let task = self.stderr_task.lock().take();
 
         if let Some(handle) = task {
-            let _ = timeout(Duration::from_millis(200), handle).await;
+            let abort_handle = handle.abort_handle();
+
+            if timeout(Duration::from_millis(200), handle).await.is_err() {
+                abort_handle.abort();
+            }
         }
     }
 }
@@ -353,8 +357,23 @@ fn open_debug_log_file(path: &Path) -> Option<File> {
 fn spawn_stderr_reader(
     stderr: ChildStderr,
     buffer: Arc<Mutex<StderrRingBuffer>>,
-    mut debug_log: Option<File>,
+    debug_log: Option<File>,
 ) -> JoinHandle<()> {
+    // Offload synchronous debug-log disk writes to a dedicated blocking task with bounded
+    // buffering so slow disk I/O never stalls Tokio workers or child stderr pipe draining.
+    let debug_tx = debug_log.map(|mut file| {
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<String>(256);
+
+        tokio::task::spawn_blocking(move || {
+            while let Some(line) = rx.blocking_recv() {
+                let _ = writeln!(file, "{line}");
+                let _ = file.flush();
+            }
+        });
+
+        tx
+    });
+
     tokio::spawn(async move {
         let mut reader = BufReader::new(stderr);
         let mut line = String::new();
@@ -367,9 +386,8 @@ fn spawn_stderr_reader(
                 Ok(_) => {
                     let trimmed = line.trim_end_matches(['\r', '\n']).to_string();
 
-                    if let Some(file) = debug_log.as_mut() {
-                        let _ = writeln!(file, "{trimmed}");
-                        let _ = file.flush();
+                    if let Some(tx) = &debug_tx {
+                        let _ = tx.try_send(trimmed.clone());
                     }
 
                     buffer.lock().push_line(trimmed);

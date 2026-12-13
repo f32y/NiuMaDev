@@ -539,43 +539,55 @@ impl RuntimeBridge {
         cx: &mut App,
         on_result: impl FnOnce(Result<(), PromptActionError>, &mut AsyncApp) + 'static,
     ) {
-        if !self.inner.has_custom_client_factory && !Path::new(&cwd).is_dir() {
-            return;
-        }
-
         let Some(runtime) = self.runtime() else {
             return;
         };
 
+        let has_custom_client_factory = self.inner.has_custom_client_factory;
         let db = self.inner.db.clone();
         let pending_options_map = Arc::clone(&self.inner.pending_options);
         let template_cache = Arc::clone(&self.inner.provider_option_templates);
         let start_lock = self.chat_start_lock(&chat_id);
 
         let tokio_task = Tokio::spawn(cx, async move {
+            if !has_custom_client_factory {
+                let cwd_check = cwd;
+                let dir_exists =
+                    tokio::task::spawn_blocking(move || Path::new(&cwd_check).is_dir())
+                        .await
+                        .unwrap_or(false);
+
+                if !dir_exists {
+                    return None;
+                }
+            }
+
             let _start_guard = start_lock.lock().await;
 
             if runtime.is_chat_live(&chat_id) {
-                return Ok(());
+                return Some(Ok(()));
             }
 
-            start_or_reconnect_chat(
-                &runtime,
-                &db,
-                &pending_options_map,
-                &template_cache,
-                &chat_id,
-                &workspace_id,
-                &provider,
-                false,
+            Some(
+                start_or_reconnect_chat(
+                    &runtime,
+                    &db,
+                    &pending_options_map,
+                    &template_cache,
+                    &chat_id,
+                    &workspace_id,
+                    &provider,
+                    false,
+                )
+                .await
+                .map(|_| ()),
             )
-            .await
-            .map(|_| ())
         });
 
         cx.spawn(async move |cx| {
             let outcome = match tokio_task.await {
-                Ok(result) => result,
+                Ok(Some(result)) => result,
+                Ok(None) => return,
                 Err(err) => Err(PromptActionError::generic(format!(
                     "Warm chat task failed: {err}"
                 ))),

@@ -1384,16 +1384,9 @@ impl ActiveChat {
         self.note_local_external_activity();
 
         let started_at_ms = now_ms();
+        let prompt_attachments = attachments.clone();
 
-        // Decode and Base64-encode prompt image blobs BEFORE locking `ChatCore` so disk I/O and
-        // encoding never stall concurrent UI reads or the event pump.
-        let encoded_images = if attachments.is_empty() || !self.is_live() {
-            Vec::new()
-        } else {
-            load_prompt_images(&self.blobs, &attachments)
-        };
-
-        let (client, external_chat_id, images, submission_text, title_prompt) = {
+        let (client, external_chat_id, submission_text, title_prompt) = {
             let mut core = self.core.lock();
 
             let Some(client) = core.client.clone() else {
@@ -1467,17 +1460,9 @@ impl ActiveChat {
             (
                 client,
                 core.external_chat_id.clone(),
-                encoded_images,
                 submission_text,
                 title_prompt,
             )
-        };
-
-        let submission = PromptSubmission {
-            text: submission_text,
-            images,
-            references,
-            title_prompt,
         };
 
         let active = Arc::clone(self);
@@ -1488,6 +1473,25 @@ impl ActiveChat {
             let config_barrier = active.config_mutation_lock.lock().await;
 
             drop(config_barrier);
+
+            // Decode and Base64-encode prompt image blobs off Tokio workers so disk I/O and
+            // encoding never stall concurrent UI reads, event pumps, or other sessions.
+            let images = if prompt_attachments.is_empty() {
+                Vec::new()
+            } else {
+                let blobs = Arc::clone(&active.blobs);
+
+                tokio::task::spawn_blocking(move || load_prompt_images(&blobs, &prompt_attachments))
+                    .await
+                    .unwrap_or_default()
+            };
+
+            let submission = PromptSubmission {
+                text: submission_text,
+                images,
+                references,
+                title_prompt,
+            };
 
             let result = client.send_prompt(external_chat_id, submission).await;
 

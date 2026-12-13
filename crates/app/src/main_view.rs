@@ -52,7 +52,6 @@ use gpui::{
     IntoElement, KeyDownEvent, OperatingSystem, ParentElement, Pixels, Render, SharedString,
     SpringAnimation, SpringConfig, SpringPlayback, Styled, Subscription, Task, Window, div, px,
 };
-#[cfg(not(test))]
 use gpui_tokio::Tokio;
 use nmd_chat_ui::ImageLightboxView;
 use nmd_i18n::tr;
@@ -370,9 +369,12 @@ impl MainView {
 
             bridge.shutdown_all_terminals();
 
+            let shutdown_task = Tokio::spawn(cx, async move {
+                bridge.shutdown().await;
+            });
+
             async move {
-                let _ = bridge.cleanup_temporary_workspaces().await;
-                bridge.shutdown_db().await;
+                let _ = shutdown_task.await;
             }
         });
 
@@ -429,35 +431,45 @@ impl MainView {
 
             cx.spawn_in(window, async move |_weak, cx| {
                 while let Some(action) = cli_rx.recv().await {
-                    let _ = cx.update(|window, cx| {
-                        match action {
-                            CliAction::Activate => {}
-                            CliAction::Open { path } => {
-                                if path.is_dir() {
-                                    let opened = store_cli.update(cx, |store, cx| {
-                                        store.open_directory_from_shell(&path, cx)
-                                    });
+                    let resolved_action = match action {
+                        CliAction::Activate => None,
+                        CliAction::Open { path } => {
+                            let check_path = path.clone();
+                            let is_dir = cx
+                                .background_executor()
+                                .spawn(async move { check_path.is_dir() })
+                                .await;
 
-                                    match opened {
-                                        Ok(_) => {
-                                            overlays_cli.update(cx, |overlays, cx| {
-                                                overlays.close_non_onboarding_modals(cx);
-                                            });
-                                        }
-                                        Err(err) => {
-                                            warn!(
-                                                ?err,
-                                                path = %path.display(),
-                                                "failed to open directory from shell integration"
-                                            );
-                                        }
+                            Some((path, is_dir))
+                        }
+                    };
+
+                    let _ = cx.update(|window, cx| {
+                        if let Some((path, is_dir)) = resolved_action {
+                            if is_dir {
+                                let opened = store_cli.update(cx, |store, cx| {
+                                    store.open_directory_from_shell(&path, cx)
+                                });
+
+                                match opened {
+                                    Ok(_) => {
+                                        overlays_cli.update(cx, |overlays, cx| {
+                                            overlays.close_non_onboarding_modals(cx);
+                                        });
                                     }
-                                } else {
-                                    warn!(
-                                        path = %path.display(),
-                                        "ignoring non-directory shell open request"
-                                    );
+                                    Err(err) => {
+                                        warn!(
+                                            ?err,
+                                            path = %path.display(),
+                                            "failed to open directory from shell integration"
+                                        );
+                                    }
                                 }
+                            } else {
+                                warn!(
+                                    path = %path.display(),
+                                    "ignoring non-directory shell open request"
+                                );
                             }
                         }
 

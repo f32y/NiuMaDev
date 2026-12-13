@@ -742,8 +742,19 @@ impl RemoteHostService {
                 sha256,
             } => {
                 let blob_id = BlobId::from(sha256.clone());
+                let blobs = Arc::clone(rt.blobs());
+                let check_id = blob_id.clone();
 
-                if rt.blobs().has(&blob_id) {
+                let already_present = tokio::task::spawn_blocking(move || blobs.has(&check_id))
+                    .await
+                    .map_err(|err| {
+                        RemoteError::new(
+                            RemoteErrorCode::Internal,
+                            format!("Blob lookup failed: {err}"),
+                        )
+                    })?;
+
+                if already_present {
                     let result = RemoteBlobPutResult::AlreadyPresent {
                         blob: BlobRef {
                             blob_id,
@@ -769,17 +780,34 @@ impl RemoteHostService {
                 to_json_value(RemoteBlobPutResult::UploadReady { transfer_id })
             }
             RemoteCommand::BlobGet { blob_id } => {
-                let stored = rt
-                    .blobs()
-                    .get(&blob_id)
+                let blobs = Arc::clone(rt.blobs());
+
+                let stored = tokio::task::spawn_blocking(move || blobs.get(&blob_id))
+                    .await
+                    .map_err(|err| {
+                        RemoteError::new(
+                            RemoteErrorCode::Internal,
+                            format!("Blob read failed: {err}"),
+                        )
+                    })?
                     .ok_or_else(|| RemoteError::new(RemoteErrorCode::NotFound, "Blob not found"))?;
 
                 self.spawn_binary_download(channel, stored.reference.media_type, stored.bytes)
             }
             RemoteCommand::HtmlRenderGet { render_id } => {
-                let stored = rt.html_renders().get(&render_id).ok_or_else(|| {
-                    RemoteError::new(RemoteErrorCode::NotFound, "HTML render not found")
-                })?;
+                let renders = Arc::clone(rt.html_renders());
+
+                let stored = tokio::task::spawn_blocking(move || renders.get(&render_id))
+                    .await
+                    .map_err(|err| {
+                        RemoteError::new(
+                            RemoteErrorCode::Internal,
+                            format!("HTML render read failed: {err}"),
+                        )
+                    })?
+                    .ok_or_else(|| {
+                        RemoteError::new(RemoteErrorCode::NotFound, "HTML render not found")
+                    })?;
 
                 self.spawn_binary_download(
                     channel,
@@ -863,23 +891,37 @@ impl RemoteHostService {
         }
     }
 
-    pub(super) fn finish_blob_upload(&self, meta: PendingBlobUpload, bytes: &[u8]) {
+    pub(super) async fn finish_blob_upload(&self, meta: PendingBlobUpload, bytes: Vec<u8>) {
         if bytes.len() as u64 != meta.byte_length {
             warn!("discarded blob upload: byte length mismatch");
 
             return;
         }
 
-        let digest = sha256_hex(bytes);
+        let blobs = Arc::clone(self.inner.runtime.blobs());
 
-        if digest != meta.sha256 {
-            warn!("discarded blob upload: sha256 mismatch");
+        let result = tokio::task::spawn_blocking(move || {
+            let digest = sha256_hex(&bytes);
 
-            return;
-        }
+            if digest != meta.sha256 {
+                return Err("sha256 mismatch".to_string());
+            }
 
-        if let Err(err) = self.inner.runtime.blobs().put(bytes, &meta.media_type) {
-            warn!(error = %err, "failed storing uploaded blob");
+            blobs
+                .put(&bytes, &meta.media_type)
+                .map(|_| ())
+                .map_err(|err| err.to_string())
+        })
+        .await;
+
+        match result {
+            Ok(Ok(())) => {}
+            Ok(Err(reason)) => {
+                warn!(reason = %reason, "discarded or failed storing uploaded blob");
+            }
+            Err(err) => {
+                warn!(error = %err, "blob upload worker panicked");
+            }
         }
     }
 

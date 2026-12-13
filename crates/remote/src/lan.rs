@@ -2,12 +2,13 @@
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use if_addrs::get_if_addrs;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{Semaphore, mpsc, watch};
 use tokio::task::JoinHandle;
+use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
 use tokio_tungstenite::tungstenite::http::StatusCode;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
@@ -17,6 +18,7 @@ use tracing::{debug, warn};
 use crate::error::RemoteTransportError;
 
 const MAX_UNAUTHENTICATED_HANDSHAKES: usize = 16;
+const LAN_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_WS_FRAME_BYTES: usize = 65_535 + 1024;
 const WS_PATH_V3: &str = "/v3";
 
@@ -117,7 +119,7 @@ impl LanWebSocketServer {
 
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
 
-        let active_handshakes = Arc::new(AtomicUsize::new(0));
+        let handshake_slots = Arc::new(Semaphore::new(MAX_UNAUTHENTICATED_HANDSHAKES));
 
         let task = tokio::spawn(async move {
             loop {
@@ -140,17 +142,12 @@ impl LanWebSocketServer {
                             }
                         };
 
-                        let prev = active_handshakes.fetch_add(1, Ordering::Relaxed);
-
-                        if prev >= MAX_UNAUTHENTICATED_HANDSHAKES {
-                            active_handshakes.fetch_sub(1, Ordering::Relaxed);
-
+                        let Ok(permit) = Arc::clone(&handshake_slots).try_acquire_owned() else {
                             debug!(%peer_addr, "dropped LAN socket: unauthenticated cap reached");
 
                             continue;
-                        }
+                        };
 
-                        let counter = Arc::clone(&active_handshakes);
                         let tx = incoming_tx.clone();
 
                         tokio::spawn(async move {
@@ -160,31 +157,37 @@ impl LanWebSocketServer {
                                 .max_message_size(Some(MAX_WS_FRAME_BYTES))
                                 .max_frame_size(Some(MAX_WS_FRAME_BYTES));
 
-                            let result = accept_hdr_async_with_config(
-                                tcp,
-                                |req: &Request, resp: Response| -> Result<Response, ErrorResponse> {
-                                    if req.uri().path() != WS_PATH_V3 {
-                                        let mut err = ErrorResponse::new(Some("not found".into()));
+                            let result = timeout(
+                                LAN_HANDSHAKE_TIMEOUT,
+                                accept_hdr_async_with_config(
+                                    tcp,
+                                    |req: &Request, resp: Response| -> Result<Response, ErrorResponse> {
+                                        if req.uri().path() != WS_PATH_V3 {
+                                            let mut err = ErrorResponse::new(Some("not found".into()));
 
-                                        *err.status_mut() = StatusCode::NOT_FOUND;
+                                            *err.status_mut() = StatusCode::NOT_FOUND;
 
-                                        return Err(err);
-                                    }
+                                            return Err(err);
+                                        }
 
-                                    Ok(resp)
-                                },
-                                Some(ws_config),
+                                        Ok(resp)
+                                    },
+                                    Some(ws_config),
+                                ),
                             )
                             .await;
 
-                            counter.fetch_sub(1, Ordering::Relaxed);
+                            drop(permit);
 
                             match result {
-                                Ok(stream) => {
+                                Ok(Ok(stream)) => {
                                     let _ = tx.send(IncomingLanSocket { stream, peer_addr }).await;
                                 }
-                                Err(err) => {
+                                Ok(Err(err)) => {
                                     debug!(%peer_addr, error = %err, "LAN WebSocket upgrade failed");
+                                }
+                                Err(_) => {
+                                    debug!(%peer_addr, "LAN WebSocket upgrade timed out");
                                 }
                             }
                         });

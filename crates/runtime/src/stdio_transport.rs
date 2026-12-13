@@ -260,6 +260,36 @@ impl StdioLineTransport {
     }
 }
 
+impl Drop for StdioLineTransport {
+    fn drop(&mut self) {
+        {
+            let mut guard = self.queue.lock();
+
+            guard.closed = true;
+
+            if guard.close_reason.is_none() {
+                guard.close_reason = Some("Stdio transport dropped".to_string());
+            }
+
+            while let Some(entry) = guard.entries.pop_front() {
+                let _ = entry
+                    .ack_tx
+                    .send(Err(RuntimeError::not_ready("Stdio transport dropped")));
+            }
+        }
+
+        self.notify.notify_one();
+
+        if let Some(handle) = self.writer_task.get_mut().take() {
+            handle.abort();
+        }
+
+        if let Some(handle) = self.reader_task.get_mut().take() {
+            handle.abort();
+        }
+    }
+}
+
 fn spawn_line_writer<W>(
     mut outgoing: W,
     queue: Arc<Mutex<WriteQueueState>>,

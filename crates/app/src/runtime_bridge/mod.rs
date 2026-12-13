@@ -230,6 +230,26 @@ fn spawn_tokio_or_else<T: Send + 'static>(
     .detach();
 }
 
+async fn run_blocking_offload<T: Send + 'static>(
+    label: &'static str,
+    f: impl FnOnce() -> T + Send + 'static,
+) -> Result<T> {
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        return handle.spawn_blocking(f).await.context(label);
+    }
+
+    let (tx, rx) = tokio::sync::oneshot::channel();
+
+    std::thread::Builder::new()
+        .name("nmd-blocking-io".to_string())
+        .spawn(move || {
+            let _ = tx.send(f());
+        })
+        .context(label)?;
+
+    rx.await.context(label)
+}
+
 fn spawn_bg<T: Send + 'static>(
     cx: &mut App,
     work: impl FnOnce() -> T + Send + 'static,
@@ -505,8 +525,25 @@ impl RuntimeBridge {
         let _ = self.inner.db.flush().await;
     }
 
-    /// Drains all writes, checkpoints WAL, and shuts down database OS threads cleanly.
-    pub async fn shutdown_db(&self) {
+    /// Performs ordered application shutdown: stops terminals and remote services, closes active
+    /// agent sessions and child processes while SQLite is still open for final checkpoints, cleans
+    /// temporary workspaces, and flushes/closes SQLite worker threads last.
+    pub async fn shutdown(&self) {
+        self.shutdown_all_terminals();
+
+        if let Some(host) = self.inner.remote_host.lock().take() {
+            host.shutdown();
+        }
+
+        if tokio::runtime::Handle::try_current().is_ok() {
+            let _ =
+                tokio::time::timeout(Duration::from_secs(5), self.inner.runtime.shutdown()).await;
+        } else {
+            self.inner.runtime.shutdown().await;
+        }
+
+        let _ = self.cleanup_temporary_workspaces().await;
+
         self.inner.db.shutdown().await;
     }
 
@@ -1004,7 +1041,11 @@ impl RuntimeBridge {
         let _ = self.inner.db.flush().await;
 
         let db = self.inner.db.read(|db| db.get_storage_stats()).await?;
-        let blobs = self.inner.blobs.get_stats();
+        let blobs_store = Arc::clone(&self.inner.blobs);
+        let blobs = run_blocking_offload("failed to collect blob store statistics", move || {
+            blobs_store.get_stats()
+        })
+        .await?;
         let (active_terminal_ptys, terminal_blocks_bytes) = self.terminal_diagnostics();
 
         Ok(StorageDiagnosticsSnapshot {
@@ -1170,7 +1211,11 @@ impl RuntimeBridge {
             .read(|db| db.list_referenced_blob_ids())
             .await?;
 
-        let result = self.inner.blobs.prune_unreferenced(&referenced, 0);
+        let blobs_store = Arc::clone(&self.inner.blobs);
+        let result = run_blocking_offload("failed to prune orphan blobs", move || {
+            blobs_store.prune_unreferenced(&referenced, 0)
+        })
+        .await?;
 
         Ok(result)
     }

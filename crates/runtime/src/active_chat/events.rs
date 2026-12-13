@@ -23,7 +23,7 @@ use super::config::{
     extract_selected_model_and_thought,
 };
 use super::inline_images::{
-    persist_inline_image, persist_inline_images, persist_transcript_event_images,
+    persist_inline_image, persist_inline_images, take_transcript_event_images,
 };
 use super::interactions::{PendingPermission, PendingQuestion, PendingUrl};
 use super::{ActiveChat, ChatCore, EventPump, REACTIVE_AFTER_TASK_SETTLE_MS, ReactiveSettleAction};
@@ -137,26 +137,51 @@ impl ActiveChat {
 
         let persisted_images = match &mut event {
             ClientEvent::AssistantImage(source) => {
-                let cwd = matches!(source, InlineImageSource::LocalFile { .. })
-                    .then_some(self.cwd.as_str());
+                let blobs = Arc::clone(&self.blobs);
+                let source = source.clone();
+                let cwd =
+                    matches!(source, InlineImageSource::LocalFile { .. }).then(|| self.cwd.clone());
 
-                persist_inline_image(&self.blobs, source, cwd)
-                    .into_iter()
-                    .collect()
+                tokio::task::spawn_blocking(move || {
+                    persist_inline_image(&blobs, &source, cwd.as_deref())
+                        .into_iter()
+                        .collect()
+                })
+                .await
+                .unwrap_or_default()
             }
             ClientEvent::ToolCallUpdated(update) if !update.images.is_empty() => {
                 let raw_images = mem::take(&mut update.images);
-
                 let needs_cwd = raw_images
                     .iter()
                     .any(|src| matches!(src, InlineImageSource::LocalFile { .. }));
+                let blobs = Arc::clone(&self.blobs);
+                let cwd = needs_cwd.then(|| self.cwd.clone());
 
-                let cwd = needs_cwd.then_some(self.cwd.as_str());
-
-                persist_inline_images(&self.blobs, &raw_images, cwd)
+                tokio::task::spawn_blocking(move || {
+                    persist_inline_images(&blobs, &raw_images, cwd.as_deref())
+                })
+                .await
+                .unwrap_or_default()
             }
             ClientEvent::SubagentTranscript { event: inner, .. } => {
-                persist_transcript_event_images(&self.blobs, inner, Some(self.cwd.as_str()))
+                let raw_images = take_transcript_event_images(inner);
+
+                if raw_images.is_empty() {
+                    Vec::new()
+                } else {
+                    let needs_cwd = raw_images
+                        .iter()
+                        .any(|src| matches!(src, InlineImageSource::LocalFile { .. }));
+                    let blobs = Arc::clone(&self.blobs);
+                    let cwd = needs_cwd.then(|| self.cwd.clone());
+
+                    tokio::task::spawn_blocking(move || {
+                        persist_inline_images(&blobs, &raw_images, cwd.as_deref())
+                    })
+                    .await
+                    .unwrap_or_default()
+                }
             }
             _ => Vec::new(),
         };

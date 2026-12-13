@@ -88,6 +88,12 @@ struct HostInner {
     shutdown_tx: watch::Sender<bool>,
 }
 
+impl Drop for HostInner {
+    fn drop(&mut self) {
+        let _ = self.shutdown_tx.send(true);
+    }
+}
+
 /// Top-level v3 desktop remote host coordinator owned by `RuntimeBridge`.
 #[derive(Clone)]
 pub struct RemoteHostService {
@@ -164,7 +170,7 @@ impl RemoteHostService {
         service.reconcile_transports().await?;
 
         // Incoming LAN (WS + WebTransport) and Relay socket dispatcher.
-        let accept_service = service.clone();
+        let accept_weak = Arc::downgrade(&service.inner);
 
         tokio::spawn(async move {
             loop {
@@ -177,8 +183,9 @@ impl RemoteHostService {
 
                     lan_sock = lan_incoming_rx.recv() => {
                         let Some(sock) = lan_sock else { break };
+                        let Some(inner) = accept_weak.upgrade() else { break };
 
-                        let svc = accept_service.clone();
+                        let svc = Self { inner };
 
                         tokio::spawn(async move {
                             svc.handle_incoming_socket(
@@ -191,8 +198,9 @@ impl RemoteHostService {
 
                     wt_sock = lan_wt_incoming_rx.recv() => {
                         let Some(sock) = wt_sock else { break };
+                        let Some(inner) = accept_weak.upgrade() else { break };
 
-                        let svc = accept_service.clone();
+                        let svc = Self { inner };
 
                         tokio::spawn(async move {
                             svc.handle_incoming_socket(
@@ -205,8 +213,9 @@ impl RemoteHostService {
 
                     relay_sock = relay_incoming_rx.recv() => {
                         let Some(sock) = relay_sock else { break };
+                        let Some(inner) = accept_weak.upgrade() else { break };
 
-                        let svc = accept_service.clone();
+                        let svc = Self { inner };
 
                         tokio::spawn(async move {
                             svc.handle_incoming_socket(
@@ -221,7 +230,7 @@ impl RemoteHostService {
         });
 
         // Periodic check for overlapping Day-7 pre-generation and Day-12 WebTransport cert cutover.
-        let wt_rot_service = service.clone();
+        let wt_rot_weak = Arc::downgrade(&service.inner);
 
         let mut wt_rot_shutdown = service.inner.shutdown_tx.subscribe();
 
@@ -235,14 +244,16 @@ impl RemoteHostService {
                     }
 
                     _ = sleep(WT_ROTATION_CHECK_INTERVAL) => {
-                        wt_rot_service.check_wt_cert_rotation().await;
+                        let Some(inner) = wt_rot_weak.upgrade() else { break };
+
+                        Self { inner }.check_wt_cert_rotation().await;
                     }
                 }
             }
         });
 
         // Broadcast runtime host events to all connected remote clients.
-        let fanout_service = service.clone();
+        let fanout_weak = Arc::downgrade(&service.inner);
 
         let mut host_events_rx = runtime.subscribe_host_events();
         let mut fanout_shutdown = service.inner.shutdown_tx.subscribe();
@@ -258,7 +269,11 @@ impl RemoteHostService {
 
                     event = host_events_rx.recv() => {
                         match event {
-                            Ok(host_event) => fanout_service.handle_host_event(host_event).await,
+                            Ok(host_event) => {
+                                let Some(inner) = fanout_weak.upgrade() else { break };
+
+                                Self { inner }.handle_host_event(host_event).await;
+                            }
                             Err(broadcast::error::RecvError::Lagged(_)) => {}
                             Err(broadcast::error::RecvError::Closed) => break,
                         }

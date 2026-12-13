@@ -347,6 +347,7 @@ struct HighlightCache {
     order: VecDeque<HighlightCacheKey>,
     total_bytes: usize,
     in_flight: FxHashSet<HighlightCacheKey>,
+    generation: u64,
 }
 
 enum HighlightPeek {
@@ -417,6 +418,20 @@ impl HighlightCache {
         self.total_bytes = self.total_bytes.saturating_add(entry_bytes);
     }
 
+    fn insert_batch(
+        &mut self,
+        generation: u64,
+        entries: Vec<(HighlightCacheKey, CachedHighlightValue)>,
+    ) {
+        if self.generation != generation {
+            return;
+        }
+
+        for (key, value) in entries {
+            self.insert(key, value);
+        }
+    }
+
     fn clear(&mut self) {
         self.map.clear();
         self.order.clear();
@@ -424,6 +439,7 @@ impl HighlightCache {
         self.total_bytes = 0;
 
         self.in_flight.clear();
+        self.generation = self.generation.wrapping_add(1);
     }
 }
 
@@ -786,9 +802,11 @@ fn spawn_highlight_batch(requests: Vec<HighlightRequest>, cx: &App) -> Option<Ta
     }
 
     let mut queued = Vec::new();
+    let generation;
 
     {
         let mut cache = HIGHLIGHT_CACHE.lock();
+        generation = cache.generation;
 
         for req in requests {
             if cache.mark_in_flight(req.key()) {
@@ -851,11 +869,9 @@ fn spawn_highlight_batch(requests: Vec<HighlightRequest>, cx: &App) -> Option<Ta
             }
         }
 
-        let mut cache = HIGHLIGHT_CACHE.lock();
-
-        for (key, value) in finished {
-            cache.insert(key, value);
-        }
+        // Discard results from batches started before `clear_highlight_cache()` so stale runs
+        // cannot repopulate an invalidated cache.
+        HIGHLIGHT_CACHE.lock().insert_batch(generation, finished);
     }))
 }
 
@@ -1135,5 +1151,41 @@ mod tests {
             .is_none()
         );
         assert_eq!(chunk_pending.len(), 1);
+    }
+
+    #[test]
+    fn clear_invalidates_in_flight_highlight_batch_generation() {
+        use std::sync::Arc;
+
+        use super::{
+            CachedHighlightValue, HighlightCache, HighlightPeek, make_code_key_with_digest,
+        };
+
+        let mut cache = HighlightCache::default();
+        let key = make_code_key_with_digest("rs", "fn main() {}", None, EmbeddedThemeName::Github);
+
+        assert!(cache.mark_in_flight(key));
+
+        let stale_gen = cache.generation;
+
+        cache.clear();
+
+        assert_ne!(cache.generation, stale_gen);
+
+        cache.insert_batch(
+            stale_gen,
+            vec![(key, CachedHighlightValue::Code(Arc::new(Vec::new())))],
+        );
+
+        assert!(matches!(cache.peek_status(&key), HighlightPeek::Miss));
+
+        let fresh_gen = cache.generation;
+
+        cache.insert_batch(
+            fresh_gen,
+            vec![(key, CachedHighlightValue::Code(Arc::new(Vec::new())))],
+        );
+
+        assert!(matches!(cache.peek_status(&key), HighlightPeek::Hit(_)));
     }
 }

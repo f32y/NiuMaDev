@@ -305,6 +305,9 @@ impl DbWrite<'_> {
         Ok(())
     }
 
+    /// Atomically updates paired-device metadata and advances `last_hello_ms` only when the
+    /// offered timestamp is strictly greater than the previously persisted value, preventing
+    /// concurrent or replayed handshakes from bypassing anti-replay protection.
     pub fn update_remote_paired_device_handshake(
         &mut self,
         update: &RemoteDeviceHandshakeUpdate,
@@ -312,7 +315,7 @@ impl DbWrite<'_> {
         let mut statement = self.raw().prepare_cached(
             "UPDATE remote_paired_devices
              SET name = ?1, platform = ?2, app_version = ?3, last_seen_at_ms = ?4, last_hello_ms = ?5
-             WHERE device_id = ?6",
+             WHERE device_id = ?6 AND last_hello_ms < ?5",
         )?;
 
         let changes = statement.execute(params![

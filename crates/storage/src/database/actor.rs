@@ -2,6 +2,7 @@ use std::collections::{HashMap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 
 use nmd_protocol::id::{ChatId, ProviderId, TerminalId};
@@ -86,6 +87,7 @@ struct SearchChannel {
     slot: Mutex<SearchSlot>,
     condvar: Condvar,
     interrupt_handle: InterruptHandle,
+    in_flight: AtomicBool,
 }
 
 struct DatabaseInner {
@@ -342,9 +344,14 @@ impl Database {
                     return Err(StorageError::Closed);
                 }
 
-                // Supersede any queued request and interrupt any query currently executing.
+                // Supersede any queued request and interrupt an active query only while one is
+                // executing on `nmd-db-search` so idle searches never trigger `sqlite3_interrupt`.
                 slot.pending = Some(SearchRequest { query, reply: tx });
-                search.interrupt_handle.interrupt();
+
+                if search.in_flight.load(Ordering::Acquire) {
+                    search.interrupt_handle.interrupt();
+                }
+
                 search.condvar.notify_one();
             }
 
@@ -429,6 +436,36 @@ impl Database {
         }
 
         let _ = rx.await;
+
+        let handles = std::mem::take(&mut *self.inner.threads.lock());
+
+        if !handles.is_empty() {
+            if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                let _ = rt
+                    .spawn_blocking(move || {
+                        for handle in handles {
+                            let _ = handle.join();
+                        }
+                    })
+                    .await;
+            } else {
+                let (done_tx, done_rx) = oneshot::channel();
+
+                let spawned = thread::Builder::new()
+                    .name("nmd-db-shutdown".to_string())
+                    .spawn(move || {
+                        for handle in handles {
+                            let _ = handle.join();
+                        }
+
+                        let _ = done_tx.send(());
+                    });
+
+                if spawned.is_ok() {
+                    let _ = done_rx.await;
+                }
+            }
+        }
     }
 
     fn start_actors(writer_conn: SqliteConn) -> Result<Self, StorageError> {
@@ -462,6 +499,7 @@ impl Database {
                 slot: Mutex::new(SearchSlot::default()),
                 condvar: Condvar::new(),
                 interrupt_handle,
+                in_flight: AtomicBool::new(false),
             });
 
             (Some(readers), reader_conns, Some(search), Some(search_conn))
@@ -719,6 +757,17 @@ fn run_search_loop(conn: SqliteConn, channel: Arc<SearchChannel>) {
             continue;
         };
 
+        struct InFlightGuard<'a>(&'a AtomicBool);
+
+        impl Drop for InFlightGuard<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::Release);
+            }
+        }
+
+        channel.in_flight.store(true, Ordering::Release);
+        let _in_flight_guard = InFlightGuard(&channel.in_flight);
+
         let outcome = match catch_unwind(AssertUnwindSafe(|| {
             let reader = DbRead { conn: &conn };
 
@@ -731,6 +780,8 @@ fn run_search_loop(conn: SqliteConn, channel: Arc<SearchChannel>) {
                 Err(StorageError::Closed)
             }
         };
+
+        drop(_in_flight_guard);
 
         let _ = request.reply.send(outcome);
     }

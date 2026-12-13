@@ -232,12 +232,38 @@ impl RemoteHostService {
             last_hello_ms: client_hello.hello_ms,
         };
 
-        let _ = self
+        let accepted = self
             .inner
             .runtime
             .db()
             .write(move |db| db.update_remote_paired_device_handshake(&handshake_update))
             .await;
+
+        match accepted {
+            Ok(true) => {}
+            Ok(false) => {
+                warn!(
+                    device = %paired.device_id.as_str(),
+                    offered = client_hello.hello_ms,
+                    "rejected concurrent or replayed remote client hello"
+                );
+
+                let _ = sock.send_close(1002, "stale hello_ms").await;
+
+                return;
+            }
+            Err(err) => {
+                warn!(
+                    device = %paired.device_id.as_str(),
+                    error = %err,
+                    "failed persisting remote client hello"
+                );
+
+                let _ = sock.send_close(1011, "handshake persistence error").await;
+
+                return;
+            }
+        }
 
         let host_hello = self.build_host_hello().await;
 
@@ -319,7 +345,7 @@ impl RemoteHostService {
                 }
                 ChannelInbound::Binary { transfer_id, bytes } => {
                     if let Some(meta) = pending_uploads.remove(&transfer_id) {
-                        self.finish_blob_upload(meta, &bytes);
+                        self.finish_blob_upload(meta, bytes).await;
                     }
                 }
                 ChannelInbound::Closed(_) => break,

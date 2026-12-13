@@ -323,6 +323,16 @@ impl JsonRpcClient {
     }
 }
 
+impl Drop for JsonRpcClient {
+    fn drop(&mut self) {
+        fail_all_pending(&self.state, "JSON-RPC client dropped");
+
+        if let Some(handle) = self.pump_task.get_mut().take() {
+            handle.abort();
+        }
+    }
+}
+
 fn dispatch_json_rpc_message(
     state: &Arc<Mutex<JsonRpcState>>,
     transport: &Arc<StdioLineTransport>,

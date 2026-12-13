@@ -1040,6 +1040,29 @@ fn repo_trust_external_cache_and_remote_tables_roundtrip() {
             })
             .unwrap()
         );
+        // Replayed or stale hello_ms must be rejected atomically without regressing last_hello_ms.
+        assert!(
+            !db.update_remote_paired_device_handshake(&RemoteDeviceHandshakeUpdate {
+                device_id: device.device_id.clone(),
+                name: "Replay".to_string(),
+                platform: RemoteDevicePlatform::Ios,
+                app_version: "1.1.0".to_string(),
+                last_seen_at_ms: 201,
+                last_hello_ms: 200,
+            })
+            .unwrap()
+        );
+        assert!(
+            !db.update_remote_paired_device_handshake(&RemoteDeviceHandshakeUpdate {
+                device_id: device.device_id.clone(),
+                name: "Stale".to_string(),
+                platform: RemoteDevicePlatform::Ios,
+                app_version: "1.1.0".to_string(),
+                last_seen_at_ms: 202,
+                last_hello_ms: 150,
+            })
+            .unwrap()
+        );
         assert!(
             db.update_remote_paired_device_push(&RemoteDevicePushUpdate {
                 device_id: device.device_id.clone(),

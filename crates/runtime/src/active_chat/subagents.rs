@@ -12,7 +12,7 @@ use parking_lot::Mutex;
 use tokio::sync::broadcast;
 
 use super::background_tasks::upsert_background_task;
-use super::inline_images::persist_transcript_event_images;
+use super::inline_images::{persist_inline_images, take_transcript_event_images};
 use super::{ActiveChat, ChatCore, ReactiveSettleAction};
 use crate::agent_client::SubagentDelta;
 use crate::error::RuntimeError;
@@ -185,11 +185,34 @@ impl ActiveChat {
 
         let mut history = result?;
 
-        let persisted_event_images: Vec<Vec<BlobRef>> = history
+        let raw_event_images: Vec<_> = history
             .events
             .iter_mut()
-            .map(|ev| persist_transcript_event_images(&self.blobs, ev, Some(&self.cwd)))
+            .map(take_transcript_event_images)
             .collect();
+
+        let persisted_event_images: Vec<Vec<BlobRef>> =
+            if raw_event_images.iter().any(|imgs| !imgs.is_empty()) {
+                let blobs = Arc::clone(&self.blobs);
+                let cwd = self.cwd.clone();
+
+                tokio::task::spawn_blocking(move || {
+                    raw_event_images
+                        .into_iter()
+                        .map(|raw| {
+                            if raw.is_empty() {
+                                Vec::new()
+                            } else {
+                                persist_inline_images(&blobs, &raw, Some(cwd.as_str()))
+                            }
+                        })
+                        .collect()
+                })
+                .await
+                .unwrap_or_else(|_| vec![Vec::new(); history.events.len()])
+            } else {
+                vec![Vec::new(); history.events.len()]
+            };
 
         let rehydrated = if history.events.is_empty() {
             self.rehydrate_subagent_items_if_needed(&subagent_id, false)

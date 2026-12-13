@@ -25,6 +25,7 @@ use nmd_runtime::workspace::{
     McpImportConflictStrategy, McpImportReport, ParsedMcpImport, normalize_mcp_key_value_entries,
     sort_mcp_servers, validate_mcp_http_url,
 };
+use nmd_storage::theme_store::{ThemeDeleteResult, ThemeImportResult};
 use nmd_ui::ThemeContrast;
 use uuid::Uuid;
 
@@ -272,35 +273,29 @@ impl AppStore {
         self.notify_changed(StoreChange::SETTINGS, cx);
     }
 
-    pub fn refresh_custom_themes(&mut self, cx: &mut Context<Self>) {
-        self.custom_themes = self.bridge.list_custom_themes();
+    pub fn set_custom_themes(&mut self, themes: Vec<CustomThemeFile>, cx: &mut Context<Self>) {
+        self.custom_themes = themes;
 
         self.apply_theme(cx);
         self.notify_changed(StoreChange::SETTINGS, cx);
     }
 
-    pub fn import_custom_theme(
+    pub fn apply_custom_theme_import(
         &mut self,
-        raw_json: &str,
+        imported: ThemeImportResult,
         cx: &mut Context<Self>,
-    ) -> Result<CustomThemeFile> {
-        let imported = self.bridge.import_custom_theme(raw_json)?;
+    ) -> CustomThemeFile {
+        self.set_custom_themes(imported.themes, cx);
 
-        self.custom_themes = imported.themes;
-
-        self.apply_theme(cx);
-        self.notify_changed(StoreChange::SETTINGS, cx);
-
-        Ok(imported.theme)
+        imported.theme
     }
 
-    pub fn delete_custom_theme(
+    pub fn apply_custom_theme_delete(
         &mut self,
         theme_id: &ThemeId,
+        outcome: ThemeDeleteResult,
         cx: &mut Context<Self>,
-    ) -> Result<bool> {
-        let outcome = self.bridge.delete_custom_theme(theme_id)?;
-
+    ) -> bool {
         self.custom_themes = outcome.themes;
 
         let mut patch = AppPreferencesPatch::default();
@@ -329,7 +324,29 @@ impl AppStore {
         self.apply_theme(cx);
         self.notify_changed(StoreChange::SETTINGS, cx);
 
-        Ok(outcome.deleted)
+        outcome.deleted
+    }
+
+    #[cfg(test)]
+    pub fn import_custom_theme(
+        &mut self,
+        raw_json: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<CustomThemeFile> {
+        let imported = self.bridge.import_custom_theme(raw_json)?;
+
+        Ok(self.apply_custom_theme_import(imported, cx))
+    }
+
+    #[cfg(test)]
+    pub fn delete_custom_theme(
+        &mut self,
+        theme_id: &ThemeId,
+        cx: &mut Context<Self>,
+    ) -> Result<bool> {
+        let outcome = self.bridge.delete_custom_theme(theme_id)?;
+
+        Ok(self.apply_custom_theme_delete(theme_id, outcome, cx))
     }
 
     pub fn update_workspace(

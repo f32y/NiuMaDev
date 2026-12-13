@@ -1,7 +1,7 @@
 //! HTTP update feed client and streaming SHA-256 verified package downloader.
 
 use std::fs::{self, File};
-use std::io::Write;
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -155,14 +155,23 @@ where
         return Err(UpdaterError::Cancelled);
     }
 
-    fs::create_dir_all(updates_dir).map_err(|err| UpdaterError::Io(err.to_string()))?;
-
     let safe_version = sanitize_version_filename(&update.release.version);
     let extension = infer_archive_extension(&download_url);
     let final_path = updates_dir.join(format!("NiuMaDev-{safe_version}{extension}"));
     let part_path = updates_dir.join(format!("NiuMaDev-{safe_version}{extension}.part"));
 
-    let _ = fs::remove_file(&part_path);
+    let prepare_dir = updates_dir.to_path_buf();
+    let prepare_part = part_path.clone();
+
+    tokio::task::spawn_blocking(move || {
+        fs::create_dir_all(&prepare_dir).map_err(|err| UpdaterError::Io(err.to_string()))?;
+
+        let _ = fs::remove_file(&prepare_part);
+
+        Ok::<(), UpdaterError>(())
+    })
+    .await
+    .map_err(|err| UpdaterError::Io(format!("Update prepare task failed: {err}")))??;
 
     let client = build_client(
         current_version,
@@ -193,8 +202,34 @@ where
         return Err(UpdaterError::FileTooLarge);
     }
 
-    let mut file = File::create(&part_path).map_err(|err| UpdaterError::Io(err.to_string()))?;
-    let mut hasher = Sha256::new();
+    // Offload synchronous file I/O and SHA-256 hashing to a dedicated blocking task with bounded
+    // backpressure so large package downloads never block Tokio workers.
+    let (chunk_tx, mut chunk_rx) = tokio::sync::mpsc::channel(16);
+    let writer_part_path = part_path.clone();
+
+    let writer_task = tokio::task::spawn_blocking(move || -> Result<String, UpdaterError> {
+        let file =
+            File::create(&writer_part_path).map_err(|err| UpdaterError::Io(err.to_string()))?;
+        let mut writer = BufWriter::new(file);
+        let mut hasher = Sha256::new();
+
+        while let Some(chunk) = chunk_rx.blocking_recv() {
+            let slice: &[u8] = AsRef::<[u8]>::as_ref(&chunk);
+
+            writer
+                .write_all(slice)
+                .map_err(|err| UpdaterError::Io(err.to_string()))?;
+
+            hasher.update(slice);
+        }
+
+        writer
+            .flush()
+            .map_err(|err| UpdaterError::Io(err.to_string()))?;
+
+        Ok(hex::encode(hasher.finalize()))
+    });
+
     let mut transferred: u64 = 0;
 
     let started = Instant::now();
@@ -217,10 +252,9 @@ where
                 return Err(UpdaterError::FileTooLarge);
             }
 
-            file.write_all(&chunk)
-                .map_err(|err| UpdaterError::Io(err.to_string()))?;
-
-            hasher.update(&chunk);
+            if chunk_tx.send(chunk).await.is_err() {
+                break;
+            }
 
             let now = Instant::now();
 
@@ -235,25 +269,40 @@ where
             }
         }
 
-        file.flush()
-            .map_err(|err| UpdaterError::Io(err.to_string()))?;
-
         Ok(())
     }
     .await;
 
-    drop(file);
+    drop(chunk_tx);
+
+    // Always join the writer task first so the file handle is closed before deleting `part_path`.
+    let writer_result = writer_task
+        .await
+        .map_err(|err| UpdaterError::Io(format!("Update writer task failed: {err}")))
+        .and_then(|res| res);
 
     if let Err(err) = download_result {
-        let _ = fs::remove_file(&part_path);
+        let cleanup_path = part_path.clone();
+        let _ = tokio::task::spawn_blocking(move || fs::remove_file(cleanup_path)).await;
 
         return Err(err);
     }
 
+    let actual_sha256 = match writer_result {
+        Ok(digest) => digest,
+        Err(err) => {
+            let cleanup_path = part_path.clone();
+            let _ = tokio::task::spawn_blocking(move || fs::remove_file(cleanup_path)).await;
+
+            return Err(err);
+        }
+    };
+
     if let Some(expected_size) = update.asset.size
         && transferred != expected_size
     {
-        let _ = fs::remove_file(&part_path);
+        let cleanup_path = part_path.clone();
+        let _ = tokio::task::spawn_blocking(move || fs::remove_file(cleanup_path)).await;
 
         return Err(UpdaterError::SizeMismatch {
             expected: expected_size,
@@ -261,11 +310,11 @@ where
         });
     }
 
-    let actual_sha256 = hex::encode(hasher.finalize());
     let expected_sha256 = update.asset.sha256.trim().to_ascii_lowercase();
 
     if actual_sha256 != expected_sha256 {
-        let _ = fs::remove_file(&part_path);
+        let cleanup_path = part_path.clone();
+        let _ = tokio::task::spawn_blocking(move || fs::remove_file(cleanup_path)).await;
 
         return Err(UpdaterError::ChecksumMismatch {
             expected: expected_sha256,
@@ -279,15 +328,22 @@ where
         started.elapsed(),
     ));
 
-    if final_path.exists() {
-        let _ = fs::remove_file(&final_path);
-    }
+    let part_for_rename = part_path.clone();
+    let final_for_rename = final_path.clone();
 
-    fs::rename(&part_path, &final_path).map_err(|err| {
-        let _ = fs::remove_file(&part_path);
+    tokio::task::spawn_blocking(move || {
+        if final_for_rename.exists() {
+            let _ = fs::remove_file(&final_for_rename);
+        }
 
-        UpdaterError::Io(err.to_string())
-    })?;
+        fs::rename(&part_for_rename, &final_for_rename).map_err(|err| {
+            let _ = fs::remove_file(&part_for_rename);
+
+            UpdaterError::Io(err.to_string())
+        })
+    })
+    .await
+    .map_err(|err| UpdaterError::Io(format!("Update finalize task failed: {err}")))??;
 
     Ok(DownloadOutcome {
         archive_path: final_path,

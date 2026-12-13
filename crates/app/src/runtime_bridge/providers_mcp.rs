@@ -385,9 +385,17 @@ async fn probe_mcp_server(server: &McpServerConfig) -> McpVerifyOutcome {
                 };
             }
 
-            let env_map = LoginShellEnv::resolve();
+            let env_map = LoginShellEnv::resolve_async().await;
+            let cmd = trimmed.to_string();
 
-            if let Some(resolved) = LoginShellEnv::resolve_executable(trimmed, &env_map) {
+            let resolved = tokio::task::spawn_blocking(move || {
+                LoginShellEnv::resolve_executable(&cmd, &env_map)
+            })
+            .await
+            .ok()
+            .flatten();
+
+            if let Some(resolved) = resolved {
                 McpVerifyOutcome {
                     ok: true,
                     detail: resolved.display().to_string(),

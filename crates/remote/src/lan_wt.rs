@@ -6,7 +6,6 @@
 use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use base64::Engine;
@@ -14,7 +13,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use nmd_storage::records::StoredWebTransportCert;
 use nmd_storage::secret_cipher::SecretCipher;
 use sha2::{Digest, Sha256};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{Semaphore, mpsc, watch};
 use tokio::task::{JoinHandle, yield_now};
 use tokio::time::timeout;
 use tracing::debug;
@@ -235,7 +234,7 @@ impl LanWebTransportServer {
 
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
 
-        let active_handshakes = Arc::new(AtomicUsize::new(0));
+        let handshake_slots = Arc::new(Semaphore::new(MAX_UNAUTHENTICATED_HANDSHAKES));
 
         let accept_endpoint = Arc::clone(&endpoint);
 
@@ -251,17 +250,12 @@ impl LanWebTransportServer {
                     }
 
                     incoming = accept_endpoint.accept() => {
-                        let prev = active_handshakes.fetch_add(1, Ordering::Relaxed);
-
-                        if prev >= MAX_UNAUTHENTICATED_HANDSHAKES {
-                            active_handshakes.fetch_sub(1, Ordering::Relaxed);
-
+                        let Ok(permit) = Arc::clone(&handshake_slots).try_acquire_owned() else {
                             debug!("dropped LAN WebTransport session: unauthenticated cap reached");
 
                             continue;
-                        }
+                        };
 
-                        let counter = Arc::clone(&active_handshakes);
                         let tx = incoming_tx.clone();
 
                         tokio::spawn(async move {
@@ -287,7 +281,7 @@ impl LanWebTransportServer {
                             })
                             .await;
 
-                            counter.fetch_sub(1, Ordering::Relaxed);
+                            drop(permit);
 
                             match accepted {
                                 Ok(Some(stream)) => {

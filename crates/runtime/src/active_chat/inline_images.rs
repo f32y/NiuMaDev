@@ -101,24 +101,12 @@ pub(super) fn persist_inline_image(
     blobs.put(&bytes, media_type).ok()
 }
 
-pub(super) fn persist_transcript_event_images(
-    blobs: &BlobStore,
-    event: &mut TranscriptEvent,
-    chat_cwd: Option<&str>,
-) -> Vec<BlobRef> {
+pub(super) fn take_transcript_event_images(event: &mut TranscriptEvent) -> Vec<InlineImageSource> {
     match event {
-        TranscriptEvent::UserMessage { images, .. } if !images.is_empty() => {
-            let raw = mem::take(images);
-
-            persist_inline_images(blobs, &raw, chat_cwd)
-        }
-        TranscriptEvent::AssistantImage(source) => persist_inline_image(blobs, source, chat_cwd)
-            .into_iter()
-            .collect(),
+        TranscriptEvent::UserMessage { images, .. } if !images.is_empty() => mem::take(images),
+        TranscriptEvent::AssistantImage(source) => vec![source.clone()],
         TranscriptEvent::ToolCallUpdated(update) if !update.images.is_empty() => {
-            let raw = mem::take(&mut update.images);
-
-            persist_inline_images(blobs, &raw, chat_cwd)
+            mem::take(&mut update.images)
         }
         _ => Vec::new(),
     }
