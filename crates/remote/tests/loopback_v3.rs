@@ -15,10 +15,9 @@ use nmd_remote::{
     PairedHostStore, RemoteHostClient, RemoteHostService, pair_with_uri,
 };
 use nmd_runtime::app_runtime::{AppRuntime, AppRuntimeConfig};
+use nmd_storage::Database;
 use nmd_storage::blob_store::BlobStore;
-use nmd_storage::database::SqliteDatabase;
 use nmd_storage::html_render_store::HtmlRenderStore;
-use parking_lot::Mutex;
 use tempfile::tempdir;
 use tokio::sync::broadcast;
 use tokio::time::timeout;
@@ -26,19 +25,19 @@ use tokio::time::timeout;
 #[tokio::test]
 async fn end_to_end_v3_pairing_rpc_blobs_html_and_revocation() {
     let dir = tempdir().unwrap();
-    let db = Arc::new(Mutex::new(SqliteDatabase::open_in_memory().unwrap()));
+    let db = Database::open_in_memory().unwrap();
     let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).unwrap());
     let html_renders = Arc::new(HtmlRenderStore::open(dir.path().join("html")).unwrap());
 
     let runtime = AppRuntime::start(AppRuntimeConfig::new(
-        Arc::clone(&db),
+        db,
         Arc::clone(&blobs),
         Arc::clone(&html_renders),
     ))
     .await
     .unwrap();
 
-    let providers = runtime.ensure_default_providers().unwrap();
+    let providers = runtime.ensure_default_providers().await.unwrap();
     let provider = providers.first().cloned().unwrap();
 
     let workspace = WorkspaceConfig {
@@ -53,7 +52,7 @@ async fn end_to_end_v3_pairing_rpc_blobs_html_and_revocation() {
         updated_at_ms: 100,
     };
 
-    runtime.upsert_workspace(&workspace, Some(0)).unwrap();
+    runtime.upsert_workspace(&workspace, Some(0)).await.unwrap();
 
     let chat = runtime
         .create_local_chat(
@@ -62,6 +61,7 @@ async fn end_to_end_v3_pairing_rpc_blobs_html_and_revocation() {
             workspace.root_path.clone(),
             Some("Test Remote Chat".to_string()),
         )
+        .await
         .unwrap();
 
     // Start host bound to loopback on test port with mDNS disabled.
@@ -89,7 +89,7 @@ async fn end_to_end_v3_pairing_rpc_blobs_html_and_revocation() {
     assert!(status.enabled);
     assert_eq!(status.lan_addresses.len(), 1);
 
-    let pairing = host.start_pairing().unwrap();
+    let pairing = host.start_pairing().await.unwrap();
 
     assert!(pairing.pairing_uri.starts_with("nmd://pair?v=3&"));
 
@@ -164,6 +164,7 @@ async fn end_to_end_v3_pairing_rpc_blobs_html_and_revocation() {
     assert_eq!(
         runtime
             .get_chat(&chat.chat_id)
+            .await
             .unwrap()
             .unwrap()
             .effective_title(),
@@ -197,7 +198,7 @@ async fn end_to_end_v3_pairing_rpc_blobs_html_and_revocation() {
     assert!(html_meta.media_type.contains("text/html"));
 
     // Revoke device on host and assert client disconnects with Refused.
-    assert!(host.revoke_device(&client_key.device_id()).unwrap());
+    assert!(host.revoke_device(&client_key.device_id()).await.unwrap());
 
     timeout(Duration::from_secs(5), async {
         loop {
@@ -254,12 +255,12 @@ async fn end_to_end_v3_lan_webtransport_cert_hash_pairing_and_rpc() {
     use wtransport::{ClientConfig, Endpoint};
 
     let dir = tempdir().unwrap();
-    let db = Arc::new(Mutex::new(SqliteDatabase::open_in_memory().unwrap()));
+    let db = Database::open_in_memory().unwrap();
     let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).unwrap());
     let html_renders = Arc::new(HtmlRenderStore::open(dir.path().join("html")).unwrap());
 
     let runtime = AppRuntime::start(AppRuntimeConfig::new(
-        Arc::clone(&db),
+        db,
         Arc::clone(&blobs),
         Arc::clone(&html_renders),
     ))
@@ -290,7 +291,7 @@ async fn end_to_end_v3_lan_webtransport_cert_hash_pairing_and_rpc() {
     assert_eq!(status.lan_wt_cert_hashes.len(), 1);
 
     let wt_addr = host.bound_lan_wt_addr().expect("WebTransport UDP bound");
-    let pairing = host.start_pairing().unwrap();
+    let pairing = host.start_pairing().await.unwrap();
 
     let web_url = pairing
         .web_pairing_url
@@ -423,7 +424,7 @@ async fn end_to_end_v3_lan_webtransport_cert_hash_pairing_and_rpc() {
         ));
 
         // Verify host status reports Web platform and 1 active connection.
-        let live_status = host.status();
+        let live_status = host.status().await;
 
         let web_entry = live_status
             .paired_devices
@@ -478,12 +479,12 @@ async fn end_to_end_v3_lan_webtransport_cert_hash_pairing_and_rpc() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn reconcile_transports_preserves_and_cleanly_rebinds_configured_lan_port() {
     let dir = tempdir().unwrap();
-    let db = Arc::new(Mutex::new(SqliteDatabase::open_in_memory().unwrap()));
+    let db = Database::open_in_memory().unwrap();
     let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).unwrap());
     let html_renders = Arc::new(HtmlRenderStore::open(dir.path().join("html")).unwrap());
 
     let runtime = AppRuntime::start(AppRuntimeConfig::new(
-        Arc::clone(&db),
+        db,
         Arc::clone(&blobs),
         Arc::clone(&html_renders),
     ))

@@ -21,8 +21,8 @@ use super::rpc::runtime_err;
 use crate::lan_wt::advertised_cert_hashes;
 
 impl RemoteHostService {
-    pub(super) fn build_host_hello(&self) -> RemoteHostHello {
-        let cfg = self.load_stored_config();
+    pub(super) async fn build_host_hello(&self) -> RemoteHostHello {
+        let cfg = self.load_stored_config().await;
 
         let (bound, lan_wt_active) = {
             let transport = self.inner.transport.lock();
@@ -52,9 +52,15 @@ impl RemoteHostService {
         }
     }
 
-    pub(super) fn build_host_info(&self) -> RemoteHostInfo {
-        let cfg = self.load_stored_config();
+    pub(super) async fn build_host_info(&self) -> RemoteHostInfo {
+        let cfg = self.load_stored_config().await;
         let bound = self.inner.transport.lock().bound_lan_addr;
+
+        let (workspaces, providers, chats) = tokio::join!(
+            self.list_remote_workspaces(),
+            self.list_remote_providers(),
+            self.list_remote_chats(),
+        );
 
         RemoteHostInfo {
             host_id: self.host_id(),
@@ -63,16 +69,17 @@ impl RemoteHostService {
             app_version: self.inner.app_version.clone(),
             protocol_version: REMOTE_PROTOCOL_MAJOR,
             lan_addresses: self.resolve_advertised_lan_addresses(&cfg, bound),
-            workspaces: self.list_remote_workspaces(),
-            providers: self.list_remote_providers(),
-            chats: self.list_remote_chats(),
+            workspaces,
+            providers,
+            chats,
         }
     }
 
-    pub(super) fn list_remote_workspaces(&self) -> Vec<RemoteWorkspaceSummary> {
+    pub(super) async fn list_remote_workspaces(&self) -> Vec<RemoteWorkspaceSummary> {
         let rt = &self.inner.runtime;
 
         rt.list_workspaces()
+            .await
             .unwrap_or_default()
             .into_iter()
             .map(|ws| RemoteWorkspaceSummary {
@@ -87,10 +94,11 @@ impl RemoteHostService {
             .collect()
     }
 
-    pub(super) fn list_remote_providers(&self) -> Vec<RemoteProviderSummary> {
+    pub(super) async fn list_remote_providers(&self) -> Vec<RemoteProviderSummary> {
         self.inner
             .runtime
             .list_providers()
+            .await
             .unwrap_or_default()
             .into_iter()
             .map(|p| {
@@ -112,7 +120,7 @@ impl RemoteHostService {
             .collect()
     }
 
-    pub(super) fn list_remote_chats(&self) -> Vec<RemoteChatSummary> {
+    pub(super) async fn list_remote_chats(&self) -> Vec<RemoteChatSummary> {
         let records = self
             .inner
             .runtime
@@ -120,6 +128,7 @@ impl RemoteHostService {
                 include_archived: true,
                 ..ChatListFilter::default()
             })
+            .await
             .unwrap_or_default();
 
         records
@@ -128,8 +137,8 @@ impl RemoteHostService {
             .collect()
     }
 
-    pub(super) fn build_chat_summary(&self, chat_id: &ChatId) -> Option<RemoteChatSummary> {
-        let record = self.inner.runtime.get_chat(chat_id).ok().flatten()?;
+    pub(super) async fn build_chat_summary(&self, chat_id: &ChatId) -> Option<RemoteChatSummary> {
+        let record = self.inner.runtime.get_chat(chat_id).await.ok().flatten()?;
 
         Some(self.record_to_summary(record))
     }
@@ -257,22 +266,22 @@ impl RemoteHostService {
         }
     }
 
-    pub(super) fn build_feed_snapshot(&self) -> Vec<RemoteFeedEntry> {
-        let workspaces: HashMap<WorkspaceId, String> = self
-            .list_remote_workspaces()
-            .into_iter()
-            .map(|ws| (ws.id, ws.name))
-            .collect();
+    pub(super) async fn build_feed_snapshot(&self) -> Vec<RemoteFeedEntry> {
+        let (ws_list, prov_list, chats) = tokio::join!(
+            self.list_remote_workspaces(),
+            self.list_remote_providers(),
+            self.list_remote_chats(),
+        );
 
-        let providers: HashMap<ProviderId, String> = self
-            .list_remote_providers()
-            .into_iter()
-            .map(|p| (p.id, p.name))
-            .collect();
+        let workspaces: HashMap<WorkspaceId, String> =
+            ws_list.into_iter().map(|ws| (ws.id, ws.name)).collect();
+
+        let providers: HashMap<ProviderId, String> =
+            prov_list.into_iter().map(|p| (p.id, p.name)).collect();
 
         let mut entries = Vec::new();
 
-        for chat in self.list_remote_chats() {
+        for chat in chats {
             if chat.lifecycle != ChatLifecycle::Open {
                 continue;
             }
@@ -379,7 +388,7 @@ impl RemoteHostService {
         None
     }
 
-    pub(super) fn build_cached_chat_snapshot(
+    pub(super) async fn build_cached_chat_snapshot(
         &self,
         chat_id: &ChatId,
         page_size: usize,
@@ -392,11 +401,13 @@ impl RemoteHostService {
 
         let record = rt
             .get_chat(chat_id)
+            .await
             .map_err(runtime_err)?
             .ok_or_else(|| RemoteError::new(RemoteErrorCode::NotFound, "Chat not found"))?;
 
         let page = rt
             .load_history_tail(chat_id, page_size)
+            .await
             .map_err(runtime_err)?;
 
         let start_index = page.first_seq.unwrap_or(0).max(0) as usize;

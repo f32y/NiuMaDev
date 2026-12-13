@@ -122,15 +122,15 @@ impl RemoteHostService {
             .inner
             .runtime
             .db()
-            .lock()
-            .upsert_remote_paired_device(&record)
+            .write(move |db| db.upsert_remote_paired_device(&record))
+            .await
         {
             warn!(error = %err, "failed to save paired device");
 
             return;
         }
 
-        let host_hello = self.build_host_hello();
+        let host_hello = self.build_host_hello().await;
 
         let Ok(hello_json) = serde_json::to_vec(&host_hello) else {
             return;
@@ -188,8 +188,8 @@ impl RemoteHostService {
             .inner
             .runtime
             .db()
-            .lock()
-            .find_remote_paired_device_by_public_key(&pub_b64)
+            .read(move |db| db.find_remote_paired_device_by_public_key(&pub_b64))
+            .await
             .ok()
             .flatten();
 
@@ -223,21 +223,23 @@ impl RemoteHostService {
             return;
         }
 
+        let handshake_update = RemoteDeviceHandshakeUpdate {
+            device_id: paired.device_id.clone(),
+            name: sanitize_device_name(&client_hello.device_name),
+            platform: client_hello.platform,
+            app_version: client_hello.app_version,
+            last_seen_at_ms: now_ms(),
+            last_hello_ms: client_hello.hello_ms,
+        };
+
         let _ = self
             .inner
             .runtime
             .db()
-            .lock()
-            .update_remote_paired_device_handshake(&RemoteDeviceHandshakeUpdate {
-                device_id: paired.device_id.clone(),
-                name: sanitize_device_name(&client_hello.device_name),
-                platform: client_hello.platform,
-                app_version: client_hello.app_version,
-                last_seen_at_ms: now_ms(),
-                last_hello_ms: client_hello.hello_ms,
-            });
+            .write(move |db| db.update_remote_paired_device_handshake(&handshake_update))
+            .await;
 
-        let host_hello = self.build_host_hello();
+        let host_hello = self.build_host_hello().await;
 
         let Ok(hello_json) = serde_json::to_vec(&host_hello) else {
             return;
@@ -276,7 +278,7 @@ impl RemoteHostService {
         // Send initial host readiness snapshot immediately after handshake.
         let ready = RemoteControlMessage::Event {
             event: Box::new(RemoteEvent::HostReady {
-                info: Box::new(self.build_host_info()),
+                info: Box::new(self.build_host_info().await),
             }),
         };
 
@@ -439,7 +441,10 @@ pub(super) fn spawn_bgtask_poller(
         loop {
             sleep(Duration::from_millis(750)).await;
 
-            let Ok(Some(snap)) = runtime.load_background_task_output(&chat_id, &task_id) else {
+            let Ok(Some(snap)) = runtime
+                .load_background_task_output(&chat_id, &task_id)
+                .await
+            else {
                 break;
             };
 

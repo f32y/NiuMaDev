@@ -24,16 +24,31 @@ use crate::ws_channel::WS_CLOSE_DEVICE_REVOKED;
 
 impl RemoteHostService {
     /// Returns the current desktop status snapshot for Settings › Remote.
-    pub fn status(&self) -> RemoteHostStatus {
-        let cfg = self.load_stored_config();
+    pub async fn status(&self) -> RemoteHostStatus {
+        let host_pub_b64 = self.inner.host_key.public_key_b64();
 
-        let paired_rows = self
+        let (cfg, paired_rows) = self
             .inner
             .runtime
             .db()
-            .lock()
-            .list_remote_paired_devices()
-            .unwrap_or_default();
+            .read(move |db| {
+                let cfg = db
+                    .get_remote_host_config()
+                    .ok()
+                    .flatten()
+                    .unwrap_or_else(|| default_stored_config(host_pub_b64));
+
+                let paired = db.list_remote_paired_devices().unwrap_or_default();
+
+                Ok((cfg, paired))
+            })
+            .await
+            .unwrap_or_else(|_| {
+                (
+                    default_stored_config(self.inner.host_key.public_key_b64()),
+                    Vec::new(),
+                )
+            });
 
         let (lan_addresses, lan_wt_active, relay_state) = {
             let transport = self.inner.transport.lock();
@@ -124,7 +139,7 @@ impl RemoteHostService {
         &self,
         patch: RemoteHostConfigPatch,
     ) -> Result<RemoteHostStatus, RemoteTransportError> {
-        let mut cfg = self.load_stored_config();
+        let mut cfg = self.load_stored_config().await;
         let mut renamed_to: Option<String> = None;
 
         if let Some(enabled) = patch.enabled {
@@ -217,11 +232,13 @@ impl RemoteHostService {
 
         cfg.updated_at_ms = now_ms();
 
+        let cfg_for_write = cfg.clone();
+
         self.inner
             .runtime
             .db()
-            .lock()
-            .upsert_remote_host_config(&cfg)
+            .write(move |db| db.upsert_remote_host_config(&cfg_for_write))
+            .await
             .map_err(|err| RemoteTransportError::Storage(err.to_string()))?;
 
         if !cfg.enabled {
@@ -237,12 +254,12 @@ impl RemoteHostService {
             });
         }
 
-        Ok(self.status())
+        Ok(self.status().await)
     }
 
     /// Starts a new 5-minute single-use `nmd://pair?v=3&...` (and Web `#pair=...`) pairing session.
-    pub fn start_pairing(&self) -> Result<RemoteActivePairing, RemoteTransportError> {
-        let cfg = self.load_stored_config();
+    pub async fn start_pairing(&self) -> Result<RemoteActivePairing, RemoteTransportError> {
+        let cfg = self.load_stored_config().await;
 
         if !cfg.enabled {
             return Err(RemoteTransportError::Config(
@@ -300,7 +317,7 @@ impl RemoteHostService {
     }
 
     /// Revokes a paired device, immediately closing all its sockets with `4403`.
-    pub fn revoke_device(&self, device_id: &DeviceId) -> Result<bool, RemoteTransportError> {
+    pub async fn revoke_device(&self, device_id: &DeviceId) -> Result<bool, RemoteTransportError> {
         let removed_channels = self.inner.clients.lock().remove(device_id);
 
         if let Some(list) = removed_channels {
@@ -311,42 +328,30 @@ impl RemoteHostService {
             }
         }
 
+        let dev_id = device_id.clone();
+
         let deleted = self
             .inner
             .runtime
             .db()
-            .lock()
-            .delete_remote_paired_device(device_id)
+            .write(move |db| db.delete_remote_paired_device(&dev_id))
+            .await
             .map_err(|err| RemoteTransportError::Storage(err.to_string()))?;
 
         Ok(deleted)
     }
 
-    pub(super) fn load_stored_config(&self) -> StoredRemoteHostConfig {
+    pub(super) async fn load_stored_config(&self) -> StoredRemoteHostConfig {
+        let host_pub_b64 = self.inner.host_key.public_key_b64();
+
         self.inner
             .runtime
             .db()
-            .lock()
-            .get_remote_host_config()
+            .read(|db| db.get_remote_host_config())
+            .await
             .ok()
             .flatten()
-            .unwrap_or_else(|| StoredRemoteHostConfig {
-                enabled: false,
-                device_name: default_host_name(),
-                lan_enabled: true,
-                lan_port: REMOTE_DEFAULT_LAN_PORT,
-                lan_announce: true,
-                lan_wss_urls: Vec::new(),
-                web_app_url: None,
-                relay_url: None,
-                relay_access_key_enc: None,
-                relay_host_token_enc: None,
-                device_private_key_enc: Vec::new(),
-                device_public_key_b64: self.inner.host_key.public_key_b64(),
-                wt_cert_current: None,
-                wt_cert_next: None,
-                updated_at_ms: now_ms(),
-            })
+            .unwrap_or_else(|| default_stored_config(host_pub_b64))
     }
 
     pub(super) fn resolve_advertised_lan_addresses(
@@ -402,15 +407,38 @@ impl RemoteHostService {
     }
 }
 
-pub(super) fn load_or_create_host_identity(
+fn default_stored_config(device_public_key_b64: String) -> StoredRemoteHostConfig {
+    StoredRemoteHostConfig {
+        enabled: false,
+        device_name: default_host_name(),
+        lan_enabled: true,
+        lan_port: REMOTE_DEFAULT_LAN_PORT,
+        lan_announce: true,
+        lan_wss_urls: Vec::new(),
+        web_app_url: None,
+        relay_url: None,
+        relay_access_key_enc: None,
+        relay_host_token_enc: None,
+        device_private_key_enc: Vec::new(),
+        device_public_key_b64,
+        wt_cert_current: None,
+        wt_cert_next: None,
+        updated_at_ms: now_ms(),
+    }
+}
+
+pub(super) async fn load_or_create_host_identity(
     runtime: &AppRuntime,
 ) -> Result<DeviceKey, RemoteTransportError> {
-    let db = runtime.db().lock();
     let cipher = runtime.cipher();
 
-    if let Some(existing) = db
-        .get_remote_host_config()
-        .map_err(|err| RemoteTransportError::Storage(err.to_string()))?
+    let existing = runtime
+        .db()
+        .read(|db| db.get_remote_host_config())
+        .await
+        .map_err(|err| RemoteTransportError::Storage(err.to_string()))?;
+
+    if let Some(existing) = existing
         && !existing.device_private_key_enc.is_empty()
         && let Some(priv_bytes) =
             cipher.decrypt_bytes_with_aad(&existing.device_private_key_enc, HOST_PRIVKEY_AAD)
@@ -450,7 +478,10 @@ pub(super) fn load_or_create_host_identity(
         updated_at_ms: now_ms(),
     };
 
-    db.upsert_remote_host_config(&initial)
+    runtime
+        .db()
+        .write(move |db| db.upsert_remote_host_config(&initial))
+        .await
         .map_err(|err| RemoteTransportError::Storage(err.to_string()))?;
 
     Ok(key)

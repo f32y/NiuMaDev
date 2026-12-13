@@ -65,7 +65,8 @@ impl PushDispatcher {
                                     &http,
                                     &permits,
                                     &attention,
-                                );
+                                )
+                                .await;
                             }
                             Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
                             Err(broadcast::error::RecvError::Closed) => break,
@@ -89,7 +90,7 @@ impl Drop for PushDispatcher {
     }
 }
 
-fn dispatch_attention(
+async fn dispatch_attention(
     runtime: &Arc<AppRuntime>,
     host_id: &DeviceId,
     http: &Client,
@@ -98,54 +99,49 @@ fn dispatch_attention(
 ) {
     let push_kind: RemotePushKind = event.kind.into();
 
-    let cipher = runtime.cipher();
+    let cipher = Arc::clone(runtime.cipher());
+    let cipher_read = Arc::clone(&cipher);
 
-    let (enabled, notify_mobile, show_output_preview, relay_auth, devices) = {
-        let db = runtime.db().lock();
+    let Ok(Some((show_output_preview, relay_auth, devices))) = runtime
+        .db()
+        .read(move |db| {
+            let host_cfg = db.get_remote_host_config().ok().flatten();
+            let host_enabled = host_cfg.as_ref().is_some_and(|cfg| cfg.enabled);
 
-        let host_cfg = db.get_remote_host_config().ok().flatten();
-        let host_enabled = host_cfg.as_ref().is_some_and(|cfg| cfg.enabled);
+            let (mobile_pref, show_output_preview) =
+                db.get_persisted_app_state()
+                    .ok()
+                    .map_or((false, true), |state| {
+                        (
+                            state.preferences.notify_mobile_push,
+                            state.preferences.notify_show_output_preview,
+                        )
+                    });
 
-        let (mobile_pref, show_output_preview) =
-            db.get_persisted_app_state()
-                .ok()
-                .map_or((false, true), |state| {
-                    (
-                        state.preferences.notify_mobile_push,
-                        state.preferences.notify_show_output_preview,
-                    )
-                });
-
-        if !host_enabled || !mobile_pref {
-            return;
-        }
-
-        let relay_auth = host_cfg.and_then(|cfg| {
-            let url = cfg.relay_url?;
-            let enc = cfg.relay_access_key_enc?;
-            let key = cipher.decrypt_with_aad(&enc, RELAY_ACCESS_KEY_AAD)?;
-
-            if url.trim().is_empty() || key.trim().is_empty() {
-                return None;
+            if !host_enabled || !mobile_pref {
+                return Ok(None);
             }
 
-            Some((url, key))
-        });
+            let relay_auth = host_cfg.and_then(|cfg| {
+                let url = cfg.relay_url?;
+                let enc = cfg.relay_access_key_enc?;
+                let key = cipher_read.decrypt_with_aad(&enc, RELAY_ACCESS_KEY_AAD)?;
 
-        let devices = db.list_remote_paired_devices().unwrap_or_default();
+                if url.trim().is_empty() || key.trim().is_empty() {
+                    return None;
+                }
 
-        (
-            host_enabled,
-            mobile_pref,
-            show_output_preview,
-            relay_auth,
-            devices,
-        )
-    };
+                Some((url, key))
+            });
 
-    if !enabled || !notify_mobile {
+            let devices = db.list_remote_paired_devices().unwrap_or_default();
+
+            Ok(Some((show_output_preview, relay_auth, devices)))
+        })
+        .await
+    else {
         return;
-    }
+    };
 
     let push_body = resolve_push_body(push_kind, &event.body, show_output_preview);
 
@@ -249,7 +245,7 @@ fn dispatch_attention(
                             "push registration expired; clearing"
                         );
 
-                        clear_invalid_push_registration(&runtime_clone, &device_id);
+                        clear_invalid_push_registration(&runtime_clone, &device_id).await;
                     } else {
                         warn!(
                             %status,
@@ -326,18 +322,22 @@ fn is_invalid_token_response(status: u16, body: &str) -> bool {
                 || body.contains("Unregistered")))
 }
 
-fn clear_invalid_push_registration(runtime: &AppRuntime, device_id: &DeviceId) {
+async fn clear_invalid_push_registration(runtime: &AppRuntime, device_id: &DeviceId) {
+    let device_id = device_id.clone();
+
     let _ = runtime
         .db()
-        .lock()
-        .update_remote_paired_device_push(&RemoteDevicePushUpdate {
-            device_id: device_id.clone(),
-            push_endpoint: None,
-            push_token: None,
-            push_environment: None,
-            push_key_enc: None,
-            push_kinds: Vec::new(),
-        });
+        .write(move |db| {
+            db.update_remote_paired_device_push(&RemoteDevicePushUpdate {
+                device_id,
+                push_endpoint: None,
+                push_token: None,
+                push_environment: None,
+                push_key_enc: None,
+                push_kinds: Vec::new(),
+            })
+        })
+        .await;
 }
 
 #[cfg(test)]

@@ -20,7 +20,7 @@ use crate::lan_wt::{
 use crate::relay_host::{RelayHostClient, RelayRuntimeStatus};
 
 impl RemoteHostService {
-    pub(super) fn ensure_and_load_wt_identity(
+    pub(super) async fn ensure_and_load_wt_identity(
         &self,
         cfg: &mut StoredRemoteHostConfig,
     ) -> Result<(wtransport::Identity, bool), RemoteTransportError> {
@@ -41,12 +41,14 @@ impl RemoteHostService {
                     cfg.wt_cert_next = outcome.next;
                     cfg.updated_at_ms = now;
 
+                    let cfg_write = cfg.clone();
+
                     let _ = self
                         .inner
                         .runtime
                         .db()
-                        .lock()
-                        .upsert_remote_host_config(cfg);
+                        .write(move |db| db.upsert_remote_host_config(&cfg_write))
+                        .await;
                 }
 
                 (id, outcome.current_replaced)
@@ -60,12 +62,14 @@ impl RemoteHostService {
                 cfg.wt_cert_next = None;
                 cfg.updated_at_ms = now;
 
+                let cfg_write = cfg.clone();
+
                 let _ = self
                     .inner
                     .runtime
                     .db()
-                    .lock()
-                    .upsert_remote_host_config(cfg);
+                    .write(move |db| db.upsert_remote_host_config(&cfg_write))
+                    .await;
 
                 (id, true)
             }
@@ -74,14 +78,15 @@ impl RemoteHostService {
         Ok(identity)
     }
 
-    pub(super) fn check_wt_cert_rotation(&self) {
-        let mut cfg = self.load_stored_config();
+    pub(super) async fn check_wt_cert_rotation(&self) {
+        let mut cfg = self.load_stored_config().await;
 
         if !cfg.enabled || !cfg.lan_enabled {
             return;
         }
 
-        let Ok((identity, current_replaced)) = self.ensure_and_load_wt_identity(&mut cfg) else {
+        let Ok((identity, current_replaced)) = self.ensure_and_load_wt_identity(&mut cfg).await
+        else {
             return;
         };
 
@@ -103,7 +108,7 @@ impl RemoteHostService {
             return Ok(());
         }
 
-        let mut cfg = self.load_stored_config();
+        let mut cfg = self.load_stored_config().await;
 
         let bind_ip = self
             .inner
@@ -232,7 +237,7 @@ impl RemoteHostService {
 
             if !keep_wt && let Some(actual_addr) = active_lan_addr {
                 // Start LAN WebTransport (HTTP/3 QUIC) on the exact same UDP port as TCP WebSocket.
-                match self.ensure_and_load_wt_identity(&mut cfg) {
+                match self.ensure_and_load_wt_identity(&mut cfg).await {
                     Ok((identity, _)) => {
                         let mut bind_result = None;
 

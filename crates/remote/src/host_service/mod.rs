@@ -110,7 +110,7 @@ impl RemoteHostService {
         bind_ip_override: Option<IpAddr>,
         allow_mdns: bool,
     ) -> Result<Self, RemoteTransportError> {
-        let host_key = load_or_create_host_identity(&runtime)?;
+        let host_key = load_or_create_host_identity(&runtime).await?;
         let host_id = host_key.device_id();
 
         let (lan_incoming_tx, mut lan_incoming_rx) = mpsc::channel::<IncomingLanSocket>(64);
@@ -235,7 +235,7 @@ impl RemoteHostService {
                     }
 
                     _ = sleep(WT_ROTATION_CHECK_INTERVAL) => {
-                        wt_rot_service.check_wt_cert_rotation();
+                        wt_rot_service.check_wt_cert_rotation().await;
                     }
                 }
             }
@@ -258,7 +258,7 @@ impl RemoteHostService {
 
                     event = host_events_rx.recv() => {
                         match event {
-                            Ok(host_event) => fanout_service.handle_host_event(host_event),
+                            Ok(host_event) => fanout_service.handle_host_event(host_event).await,
                             Err(broadcast::error::RecvError::Lagged(_)) => {}
                             Err(broadcast::error::RecvError::Closed) => break,
                         }
@@ -301,23 +301,23 @@ impl RemoteHostService {
         transport.bound_lan_wt_addr = None;
     }
 
-    fn handle_host_event(&self, event: HostEvent) {
+    async fn handle_host_event(&self, event: HostEvent) {
         match event {
             HostEvent::WorkspacesChanged => {
-                self.broadcast_event(RemoteEvent::WorkspacesChanged {
-                    workspaces: self.list_remote_workspaces(),
-                });
+                let workspaces = self.list_remote_workspaces().await;
+
+                self.broadcast_event(RemoteEvent::WorkspacesChanged { workspaces });
             }
             HostEvent::ProvidersChanged => {
-                self.broadcast_event(RemoteEvent::ProvidersChanged {
-                    providers: self.list_remote_providers(),
-                });
+                let providers = self.list_remote_providers().await;
+
+                self.broadcast_event(RemoteEvent::ProvidersChanged { providers });
             }
             HostEvent::ProviderStatus(status) => {
                 self.broadcast_event(RemoteEvent::ProviderStatus { status });
             }
             HostEvent::ChatSummaryChanged { chat_id } => {
-                self.broadcast_chat_summary(&chat_id);
+                self.broadcast_chat_summary(&chat_id).await;
             }
             HostEvent::ChatDeleted { chat_id } => {
                 self.inner.unread_chats.lock().remove(&chat_id);
@@ -329,13 +329,13 @@ impl RemoteHostService {
                     .lock()
                     .insert(attention.chat_id.clone());
 
-                self.broadcast_chat_summary(&attention.chat_id);
+                self.broadcast_chat_summary(&attention.chat_id).await;
             }
         }
     }
 
-    fn broadcast_chat_summary(&self, chat_id: &ChatId) {
-        if let Some(summary) = self.build_chat_summary(chat_id) {
+    async fn broadcast_chat_summary(&self, chat_id: &ChatId) {
+        if let Some(summary) = self.build_chat_summary(chat_id).await {
             self.broadcast_event(RemoteEvent::ChatSummaryChanged {
                 summary: Box::new(summary),
             });

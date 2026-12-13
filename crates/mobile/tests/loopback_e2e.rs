@@ -18,10 +18,9 @@ use nmd_protocol::remote::RemoteHostConfigPatch;
 use nmd_protocol::workspace::{ChatLifecycle, WorkspaceConfig};
 use nmd_remote::RemoteHostService;
 use nmd_runtime::app_runtime::{AppRuntime, AppRuntimeConfig};
+use nmd_storage::Database;
 use nmd_storage::blob_store::BlobStore;
-use nmd_storage::database::SqliteDatabase;
 use nmd_storage::html_render_store::HtmlRenderStore;
-use parking_lot::Mutex;
 use serde_json::Value;
 use tempfile::tempdir;
 use tokio::runtime::Builder as TokioBuilder;
@@ -71,7 +70,7 @@ fn wait_until(timeout: Duration, mut pred: impl FnMut() -> bool) -> bool {
 #[test]
 fn mobile_core_e2e_web_pairing_temporary_ws_archive_delete_and_recent_transcript_rows() {
     let dir = tempdir().unwrap();
-    let db = Arc::new(Mutex::new(SqliteDatabase::open_in_memory().unwrap()));
+    let db = Database::open_in_memory().unwrap();
     let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).unwrap());
     let html_renders = Arc::new(HtmlRenderStore::open(dir.path().join("html")).unwrap());
 
@@ -84,14 +83,14 @@ fn mobile_core_e2e_web_pairing_temporary_ws_archive_delete_and_recent_transcript
     let (host, runtime, main_chat_id, archived_chat_id, web_pairing_url) =
         host_rt.block_on(async {
             let runtime = AppRuntime::start(AppRuntimeConfig::new(
-                Arc::clone(&db),
+                db.clone(),
                 Arc::clone(&blobs),
                 Arc::clone(&html_renders),
             ))
             .await
             .unwrap();
 
-            let providers = runtime.ensure_default_providers().unwrap();
+            let providers = runtime.ensure_default_providers().await.unwrap();
             let provider = providers.first().cloned().unwrap();
 
             let normal_ws = WorkspaceConfig {
@@ -118,8 +117,8 @@ fn mobile_core_e2e_web_pairing_temporary_ws_archive_delete_and_recent_transcript
                 updated_at_ms: 110,
             };
 
-            runtime.upsert_workspace(&normal_ws, Some(0)).unwrap();
-            runtime.upsert_workspace(&temp_ws, Some(1)).unwrap();
+            runtime.upsert_workspace(&normal_ws, Some(0)).await.unwrap();
+            runtime.upsert_workspace(&temp_ws, Some(1)).await.unwrap();
 
             let main_chat = runtime
                 .create_local_chat(
@@ -128,6 +127,7 @@ fn mobile_core_e2e_web_pairing_temporary_ws_archive_delete_and_recent_transcript
                     normal_ws.root_path.clone(),
                     Some("iOS Sync Showcase".to_string()),
                 )
+                .await
                 .unwrap();
 
             let archived_chat = runtime
@@ -137,10 +137,12 @@ fn mobile_core_e2e_web_pairing_temporary_ws_archive_delete_and_recent_transcript
                     temp_ws.root_path.clone(),
                     Some("Archived Scratch".to_string()),
                 )
+                .await
                 .unwrap();
 
             runtime
                 .set_chat_lifecycle(&archived_chat.chat_id, ChatLifecycle::Archived)
+                .await
                 .unwrap();
 
             // Seed rich transcript rows covering all recent v3 desktop features.
@@ -245,8 +247,10 @@ fn mobile_core_e2e_web_pairing_temporary_ws_archive_delete_and_recent_transcript
                 })),
             ];
 
-            db.lock()
-                .append_transcript_items(&main_chat.chat_id, 0, &items)
+            let main_chat_id_write = main_chat.chat_id.clone();
+
+            db.write(move |db| db.append_transcript_items(&main_chat_id_write, 0, &items))
+                .await
                 .unwrap();
 
             let host = RemoteHostService::start_with_options(
@@ -272,7 +276,7 @@ fn mobile_core_e2e_web_pairing_temporary_ws_archive_delete_and_recent_transcript
 
             assert!(status.enabled);
 
-            let pairing = host.start_pairing().unwrap();
+            let pairing = host.start_pairing().await.unwrap();
 
             let web_url = pairing
                 .web_pairing_url

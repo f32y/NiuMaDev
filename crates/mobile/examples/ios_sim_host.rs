@@ -21,10 +21,9 @@ use nmd_protocol::remote::RemoteHostConfigPatch;
 use nmd_protocol::workspace::{ChatLifecycle, WorkspaceConfig};
 use nmd_remote::RemoteHostService;
 use nmd_runtime::app_runtime::{AppRuntime, AppRuntimeConfig};
+use nmd_storage::Database;
 use nmd_storage::blob_store::BlobStore;
-use nmd_storage::database::SqliteDatabase;
 use nmd_storage::html_render_store::HtmlRenderStore;
-use parking_lot::Mutex;
 use tempfile::tempdir;
 use tokio::signal;
 
@@ -40,9 +39,7 @@ async fn main() {
 
     let dir = tempdir().expect("tempdir");
 
-    let db = Arc::new(Mutex::new(
-        SqliteDatabase::open_in_memory().expect("in-memory sqlite"),
-    ));
+    let db = Database::open_in_memory().expect("in-memory sqlite");
 
     let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blobs"));
 
@@ -50,14 +47,14 @@ async fn main() {
         Arc::new(HtmlRenderStore::open(dir.path().join("html")).expect("html renders"));
 
     let runtime = AppRuntime::start(AppRuntimeConfig::new(
-        Arc::clone(&db),
+        db.clone(),
         Arc::clone(&blobs),
         Arc::clone(&html_renders),
     ))
     .await
     .expect("start runtime");
 
-    let providers = runtime.ensure_default_providers().expect("providers");
+    let providers = runtime.ensure_default_providers().await.expect("providers");
     let provider = providers.first().cloned().expect("default provider");
 
     let main_ws = WorkspaceConfig {
@@ -86,10 +83,12 @@ async fn main() {
 
     runtime
         .upsert_workspace(&main_ws, Some(0))
+        .await
         .expect("upsert main workspace");
 
     runtime
         .upsert_workspace(&temp_ws, Some(1))
+        .await
         .expect("upsert temp workspace");
 
     let showcase = runtime
@@ -99,6 +98,7 @@ async fn main() {
             main_ws.root_path.clone(),
             Some("iOS Sync Showcase".to_string()),
         )
+        .await
         .expect("create showcase chat");
 
     let _scratch_active = runtime
@@ -108,6 +108,7 @@ async fn main() {
             temp_ws.root_path.clone(),
             Some("Quick Follow-up".to_string()),
         )
+        .await
         .expect("create temp chat");
 
     let archived = runtime
@@ -117,10 +118,12 @@ async fn main() {
             temp_ws.root_path.clone(),
             Some("Archived Scratch".to_string()),
         )
+        .await
         .expect("create archived chat");
 
     runtime
         .set_chat_lifecycle(&archived.chat_id, ChatLifecycle::Archived)
+        .await
         .expect("archive chat");
 
     let items = vec![
@@ -236,8 +239,10 @@ async fn main() {
         })),
     ];
 
-    db.lock()
-        .append_transcript_items(&showcase.chat_id, 0, &items)
+    let showcase_chat_id = showcase.chat_id.clone();
+
+    db.write(move |db| db.append_transcript_items(&showcase_chat_id, 0, &items))
+        .await
         .expect("seed transcript items");
 
     let host = RemoteHostService::start_with_options(
@@ -260,7 +265,7 @@ async fn main() {
     .await
     .expect("configure remote host");
 
-    let pairing = host.start_pairing().expect("start pairing");
+    let pairing = host.start_pairing().await.expect("start pairing");
 
     let web_url = pairing
         .web_pairing_url
