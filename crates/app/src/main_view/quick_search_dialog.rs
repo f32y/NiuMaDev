@@ -123,16 +123,24 @@ impl QuickSearchDialog {
                 },
             );
 
-        let mut last_data_revision = store.read(cx).data_revision();
+        let mut last_catalog_revs = {
+            let s = store.read(cx);
+
+            (s.chats_catalog_revision(), s.settings_revision())
+        };
 
         let store_sub = cx.observe(&store, move |this, store, cx| {
-            let rev = store.read(cx).data_revision();
+            let revs = {
+                let s = store.read(cx);
 
-            if rev == last_data_revision {
+                (s.chats_catalog_revision(), s.settings_revision())
+            };
+
+            if revs == last_catalog_revs {
                 return;
             }
 
-            last_data_revision = rev;
+            last_catalog_revs = revs;
 
             if this.was_open {
                 this.dispatch_async_search(cx);

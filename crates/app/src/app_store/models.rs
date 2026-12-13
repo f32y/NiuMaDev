@@ -603,18 +603,39 @@ pub fn display_chat_title(raw_title: &str, cx: &App) -> SharedString {
     }
 }
 
-/// Formats a compact muted timestamp for sidebar rows (`now`, `5m`, `2h`, `3d`).
-pub fn format_relative_time(updated_at_ms: u64, current_ms: u64) -> String {
+/// Coarse display bucket for [`format_relative_time`] (`now`, `5m`, `2h`, `3d`).
+/// Comparing buckets instead of raw millisecond timestamps lets views skip redraws when
+/// activity updates stay inside the same displayed label.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RelativeTimeBucket {
+    Now,
+    Minutes(u64),
+    Hours(u64),
+    Days(u64),
+}
+
+/// Computes the displayed relative-time bucket for `updated_at_ms` at `current_ms`.
+pub fn relative_time_bucket(updated_at_ms: u64, current_ms: u64) -> RelativeTimeBucket {
     let elapsed_secs = current_ms.saturating_sub(updated_at_ms) / 1000;
 
     if elapsed_secs < 60 {
-        "now".to_string()
+        RelativeTimeBucket::Now
     } else if elapsed_secs < 3600 {
-        format!("{}m", elapsed_secs / 60)
+        RelativeTimeBucket::Minutes(elapsed_secs / 60)
     } else if elapsed_secs < 86_400 {
-        format!("{}h", elapsed_secs / 3600)
+        RelativeTimeBucket::Hours(elapsed_secs / 3600)
     } else {
-        format!("{}d", elapsed_secs / 86_400)
+        RelativeTimeBucket::Days(elapsed_secs / 86_400)
+    }
+}
+
+/// Formats a compact muted timestamp for sidebar rows (`now`, `5m`, `2h`, `3d`).
+pub fn format_relative_time(updated_at_ms: u64, current_ms: u64) -> String {
+    match relative_time_bucket(updated_at_ms, current_ms) {
+        RelativeTimeBucket::Now => "now".to_string(),
+        RelativeTimeBucket::Minutes(mins) => format!("{mins}m"),
+        RelativeTimeBucket::Hours(hours) => format!("{hours}h"),
+        RelativeTimeBucket::Days(days) => format!("{days}d"),
     }
 }
 

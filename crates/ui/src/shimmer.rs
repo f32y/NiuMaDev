@@ -1,75 +1,29 @@
-use std::cell::RefCell;
 use std::panic::Location;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use gpui::{
-    App, Bounds, DecorationRun, Element, ElementId, EntityId, Font, FontFeatures, FontWeight,
+    App, Bounds, DecorationRun, Element, ElementId, Font, FontFeatures, FontWeight,
     GlobalElementId, Hsla, InspectorElementId, InteractiveElement, IntoElement, LayoutId,
-    LineLayout, ParentElement, Pixels, RenderOnce, SharedString, Style, Task, TextAlign, TextRun,
-    Window, div, px, size,
+    LineLayout, ParentElement, Pixels, RenderOnce, SharedString, Style, TextAlign, TextRun,
+    TimedColorSweep, Window, div, px, size,
 };
-use rustc_hash::FxHashMap;
 
-use crate::status_indicator::AnimationClock;
-use crate::theme::{ActiveTheme, blend_hsla};
+use crate::theme::ActiveTheme;
 
 const SHIMMER_DURATION_MS: u64 = 1800;
-const SHIMMER_FRAME_INTERVAL: Duration = Duration::from_millis(50); // 20 FPS
+const SHIMMER_MAX_FPS: f32 = 20.0;
 const SHIMMER_BAND_HALF_WIDTH: f32 = 0.24;
-const SHIMMER_QUANTIZE_LEVELS: f32 = 12.0;
-
-thread_local! {
-    /// Per-view deduplicated shimmer wake tasks on the UI thread.
-    /// Guarantees N concurrent `ShimmerText` instances inside the same view share ONE
-    /// phase-aligned 20 FPS timer instead of staggering N independent animations up to 120 FPS.
-    static SHIMMER_VIEW_TICKS: RefCell<FxHashMap<EntityId, Task<()>>> =
-        RefCell::new(FxHashMap::default());
-}
-
-struct ClearShimmerTickOnDrop(EntityId);
-
-impl Drop for ClearShimmerTickOnDrop {
-    fn drop(&mut self) {
-        SHIMMER_VIEW_TICKS.with(|ticks| {
-            ticks.borrow_mut().remove(&self.0);
-        });
-    }
-}
-
-fn schedule_shimmer_view_tick(window: &mut Window, cx: &App) {
-    let view_id = window.current_view();
-
-    let already_scheduled = SHIMMER_VIEW_TICKS.with(|ticks| ticks.borrow().contains_key(&view_id));
-
-    if already_scheduled {
-        return;
-    }
-
-    let delay = AnimationClock::delay_until_next_tick(SHIMMER_FRAME_INTERVAL);
-
-    let task = window.spawn(cx, async move |cx| {
-        let _clear = ClearShimmerTickOnDrop(view_id);
-
-        cx.background_executor().timer(delay).await;
-
-        drop(_clear);
-
-        let _ = cx.update(move |_, cx| cx.notify(view_id));
-    });
-
-    SHIMMER_VIEW_TICKS.with(|ticks| {
-        ticks.borrow_mut().insert(view_id, task);
-    });
-}
+const SHIMMER_PEAK_BLEND: f32 = 0.85;
 
 static TABULAR_FEATURES: LazyLock<FontFeatures> =
     LazyLock::new(|| FontFeatures(Arc::new(vec![("tnum".to_string(), 1)])));
 
 /// Muted status label with a low-power sweeping highlight band for active streaming states.
-/// Shapes the full label in one `TextRun` and varies per-character `DecorationRun` colors so
-/// kerning and glyph positions never shift during the shimmer sweep.
-/// Renders static muted text with zero frame scheduling when `active` is false or
+/// Shapes the full label in one `TextRun` and sweeps glyph colors directly inside the GPUI
+/// scene via [`TimedColorSweep`], so kerning never shifts and host views perform zero Rust
+/// re-renders while the shimmer animates.
+/// Renders static muted text with zero scene animation when `active` is false or
 /// `App::reduce_motion` is enabled.
 #[derive(IntoElement)]
 pub struct ShimmerText {
@@ -149,13 +103,11 @@ impl RenderOnce for ShimmerText {
 
 struct ShimmerLineCache {
     text: SharedString,
-    char_count: usize,
     font_size: Pixels,
     rem_size: Pixels,
     font: Font,
     layout: Arc<LineLayout>,
     line_height: Pixels,
-    scratch_runs: Vec<DecorationRun>,
 }
 
 struct ShimmerLineElement {
@@ -169,7 +121,7 @@ struct ShimmerLineElement {
 }
 
 impl Element for ShimmerLineElement {
-    type RequestLayoutState = (Arc<LineLayout>, Pixels, usize);
+    type RequestLayoutState = (Arc<LineLayout>, Pixels);
 
     type PrepaintState = ();
 
@@ -202,8 +154,8 @@ impl Element for ShimmerLineElement {
         let line_height_def = text_style.line_height;
 
         let shape_fresh = |window: &mut Window| {
-            // Shape the entire string in one single TextRun so moving shimmer color boundaries
-            // never break kerning pairs or subpixel glyph positioning.
+            // Shape the entire string in one single TextRun so kerning pairs and subpixel
+            // glyph positions remain identical across static and animated states.
             let layout = window.text_system().layout_line(
                 text.clone(),
                 font_size,
@@ -226,47 +178,34 @@ impl Element for ShimmerLineElement {
             (layout, line_height)
         };
 
-        let (layout, line_height, char_count) = if let Some(global_id) = id {
+        let (layout, line_height) = if let Some(global_id) = id {
             window.with_element_state(global_id, |prev: Option<ShimmerLineCache>, window| {
-                let scratch_runs = match prev {
-                    Some(cache)
-                        if cache.text == text
-                            && cache.font_size == font_size
-                            && cache.rem_size == rem_size
-                            && cache.font == font =>
-                    {
-                        let res = (
-                            Arc::clone(&cache.layout),
-                            cache.line_height,
-                            cache.char_count,
-                        );
+                if let Some(cache) = prev
+                    && cache.text == text
+                    && cache.font_size == font_size
+                    && cache.rem_size == rem_size
+                    && cache.font == font
+                {
+                    let res = (Arc::clone(&cache.layout), cache.line_height);
 
-                        return (res, cache);
-                    }
-                    Some(cache) => cache.scratch_runs,
-                    None => Vec::new(),
-                };
+                    return (res, cache);
+                }
 
                 let (layout, line_height) = shape_fresh(window);
-                let char_count = text.chars().count();
 
                 let cache = ShimmerLineCache {
                     text: text.clone(),
-                    char_count,
                     font_size,
                     rem_size,
                     font: font.clone(),
                     layout: Arc::clone(&layout),
                     line_height,
-                    scratch_runs,
                 };
 
-                ((layout, line_height, char_count), cache)
+                ((layout, line_height), cache)
             })
         } else {
-            let (layout, line_height) = shape_fresh(window);
-
-            (layout, line_height, text.chars().count())
+            shape_fresh(window)
         };
 
         let style = Style {
@@ -277,7 +216,7 @@ impl Element for ShimmerLineElement {
 
         let layout_id = window.request_layout(style, [], cx);
 
-        (layout_id, (layout, line_height, char_count))
+        (layout_id, (layout, line_height))
     }
 
     fn prepaint(
@@ -293,10 +232,10 @@ impl Element for ShimmerLineElement {
 
     fn paint(
         &mut self,
-        id: Option<&GlobalElementId>,
+        _id: Option<&GlobalElementId>,
         _inspector_id: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
-        (layout, line_height, char_count): &mut Self::RequestLayoutState,
+        (layout, line_height): &mut Self::RequestLayoutState,
         _prepaint: &mut Self::PrepaintState,
         window: &mut Window,
         cx: &mut App,
@@ -305,109 +244,35 @@ impl Element for ShimmerLineElement {
             return;
         }
 
+        let static_run = [DecorationRun {
+            len: self.text.len() as u32,
+            color: self.base_color,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        }];
+
         if self.animate {
-            let phase = AnimationClock::cycle_phase(Duration::from_millis(SHIMMER_DURATION_MS));
+            let sweep = TimedColorSweep::new(
+                Duration::from_millis(SHIMMER_DURATION_MS),
+                self.highlight_color,
+            )
+            .with_band_half_width(SHIMMER_BAND_HALF_WIDTH)
+            .with_peak_blend(SHIMMER_PEAK_BLEND)
+            .with_max_fps(SHIMMER_MAX_FPS);
 
-            schedule_shimmer_view_tick(window, cx);
-
-            if let Some(global_id) = id {
-                let text = &self.text;
-                let char_count = *char_count;
-                let base_color = self.base_color;
-                let highlight_color = self.highlight_color;
-                let line_height = *line_height;
-
-                window.with_element_state(global_id, |prev: Option<ShimmerLineCache>, window| {
-                    if let Some(mut cache) = prev {
-                        fill_shimmer_decorations_with_count(
-                            text,
-                            char_count,
-                            phase,
-                            base_color,
-                            highlight_color,
-                            &mut cache.scratch_runs,
-                        );
-
-                        let _ = layout.paint(
-                            bounds.origin,
-                            line_height,
-                            TextAlign::Left,
-                            Some(bounds.size.width),
-                            &cache.scratch_runs,
-                            window,
-                            cx,
-                        );
-
-                        return ((), cache);
-                    }
-
-                    // Fallback if element state was absent (should not occur after request_layout).
-                    let mut runs = Vec::with_capacity(24);
-
-                    fill_shimmer_decorations_with_count(
-                        text,
-                        char_count,
-                        phase,
-                        base_color,
-                        highlight_color,
-                        &mut runs,
-                    );
-
-                    let _ = layout.paint(
-                        bounds.origin,
-                        line_height,
-                        TextAlign::Left,
-                        Some(bounds.size.width),
-                        &runs,
-                        window,
-                        cx,
-                    );
-
-                    (
-                        (),
-                        ShimmerLineCache {
-                            text: text.clone(),
-                            char_count,
-                            font_size: self.font_size,
-                            rem_size: window.rem_size(),
-                            font: window.text_style().font(),
-                            layout: Arc::clone(layout),
-                            line_height,
-                            scratch_runs: runs,
-                        },
-                    )
-                });
-            } else {
-                let mut runs = Vec::with_capacity(24);
-
-                fill_shimmer_decorations_with_count(
-                    &self.text,
-                    *char_count,
-                    phase,
-                    self.base_color,
-                    self.highlight_color,
-                    &mut runs,
-                );
-
+            window.with_timed_color_sweep(bounds, sweep, |window| {
                 let _ = layout.paint(
                     bounds.origin,
                     *line_height,
                     TextAlign::Left,
                     Some(bounds.size.width),
-                    &runs,
+                    &static_run,
                     window,
                     cx,
                 );
-            }
+            });
         } else {
-            let static_run = [DecorationRun {
-                len: self.text.len() as u32,
-                color: self.base_color,
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            }];
-
             let _ = layout.paint(
                 bounds.origin,
                 *line_height,
@@ -422,136 +287,54 @@ impl Element for ShimmerLineElement {
 }
 
 #[cfg(test)]
-fn build_shimmer_decorations(
-    text: &str,
-    phase: f32,
-    base_color: Hsla,
-    highlight_color: Hsla,
-) -> Vec<DecorationRun> {
-    let mut runs = Vec::with_capacity(24);
-
-    fill_shimmer_decorations_with_count(
-        text,
-        text.chars().count(),
-        phase,
-        base_color,
-        highlight_color,
-        &mut runs,
-    );
-
-    runs
-}
-
-fn fill_shimmer_decorations_with_count(
-    text: &str,
-    char_count: usize,
-    phase: f32,
-    base_color: Hsla,
-    highlight_color: Hsla,
-    runs: &mut Vec<DecorationRun>,
-) {
-    runs.clear();
-
-    if char_count == 0 {
-        return;
-    }
-
-    let center = -0.25 + phase * 1.5;
-    let denom = (char_count.saturating_sub(1)).max(1) as f32;
-
-    let mut active_len: u32 = 0;
-    let mut active_level: Option<u8> = None;
-
-    for (idx, ch) in text.chars().enumerate() {
-        let char_len = ch.len_utf8() as u32;
-        let pos = idx as f32 / denom;
-        let distance = (pos - center).abs();
-
-        let level = if distance < SHIMMER_BAND_HALF_WIDTH {
-            let norm = 1.0 - (distance / SHIMMER_BAND_HALF_WIDTH);
-            let smooth = norm * norm * (3.0 - 2.0 * norm);
-
-            (smooth * SHIMMER_QUANTIZE_LEVELS).round() as u8
-        } else {
-            0
-        };
-
-        match active_level {
-            Some(prev_level) if prev_level == level => {
-                active_len += char_len;
-            }
-            Some(prev_level) => {
-                runs.push(make_decoration_run(
-                    active_len,
-                    prev_level,
-                    base_color,
-                    highlight_color,
-                ));
-
-                active_level = Some(level);
-                active_len = char_len;
-            }
-            None => {
-                active_level = Some(level);
-                active_len = char_len;
-            }
-        }
-    }
-
-    if let Some(prev_level) = active_level
-        && active_len > 0
-    {
-        runs.push(make_decoration_run(
-            active_len,
-            prev_level,
-            base_color,
-            highlight_color,
-        ));
-    }
-}
-
-fn make_decoration_run(
-    len: u32,
-    level: u8,
-    base_color: Hsla,
-    highlight_color: Hsla,
-) -> DecorationRun {
-    let color = if level == 0 {
-        base_color
-    } else {
-        let ratio = (f32::from(level) / SHIMMER_QUANTIZE_LEVELS).clamp(0.0, 1.0);
-
-        blend_hsla(base_color, highlight_color, ratio * 0.85)
-    };
-
-    DecorationRun {
-        len,
-        color,
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    }
-}
-
-#[cfg(test)]
 mod tests {
-    use gpui::hsla;
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use std::time::Duration;
 
-    use super::build_shimmer_decorations;
+    use gpui::{Context, IntoElement, ParentElement, Render, TestAppContext, Window, div};
 
-    #[test]
-    fn shimmer_decorations_cover_full_utf8_length_without_gaps() {
-        let base = hsla(0.0, 0.0, 0.5, 1.0);
-        let highlight = hsla(0.0, 0.0, 0.9, 1.0);
+    use super::ShimmerText;
+    use crate::Theme;
 
-        for sample in ["Working for 12s", "处理中 12s", "W", ""] {
-            for step in 0..=10 {
-                let phase = step as f32 / 10.0;
-                let runs = build_shimmer_decorations(sample, phase, base, highlight);
-                let total_bytes: usize = runs.iter().map(|run| run.len as usize).sum();
+    struct ShimmerHost {
+        renders: Rc<Cell<usize>>,
+        active: bool,
+    }
 
-                assert_eq!(total_bytes, sample.len());
-            }
+    impl Render for ShimmerHost {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            self.renders.set(self.renders.get() + 1);
+
+            div().child(ShimmerText::new("test-shimmer", "Working for 12s").active(self.active))
         }
+    }
+
+    #[gpui::test]
+    async fn shimmer_text_animates_in_scene_without_rerendering_host_view(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            Theme::init(cx, gpui::WindowAppearance::Dark);
+        });
+
+        let renders = Rc::new(Cell::new(0));
+        let renders_for_view = Rc::clone(&renders);
+
+        let (_view, visual_cx) = cx.add_window_view(move |_window, _cx| ShimmerHost {
+            renders: renders_for_view,
+            active: true,
+        });
+
+        visual_cx.run_until_parked();
+
+        let renders_after_mount = renders.get();
+
+        // Advancing time for several shimmer frames must not trigger Rust view re-renders.
+        visual_cx
+            .background_executor
+            .advance_clock(Duration::from_millis(500));
+
+        visual_cx.run_until_parked();
+
+        assert_eq!(renders.get(), renders_after_mount);
     }
 }

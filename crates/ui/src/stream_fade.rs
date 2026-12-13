@@ -29,6 +29,7 @@ pub struct StreamFadeLookup<'a, K> {
     pub items: &'a HashMap<K, StreamFadeItemState>,
     pub now: Instant,
     pub duration_ms: u64,
+    pub frame_interval: Option<Duration>,
 }
 
 impl<K> Clone for StreamFadeLookup<'_, K> {
@@ -53,11 +54,13 @@ impl<K: Eq + Hash> StreamFadeLookup<'_, K> {
             StreamFadeItemState::Streaming { animate_initial } => Some(StreamFadeParams {
                 animate_initial: *animate_initial,
                 duration_ms: self.duration_ms,
+                frame_interval: self.frame_interval,
             }),
             StreamFadeItemState::SettlingUntil(deadline) if self.now < *deadline => {
                 Some(StreamFadeParams {
                     animate_initial: false,
                     duration_ms: self.duration_ms,
+                    frame_interval: self.frame_interval,
                 })
             }
             StreamFadeItemState::SettlingUntil(_) => None,
@@ -70,6 +73,7 @@ impl<K: Eq + Hash> StreamFadeLookup<'_, K> {
 pub struct StreamFadeParams {
     pub animate_initial: bool,
     pub duration_ms: u64,
+    pub frame_interval: Option<Duration>,
 }
 
 impl StreamFadeParams {

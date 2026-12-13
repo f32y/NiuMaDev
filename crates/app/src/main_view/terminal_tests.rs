@@ -714,7 +714,7 @@ async fn bidirectional_send_to_terminal_and_ask_agent_integration(cx: &mut TestA
     assert!(draft.contains("Command: `git status`"), "draft: {draft:?}");
     assert!(draft.contains("Directory: `C:/repo`"), "draft: {draft:?}");
     assert!(draft.contains("Exit code: `1`"), "draft: {draft:?}");
-    assert!(draft.contains("~~~~\nfatal: ```not a git repo```\n~~~~"));
+    assert!(draft.contains("````\nfatal: ```not a git repo```\n````"));
 
     // Promote terminal, hibernate the only chat, and verify AskAgent falls back to clipboard.
     view.update(visual_cx, |main_view, cx| {

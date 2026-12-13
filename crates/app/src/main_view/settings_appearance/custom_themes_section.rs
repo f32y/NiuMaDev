@@ -65,7 +65,7 @@ impl CustomThemesSection {
                 .placeholder(tr!(cx, "settings.custom_theme_json_placeholder"))
         });
 
-        let mut last_data_revision = store.read(cx).data_revision();
+        let mut last_data_revision = store.read(cx).settings_revision();
 
         let store_sub = cx.observe(&store, move |this, store, cx| {
             if !this.overlays.read(cx).is_settings_section_active(
@@ -74,7 +74,7 @@ impl CustomThemesSection {
                 return;
             }
 
-            let data_rev = store.read(cx).data_revision();
+            let data_rev = store.read(cx).settings_revision();
 
             if data_rev == last_data_revision {
                 return;

@@ -849,6 +849,11 @@ impl RunningItemsTrayView {
         }
     }
 
+    pub fn has_items(&self) -> bool {
+        self.chat_id.is_some()
+            && (!self.active_subagents.is_empty() || !self.active_tasks.is_empty())
+    }
+
     pub fn set_chat_width(&mut self, chat_width: ChatWidthPreference, cx: &mut Context<Self>) {
         if self.chat_width == chat_width {
             return;

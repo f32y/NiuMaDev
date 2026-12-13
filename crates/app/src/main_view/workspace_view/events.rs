@@ -565,9 +565,7 @@ impl WorkspaceView {
 
                     let chat_width = self.last_slice.chat_width;
 
-                    self.running_items_tray.update(cx, |tray, cx| {
-                        tray.sync_from_slots(chat_id, &slots, subagents_docked, chat_width, cx);
-                    });
+                    self.sync_running_items_tray(chat_id, &slots, subagents_docked, chat_width, cx);
                 }
             }
             ChatViewEvent::MetricsChanged { chat_id, metrics } => {
@@ -600,9 +598,7 @@ impl WorkspaceView {
 
                     let chat_width = self.last_slice.chat_width;
 
-                    self.running_items_tray.update(cx, |tray, cx| {
-                        tray.sync_from_slots(chat_id, &slots, subagents_docked, chat_width, cx);
-                    });
+                    self.sync_running_items_tray(chat_id, &slots, subagents_docked, chat_width, cx);
                 }
             }
             ChatViewEvent::MinimapChanged { chat_id, state } => {

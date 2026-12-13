@@ -756,7 +756,11 @@ impl Element for SelectableTextElement {
             );
 
             if frame.needs_next_frame {
-                window.request_animation_frame();
+                if let Some(interval) = params.frame_interval {
+                    nmd_ui::schedule_view_frame_tick(window, cx, interval);
+                } else {
+                    window.request_animation_frame();
+                }
             }
 
             if !frame.ranges.is_empty() {

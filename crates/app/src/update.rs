@@ -152,16 +152,16 @@ impl UpdaterController {
             error_message: None,
         };
 
-        let mut last_data_revision = store.read(cx).data_revision();
+        let mut last_settings_revision = store.read(cx).settings_revision();
 
         let store_sub = cx.observe(&store, move |this, store, cx| {
-            let data_rev = store.read(cx).data_revision();
+            let settings_rev = store.read(cx).settings_revision();
 
-            if data_rev == last_data_revision {
+            if settings_rev == last_settings_revision && !this.waiting_for_idle {
                 return;
             }
 
-            last_data_revision = data_rev;
+            last_settings_revision = settings_rev;
 
             this.handle_store_changed(&store, cx);
         });

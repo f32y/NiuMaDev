@@ -12,6 +12,7 @@ use nmd_i18n::tr;
 use nmd_protocol::chat::{
     NoticeKind, NoticeLevel, QuestionAnswerOutcome, format_assistant_reply_preview,
 };
+use nmd_protocol::state::FrameRateLimit;
 use nmd_ui::{ActiveTheme, Divider, Icon, IconName, ShimmerText};
 
 use super::{ChatView, ChatViewEvent, MessageActionTarget, chat_max_width_px};
@@ -63,11 +64,17 @@ impl ChatView {
             cx.theme().motion.stream_fade_ms
         };
 
+        let fade_frame_interval = match self.frame_rate_limit {
+            FrameRateLimit::Vsync => None,
+            limit => Some(limit.frame_interval(self.display_refresh_interval)),
+        };
+
         let fade_lookup = (!self.stream_fade_items.is_empty() && fade_duration_ms > 0).then(|| {
             StreamFadeLookup {
                 items: &self.stream_fade_items,
                 now: cx.background_executor().now(),
                 duration_ms: fade_duration_ms,
+                frame_interval: fade_frame_interval,
             }
         });
 

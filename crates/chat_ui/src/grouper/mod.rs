@@ -17,8 +17,8 @@ use std::sync::Arc;
 
 use gpui::SharedString;
 use nmd_protocol::chat::{
-    AssistantMessageItem, PlanStep, PlanStepStatus, ToolCallStatus, ToolDiff, TranscriptItem,
-    TurnOutcome, UserMessageItem, settle_turn_plan_steps,
+    AssistantMessageItem, PlanStep, PlanStepStatus, ThoughtItem, ToolCallStatus, ToolDiff,
+    TranscriptItem, TurnOutcome, UserMessageItem, extract_thought_headline, settle_turn_plan_steps,
 };
 use nmd_protocol::id::TranscriptItemId;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -193,6 +193,106 @@ impl TranscriptGrouper {
         self.cached[target_idx] = CachedRow {
             key,
             fingerprint: fp,
+            row: Arc::clone(&row),
+        };
+
+        self.rows[target_idx] = row;
+
+        Some(GrouperUpdate::Remeasure(target_idx..target_idx + 1))
+    }
+
+    /// O(1) tail-only fast path for streaming `Thought` `AppendText` frames.
+    ///
+    /// When the last item is an active streaming `Thought` whose step is already the trailing
+    /// `WorkStep::Thought` of the tail `WorkGroup` (ignoring trailing `PendingStatus`/`PlanCard`)
+    /// and its derived focus headline has not changed, updates ONLY that thought step without
+    /// scanning historical items or rebuilding sibling tool steps/diffs.
+    pub(crate) fn try_fast_update_streaming_thought(
+        &mut self,
+        thought: &ThoughtItem,
+    ) -> Option<GrouperUpdate> {
+        if !thought.streaming {
+            return None;
+        }
+
+        let trimmed = thought.text.trim();
+
+        if trimmed.is_empty() {
+            return None;
+        }
+
+        let mut tail_idx = self.cached.len();
+
+        while tail_idx > 0 {
+            match self.cached[tail_idx - 1].row.as_ref() {
+                PreparedRow::PendingStatus(_) | PreparedRow::PlanCard(_) => {
+                    tail_idx -= 1;
+                }
+                _ => break,
+            }
+        }
+
+        if tail_idx == 0 {
+            return None;
+        }
+
+        let target_idx = tail_idx - 1;
+
+        let PreparedRow::WorkGroup(prev_wg) = self.cached[target_idx].row.as_ref() else {
+            return None;
+        };
+
+        if !prev_wg.streaming {
+            return None;
+        }
+
+        let last_step = prev_wg
+            .semantic_groups
+            .last()
+            .and_then(|group| group.steps.last());
+
+        let Some(WorkStep::Thought {
+            item_id,
+            text: prev_text,
+            ..
+        }) = last_step
+        else {
+            return None;
+        };
+
+        if *item_id != thought.id {
+            return None;
+        }
+
+        if prev_text.as_ref() == trimmed {
+            return Some(GrouperUpdate::NoChange);
+        }
+
+        // If the streaming thought just formed or changed its headline, fall back once to full
+        // reconciliation so `WorkGroupRow::focus_label` stays strictly in sync.
+        if extract_thought_headline(prev_text.as_ref()) != extract_thought_headline(&thought.text) {
+            return None;
+        }
+
+        let mut next_wg = prev_wg.clone();
+
+        if let Some(WorkStep::Thought { text, .. }) = next_wg
+            .semantic_groups
+            .last_mut()
+            .and_then(|group| group.steps.last_mut())
+        {
+            *text = SharedString::from(trimmed.to_string());
+        } else {
+            return None;
+        }
+
+        let row = Arc::new(PreparedRow::WorkGroup(next_wg));
+        let key = self.cached[target_idx].key.clone();
+        let next_fp = self.cached[target_idx].fingerprint.wrapping_add(1);
+
+        self.cached[target_idx] = CachedRow {
+            key,
+            fingerprint: next_fp,
             row: Arc::clone(&row),
         };
 
@@ -978,5 +1078,77 @@ fn diff_row_lists(old: &[Arc<PreparedRow>], new: &[Arc<PreparedRow>]) -> Grouper
             old_range,
             new_count,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use nmd_protocol::chat::{ThoughtItem, TranscriptItem, UserMessageItem};
+    use nmd_protocol::id::TranscriptItemId;
+
+    use super::{GrouperUpdate, PreparedRow, TranscriptGrouper, WorkStep};
+
+    #[test]
+    fn fast_update_streaming_thought_updates_tail_work_group_and_falls_back_on_headline_change() {
+        let mut grouper = TranscriptGrouper::new();
+
+        let user = TranscriptItem::UserMessage(Box::new(UserMessageItem {
+            id: TranscriptItemId::from("u-1"),
+            turn: 1,
+            text: "Check it".to_string(),
+            attachments: Vec::new(),
+            references: None,
+            created_at_ms: 1_000,
+        }));
+
+        let mut thought = ThoughtItem {
+            id: TranscriptItemId::from("t-1"),
+            turn: 1,
+            text: "**Inspecting files**\nLooking at step 1".to_string(),
+            streaming: true,
+            created_at_ms: 1_100,
+        };
+
+        let items = vec![
+            user.clone(),
+            TranscriptItem::Thought(Box::new(thought.clone())),
+        ];
+        let _ = grouper.reconcile(&items, &[], true);
+
+        assert_eq!(grouper.len(), 2);
+
+        // Appending body text without changing the headline hits the O(1) fast path.
+        thought.text.push_str(" and step 2");
+
+        let update = grouper.try_fast_update_streaming_thought(&thought);
+
+        assert_eq!(update, Some(GrouperUpdate::Remeasure(1..2)));
+
+        let PreparedRow::WorkGroup(wg) = grouper.get(1).expect("work group").as_ref() else {
+            panic!("expected WorkGroup row");
+        };
+
+        assert_eq!(wg.focus_label.as_ref(), "Inspecting files");
+
+        let Some(WorkStep::Thought { text, .. }) =
+            wg.semantic_groups.last().and_then(|g| g.steps.last())
+        else {
+            panic!("expected trailing Thought step");
+        };
+
+        assert_eq!(
+            text.as_ref(),
+            "**Inspecting files**\nLooking at step 1 and step 2"
+        );
+
+        // Changing the headline falls back cleanly to full reconciliation.
+        thought.text = "**Updated headline**\nLooking at step 1 and step 2".to_string();
+
+        assert_eq!(grouper.try_fast_update_streaming_thought(&thought), None);
+
+        // Settled thoughts never use the streaming fast path.
+        thought.streaming = false;
+
+        assert_eq!(grouper.try_fast_update_streaming_thought(&thought), None);
     }
 }

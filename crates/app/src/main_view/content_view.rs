@@ -118,19 +118,29 @@ impl ContentView {
 
         let prompt_area_for_state = prompt_area.clone();
 
-        let mut last_data_revision = store.read(cx).data_revision();
+        let mut last_gallery_state = {
+            let s = store.read(cx);
+
+            (
+                s.active_surface() == ActiveSurface::Gallery,
+                s.settings_revision(),
+            )
+        };
 
         let state_sub = cx.observe(&store, move |this, store, cx| {
             let s = store.read(cx);
-            let data_rev = s.data_revision();
+            let next_state = (
+                s.active_surface() == ActiveSurface::Gallery,
+                s.settings_revision(),
+            );
 
-            if data_rev == last_data_revision {
+            if next_state == last_gallery_state {
                 return;
             }
 
-            last_data_revision = data_rev;
+            last_gallery_state = next_state;
 
-            if s.active_surface() != ActiveSurface::Gallery {
+            if !next_state.0 {
                 return;
             }
 

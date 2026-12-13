@@ -31,7 +31,7 @@ use nmd_protocol::chat::{ChatPatch, ChatPhase, RewoundPromptDraft, ViewSlots};
 use nmd_protocol::id::{ChatId, SubagentId, TerminalId, WorkspaceId};
 use nmd_protocol::path::local_path_to_native_path_buf;
 use nmd_protocol::provider::ProviderConfig;
-use nmd_protocol::state::StatusBarItemId;
+use nmd_protocol::state::{ChatWidthPreference, StatusBarItemId};
 use nmd_protocol::terminal::{DEFAULT_TERMINAL_DRAWER_HEIGHT, MIN_TERMINAL_DRAWER_HEIGHT};
 use nmd_protocol::trust::WorkspaceTrustPrepareResult;
 use nmd_protocol::workspace::ExternalChatSyncState;
@@ -829,9 +829,7 @@ impl WorkspaceView {
                 sb.clear(cx);
             });
 
-            self.running_items_tray.update(cx, |tray, cx| {
-                tray.clear(cx);
-            });
+            self.clear_running_items_tray(cx);
 
             self.composer.update(cx, |composer, cx| {
                 composer.sync_session(ComposerSessionState::default(), cx);
@@ -871,9 +869,7 @@ impl WorkspaceView {
                 sb.clear(cx);
             });
 
-            self.running_items_tray.update(cx, |tray, cx| {
-                tray.clear(cx);
-            });
+            self.clear_running_items_tray(cx);
 
             self.composer.update(cx, |composer, cx| {
                 composer.sync_session(ComposerSessionState::default(), cx);
@@ -965,9 +961,7 @@ impl WorkspaceView {
                 );
             });
 
-            self.running_items_tray.update(cx, |tray, cx| {
-                tray.sync_from_slots(&chat_id, &tray_slots, subagents_docked, chat_width, cx);
-            });
+            self.sync_running_items_tray(&chat_id, &tray_slots, subagents_docked, chat_width, cx);
 
             self.composer.update(cx, |composer, cx| {
                 composer.sync_session(composer_state, cx);
@@ -1940,9 +1934,11 @@ impl WorkspaceView {
                     SCROLLBAR_TRACK_WIDTH,
                 ));
 
-            chat_column = chat_column
-                .child(stage)
-                .child(self.running_items_tray.clone());
+            chat_column = chat_column.child(stage);
+
+            if self.running_items_tray.read(cx).has_items() {
+                chat_column = chat_column.child(self.running_items_tray.clone());
+            }
         } else {
             chat_column = chat_column.child(div().flex_1().min_h_0());
         }
@@ -2007,10 +2003,47 @@ impl WorkspaceView {
                     });
                 }),
             )
-            .child(PaneSlot::height(
-                self.terminal_drawer_pane.clone(),
-                px(drawer_height),
-            ))
+            .child(
+                div()
+                    .w_full()
+                    .h(px(drawer_height))
+                    .flex_shrink_0()
+                    .overflow_hidden()
+                    .child(self.terminal_drawer_pane.clone()),
+            )
+    }
+
+    pub(super) fn clear_running_items_tray(&mut self, cx: &mut Context<Self>) {
+        let was_visible = self.running_items_tray.read(cx).has_items();
+
+        self.running_items_tray.update(cx, |tray, cx| {
+            tray.clear(cx);
+        });
+
+        if was_visible {
+            cx.notify();
+        }
+    }
+
+    pub(super) fn sync_running_items_tray(
+        &mut self,
+        chat_id: &ChatId,
+        slots: &ViewSlots,
+        subagents_docked: bool,
+        chat_width: ChatWidthPreference,
+        cx: &mut Context<Self>,
+    ) {
+        let was_visible = self.running_items_tray.read(cx).has_items();
+
+        self.running_items_tray.update(cx, |tray, cx| {
+            tray.sync_from_slots(chat_id, slots, subagents_docked, chat_width, cx);
+        });
+
+        let is_visible = self.running_items_tray.read(cx).has_items();
+
+        if was_visible != is_visible {
+            cx.notify();
+        }
     }
 }
 

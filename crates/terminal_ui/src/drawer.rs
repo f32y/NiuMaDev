@@ -5,14 +5,14 @@
 use std::cell::Cell;
 
 use gpui::{
-    AnyElement, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, Styled, Subscription, Window, div, px,
+    AnyElement, AppContext, Context, Entity, EventEmitter, FontWeight, InteractiveElement,
+    IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Window, div, px,
 };
 use nmd_protocol::id::{ChatId, TerminalId};
 use nmd_protocol::terminal::TerminalProfileIcon;
 use nmd_ui::{
-    ActiveTheme, Badge, Icon, IconButton, IconName, TerminalCaretIndicator, Theme, UiSize, UiTone,
-    tooltip_text,
+    ActiveTheme, Badge, Icon, IconButton, IconName, PaneSlot, TerminalCaretIndicator, Theme,
+    UiSize, UiTone, tooltip_text,
 };
 
 use crate::config::{TerminalDrawerLabels, terminal_profile_icon};
@@ -124,64 +124,37 @@ pub fn render_terminal_spawning_placeholder(
         .into_any_element()
 }
 
-/// Flat-island bottom drawer view hosting the active chat's terminal header and `TerminalPane`.
-pub struct TerminalDrawerPane {
+struct TerminalDrawerHeaderView {
     header: Option<TerminalHeaderState>,
     labels: TerminalDrawerLabels,
-    pane: Option<Entity<TerminalPane>>,
-    spawn_error: Option<String>,
-    render_count: Cell<usize>,
     _subscriptions: Vec<Subscription>,
 }
 
-impl EventEmitter<TerminalDrawerAction> for TerminalDrawerPane {}
+impl EventEmitter<TerminalDrawerAction> for TerminalDrawerHeaderView {}
 
-impl TerminalDrawerPane {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+impl TerminalDrawerHeaderView {
+    fn new(cx: &mut Context<Self>) -> Self {
         let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
 
         Self {
             header: None,
             labels: TerminalDrawerLabels::default(),
-            pane: None,
-            spawn_error: None,
-            render_count: Cell::new(0),
             _subscriptions: vec![theme_sub],
         }
     }
 
-    pub fn render_count(&self) -> usize {
-        self.render_count.get()
-    }
-
-    /// Synchronizes drawer header metadata, localized labels, and inner `TerminalPane`
-    /// with strict diff guarding so identical frames never trigger redundant renders.
-    pub fn sync(
+    fn sync(
         &mut self,
         header: Option<TerminalHeaderState>,
         labels: TerminalDrawerLabels,
-        pane: Option<Entity<TerminalPane>>,
-        spawn_error: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        let pane_changed = match (&self.pane, &pane) {
-            (Some(left), Some(right)) => left.entity_id() != right.entity_id(),
-            (None, None) => false,
-            _ => true,
-        };
-
-        if !pane_changed
-            && self.header == header
-            && self.labels == labels
-            && self.spawn_error == spawn_error
-        {
+        if self.header == header && self.labels == labels {
             return;
         }
 
         self.header = header;
         self.labels = labels;
-        self.pane = pane;
-        self.spawn_error = spawn_error;
 
         cx.notify();
     }
@@ -205,14 +178,12 @@ impl TerminalDrawerPane {
     }
 }
 
-impl Render for TerminalDrawerPane {
+impl Render for TerminalDrawerHeaderView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.render_count.set(self.render_count.get() + 1);
-
         let theme = cx.theme();
 
         let Some(header_state) = self.header.as_ref() else {
-            return div().size_full().bg(theme.bg_canvas).into_any_element();
+            return div().size_full().bg(theme.bg_panel).into_any_element();
         };
 
         let icon_name = terminal_profile_icon(header_state.profile_icon);
@@ -289,28 +260,114 @@ impl Render for TerminalDrawerPane {
                 ));
         }
 
-        let header = div()
+        div()
             .flex()
             .items_center()
             .justify_between()
             .gap(px(8.0))
-            .w_full()
-            .h(px(TERMINAL_DRAWER_HEADER_HEIGHT))
+            .size_full()
             .px(px(10.0))
             .border_t_1()
             .border_b_1()
             .border_color(theme.border_subtle)
             .bg(theme.bg_panel)
             .child(left)
-            .child(right);
+            .child(right)
+            .into_any_element()
+    }
+}
+
+/// Flat-island bottom drawer view hosting the active chat's isolated header and `TerminalPane`.
+/// Mount inside an uncached container so its child `PaneSlot`s stay flat (non-nested), keeping
+/// PTY bursts isolated from header redraws and OSC header changes isolated from `TerminalPane`.
+pub struct TerminalDrawerPane {
+    has_header: bool,
+    header_view: Entity<TerminalDrawerHeaderView>,
+    spawning_label: SharedString,
+    pane: Option<Entity<TerminalPane>>,
+    spawn_error: Option<String>,
+    render_count: Cell<usize>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl EventEmitter<TerminalDrawerAction> for TerminalDrawerPane {}
+
+impl TerminalDrawerPane {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let header_view = cx.new(TerminalDrawerHeaderView::new);
+
+        let header_sub = cx.subscribe(&header_view, |_this, _header, action, cx| {
+            cx.emit(action.clone());
+        });
+
+        let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
+
+        Self {
+            has_header: false,
+            header_view,
+            spawning_label: TerminalDrawerLabels::default().spawning,
+            pane: None,
+            spawn_error: None,
+            render_count: Cell::new(0),
+            _subscriptions: vec![header_sub, theme_sub],
+        }
+    }
+
+    pub fn render_count(&self) -> usize {
+        self.render_count.get()
+    }
+
+    /// Synchronizes drawer header metadata, localized labels, and inner `TerminalPane`
+    /// with strict diff guarding so identical frames never trigger redundant renders.
+    pub fn sync(
+        &mut self,
+        header: Option<TerminalHeaderState>,
+        labels: TerminalDrawerLabels,
+        pane: Option<Entity<TerminalPane>>,
+        spawn_error: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let next_has_header = header.is_some();
+        let next_spawning_label = labels.spawning.clone();
+
+        self.header_view.update(cx, |view, cx| {
+            view.sync(header, labels, cx);
+        });
+
+        let pane_changed = match (&self.pane, &pane) {
+            (Some(left), Some(right)) => left.entity_id() != right.entity_id(),
+            (None, None) => false,
+            _ => true,
+        };
+
+        let body_changed = pane_changed
+            || self.has_header != next_has_header
+            || self.spawn_error != spawn_error
+            || (pane.is_none() && self.spawning_label != next_spawning_label);
+
+        self.has_header = next_has_header;
+        self.spawning_label = next_spawning_label;
+        self.pane = pane;
+        self.spawn_error = spawn_error;
+
+        if body_changed {
+            cx.notify();
+        }
+    }
+}
+
+impl Render for TerminalDrawerPane {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.render_count.set(self.render_count.get() + 1);
+
+        let theme = cx.theme();
+
+        if !self.has_header {
+            return div().size_full().bg(theme.bg_canvas).into_any_element();
+        }
 
         let body = if let Some(pane) = &self.pane {
-            div()
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .child(pane.clone())
-                .into_any_element()
+            PaneSlot::fill(pane.clone()).into_any_element()
         } else if let Some(err) = &self.spawn_error {
             div()
                 .flex_1()
@@ -327,7 +384,7 @@ impl Render for TerminalDrawerPane {
         } else {
             render_terminal_spawning_placeholder(
                 "terminal-drawer-spawning-body",
-                self.labels.spawning.clone(),
+                self.spawning_label.clone(),
                 theme,
             )
         };
@@ -339,7 +396,10 @@ impl Render for TerminalDrawerPane {
             .size_full()
             .overflow_hidden()
             .bg(theme.bg_canvas)
-            .child(header)
+            .child(PaneSlot::height(
+                self.header_view.clone(),
+                px(TERMINAL_DRAWER_HEADER_HEIGHT),
+            ))
             .child(body)
             .into_any_element()
     }

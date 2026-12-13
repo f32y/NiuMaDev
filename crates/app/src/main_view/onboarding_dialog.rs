@@ -153,24 +153,24 @@ impl OnboardingDialog {
     ) -> Self {
         let focus_handle = cx.focus_handle();
 
-        let mut last_data_revision = store.read(cx).data_revision();
+        let mut last_settings_revision = store.read(cx).settings_revision();
 
         let store_sub = cx.observe(&store, move |this, store, cx| {
-            let (data_rev, runtime_ready, has_runtime_error) = {
+            let (settings_rev, runtime_ready, has_runtime_error) = {
                 let state = store.read(cx);
 
                 (
-                    state.data_revision(),
+                    state.settings_revision(),
                     state.runtime_ready(),
                     state.runtime_error().is_some(),
                 )
             };
 
-            if data_rev == last_data_revision {
+            if settings_rev == last_settings_revision {
                 return;
             }
 
-            last_data_revision = data_rev;
+            last_settings_revision = settings_rev;
 
             if !this.pending_model_refreshes.is_empty() {
                 if runtime_ready {

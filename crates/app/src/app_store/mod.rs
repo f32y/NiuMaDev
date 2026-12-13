@@ -7,7 +7,7 @@ pub use self::models::{
     ActiveSurface, BackgroundViewLru, ChatActivitySummary, ChatSummary, NavHistory, NavTarget,
     SIDEBAR_DEFAULT_WIDTH, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, TerminalRuntimeState,
     TerminalSummary, WorkspaceTabRef, clamp_sidebar_width, display_chat_title,
-    format_relative_time, is_chat_busy, next_relative_time_refresh_delay_ms,
+    format_relative_time, is_chat_busy, next_relative_time_refresh_delay_ms, relative_time_bucket,
     resolve_workspace_tabs,
 };
 pub use self::slices::{
@@ -78,6 +78,27 @@ pub struct PendingChatJump {
     pub turn: Option<u32>,
 }
 
+/// Domain mask specifying which narrow `AppStore` revision counters advance on a mutation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct StoreChange(u8);
+
+impl StoreChange {
+    pub(super) const SETTINGS: Self = Self(1 << 0);
+    pub(super) const CHATS_CATALOG: Self = Self(1 << 1);
+    pub(super) const FEED: Self = Self(1 << 2);
+    pub(super) const TERMINALS: Self = Self(1 << 3);
+    pub(super) const LAYOUT: Self = Self(1 << 4);
+    pub(super) const ALL: Self = Self(0b0001_1111);
+
+    pub(super) const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    pub(super) const fn contains(self, other: Self) -> bool {
+        (self.0 & other.0) == other.0
+    }
+}
+
 /// Top-level GPUI metadata store backing the desktop shell.
 pub struct AppStore {
     bridge: RuntimeBridge,
@@ -127,6 +148,18 @@ pub struct AppStore {
     /// Monotonic counter incremented on every non-layout-drag store mutation so observers can
     /// skip expensive slice projections during 120Hz sidebar/drawer live drags in O(1).
     data_revision: u64,
+
+    /// Monotonic counter incremented on preferences, themes, providers, MCP, terminal profiles,
+    /// shortcuts, remote settings, onboarding, runtime readiness, and workspace config changes.
+    settings_revision: u64,
+
+    /// Monotonic counter incremented on structural chat catalog changes (create/delete/rename/
+    /// archive/hibernate/resume/reopen/import/provider switch), excluding live streaming activity.
+    chats_catalog_revision: u64,
+
+    /// Monotonic counter incremented on mutations visible to `FeedView` (surface, workspaces,
+    /// and chat catalog or activity updates), excluding terminal-only and unrelated settings churn.
+    feed_revision: u64,
 
     sidebar_width_revision: u64,
     drawer_height_revision: u64,
@@ -295,6 +328,9 @@ impl AppStore {
             display_refresh_interval: None,
             notification_sink: None,
             data_revision: 0,
+            settings_revision: 0,
+            chats_catalog_revision: 0,
+            feed_revision: 0,
             sidebar_width_revision: 0,
             drawer_height_revision: 0,
             pending_chat_jump: None,
@@ -363,6 +399,24 @@ impl AppStore {
         self.data_revision
     }
 
+    /// Monotonic revision incremented on settings, providers, MCP, themes, shortcuts, remote,
+    /// runtime status, and workspace config mutations.
+    pub fn settings_revision(&self) -> u64 {
+        self.settings_revision
+    }
+
+    /// Monotonic revision incremented on structural chat catalog mutations (excluding live
+    /// streaming activity/timestamp/phase churn).
+    pub fn chats_catalog_revision(&self) -> u64 {
+        self.chats_catalog_revision
+    }
+
+    /// Monotonic revision incremented on mutations that can affect `FeedView` (surface,
+    /// workspaces, and chat state).
+    pub fn feed_revision(&self) -> u64 {
+        self.feed_revision
+    }
+
     /// Monotonic revision incremented on live sidebar width drags.
     pub fn sidebar_width_revision(&self) -> u64 {
         self.sidebar_width_revision
@@ -422,7 +476,7 @@ impl AppStore {
             ..DesktopUiStatePatch::default()
         });
 
-        self.notify_if_visible(cx);
+        self.notify_changed(StoreChange::SETTINGS, cx);
     }
 
     pub fn provider_status(&self, provider_id: &ProviderId) -> Option<&ProviderStatusSnapshot> {
@@ -710,7 +764,7 @@ impl AppStore {
             }
         }
 
-        self.notify_if_visible(cx);
+        self.notify_changed(StoreChange::ALL, cx);
     }
 
     pub fn set_window_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
@@ -724,7 +778,7 @@ impl AppStore {
 
         if visible {
             if self.clear_foreground_chat_unread() {
-                self.data_revision = self.data_revision.wrapping_add(1);
+                self.bump_revisions(StoreChange::FEED);
             }
 
             cx.notify();
@@ -735,7 +789,7 @@ impl AppStore {
         self.window_active = active;
 
         if active && self.clear_foreground_chat_unread() {
-            self.notify_if_visible(cx);
+            self.notify_changed(StoreChange::FEED, cx);
         }
     }
 
@@ -789,7 +843,7 @@ impl AppStore {
         self.display_refresh_interval = interval;
 
         self.sync_stream_coalesce();
-        self.notify_if_visible(cx);
+        self.notify_changed(StoreChange::SETTINGS, cx);
     }
 
     fn sync_stream_coalesce(&self) {
@@ -809,7 +863,7 @@ impl AppStore {
         self.system_appearance = appearance;
 
         self.apply_theme(cx);
-        self.notify_if_visible(cx);
+        self.notify_changed(StoreChange::SETTINGS, cx);
     }
 
     pub fn resolved_appearance(&self) -> ThemeAppearance {
@@ -871,7 +925,7 @@ impl AppStore {
         self.system_locale = locale;
 
         self.apply_locale(cx);
-        self.notify_if_visible(cx);
+        self.notify_changed(StoreChange::SETTINGS, cx);
     }
 
     pub fn apply_theme(&self, cx: &mut App) {
@@ -945,7 +999,7 @@ impl AppStore {
             ..DesktopUiStatePatch::default()
         });
 
-        self.notify_if_visible(cx);
+        self.notify_changed(StoreChange::LAYOUT, cx);
     }
 
     pub fn set_sidebar_width_live(&mut self, width: f32, cx: &mut Context<Self>) {
@@ -991,7 +1045,7 @@ impl AppStore {
             ..DesktopUiStatePatch::default()
         });
 
-        self.notify_if_visible(cx);
+        self.notify_changed(StoreChange::LAYOUT, cx);
     }
 
     pub fn set_surface(&mut self, surface: ActiveSurface, cx: &mut Context<Self>) {
@@ -1006,7 +1060,7 @@ impl AppStore {
         }
 
         self.nav_history.push(self.current_nav_target());
-        self.notify_if_visible(cx);
+        self.notify_changed(StoreChange::FEED.union(StoreChange::LAYOUT), cx);
     }
 
     pub fn open_directory_from_shell(
@@ -1050,7 +1104,7 @@ impl AppStore {
         self.workspaces[index].temporary = false;
         self.workspaces[index].updated_at_ms = now;
 
-        self.notify_if_visible(cx);
+        self.notify_changed(StoreChange::SETTINGS.union(StoreChange::FEED), cx);
 
         Ok(true)
     }
@@ -1147,7 +1201,12 @@ impl AppStore {
             ..DesktopUiStatePatch::default()
         });
 
-        self.notify_if_visible(cx);
+        self.notify_changed(
+            StoreChange::SETTINGS
+                .union(StoreChange::CHATS_CATALOG)
+                .union(StoreChange::FEED),
+            cx,
+        );
 
         Ok(workspace)
     }
@@ -1232,7 +1291,12 @@ impl AppStore {
             ..DesktopUiStatePatch::default()
         });
 
-        self.notify_if_visible(cx);
+        self.notify_changed(
+            StoreChange::SETTINGS
+                .union(StoreChange::CHATS_CATALOG)
+                .union(StoreChange::FEED),
+            cx,
+        );
 
         Ok(())
     }
@@ -1264,7 +1328,7 @@ impl AppStore {
 
         self.bridge.reorder_workspaces(&ordered_ids);
 
-        self.notify_if_visible(cx);
+        self.notify_changed(StoreChange::SETTINGS.union(StoreChange::FEED), cx);
 
         Ok(())
     }
@@ -1321,7 +1385,7 @@ impl AppStore {
             ..DesktopUiStatePatch::default()
         });
 
-        self.notify_if_visible(cx);
+        self.notify_changed(StoreChange::FEED.union(StoreChange::LAYOUT), cx);
     }
 
     fn current_nav_target(&self) -> NavTarget {
@@ -1341,8 +1405,24 @@ impl AppStore {
         self.bridge.patch_app_state(None, Some(patch));
     }
 
-    fn notify_if_visible(&mut self, cx: &mut Context<Self>) {
+    fn bump_revisions(&mut self, change: StoreChange) {
         self.data_revision = self.data_revision.wrapping_add(1);
+
+        if change.contains(StoreChange::SETTINGS) {
+            self.settings_revision = self.settings_revision.wrapping_add(1);
+        }
+
+        if change.contains(StoreChange::CHATS_CATALOG) {
+            self.chats_catalog_revision = self.chats_catalog_revision.wrapping_add(1);
+        }
+
+        if change.contains(StoreChange::FEED) {
+            self.feed_revision = self.feed_revision.wrapping_add(1);
+        }
+    }
+
+    fn notify_changed(&mut self, change: StoreChange, cx: &mut Context<Self>) {
+        self.bump_revisions(change);
 
         if self.window_visible {
             cx.notify();

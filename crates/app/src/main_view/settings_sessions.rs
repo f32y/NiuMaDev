@@ -118,7 +118,11 @@ impl ExternalSessionsSettingsPanel {
             TextInputEvent::Submit(_) | TextInputEvent::Escape => {}
         });
 
-        let mut last_data_revision = store.read(cx).data_revision();
+        let mut last_catalog_revs = {
+            let s = store.read(cx);
+
+            (s.chats_catalog_revision(), s.settings_revision())
+        };
 
         let store_sub = cx.observe(&store, move |this, store, cx| {
             if !this
@@ -130,13 +134,16 @@ impl ExternalSessionsSettingsPanel {
             }
 
             let store_ref = store.read(cx);
-            let data_rev = store_ref.data_revision();
+            let revs = (
+                store_ref.chats_catalog_revision(),
+                store_ref.settings_revision(),
+            );
 
-            if data_rev == last_data_revision {
+            if revs == last_catalog_revs {
                 return;
             }
 
-            last_data_revision = data_rev;
+            last_catalog_revs = revs;
 
             if this
                 .target_workspace_id

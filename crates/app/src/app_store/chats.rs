@@ -12,11 +12,11 @@ use nmd_protocol::terminal::TerminalPlacement;
 use nmd_protocol::workspace::{ChatLifecycle, ExternalChatSyncState, ExternalChatSyncStatus};
 use nmd_storage::records::ChatRecord;
 
-use super::AppStore;
 use super::models::{
     ActiveSurface, ChatActivitySummary, ChatSummary, TerminalSummary, WorkspaceTabRef,
     chat_tab_order_key, display_chat_title, terminal_tab_order_key,
 };
+use super::{AppStore, StoreChange};
 use crate::notifications::{
     DesktopNotification, DesktopNotificationKind, PhaseNotificationInput,
     evaluate_phase_notification,
@@ -68,7 +68,7 @@ impl AppStore {
 
         self.nav_history.push(self.current_nav_target());
         self.persist_active_selection(false);
-        self.notify_if_visible(cx);
+        self.notify_changed(StoreChange::FEED, cx);
     }
 
     pub fn select_chat(&mut self, chat_id: &ChatId, cx: &mut Context<Self>) {
@@ -89,7 +89,7 @@ impl AppStore {
             self.mark_chat_read(chat_id, cx);
 
             if self.pending_chat_jump.is_some() {
-                self.notify_if_visible(cx);
+                self.notify_changed(StoreChange::LAYOUT, cx);
             }
 
             return;
@@ -110,7 +110,7 @@ impl AppStore {
 
         self.nav_history.push(self.current_nav_target());
         self.persist_active_selection(false);
-        self.notify_if_visible(cx);
+        self.notify_changed(StoreChange::FEED, cx);
     }
 
     pub fn create_chat(
@@ -156,7 +156,7 @@ impl AppStore {
 
         self.nav_history.push(self.current_nav_target());
         self.persist_active_selection(true);
-        self.notify_if_visible(cx);
+        self.notify_changed(StoreChange::CHATS_CATALOG.union(StoreChange::FEED), cx);
 
         Ok(summary)
     }
@@ -189,7 +189,7 @@ impl AppStore {
 
         slot.updated_at_ms = updated_at_ms;
 
-        self.notify_if_visible(cx);
+        self.notify_changed(StoreChange::CHATS_CATALOG.union(StoreChange::FEED), cx);
 
         Ok(())
     }
@@ -244,7 +244,7 @@ impl AppStore {
             ..DesktopUiStatePatch::default()
         });
 
-        self.notify_if_visible(cx);
+        self.notify_changed(StoreChange::CHATS_CATALOG.union(StoreChange::FEED), cx);
 
         summary
     }
@@ -269,7 +269,7 @@ impl AppStore {
         }
 
         if changed {
-            self.notify_if_visible(cx);
+            self.notify_changed(StoreChange::CHATS_CATALOG.union(StoreChange::FEED), cx);
         }
     }
 
@@ -312,7 +312,7 @@ impl AppStore {
                     chat.last_model_id = last_model_id;
                     chat.last_thought_level = last_thought_level;
 
-                    this.notify_if_visible(cx);
+                    this.notify_changed(StoreChange::CHATS_CATALOG.union(StoreChange::FEED), cx);
                 }
             });
         })
@@ -335,7 +335,7 @@ impl AppStore {
             ..DesktopUiStatePatch::default()
         });
 
-        self.notify_if_visible(cx);
+        self.notify_changed(StoreChange::CHATS_CATALOG.union(StoreChange::FEED), cx);
     }
 
     /// Resets a conversation in place inside the sidebar tab list, preserving tab order,
@@ -414,7 +414,7 @@ impl AppStore {
             ..DesktopUiStatePatch::default()
         });
 
-        self.notify_if_visible(cx);
+        self.notify_changed(StoreChange::CHATS_CATALOG.union(StoreChange::FEED), cx);
 
         Ok(summary)
     }
@@ -468,7 +468,7 @@ impl AppStore {
             }
         }
 
-        self.notify_if_visible(cx);
+        self.notify_changed(StoreChange::CHATS_CATALOG.union(StoreChange::FEED), cx);
 
         hibernated_tabs
     }
@@ -484,7 +484,7 @@ impl AppStore {
             ..DesktopUiStatePatch::default()
         });
 
-        self.notify_if_visible(cx);
+        self.notify_changed(StoreChange::CHATS_CATALOG.union(StoreChange::FEED), cx);
 
         Ok(())
     }
@@ -529,7 +529,7 @@ impl AppStore {
             ..DesktopUiStatePatch::default()
         });
 
-        self.notify_if_visible(cx);
+        self.notify_changed(StoreChange::CHATS_CATALOG.union(StoreChange::FEED), cx);
 
         Ok(target_ids.len() + target_term_ids.len())
     }
@@ -545,7 +545,7 @@ impl AppStore {
             ..DesktopUiStatePatch::default()
         });
 
-        self.notify_if_visible(cx);
+        self.notify_changed(StoreChange::CHATS_CATALOG.union(StoreChange::FEED), cx);
 
         Ok(())
     }
@@ -623,7 +623,7 @@ impl AppStore {
             ..DesktopUiStatePatch::default()
         });
 
-        self.notify_if_visible(cx);
+        self.notify_changed(StoreChange::CHATS_CATALOG.union(StoreChange::FEED), cx);
 
         summary
     }
@@ -639,7 +639,7 @@ impl AppStore {
             ..DesktopUiStatePatch::default()
         });
 
-        self.notify_if_visible(cx);
+        self.notify_changed(StoreChange::CHATS_CATALOG.union(StoreChange::FEED), cx);
 
         Ok(())
     }
@@ -661,7 +661,7 @@ impl AppStore {
 
         chat.has_external_update = has_update;
 
-        self.notify_if_visible(cx);
+        self.notify_changed(StoreChange::CHATS_CATALOG.union(StoreChange::FEED), cx);
     }
 
     pub fn open_awake_chat_ids(&self) -> Vec<ChatId> {
@@ -705,7 +705,7 @@ impl AppStore {
         }
 
         if changed {
-            self.notify_if_visible(cx);
+            self.notify_changed(StoreChange::CHATS_CATALOG.union(StoreChange::FEED), cx);
         }
     }
 
@@ -733,7 +733,7 @@ impl AppStore {
     /// Clears a stale `Modified` external sync banner and sidebar dot when a local turn starts.
     pub fn clear_external_sync_modified(&mut self, chat_id: &ChatId, cx: &mut Context<Self>) {
         if self.apply_clear_external_sync_modified_mut(chat_id) {
-            self.notify_if_visible(cx);
+            self.notify_changed(StoreChange::CHATS_CATALOG.union(StoreChange::FEED), cx);
         }
     }
 
@@ -809,7 +809,7 @@ impl AppStore {
             ..DesktopUiStatePatch::default()
         });
 
-        self.notify_if_visible(cx);
+        self.notify_changed(StoreChange::CHATS_CATALOG.union(StoreChange::FEED), cx);
     }
 
     pub(super) fn remove_open_chat_from_shell(&mut self, chat_id: &ChatId) {
@@ -1041,7 +1041,7 @@ impl AppStore {
             ..DesktopUiStatePatch::default()
         });
 
-        self.notify_if_visible(cx);
+        self.notify_changed(StoreChange::LAYOUT, cx);
     }
 
     pub fn update_chat_phase(
@@ -1061,7 +1061,7 @@ impl AppStore {
         cx: &mut Context<Self>,
     ) {
         if self.apply_chat_phase_mut(chat_id, phase, approval_subagent_label, cx) {
-            self.notify_if_visible(cx);
+            self.notify_changed(StoreChange::FEED, cx);
         }
     }
 
@@ -1212,7 +1212,7 @@ impl AppStore {
         cx: &mut Context<Self>,
     ) {
         if self.apply_chat_activity_mut(chat_id, activity) {
-            self.notify_if_visible(cx);
+            self.notify_changed(StoreChange::FEED, cx);
         }
     }
 
@@ -1231,7 +1231,7 @@ impl AppStore {
 
         chat.activity.has_unread = false;
 
-        self.notify_if_visible(cx);
+        self.notify_changed(StoreChange::FEED, cx);
     }
 
     pub(super) fn dispatch_desktop_notification(
@@ -1274,7 +1274,7 @@ impl AppStore {
 
     pub fn sync_chat_title(&mut self, chat_id: &ChatId, title: String, cx: &mut Context<Self>) {
         if self.apply_chat_title_mut(chat_id, &title) {
-            self.notify_if_visible(cx);
+            self.notify_changed(StoreChange::CHATS_CATALOG.union(StoreChange::FEED), cx);
         }
     }
 
@@ -1305,7 +1305,7 @@ impl AppStore {
         cx: &mut Context<Self>,
     ) {
         if self.apply_chat_updated_at_mut(chat_id, updated_at_ms) {
-            self.notify_if_visible(cx);
+            self.notify_changed(StoreChange::FEED, cx);
         }
     }
 
@@ -1334,12 +1334,17 @@ impl AppStore {
             }
         }
 
-        if let Some(title) = title_update {
-            changed |= self.apply_chat_title_mut(chat_id, title);
-        }
+        let title_changed =
+            title_update.is_some_and(|title| self.apply_chat_title_mut(chat_id, title));
 
-        if changed {
-            self.notify_if_visible(cx);
+        if changed || title_changed {
+            let mask = if title_changed {
+                StoreChange::FEED.union(StoreChange::CHATS_CATALOG)
+            } else {
+                StoreChange::FEED
+            };
+
+            self.notify_changed(mask, cx);
         }
     }
 
@@ -1366,7 +1371,7 @@ impl AppStore {
             chat.updated_at_ms = now_ms();
         }
 
-        self.notify_if_visible(cx);
+        self.notify_changed(StoreChange::CHATS_CATALOG.union(StoreChange::FEED), cx);
 
         Ok(())
     }

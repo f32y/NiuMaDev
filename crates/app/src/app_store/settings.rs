@@ -28,8 +28,8 @@ use nmd_runtime::workspace::{
 use nmd_ui::ThemeContrast;
 use uuid::Uuid;
 
-use super::AppStore;
 use super::theme_locale::contrast_to_preference;
+use super::{AppStore, StoreChange};
 use crate::runtime_bridge::now_ms;
 use crate::shortcuts::{apply_keybindings, normalize_shortcut_spec};
 
@@ -45,7 +45,7 @@ macro_rules! pref_setter {
                 ..AppPreferencesPatch::default()
             });
             $( ($after)(self, cx); )?
-            self.notify_if_visible(cx);
+            self.notify_changed(StoreChange::SETTINGS, cx);
         }
     };
     (clone $vis:vis fn $name:ident($arg:ident: $ty:ty) -> $field:ident $(, after: $after:expr)? ) => {
@@ -59,7 +59,7 @@ macro_rules! pref_setter {
                 ..AppPreferencesPatch::default()
             });
             $( ($after)(self, cx); )?
-            self.notify_if_visible(cx);
+            self.notify_changed(StoreChange::SETTINGS, cx);
         }
     };
     (font_family $vis:vis fn $name:ident -> $field:ident) => {
@@ -74,7 +74,7 @@ macro_rules! pref_setter {
                 ..AppPreferencesPatch::default()
             });
             self.apply_theme(cx);
-            self.notify_if_visible(cx);
+            self.notify_changed(StoreChange::SETTINGS, cx);
         }
     };
     (font_size $vis:vis fn $name:ident -> $field:ident, clamp: $clamp:path) => {
@@ -89,7 +89,7 @@ macro_rules! pref_setter {
                 ..AppPreferencesPatch::default()
             });
             self.apply_theme(cx);
-            self.notify_if_visible(cx);
+            self.notify_changed(StoreChange::SETTINGS, cx);
         }
     };
 }
@@ -150,7 +150,7 @@ impl AppStore {
         });
 
         self.apply_theme(cx);
-        self.notify_if_visible(cx);
+        self.notify_changed(StoreChange::SETTINGS, cx);
     }
 
     pub fn set_accent_color(&mut self, accent: Option<&str>, cx: &mut Context<Self>) {
@@ -168,7 +168,7 @@ impl AppStore {
         });
 
         self.apply_theme(cx);
-        self.notify_if_visible(cx);
+        self.notify_changed(StoreChange::SETTINGS, cx);
     }
 
     pref_setter!(pub fn set_diff_palette(palette: DiffPalettePreference) -> diff_palette, after: Self::apply_theme);
@@ -221,7 +221,7 @@ impl AppStore {
             ..AppPreferencesPatch::default()
         });
 
-        self.notify_if_visible(cx);
+        self.notify_changed(StoreChange::SETTINGS, cx);
     }
 
     pref_setter!(pub fn set_reduce_motion(enabled: bool) -> reduce_motion, after: |this: &mut Self, cx: &mut Context<Self>| {
@@ -269,14 +269,14 @@ impl AppStore {
         });
 
         self.apply_theme(cx);
-        self.notify_if_visible(cx);
+        self.notify_changed(StoreChange::SETTINGS, cx);
     }
 
     pub fn refresh_custom_themes(&mut self, cx: &mut Context<Self>) {
         self.custom_themes = self.bridge.list_custom_themes();
 
         self.apply_theme(cx);
-        self.notify_if_visible(cx);
+        self.notify_changed(StoreChange::SETTINGS, cx);
     }
 
     pub fn import_custom_theme(
@@ -289,7 +289,7 @@ impl AppStore {
         self.custom_themes = imported.themes;
 
         self.apply_theme(cx);
-        self.notify_if_visible(cx);
+        self.notify_changed(StoreChange::SETTINGS, cx);
 
         Ok(imported.theme)
     }
@@ -327,7 +327,7 @@ impl AppStore {
         }
 
         self.apply_theme(cx);
-        self.notify_if_visible(cx);
+        self.notify_changed(StoreChange::SETTINGS, cx);
 
         Ok(outcome.deleted)
     }
@@ -369,7 +369,7 @@ impl AppStore {
             self.workspaces.push(updated.clone());
         }
 
-        self.notify_if_visible(cx);
+        self.notify_changed(StoreChange::SETTINGS.union(StoreChange::FEED), cx);
 
         Ok(updated)
     }
@@ -382,7 +382,7 @@ impl AppStore {
                 let _ = this.update(cx, |this, cx| {
                     this.repo_script_trusts = trusts;
 
-                    this.notify_if_visible(cx);
+                    this.notify_changed(StoreChange::SETTINGS, cx);
                 });
             }
         })
@@ -403,7 +403,7 @@ impl AppStore {
 
         let revoked = self.repo_script_trusts.len() != before;
 
-        self.notify_if_visible(cx);
+        self.notify_changed(StoreChange::SETTINGS, cx);
 
         Ok(revoked)
     }
@@ -430,7 +430,7 @@ impl AppStore {
 
         apply_keybindings(&self.preferences.keybindings, cx);
 
-        self.notify_if_visible(cx);
+        self.notify_changed(StoreChange::SETTINGS, cx);
     }
 
     pub fn reset_keybinding(&mut self, action_id: &str, cx: &mut Context<Self>) {
@@ -445,7 +445,7 @@ impl AppStore {
 
         apply_keybindings(&self.preferences.keybindings, cx);
 
-        self.notify_if_visible(cx);
+        self.notify_changed(StoreChange::SETTINGS, cx);
     }
 
     pub fn reset_all_keybindings(&mut self, cx: &mut Context<Self>) {
@@ -462,7 +462,7 @@ impl AppStore {
 
         apply_keybindings(&self.preferences.keybindings, cx);
 
-        self.notify_if_visible(cx);
+        self.notify_changed(StoreChange::SETTINGS, cx);
     }
 
     pub fn save_mcp_server(
@@ -532,7 +532,7 @@ impl AppStore {
 
         self.mcp_servers = sort_mcp_servers(&self.mcp_servers);
 
-        self.notify_if_visible(cx);
+        self.notify_changed(StoreChange::SETTINGS, cx);
 
         Ok(server)
     }
@@ -576,7 +576,7 @@ impl AppStore {
 
         let deleted = self.mcp_servers.len() != before;
 
-        self.notify_if_visible(cx);
+        self.notify_changed(StoreChange::SETTINGS, cx);
 
         Ok(deleted)
     }
@@ -595,7 +595,7 @@ impl AppStore {
             this.update(cx, |this, cx| {
                 this.mcp_servers = report.servers.clone();
 
-                this.notify_if_visible(cx);
+                this.notify_changed(StoreChange::SETTINGS, cx);
 
                 Ok(report)
             })?
@@ -626,7 +626,7 @@ impl AppStore {
             ..AppPreferencesPatch::default()
         });
 
-        self.notify_if_visible(cx);
+        self.notify_changed(StoreChange::SETTINGS, cx);
     }
 
     pub fn set_default_provider_id(
@@ -653,7 +653,7 @@ impl AppStore {
             ..AppPreferencesPatch::default()
         });
 
-        self.notify_if_visible(cx);
+        self.notify_changed(StoreChange::SETTINGS, cx);
 
         Ok(())
     }
@@ -710,7 +710,7 @@ impl AppStore {
                 this.providers_revision = this.providers_revision.wrapping_add(1);
 
                 this.ensure_valid_default_provider();
-                this.notify_if_visible(cx);
+                this.notify_changed(StoreChange::SETTINGS, cx);
 
                 Ok(saved)
             })?
@@ -771,7 +771,7 @@ impl AppStore {
         self.providers_revision = self.providers_revision.wrapping_add(1);
 
         self.ensure_valid_default_provider();
-        self.notify_if_visible(cx);
+        self.notify_changed(StoreChange::SETTINGS, cx);
 
         Ok(())
     }
@@ -802,7 +802,7 @@ impl AppStore {
         self.providers_revision = self.providers_revision.wrapping_add(1);
 
         self.ensure_valid_default_provider();
-        self.notify_if_visible(cx);
+        self.notify_changed(StoreChange::SETTINGS, cx);
 
         Ok(restored)
     }
@@ -820,7 +820,7 @@ impl AppStore {
             this.update(cx, |this, cx| {
                 this.global_env = saved.clone();
 
-                this.notify_if_visible(cx);
+                this.notify_changed(StoreChange::SETTINGS, cx);
 
                 Ok(saved)
             })?
@@ -851,7 +851,7 @@ impl AppStore {
         self.provider_statuses
             .insert(snapshot.provider_id.clone(), snapshot);
 
-        self.notify_if_visible(cx);
+        self.notify_changed(StoreChange::SETTINGS, cx);
     }
 
     pub fn apply_provider_statuses(
@@ -880,7 +880,7 @@ impl AppStore {
                 .insert(snapshot.provider_id.clone(), snapshot);
         }
 
-        self.notify_if_visible(cx);
+        self.notify_changed(StoreChange::SETTINGS, cx);
     }
 
     pub fn set_provider_models_refreshing(
@@ -898,7 +898,7 @@ impl AppStore {
         if changed {
             self.providers_revision = self.providers_revision.wrapping_add(1);
 
-            self.notify_if_visible(cx);
+            self.notify_changed(StoreChange::SETTINGS, cx);
         }
     }
 
@@ -913,7 +913,7 @@ impl AppStore {
 
             self.providers_revision = self.providers_revision.wrapping_add(1);
 
-            self.notify_if_visible(cx);
+            self.notify_changed(StoreChange::SETTINGS, cx);
         }
     }
 

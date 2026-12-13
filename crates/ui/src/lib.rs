@@ -83,6 +83,7 @@ pub use crate::theme::{
 pub use crate::toast::{MAX_TOASTS, ToastEntry, ToastQueue, ToastTone, ToastViewport};
 pub use crate::toggle_switch::ToggleSwitch;
 pub use crate::tooltip::{TooltipView, tooltip_text, tooltip_with_shortcut};
+pub use crate::utils::schedule_view_frame_tick;
 pub use crate::value_stepper::ValueStepper;
 
 mod assets;
@@ -132,6 +133,7 @@ mod theme;
 mod toast;
 mod toggle_switch;
 mod tooltip;
+mod utils;
 mod value_stepper;
 
 use gpui::{App, WindowAppearance};

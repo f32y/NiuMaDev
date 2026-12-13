@@ -13,11 +13,11 @@ use nmd_protocol::terminal::{
 use nmd_terminal::{resolve_default_shell, resolve_effective_default_profile, resolve_profile_cwd};
 use uuid::Uuid;
 
-use super::AppStore;
 use super::models::{
     ActiveSurface, TerminalRuntimeState, TerminalSummary, WorkspaceTabRef,
     clamp_terminal_drawer_height, terminal_tab_order_key,
 };
+use super::{AppStore, StoreChange};
 use crate::runtime_bridge::now_ms;
 
 impl AppStore {
@@ -32,7 +32,7 @@ impl AppStore {
 
         self.detected_terminal_profiles = profiles;
 
-        self.notify_if_visible(cx);
+        self.notify_changed(StoreChange::SETTINGS.union(StoreChange::TERMINALS), cx);
     }
 
     pub(super) fn build_terminal_record(
@@ -133,7 +133,7 @@ impl AppStore {
 
         self.nav_history.push(self.current_nav_target());
         self.persist_active_selection(true);
-        self.notify_if_visible(cx);
+        self.notify_changed(StoreChange::TERMINALS.union(StoreChange::FEED), cx);
 
         Ok(summary)
     }
@@ -163,7 +163,7 @@ impl AppStore {
 
         self.nav_history.push(self.current_nav_target());
         self.persist_active_selection(false);
-        self.notify_if_visible(cx);
+        self.notify_changed(StoreChange::TERMINALS.union(StoreChange::FEED), cx);
     }
 
     pub fn rename_terminal(
@@ -182,14 +182,14 @@ impl AppStore {
             term.updated_at_ms = now_ms();
         }
 
-        self.notify_if_visible(cx);
+        self.notify_changed(StoreChange::TERMINALS, cx);
 
         Ok(())
     }
 
     pub fn hibernate_terminal(&mut self, terminal_id: &TerminalId, cx: &mut Context<Self>) {
         if self.hibernate_terminal_inner(terminal_id) {
-            self.notify_if_visible(cx);
+            self.notify_changed(StoreChange::TERMINALS, cx);
         }
     }
 
@@ -275,7 +275,7 @@ impl AppStore {
             ..DesktopUiStatePatch::default()
         });
 
-        self.notify_if_visible(cx);
+        self.notify_changed(StoreChange::TERMINALS.union(StoreChange::FEED), cx);
     }
 
     pub fn close_terminal_tab(
@@ -293,7 +293,7 @@ impl AppStore {
             ..DesktopUiStatePatch::default()
         });
 
-        self.notify_if_visible(cx);
+        self.notify_changed(StoreChange::TERMINALS, cx);
 
         Ok(())
     }
@@ -359,7 +359,7 @@ impl AppStore {
 
                 let updated = slot.clone();
 
-                self.notify_if_visible(cx);
+                self.notify_changed(StoreChange::TERMINALS, cx);
 
                 return Ok(Some(updated));
             }
@@ -404,7 +404,7 @@ impl AppStore {
 
                     let updated = slot.clone();
 
-                    self.notify_if_visible(cx);
+                    self.notify_changed(StoreChange::TERMINALS, cx);
 
                     return Ok(updated);
                 }
@@ -445,7 +445,7 @@ impl AppStore {
         let summary = TerminalSummary::from(record);
 
         self.terminals.push(summary.clone());
-        self.notify_if_visible(cx);
+        self.notify_changed(StoreChange::TERMINALS, cx);
 
         Ok(summary)
     }
@@ -472,7 +472,7 @@ impl AppStore {
             slot.updated_at_ms = now_ms();
         }
 
-        self.notify_if_visible(cx);
+        self.notify_changed(StoreChange::TERMINALS, cx);
     }
 
     /// Closes and destroys the chat drawer PTY directly (no confirmation prompt).
@@ -492,7 +492,7 @@ impl AppStore {
 
         self.bridge.delete_terminal(&drawer_id);
         self.terminals.retain(|term| term.id != drawer_id);
-        self.notify_if_visible(cx);
+        self.notify_changed(StoreChange::TERMINALS, cx);
 
         Ok(())
     }
@@ -532,7 +532,7 @@ impl AppStore {
 
         self.nav_history.push(self.current_nav_target());
         self.persist_active_selection(true);
-        self.notify_if_visible(cx);
+        self.notify_changed(StoreChange::TERMINALS.union(StoreChange::FEED), cx);
 
         Ok(true)
     }
@@ -614,7 +614,7 @@ impl AppStore {
         }
 
         if changed {
-            self.notify_if_visible(cx);
+            self.notify_changed(StoreChange::TERMINALS, cx);
         }
     }
 
@@ -636,7 +636,7 @@ impl AppStore {
 
         term.busy = busy;
 
-        self.notify_if_visible(cx);
+        self.notify_changed(StoreChange::TERMINALS, cx);
 
         was_busy && !busy
     }
@@ -682,7 +682,7 @@ impl AppStore {
 
         self.schedule_terminal_meta_flush(cx);
 
-        self.notify_if_visible(cx);
+        self.notify_changed(StoreChange::TERMINALS, cx);
     }
 
     pub(super) fn schedule_terminal_meta_flush(&mut self, cx: &mut Context<Self>) {
@@ -747,7 +747,7 @@ impl AppStore {
             ..AppPreferencesPatch::default()
         });
 
-        self.notify_if_visible(cx);
+        self.notify_changed(StoreChange::SETTINGS.union(StoreChange::TERMINALS), cx);
     }
 
     /// Cycles through mixed Chat + Terminal tabs in the active workspace (`delta = -1 | 1`).

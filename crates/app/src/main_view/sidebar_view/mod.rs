@@ -29,7 +29,8 @@ use self::section_header::{WorkspacesHeaderEvent, WorkspacesSectionHeader};
 use super::ShellOverlayState;
 use crate::app_store::{
     ActiveSurface, AppStore, ChatSummary, SidebarSlice, TerminalSummary, WorkspaceTabRef,
-    is_chat_busy, next_relative_time_refresh_delay_ms, resolve_workspace_tabs,
+    is_chat_busy, next_relative_time_refresh_delay_ms, relative_time_bucket,
+    resolve_workspace_tabs,
 };
 use crate::runtime_bridge::now_ms;
 
@@ -228,8 +229,9 @@ impl SidebarView {
             this.last_data_revision = data_rev;
 
             let next = s.sidebar_slice();
+            let current_ms = now_ms();
 
-            if !sidebar_slices_visually_equal(&this.last_slice, &next) {
+            if !sidebar_slices_visually_equal(&this.last_slice, &next, current_ms) {
                 this.sync_workspace_disclosures(&next, cx);
 
                 match &this.editing_target {
@@ -261,6 +263,8 @@ impl SidebarView {
                 this.sync_relative_time_timer(cx);
 
                 cx.notify();
+            } else {
+                this.last_slice = next;
             }
         });
 
@@ -850,8 +854,9 @@ impl Render for SidebarView {
 
 /// Compares two `SidebarSlice` snapshots strictly on fields rendered by `SidebarView`,
 /// ignoring volatile fields like streaming previews, plan step counts, changed file counts,
-/// and terminal CWD/grid dimensions that cannot change sidebar pixels.
-fn sidebar_slices_visually_equal(a: &SidebarSlice, b: &SidebarSlice) -> bool {
+/// terminal CWD/grid dimensions, and sub-bucket millisecond timestamp churn that cannot change
+/// sidebar pixels.
+fn sidebar_slices_visually_equal(a: &SidebarSlice, b: &SidebarSlice, current_ms: u64) -> bool {
     a.active_surface == b.active_surface
         && a.active_workspace_id == b.active_workspace_id
         && a.active_chat_id == b.active_chat_id
@@ -868,14 +873,14 @@ fn sidebar_slices_visually_equal(a: &SidebarSlice, b: &SidebarSlice) -> bool {
         && a.chats
             .iter()
             .zip(b.chats.iter())
-            .all(|(lhs, rhs)| sidebar_chat_visually_equal(lhs, rhs))
+            .all(|(lhs, rhs)| sidebar_chat_visually_equal(lhs, rhs, current_ms))
         && a.terminals
             .iter()
             .zip(b.terminals.iter())
-            .all(|(lhs, rhs)| sidebar_terminal_visually_equal(lhs, rhs))
+            .all(|(lhs, rhs)| sidebar_terminal_visually_equal(lhs, rhs, current_ms))
 }
 
-fn sidebar_chat_visually_equal(a: &ChatSummary, b: &ChatSummary) -> bool {
+fn sidebar_chat_visually_equal(a: &ChatSummary, b: &ChatSummary, current_ms: u64) -> bool {
     a.chat_id == b.chat_id
         && a.workspace_id == b.workspace_id
         && a.provider_id == b.provider_id
@@ -883,7 +888,8 @@ fn sidebar_chat_visually_equal(a: &ChatSummary, b: &ChatSummary) -> bool {
         && a.title == b.title
         && a.hibernated == b.hibernated
         && a.phase == b.phase
-        && a.updated_at_ms == b.updated_at_ms
+        && relative_time_bucket(a.updated_at_ms, current_ms)
+            == relative_time_bucket(b.updated_at_ms, current_ms)
         && a.parent_chat_id.is_some() == b.parent_chat_id.is_some()
         && a.has_external_update == b.has_external_update
         && (a.activity.active_subagent_count > 0) == (b.activity.active_subagent_count > 0)
@@ -894,7 +900,11 @@ fn sidebar_chat_visually_equal(a: &ChatSummary, b: &ChatSummary) -> bool {
         && a.activity.has_unread == b.activity.has_unread
 }
 
-fn sidebar_terminal_visually_equal(a: &TerminalSummary, b: &TerminalSummary) -> bool {
+fn sidebar_terminal_visually_equal(
+    a: &TerminalSummary,
+    b: &TerminalSummary,
+    current_ms: u64,
+) -> bool {
     a.id == b.id
         && a.workspace_id == b.workspace_id
         && a.profile_id == b.profile_id
@@ -903,5 +913,6 @@ fn sidebar_terminal_visually_equal(a: &TerminalSummary, b: &TerminalSummary) -> 
         && a.hibernated == b.hibernated
         && a.state == b.state
         && a.busy == b.busy
-        && a.updated_at_ms == b.updated_at_ms
+        && relative_time_bucket(a.updated_at_ms, current_ms)
+            == relative_time_bucket(b.updated_at_ms, current_ms)
 }

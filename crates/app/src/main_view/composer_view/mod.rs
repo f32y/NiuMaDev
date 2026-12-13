@@ -228,8 +228,9 @@ pub(crate) struct ComposerView {
     bridge: RuntimeBridge,
     prefs: ComposerPrefsSlice,
     providers: Vec<ProviderConfig>,
-    last_data_revision: u64,
+    last_settings_revision: u64,
     session: ComposerSessionState,
+    mode_option_index: Option<usize>,
     input: Entity<TextAreaView>,
     attachments: Vec<DraftAttachment>,
     references: Vec<FileReference>,
@@ -262,14 +263,14 @@ impl EventEmitter<ComposerEvent> for ComposerView {}
 
 impl ComposerView {
     pub fn new(store: Entity<AppStore>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let (bridge, prefs, providers, last_data_revision) = {
+        let (bridge, prefs, providers, last_settings_revision) = {
             let s = store.read(cx);
 
             (
                 s.bridge().clone(),
                 s.composer_prefs_slice(),
                 s.providers().to_vec(),
-                s.data_revision(),
+                s.settings_revision(),
             )
         };
 
@@ -463,13 +464,13 @@ impl ComposerView {
 
         let store_sub = cx.observe(&store, |this, store, cx| {
             let s = store.read(cx);
-            let data_rev = s.data_revision();
+            let settings_rev = s.settings_revision();
 
-            if data_rev == this.last_data_revision {
+            if settings_rev == this.last_settings_revision {
                 return;
             }
 
-            this.last_data_revision = data_rev;
+            this.last_settings_revision = settings_rev;
 
             let next = s.composer_prefs_slice();
 
@@ -547,8 +548,9 @@ impl ComposerView {
             bridge,
             prefs,
             providers,
-            last_data_revision,
+            last_settings_revision,
             session: ComposerSessionState::default(),
+            mode_option_index: None,
             input,
             attachments: Vec::new(),
             references: Vec::new(),
@@ -1205,6 +1207,8 @@ impl ComposerView {
             let next_chat_id = next.chat_id.clone();
             let workspace_changed = self.session.workspace != next.workspace;
             let commands_changed = self.session.commands != next.commands;
+            let config_changed = self.session.config_options != next.config_options
+                || self.session.models_refreshing != next.models_refreshing;
 
             self.session = next;
 
@@ -1258,7 +1262,10 @@ impl ComposerView {
             }
 
             self.sync_queued_panel(cx);
-            self.sync_model_picker(cx);
+
+            if config_changed {
+                self.sync_model_picker(cx);
+            }
 
             if self.is_mode_locked()
                 && self
@@ -1563,8 +1570,16 @@ impl ComposerView {
         });
     }
 
-    fn sync_model_picker(&self, cx: &mut Context<Self>) {
+    fn sync_model_picker(&mut self, cx: &mut Context<Self>) {
         let partitioned = partition_config_options(&self.session.config_options);
+
+        self.mode_option_index = partitioned.mode.and_then(|mode_opt| {
+            self.session
+                .config_options
+                .iter()
+                .position(|opt| opt.id == mode_opt.id)
+        });
+
         let model = partitioned.model.cloned();
         let extras: Vec<ChatConfigOption> = partitioned.extras.into_iter().cloned().collect();
         let refreshing = self.session.models_refreshing;
@@ -1662,8 +1677,6 @@ impl Render for ComposerView {
             theme.border_subtle
         };
 
-        let partitioned = partition_config_options(&self.session.config_options);
-
         let attach_hover = theme.bg_control;
 
         let attach_tip = if self.images_supported() {
@@ -1706,7 +1719,9 @@ impl Render for ComposerView {
             left_toolbar = left_toolbar.child(provider_pill);
         }
 
-        if let Some(opt) = partitioned.mode
+        if let Some(opt) = self
+            .mode_option_index
+            .and_then(|idx| self.session.config_options.get(idx))
             && let Some(pill) = self.render_mode_select(opt, cx)
         {
             left_toolbar = left_toolbar.child(pill);

@@ -17,7 +17,7 @@ use nmd_chat_ui::{
 };
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::{ChatPhase, PermissionDecision};
-use nmd_protocol::id::ChatId;
+use nmd_protocol::id::{ChatId, WorkspaceId};
 use nmd_protocol::path::local_path_to_native_path_buf;
 use nmd_ui::{
     ActiveTheme, Badge, EmptyState, Icon, IconName, InsetCanvas, ScrollArea, Theme, UiTone,
@@ -35,11 +35,36 @@ struct PendingDoneEntry {
     _task: Task<()>,
 }
 
+struct CachedFeedModel {
+    workspace_names: HashMap<WorkspaceId, String>,
+    chats: Vec<ChatSummary>,
+    needs_you: Vec<usize>,
+    working: Vec<usize>,
+    unread: Vec<usize>,
+    earlier: Vec<usize>,
+    dirty: bool,
+}
+
+impl Default for CachedFeedModel {
+    fn default() -> Self {
+        Self {
+            workspace_names: HashMap::new(),
+            chats: Vec::new(),
+            needs_you: Vec::new(),
+            working: Vec::new(),
+            unread: Vec::new(),
+            earlier: Vec::new(),
+            dirty: true,
+        }
+    }
+}
+
 pub(crate) struct FeedView {
     store: Entity<AppStore>,
     scroll_handle: ScrollHandle,
     pending_done: HashMap<ChatId, PendingDoneEntry>,
     dismissed_chats: HashSet<ChatId>,
+    cached_model: CachedFeedModel,
     window_visible: bool,
     countdown_ticker: Option<Task<()>>,
     relative_time_task: Option<Task<()>>,
@@ -48,35 +73,40 @@ pub(crate) struct FeedView {
 
 impl FeedView {
     pub fn new(store: Entity<AppStore>, cx: &mut Context<Self>) -> Self {
-        let mut last_data_revision = store.read(cx).data_revision();
+        let mut last_feed_revision = store.read(cx).feed_revision();
 
         let store_sub = cx.observe(&store, move |this, store, cx| {
             // Re-surface a previously marked-done chat if it becomes busy or needs attention again.
             let store_ref = store.read(cx);
-            let data_rev = store_ref.data_revision();
+            let feed_rev = store_ref.feed_revision();
 
-            if data_rev == last_data_revision {
+            if feed_rev == last_feed_revision {
                 return;
             }
 
-            last_data_revision = data_rev;
+            last_feed_revision = feed_rev;
+            this.cached_model.dirty = true;
 
-            this.dismissed_chats.retain(|chat_id| {
-                store_ref
-                    .chats()
-                    .iter()
-                    .find(|c| &c.chat_id == chat_id)
-                    .is_some_and(|chat| {
-                        !is_chat_busy(chat)
-                            && chat.phase != ChatPhase::AwaitingPermission
-                            && !chat.activity.has_unread
-                            && !chat.activity.plan_artifact_awaiting_review
-                    })
-            });
+            if !this.dismissed_chats.is_empty() {
+                this.dismissed_chats.retain(|chat_id| {
+                    store_ref
+                        .chats()
+                        .iter()
+                        .find(|c| &c.chat_id == chat_id)
+                        .is_some_and(|chat| {
+                            !is_chat_busy(chat)
+                                && chat.phase != ChatPhase::AwaitingPermission
+                                && !chat.activity.has_unread
+                                && !chat.activity.plan_artifact_awaiting_review
+                        })
+                });
+            }
 
             let feed_active = store_ref.active_surface() == ActiveSurface::Feed;
 
-            this.sync_relative_time_timer(cx);
+            if feed_active || this.relative_time_task.is_some() {
+                this.sync_relative_time_timer(cx);
+            }
 
             if feed_active {
                 cx.notify();
@@ -92,6 +122,7 @@ impl FeedView {
             scroll_handle: ScrollHandle::new(),
             pending_done: HashMap::new(),
             dismissed_chats: HashSet::new(),
+            cached_model: CachedFeedModel::default(),
             window_visible,
             countdown_ticker: None,
             relative_time_task: None,
@@ -210,6 +241,7 @@ impl FeedView {
     fn finish_mark_done(&mut self, chat_id: &ChatId, cx: &mut Context<Self>) {
         self.pending_done.remove(chat_id);
         self.dismissed_chats.insert(chat_id.clone());
+        self.cached_model.dirty = true;
 
         if self.pending_done.is_empty() {
             self.countdown_ticker = None;
@@ -502,40 +534,60 @@ pub(crate) fn classify_feed_status(chat: &ChatSummary) -> FeedCardStatus {
     }
 }
 
-impl Render for FeedView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let current_ms = now_ms();
+impl FeedView {
+    fn ensure_feed_model(&mut self, cx: &App) {
+        if !self.cached_model.dirty {
+            return;
+        }
+
         let store_ref = self.store.read(cx);
 
-        let workspace_names: HashMap<_, _> = store_ref
-            .workspaces()
-            .iter()
-            .map(|ws| (ws.id.clone(), ws.name.clone()))
-            .collect();
+        self.cached_model.workspace_names.clear();
+        self.cached_model.workspace_names.extend(
+            store_ref
+                .workspaces()
+                .iter()
+                .map(|ws| (ws.id.clone(), ws.name.clone())),
+        );
 
-        let mut chats: Vec<ChatSummary> = store_ref
-            .chats()
-            .iter()
-            .filter(|chat| !self.dismissed_chats.contains(&chat.chat_id))
-            .cloned()
-            .collect();
+        self.cached_model.chats.clear();
+        self.cached_model.chats.extend(
+            store_ref
+                .chats()
+                .iter()
+                .filter(|chat| !self.dismissed_chats.contains(&chat.chat_id))
+                .cloned(),
+        );
 
-        chats.sort_by_key(|chat| Reverse(chat.updated_at_ms));
+        self.cached_model
+            .chats
+            .sort_by_key(|chat| Reverse(chat.updated_at_ms));
 
-        let mut needs_you = Vec::new();
-        let mut working = Vec::new();
-        let mut unread = Vec::new();
-        let mut earlier = Vec::new();
+        self.cached_model.needs_you.clear();
+        self.cached_model.working.clear();
+        self.cached_model.unread.clear();
+        self.cached_model.earlier.clear();
 
-        for chat in &chats {
+        for (idx, chat) in self.cached_model.chats.iter().enumerate() {
             match classify_feed_status(chat) {
-                FeedCardStatus::NeedsYou => needs_you.push(chat),
-                FeedCardStatus::Working => working.push(chat),
-                FeedCardStatus::Unread => unread.push(chat),
-                FeedCardStatus::Done => earlier.push(chat),
+                FeedCardStatus::NeedsYou => self.cached_model.needs_you.push(idx),
+                FeedCardStatus::Working => self.cached_model.working.push(idx),
+                FeedCardStatus::Unread => self.cached_model.unread.push(idx),
+                FeedCardStatus::Done => self.cached_model.earlier.push(idx),
             }
         }
+
+        self.cached_model.dirty = false;
+    }
+}
+
+impl Render for FeedView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.ensure_feed_model(cx);
+
+        let theme = cx.theme();
+        let current_ms = now_ms();
+        let model = &self.cached_model;
 
         let mut column = div()
             .flex()
@@ -577,21 +629,21 @@ impl Render for FeedView {
                                     .flex()
                                     .items_center()
                                     .gap(px(6.0))
-                                    .when(!needs_you.is_empty(), |el| {
+                                    .when(!model.needs_you.is_empty(), |el| {
                                         el.child(
                                             Badge::new(format!(
                                                 "{} {}",
-                                                needs_you.len(),
+                                                model.needs_you.len(),
                                                 tr!(cx, "feed.status_needs_you")
                                             ))
                                             .tone(UiTone::Warn),
                                         )
                                     })
-                                    .when(!working.is_empty(), |el| {
+                                    .when(!model.working.is_empty(), |el| {
                                         el.child(
                                             Badge::new(format!(
                                                 "{} {}",
-                                                working.len(),
+                                                model.working.len(),
                                                 tr!(cx, "feed.status_working")
                                             ))
                                             .tone(UiTone::Accent),
@@ -607,22 +659,38 @@ impl Render for FeedView {
                     ),
             );
 
-        let mut sections = Vec::new();
+        let mut sections: Vec<(SharedString, UiTone, &[usize])> = Vec::new();
 
-        if !needs_you.is_empty() {
-            sections.push((tr!(cx, "feed.section_needs_you"), UiTone::Warn, needs_you));
+        if !model.needs_you.is_empty() {
+            sections.push((
+                tr!(cx, "feed.section_needs_you"),
+                UiTone::Warn,
+                &model.needs_you,
+            ));
         }
 
-        if !working.is_empty() {
-            sections.push((tr!(cx, "feed.section_working"), UiTone::Accent, working));
+        if !model.working.is_empty() {
+            sections.push((
+                tr!(cx, "feed.section_working"),
+                UiTone::Accent,
+                &model.working,
+            ));
         }
 
-        if !unread.is_empty() {
-            sections.push((tr!(cx, "feed.section_unread"), UiTone::Accent, unread));
+        if !model.unread.is_empty() {
+            sections.push((
+                tr!(cx, "feed.section_unread"),
+                UiTone::Accent,
+                &model.unread,
+            ));
         }
 
-        if !earlier.is_empty() {
-            sections.push((tr!(cx, "feed.section_earlier"), UiTone::Neutral, earlier));
+        if !model.earlier.is_empty() {
+            sections.push((
+                tr!(cx, "feed.section_earlier"),
+                UiTone::Neutral,
+                &model.earlier,
+            ));
         }
 
         if sections.is_empty() {
@@ -649,8 +717,10 @@ impl Render for FeedView {
                         .child(Badge::new(group.len().to_string()).tone(tone)),
                 );
 
-                for chat in group {
-                    let ws_name = workspace_names
+                for &chat_idx in group {
+                    let chat = &model.chats[chat_idx];
+                    let ws_name = model
+                        .workspace_names
                         .get(&chat.workspace_id)
                         .map(String::as_str)
                         .unwrap_or("");

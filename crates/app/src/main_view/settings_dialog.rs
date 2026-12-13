@@ -193,10 +193,10 @@ impl SettingsDialog {
         let about_panel =
             cx.new(|cx| AboutSettingsPanel::new(store.clone(), overlays.clone(), updater, cx));
 
-        let mut last_data_revision = store.read(cx).data_revision();
+        let mut last_data_revision = store.read(cx).settings_revision();
 
         let store_sub = cx.observe(&store, move |this, store, cx| {
-            let data_rev = store.read(cx).data_revision();
+            let data_rev = store.read(cx).settings_revision();
 
             if data_rev == last_data_revision {
                 return;

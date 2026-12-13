@@ -3,13 +3,12 @@
 //! configuration popover.
 
 use std::cell::Cell;
-use std::f32::consts::TAU;
 use std::time::Duration;
 
 use gpui::{
-    Anchor, Animation, AnimationExt, AnyElement, App, ClickEvent, Context, Entity, FontWeight,
-    InteractiveElement, IntoElement, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, point, px,
+    Anchor, AnyElement, App, ClickEvent, Context, Easing, Entity, FontWeight, InteractiveElement,
+    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, TimedTransformation, Transformation, Window, div, point, px,
 };
 use nmd_chat_ui::{
     StatusBarItemDisplayModel, format_cache_hit_rate_display, format_git_branch_display,
@@ -34,7 +33,7 @@ const TTFT_PULSE_PERIOD_MS: u64 = 1_400;
 pub(crate) struct StatusBar {
     store: Entity<AppStore>,
     prefs: StatusBarPrefsSlice,
-    last_data_revision: u64,
+    last_settings_revision: u64,
     git_branch: Option<WorkspaceGitBranch>,
     has_workspace: bool,
     phase: ChatPhase,
@@ -46,21 +45,21 @@ pub(crate) struct StatusBar {
 
 impl StatusBar {
     pub fn new(store: Entity<AppStore>, window_visible: bool, cx: &mut Context<Self>) -> Self {
-        let (prefs, last_data_revision) = {
+        let (prefs, last_settings_revision) = {
             let s = store.read(cx);
 
-            (s.status_bar_prefs_slice(), s.data_revision())
+            (s.status_bar_prefs_slice(), s.settings_revision())
         };
 
         let store_sub = cx.observe(&store, |this, store, cx| {
             let s = store.read(cx);
-            let data_rev = s.data_revision();
+            let settings_rev = s.settings_revision();
 
-            if data_rev == this.last_data_revision {
+            if settings_rev == this.last_settings_revision {
                 return;
             }
 
-            this.last_data_revision = data_rev;
+            this.last_settings_revision = settings_rev;
 
             let next = s.status_bar_prefs_slice();
 
@@ -77,7 +76,7 @@ impl StatusBar {
         Self {
             store,
             prefs,
-            last_data_revision,
+            last_settings_revision,
             git_branch: None,
             has_workspace: false,
             phase: ChatPhase::Idle,
@@ -233,16 +232,13 @@ impl StatusBar {
 
             let label_node: AnyElement = if display.pulse && allow_motion {
                 label_el
-                    .with_animation(
-                        "status-bar-ttft-pulse",
-                        Animation::new(Duration::from_millis(TTFT_PULSE_PERIOD_MS))
-                            .repeat()
+                    .with_timed_transformation(
+                        TimedTransformation::new(Duration::from_millis(TTFT_PULSE_PERIOD_MS))
+                            .from(Transformation::alpha(0.80))
+                            .to(Transformation::alpha(0.35))
+                            .with_alpha_easing(Easing::EaseInOut)
+                            .alternate()
                             .with_max_fps(20.0),
-                        move |el, delta| {
-                            let wave = ((delta * TAU).cos() + 1.0) * 0.5;
-
-                            el.opacity(0.35 + 0.45 * wave)
-                        },
                     )
                     .into_any_element()
             } else {
