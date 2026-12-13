@@ -8,9 +8,7 @@ use std::time::Duration;
 
 use nmd_protocol::id::ProviderId;
 use nmd_protocol::mcp::McpServerConfig;
-use nmd_protocol::provider::{
-    ACP_PRESETS, DiscoveredProviderModel, ProviderConfig, ProviderOptions,
-};
+use nmd_protocol::provider::{DiscoveredProviderModel, ProviderConfig, ProviderOptions};
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 
@@ -18,11 +16,12 @@ use crate::acp::{AcpClient, AcpDialect, AcpLaunchConfig};
 use crate::agent_client::{BoxFuture, ClientEvent, SharedAgentClient, sanitize_additional_dirs};
 use crate::claude::{ClaudeClient, ClaudeLaunchConfig};
 use crate::codex::{CodexClient, CodexPoolKey, CodexProcessPool, ProcessCodexConnector};
+use crate::drivers::driver_for_kind;
 use crate::dsh::normalize::compute_dsh_mcp_fingerprint;
 use crate::dsh::{DshClient, DshPoolKey, DshProcessPool, ProcessDshConnector};
 use crate::error::RuntimeError;
 use crate::provider_ops::{
-    antigravity_args_have_endpoint, codex_models_to_discovered, dsh_catalog_to_discovered,
+    codex_models_to_discovered, dsh_catalog_to_discovered,
     extract_discovered_models_from_config_options,
 };
 use crate::stdio_transport::StdioTransportConfig;
@@ -343,22 +342,12 @@ impl AgentClientFactory for DefaultAgentClientFactory {
     }
 }
 
-pub(crate) fn provider_debug_log_enabled(options: &ProviderOptions) -> bool {
-    match options {
-        ProviderOptions::Antigravity(opts) => opts.debug_log,
-        ProviderOptions::Claude(opts) => opts.debug_log,
-        ProviderOptions::Codex(opts) => opts.debug_log,
-        ProviderOptions::Dsh(opts) => opts.debug_log,
-        ProviderOptions::Acp(opts) => opts.debug_log,
-    }
-}
-
 pub(crate) fn resolve_provider_debug_log_path(
     debug_log_dir: Option<&Path>,
     provider: &ProviderConfig,
     timestamp_ms: u64,
 ) -> Option<PathBuf> {
-    if !provider_debug_log_enabled(&provider.options) {
+    if !provider.options.debug_log() {
         return None;
     }
 
@@ -391,24 +380,12 @@ pub(crate) fn resolve_provider_debug_log_path(
 pub(crate) fn build_acp_launch_config(
     request: &ClientSpawnRequest,
 ) -> Result<AcpLaunchConfig, RuntimeError> {
+    let kind = request.provider.kind();
+
     match &request.provider.options {
-        ProviderOptions::Antigravity(opts) => {
-            let command = if opts.binary_path.trim().is_empty() {
-                "agy".to_string()
-            } else {
-                opts.binary_path.clone()
-            };
-
-            let mut args = vec!["acp".to_string()];
-
-            let endpoint = request.provider.options.custom_api_endpoint();
-
-            if !endpoint.is_empty() && !antigravity_args_have_endpoint(&opts.extra_args) {
-                args.push("--cloud_code_endpoint".to_string());
-                args.push(endpoint.to_string());
-            }
-
-            args.extend(opts.extra_args.clone());
+        ProviderOptions::Antigravity(_) => {
+            let spec = driver_for_kind(kind).build_launch_spec(&request.provider.options);
+            let mut args = spec.args;
 
             let cwd_str = request.cwd.to_string_lossy();
 
@@ -427,7 +404,7 @@ pub(crate) fn build_acp_launch_config(
             }
 
             Ok(AcpLaunchConfig {
-                command,
+                command: spec.command,
                 args,
                 cwd: request.cwd.clone(),
                 env_overrides: request.env_overrides.clone(),
@@ -438,38 +415,13 @@ pub(crate) fn build_acp_launch_config(
             })
         }
         ProviderOptions::Acp(opts) => {
-            let preset = opts
-                .preset
-                .as_deref()
-                .and_then(|id| ACP_PRESETS.iter().find(|entry| entry.id == id));
+            let spec = driver_for_kind(kind).build_launch_spec(&request.provider.options);
 
-            let command = if opts.command.trim().is_empty() {
-                preset
-                    .map(|entry| entry.default_command.to_string())
-                    .unwrap_or_default()
-            } else {
-                opts.command.clone()
-            };
-
-            if command.trim().is_empty() {
+            if spec.command.trim().is_empty() {
                 return Err(RuntimeError::invalid_request(
                     "ACP provider command cannot be empty",
                 ));
             }
-
-            let args = if opts.args.is_empty() {
-                preset
-                    .map(|entry| {
-                        entry
-                            .default_args
-                            .iter()
-                            .map(|s| (*s).to_string())
-                            .collect()
-                    })
-                    .unwrap_or_default()
-            } else {
-                opts.args.clone()
-            };
 
             let dialect = match opts.preset.as_deref() {
                 Some("opencode") => AcpDialect::OpenCode,
@@ -477,8 +429,8 @@ pub(crate) fn build_acp_launch_config(
             };
 
             Ok(AcpLaunchConfig {
-                command,
-                args,
+                command: spec.command,
+                args: spec.args,
                 cwd: request.cwd.clone(),
                 env_overrides: request.env_overrides.clone(),
                 unset_env: request.unset_env.clone(),
@@ -490,16 +442,18 @@ pub(crate) fn build_acp_launch_config(
         ProviderOptions::Claude(_) | ProviderOptions::Codex(_) | ProviderOptions::Dsh(_) => {
             Err(RuntimeError::unsupported(format!(
                 "Provider backend '{}' does not use ACP transport",
-                request.provider.kind().as_str()
+                kind.as_str()
             )))
         }
     }
 }
 
-/// Returns the default built-in provider configurations seeded into a fresh SQLite database.
 pub(crate) fn provider_auto_allow_mcp_in_auto_mode(provider: &ProviderConfig) -> bool {
-    matches!(
-        &provider.options,
-        ProviderOptions::Antigravity(opts) if opts.auto_allow_mcp_in_auto_mode
-    )
+    driver_for_kind(provider.kind())
+        .capabilities()
+        .supports_mcp_auto_allow_in_auto_mode
+        && matches!(
+            &provider.options,
+            ProviderOptions::Antigravity(opts) if opts.auto_allow_mcp_in_auto_mode
+        )
 }

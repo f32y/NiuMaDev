@@ -79,7 +79,7 @@ pub use crate::plan_card::{
     render_plan_step_row,
 };
 pub use crate::prompt_cards::{
-    AuthRequiredCardHandlers, AuthRequiredGuidance, ChoicePickFn, CollapsedToggleFn, CopyCodeFn,
+    AuthRequiredCardHandlers, AuthRequiredCardModel, ChoicePickFn, CollapsedToggleFn, CopyCodeFn,
     CopyCommandFn, OTHER_OPTION_SENTINEL, PermissionRespondFn, PlanHeightChangeFn, PlanToggleFn,
     PromptCardsPanel, PromptCardsPanelEvent, PromptCardsPanelStyle, PromptSubagentContext,
     QuestionCardHandlers, QuestionDisclosureState, QuestionDraftState, QuestionFieldValidation,
@@ -88,7 +88,6 @@ pub use crate::prompt_cards::{
     effective_choice_options, estimate_auth_required_card_height, estimate_prompt_stack_height,
     is_safe_http_url, render_auth_required_card, render_permission_card, render_plan_bar,
     render_question_card, render_url_card, render_workspace_trust_modal,
-    resolve_auth_required_guidance,
 };
 pub use crate::provider_assets::{APP_ICON_ASSET_PATH, ProviderAssets, ProviderIcon, ProviderLogo};
 pub use crate::queued_prompts_panel::{

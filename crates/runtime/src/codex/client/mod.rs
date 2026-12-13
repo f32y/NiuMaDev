@@ -470,6 +470,12 @@ impl AgentClient for CodexClient {
                     supports_rewind_conversation: true,
                     supports_rewind_files: false,
                     steering_mode: Some(SteeringMode::Extension),
+                    session_policy: Some(
+                        crate::drivers::driver_for_kind(
+                            nmd_protocol::provider::ProviderKind::Codex,
+                        )
+                        .default_session_policy(),
+                    ),
                 },
             })
         })

@@ -118,7 +118,9 @@ impl ActiveChat {
         let (result, evicted) = {
             let mut core = self.core.lock();
 
-            let force_refresh_unsettled = core.policy().force_refresh_unsettled_subagents_on_open;
+            let force_refresh_unsettled = core
+                .session_policy()
+                .force_refresh_unsettled_subagents_on_open;
 
             let res = core.subagents.open_stream(
                 subagent_id,

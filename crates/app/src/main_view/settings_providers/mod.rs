@@ -18,19 +18,19 @@ use gpui::{EntityInputHandler, Pixels, point};
 use nmd_chat_ui::ProviderLogo;
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::id::ProviderId;
-#[cfg(test)]
-use nmd_protocol::provider::ACP_PRESETS;
 use nmd_protocol::provider::{
     DEFAULT_CUSTOM_CACHE_TTL_MINUTES, PROMPT_CACHE_TTL_MAX_MINUTES, PROMPT_CACHE_TTL_MIN_MINUTES,
     PromptCacheTtl, ProviderApiConfig, ProviderConfig, ProviderOptions, ProviderStatusSnapshot,
 };
+#[cfg(test)]
+use nmd_runtime::drivers::ACP_PRESETS;
 use nmd_runtime::provider_ops::{format_shell_args, is_provider_runtime_equal, parse_shell_args};
 use nmd_ui::{
     MasterDetailLayout, OVERLAY_PRIORITY_DIALOG, TextInputEvent, TextInputView, Theme, ToastTone,
 };
 
 use self::env_editor::{EnvDraftList, EnvEditorTarget, GlobalEnvDraft, PasteEnvDialog};
-use self::helpers::{custom_api_endpoint_placeholder, default_command_hint, set_option_directory};
+use self::helpers::{custom_api_endpoint_placeholder, default_command_hint};
 use self::model_edit_modal::ModelEditDialog;
 use self::wizard_modal::AddProviderWizard;
 #[cfg(test)]
@@ -1144,7 +1144,7 @@ impl ProvidersSettingsPanel {
 
                     let _ = this.update(cx, |panel, cx| {
                         if let Some(draft) = &mut panel.provider_draft {
-                            set_option_directory(&mut draft.base.options, display);
+                            draft.base.options.set_config_dir(display);
                         }
 
                         panel.save_discrete_provider_change(cx);

@@ -1,19 +1,16 @@
 use std::collections::{HashMap, HashSet};
 
-use nmd_protocol::chat::{ChatConfigOption, ChatConfigOptionType, ConfigSelectOption};
+use nmd_protocol::chat::{
+    ChatConfigOption, ChatConfigOptionKind, ChatConfigOptionType, ConfigSelectOption,
+};
 use nmd_protocol::provider::{
     DiscoveredProviderModel, ModelOptionChoice, ModelOptionDescriptor, ModelThoughtLevelsPolicy,
     ProviderConfig, ProviderKind, ProviderModelSettings, format_thought_level_label,
 };
 
-use crate::claude::normalize::{CLAUDE_FULL_ACCESS_UI_MODE, CLAUDE_MODE_PRESETS};
-use crate::codex::normalize::{
-    CODEX_FULL_ACCESS_UI_MODE, CODEX_MODE_PRESETS, CodexModelDescriptor,
-};
-use crate::dsh::normalize::{
-    DSH_BYPASS_MODE_ID, DSH_DEFAULT_MODE_ID, DSH_PLAN_MODE_ID, DshModelCatalog,
-};
-use crate::normalize_common::options_from_presets;
+use crate::codex::normalize::CodexModelDescriptor;
+use crate::drivers::{driver_for_kind, is_elevated_permission_mode};
+use crate::dsh::normalize::DshModelCatalog;
 use crate::thought_level_memory::{ModelThoughtLevelMemory, is_thought_level_option_id};
 
 /// Converts Codex model descriptors into normalized `DiscoveredProviderModel` entries.
@@ -217,161 +214,42 @@ impl PendingChatOptions {
     }
 }
 
-fn is_bypass_mode_value(value: &str) -> bool {
-    let lower = value.to_ascii_lowercase();
-
-    lower == CLAUDE_FULL_ACCESS_UI_MODE
-        || lower == CODEX_FULL_ACCESS_UI_MODE
-        || lower == DSH_BYPASS_MODE_ID
-        || lower == "bypasspermissions"
-        || lower == "yolo"
-}
-
 fn ensure_full_access_mode_choice(opt: &mut ChatConfigOption, provider_kind: ProviderKind) {
-    if opt
-        .options
-        .iter()
-        .any(|choice| is_bypass_mode_value(&choice.value))
-    {
+    if opt.options.iter().any(|choice| {
+        choice.is_elevated_permission
+            || is_elevated_permission_mode(&choice.value, Some(&choice.name))
+    }) {
         return;
     }
 
-    let (value, name, description) = if provider_kind == ProviderKind::Dsh {
-        (
-            DSH_BYPASS_MODE_ID.to_string(),
-            "Full Access".to_string(),
-            "Allow full filesystem and shell execution without approval prompts.".to_string(),
-        )
-    } else {
-        (
-            CLAUDE_FULL_ACCESS_UI_MODE.to_string(),
-            "Full access".to_string(),
-            "Auto-approve all tool permission requests without asking.".to_string(),
-        )
-    };
-
-    opt.options.push(ConfigSelectOption {
-        value,
-        name,
-        description: Some(description),
-        is_custom: None,
-        is_favorite: None,
-    });
+    opt.options
+        .push(driver_for_kind(provider_kind).full_access_mode_choice());
 }
 
-const DSH_MODE_PRESETS: &[(&str, &str, &str)] = &[
-    (
-        DSH_DEFAULT_MODE_ID,
-        "Workspace Write",
-        "Read anywhere in workspace, write within workspace, ask before escalation.",
-    ),
-    (
-        "read-only",
-        "Read Only",
-        "Read files and inspect workspace without writing or running mutating commands.",
-    ),
-    (
-        DSH_BYPASS_MODE_ID,
-        "Full Access",
-        "Allow full filesystem and shell execution without approval prompts.",
-    ),
-    (
-        DSH_PLAN_MODE_ID,
-        "Plan",
-        "Research and draft an implementation plan before making changes.",
-    ),
-];
-
-const ANTIGRAVITY_MODE_PRESETS: &[(&str, &str, &str)] = &[
-    (
-        "auto",
-        "Auto",
-        "Approve edits and safe commands; ask before irreversible actions.",
-    ),
-    (
-        "default",
-        "Default",
-        "Ask before edits and commands, per your permission settings.",
-    ),
-    (
-        "accept-edits",
-        "Accept edits",
-        "Approve file edits in the workspace without asking.",
-    ),
-    ("plan", "Plan", "Plan carefully before executing a task."),
-    (
-        CLAUDE_FULL_ACCESS_UI_MODE,
-        "Full access",
-        "Auto-approve all tool permission requests without asking.",
-    ),
-];
-
-const ACP_MODE_PRESETS: &[(&str, &str, &str)] = &[
-    ("default", "Default", "Standard agent permission mode."),
-    ("plan", "Plan", "Plan changes before modifying files."),
-    (
-        CLAUDE_FULL_ACCESS_UI_MODE,
-        "Full access",
-        "Auto-approve all tool permission requests without asking.",
-    ),
-];
-
 pub fn default_mode_option_for_provider(provider: &ProviderConfig) -> ChatConfigOption {
-    let (default_value, choices) = match provider.kind() {
-        ProviderKind::Claude => ("auto", options_from_presets(CLAUDE_MODE_PRESETS)),
-        ProviderKind::Codex => (
-            "auto",
-            CODEX_MODE_PRESETS
-                .iter()
-                .map(|p| ConfigSelectOption::new(p.id, p.name).with_description(p.description))
-                .collect(),
-        ),
-        ProviderKind::Dsh => (DSH_DEFAULT_MODE_ID, options_from_presets(DSH_MODE_PRESETS)),
-        ProviderKind::Antigravity => ("auto", options_from_presets(ANTIGRAVITY_MODE_PRESETS)),
-        ProviderKind::Acp => ("default", options_from_presets(ACP_MODE_PRESETS)),
-    };
-
-    ChatConfigOption::select("mode", "Mode", default_value, choices)
+    driver_for_kind(provider.kind()).default_mode_option()
 }
 
 /// Normalizes legacy provider-specific mode identifiers (for example Antigravity's old `"ask"`
 /// placeholder into its real `"default"` ACP mode).
 pub fn normalize_provider_mode_id(provider_kind: ProviderKind, raw_mode: &str) -> Option<String> {
-    let trimmed = raw_mode.trim();
-
-    if trimmed.is_empty() {
-        return None;
-    }
-
-    if provider_kind == ProviderKind::Antigravity && trimmed.eq_ignore_ascii_case("ask") {
-        return Some("default".to_string());
-    }
-
-    Some(trimmed.to_string())
+    driver_for_kind(provider_kind).normalize_mode_id(raw_mode)
 }
 
 /// Resolves the effective default permission mode for a provider.
-/// Uses the configured `default_mode` when set; otherwise returns `"auto"` for
-/// providers whose built-in default permission mode is `"auto"` (Claude, Codex, Antigravity),
-/// and `None` for providers whose unset state defers to the harness default (DeepSeek, ACP).
 pub fn resolve_provider_default_mode(provider: &ProviderConfig) -> Option<String> {
-    let provider_kind = provider.kind();
+    let driver = driver_for_kind(provider.kind());
 
     if let Some(configured) = provider
         .models
         .as_ref()
         .and_then(|s| s.default_mode.as_deref())
-        .and_then(|raw| normalize_provider_mode_id(provider_kind, raw))
+        .and_then(|raw| driver.normalize_mode_id(raw))
     {
         return Some(configured);
     }
 
-    match provider_kind {
-        ProviderKind::Claude | ProviderKind::Codex | ProviderKind::Antigravity => {
-            Some("auto".to_string())
-        }
-        ProviderKind::Dsh | ProviderKind::Acp => None,
-    }
+    driver.implicit_default_mode().map(str::to_string)
 }
 
 /// Resolves a persisted `last_model_id` against a list of available model choices.
@@ -490,13 +368,10 @@ pub fn resolve_effective_thought_option(
                         continue;
                     }
 
-                    built.push(ConfigSelectOption {
-                        value: trimmed.to_string(),
-                        name: level.display_label(),
-                        description: level.display_description(),
-                        is_custom: None,
-                        is_favorite: None,
-                    });
+                    built.push(
+                        ConfigSelectOption::new(trimmed, level.display_label())
+                            .with_optional_description(level.display_description()),
+                    );
                 }
 
                 if built.is_empty() {
@@ -516,12 +391,9 @@ pub fn resolve_effective_thought_option(
                 } else if let Some((_, _, _, choices)) = discovered_thought {
                     let mapped: Vec<ConfigSelectOption> = choices
                         .iter()
-                        .map(|choice| ConfigSelectOption {
-                            value: choice.value.clone(),
-                            name: choice.label.clone(),
-                            description: choice.description.clone(),
-                            is_custom: None,
-                            is_favorite: None,
+                        .map(|choice| {
+                            ConfigSelectOption::new(choice.value.clone(), choice.label.clone())
+                                .with_optional_description(choice.description.clone())
                         })
                         .collect();
 
@@ -568,6 +440,7 @@ pub fn resolve_effective_thought_option(
     Some(ChatConfigOption {
         id: option_id,
         name: option_name,
+        kind: ChatConfigOptionKind::ThoughtLevel,
         category: Some("thought_level".to_string()),
         description: option_description,
         option_type: ChatConfigOptionType::Select,
@@ -605,6 +478,7 @@ fn curate_model_choices(
                 description: entry.description.clone(),
                 is_custom: entry.is_custom,
                 is_favorite: favorites.contains(entry.value.as_str()).then_some(true),
+                is_elevated_permission: entry.is_elevated_permission,
             },
         );
     }
@@ -643,6 +517,7 @@ fn curate_model_choices(
                     description: fallback_desc,
                     is_custom: (!existed).then_some(true),
                     is_favorite: favorites.contains(trimmed_slug).then_some(true),
+                    is_elevated_permission: false,
                 },
             );
         }
@@ -819,16 +694,15 @@ pub fn build_prestart_config_options(
     let base_model_choices: Vec<ConfigSelectOption> = if !discovered_models.is_empty() {
         discovered_models
             .iter()
-            .map(|entry| ConfigSelectOption {
-                value: entry.slug.clone(),
-                name: if entry.name.trim().is_empty() {
+            .map(|entry| {
+                let name = if entry.name.trim().is_empty() {
                     entry.slug.clone()
                 } else {
                     entry.name.clone()
-                },
-                description: entry.description.clone(),
-                is_custom: None,
-                is_favorite: None,
+                };
+
+                ConfigSelectOption::new(entry.slug.clone(), name)
+                    .with_optional_description(entry.description.clone())
             })
             .collect()
     } else {
@@ -884,15 +758,12 @@ pub fn build_prestart_config_options(
 
     let mut options = vec![
         mode_opt,
-        ChatConfigOption {
-            id: "model".to_string(),
-            name: "Model".to_string(),
-            category: Some("model".to_string()),
-            description: None,
-            option_type: ChatConfigOptionType::Select,
-            current_value: resolved_model_slug.clone(),
-            options: curated_models,
-        },
+        ChatConfigOption::select(
+            "model",
+            "Model",
+            resolved_model_slug.clone(),
+            curated_models,
+        ),
     ];
 
     if !resolved_model_slug.is_empty() {

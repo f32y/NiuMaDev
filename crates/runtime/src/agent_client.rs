@@ -20,6 +20,18 @@ use crate::error::RuntimeError;
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
+/// Driver-declared behavioral policy governing background work, subagent refresh,
+/// client-side full-access overlay, and auto-mode MCP permissions inside `ActiveChat`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClientSessionPolicy {
+    pub auto_allows_mcp_in_auto_mode: bool,
+    pub supports_reactive_background_activity: bool,
+    pub supports_client_side_full_access_overlay: bool,
+    pub force_refresh_unsettled_subagents_on_open: bool,
+    pub awaits_background_work_after_turn: bool,
+    pub cancel_turn_stops_only_non_background_work: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ClientCapabilities {
     pub supports_images: bool,
@@ -31,6 +43,7 @@ pub struct ClientCapabilities {
     pub supports_rewind_conversation: bool,
     pub supports_rewind_files: bool,
     pub steering_mode: Option<SteeringMode>,
+    pub session_policy: Option<ClientSessionPolicy>,
 }
 
 /// Normalizes and deduplicates additional workspace directories, omitting blanks and any

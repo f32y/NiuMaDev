@@ -25,18 +25,16 @@ use image::{ImageBuffer, ImageFormat as RasterImageFormat, Rgba};
 use nmd_chat_ui::{
     CompletionTrigger, MINIMAP_RESTING_MAX_BARS, MergedSlashCommand, MessageActionTarget,
     PreparedRow, clear_mermaid_cache, detect_completion_trigger, filter_merged_slash_commands,
-    resolve_auth_required_guidance,
 };
 use nmd_i18n::ActiveLocale;
 use nmd_protocol::chat::{
-    AssistantMessageItem, ChatBackendMeta, ChatConfigOption, ChatConfigOptionType, ChatPatch,
-    ChatPhase, ChatSnapshot, ConfigSelectOption, ContextUsage, FileReference, FileReferenceKind,
-    PermissionOption, PermissionOptionKind, PermissionPrompt, PlanStep, PlanStepStatus,
-    QuestionField, QuestionFieldKind, QuestionOption, QuestionPrompt, QuestionPromptSource,
-    QueuedPromptItem, SlashCommand, SubagentOperation, SubagentStatus, SubagentStopOutcome,
-    ToolCallKind, ToolCallStatus, ToolDiff, ToolDiffChangeKind, ToolLocation, TranscriptItem,
-    TurnOutcome, TurnStatusItem, UrlPrompt, UserMessageItem, ViewCursor, ViewOp, ViewSlotPatch,
-    ViewSlots,
+    AssistantMessageItem, ChatBackendMeta, ChatConfigOption, ChatPatch, ChatPhase, ChatSnapshot,
+    ConfigSelectOption, ContextUsage, FileReference, FileReferenceKind, PermissionOption,
+    PermissionOptionKind, PermissionPrompt, PlanStep, PlanStepStatus, QuestionField,
+    QuestionFieldKind, QuestionOption, QuestionPrompt, QuestionPromptSource, QueuedPromptItem,
+    SlashCommand, SubagentOperation, SubagentStatus, SubagentStopOutcome, ToolCallKind,
+    ToolCallStatus, ToolDiff, ToolDiffChangeKind, ToolLocation, TranscriptItem, TurnOutcome,
+    TurnStatusItem, UrlPrompt, UserMessageItem, ViewCursor, ViewOp, ViewSlotPatch, ViewSlots,
 };
 use nmd_protocol::id::{
     ChatId, ExternalChatId, McpServerId, ProviderId, SubagentId, TerminalProfileId, ThemeId,
@@ -3365,57 +3363,38 @@ async fn composer_toolbar_positions_mode_left_and_model_with_effort_radio_group_
         .detach();
     });
 
-    let mode_option = ChatConfigOption {
-        id: "mode".to_string(),
-        name: "Mode".to_string(),
-        category: Some("mode".to_string()),
-        description: None,
-        option_type: ChatConfigOptionType::Select,
-        current_value: "default".to_string(),
-        options: vec![
+    let mode_option = ChatConfigOption::select(
+        "mode",
+        "Mode",
+        "default",
+        vec![
             ConfigSelectOption::new("default", "Default"),
             ConfigSelectOption::new("auto", "Auto"),
         ],
-    };
+    );
 
-    let model_option = ChatConfigOption {
-        id: "model".to_string(),
-        name: "Model".to_string(),
-        category: Some("model".to_string()),
-        description: None,
-        option_type: ChatConfigOptionType::Select,
-        current_value: "gemini-4".to_string(),
-        options: vec![
-            ConfigSelectOption {
-                value: "gemini-4".to_string(),
-                name: "Gemini 4 Neon".to_string(),
-                description: Some("Flagship reasoning model".to_string()),
-                is_custom: None,
-                is_favorite: None,
-            },
-            ConfigSelectOption {
-                value: "gemini-4-flash".to_string(),
-                name: "Gemini 4 Flash".to_string(),
-                description: Some("Fast iteration model".to_string()),
-                is_custom: None,
-                is_favorite: None,
-            },
+    let model_option = ChatConfigOption::select(
+        "model",
+        "Model",
+        "gemini-4",
+        vec![
+            ConfigSelectOption::new("gemini-4", "Gemini 4 Neon")
+                .with_description("Flagship reasoning model"),
+            ConfigSelectOption::new("gemini-4-flash", "Gemini 4 Flash")
+                .with_description("Fast iteration model"),
         ],
-    };
+    );
 
-    let effort_option = ChatConfigOption {
-        id: "thought_level".to_string(),
-        name: "Reasoning".to_string(),
-        category: Some("thought_level".to_string()),
-        description: None,
-        option_type: ChatConfigOptionType::Select,
-        current_value: "medium".to_string(),
-        options: vec![
+    let effort_option = ChatConfigOption::select(
+        "thought_level",
+        "Reasoning",
+        "medium",
+        vec![
             ConfigSelectOption::new("low", "Low"),
             ConfigSelectOption::new("medium", "Medium"),
             ConfigSelectOption::new("high", "High"),
         ],
-    };
+    );
 
     let base_slots = ViewSlots {
         phase: ChatPhase::Ready,
@@ -5165,42 +5144,33 @@ async fn new_chat_shows_prestart_selectors_queues_options_and_locks_mode_while_w
     let (release_tx, release_rx) = oneshot::channel::<()>();
 
     let live_initial_options = vec![
-        ChatConfigOption {
-            id: "mode".to_string(),
-            name: "Mode".to_string(),
-            category: Some("mode".to_string()),
-            description: None,
-            option_type: ChatConfigOptionType::Select,
-            current_value: "auto".to_string(),
-            options: vec![
+        ChatConfigOption::select(
+            "mode",
+            "Mode",
+            "auto",
+            vec![
                 ConfigSelectOption::new("auto", "Auto"),
                 ConfigSelectOption::new("plan", "Plan"),
             ],
-        },
-        ChatConfigOption {
-            id: "model".to_string(),
-            name: "Model".to_string(),
-            category: Some("model".to_string()),
-            description: None,
-            option_type: ChatConfigOptionType::Select,
-            current_value: "claude-sonnet-4".to_string(),
-            options: vec![
+        ),
+        ChatConfigOption::select(
+            "model",
+            "Model",
+            "claude-sonnet-4",
+            vec![
                 ConfigSelectOption::new("claude-sonnet-4", "Claude Sonnet 4"),
                 ConfigSelectOption::new("claude-opus-4", "Claude Opus 4"),
             ],
-        },
-        ChatConfigOption {
-            id: "thought_level".to_string(),
-            name: "Effort".to_string(),
-            category: Some("thought_level".to_string()),
-            description: None,
-            option_type: ChatConfigOptionType::Select,
-            current_value: "high".to_string(),
-            options: vec![
+        ),
+        ChatConfigOption::select(
+            "thought_level",
+            "Effort",
+            "high",
+            vec![
                 ConfigSelectOption::new("high", "High"),
                 ConfigSelectOption::new("max", "Max"),
             ],
-        },
+        ),
     ];
 
     let call_log_for_factory = Arc::clone(&call_log);
@@ -5497,15 +5467,21 @@ async fn new_chat_shows_prestart_selectors_queues_options_and_locks_mode_while_w
 
 #[test]
 fn permission_mode_highlight_matches_only_full_access() {
-    use super::composer_view::is_full_access_mode;
+    use nmd_runtime::drivers::is_elevated_permission_mode;
 
-    assert!(is_full_access_mode("full-access", Some("Full access")));
-    assert!(is_full_access_mode(
+    assert!(is_elevated_permission_mode(
+        "full-access",
+        Some("Full access")
+    ));
+    assert!(is_elevated_permission_mode(
         "danger-full-access",
         Some("Full Access")
     ));
-    assert!(is_full_access_mode("bypassPermissions", None));
-    assert!(is_full_access_mode("custom-id", Some("Full access")));
+    assert!(is_elevated_permission_mode("bypassPermissions", None));
+    assert!(is_elevated_permission_mode(
+        "custom-id",
+        Some("Full access")
+    ));
 
     for (value, label) in [
         ("auto", Some("Auto")),
@@ -5518,7 +5494,7 @@ fn permission_mode_highlight_matches_only_full_access() {
         ("read-only", Some("Read Only")),
     ] {
         assert!(
-            !is_full_access_mode(value, label),
+            !is_elevated_permission_mode(value, label),
             "mode ({value}, {label:?}) must render with normal text color"
         );
     }
@@ -7315,7 +7291,8 @@ fn auth_required_guidance_and_composer_height_cover_all_providers() {
         sort_order: 0,
     };
 
-    let claude_guidance = resolve_auth_required_guidance(Some(&claude), Some(ProviderKind::Claude));
+    let claude_guidance =
+        nmd_runtime::drivers::resolve_auth_guidance(Some(&claude), Some(ProviderKind::Claude));
 
     assert_eq!(claude_guidance.provider_name, "Claude Code");
     assert_eq!(
@@ -7335,8 +7312,10 @@ fn auth_required_guidance_and_composer_height_cover_all_providers() {
         custom_api: None,
     });
 
-    let custom_guidance =
-        resolve_auth_required_guidance(Some(&custom_claude), Some(ProviderKind::Claude));
+    let custom_guidance = nmd_runtime::drivers::resolve_auth_guidance(
+        Some(&custom_claude),
+        Some(ProviderKind::Claude),
+    );
 
     assert_eq!(
         custom_guidance.login_command.as_deref(),
@@ -7364,7 +7343,8 @@ fn auth_required_guidance_and_composer_height_cover_all_providers() {
         sort_order: 1,
     };
 
-    let codex_guidance = resolve_auth_required_guidance(Some(&codex), Some(ProviderKind::Codex));
+    let codex_guidance =
+        nmd_runtime::drivers::resolve_auth_guidance(Some(&codex), Some(ProviderKind::Codex));
 
     assert_eq!(codex_guidance.login_command.as_deref(), Some("codex login"));
     assert_eq!(codex_guidance.env_var_hint, Some("OPENAI_API_KEY"));
@@ -7390,7 +7370,8 @@ fn auth_required_guidance_and_composer_height_cover_all_providers() {
         sort_order: 2,
     };
 
-    let dsh_guidance = resolve_auth_required_guidance(Some(&dsh), Some(ProviderKind::Dsh));
+    let dsh_guidance =
+        nmd_runtime::drivers::resolve_auth_guidance(Some(&dsh), Some(ProviderKind::Dsh));
 
     assert_eq!(dsh_guidance.login_command, None);
     assert_eq!(dsh_guidance.env_var_hint, Some("DEEPSEEK_API_KEY"));
@@ -7416,12 +7397,18 @@ fn auth_required_guidance_and_composer_height_cover_all_providers() {
         sort_order: 3,
     };
 
-    let agy_guidance =
-        resolve_auth_required_guidance(Some(&antigravity), Some(ProviderKind::Antigravity));
+    let agy_guidance = nmd_runtime::drivers::resolve_auth_guidance(
+        Some(&antigravity),
+        Some(ProviderKind::Antigravity),
+    );
 
     assert_eq!(agy_guidance.provider_name, "Antigravity");
     assert_eq!(agy_guidance.login_command, None);
     assert_eq!(agy_guidance.env_var_hint, None);
+    assert_eq!(
+        agy_guidance.custom_hint_i18n_key,
+        Some("auth_required.hint_antigravity")
+    );
 
     let acp = ProviderConfig {
         id: ProviderId::from("gemini-acp"),
@@ -7443,7 +7430,8 @@ fn auth_required_guidance_and_composer_height_cover_all_providers() {
         sort_order: 4,
     };
 
-    let acp_guidance = resolve_auth_required_guidance(Some(&acp), Some(ProviderKind::Acp));
+    let acp_guidance =
+        nmd_runtime::drivers::resolve_auth_guidance(Some(&acp), Some(ProviderKind::Acp));
 
     assert_eq!(acp_guidance.provider_name, "Gemini CLI");
     assert_eq!(acp_guidance.login_command, None);
@@ -11618,6 +11606,7 @@ async fn composer_model_picker_search_keyboard_nav_and_descriptions(cx: &mut Tes
             description: Some("Deep reasoning flagship".to_string()),
             is_custom: None,
             is_favorite: Some(true),
+            is_elevated_permission: false,
         },
         ConfigSelectOption {
             value: "claude-sonnet-4".to_string(),
@@ -11625,6 +11614,7 @@ async fn composer_model_picker_search_keyboard_nav_and_descriptions(cx: &mut Tes
             description: Some("Balanced coding workhorse".to_string()),
             is_custom: None,
             is_favorite: Some(true),
+            is_elevated_permission: false,
         },
         ConfigSelectOption {
             value: "claude-haiku-4".to_string(),
@@ -11632,6 +11622,7 @@ async fn composer_model_picker_search_keyboard_nav_and_descriptions(cx: &mut Tes
             description: Some("Fast low-latency triage".to_string()),
             is_custom: None,
             is_favorite: Some(false),
+            is_elevated_permission: false,
         },
         ConfigSelectOption {
             value: "gpt-5-codex".to_string(),
@@ -11639,6 +11630,7 @@ async fn composer_model_picker_search_keyboard_nav_and_descriptions(cx: &mut Tes
             description: Some("Autonomous repo refactoring".to_string()),
             is_custom: None,
             is_favorite: Some(false),
+            is_elevated_permission: false,
         },
         ConfigSelectOption {
             value: "gemini-2-5-pro".to_string(),
@@ -11646,6 +11638,7 @@ async fn composer_model_picker_search_keyboard_nav_and_descriptions(cx: &mut Tes
             description: Some("Long context analysis".to_string()),
             is_custom: None,
             is_favorite: Some(false),
+            is_elevated_permission: false,
         },
         ConfigSelectOption {
             value: "gemini-2-5-flash".to_string(),
@@ -11653,6 +11646,7 @@ async fn composer_model_picker_search_keyboard_nav_and_descriptions(cx: &mut Tes
             description: Some("Speed-optimized edits".to_string()),
             is_custom: None,
             is_favorite: Some(false),
+            is_elevated_permission: false,
         },
         ConfigSelectOption {
             value: "custom-local-qwen".to_string(),
@@ -11660,6 +11654,7 @@ async fn composer_model_picker_search_keyboard_nav_and_descriptions(cx: &mut Tes
             description: Some("Offline quantized endpoint".to_string()),
             is_custom: Some(true),
             is_favorite: Some(false),
+            is_elevated_permission: false,
         },
     ];
 
@@ -11673,15 +11668,12 @@ async fn composer_model_picker_search_keyboard_nav_and_descriptions(cx: &mut Tes
 
     let slots = ViewSlots {
         phase: ChatPhase::Ready,
-        config_options: vec![ChatConfigOption {
-            id: "model".to_string(),
-            name: "Model".to_string(),
-            description: None,
-            category: Some("model".to_string()),
-            option_type: ChatConfigOptionType::Select,
-            current_value: "claude-opus-4".to_string(),
-            options: seven_models.clone(),
-        }],
+        config_options: vec![ChatConfigOption::select(
+            "model",
+            "Model",
+            "claude-opus-4",
+            seven_models.clone(),
+        )],
         ..ViewSlots::default()
     };
 
@@ -11771,15 +11763,12 @@ async fn composer_model_picker_search_keyboard_nav_and_descriptions(cx: &mut Tes
     // With <= 5 models, search input stays hidden while keyboard Up/Down/Enter still works.
     let short_slots = ViewSlots {
         phase: ChatPhase::Ready,
-        config_options: vec![ChatConfigOption {
-            id: "model".to_string(),
-            name: "Model".to_string(),
-            description: None,
-            category: Some("model".to_string()),
-            option_type: ChatConfigOptionType::Select,
-            current_value: "claude-opus-4".to_string(),
-            options: seven_models[..3].to_vec(),
-        }],
+        config_options: vec![ChatConfigOption::select(
+            "model",
+            "Model",
+            "claude-opus-4",
+            seven_models[..3].to_vec(),
+        )],
         ..ViewSlots::default()
     };
 
@@ -19505,7 +19494,9 @@ async fn onboarding_wizard_commits_harnesses_and_prewarms_models(cx: &mut TestAp
             icon: "deepseek".to_string(),
             kind: ProviderKind::Dsh,
             is_builtin: true,
-            detect_state: OnboardingDetectState::AvailableViaNpx,
+            detect_state: OnboardingDetectState::AvailableViaPackageRunner {
+                runner: "npx".to_string(),
+            },
             resolved_path: Some("/usr/local/bin/npx".to_string()),
             version: Some("0.2.2-rc.5".to_string()),
             currently_enabled: Some(true),
@@ -20045,36 +20036,27 @@ async fn live_composer_mouse_click_model_switch_updates_backend_and_turn_after_p
     impl LiveModelTrackingClient {
         fn build_options(&self) -> Vec<ChatConfigOption> {
             vec![
-                ChatConfigOption {
-                    id: "mode".to_string(),
-                    name: "Mode".to_string(),
-                    description: None,
-                    category: Some("mode".to_string()),
-                    option_type: ChatConfigOptionType::Select,
-                    current_value: "auto".to_string(),
-                    options: vec![ConfigSelectOption::new("auto", "Auto")],
-                },
-                ChatConfigOption {
-                    id: "model".to_string(),
-                    name: "Model".to_string(),
-                    description: None,
-                    category: Some("model".to_string()),
-                    option_type: ChatConfigOptionType::Select,
-                    current_value: self.current_model.lock().clone(),
-                    options: self.models.clone(),
-                },
-                ChatConfigOption {
-                    id: "thought_level".to_string(),
-                    name: "Effort".to_string(),
-                    description: None,
-                    category: Some("thought_level".to_string()),
-                    option_type: ChatConfigOptionType::Select,
-                    current_value: self.current_effort.lock().clone(),
-                    options: vec![
+                ChatConfigOption::select(
+                    "mode",
+                    "Mode",
+                    "auto",
+                    vec![ConfigSelectOption::new("auto", "Auto")],
+                ),
+                ChatConfigOption::select(
+                    "model",
+                    "Model",
+                    self.current_model.lock().clone(),
+                    self.models.clone(),
+                ),
+                ChatConfigOption::select(
+                    "thought_level",
+                    "Effort",
+                    self.current_effort.lock().clone(),
+                    vec![
                         ConfigSelectOption::new("low", "Low"),
                         ConfigSelectOption::new("high", "High"),
                     ],
-                },
+                ),
             ]
         }
     }

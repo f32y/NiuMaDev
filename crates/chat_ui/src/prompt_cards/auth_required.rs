@@ -1,22 +1,25 @@
-//! `AuthRequired` recovery guidance and interactive card renderer.
+//! Pure view-model interactive card renderer for `AuthRequired` recovery prompts.
 
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, FontWeight, InteractiveElement, IntoElement, ParentElement, Styled, div, px,
+    AnyElement, App, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
+    Styled, div, px,
 };
 use nmd_i18n::tr;
-use nmd_protocol::provider::{ProviderConfig, ProviderKind, ProviderOptions};
 use nmd_ui::{ActiveTheme, Badge, Button, Icon, IconName, UiSize, UiTone, blend_hsla};
 
 use super::{CopyCommandFn, WindowActionFn, prompt_card_shell, truncate_preview};
 
-/// Provider-specific authentication guidance rendered inside the `AuthRequired` recovery card.
+/// Pure presentation model for the `AuthRequired` recovery card (decoupled from provider configs).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AuthRequiredGuidance {
-    pub provider_name: String,
+pub struct AuthRequiredCardModel {
+    pub provider_name: SharedString,
+    pub hint_text: SharedString,
     pub login_command: Option<String>,
-    pub env_var_hint: Option<&'static str>,
+    pub error_detail: Option<String>,
+    pub reconnecting: bool,
+    pub has_retry_prompt: bool,
 }
 
 pub struct AuthRequiredCardHandlers {
@@ -25,119 +28,15 @@ pub struct AuthRequiredCardHandlers {
     pub on_copy_command: CopyCommandFn,
 }
 
-/// Resolves human-readable provider identity, CLI login command, and API key hint for auth errors.
-pub fn resolve_auth_required_guidance(
-    provider: Option<&ProviderConfig>,
-    fallback_kind: Option<ProviderKind>,
-) -> AuthRequiredGuidance {
-    let kind = provider.map(ProviderConfig::kind).or(fallback_kind);
-
-    let provider_name = provider
-        .map(|entry| entry.name.trim())
-        .filter(|name| !name.is_empty())
-        .map(ToOwned::to_owned)
-        .unwrap_or_else(|| default_provider_display_name(kind).to_string());
-
-    let (login_command, env_var_hint) = match provider.map(|entry| &entry.options) {
-        Some(ProviderOptions::Claude(opts)) => (
-            Some(format_cli_login_command(
-                &opts.binary_path,
-                "claude",
-                "auth login",
-            )),
-            Some("ANTHROPIC_API_KEY"),
-        ),
-        Some(ProviderOptions::Codex(opts)) => (
-            Some(format_cli_login_command(
-                &opts.binary_path,
-                "codex",
-                "login",
-            )),
-            Some("OPENAI_API_KEY"),
-        ),
-        Some(ProviderOptions::Dsh(_)) => (None, Some("DEEPSEEK_API_KEY")),
-        Some(ProviderOptions::Antigravity(_) | ProviderOptions::Acp(_)) => (None, None),
-        None => match kind {
-            Some(ProviderKind::Claude) => (
-                Some("claude auth login".to_string()),
-                Some("ANTHROPIC_API_KEY"),
-            ),
-            Some(ProviderKind::Codex) => (Some("codex login".to_string()), Some("OPENAI_API_KEY")),
-            Some(ProviderKind::Dsh) => (None, Some("DEEPSEEK_API_KEY")),
-            Some(ProviderKind::Antigravity | ProviderKind::Acp) | None => (None, None),
-        },
-    };
-
-    AuthRequiredGuidance {
-        provider_name,
-        login_command,
-        env_var_hint,
-    }
-}
-
-fn default_provider_display_name(kind: Option<ProviderKind>) -> &'static str {
-    match kind {
-        Some(ProviderKind::Claude) => "Claude Code",
-        Some(ProviderKind::Codex) => "Codex",
-        Some(ProviderKind::Dsh) => "DeepSeek",
-        Some(ProviderKind::Antigravity) => "Antigravity",
-        Some(ProviderKind::Acp) | None => "Provider",
-    }
-}
-
-fn format_cli_login_command(binary_path: &str, default_bin: &str, subcommand: &str) -> String {
-    let trimmed = binary_path.trim();
-
-    let executable = if trimmed.is_empty() {
-        default_bin
-    } else {
-        trimmed
-    };
-
-    if executable.chars().any(char::is_whitespace) {
-        format!("\"{executable}\" {subcommand}")
-    } else {
-        format!("{executable} {subcommand}")
-    }
-}
-
 /// Renders an inline authentication recovery card above the composer when a provider requires login.
-#[allow(clippy::too_many_arguments)]
 pub fn render_auth_required_card(
-    guidance: &AuthRequiredGuidance,
-    provider_kind: Option<ProviderKind>,
-    error_detail: Option<&str>,
-    reconnecting: bool,
-    has_retry_prompt: bool,
+    model: &AuthRequiredCardModel,
     handlers: AuthRequiredCardHandlers,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
     let surface = theme.elevated_surface();
     let border_color = blend_hsla(theme.border_strong, theme.warn, 0.5);
-
-    let hint_text = match (&guidance.login_command, guidance.env_var_hint) {
-        (Some(command), Some(env_var)) => tr!(
-            cx,
-            "auth_required.hint_cli_or_env",
-            command = command.as_str(),
-            env_var = env_var
-        ),
-        (None, Some(env_var)) => tr!(
-            cx,
-            "auth_required.hint_env_or_cli",
-            provider = guidance.provider_name.as_str(),
-            env_var = env_var
-        ),
-        _ if provider_kind == Some(ProviderKind::Antigravity) => {
-            tr!(cx, "auth_required.hint_antigravity")
-        }
-        _ => tr!(
-            cx,
-            "auth_required.hint_generic",
-            provider = guidance.provider_name.as_str()
-        ),
-    };
 
     let header = div()
         .flex()
@@ -162,7 +61,7 @@ pub fn render_auth_required_card(
                         .text_color(theme.fg_primary)
                         .child(tr!(cx, "auth_required.title")),
                 )
-                .child(Badge::new(guidance.provider_name.clone()).tone(UiTone::Warn)),
+                .child(Badge::new(model.provider_name.clone()).tone(UiTone::Warn)),
         );
 
     let mut card = prompt_card_shell(border_color, surface, theme)
@@ -176,10 +75,10 @@ pub fn render_auth_required_card(
                 .text_size(px(12.5))
                 .line_height(px(18.0))
                 .text_color(theme.fg_secondary)
-                .child(hint_text),
+                .child(model.hint_text.clone()),
         );
 
-    if let Some(command) = &guidance.login_command {
+    if let Some(command) = &model.login_command {
         let command_to_copy = command.clone();
         let on_copy = Rc::clone(&handlers.on_copy_command);
 
@@ -237,7 +136,12 @@ pub fn render_auth_required_card(
         );
     }
 
-    if let Some(detail) = error_detail.map(str::trim).filter(|msg| !msg.is_empty()) {
+    if let Some(detail) = model
+        .error_detail
+        .as_deref()
+        .map(str::trim)
+        .filter(|msg| !msg.is_empty())
+    {
         card = card.child(
             div()
                 .debug_selector(|| "auth-required-error-detail".to_string())
@@ -291,9 +195,9 @@ pub fn render_auth_required_card(
         );
     }
 
-    let reconnect_label = if reconnecting {
+    let reconnect_label = if model.reconnecting {
         tr!(cx, "auth_required.reconnecting")
-    } else if has_retry_prompt {
+    } else if model.has_retry_prompt {
         tr!(cx, "auth_required.reconnect_and_retry")
     } else {
         tr!(cx, "auth_required.reconnect")
@@ -309,7 +213,7 @@ pub fn render_auth_required_card(
                     .icon(IconName::RefreshCw)
                     .size(UiSize::Sm)
                     .primary()
-                    .loading(reconnecting)
+                    .loading(model.reconnecting)
                     .on_click(move |_event, window, cx| {
                         on_reconnect(window, cx);
                     }),

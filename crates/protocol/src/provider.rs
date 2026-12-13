@@ -8,8 +8,70 @@ pub const BUILTIN_ANTIGRAVITY_PROVIDER_ID: &str = "antigravity";
 pub const BUILTIN_CLAUDE_CODE_PROVIDER_ID: &str = "claude";
 pub const BUILTIN_CODEX_PROVIDER_ID: &str = "codex";
 pub const BUILTIN_DSH_PROVIDER_ID: &str = "dsh";
-pub const DSH_DEFAULT_COMMAND: &str = "npx @deepseek-ai/dsh@0.2.2-rc.5";
 pub const DEFAULT_PROVIDER_ID: &str = BUILTIN_ANTIGRAVITY_PROVIDER_ID;
+
+/// Declarative capability flags exposed by a provider driver so UI and session orchestration
+/// never hardcode provider IDs or kind switches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderCapabilities {
+    pub supports_rewind: bool,
+    pub supports_external_sync: bool,
+    pub requires_cwd_match: bool,
+    pub skill_trigger_prefix: char,
+    pub supports_slash_skill_merge: bool,
+    pub uses_shared_mcp_grant: bool,
+    pub supports_mcp_auto_allow_in_auto_mode: bool,
+}
+
+impl Default for ProviderCapabilities {
+    fn default() -> Self {
+        Self {
+            supports_rewind: false,
+            supports_external_sync: false,
+            requires_cwd_match: false,
+            skill_trigger_prefix: '/',
+            supports_slash_skill_merge: false,
+            uses_shared_mcp_grant: false,
+            supports_mcp_auto_allow_in_auto_mode: false,
+        }
+    }
+}
+
+/// Optional config/home directory field metadata for a provider driver.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProviderDirFieldSpec {
+    pub env_var: &'static str,
+    pub i18n_label_key: &'static str,
+}
+
+/// Declarative authentication recovery hints for a provider driver.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProviderAuthGuidanceTemplate {
+    pub default_binary: Option<&'static str>,
+    pub login_subcommand: Option<&'static str>,
+    pub api_key_env_var: Option<&'static str>,
+    pub custom_hint_i18n_key: Option<&'static str>,
+}
+
+/// Declarative metadata describing a provider driver's presentation, CLI hints, and templates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProviderKindMetadata {
+    pub kind: ProviderKind,
+    pub id_prefix: &'static str,
+    pub display_name: &'static str,
+    pub profile_default_name: &'static str,
+    pub default_icon: &'static str,
+    pub default_accent_color: &'static str,
+    pub default_command_hint: &'static str,
+    pub dir_field: Option<ProviderDirFieldSpec>,
+    pub custom_api_endpoint_placeholder: &'static str,
+    pub custom_api_endpoint_target: Option<&'static str>,
+    pub custom_api_endpoint_env: Option<&'static str>,
+    pub custom_api_key_env: Option<&'static str>,
+    pub quick_env_presets: &'static [&'static str],
+    pub auth_guidance: ProviderAuthGuidanceTemplate,
+}
 
 pub const PROMPT_CACHE_TTL_MIN_MINUTES: u32 = 1;
 pub const PROMPT_CACHE_TTL_MAX_MINUTES: u32 = 10_080;
@@ -593,6 +655,54 @@ impl ProviderOptions {
     pub fn set_custom_api(&mut self, api: Option<ProviderApiConfig>) {
         *self.custom_api_mut() = api.filter(|cfg| !cfg.is_empty());
     }
+
+    pub fn binary_path(&self) -> &str {
+        match self {
+            Self::Antigravity(opts) => &opts.binary_path,
+            Self::Claude(opts) => &opts.binary_path,
+            Self::Codex(opts) => &opts.binary_path,
+            Self::Dsh(opts) => &opts.binary_path,
+            Self::Acp(opts) => &opts.command,
+        }
+    }
+
+    pub fn config_dir(&self) -> Option<&str> {
+        match self {
+            Self::Claude(opts) => Some(&opts.config_dir),
+            Self::Codex(opts) => Some(&opts.home_path),
+            Self::Dsh(opts) => Some(&opts.home_path),
+            Self::Antigravity(_) | Self::Acp(_) => None,
+        }
+    }
+
+    pub fn set_config_dir(&mut self, dir: String) {
+        match self {
+            Self::Claude(opts) => opts.config_dir = dir,
+            Self::Codex(opts) => opts.home_path = dir,
+            Self::Dsh(opts) => opts.home_path = dir,
+            Self::Antigravity(_) | Self::Acp(_) => {}
+        }
+    }
+
+    pub fn debug_log(&self) -> bool {
+        match self {
+            Self::Antigravity(opts) => opts.debug_log,
+            Self::Claude(opts) => opts.debug_log,
+            Self::Codex(opts) => opts.debug_log,
+            Self::Dsh(opts) => opts.debug_log,
+            Self::Acp(opts) => opts.debug_log,
+        }
+    }
+
+    pub fn set_debug_log(&mut self, debug_log: bool) {
+        match self {
+            Self::Antigravity(opts) => opts.debug_log = debug_log,
+            Self::Claude(opts) => opts.debug_log = debug_log,
+            Self::Codex(opts) => opts.debug_log = debug_log,
+            Self::Dsh(opts) => opts.debug_log = debug_log,
+            Self::Acp(opts) => opts.debug_log = debug_log,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -643,83 +753,6 @@ pub struct ProviderStatusSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discovered_models: Option<Vec<DiscoveredProviderModel>>,
 }
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct AcpPreset {
-    pub id: &'static str,
-    pub label: &'static str,
-    pub default_command: &'static str,
-    pub default_args: &'static [&'static str],
-}
-
-pub const ACP_PRESETS: &[AcpPreset] = &[
-    AcpPreset {
-        id: "gemini-cli",
-        label: "Gemini CLI",
-        default_command: "gemini",
-        default_args: &["--acp"],
-    },
-    AcpPreset {
-        id: "opencode",
-        label: "OpenCode",
-        default_command: "opencode",
-        default_args: &["acp"],
-    },
-    AcpPreset {
-        id: "cursor",
-        label: "Cursor",
-        default_command: "cursor-agent",
-        default_args: &["acp"],
-    },
-    AcpPreset {
-        id: "github-copilot",
-        label: "GitHub Copilot",
-        default_command: "copilot",
-        default_args: &["--acp"],
-    },
-    AcpPreset {
-        id: "kiro",
-        label: "Kiro",
-        default_command: "kiro-cli",
-        default_args: &["acp"],
-    },
-    AcpPreset {
-        id: "goose",
-        label: "Goose",
-        default_command: "goose",
-        default_args: &["acp"],
-    },
-    AcpPreset {
-        id: "amp",
-        label: "Amp",
-        default_command: "amp",
-        default_args: &["acp"],
-    },
-    AcpPreset {
-        id: "cline",
-        label: "Cline",
-        default_command: "cline",
-        default_args: &["acp"],
-    },
-    AcpPreset {
-        id: "roo-code",
-        label: "Roo Code",
-        default_command: "roo",
-        default_args: &["acp"],
-    },
-    AcpPreset {
-        id: "windsurf",
-        label: "Windsurf",
-        default_command: "windsurf",
-        default_args: &["acp"],
-    },
-    AcpPreset {
-        id: "custom",
-        label: "Custom",
-        default_command: "",
-        default_args: &[],
-    },
-];
 
 #[cfg(test)]
 mod tests {

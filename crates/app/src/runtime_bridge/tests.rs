@@ -1,6 +1,6 @@
 //! Unit and integration tests for `RuntimeBridge` startup option reconciliation and SQLite migration.
 
-use nmd_protocol::chat::{BackgroundTask, ChatConfigOptionType, ConfigSelectOption};
+use nmd_protocol::chat::{BackgroundTask, ConfigSelectOption};
 use nmd_protocol::id::{BackgroundTaskId, ExternalChatId};
 use nmd_protocol::provider::{
     AcpProviderOptions, AntigravityProviderOptions, ProviderModelSettings, ProviderOptions,
@@ -14,68 +14,26 @@ use super::*;
 
 fn sample_antigravity_live_options() -> Vec<ChatConfigOption> {
     vec![
-        ChatConfigOption {
-            id: "mode".to_string(),
-            name: "Mode".to_string(),
-            category: Some("mode".to_string()),
-            description: None,
-            option_type: ChatConfigOptionType::Select,
-            current_value: "default".to_string(),
-            options: vec![
-                ConfigSelectOption {
-                    value: "default".to_string(),
-                    name: "Default".to_string(),
-                    description: None,
-                    is_custom: None,
-                    is_favorite: None,
-                },
-                ConfigSelectOption {
-                    value: "accept-edits".to_string(),
-                    name: "Accept edits".to_string(),
-                    description: None,
-                    is_custom: None,
-                    is_favorite: None,
-                },
-                ConfigSelectOption {
-                    value: "auto".to_string(),
-                    name: "Auto".to_string(),
-                    description: None,
-                    is_custom: None,
-                    is_favorite: None,
-                },
-                ConfigSelectOption {
-                    value: "plan".to_string(),
-                    name: "Plan".to_string(),
-                    description: None,
-                    is_custom: None,
-                    is_favorite: None,
-                },
+        ChatConfigOption::select(
+            "mode",
+            "Mode",
+            "default",
+            vec![
+                ConfigSelectOption::new("default", "Default"),
+                ConfigSelectOption::new("accept-edits", "Accept edits"),
+                ConfigSelectOption::new("auto", "Auto"),
+                ConfigSelectOption::new("plan", "Plan"),
             ],
-        },
-        ChatConfigOption {
-            id: "model".to_string(),
-            name: "Model".to_string(),
-            category: Some("model".to_string()),
-            description: None,
-            option_type: ChatConfigOptionType::Select,
-            current_value: "gemini-4-neon".to_string(),
-            options: vec![
-                ConfigSelectOption {
-                    value: "gemini-4-neon".to_string(),
-                    name: "Gemini 4 Neon".to_string(),
-                    description: None,
-                    is_custom: None,
-                    is_favorite: None,
-                },
-                ConfigSelectOption {
-                    value: "claude-opus-5-5".to_string(),
-                    name: "Claude Opus 5.5".to_string(),
-                    description: None,
-                    is_custom: None,
-                    is_favorite: None,
-                },
+        ),
+        ChatConfigOption::select(
+            "model",
+            "Model",
+            "gemini-4-neon",
+            vec![
+                ConfigSelectOption::new("gemini-4-neon", "Gemini 4 Neon"),
+                ConfigSelectOption::new("claude-opus-5-5", "Claude Opus 5.5"),
             ],
-        },
+        ),
     ]
 }
 

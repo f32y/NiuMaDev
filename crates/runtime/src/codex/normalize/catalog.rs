@@ -221,7 +221,9 @@ pub fn build_codex_config_options(snapshot: &CodexConfigSnapshot) -> Vec<ChatCon
             snapshot.allow_bypass_permissions || preset.id != CODEX_FULL_ACCESS_UI_MODE
         })
         .map(|preset| {
-            ConfigSelectOption::new(preset.id, preset.name).with_description(preset.description)
+            ConfigSelectOption::new(preset.id, preset.name)
+                .with_description(preset.description)
+                .with_elevated_permission(preset.id == CODEX_FULL_ACCESS_UI_MODE)
         })
         .collect();
 

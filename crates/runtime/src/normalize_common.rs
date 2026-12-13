@@ -30,11 +30,19 @@ pub(crate) fn extract_xml_tag<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
     Some(&text[start..start + end])
 }
 
-/// Converts a static `(value, name, description)` preset slice into `ConfigSelectOption`s.
+/// Converts a static `(value, name, description)` preset slice into `ConfigSelectOption`s,
+/// tagging elevated-permission modes automatically.
 pub(crate) fn options_from_presets(presets: &[(&str, &str, &str)]) -> Vec<ConfigSelectOption> {
     presets
         .iter()
-        .map(|(value, name, desc)| ConfigSelectOption::new(*value, *name).with_description(*desc))
+        .map(|(value, name, desc)| {
+            ConfigSelectOption::new(*value, *name)
+                .with_description(*desc)
+                .with_elevated_permission(crate::drivers::is_elevated_permission_mode(
+                    value,
+                    Some(name),
+                ))
+        })
         .collect()
 }
 

@@ -240,7 +240,3 @@ pub struct ExternalChatBatchImportOutcome {
     pub reopened_chat_ids: Vec<ChatId>,
     pub failed: Vec<ExternalChatBatchImportFailure>,
 }
-
-pub fn does_backend_require_cwd_match(backend_id: &str) -> bool {
-    matches!(backend_id, "antigravity" | "claude")
-}

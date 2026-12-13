@@ -400,7 +400,11 @@ pub fn build_dsh_config_options(snapshot: &DshConfigSnapshot) -> Vec<ChatConfigO
 
         mode_choices.push(
             ConfigSelectOption::new(preset.value.clone(), preset.name.clone())
-                .with_optional_description(preset.description.clone()),
+                .with_optional_description(preset.description.clone())
+                .with_elevated_permission(crate::drivers::is_elevated_permission_mode(
+                    &preset.value,
+                    Some(&preset.name),
+                )),
         );
     }
 

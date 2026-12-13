@@ -330,7 +330,7 @@ impl OnboardingDialog {
                             row.key.clone(),
                             (
                                 row.enabled,
-                                row.detect_state,
+                                row.detect_state.clone(),
                                 row.existing_provider_id.clone(),
                             ),
                         )
@@ -520,7 +520,7 @@ impl OnboardingDialog {
                                 r.key.clone(),
                                 r.enabled,
                                 r.existing_provider_id.clone(),
-                                r.detect_state,
+                                r.detect_state.clone(),
                             )
                         })
                         .collect::<Vec<_>>()
@@ -969,7 +969,12 @@ impl OnboardingDialog {
         let on_demand_rows: Vec<&HarnessRowState> = self
             .rows
             .iter()
-            .filter(|row| row.detect_state == OnboardingDetectState::AvailableViaNpx)
+            .filter(|row| {
+                matches!(
+                    row.detect_state,
+                    OnboardingDetectState::AvailableViaPackageRunner { .. }
+                )
+            })
             .collect();
 
         let not_detected_rows: Vec<&HarnessRowState> = self
@@ -1233,7 +1238,7 @@ impl OnboardingDialog {
                 title_line.child(Badge::new(tr!(cx, "onboarding.new_badge")).tone(UiTone::Accent));
         }
 
-        match row.detect_state {
+        match &row.detect_state {
             OnboardingDetectState::Installed => {
                 let badge_label = row
                     .version
@@ -1243,7 +1248,7 @@ impl OnboardingDialog {
 
                 title_line = title_line.child(Badge::new(badge_label).tone(UiTone::Ok));
             }
-            OnboardingDetectState::AvailableViaNpx => {
+            OnboardingDetectState::AvailableViaPackageRunner { .. } => {
                 title_line = title_line
                     .child(Badge::new(tr!(cx, "onboarding.npx_badge")).tone(UiTone::Warn));
             }

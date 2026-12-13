@@ -4,7 +4,7 @@
 #[cfg(test)]
 pub(crate) use nmd_chat_ui::{filter_model_options, is_queued_item_expandable};
 
-pub(crate) use self::layout::{compute_composer_height_with_prompt_state, is_full_access_mode};
+pub(crate) use self::layout::compute_composer_height_with_prompt_state;
 
 mod attachments;
 mod banners;
@@ -29,7 +29,7 @@ use nmd_chat_ui::{
     ImageLightboxRequest, ModelOptionsPicker, ModelOptionsPickerEvent, PromptCardsPanel,
     PromptCardsPanelEvent, PromptCardsPanelStyle, QueuedPromptsPanel, QueuedPromptsPanelEvent,
     format_quote_block, parse_client_command, render_auth_required_card, render_completion_popup,
-    render_plan_bar, resolve_auth_required_guidance,
+    render_plan_bar,
 };
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::{
@@ -1978,8 +1978,14 @@ impl Render for ComposerView {
         if self.session.phase == ChatPhase::AuthRequired {
             let active_provider = self.active_provider();
 
-            let guidance =
-                resolve_auth_required_guidance(active_provider, self.session.provider_kind);
+            let card_model = layout::build_auth_required_card_model(
+                active_provider,
+                self.session.provider_kind,
+                self.session.last_error.as_deref(),
+                self.session.auth_reconnecting,
+                self.session.has_auth_retry_prompt,
+                cx,
+            );
 
             let entity_reconnect = cx.entity().clone();
             let entity_copy = cx.entity().clone();
@@ -2008,17 +2014,7 @@ impl Render for ComposerView {
                 }),
             };
 
-            column = column.child(render_auth_required_card(
-                &guidance,
-                active_provider
-                    .map(ProviderConfig::kind)
-                    .or(self.session.provider_kind),
-                self.session.last_error.as_deref(),
-                self.session.auth_reconnecting,
-                self.session.has_auth_retry_prompt,
-                handlers,
-                cx,
-            ));
+            column = column.child(render_auth_required_card(&card_model, handlers, cx));
         }
 
         if !self.queued_panel.read(cx).is_empty() {

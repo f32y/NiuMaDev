@@ -285,12 +285,18 @@ impl RuntimeBridge {
                     .config_options
                     .iter()
                     .find(|(id, _)| {
-                        id.eq_ignore_ascii_case("thought_level")
+                        nmd_protocol::chat::is_thought_level_option_id(id)
                             || id.eq_ignore_ascii_case("thoughtlevel")
                     })
                     .map(|(_, val)| val.clone())
             })
-            .or_else(|| find_config_option_value(&live_options, "thought_level"))
+            .or_else(|| {
+                live_options
+                    .iter()
+                    .find(|opt| opt.is_thought_level())
+                    .map(|opt| opt.current_value.trim().to_string())
+                    .filter(|val| !val.is_empty())
+            })
             .or(saved_thought_level);
 
         let now = now_ms();
@@ -341,7 +347,7 @@ impl RuntimeBridge {
         if let Some(prev) = old_pending {
             for (id, value) in prev.config_options {
                 if !id.eq_ignore_ascii_case("model")
-                    && !id.eq_ignore_ascii_case("thought_level")
+                    && !nmd_protocol::chat::is_thought_level_option_id(&id)
                     && !id.eq_ignore_ascii_case("thoughtlevel")
                 {
                     next_pending.set_config_option(id, value);

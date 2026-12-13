@@ -749,6 +749,17 @@ impl AgentClient for AcpClient {
                 supports_rewind_conversation: false,
                 supports_rewind_files: false,
                 steering_mode: Some(SteeringMode::CancelRestart),
+                session_policy: Some(
+                    crate::drivers::driver_for_kind(match self.dialect {
+                        AcpDialect::Antigravity => {
+                            nmd_protocol::provider::ProviderKind::Antigravity
+                        }
+                        AcpDialect::OpenCode | AcpDialect::Generic => {
+                            nmd_protocol::provider::ProviderKind::Acp
+                        }
+                    })
+                    .default_session_policy(),
+                ),
             };
 
             {

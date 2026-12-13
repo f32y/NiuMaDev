@@ -1,0 +1,1069 @@
+//! Declarative provider driver registry unifying metadata, capabilities, launch specs,
+//! mode presets, rewind support, trust presets, and auth recovery guidance.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use nmd_protocol::chat::{
+    BackgroundTask, ChatConfigOption, ConfigSelectOption, RewindCapabilities,
+};
+use nmd_protocol::provider::{
+    AcpProviderOptions, AntigravityProviderOptions, ClaudeProviderOptions, CodexProviderOptions,
+    DshProviderOptions, ProviderAuthGuidanceTemplate, ProviderCapabilities, ProviderConfig,
+    ProviderDirFieldSpec, ProviderKind, ProviderKindMetadata, ProviderOptions,
+};
+
+use crate::agent_client::ClientSessionPolicy;
+use crate::background_task_output::resolve_antigravity_task_log_path;
+use crate::claude::normalize::{CLAUDE_FULL_ACCESS_UI_MODE, CLAUDE_MODE_PRESETS};
+use crate::codex::normalize::{
+    CODEX_BYPASS_PERMISSIONS_FLAG, CODEX_FULL_ACCESS_UI_MODE, CODEX_MODE_PRESETS,
+};
+use crate::dsh::normalize::{
+    DSH_BYPASS_MODE_ID, DSH_DEFAULT_MODE_ID, DSH_PLAN_MODE_ID, build_dsh_web_cli_args,
+    ensure_npx_yes_arg, parse_dsh_command_line,
+};
+use crate::normalize_common::options_from_presets;
+use crate::provider_ops::{antigravity_args_have_endpoint, set_env_key};
+use crate::workspace::AgentTrustPreset;
+
+pub const DSH_DEFAULT_COMMAND: &str = "npx @deepseek-ai/dsh@0.2.2-rc.5";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AcpPreset {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub default_command: &'static str,
+    pub default_args: &'static [&'static str],
+}
+
+pub const ACP_PRESETS: &[AcpPreset] = &[
+    AcpPreset {
+        id: "gemini-cli",
+        label: "Gemini CLI",
+        default_command: "gemini",
+        default_args: &["--acp"],
+    },
+    AcpPreset {
+        id: "opencode",
+        label: "OpenCode",
+        default_command: "opencode",
+        default_args: &["acp"],
+    },
+    AcpPreset {
+        id: "cursor",
+        label: "Cursor",
+        default_command: "cursor-agent",
+        default_args: &["acp"],
+    },
+    AcpPreset {
+        id: "github-copilot",
+        label: "GitHub Copilot",
+        default_command: "copilot",
+        default_args: &["--acp"],
+    },
+    AcpPreset {
+        id: "kiro",
+        label: "Kiro",
+        default_command: "kiro-cli",
+        default_args: &["acp"],
+    },
+    AcpPreset {
+        id: "goose",
+        label: "Goose",
+        default_command: "goose",
+        default_args: &["acp"],
+    },
+    AcpPreset {
+        id: "amp",
+        label: "Amp",
+        default_command: "amp",
+        default_args: &["acp"],
+    },
+    AcpPreset {
+        id: "cline",
+        label: "Cline",
+        default_command: "cline",
+        default_args: &["acp"],
+    },
+    AcpPreset {
+        id: "roo-code",
+        label: "Roo Code",
+        default_command: "roo",
+        default_args: &["acp"],
+    },
+    AcpPreset {
+        id: "windsurf",
+        label: "Windsurf",
+        default_command: "windsurf",
+        default_args: &["acp"],
+    },
+    AcpPreset {
+        id: "custom",
+        label: "Custom",
+        default_command: "",
+        default_args: &[],
+    },
+];
+
+pub fn resolve_acp_preset(id: &str) -> Option<&'static AcpPreset> {
+    ACP_PRESETS.iter().find(|entry| entry.id == id)
+}
+
+/// Resolved command and prefix arguments for spawning or previewing a provider process.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProviderLaunchSpec {
+    pub command: String,
+    pub args: Vec<String>,
+}
+
+/// Driver-resolved authentication recovery metadata ready to format into a UI card model.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedAuthGuidance {
+    pub provider_name: String,
+    pub login_command: Option<String>,
+    pub env_var_hint: Option<&'static str>,
+    pub custom_hint_i18n_key: Option<&'static str>,
+}
+
+/// Returns whether a raw mode value or display label represents an elevated/bypass permission mode.
+pub fn is_elevated_permission_mode(value: &str, name: Option<&str>) -> bool {
+    let lower = value.trim().to_ascii_lowercase();
+
+    if matches!(
+        lower.as_str(),
+        "full-access" | "full_access" | "danger-full-access" | "bypasspermissions" | "yolo"
+    ) {
+        return true;
+    }
+
+    name.is_some_and(|label| label.trim().eq_ignore_ascii_case("full access"))
+}
+
+/// Single-source-of-truth contract implemented by each provider driver.
+pub trait ProviderDriver: Sync {
+    fn kind(&self) -> ProviderKind;
+
+    fn metadata(&self) -> &'static ProviderKindMetadata;
+
+    fn capabilities(&self) -> ProviderCapabilities;
+
+    fn rewind_capabilities(&self) -> RewindCapabilities;
+
+    fn default_session_policy(&self) -> ClientSessionPolicy;
+
+    fn default_options(&self) -> ProviderOptions;
+
+    fn build_launch_spec(&self, options: &ProviderOptions) -> ProviderLaunchSpec;
+
+    fn apply_dir_env(&self, base: &mut BTreeMap<String, String>, options: &ProviderOptions) {
+        let Some(spec) = self.metadata().dir_field else {
+            return;
+        };
+
+        if let Some(dir) = options
+            .config_dir()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            set_env_key(base, spec.env_var, dir);
+        }
+    }
+
+    fn custom_api_env_names(
+        &self,
+        _options: &ProviderOptions,
+    ) -> (Option<&'static str>, Option<&'static str>) {
+        let meta = self.metadata();
+
+        (meta.custom_api_endpoint_env, meta.custom_api_key_env)
+    }
+
+    fn custom_api_endpoint_placeholder(&self, _options: &ProviderOptions) -> &'static str {
+        self.metadata().custom_api_endpoint_placeholder
+    }
+
+    fn custom_api_endpoint_target(&self, options: &ProviderOptions) -> Option<&'static str> {
+        self.metadata()
+            .custom_api_endpoint_target
+            .or_else(|| self.custom_api_env_names(options).0)
+    }
+
+    fn default_command_hint(&self, _options: &ProviderOptions) -> &'static str {
+        self.metadata().default_command_hint
+    }
+
+    fn default_mode_option(&self) -> ChatConfigOption;
+
+    /// Default permission mode applied when the provider has no explicit configured default mode.
+    fn implicit_default_mode(&self) -> Option<&'static str> {
+        None
+    }
+
+    fn normalize_mode_id(&self, raw_mode: &str) -> Option<String> {
+        let trimmed = raw_mode.trim();
+
+        (!trimmed.is_empty()).then(|| trimmed.to_string())
+    }
+
+    fn full_access_mode_choice(&self) -> ConfigSelectOption {
+        ConfigSelectOption::new(CLAUDE_FULL_ACCESS_UI_MODE, "Full access")
+            .with_description("Auto-approve all tool permission requests without asking.")
+            .with_elevated_permission(true)
+    }
+
+    fn trust_preset(&self) -> Option<AgentTrustPreset> {
+        None
+    }
+
+    fn resolve_background_task_log(
+        &self,
+        _task: &BackgroundTask,
+        _external_chat_id: Option<&str>,
+    ) -> Option<PathBuf> {
+        None
+    }
+}
+
+const ANTIGRAVITY_MODE_PRESETS: &[(&str, &str, &str)] = &[
+    (
+        "auto",
+        "Auto",
+        "Approve edits and safe commands; ask before irreversible actions.",
+    ),
+    (
+        "default",
+        "Default",
+        "Ask before edits and commands, per your permission settings.",
+    ),
+    (
+        "accept-edits",
+        "Accept edits",
+        "Approve file edits in the workspace without asking.",
+    ),
+    ("plan", "Plan", "Plan carefully before executing a task."),
+    (
+        CLAUDE_FULL_ACCESS_UI_MODE,
+        "Full access",
+        "Auto-approve all tool permission requests without asking.",
+    ),
+];
+
+const DSH_MODE_PRESETS: &[(&str, &str, &str)] = &[
+    (
+        DSH_DEFAULT_MODE_ID,
+        "Workspace Write",
+        "Read anywhere in workspace, write within workspace, ask before escalation.",
+    ),
+    (
+        "read-only",
+        "Read Only",
+        "Read files and inspect workspace without writing or running mutating commands.",
+    ),
+    (
+        DSH_BYPASS_MODE_ID,
+        "Full Access",
+        "Allow full filesystem and shell execution without approval prompts.",
+    ),
+    (
+        DSH_PLAN_MODE_ID,
+        "Plan",
+        "Research and draft an implementation plan before making changes.",
+    ),
+];
+
+const ACP_MODE_PRESETS: &[(&str, &str, &str)] = &[
+    ("default", "Default", "Standard agent permission mode."),
+    ("plan", "Plan", "Plan changes before modifying files."),
+    (
+        CLAUDE_FULL_ACCESS_UI_MODE,
+        "Full access",
+        "Auto-approve all tool permission requests without asking.",
+    ),
+];
+
+const ANTIGRAVITY_META: ProviderKindMetadata = ProviderKindMetadata {
+    kind: ProviderKind::Antigravity,
+    id_prefix: "antigravity",
+    display_name: "Antigravity",
+    profile_default_name: "Antigravity Profile",
+    default_icon: "antigravity",
+    default_accent_color: "#6366f1",
+    default_command_hint: "agy",
+    dir_field: None,
+    custom_api_endpoint_placeholder: "https://daily-cloudcode-pa.googleapis.com",
+    custom_api_endpoint_target: Some("--cloud_code_endpoint"),
+    custom_api_endpoint_env: None,
+    custom_api_key_env: Some("GEMINI_API_KEY"),
+    quick_env_presets: &["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"],
+    auth_guidance: ProviderAuthGuidanceTemplate {
+        default_binary: None,
+        login_subcommand: None,
+        api_key_env_var: None,
+        custom_hint_i18n_key: Some("auth_required.hint_antigravity"),
+    },
+};
+
+const CLAUDE_META: ProviderKindMetadata = ProviderKindMetadata {
+    kind: ProviderKind::Claude,
+    id_prefix: "claude",
+    display_name: "Claude Code",
+    profile_default_name: "Claude Profile",
+    default_icon: "claudecode",
+    default_accent_color: "#d97706",
+    default_command_hint: "claude",
+    dir_field: Some(ProviderDirFieldSpec {
+        env_var: "CLAUDE_CONFIG_DIR",
+        i18n_label_key: "providers_page.config_dir_claude",
+    }),
+    custom_api_endpoint_placeholder: "https://api.anthropic.com",
+    custom_api_endpoint_target: None,
+    custom_api_endpoint_env: Some("ANTHROPIC_BASE_URL"),
+    custom_api_key_env: Some("ANTHROPIC_API_KEY"),
+    quick_env_presets: &[
+        "ANTHROPIC_BASE_URL",
+        "ANTHROPIC_AUTH_TOKEN",
+        "ANTHROPIC_API_KEY",
+        "CLAUDE_CODE_USE_BEDROCK",
+        "CLAUDE_CODE_USE_VERTEX",
+    ],
+    auth_guidance: ProviderAuthGuidanceTemplate {
+        default_binary: Some("claude"),
+        login_subcommand: Some("auth login"),
+        api_key_env_var: Some("ANTHROPIC_API_KEY"),
+        custom_hint_i18n_key: None,
+    },
+};
+
+const CODEX_META: ProviderKindMetadata = ProviderKindMetadata {
+    kind: ProviderKind::Codex,
+    id_prefix: "codex",
+    display_name: "Codex",
+    profile_default_name: "Codex Profile",
+    default_icon: "codex",
+    default_accent_color: "#10a37f",
+    default_command_hint: "codex",
+    dir_field: Some(ProviderDirFieldSpec {
+        env_var: "CODEX_HOME",
+        i18n_label_key: "providers_page.config_dir_codex",
+    }),
+    custom_api_endpoint_placeholder: "https://api.openai.com/v1",
+    custom_api_endpoint_target: None,
+    custom_api_endpoint_env: Some("OPENAI_BASE_URL"),
+    custom_api_key_env: Some("OPENAI_API_KEY"),
+    quick_env_presets: &[
+        "OPENAI_API_KEY",
+        "OPENAI_BASE_URL",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+    ],
+    auth_guidance: ProviderAuthGuidanceTemplate {
+        default_binary: Some("codex"),
+        login_subcommand: Some("login"),
+        api_key_env_var: Some("OPENAI_API_KEY"),
+        custom_hint_i18n_key: None,
+    },
+};
+
+const DSH_META: ProviderKindMetadata = ProviderKindMetadata {
+    kind: ProviderKind::Dsh,
+    id_prefix: "dsh",
+    display_name: "DeepSeek",
+    profile_default_name: "DeepSeek Profile",
+    default_icon: "deepseek",
+    default_accent_color: "#4d6bfe",
+    default_command_hint: DSH_DEFAULT_COMMAND,
+    dir_field: Some(ProviderDirFieldSpec {
+        env_var: "DSH_HOME",
+        i18n_label_key: "providers_page.config_dir_dsh",
+    }),
+    custom_api_endpoint_placeholder: "https://api.deepseek.com",
+    custom_api_endpoint_target: None,
+    custom_api_endpoint_env: Some("DSH_BASE_URL"),
+    custom_api_key_env: Some("DEEPSEEK_API_KEY"),
+    quick_env_presets: &[
+        "DEEPSEEK_API_KEY",
+        "DSH_BASE_URL",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+    ],
+    auth_guidance: ProviderAuthGuidanceTemplate {
+        default_binary: None,
+        login_subcommand: None,
+        api_key_env_var: Some("DEEPSEEK_API_KEY"),
+        custom_hint_i18n_key: None,
+    },
+};
+
+const ACP_META: ProviderKindMetadata = ProviderKindMetadata {
+    kind: ProviderKind::Acp,
+    id_prefix: "acp",
+    display_name: "ACP",
+    profile_default_name: "Custom ACP",
+    default_icon: "acp",
+    default_accent_color: "#6366f1",
+    default_command_hint: "",
+    dir_field: None,
+    custom_api_endpoint_placeholder: "https://api.openai.com/v1",
+    custom_api_endpoint_target: None,
+    custom_api_endpoint_env: Some("OPENAI_BASE_URL"),
+    custom_api_key_env: Some("OPENAI_API_KEY"),
+    quick_env_presets: &["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"],
+    auth_guidance: ProviderAuthGuidanceTemplate {
+        default_binary: None,
+        login_subcommand: None,
+        api_key_env_var: None,
+        custom_hint_i18n_key: None,
+    },
+};
+
+struct AntigravityDriver;
+struct ClaudeDriver;
+struct CodexDriver;
+struct DshDriver;
+struct AcpDriver;
+
+impl ProviderDriver for AntigravityDriver {
+    fn kind(&self) -> ProviderKind {
+        ProviderKind::Antigravity
+    }
+
+    fn metadata(&self) -> &'static ProviderKindMetadata {
+        &ANTIGRAVITY_META
+    }
+
+    fn capabilities(&self) -> ProviderCapabilities {
+        ProviderCapabilities {
+            supports_rewind: false,
+            supports_external_sync: true,
+            requires_cwd_match: true,
+            skill_trigger_prefix: '/',
+            supports_slash_skill_merge: false,
+            uses_shared_mcp_grant: false,
+            supports_mcp_auto_allow_in_auto_mode: true,
+        }
+    }
+
+    fn rewind_capabilities(&self) -> RewindCapabilities {
+        RewindCapabilities::default()
+    }
+
+    fn default_session_policy(&self) -> ClientSessionPolicy {
+        ClientSessionPolicy {
+            auto_allows_mcp_in_auto_mode: true,
+            supports_reactive_background_activity: true,
+            supports_client_side_full_access_overlay: true,
+            force_refresh_unsettled_subagents_on_open: true,
+            awaits_background_work_after_turn: true,
+            cancel_turn_stops_only_non_background_work: false,
+        }
+    }
+
+    fn default_options(&self) -> ProviderOptions {
+        ProviderOptions::Antigravity(AntigravityProviderOptions::default())
+    }
+
+    fn build_launch_spec(&self, options: &ProviderOptions) -> ProviderLaunchSpec {
+        let ProviderOptions::Antigravity(opts) = options else {
+            return ProviderLaunchSpec {
+                command: "agy".to_string(),
+                args: vec!["acp".to_string()],
+            };
+        };
+
+        let command = if opts.binary_path.trim().is_empty() {
+            "agy".to_string()
+        } else {
+            opts.binary_path.trim().to_string()
+        };
+
+        let mut args = vec!["acp".to_string()];
+        let endpoint = options.custom_api_endpoint();
+
+        if !endpoint.is_empty() && !antigravity_args_have_endpoint(&opts.extra_args) {
+            args.push("--cloud_code_endpoint".to_string());
+            args.push(endpoint.to_string());
+        }
+
+        args.extend(opts.extra_args.iter().cloned());
+
+        ProviderLaunchSpec { command, args }
+    }
+
+    fn default_mode_option(&self) -> ChatConfigOption {
+        ChatConfigOption::select(
+            "mode",
+            "Mode",
+            "auto",
+            options_from_presets(ANTIGRAVITY_MODE_PRESETS),
+        )
+    }
+
+    fn implicit_default_mode(&self) -> Option<&'static str> {
+        Some("auto")
+    }
+
+    fn normalize_mode_id(&self, raw_mode: &str) -> Option<String> {
+        let trimmed = raw_mode.trim();
+
+        if trimmed.is_empty() {
+            return None;
+        }
+
+        if trimmed.eq_ignore_ascii_case("ask") {
+            return Some("default".to_string());
+        }
+
+        Some(trimmed.to_string())
+    }
+
+    fn trust_preset(&self) -> Option<AgentTrustPreset> {
+        Some(AgentTrustPreset::Antigravity)
+    }
+
+    fn resolve_background_task_log(
+        &self,
+        task: &BackgroundTask,
+        external_chat_id: Option<&str>,
+    ) -> Option<PathBuf> {
+        resolve_antigravity_task_log_path(task, external_chat_id)
+    }
+}
+
+impl ProviderDriver for ClaudeDriver {
+    fn kind(&self) -> ProviderKind {
+        ProviderKind::Claude
+    }
+
+    fn metadata(&self) -> &'static ProviderKindMetadata {
+        &CLAUDE_META
+    }
+
+    fn capabilities(&self) -> ProviderCapabilities {
+        ProviderCapabilities {
+            supports_rewind: true,
+            supports_external_sync: true,
+            requires_cwd_match: true,
+            skill_trigger_prefix: '/',
+            supports_slash_skill_merge: false,
+            uses_shared_mcp_grant: true,
+            supports_mcp_auto_allow_in_auto_mode: false,
+        }
+    }
+
+    fn rewind_capabilities(&self) -> RewindCapabilities {
+        RewindCapabilities {
+            conversation: true,
+            files: true,
+        }
+    }
+
+    fn default_session_policy(&self) -> ClientSessionPolicy {
+        ClientSessionPolicy {
+            auto_allows_mcp_in_auto_mode: false,
+            supports_reactive_background_activity: false,
+            supports_client_side_full_access_overlay: false,
+            force_refresh_unsettled_subagents_on_open: false,
+            awaits_background_work_after_turn: false,
+            cancel_turn_stops_only_non_background_work: true,
+        }
+    }
+
+    fn default_options(&self) -> ProviderOptions {
+        ProviderOptions::Claude(ClaudeProviderOptions::default())
+    }
+
+    fn build_launch_spec(&self, options: &ProviderOptions) -> ProviderLaunchSpec {
+        let ProviderOptions::Claude(opts) = options else {
+            return ProviderLaunchSpec {
+                command: "claude".to_string(),
+                args: vec!["--allow-dangerously-skip-permissions".to_string()],
+            };
+        };
+
+        let command = if opts.binary_path.trim().is_empty() {
+            "claude".to_string()
+        } else {
+            opts.binary_path.trim().to_string()
+        };
+
+        let mut args = vec!["--allow-dangerously-skip-permissions".to_string()];
+        args.extend(opts.extra_args.iter().cloned());
+
+        ProviderLaunchSpec { command, args }
+    }
+
+    fn default_mode_option(&self) -> ChatConfigOption {
+        ChatConfigOption::select(
+            "mode",
+            "Mode",
+            "auto",
+            options_from_presets(CLAUDE_MODE_PRESETS),
+        )
+    }
+
+    fn implicit_default_mode(&self) -> Option<&'static str> {
+        Some("auto")
+    }
+
+    fn trust_preset(&self) -> Option<AgentTrustPreset> {
+        Some(AgentTrustPreset::Claude)
+    }
+}
+
+impl ProviderDriver for CodexDriver {
+    fn kind(&self) -> ProviderKind {
+        ProviderKind::Codex
+    }
+
+    fn metadata(&self) -> &'static ProviderKindMetadata {
+        &CODEX_META
+    }
+
+    fn capabilities(&self) -> ProviderCapabilities {
+        ProviderCapabilities {
+            supports_rewind: true,
+            supports_external_sync: true,
+            requires_cwd_match: false,
+            skill_trigger_prefix: '$',
+            supports_slash_skill_merge: true,
+            uses_shared_mcp_grant: false,
+            supports_mcp_auto_allow_in_auto_mode: false,
+        }
+    }
+
+    fn rewind_capabilities(&self) -> RewindCapabilities {
+        RewindCapabilities {
+            conversation: true,
+            files: false,
+        }
+    }
+
+    fn default_session_policy(&self) -> ClientSessionPolicy {
+        ClientSessionPolicy {
+            auto_allows_mcp_in_auto_mode: false,
+            supports_reactive_background_activity: false,
+            supports_client_side_full_access_overlay: false,
+            force_refresh_unsettled_subagents_on_open: false,
+            awaits_background_work_after_turn: false,
+            cancel_turn_stops_only_non_background_work: true,
+        }
+    }
+
+    fn default_options(&self) -> ProviderOptions {
+        ProviderOptions::Codex(CodexProviderOptions::default())
+    }
+
+    fn build_launch_spec(&self, options: &ProviderOptions) -> ProviderLaunchSpec {
+        let ProviderOptions::Codex(opts) = options else {
+            return ProviderLaunchSpec {
+                command: "codex".to_string(),
+                args: vec![
+                    CODEX_BYPASS_PERMISSIONS_FLAG.to_string(),
+                    "app-server".to_string(),
+                    "--stdio".to_string(),
+                ],
+            };
+        };
+
+        let command = if opts.binary_path.trim().is_empty() {
+            "codex".to_string()
+        } else {
+            opts.binary_path.trim().to_string()
+        };
+
+        let mut args = vec![
+            CODEX_BYPASS_PERMISSIONS_FLAG.to_string(),
+            "app-server".to_string(),
+            "--stdio".to_string(),
+        ];
+
+        args.extend(opts.extra_args.iter().cloned());
+
+        ProviderLaunchSpec { command, args }
+    }
+
+    fn default_mode_option(&self) -> ChatConfigOption {
+        let choices = CODEX_MODE_PRESETS
+            .iter()
+            .map(|p| {
+                ConfigSelectOption::new(p.id, p.name)
+                    .with_description(p.description)
+                    .with_elevated_permission(p.id == CODEX_FULL_ACCESS_UI_MODE)
+            })
+            .collect();
+
+        ChatConfigOption::select("mode", "Mode", "auto", choices)
+    }
+
+    fn implicit_default_mode(&self) -> Option<&'static str> {
+        Some("auto")
+    }
+
+    fn trust_preset(&self) -> Option<AgentTrustPreset> {
+        Some(AgentTrustPreset::Codex)
+    }
+}
+
+impl ProviderDriver for DshDriver {
+    fn kind(&self) -> ProviderKind {
+        ProviderKind::Dsh
+    }
+
+    fn metadata(&self) -> &'static ProviderKindMetadata {
+        &DSH_META
+    }
+
+    fn capabilities(&self) -> ProviderCapabilities {
+        ProviderCapabilities {
+            supports_rewind: false,
+            supports_external_sync: false,
+            requires_cwd_match: false,
+            skill_trigger_prefix: '/',
+            supports_slash_skill_merge: false,
+            uses_shared_mcp_grant: true,
+            supports_mcp_auto_allow_in_auto_mode: false,
+        }
+    }
+
+    fn rewind_capabilities(&self) -> RewindCapabilities {
+        RewindCapabilities::default()
+    }
+
+    fn default_session_policy(&self) -> ClientSessionPolicy {
+        ClientSessionPolicy {
+            auto_allows_mcp_in_auto_mode: false,
+            supports_reactive_background_activity: false,
+            supports_client_side_full_access_overlay: false,
+            force_refresh_unsettled_subagents_on_open: false,
+            awaits_background_work_after_turn: false,
+            cancel_turn_stops_only_non_background_work: true,
+        }
+    }
+
+    fn default_options(&self) -> ProviderOptions {
+        ProviderOptions::Dsh(DshProviderOptions::default())
+    }
+
+    fn build_launch_spec(&self, options: &ProviderOptions) -> ProviderLaunchSpec {
+        let (raw, extra_args) = match options {
+            ProviderOptions::Dsh(opts) => {
+                let raw = if opts.binary_path.trim().is_empty() {
+                    DSH_DEFAULT_COMMAND
+                } else {
+                    opts.binary_path.trim()
+                };
+
+                (raw, opts.extra_args.as_slice())
+            }
+            _ => (DSH_DEFAULT_COMMAND, &[][..]),
+        };
+
+        let parsed = parse_dsh_command_line(raw);
+
+        let mut args = if parsed.is_npx {
+            ensure_npx_yes_arg(&parsed.prefix_args)
+        } else {
+            parsed.prefix_args
+        };
+
+        args.extend(build_dsh_web_cli_args(None, extra_args));
+
+        ProviderLaunchSpec {
+            command: parsed.executable,
+            args,
+        }
+    }
+
+    fn default_mode_option(&self) -> ChatConfigOption {
+        ChatConfigOption::select(
+            "mode",
+            "Mode",
+            DSH_DEFAULT_MODE_ID,
+            options_from_presets(DSH_MODE_PRESETS),
+        )
+    }
+
+    fn full_access_mode_choice(&self) -> ConfigSelectOption {
+        ConfigSelectOption::new(DSH_BYPASS_MODE_ID, "Full Access")
+            .with_description("Allow full filesystem and shell execution without approval prompts.")
+            .with_elevated_permission(true)
+    }
+}
+
+impl ProviderDriver for AcpDriver {
+    fn kind(&self) -> ProviderKind {
+        ProviderKind::Acp
+    }
+
+    fn metadata(&self) -> &'static ProviderKindMetadata {
+        &ACP_META
+    }
+
+    fn capabilities(&self) -> ProviderCapabilities {
+        ProviderCapabilities::default()
+    }
+
+    fn rewind_capabilities(&self) -> RewindCapabilities {
+        RewindCapabilities::default()
+    }
+
+    fn default_session_policy(&self) -> ClientSessionPolicy {
+        ClientSessionPolicy {
+            auto_allows_mcp_in_auto_mode: false,
+            supports_reactive_background_activity: false,
+            supports_client_side_full_access_overlay: true,
+            force_refresh_unsettled_subagents_on_open: false,
+            awaits_background_work_after_turn: false,
+            cancel_turn_stops_only_non_background_work: true,
+        }
+    }
+
+    fn default_options(&self) -> ProviderOptions {
+        ProviderOptions::Acp(AcpProviderOptions {
+            preset: Some("custom".to_string()),
+            ..AcpProviderOptions::default()
+        })
+    }
+
+    fn build_launch_spec(&self, options: &ProviderOptions) -> ProviderLaunchSpec {
+        let ProviderOptions::Acp(opts) = options else {
+            return ProviderLaunchSpec {
+                command: String::new(),
+                args: Vec::new(),
+            };
+        };
+
+        let preset = opts.preset.as_deref().and_then(resolve_acp_preset);
+
+        let command = if opts.command.trim().is_empty() {
+            preset
+                .map(|entry| entry.default_command.to_string())
+                .unwrap_or_default()
+        } else {
+            opts.command.trim().to_string()
+        };
+
+        let args = if opts.args.is_empty() {
+            preset
+                .map(|entry| {
+                    entry
+                        .default_args
+                        .iter()
+                        .map(|arg| (*arg).to_string())
+                        .collect()
+                })
+                .unwrap_or_default()
+        } else {
+            opts.args.clone()
+        };
+
+        ProviderLaunchSpec { command, args }
+    }
+
+    fn custom_api_env_names(
+        &self,
+        options: &ProviderOptions,
+    ) -> (Option<&'static str>, Option<&'static str>) {
+        if let ProviderOptions::Acp(opts) = options
+            && opts.preset.as_deref() == Some("gemini-cli")
+        {
+            return (Some("GOOGLE_GEMINI_BASE_URL"), Some("GEMINI_API_KEY"));
+        }
+
+        (
+            self.metadata().custom_api_endpoint_env,
+            self.metadata().custom_api_key_env,
+        )
+    }
+
+    fn custom_api_endpoint_placeholder(&self, options: &ProviderOptions) -> &'static str {
+        if let ProviderOptions::Acp(opts) = options
+            && opts.preset.as_deref() == Some("gemini-cli")
+        {
+            return "https://generativelanguage.googleapis.com";
+        }
+
+        self.metadata().custom_api_endpoint_placeholder
+    }
+
+    fn default_command_hint(&self, options: &ProviderOptions) -> &'static str {
+        if let ProviderOptions::Acp(opts) = options {
+            return opts
+                .preset
+                .as_deref()
+                .and_then(resolve_acp_preset)
+                .map(|entry| entry.default_command)
+                .filter(|cmd| !cmd.is_empty())
+                .unwrap_or("command");
+        }
+
+        "command"
+    }
+
+    fn default_mode_option(&self) -> ChatConfigOption {
+        ChatConfigOption::select(
+            "mode",
+            "Mode",
+            "default",
+            options_from_presets(ACP_MODE_PRESETS),
+        )
+    }
+}
+
+static ANTIGRAVITY_DRIVER: AntigravityDriver = AntigravityDriver;
+static CLAUDE_DRIVER: ClaudeDriver = ClaudeDriver;
+static CODEX_DRIVER: CodexDriver = CodexDriver;
+static DSH_DRIVER: DshDriver = DshDriver;
+static ACP_DRIVER: AcpDriver = AcpDriver;
+
+static ALL_DRIVERS: &[&dyn ProviderDriver] = &[
+    &ANTIGRAVITY_DRIVER,
+    &CLAUDE_DRIVER,
+    &CODEX_DRIVER,
+    &DSH_DRIVER,
+    &ACP_DRIVER,
+];
+
+/// Returns the static driver descriptor for a `ProviderKind`.
+pub fn driver_for_kind(kind: ProviderKind) -> &'static dyn ProviderDriver {
+    match kind {
+        ProviderKind::Antigravity => &ANTIGRAVITY_DRIVER,
+        ProviderKind::Claude => &CLAUDE_DRIVER,
+        ProviderKind::Codex => &CODEX_DRIVER,
+        ProviderKind::Dsh => &DSH_DRIVER,
+        ProviderKind::Acp => &ACP_DRIVER,
+    }
+}
+
+/// Returns all registered provider drivers in canonical order.
+pub fn all_drivers() -> &'static [&'static dyn ProviderDriver] {
+    ALL_DRIVERS
+}
+
+/// Returns whether a backend ID requires external session CWDs to match the target workspace.
+pub fn does_backend_require_cwd_match(backend_id: &str) -> bool {
+    ProviderKind::parse(backend_id)
+        .is_some_and(|kind| driver_for_kind(kind).capabilities().requires_cwd_match)
+}
+
+/// Resolves human-readable provider identity, CLI login command, and API key hint for auth errors.
+pub fn resolve_auth_guidance(
+    provider: Option<&ProviderConfig>,
+    fallback_kind: Option<ProviderKind>,
+) -> ResolvedAuthGuidance {
+    let kind = provider.map(ProviderConfig::kind).or(fallback_kind);
+    let meta = kind.map(|k| driver_for_kind(k).metadata());
+
+    let provider_name = provider
+        .map(|entry| entry.name.trim())
+        .filter(|name| !name.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| {
+            match kind {
+                Some(ProviderKind::Acp) | None => "Provider",
+                Some(k) => driver_for_kind(k).metadata().display_name,
+            }
+            .to_string()
+        });
+
+    let Some(meta) = meta else {
+        return ResolvedAuthGuidance {
+            provider_name,
+            login_command: None,
+            env_var_hint: None,
+            custom_hint_i18n_key: None,
+        };
+    };
+
+    let guidance = meta.auth_guidance;
+    let login_command = match (guidance.default_binary, guidance.login_subcommand) {
+        (Some(default_bin), Some(subcommand)) => {
+            let bin = provider
+                .map(|p| p.options.binary_path())
+                .unwrap_or(default_bin);
+
+            Some(format_cli_login_command(bin, default_bin, subcommand))
+        }
+        _ => None,
+    };
+
+    ResolvedAuthGuidance {
+        provider_name,
+        login_command,
+        env_var_hint: guidance.api_key_env_var,
+        custom_hint_i18n_key: guidance.custom_hint_i18n_key,
+    }
+}
+
+fn format_cli_login_command(binary_path: &str, default_bin: &str, subcommand: &str) -> String {
+    let trimmed = binary_path.trim();
+
+    let executable = if trimmed.is_empty() {
+        default_bin
+    } else {
+        trimmed
+    };
+
+    if executable.chars().any(char::is_whitespace) {
+        format!("\"{executable}\" {subcommand}")
+    } else {
+        format!("{executable} {subcommand}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn registry_covers_every_provider_kind_and_consistent_metadata() {
+        let drivers = all_drivers();
+        assert_eq!(drivers.len(), 5);
+
+        for driver in drivers {
+            let kind = driver.kind();
+            assert_eq!(driver_for_kind(kind).kind(), kind);
+
+            let meta = driver.metadata();
+            assert_eq!(meta.kind, kind);
+            assert!(!meta.display_name.is_empty());
+            assert!(!meta.default_icon.is_empty());
+
+            let default_opts = driver.default_options();
+            assert_eq!(default_opts.kind(), kind);
+
+            let mode_opt = driver.default_mode_option();
+            assert!(mode_opt.is_mode());
+        }
+    }
+
+    #[test]
+    fn capability_flags_and_cwd_match_follow_driver_contract() {
+        assert!(does_backend_require_cwd_match("antigravity"));
+        assert!(does_backend_require_cwd_match("claude"));
+        assert!(!does_backend_require_cwd_match("codex"));
+        assert!(!does_backend_require_cwd_match("dsh"));
+        assert!(!does_backend_require_cwd_match("acp"));
+        assert!(!does_backend_require_cwd_match("unknown"));
+
+        let codex_caps = driver_for_kind(ProviderKind::Codex).capabilities();
+        assert!(codex_caps.supports_slash_skill_merge);
+        assert_eq!(codex_caps.skill_trigger_prefix, '$');
+
+        let claude_caps = driver_for_kind(ProviderKind::Claude).capabilities();
+        assert!(!claude_caps.supports_slash_skill_merge);
+        assert_eq!(claude_caps.skill_trigger_prefix, '/');
+    }
+
+    #[test]
+    fn elevated_permission_mode_detection_handles_ids_and_labels() {
+        assert!(is_elevated_permission_mode("full-access", None));
+        assert!(is_elevated_permission_mode("danger-full-access", None));
+        assert!(is_elevated_permission_mode("bypassPermissions", None));
+        assert!(is_elevated_permission_mode("yolo", None));
+        assert!(is_elevated_permission_mode("custom", Some("Full access")));
+        assert!(!is_elevated_permission_mode("auto", Some("Auto")));
+        assert!(!is_elevated_permission_mode("plan", Some("Plan")));
+    }
+}

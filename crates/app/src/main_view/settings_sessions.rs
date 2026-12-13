@@ -14,8 +14,9 @@ use nmd_protocol::id::{ExternalChatId, ProviderId, WorkspaceId};
 use nmd_protocol::provider::{ProviderConfig, ProviderKind};
 use nmd_protocol::workspace::{
     ChatLifecycle, ExternalChatCandidate, ExternalChatPreview, ExternalChatPreviewRole,
-    ExternalChatSource, WorkspaceConfig, does_backend_require_cwd_match,
+    ExternalChatSource, WorkspaceConfig,
 };
+use nmd_runtime::drivers::does_backend_require_cwd_match;
 use nmd_runtime::external_sessions::DEFAULT_PREVIEW_MAX_MESSAGES;
 use nmd_ui::{
     ActiveTheme, Badge, Button, Checkbox, Disableable, Divider, Icon, IconName,

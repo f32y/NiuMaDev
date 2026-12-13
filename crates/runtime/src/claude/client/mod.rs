@@ -575,6 +575,12 @@ impl AgentClient for ClaudeClient {
                     supports_rewind_conversation: true,
                     supports_rewind_files: true,
                     steering_mode: Some(SteeringMode::PromptInject),
+                    session_policy: Some(
+                        crate::drivers::driver_for_kind(
+                            nmd_protocol::provider::ProviderKind::Claude,
+                        )
+                        .default_session_policy(),
+                    ),
                 },
             })
         })

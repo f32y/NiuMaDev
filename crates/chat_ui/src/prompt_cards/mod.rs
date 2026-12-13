@@ -2,8 +2,8 @@
 //! `AuthRequired` recovery guidance, and the `WorkspaceTrust` repository-script approval modal.
 
 pub use self::auth_required::{
-    AuthRequiredCardHandlers, AuthRequiredGuidance, estimate_auth_required_card_height,
-    render_auth_required_card, resolve_auth_required_guidance,
+    AuthRequiredCardHandlers, AuthRequiredCardModel, estimate_auth_required_card_height,
+    render_auth_required_card,
 };
 pub use self::panel::{PromptCardsPanel, PromptCardsPanelEvent, PromptCardsPanelStyle};
 pub use self::permission::render_permission_card;

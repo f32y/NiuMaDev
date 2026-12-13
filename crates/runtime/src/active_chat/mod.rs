@@ -29,9 +29,9 @@ use nmd_protocol::chat::{
     ArtifactItem, ArtifactKind, ArtifactStatus, BackgroundTask, BackgroundTaskStatus, BlobRef,
     ChatConfigOption, ChatPatch, ChatPhase, ChatSnapshot, ConversationOutline, FileReference,
     NoticeItem, NoticeKind, NoticeLevel, PermissionPrompt, PlanStep, QuestionPrompt,
-    QueuePauseReason, QueuedPromptItem, RewindCapabilities, SlashCommand, SubagentStatus,
-    TranscriptItem, TurnCheckpointRecord, TurnOutcome, TurnStatusItem, UrlPrompt, UserMessageItem,
-    ViewSlotPatch, ViewSlots, derive_last_model_activity_at_ms, settle_turn_plan_steps,
+    QueuePauseReason, QueuedPromptItem, SlashCommand, SubagentStatus, TranscriptItem,
+    TurnCheckpointRecord, TurnOutcome, TurnStatusItem, UrlPrompt, UserMessageItem, ViewSlotPatch,
+    ViewSlots, derive_last_model_activity_at_ms, settle_turn_plan_steps,
 };
 use nmd_protocol::error::DomainErrorCode;
 use nmd_protocol::id::{
@@ -59,10 +59,11 @@ use self::external_sync::ExternalSyncState;
 use self::inline_images::{is_duplicate_error_text, load_prompt_images};
 use self::interactions::{PendingPermission, PendingQuestion, PendingUrl};
 use crate::agent_client::{
-    ClientCapabilities, ClientEvent, PermissionDecision, PromptOutcome, PromptStopReason,
-    PromptSubmission, QuestionDecision, SharedAgentClient, UrlDecision, is_nameable_prompt_text,
-    normalize_chat_title,
+    ClientCapabilities, ClientEvent, ClientSessionPolicy, PermissionDecision, PromptOutcome,
+    PromptStopReason, PromptSubmission, QuestionDecision, SharedAgentClient, UrlDecision,
+    is_nameable_prompt_text, normalize_chat_title,
 };
+use crate::drivers::driver_for_kind;
 use crate::error::RuntimeError;
 use crate::mcp_approvals::McpApprovalStore;
 use crate::metrics_tracker::{MetricsUpdate, SessionMetricsTracker, parse_cached_turn_metrics};
@@ -118,39 +119,11 @@ struct ChatCore {
     closed: bool,
 }
 
-#[derive(Clone, Copy, Debug)]
-struct ProviderChatPolicy {
-    auto_allows_mcp_in_auto_mode: bool,
-    supports_reactive_background_activity: bool,
-    supports_client_side_full_access_overlay: bool,
-    force_refresh_unsettled_subagents_on_open: bool,
-    awaits_background_work_after_turn: bool,
-    cancel_turn_stops_only_non_background_work: bool,
-}
-
-impl ProviderChatPolicy {
-    const fn for_kind(kind: ProviderKind) -> Self {
-        let is_antigravity = matches!(kind, ProviderKind::Antigravity);
-
-        let supports_client_side_full_access_overlay = !matches!(
-            kind,
-            ProviderKind::Claude | ProviderKind::Codex | ProviderKind::Dsh
-        );
-
-        Self {
-            auto_allows_mcp_in_auto_mode: is_antigravity,
-            supports_reactive_background_activity: is_antigravity,
-            supports_client_side_full_access_overlay,
-            force_refresh_unsettled_subagents_on_open: is_antigravity,
-            awaits_background_work_after_turn: is_antigravity,
-            cancel_turn_stops_only_non_background_work: !is_antigravity,
-        }
-    }
-}
-
 impl ChatCore {
-    fn policy(&self) -> ProviderChatPolicy {
-        ProviderChatPolicy::for_kind(self.provider_kind)
+    pub(super) fn session_policy(&self) -> ClientSessionPolicy {
+        self.capabilities
+            .session_policy
+            .unwrap_or_else(|| driver_for_kind(self.provider_kind).default_session_policy())
     }
 
     fn take_turn_plan_snapshot(&mut self, outcome: TurnOutcome) -> Option<Vec<PlanStep>> {
@@ -191,7 +164,7 @@ impl ChatCore {
     }
 
     fn should_auto_allow_all_mcp(&self) -> bool {
-        self.policy().auto_allows_mcp_in_auto_mode
+        self.session_policy().auto_allows_mcp_in_auto_mode
             && self.auto_allow_mcp_in_auto_mode
             && self.is_in_auto_mode()
     }
@@ -329,7 +302,7 @@ impl ChatCore {
         }
 
         if !self.waiting_for_background_work {
-            if !self.policy().supports_reactive_background_activity
+            if !self.session_policy().supports_reactive_background_activity
                 || self.publisher.slots().phase != ChatPhase::Ready
             {
                 return ReactiveSettleAction::None;
@@ -644,9 +617,12 @@ impl ActiveChat {
         let driver_has_native_full_access =
             config_options_have_native_full_access(&initial_slots.config_options);
 
+        let driver_policy = capabilities
+            .session_policy
+            .unwrap_or_else(|| driver_for_kind(record.provider_kind).default_session_policy());
+
         let mut full_access_active = !driver_has_native_full_access
-            && ProviderChatPolicy::for_kind(record.provider_kind)
-                .supports_client_side_full_access_overlay
+            && driver_policy.supports_client_side_full_access_overlay
             && record.last_mode_id.as_deref() == Some("full-access");
 
         apply_client_full_access_overlay(
@@ -658,7 +634,7 @@ impl ActiveChat {
             initial_slots.rewind_capabilities = Some(if client.is_some() {
                 capabilities.rewind_capabilities()
             } else {
-                RewindCapabilities::for_provider_kind(record.provider_kind)
+                driver_for_kind(record.provider_kind).rewind_capabilities()
             });
         }
 
@@ -945,7 +921,7 @@ impl ActiveChat {
 
         core.publisher
             .replace_slot(ViewSlotPatch::RewindCapabilities(
-                RewindCapabilities::for_provider_kind(provider_kind),
+                driver_for_kind(provider_kind).rewind_capabilities(),
             ));
 
         core.publisher.flush();
@@ -1719,7 +1695,7 @@ impl ActiveChat {
                 && !matches!(outcome.stop_reason, PromptStopReason::Cancelled)
                 && !was_cancelling
                 && core.pending_steer.is_none()
-                && core.policy().awaits_background_work_after_turn
+                && core.session_policy().awaits_background_work_after_turn
                 && core.has_awaited_background_work()
             {
                 if let Some(usage) = outcome.usage {
@@ -1822,7 +1798,9 @@ impl ActiveChat {
                 };
 
                 if turn_outcome == TurnOutcome::Cancelled {
-                    let only_non_bg = core.policy().cancel_turn_stops_only_non_background_work;
+                    let only_non_bg = core
+                        .session_policy()
+                        .cancel_turn_stops_only_non_background_work;
 
                     core.settle_active_background_work(
                         BackgroundTaskStatus::Stopped,

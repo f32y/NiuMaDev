@@ -9,11 +9,11 @@ use gpui::{
 use nmd_i18n::tr;
 use nmd_protocol::chat::is_thought_level_option_id;
 use nmd_protocol::provider::{
-    ACP_PRESETS, DSH_DEFAULT_COMMAND, ModelOptionDescriptor, ModelThoughtLevelsPolicy,
-    ProviderKind, ProviderModelSettings, ProviderOptions, ProviderStatusSnapshot,
-    ProviderStatusState, STANDARD_THOUGHT_LEVELS, ThoughtLevelOption, format_thought_level_label,
-    thought_level_sort_rank,
+    ModelOptionDescriptor, ModelThoughtLevelsPolicy, ProviderKind, ProviderModelSettings,
+    ProviderOptions, ProviderStatusSnapshot, ProviderStatusState, STANDARD_THOUGHT_LEVELS,
+    ThoughtLevelOption, format_thought_level_label, thought_level_sort_rank,
 };
+use nmd_runtime::drivers::driver_for_kind;
 use nmd_runtime::provider_ops::provider_custom_api_env_names;
 use nmd_ui::{Banner, Icon, IconName, SelectOption, Theme, UiTone};
 
@@ -109,66 +109,15 @@ pub(super) fn render_verify_banner(snapshot: &ProviderStatusSnapshot, cx: &App) 
 }
 
 pub(super) fn default_command_hint(options: &ProviderOptions) -> &'static str {
-    match options {
-        ProviderOptions::Antigravity(_) => "agy",
-        ProviderOptions::Claude(_) => "claude",
-        ProviderOptions::Codex(_) => "codex",
-        ProviderOptions::Dsh(_) => DSH_DEFAULT_COMMAND,
-        ProviderOptions::Acp(opts) => opts
-            .preset
-            .as_deref()
-            .and_then(|id| ACP_PRESETS.iter().find(|entry| entry.id == id))
-            .map(|entry| entry.default_command)
-            .filter(|cmd| !cmd.is_empty())
-            .unwrap_or("command"),
-    }
+    driver_for_kind(options.kind()).default_command_hint(options)
 }
 
 pub(super) fn driver_display_label(kind: ProviderKind) -> &'static str {
-    match kind {
-        ProviderKind::Antigravity => "Antigravity",
-        ProviderKind::Claude => "Claude Code",
-        ProviderKind::Codex => "Codex",
-        ProviderKind::Dsh => "DeepSeek",
-        ProviderKind::Acp => "ACP",
-    }
-}
-
-pub(super) fn set_option_directory(options: &mut ProviderOptions, dir: String) {
-    match options {
-        ProviderOptions::Claude(opts) => opts.config_dir = dir,
-        ProviderOptions::Codex(opts) => opts.home_path = dir,
-        ProviderOptions::Dsh(opts) => opts.home_path = dir,
-        ProviderOptions::Antigravity(_) | ProviderOptions::Acp(_) => {}
-    }
-}
-
-pub(super) fn option_debug_log(options: &ProviderOptions) -> bool {
-    match options {
-        ProviderOptions::Antigravity(opts) => opts.debug_log,
-        ProviderOptions::Claude(opts) => opts.debug_log,
-        ProviderOptions::Codex(opts) => opts.debug_log,
-        ProviderOptions::Dsh(opts) => opts.debug_log,
-        ProviderOptions::Acp(opts) => opts.debug_log,
-    }
-}
-
-pub(super) fn set_option_debug_log(options: &mut ProviderOptions, debug_log: bool) {
-    match options {
-        ProviderOptions::Antigravity(opts) => opts.debug_log = debug_log,
-        ProviderOptions::Claude(opts) => opts.debug_log = debug_log,
-        ProviderOptions::Codex(opts) => opts.debug_log = debug_log,
-        ProviderOptions::Dsh(opts) => opts.debug_log = debug_log,
-        ProviderOptions::Acp(opts) => opts.debug_log = debug_log,
-    }
+    driver_for_kind(kind).metadata().display_name
 }
 
 pub(super) fn custom_api_endpoint_target_hint(options: &ProviderOptions) -> Option<&'static str> {
-    if matches!(options, ProviderOptions::Antigravity(_)) {
-        Some("--cloud_code_endpoint")
-    } else {
-        provider_custom_api_env_names(options).0
-    }
+    driver_for_kind(options.kind()).custom_api_endpoint_target(options)
 }
 
 pub(super) fn custom_api_field_labels(
@@ -197,16 +146,7 @@ pub(super) fn custom_api_field_labels(
 }
 
 pub(super) fn custom_api_endpoint_placeholder(options: &ProviderOptions) -> &'static str {
-    match options {
-        ProviderOptions::Codex(_) => "https://api.openai.com/v1",
-        ProviderOptions::Claude(_) => "https://api.anthropic.com",
-        ProviderOptions::Dsh(_) => "https://api.deepseek.com",
-        ProviderOptions::Antigravity(_) => "https://daily-cloudcode-pa.googleapis.com",
-        ProviderOptions::Acp(opts) if opts.preset.as_deref() == Some("gemini-cli") => {
-            "https://generativelanguage.googleapis.com"
-        }
-        ProviderOptions::Acp(_) => "https://api.openai.com/v1",
-    }
+    driver_for_kind(options.kind()).custom_api_endpoint_placeholder(options)
 }
 
 pub(super) fn quick_add_env_presets(kind: Option<ProviderKind>) -> &'static [&'static str] {
@@ -217,28 +157,7 @@ pub(super) fn quick_add_env_presets(kind: Option<ProviderKind>) -> &'static [&'s
             "NO_PROXY",
             "NODE_TLS_REJECT_UNAUTHORIZED",
         ],
-        Some(ProviderKind::Claude) => &[
-            "ANTHROPIC_BASE_URL",
-            "ANTHROPIC_AUTH_TOKEN",
-            "ANTHROPIC_API_KEY",
-            "CLAUDE_CODE_USE_BEDROCK",
-            "CLAUDE_CODE_USE_VERTEX",
-        ],
-        Some(ProviderKind::Codex) => &[
-            "OPENAI_API_KEY",
-            "OPENAI_BASE_URL",
-            "HTTP_PROXY",
-            "HTTPS_PROXY",
-        ],
-        Some(ProviderKind::Dsh) => &[
-            "DEEPSEEK_API_KEY",
-            "DSH_BASE_URL",
-            "HTTP_PROXY",
-            "HTTPS_PROXY",
-        ],
-        Some(ProviderKind::Antigravity | ProviderKind::Acp) => {
-            &["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"]
-        }
+        Some(kind) => driver_for_kind(kind).metadata().quick_env_presets,
     }
 }
 

@@ -69,12 +69,7 @@ pub struct WorkspaceTrustEnvOptions {
 }
 
 pub fn resolve_agent_trust_preset(kind: ProviderKind) -> Option<AgentTrustPreset> {
-    match kind {
-        ProviderKind::Antigravity => Some(AgentTrustPreset::Antigravity),
-        ProviderKind::Claude => Some(AgentTrustPreset::Claude),
-        ProviderKind::Codex => Some(AgentTrustPreset::Codex),
-        ProviderKind::Dsh | ProviderKind::Acp => None,
-    }
+    crate::drivers::driver_for_kind(kind).trust_preset()
 }
 
 pub fn should_pre_trust_workspace(

@@ -37,16 +37,7 @@ pub use nmd_platform::login_env::{
 pub fn provider_custom_api_env_names(
     options: &ProviderOptions,
 ) -> (Option<&'static str>, Option<&'static str>) {
-    match options {
-        ProviderOptions::Codex(_) => (Some("OPENAI_BASE_URL"), Some("OPENAI_API_KEY")),
-        ProviderOptions::Claude(_) => (Some("ANTHROPIC_BASE_URL"), Some("ANTHROPIC_API_KEY")),
-        ProviderOptions::Dsh(_) => (Some("DSH_BASE_URL"), Some("DEEPSEEK_API_KEY")),
-        ProviderOptions::Antigravity(_) => (None, Some("GEMINI_API_KEY")),
-        ProviderOptions::Acp(opts) if opts.preset.as_deref() == Some("gemini-cli") => {
-            (Some("GOOGLE_GEMINI_BASE_URL"), Some("GEMINI_API_KEY"))
-        }
-        ProviderOptions::Acp(_) => (Some("OPENAI_BASE_URL"), Some("OPENAI_API_KEY")),
-    }
+    crate::drivers::driver_for_kind(options.kind()).custom_api_env_names(options)
 }
 
 /// Returns whether `args` already passes `--cloud_code_endpoint` (or `--cloud-code-endpoint`).
@@ -172,30 +163,7 @@ pub fn resolve_effective_provider_env(
 /// Applies driver-specific config/home directory variables (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`,
 /// `DSH_HOME`) onto a child process environment map.
 pub fn apply_driver_dir_env(base: &mut BTreeMap<String, String>, options: &ProviderOptions) {
-    match options {
-        ProviderOptions::Claude(opts) => {
-            let trimmed = opts.config_dir.trim();
-
-            if !trimmed.is_empty() {
-                set_env_key(base, "CLAUDE_CONFIG_DIR", trimmed);
-            }
-        }
-        ProviderOptions::Codex(opts) => {
-            let trimmed = opts.home_path.trim();
-
-            if !trimmed.is_empty() {
-                set_env_key(base, "CODEX_HOME", trimmed);
-            }
-        }
-        ProviderOptions::Dsh(opts) => {
-            let trimmed = opts.home_path.trim();
-
-            if !trimmed.is_empty() {
-                set_env_key(base, "DSH_HOME", trimmed);
-            }
-        }
-        ProviderOptions::Antigravity(_) | ProviderOptions::Acp(_) => {}
-    }
+    crate::drivers::driver_for_kind(options.kind()).apply_dir_env(base, options);
 }
 
 /// Applies resolved overrides and unsets onto a base environment map.

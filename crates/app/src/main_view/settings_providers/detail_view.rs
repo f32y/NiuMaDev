@@ -19,11 +19,9 @@ use nmd_ui::{
     SettingGroup, SettingRow, StatusDot, ToastTone, ToggleSwitch, UiSize, UiTone,
 };
 
-use super::super::composer_view::is_full_access_mode;
 use super::env_editor::EnvEditorTarget;
 use super::helpers::{
-    custom_api_field_labels, driver_display_label, option_debug_log, render_verify_banner,
-    section_block, set_option_debug_log,
+    custom_api_field_labels, driver_display_label, render_verify_banner, section_block,
 };
 use super::{
     ACP_ICON_OPTIONS, ActiveSelectMenu, PROVIDERS_SELECT_PRIORITY, ProviderDraft,
@@ -760,9 +758,7 @@ impl ProvidersSettingsPanel {
                 SelectOption::new(choice.name.clone())
             };
 
-            let is_full = is_full_access_mode(&choice.value, Some(&choice.name));
-
-            perm_options.push(opt.warn_highlight(is_full));
+            perm_options.push(opt.warn_highlight(choice.is_elevated_permission));
             perm_values.push(Some(choice.value.clone()));
         }
 
@@ -781,7 +777,12 @@ impl ProvidersSettingsPanel {
         let selected_perm_is_full = perm_values
             .get(selected_perm_index)
             .and_then(|val| val.as_deref())
-            .is_some_and(|val| is_full_access_mode(val, None));
+            .is_some_and(|val| {
+                mode_opt
+                    .options
+                    .iter()
+                    .any(|choice| choice.value == val && choice.is_elevated_permission)
+            });
 
         let perm_select_open = self.active_select == Some(ActiveSelectMenu::Permission);
 
@@ -845,14 +846,14 @@ impl ProvidersSettingsPanel {
             );
         }
 
-        let debug_log = option_debug_log(&draft.base.options);
+        let debug_log = draft.base.options.debug_log();
 
         group = group.row(
             SettingRow::new(tr!(cx, "providers_page.debug_log")).control(
                 ToggleSwitch::new("provider-debug-log", debug_log).on_toggle(cx.listener(
                     |this, &checked, _window, cx| {
                         if let Some(draft) = &mut this.provider_draft {
-                            set_option_debug_log(&mut draft.base.options, checked);
+                            draft.base.options.set_debug_log(checked);
 
                             this.save_discrete_provider_change(cx);
                         }

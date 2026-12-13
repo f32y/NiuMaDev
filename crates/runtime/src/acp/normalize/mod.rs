@@ -153,12 +153,20 @@ pub fn normalize_session_setup_config(
         let choices = mode_state
             .available_modes
             .iter()
-            .map(|mode| ConfigSelectOption {
-                value: mode.id.to_string(),
-                name: mode.name.clone(),
-                description: mode.description.clone(),
-                is_custom: None,
-                is_favorite: None,
+            .map(|mode| {
+                let value = mode.id.to_string();
+
+                ConfigSelectOption {
+                    is_elevated_permission: crate::drivers::is_elevated_permission_mode(
+                        &value,
+                        Some(&mode.name),
+                    ),
+                    value,
+                    name: mode.name.clone(),
+                    description: mode.description.clone(),
+                    is_custom: None,
+                    is_favorite: None,
+                }
             })
             .collect();
 
@@ -167,6 +175,7 @@ pub fn normalize_session_setup_config(
             ChatConfigOption {
                 id: "mode".to_string(),
                 name: "Mode".to_string(),
+                kind: nmd_protocol::chat::ChatConfigOptionKind::Mode,
                 category: Some("mode".to_string()),
                 description: None,
                 option_type: ChatConfigOptionType::Select,
@@ -479,9 +488,19 @@ pub fn normalize_config_options_json(raw: Option<&Value>) -> Vec<ChatConfigOptio
             }
         }
 
+        let kind = nmd_protocol::chat::ChatConfigOptionKind::infer(id, category.as_deref());
+
+        if kind == nmd_protocol::chat::ChatConfigOptionKind::Mode {
+            for choice in &mut choices {
+                choice.is_elevated_permission =
+                    crate::drivers::is_elevated_permission_mode(&choice.value, Some(&choice.name));
+            }
+        }
+
         result.push(ChatConfigOption {
             id: id.to_string(),
             name,
+            kind,
             category,
             description,
             option_type,
@@ -530,6 +549,7 @@ fn collect_select_options(entry: &Value, out: &mut Vec<ConfigSelectOption>) {
             .map(str::to_string),
         is_custom: None,
         is_favorite: None,
+        is_elevated_permission: false,
     });
 }
 

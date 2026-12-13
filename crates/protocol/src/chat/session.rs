@@ -103,6 +103,8 @@ pub struct ConfigSelectOption {
     pub is_custom: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub is_favorite: Option<bool>,
+    #[serde(default, skip_serializing_if = "crate::utils::is_false")]
+    pub is_elevated_permission: bool,
 }
 
 impl ConfigSelectOption {
@@ -125,6 +127,48 @@ impl ConfigSelectOption {
 
         self
     }
+
+    pub fn with_elevated_permission(mut self, elevated: bool) -> Self {
+        self.is_elevated_permission = elevated;
+
+        self
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatConfigOptionKind {
+    Mode,
+    Model,
+    ThoughtLevel,
+    #[default]
+    Other,
+}
+
+impl ChatConfigOptionKind {
+    /// Infers semantic option kind from legacy `id` / `category` strings when `kind` was not
+    /// explicitly set (e.g. from older wire payloads or third-party ACP servers).
+    pub fn infer(id: &str, category: Option<&str>) -> Self {
+        if id.eq_ignore_ascii_case("mode")
+            || category.is_some_and(|cat| cat.eq_ignore_ascii_case("mode"))
+        {
+            return Self::Mode;
+        }
+
+        if id.eq_ignore_ascii_case("model")
+            || category.is_some_and(|cat| cat.eq_ignore_ascii_case("model"))
+        {
+            return Self::Model;
+        }
+
+        if is_thought_level_option_id(id)
+            || category.is_some_and(|cat| cat.eq_ignore_ascii_case("thought_level"))
+        {
+            return Self::ThoughtLevel;
+        }
+
+        Self::Other
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -139,6 +183,8 @@ pub enum ChatConfigOptionType {
 pub struct ChatConfigOption {
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub kind: ChatConfigOptionKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub category: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -151,7 +197,8 @@ pub struct ChatConfigOption {
 }
 
 impl ChatConfigOption {
-    /// Builds a select-type `ChatConfigOption` with category defaulting to `id`.
+    /// Builds a select-type `ChatConfigOption` with category defaulting to `id` and semantic
+    /// `kind` inferred from `id`.
     pub fn select(
         id: impl Into<String>,
         name: impl Into<String>,
@@ -159,11 +206,13 @@ impl ChatConfigOption {
         options: Vec<ConfigSelectOption>,
     ) -> Self {
         let id = id.into();
+        let kind = ChatConfigOptionKind::infer(&id, Some(&id));
 
         Self {
             category: Some(id.clone()),
             id,
             name: name.into(),
+            kind,
             description: None,
             option_type: ChatConfigOptionType::Select,
             current_value: current_value.into(),
@@ -171,13 +220,27 @@ impl ChatConfigOption {
         }
     }
 
+    /// Returns the semantic kind of this option, falling back to `id`/`category` inference when
+    /// deserialized from legacy payloads that omit `kind`.
+    pub fn effective_kind(&self) -> ChatConfigOptionKind {
+        if self.kind != ChatConfigOptionKind::Other {
+            self.kind
+        } else {
+            ChatConfigOptionKind::infer(&self.id, self.category.as_deref())
+        }
+    }
+
+    pub fn is_mode(&self) -> bool {
+        self.effective_kind() == ChatConfigOptionKind::Mode
+    }
+
+    pub fn is_model(&self) -> bool {
+        self.effective_kind() == ChatConfigOptionKind::Model
+    }
+
     /// Returns whether this config option represents the reasoning / thinking effort selector.
     pub fn is_thought_level(&self) -> bool {
-        is_thought_level_option_id(&self.id)
-            || self
-                .category
-                .as_deref()
-                .is_some_and(|cat| cat.eq_ignore_ascii_case("thought_level"))
+        self.effective_kind() == ChatConfigOptionKind::ThoughtLevel
     }
 }
 
@@ -365,23 +428,6 @@ pub struct RewindCapabilities {
 impl RewindCapabilities {
     pub const fn any(self) -> bool {
         self.conversation || self.files
-    }
-
-    pub const fn for_provider_kind(kind: ProviderKind) -> Self {
-        match kind {
-            ProviderKind::Claude => Self {
-                conversation: true,
-                files: true,
-            },
-            ProviderKind::Codex => Self {
-                conversation: true,
-                files: false,
-            },
-            ProviderKind::Acp | ProviderKind::Antigravity | ProviderKind::Dsh => Self {
-                conversation: false,
-                files: false,
-            },
-        }
     }
 
     pub const fn default_scope(self) -> Option<RewindScope> {

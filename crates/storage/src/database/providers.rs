@@ -2,11 +2,11 @@ use std::collections::BTreeMap;
 
 use nmd_protocol::id::ProviderId;
 use nmd_protocol::provider::{
-    AcpProviderOptions, AntigravityProviderOptions, ClaudeProviderOptions, CodexProviderOptions,
-    DiscoveredProviderModel, DshProviderOptions, PromptCacheTtl, ProviderConfig, ProviderEnvVar,
-    ProviderKind, ProviderModelSettings, ProviderOptions,
+    DiscoveredProviderModel, PromptCacheTtl, ProviderConfig, ProviderEnvVar, ProviderKind,
+    ProviderModelSettings, ProviderOptions,
 };
 use rusqlite::{OptionalExtension, Result as SqliteResult, Row, params};
+use serde_json::{Value, json};
 use tracing::warn;
 
 use super::{DbRead, DbWrite, parse_validated_array_json, u64_to_i64};
@@ -24,38 +24,24 @@ const PROVIDER_SELECT_COLUMNS: &str = "id, kind, name, icon, accent_color, enabl
   options_json, env_json, models_json, cache_ttl_json, sort_order";
 
 fn serialize_provider_options(options: &ProviderOptions) -> Result<String, StorageError> {
-    let json = match options {
-        ProviderOptions::Antigravity(inner) => serde_json::to_string(inner)?,
-        ProviderOptions::Claude(inner) => serde_json::to_string(inner)?,
-        ProviderOptions::Codex(inner) => serde_json::to_string(inner)?,
-        ProviderOptions::Dsh(inner) => serde_json::to_string(inner)?,
-        ProviderOptions::Acp(inner) => serde_json::to_string(inner)?,
-    };
+    let tagged = serde_json::to_value(options)?;
+    let config = tagged
+        .get("config")
+        .ok_or_else(|| StorageError::InvalidInput("missing serialized provider config".into()))?;
 
-    Ok(json)
+    Ok(serde_json::to_string(config)?)
 }
 
 fn deserialize_provider_options(
     kind: ProviderKind,
     options_json: &str,
 ) -> Result<ProviderOptions, serde_json::Error> {
-    match kind {
-        ProviderKind::Antigravity => Ok(ProviderOptions::Antigravity(serde_json::from_str::<
-            AntigravityProviderOptions,
-        >(options_json)?)),
-        ProviderKind::Claude => Ok(ProviderOptions::Claude(serde_json::from_str::<
-            ClaudeProviderOptions,
-        >(options_json)?)),
-        ProviderKind::Codex => Ok(ProviderOptions::Codex(serde_json::from_str::<
-            CodexProviderOptions,
-        >(options_json)?)),
-        ProviderKind::Dsh => Ok(ProviderOptions::Dsh(serde_json::from_str::<
-            DshProviderOptions,
-        >(options_json)?)),
-        ProviderKind::Acp => Ok(ProviderOptions::Acp(serde_json::from_str::<
-            AcpProviderOptions,
-        >(options_json)?)),
-    }
+    let config: Value = serde_json::from_str(options_json)?;
+
+    serde_json::from_value(json!({
+        "driver": kind.as_str(),
+        "config": config,
+    }))
 }
 
 fn decode_provider_row(row: &Row<'_>) -> SqliteResult<Option<ProviderConfig>> {

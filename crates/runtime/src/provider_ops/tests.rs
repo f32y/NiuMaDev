@@ -4,7 +4,7 @@ use std::env;
 use std::fs;
 use std::path::Path;
 
-use nmd_protocol::chat::{ChatConfigOption, ChatConfigOptionType, ConfigSelectOption};
+use nmd_protocol::chat::{ChatConfigOption, ConfigSelectOption};
 use nmd_protocol::id::ProviderId;
 use nmd_protocol::provider::{
     ClaudeProviderOptions, CodexProviderOptions, CustomModelEntry, DiscoveredProviderModel,
@@ -315,54 +315,25 @@ fn runtime_equality_ignores_presentation_fields() {
 #[test]
 fn extract_discovered_models_attaches_thought_levels() {
     let options = vec![
-        ChatConfigOption {
-            id: "model".to_string(),
-            name: "Model".to_string(),
-            description: None,
-            category: Some("model".to_string()),
-            option_type: ChatConfigOptionType::Select,
-            current_value: "claude-sonnet-4".to_string(),
-            options: vec![
-                ConfigSelectOption {
-                    value: "claude-sonnet-4".to_string(),
-                    name: "Claude Sonnet 4".to_string(),
-                    description: Some("Balanced".to_string()),
-                    is_favorite: None,
-                    is_custom: None,
-                },
-                ConfigSelectOption {
-                    value: "claude-opus-4".to_string(),
-                    name: "Claude Opus 4".to_string(),
-                    description: None,
-                    is_favorite: None,
-                    is_custom: None,
-                },
+        ChatConfigOption::select(
+            "model",
+            "Model",
+            "claude-sonnet-4",
+            vec![
+                ConfigSelectOption::new("claude-sonnet-4", "Claude Sonnet 4")
+                    .with_description("Balanced"),
+                ConfigSelectOption::new("claude-opus-4", "Claude Opus 4"),
             ],
-        },
-        ChatConfigOption {
-            id: "thought_level".to_string(),
-            name: "Effort".to_string(),
-            description: None,
-            category: Some("thought_level".to_string()),
-            option_type: ChatConfigOptionType::Select,
-            current_value: "high".to_string(),
-            options: vec![
-                ConfigSelectOption {
-                    value: "low".to_string(),
-                    name: "Low".to_string(),
-                    description: None,
-                    is_favorite: None,
-                    is_custom: None,
-                },
-                ConfigSelectOption {
-                    value: "high".to_string(),
-                    name: "High".to_string(),
-                    description: None,
-                    is_favorite: None,
-                    is_custom: None,
-                },
+        ),
+        ChatConfigOption::select(
+            "thought_level",
+            "Effort",
+            "high",
+            vec![
+                ConfigSelectOption::new("low", "Low"),
+                ConfigSelectOption::new("high", "High"),
             ],
-        },
+        ),
     ];
 
     let discovered = extract_discovered_models_from_config_options(&options);
@@ -718,30 +689,16 @@ fn resolve_effective_thought_option_supports_inherit_disabled_custom_and_native_
 
     use super::{apply_provider_model_curation, resolve_effective_thought_option};
 
-    let native_acp_opt = ChatConfigOption {
-        id: "reasoning_effort".to_string(),
-        name: "Reasoning".to_string(),
-        category: Some("thought_level".to_string()),
-        description: None,
-        option_type: ChatConfigOptionType::Select,
-        current_value: "medium".to_string(),
-        options: vec![
-            ConfigSelectOption {
-                value: "low".to_string(),
-                name: "Low".to_string(),
-                description: None,
-                is_custom: None,
-                is_favorite: None,
-            },
-            ConfigSelectOption {
-                value: "medium".to_string(),
-                name: "Medium".to_string(),
-                description: None,
-                is_custom: None,
-                is_favorite: None,
-            },
+    let mut native_acp_opt = ChatConfigOption::select(
+        "reasoning_effort",
+        "Reasoning",
+        "medium",
+        vec![
+            ConfigSelectOption::new("low", "Low"),
+            ConfigSelectOption::new("medium", "Medium"),
         ],
-    };
+    );
+    native_acp_opt.category = Some("thought_level".to_string());
 
     let mut specs = BTreeMap::new();
 
@@ -836,21 +793,12 @@ fn resolve_effective_thought_option_supports_inherit_disabled_custom_and_native_
 
     let curated = apply_provider_model_curation(
         vec![
-            ChatConfigOption {
-                id: "model".to_string(),
-                name: "Model".to_string(),
-                category: Some("model".to_string()),
-                description: None,
-                option_type: ChatConfigOptionType::Select,
-                current_value: "model-disabled".to_string(),
-                options: vec![ConfigSelectOption {
-                    value: "model-disabled".to_string(),
-                    name: "Disabled Model".to_string(),
-                    description: None,
-                    is_custom: None,
-                    is_favorite: None,
-                }],
-            },
+            ChatConfigOption::select(
+                "model",
+                "Model",
+                "model-disabled",
+                vec![ConfigSelectOption::new("model-disabled", "Disabled Model")],
+            ),
             native_acp_opt,
         ],
         &provider,
@@ -964,92 +912,35 @@ fn antigravity_mode_defaults_template_override_and_saved_model_suffix_resolution
     // A cached live template whose current mode was "default" must not override Antigravity's
     // configured "auto" default or per-model "xhigh" default thought level.
     let live_template = vec![
-        ChatConfigOption {
-            id: "mode".to_string(),
-            name: "Mode".to_string(),
-            category: Some("mode".to_string()),
-            description: None,
-            option_type: ChatConfigOptionType::Select,
-            current_value: "default".to_string(),
-            options: vec![
-                ConfigSelectOption {
-                    value: "default".to_string(),
-                    name: "Default".to_string(),
-                    description: None,
-                    is_custom: None,
-                    is_favorite: None,
-                },
-                ConfigSelectOption {
-                    value: "accept-edits".to_string(),
-                    name: "Accept edits".to_string(),
-                    description: None,
-                    is_custom: None,
-                    is_favorite: None,
-                },
-                ConfigSelectOption {
-                    value: "auto".to_string(),
-                    name: "Auto".to_string(),
-                    description: None,
-                    is_custom: None,
-                    is_favorite: None,
-                },
-                ConfigSelectOption {
-                    value: "plan".to_string(),
-                    name: "Plan".to_string(),
-                    description: None,
-                    is_custom: None,
-                    is_favorite: None,
-                },
+        ChatConfigOption::select(
+            "mode",
+            "Mode",
+            "default",
+            vec![
+                ConfigSelectOption::new("default", "Default"),
+                ConfigSelectOption::new("accept-edits", "Accept edits"),
+                ConfigSelectOption::new("auto", "Auto"),
+                ConfigSelectOption::new("plan", "Plan"),
             ],
-        },
-        ChatConfigOption {
-            id: "model".to_string(),
-            name: "Model".to_string(),
-            category: Some("model".to_string()),
-            description: None,
-            option_type: ChatConfigOptionType::Select,
-            current_value: "gemini-4-neon".to_string(),
-            options: vec![
-                ConfigSelectOption {
-                    value: "gemini-4-carbon".to_string(),
-                    name: "Gemini 4 Carbon".to_string(),
-                    description: None,
-                    is_custom: None,
-                    is_favorite: None,
-                },
-                ConfigSelectOption {
-                    value: "gemini-4-neon".to_string(),
-                    name: "Gemini 4 Neon".to_string(),
-                    description: None,
-                    is_custom: None,
-                    is_favorite: None,
-                },
+        ),
+        ChatConfigOption::select(
+            "model",
+            "Model",
+            "gemini-4-neon",
+            vec![
+                ConfigSelectOption::new("gemini-4-carbon", "Gemini 4 Carbon"),
+                ConfigSelectOption::new("gemini-4-neon", "Gemini 4 Neon"),
             ],
-        },
-        ChatConfigOption {
-            id: "thought_level".to_string(),
-            name: "Thinking Level".to_string(),
-            category: Some("thought_level".to_string()),
-            description: None,
-            option_type: ChatConfigOptionType::Select,
-            current_value: "high".to_string(),
-            options: vec![
-                ConfigSelectOption {
-                    value: "high".to_string(),
-                    name: "High".to_string(),
-                    description: None,
-                    is_custom: None,
-                    is_favorite: None,
-                },
-                ConfigSelectOption {
-                    value: "xhigh".to_string(),
-                    name: "Extra".to_string(),
-                    description: None,
-                    is_custom: None,
-                    is_favorite: None,
-                },
+        ),
+        ChatConfigOption::select(
+            "thought_level",
+            "Thinking Level",
+            "high",
+            vec![
+                ConfigSelectOption::new("high", "High"),
+                ConfigSelectOption::new("xhigh", "Extra"),
             ],
-        },
+        ),
     ];
 
     assert_eq!(
@@ -1206,7 +1097,12 @@ async fn detect_onboarding_harnesses_distinguishes_installed_npx_and_acp_presets
         .find(|c| c.existing_provider_id.as_ref().map(|id| id.as_str()) == Some("dsh"))
         .expect("dsh candidate");
 
-    assert_eq!(dsh.detect_state, OnboardingDetectState::AvailableViaNpx);
+    assert_eq!(
+        dsh.detect_state,
+        OnboardingDetectState::AvailableViaPackageRunner {
+            runner: "npx".to_string()
+        }
+    );
 
     let gemini_candidates: Vec<_> = candidates
         .iter()

@@ -1,6 +1,6 @@
 //! DSH protocol normalization across launch config, catalogs, tools, waterfall prompts, and stream updates.
 
-pub use nmd_protocol::provider::DSH_DEFAULT_COMMAND;
+pub use crate::drivers::DSH_DEFAULT_COMMAND;
 
 pub use self::catalog::*;
 pub use self::launch::*;

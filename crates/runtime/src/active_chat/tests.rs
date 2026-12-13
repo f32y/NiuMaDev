@@ -1893,9 +1893,7 @@ async fn client_managed_mcp_permissions_support_session_and_always_allow() {
 
 #[tokio::test]
 async fn antigravity_auto_allow_mcp_in_auto_mode_respects_mode_and_live_toggle() {
-    use nmd_protocol::chat::{
-        ChatConfigOptionType, ConfigSelectOption, PermissionOption, ToolCallKind,
-    };
+    use nmd_protocol::chat::{ConfigSelectOption, PermissionOption, ToolCallKind};
     use nmd_protocol::id::ToolCallId;
     use nmd_protocol::mcp::McpPermissionTarget;
 
@@ -1936,30 +1934,15 @@ async fn antigravity_auto_allow_mcp_in_auto_mode_respects_mode_and_live_toggle()
 
     let initial_slots = ViewSlots {
         phase: ChatPhase::Ready,
-        config_options: vec![ChatConfigOption {
-            id: "mode".to_string(),
-            name: "Mode".to_string(),
-            description: None,
-            category: Some("mode".to_string()),
-            option_type: ChatConfigOptionType::Select,
-            current_value: "auto".to_string(),
-            options: vec![
-                ConfigSelectOption {
-                    value: "auto".to_string(),
-                    name: "Auto".to_string(),
-                    description: None,
-                    is_custom: None,
-                    is_favorite: None,
-                },
-                ConfigSelectOption {
-                    value: "ask".to_string(),
-                    name: "Ask".to_string(),
-                    description: None,
-                    is_custom: None,
-                    is_favorite: None,
-                },
+        config_options: vec![ChatConfigOption::select(
+            "mode",
+            "Mode",
+            "auto",
+            vec![
+                ConfigSelectOption::new("auto", "Auto"),
+                ConfigSelectOption::new("ask", "Ask"),
             ],
-        }],
+        )],
         ..ViewSlots::default()
     };
 

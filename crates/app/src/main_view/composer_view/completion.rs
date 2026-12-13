@@ -9,7 +9,7 @@ use nmd_chat_ui::{
     parse_client_command,
 };
 use nmd_protocol::chat::{SlashCommand, SlashCommandKind};
-use nmd_protocol::provider::ProviderKind;
+use nmd_runtime::drivers::driver_for_kind;
 
 use super::{ComposerEvent, ComposerView};
 
@@ -50,10 +50,13 @@ impl ComposerView {
         let caps = self.client_command_capabilities();
         let descriptions = ClientCommandDescriptions::localized(cx);
 
-        let hide_codex_skills = self.session.provider_kind == Some(ProviderKind::Codex)
-            && !self.prefs.merge_provider_skills_in_slash;
+        let hide_provider_skills = self.session.provider_kind.is_some_and(|kind| {
+            driver_for_kind(kind)
+                .capabilities()
+                .supports_slash_skill_merge
+        }) && !self.prefs.merge_provider_skills_in_slash;
 
-        if hide_codex_skills {
+        if hide_provider_skills {
             let filtered: Vec<SlashCommand> = self
                 .session
                 .commands
@@ -331,7 +334,9 @@ impl ComposerView {
                 let use_dollar_skill = popup.trigger.is_skill()
                     || (!is_builtin
                         && command.kind == SlashCommandKind::Skill
-                        && self.session.provider_kind == Some(ProviderKind::Codex));
+                        && self.session.provider_kind.is_some_and(|kind| {
+                            driver_for_kind(kind).capabilities().skill_trigger_prefix == '$'
+                        }));
 
                 if use_dollar_skill {
                     let current_text = self.input.read(cx).text().to_string();

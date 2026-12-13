@@ -14,13 +14,7 @@ pub(super) fn extract_selected_model_and_thought(
 ) -> (Option<String>, Option<String>) {
     let model = options
         .iter()
-        .find(|opt| {
-            opt.id.eq_ignore_ascii_case("model")
-                || opt
-                    .category
-                    .as_deref()
-                    .is_some_and(|cat| cat.eq_ignore_ascii_case("model"))
-        })
+        .find(|opt| opt.is_model())
         .map(|opt| opt.current_value.trim().to_string())
         .filter(|val| !val.is_empty());
 
@@ -34,14 +28,12 @@ pub(super) fn extract_selected_model_and_thought(
 }
 
 pub(super) fn config_options_have_native_full_access(options: &[ChatConfigOption]) -> bool {
-    options
-        .iter()
-        .find(|opt| opt.id == "mode" || opt.category.as_deref() == Some("mode"))
-        .is_some_and(|opt| {
-            opt.options
-                .iter()
-                .any(|choice| choice.value == "full-access" || choice.value == "danger-full-access")
+    options.iter().find(|opt| opt.is_mode()).is_some_and(|opt| {
+        opt.options.iter().any(|choice| {
+            choice.is_elevated_permission
+                || crate::drivers::is_elevated_permission_mode(&choice.value, Some(&choice.name))
         })
+    })
 }
 
 pub(super) fn apply_client_full_access_overlay(
@@ -53,7 +45,7 @@ pub(super) fn apply_client_full_access_overlay(
     }
 
     for opt in options {
-        if opt.id == "mode" || opt.category.as_deref() == Some("mode") {
+        if opt.is_mode() {
             if opt.current_value == "plan" {
                 *full_access_active = false;
             } else {
@@ -62,15 +54,13 @@ pub(super) fn apply_client_full_access_overlay(
                     .iter()
                     .any(|choice| choice.value == "full-access")
                 {
-                    opt.options.push(ConfigSelectOption {
-                        value: "full-access".to_string(),
-                        name: "Full access".to_string(),
-                        description: Some(
-                            "Auto-approve all tool permission requests without asking.".to_string(),
-                        ),
-                        is_custom: None,
-                        is_favorite: None,
-                    });
+                    opt.options.push(
+                        ConfigSelectOption::new("full-access", "Full access")
+                            .with_description(
+                                "Auto-approve all tool permission requests without asking.",
+                            )
+                            .with_elevated_permission(true),
+                    );
                 }
 
                 opt.current_value = "full-access".to_string();
@@ -101,11 +91,13 @@ impl ActiveChat {
                 .slots()
                 .config_options
                 .iter()
-                .find(|opt| opt.id == "mode" || opt.category.as_deref() == Some("mode"));
+                .find(|opt| opt.is_mode());
 
             let use_client_side_full_access = mode_id == "full-access"
                 && !core.driver_has_native_full_access
-                && core.policy().supports_client_side_full_access_overlay;
+                && core
+                    .session_policy()
+                    .supports_client_side_full_access_overlay;
 
             let leave_plan = if use_client_side_full_access
                 && mode_opt.is_some_and(|opt| opt.current_value == "plan")
@@ -159,23 +151,20 @@ impl ActiveChat {
             let mut updated = false;
 
             for opt in &mut options {
-                if opt.id == "mode" || opt.category.as_deref() == Some("mode") {
+                if opt.is_mode() {
                     if client_side_full_access
                         && !opt
                             .options
                             .iter()
                             .any(|choice| choice.value == "full-access")
                     {
-                        opt.options.push(ConfigSelectOption {
-                            value: "full-access".to_string(),
-                            name: "Full access".to_string(),
-                            description: Some(
-                                "Auto-approve all tool permission requests without asking."
-                                    .to_string(),
-                            ),
-                            is_custom: None,
-                            is_favorite: None,
-                        });
+                        opt.options.push(
+                            ConfigSelectOption::new("full-access", "Full access")
+                                .with_description(
+                                    "Auto-approve all tool permission requests without asking.",
+                                )
+                                .with_elevated_permission(true),
+                        );
 
                         updated = true;
                     }

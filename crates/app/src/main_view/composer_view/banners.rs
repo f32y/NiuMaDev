@@ -20,7 +20,7 @@ use super::super::cache_expiry::{
     CacheExpiryEvaluation, evaluate_cache_expiry, format_cache_minutes_label,
     format_elapsed_cache_duration, next_cache_timer_delay_ms,
 };
-use super::layout::{dropdown_state, is_full_access_mode, resolve_provider_logo};
+use super::layout::{dropdown_state, resolve_provider_logo};
 use super::{ActiveDropdown, ComposerEvent, ComposerView};
 use crate::runtime_bridge::now_ms;
 
@@ -415,7 +415,7 @@ impl ComposerView {
                     SelectOption::new(entry.name.clone())
                 };
 
-                opt.warn_highlight(is_full_access_mode(&entry.value, Some(&entry.name)))
+                opt.warn_highlight(entry.is_elevated_permission)
             })
             .collect();
 
@@ -431,12 +431,10 @@ impl ComposerView {
         let this_select = cx.entity().clone();
         let this_open = cx.entity().clone();
 
-        let selected_name = option
+        let is_full_access = option
             .options
             .get(current_idx)
-            .map(|entry| entry.name.as_str());
-
-        let is_full_access = is_full_access_mode(&option.current_value, selected_name);
+            .is_some_and(|entry| entry.is_elevated_permission);
 
         let mut select = Select::new("composer-cfg-mode", select_options, current_idx, open)
             .mounted(mounted)

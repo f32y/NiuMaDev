@@ -7,8 +7,8 @@ use std::time::Duration;
 use nmd_platform::blocking::spawn_blocking;
 use nmd_protocol::id::ProviderId;
 use nmd_protocol::provider::{
-    ACP_PRESETS, AcpProviderOptions, ProviderConfig, ProviderKind, ProviderOptions,
-    ProviderStatusSnapshot, ProviderStatusState,
+    AcpProviderOptions, ProviderConfig, ProviderKind, ProviderOptions, ProviderStatusSnapshot,
+    ProviderStatusState,
 };
 use nmd_storage::secret_cipher::{ResolvedEnvVar, ResolvedProviderSecrets};
 use tokio::process::Command;
@@ -20,9 +20,9 @@ use super::env::{
     set_env_key,
 };
 use super::shell::{parse_shell_args, resolve_provider_command};
+use crate::drivers::{ACP_PRESETS, DSH_DEFAULT_COMMAND};
 use crate::dsh::normalize::{
-    DSH_DEFAULT_COMMAND, ensure_npx_yes_arg, extract_pinned_dsh_package_version,
-    parse_dsh_command_line,
+    ensure_npx_yes_arg, extract_pinned_dsh_package_version, parse_dsh_command_line,
 };
 use crate::time::now_ms;
 use nmd_platform::login_env::LoginShellEnv;
@@ -86,12 +86,13 @@ fn looks_like_semver(token: &str) -> bool {
 }
 
 /// Installation classification returned for each Harness candidate during onboarding.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OnboardingDetectState {
     /// Executable is directly installed on the host and ready to launch.
     Installed,
-    /// DeepSeek Harness is only available via on-demand `npx` (not installed locally as `dsh`).
-    AvailableViaNpx,
+    /// Harness is only available via an on-demand package runner (e.g. `npx`) rather than a
+    /// locally installed binary.
+    AvailableViaPackageRunner { runner: String },
     /// Executable was not found in the effective environment `PATH`.
     NotFound,
 }
@@ -629,7 +630,9 @@ async fn detect_existing_provider_candidate(
                     icon: provider.icon.clone(),
                     kind: provider.kind(),
                     is_builtin: provider.is_builtin,
-                    detect_state: OnboardingDetectState::AvailableViaNpx,
+                    detect_state: OnboardingDetectState::AvailableViaPackageRunner {
+                        runner: parsed.executable.clone(),
+                    },
                     resolved_path: Some(npx_path.to_string_lossy().into_owned()),
                     version,
                     currently_enabled: Some(provider.enabled),

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use nmd_protocol::chat::BackgroundTaskOutputSnapshot;
 use nmd_protocol::id::{BackgroundTaskId, ChatId};
 use nmd_protocol::mcp::McpServerConfig;
-use nmd_protocol::provider::{ProviderConfig, ProviderKind};
+use nmd_protocol::provider::ProviderConfig;
 use nmd_protocol::workspace::ExternalChatSyncStatus;
 use nmd_storage::records::{ChatRecord, ChatRecordPatch};
 use tokio::time::timeout;
@@ -86,7 +86,9 @@ impl AppRuntime {
 
         for provider in providers {
             if !provider.enabled
-                || !matches!(provider.kind(), ProviderKind::Acp | ProviderKind::Dsh)
+                || crate::drivers::driver_for_kind(provider.kind())
+                    .capabilities()
+                    .supports_external_sync
             {
                 continue;
             }

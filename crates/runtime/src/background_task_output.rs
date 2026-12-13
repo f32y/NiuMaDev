@@ -13,6 +13,7 @@ use nmd_protocol::id::ChatId;
 use nmd_protocol::path::normalize_local_path;
 
 use crate::acp::subagent_loader::{is_valid_antigravity_id, resolve_antigravity_roots};
+use crate::drivers::all_drivers;
 
 pub const MAX_BG_TASK_LOG_BYTES: usize = 256 * 1024;
 
@@ -21,21 +22,6 @@ pub fn resolve_background_task_log_path(
     task: &BackgroundTask,
     external_chat_id: Option<&str>,
 ) -> Option<PathBuf> {
-    let mut conv_candidates: Vec<&str> = Vec::new();
-
-    if let Some((prefix, _)) = task.task_id.as_str().split_once('/')
-        && is_valid_antigravity_id(prefix)
-    {
-        conv_candidates.push(prefix);
-    }
-
-    if let Some(ext) = external_chat_id
-        && is_valid_antigravity_id(ext)
-        && !conv_candidates.contains(&ext)
-    {
-        conv_candidates.push(ext);
-    }
-
     if let Some(raw_file) = task
         .output_file
         .as_deref()
@@ -56,8 +42,46 @@ pub fn resolve_background_task_log_path(
                 return Some(joined);
             }
         }
+    }
 
-        if !normalized.contains(['/', '\\']) && !conv_candidates.is_empty() {
+    all_drivers()
+        .iter()
+        .find_map(|driver| driver.resolve_background_task_log(task, external_chat_id))
+}
+
+/// Antigravity driver resolver for brain task logs under `.system_generated/tasks/`.
+pub(crate) fn resolve_antigravity_task_log_path(
+    task: &BackgroundTask,
+    external_chat_id: Option<&str>,
+) -> Option<PathBuf> {
+    let mut conv_candidates: Vec<&str> = Vec::new();
+
+    if let Some((prefix, _)) = task.task_id.as_str().split_once('/')
+        && is_valid_antigravity_id(prefix)
+    {
+        conv_candidates.push(prefix);
+    }
+
+    if let Some(ext) = external_chat_id
+        && is_valid_antigravity_id(ext)
+        && !conv_candidates.contains(&ext)
+    {
+        conv_candidates.push(ext);
+    }
+
+    if conv_candidates.is_empty() {
+        return None;
+    }
+
+    if let Some(raw_file) = task
+        .output_file
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let normalized = normalize_local_path(raw_file);
+
+        if !normalized.contains(['/', '\\']) {
             let roots = resolve_antigravity_roots(&BTreeMap::new());
 
             for root in &roots {
@@ -80,7 +104,6 @@ pub fn resolve_background_task_log_path(
     if let Some((_, suffix)) = task.task_id.as_str().split_once('/')
         && !suffix.is_empty()
         && !suffix.contains(['/', '\\'])
-        && !conv_candidates.is_empty()
     {
         let file_name = if suffix.ends_with(".log") {
             suffix.to_string()

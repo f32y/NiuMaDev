@@ -299,6 +299,7 @@ pub fn build_claude_config_options(snapshot: &ClaudeConfigSnapshot) -> Vec<ChatC
         options.push(ChatConfigOption {
             id: "fast_mode".to_string(),
             name: "Fast Mode".to_string(),
+            kind: nmd_protocol::chat::ChatConfigOptionKind::Other,
             category: None,
             description: Some("Prefer lower-latency responses when supported.".to_string()),
             option_type: ChatConfigOptionType::Boolean,
@@ -310,6 +311,7 @@ pub fn build_claude_config_options(snapshot: &ClaudeConfigSnapshot) -> Vec<ChatC
             options.push(ChatConfigOption {
                 id: "thinking".to_string(),
                 name: "Thinking".to_string(),
+                kind: nmd_protocol::chat::ChatConfigOptionKind::Other,
                 category: None,
                 description: Some("Enable extended adaptive thinking during turns.".to_string()),
                 option_type: ChatConfigOptionType::Boolean,

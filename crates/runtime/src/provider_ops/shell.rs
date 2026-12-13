@@ -2,118 +2,16 @@ use std::collections::BTreeMap;
 use std::mem;
 
 use nmd_protocol::provider::{
-    ACP_PRESETS, ProviderConfig, ProviderEnvVar, ProviderOptions, is_valid_provider_env_name,
+    ProviderConfig, ProviderEnvVar, ProviderOptions, is_valid_provider_env_name,
 };
 
-use super::env::antigravity_args_have_endpoint;
-use crate::codex::normalize::CODEX_BYPASS_PERMISSIONS_FLAG;
-use crate::dsh::normalize::{
-    DSH_DEFAULT_COMMAND, build_dsh_web_cli_args, ensure_npx_yes_arg, parse_dsh_command_line,
-};
+use crate::drivers::driver_for_kind;
 
 /// Returns `(command, driver_prefix_args)` resolved with driver and ACP preset defaults.
 pub fn resolve_provider_command(options: &ProviderOptions) -> (String, Vec<String>) {
-    match options {
-        ProviderOptions::Antigravity(opts) => {
-            let cmd = if opts.binary_path.trim().is_empty() {
-                "agy".to_string()
-            } else {
-                opts.binary_path.trim().to_string()
-            };
+    let spec = driver_for_kind(options.kind()).build_launch_spec(options);
 
-            let mut args = vec!["acp".to_string()];
-
-            let endpoint = options.custom_api_endpoint();
-
-            if !endpoint.is_empty() && !antigravity_args_have_endpoint(&opts.extra_args) {
-                args.push("--cloud_code_endpoint".to_string());
-                args.push(endpoint.to_string());
-            }
-
-            args.extend(opts.extra_args.iter().cloned());
-
-            (cmd, args)
-        }
-        ProviderOptions::Claude(opts) => {
-            let cmd = if opts.binary_path.trim().is_empty() {
-                "claude".to_string()
-            } else {
-                opts.binary_path.trim().to_string()
-            };
-
-            let mut args = vec!["--allow-dangerously-skip-permissions".to_string()];
-
-            args.extend(opts.extra_args.iter().cloned());
-
-            (cmd, args)
-        }
-        ProviderOptions::Codex(opts) => {
-            let cmd = if opts.binary_path.trim().is_empty() {
-                "codex".to_string()
-            } else {
-                opts.binary_path.trim().to_string()
-            };
-
-            let mut args = vec![
-                CODEX_BYPASS_PERMISSIONS_FLAG.to_string(),
-                "app-server".to_string(),
-                "--stdio".to_string(),
-            ];
-
-            args.extend(opts.extra_args.iter().cloned());
-
-            (cmd, args)
-        }
-        ProviderOptions::Dsh(opts) => {
-            let raw = if opts.binary_path.trim().is_empty() {
-                DSH_DEFAULT_COMMAND
-            } else {
-                opts.binary_path.trim()
-            };
-
-            let parsed = parse_dsh_command_line(raw);
-
-            let mut args = if parsed.is_npx {
-                ensure_npx_yes_arg(&parsed.prefix_args)
-            } else {
-                parsed.prefix_args
-            };
-
-            args.extend(build_dsh_web_cli_args(None, &opts.extra_args));
-
-            (parsed.executable, args)
-        }
-        ProviderOptions::Acp(opts) => {
-            let preset = opts
-                .preset
-                .as_deref()
-                .and_then(|id| ACP_PRESETS.iter().find(|entry| entry.id == id));
-
-            let cmd = if opts.command.trim().is_empty() {
-                preset
-                    .map(|entry| entry.default_command.to_string())
-                    .unwrap_or_default()
-            } else {
-                opts.command.trim().to_string()
-            };
-
-            let args = if opts.args.is_empty() {
-                preset
-                    .map(|entry| {
-                        entry
-                            .default_args
-                            .iter()
-                            .map(|arg| (*arg).to_string())
-                            .collect()
-                    })
-                    .unwrap_or_default()
-            } else {
-                opts.args.clone()
-            };
-
-            (cmd, args)
-        }
-    }
+    (spec.command, spec.args)
 }
 
 /// Builds a human-readable shell launch preview with sensitive values masked.
@@ -166,26 +64,17 @@ pub(super) fn build_command_preview_for_platform(
         }
     }
 
-    match &provider.options {
-        ProviderOptions::Claude(opts) if !opts.config_dir.trim().is_empty() => {
-            env_entries.insert(
-                "CLAUDE_CONFIG_DIR".to_string(),
-                PreviewEnvValue::Plain(opts.config_dir.trim().to_string()),
-            );
-        }
-        ProviderOptions::Codex(opts) if !opts.home_path.trim().is_empty() => {
-            env_entries.insert(
-                "CODEX_HOME".to_string(),
-                PreviewEnvValue::Plain(opts.home_path.trim().to_string()),
-            );
-        }
-        ProviderOptions::Dsh(opts) if !opts.home_path.trim().is_empty() => {
-            env_entries.insert(
-                "DSH_HOME".to_string(),
-                PreviewEnvValue::Plain(opts.home_path.trim().to_string()),
-            );
-        }
-        _ => {}
+    if let Some(dir_spec) = driver_for_kind(provider.kind()).metadata().dir_field
+        && let Some(dir) = provider
+            .options
+            .config_dir()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    {
+        env_entries.insert(
+            dir_spec.env_var.to_string(),
+            PreviewEnvValue::Plain(dir.to_string()),
+        );
     }
 
     let (command, args) = resolve_provider_command(&provider.options);

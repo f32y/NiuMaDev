@@ -685,6 +685,10 @@ impl AgentClient for DshClient {
                     supports_rewind_conversation: false,
                     supports_rewind_files: false,
                     steering_mode: Some(SteeringMode::Extension),
+                    session_policy: Some(
+                        crate::drivers::driver_for_kind(nmd_protocol::provider::ProviderKind::Dsh)
+                            .default_session_policy(),
+                    ),
                 },
             })
         })

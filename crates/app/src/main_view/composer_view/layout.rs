@@ -4,13 +4,14 @@ use std::collections::HashSet;
 
 use gpui::{App, Pixels, SharedString, px};
 use nmd_chat_ui::{
-    ProviderLogo, VISIBLE_QUEUE_ROWS, estimate_auth_required_card_height,
-    estimate_prompt_stack_height, is_queued_item_expandable, resolve_auth_required_guidance,
+    AuthRequiredCardModel, ProviderLogo, VISIBLE_QUEUE_ROWS, estimate_auth_required_card_height,
+    estimate_prompt_stack_height, is_queued_item_expandable,
 };
-use nmd_i18n::tr;
+use nmd_i18n::{ActiveLocale, tr};
 use nmd_protocol::chat::{ChatConfigOption, ChatConfigOptionType, ChatPhase};
-use nmd_protocol::provider::ProviderConfig;
+use nmd_protocol::provider::{ProviderConfig, ProviderKind};
 use nmd_protocol::state::SendShortcut;
+use nmd_runtime::drivers::resolve_auth_guidance;
 use nmd_ui::{AnimatedPresence, SubmitShortcut};
 
 use super::{ActiveDropdown, ComposerSessionState};
@@ -50,38 +51,54 @@ pub(super) struct PartitionedConfigOptions<'a> {
     pub(super) extras: Vec<&'a ChatConfigOption>,
 }
 
-fn is_mode_option(opt: &ChatConfigOption) -> bool {
-    opt.id.eq_ignore_ascii_case("mode")
-        || opt
-            .category
-            .as_deref()
-            .is_some_and(|cat| cat.eq_ignore_ascii_case("mode"))
-}
-
-fn is_model_option(opt: &ChatConfigOption) -> bool {
-    opt.id.eq_ignore_ascii_case("model")
-        || opt
-            .category
-            .as_deref()
-            .is_some_and(|cat| cat.eq_ignore_ascii_case("model"))
-}
-
 pub(super) fn resolve_provider_logo(provider: &ProviderConfig) -> Option<ProviderLogo> {
     ProviderLogo::resolve(Some(provider.kind()), Some(&provider.icon))
         .or_else(|| ProviderLogo::resolve(Some(provider.kind()), Some(&provider.name)))
 }
 
-pub(crate) fn is_full_access_mode(value: &str, name: Option<&str>) -> bool {
-    let lower_val = value.to_ascii_lowercase();
+pub(super) fn build_auth_required_card_model(
+    provider: Option<&ProviderConfig>,
+    fallback_kind: Option<ProviderKind>,
+    error_detail: Option<&str>,
+    reconnecting: bool,
+    has_retry_prompt: bool,
+    cx: &App,
+) -> AuthRequiredCardModel {
+    let guidance = resolve_auth_guidance(provider, fallback_kind);
 
-    if matches!(
-        lower_val.as_str(),
-        "full-access" | "full_access" | "danger-full-access" | "bypasspermissions"
+    let hint_text = match (
+        &guidance.login_command,
+        guidance.env_var_hint,
+        guidance.custom_hint_i18n_key,
     ) {
-        return true;
-    }
+        (Some(command), Some(env_var), _) => tr!(
+            cx,
+            "auth_required.hint_cli_or_env",
+            command = command.as_str(),
+            env_var = env_var
+        ),
+        (None, Some(env_var), _) => tr!(
+            cx,
+            "auth_required.hint_env_or_cli",
+            provider = guidance.provider_name.as_str(),
+            env_var = env_var
+        ),
+        (_, _, Some(custom_key)) => cx.t(custom_key),
+        _ => tr!(
+            cx,
+            "auth_required.hint_generic",
+            provider = guidance.provider_name.as_str()
+        ),
+    };
 
-    name.is_some_and(|label| label.trim().eq_ignore_ascii_case("full access"))
+    AuthRequiredCardModel {
+        provider_name: SharedString::from(guidance.provider_name),
+        hint_text,
+        login_command: guidance.login_command,
+        error_detail: error_detail.map(str::to_string),
+        reconnecting,
+        has_retry_prompt,
+    }
 }
 
 pub(super) fn partition_config_options(
@@ -92,9 +109,9 @@ pub(super) fn partition_config_options(
     let mut extras = Vec::new();
 
     for opt in options {
-        if mode.is_none() && is_mode_option(opt) {
+        if mode.is_none() && opt.is_mode() {
             mode = Some(opt);
-        } else if model.is_none() && is_model_option(opt) {
+        } else if model.is_none() && opt.is_model() {
             model = Some(opt);
         } else if opt.option_type == ChatConfigOptionType::Boolean || !opt.options.is_empty() {
             extras.push(opt);
@@ -163,7 +180,7 @@ pub(crate) fn compute_composer_height_with_prompt_state(
             .as_deref()
             .is_some_and(|msg| !msg.trim().is_empty());
 
-        let guidance = resolve_auth_required_guidance(active_provider, session.provider_kind);
+        let guidance = resolve_auth_guidance(active_provider, session.provider_kind);
 
         height +=
             estimate_auth_required_card_height(guidance.login_command.is_some(), has_error_detail);
