@@ -21,8 +21,8 @@ use two_face::theme::EmbeddedThemeName;
 use crate::diff_stats::{DiffLineKind, DiffPreviewLine, FileDiffSummary};
 use crate::highlight::{
     DIFF_HIGHLIGHT_CHUNK_LINES, DiffHighlightLookup, HighlightRequest, HighlightRun,
-    HighlightedDiffLines, dispatch_highlight_requests_for_window,
-    peek_or_queue_diff_chunk_highlight, resolve_syntax_theme,
+    HighlightedDiffLines, dispatch_highlight_requests_for_view, peek_or_queue_diff_chunk_highlight,
+    resolve_syntax_theme,
 };
 
 pub const DIFF_ROW_HEIGHT_PX: f32 = 18.0;
@@ -491,7 +491,7 @@ impl Element for DiffBodyElement {
             }
 
             if !chunk_reqs.is_empty() {
-                dispatch_highlight_requests_for_window(chunk_reqs, window.window_handle(), cx);
+                dispatch_highlight_requests_for_view(chunk_reqs, window.current_view(), cx);
             }
         }
 

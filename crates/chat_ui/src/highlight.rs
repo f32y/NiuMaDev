@@ -13,7 +13,7 @@ use std::path::Path;
 use std::sync::{Arc, LazyLock, OnceLock};
 
 use gpui::{
-    AnyWindowHandle, App, FontStyle, FontWeight, HighlightStyle, Hsla, Rgba, SharedString, Task,
+    App, EntityId, FontStyle, FontWeight, HighlightStyle, Hsla, Rgba, SharedString, Task,
     WeakEntity,
 };
 use nmd_ui::Theme;
@@ -761,11 +761,11 @@ pub fn dispatch_highlight_requests<V: 'static>(
     .detach();
 }
 
-/// Dispatches deduplicated background highlight jobs and triggers a single window refresh once
-/// the batch finishes, used by viewport-culled `DiffBodyElement` chunks during paint.
-pub fn dispatch_highlight_requests_for_window(
+/// Dispatches deduplicated background highlight jobs and notifies only `view_id` once
+/// the batch finishes, avoiding full-window `window.refresh()` invalidation of sibling `PaneSlot`s.
+pub fn dispatch_highlight_requests_for_view(
     requests: Vec<HighlightRequest>,
-    window: AnyWindowHandle,
+    view_id: EntityId,
     cx: &mut App,
 ) {
     let Some(bg_task) = spawn_highlight_batch(requests, cx) else {
@@ -775,8 +775,8 @@ pub fn dispatch_highlight_requests_for_window(
     cx.spawn(async move |cx| {
         bg_task.await;
 
-        let _ = window.update(cx, |_root, window, _cx| {
-            window.refresh();
+        let _ = cx.update(|cx| {
+            cx.notify(view_id);
         });
     })
     .detach();
