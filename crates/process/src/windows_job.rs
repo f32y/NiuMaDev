@@ -1,7 +1,6 @@
 use std::sync::{Arc, Weak};
 use std::{ffi, io, mem, ptr};
 
-use tracing::warn;
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_MORE_DATA, GetLastError, HANDLE};
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
@@ -109,18 +108,6 @@ impl Drop for JobHandle {
 }
 
 impl ProcessTree {
-    /// Count of processes in the job excluding the root child itself.
-    pub fn other_process_count(&self) -> usize {
-        match self.process_count() {
-            Ok(count) => count.saturating_sub(1),
-            Err(error) => {
-                warn!("failed to count child processes: {error}");
-
-                0
-            }
-        }
-    }
-
     pub fn process_count(&self) -> io::Result<usize> {
         self.0
             .upgrade()

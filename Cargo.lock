@@ -4693,7 +4693,6 @@ dependencies = [
 name = "nmd_process"
 version = "3.1.162"
 dependencies = [
- "tracing",
  "windows-sys 0.61.2",
 ]
 
@@ -4790,7 +4789,6 @@ dependencies = [
  "reqwest",
  "rmcp",
  "rusqlite",
- "serde",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",

@@ -52,7 +52,7 @@ fn dll_add_ref() {
 }
 
 fn dll_release() {
-    DLL_REF_COUNT.fetch_sub(1, Ordering::Relaxed);
+    DLL_REF_COUNT.fetch_sub(1, Ordering::Release);
 }
 
 pub fn dll_main(instance: *mut c_void, reason: u32) -> bool {
@@ -508,7 +508,7 @@ impl IClassFactory_Impl for NiuMaDevClassFactory_Impl {
         } else {
             // Saturating decrement prevents an unbalanced unlock from wrapping to u32::MAX and
             // pinning the DLL in Explorer forever.
-            let _ = DLL_REF_COUNT.try_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
+            let _ = DLL_REF_COUNT.try_update(Ordering::Release, Ordering::Relaxed, |count| {
                 count.checked_sub(1)
             });
         }
@@ -547,7 +547,7 @@ pub unsafe fn dll_get_class_object(
 }
 
 pub fn dll_can_unload_now() -> i32 {
-    if DLL_REF_COUNT.load(Ordering::Relaxed) == 0 {
+    if DLL_REF_COUNT.load(Ordering::Acquire) == 0 {
         S_OK.0
     } else {
         S_FALSE.0

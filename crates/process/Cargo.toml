@@ -9,5 +9,4 @@ publish.workspace = true
 workspace = true
 
 [target.'cfg(windows)'.dependencies]
-tracing.workspace = true
 windows-sys.workspace = true
