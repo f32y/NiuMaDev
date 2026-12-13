@@ -21,7 +21,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use tokio::runtime::Handle as TokioHandle;
-use tokio::sync::{broadcast, watch};
+use tokio::sync::{Notify, broadcast, watch};
 use tokio::time::sleep;
 
 use crate::error::MobileError;
@@ -49,9 +49,10 @@ pub struct ChatSessionHandle {
     host_id: String,
     chat_id: ChatId,
     client: RemoteHostClient,
-    state: Arc<Mutex<ChatState>>,
+    state: Mutex<ChatState>,
     observer: Arc<dyn ChatObserver>,
     dirty: Arc<AtomicBool>,
+    dirty_notify: Arc<Notify>,
     shutdown_tx: watch::Sender<bool>,
 }
 
@@ -67,14 +68,15 @@ impl ChatSessionHandle {
     ) -> Arc<Self> {
         let observer: Arc<dyn ChatObserver> = Arc::from(observer);
 
-        let state = Arc::new(Mutex::new(ChatState {
+        let state = Mutex::new(ChatState {
             replica: None,
             is_hibernated_preview: is_hibernated,
             is_loading: true,
             error_message: None,
-        }));
+        });
 
         let dirty = Arc::new(AtomicBool::new(false));
+        let dirty_notify = Arc::new(Notify::new());
 
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
 
@@ -86,18 +88,23 @@ impl ChatSessionHandle {
             state,
             observer,
             dirty,
+            dirty_notify,
             shutdown_tx,
         });
 
-        // Initial load task.
-        let init_handle = Arc::clone(&handle);
+        // Use Weak references in background tasks so dropping the UniFFI handle runs Drop
+        // and signals shutdown even if the caller did not invoke `detach()`.
+        let init_handle = Arc::downgrade(&handle);
 
         tokio.spawn(async move {
-            init_handle.initial_attach(is_hibernated).await;
+            if let Some(handle) = init_handle.upgrade() {
+                handle.initial_attach(is_hibernated).await;
+            }
         });
 
-        // 16ms coalesced observer notification loop.
+        // Event-driven 16ms coalescing loop that stays parked while idle.
         let wake_dirty = Arc::clone(&handle.dirty);
+        let wake_notify = Arc::clone(&handle.dirty_notify);
         let wake_observer = Arc::clone(&handle.observer);
 
         let mut wake_shutdown = handle.shutdown_tx.subscribe();
@@ -111,7 +118,17 @@ impl ChatSessionHandle {
                         }
                     }
 
-                    _ = sleep(COALESCE_INTERVAL) => {
+                    _ = wake_notify.notified() => {
+                        tokio::select! {
+                            changed = wake_shutdown.changed() => {
+                                if changed.is_err() || *wake_shutdown.borrow() {
+                                    break;
+                                }
+                            }
+
+                            _ = sleep(COALESCE_INTERVAL) => {}
+                        }
+
                         if wake_dirty.swap(false, Ordering::AcqRel) {
                             wake_observer.changed();
                         }
@@ -121,7 +138,7 @@ impl ChatSessionHandle {
         });
 
         // Live event stream subscriber for `ChatPatch`, `ChatSnapshot`, and reconnect resync.
-        let ev_handle = Arc::clone(&handle);
+        let ev_handle = Arc::downgrade(&handle);
 
         tokio.spawn(async move {
             loop {
@@ -133,6 +150,10 @@ impl ChatSessionHandle {
                     }
 
                     event = events_rx.recv() => {
+                        let Some(ev_handle) = ev_handle.upgrade() else {
+                            break;
+                        };
+
                         match event {
                             Ok(ClientHostEvent::RemoteEvent { host_id, event })
                                 if host_id.as_str() == ev_handle.host_id =>
@@ -309,6 +330,7 @@ impl ChatSessionHandle {
     fn mark_dirty(&self, coalesced: bool) {
         if coalesced {
             self.dirty.store(true, Ordering::Release);
+            self.dirty_notify.notify_one();
         } else {
             self.notify_immediate();
         }
@@ -716,7 +738,7 @@ pub struct SubagentSessionHandle {
     host_id: String,
     chat_id: ChatId,
     client: RemoteHostClient,
-    state: Arc<Mutex<SubagentState>>,
+    state: Mutex<SubagentState>,
     observer: Arc<dyn SubagentObserver>,
     shutdown_tx: watch::Sender<bool>,
 }
@@ -733,13 +755,13 @@ impl SubagentSessionHandle {
     ) -> Arc<Self> {
         let observer: Arc<dyn SubagentObserver> = Arc::from(observer);
 
-        let state = Arc::new(Mutex::new(SubagentState {
+        let state = Mutex::new(SubagentState {
             summary: None,
             replica: None,
             subagent_id: subagent_id.clone(),
             is_loading: true,
             error_message: None,
-        }));
+        });
 
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
 
@@ -753,9 +775,13 @@ impl SubagentSessionHandle {
             shutdown_tx,
         });
 
-        let init_handle = Arc::clone(&handle);
+        let init_handle = Arc::downgrade(&handle);
 
         tokio.spawn(async move {
+            let Some(init_handle) = init_handle.upgrade() else {
+                return;
+            };
+
             let res = init_handle
                 .client
                 .request(RemoteCommand::SubagentAttach {
@@ -794,7 +820,7 @@ impl SubagentSessionHandle {
             init_handle.observer.changed();
         });
 
-        let ev_handle = Arc::clone(&handle);
+        let ev_handle = Arc::downgrade(&handle);
 
         tokio.spawn(async move {
             loop {
@@ -806,55 +832,63 @@ impl SubagentSessionHandle {
                     }
 
                     event = events_rx.recv() => {
-                        if let Ok(ClientHostEvent::RemoteEvent { host_id, event }) = event
-                            && host_id.as_str() == ev_handle.host_id
-                        {
-                            let mut changed = false;
+                        let Some(ev_handle) = ev_handle.upgrade() else {
+                            break;
+                        };
 
-                            match *event {
-                                RemoteEvent::SubagentPatch {
-                                    chat_id,
-                                    subagent_id,
-                                    patch,
-                                } if chat_id == ev_handle.chat_id => {
-                                    let mut st = ev_handle.state.lock();
+                        match event {
+                            Ok(ClientHostEvent::RemoteEvent { host_id, event })
+                                if host_id.as_str() == ev_handle.host_id =>
+                            {
+                                let mut changed = false;
 
-                                    if st.subagent_id == subagent_id
-                                        && let Some(replica) = st.replica.as_mut()
+                                match *event {
+                                    RemoteEvent::SubagentPatch {
+                                        chat_id,
+                                        subagent_id,
+                                        patch,
+                                    } if chat_id == ev_handle.chat_id => {
+                                        let mut st = ev_handle.state.lock();
+
+                                        if st.subagent_id == subagent_id
+                                            && let Some(replica) = st.replica.as_mut()
+                                        {
+                                            let _ = replica.apply_patch(&patch);
+
+                                            changed = true;
+                                        }
+                                    }
+                                    RemoteEvent::SubagentSummaryUpdated { chat_id, summary }
+                                        if chat_id == ev_handle.chat_id =>
                                     {
-                                        let _ = replica.apply_patch(&patch);
+                                        let mut st = ev_handle.state.lock();
 
-                                        changed = true;
+                                        if st.subagent_id == summary.subagent_id {
+                                            st.summary = Some(*summary);
+                                            changed = true;
+                                        }
                                     }
-                                }
-                                RemoteEvent::SubagentSummaryUpdated { chat_id, summary }
-                                    if chat_id == ev_handle.chat_id =>
-                                {
-                                    let mut st = ev_handle.state.lock();
+                                    RemoteEvent::SubagentRebound {
+                                        chat_id,
+                                        old_id,
+                                        new_id,
+                                    } if chat_id == ev_handle.chat_id => {
+                                        let mut st = ev_handle.state.lock();
 
-                                    if st.subagent_id == summary.subagent_id {
-                                        st.summary = Some(*summary);
-                                        changed = true;
+                                        if st.subagent_id == old_id {
+                                            st.subagent_id = new_id;
+                                            changed = true;
+                                        }
                                     }
+                                    _ => {}
                                 }
-                                RemoteEvent::SubagentRebound {
-                                    chat_id,
-                                    old_id,
-                                    new_id,
-                                } if chat_id == ev_handle.chat_id => {
-                                    let mut st = ev_handle.state.lock();
 
-                                    if st.subagent_id == old_id {
-                                        st.subagent_id = new_id;
-                                        changed = true;
-                                    }
+                                if changed {
+                                    ev_handle.observer.changed();
                                 }
-                                _ => {}
                             }
-
-                            if changed {
-                                ev_handle.observer.changed();
-                            }
+                            Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+                            Err(broadcast::error::RecvError::Closed) => break,
                         }
                     }
                 }
@@ -973,7 +1007,7 @@ pub struct BackgroundTaskHandle {
     chat_id: ChatId,
     task_id: BackgroundTaskId,
     client: RemoteHostClient,
-    snapshot: Arc<Mutex<Option<BackgroundTaskOutputSnapshot>>>,
+    snapshot: Mutex<Option<BackgroundTaskOutputSnapshot>>,
     observer: Arc<dyn BackgroundTaskObserver>,
     shutdown_tx: watch::Sender<bool>,
 }
@@ -989,7 +1023,7 @@ impl BackgroundTaskHandle {
         observer: Box<dyn BackgroundTaskObserver>,
     ) -> Arc<Self> {
         let observer: Arc<dyn BackgroundTaskObserver> = Arc::from(observer);
-        let snapshot = Arc::new(Mutex::new(None));
+        let snapshot = Mutex::new(None);
 
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
 
@@ -1004,13 +1038,15 @@ impl BackgroundTaskHandle {
             shutdown_tx,
         });
 
-        let init_handle = Arc::clone(&handle);
+        let init_handle = Arc::downgrade(&handle);
 
         tokio.spawn(async move {
-            let _ = init_handle.fetch_snapshot().await;
+            if let Some(init_handle) = init_handle.upgrade() {
+                let _ = init_handle.fetch_snapshot().await;
+            }
         });
 
-        let ev_handle = Arc::clone(&handle);
+        let ev_handle = Arc::downgrade(&handle);
 
         tokio.spawn(async move {
             loop {
@@ -1022,37 +1058,47 @@ impl BackgroundTaskHandle {
                     }
 
                     event = events_rx.recv() => {
-                        if let Ok(ClientHostEvent::RemoteEvent { host_id, event }) = event
-                            && host_id.as_str() == ev_handle.host_id
-                            && let RemoteEvent::BackgroundTaskOutput { chat_id, delta } = *event
-                            && chat_id == ev_handle.chat_id
-                            && delta.task_id == ev_handle.task_id
-                        {
+                        let Some(ev_handle) = ev_handle.upgrade() else {
+                            break;
+                        };
+
+                        match event {
+                            Ok(ClientHostEvent::RemoteEvent { host_id, event })
+                                if host_id.as_str() == ev_handle.host_id =>
                             {
-                                let mut slot = ev_handle.snapshot.lock();
+                                if let RemoteEvent::BackgroundTaskOutput { chat_id, delta } = *event
+                                    && chat_id == ev_handle.chat_id
+                                    && delta.task_id == ev_handle.task_id
+                                {
+                                    {
+                                        let mut slot = ev_handle.snapshot.lock();
 
-                                if let Some(existing) = slot.as_mut() {
-                                    if let Some(summary) = delta.summary {
-                                        existing.summary = summary;
+                                        if let Some(existing) = slot.as_mut() {
+                                            if let Some(summary) = delta.summary {
+                                                existing.summary = summary;
+                                            }
+
+                                            if delta.replace == Some(true) {
+                                                existing.chunks = delta.chunks;
+                                            } else {
+                                                existing.chunks.extend(delta.chunks);
+                                            }
+
+                                            if let Some(truncated) = delta.truncated {
+                                                existing.truncated = truncated;
+                                            }
+
+                                            if let Some(streaming) = delta.streaming {
+                                                existing.streaming = streaming;
+                                            }
+                                        }
                                     }
 
-                                    if delta.replace == Some(true) {
-                                        existing.chunks = delta.chunks;
-                                    } else {
-                                        existing.chunks.extend(delta.chunks);
-                                    }
-
-                                    if let Some(truncated) = delta.truncated {
-                                        existing.truncated = truncated;
-                                    }
-
-                                    if let Some(streaming) = delta.streaming {
-                                        existing.streaming = streaming;
-                                    }
+                                    ev_handle.observer.changed();
                                 }
                             }
-
-                            ev_handle.observer.changed();
+                            Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+                            Err(broadcast::error::RecvError::Closed) => break,
                         }
                     }
                 }
