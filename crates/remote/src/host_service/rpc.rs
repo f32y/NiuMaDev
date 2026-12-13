@@ -812,8 +812,6 @@ impl RemoteHostService {
                     })
                     .map_err(|err| RemoteError::new(RemoteErrorCode::Internal, err.to_string()))?;
 
-                self.publish_status(self.status());
-
                 Ok(json!({ "ok": true }))
             }
             RemoteCommand::PushUnregister => {
@@ -828,8 +826,6 @@ impl RemoteHostService {
                         push_kinds: Vec::new(),
                     })
                     .map_err(|err| RemoteError::new(RemoteErrorCode::Internal, err.to_string()))?;
-
-                self.publish_status(self.status());
 
                 Ok(json!({ "ok": true }))
             }

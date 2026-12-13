@@ -79,7 +79,6 @@ impl RemoteHostService {
             Ok(raw) => raw,
             Err(_) => {
                 self.inner.pairing.lock().record_failure();
-                self.publish_status(self.status());
 
                 let _ = sock.send_close(4401, "pairing failed").await;
 
@@ -91,7 +90,6 @@ impl RemoteHostService {
             Ok(hello) => hello,
             Err(_) => {
                 self.inner.pairing.lock().record_failure();
-                self.publish_status(self.status());
 
                 return;
             }
@@ -151,8 +149,6 @@ impl RemoteHostService {
         let _ = sock.send_close(1000, "paired").await;
 
         info!(device = %device_id.as_str(), "paired remote device");
-
-        self.publish_status(self.status());
     }
 
     pub(super) async fn handle_channel_handshake(
@@ -277,8 +273,6 @@ impl RemoteHostService {
                 });
         }
 
-        self.publish_status(self.status());
-
         // Send initial host readiness snapshot immediately after handshake.
         let ready = RemoteControlMessage::Event {
             event: Box::new(RemoteEvent::HostReady {
@@ -353,8 +347,6 @@ impl RemoteHostService {
                 }
             }
         }
-
-        self.publish_status(self.status());
     }
 }
 

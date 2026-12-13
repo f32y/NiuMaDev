@@ -15,7 +15,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use nmd_protocol::id::{ChatId, DeviceId};
 use nmd_protocol::remote::{
     RemoteBinaryTransferMeta, RemoteConnectionPath, RemoteControlMessage, RemoteError, RemoteEvent,
-    RemoteHostStatus, RemoteRelayStatus,
+    RemoteRelayStatus,
 };
 use nmd_remote_core::DeviceKey;
 use nmd_runtime::app_runtime::AppRuntime;
@@ -40,7 +40,6 @@ const HOST_PRIVKEY_AAD: &[u8] = b"remote:host_private_key";
 pub(crate) const RELAY_ACCESS_KEY_AAD: &[u8] = b"remote:relay_access_key";
 const RELAY_HOST_TOKEN_AAD: &[u8] = b"remote:relay_host_token";
 const DEFAULT_CHAT_PAGE_SIZE: usize = 80;
-const STATUS_BROADCAST_CAP: usize = 64;
 const WT_ROTATION_CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 const WT_BIND_RETRY_ATTEMPTS: usize = 10;
 const WT_BIND_RETRY_DELAY: Duration = Duration::from_millis(20);
@@ -82,7 +81,6 @@ struct HostInner {
     unread_chats: Mutex<HashSet<ChatId>>,
     next_conn_id: AtomicU64,
     next_transfer_id: AtomicU64,
-    status_tx: broadcast::Sender<RemoteHostStatus>,
     lan_incoming_tx: mpsc::Sender<IncomingLanSocket>,
     lan_wt_incoming_tx: mpsc::Sender<IncomingWebTransportStream>,
     relay_incoming_tx: mpsc::Sender<IncomingRelaySocket>,
@@ -122,8 +120,6 @@ impl RemoteHostService {
 
         let (relay_incoming_tx, mut relay_incoming_rx) = mpsc::channel::<IncomingRelaySocket>(64);
 
-        let (status_tx, _) = broadcast::channel(STATUS_BROADCAST_CAP);
-
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
 
         let (_relay_tx, relay_status_rx) = watch::channel(RelayRuntimeStatus {
@@ -156,7 +152,6 @@ impl RemoteHostService {
             unread_chats: Mutex::new(HashSet::new()),
             next_conn_id: AtomicU64::new(1),
             next_transfer_id: AtomicU64::new(1),
-            status_tx,
             lan_incoming_tx,
             lan_wt_incoming_tx,
             relay_incoming_tx,
@@ -411,10 +406,6 @@ impl RemoteHostService {
         for ch in channels {
             ch.close(code, reason);
         }
-    }
-
-    fn publish_status(&self, status: RemoteHostStatus) {
-        let _ = self.inner.status_tx.send(status);
     }
 }
 

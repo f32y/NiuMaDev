@@ -14,8 +14,8 @@ use crate::discovery::LanAnnouncer;
 use crate::error::RemoteTransportError;
 use crate::lan::LanWebSocketServer;
 use crate::lan_wt::{
-    LanWebTransportServer, advertised_cert_hashes, generate_wt_cert, reconcile_wt_cert_rotation,
-    seal_wt_cert, unseal_wt_identity,
+    LanWebTransportServer, generate_wt_cert, reconcile_wt_cert_rotation, seal_wt_cert,
+    unseal_wt_identity,
 };
 use crate::relay_host::{RelayHostClient, RelayRuntimeStatus};
 
@@ -81,9 +81,6 @@ impl RemoteHostService {
             return;
         }
 
-        let prev_hashes =
-            advertised_cert_hashes(cfg.wt_cert_current.as_ref(), cfg.wt_cert_next.as_ref());
-
         let Ok((identity, current_replaced)) = self.ensure_and_load_wt_identity(&mut cfg) else {
             return;
         };
@@ -96,13 +93,6 @@ impl RemoteHostService {
             {
                 warn!(error = %err, "failed to hot-reload WebTransport LAN certificate");
             }
-        }
-
-        let next_hashes =
-            advertised_cert_hashes(cfg.wt_cert_current.as_ref(), cfg.wt_cert_next.as_ref());
-
-        if prev_hashes != next_hashes {
-            self.publish_status(self.status());
         }
     }
 
@@ -307,31 +297,6 @@ impl RemoteHostService {
             let (relay_status_tx, relay_status_rx) = watch::channel(RelayRuntimeStatus {
                 status: RemoteRelayStatus::Disabled,
                 last_error: None,
-            });
-
-            let status_watcher_service = self.clone();
-
-            let mut status_rx_clone = relay_status_rx.clone();
-            let mut shutdown_rx = self.inner.shutdown_tx.subscribe();
-
-            tokio::spawn(async move {
-                loop {
-                    tokio::select! {
-                        changed = shutdown_rx.changed() => {
-                            if changed.is_err() || *shutdown_rx.borrow() {
-                                break;
-                            }
-                        }
-
-                        res = status_rx_clone.changed() => {
-                            if res.is_err() {
-                                break;
-                            }
-
-                            status_watcher_service.publish_status(status_watcher_service.status());
-                        }
-                    }
-                }
             });
 
             match RelayHostClient::start(

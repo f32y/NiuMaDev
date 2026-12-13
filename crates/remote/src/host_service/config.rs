@@ -236,11 +236,7 @@ impl RemoteHostService {
             });
         }
 
-        let status = self.status();
-
-        self.publish_status(status.clone());
-
-        Ok(status)
+        Ok(self.status())
     }
 
     /// Starts a new 5-minute single-use `nmd://pair?v=3&...` (and Web `#pair=...`) pairing session.
@@ -295,14 +291,11 @@ impl RemoteHostService {
             web_origin,
         )?;
 
-        self.publish_status(self.status());
-
         Ok(active)
     }
 
     pub fn cancel_pairing(&self) {
         self.inner.pairing.lock().cancel();
-        self.publish_status(self.status());
     }
 
     /// Revokes a paired device, immediately closing all its sockets with `4403`.
@@ -324,8 +317,6 @@ impl RemoteHostService {
             .lock()
             .delete_remote_paired_device(device_id)
             .map_err(|err| RemoteTransportError::Storage(err.to_string()))?;
-
-        self.publish_status(self.status());
 
         Ok(deleted)
     }
