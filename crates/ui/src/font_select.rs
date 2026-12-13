@@ -77,12 +77,31 @@ const CURATED_MONO_FONT_FAMILIES: &[&str] = &[
 
 /// Fallback curated subset shown immediately while background font discovery is still running
 /// or when the host text system reports no families (for example in headless tests).
+#[cfg(target_os = "macos")]
 const FALLBACK_FONT_FAMILIES: &[&str] = &[
     "SF Pro Text",
     "PingFang SC",
     "Helvetica Neue",
     "Georgia",
     "Menlo",
+];
+
+#[cfg(windows)]
+const FALLBACK_FONT_FAMILIES: &[&str] = &[
+    "Segoe UI Variable Text",
+    "Segoe UI",
+    "Microsoft YaHei UI",
+    "Georgia",
+    "Cascadia Mono",
+];
+
+#[cfg(not(any(target_os = "macos", windows)))]
+const FALLBACK_FONT_FAMILIES: &[&str] = &[
+    "Inter",
+    "Noto Sans",
+    "DejaVu Sans",
+    "Georgia",
+    "JetBrains Mono",
 ];
 
 const FALLBACK_UI_FONT_FAMILIES: &[&str] = &[

@@ -10,10 +10,7 @@ use gpui::{
 };
 use nmd_i18n::tr;
 use nmd_protocol::chat::{ArtifactKind, ArtifactStatus};
-use nmd_ui::{
-    ActiveTheme, Badge, Button, Icon, IconName, Kbd, SurfaceRim, UiSize, UiTone,
-    primary_shortcut_label,
-};
+use nmd_ui::{ActiveTheme, Badge, Button, Icon, IconName, Kbd, SurfaceRim, UiSize, UiTone};
 
 pub type ArtifactActionHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -56,7 +53,11 @@ impl PlanArtifactCard {
             id: id.into(),
             data,
             variant: ArtifactCardVariant::Card,
-            proceed_shortcut: Some(primary_shortcut_label("↵")),
+            proceed_shortcut: Some(SharedString::new_static(if cfg!(target_os = "macos") {
+                "⌘↩"
+            } else {
+                "Ctrl+Enter"
+            })),
             on_proceed: None,
             on_open: None,
         }

@@ -489,7 +489,6 @@ impl TopbarView {
 }
 
 impl Render for TopbarView {
-    #[allow(unused_variables)]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.render_count.set(self.render_count.get() + 1);
 
@@ -498,6 +497,9 @@ impl Render for TopbarView {
 
         #[cfg(target_os = "windows")]
         let show_windows_controls = !window.is_fullscreen();
+
+        #[cfg(not(target_os = "windows"))]
+        let _ = window;
 
         #[cfg(not(target_os = "windows"))]
         let show_windows_controls = false;
@@ -1369,7 +1371,7 @@ fn resolve_export_directory(workspace_root: Option<&str>, cwd: Option<&str>) -> 
         }
     }
 
-    if let Some(home) = env::var_os("HOME").map(PathBuf::from) {
+    if let Some(home) = nmd_protocol::path::resolve_home_dir() {
         let desktop = home.join("Desktop");
 
         if desktop.is_dir() {

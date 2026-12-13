@@ -41,7 +41,15 @@ pub const MAX_MERMAID_CACHE_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_QUEUED_MERMAID_JOBS: usize = 32;
 pub const MAX_CONCURRENT_MERMAID_JOBS: usize = 2;
 
-const MERMAID_FONT_STACK: &str = r#""Segoe UI Variable Text", Inter, -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", sans-serif"#;
+#[cfg(target_os = "macos")]
+const MERMAID_FONT_STACK: &str = r#"-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", Inter, sans-serif"#;
+
+#[cfg(windows)]
+const MERMAID_FONT_STACK: &str = r#""Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", Inter, sans-serif"#;
+
+#[cfg(not(any(target_os = "macos", windows)))]
+const MERMAID_FONT_STACK: &str =
+    r#"Inter, "Noto Sans CJK SC", "Noto Sans", "DejaVu Sans", sans-serif"#;
 
 /// Returns true when a Markdown fenced code block language identifies a Mermaid diagram.
 pub fn is_mermaid_language(language: Option<&SharedString>) -> bool {

@@ -810,7 +810,7 @@ pub fn is_queued_item_expandable(text: &str) -> bool {
 
 fn alternate_submit_chord_label() -> &'static str {
     if cfg!(target_os = "macos") {
-        "⌘⇧Enter"
+        "⇧⌘↩"
     } else {
         "Ctrl+Shift+Enter"
     }

@@ -3,8 +3,8 @@
 
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight,
-    InteractiveElement, IntoElement, KeyDownEvent, Keystroke, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, px,
+    InteractiveElement, IntoElement, KeyDownEvent, Keystroke, OperatingSystem, ParentElement,
+    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
 use nmd_i18n::{UiLocale, tr, translate_in_app};
 use nmd_protocol::state::SendShortcut;
@@ -16,9 +16,9 @@ use nmd_ui::{
 
 use crate::app_store::AppStore;
 use crate::shortcuts::{
-    SHORTCUT_SPECS, ShortcutCategory, find_shortcut_conflicts, format_shortcut_for_os,
-    keystroke_to_shortcut_spec, resolve_shortcut_for_os, send_shortcut_label,
-    set_global_shortcuts_paused,
+    ACTION_APP_HIDE, ACTION_APP_HIDE_OTHERS, SHORTCUT_SPECS, ShortcutCategory,
+    find_shortcut_conflicts, format_shortcut_for_os, keystroke_to_shortcut_spec,
+    resolve_shortcut_for_os, send_shortcut_label, set_global_shortcuts_paused,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -413,7 +413,7 @@ impl Render for ShortcutsSettingsPanel {
             let mut category_rows = 0usize;
 
             for (spec_index, spec) in SHORTCUT_SPECS.iter().enumerate() {
-                if spec.category != category {
+                if spec.category != category || !is_action_supported_on_os(spec.id, os) {
                     continue;
                 }
 
@@ -622,4 +622,8 @@ impl Render for ShortcutsSettingsPanel {
 
         root
     }
+}
+
+fn is_action_supported_on_os(action_id: &str, os: OperatingSystem) -> bool {
+    os == OperatingSystem::Mac || !matches!(action_id, ACTION_APP_HIDE | ACTION_APP_HIDE_OTHERS)
 }

@@ -20,7 +20,8 @@ use nmd_ui::{
     Radio, ScrollArea, SegmentOption, SegmentedControl, Select, SelectAlign, SelectOption,
     SettingGroup, SettingRow, ShimmerText, Slider, Spinner, StatusDot, SubmitShortcut, SurfaceRim,
     TerminalCaretIndicator, TextAreaView, TextInputEvent, TextInputView, Theme, ToastQueue,
-    ToastTone, ToastViewport, ToggleSwitch, UiTone, tooltip_text, tooltip_with_shortcut,
+    ToastTone, ToastViewport, ToggleSwitch, UiTone, primary_shortcut_label, tooltip_text,
+    tooltip_with_shortcut,
 };
 
 use super::INSET_MARGIN;
@@ -538,7 +539,10 @@ impl ContentView {
                             .child(
                                 IconButton::new("ib-ghost", IconName::Search)
                                     .ghost()
-                                    .tooltip(tooltip_with_shortcut("Search", "Cmd+K")),
+                                    .tooltip(tooltip_with_shortcut(
+                                        "Search",
+                                        primary_shortcut_label("K"),
+                                    )),
                             )
                             .child(
                                 IconButton::new("ib-soft", IconName::Paperclip)
@@ -768,7 +772,11 @@ impl ContentView {
                                     "gallery-segment",
                                     vec![
                                         SegmentOption::text("Enter"),
-                                        SegmentOption::text("Cmd+Enter"),
+                                        SegmentOption::text(if cfg!(target_os = "macos") {
+                                            "⌘↩"
+                                        } else {
+                                            "Ctrl+Enter"
+                                        }),
                                     ],
                                     segment_idx,
                                 )
@@ -1079,7 +1087,7 @@ impl ContentView {
                 });
             })
             .with_icon(IconName::Copy)
-            .with_shortcut("Cmd+C"),
+            .with_shortcut(primary_shortcut_label("C")),
             ContextMenuItem::Separator,
             ContextMenuItem::action("Delete Chat", move |_window, cx| {
                 entity_delete.update(cx, |this, cx| {
@@ -1087,7 +1095,7 @@ impl ContentView {
                 });
             })
             .with_icon(IconName::Trash)
-            .with_shortcut("Cmd+Del")
+            .with_shortcut(primary_shortcut_label("Del"))
             .danger(),
         ];
 

@@ -128,11 +128,12 @@ pub fn main_window_options_with_saved_bounds(
         window_bounds: Some(window_bounds),
         titlebar: Some(TitlebarOptions {
             title: Some("NiuMaDev".into()),
-            appears_transparent: true,
-            traffic_light_position: Some(point(
-                px(MACOS_TRAFFIC_LIGHT_X),
-                px(MACOS_TRAFFIC_LIGHT_Y),
-            )),
+            appears_transparent: cfg!(any(target_os = "macos", target_os = "windows")),
+            traffic_light_position: if cfg!(target_os = "macos") {
+                Some(point(px(MACOS_TRAFFIC_LIGHT_X), px(MACOS_TRAFFIC_LIGHT_Y)))
+            } else {
+                None
+            },
         }),
         window_min_size: Some(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT))),
         window_background: WindowBackgroundAppearance::Opaque,

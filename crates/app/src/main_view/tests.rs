@@ -715,10 +715,6 @@ fn main_window_options_use_expected_geometry(cx: &mut TestAppContext) {
     let min_size = options.window_min_size.expect("min size configured");
     let titlebar = options.titlebar.expect("titlebar configured");
 
-    let traffic_light = titlebar
-        .traffic_light_position
-        .expect("traffic light position configured");
-
     let bounds = options
         .window_bounds
         .expect("window bounds configured")
@@ -728,9 +724,21 @@ fn main_window_options_use_expected_geometry(cx: &mut TestAppContext) {
     assert_eq!(f32::from(bounds.size.height), DEFAULT_WINDOW_HEIGHT);
     assert_eq!(f32::from(min_size.width), MIN_WINDOW_WIDTH);
     assert_eq!(f32::from(min_size.height), MIN_WINDOW_HEIGHT);
-    assert!(titlebar.appears_transparent);
-    assert_eq!(f32::from(traffic_light.x), MACOS_TRAFFIC_LIGHT_X);
-    assert_eq!(f32::from(traffic_light.y), MACOS_TRAFFIC_LIGHT_Y);
+    assert_eq!(
+        titlebar.appears_transparent,
+        cfg!(any(target_os = "macos", target_os = "windows"))
+    );
+
+    if cfg!(target_os = "macos") {
+        let traffic_light = titlebar
+            .traffic_light_position
+            .expect("traffic light position configured on macOS");
+
+        assert_eq!(f32::from(traffic_light.x), MACOS_TRAFFIC_LIGHT_X);
+        assert_eq!(f32::from(traffic_light.y), MACOS_TRAFFIC_LIGHT_Y);
+    } else {
+        assert!(titlebar.traffic_light_position.is_none());
+    }
 }
 
 #[gpui::test]
