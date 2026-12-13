@@ -26,8 +26,9 @@ fn defer<F: FnOnce()>(f: F) -> Defer<F> {
 /// yourself and pass a Handle to `init_from_handle`.
 pub fn init(cx: &mut App) {
     let runtime = Builder::new_multi_thread()
-        // Keep the Tokio worker pool small alongside GPUI's background executor.
+        // Keep the Tokio worker and blocking pools bounded alongside GPUI's background executor.
         .worker_threads(2)
+        .max_blocking_threads(32)
         .enable_all()
         .build()
         .expect("Failed to initialize Tokio");

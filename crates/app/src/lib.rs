@@ -104,6 +104,7 @@ pub fn run_application(started_at: Instant) {
 
     app.run(move |cx: &mut App| {
         gpui_tokio::init(cx);
+        notifications::warm_os_notification_identity(cx);
         ipc::spawn_ipc_server(cx);
         nmd_ui::init(cx, WindowAppearance::Light);
         nmd_i18n::UiLocale::init(cx, detect_os_system_locale());

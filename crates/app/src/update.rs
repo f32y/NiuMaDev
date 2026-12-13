@@ -25,7 +25,7 @@ use nmd_updater::{
     is_install_dir_writable, resolve_feed_base_url,
 };
 use tokio::sync::mpsc;
-use tokio::task::{JoinError, spawn_blocking};
+use tokio::task::JoinError;
 use tracing::{info, warn};
 
 use crate::app_store::AppStore;
@@ -688,42 +688,44 @@ impl UpdaterController {
         let install_hook = self.config.install_hook.clone();
         let quit_on_install = self.config.quit_on_install;
 
-        self.spawn_op(
-            op_seq,
-            cx,
-            async move {
-                spawn_blocking(move || {
-                    if let Some(hook) = install_hook {
-                        return hook(&archive_path, &install_dir);
+        let install_task = cx.background_executor().spawn(async move {
+            if let Some(hook) = install_hook {
+                return hook(&archive_path, &install_dir);
+            }
+
+            run_platform_install(&archive_path, &staging_dir, &install_dir)
+        });
+
+        self._op_task = Some(cx.spawn(async move |this, cx| {
+            let result = install_task.await;
+
+            let _ = this.update(cx, |controller, cx| {
+                if controller.active_op_seq != op_seq {
+                    return;
+                }
+
+                match result {
+                    Ok(()) => {
+                        info!("update applied successfully; exiting for relaunch");
+
+                        if quit_on_install {
+                            cx.quit();
+                        }
                     }
+                    Err(err) => {
+                        warn!(?err, "update installation failed");
 
-                    run_platform_install(&archive_path, &staging_dir, &install_dir)
-                })
-                .await
-                .map_err(|err| InstallError::Install(format!("install task panicked: {err}")))?
-            },
-            |err| InstallError::Install(format!("install task failed: {err}")),
-            move |controller, result, cx| match result {
-                Ok(()) => {
-                    info!("update applied successfully; exiting for relaunch");
+                        if err.is_not_writable() {
+                            controller.set_not_writable_error(cx);
+                        } else {
+                            controller.set_generic_error(err.to_string(), true, true);
 
-                    if quit_on_install {
-                        cx.quit();
+                            cx.notify();
+                        }
                     }
                 }
-                Err(err) => {
-                    warn!(?err, "update installation failed");
-
-                    if err.is_not_writable() {
-                        controller.set_not_writable_error(cx);
-                    } else {
-                        controller.set_generic_error(err.to_string(), true, true);
-
-                        cx.notify();
-                    }
-                }
-            },
-        );
+            });
+        }));
     }
 
     fn handle_store_changed(&mut self, store: &Entity<AppStore>, cx: &mut Context<Self>) {

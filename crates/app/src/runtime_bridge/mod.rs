@@ -20,7 +20,7 @@ use std::time::Duration;
 use std::{env, fs};
 
 use anyhow::{Context as _, Result};
-use gpui::{App, AsyncApp};
+use gpui::{App, AsyncApp, BackgroundExecutor};
 use gpui_tokio::Tokio;
 use nmd_chat_ui::{ImageByteLoader, ImageSourceRef, LoadedImageBytes, read_local_image_file};
 use nmd_protocol::chat::{
@@ -72,7 +72,6 @@ use nmd_terminal::TerminalRuntimeRegistry;
 use parking_lot::Mutex;
 use tokio::runtime::Handle as TokioHandle;
 use tokio::sync::{Mutex as AsyncMutex, broadcast};
-use tokio::time::sleep;
 use tracing::warn;
 
 pub const DEFAULT_HISTORY_TAIL_SIZE: usize = 100;
@@ -169,6 +168,7 @@ struct RuntimeBridgeInner {
     runtime: Arc<AppRuntime>,
     runtime_services_ready: AtomicBool,
     runtime_error: Mutex<Option<String>>,
+    background_executor: OnceLock<BackgroundExecutor>,
     terminal_registry: OnceLock<Arc<TerminalRuntimeRegistry>>,
     remote_host: Mutex<Option<RemoteHostService>>,
     initial_hydration: Mutex<Option<HydratedShellState>>,
@@ -228,26 +228,6 @@ fn spawn_tokio_or_else<T: Send + 'static>(
         on_result(task.await.unwrap_or_else(|_| fallback()), cx);
     })
     .detach();
-}
-
-async fn run_blocking_offload<T: Send + 'static>(
-    label: &'static str,
-    f: impl FnOnce() -> T + Send + 'static,
-) -> Result<T> {
-    if let Ok(handle) = tokio::runtime::Handle::try_current() {
-        return handle.spawn_blocking(f).await.context(label);
-    }
-
-    let (tx, rx) = tokio::sync::oneshot::channel();
-
-    std::thread::Builder::new()
-        .name("nmd-blocking-io".to_string())
-        .spawn(move || {
-            let _ = tx.send(f());
-        })
-        .context(label)?;
-
-    rx.await.context(label)
 }
 
 fn spawn_bg<T: Send + 'static>(
@@ -547,6 +527,14 @@ impl RuntimeBridge {
         self.inner.db.shutdown().await;
     }
 
+    async fn run_on_bg<T: Send + 'static>(&self, work: impl FnOnce() -> T + Send + 'static) -> T {
+        if let Some(bg) = self.inner.background_executor.get() {
+            bg.spawn(async move { work() }).await
+        } else {
+            work()
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn from_parts(
         data_dir: Option<PathBuf>,
@@ -599,6 +587,7 @@ impl RuntimeBridge {
                 runtime,
                 runtime_services_ready: AtomicBool::new(false),
                 runtime_error: Mutex::new(None),
+                background_executor: OnceLock::new(),
                 terminal_registry: OnceLock::new(),
                 remote_host: Mutex::new(None),
                 initial_hydration: Mutex::new(Some(startup.state)),
@@ -840,8 +829,10 @@ impl RuntimeBridge {
         }
 
         let db = self.inner.db.clone();
+        let bg = cx.background_executor().clone();
+        let timer_bg = bg.clone();
 
-        Tokio::spawn(cx, async move {
+        bg.spawn(async move {
             const BACKFILL_BATCH_SIZE: usize = 40;
 
             loop {
@@ -864,7 +855,7 @@ impl RuntimeBridge {
                 {
                     Ok(progress) if progress.done => break,
                     Ok(_) => {
-                        sleep(Duration::from_millis(35)).await;
+                        timer_bg.timer(Duration::from_millis(35)).await;
                     }
                     Err(error) => {
                         warn!(%error, "background search index backfill failed");
@@ -884,6 +875,11 @@ impl RuntimeBridge {
         cx: &mut App,
         on_finished: impl FnOnce(Result<(), String>, &mut AsyncApp) + 'static,
     ) {
+        let _ = self
+            .inner
+            .background_executor
+            .set(cx.background_executor().clone());
+
         self.start_search_index_backfill(cx);
 
         let bridge = self.clone();
@@ -1042,10 +1038,7 @@ impl RuntimeBridge {
 
         let db = self.inner.db.read(|db| db.get_storage_stats()).await?;
         let blobs_store = Arc::clone(&self.inner.blobs);
-        let blobs = run_blocking_offload("failed to collect blob store statistics", move || {
-            blobs_store.get_stats()
-        })
-        .await?;
+        let blobs = self.run_on_bg(move || blobs_store.get_stats()).await;
         let (active_terminal_ptys, terminal_blocks_bytes) = self.terminal_diagnostics();
 
         Ok(StorageDiagnosticsSnapshot {
@@ -1212,10 +1205,9 @@ impl RuntimeBridge {
             .await?;
 
         let blobs_store = Arc::clone(&self.inner.blobs);
-        let result = run_blocking_offload("failed to prune orphan blobs", move || {
-            blobs_store.prune_unreferenced(&referenced, 0)
-        })
-        .await?;
+        let result = self
+            .run_on_bg(move || blobs_store.prune_unreferenced(&referenced, 0))
+            .await;
 
         Ok(result)
     }

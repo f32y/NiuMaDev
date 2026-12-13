@@ -1247,9 +1247,7 @@ impl AppStore {
 
         #[cfg(not(test))]
         {
-            let _ = cx;
-
-            submit_os_notification(notification);
+            submit_os_notification(notification, cx);
         }
 
         #[cfg(test)]

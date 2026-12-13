@@ -4,6 +4,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, OnceLock};
 
+use gpui::App;
 use nmd_protocol::chat::ChatPhase;
 use nmd_protocol::id::ChatId;
 use parking_lot::Mutex;
@@ -100,26 +101,45 @@ pub fn format_notification_payload(notification: &DesktopNotification) -> Option
     Some((title, body))
 }
 
-/// Registers the OS notification identity during desktop startup so Windows displays `NiuMaDev`
-/// and its embedded icon before the first toast is posted.
+/// Registers the process notification identity before GPUI creates any window so Windows
+/// taskbar grouping and native Toast notifications share the `NiuMaDev` identity.
 pub fn init_os_notifications() {
     #[cfg(windows)]
-    windows_native::init_startup_identity();
+    windows_native::init_process_aumid();
+}
+
+/// Indexes OS notification metadata on GPUI's background executor after the runtime starts.
+pub fn warm_os_notification_identity(cx: &App) {
+    #[cfg(windows)]
+    {
+        cx.background_executor()
+            .spawn(async {
+                windows_native::ensure_identity_once();
+            })
+            .detach();
+    }
+
+    #[cfg(not(windows))]
+    let _ = cx;
 }
 
 /// Enqueues a native OS notification on the ordered background delivery worker.
 #[cfg(not(test))]
-pub fn submit_os_notification(notification: DesktopNotification) {
+pub fn submit_os_notification(notification: DesktopNotification, cx: &App) {
     #[cfg(windows)]
-    windows_native::submit_show(notification);
+    {
+        let _ = cx;
+
+        windows_native::submit_show(notification);
+    }
 
     #[cfg(not(windows))]
     {
-        use std::thread;
-
-        let _ = thread::Builder::new()
-            .name("nmd-notify".to_string())
-            .spawn(move || deliver_os_notification(&notification));
+        cx.background_executor()
+            .spawn(async move {
+                deliver_os_notification(&notification);
+            })
+            .detach();
     }
 }
 
@@ -362,18 +382,10 @@ mod windows_native {
         }
     }
 
-    pub(super) fn init_startup_identity() {
+    pub(super) fn init_process_aumid() {
         if let Err(err) = set_process_aumid() {
             tracing::debug!(error = %err, "failed to set Windows AppUserModelID");
         }
-
-        // Index the Start Menu shortcut off the UI thread so Explorer resolves the app name and
-        // icon before the first notification arrives.
-        let _ = thread::Builder::new()
-            .name("nmd-notify-init".to_string())
-            .spawn(|| {
-                ensure_identity_once();
-            });
     }
 
     #[cfg(not(test))]
@@ -522,7 +534,7 @@ mod windows_native {
             .join(SHORTCUT_FILE_NAME))
     }
 
-    fn ensure_identity_once() {
+    pub(super) fn ensure_identity_once() {
         static REGISTERED: Once = Once::new();
 
         REGISTERED.call_once(|| {

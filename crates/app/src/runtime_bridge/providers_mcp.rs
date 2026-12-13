@@ -113,21 +113,28 @@ impl RuntimeBridge {
         cx: &mut App,
         on_result: impl FnOnce(McpVerifyOutcome, &mut AsyncApp) + 'static,
     ) {
-        let tokio_task = Tokio::spawn(cx, async move { probe_mcp_server(&server).await });
+        match server.transport {
+            McpTransportConfig::Stdio { command, .. } => {
+                spawn_bg(cx, move || probe_mcp_stdio(&command), on_result);
+            }
+            McpTransportConfig::Http { url, .. } | McpTransportConfig::Sse { url, .. } => {
+                let tokio_task = Tokio::spawn(cx, async move { probe_mcp_http(&url).await });
 
-        cx.spawn(async move |cx| {
-            let outcome = match tokio_task.await {
-                Ok(res) => res,
-                Err(err) => McpVerifyOutcome {
-                    ok: false,
-                    detail: format!("Probe failed: {err}"),
-                    latency_ms: 0,
-                },
-            };
+                cx.spawn(async move |cx| {
+                    let outcome = match tokio_task.await {
+                        Ok(res) => res,
+                        Err(err) => McpVerifyOutcome {
+                            ok: false,
+                            detail: format!("Probe failed: {err}"),
+                            latency_ms: 0,
+                        },
+                    };
 
-            on_result(outcome, cx);
-        })
-        .detach();
+                    on_result(outcome, cx);
+                })
+                .detach();
+            }
+        }
     }
 
     pub async fn save_provider(&self, submitted: ProviderConfig) -> Result<ProviderConfig> {
@@ -370,83 +377,73 @@ impl RuntimeBridge {
     }
 }
 
-async fn probe_mcp_server(server: &McpServerConfig) -> McpVerifyOutcome {
+fn probe_mcp_stdio(command: &str) -> McpVerifyOutcome {
+    let started = Instant::now();
+    let trimmed = command.trim();
+
+    if trimmed.is_empty() {
+        return McpVerifyOutcome {
+            ok: false,
+            detail: "Command is empty".to_string(),
+            latency_ms: started.elapsed().as_millis() as u64,
+        };
+    }
+
+    let env_map = LoginShellEnv::resolve();
+
+    if let Some(resolved) = LoginShellEnv::resolve_executable(trimmed, &env_map) {
+        McpVerifyOutcome {
+            ok: true,
+            detail: resolved.display().to_string(),
+            latency_ms: started.elapsed().as_millis() as u64,
+        }
+    } else {
+        McpVerifyOutcome {
+            ok: false,
+            detail: format!("Executable not found: {trimmed}"),
+            latency_ms: started.elapsed().as_millis() as u64,
+        }
+    }
+}
+
+async fn probe_mcp_http(url: &str) -> McpVerifyOutcome {
     let started = Instant::now();
 
-    match &server.transport {
-        McpTransportConfig::Stdio { command, .. } => {
-            let trimmed = command.trim();
-
-            if trimmed.is_empty() {
-                return McpVerifyOutcome {
-                    ok: false,
-                    detail: "Command is empty".to_string(),
-                    latency_ms: started.elapsed().as_millis() as u64,
-                };
-            }
-
-            let env_map = LoginShellEnv::resolve_async().await;
-            let cmd = trimmed.to_string();
-
-            let resolved = tokio::task::spawn_blocking(move || {
-                LoginShellEnv::resolve_executable(&cmd, &env_map)
-            })
-            .await
-            .ok()
-            .flatten();
-
-            if let Some(resolved) = resolved {
-                McpVerifyOutcome {
-                    ok: true,
-                    detail: resolved.display().to_string(),
-                    latency_ms: started.elapsed().as_millis() as u64,
-                }
-            } else {
-                McpVerifyOutcome {
-                    ok: false,
-                    detail: format!("Executable not found: {trimmed}"),
-                    latency_ms: started.elapsed().as_millis() as u64,
-                }
-            }
-        }
-        McpTransportConfig::Http { url, .. } | McpTransportConfig::Sse { url, .. } => {
-            let valid = match validate_mcp_http_url(url) {
-                Ok(u) => u,
-                Err(err) => {
-                    return McpVerifyOutcome {
-                        ok: false,
-                        detail: err.user_message(),
-                        latency_ms: started.elapsed().as_millis() as u64,
-                    };
-                }
+    let valid = match validate_mcp_http_url(url) {
+        Ok(u) => u,
+        Err(err) => {
+            return McpVerifyOutcome {
+                ok: false,
+                detail: err.user_message(),
+                latency_ms: started.elapsed().as_millis() as u64,
             };
-
-            let Some(addr) = extract_http_host_port(&valid) else {
-                return McpVerifyOutcome {
-                    ok: false,
-                    detail: format!("Could not resolve host from URL: {valid}"),
-                    latency_ms: started.elapsed().as_millis() as u64,
-                };
-            };
-
-            match timeout(Duration::from_secs(4), TcpStream::connect(&addr)).await {
-                Ok(Ok(_stream)) => McpVerifyOutcome {
-                    ok: true,
-                    detail: format!("Connected to {addr}"),
-                    latency_ms: started.elapsed().as_millis() as u64,
-                },
-                Ok(Err(err)) => McpVerifyOutcome {
-                    ok: false,
-                    detail: format!("Connection failed ({addr}): {err}"),
-                    latency_ms: started.elapsed().as_millis() as u64,
-                },
-                Err(_) => McpVerifyOutcome {
-                    ok: false,
-                    detail: format!("Connection timed out ({addr})"),
-                    latency_ms: started.elapsed().as_millis() as u64,
-                },
-            }
         }
+    };
+
+    let Some(addr) = extract_http_host_port(&valid) else {
+        return McpVerifyOutcome {
+            ok: false,
+            detail: format!("Could not resolve host from URL: {valid}"),
+            latency_ms: started.elapsed().as_millis() as u64,
+        };
+    };
+
+    match timeout(Duration::from_secs(4), TcpStream::connect(&addr)).await {
+        Ok(Ok(_stream)) => McpVerifyOutcome {
+            ok: true,
+            detail: format!("Connected to {addr}"),
+            latency_ms: started.elapsed().as_millis() as u64,
+        },
+        Ok(Err(err)) => McpVerifyOutcome {
+            ok: false,
+            detail: format!("Connection failed ({addr}): {err}"),
+            latency_ms: started.elapsed().as_millis() as u64,
+        },
+        Err(_) => McpVerifyOutcome {
+            ok: false,
+            detail: format!("Connection timed out ({addr})"),
+            latency_ms: started.elapsed().as_millis() as u64,
+        },
     }
 }
 

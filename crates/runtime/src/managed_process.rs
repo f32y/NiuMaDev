@@ -359,19 +359,21 @@ fn spawn_stderr_reader(
     buffer: Arc<Mutex<StderrRingBuffer>>,
     debug_log: Option<File>,
 ) -> JoinHandle<()> {
-    // Offload synchronous debug-log disk writes to a dedicated blocking task with bounded
-    // buffering so slow disk I/O never stalls Tokio workers or child stderr pipe draining.
-    let debug_tx = debug_log.map(|mut file| {
-        let (tx, mut rx) = tokio::sync::mpsc::channel::<String>(256);
+    // Debug logs stay open for the entire child process lifetime, so give them an explicit named
+    // OS thread with a bounded channel instead of pinning a Tokio blocking-pool thread.
+    let debug_tx = debug_log.and_then(|mut file| {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<String>(256);
 
-        tokio::task::spawn_blocking(move || {
-            while let Some(line) = rx.blocking_recv() {
-                let _ = writeln!(file, "{line}");
-                let _ = file.flush();
-            }
-        });
+        let spawned = std::thread::Builder::new()
+            .name("nmd-proc-debug-log".to_string())
+            .spawn(move || {
+                while let Ok(line) = rx.recv() {
+                    let _ = writeln!(file, "{line}");
+                    let _ = file.flush();
+                }
+            });
 
-        tx
+        spawned.ok().map(|_| tx)
     });
 
     tokio::spawn(async move {

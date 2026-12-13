@@ -2,7 +2,7 @@ use std::collections::{HashMap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread::{self, JoinHandle};
 
 use nmd_protocol::id::{ChatId, ProviderId, TerminalId};
@@ -90,11 +90,62 @@ struct SearchChannel {
     in_flight: AtomicBool,
 }
 
+/// Tracks live SQLite actor threads so `Database::shutdown().await` can wait asynchronously
+/// without spawning an extra helper thread or requiring a Tokio reactor.
+#[derive(Default)]
+struct WorkerExitTracker {
+    remaining: AtomicUsize,
+    waiters: Mutex<Vec<oneshot::Sender<()>>>,
+}
+
+impl WorkerExitTracker {
+    fn acquire_guard(self: &Arc<Self>) -> WorkerExitGuard {
+        self.remaining.fetch_add(1, Ordering::AcqRel);
+
+        WorkerExitGuard {
+            tracker: Arc::clone(self),
+        }
+    }
+
+    async fn wait_all(&self) {
+        let rx = {
+            let mut waiters = self.waiters.lock();
+
+            if self.remaining.load(Ordering::Acquire) == 0 {
+                return;
+            }
+
+            let (tx, rx) = oneshot::channel();
+            waiters.push(tx);
+            rx
+        };
+
+        let _ = rx.await;
+    }
+}
+
+struct WorkerExitGuard {
+    tracker: Arc<WorkerExitTracker>,
+}
+
+impl Drop for WorkerExitGuard {
+    fn drop(&mut self) {
+        if self.tracker.remaining.fetch_sub(1, Ordering::AcqRel) == 1 {
+            let waiters = std::mem::take(&mut *self.tracker.waiters.lock());
+
+            for tx in waiters {
+                let _ = tx.send(());
+            }
+        }
+    }
+}
+
 struct DatabaseInner {
     db_path: Option<PathBuf>,
     writer: Arc<WriterChannel>,
     readers: Option<Arc<ReaderChannel>>,
     search: Option<Arc<SearchChannel>>,
+    exit_tracker: Arc<WorkerExitTracker>,
     threads: Mutex<Vec<JoinHandle<()>>>,
 }
 
@@ -437,35 +488,11 @@ impl Database {
 
         let _ = rx.await;
 
-        let handles = std::mem::take(&mut *self.inner.threads.lock());
+        self.inner.exit_tracker.wait_all().await;
 
-        if !handles.is_empty() {
-            if let Ok(rt) = tokio::runtime::Handle::try_current() {
-                let _ = rt
-                    .spawn_blocking(move || {
-                        for handle in handles {
-                            let _ = handle.join();
-                        }
-                    })
-                    .await;
-            } else {
-                let (done_tx, done_rx) = oneshot::channel();
-
-                let spawned = thread::Builder::new()
-                    .name("nmd-db-shutdown".to_string())
-                    .spawn(move || {
-                        for handle in handles {
-                            let _ = handle.join();
-                        }
-
-                        let _ = done_tx.send(());
-                    });
-
-                if spawned.is_ok() {
-                    let _ = done_rx.await;
-                }
-            }
-        }
+        // Every SQLite worker has already dropped its connection and exited its loop, so
+        // clearing the join handles prevents `DatabaseInner::drop` from blocking on `join()`.
+        self.inner.threads.lock().clear();
     }
 
     fn start_actors(writer_conn: SqliteConn) -> Result<Self, StorageError> {
@@ -507,23 +534,32 @@ impl Database {
             (None, Vec::new(), None, None)
         };
 
+        let exit_tracker = Arc::new(WorkerExitTracker::default());
         let writer_channel = Arc::clone(&writer);
+        let writer_exit = exit_tracker.acquire_guard();
 
         threads.push(
             thread::Builder::new()
                 .name("nmd-db-writer".to_string())
-                .spawn(move || run_writer_loop(writer_conn, writer_channel))
+                .spawn(move || {
+                    let _exit_guard = writer_exit;
+                    run_writer_loop(writer_conn, writer_channel);
+                })
                 .map_err(StorageError::Io)?,
         );
 
         if let Some(reader_channel) = &readers {
             for (index, reader_conn) in reader_conns.into_iter().enumerate() {
                 let channel = Arc::clone(reader_channel);
+                let reader_exit = exit_tracker.acquire_guard();
 
                 threads.push(
                     thread::Builder::new()
                         .name(format!("nmd-db-reader-{index}"))
-                        .spawn(move || run_reader_loop(reader_conn, channel))
+                        .spawn(move || {
+                            let _exit_guard = reader_exit;
+                            run_reader_loop(reader_conn, channel);
+                        })
                         .map_err(StorageError::Io)?,
                 );
             }
@@ -531,11 +567,15 @@ impl Database {
 
         if let (Some(search_channel), Some(search_conn)) = (&search, search_conn) {
             let channel = Arc::clone(search_channel);
+            let search_exit = exit_tracker.acquire_guard();
 
             threads.push(
                 thread::Builder::new()
                     .name("nmd-db-search".to_string())
-                    .spawn(move || run_search_loop(search_conn, channel))
+                    .spawn(move || {
+                        let _exit_guard = search_exit;
+                        run_search_loop(search_conn, channel);
+                    })
                     .map_err(StorageError::Io)?,
             );
         }
@@ -546,6 +586,7 @@ impl Database {
                 writer,
                 readers,
                 search,
+                exit_tracker,
                 threads: Mutex::new(threads),
             }),
         })
