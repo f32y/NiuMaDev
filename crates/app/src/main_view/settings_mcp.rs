@@ -130,10 +130,26 @@ impl McpSettingsPanel {
         })
         .collect();
 
-        subscriptions.push(cx.observe(&store, |this, _store, cx| {
-            if this.overlays.read(cx).is_settings_open() {
-                cx.notify();
+        let mut last_data_revision = store.read(cx).data_revision();
+
+        subscriptions.push(cx.observe(&store, move |this, store, cx| {
+            if !this
+                .overlays
+                .read(cx)
+                .is_settings_section_active(super::settings_dialog::SettingsSection::Mcp)
+            {
+                return;
             }
+
+            let data_rev = store.read(cx).data_revision();
+
+            if data_rev == last_data_revision {
+                return;
+            }
+
+            last_data_revision = data_rev;
+
+            cx.notify();
         }));
 
         subscriptions.push(cx.observe_global::<Theme>(|_this, cx| cx.notify()));

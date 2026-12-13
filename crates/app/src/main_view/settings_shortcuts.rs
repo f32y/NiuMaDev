@@ -60,9 +60,19 @@ impl ShortcutsSettingsPanel {
         });
 
         let mut last_keybindings = store.read(cx).preferences().keybindings.clone();
+        let mut last_data_revision = store.read(cx).data_revision();
 
         let store_sub = cx.observe(&store, move |_this, store, cx| {
-            let next = &store.read(cx).preferences().keybindings;
+            let store_ref = store.read(cx);
+            let data_rev = store_ref.data_revision();
+
+            if data_rev == last_data_revision {
+                return;
+            }
+
+            last_data_revision = data_rev;
+
+            let next = &store_ref.preferences().keybindings;
 
             if *next != last_keybindings {
                 last_keybindings = next.clone();

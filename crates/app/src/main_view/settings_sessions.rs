@@ -118,8 +118,25 @@ impl ExternalSessionsSettingsPanel {
             TextInputEvent::Submit(_) | TextInputEvent::Escape => {}
         });
 
-        let store_sub = cx.observe(&store, |this, store, cx| {
+        let mut last_data_revision = store.read(cx).data_revision();
+
+        let store_sub = cx.observe(&store, move |this, store, cx| {
+            if !this
+                .overlays
+                .read(cx)
+                .is_settings_section_active(super::settings_dialog::SettingsSection::Sessions)
+            {
+                return;
+            }
+
             let store_ref = store.read(cx);
+            let data_rev = store_ref.data_revision();
+
+            if data_rev == last_data_revision {
+                return;
+            }
+
+            last_data_revision = data_rev;
 
             if this
                 .target_workspace_id
@@ -130,10 +147,6 @@ impl ExternalSessionsSettingsPanel {
                     .active_workspace_id()
                     .cloned()
                     .or_else(|| store_ref.workspaces().first().map(|ws| ws.id.clone()));
-            }
-
-            if !this.overlays.read(cx).is_settings_open() {
-                return;
             }
 
             this.refresh_tombstone_count_async(cx);

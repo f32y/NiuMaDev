@@ -93,8 +93,19 @@ impl ShellOverlayHostView {
         let last_busy_chat_count = store.read(cx).busy_chat_count();
         let last_updater_card_shown = updater.read(cx).should_show_floating_card();
 
-        let store_sub = cx.observe(&store, |this, store, cx| {
-            let busy_count = store.read(cx).busy_chat_count();
+        let mut last_data_revision = store.read(cx).data_revision();
+
+        let store_sub = cx.observe(&store, move |this, store, cx| {
+            let store_ref = store.read(cx);
+            let data_rev = store_ref.data_revision();
+
+            if data_rev == last_data_revision {
+                return;
+            }
+
+            last_data_revision = data_rev;
+
+            let busy_count = store_ref.busy_chat_count();
 
             if this.last_busy_chat_count != busy_count {
                 this.last_busy_chat_count = busy_count;

@@ -192,7 +192,17 @@ impl SettingsDialog {
         let about_panel =
             cx.new(|cx| AboutSettingsPanel::new(store.clone(), overlays.clone(), updater, cx));
 
-        let store_sub = cx.observe(&store, |this, _store, cx| {
+        let mut last_data_revision = store.read(cx).data_revision();
+
+        let store_sub = cx.observe(&store, move |this, store, cx| {
+            let data_rev = store.read(cx).data_revision();
+
+            if data_rev == last_data_revision {
+                return;
+            }
+
+            last_data_revision = data_rev;
+
             if this.was_open {
                 cx.notify();
             }
@@ -347,6 +357,10 @@ impl SettingsDialog {
 
         ensure_system_fonts_loaded(cx, false);
 
+        self.overlays
+            .read(cx)
+            .set_active_settings_section(self.section);
+
         self.activate_section_panel(self.section, cx);
 
         window.focus(&self.focus_handle, cx);
@@ -437,6 +451,7 @@ impl SettingsDialog {
         self.close_all_transient_popovers(cx);
 
         self.section = section;
+        self.overlays.read(cx).set_active_settings_section(section);
 
         self.activate_section_panel(section, cx);
 

@@ -152,7 +152,17 @@ impl UpdaterController {
             error_message: None,
         };
 
-        let store_sub = cx.observe(&store, |this, store, cx| {
+        let mut last_data_revision = store.read(cx).data_revision();
+
+        let store_sub = cx.observe(&store, move |this, store, cx| {
+            let data_rev = store.read(cx).data_revision();
+
+            if data_rev == last_data_revision {
+                return;
+            }
+
+            last_data_revision = data_rev;
+
             this.handle_store_changed(&store, cx);
         });
 

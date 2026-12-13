@@ -48,9 +48,18 @@ pub(crate) struct FeedView {
 
 impl FeedView {
     pub fn new(store: Entity<AppStore>, cx: &mut Context<Self>) -> Self {
-        let store_sub = cx.observe(&store, |this, store, cx| {
+        let mut last_data_revision = store.read(cx).data_revision();
+
+        let store_sub = cx.observe(&store, move |this, store, cx| {
             // Re-surface a previously marked-done chat if it becomes busy or needs attention again.
             let store_ref = store.read(cx);
+            let data_rev = store_ref.data_revision();
+
+            if data_rev == last_data_revision {
+                return;
+            }
+
+            last_data_revision = data_rev;
 
             this.dismissed_chats.retain(|chat_id| {
                 store_ref

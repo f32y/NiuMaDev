@@ -1,6 +1,8 @@
 //! Shared shell overlay coordinator (`ShellOverlayState`): active dialog presence, confirmation
 //! targets, toast queue, and settings/terminal routing requests.
 
+use std::cell::Cell;
+
 use gpui::{AppContext, Context, Entity, SharedString};
 use nmd_chat_ui::{ImageLightboxRequest, LightboxPayload, MermaidLightboxRequest};
 use nmd_protocol::chat::{BlobRef, FileReference, RewindCapabilities, RewindScope};
@@ -8,6 +10,7 @@ use nmd_protocol::id::{ChatId, ProviderId, TerminalId, WorkspaceId};
 use nmd_ui::{AnimatedPresence, OverlayMotion, ToastQueue, ToastTone};
 
 use super::onboarding_dialog::OnboardingMode;
+use super::settings_dialog::SettingsSection;
 
 #[derive(Clone, Debug)]
 pub(super) enum ConfirmTarget {
@@ -124,6 +127,7 @@ impl ActiveDialog {
 /// Root-level modal, confirmation, and toast coordinator shared by shell panes.
 pub(crate) struct ShellOverlayState {
     pub(super) active_dialog: AnimatedPresence<ActiveDialog>,
+    active_settings_section: Cell<SettingsSection>,
     settings_provider_request: Option<(u64, ProviderId)>,
     settings_workspace_request: Option<(u64, WorkspaceId)>,
     settings_sessions_request: Option<(u64, Option<WorkspaceId>)>,
@@ -142,6 +146,7 @@ impl ShellOverlayState {
 
         Self {
             active_dialog: AnimatedPresence::closed(),
+            active_settings_section: Cell::new(SettingsSection::General),
             settings_provider_request: None,
             settings_workspace_request: None,
             settings_sessions_request: None,
@@ -352,6 +357,14 @@ impl ShellOverlayState {
 
     pub fn open_project_history(&mut self, workspace_id: WorkspaceId, cx: &mut Context<Self>) {
         self.open_dialog(ActiveDialog::ProjectHistory(workspace_id), true, cx);
+    }
+
+    pub(crate) fn set_active_settings_section(&self, section: SettingsSection) {
+        self.active_settings_section.set(section);
+    }
+
+    pub(crate) fn is_settings_section_active(&self, section: SettingsSection) -> bool {
+        self.is_settings_open() && self.active_settings_section.get() == section
     }
 
     pub fn open_settings(&mut self, cx: &mut Context<Self>) {

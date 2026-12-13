@@ -117,8 +117,17 @@ impl ContentView {
 
         let prompt_area_for_state = prompt_area.clone();
 
+        let mut last_data_revision = store.read(cx).data_revision();
+
         let state_sub = cx.observe(&store, move |this, store, cx| {
             let s = store.read(cx);
+            let data_rev = s.data_revision();
+
+            if data_rev == last_data_revision {
+                return;
+            }
+
+            last_data_revision = data_rev;
 
             if s.active_surface() != ActiveSurface::Gallery {
                 return;
