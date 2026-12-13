@@ -11,6 +11,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc as std_mpsc};
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
+use crate::app_identity::{APP_WINDOWS_PACKAGE_LAYOUT, WINDOWS_EXECUTABLE_NAME};
 use gpui::{
     AppContext, Bounds, ClipboardEntry, ClipboardItem, ClipboardString, DisplayId,
     EntityInputHandler, ExternalPaths, Focusable, Image, ImageFormat, Keystroke, Modifiers,
@@ -78,7 +80,7 @@ use nmd_ui::{
     set_system_font_catalog,
 };
 #[cfg(windows)]
-use nmd_updater::{WINDOWS_EXECUTABLE_NAME, install_zip_package};
+use nmd_updater::install_zip_package;
 use parking_lot::Mutex;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -14633,7 +14635,12 @@ async fn updater_mock_flow_downloads_waits_for_busy_chat_and_installs_when_idle(
         quit_on_install: false,
         install_hook: Some(Arc::new(move |archive, target_install| {
             #[cfg(windows)]
-            install_zip_package(archive, &staging_dir, target_install)?;
+            install_zip_package(
+                archive,
+                &staging_dir,
+                target_install,
+                &APP_WINDOWS_PACKAGE_LAYOUT,
+            )?;
 
             #[cfg(not(windows))]
             {

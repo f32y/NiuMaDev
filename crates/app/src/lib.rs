@@ -1,5 +1,6 @@
 //! Desktop application entry point and root window view.
 
+pub use crate::app_identity::AWAIT_EXIT_FLAG;
 pub use crate::cli::{CliAction, parse_startup_cli_action};
 pub use crate::ipc::{
     enqueue_cli_action, forward_cli_action_to_primary, try_become_primary_instance,
@@ -7,6 +8,7 @@ pub use crate::ipc::{
 pub use crate::logging::init_logging;
 pub use crate::runtime_bridge::resolve_data_dir;
 
+mod app_identity;
 mod app_store;
 mod cli;
 mod ipc;

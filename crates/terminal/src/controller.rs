@@ -12,7 +12,34 @@ use crate::{
     expand_logical_line, expand_word,
 };
 
-pub type SearchMatchIndex = FxHashMap<SearchMatchLocation, SmallVec<[(u16, u16, usize); 2]>>;
+/// Row-indexed search match spans `(start_col, end_col, match_index)` hiding internal hash-map
+/// and small-vector storage details from UI consumers.
+#[derive(Clone, Debug, Default)]
+pub struct SearchMatchIndex(FxHashMap<SearchMatchLocation, SmallVec<[(u16, u16, usize); 2]>>);
+
+impl SearchMatchIndex {
+    /// Returns all `(start_col, end_col, match_index)` spans recorded for `location`.
+    pub fn matches_for(&self, location: &SearchMatchLocation) -> &[(u16, u16, usize)] {
+        self.0.get(location).map_or(&[], SmallVec::as_slice)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub(crate) fn insert(
+        &mut self,
+        location: SearchMatchLocation,
+        start_col: u16,
+        end_col: u16,
+        match_index: usize,
+    ) {
+        self.0
+            .entry(location)
+            .or_default()
+            .push((start_col, end_col, match_index));
+    }
+}
 
 const EDGE_AUTOSCROLL_MARGIN_PX: f32 = 24.0;
 
@@ -461,10 +488,7 @@ impl PaneController {
         let mut index = SearchMatchIndex::default();
 
         for (match_idx, item) in self.find.matches.iter().enumerate() {
-            index
-                .entry(item.location)
-                .or_default()
-                .push((item.start_col, item.end_col, match_idx));
+            index.insert(item.location, item.start_col, item.end_col, match_idx);
         }
 
         self.find.match_index = Arc::new(index);

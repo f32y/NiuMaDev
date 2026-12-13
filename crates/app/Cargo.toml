@@ -25,7 +25,7 @@ gpui_tokio.workspace = true
 image.workspace = true
 mimalloc.workspace = true
 nmd_chat_ui.workspace = true
-nmd_i18n.workspace = true
+nmd_i18n = { workspace = true, features = ["gpui"] }
 nmd_platform.workspace = true
 nmd_profiling.workspace = true
 nmd_protocol.workspace = true

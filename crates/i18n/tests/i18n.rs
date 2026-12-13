@@ -1,7 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+#[cfg(feature = "gpui")]
 use gpui::TestAppContext;
-use nmd_i18n::{ActiveLocale, UiLocale, tr, translate_dynamic_for, translate_shared_args_for};
+#[cfg(feature = "gpui")]
+use nmd_i18n::{ActiveLocale, UiLocale, tr};
+use nmd_i18n::{translate_args_for, translate_dynamic_for};
 use nmd_protocol::state::ResolvedLocale;
 use serde_json::Value;
 
@@ -87,17 +90,15 @@ fn locale_json_files_have_identical_keys_and_placeholders() {
 #[test]
 fn interpolation_formats_named_placeholders_across_locales() {
     assert_eq!(
-        translate_shared_args_for(ResolvedLocale::En, "workspace.count", &[("count", "3")])
-            .as_ref(),
+        translate_args_for(ResolvedLocale::En, "workspace.count", &[("count", "3")]).as_ref(),
         "3 workspaces"
     );
     assert_eq!(
-        translate_shared_args_for(ResolvedLocale::ZhCn, "workspace.count", &[("count", "3")])
-            .as_ref(),
+        translate_args_for(ResolvedLocale::ZhCn, "workspace.count", &[("count", "3")]).as_ref(),
         "3 个工作区"
     );
     assert_eq!(
-        translate_shared_args_for(
+        translate_args_for(
             ResolvedLocale::En,
             "confirm.delete_workspace_title",
             &[("name", "NiuMaDev")]
@@ -106,7 +107,7 @@ fn interpolation_formats_named_placeholders_across_locales() {
         "Remove workspace \"NiuMaDev\"?"
     );
     assert_eq!(
-        translate_shared_args_for(
+        translate_args_for(
             ResolvedLocale::ZhCn,
             "confirm.delete_chat_message",
             &[("title", "Demo")]
@@ -116,6 +117,7 @@ fn interpolation_formats_named_placeholders_across_locales() {
     );
 }
 
+#[cfg(feature = "gpui")]
 #[gpui::test]
 fn tr_macro_tracks_gpui_locale_global_and_formats_arguments(cx: &mut TestAppContext) {
     cx.update(|cx| {

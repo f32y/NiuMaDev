@@ -1,6 +1,7 @@
 pub mod blob_store;
 mod database;
 pub mod error;
+pub mod external_db;
 pub mod html_render_store;
 mod migrations;
 pub mod records;

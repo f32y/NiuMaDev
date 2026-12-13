@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use mimalloc::MiMalloc;
 use nmd_app::{
-    CliAction, enqueue_cli_action, forward_cli_action_to_primary, init_logging,
+    AWAIT_EXIT_FLAG, CliAction, enqueue_cli_action, forward_cli_action_to_primary, init_logging,
     parse_startup_cli_action, resolve_data_dir, run_application, try_become_primary_instance,
 };
 use nmd_profiling::allocation::ProfilingAllocator;
@@ -35,7 +35,7 @@ fn main() -> ExitCode {
 
     // Wait for a relaunching predecessor to exit before competing for the single-instance mutex,
     // so an updated build does not forward to the outgoing process and terminate.
-    wait_for_startup_predecessor();
+    wait_for_startup_predecessor(env::args().skip(1), AWAIT_EXIT_FLAG);
 
     let (argv_action, argv_error) = match parse_startup_cli_action(env::args().skip(1)) {
         Some(Ok(action)) => (Some(action), None),
@@ -68,7 +68,7 @@ fn main() -> ExitCode {
         );
     }
 
-    cleanup_startup_update(Some(&data_dir));
+    cleanup_startup_update(Some(&data_dir.join("updates")));
 
     if let Some(action) = argv_action {
         enqueue_cli_action(action);

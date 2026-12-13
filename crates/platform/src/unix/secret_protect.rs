@@ -11,16 +11,16 @@ use crate::secret_protect::SECRET_KEY_BYTES;
 use crate::secret_protect::decode_hex_secret_key;
 
 #[cfg(target_os = "linux")]
-pub(crate) fn store_linux_key(account: &str, key: &[u8; SECRET_KEY_BYTES]) -> Result<(), String> {
+pub(crate) fn store_linux_key(
+    service: &str,
+    label: &str,
+    account: &str,
+    key: &[u8; SECRET_KEY_BYTES],
+) -> Result<(), String> {
+    let label_arg = format!("--label={label}");
+
     let mut child = Command::new("secret-tool")
-        .args([
-            "store",
-            "--label=NiuMaDev Secret Key",
-            "service",
-            "niumadev",
-            "account",
-            account,
-        ])
+        .args(["store", &label_arg, "service", service, "account", account])
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -47,9 +47,12 @@ pub(crate) fn store_linux_key(account: &str, key: &[u8; SECRET_KEY_BYTES]) -> Re
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) fn load_linux_key(account: &str) -> Result<[u8; SECRET_KEY_BYTES], String> {
+pub(crate) fn load_linux_key(
+    service: &str,
+    account: &str,
+) -> Result<[u8; SECRET_KEY_BYTES], String> {
     let output = Command::new("secret-tool")
-        .args(["lookup", "service", "niumadev", "account", account])
+        .args(["lookup", "service", service, "account", account])
         .output()
         .map_err(|err| format!("failed to run secret-tool: {err}"))?;
 

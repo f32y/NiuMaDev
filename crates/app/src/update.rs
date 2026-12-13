@@ -20,14 +20,17 @@ use nmd_updater::macos::Updater as SparkleUpdater;
 #[cfg(windows)]
 use nmd_updater::windows::install_and_relaunch as windows_install_and_relaunch;
 use nmd_updater::{
-    AvailableUpdate, CheckOutcome, GITHUB_RELEASES_URL, InstallError, UpdaterError,
-    check_for_update, current_install_dir, current_target_key, download_and_verify,
-    is_install_dir_writable, resolve_feed_base_url,
+    AvailableUpdate, CheckOutcome, InstallError, UpdaterError, check_for_update,
+    current_install_dir, current_target_key, download_and_verify, is_install_dir_writable,
+    resolve_feed_base_url,
 };
 use tokio::sync::mpsc;
 use tokio::task::JoinError;
 use tracing::{info, warn};
 
+#[cfg(windows)]
+use crate::app_identity::APP_WINDOWS_PACKAGE_LAYOUT;
+use crate::app_identity::{APP_UPDATE_POLICY, GITHUB_RELEASES_URL};
 use crate::app_store::AppStore;
 use crate::runtime_bridge::now_ms;
 
@@ -68,7 +71,7 @@ impl UpdaterRuntimeConfig {
             .unwrap_or_else(|| env::temp_dir().join("niumadev-updates"));
 
         Self {
-            feed_base_url: resolve_feed_base_url(),
+            feed_base_url: resolve_feed_base_url(&APP_UPDATE_POLICY),
             current_version: env!("NMT_APP_VERSION").to_string(),
             target_key: current_target_key().to_string(),
             updates_dir,
@@ -397,7 +400,14 @@ impl UpdaterController {
             op_seq,
             cx,
             async move {
-                check_for_update(&feed_base_url, channel, &current_version, &target_key).await
+                check_for_update(
+                    &feed_base_url,
+                    channel,
+                    &current_version,
+                    &target_key,
+                    &APP_UPDATE_POLICY,
+                )
+                .await
             },
             |err| UpdaterError::Network(format!("update check failed: {err}")),
             move |controller, result, cx| {
@@ -549,6 +559,7 @@ impl UpdaterController {
                     &current_version,
                     &update,
                     &updates_dir,
+                    &APP_UPDATE_POLICY,
                     cancel_for_task,
                     move |progress| {
                         let _ = progress_tx.send(progress);
@@ -884,7 +895,13 @@ fn run_platform_install(
 ) -> Result<(), InstallError> {
     #[cfg(windows)]
     {
-        windows_install_and_relaunch(archive_path, staging_dir, install_dir)
+        windows_install_and_relaunch(
+            archive_path,
+            staging_dir,
+            install_dir,
+            &APP_WINDOWS_PACKAGE_LAYOUT,
+            APP_UPDATE_POLICY.await_exit_flag,
+        )
     }
 
     #[cfg(target_os = "linux")]

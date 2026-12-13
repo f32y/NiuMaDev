@@ -421,8 +421,11 @@ impl RuntimeBridge {
             )
         })?;
 
-        let secret_key = load_or_create_secret_key(&data_dir.join("secret.key"))
-            .context("failed to load or create secret encryption key")?;
+        let secret_key = load_or_create_secret_key(
+            &data_dir.join("secret.key"),
+            &crate::app_identity::APP_KEYRING_IDENTITY,
+        )
+        .context("failed to load or create secret encryption key")?;
 
         let cipher = Arc::new(SecretCipher::new(&secret_key));
         let cipher_for_init = Arc::clone(&cipher);

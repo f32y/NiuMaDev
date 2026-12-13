@@ -12,11 +12,16 @@ use crate::self_update::{is_install_dir_writable, is_permission_denied, replace_
 #[cfg(windows)]
 use crate::windows::file_version::version_string;
 
-/// Main desktop executable required inside every Windows zip update archive.
-pub const WINDOWS_EXECUTABLE_NAME: &str = "NiuMaDev.exe";
-
-/// Optional Explorer context-menu shell extension DLL shipped beside the executable.
-pub const WINDOWS_SHELL_EXTENSION_NAME: &str = "NmdShellExt.dll";
+/// Product-supplied Windows release archive layout describing the required executable and any
+/// version-checked companion binaries (such as in-process shell extension DLLs).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WindowsPackageLayout {
+    /// Required main desktop executable name inside every Windows zip archive.
+    pub executable_name: &'static str,
+    /// Companion binary filenames skipped during replacement when their `InternalVersion` resource
+    /// string matches the already-installed copy.
+    pub version_checked_companions: &'static [&'static str],
+}
 
 /// Upper bound on total unpacked bytes to block zip bombs.
 pub const MAX_UNPACKED_BYTES: u64 = 512 * 1024 * 1024;
@@ -26,10 +31,14 @@ pub const MAX_ARCHIVE_FILES: usize = 128;
 
 /// Safely unpacks a Windows release zip into `staging_dir` and returns the extracted file names.
 ///
-/// Supports either flat archive files (`NiuMaDev.exe`) or files nested under a single top-level
-/// directory (`NiuMaDev-3.0.1-windows-x86_64/NiuMaDev.exe`). Rejects path traversal, symlinks,
-/// nested subdirectories, duplicate names, archives missing `NiuMaDev.exe`, and oversized output.
-pub fn unpack_zip_safely(zip_path: &Path, staging_dir: &Path) -> Result<Vec<String>, InstallError> {
+/// Supports either flat archive files or files nested under a single top-level directory. Rejects
+/// path traversal, symlinks, nested subdirectories, duplicate names, archives missing
+/// `layout.executable_name`, and oversized output.
+pub fn unpack_zip_safely(
+    zip_path: &Path,
+    staging_dir: &Path,
+    layout: &WindowsPackageLayout,
+) -> Result<Vec<String>, InstallError> {
     let file = File::open(zip_path).map_err(|err| InstallError::Unpack(err.to_string()))?;
 
     let mut archive =
@@ -82,9 +91,10 @@ pub fn unpack_zip_safely(zip_path: &Path, staging_dir: &Path) -> Result<Vec<Stri
 
         let copied = copy_bounded(&mut entry, &mut out, &mut total_written)?;
 
-        if relative.eq_ignore_ascii_case(WINDOWS_EXECUTABLE_NAME) && copied == 0 {
+        if relative.eq_ignore_ascii_case(layout.executable_name) && copied == 0 {
             return Err(InstallError::InvalidArchive(format!(
-                "{WINDOWS_EXECUTABLE_NAME} in archive is empty"
+                "{} in archive is empty",
+                layout.executable_name
             )));
         }
 
@@ -93,13 +103,14 @@ pub fn unpack_zip_safely(zip_path: &Path, staging_dir: &Path) -> Result<Vec<Stri
 
     let has_exe = extracted_names
         .iter()
-        .any(|name| name.eq_ignore_ascii_case(WINDOWS_EXECUTABLE_NAME));
+        .any(|name| name.eq_ignore_ascii_case(layout.executable_name));
 
     if !has_exe {
         let _ = fs::remove_dir_all(staging_dir);
 
         return Err(InstallError::InvalidArchive(format!(
-            "archive does not contain {WINDOWS_EXECUTABLE_NAME}"
+            "archive does not contain {}",
+            layout.executable_name
         )));
     }
 
@@ -111,6 +122,7 @@ pub fn install_zip_package(
     zip_path: &Path,
     staging_dir: &Path,
     install_dir: &Path,
+    layout: &WindowsPackageLayout,
 ) -> Result<Vec<String>, InstallError> {
     if !is_install_dir_writable(install_dir) {
         return Err(InstallError::NotWritable {
@@ -118,8 +130,8 @@ pub fn install_zip_package(
         });
     }
 
-    let names = unpack_zip_safely(zip_path, staging_dir)?;
-    let selected = select_files_to_replace(staging_dir, install_dir, &names);
+    let names = unpack_zip_safely(zip_path, staging_dir, layout)?;
+    let selected = select_files_to_replace(staging_dir, install_dir, &names, layout);
     let name_refs: Vec<&str> = selected.iter().map(String::as_str).collect();
 
     if let Err(err) = replace_files(staging_dir, install_dir, &name_refs) {
@@ -139,16 +151,18 @@ pub fn install_zip_package(
 
 /// Filters unpacked archive files before replacement.
 ///
-/// Explorer keeps `NmdShellExt.dll` mapped while active, so an update skips replacing it when
-/// both the staged and installed copies share the same `InternalVersion` resource string.
+/// Version-checked companion binaries (such as Explorer shell extensions that stay mapped while
+/// active) are skipped when both staged and installed copies share the same `InternalVersion`
+/// resource string.
 fn select_files_to_replace(
     staging_dir: &Path,
     install_dir: &Path,
     names: &[String],
+    layout: &WindowsPackageLayout,
 ) -> Vec<String> {
     #[cfg(not(windows))]
     {
-        let _ = (staging_dir, install_dir);
+        let _ = (staging_dir, install_dir, layout);
 
         names.to_vec()
     }
@@ -158,7 +172,12 @@ fn select_files_to_replace(
         names
             .iter()
             .filter(|name| {
-                if !name.eq_ignore_ascii_case(WINDOWS_SHELL_EXTENSION_NAME) {
+                let is_version_checked = layout
+                    .version_checked_companions
+                    .iter()
+                    .any(|companion| name.eq_ignore_ascii_case(companion));
+
+                if !is_version_checked {
                     return true;
                 }
 
@@ -343,8 +362,13 @@ mod tests {
     use zip::write::SimpleFileOptions;
 
     use super::{
-        InstallError, WINDOWS_EXECUTABLE_NAME, install_zip_package, should_replace_shell_extension,
+        InstallError, WindowsPackageLayout, install_zip_package, should_replace_shell_extension,
         unpack_zip_safely,
+    };
+
+    const TEST_LAYOUT: WindowsPackageLayout = WindowsPackageLayout {
+        executable_name: "DemoApp.exe",
+        version_checked_companions: &["DemoShellExt.dll"],
     };
 
     fn write_test_zip(path: &Path, entries: &[(&str, &[u8])]) {
@@ -370,21 +394,21 @@ mod tests {
         let install = dir.path().join("install");
 
         fs::create_dir_all(&install).unwrap();
-        fs::write(install.join(WINDOWS_EXECUTABLE_NAME), b"v1").unwrap();
+        fs::write(install.join(TEST_LAYOUT.executable_name), b"v1").unwrap();
 
         write_test_zip(
             &zip_path,
             &[
-                ("NiuMaDev-3.0.1/NiuMaDev.exe", b"v2-binary"),
-                ("NiuMaDev-3.0.1/LICENSE.txt", b"MIT"),
+                ("DemoApp-3.0.1/DemoApp.exe", b"v2-binary"),
+                ("DemoApp-3.0.1/LICENSE.txt", b"MIT"),
             ],
         );
 
-        let installed = install_zip_package(&zip_path, &staging, &install).unwrap();
+        let installed = install_zip_package(&zip_path, &staging, &install, &TEST_LAYOUT).unwrap();
 
-        assert_eq!(installed, vec!["NiuMaDev.exe", "LICENSE.txt"]);
+        assert_eq!(installed, vec!["DemoApp.exe", "LICENSE.txt"]);
         assert_eq!(
-            fs::read(install.join(WINDOWS_EXECUTABLE_NAME)).unwrap(),
+            fs::read(install.join(TEST_LAYOUT.executable_name)).unwrap(),
             b"v2-binary"
         );
         assert_eq!(fs::read(install.join("LICENSE.txt")).unwrap(), b"MIT");
@@ -397,15 +421,15 @@ mod tests {
         let missing_exe_zip = dir.path().join("missing.zip");
         let staging = dir.path().join("staging");
 
-        write_test_zip(&traversal_zip, &[("../NiuMaDev.exe", b"evil")]);
+        write_test_zip(&traversal_zip, &[("../DemoApp.exe", b"evil")]);
 
-        let err = unpack_zip_safely(&traversal_zip, &staging).unwrap_err();
+        let err = unpack_zip_safely(&traversal_zip, &staging, &TEST_LAYOUT).unwrap_err();
 
         assert!(matches!(err, InstallError::InvalidArchive(_)));
 
         write_test_zip(&missing_exe_zip, &[("README.txt", b"hello")]);
 
-        let err = unpack_zip_safely(&missing_exe_zip, &staging).unwrap_err();
+        let err = unpack_zip_safely(&missing_exe_zip, &staging, &TEST_LAYOUT).unwrap_err();
 
         assert!(matches!(err, InstallError::InvalidArchive(_)));
     }
@@ -417,9 +441,10 @@ mod tests {
         let staging = dir.path().join("staging");
         let missing_install = dir.path().join("nonexistent-readonly");
 
-        write_test_zip(&zip_path, &[(WINDOWS_EXECUTABLE_NAME, b"v2-binary")]);
+        write_test_zip(&zip_path, &[(TEST_LAYOUT.executable_name, b"v2-binary")]);
 
-        let err = install_zip_package(&zip_path, &staging, &missing_install).unwrap_err();
+        let err =
+            install_zip_package(&zip_path, &staging, &missing_install, &TEST_LAYOUT).unwrap_err();
 
         assert!(err.is_not_writable());
         assert!(matches!(err, InstallError::NotWritable { .. }));

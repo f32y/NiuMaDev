@@ -5,9 +5,11 @@ use std::process::{Command, Stdio};
 
 use crate::secret_protect::{SECRET_KEY_BYTES, decode_hex_secret_key};
 
-const KEYCHAIN_SERVICE: &str = "io.f32.NiuMaDev.secret-key";
-
-pub(crate) fn store_key(account: &str, key: &[u8; SECRET_KEY_BYTES]) -> Result<(), String> {
+pub(crate) fn store_key(
+    service: &str,
+    account: &str,
+    key: &[u8; SECRET_KEY_BYTES],
+) -> Result<(), String> {
     let mut child = Command::new("/usr/bin/security")
         .arg("-i")
         .stdin(Stdio::piped())
@@ -21,7 +23,7 @@ pub(crate) fn store_key(account: &str, key: &[u8; SECRET_KEY_BYTES]) -> Result<(
 
         writeln!(
             stdin,
-            "add-generic-password -U -s {KEYCHAIN_SERVICE} -a {account} -w {encoded}"
+            "add-generic-password -U -s {service} -a {account} -w {encoded}"
         )
         .map_err(|err| format!("failed writing keychain command: {err}"))?;
     }
@@ -37,16 +39,9 @@ pub(crate) fn store_key(account: &str, key: &[u8; SECRET_KEY_BYTES]) -> Result<(
     Ok(())
 }
 
-pub(crate) fn load_key(account: &str) -> Result<[u8; SECRET_KEY_BYTES], String> {
+pub(crate) fn load_key(service: &str, account: &str) -> Result<[u8; SECRET_KEY_BYTES], String> {
     let output = Command::new("/usr/bin/security")
-        .args([
-            "find-generic-password",
-            "-s",
-            KEYCHAIN_SERVICE,
-            "-a",
-            account,
-            "-w",
-        ])
+        .args(["find-generic-password", "-s", service, "-a", account, "-w"])
         .output()
         .map_err(|err| format!("failed to read macOS Keychain: {err}"))?;
 

@@ -16,16 +16,19 @@ pub use crate::format::{
     find_terminal_profile, format_terminal_context_for_agent, resolve_terminal_display_title,
 };
 pub use crate::frame::{FrameStore, PublishedFrame};
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub use crate::ghostty::GhosttyTerminal;
 pub use crate::ghostty::{
     BlockHandle, BlockPlacement, BlockReader, BlockRef, CellFlags, CellStyle, CellText, CellWide,
-    ClipboardKind, ColorsSnapshot, CursorShape, CursorSnapshot, GhosttyTerminal, GraphicData,
-    GraphicId, HyperlinkSpan, ImageDelta, IncompletePlacement, KeyAction, KeyEncoder, KeyInput,
-    MouseAction, MouseButton, MouseEncoder, MouseEventInput, OptionAsAlt, PLACEHOLDER,
-    PasteOutcome, PixelFormat, PlaceholderRun, ProgressReport, ProgressState, RawPalette, Rgb,
-    RowMeta, RunGeometry, ScrollbarInfo, SnapshotPlacement, SnapshotRow, TerminalCell,
-    TerminalInitConfig, TerminalKey, TerminalModes, TerminalModifiers, TerminalPalette,
-    UnderlineStyle, VtError, VtResult, compute_run_geometry, encode_focus, encode_paste,
-    format_shell_command_for_input, is_paste_safe,
+    ClipboardKind, ColorsSnapshot, CursorShape, CursorSnapshot, GraphicData, GraphicId,
+    HyperlinkSpan, ImageDelta, IncompletePlacement, KeyAction, KeyEncoder, KeyInput, MouseAction,
+    MouseButton, MouseEncoder, MouseEventInput, OptionAsAlt, PLACEHOLDER, PasteOutcome,
+    PixelFormat, PlaceholderRun, ProgressReport, ProgressState, RawPalette, Rgb, RowMeta,
+    RunGeometry, ScrollbarInfo, SnapshotPlacement, SnapshotRow, TerminalCell, TerminalInitConfig,
+    TerminalKey, TerminalModes, TerminalModifiers, TerminalPalette, UnderlineStyle, VtError,
+    VtResult, compute_run_geometry, encode_focus, encode_paste, format_shell_command_for_input,
+    is_paste_safe,
 };
 pub use crate::links::{LinkTarget, ResolvedLink, RowLinkInput, RowSegment, resolve_link};
 pub use crate::osc133::{

@@ -2,7 +2,7 @@
 
 use std::path::{self, Path, PathBuf};
 
-use nmd_updater::AWAIT_EXIT_FLAG;
+use crate::app_identity::AWAIT_EXIT_FLAG;
 use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 
 const MCP_BRIDGE_URL_FLAG: &str = "--mcp-bridge-url";

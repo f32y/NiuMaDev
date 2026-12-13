@@ -35,6 +35,8 @@ use super::settings_sessions::ExternalSessionsSettingsPanel;
 use super::settings_shortcuts::ShortcutsSettingsPanel;
 use super::settings_terminal::TerminalSettingsPanel;
 use super::settings_workspaces::WorkspacesSettingsPanel;
+#[cfg(windows)]
+use crate::app_identity::APP_SHELL_INTEGRATION_SPEC;
 use crate::app_store::AppStore;
 use crate::memory::{format_mib, reclaim_unused_memory};
 use crate::runtime_bridge::StorageDiagnosticsSnapshot;
@@ -342,7 +344,9 @@ impl SettingsDialog {
             applied_terminal_request_seq: 0,
             was_open: false,
             #[cfg(windows)]
-            windows_context_menu_enabled: is_shell_integration_registered(),
+            windows_context_menu_enabled: is_shell_integration_registered(
+                &APP_SHELL_INTEGRATION_SPEC,
+            ),
             cold_start_duration,
             memory_snapshot,
             storage_snapshot,
@@ -354,7 +358,8 @@ impl SettingsDialog {
     pub fn focus_on_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         #[cfg(windows)]
         {
-            self.windows_context_menu_enabled = is_shell_integration_registered();
+            self.windows_context_menu_enabled =
+                is_shell_integration_registered(&APP_SHELL_INTEGRATION_SPEC);
         }
 
         ensure_system_fonts_loaded(cx, false);
@@ -375,7 +380,8 @@ impl SettingsDialog {
             SettingsSection::General => {
                 #[cfg(windows)]
                 {
-                    self.windows_context_menu_enabled = is_shell_integration_registered();
+                    self.windows_context_menu_enabled =
+                        is_shell_integration_registered(&APP_SHELL_INTEGRATION_SPEC);
                 }
             }
             SettingsSection::Appearance => {
@@ -669,12 +675,13 @@ impl SettingsDialog {
     #[cfg(windows)]
     fn toggle_windows_context_menu(&mut self, enabled: bool, cx: &mut Context<Self>) {
         let result = if enabled {
-            register_shell_integration()
+            register_shell_integration(&APP_SHELL_INTEGRATION_SPEC)
         } else {
-            unregister_shell_integration()
+            unregister_shell_integration(&APP_SHELL_INTEGRATION_SPEC)
         };
 
-        self.windows_context_menu_enabled = is_shell_integration_registered();
+        self.windows_context_menu_enabled =
+            is_shell_integration_registered(&APP_SHELL_INTEGRATION_SPEC);
 
         if let Err(err) = result {
             warn!(?err, "failed to toggle Windows Explorer context menu");

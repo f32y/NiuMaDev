@@ -44,6 +44,7 @@ pub mod mode {
 mod block;
 mod callbacks;
 mod error;
+#[cfg(any(test, feature = "test-support"))]
 mod format;
 mod grid_read;
 mod key_encoder;
@@ -59,12 +60,11 @@ use std::sync::Arc;
 use std::{mem, ptr, slice};
 
 use libghostty_vt_sys::{
-    BlockHandle as VtBlockHandle, ColorRgb as VtColorRgb, FormatterFormat as VtFormatterFormat,
-    FormatterTerminalExtra as VtFormatterTerminalExtra, GridRef as VtGridRef,
+    BlockHandle as VtBlockHandle, ColorRgb as VtColorRgb, GridRef as VtGridRef,
     KITTY_KEY_DISAMBIGUATE, KITTY_KEY_REPORT_ALL, KITTY_KEY_REPORT_ALTERNATES,
     KITTY_KEY_REPORT_ASSOCIATED, KITTY_KEY_REPORT_EVENTS, Point as VtPoint,
     PointCoordinate as VtPointCoordinate, PointTag as VtPointTag, PointValue as VtPointValue,
-    Result as VtResultCode, Selection as VtSelection, String as VtString, Terminal as VtTerminal,
+    Result as VtResultCode, String as VtString, Terminal as VtTerminal,
     TerminalCursorStyle as VtTerminalCursorStyle, TerminalData as VtTerminalData,
     TerminalModeConfig as VtTerminalModeConfig, TerminalOption as VtTerminalOption,
     TerminalScrollViewport as VtTerminalScrollViewport,
@@ -76,7 +76,11 @@ use libghostty_vt_sys::{
     ghostty_terminal_get, ghostty_terminal_grid_ref, ghostty_terminal_new,
     ghostty_terminal_point_from_grid_ref, ghostty_terminal_resize,
     ghostty_terminal_scroll_viewport, ghostty_terminal_set, ghostty_terminal_vt_write,
-    sized as vt_sized,
+};
+#[cfg(any(test, feature = "test-support"))]
+use libghostty_vt_sys::{
+    FormatterFormat as VtFormatterFormat, FormatterTerminalExtra as VtFormatterTerminalExtra,
+    Selection as VtSelection, sized as vt_sized,
 };
 use nmd_protocol::path::normalize_osc7_cwd;
 use nmd_protocol::terminal::{
@@ -86,6 +90,7 @@ use nmd_protocol::terminal::{
 
 use crate::ghostty::block::BlockSetLifetime;
 use crate::ghostty::callbacks::{Callbacks, install_callbacks, register_png_decoder};
+#[cfg(any(test, feature = "test-support"))]
 use crate::ghostty::format::format_terminal;
 use crate::ghostty::grid_read::row_is_blank;
 use crate::ghostty::kitty::{KittyState, set_kitty_storage_limit};
@@ -712,6 +717,7 @@ impl GhosttyTerminal {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn active_cursor_row(&self) -> Option<u16> {
         let mut out: u16 = 0;
 
@@ -794,6 +800,7 @@ impl GhosttyTerminal {
         found.then_some(out.y)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn format_text(
         &mut self,
         selection: Option<&VtSelection>,

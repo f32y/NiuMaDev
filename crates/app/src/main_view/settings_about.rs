@@ -4,6 +4,7 @@
 use std::env::consts::{ARCH, OS};
 use std::path::Path;
 
+use crate::app_identity::GITHUB_RELEASES_URL;
 use chrono::{Local, TimeZone};
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Entity, FontWeight, InteractiveElement, IntoElement,
@@ -16,7 +17,6 @@ use nmd_ui::{
     ActiveTheme, Badge, Button, Disableable, Icon, IconName, ProgressBar, SegmentOption,
     SegmentedControl, SettingGroup, SettingRow, ToastTone, ToggleSwitch, UiSize, UiTone,
 };
-use nmd_updater::GITHUB_RELEASES_URL;
 
 use super::ShellOverlayState;
 use super::onboarding_dialog::OnboardingMode;

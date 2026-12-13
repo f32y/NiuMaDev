@@ -16,7 +16,7 @@ use thiserror::Error;
 use url::Url;
 
 use crate::manifest::{
-    AvailableUpdate, UpdateManifest, feed_url_for_channel, resolve_available_update,
+    AvailableUpdate, UpdateManifest, UpdatePolicy, feed_url_for_channel, resolve_available_update,
     validate_download_url,
 };
 
@@ -85,11 +85,18 @@ pub async fn check_for_update(
     channel: UpdateChannel,
     current_version: &str,
     target_key: &str,
+    policy: &UpdatePolicy,
 ) -> Result<CheckOutcome, UpdaterError> {
     let feed_url =
         feed_url_for_channel(feed_base_url, channel).map_err(UpdaterError::InvalidConfig)?;
 
-    let client = build_client(current_version, feed_url.clone(), CHECK_TIMEOUT, None)?;
+    let client = build_client(
+        current_version,
+        feed_url.clone(),
+        *policy,
+        CHECK_TIMEOUT,
+        None,
+    )?;
 
     let mut response = client
         .get(feed_url.clone())
@@ -123,8 +130,9 @@ pub async fn check_for_update(
     let manifest: UpdateManifest = serde_json::from_slice(&body)
         .map_err(|err| UpdaterError::InvalidManifest(err.to_string()))?;
 
-    let available = resolve_available_update(&manifest, current_version, target_key, &feed_url)
-        .map_err(UpdaterError::InvalidManifest)?;
+    let available =
+        resolve_available_update(&manifest, current_version, target_key, &feed_url, policy)
+            .map_err(UpdaterError::InvalidManifest)?;
 
     match available {
         Some(update) => Ok(CheckOutcome::Available(Box::new(update))),
@@ -133,12 +141,14 @@ pub async fn check_for_update(
 }
 
 /// Downloads `update` into `updates_dir`, verifying URL allowlist, size bounds, and SHA-256.
+#[allow(clippy::too_many_arguments)]
 pub async fn download_and_verify<F>(
     feed_base_url: &str,
     channel: UpdateChannel,
     current_version: &str,
     update: &AvailableUpdate,
     updates_dir: &Path,
+    policy: &UpdatePolicy,
     cancel: Arc<AtomicBool>,
     mut on_progress: F,
 ) -> Result<DownloadOutcome, UpdaterError>
@@ -148,8 +158,8 @@ where
     let feed_url =
         feed_url_for_channel(feed_base_url, channel).map_err(UpdaterError::InvalidConfig)?;
 
-    let download_url =
-        validate_download_url(&update.asset.url, &feed_url).map_err(UpdaterError::DisallowedUrl)?;
+    let download_url = validate_download_url(&update.asset.url, &feed_url, policy)
+        .map_err(UpdaterError::DisallowedUrl)?;
 
     if cancel.load(Ordering::Acquire) {
         return Err(UpdaterError::Cancelled);
@@ -157,8 +167,9 @@ where
 
     let safe_version = sanitize_version_filename(&update.release.version);
     let extension = infer_archive_extension(&download_url);
-    let final_path = updates_dir.join(format!("NiuMaDev-{safe_version}{extension}"));
-    let part_path = updates_dir.join(format!("NiuMaDev-{safe_version}{extension}.part"));
+    let prefix = policy.product_name;
+    let final_path = updates_dir.join(format!("{prefix}-{safe_version}{extension}"));
+    let part_path = updates_dir.join(format!("{prefix}-{safe_version}{extension}.part"));
 
     let prepare_dir = updates_dir.to_path_buf();
     let prepare_part = part_path.clone();
@@ -176,6 +187,7 @@ where
     let client = build_client(
         current_version,
         feed_url,
+        *policy,
         DOWNLOAD_CONNECT_TIMEOUT,
         Some(DOWNLOAD_READ_TIMEOUT),
     )?;
@@ -357,17 +369,18 @@ where
 fn build_client(
     current_version: &str,
     feed_url: Url,
+    policy: UpdatePolicy,
     connect_or_request_timeout: Duration,
     read_timeout: Option<Duration>,
 ) -> Result<Client, UpdaterError> {
-    let user_agent = format!("NiuMaDev/{current_version}");
+    let user_agent = format!("{}/{current_version}", policy.product_name);
 
     let redirect_policy = Policy::custom(move |attempt| {
         if attempt.previous().len() >= MAX_REDIRECTS {
             return attempt.error("too many redirects");
         }
 
-        match validate_download_url(attempt.url().as_str(), &feed_url) {
+        match validate_download_url(attempt.url().as_str(), &feed_url, &policy) {
             Ok(_) => attempt.follow(),
             Err(reason) => attempt.error(reason),
         }
@@ -463,8 +476,26 @@ mod tests {
     use zip::write::SimpleFileOptions;
 
     use super::{CheckOutcome, UpdaterError, check_for_update, download_and_verify};
+    use crate::manifest::UpdatePolicy;
     #[cfg(windows)]
-    use crate::zip_install::{WINDOWS_EXECUTABLE_NAME, install_zip_package};
+    use crate::zip_install::{WindowsPackageLayout, install_zip_package};
+
+    const TEST_POLICY: UpdatePolicy = UpdatePolicy {
+        product_name: "DemoApp",
+        default_feed_base_url: "https://updates.example.test",
+        default_download_origin: "https://downloads.example.test",
+        releases_page_url: "https://github.com/example/DemoApp/releases",
+        allowed_release_page_host: "github.com",
+        allowed_release_page_path_prefix: "/example/demoapp/releases",
+        feed_url_override_env: "DEMO_UPDATE_FEED_URL",
+        await_exit_flag: "--await-exit",
+    };
+
+    #[cfg(windows)]
+    const TEST_LAYOUT: WindowsPackageLayout = WindowsPackageLayout {
+        executable_name: "DemoApp.exe",
+        version_checked_companions: &["DemoShellExt.dll"],
+    };
 
     async fn spawn_mock_update_server(
         manifest_json: String,
@@ -540,7 +571,7 @@ mod tests {
             let mut writer = ZipWriter::new(file);
 
             writer
-                .start_file(WINDOWS_EXECUTABLE_NAME, SimpleFileOptions::default())
+                .start_file(TEST_LAYOUT.executable_name, SimpleFileOptions::default())
                 .unwrap();
 
             writer.write_all(exe_content).unwrap();
@@ -579,9 +610,15 @@ mod tests {
 
         let base_url = spawn_mock_update_server(manifest, zip_bytes, false).await;
 
-        let outcome = check_for_update(&base_url, UpdateChannel::Stable, "3.0.0", "windows-x86_64")
-            .await
-            .expect("check should succeed");
+        let outcome = check_for_update(
+            &base_url,
+            UpdateChannel::Stable,
+            "3.0.0",
+            "windows-x86_64",
+            &TEST_POLICY,
+        )
+        .await
+        .expect("check should succeed");
 
         let CheckOutcome::Available(update) = outcome else {
             panic!("expected Available update");
@@ -602,6 +639,7 @@ mod tests {
             "3.0.0",
             &update,
             &updates_dir,
+            &TEST_POLICY,
             cancel,
             |progress| progress_events.push(progress),
         )
@@ -619,13 +657,18 @@ mod tests {
             let install_dir = temp.path().join("install");
 
             fs::create_dir_all(&install_dir).unwrap();
-            fs::write(install_dir.join(WINDOWS_EXECUTABLE_NAME), b"old-exe").unwrap();
+            fs::write(install_dir.join(TEST_LAYOUT.executable_name), b"old-exe").unwrap();
 
-            install_zip_package(&downloaded.archive_path, &staging_dir, &install_dir)
-                .expect("install should swap executable");
+            install_zip_package(
+                &downloaded.archive_path,
+                &staging_dir,
+                &install_dir,
+                &TEST_LAYOUT,
+            )
+            .expect("install should swap executable");
 
             assert_eq!(
-                fs::read(install_dir.join(WINDOWS_EXECUTABLE_NAME)).unwrap(),
+                fs::read(install_dir.join(TEST_LAYOUT.executable_name)).unwrap(),
                 b"new-niumadev-exe"
             );
         }
@@ -652,11 +695,15 @@ mod tests {
 
         let base_url = spawn_mock_update_server(manifest.clone(), zip_bytes.clone(), false).await;
 
-        let CheckOutcome::Available(update) =
-            check_for_update(&base_url, UpdateChannel::Stable, "3.0.0", "windows-x86_64")
-                .await
-                .unwrap()
-        else {
+        let CheckOutcome::Available(update) = check_for_update(
+            &base_url,
+            UpdateChannel::Stable,
+            "3.0.0",
+            "windows-x86_64",
+            &TEST_POLICY,
+        )
+        .await
+        .unwrap() else {
             panic!("expected update");
         };
 
@@ -668,6 +715,7 @@ mod tests {
             "3.0.0",
             &update,
             temp.path(),
+            &TEST_POLICY,
             Arc::new(AtomicBool::new(false)),
             |_| {},
         )
@@ -686,6 +734,7 @@ mod tests {
             "3.0.0",
             &update,
             temp.path(),
+            &TEST_POLICY,
             cancel,
             |_| {},
         )
@@ -701,6 +750,7 @@ mod tests {
             UpdateChannel::Stable,
             "3.0.0",
             "windows-x86_64",
+            &TEST_POLICY,
         )
         .await
         .unwrap() else {
@@ -713,6 +763,7 @@ mod tests {
             "3.0.0",
             &redirect_update,
             temp.path(),
+            &TEST_POLICY,
             Arc::new(AtomicBool::new(false)),
             |_| {},
         )

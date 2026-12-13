@@ -14,7 +14,7 @@ use nmd_protocol::workspace::{
     ExternalChatPreview, ExternalChatPreviewMessage, ExternalChatPreviewRole, ExternalChatSource,
 };
 use nmd_storage::blob_store::BlobStore;
-use rusqlite::{Connection, OpenFlags};
+use nmd_storage::external_db::read_antigravity_summaries_db;
 use serde_json::Value;
 
 use super::images::ExternalImageImporter;
@@ -301,61 +301,20 @@ impl AntigravityCwdIndex {
     fn load_conversation_summaries_db(&mut self, root: &Path) {
         let db_path = root.join("conversation_summaries.db");
 
-        if !db_path.is_file() {
-            return;
-        }
+        let rows = read_antigravity_summaries_db(
+            &db_path,
+            Duration::from_millis(AG_SUMMARY_DB_BUSY_TIMEOUT_MS),
+        );
 
-        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-
-        let Ok(conn) = Connection::open_with_flags(&db_path, flags) else {
-            return;
-        };
-
-        let _ = conn.busy_timeout(Duration::from_millis(AG_SUMMARY_DB_BUSY_TIMEOUT_MS));
-
-        let Ok(mut stmt) = conn.prepare(
-            "SELECT conversation_id, title, preview, step_count, last_modified_time, \
-             workspace_uris, parent_conversation_id, nesting_depth \
-             FROM conversation_summaries",
-        ) else {
-            return;
-        };
-
-        let Ok(rows) = stmt.query_map([], |row| {
-            let conv_id: String = row.get(0)?;
-            let title: String = row.get::<_, Option<String>>(1)?.unwrap_or_default();
-            let preview: String = row.get::<_, Option<String>>(2)?.unwrap_or_default();
-            let step_count: i64 = row.get::<_, Option<i64>>(3)?.unwrap_or(0);
-            let last_modified: String = row.get::<_, Option<String>>(4)?.unwrap_or_default();
-            let workspace_uris: String = row.get::<_, Option<String>>(5)?.unwrap_or_default();
-            let parent_id: String = row.get::<_, Option<String>>(6)?.unwrap_or_default();
-            let nesting_depth: i64 = row.get::<_, Option<i64>>(7)?.unwrap_or(0);
-
-            Ok((
-                conv_id,
-                title,
-                preview,
-                step_count,
-                last_modified,
-                workspace_uris,
-                parent_id,
-                nesting_depth,
-            ))
-        }) else {
-            return;
-        };
-
-        for row in rows.flatten() {
-            let (
-                conv_id,
-                raw_title,
-                raw_preview,
-                step_count,
-                last_modified,
-                workspace_uris,
-                parent_id,
-                nesting_depth,
-            ) = row;
+        for row in rows {
+            let conv_id = row.conversation_id;
+            let raw_title = row.title;
+            let raw_preview = row.preview;
+            let step_count = row.step_count;
+            let last_modified = row.last_modified_time;
+            let workspace_uris = row.workspace_uris;
+            let parent_id = row.parent_conversation_id;
+            let nesting_depth = row.nesting_depth;
 
             if conv_id.trim().is_empty() {
                 continue;

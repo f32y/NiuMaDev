@@ -20,11 +20,9 @@ use windows::Win32::UI::Shell::{IShellLinkW, SetCurrentProcessExplicitAppUserMod
 use windows::core::{Error as WindowsError, GUID, HSTRING, IInspectable, Interface};
 
 use crate::notifications::{
-    APP_NOTIFICATION_IDENTITY, OsNotification, build_windows_toast_xml,
+    OsNotification, active_notification_identity, build_windows_toast_xml,
     emit_notification_activation, normalize_toast_tag,
 };
-
-const SHORTCUT_FILE_NAME: &str = "NiuMaDev.lnk";
 
 const APP_ID_KEY: PROPERTYKEY = PROPERTYKEY {
     fmtid: GUID::from_u128(0x9f4c2855_9f79_4b39_a8d0_e1d42de1d5f3),
@@ -68,7 +66,7 @@ impl WorkerState {
         ensure_identity_once();
         set_process_aumid()?;
 
-        let app_id: HSTRING = APP_NOTIFICATION_IDENTITY.into();
+        let app_id: HSTRING = active_notification_identity().app_id.into();
 
         let notifier = ToastNotificationManager::CreateToastNotifierWithId(&app_id)
             .map_err(|error| error.to_string())?;
@@ -118,13 +116,11 @@ impl WorkerState {
             let _ = notifier.Hide(&previous);
         }
 
+        let app_id = active_notification_identity().app_id;
+
         ToastNotificationManager::History()
             .and_then(|history| {
-                history.RemoveGroupedTagWithId(
-                    &tag.into(),
-                    &group.into(),
-                    &APP_NOTIFICATION_IDENTITY.into(),
-                )
+                history.RemoveGroupedTagWithId(&tag.into(), &group.into(), &app_id.into())
             })
             .map_err(|error| error.to_string())
     }
@@ -138,20 +134,23 @@ pub(crate) fn init_process_aumid() {
 
 pub(crate) fn submit_show(notification: OsNotification) {
     let tag = notification.tag.unwrap_or_default();
+    let app_id = active_notification_identity().app_id;
 
     let _ = worker_sender().send(WorkerCommand::Show {
         title: notification.title,
         body: notification.body,
         tag,
-        group: APP_NOTIFICATION_IDENTITY.to_string(),
+        group: app_id.to_string(),
         activation_id: notification.activation_id,
     });
 }
 
 pub(crate) fn submit_dismiss(tag: String) {
+    let app_id = active_notification_identity().app_id;
+
     let _ = worker_sender().send(WorkerCommand::Dismiss {
         tag,
-        group: APP_NOTIFICATION_IDENTITY.to_string(),
+        group: app_id.to_string(),
     });
 }
 
@@ -217,8 +216,9 @@ fn create_toast(
     activation_id: Option<String>,
 ) -> Result<ToastNotification, String> {
     let xml = XmlDocument::new().map_err(|error| error.to_string())?;
+    let app_id = active_notification_identity().app_id;
 
-    xml.LoadXml(&build_windows_toast_xml(title, body).into())
+    xml.LoadXml(&build_windows_toast_xml(app_id, title, body).into())
         .map_err(|error| error.to_string())?;
 
     let toast =
@@ -252,7 +252,7 @@ fn create_toast(
 }
 
 fn set_process_aumid() -> Result<(), String> {
-    let app_id: HSTRING = APP_NOTIFICATION_IDENTITY.into();
+    let app_id: HSTRING = active_notification_identity().app_id.into();
 
     unsafe { SetCurrentProcessExplicitAppUserModelID(&app_id) }.map_err(|error| error.to_string())
 }
@@ -267,7 +267,7 @@ fn shortcut_path() -> Result<PathBuf, String> {
         .join("Windows")
         .join("Start Menu")
         .join("Programs")
-        .join(SHORTCUT_FILE_NAME))
+        .join(active_notification_identity().shortcut_file_name))
 }
 
 pub(crate) fn ensure_identity_once() {
@@ -363,7 +363,7 @@ pub(crate) fn shortcut_matches_identity(
         let store: IPropertyStore = link.cast()?;
         let actual_app_id = store.GetValue(&APP_ID_KEY)?;
 
-        Ok(actual_app_id.to_string() == APP_NOTIFICATION_IDENTITY)
+        Ok(actual_app_id.to_string() == active_notification_identity().app_id)
     }
 }
 
@@ -376,7 +376,7 @@ fn write_shortcut(exe_path: &Path, shortcut: &Path) -> Result<(), WindowsError> 
         link.SetIconLocation(&exe, 0)?;
 
         let store: IPropertyStore = link.cast()?;
-        let app_id: PROPVARIANT = APP_NOTIFICATION_IDENTITY.into();
+        let app_id: PROPVARIANT = active_notification_identity().app_id.into();
 
         store.SetValue(&APP_ID_KEY, &app_id)?;
         store.Commit()?;

@@ -13,18 +13,16 @@ use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::core::PCWSTR;
 
-use crate::ipc::MAX_MESSAGE_BYTES;
+use crate::ipc::{MAX_MESSAGE_BYTES, SingleInstanceSpec};
 
-const SINGLE_INSTANCE_MUTEX_NAME: &str = r"Local\NiuMaDev.SingleInstance";
-const IPC_PIPE_NAME: &str = r"\\.\pipe\NiuMaDev.Ipc";
 const SEND_TIMEOUT: Duration = Duration::from_secs(2);
 const SEND_RETRY_INTERVAL: Duration = Duration::from_millis(50);
 
 /// Attempts to claim the Windows single-instance mutex for the lifetime of this process.
-pub(crate) fn try_become_primary_instance() -> bool {
+pub(crate) fn try_become_primary_instance(spec: &SingleInstanceSpec) -> bool {
     static MUTEX_HANDLE: OnceLock<usize> = OnceLock::new();
 
-    let wide = encode_wide(SINGLE_INSTANCE_MUTEX_NAME);
+    let wide = encode_wide(spec.mutex_name);
 
     // SAFETY: `wide` is NUL-terminated for the duration of `CreateMutexW`, and the returned handle
     // is either retained for the entire process lifetime or closed immediately on duplicate detection.
@@ -45,12 +43,15 @@ pub(crate) fn try_become_primary_instance() -> bool {
     }
 }
 
-pub(crate) fn send_ipc_line(line: &str) -> io::Result<()> {
-    send_line_to_pipe(IPC_PIPE_NAME, line, SEND_TIMEOUT)
+pub(crate) fn send_ipc_line(spec: &SingleInstanceSpec, line: &str) -> io::Result<()> {
+    send_line_to_pipe(spec.pipe_name, line, SEND_TIMEOUT)
 }
 
-pub(crate) async fn serve_ipc_lines(mut on_line: impl FnMut(String) + Send + 'static) {
-    serve_named_pipe(IPC_PIPE_NAME.to_string(), &mut on_line).await;
+pub(crate) async fn serve_ipc_lines(
+    spec: SingleInstanceSpec,
+    mut on_line: impl FnMut(String) + Send + 'static,
+) {
+    serve_named_pipe(spec.pipe_name.to_string(), &mut on_line).await;
 }
 
 fn encode_wide(value: &str) -> Vec<u16> {

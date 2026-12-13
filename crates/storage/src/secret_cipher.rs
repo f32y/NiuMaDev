@@ -8,8 +8,7 @@ use aes_gcm::aead::{AeadCore, AeadInPlace, KeyInit, OsRng};
 use aes_gcm::{Aes256Gcm, Key, Nonce, Tag};
 use nmd_platform::fs::{AtomicWriteOptions, write_file_atomically};
 use nmd_platform::secret_protect::{
-    KEY_TAG_LINUX_SECRET_SERVICE, KEY_TAG_MACOS_KEYCHAIN, KEY_TAG_WINDOWS_DPAPI, SealedMasterKey,
-    seal_master_key, unseal_master_key,
+    KeyProtectionBackend, KeyringIdentity, SealedMasterKey, seal_master_key, unseal_master_key,
 };
 use nmd_protocol::provider::{ProviderApiConfig, ProviderEnvVar};
 
@@ -21,6 +20,26 @@ const TAG_BYTES: usize = 16;
 const KEY_BYTES: usize = 32;
 
 const KEY_FILE_MAGIC: &[u8; 4] = b"NMDK";
+const KEY_TAG_WINDOWS_DPAPI: u8 = 1;
+const KEY_TAG_MACOS_KEYCHAIN: u8 = 2;
+const KEY_TAG_LINUX_SECRET_SERVICE: u8 = 3;
+
+fn backend_to_key_tag(backend: KeyProtectionBackend) -> u8 {
+    match backend {
+        KeyProtectionBackend::WindowsDpapi => KEY_TAG_WINDOWS_DPAPI,
+        KeyProtectionBackend::MacOsKeychain => KEY_TAG_MACOS_KEYCHAIN,
+        KeyProtectionBackend::LinuxSecretService => KEY_TAG_LINUX_SECRET_SERVICE,
+    }
+}
+
+fn key_tag_to_backend(tag: u8) -> Option<KeyProtectionBackend> {
+    match tag {
+        KEY_TAG_WINDOWS_DPAPI => Some(KeyProtectionBackend::WindowsDpapi),
+        KEY_TAG_MACOS_KEYCHAIN => Some(KeyProtectionBackend::MacOsKeychain),
+        KEY_TAG_LINUX_SECRET_SERVICE => Some(KeyProtectionBackend::LinuxSecretService),
+        _ => None,
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SecretKeyProtection {
@@ -53,10 +72,13 @@ pub fn create_ephemeral_secret_key() -> [u8; KEY_BYTES] {
     key
 }
 
-pub fn load_or_create_secret_key(path: &Path) -> Result<[u8; KEY_BYTES], StorageError> {
+pub fn load_or_create_secret_key(
+    path: &Path,
+    keyring: &KeyringIdentity,
+) -> Result<[u8; KEY_BYTES], StorageError> {
     match fs::read(path) {
         Ok(bytes) if bytes.len() > KEY_FILE_MAGIC.len() && bytes.starts_with(KEY_FILE_MAGIC) => {
-            return unseal_protected_key(&bytes);
+            return unseal_protected_key(&bytes, keyring);
         }
         Ok(bytes) if bytes.len() == KEY_BYTES => {
             let mut key = [0u8; KEY_BYTES];
@@ -64,7 +86,7 @@ pub fn load_or_create_secret_key(path: &Path) -> Result<[u8; KEY_BYTES], Storage
             key.copy_from_slice(&bytes);
 
             // Upgrade pre-existing raw key files into OS-protected storage on first read.
-            let _ = persist_secret_key(path, &key);
+            let _ = persist_secret_key(path, &key, keyring);
 
             return Ok(key);
         }
@@ -79,25 +101,35 @@ pub fn load_or_create_secret_key(path: &Path) -> Result<[u8; KEY_BYTES], Storage
 
     let key = create_ephemeral_secret_key();
 
-    persist_secret_key(path, &key)?;
+    persist_secret_key(path, &key, keyring)?;
 
     Ok(key)
 }
 
-fn unseal_protected_key(raw: &[u8]) -> Result<[u8; KEY_BYTES], StorageError> {
+fn unseal_protected_key(
+    raw: &[u8],
+    keyring: &KeyringIdentity,
+) -> Result<[u8; KEY_BYTES], StorageError> {
     let tag = raw[KEY_FILE_MAGIC.len()];
     let payload = &raw[KEY_FILE_MAGIC.len() + 1..];
 
-    unseal_master_key(tag, payload).map_err(StorageError::Crypto)
+    let backend = key_tag_to_backend(tag)
+        .ok_or_else(|| StorageError::Crypto("unsupported secret key protection header".into()))?;
+
+    unseal_master_key(backend, payload, keyring).map_err(StorageError::Crypto)
 }
 
-fn persist_secret_key(path: &Path, key: &[u8; KEY_BYTES]) -> Result<(), StorageError> {
-    match seal_master_key(key).map_err(StorageError::Crypto)? {
-        SealedMasterKey::Protected { tag, payload } => {
+fn persist_secret_key(
+    path: &Path,
+    key: &[u8; KEY_BYTES],
+    keyring: &KeyringIdentity,
+) -> Result<(), StorageError> {
+    match seal_master_key(key, keyring).map_err(StorageError::Crypto)? {
+        SealedMasterKey::Protected { backend, payload } => {
             let mut framed = Vec::with_capacity(KEY_FILE_MAGIC.len() + 1 + payload.len());
 
             framed.extend_from_slice(KEY_FILE_MAGIC);
-            framed.push(tag);
+            framed.push(backend_to_key_tag(backend));
             framed.extend_from_slice(&payload);
 
             write_key_file_atomic(path, &framed)
@@ -559,13 +591,20 @@ mod tests {
 
     use super::*;
 
+    const TEST_KEYRING: KeyringIdentity = KeyringIdentity {
+        macos_service: "io.f32.NmdStorageTest.secret-key",
+        linux_service: "nmd-storage-test",
+        linux_label: "NmdStorageTest Secret Key",
+        account_prefix: "nmdtest",
+    };
+
     #[test]
     fn secret_key_roundtrips_and_upgrades_plaintext_key_files() {
         let dir = tempdir().expect("temp dir");
         let key_path = dir.path().join("secret.key");
 
-        let created = load_or_create_secret_key(&key_path).expect("create key");
-        let reloaded = load_or_create_secret_key(&key_path).expect("reload key");
+        let created = load_or_create_secret_key(&key_path, &TEST_KEYRING).expect("create key");
+        let reloaded = load_or_create_secret_key(&key_path, &TEST_KEYRING).expect("reload key");
 
         assert_eq!(created, reloaded);
 
@@ -591,7 +630,8 @@ mod tests {
 
         fs::write(&legacy_path, legacy_key).expect("write legacy key");
 
-        let loaded_legacy = load_or_create_secret_key(&legacy_path).expect("upgrade legacy key");
+        let loaded_legacy =
+            load_or_create_secret_key(&legacy_path, &TEST_KEYRING).expect("upgrade legacy key");
 
         assert_eq!(loaded_legacy, legacy_key);
 
@@ -615,7 +655,7 @@ mod tests {
 
         fs::write(&key_path, bad).expect("write broken key");
 
-        assert!(load_or_create_secret_key(&key_path).is_err());
+        assert!(load_or_create_secret_key(&key_path, &TEST_KEYRING).is_err());
     }
 
     #[test]
@@ -626,7 +666,7 @@ mod tests {
 
         fs::write(&key_path, junk).expect("write junk");
 
-        let err = load_or_create_secret_key(&key_path).unwrap_err();
+        let err = load_or_create_secret_key(&key_path, &TEST_KEYRING).unwrap_err();
 
         assert!(matches!(err, StorageError::Crypto(_)));
         assert_eq!(fs::read(&key_path).expect("read key"), junk);

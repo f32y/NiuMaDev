@@ -36,7 +36,7 @@ default-members = [
 [workspace.dependencies]
 libghostty-vt-sys = { path = "third_party/libghostty-vt-sys" }
 nmd_chat_ui = { path = "crates/chat_ui" }
-nmd_i18n = { path = "crates/i18n" }
+nmd_i18n = { path = "crates/i18n", default-features = false }
 nmd_platform = { path = "crates/platform" }
 nmd_profiling = { path = "crates/profiling" }
 nmd_protocol = { path = "crates/protocol" }

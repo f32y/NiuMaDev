@@ -15,29 +15,62 @@ pub mod host_events;
 pub mod provider_ops;
 pub mod thought_level_memory;
 pub mod workspace;
-// Internal drivers and transport layers exposed only for integration tests under `tests/`.
+// Internal drivers and transport layers exposed only for integration tests (`test-support`).
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub mod acp;
+#[cfg(not(any(test, feature = "test-support")))]
+pub(crate) mod acp;
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub mod claude;
+#[cfg(not(any(test, feature = "test-support")))]
+pub(crate) mod claude;
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub mod codex;
+#[cfg(not(any(test, feature = "test-support")))]
+pub(crate) mod codex;
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub mod dsh;
+#[cfg(not(any(test, feature = "test-support")))]
+pub(crate) mod dsh;
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub mod handoff;
+#[cfg(not(any(test, feature = "test-support")))]
+pub(crate) mod handoff;
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub mod json_rpc;
+#[cfg(not(any(test, feature = "test-support")))]
+pub(crate) mod json_rpc;
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub mod managed_process;
+#[cfg(not(any(test, feature = "test-support")))]
+pub(crate) mod managed_process;
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub mod metrics_tracker;
+#[cfg(not(any(test, feature = "test-support")))]
+pub(crate) mod metrics_tracker;
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub mod prompt_queue;
+#[cfg(not(any(test, feature = "test-support")))]
+pub(crate) mod prompt_queue;
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub mod stdio_transport;
+#[cfg(not(any(test, feature = "test-support")))]
+pub(crate) mod stdio_transport;
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub mod view_publisher;
+#[cfg(not(any(test, feature = "test-support")))]
+pub(crate) mod view_publisher;
 
 pub(crate) mod backend_pool;
 pub(crate) mod background_task_output;

@@ -821,14 +821,13 @@ impl Element for BlockListItemElement {
             drop(acquired);
 
             for (local_row, line) in &built_rows {
-                let row_matches = self
-                    .input
-                    .search_index
-                    .get(&SearchMatchLocation::FrozenBlock {
-                        block_id,
-                        row: *local_row,
-                    })
-                    .map_or(&[][..], |v| v.as_slice());
+                let row_matches =
+                    self.input
+                        .search_index
+                        .matches_for(&SearchMatchLocation::FrozenBlock {
+                            block_id,
+                            row: *local_row,
+                        });
 
                 let params = RowPaintParams {
                     origin_x,
@@ -941,8 +940,7 @@ fn paint_live_viewport_rows(
 
         let row_matches = input
             .search_index
-            .get(&SearchMatchLocation::LiveViewport { row: row_idx })
-            .map_or(&[][..], |v| v.as_slice());
+            .matches_for(&SearchMatchLocation::LiveViewport { row: row_idx });
 
         let params = RowPaintParams {
             origin_x,

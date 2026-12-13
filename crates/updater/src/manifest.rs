@@ -9,17 +9,26 @@ use semver::Version;
 use serde::{Deserialize, Serialize};
 use url::{Host, Url};
 
-/// Default base origin hosting v3 JSON update feeds (`/v3/stable.json`, `/v3/nightly.json`).
-pub const DEFAULT_FEED_BASE_URL: &str = "https://nmd-updates.f32.io";
-
-/// Default download origin hosting release zip and dmg binaries.
-pub const DEFAULT_DOWNLOAD_ORIGIN: &str = "https://nmd-downloads.f32.io";
-
-/// Public GitHub releases listing used for manual downloads and release notes fallback.
-pub const GITHUB_RELEASES_URL: &str = "https://github.com/f32y/NiuMaDev/releases";
-
-/// Optional environment override for the update feed base URL (or full `.json` feed URL).
-pub const FEED_URL_OVERRIDE_ENV: &str = "NMT_UPDATE_FEED_URL";
+/// Application-supplied release coordinates, origin allowlists, and CLI flags for the updater.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UpdatePolicy {
+    /// Product display/package name used for HTTP User-Agent and downloaded archive prefixes.
+    pub product_name: &'static str,
+    /// Default base origin hosting v3 JSON update feeds (`/v3/stable.json`, `/v3/nightly.json`).
+    pub default_feed_base_url: &'static str,
+    /// Default download origin hosting release zip and dmg binaries.
+    pub default_download_origin: &'static str,
+    /// Canonical releases listing URL used for manual downloads and release notes fallback.
+    pub releases_page_url: &'static str,
+    /// Allowed HTTPS host for manifest-provided release notes links (case-insensitive).
+    pub allowed_release_page_host: &'static str,
+    /// Allowed lowercase path prefix for manifest-provided release notes links.
+    pub allowed_release_page_path_prefix: &'static str,
+    /// Environment variable name that overrides `default_feed_base_url`.
+    pub feed_url_override_env: &'static str,
+    /// CLI flag passed to a relaunched Windows executable to await predecessor exit.
+    pub await_exit_flag: &'static str,
+}
 
 /// Single target binary entry in a v3 update manifest.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,13 +78,13 @@ pub fn current_target_key() -> &'static str {
     }
 }
 
-/// Resolves the update feed base URL from `NMT_UPDATE_FEED_URL` or the production default.
-pub fn resolve_feed_base_url() -> String {
-    env::var(FEED_URL_OVERRIDE_ENV)
+/// Resolves the update feed base URL from `policy.feed_url_override_env` or `policy.default_feed_base_url`.
+pub fn resolve_feed_base_url(policy: &UpdatePolicy) -> String {
+    env::var(policy.feed_url_override_env)
         .ok()
         .map(|raw| raw.trim().to_string())
         .filter(|raw| !raw.is_empty())
-        .unwrap_or_else(|| DEFAULT_FEED_BASE_URL.to_string())
+        .unwrap_or_else(|| policy.default_feed_base_url.to_string())
 }
 
 /// Builds the full channel manifest URL from a base URL (or direct `.json` override).
@@ -108,12 +117,16 @@ pub fn feed_url_for_channel(base_url: &str, channel: UpdateChannel) -> Result<Ur
     }
 }
 
-/// Checks whether `raw_url` belongs to an allowed update or download origin.
+/// Checks whether `raw_url` belongs to an allowed update or download origin defined by `policy`.
 ///
-/// Production builds require `https` and only permit `DEFAULT_FEED_BASE_URL`,
-/// `DEFAULT_DOWNLOAD_ORIGIN`, or the origin of the active `feed_url`. Plain `http` is accepted
-/// only when both `feed_url` and `raw_url` target a loopback address for local test fixtures.
-pub fn validate_download_url(raw_url: &str, feed_url: &Url) -> Result<Url, String> {
+/// Production builds require `https` and only permit `policy.default_feed_base_url`,
+/// `policy.default_download_origin`, or the origin of the active `feed_url`. Plain `http` is
+/// accepted only when both `feed_url` and `raw_url` target a loopback address for local tests.
+pub fn validate_download_url(
+    raw_url: &str,
+    feed_url: &Url,
+    policy: &UpdatePolicy,
+) -> Result<Url, String> {
     let candidate =
         Url::parse(raw_url.trim()).map_err(|err| format!("invalid update download URL: {err}"))?;
 
@@ -134,8 +147,8 @@ pub fn validate_download_url(raw_url: &str, feed_url: &Url) -> Result<Url, Strin
     }
 
     let candidate_origin = candidate.origin();
-    let default_feed_origin = Url::parse(DEFAULT_FEED_BASE_URL).map(|url| url.origin());
-    let default_dl_origin = Url::parse(DEFAULT_DOWNLOAD_ORIGIN).map(|url| url.origin());
+    let default_feed_origin = Url::parse(policy.default_feed_base_url).map(|url| url.origin());
+    let default_dl_origin = Url::parse(policy.default_download_origin).map(|url| url.origin());
 
     let allowed = candidate_origin == feed_url.origin()
         || default_feed_origin.is_ok_and(|origin| candidate_origin == origin)
@@ -152,9 +165,9 @@ pub fn validate_download_url(raw_url: &str, feed_url: &Url) -> Result<Url, Strin
     Ok(candidate)
 }
 
-/// Validates a manifest release notes URL, falling back to the canonical GitHub release tag page.
-pub fn validate_release_page_url(raw: Option<&str>, tag: &str) -> String {
-    let fallback = format!("{GITHUB_RELEASES_URL}/tag/{tag}");
+/// Validates a manifest release notes URL, falling back to `policy.releases_page_url/tag/{tag}`.
+pub fn validate_release_page_url(raw: Option<&str>, tag: &str, policy: &UpdatePolicy) -> String {
+    let fallback = format!("{}/tag/{tag}", policy.releases_page_url);
 
     let Some(raw_url) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
         return fallback;
@@ -168,15 +181,15 @@ pub fn validate_release_page_url(raw: Option<&str>, tag: &str) -> String {
         return fallback;
     }
 
-    let is_github_release = parsed
+    let is_allowed_release = parsed
         .host_str()
-        .is_some_and(|host| host.eq_ignore_ascii_case("github.com"))
+        .is_some_and(|host| host.eq_ignore_ascii_case(policy.allowed_release_page_host))
         && parsed
             .path()
             .to_ascii_lowercase()
-            .starts_with("/f32y/niumadev/releases");
+            .starts_with(policy.allowed_release_page_path_prefix);
 
-    if is_github_release {
+    if is_allowed_release {
         parsed.to_string()
     } else {
         fallback
@@ -211,6 +224,7 @@ pub fn resolve_available_update(
     current_version: &str,
     target_key: &str,
     feed_url: &Url,
+    policy: &UpdatePolicy,
 ) -> Result<Option<AvailableUpdate>, String> {
     if !is_newer_version(current_version, &manifest.version)? {
         return Ok(None);
@@ -223,7 +237,7 @@ pub fn resolve_available_update(
         ));
     };
 
-    let validated_url = validate_download_url(&asset.url, feed_url)?;
+    let validated_url = validate_download_url(&asset.url, feed_url, policy)?;
 
     if !is_valid_sha256(&asset.sha256) {
         return Err(format!(
@@ -243,7 +257,7 @@ pub fn resolve_available_update(
         .unwrap_or_else(|| format!("v{cleaned_version}"));
 
     let release_page_url =
-        validate_release_page_url(manifest.release_page_url.as_deref(), &release_tag);
+        validate_release_page_url(manifest.release_page_url.as_deref(), &release_tag, policy);
 
     Ok(Some(AvailableUpdate {
         release: UpdateReleaseInfo {
@@ -284,22 +298,39 @@ mod tests {
     use url::Url;
 
     use super::{
-        DEFAULT_DOWNLOAD_ORIGIN, DEFAULT_FEED_BASE_URL, GITHUB_RELEASES_URL, UpdateManifest,
-        UpdateTargetAsset, feed_url_for_channel, is_newer_version, is_valid_sha256,
-        resolve_available_update, validate_download_url, validate_release_page_url,
+        UpdateManifest, UpdatePolicy, UpdateTargetAsset, feed_url_for_channel, is_newer_version,
+        is_valid_sha256, resolve_available_update, validate_download_url,
+        validate_release_page_url,
     };
 
     const SAMPLE_SHA: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
+    const TEST_POLICY: UpdatePolicy = UpdatePolicy {
+        product_name: "DemoApp",
+        default_feed_base_url: "https://updates.example.test",
+        default_download_origin: "https://downloads.example.test",
+        releases_page_url: "https://github.com/example/DemoApp/releases",
+        allowed_release_page_host: "github.com",
+        allowed_release_page_path_prefix: "/example/demoapp/releases",
+        feed_url_override_env: "DEMO_UPDATE_FEED_URL",
+        await_exit_flag: "--await-exit",
+    };
+
     #[test]
     fn builds_channel_feed_urls_and_rejects_plain_http_remote() {
-        let stable = feed_url_for_channel(DEFAULT_FEED_BASE_URL, UpdateChannel::Stable).unwrap();
-        let nightly = feed_url_for_channel(DEFAULT_FEED_BASE_URL, UpdateChannel::Nightly).unwrap();
+        let stable =
+            feed_url_for_channel(TEST_POLICY.default_feed_base_url, UpdateChannel::Stable).unwrap();
+        let nightly =
+            feed_url_for_channel(TEST_POLICY.default_feed_base_url, UpdateChannel::Nightly)
+                .unwrap();
 
-        assert_eq!(stable.as_str(), "https://nmd-updates.f32.io/v3/stable.json");
+        assert_eq!(
+            stable.as_str(),
+            "https://updates.example.test/v3/stable.json"
+        );
         assert_eq!(
             nightly.as_str(),
-            "https://nmd-updates.f32.io/v3/nightly.json"
+            "https://updates.example.test/v3/nightly.json"
         );
 
         let local = feed_url_for_channel("http://127.0.0.1:8080", UpdateChannel::Stable).unwrap();
@@ -311,45 +342,79 @@ mod tests {
 
     #[test]
     fn download_url_whitelist_allows_official_origins_and_blocks_third_party() {
-        let prod_feed = feed_url_for_channel(DEFAULT_FEED_BASE_URL, UpdateChannel::Stable).unwrap();
+        let prod_feed =
+            feed_url_for_channel(TEST_POLICY.default_feed_base_url, UpdateChannel::Stable).unwrap();
 
         assert!(
             validate_download_url(
-                &format!("{DEFAULT_DOWNLOAD_ORIGIN}/v3/v3.0.1/NiuMaDev.zip"),
-                &prod_feed
+                &format!(
+                    "{}/v3/v3.0.1/DemoApp.zip",
+                    TEST_POLICY.default_download_origin
+                ),
+                &prod_feed,
+                &TEST_POLICY,
             )
             .is_ok()
         );
         assert!(
             validate_download_url(
-                &format!("{DEFAULT_FEED_BASE_URL}/v3/v3.0.1/NiuMaDev.zip"),
-                &prod_feed
+                &format!(
+                    "{}/v3/v3.0.1/DemoApp.zip",
+                    TEST_POLICY.default_feed_base_url
+                ),
+                &prod_feed,
+                &TEST_POLICY,
             )
             .is_ok()
         );
         assert!(
-            validate_download_url("https://evil.example.com/NiuMaDev.zip", &prod_feed).is_err()
+            validate_download_url(
+                "https://evil.example.com/DemoApp.zip",
+                &prod_feed,
+                &TEST_POLICY,
+            )
+            .is_err()
         );
         assert!(
             validate_download_url(
-                "http://nmd-downloads.f32.io/v3/v3.0.1/NiuMaDev.zip",
-                &prod_feed
+                "http://downloads.example.test/v3/v3.0.1/DemoApp.zip",
+                &prod_feed,
+                &TEST_POLICY,
             )
             .is_err()
         );
 
-        let mut with_credentials =
-            Url::parse(&format!("{DEFAULT_DOWNLOAD_ORIGIN}/NiuMaDev.zip")).unwrap();
+        let mut with_credentials = Url::parse(&format!(
+            "{}/DemoApp.zip",
+            TEST_POLICY.default_download_origin
+        ))
+        .unwrap();
 
         with_credentials.set_username("alice").unwrap();
         with_credentials.set_password(Some("placeholder")).unwrap();
 
-        assert!(validate_download_url(with_credentials.as_str(), &prod_feed).is_err());
+        assert!(
+            validate_download_url(with_credentials.as_str(), &prod_feed, &TEST_POLICY).is_err()
+        );
 
         let local_feed = Url::parse("http://127.0.0.1:9999/v3/stable.json").unwrap();
 
-        assert!(validate_download_url("http://127.0.0.1:9999/NiuMaDev.zip", &local_feed).is_ok());
-        assert!(validate_download_url("http://127.0.0.1:8888/NiuMaDev.zip", &local_feed).is_err());
+        assert!(
+            validate_download_url(
+                "http://127.0.0.1:9999/DemoApp.zip",
+                &local_feed,
+                &TEST_POLICY
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_download_url(
+                "http://127.0.0.1:8888/DemoApp.zip",
+                &local_feed,
+                &TEST_POLICY
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -372,20 +437,26 @@ mod tests {
 
         assert_eq!(
             validate_release_page_url(
-                Some("https://github.com/f32y/NiuMaDev/releases/tag/v3.0.1"),
-                "v3.0.1"
+                Some("https://github.com/example/DemoApp/releases/tag/v3.0.1"),
+                "v3.0.1",
+                &TEST_POLICY,
             ),
-            "https://github.com/f32y/NiuMaDev/releases/tag/v3.0.1"
+            "https://github.com/example/DemoApp/releases/tag/v3.0.1"
         );
         assert_eq!(
-            validate_release_page_url(Some("https://evil.example.com/phish"), "v3.0.1"),
-            format!("{GITHUB_RELEASES_URL}/tag/v3.0.1")
+            validate_release_page_url(
+                Some("https://evil.example.com/phish"),
+                "v3.0.1",
+                &TEST_POLICY,
+            ),
+            format!("{}/tag/v3.0.1", TEST_POLICY.releases_page_url)
         );
     }
 
     #[test]
     fn resolves_manifest_target_asset_and_rejects_bad_digest() {
-        let feed = feed_url_for_channel(DEFAULT_FEED_BASE_URL, UpdateChannel::Stable).unwrap();
+        let feed =
+            feed_url_for_channel(TEST_POLICY.default_feed_base_url, UpdateChannel::Stable).unwrap();
 
         let mut targets = BTreeMap::new();
 
@@ -393,7 +464,8 @@ mod tests {
             "windows-x86_64".to_string(),
             UpdateTargetAsset {
                 url: format!(
-                    "{DEFAULT_DOWNLOAD_ORIGIN}/v3/v3.0.1/NiuMaDev-3.0.1-windows-x86_64.zip"
+                    "{}/v3/v3.0.1/DemoApp-3.0.1-windows-x86_64.zip",
+                    TEST_POLICY.default_download_origin
                 ),
                 sha256: SAMPLE_SHA.to_uppercase(),
                 size: Some(1234),
@@ -409,17 +481,23 @@ mod tests {
             targets,
         };
 
-        let available =
-            resolve_available_update(&manifest, "3.0.0-alpha.0", "windows-x86_64", &feed)
-                .unwrap()
-                .expect("should report newer release");
+        let available = resolve_available_update(
+            &manifest,
+            "3.0.0-alpha.0",
+            "windows-x86_64",
+            &feed,
+            &TEST_POLICY,
+        )
+        .unwrap()
+        .expect("should report newer release");
 
         assert_eq!(available.release.version, "3.0.1");
         assert_eq!(available.release.release_tag, "v3.0.1");
         assert_eq!(available.asset.sha256, SAMPLE_SHA);
 
         let up_to_date =
-            resolve_available_update(&manifest, "3.0.1", "windows-x86_64", &feed).unwrap();
+            resolve_available_update(&manifest, "3.0.1", "windows-x86_64", &feed, &TEST_POLICY)
+                .unwrap();
 
         assert!(up_to_date.is_none());
     }

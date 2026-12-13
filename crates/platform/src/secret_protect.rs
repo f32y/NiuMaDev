@@ -7,17 +7,33 @@ use tracing::warn;
 /// Length of sealed symmetric master keys (AES-256).
 pub const SECRET_KEY_BYTES: usize = 32;
 
-/// Key-file header tag identifying Windows DPAPI sealed blobs.
-pub const KEY_TAG_WINDOWS_DPAPI: u8 = 1;
-/// Key-file header tag identifying macOS Keychain account handles.
-pub const KEY_TAG_MACOS_KEYCHAIN: u8 = 2;
-/// Key-file header tag identifying Linux Secret Service account handles.
-pub const KEY_TAG_LINUX_SECRET_SERVICE: u8 = 3;
+/// Semantic OS keystore backend used to seal a master key.
+///
+/// Binary serialization tags (such as `NMDK` header bytes) belong to the storage layer rather than
+/// this OS abstraction crate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyProtectionBackend {
+    WindowsDpapi,
+    MacOsKeychain,
+    LinuxSecretService,
+}
+
+/// Application-supplied keyring metadata for OS keystores that namespace entries by service/label.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeyringIdentity {
+    pub macos_service: &'static str,
+    pub linux_service: &'static str,
+    pub linux_label: &'static str,
+    pub account_prefix: &'static str,
+}
 
 /// Result of attempting to protect a master key with the current OS keystore.
 pub enum SealedMasterKey {
-    /// Protected payload and platform tag to write under the `NMDK` header.
-    Protected { tag: u8, payload: Vec<u8> },
+    /// Protected payload and OS backend identifier.
+    Protected {
+        backend: KeyProtectionBackend,
+        payload: Vec<u8>,
+    },
     /// No OS keystore was available (or supported); caller should fall back to a `0600` key file.
     FallbackPlaintext,
 }
@@ -42,30 +58,36 @@ pub(crate) fn decode_hex_secret_key(raw: &str) -> Result<[u8; SECRET_KEY_BYTES],
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-fn random_keychain_account_id() -> String {
-    format!("nmt-{}", uuid::Uuid::new_v4().simple())
+fn random_keychain_account_id(prefix: &str) -> String {
+    format!("{prefix}-{}", uuid::Uuid::new_v4().simple())
 }
 
 /// Seals a 32-byte master key using the active OS secret protection backend.
 ///
 /// On Windows, DPAPI failure returns `Err`. On macOS/Linux, unavailable keyrings log a warning
 /// and return `Ok(SealedMasterKey::FallbackPlaintext)` so headless environments keep working.
-pub fn seal_master_key(key: &[u8; SECRET_KEY_BYTES]) -> Result<SealedMasterKey, String> {
+pub fn seal_master_key(
+    key: &[u8; SECRET_KEY_BYTES],
+    identity: &KeyringIdentity,
+) -> Result<SealedMasterKey, String> {
     #[cfg(windows)]
     {
+        let _ = identity;
         let payload = crate::windows::secret_protect::protect(key)?;
 
         Ok(SealedMasterKey::Protected {
-            tag: KEY_TAG_WINDOWS_DPAPI,
+            backend: KeyProtectionBackend::WindowsDpapi,
             payload,
         })
     }
 
     #[cfg(target_os = "macos")]
     {
-        let account = random_keychain_account_id();
+        let account = random_keychain_account_id(identity.account_prefix);
 
-        if let Err(error) = crate::macos::secret_protect::store_key(&account, key) {
+        if let Err(error) =
+            crate::macos::secret_protect::store_key(identity.macos_service, &account, key)
+        {
             warn!(
                 ?error,
                 "macOS Keychain storage unavailable; falling back to local 0600 key file"
@@ -75,16 +97,21 @@ pub fn seal_master_key(key: &[u8; SECRET_KEY_BYTES]) -> Result<SealedMasterKey, 
         }
 
         Ok(SealedMasterKey::Protected {
-            tag: KEY_TAG_MACOS_KEYCHAIN,
+            backend: KeyProtectionBackend::MacOsKeychain,
             payload: account.into_bytes(),
         })
     }
 
     #[cfg(target_os = "linux")]
     {
-        let account = random_keychain_account_id();
+        let account = random_keychain_account_id(identity.account_prefix);
 
-        if let Err(error) = crate::unix::secret_protect::store_linux_key(&account, key) {
+        if let Err(error) = crate::unix::secret_protect::store_linux_key(
+            identity.linux_service,
+            identity.linux_label,
+            &account,
+            key,
+        ) {
             warn!(
                 ?error,
                 "Linux Secret Service storage unavailable; falling back to local 0600 key file"
@@ -94,23 +121,29 @@ pub fn seal_master_key(key: &[u8; SECRET_KEY_BYTES]) -> Result<SealedMasterKey, 
         }
 
         Ok(SealedMasterKey::Protected {
-            tag: KEY_TAG_LINUX_SECRET_SERVICE,
+            backend: KeyProtectionBackend::LinuxSecretService,
             payload: account.into_bytes(),
         })
     }
 
     #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     {
-        let _ = key;
+        let _ = (key, identity);
 
         Ok(SealedMasterKey::FallbackPlaintext)
     }
 }
 
-/// Unseals a 32-byte master key previously sealed under `tag`.
-pub fn unseal_master_key(tag: u8, payload: &[u8]) -> Result<[u8; SECRET_KEY_BYTES], String> {
-    match tag {
-        KEY_TAG_WINDOWS_DPAPI => {
+/// Unseals a 32-byte master key previously sealed by `backend`.
+pub fn unseal_master_key(
+    backend: KeyProtectionBackend,
+    payload: &[u8],
+    identity: &KeyringIdentity,
+) -> Result<[u8; SECRET_KEY_BYTES], String> {
+    let _ = identity;
+
+    match backend {
+        KeyProtectionBackend::WindowsDpapi => {
             #[cfg(windows)]
             {
                 crate::windows::secret_protect::unprotect(payload)
@@ -123,13 +156,13 @@ pub fn unseal_master_key(tag: u8, payload: &[u8]) -> Result<[u8; SECRET_KEY_BYTE
                 Err("secret key protected by Windows DPAPI cannot be opened on this OS".to_string())
             }
         }
-        KEY_TAG_MACOS_KEYCHAIN => {
+        KeyProtectionBackend::MacOsKeychain => {
             #[cfg(target_os = "macos")]
             {
                 let account = std::str::from_utf8(payload)
                     .map_err(|_| "invalid macOS keychain key handle".to_string())?;
 
-                crate::macos::secret_protect::load_key(account)
+                crate::macos::secret_protect::load_key(identity.macos_service, account)
             }
 
             #[cfg(not(target_os = "macos"))]
@@ -142,13 +175,13 @@ pub fn unseal_master_key(tag: u8, payload: &[u8]) -> Result<[u8; SECRET_KEY_BYTE
                 )
             }
         }
-        KEY_TAG_LINUX_SECRET_SERVICE => {
+        KeyProtectionBackend::LinuxSecretService => {
             #[cfg(target_os = "linux")]
             {
                 let account = std::str::from_utf8(payload)
                     .map_err(|_| "invalid Linux secret service key handle".to_string())?;
 
-                crate::unix::secret_protect::load_linux_key(account)
+                crate::unix::secret_protect::load_linux_key(identity.linux_service, account)
             }
 
             #[cfg(not(target_os = "linux"))]
@@ -161,7 +194,6 @@ pub fn unseal_master_key(tag: u8, payload: &[u8]) -> Result<[u8; SECRET_KEY_BYTE
                 )
             }
         }
-        _ => Err("unsupported secret key protection header".to_string()),
     }
 }
 

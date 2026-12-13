@@ -8,9 +8,15 @@ use nmd_protocol::chat::ChatPhase;
 use nmd_protocol::format::truncate_chars_bounded as truncate_chars;
 use nmd_protocol::id::ChatId;
 
-pub use nmd_platform::notifications::init_os_notifications;
 #[cfg(not(test))]
 pub use nmd_platform::notifications::subscribe_notification_activations;
+
+use crate::app_identity::APP_NOTIFICATION_IDENTITY;
+
+/// Registers NiuMaDev's process notification identity before any GUI window is created.
+pub fn init_os_notifications() {
+    nmd_platform::notifications::init_os_notifications(APP_NOTIFICATION_IDENTITY);
+}
 
 const MAX_TITLE_CHARS: usize = 120;
 const MAX_BODY_CHARS: usize = 300;

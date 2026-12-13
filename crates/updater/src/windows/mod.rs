@@ -10,8 +10,7 @@ use std::time::Duration;
 
 use tracing::warn;
 
-use crate::AWAIT_EXIT_FLAG;
-use crate::zip_install::{InstallError, WINDOWS_EXECUTABLE_NAME, install_zip_package};
+use crate::zip_install::{InstallError, WindowsPackageLayout, install_zip_package};
 
 const PREDECESSOR_EXIT_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -23,19 +22,21 @@ pub fn wait_for_predecessor(pid: u32) {
 }
 
 /// Unpacks `zip_path`, atomically swaps files inside `install_dir`, and relaunches the updated
-/// executable with `--await-exit <current_pid>`.
+/// executable with `<await_exit_flag> <current_pid>`.
 pub fn install_and_relaunch(
     zip_path: &Path,
     staging_dir: &Path,
     install_dir: &Path,
+    layout: &WindowsPackageLayout,
+    await_exit_flag: &str,
 ) -> Result<(), InstallError> {
-    install_zip_package(zip_path, staging_dir, install_dir)?;
+    install_zip_package(zip_path, staging_dir, install_dir, layout)?;
 
-    let exe_path = install_dir.join(WINDOWS_EXECUTABLE_NAME);
+    let exe_path = install_dir.join(layout.executable_name);
     let pid = process::id().to_string();
 
     Command::new(&exe_path)
-        .args([AWAIT_EXIT_FLAG, &pid])
+        .args([await_exit_flag, &pid])
         .current_dir(install_dir)
         .spawn()
         .map_err(|err| InstallError::Relaunch(err.to_string()))?;

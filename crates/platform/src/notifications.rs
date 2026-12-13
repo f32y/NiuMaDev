@@ -2,14 +2,35 @@
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
+use std::sync::OnceLock;
 
 use parking_lot::Mutex;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 const MAX_WINDOWS_TAG_LEN: usize = 64;
 
-/// Application notification identity (`AUMID` on Windows, `appname` on Unix).
-pub const APP_NOTIFICATION_IDENTITY: &str = "NiuMaDev";
+const DEFAULT_NOTIFICATION_IDENTITY: NotificationIdentity = NotificationIdentity {
+    app_id: "Application",
+    shortcut_file_name: "Application.lnk",
+};
+
+/// Application identity used when registering and delivering OS notifications.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NotificationIdentity {
+    /// Windows `AppUserModelID` and Unix desktop `appname`.
+    pub app_id: &'static str,
+    /// Windows Start Menu shortcut file name (e.g. `"MyApp.lnk"`).
+    pub shortcut_file_name: &'static str,
+}
+
+static NOTIFICATION_IDENTITY: OnceLock<NotificationIdentity> = OnceLock::new();
+
+pub(crate) fn active_notification_identity() -> NotificationIdentity {
+    NOTIFICATION_IDENTITY
+        .get()
+        .copied()
+        .unwrap_or(DEFAULT_NOTIFICATION_IDENTITY)
+}
 
 /// OS-level desktop notification payload ready for platform delivery.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -20,15 +41,34 @@ pub struct OsNotification {
     pub activation_id: Option<String>,
 }
 
+/// Opaque receiver yielding notification click activation payloads without exposing `tokio`
+/// channel types in `nmd_platform`'s public API.
+pub struct NotificationActivationReceiver {
+    rx: UnboundedReceiver<Option<String>>,
+}
+
+impl NotificationActivationReceiver {
+    /// Waits for the next OS notification click activation, returning `None` once superseded or
+    /// closed.
+    pub async fn recv(&mut self) -> Option<Option<String>> {
+        self.rx.recv().await
+    }
+
+    #[cfg(test)]
+    pub(crate) fn try_recv(&mut self) -> Option<Option<String>> {
+        self.rx.try_recv().ok()
+    }
+}
+
 static ACTIVATION_SLOT: Mutex<Option<UnboundedSender<Option<String>>>> = Mutex::new(None);
 
 /// Registers the latest subscriber for OS notification click activations.
-pub fn subscribe_notification_activations() -> UnboundedReceiver<Option<String>> {
-    let (sender, receiver) = unbounded_channel();
+pub fn subscribe_notification_activations() -> NotificationActivationReceiver {
+    let (sender, rx) = unbounded_channel();
 
     *ACTIVATION_SLOT.lock() = Some(sender);
 
-    receiver
+    NotificationActivationReceiver { rx }
 }
 
 /// Emits a notification click activation to the active subscriber (if any).
@@ -43,7 +83,9 @@ pub fn emit_notification_activation(activation_id: Option<String>) {
 }
 
 /// Registers the process notification identity before any GUI window is created.
-pub fn init_os_notifications() {
+pub fn init_os_notifications(identity: NotificationIdentity) {
+    let _ = NOTIFICATION_IDENTITY.set(identity);
+
     #[cfg(windows)]
     crate::windows::notifications::init_process_aumid();
 }
@@ -101,12 +143,9 @@ pub fn normalize_toast_tag(raw: &str) -> String {
 }
 
 /// Builds a `ToastGeneric` XML document for native Windows Toast notifications.
-pub fn build_windows_toast_xml(title: &str, body: &str) -> String {
-    let effective_title = if title.is_empty() {
-        APP_NOTIFICATION_IDENTITY
-    } else {
-        title
-    };
+#[cfg(any(windows, test))]
+pub(crate) fn build_windows_toast_xml(app_id: &str, title: &str, body: &str) -> String {
+    let effective_title = if title.is_empty() { app_id } else { title };
 
     format!(
         r#"<toast><visual><binding template="ToastGeneric"><text>{}</text><text>{}</text></binding></visual></toast>"#,
@@ -115,6 +154,7 @@ pub fn build_windows_toast_xml(title: &str, body: &str) -> String {
     )
 }
 
+#[cfg(any(windows, test))]
 fn escape_xml(value: &str, attribute: bool) -> String {
     let mut escaped = String::with_capacity(value.len());
 
@@ -141,15 +181,15 @@ mod tests {
 
     #[test]
     fn windows_toast_xml_escapes_text_and_falls_back_to_app_identity() {
-        let xml = build_windows_toast_xml("A < B & C", "say > \"yes\"");
+        let xml = build_windows_toast_xml("DemoApp", "A < B & C", "say > \"yes\"");
 
         assert!(xml.contains("A &lt; B &amp; C"));
         assert!(xml.contains("say &gt; \"yes\""));
         assert!(!xml.contains("silent=\"true\""));
 
-        let fallback = build_windows_toast_xml("", "");
+        let fallback = build_windows_toast_xml("DemoApp", "", "");
 
-        assert!(fallback.contains("<text>NiuMaDev</text>"));
+        assert!(fallback.contains("<text>DemoApp</text>"));
     }
 
     #[test]
@@ -158,28 +198,26 @@ mod tests {
         assert_eq!(normalize_toast_tag("   "), "");
 
         let long = "a".repeat(80);
-        let normalized = normalize_toast_tag(&long);
+        let hashed = normalize_toast_tag(&long);
 
-        assert_eq!(normalized.len(), 16);
-        assert_ne!(normalized, long);
-        assert_eq!(normalized, normalize_toast_tag(&long));
+        assert_eq!(hashed.len(), 16);
+        assert_eq!(hashed, normalize_toast_tag(&long));
     }
 
     #[test]
     fn activation_channel_routes_clicks_to_latest_subscriber() {
         let mut rx = subscribe_notification_activations();
 
-        emit_notification_activation(Some("chat-toast-click".to_string()));
+        emit_notification_activation(Some("chat-1".to_string()));
+        emit_notification_activation(None);
 
-        assert_eq!(
-            rx.try_recv().ok(),
-            Some(Some("chat-toast-click".to_string()))
-        );
+        assert_eq!(rx.try_recv(), Some(Some("chat-1".to_string())));
+        assert_eq!(rx.try_recv(), Some(None));
 
         let mut replacement_rx = subscribe_notification_activations();
 
-        emit_notification_activation(None);
+        emit_notification_activation(Some("chat-2".to_string()));
 
-        assert_eq!(replacement_rx.try_recv().ok(), Some(None));
+        assert_eq!(replacement_rx.try_recv(), Some(Some("chat-2".to_string())));
     }
 }

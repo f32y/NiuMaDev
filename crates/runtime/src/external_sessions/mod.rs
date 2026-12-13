@@ -46,8 +46,10 @@ mod tests {
     };
     use nmd_storage::Database;
     use nmd_storage::blob_store::BlobStore;
+    use nmd_storage::external_db::{
+        AntigravitySummaryRow, write_antigravity_summaries_db_for_test,
+    };
     use nmd_storage::records::{ChatDeleteOptions, ChatRecordPatch};
-    use rusqlite::{Connection, params};
     use serde_json::json;
     use tempfile::TempDir;
 
@@ -1136,89 +1138,55 @@ mod tests {
                 .trim_start_matches('/')
         );
 
-        let summary_db = Connection::open(desktop_root.join("conversation_summaries.db")).unwrap();
-
-        summary_db
-            .execute_batch(
-                "CREATE TABLE conversation_summaries (
-                    conversation_id TEXT PRIMARY KEY,
-                    title TEXT NOT NULL DEFAULT '',
-                    preview TEXT NOT NULL DEFAULT '',
-                    step_count INTEGER NOT NULL DEFAULT 0,
-                    last_modified_time TEXT NOT NULL,
-                    workspace_uris TEXT NOT NULL,
-                    parent_conversation_id TEXT NOT NULL DEFAULT '',
-                    nesting_depth INTEGER NOT NULL DEFAULT 0
-                );",
-            )
-            .unwrap();
-
         let uris_json = json!([ws_uri]).to_string();
 
-        summary_db
-            .execute(
-                "INSERT INTO conversation_summaries VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                params![
-                    "desk-jsonl-1",
-                    "Desktop JSONL Session",
-                    "Preview text",
-                    12_i64,
-                    "2026-04-12 10:00:00+00:00",
-                    uris_json,
-                    "",
-                    0_i64
-                ],
-            )
-            .unwrap();
-
-        summary_db
-            .execute(
-                "INSERT INTO conversation_summaries VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                params![
-                    "desk-sub-1",
-                    "Subagent",
-                    "Internal helper",
-                    4_i64,
-                    "2026-04-12 10:01:00+00:00",
-                    uris_json,
-                    "desk-jsonl-1",
-                    1_i64
-                ],
-            )
-            .unwrap();
-
-        summary_db
-            .execute(
-                "INSERT INTO conversation_summaries VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                params![
-                    "desk-pb-1",
-                    "Legacy Desktop PB Session",
-                    "Fix graphics memory tree",
-                    86_i64,
-                    "2026-04-11 08:30:00.500+00:00",
-                    uris_json,
-                    "",
-                    0_i64
-                ],
-            )
-            .unwrap();
-
-        // Ghost DB row with no .pb/.db file on disk must be skipped.
-        summary_db
-            .execute(
-                "INSERT INTO conversation_summaries VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                params![
-                    "desk-ghost-1",
-                    "Deleted Desktop Session",
-                    "Gone",
-                    10_i64,
-                    "2026-04-10 08:30:00+00:00",
-                    uris_json,
-                    "",
-                    0_i64
-                ],
-            )
-            .unwrap();
+        write_antigravity_summaries_db_for_test(
+            &desktop_root.join("conversation_summaries.db"),
+            &[
+                AntigravitySummaryRow {
+                    conversation_id: "desk-jsonl-1".to_string(),
+                    title: "Desktop JSONL Session".to_string(),
+                    preview: "Preview text".to_string(),
+                    step_count: 12,
+                    last_modified_time: "2026-04-12 10:00:00+00:00".to_string(),
+                    workspace_uris: uris_json.clone(),
+                    parent_conversation_id: String::new(),
+                    nesting_depth: 0,
+                },
+                AntigravitySummaryRow {
+                    conversation_id: "desk-sub-1".to_string(),
+                    title: "Subagent".to_string(),
+                    preview: "Internal helper".to_string(),
+                    step_count: 4,
+                    last_modified_time: "2026-04-12 10:01:00+00:00".to_string(),
+                    workspace_uris: uris_json.clone(),
+                    parent_conversation_id: "desk-jsonl-1".to_string(),
+                    nesting_depth: 1,
+                },
+                AntigravitySummaryRow {
+                    conversation_id: "desk-pb-1".to_string(),
+                    title: "Legacy Desktop PB Session".to_string(),
+                    preview: "Fix graphics memory tree".to_string(),
+                    step_count: 86,
+                    last_modified_time: "2026-04-11 08:30:00.500+00:00".to_string(),
+                    workspace_uris: uris_json.clone(),
+                    parent_conversation_id: String::new(),
+                    nesting_depth: 0,
+                },
+                // Ghost DB row with no .pb/.db file on disk must be skipped.
+                AntigravitySummaryRow {
+                    conversation_id: "desk-ghost-1".to_string(),
+                    title: "Deleted Desktop Session".to_string(),
+                    preview: "Gone".to_string(),
+                    step_count: 10,
+                    last_modified_time: "2026-04-10 08:30:00+00:00".to_string(),
+                    workspace_uris: uris_json,
+                    parent_conversation_id: String::new(),
+                    nesting_depth: 0,
+                },
+            ],
+        )
+        .unwrap();
 
         let line = json!({
             "step_index": 0,

@@ -18,7 +18,7 @@ chrono.workspace = true
 gpui.workspace = true
 image.workspace = true
 merman.workspace = true
-nmd_i18n.workspace = true
+nmd_i18n = { workspace = true, features = ["gpui"] }
 nmd_protocol.workspace = true
 nmd_ui.workspace = true
 parking_lot.workspace = true
