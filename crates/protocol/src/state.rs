@@ -2,7 +2,7 @@ pub use crate::terminal::{
     DEFAULT_TERMINAL_DRAWER_HEIGHT, MAX_TERMINAL_DRAWER_HEIGHT, MIN_TERMINAL_DRAWER_HEIGHT,
     TERMINAL_FONT_SIZE_DEFAULT, TERMINAL_FONT_SIZE_MAX, TERMINAL_FONT_SIZE_MIN,
     TERMINAL_LINE_HEIGHT_DEFAULT, TERMINAL_LINE_HEIGHT_MAX, TERMINAL_LINE_HEIGHT_MIN,
-    clamp_terminal_font_size, clamp_terminal_line_height,
+    clamp_terminal_line_height,
 };
 
 use std::collections::{BTreeMap, HashSet};

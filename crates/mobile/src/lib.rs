@@ -4,7 +4,7 @@ pub use crate::chat::{
     BackgroundTaskHandle, ChatSessionHandle, SubagentSessionHandle, compute_tool_diff_json,
 };
 pub use crate::core::MobileCore;
-pub use crate::diagnostics::{clear_diagnostic_log, diagnostic_log, init_mobile_logging};
+pub use crate::diagnostics::{clear_diagnostic_log, diagnostic_log};
 pub use crate::error::MobileError;
 pub use crate::records::{
     AppPhase, ArtifactAction, BackgroundTaskObserver, BlobDownloadResult, ChatObserver,
@@ -13,10 +13,10 @@ pub use crate::records::{
     PushRegistrationRecord, RewindScopeKind, SubagentObserver, UrlAction, WorkspaceRecord,
 };
 
-pub mod chat;
-pub mod core;
-pub mod diagnostics;
-pub mod error;
-pub mod records;
+mod chat;
+mod core;
+mod diagnostics;
+mod error;
+mod records;
 
 uniffi::setup_scaffolding!();

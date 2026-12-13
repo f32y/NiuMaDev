@@ -62,13 +62,6 @@ impl RuntimeError {
         }
     }
 
-    pub fn to_domain_error(&self) -> DomainError {
-        match self {
-            Self::Domain(error) => error.clone(),
-            other => DomainError::new(other.code(), other.to_string()),
-        }
-    }
-
     /// Returns a clean user-facing error message without internal error code prefixes.
     pub fn user_message(&self) -> String {
         match self {

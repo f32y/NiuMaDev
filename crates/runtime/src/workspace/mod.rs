@@ -23,8 +23,7 @@ pub use trust::{
     is_unc_path, is_workspace_bundle_approved, list_approved_bundle_hashes,
     normalize_script_content, parse_codex_project_header_path, partition_workspace_trust_dirs,
     prepare_workspace_pre_trust, resolve_agent_trust_preset, scan_workspace_repo_scripts,
-    should_pre_trust_workspace, strip_windows_verbatim_prefix, to_workspace_trust_record_summary,
-    upsert_codex_project_trust_content,
+    should_pre_trust_workspace, strip_windows_verbatim_prefix, upsert_codex_project_trust_content,
 };
 
 pub(crate) mod external_mcp;

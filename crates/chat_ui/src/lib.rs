@@ -14,8 +14,7 @@ pub use crate::background_task_sheet::{
 };
 pub use crate::chat_find::{ChatFindMatch, find_substring_ranges};
 pub use crate::chat_lifecycle::{
-    chat_lifecycle_badge, chat_lifecycle_badge_label, chat_lifecycle_badge_tone,
-    chat_lifecycle_sort_rank,
+    chat_lifecycle_badge_label, chat_lifecycle_badge_tone, chat_lifecycle_sort_rank,
 };
 pub use crate::chat_view::{ChatView, ChatViewEvent, MessageActionTarget};
 pub use crate::client_commands::{

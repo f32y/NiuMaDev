@@ -736,10 +736,6 @@ impl QuestionDraftState {
             .count()
     }
 
-    pub fn can_submit(&self, prompt: &QuestionPrompt, cx: &App) -> bool {
-        self.find_first_invalid_index(prompt, cx).is_none()
-    }
-
     pub fn build_answers(&self, prompt: &QuestionPrompt, cx: &App) -> BTreeMap<String, Value> {
         let mut answers = BTreeMap::new();
 

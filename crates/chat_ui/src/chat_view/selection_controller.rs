@@ -41,18 +41,6 @@ impl ChatView {
         )
     }
 
-    pub fn is_selection_menu_open(&self) -> bool {
-        self.selection_menu_open
-    }
-
-    pub fn is_selection_context_menu_open(&self) -> bool {
-        self.selection_context_menu.is_some()
-    }
-
-    pub fn active_link_menu(&self) -> Option<&LinkMenuState> {
-        self.link_menu.as_ref()
-    }
-
     pub fn segment_bounds(&self, row_index: usize, segment_index: u32) -> Option<Bounds<Pixels>> {
         self.selection_registry
             .borrow()

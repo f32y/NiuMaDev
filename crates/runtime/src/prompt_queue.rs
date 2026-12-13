@@ -115,19 +115,6 @@ impl PromptQueue {
         self.items.push_front(item);
     }
 
-    pub fn update_text(&mut self, id: &str, text: String) -> bool {
-        for item in &mut self.items {
-            if item.id == id {
-                item.text = text;
-                item.editing = Some(false);
-
-                return true;
-            }
-        }
-
-        false
-    }
-
     pub fn update_item(
         &mut self,
         id: &str,

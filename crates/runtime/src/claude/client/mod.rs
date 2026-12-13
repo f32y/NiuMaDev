@@ -18,7 +18,6 @@ use nmd_protocol::id::{ExternalChatId, SubagentId};
 use nmd_protocol::mcp::McpServerConfig;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
-use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot};
 use tokio::task::{JoinHandle, spawn_blocking};
 use uuid::Uuid;
@@ -47,7 +46,7 @@ use crate::error::RuntimeError;
 use crate::interaction_bridge::PendingInteractionMap;
 use crate::managed_process::{DEFAULT_TERMINATE_GRACE, ManagedProcess};
 use crate::stdio_transport::{
-    StdioIncoming, StdioLineTransport, StdioTransportConfig, WriteCancelOutcome, WriteCancelToken,
+    StdioIncoming, StdioLineTransport, WriteCancelOutcome, WriteCancelToken,
 };
 
 const CONTROL_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -189,62 +188,6 @@ impl ClaudeClient {
         });
 
         (client, events_rx)
-    }
-
-    /// Convenience connector for in-memory duplex stream tests.
-    pub fn from_single_stream<R, W>(
-        incoming: R,
-        outgoing: W,
-        allow_bypass_permissions: bool,
-        transport_config: StdioTransportConfig,
-    ) -> (Arc<Self>, mpsc::UnboundedReceiver<ClientEvent>)
-    where
-        R: AsyncRead + Unpin + Send + 'static,
-        W: AsyncWrite + Unpin + Send + 'static,
-    {
-        struct OneShotConnector<R, W> {
-            streams: Mutex<Option<(R, W)>>,
-            config: StdioTransportConfig,
-        }
-
-        impl<R, W> ClaudeStreamConnector for OneShotConnector<R, W>
-        where
-            R: AsyncRead + Unpin + Send + 'static,
-            W: AsyncWrite + Unpin + Send + 'static,
-        {
-            fn connect(
-                &self,
-                _args: Vec<String>,
-                _cwd: PathBuf,
-            ) -> BoxFuture<'_, Result<ConnectedClaudeStreams, RuntimeError>> {
-                let pair = self.streams.lock().take();
-                let config = self.config;
-
-                Box::pin(async move {
-                    let Some((reader, writer)) = pair else {
-                        return Err(RuntimeError::not_ready(
-                            "One-shot Claude test stream already consumed",
-                        ));
-                    };
-
-                    let (transport, incoming_rx) =
-                        StdioLineTransport::start(reader, writer, config);
-
-                    Ok(ConnectedClaudeStreams {
-                        transport,
-                        incoming_rx,
-                        process: None,
-                    })
-                })
-            }
-        }
-
-        let connector: Arc<dyn ClaudeStreamConnector> = Arc::new(OneShotConnector {
-            streams: Mutex::new(Some((incoming, outgoing))),
-            config: transport_config,
-        });
-
-        Self::with_connector(connector, allow_bypass_permissions, Vec::new())
     }
 
     async fn start_session_process(

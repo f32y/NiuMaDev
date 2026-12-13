@@ -328,17 +328,6 @@ impl TerminalRecord {
     }
 }
 
-pub fn clamp_terminal_font_size(value: f64) -> u8 {
-    if !value.is_finite() {
-        return TERMINAL_FONT_SIZE_DEFAULT;
-    }
-
-    (value.round() as i64).clamp(
-        i64::from(TERMINAL_FONT_SIZE_MIN),
-        i64::from(TERMINAL_FONT_SIZE_MAX),
-    ) as u8
-}
-
 pub fn clamp_terminal_line_height(value: f32) -> f32 {
     if !value.is_finite() {
         return TERMINAL_LINE_HEIGHT_DEFAULT;

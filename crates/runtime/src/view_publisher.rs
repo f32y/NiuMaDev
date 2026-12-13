@@ -170,14 +170,6 @@ impl ViewPublisher {
         &self.slots
     }
 
-    pub fn has_pending(&self) -> bool {
-        !self.pending_ops.is_empty()
-    }
-
-    pub fn patch_log_len(&self) -> usize {
-        self.patch_log.len()
-    }
-
     pub fn patch_log_bytes(&self) -> usize {
         self.patch_log_bytes
     }

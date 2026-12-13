@@ -14,7 +14,7 @@ use nmd_protocol::provider::ProviderKind;
 use nmd_protocol::trust::{
     InspectedRepoScriptFile, RepoScriptApprovalMode, RepoScriptFileDigest, RepoScriptFileStatus,
     WorkspaceTrustApproveResult, WorkspaceTrustDisabledReason, WorkspaceTrustPolicy,
-    WorkspaceTrustPrepareResult, WorkspaceTrustRecordSummary,
+    WorkspaceTrustPrepareResult,
 };
 use nmd_protocol::workspace::WorkspaceConfig;
 use nmd_storage::records::RepoScriptTrustRecord;
@@ -365,20 +365,6 @@ pub fn build_approved_repo_script_trust_record(
         approved_files: files,
         approved_at_ms: now_ms,
         updated_at_ms: now_ms,
-    }
-}
-
-pub fn to_workspace_trust_record_summary(
-    record: &RepoScriptTrustRecord,
-) -> WorkspaceTrustRecordSummary {
-    WorkspaceTrustRecordSummary {
-        workspace_id: record.workspace_id.clone(),
-        latest_hash: record.latest_hash.clone(),
-        approved_hash_count: list_approved_bundle_hashes(Some(record)).len() as u64,
-        always_trust: record.always_trust,
-        approved_files: record.approved_files.clone(),
-        approved_at_ms: record.approved_at_ms,
-        updated_at_ms: record.updated_at_ms,
     }
 }
 

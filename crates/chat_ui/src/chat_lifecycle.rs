@@ -3,7 +3,7 @@
 use gpui::{App, SharedString};
 use nmd_i18n::tr;
 use nmd_protocol::workspace::ChatLifecycle;
-use nmd_ui::{Badge, UiTone};
+use nmd_ui::UiTone;
 
 /// Returns the localized status label for a conversation's lifecycle (or `"Current"` when active).
 pub fn chat_lifecycle_badge_label(
@@ -33,12 +33,6 @@ pub const fn chat_lifecycle_badge_tone(lifecycle: ChatLifecycle, is_active: bool
             ChatLifecycle::Archived => UiTone::Warn,
         }
     }
-}
-
-/// Builds a styled [`Badge`] for a conversation's lifecycle state.
-pub fn chat_lifecycle_badge(lifecycle: ChatLifecycle, is_active: bool, cx: &App) -> Badge {
-    Badge::new(chat_lifecycle_badge_label(lifecycle, is_active, cx))
-        .tone(chat_lifecycle_badge_tone(lifecycle, is_active))
 }
 
 /// Sort rank prioritizing resumable closed sessions ahead of open, active, and archived sessions.

@@ -95,13 +95,6 @@ impl ImageSourceRef {
             Self::DataUri { .. } => SharedString::from("embedded-image"),
         }
     }
-
-    pub fn declared_byte_length(&self) -> Option<u64> {
-        match self {
-            Self::Blob { byte_length, .. } if *byte_length > 0 => Some(*byte_length),
-            _ => None,
-        }
-    }
 }
 
 /// Resolution tier used to bound GPU texture memory based on display surface.

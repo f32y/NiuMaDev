@@ -100,7 +100,7 @@ impl Write for RingWriter {
 }
 
 /// Installs the global tracing subscriber capturing `nmd_mobile` and `nmd_remote` logs.
-pub fn init_mobile_logging() {
+pub(crate) fn init_mobile_logging() {
     INIT.get_or_init(|| {
         let filter = EnvFilter::new("warn,nmd_mobile=debug,nmd_remote=info,nmd_remote_core=info");
 

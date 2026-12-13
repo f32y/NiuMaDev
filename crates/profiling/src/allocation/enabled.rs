@@ -34,15 +34,6 @@ pub struct AllocationCounts {
 }
 
 impl AllocationCounts {
-    pub fn accumulate(&mut self, other: Self) {
-        self.allocations = self.allocations.wrapping_add(other.allocations);
-        self.reallocations = self.reallocations.wrapping_add(other.reallocations);
-        self.deallocations = self.deallocations.wrapping_add(other.deallocations);
-        self.allocated_bytes = self.allocated_bytes.wrapping_add(other.allocated_bytes);
-        self.reallocated_bytes = self.reallocated_bytes.wrapping_add(other.reallocated_bytes);
-        self.deallocated_bytes = self.deallocated_bytes.wrapping_add(other.deallocated_bytes);
-    }
-
     fn since(self, before: Self) -> Self {
         Self {
             allocations: self.allocations.wrapping_sub(before.allocations),

@@ -12,7 +12,7 @@ mod fork;
 mod providers;
 mod sessions;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -614,24 +614,6 @@ impl AppRuntime {
     pub fn is_chat_locally_active(&self, chat_id: &ChatId, check_now_ms: u64) -> bool {
         self.get_active_chat(chat_id)
             .is_some_and(|active| active.is_likely_local_external_write(check_now_ms))
-    }
-
-    pub fn locally_active_chat_ids(&self, check_now_ms: u64) -> HashSet<ChatId> {
-        let chats: Vec<(ChatId, Arc<ActiveChat>)> = self
-            .active_chats
-            .lock()
-            .iter()
-            .map(|(id, active)| (id.clone(), Arc::clone(active)))
-            .collect();
-
-        chats
-            .into_iter()
-            .filter_map(|(id, active)| {
-                active
-                    .is_likely_local_external_write(check_now_ms)
-                    .then_some(id)
-            })
-            .collect()
     }
 
     pub fn get_chat(&self, chat_id: &ChatId) -> Result<Option<ChatRecord>, RuntimeError> {

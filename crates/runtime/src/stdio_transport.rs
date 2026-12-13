@@ -149,10 +149,6 @@ impl StdioLineTransport {
         self.config
     }
 
-    pub fn queued_count(&self) -> usize {
-        self.queue.lock().entries.len()
-    }
-
     /// Enqueues a single newline-delimited frame without tearing down the transport when
     /// this caller overflows the frame limit or write queue cap.
     pub fn enqueue_line(&self, line: &str) -> Result<EnqueuedWrite, RuntimeError> {

@@ -88,25 +88,6 @@ impl BuiltinMcpEndpoint {
             },
         }
     }
-
-    pub fn to_stdio_bridge_config(&self, bridge_binary: impl Into<String>) -> McpServerConfig {
-        McpServerConfig {
-            id: McpServerId::from(HTML_RENDER_MCP_SERVER_NAME),
-            name: HTML_RENDER_MCP_SERVER_NAME.to_string(),
-            scope: McpServerScope::Global,
-            workspace_id: None,
-            enabled: true,
-            updated_at_ms: 0,
-            transport: McpTransportConfig::Stdio {
-                command: bridge_binary.into(),
-                args: vec!["--url".to_string(), self.url.clone()],
-                env: vec![McpKeyValueEntry {
-                    name: MCP_BRIDGE_TOKEN_ENV.to_string(),
-                    value: self.token.clone(),
-                }],
-            },
-        }
-    }
 }
 
 struct GrantStore {
