@@ -14,8 +14,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use std::{env, fs};
 
@@ -164,7 +164,7 @@ struct RuntimeBridgeInner {
     runtime: Arc<AppRuntime>,
     runtime_services_ready: AtomicBool,
     runtime_error: Mutex<Option<String>>,
-    terminal_registry: Mutex<Option<Arc<TerminalRuntimeRegistry>>>,
+    terminal_registry: OnceLock<Arc<TerminalRuntimeRegistry>>,
     remote_host: Mutex<Option<RemoteHostService>>,
     pending_options: Arc<Mutex<HashMap<ChatId, PendingChatOptions>>>,
     pending_warm_chats: Mutex<HashSet<ChatId>>,
@@ -384,7 +384,7 @@ impl RuntimeBridge {
                 runtime,
                 runtime_services_ready: AtomicBool::new(false),
                 runtime_error: Mutex::new(None),
-                terminal_registry: Mutex::new(None),
+                terminal_registry: OnceLock::new(),
                 remote_host: Mutex::new(None),
                 pending_options: Arc::new(Mutex::new(HashMap::new())),
                 pending_warm_chats: Mutex::new(HashSet::new()),
@@ -863,7 +863,7 @@ impl RuntimeBridge {
     }
 
     pub fn terminal_registry(&self) -> Option<Arc<TerminalRuntimeRegistry>> {
-        self.inner.terminal_registry.lock().clone()
+        self.inner.terminal_registry.get().cloned()
     }
 
     /// Lazily creates the process-wide `TerminalRuntimeRegistry` bound to GPUI's Tokio runtime.
@@ -875,29 +875,22 @@ impl RuntimeBridge {
         &self,
         handle: TokioHandle,
     ) -> Arc<TerminalRuntimeRegistry> {
-        let mut slot = self.inner.terminal_registry.lock();
-
-        if let Some(existing) = slot.as_ref() {
-            return Arc::clone(existing);
-        }
-
-        let registry = Arc::new(TerminalRuntimeRegistry::new(handle));
-
-        *slot = Some(Arc::clone(&registry));
-
-        registry
+        Arc::clone(
+            self.inner
+                .terminal_registry
+                .get_or_init(|| Arc::new(TerminalRuntimeRegistry::new(handle))),
+        )
     }
 
     pub fn terminal_diagnostics(&self) -> (usize, usize) {
         self.inner
             .terminal_registry
-            .lock()
-            .as_ref()
+            .get()
             .map_or((0, 0), |reg| (reg.active_count(), reg.total_blocks_bytes()))
     }
 
     pub fn shutdown_all_terminals(&self) {
-        if let Some(registry) = self.inner.terminal_registry.lock().as_ref() {
+        if let Some(registry) = self.inner.terminal_registry.get() {
             registry.shutdown_all();
         }
     }
