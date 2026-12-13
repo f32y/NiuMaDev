@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use nmd_protocol::chat::{SubagentStatus, ToolCallStatus};
 use nmd_protocol::id::{SubagentId, ToolCallId};
+use nmd_protocol::path::resolve_home_dir_from_lookup;
 use serde_json::{Map, Value};
 
 use crate::agent_client::{
@@ -39,9 +40,7 @@ pub fn resolve_antigravity_roots(env_overrides: &BTreeMap<String, String>) -> Ve
     };
 
     for key in ["AG_HOME", "ANTIGRAVITY_HOME"] {
-        if let Some(val) = env_overrides
-            .get(key)
-            .map(String::as_str)
+        if let Some(val) = crate::provider_ops::get_env_value(env_overrides, key)
             .map(str::trim)
             .filter(|v| !v.is_empty())
         {
@@ -55,15 +54,9 @@ pub fn resolve_antigravity_roots(env_overrides: &BTreeMap<String, String>) -> Ve
         }
     }
 
-    if let Some(home) = env_overrides
-        .get("HOME")
-        .or_else(|| env_overrides.get("USERPROFILE"))
-        .map(String::as_str)
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-    {
-        let home_path = PathBuf::from(home);
-
+    if let Some(home_path) = resolve_home_dir_from_lookup(|key| {
+        crate::provider_ops::get_env_value(env_overrides, key).map(str::to_string)
+    }) {
         push_unique(home_path.join(".gemini").join("antigravity-cli"));
         push_unique(home_path.join(".gemini").join("antigravity"));
     }

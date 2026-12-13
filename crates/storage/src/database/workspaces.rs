@@ -29,48 +29,7 @@ const REPO_SCRIPT_TRUST_COLUMNS: &str = "workspace_id, target_key, latest_hash,
   previous_hashes_json, always_trust, approved_files_json, approved_at_ms, updated_at_ms";
 
 pub fn normalize_workspace_path_key(raw: &str) -> String {
-    let trimmed = raw.trim();
-
-    #[cfg(windows)]
-    let normalized = {
-        let slashed = trimmed.replace('\\', "/");
-        let bytes = slashed.as_bytes();
-        let is_drive_root = bytes.len() >= 2 && bytes[1] == b':';
-
-        let stripped = slashed.trim_end_matches('/');
-
-        if is_drive_root && stripped.len() == 2 {
-            format!("{stripped}/").to_ascii_lowercase()
-        } else if stripped.is_empty() && !slashed.is_empty() {
-            "/".to_string()
-        } else {
-            stripped.to_ascii_lowercase()
-        }
-    };
-
-    #[cfg(target_os = "macos")]
-    let normalized = {
-        let stripped = trimmed.trim_end_matches('/');
-
-        if stripped.is_empty() && !trimmed.is_empty() {
-            "/".to_string()
-        } else {
-            stripped.to_lowercase()
-        }
-    };
-
-    #[cfg(not(any(windows, target_os = "macos")))]
-    let normalized = {
-        let stripped = trimmed.trim_end_matches('/');
-
-        if stripped.is_empty() && !trimmed.is_empty() {
-            "/".to_string()
-        } else {
-            stripped.to_string()
-        }
-    };
-
-    normalized
+    nmd_protocol::path::normalize_path_for_compare(raw)
 }
 
 fn map_workspace_row(row: &Row<'_>) -> SqliteResult<WorkspaceConfig> {

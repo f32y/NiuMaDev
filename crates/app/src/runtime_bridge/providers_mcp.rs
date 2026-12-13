@@ -1,8 +1,7 @@
 //! Provider configuration persistence, status probing, model discovery, onboarding, and MCP management.
 
 use std::collections::BTreeMap;
-use std::env;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -68,9 +67,7 @@ impl RuntimeBridge {
         &self,
         workspace: Option<&WorkspaceConfig>,
     ) -> Vec<DiscoveredExternalMcp> {
-        let home_dir = env::var_os("HOME")
-            .or_else(|| env::var_os("USERPROFILE"))
-            .map(PathBuf::from);
+        let home_dir = nmd_protocol::path::resolve_home_dir();
 
         let ws_root = workspace.map(|ws| Path::new(ws.root_path.as_str()));
         let ws_id = workspace.map(|ws| &ws.id);

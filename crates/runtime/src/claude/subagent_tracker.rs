@@ -4,6 +4,7 @@ use std::{env, fs};
 
 use nmd_protocol::chat::{SubagentOperation, SubagentStatus, ToolCallStatus};
 use nmd_protocol::id::{SubagentId, ToolCallId};
+use nmd_protocol::path::resolve_home_dir_from_lookup;
 use serde_json::{Map, Value};
 
 use crate::agent_client::{
@@ -1184,9 +1185,7 @@ fn find_claude_subagent_jsonl(
         push_root(PathBuf::from(dir));
     }
 
-    if let Some(dir) = env_overrides
-        .get("CLAUDE_CONFIG_DIR")
-        .map(String::as_str)
+    if let Some(dir) = crate::provider_ops::get_env_value(env_overrides, "CLAUDE_CONFIG_DIR")
         .map(str::trim)
         .filter(|val| !val.is_empty())
     {
@@ -1199,14 +1198,10 @@ fn find_claude_subagent_jsonl(
         push_root(PathBuf::from(dir.trim()));
     }
 
-    if let Some(home) = env_overrides
-        .get("HOME")
-        .or_else(|| env_overrides.get("USERPROFILE"))
-        .map(String::as_str)
-        .map(str::trim)
-        .filter(|val| !val.is_empty())
-    {
-        push_root(PathBuf::from(home).join(".claude"));
+    if let Some(home) = resolve_home_dir_from_lookup(|key| {
+        crate::provider_ops::get_env_value(env_overrides, key).map(str::to_string)
+    }) {
+        push_root(home.join(".claude"));
     }
 
     if let Some(home) = default_home_dir() {

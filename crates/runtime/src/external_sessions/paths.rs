@@ -4,9 +4,10 @@ use std::path::{Path, PathBuf};
 
 use nmd_protocol::chat::{ToolCallKind, ToolLocation};
 use nmd_protocol::id::{ExternalChatId, ProviderId};
+pub use nmd_protocol::path::normalize_path_for_compare;
 use nmd_protocol::path::{
     is_windows_drive_path, normalize_local_path, parse_file_uri_to_local_path,
-    strip_windows_drive_leading_slash,
+    resolve_home_dir_from_lookup,
 };
 use nmd_protocol::provider::{ProviderConfig, ProviderKind, ProviderOptions};
 use nmd_protocol::workspace::{ExternalChatSource, WorkspaceConfig};
@@ -52,52 +53,7 @@ pub struct ExternalScanRootsOverride {
 }
 
 pub fn default_home_dir() -> Option<PathBuf> {
-    if let Ok(home) = env::var("HOME")
-        && !home.trim().is_empty()
-    {
-        return Some(PathBuf::from(home.trim()));
-    }
-
-    if let Ok(profile) = env::var("USERPROFILE")
-        && !profile.trim().is_empty()
-    {
-        return Some(PathBuf::from(profile.trim()));
-    }
-
-    None
-}
-
-/// Normalizes a filesystem path for cross-platform comparison.
-pub fn normalize_path_for_compare(raw: &str) -> String {
-    let trimmed = raw.trim();
-
-    if trimmed.is_empty() {
-        return String::new();
-    }
-
-    let stripped = trimmed
-        .strip_prefix(r"\\?\UNC\")
-        .map(|rest| format!(r"\\{rest}"))
-        .or_else(|| trimmed.strip_prefix(r"\\?\").map(str::to_string))
-        .unwrap_or_else(|| trimmed.to_string());
-
-    let mut normalized = strip_windows_drive_leading_slash(&stripped).replace('\\', "/");
-
-    while normalized.len() > 1 && normalized.ends_with('/') {
-        let bytes = normalized.as_bytes();
-
-        if bytes.len() == 3 && bytes[1] == b':' && bytes[2] == b'/' {
-            break;
-        }
-
-        normalized.pop();
-    }
-
-    if cfg!(windows) {
-        normalized.make_ascii_lowercase();
-    }
-
-    normalized
+    nmd_protocol::path::resolve_home_dir()
 }
 
 /// Returns true when `candidate_cwd` matches `workspace.root_path` or any `additional_dirs`
@@ -342,9 +298,9 @@ pub fn resolve_antigravity_scan_roots(
 
     for provider in providers {
         if matches!(provider.options, ProviderOptions::Antigravity(_)) {
-            let env_home = provider_env_value(provider, "HOME")
-                .or_else(|| provider_env_value(provider, "USERPROFILE"))
-                .map(PathBuf::from);
+            let env_home = resolve_home_dir_from_lookup(|key| {
+                provider_env_value(provider, key).map(str::to_string)
+            });
 
             let home = env_home.or_else(|| default_home.clone());
 

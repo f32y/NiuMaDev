@@ -8,12 +8,12 @@
 //! atlas textures never leak.
 
 use std::collections::hash_map::DefaultHasher;
+use std::fs;
 use std::hash::{Hash, Hasher};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, LazyLock, OnceLock};
-use std::{env, fs};
 
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD as BASE64_STANDARD, URL_SAFE as BASE64_URL_SAFE};
@@ -649,22 +649,7 @@ fn resolve_home_dir() -> Option<&'static str> {
 
     HOME_DIR
         .get_or_init(|| {
-            if let Some(home) = env::var_os("HOME").filter(|v| !v.is_empty()) {
-                return Some(home.to_string_lossy().into_owned());
-            }
-
-            if let Some(profile) = env::var_os("USERPROFILE").filter(|v| !v.is_empty()) {
-                return Some(profile.to_string_lossy().into_owned());
-            }
-
-            let drive = env::var_os("HOMEDRIVE").filter(|v| !v.is_empty())?;
-            let path = env::var_os("HOMEPATH").filter(|v| !v.is_empty())?;
-
-            Some(format!(
-                "{}{}",
-                drive.to_string_lossy(),
-                path.to_string_lossy()
-            ))
+            nmd_protocol::path::resolve_home_dir().map(|path| path.to_string_lossy().into_owned())
         })
         .as_deref()
 }

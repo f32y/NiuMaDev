@@ -668,35 +668,5 @@ pub fn next_relative_time_refresh_delay_ms(updated_at_ms: u64, current_ms: u64) 
 }
 
 pub(super) fn normalize_workspace_path_key(raw: &str) -> String {
-    let trimmed = raw.trim();
-
-    if cfg!(windows) {
-        let stripped = if let Some(unc) = trimmed
-            .strip_prefix(r"\\?\UNC\")
-            .or_else(|| trimmed.strip_prefix(r"\\?\unc\"))
-        {
-            format!(r"\\{unc}")
-        } else if let Some(local) = trimmed.strip_prefix(r"\\?\") {
-            local.to_string()
-        } else {
-            trimmed.to_string()
-        };
-
-        let unified = stripped.replace('/', r"\");
-        let without_trailing = unified.trim_end_matches('\\');
-
-        let canonical = if without_trailing.len() == 2 && without_trailing.ends_with(':') {
-            format!(r"{without_trailing}\")
-        } else if without_trailing.is_empty() {
-            unified
-        } else {
-            without_trailing.to_string()
-        };
-
-        canonical.to_ascii_lowercase()
-    } else if trimmed == "/" {
-        "/".to_string()
-    } else {
-        trimmed.trim_end_matches('/').to_string()
-    }
+    nmd_protocol::path::normalize_path_for_compare(raw)
 }

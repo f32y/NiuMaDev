@@ -263,18 +263,7 @@ fn owned_registry_roots(root: &str) -> Vec<String> {
 fn normalize_windows_path(raw: &str) -> String {
     let trimmed = raw.trim().trim_matches('"');
 
-    let stripped = if let Some(unc) = trimmed
-        .strip_prefix(r"\\?\UNC\")
-        .or_else(|| trimmed.strip_prefix(r"\\?\unc\"))
-    {
-        format!(r"\\{unc}")
-    } else if let Some(local) = trimmed.strip_prefix(r"\\?\") {
-        local.to_string()
-    } else {
-        trimmed.to_string()
-    };
-
-    stripped.replace('/', r"\")
+    nmd_protocol::path::strip_windows_verbatim_prefix(trimmed).replace('/', r"\")
 }
 
 #[cfg(test)]

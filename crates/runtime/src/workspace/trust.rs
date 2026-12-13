@@ -6,6 +6,10 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, OnceLock, Weak};
 
 use nmd_protocol::id::WorkspaceId;
+pub use nmd_protocol::path::strip_windows_verbatim_prefix;
+use nmd_protocol::path::{
+    normalize_path_for_compare, resolve_home_dir, resolve_home_dir_from_lookup,
+};
 use nmd_protocol::provider::ProviderKind;
 use nmd_protocol::trust::{
     InspectedRepoScriptFile, RepoScriptApprovalMode, RepoScriptFileDigest, RepoScriptFileStatus,
@@ -982,30 +986,14 @@ fn resolve_agent_home(options: &WorkspaceTrustEnvOptions) -> PathBuf {
         return home.clone();
     }
 
-    let keys = if cfg!(windows) {
-        ["USERPROFILE", "HOME"]
-    } else {
-        ["HOME", "USERPROFILE"]
-    };
-
-    for key in keys {
-        if let Some(val) = options
-            .env
-            .get(key)
-            .map(String::as_str)
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-        {
-            return PathBuf::from(val);
-        }
+    if let Some(home) = resolve_home_dir_from_lookup(|key| {
+        crate::provider_ops::get_env_value(&options.env, key).map(str::to_string)
+    }) {
+        return home;
     }
 
-    for key in keys {
-        if let Ok(val) = env::var(key)
-            && !val.trim().is_empty()
-        {
-            return PathBuf::from(val);
-        }
+    if let Some(home) = resolve_home_dir() {
+        return home;
     }
 
     PathBuf::from("/")
@@ -1046,28 +1034,6 @@ fn collect_local_home_paths(options: &WorkspaceTrustEnvOptions) -> Vec<PathBuf> 
     }
 
     homes
-}
-
-/// Removes Windows extended-length verbatim prefixes (`\\?\`, `\\?\UNC\`, `//?/`, `//?/UNC/`)
-/// emitted by `fs::canonicalize` so CLI trust config keys match regular user-facing paths.
-pub fn strip_windows_verbatim_prefix(raw: &str) -> String {
-    if let Some(rest) = raw.strip_prefix(r"\\?\") {
-        if rest.len() >= 4 && rest[..3].eq_ignore_ascii_case("UNC") && rest.as_bytes()[3] == b'\\' {
-            return format!(r"\\{}", &rest[4..]);
-        }
-
-        return rest.to_string();
-    }
-
-    if let Some(rest) = raw.strip_prefix("//?/") {
-        if rest.len() >= 4 && rest[..3].eq_ignore_ascii_case("UNC") && rest.as_bytes()[3] == b'/' {
-            return format!("//{}", &rest[4..]);
-        }
-
-        return rest.to_string();
-    }
-
-    raw.to_string()
 }
 
 /// Returns whether `raw` denotes a Windows UNC network share path (`\\server\share` or `//server/share`).
@@ -1212,24 +1178,7 @@ fn clean_posix_path(path: &Path) -> String {
 }
 
 fn normalize_comparison_key(raw: &str) -> String {
-    let stripped = strip_windows_verbatim_prefix(raw.trim());
-    let replaced = stripped.replace('\\', "/");
-
-    if replaced == "/" {
-        return "/".to_string();
-    }
-
-    let trimmed = replaced.trim_end_matches('/');
-
-    if trimmed.is_empty() && replaced.starts_with('/') {
-        return "/".to_string();
-    }
-
-    if cfg!(windows) {
-        trimmed.to_ascii_lowercase()
-    } else {
-        trimmed.to_string()
-    }
+    normalize_path_for_compare(raw)
 }
 
 fn is_filesystem_root(key: &str) -> bool {

@@ -189,11 +189,10 @@ pub(super) fn inspect_claude_settings_json_for_log(env: &BTreeMap<String, String
         .filter(|val| !val.is_empty())
         .map(PathBuf::from)
         .or_else(|| {
-            get_env_value(env, "HOME")
-                .or_else(|| get_env_value(env, "USERPROFILE"))
-                .map(str::trim)
-                .filter(|val| !val.is_empty())
-                .map(|home| PathBuf::from(home).join(".claude"))
+            nmd_protocol::path::resolve_home_dir_from_lookup(|key| {
+                get_env_value(env, key).map(str::to_string)
+            })
+            .map(|home| home.join(".claude"))
         });
 
     let Some(dir) = config_dir else {
@@ -274,6 +273,10 @@ pub(super) fn log_claude_process_launch(
     launch_unset_env: &[String],
     config_dir: Option<&str>,
 ) {
+    if !tracing::enabled!(tracing::Level::DEBUG) {
+        return;
+    }
+
     let sanitized_args = sanitize_claude_cli_args_for_log(final_args);
 
     let anthropic_base_url = get_env_value(env, "ANTHROPIC_BASE_URL")
