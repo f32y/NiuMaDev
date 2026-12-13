@@ -282,7 +282,7 @@ impl RemoteHostClient {
             .ok_or_else(|| RemoteTransportError::ChannelClosed("host is not connected".into()))?;
 
         let seq = self.inner.next_req_id.fetch_add(1, Ordering::Relaxed);
-        let id = format!("ios-{seq}");
+        let id = format!("remote-{seq}");
         let (tx, rx) = oneshot::channel();
 
         self.inner.waiters.lock().rpcs.insert(id.clone(), tx);

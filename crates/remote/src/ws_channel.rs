@@ -1,29 +1,40 @@
 //! Noise-encrypted multiplexed WebSocket channel shared by host and client transports.
 
+#[cfg(any(feature = "client", feature = "host"))]
 use std::future::Future;
 use std::sync::Arc;
+#[cfg(any(feature = "client", feature = "host"))]
 use std::time::{Duration, Instant};
 
-use futures::{SinkExt, StreamExt};
-use nmd_protocol::remote::{RemoteClientHello, RemoteControlMessage, RemoteHostHello};
+use futures::SinkExt;
+#[cfg(any(feature = "client", feature = "host"))]
+use futures::StreamExt;
+use nmd_protocol::remote::RemoteControlMessage;
+#[cfg(feature = "client")]
+use nmd_protocol::remote::{RemoteClientHello, RemoteHostHello};
 #[cfg(feature = "host")]
 use nmd_remote_core::negotiate_preface;
+#[cfg(any(feature = "client", feature = "host"))]
 use nmd_remote_core::{
-    BinaryTransferAssembler, DeviceKey, FrameKind, FrameReassembler, NoiseHandshake,
-    NoiseTransport, Preface, PrefaceKind, build_noise_prologue, decode_frame, encode_binary_chunks,
-    encode_frames,
+    BinaryTransferAssembler, FrameKind, FrameReassembler, NoiseTransport, Preface, PrefaceKind,
+    build_noise_prologue, decode_frame, encode_binary_chunks, encode_frames,
 };
+#[cfg(feature = "client")]
+use nmd_remote_core::{DeviceKey, NoiseHandshake};
 use tokio::io::{AsyncRead, AsyncWrite};
 #[cfg(feature = "host")]
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
+#[cfg(any(feature = "client", feature = "host"))]
 use tokio::time::{sleep, timeout};
 #[cfg(feature = "host")]
 use tokio_tungstenite::MaybeTlsStream;
 use tokio_tungstenite::WebSocketStream;
+#[cfg(any(feature = "client", feature = "host"))]
+use tokio_tungstenite::tungstenite::Error as WsError;
+use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
-use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 #[cfg(feature = "host")]
 use wtransport::VarInt;
 #[cfg(feature = "host")]
@@ -39,9 +50,13 @@ pub const WS_CLOSE_HOST_OFFLINE: u16 = 4404;
 pub const WS_CLOSE_KEEPALIVE_TIMEOUT: u16 = 4408;
 pub const WS_CLOSE_RELAY_QUOTA: u16 = 4429;
 
+#[cfg(any(feature = "client", feature = "host"))]
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+#[cfg(any(feature = "client", feature = "host"))]
 const KEEPALIVE_IDLE: Duration = Duration::from_secs(25);
+#[cfg(any(feature = "client", feature = "host"))]
 const KEEPALIVE_PONG_TIMEOUT: Duration = Duration::from_secs(5);
+#[cfg(any(feature = "client", feature = "host"))]
 const OUTBOUND_QUEUE_CAP: usize = 256;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -62,6 +77,7 @@ pub enum ChannelInbound {
     Closed(ChannelCloseReason),
 }
 
+#[cfg_attr(not(any(feature = "client", feature = "host")), allow(dead_code))]
 enum OutboundPacket {
     Control(Arc<Vec<u8>>),
     Binary { transfer_id: u64, bytes: Vec<u8> },
@@ -131,6 +147,7 @@ impl EncryptedChannelRx {
     }
 }
 
+#[cfg(any(feature = "client", feature = "host"))]
 enum RawChannelEvent {
     Binary(Vec<u8>),
     Ping(Vec<u8>),
@@ -142,6 +159,7 @@ enum RawChannelEvent {
     Eof,
 }
 
+#[cfg(any(feature = "client", feature = "host"))]
 fn map_ws_next(next: Option<Result<Message, WsError>>) -> RawChannelEvent {
     match next {
         Some(Ok(Message::Binary(bytes))) => RawChannelEvent::Binary(bytes.to_vec()),
@@ -157,6 +175,7 @@ fn map_ws_next(next: Option<Result<Message, WsError>>) -> RawChannelEvent {
     }
 }
 
+#[cfg(any(feature = "client", feature = "host"))]
 trait RawChannelSocket: Send + 'static {
     fn send_binary_raw(
         &mut self,
@@ -174,6 +193,7 @@ trait RawChannelSocket: Send + 'static {
     fn recv_raw_event(&mut self) -> impl Future<Output = RawChannelEvent> + Send;
 }
 
+#[cfg(feature = "client")]
 impl<S> RawChannelSocket for WebSocketStream<S>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -201,6 +221,7 @@ where
     }
 }
 
+#[cfg(any(feature = "client", feature = "host"))]
 async fn encrypt_and_send_raw<S: RawChannelSocket>(
     sock: &mut S,
     transport: &mut NoiseTransport,
@@ -219,6 +240,7 @@ async fn encrypt_and_send_raw<S: RawChannelSocket>(
     Ok(())
 }
 
+#[cfg(any(feature = "client", feature = "host"))]
 fn spawn_encrypted_socket<S: RawChannelSocket>(
     mut sock: S,
     mut transport: NoiseTransport,
@@ -412,6 +434,7 @@ fn spawn_encrypted_socket<S: RawChannelSocket>(
 }
 
 /// Spawns encrypted reader/writer tasks over an already handshaken WebSocket stream.
+#[cfg(feature = "client")]
 pub fn spawn_encrypted_channel<S>(
     ws: WebSocketStream<S>,
     transport: NoiseTransport,
@@ -455,6 +478,7 @@ pub fn classify_close_frame(frame: Option<&CloseFrame>) -> ChannelCloseReason {
     }
 }
 
+#[cfg(feature = "client")]
 pub async fn read_binary_msg<S>(
     ws: &mut WebSocketStream<S>,
     after_preface: bool,
@@ -494,6 +518,7 @@ where
     }
 }
 
+#[cfg(feature = "client")]
 fn close_frame_to_error(frame: Option<&CloseFrame>, after_preface: bool) -> RemoteTransportError {
     let Some(frame) = frame else {
         return if after_preface {
@@ -515,6 +540,7 @@ fn close_frame_to_error(frame: Option<&CloseFrame>, after_preface: bool) -> Remo
 }
 
 /// Runs the client half of the v3 Preface + 1-RTT Noise IK (or IKpsk1) handshake.
+#[cfg(feature = "client")]
 pub async fn client_handshake<S>(
     mut ws: WebSocketStream<S>,
     local_key: &DeviceKey,
@@ -587,6 +613,7 @@ where
 }
 
 /// Output of host preface negotiation before reading Noise msg1.
+#[cfg(feature = "host")]
 pub struct NegotiatedHostPreface {
     pub kind: PrefaceKind,
     pub prologue: Vec<u8>,
