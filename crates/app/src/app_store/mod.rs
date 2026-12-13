@@ -896,8 +896,6 @@ impl AppStore {
         let typography = TypographyScale::new(
             self.preferences.font_size,
             self.preferences.transcript_font_size,
-            self.preferences.terminal.font_size,
-            self.preferences.terminal.line_height,
         );
 
         let resolved = resolve_theme_from_file(

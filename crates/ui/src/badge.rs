@@ -93,7 +93,6 @@ pub struct Chip {
     label: SharedString,
     icon: Option<IconName>,
     accent: bool,
-    bordered: bool,
 }
 
 impl Chip {
@@ -102,7 +101,6 @@ impl Chip {
             label: label.into(),
             icon: None,
             accent: false,
-            bordered: false,
         }
     }
 
@@ -111,18 +109,11 @@ impl Chip {
             label: label.into(),
             icon: Some(IconName::FileCode),
             accent: true,
-            bordered: false,
         }
     }
 
     pub fn icon(mut self, icon: IconName) -> Self {
         self.icon = Some(icon);
-
-        self
-    }
-
-    pub fn bordered(mut self) -> Self {
-        self.bordered = true;
 
         self
     }
@@ -150,10 +141,6 @@ impl RenderOnce for Chip {
             .text_color(fg)
             .flex_shrink_0()
             .font_family(theme.mono_font_family.clone());
-
-        if self.bordered {
-            chip = chip.border_1().border_color(theme.border_subtle);
-        }
 
         if let Some(icon) = self.icon {
             chip = chip.child(Icon::new(icon).size(px(12.0)).color(fg));

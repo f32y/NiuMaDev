@@ -5,8 +5,7 @@ use libghostty_vt_sys::{
     FocusEvent as VtFocusEvent, MouseAction as VtMouseAction, MouseButton as VtMouseButton,
     MouseEncoder as VtMouseEncoder, MouseEncoderOption as VtMouseEncoderOption,
     MouseEncoderSize as VtMouseEncoderSize, MouseEvent as VtMouseEvent,
-    MouseFormat as VtMouseFormat, MousePosition as VtMousePosition,
-    MouseTrackingMode as VtMouseTrackingMode, Result as VtResultCode, Terminal as VtTerminal,
+    MousePosition as VtMousePosition, Result as VtResultCode, Terminal as VtTerminal,
     ghostty_focus_encode, ghostty_mouse_encoder_encode, ghostty_mouse_encoder_free,
     ghostty_mouse_encoder_new, ghostty_mouse_encoder_reset, ghostty_mouse_encoder_setopt,
     ghostty_mouse_encoder_setopt_from_terminal, ghostty_mouse_event_clear_button,
@@ -16,7 +15,6 @@ use libghostty_vt_sys::{
 
 use crate::ghostty::error::{VtError, VtResult};
 use crate::ghostty::key_encoder::TerminalModifiers;
-use crate::ghostty::types::TerminalModes;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MouseAction {
@@ -105,50 +103,6 @@ impl MouseEncoder {
     ) -> Option<Vec<u8>> {
         unsafe {
             ghostty_mouse_encoder_setopt_from_terminal(self.encoder, terminal);
-        }
-
-        self.encode_common(input)
-    }
-
-    pub fn encode_with_modes(
-        &mut self,
-        modes: TerminalModes,
-        input: MouseEventInput,
-    ) -> Option<Vec<u8>> {
-        let tracking = if modes.contains(TerminalModes::MOUSE_MOTION) {
-            VtMouseTrackingMode::ANY
-        } else if modes.contains(TerminalModes::MOUSE_DRAG) {
-            VtMouseTrackingMode::BUTTON
-        } else if modes.contains(TerminalModes::MOUSE_REPORT_CLICK) {
-            VtMouseTrackingMode::NORMAL
-        } else {
-            return None;
-        };
-
-        let format = if modes.contains(TerminalModes::SGR_PIXELS_MOUSE) {
-            VtMouseFormat::SGR_PIXELS
-        } else if modes.contains(TerminalModes::SGR_MOUSE) {
-            VtMouseFormat::SGR
-        } else if modes.contains(TerminalModes::URXVT_MOUSE) {
-            VtMouseFormat::URXVT
-        } else if modes.contains(TerminalModes::UTF8_MOUSE) {
-            VtMouseFormat::UTF8
-        } else {
-            VtMouseFormat::X10
-        };
-
-        unsafe {
-            ghostty_mouse_encoder_setopt(
-                self.encoder,
-                VtMouseEncoderOption::EVENT,
-                (&tracking as *const VtMouseTrackingMode::Type).cast(),
-            );
-
-            ghostty_mouse_encoder_setopt(
-                self.encoder,
-                VtMouseEncoderOption::FORMAT,
-                (&format as *const VtMouseFormat::Type).cast(),
-            );
         }
 
         self.encode_common(input)

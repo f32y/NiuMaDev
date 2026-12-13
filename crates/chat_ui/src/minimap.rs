@@ -111,7 +111,6 @@ pub enum MinimapEvent {
 /// Pure computed bar layout entry for one slot on the minimap rail.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ComputedMinimapBar {
-    pub slot_index: usize,
     pub is_major: bool,
     pub is_active: bool,
     pub is_hovered: bool,
@@ -128,11 +127,8 @@ pub struct ComputedMinimapBar {
 pub struct MinimapRailLayout {
     pub resting_count: usize,
     pub expanded_count: usize,
-    pub resting_height: f32,
-    pub expanded_height: f32,
     pub rail_top: f32,
     pub rail_height: f32,
-    pub active_slot: usize,
     pub bars: Vec<ComputedMinimapBar>,
 }
 
@@ -518,11 +514,8 @@ pub fn compute_minimap_bars(
         return MinimapRailLayout {
             resting_count: 0,
             expanded_count: 0,
-            resting_height: 0.0,
-            expanded_height: 0.0,
             rail_top,
             rail_height: 0.0,
-            active_slot: 0,
             bars: Vec::new(),
         };
     }
@@ -686,7 +679,6 @@ pub fn compute_minimap_bars(
         let height = lerp(base_h, BAR_HOVER_PEAK_HEIGHT_PX, wave);
 
         bars.push(ComputedMinimapBar {
-            slot_index,
             is_major,
             is_active,
             is_hovered,
@@ -702,11 +694,8 @@ pub fn compute_minimap_bars(
     MinimapRailLayout {
         resting_count,
         expanded_count,
-        resting_height,
-        expanded_height,
         rail_top,
         rail_height,
-        active_slot,
         bars,
     }
 }

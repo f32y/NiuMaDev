@@ -60,16 +60,8 @@ pub fn prev_log_file_name(index: usize) -> String {
 /// Hold this in `main()` for the entire lifetime of the application so buffered records are
 /// flushed before process exit.
 pub struct LogGuard {
-    log_path: PathBuf,
     writer: Option<BackgroundLogWriter>,
     thread: Option<JoinHandle<()>>,
-}
-
-impl LogGuard {
-    /// Path to the active log file opened for this launch.
-    pub fn log_path(&self) -> &Path {
-        &self.log_path
-    }
 }
 
 impl Drop for LogGuard {
@@ -145,7 +137,6 @@ pub fn init_logging(data_dir: &Path) -> Option<LogGuard> {
     );
 
     Some(LogGuard {
-        log_path,
         writer: Some(writer),
         thread: Some(thread),
     })
@@ -601,7 +592,6 @@ mod tests {
         let (writer, thread) = BackgroundLogWriter::spawn(file).expect("spawn writer");
 
         let guard = LogGuard {
-            log_path: log_path.clone(),
             writer: Some(writer.clone()),
             thread: Some(thread),
         };
@@ -661,7 +651,6 @@ mod tests {
         let (writer, thread) = BackgroundLogWriter::spawn(file).expect("spawn writer");
 
         let guard = LogGuard {
-            log_path: log_path.clone(),
             writer: Some(writer.clone()),
             thread: Some(thread),
         };

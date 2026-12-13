@@ -178,12 +178,6 @@ impl ProviderIcon {
         self
     }
 
-    pub fn accent_dot(mut self, color: Option<Hsla>) -> Self {
-        self.accent_dot = color;
-
-        self
-    }
-
     pub fn accent_css(mut self, css_color: Option<&str>) -> Self {
         self.accent_dot = css_color.and_then(parse_css_color);
 

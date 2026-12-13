@@ -48,7 +48,6 @@ pub type HighlightedDiffLines = Arc<Vec<Vec<HighlightRun>>>;
 pub struct HighlightCacheStats {
     pub entries: usize,
     pub total_bytes: usize,
-    pub engine_loaded: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -445,7 +444,6 @@ pub fn highlight_cache_stats() -> HighlightCacheStats {
     HighlightCacheStats {
         entries: cache.map.len(),
         total_bytes: cache.total_bytes,
-        engine_loaded: is_highlight_engine_loaded(),
     }
 }
 

@@ -66,16 +66,6 @@ pub enum ThemePreference {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum WindowBackdrop {
-    #[default]
-    None,
-    Mica,
-    MicaAlt,
-    Acrylic,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
 pub enum SendShortcut {
     #[default]
     Enter,
@@ -298,23 +288,6 @@ pub struct AppUpdateState {
     pub error_message: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ExternalEditorPreference {
-    #[default]
-    Auto,
-    Vscode,
-    Cursor,
-    Antigravity,
-    Windsurf,
-    Zed,
-    Vscodium,
-    Sublime,
-    Webstorm,
-    Idea,
-    Custom,
-}
-
 pub fn clamp_chat_font_size(value: f64) -> f32 {
     if !value.is_finite() {
         return CHAT_FONT_SIZE_DEFAULT;
@@ -436,7 +409,6 @@ pub struct AppPreferences {
     pub accent_color: Option<String>,
     pub code_theme: String,
     pub diff_palette: DiffPalettePreference,
-    pub window_backdrop: WindowBackdrop,
     pub default_provider_id: ProviderId,
     pub send_shortcut: SendShortcut,
     pub busy_submit_behavior: BusySubmitBehavior,
@@ -458,8 +430,6 @@ pub struct AppPreferences {
     pub frame_rate_limit: FrameRateLimit,
     pub confirm_before_close_tab: bool,
     pub confirm_before_close_window: bool,
-    pub external_editor: ExternalEditorPreference,
-    pub external_editor_custom_path: Option<String>,
     pub auto_pre_trust_workspaces: bool,
     #[serde(default)]
     pub monitor_external_session_changes: bool,
@@ -491,7 +461,6 @@ pub fn create_default_preferences() -> AppPreferences {
         accent_color: None,
         code_theme: "follow-theme".to_string(),
         diff_palette: DiffPalettePreference::FollowTheme,
-        window_backdrop: WindowBackdrop::None,
         default_provider_id: ProviderId::from(DEFAULT_PROVIDER_ID),
         send_shortcut: SendShortcut::Enter,
         busy_submit_behavior: BusySubmitBehavior::Queue,
@@ -508,8 +477,6 @@ pub fn create_default_preferences() -> AppPreferences {
         frame_rate_limit: FrameRateLimit::Vsync,
         confirm_before_close_tab: false,
         confirm_before_close_window: false,
-        external_editor: ExternalEditorPreference::Auto,
-        external_editor_custom_path: None,
         auto_pre_trust_workspaces: true,
         monitor_external_session_changes: false,
         notify_on_approval: true,
@@ -563,8 +530,6 @@ pub struct AppPreferencesPatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diff_palette: Option<DiffPalettePreference>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub window_backdrop: Option<WindowBackdrop>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_provider_id: Option<ProviderId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub send_shortcut: Option<SendShortcut>,
@@ -608,14 +573,6 @@ pub struct AppPreferencesPatch {
     pub confirm_before_close_tab: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirm_before_close_window: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub external_editor: Option<ExternalEditorPreference>,
-    #[serde(
-        default,
-        deserialize_with = "deserialize_double_option",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub external_editor_custom_path: Option<Option<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_pre_trust_workspaces: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -670,10 +627,6 @@ impl AppPreferences {
 
         if let Some(diff_palette) = patch.diff_palette {
             self.diff_palette = diff_palette;
-        }
-
-        if let Some(window_backdrop) = patch.window_backdrop {
-            self.window_backdrop = window_backdrop;
         }
 
         if let Some(default_provider_id) = patch.default_provider_id {
@@ -738,14 +691,6 @@ impl AppPreferences {
 
         if let Some(confirm_before_close_window) = patch.confirm_before_close_window {
             self.confirm_before_close_window = confirm_before_close_window;
-        }
-
-        if let Some(external_editor) = patch.external_editor {
-            self.external_editor = external_editor;
-        }
-
-        if let Some(external_editor_custom_path) = patch.external_editor_custom_path {
-            self.external_editor_custom_path = external_editor_custom_path;
         }
 
         if let Some(auto_pre_trust_workspaces) = patch.auto_pre_trust_workspaces {

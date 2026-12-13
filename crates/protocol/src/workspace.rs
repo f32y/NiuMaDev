@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::id::{ChatId, ExternalChatId, ProviderId, TerminalId, TranscriptItemId, WorkspaceId};
+use crate::id::{ChatId, ExternalChatId, ProviderId, TerminalId, WorkspaceId};
 use crate::provider::ProviderKind;
 use crate::trust::WorkspaceTrustPolicy;
 
@@ -104,55 +104,6 @@ impl ChatKind {
             _ => Self::Main,
         }
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ChatSummary {
-    #[serde(rename = "sessionId")]
-    pub chat_id: ChatId,
-    pub workspace_id: WorkspaceId,
-    pub provider_id: ProviderId,
-    #[serde(rename = "driver")]
-    pub provider_kind: ProviderKind,
-    #[serde(rename = "harnessId")]
-    pub backend_id: String,
-    #[serde(
-        rename = "externalSessionId",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub external_chat_id: Option<ExternalChatId>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub imported_from: Option<ExternalChatSource>,
-    pub cwd: String,
-    pub title: String,
-    pub updated_at_ms: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub archived_at_ms: Option<u64>,
-    pub has_pending_permission: bool,
-    pub active: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub hibernated: Option<bool>,
-    pub lifecycle: ChatLifecycle,
-    #[serde(
-        rename = "sessionKind",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub chat_kind: Option<ChatKind>,
-    #[serde(
-        rename = "parentSessionId",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub parent_chat_id: Option<ChatId>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub forked_from_turn: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub forked_from_item_id: Option<TranscriptItemId>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub forked_item_count: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

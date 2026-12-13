@@ -1,7 +1,7 @@
 use std::fmt;
 
 use base64::Engine;
-use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use base64::engine::general_purpose::STANDARD;
 use nmd_protocol::id::DeviceId;
 use sha2::{Digest, Sha256};
 use snow::Builder;
@@ -75,10 +75,6 @@ impl DeviceKey {
 
     pub fn public_key_b64(&self) -> String {
         encode_public_key_b64(&self.public)
-    }
-
-    pub fn public_key_b64url(&self) -> String {
-        URL_SAFE_NO_PAD.encode(self.public)
     }
 
     pub fn device_id(&self) -> DeviceId {

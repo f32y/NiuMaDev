@@ -9,12 +9,6 @@ const DEFAULT_CHAT_FONT_SIZE: f32 = 14.0;
 const MIN_CHAT_FONT_SIZE: f32 = 10.0;
 const MAX_CHAT_FONT_SIZE: f32 = 24.0;
 const DEFAULT_TRANSCRIPT_FONT_SIZE: f32 = 14.0;
-const DEFAULT_TERMINAL_FONT_SIZE: u8 = 13;
-const MIN_TERMINAL_FONT_SIZE: u8 = 10;
-const MAX_TERMINAL_FONT_SIZE: u8 = 24;
-const DEFAULT_TERMINAL_LINE_HEIGHT: f32 = 1.0;
-const MIN_TERMINAL_LINE_HEIGHT: f32 = 1.0;
-const MAX_TERMINAL_LINE_HEIGHT: f32 = 2.0;
 
 fn snap_half_point(value: f32, default: f32) -> f32 {
     if !value.is_finite() {
@@ -239,17 +233,10 @@ pub struct TypographyScale {
     pub transcript_font_size: f32,
     pub code_font_size: f32,
     pub chat_line_height: f32,
-    pub terminal_font_size: f32,
-    pub terminal_line_height: f32,
 }
 
 impl TypographyScale {
-    pub fn new(
-        chat_font_size: f32,
-        transcript_font_size: f32,
-        terminal_font_size: u8,
-        terminal_line_height: f32,
-    ) -> Self {
+    pub fn new(chat_font_size: f32, transcript_font_size: f32) -> Self {
         let chat = snap_half_point(chat_font_size, DEFAULT_CHAT_FONT_SIZE);
         let transcript = snap_half_point(transcript_font_size, DEFAULT_TRANSCRIPT_FONT_SIZE);
         let code = (chat - 1.0).max(MIN_CHAT_FONT_SIZE);
@@ -262,30 +249,18 @@ impl TypographyScale {
             1.72
         };
 
-        let term_size = terminal_font_size.clamp(MIN_TERMINAL_FONT_SIZE, MAX_TERMINAL_FONT_SIZE);
-
-        let term_line =
-            terminal_line_height.clamp(MIN_TERMINAL_LINE_HEIGHT, MAX_TERMINAL_LINE_HEIGHT);
-
         Self {
             chat_font_size: chat,
             transcript_font_size: transcript,
             code_font_size: code,
             chat_line_height: line_height,
-            terminal_font_size: f32::from(term_size),
-            terminal_line_height: term_line,
         }
     }
 }
 
 impl Default for TypographyScale {
     fn default() -> Self {
-        Self::new(
-            DEFAULT_CHAT_FONT_SIZE,
-            DEFAULT_TRANSCRIPT_FONT_SIZE,
-            DEFAULT_TERMINAL_FONT_SIZE,
-            DEFAULT_TERMINAL_LINE_HEIGHT,
-        )
+        Self::new(DEFAULT_CHAT_FONT_SIZE, DEFAULT_TRANSCRIPT_FONT_SIZE)
     }
 }
 

@@ -64,12 +64,6 @@ impl StatusPlaceholderCard {
         self
     }
 
-    pub fn badges(mut self, labels: impl IntoIterator<Item = SharedString>) -> Self {
-        self.badges.extend(labels);
-
-        self
-    }
-
     pub fn action(mut self, element: impl IntoElement) -> Self {
         self.actions.push(element.into_any_element());
 

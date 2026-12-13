@@ -35,31 +35,11 @@ pub enum StorageError {
 }
 
 impl StorageError {
-    pub fn is_interrupted(&self) -> bool {
-        matches!(
-            self,
-            Self::Database {
-                kind: DatabaseErrorKind::Interrupted,
-                ..
-            }
-        )
-    }
-
     pub fn is_constraint_violation(&self) -> bool {
         matches!(
             self,
             Self::Database {
                 kind: DatabaseErrorKind::ConstraintViolation,
-                ..
-            }
-        )
-    }
-
-    pub fn is_busy(&self) -> bool {
-        matches!(
-            self,
-            Self::Database {
-                kind: DatabaseErrorKind::Busy,
                 ..
             }
         )

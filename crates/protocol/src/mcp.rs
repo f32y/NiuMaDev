@@ -88,9 +88,10 @@ pub struct McpServerConfig {
     pub transport: McpTransportConfig,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum McpImportConflictStrategy {
+    #[default]
     Overwrite,
     Skip,
 }

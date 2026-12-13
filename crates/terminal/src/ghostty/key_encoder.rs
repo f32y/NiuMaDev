@@ -16,7 +16,6 @@ use libghostty_vt_sys::{
 };
 
 use crate::ghostty::error::{VtError, VtResult};
-use crate::ghostty::types::TerminalModes;
 
 macro_rules! define_terminal_keys {
     (
@@ -228,61 +227,6 @@ impl KeyEncoder {
 
         unsafe {
             ghostty_key_encoder_setopt_from_terminal(self.encoder, terminal);
-
-            ghostty_key_encoder_setopt(
-                self.encoder,
-                VtKeyEncoderOption::MACOS_OPTION_AS_ALT,
-                (&opt_alt as *const VtOptionAsAlt::Type).cast(),
-            );
-        }
-
-        self.encode_event(input)
-    }
-
-    /// Encodes `input` using a lock-free `TerminalModes` snapshot (usable off the actor thread).
-    pub fn encode_with_modes(
-        &mut self,
-        modes: TerminalModes,
-        option_as_alt: OptionAsAlt,
-        input: &KeyInput,
-    ) -> Option<Vec<u8>> {
-        let app_cursor = modes.contains(TerminalModes::APP_CURSOR);
-        let app_keypad = modes.contains(TerminalModes::APP_KEYPAD);
-        let alt_esc = modes.contains(TerminalModes::ALT_ESC_PREFIX);
-        let modify_other_2 = modes.contains(TerminalModes::MODIFY_OTHER_KEYS_2);
-        let kitty_flags = modes.kitty_keyboard_flags();
-        let opt_alt = option_as_alt.to_vt();
-
-        unsafe {
-            ghostty_key_encoder_setopt(
-                self.encoder,
-                VtKeyEncoderOption::CURSOR_KEY_APPLICATION,
-                (&app_cursor as *const bool).cast(),
-            );
-
-            ghostty_key_encoder_setopt(
-                self.encoder,
-                VtKeyEncoderOption::KEYPAD_KEY_APPLICATION,
-                (&app_keypad as *const bool).cast(),
-            );
-
-            ghostty_key_encoder_setopt(
-                self.encoder,
-                VtKeyEncoderOption::ALT_ESC_PREFIX,
-                (&alt_esc as *const bool).cast(),
-            );
-
-            ghostty_key_encoder_setopt(
-                self.encoder,
-                VtKeyEncoderOption::MODIFY_OTHER_KEYS_STATE_2,
-                (&modify_other_2 as *const bool).cast(),
-            );
-
-            ghostty_key_encoder_setopt(
-                self.encoder,
-                VtKeyEncoderOption::KITTY_FLAGS,
-                (&kitty_flags as *const u8).cast(),
-            );
 
             ghostty_key_encoder_setopt(
                 self.encoder,

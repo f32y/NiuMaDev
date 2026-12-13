@@ -16,8 +16,8 @@ use gpui::{
 use gpui_tokio::Tokio;
 use image::{ImageBuffer, ImageFormat as RasterImageFormat, Rgba};
 use nmd_chat_ui::{
-    CompletionTrigger, MINIMAP_RESTING_MAX_BARS, MessageActionTarget, PreparedRow,
-    clear_mermaid_cache, detect_completion_trigger, filter_slash_commands,
+    CompletionTrigger, MINIMAP_RESTING_MAX_BARS, MergedSlashCommand, MessageActionTarget,
+    PreparedRow, clear_mermaid_cache, detect_completion_trigger, filter_merged_slash_commands,
     resolve_auth_required_guidance,
 };
 use nmd_i18n::ActiveLocale;
@@ -2950,16 +2950,25 @@ fn completion_trigger_detection_and_slash_filtering_handle_boundaries() {
     );
 
     let commands = vec![
-        SlashCommand::command("compact", "Compress conversation history"),
-        SlashCommand::command("review", "Review git diff changes"),
-        SlashCommand::command("context-review", "Inspect context"),
+        MergedSlashCommand {
+            command: SlashCommand::command("compact", "Compress conversation history"),
+            is_builtin: false,
+        },
+        MergedSlashCommand {
+            command: SlashCommand::command("review", "Review git diff changes"),
+            is_builtin: false,
+        },
+        MergedSlashCommand {
+            command: SlashCommand::command("context-review", "Inspect context"),
+            is_builtin: false,
+        },
     ];
 
-    let filtered = filter_slash_commands(&commands, "rev", 8);
+    let filtered = filter_merged_slash_commands(&commands, "rev", 8);
 
     assert_eq!(filtered.len(), 2);
-    assert_eq!(filtered[0].name, "review");
-    assert_eq!(filtered[1].name, "context-review");
+    assert_eq!(filtered[0].command.name, "review");
+    assert_eq!(filtered[1].command.name, "context-review");
 }
 
 struct MockCaptureClient {

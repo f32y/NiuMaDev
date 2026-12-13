@@ -9,6 +9,9 @@ publish.workspace = true
 name = "nmd_ui"
 path = "src/lib.rs"
 
+[features]
+test-support = []
+
 [lints]
 workspace = true
 

@@ -728,14 +728,6 @@ impl QuestionDraftState {
             .position(|field| !self.validate_field(field, cx).valid)
     }
 
-    pub fn answered_count(&self, prompt: &QuestionPrompt, cx: &App) -> usize {
-        prompt
-            .questions
-            .iter()
-            .filter(|field| self.validate_field(field, cx).answered)
-            .count()
-    }
-
     pub fn build_answers(&self, prompt: &QuestionPrompt, cx: &App) -> BTreeMap<String, Value> {
         let mut answers = BTreeMap::new();
 

@@ -1,11 +1,8 @@
 use std::time::{Duration, Instant};
 
-use gpui::{
-    Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, WindowAppearance,
-};
+use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, WindowAppearance};
 use gpui_tokio::Tokio;
 use nmd_protocol::state::ResolvedLocale;
-use tempfile::TempDir;
 use tokio::time::sleep;
 
 use super::MainView;
@@ -41,25 +38,6 @@ pub(super) fn mount_main_view(
     (view, visual_cx)
 }
 
-#[allow(dead_code)]
-pub(super) fn boot_main_view(
-    cx: &mut TestAppContext,
-) -> (
-    TempDir,
-    RuntimeBridge,
-    Entity<MainView>,
-    &mut VisualTestContext,
-) {
-    let temp_dir = TempDir::new().expect("temp data dir");
-    let bridge = RuntimeBridge::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
-
-    init_test_app(cx);
-
-    let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
-
-    (temp_dir, bridge, view, visual_cx)
-}
-
 pub(super) fn click_debug(visual_cx: &mut VisualTestContext, selector: &'static str) {
     let bounds = visual_cx
         .debug_bounds(selector)
@@ -75,12 +53,6 @@ pub(super) fn click_debug_no_park(visual_cx: &mut VisualTestContext, selector: &
         .unwrap_or_else(|| panic!("expected debug selector `{selector}` to be rendered"));
 
     visual_cx.simulate_click(bounds.center(), Modifiers::none());
-}
-
-#[allow(dead_code)]
-pub(super) fn click_center(visual_cx: &mut VisualTestContext, bounds: Bounds<Pixels>) {
-    visual_cx.simulate_click(bounds.center(), Modifiers::none());
-    visual_cx.run_until_parked();
 }
 
 pub(super) async fn wait_until<F>(

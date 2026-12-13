@@ -85,17 +85,6 @@ impl ScrollArea {
 
         self
     }
-
-    pub fn children<I, E>(mut self, children: I) -> Self
-    where
-        I: IntoIterator<Item = E>,
-        E: IntoElement,
-    {
-        self.children
-            .extend(children.into_iter().map(IntoElement::into_any_element));
-
-        self
-    }
 }
 
 impl RenderOnce for ScrollArea {

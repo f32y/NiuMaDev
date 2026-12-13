@@ -3,8 +3,6 @@ use gpui::{
     ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
-use crate::assets::IconName;
-use crate::icon::Icon;
 use crate::styled_ext::{Disableable, Selectable};
 use crate::theme::ActiveTheme;
 
@@ -12,17 +10,15 @@ type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
 type DebugSelectorFn = Box<dyn Fn() -> String + 'static>;
 
-/// Selectable single-choice or multi-choice card with radio/checkbox indicator,
-/// title, optional description, trailing slot, and optional nested footer.
+/// Selectable single-choice card with radio indicator, title, optional description,
+/// and optional nested footer.
 #[derive(IntoElement)]
 pub struct ChoiceCard {
     id: ElementId,
     title: SharedString,
     description: Option<SharedString>,
     selected: bool,
-    multi: bool,
     disabled: bool,
-    trailing: Option<AnyElement>,
     footer: Option<AnyElement>,
     debug_selector: Option<DebugSelectorFn>,
     on_click: Option<ClickHandler>,
@@ -35,9 +31,7 @@ impl ChoiceCard {
             title: title.into(),
             description: None,
             selected: false,
-            multi: false,
             disabled: false,
-            trailing: None,
             footer: None,
             debug_selector: None,
             on_click: None,
@@ -46,18 +40,6 @@ impl ChoiceCard {
 
     pub fn description(mut self, description: impl Into<SharedString>) -> Self {
         self.description = Some(description.into());
-
-        self
-    }
-
-    pub fn multi(mut self, multi: bool) -> Self {
-        self.multi = multi;
-
-        self
-    }
-
-    pub fn trailing(mut self, trailing: impl IntoElement) -> Self {
-        self.trailing = Some(trailing.into_any_element());
 
         self
     }
@@ -117,58 +99,24 @@ impl RenderOnce for ChoiceCard {
             theme.bg_control
         };
 
-        let indicator = if self.multi {
-            let mut box_el = div()
-                .flex()
-                .items_center()
-                .justify_center()
-                .flex_shrink_0()
-                .mt(px(1.5))
-                .size(px(15.0))
-                .rounded(px(4.0))
-                .border_1()
-                .border_color(if self.selected {
-                    theme.accent
-                } else {
-                    theme.border_strong
-                })
-                .bg(if self.selected {
-                    theme.accent
-                } else {
-                    theme.bg_panel
-                });
+        let mut indicator = div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .flex_shrink_0()
+            .mt(px(1.5))
+            .size(px(15.0))
+            .rounded_full()
+            .border_1()
+            .border_color(if self.selected {
+                theme.accent
+            } else {
+                theme.border_strong
+            });
 
-            if self.selected {
-                box_el = box_el.child(
-                    Icon::new(IconName::Check)
-                        .size(px(10.5))
-                        .color(theme.accent_fg),
-                );
-            }
-
-            box_el
-        } else {
-            let mut ring = div()
-                .flex()
-                .items_center()
-                .justify_center()
-                .flex_shrink_0()
-                .mt(px(1.5))
-                .size(px(15.0))
-                .rounded_full()
-                .border_1()
-                .border_color(if self.selected {
-                    theme.accent
-                } else {
-                    theme.border_strong
-                });
-
-            if self.selected {
-                ring = ring.child(div().size(px(7.0)).rounded_full().bg(theme.accent));
-            }
-
-            ring
-        };
+        if self.selected {
+            indicator = indicator.child(div().size(px(7.0)).rounded_full().bg(theme.accent));
+        }
 
         let mut text_col = div()
             .flex()
@@ -194,17 +142,13 @@ impl RenderOnce for ChoiceCard {
             );
         }
 
-        let mut header = div()
+        let header = div()
             .flex()
             .items_start()
             .gap(px(10.0))
             .w_full()
             .child(indicator)
             .child(text_col);
-
-        if let Some(trailing) = self.trailing {
-            header = header.child(div().flex_shrink_0().child(trailing));
-        }
 
         let mut card = div()
             .id(self.id)

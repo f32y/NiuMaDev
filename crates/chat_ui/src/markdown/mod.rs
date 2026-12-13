@@ -56,13 +56,6 @@ pub struct StyledSpans {
 }
 
 impl StyledSpans {
-    pub fn plain(text: impl Into<SharedString>) -> Self {
-        Self {
-            text: text.into(),
-            runs: Vec::new(),
-        }
-    }
-
     pub fn is_empty(&self) -> bool {
         self.text.is_empty()
     }

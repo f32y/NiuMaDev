@@ -20,7 +20,6 @@ pub struct FloatingScrollPill {
     label: SharedString,
     icon: IconName,
     height: Pixels,
-    bottom_offset: Pixels,
     debug_selector: Option<DebugSelectorFn>,
     on_click: Option<ClickHandler>,
 }
@@ -32,7 +31,6 @@ impl FloatingScrollPill {
             label: label.into(),
             icon: IconName::ArrowDown,
             height: px(30.0),
-            bottom_offset: px(12.0),
             debug_selector: None,
             on_click: None,
         }
@@ -46,12 +44,6 @@ impl FloatingScrollPill {
 
     pub fn height(mut self, height: Pixels) -> Self {
         self.height = height;
-
-        self
-    }
-
-    pub fn bottom_offset(mut self, offset: Pixels) -> Self {
-        self.bottom_offset = offset;
 
         self
     }
@@ -133,7 +125,7 @@ impl RenderOnce for FloatingScrollPill {
 
         div()
             .absolute()
-            .bottom(self.bottom_offset)
+            .bottom(px(12.0))
             .left_0()
             .right_0()
             .flex()

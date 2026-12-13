@@ -27,7 +27,6 @@ use nmd_protocol::id::{
 };
 use nmd_protocol::mcp::{McpServerApproval, McpServerConfig, PersistedMcpApprovals};
 use nmd_protocol::provider::{ProviderConfig, ProviderKind, ProviderModelSettings};
-use nmd_protocol::state::{AppPreferencesPatch, DesktopUiStatePatch, PatchedAppState};
 use nmd_protocol::workspace::{ChatKind, ChatLifecycle, WorkspaceConfig};
 use nmd_storage::Database;
 use nmd_storage::blob_store::BlobStore;
@@ -582,29 +581,6 @@ impl AppRuntime {
         }
 
         Ok(deleted_chats)
-    }
-
-    pub async fn patch_app_state(
-        &self,
-        preferences_patch: Option<AppPreferencesPatch>,
-        desktop_ui_patch: Option<DesktopUiStatePatch>,
-    ) -> Result<PatchedAppState, RuntimeError> {
-        let monitor_toggle = preferences_patch
-            .as_ref()
-            .and_then(|patch| patch.monitor_external_session_changes);
-
-        let now = now_ms();
-
-        let patched = self
-            .db
-            .write(move |db| db.patch_persisted_app_state(preferences_patch, desktop_ui_patch, now))
-            .await?;
-
-        if let Some(enabled) = monitor_toggle {
-            self.set_external_sync_monitoring_enabled(enabled);
-        }
-
-        Ok(patched)
     }
 
     pub async fn effective_mcp_servers(

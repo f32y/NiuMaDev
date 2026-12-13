@@ -19,7 +19,6 @@ pub struct OverlayMotion {
     pub offset_enter: Point<Pixels>,
     pub offset_exit: Point<Pixels>,
     pub pivot: Point<f32>,
-    pub exit_duration: Duration,
 }
 
 impl OverlayMotion {
@@ -45,7 +44,6 @@ impl OverlayMotion {
                 y: px(5.0),
             },
             pivot: Point { x: 0.5, y: 0.5 },
-            exit_duration: Self::DIALOG_EXIT_DURATION,
         }
     }
 
@@ -65,7 +63,6 @@ impl OverlayMotion {
                 y: px(offset_y.as_f32() * 0.6),
             },
             pivot,
-            exit_duration: Self::POPOVER_EXIT_DURATION,
         }
     }
 
@@ -85,7 +82,6 @@ impl OverlayMotion {
                 y: px(6.0),
             },
             pivot: Point { x: 1.0, y: 1.0 },
-            exit_duration: Self::TOAST_EXIT_DURATION,
         }
     }
 }

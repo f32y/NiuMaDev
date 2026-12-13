@@ -25,9 +25,8 @@ pub use crate::client_commands::{
 pub use crate::completion_popup::{
     CompletionDismissFn, CompletionHoverFn, CompletionItem, CompletionPopupState,
     CompletionSelectFn, CompletionTrigger, MAX_COMPLETION_ITEMS, detect_completion_trigger,
-    filter_merged_slash_commands, filter_skill_commands, filter_slash_commands,
-    format_mention_replacement, format_mention_token, format_skill_replacement,
-    render_completion_popup,
+    filter_merged_slash_commands, filter_skill_commands, format_mention_replacement,
+    format_mention_token, format_skill_replacement, render_completion_popup,
 };
 pub use crate::diff_body::{clear_diff_shaped_line_cache, diff_shaped_line_cache_len};
 pub use crate::diff_stats::{

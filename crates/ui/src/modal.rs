@@ -466,16 +466,6 @@ impl ConfirmDialog {
         self
     }
 
-    pub fn warning(mut self, warning: bool) -> Self {
-        self.tone = if warning {
-            ConfirmTone::Warning
-        } else {
-            ConfirmTone::Neutral
-        };
-
-        self
-    }
-
     pub fn destructive(mut self, destructive: bool) -> Self {
         self.tone = if destructive {
             ConfirmTone::Danger

@@ -3,6 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use nmd_protocol::id::{McpServerId, WorkspaceId};
+pub use nmd_protocol::mcp::McpImportConflictStrategy;
 use nmd_protocol::mcp::{
     McpKeyValueEntry, McpServerConfig, McpServerScope, McpServerTransport, McpTransportConfig,
 };
@@ -13,13 +14,6 @@ use toml_edit::{DocumentMut, Item};
 use uuid::Uuid;
 
 use crate::error::RuntimeError;
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum McpImportConflictStrategy {
-    #[default]
-    Overwrite,
-    Skip,
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ExternalMcpSource {

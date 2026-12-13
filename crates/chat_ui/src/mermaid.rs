@@ -79,7 +79,6 @@ pub struct MermaidThemeSnapshot {
     pub note_bg: String,
     pub note_border: String,
     pub accent_color: String,
-    pub warn_color: String,
     pub danger_color: String,
     pub font_family: String,
 }
@@ -169,7 +168,6 @@ impl MermaidThemeSnapshot {
         let note_bg = rgba_hex(composite_rgba(Rgba::from(theme.warn_soft), canvas_base));
         let note_border = rgba_hex(composite_rgba(Rgba::from(theme.warn), canvas_base));
         let accent_color = rgba_hex(accent_rgba);
-        let warn_color = rgba_hex(composite_rgba(Rgba::from(theme.warn), canvas_base));
         let danger_color = rgba_hex(composite_rgba(Rgba::from(theme.danger_soft), canvas_base));
         let font_family = mermaid_font_stack_for_ui_font(theme.ui_font_family.as_ref());
         let fingerprint = compute_mermaid_theme_fingerprint(theme);
@@ -191,7 +189,6 @@ impl MermaidThemeSnapshot {
             note_bg,
             note_border,
             accent_color,
-            warn_color,
             danger_color,
             font_family,
         }

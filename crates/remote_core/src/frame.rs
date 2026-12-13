@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::time::Duration;
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Instant;
 
@@ -13,7 +12,6 @@ pub const MAX_MESSAGE_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_TOTAL_PENDING_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_PENDING_STREAMS: usize = 16;
 pub const MAX_FRAGMENTS_PER_MESSAGE: usize = 1024;
-pub const PARTIAL_TIMEOUT: Duration = Duration::from_secs(60);
 pub const PARTIAL_TIMEOUT_MS: u64 = 60_000;
 
 pub const BINARY_CHUNK_HEADER_LEN: usize = 24;
@@ -252,14 +250,6 @@ impl FrameReassembler {
             .saturating_sub(completed.bytes.len());
 
         Ok(Some((frame.stream, completed.kind, completed.bytes)))
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn evict_expired(&mut self, now: Instant) {
-        let origin = *self.instant_origin.get_or_insert(now);
-        let now_ms = now.saturating_duration_since(origin).as_millis() as u64;
-
-        self.evict_expired_at_ms(now_ms);
     }
 
     pub fn evict_expired_at_ms(&mut self, now_ms: u64) {
@@ -521,14 +511,6 @@ impl BinaryTransferAssembler {
             .saturating_sub(completed.bytes.len());
 
         Ok(Some((header.transfer_id, completed.bytes)))
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn evict_expired(&mut self, now: Instant) {
-        let origin = *self.instant_origin.get_or_insert(now);
-        let now_ms = now.saturating_duration_since(origin).as_millis() as u64;
-
-        self.evict_expired_at_ms(now_ms);
     }
 
     pub fn evict_expired_at_ms(&mut self, now_ms: u64) {

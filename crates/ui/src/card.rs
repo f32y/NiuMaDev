@@ -63,7 +63,6 @@ impl RenderOnce for InsetCanvas {
 /// Clean rounded card container used for summaries, diff rollups, and dialogs.
 #[derive(IntoElement)]
 pub struct Card {
-    elevated: bool,
     glass: bool,
     hairline: bool,
     padding: f32,
@@ -73,18 +72,11 @@ pub struct Card {
 impl Card {
     pub fn new() -> Self {
         Self {
-            elevated: false,
             glass: false,
             hairline: false,
             padding: 14.0,
             children: Vec::new(),
         }
-    }
-
-    pub fn elevated(mut self) -> Self {
-        self.elevated = true;
-
-        self
     }
 
     pub fn glass(mut self) -> Self {
@@ -135,8 +127,6 @@ impl RenderOnce for Card {
 
         if self.glass {
             card = card.shadow(theme.shadow_glass.clone());
-        } else if self.elevated {
-            card = card.shadow(theme.shadow_card.clone());
         }
 
         if self.glass || self.hairline {
@@ -354,7 +344,6 @@ pub struct Banner {
     icon: Option<IconName>,
     title: Option<SharedString>,
     message: SharedString,
-    action: Option<AnyElement>,
     compact: bool,
     flat: bool,
 }
@@ -366,7 +355,6 @@ impl Banner {
             icon: None,
             title: None,
             message: message.into(),
-            action: None,
             compact: false,
             flat: false,
         }
@@ -380,12 +368,6 @@ impl Banner {
 
     pub fn title(mut self, title: impl Into<SharedString>) -> Self {
         self.title = Some(title.into());
-
-        self
-    }
-
-    pub fn action(mut self, action: impl IntoElement) -> Self {
-        self.action = Some(action.into_any_element());
 
         self
     }
@@ -466,19 +448,13 @@ impl RenderOnce for Banner {
                 .border_color(fg.opacity(0.22));
         }
 
-        banner = banner
+        banner
             .child(
                 div()
                     .flex_shrink_0()
                     .child(Icon::new(icon).size(px(icon_sz)).color(fg)),
             )
-            .child(text_col);
-
-        if let Some(action) = self.action {
-            banner = banner.child(div().flex_shrink_0().child(action));
-        }
-
-        banner
+            .child(text_col)
     }
 }
 
@@ -493,7 +469,6 @@ enum DividerCenter {
 /// 1px hairline divider, optionally showing a centered muted text label or bordered pill.
 #[derive(IntoElement)]
 pub struct Divider {
-    vertical: bool,
     center: Option<DividerCenter>,
     margin_y: Option<Pixels>,
 }
@@ -501,15 +476,6 @@ pub struct Divider {
 impl Divider {
     pub fn horizontal() -> Self {
         Self {
-            vertical: false,
-            center: None,
-            margin_y: None,
-        }
-    }
-
-    pub fn vertical() -> Self {
-        Self {
-            vertical: true,
             center: None,
             margin_y: None,
         }
@@ -517,15 +483,6 @@ impl Divider {
 
     pub fn label(mut self, label: impl Into<SharedString>) -> Self {
         self.center = Some(DividerCenter::Label(label.into()));
-
-        self
-    }
-
-    pub fn pill(mut self, icon: Option<IconName>, label: impl Into<SharedString>) -> Self {
-        self.center = Some(DividerCenter::Pill {
-            icon: icon.map(|name| (name, None)),
-            label: label.into(),
-        });
 
         self
     }
@@ -550,10 +507,6 @@ impl RenderOnce for Divider {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let color = theme.border_subtle;
-
-        if self.vertical {
-            return div().w(px(1.0)).h_full().bg(color).flex_shrink_0();
-        }
 
         let Some(center) = self.center else {
             let mut line = div().w_full().h(px(1.0)).bg(color).flex_shrink_0();
@@ -623,12 +576,7 @@ impl RenderOnce for Divider {
 pub struct EmptyState {
     icon: IconName,
     title: SharedString,
-    subtitle: Option<SharedString>,
     description: Option<SharedString>,
-    badges: Vec<AnyElement>,
-    actions: Vec<AnyElement>,
-    card: bool,
-    compact: bool,
 }
 
 impl EmptyState {
@@ -636,47 +584,12 @@ impl EmptyState {
         Self {
             icon,
             title: title.into(),
-            subtitle: None,
             description: None,
-            badges: Vec::new(),
-            actions: Vec::new(),
-            card: false,
-            compact: false,
         }
-    }
-
-    pub fn subtitle(mut self, subtitle: impl Into<SharedString>) -> Self {
-        self.subtitle = Some(subtitle.into());
-
-        self
     }
 
     pub fn description(mut self, description: impl Into<SharedString>) -> Self {
         self.description = Some(description.into());
-
-        self
-    }
-
-    pub fn badge(mut self, badge: impl IntoElement) -> Self {
-        self.badges.push(badge.into_any_element());
-
-        self
-    }
-
-    pub fn action(mut self, action: impl IntoElement) -> Self {
-        self.actions.push(action.into_any_element());
-
-        self
-    }
-
-    pub fn card(mut self) -> Self {
-        self.card = true;
-
-        self
-    }
-
-    pub fn compact(mut self) -> Self {
-        self.compact = true;
 
         self
     }
@@ -687,45 +600,30 @@ impl RenderOnce for EmptyState {
         let theme = cx.theme();
         let (icon_bg, icon_fg) = UiTone::Neutral.soft_colors(theme);
 
-        let (pad, gap, circle_sz, icon_sz, title_sz) = if self.compact {
-            (16.0, 6.0, 30.0, 15.0, 13.0)
-        } else {
-            (24.0, 8.0, 36.0, 18.0, 14.0)
-        };
-
         let mut column = div()
             .flex()
             .flex_col()
             .items_center()
             .justify_center()
-            .gap(px(gap))
-            .p(px(pad))
+            .gap(px(8.0))
+            .p(px(24.0))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_center()
-                    .size(px(circle_sz))
+                    .size(px(36.0))
                     .rounded_full()
                     .bg(icon_bg)
-                    .child(Icon::new(self.icon).size(px(icon_sz)).color(icon_fg)),
+                    .child(Icon::new(self.icon).size(px(18.0)).color(icon_fg)),
             )
             .child(
                 div()
-                    .text_size(px(title_sz))
+                    .text_size(px(14.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.fg_primary)
                     .child(self.title),
             );
-
-        if let Some(subtitle) = self.subtitle {
-            column = column.child(
-                div()
-                    .text_size(px(12.5))
-                    .text_color(theme.fg_secondary)
-                    .child(subtitle),
-            );
-        }
 
         if let Some(description) = self.description {
             column = column.child(
@@ -734,46 +632,6 @@ impl RenderOnce for EmptyState {
                     .text_color(theme.fg_muted)
                     .child(description),
             );
-        }
-
-        if !self.badges.is_empty() {
-            let mut row = div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .justify_center()
-                .gap(px(6.0))
-                .pt(px(2.0));
-
-            for badge in self.badges {
-                row = row.child(badge);
-            }
-
-            column = column.child(row);
-        }
-
-        if !self.actions.is_empty() {
-            let mut row = div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .justify_center()
-                .gap(px(8.0))
-                .pt(px(6.0));
-
-            for action in self.actions {
-                row = row.child(action);
-            }
-
-            column = column.child(row);
-        }
-
-        if self.card {
-            column = column
-                .rounded(px(14.0))
-                .border_1()
-                .border_color(theme.border_subtle)
-                .bg(theme.bg_panel);
         }
 
         column

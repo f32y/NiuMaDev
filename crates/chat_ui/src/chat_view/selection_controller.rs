@@ -22,10 +22,6 @@ use crate::selection::{
 use crate::selection_menu::{LinkMenuState, SelectionMenuCallbacks};
 
 impl ChatView {
-    pub fn selection(&self) -> Option<&TranscriptSelection> {
-        self.selection.as_ref()
-    }
-
     pub fn selected_text(&self) -> String {
         let Some(selection) = &self.selection else {
             return String::new();

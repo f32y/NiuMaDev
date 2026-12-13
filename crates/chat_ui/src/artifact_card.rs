@@ -69,12 +69,6 @@ impl PlanArtifactCard {
         self
     }
 
-    pub fn proceed_shortcut(mut self, shortcut: Option<SharedString>) -> Self {
-        self.proceed_shortcut = shortcut;
-
-        self
-    }
-
     pub fn on_proceed(mut self, handler: Option<ArtifactActionHandler>) -> Self {
         self.on_proceed = handler;
 

@@ -344,10 +344,6 @@ impl PromptCacheTtl {
             }
         }
     }
-
-    pub fn millis(self) -> Option<u64> {
-        self.minutes().map(|minutes| u64::from(minutes) * 60_000)
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

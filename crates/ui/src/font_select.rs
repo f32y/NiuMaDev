@@ -528,10 +528,6 @@ impl FontSelect {
         self.open_presence.is_open()
     }
 
-    pub fn selected(&self) -> Option<&SharedString> {
-        self.selected.as_ref()
-    }
-
     pub fn set_selected(&mut self, selected: Option<SharedString>, cx: &mut Context<Self>) {
         if self.selected == selected {
             return;
@@ -629,6 +625,7 @@ impl FontSelect {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn set_search_query_for_test(&mut self, query: impl Into<String>, cx: &mut Context<Self>) {
         let query = query.into();
 

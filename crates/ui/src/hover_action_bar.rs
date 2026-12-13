@@ -93,7 +93,6 @@ pub struct HoverActionBar {
     padding_right: Option<Pixels>,
     margin_y: Option<Pixels>,
     debug_selector: Option<SharedString>,
-    items: Vec<HoverActionItem>,
     items_builder: Option<LazyItemsBuilder>,
 }
 
@@ -107,7 +106,6 @@ impl HoverActionBar {
             padding_right: None,
             margin_y: None,
             debug_selector: None,
-            items: Vec::new(),
             items_builder: None,
         }
     }
@@ -142,12 +140,6 @@ impl HoverActionBar {
         self
     }
 
-    pub fn item(mut self, item: HoverActionItem) -> Self {
-        self.items.push(item);
-
-        self
-    }
-
     /// Defers item construction until the bar is visible or fading out, avoiding
     /// closure and timestamp allocations on every hidden row per frame.
     pub fn items_lazy(mut self, builder: impl Fn() -> Vec<HoverActionItem> + 'static) -> Self {
@@ -165,7 +157,6 @@ impl RenderOnce for HoverActionBar {
         let fg_muted = theme.fg_muted;
         let visible = self.visible;
         let debug_selector = self.debug_selector;
-        let items = self.items;
         let items_builder = self.items_builder;
 
         let mut slot = div().flex().items_center().h(self.height);
@@ -195,7 +186,7 @@ impl RenderOnce for HoverActionBar {
                 }
 
                 let built_lazy = items_builder.as_ref().map(|build| build());
-                let resolved_items: &[HoverActionItem] = built_lazy.as_deref().unwrap_or(&items);
+                let resolved_items: &[HoverActionItem] = built_lazy.as_deref().unwrap_or(&[]);
 
                 let mut actions = div()
                     .flex()

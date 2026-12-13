@@ -346,41 +346,6 @@ pub fn filter_merged_slash_commands(
         .collect()
 }
 
-/// Filters and ranks slash commands by prefix, name substring, and description substring.
-pub fn filter_slash_commands(
-    commands: &[SlashCommand],
-    query: &str,
-    limit: usize,
-) -> Vec<SlashCommand> {
-    let needle = query.trim().trim_start_matches('/').to_ascii_lowercase();
-
-    if needle.is_empty() {
-        return commands.iter().take(limit).cloned().collect();
-    }
-
-    let mut ranked: Vec<(u8, usize, &SlashCommand)> = Vec::new();
-
-    for (idx, cmd) in commands.iter().enumerate() {
-        let name_lower = cmd.name.trim_start_matches('/').to_ascii_lowercase();
-
-        if name_lower.starts_with(&needle) {
-            ranked.push((0, idx, cmd));
-        } else if name_lower.contains(&needle) {
-            ranked.push((1, idx, cmd));
-        } else if cmd.description.to_ascii_lowercase().contains(&needle) {
-            ranked.push((2, idx, cmd));
-        }
-    }
-
-    ranked.sort_by_key(|(tier, idx, _)| (*tier, *idx));
-
-    ranked
-        .into_iter()
-        .take(limit)
-        .map(|(_, _, cmd)| cmd.clone())
-        .collect()
-}
-
 /// Renders an upward-anchored floating completion sheet directly above the composer card.
 pub fn render_completion_popup(
     state: &CompletionPopupState,

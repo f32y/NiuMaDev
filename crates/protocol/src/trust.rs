@@ -106,15 +106,3 @@ pub struct WorkspaceTrustApproveResult {
     pub pre_trusted_dirs: Vec<String>,
     pub skipped_dirs: Vec<String>,
 }
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WorkspaceTrustRecordSummary {
-    pub workspace_id: WorkspaceId,
-    pub latest_hash: Option<String>,
-    pub approved_hash_count: u64,
-    pub always_trust: bool,
-    pub approved_files: Vec<RepoScriptFileDigest>,
-    pub approved_at_ms: u64,
-    pub updated_at_ms: u64,
-}

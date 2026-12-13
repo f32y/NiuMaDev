@@ -168,12 +168,6 @@ impl Button {
         self
     }
 
-    pub fn pill(mut self) -> Self {
-        self.pill = true;
-
-        self
-    }
-
     pub fn rounded_rect(mut self) -> Self {
         self.pill = false;
 
@@ -253,7 +247,6 @@ impl RenderOnce for Button {
 pub struct IconButton {
     common: ButtonCommon,
     icon: IconName,
-    icon_color: Option<Hsla>,
     rounded_full: bool,
 }
 
@@ -264,15 +257,8 @@ impl IconButton {
         Self {
             common: ButtonCommon::new(id.into(), ButtonVariant::Ghost),
             icon,
-            icon_color: None,
             rounded_full: false,
         }
-    }
-
-    pub fn icon_color(mut self, color: Hsla) -> Self {
-        self.icon_color = Some(color);
-
-        self
     }
 
     pub fn rounded_full(mut self) -> Self {
@@ -310,11 +296,7 @@ impl RenderOnce for IconButton {
             self.common.tooltip,
         );
 
-        element.child(
-            Icon::new(self.icon)
-                .size(size.icon_size())
-                .color(self.icon_color.unwrap_or(style.fg)),
-        )
+        element.child(Icon::new(self.icon).size(size.icon_size()).color(style.fg))
     }
 }
 

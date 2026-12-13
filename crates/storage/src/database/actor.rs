@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
-use nmd_protocol::id::{ChatId, DeviceId, ProviderId, TerminalId};
+use nmd_protocol::id::{ChatId, ProviderId, TerminalId};
 use parking_lot::{Condvar, Mutex};
 use rusqlite::InterruptHandle;
 use tokio::sync::oneshot;
@@ -31,7 +31,6 @@ pub enum CoalesceKey {
     TerminalMeta(TerminalId),
     TerminalDrawerOpen(TerminalId),
     TerminalHibernated(TerminalId),
-    RemoteDeviceLastSeen(DeviceId),
 }
 
 type BoxedOrderedJob = Box<dyn FnOnce(&mut SqliteConn) + Send + 'static>;

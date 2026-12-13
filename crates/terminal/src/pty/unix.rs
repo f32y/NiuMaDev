@@ -14,7 +14,7 @@ use std::{env, ptr};
 
 use tokio::io::unix::AsyncFd;
 use tokio::signal::unix::{Signal, SignalKind, signal};
-use tracing::{info, warn};
+use tracing::info;
 
 use crate::pty::{AsyncPty, PtySize, PtySpawnOptions, home_directory};
 
@@ -59,17 +59,6 @@ impl KillOnCloseJob {
 pub struct ProcessTree(Weak<ProcessGroup>);
 
 impl ProcessTree {
-    pub fn other_process_count(&self) -> usize {
-        match self.process_count() {
-            Ok(count) => count.saturating_sub(1),
-            Err(error) => {
-                warn!("failed to count child processes: {error}");
-
-                0
-            }
-        }
-    }
-
     pub fn process_count(&self) -> io::Result<usize> {
         self.0
             .upgrade()

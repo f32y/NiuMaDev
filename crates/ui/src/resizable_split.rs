@@ -92,12 +92,6 @@ impl ResizableSplit {
         self
     }
 
-    pub fn thickness(mut self, thickness: Pixels) -> Self {
-        self.thickness = thickness.max(px(4.0));
-
-        self
-    }
-
     pub fn on_resize(mut self, handler: impl Fn(f32, &mut Window, &mut App) + 'static) -> Self {
         self.on_resize = Some(Rc::new(handler));
 

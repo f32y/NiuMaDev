@@ -269,7 +269,6 @@ pub struct QuestionField {
 #[serde(rename_all = "snake_case")]
 pub enum QuestionPromptSource {
     ElicitationForm,
-    PermissionInteraction,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

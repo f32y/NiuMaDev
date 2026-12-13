@@ -3,9 +3,8 @@ use std::str;
 
 use bitflags::bitflags;
 use libghostty_vt_sys::{
-    CellWide as VtCellWide, ColorRgb as VtColorRgb, KITTY_KEY_DISAMBIGUATE, KITTY_KEY_REPORT_ALL,
-    KITTY_KEY_REPORT_ALTERNATES, KITTY_KEY_REPORT_ASSOCIATED, KITTY_KEY_REPORT_EVENTS,
-    SgrUnderline as VtSgrUnderline, ghostty_color_palette_default, ghostty_color_rgb_get,
+    CellWide as VtCellWide, ColorRgb as VtColorRgb, SgrUnderline as VtSgrUnderline,
+    ghostty_color_palette_default, ghostty_color_rgb_get,
 };
 use nmd_protocol::terminal::{TerminalColorScheme, normalize_hex_color};
 
@@ -470,31 +469,5 @@ bitflags! {
 impl TerminalModes {
     pub fn mouse_reporting_active(self) -> bool {
         self.intersects(Self::MOUSE_REPORT_CLICK | Self::MOUSE_DRAG | Self::MOUSE_MOTION)
-    }
-
-    pub fn kitty_keyboard_flags(self) -> u8 {
-        let mut flags = 0u8;
-
-        if self.contains(Self::DISAMBIGUATE_ESC_CODES) {
-            flags |= KITTY_KEY_DISAMBIGUATE;
-        }
-
-        if self.contains(Self::REPORT_EVENT_TYPES) {
-            flags |= KITTY_KEY_REPORT_EVENTS;
-        }
-
-        if self.contains(Self::REPORT_ALTERNATE_KEYS) {
-            flags |= KITTY_KEY_REPORT_ALTERNATES;
-        }
-
-        if self.contains(Self::REPORT_ALL_KEYS_AS_ESC) {
-            flags |= KITTY_KEY_REPORT_ALL;
-        }
-
-        if self.contains(Self::REPORT_ASSOCIATED_TEXT) {
-            flags |= KITTY_KEY_REPORT_ASSOCIATED;
-        }
-
-        flags
     }
 }

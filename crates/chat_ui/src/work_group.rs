@@ -1231,20 +1231,15 @@ fn render_tool_io_box(
 #[cfg(test)]
 mod tests {
     use nmd_protocol::state::{
-        CHAT_FONT_SIZE_DEFAULT, TERMINAL_FONT_SIZE_DEFAULT, TERMINAL_LINE_HEIGHT_DEFAULT,
-        TRANSCRIPT_FONT_SIZE_DEFAULT, TRANSCRIPT_FONT_SIZE_MAX, TRANSCRIPT_FONT_SIZE_MIN,
+        CHAT_FONT_SIZE_DEFAULT, TRANSCRIPT_FONT_SIZE_DEFAULT, TRANSCRIPT_FONT_SIZE_MAX,
+        TRANSCRIPT_FONT_SIZE_MIN,
     };
     use nmd_ui::{Theme, TypographyScale};
 
     use super::WorkGroupTypography;
 
     fn theme_with_transcript_size(size: f32) -> Theme {
-        Theme::default_light().with_typography(TypographyScale::new(
-            CHAT_FONT_SIZE_DEFAULT,
-            size,
-            TERMINAL_FONT_SIZE_DEFAULT,
-            TERMINAL_LINE_HEIGHT_DEFAULT,
-        ))
+        Theme::default_light().with_typography(TypographyScale::new(CHAT_FONT_SIZE_DEFAULT, size))
     }
 
     #[test]
