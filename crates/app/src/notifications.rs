@@ -108,6 +108,7 @@ pub fn init_os_notifications() {
 }
 
 /// Enqueues a native OS notification on the ordered background delivery worker.
+#[cfg(not(test))]
 pub fn submit_os_notification(notification: DesktopNotification) {
     #[cfg(windows)]
     windows_native::submit_show(notification);
@@ -123,6 +124,7 @@ pub fn submit_os_notification(notification: DesktopNotification) {
 }
 
 /// Dismisses any active OS notification previously posted for `chat_id`.
+#[cfg(not(test))]
 pub fn dismiss_os_notification(chat_id: &ChatId) {
     #[cfg(windows)]
     windows_native::submit_dismiss(chat_id.as_str().to_string());
@@ -132,40 +134,19 @@ pub fn dismiss_os_notification(chat_id: &ChatId) {
 }
 
 /// Delivers a native OS notification directly on the calling thread.
-pub fn deliver_os_notification(notification: &DesktopNotification) {
+#[cfg(all(not(windows), not(test)))]
+fn deliver_os_notification(notification: &DesktopNotification) {
     let Some((title, body)) = format_notification_payload(notification) else {
         return;
     };
 
-    #[cfg(windows)]
+    if let Err(err) = notify_rust::Notification::new()
+        .appname(APP_NOTIFICATION_IDENTITY)
+        .summary(&title)
+        .body(&body)
+        .show()
     {
-        let tag = notification
-            .chat_id
-            .as_ref()
-            .map(|id| id.as_str().to_string())
-            .unwrap_or_default();
-
-        if let Err(err) = windows_native::show_direct(
-            &title,
-            &body,
-            &tag,
-            APP_NOTIFICATION_IDENTITY,
-            notification.chat_id.clone(),
-        ) {
-            tracing::debug!(error = %err, "windows toast notification delivery skipped");
-        }
-    }
-
-    #[cfg(not(windows))]
-    {
-        if let Err(err) = notify_rust::Notification::new()
-            .appname(APP_NOTIFICATION_IDENTITY)
-            .summary(&title)
-            .body(&body)
-            .show()
-        {
-            tracing::debug!(error = %err, "desktop notification delivery skipped");
-        }
+        tracing::debug!(error = %err, "desktop notification delivery skipped");
     }
 }
 
@@ -241,31 +222,45 @@ fn escape_xml(value: &str, attribute: bool) -> String {
 
 #[cfg(windows)]
 mod windows_native {
+    #[cfg(not(test))]
     use std::collections::HashMap;
     use std::path::{Path, PathBuf};
+    use std::sync::Once;
+    #[cfg(not(test))]
+    use std::sync::OnceLock;
+    #[cfg(not(test))]
     use std::sync::mpsc::{Sender, channel};
-    use std::sync::{Once, OnceLock};
     use std::{env, fs, ptr, thread};
 
+    #[cfg(not(test))]
     use nmd_protocol::id::ChatId;
+    #[cfg(not(test))]
     use windows::Data::Xml::Dom::XmlDocument;
+    #[cfg(not(test))]
     use windows::Foundation::TypedEventHandler;
+    #[cfg(not(test))]
     use windows::UI::Notifications::{ToastNotification, ToastNotificationManager, ToastNotifier};
     use windows::Win32::Foundation::{PROPERTYKEY, RPC_E_CHANGED_MODE};
+    #[cfg(not(test))]
+    use windows::Win32::System::Com::COINIT_MULTITHREADED;
     use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
     use windows::Win32::System::Com::{
-        CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_MULTITHREADED, CoCreateInstance,
-        CoInitializeEx, CoUninitialize, IPersistFile, STGM_READ,
+        CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+        CoUninitialize, IPersistFile, STGM_READ,
     };
     use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
     use windows::Win32::UI::Shell::{
         IShellLinkW, SetCurrentProcessExplicitAppUserModelID, ShellLink,
     };
-    use windows::core::{Error as WindowsError, GUID, HSTRING, IInspectable, Interface};
+    #[cfg(not(test))]
+    use windows::core::IInspectable;
+    use windows::core::{Error as WindowsError, GUID, HSTRING, Interface};
 
+    use super::APP_NOTIFICATION_IDENTITY;
+    #[cfg(not(test))]
     use super::{
-        APP_NOTIFICATION_IDENTITY, DesktopNotification, build_windows_toast_xml,
-        emit_notification_activation, format_notification_payload, normalize_toast_tag,
+        DesktopNotification, build_windows_toast_xml, emit_notification_activation,
+        format_notification_payload, normalize_toast_tag,
     };
 
     const SHORTCUT_FILE_NAME: &str = "NiuMaDev.lnk";
@@ -275,6 +270,7 @@ mod windows_native {
         pid: 5,
     };
 
+    #[cfg(not(test))]
     enum WorkerCommand {
         Show {
             title: String,
@@ -289,6 +285,7 @@ mod windows_native {
         },
     }
 
+    #[cfg(not(test))]
     struct WorkerState {
         notifier: Option<ToastNotifier>,
         // Retain active ToastNotification instances so in-process Activated COM callbacks
@@ -296,6 +293,7 @@ mod windows_native {
         active_toasts: HashMap<(String, String), ToastNotification>,
     }
 
+    #[cfg(not(test))]
     impl WorkerState {
         fn new() -> Self {
             Self {
@@ -388,6 +386,7 @@ mod windows_native {
             });
     }
 
+    #[cfg(not(test))]
     pub(super) fn submit_show(notification: DesktopNotification) {
         let Some((title, body)) = format_notification_payload(&notification) else {
             return;
@@ -408,6 +407,7 @@ mod windows_native {
         });
     }
 
+    #[cfg(not(test))]
     pub(super) fn submit_dismiss(tag: String) {
         let _ = worker_sender().send(WorkerCommand::Dismiss {
             tag,
@@ -415,25 +415,7 @@ mod windows_native {
         });
     }
 
-    pub(super) fn show_direct(
-        title: &str,
-        body: &str,
-        raw_tag: &str,
-        group: &str,
-        chat_id: Option<ChatId>,
-    ) -> Result<(), String> {
-        ensure_identity_once();
-        set_process_aumid()?;
-
-        let toast = create_toast(title, body, raw_tag, group, chat_id)?;
-        let app_id: HSTRING = APP_NOTIFICATION_IDENTITY.into();
-
-        let notifier = ToastNotificationManager::CreateToastNotifierWithId(&app_id)
-            .map_err(|error| error.to_string())?;
-
-        notifier.Show(&toast).map_err(|error| error.to_string())
-    }
-
+    #[cfg(not(test))]
     fn worker_sender() -> &'static Sender<WorkerCommand> {
         static WORKER: OnceLock<Sender<WorkerCommand>> = OnceLock::new();
 
@@ -487,6 +469,7 @@ mod windows_native {
         })
     }
 
+    #[cfg(not(test))]
     fn create_toast(
         title: &str,
         body: &str,

@@ -9,10 +9,12 @@ use nmd_protocol::mcp::{McpServerConfig, McpServerScope, McpTransportConfig};
 use nmd_protocol::provider::{
     DiscoveredProviderModel, ProviderConfig, ProviderEnvVar, ProviderStatusSnapshot,
 };
+#[cfg(test)]
+use nmd_protocol::state::ResolvedLocale;
 use nmd_protocol::state::{
     AppPreferencesPatch, BusySubmitBehavior, ChatWidthPreference, FontAntialiasing, FrameRateLimit,
-    LocalePreference, ResolvedLocale, SendShortcut, StatusBarItemConfig, StatusBarItemId,
-    ThemePreference, UpdateChannel, clamp_chat_font_size, clamp_transcript_font_size,
+    LocalePreference, SendShortcut, StatusBarItemConfig, StatusBarItemId, ThemePreference,
+    UpdateChannel, clamp_chat_font_size, clamp_transcript_font_size,
     normalize_font_family_preference, normalize_status_bar_items,
 };
 use nmd_protocol::theme::{
@@ -132,22 +134,6 @@ impl AppStore {
 
     pref_setter!(pub fn set_theme_preference(preference: ThemePreference) -> theme, after: Self::apply_theme);
 
-    pub fn set_theme_id(&mut self, theme_id: &'static str, cx: &mut Context<Self>) {
-        let id = ThemeId::from(theme_id);
-
-        self.preferences.light_theme_id = id.clone();
-        self.preferences.dark_theme_id = id.clone();
-
-        self.persist_preferences(AppPreferencesPatch {
-            light_theme_id: Some(id.clone()),
-            dark_theme_id: Some(id),
-            ..AppPreferencesPatch::default()
-        });
-
-        self.apply_theme(cx);
-        self.notify_if_visible(cx);
-    }
-
     pub fn set_contrast(&mut self, contrast: ThemeContrast, cx: &mut Context<Self>) {
         if self.contrast == contrast {
             return;
@@ -189,6 +175,7 @@ impl AppStore {
 
     pref_setter!(pub fn set_locale_preference(locale: LocalePreference) -> locale, after: Self::apply_locale);
 
+    #[cfg(test)]
     pub fn toggle_locale(&mut self, cx: &mut Context<Self>) {
         let next = match self.resolved_locale() {
             ResolvedLocale::En => LocalePreference::ZhCn,

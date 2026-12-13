@@ -1,19 +1,23 @@
 //! Narrow desktop shell state store coordinating workspaces, chat summaries, navigation history,
 //! background view LRU eviction, and persisted preferences.
 
+#[cfg(test)]
+pub use self::models::MAX_CACHED_BACKGROUND_VIEWS;
 pub use self::models::{
-    ActiveSurface, BackgroundViewLru, ChatActivitySummary, ChatSummary,
-    MAX_CACHED_BACKGROUND_VIEWS, NavHistory, NavTarget, SIDEBAR_DEFAULT_WIDTH, SIDEBAR_MAX_WIDTH,
-    SIDEBAR_MIN_WIDTH, TerminalRuntimeState, TerminalSummary, WorkspaceTabRef, clamp_sidebar_width,
-    display_chat_title, format_relative_time, is_chat_busy, next_relative_time_refresh_delay_ms,
+    ActiveSurface, BackgroundViewLru, ChatActivitySummary, ChatSummary, NavHistory, NavTarget,
+    SIDEBAR_DEFAULT_WIDTH, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, TerminalRuntimeState,
+    TerminalSummary, WorkspaceTabRef, clamp_sidebar_width, display_chat_title,
+    format_relative_time, is_chat_busy, next_relative_time_refresh_delay_ms,
     resolve_workspace_tabs,
 };
 pub use self::slices::{
     ActiveContentSlice, ComposerPrefsSlice, ShellLayoutSlice, SidebarProviderSummary, SidebarSlice,
     StatusBarPrefsSlice, TopbarSlice,
 };
+#[cfg(test)]
+pub use self::theme_locale::parse_locale_tag;
 pub use self::theme_locale::{
-    detect_os_system_locale, parse_locale_tag, sync_ui_labels, text_rendering_mode_for_antialiasing,
+    detect_os_system_locale, sync_ui_labels, text_rendering_mode_for_antialiasing,
 };
 
 mod chats;
@@ -35,8 +39,10 @@ use nmd_protocol::mcp::McpServerConfig;
 use nmd_protocol::provider::{
     DiscoveredProviderModel, ProviderConfig, ProviderEnvVar, ProviderStatusSnapshot,
 };
+#[cfg(test)]
+use nmd_protocol::state::FrameRateLimit;
 use nmd_protocol::state::{
-    AppPreferences, AppPreferencesPatch, DesktopUiStatePatch, FrameRateLimit, LocalePreference,
+    AppPreferences, AppPreferencesPatch, DesktopUiStatePatch, LocalePreference,
     PersistedWindowBounds, ResolvedLocale, ThemePreference,
 };
 use nmd_protocol::terminal::TerminalProfile;
@@ -384,10 +390,6 @@ impl AppStore {
         &self.global_env
     }
 
-    pub fn provider_model_caches(&self) -> &BTreeMap<ProviderId, Vec<DiscoveredProviderModel>> {
-        &self.provider_model_caches
-    }
-
     pub fn provider_models(&self, provider_id: &ProviderId) -> &[DiscoveredProviderModel] {
         self.provider_model_caches
             .get(provider_id)
@@ -399,6 +401,7 @@ impl AppStore {
         self.refreshing_model_providers.contains(provider_id)
     }
 
+    #[cfg(test)]
     pub fn onboarding_completed(&self) -> bool {
         self.onboarding_completed
     }
@@ -420,10 +423,6 @@ impl AppStore {
         });
 
         self.notify_if_visible(cx);
-    }
-
-    pub fn provider_statuses(&self) -> &BTreeMap<ProviderId, ProviderStatusSnapshot> {
-        &self.provider_statuses
     }
 
     pub fn provider_status(&self, provider_id: &ProviderId) -> Option<&ProviderStatusSnapshot> {
@@ -454,10 +453,12 @@ impl AppStore {
         self.active_surface
     }
 
+    #[cfg(test)]
     pub fn sidebar_open(&self) -> bool {
         self.sidebar_open
     }
 
+    #[cfg(test)]
     pub fn sidebar_width(&self) -> f32 {
         self.sidebar_width
     }
@@ -472,10 +473,6 @@ impl AppStore {
 
     pub fn mcp_servers(&self) -> &[McpServerConfig] {
         &self.mcp_servers
-    }
-
-    pub fn repo_script_trusts(&self) -> &[RepoScriptTrustRecord] {
-        &self.repo_script_trusts
     }
 
     pub fn repo_script_trust_for(
@@ -495,6 +492,7 @@ impl AppStore {
         self.display_refresh_interval
     }
 
+    #[cfg(test)]
     pub fn frame_rate_limit(&self) -> FrameRateLimit {
         self.preferences.frame_rate_limit
     }
@@ -509,10 +507,6 @@ impl AppStore {
 
     pub fn runtime_error(&self) -> Option<&str> {
         self.runtime_error.as_deref()
-    }
-
-    pub fn last_evicted_chat_id(&self) -> Option<&ChatId> {
-        self.last_evicted_chat_id.as_ref()
     }
 
     pub fn background_views(&self) -> &BackgroundViewLru {
@@ -631,6 +625,7 @@ impl AppStore {
         self.terminals.iter().find(|term| &term.id == id)
     }
 
+    #[cfg(test)]
     pub fn active_terminal_id(&self) -> Option<&TerminalId> {
         self.active_terminal_id.as_ref()
     }
@@ -684,14 +679,11 @@ impl AppStore {
         )
     }
 
-    pub fn workspace_tab_order(&self) -> &BTreeMap<WorkspaceId, Vec<String>> {
-        &self.workspace_tab_order
-    }
-
     pub fn provider_by_id(&self, id: &ProviderId) -> Option<&ProviderConfig> {
         self.providers.iter().find(|provider| &provider.id == id)
     }
 
+    #[cfg(test)]
     pub fn is_workspace_collapsed(&self, workspace_id: &WorkspaceId) -> bool {
         self.collapsed_workspaces.contains(workspace_id)
     }

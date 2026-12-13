@@ -16,7 +16,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 use std::{env, fs};
 
 use anyhow::{Context as _, Result};
@@ -487,10 +487,6 @@ impl RuntimeBridge {
         self.inner.runtime.set_stream_coalesce_ms(coalesce_ms);
     }
 
-    pub fn runtime_error(&self) -> Option<String> {
-        self.inner.runtime_error.lock().clone()
-    }
-
     pub fn blob_store(&self) -> &Arc<BlobStore> {
         &self.inner.blobs
     }
@@ -566,6 +562,7 @@ impl RuntimeBridge {
     }
 
     /// Runs a synchronous global search directly against SQLite (used by tests and fallback paths).
+    #[cfg(test)]
     pub fn global_search_sync(&self, query: &GlobalSearchQuery) -> Result<GlobalSearchResponse> {
         if let Some(reader) = &self.inner.search_reader {
             return Ok(reader.search(query)?);
@@ -1281,7 +1278,5 @@ pub fn resolve_data_dir() -> PathBuf {
 }
 
 pub fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |duration| duration.as_millis() as u64)
+    nmd_protocol::now_ms()
 }

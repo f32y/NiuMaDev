@@ -566,6 +566,7 @@ impl AppStore {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn set_chat_external_update(
         &mut self,
         chat_id: &ChatId,
@@ -583,10 +584,6 @@ impl AppStore {
         chat.has_external_update = has_update;
 
         self.notify_if_visible(cx);
-    }
-
-    pub fn external_sync_status(&self, chat_id: &ChatId) -> Option<&ExternalChatSyncStatus> {
-        self.external_sync_statuses.get(chat_id)
     }
 
     pub fn open_awake_chat_ids(&self) -> Vec<ChatId> {

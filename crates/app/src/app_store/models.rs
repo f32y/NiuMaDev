@@ -121,22 +121,6 @@ impl TerminalSummary {
             fallback,
         )
     }
-
-    pub fn to_record(&self) -> TerminalRecord {
-        TerminalRecord {
-            id: self.id.clone(),
-            workspace_id: self.workspace_id.clone(),
-            placement: self.placement.clone(),
-            profile_id: self.profile_id.clone(),
-            cwd: self.cwd.clone(),
-            shell: self.shell.clone(),
-            title: self.title.clone(),
-            custom_title: self.custom_title.clone(),
-            hibernated: self.hibernated,
-            created_at_ms: self.created_at_ms,
-            updated_at_ms: self.updated_at_ms,
-        }
-    }
 }
 
 /// Mixed sidebar tab reference within a workspace (Agent chat or standalone terminal).
@@ -389,10 +373,6 @@ impl BackgroundViewLru {
 
     pub fn len(&self) -> usize {
         self.order.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.order.is_empty()
     }
 
     pub fn contains(&self, chat_id: &ChatId) -> bool {

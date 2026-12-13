@@ -44,7 +44,6 @@ mod test_support;
 mod tests;
 
 use std::cell::Cell;
-use std::env;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -134,18 +133,6 @@ pub struct MainView {
 }
 
 impl MainView {
-    /// Creates the root view backed by the default persistent desktop data directory.
-    pub fn new(started_at: Instant, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let bridge = RuntimeBridge::open_default().unwrap_or_else(|_| {
-            let fallback = env::temp_dir().join("niumadev-fallback");
-
-            RuntimeBridge::open_in_memory(&fallback)
-                .expect("in-memory fallback storage should open")
-        });
-
-        Self::new_with_bridge(started_at, bridge, window, cx)
-    }
-
     /// Creates the root view with a caller-supplied `RuntimeBridge` (used by isolated tests).
     pub fn new_with_bridge(
         started_at: Instant,
@@ -773,6 +760,7 @@ impl MainView {
         }
     }
 
+    #[cfg(test)]
     pub fn store(&self) -> &Entity<AppStore> {
         &self.store
     }

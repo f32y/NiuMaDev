@@ -1,58 +1,11 @@
 //! Desktop application entry point and root window view.
 
-pub use nmd_chat_ui::{ChatExportMetadata, format_chat_as_markdown, sanitize_export_filename};
-
-pub use crate::app_store::{
-    ActiveSurface, AppStore, BackgroundViewLru, ChatActivitySummary, ChatSummary,
-    MAX_CACHED_BACKGROUND_VIEWS, NavHistory, NavTarget, SIDEBAR_DEFAULT_WIDTH, SIDEBAR_MAX_WIDTH,
-    SIDEBAR_MIN_WIDTH, TerminalRuntimeState, TerminalSummary, WorkspaceTabRef,
-    detect_os_system_locale, parse_locale_tag,
-};
-pub use crate::cli::{CliAction, format_action_url, parse_action_url, parse_startup_cli_action};
+pub use crate::cli::{CliAction, parse_startup_cli_action};
 pub use crate::ipc::{
-    enqueue_cli_action, forward_cli_action_to_primary, spawn_ipc_server, subscribe_cli_actions,
-    try_become_primary_instance,
+    enqueue_cli_action, forward_cli_action_to_primary, try_become_primary_instance,
 };
-pub use crate::logging::{
-    ACTIVE_LOG_FILE_NAME, LOG_FILTER_ENV, LOGS_DIR_NAME, LogGuard, MAX_LOG_FILES, init_logging,
-    logs_dir_for, prev_log_file_name, rotate_and_open_log_file,
-};
-pub use crate::main_view::MainView;
-pub use crate::menus::{build_app_menus, refresh_app_menus, register_app_actions};
-pub use crate::notifications::{
-    APP_NOTIFICATION_IDENTITY, DesktopNotification, DesktopNotificationKind,
-    DesktopNotificationSink, deliver_os_notification, dismiss_os_notification,
-    init_os_notifications, submit_os_notification,
-};
-pub use crate::runtime_bridge::{DEFAULT_HISTORY_TAIL_SIZE, RuntimeBridge, resolve_data_dir};
-pub use crate::shell_integration::{
-    SHELL_EXTENSION_CLSID, SHELL_EXTENSION_DLL_NAME, dll_path_matches,
-    is_shell_integration_registered, register_shell_integration, shell_extension_path,
-    unregister_shell_integration,
-};
-pub use crate::shortcuts::{
-    ACTION_APP_HIDE, ACTION_APP_HIDE_OTHERS, ACTION_APP_QUIT, ACTION_CHAT_NEW, ACTION_NAV_BACK,
-    ACTION_NAV_FORWARD, ACTION_NAV_NEXT_TAB, ACTION_NAV_OPEN_SETTINGS, ACTION_NAV_PREV_TAB,
-    ACTION_NAV_QUICK_SEARCH, ACTION_NAV_TOGGLE_SIDEBAR, ACTION_TAB_CLOSE, ACTION_TERMINAL_NEW,
-    ACTION_TERMINAL_TOGGLE_DRAWER, ACTION_VIEW_TOGGLE_APPEARANCE, ACTION_WINDOW_CLOSE,
-    ACTION_WINDOW_MINIMIZE, ACTION_WINDOW_TOGGLE_FULL_SCREEN, ACTION_WORKSPACE_ADD,
-    ActiveShortcuts, AddWorkspace, CloseTab, CloseWindow, Hide, HideOthers, Minimize, NavigateBack,
-    NavigateForward, NewChat, NewTerminal, NextTab, OpenSettings, PlatformShortcut, PrevTab,
-    QuickSearch, Quit, SHORTCUT_SPECS, SelectTab1, SelectTab2, SelectTab3, SelectTab4, SelectTab5,
-    SelectTab6, SelectTab7, SelectTab8, SelectTab9, ShortcutCategory, ShortcutSpec, ShowAll,
-    ToggleAppearance, ToggleFullScreen, ToggleSidebar, ToggleTerminalDrawer, Zoom,
-    apply_keybindings, format_shortcut_for_os, normalize_shortcut_spec, resolve_shortcut_for_os,
-    send_shortcut_label, shortcut_display_label,
-};
-pub use crate::update::{UpdateErrorKind, UpdaterController, UpdaterRuntimeConfig};
-pub use crate::window::{
-    DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, MACOS_TITLEBAR_LEFT_INSET, MACOS_TRAFFIC_LIGHT_X,
-    MACOS_TRAFFIC_LIGHT_Y, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, TITLEBAR_HEIGHT,
-    WINDOWS_CAPTION_BUTTON_WIDTH, capture_window_bounds, main_window_options_with_saved_bounds,
-    open_main_window, resolve_window_bounds,
-};
-
-pub mod update;
+pub use crate::logging::init_logging;
+pub use crate::runtime_bridge::resolve_data_dir;
 
 mod app_store;
 mod cli;
@@ -65,6 +18,7 @@ mod notifications;
 mod runtime_bridge;
 mod shell_integration;
 mod shortcuts;
+mod update;
 mod window;
 
 use std::borrow::Cow;
@@ -81,6 +35,9 @@ use nmd_chat_ui::ProviderAssets;
 use nmd_profiling::allocation::ProfilingAllocator;
 use nmd_ui::UiAssets;
 use tracing::error;
+
+use crate::app_store::detect_os_system_locale;
+use crate::window::open_main_window;
 
 struct AppAssets;
 

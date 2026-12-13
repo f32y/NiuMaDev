@@ -230,6 +230,7 @@ impl UpdaterController {
         self.waiting_for_idle
     }
 
+    #[cfg(test)]
     pub fn error_kind(&self) -> Option<UpdateErrorKind> {
         self.error_kind
     }

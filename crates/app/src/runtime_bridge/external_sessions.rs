@@ -13,8 +13,10 @@ use nmd_protocol::workspace::{
     ExternalChatImportOutcome, ExternalChatPreview, ExternalChatSource, ExternalChatSyncStatus,
     WorkspaceConfig,
 };
+#[cfg(test)]
+use nmd_runtime::external_sessions::ExternalScanRootsOverride;
 use nmd_runtime::external_sessions::{
-    DEFAULT_MAX_FILES_PER_SOURCE, ExternalScanRootsOverride, build_local_activity_sync_status,
+    DEFAULT_MAX_FILES_PER_SOURCE, build_local_activity_sync_status,
     commit_external_scan_cache_updates, dismiss_chat_external_sync, import_external_chat_into_db,
     inspect_chat_external_sync, load_external_scan_db_snapshot, merge_remote_external_chats,
     preview_external_chat_file, run_parallel_external_disk_scan,
@@ -24,6 +26,7 @@ use nmd_storage::records::ChatRecord;
 use super::{RuntimeBridge, now_ms, spawn_bg, spawn_tokio_result};
 
 impl RuntimeBridge {
+    #[cfg(test)]
     pub fn set_external_scan_roots_override(&self, overrides: Option<ExternalScanRootsOverride>) {
         *self.inner.external_scan_roots_override.lock() = overrides;
     }
