@@ -624,14 +624,11 @@ impl SettingsDialog {
         if let Err(err) = result {
             warn!(?err, "failed to toggle Windows Explorer context menu");
 
-            self.overlays.update(cx, |overlays, cx| {
-                overlays.push_toast(
-                    ToastTone::Error,
-                    tr!(cx, "settings.windows_context_menu_failed"),
-                    Some(SharedString::from(err.to_string())),
-                    cx,
-                );
-            });
+            self.overlays.toast_err(
+                tr!(cx, "settings.windows_context_menu_failed"),
+                Some(SharedString::from(err.to_string())),
+                cx,
+            );
         }
 
         cx.notify();
