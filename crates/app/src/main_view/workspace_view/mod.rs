@@ -42,7 +42,10 @@ use nmd_runtime::provider_ops::{
 use nmd_terminal::{TerminalEvent, TerminalSession};
 #[cfg(test)]
 use nmd_terminal_ui::{TerminalPane, WakeReceiver, WakeSignal};
-use nmd_ui::{ActiveTheme, InsetCanvas, PaneSlot, ResizableSplit, SplitDirection, Theme};
+use nmd_ui::{
+    ActiveTheme, InsetCanvas, ListScrollbarView, PaneSlot, ResizableSplit, SCROLLBAR_TRACK_WIDTH,
+    Scrollbar, SplitDirection, Theme,
+};
 use tokio::sync::broadcast;
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 #[cfg(test)]
@@ -81,6 +84,7 @@ pub(crate) struct WorkspaceView {
     overlays: Entity<ShellOverlayState>,
     last_slice: ActiveContentSlice,
     minimap: Entity<MinimapView>,
+    chat_scrollbar: Entity<ListScrollbarView>,
     composer: Entity<ComposerView>,
     status_bar: Entity<StatusBar>,
     terminal_drawer_pane: Entity<TerminalDrawerPane>,
@@ -145,6 +149,7 @@ impl WorkspaceView {
         let window_active = window.is_window_active();
         let display_refresh_interval = window.refresh_interval(cx);
         let minimap = cx.new(MinimapView::new);
+        let chat_scrollbar = cx.new(ListScrollbarView::new);
         let composer = cx.new(|cx| ComposerView::new(store.clone(), window, cx));
         let status_bar = cx.new(|cx| StatusBar::new(store.clone(), window_visible, cx));
         let terminal_drawer_pane = cx.new(TerminalDrawerPane::new);
@@ -326,6 +331,7 @@ impl WorkspaceView {
             overlays,
             last_slice,
             minimap,
+            chat_scrollbar,
             composer,
             status_bar,
             terminal_drawer_pane,
@@ -821,6 +827,10 @@ impl WorkspaceView {
                 minimap.clear(cx);
             });
 
+            self.chat_scrollbar.update(cx, |sb, cx| {
+                sb.clear(cx);
+            });
+
             self.running_items_tray.update(cx, |tray, cx| {
                 tray.clear(cx);
             });
@@ -857,6 +867,10 @@ impl WorkspaceView {
 
             self.minimap.update(cx, |minimap, cx| {
                 minimap.clear(cx);
+            });
+
+            self.chat_scrollbar.update(cx, |sb, cx| {
+                sb.clear(cx);
             });
 
             self.running_items_tray.update(cx, |tray, cx| {
@@ -933,6 +947,24 @@ impl WorkspaceView {
 
             self.minimap.update(cx, |minimap, cx| {
                 minimap.sync_state(minimap_state, cx);
+            });
+
+            let (list_state, list_padding) = {
+                let pane_ref = pane.read(cx);
+
+                (pane_ref.list_state(), pane_ref.list_vertical_padding())
+            };
+
+            let pane_entity_id = pane.entity_id();
+
+            self.chat_scrollbar.update(cx, |sb, cx| {
+                sb.set_target(
+                    list_state,
+                    pane_entity_id,
+                    list_padding,
+                    Some(Scrollbar::DEFAULT_AUTO_HIDE_DELAY),
+                    cx,
+                );
             });
 
             self.running_items_tray.update(cx, |tray, cx| {
@@ -1496,6 +1528,7 @@ impl WorkspaceView {
             (existing.pane, existing._pane_sub)
         } else {
             let image_loader = bridge.image_byte_loader();
+            let scrollbar_view_id = self.chat_scrollbar.entity_id();
 
             let pane = cx.new(|cx| {
                 let mut view = ChatView::new(chat_id.clone(), workspace_name, chat_width, cx);
@@ -1507,6 +1540,7 @@ impl WorkspaceView {
                 view.set_display_refresh_interval(display_refresh_interval);
                 view.set_frame_rate_limit(frame_rate_limit, cx);
                 view.set_window_visible(window_visible, cx);
+                view.set_external_scrollbar(Some(scrollbar_view_id));
 
                 view
             });
@@ -1757,6 +1791,10 @@ impl WorkspaceView {
                 .child(PaneSlot::overlay_left(
                     self.minimap.clone(),
                     px(MINIMAP_OVERLAY_WIDTH_PX),
+                ))
+                .child(PaneSlot::overlay_right(
+                    self.chat_scrollbar.clone(),
+                    SCROLLBAR_TRACK_WIDTH,
                 ));
 
             chat_column = chat_column

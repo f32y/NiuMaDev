@@ -14,11 +14,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui::{
-    AnyWindowHandle, App, Bounds, ClickEvent, Context, EventEmitter, FocusHandle, Focusable,
-    FollowMode, InteractiveElement, IntoElement, KeyDownEvent, ListAlignment, ListOffset,
-    ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
-    Point, Render, ScrollDelta, ScrollEvent, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Task, Window, canvas, div, list, px,
+    AnyWindowHandle, App, Bounds, ClickEvent, Context, EntityId, EventEmitter, FocusHandle,
+    Focusable, FollowMode, InteractiveElement, IntoElement, KeyDownEvent, ListAlignment,
+    ListOffset, ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement, Pixels, Point, Render, ScrollDelta, ScrollEvent, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Task, Window, canvas, div, list, px,
 };
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::{
@@ -286,6 +286,8 @@ pub struct ChatView {
     vsync_flush_generation: u64,
     reconcile_count: Cell<usize>,
     render_count: Cell<usize>,
+    external_scrollbar_view: Option<EntityId>,
+    last_scrollbar_sync: Rc<Cell<(u32, u32)>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -508,12 +510,28 @@ impl ChatView {
             vsync_flush_generation: 0,
             reconcile_count: Cell::new(0),
             render_count: Cell::new(0),
+            external_scrollbar_view: None,
+            last_scrollbar_sync: Rc::new(Cell::new((0, 0))),
             _subscriptions: vec![theme_sub, locale_sub],
         }
     }
 
     pub fn chat_id(&self) -> &ChatId {
         &self.chat_id
+    }
+
+    pub fn list_state(&self) -> ListState {
+        self.list_state.clone()
+    }
+
+    pub fn list_vertical_padding(&self) -> Pixels {
+        px(LIST_VERTICAL_PADDING_PX)
+    }
+
+    /// Delegates scrollbar rendering to an external sibling `ListScrollbarView` so scrollbar hover
+    /// and 30 FPS auto-hide fades never invalidate this pane's `PaneSlot` cache.
+    pub fn set_external_scrollbar(&mut self, view_id: Option<EntityId>) {
+        self.external_scrollbar_view = view_id;
     }
 
     /// Configures compact embedded mode used inside `SubagentSheet` (hides turn fork/rewind
@@ -1385,11 +1403,38 @@ impl Render for ChatView {
             container = container.child(EdgeFadeMask::bottom(theme.bg_canvas, px(36.0)));
         }
 
-        container = container.child(
-            Scrollbar::for_list(self.list_state.clone())
-                .list_vertical_padding(px(LIST_VERTICAL_PADDING_PX))
-                .auto_hide(Scrollbar::DEFAULT_AUTO_HIDE_DELAY),
-        );
+        if let Some(sb_view) = self.external_scrollbar_view {
+            let list_for_sb = self.list_state.clone();
+            let last_sb = Rc::clone(&self.last_scrollbar_sync);
+
+            container = container.child(
+                canvas(
+                    move |_bounds, _window, cx| {
+                        let sample = (
+                            f32::from(list_for_sb.scroll_px_offset_for_scrollbar().y).to_bits(),
+                            f32::from(list_for_sb.max_offset_for_scrollbar().y).to_bits(),
+                        );
+
+                        if last_sb.get() != sample {
+                            last_sb.set(sample);
+
+                            cx.defer(move |cx| {
+                                cx.notify(sb_view);
+                            });
+                        }
+                    },
+                    |_bounds, _state, _window, _cx| {},
+                )
+                .absolute()
+                .size(px(0.0)),
+            );
+        } else {
+            container = container.child(
+                Scrollbar::for_list(self.list_state.clone())
+                    .list_vertical_padding(px(LIST_VERTICAL_PADDING_PX))
+                    .auto_hide(Scrollbar::DEFAULT_AUTO_HIDE_DELAY),
+            );
+        }
 
         if self.loading_older_history {
             container = container.child(

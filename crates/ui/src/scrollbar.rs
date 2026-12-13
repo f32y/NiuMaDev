@@ -5,13 +5,16 @@ use std::time::{Duration, Instant};
 use gpui::{
     App, BorderStyle, Bounds, Context, Corners, DispatchPhase, Edges, ElementId, EntityId,
     HitboxBehavior, Hsla, IntoElement, ListState, MouseButton, MouseDownEvent, MouseExitEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, RenderOnce, ScrollEvent, ScrollHandle, Styled, Task,
-    Window, canvas, point, px, quad, size,
+    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Render, RenderOnce, ScrollEvent,
+    ScrollHandle, Styled, Task, Window, canvas, div, point, px, quad, size,
 };
 
 use crate::theme::ActiveTheme;
 
 const TRACK_HIT_WIDTH: f32 = 12.0;
+
+/// Width of the scrollbar hit track, matching `PaneSlot::overlay_right` sizing.
+pub const SCROLLBAR_TRACK_WIDTH: Pixels = px(TRACK_HIT_WIDTH);
 const THUMB_WIDTH: f32 = 6.0;
 const THUMB_RIGHT_INSET: f32 = 3.0;
 const TRACK_VERTICAL_INSET: f32 = 4.0;
@@ -318,6 +321,7 @@ pub struct Scrollbar {
     auto_hide_delay: Option<Duration>,
     thumb_colors: Option<(Hsla, Hsla, Hsla)>,
     scroll_viewport_bounds: Option<Bounds<Pixels>>,
+    scroll_notify_view: Option<EntityId>,
 }
 
 impl Scrollbar {
@@ -334,6 +338,7 @@ impl Scrollbar {
             auto_hide_delay: None,
             thumb_colors: None,
             scroll_viewport_bounds: None,
+            scroll_notify_view: None,
         }
     }
 
@@ -347,6 +352,7 @@ impl Scrollbar {
             auto_hide_delay: None,
             thumb_colors: None,
             scroll_viewport_bounds: None,
+            scroll_notify_view: None,
         }
     }
 
@@ -373,6 +379,7 @@ impl Scrollbar {
             auto_hide_delay: None,
             thumb_colors: None,
             scroll_viewport_bounds: None,
+            scroll_notify_view: None,
         }
     }
 
@@ -428,6 +435,87 @@ impl Scrollbar {
 
         self
     }
+
+    /// Notifies `view_id` whenever track clicks or thumb drags mutate the target scroll offset,
+    /// allowing the scrollbar itself to live in an isolated sibling `PaneSlot` view.
+    pub fn notify_scroll_target(mut self, view_id: EntityId) -> Self {
+        self.scroll_notify_view = Some(view_id);
+
+        self
+    }
+}
+
+/// Standalone sibling view rendering an isolated `ListState` scrollbar inside a `PaneSlot`,
+/// so scrollbar hover and 30 FPS auto-hide fades never invalidate the scrolled content pane.
+#[derive(Default)]
+pub struct ListScrollbarView {
+    binding: Option<ListScrollbarBinding>,
+}
+
+struct ListScrollbarBinding {
+    list_state: ListState,
+    target_view: EntityId,
+    vertical_padding: Pixels,
+    auto_hide_delay: Option<Duration>,
+}
+
+impl ListScrollbarView {
+    pub fn new(_cx: &mut Context<Self>) -> Self {
+        Self::default()
+    }
+
+    pub fn set_target(
+        &mut self,
+        list_state: ListState,
+        target_view: EntityId,
+        vertical_padding: Pixels,
+        auto_hide_delay: Option<Duration>,
+        cx: &mut Context<Self>,
+    ) {
+        let same = self.binding.as_ref().is_some_and(|existing| {
+            existing.target_view == target_view
+                && existing.vertical_padding == vertical_padding
+                && existing.auto_hide_delay == auto_hide_delay
+        });
+
+        if same {
+            return;
+        }
+
+        self.binding = Some(ListScrollbarBinding {
+            list_state,
+            target_view,
+            vertical_padding,
+            auto_hide_delay,
+        });
+
+        cx.notify();
+    }
+
+    pub fn clear(&mut self, cx: &mut Context<Self>) {
+        if self.binding.take().is_some() {
+            cx.notify();
+        }
+    }
+}
+
+impl Render for ListScrollbarView {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(binding) = self.binding.as_ref() else {
+            return div().size_full();
+        };
+
+        let mut scrollbar = Scrollbar::for_list(binding.list_state.clone())
+            .id(("list-scrollbar-overlay", binding.target_view))
+            .list_vertical_padding(binding.vertical_padding)
+            .notify_scroll_target(binding.target_view);
+
+        if let Some(delay) = binding.auto_hide_delay {
+            scrollbar = scrollbar.auto_hide(delay);
+        }
+
+        div().relative().size_full().child(scrollbar)
+    }
 }
 
 impl RenderOnce for Scrollbar {
@@ -442,6 +530,7 @@ impl RenderOnce for Scrollbar {
 
         let auto_hide_delay = self.auto_hide_delay;
         let scroll_viewport_override = self.scroll_viewport_bounds;
+        let scroll_notify_view = self.scroll_notify_view;
 
         let state_id = self.id.unwrap_or(ElementId::CodeLocation(*self.caller));
 
@@ -585,6 +674,12 @@ impl RenderOnce for Scrollbar {
                         target.set_scroll_y(ratio * max_scroll_y, cx);
 
                         cx.notify(current_view);
+
+                        if let Some(target_view) = scroll_notify_view
+                            && target_view != current_view
+                        {
+                            cx.notify(target_view);
+                        }
                     }
                 };
 
