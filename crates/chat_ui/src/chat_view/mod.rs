@@ -40,15 +40,19 @@ use smallvec::SmallVec;
 use self::callbacks::ChatRowCallbacks;
 use self::find_controller::ChatFindState;
 use self::row_renderer::render_fork_banner;
+use crate::diff_theme::DiffThemeColors;
 use crate::grouper::{ForkBannerInfo, PreparedRow, TranscriptGrouper, WorkStep};
 use crate::highlight::dispatch_highlight_requests;
 use crate::image_cache::{
-    ImageByteLoader, ImageLightboxRequest, dispatch_image_requests,
+    ImageByteLoader, ImageLightboxRequest, dispatch_image_requests, flush_pending_image_gpu_drops,
     resolve_local_image_gallery_item,
 };
-use crate::mermaid::{MermaidLightboxRequest, dispatch_mermaid_requests};
+use crate::mermaid::{
+    MermaidLightboxRequest, dispatch_mermaid_requests, flush_pending_mermaid_gpu_drops,
+};
 use crate::minimap::{
-    ActiveTurnQuery, MINIMAP_MIN_TURNS, MinimapSyncState, MinimapTurn, resolve_active_turn_index,
+    ActiveTurnQuery, MINIMAP_MIN_TURNS, MINIMAP_OVERLAY_WIDTH_PX, MinimapSyncState, MinimapTurn,
+    MinimapView, resolve_active_turn_index,
 };
 use crate::selection::{DetectedTarget, SelectionRegistry, TranscriptSelection};
 use crate::selection_menu::{
@@ -316,8 +320,10 @@ impl ChatTranscriptHost {
 
     pub fn bind_chat(&self, chat: &Entity<ChatView>, cx: &mut App) {
         let scrollbar_id = self.scrollbar.entity_id();
+
         let (list_state, list_padding) = chat.update(cx, |view, _| {
             view.set_external_scrollbar(Some(scrollbar_id));
+
             (view.list_state(), view.list_vertical_padding())
         });
 
@@ -345,7 +351,7 @@ impl ChatTranscriptHost {
     pub fn render_stage(
         &self,
         chat: Entity<ChatView>,
-        minimap: Option<Entity<crate::minimap::MinimapView>>,
+        minimap: Option<Entity<MinimapView>>,
     ) -> Div {
         let mut stage = div()
             .relative()
@@ -358,7 +364,7 @@ impl ChatTranscriptHost {
         if let Some(minimap) = minimap {
             stage = stage.child(PaneSlot::overlay_left(
                 minimap,
-                px(crate::minimap::MINIMAP_OVERLAY_WIDTH_PX),
+                px(MINIMAP_OVERLAY_WIDTH_PX),
             ));
         }
 
@@ -480,12 +486,11 @@ impl ChatView {
         });
 
         let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
-        let diff_theme_sub =
-            cx.observe_global::<crate::diff_theme::DiffThemeColors>(|_this, cx| cx.notify());
+        let diff_theme_sub = cx.observe_global::<DiffThemeColors>(|_this, cx| cx.notify());
 
         let release_sub = cx.on_release(|_this, cx| {
-            crate::image_cache::flush_pending_image_gpu_drops(cx);
-            crate::mermaid::flush_pending_mermaid_gpu_drops(cx);
+            flush_pending_image_gpu_drops(cx);
+            flush_pending_mermaid_gpu_drops(cx);
         });
 
         let locale_sub = cx.observe_global::<UiLocale>(|this, cx| {

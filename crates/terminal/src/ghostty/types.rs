@@ -116,7 +116,7 @@ impl TerminalPalette {
         palette
     }
 
-    pub(crate) fn to_256_palette(&self) -> RawPalette {
+    pub(crate) fn to_256_palette(self) -> RawPalette {
         self.to_256_vt_palette().map(Rgb::from_vt)
     }
 }

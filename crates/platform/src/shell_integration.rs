@@ -8,6 +8,11 @@ use anyhow::Result;
 use anyhow::bail;
 
 #[cfg(any(windows, test))]
+use crate::path::strip_windows_verbatim_prefix;
+#[cfg(windows)]
+use crate::windows::shell_integration as windows_shell_integration;
+
+#[cfg(any(windows, test))]
 pub(crate) const CLASSES_ROOT: &str = r"Software\Classes";
 
 #[cfg(any(windows, test))]
@@ -47,7 +52,7 @@ pub(crate) fn dll_path_matches(registered_dll: &str, expected_dll: &Path) -> boo
 pub fn register_shell_integration(spec: &ShellIntegrationSpec) -> Result<()> {
     #[cfg(windows)]
     {
-        crate::windows::shell_integration::register_shell_integration(spec)
+        windows_shell_integration::register_shell_integration(spec)
     }
 
     #[cfg(not(windows))]
@@ -62,7 +67,7 @@ pub fn register_shell_integration(spec: &ShellIntegrationSpec) -> Result<()> {
 pub fn unregister_shell_integration(spec: &ShellIntegrationSpec) -> Result<()> {
     #[cfg(windows)]
     {
-        crate::windows::shell_integration::unregister_shell_integration(spec)
+        windows_shell_integration::unregister_shell_integration(spec)
     }
 
     #[cfg(not(windows))]
@@ -78,7 +83,7 @@ pub fn unregister_shell_integration(spec: &ShellIntegrationSpec) -> Result<()> {
 pub fn is_shell_integration_registered(spec: &ShellIntegrationSpec) -> bool {
     #[cfg(windows)]
     {
-        crate::windows::shell_integration::is_shell_integration_registered(spec)
+        windows_shell_integration::is_shell_integration_registered(spec)
     }
 
     #[cfg(not(windows))]
@@ -134,7 +139,7 @@ pub(crate) fn owned_registry_roots(spec: &ShellIntegrationSpec, root: &str) -> V
 pub(crate) fn normalize_windows_path(raw: &str) -> String {
     let trimmed = raw.trim().trim_matches('"');
 
-    crate::path::strip_windows_verbatim_prefix(trimmed).replace('/', r"\")
+    strip_windows_verbatim_prefix(trimmed).replace('/', r"\")
 }
 
 #[cfg(test)]

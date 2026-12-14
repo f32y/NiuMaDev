@@ -3,6 +3,7 @@
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::process;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static ATOMIC_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -35,9 +36,10 @@ pub fn write_file_atomically(
     }
 
     let counter = ATOMIC_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+
     let mut temp_name = path.as_os_str().to_os_string();
 
-    temp_name.push(format!(".tmp.{}.{}", std::process::id(), counter));
+    temp_name.push(format!(".tmp.{}.{}", process::id(), counter));
 
     let temp_path = PathBuf::from(temp_name);
 

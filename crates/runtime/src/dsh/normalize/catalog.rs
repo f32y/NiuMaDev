@@ -9,6 +9,7 @@ use super::{
     DSH_BYPASS_MODE_ID, DSH_CUSTOM_MODE_ID, DSH_DEFAULT_MODE_ID, DSH_DEFAULT_PROVIDER_ID,
     DSH_PLAN_MODE_ID,
 };
+use crate::drivers::is_elevated_permission_mode;
 use crate::normalize_common::build_effort_config_option;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -401,7 +402,7 @@ pub fn build_dsh_config_options(snapshot: &DshConfigSnapshot) -> Vec<ChatConfigO
         mode_choices.push(
             ConfigSelectOption::new(preset.value.clone(), preset.name.clone())
                 .with_optional_description(preset.description.clone())
-                .with_elevated_permission(crate::drivers::is_elevated_permission_mode(
+                .with_elevated_permission(is_elevated_permission_mode(
                     &preset.value,
                     Some(&preset.name),
                 )),

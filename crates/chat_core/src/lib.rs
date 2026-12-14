@@ -2,11 +2,6 @@
 //! preview formatting, question-form folding, and progress/thought extraction shared across
 //! desktop, mobile, and web clients.
 
-pub mod diff;
-pub mod interactions;
-pub mod preview;
-pub mod transcript;
-
 pub use self::interactions::{fold_optional_freeform_fields, normalize_question_receipt_entries};
 pub use self::preview::{
     OUTLINE_PREVIEW_MAX_CHARS, build_conversation_outline_entries, format_assistant_reply_preview,
@@ -15,3 +10,8 @@ pub use self::preview::{
 pub use self::transcript::{
     extract_focus_label, extract_thought_headline, is_internal_progress_tool,
 };
+
+pub mod diff;
+pub mod interactions;
+pub mod preview;
+pub mod transcript;

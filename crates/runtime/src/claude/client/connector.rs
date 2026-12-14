@@ -5,6 +5,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use nmd_platform::login_env::LoginShellEnv;
+use nmd_platform::path::resolve_home_dir_from_lookup;
 use serde_json::Value;
 use tokio::sync::mpsc;
 
@@ -17,7 +19,6 @@ use crate::provider_ops::{
     contains_env_key, env_key_eq, get_env_value, sanitize_endpoint_for_log, set_env_key,
 };
 use crate::stdio_transport::{StdioIncoming, StdioLineTransport, StdioTransportConfig};
-use nmd_platform::login_env::LoginShellEnv;
 
 #[derive(Clone, Debug)]
 pub struct ClaudeLaunchConfig {
@@ -190,10 +191,8 @@ pub(super) fn inspect_claude_settings_json_for_log(env: &BTreeMap<String, String
         .filter(|val| !val.is_empty())
         .map(PathBuf::from)
         .or_else(|| {
-            nmd_platform::path::resolve_home_dir_from_lookup(|key| {
-                get_env_value(env, key).map(str::to_string)
-            })
-            .map(|home| home.join(".claude"))
+            resolve_home_dir_from_lookup(|key| get_env_value(env, key).map(str::to_string))
+                .map(|home| home.join(".claude"))
         });
 
     let Some(dir) = config_dir else {

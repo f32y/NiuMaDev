@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use nmd_platform::login_env::LoginShellEnv;
 use nmd_protocol::id::ProviderId;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
@@ -26,7 +27,6 @@ use crate::json_rpc::{
 use crate::managed_process::{DEFAULT_TERMINATE_GRACE, ManagedProcess, ProcessLaunchSpec};
 use crate::provider_ops::{apply_env_overrides_and_unsets, get_env_value, set_env_key};
 use crate::stdio_transport::{StdioIncoming, StdioLineTransport, StdioTransportConfig};
-use nmd_platform::login_env::LoginShellEnv;
 
 pub const DEFAULT_CODEX_IDLE_SHUTDOWN: Duration = Duration::from_secs(300);
 

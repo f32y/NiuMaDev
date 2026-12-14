@@ -668,6 +668,7 @@ mod tests {
 
         db.write(move |db| {
             db.upsert_workspace(&ws_seed, None)?;
+
             db.upsert_provider(&prov_seed, now_ms())
         })
         .await
@@ -1280,6 +1281,7 @@ mod tests {
 
         db.write(move |db| {
             db.upsert_workspace(&ws_seed, None)?;
+
             db.upsert_provider(&prov_seed, now_ms())
         })
         .await

@@ -702,6 +702,7 @@ impl ComposerView {
                             .into_iter()
                             .filter_map(|blob_ref| {
                                 let stored = blobs.get(&blob_ref.blob_id)?;
+
                                 let format = image_format_from_media_type(&blob_ref.media_type)
                                     .unwrap_or(ImageFormat::Png);
 
@@ -1207,6 +1208,7 @@ impl ComposerView {
             let next_chat_id = next.chat_id.clone();
             let workspace_changed = self.session.workspace != next.workspace;
             let commands_changed = self.session.commands != next.commands;
+
             let config_changed = self.session.config_options != next.config_options
                 || self.session.models_refreshing != next.models_refreshing;
 

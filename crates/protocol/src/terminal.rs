@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::id::{ChatId, TerminalId, TerminalProfileId, WorkspaceId};
 use crate::state::normalize_font_family_preference;
 use crate::theme::ThemeAppearance;
+use crate::utils::deserialize_double_option;
 
 pub const TERMINAL_COLOR_SCHEME_FOLLOW_APP: &str = "follow-app";
 pub const DEFAULT_TERMINAL_PROMPT_POSITION: TerminalPromptPosition = TerminalPromptPosition::Bottom;
@@ -434,8 +435,6 @@ fn normalize_scheme_id_preference(raw: &str) -> String {
         trimmed.chars().take(120).collect()
     }
 }
-
-use crate::utils::deserialize_double_option;
 
 #[cfg(test)]
 mod tests {

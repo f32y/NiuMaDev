@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
-use std::{env, fs};
+use std::{env, fs, result};
 
 use anyhow::{Context as _, Result};
 use gpui::{App, AsyncApp, BackgroundExecutor};
@@ -26,6 +26,8 @@ use nmd_chat_ui::{
     ImageByteLoader, ImageSourceRef, LoadedImageBytes, MAX_LOCAL_IMAGE_FILE_BYTES,
     detect_media_type_from_bytes_and_path,
 };
+use nmd_platform::dirs;
+use nmd_platform::path::expand_leading_tilde;
 use nmd_protocol::chat::{
     BlobRef, ChatConfigOption, ChatPatch, ChatSnapshot, ConversationOutline, FileReference,
     SubagentViewSnapshot, TranscriptItem,
@@ -71,8 +73,10 @@ use nmd_terminal::TerminalRuntimeRegistry;
 use parking_lot::Mutex;
 use tokio::runtime::Handle as TokioHandle;
 use tokio::sync::{Mutex as AsyncMutex, broadcast};
+use tokio::time::timeout;
 use tracing::warn;
 
+use crate::app_identity::APP_KEYRING_IDENTITY;
 use crate::desktop_state::{
     DesktopUiStatePatch, PersistedAppState, PersistedWindowBounds, load_desktop_ui_state,
     load_persisted_app_state, patch_persisted_app_state,
@@ -409,11 +413,9 @@ impl RuntimeBridge {
             )
         })?;
 
-        let secret_key = load_or_create_secret_key(
-            &data_dir.join("secret.key"),
-            &crate::app_identity::APP_KEYRING_IDENTITY,
-        )
-        .context("failed to load or create secret encryption key")?;
+        let secret_key =
+            load_or_create_secret_key(&data_dir.join("secret.key"), &APP_KEYRING_IDENTITY)
+                .context("failed to load or create secret encryption key")?;
 
         let cipher = Arc::new(SecretCipher::new(&secret_key));
         let cipher_for_init = Arc::clone(&cipher);
@@ -503,9 +505,8 @@ impl RuntimeBridge {
             host.shutdown();
         }
 
-        if tokio::runtime::Handle::try_current().is_ok() {
-            let _ =
-                tokio::time::timeout(Duration::from_secs(5), self.inner.runtime.shutdown()).await;
+        if TokioHandle::try_current().is_ok() {
+            let _ = timeout(Duration::from_secs(5), self.inner.runtime.shutdown()).await;
         } else {
             self.inner.runtime.shutdown().await;
         }
@@ -542,11 +543,13 @@ impl RuntimeBridge {
         startup.state.custom_themes = themes.list_custom_themes();
 
         let saved_window_bounds = startup.state.persisted_app_state.desktop_ui.window_bounds;
+
         let monitor_external_sync = startup
             .state
             .persisted_app_state
             .preferences
             .monitor_external_session_changes;
+
         let startup_purge_needs_blob_prune = !startup.purge.chat_ids.is_empty();
 
         let mut config =
@@ -704,7 +707,7 @@ impl RuntimeBridge {
                 })
             }
             ImageSourceRef::LocalFile { path } => {
-                let expanded = nmd_platform::path::expand_leading_tilde(path.as_ref());
+                let expanded = expand_leading_tilde(path.as_ref());
 
                 read_local_image_file(&expanded)
             }
@@ -875,6 +878,7 @@ impl RuntimeBridge {
         let bridge = self.clone();
         let runtime = Arc::clone(&self.inner.runtime);
         let in_memory_mode = self.inner.data_dir.is_none();
+
         let needs_blob_prune = self
             .inner
             .startup_purge_needs_blob_prune
@@ -1183,6 +1187,7 @@ impl RuntimeBridge {
             .await?;
 
         let blobs_store = Arc::clone(&self.inner.blobs);
+
         let result = self
             .run_on_bg(move || blobs_store.prune_unreferenced(&referenced, 0))
             .await;
@@ -1418,8 +1423,8 @@ impl RuntimeBridge {
 }
 
 /// Reads a bounded local image file off the UI thread for `nmd_chat_ui::ImageByteLoader`.
-fn read_local_image_file(path: &Path) -> std::result::Result<LoadedImageBytes, String> {
-    let meta = std::fs::metadata(path).map_err(|err| format!("Could not read file: {err}"))?;
+fn read_local_image_file(path: &Path) -> result::Result<LoadedImageBytes, String> {
+    let meta = fs::metadata(path).map_err(|err| format!("Could not read file: {err}"))?;
 
     if !meta.is_file() {
         return Err("Target path is not a regular file".to_string());
@@ -1432,7 +1437,7 @@ fn read_local_image_file(path: &Path) -> std::result::Result<LoadedImageBytes, S
         ));
     }
 
-    let bytes = std::fs::read(path).map_err(|err| format!("Could not read image: {err}"))?;
+    let bytes = fs::read(path).map_err(|err| format!("Could not read image: {err}"))?;
 
     let media_type = detect_media_type_from_bytes_and_path(&bytes, Some(path));
 
@@ -1445,7 +1450,7 @@ fn read_local_image_file(path: &Path) -> std::result::Result<LoadedImageBytes, S
 
 /// Resolves the platform user-data directory, respecting `NMT_DATA_DIR` for isolated profiles.
 pub fn resolve_data_dir() -> PathBuf {
-    nmd_platform::dirs::resolve_data_dir("NMT_DATA_DIR", "NiuMaDev")
+    dirs::resolve_data_dir("NMT_DATA_DIR", "NiuMaDev")
 }
 
 pub fn now_ms() -> u64 {

@@ -15,6 +15,7 @@ const TRACK_HIT_WIDTH: f32 = 12.0;
 
 /// Width of the scrollbar hit track, matching `PaneSlot::overlay_right` sizing.
 pub const SCROLLBAR_TRACK_WIDTH: Pixels = px(TRACK_HIT_WIDTH);
+
 const THUMB_WIDTH: f32 = 6.0;
 const THUMB_RIGHT_INSET: f32 = 3.0;
 const TRACK_VERTICAL_INSET: f32 = 4.0;

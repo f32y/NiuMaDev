@@ -31,6 +31,7 @@ use tokio::sync::broadcast::error::RecvError;
 use crate::runtime_bridge::{
     DEFAULT_HISTORY_TAIL_SIZE, HISTORY_PAGE_SIZE, OpenedSubagent, RuntimeBridge,
 };
+use crate::utils::fetch_background_task_output_into_pane;
 
 #[derive(Clone, Debug)]
 pub(crate) enum SubagentSheetEvent {
@@ -590,7 +591,7 @@ impl SubagentSheet {
                 let target_id = task_id.clone();
 
                 if let Some(task) = maybe_task {
-                    crate::utils::fetch_background_task_output_into_pane(
+                    fetch_background_task_output_into_pane(
                         &self.bridge,
                         self.chat_id.clone(),
                         task,

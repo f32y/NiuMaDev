@@ -23,6 +23,7 @@ use super::{
 use crate::grouper::{GrouperUpdate, PendingStatusInput, PreparedRow};
 use crate::minimap::{derive_loaded_minimap_turns, merge_outline_with_loaded_turns};
 use crate::stream_fade::StreamFadeItemState;
+use crate::utils::sync_elapsed_ticker;
 
 impl ChatView {
     pub(super) fn clear_pinned_jump(&mut self) {
@@ -524,7 +525,7 @@ impl ChatView {
     }
 
     pub(super) fn sync_elapsed_ticker(&mut self, cx: &mut Context<Self>) {
-        crate::utils::sync_elapsed_ticker(
+        sync_elapsed_ticker(
             self,
             cx,
             |this| &mut this.elapsed_ticker,

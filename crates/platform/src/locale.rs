@@ -2,6 +2,11 @@
 
 use std::env;
 
+#[cfg(target_os = "macos")]
+use crate::macos::locale as macos_locale;
+#[cfg(windows)]
+use crate::windows::locale as windows_locale;
+
 /// Queries the host OS for the user's preferred locale tag (BCP-47 or POSIX), falling back to
 /// `LC_ALL` / `LC_MESSAGES` / `LANG` environment variables.
 pub fn detect_os_locale_tag() -> Option<String> {
@@ -13,12 +18,12 @@ pub fn detect_os_locale_tag() -> Option<String> {
 pub fn detect_platform_locale_tag() -> Option<String> {
     #[cfg(windows)]
     {
-        crate::windows::locale::detect_platform_locale_tag()
+        windows_locale::detect_platform_locale_tag()
     }
 
     #[cfg(target_os = "macos")]
     {
-        crate::macos::locale::detect_platform_locale_tag()
+        macos_locale::detect_platform_locale_tag()
     }
 
     #[cfg(not(any(windows, target_os = "macos")))]

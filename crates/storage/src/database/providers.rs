@@ -25,6 +25,7 @@ const PROVIDER_SELECT_COLUMNS: &str = "id, kind, name, icon, accent_color, enabl
 
 fn serialize_provider_options(options: &ProviderOptions) -> Result<String, StorageError> {
     let tagged = serde_json::to_value(options)?;
+
     let config = tagged
         .get("config")
         .ok_or_else(|| StorageError::InvalidInput("missing serialized provider config".into()))?;
@@ -242,8 +243,10 @@ impl DbRead<'_> {
         let scope = SecretScope::Provider(provider.id.as_str());
 
         let env_vars = resolve_stored_env_vars(scope, &provider.env, &secrets, cipher);
+
         let custom_api_key =
             resolve_stored_custom_api_key(scope, provider.options.custom_api(), &secrets, cipher);
+
         let custom_api_secret_stored = secrets.contains_key(PROVIDER_CUSTOM_API_KEY_SECRET_NAME);
 
         Ok(ResolvedProviderSecrets {
@@ -421,23 +424,28 @@ impl DbWrite<'_> {
         )?;
 
         let mut sanitized = submitted.clone();
+
         sanitized.env = prepared.sanitized_env;
+
         sanitized.options.set_custom_api(sanitized_api);
 
         let secrets_changed = prepared.encrypted_secrets != existing_secrets;
 
         self.transaction(|tx| {
             tx.upsert_provider(&sanitized, updated_at_ms)?;
+
             tx.replace_provider_secrets(&submitted.id, &prepared.encrypted_secrets, updated_at_ms)
         })?;
 
         let mut redacted = sanitized.clone();
+
         redacted.env = redact_env_vars_for_client(&redacted.env, &prepared.encrypted_secrets);
 
         let redacted_api = redact_custom_api_for_client(
             redacted.options.custom_api(),
             &prepared.encrypted_secrets,
         );
+
         redacted.options.set_custom_api(redacted_api);
 
         Ok(SavedProviderSecrets {
@@ -466,6 +474,7 @@ impl DbWrite<'_> {
 
         self.transaction(|tx| {
             tx.set_global_env(&prepared.sanitized_env, updated_at_ms)?;
+
             tx.replace_global_secrets(&prepared.encrypted_secrets, updated_at_ms)
         })?;
 
@@ -484,6 +493,7 @@ impl DbWrite<'_> {
     ) -> Result<(), StorageError> {
         self.transaction(|tx| {
             tx.upsert_provider(provider, updated_at_ms)?;
+
             tx.delete_provider_secrets(&provider.id)
         })
     }

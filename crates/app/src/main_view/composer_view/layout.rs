@@ -16,6 +16,7 @@ use nmd_ui::{AnimatedPresence, SubmitShortcut};
 
 use super::{ActiveDropdown, ComposerSessionState};
 use crate::shortcuts::send_shortcut_label;
+use crate::utils;
 
 pub(super) fn map_submit_shortcut(shortcut: SendShortcut) -> SubmitShortcut {
     match shortcut {
@@ -52,9 +53,8 @@ pub(super) struct PartitionedConfigOptions<'a> {
 }
 
 pub(super) fn resolve_provider_logo(provider: &ProviderConfig) -> Option<ProviderLogo> {
-    crate::utils::resolve_provider_logo(Some(provider.kind()), Some(&provider.icon)).or_else(|| {
-        crate::utils::resolve_provider_logo(Some(provider.kind()), Some(&provider.name))
-    })
+    utils::resolve_provider_logo(Some(provider.kind()), Some(&provider.icon))
+        .or_else(|| utils::resolve_provider_logo(Some(provider.kind()), Some(&provider.name)))
 }
 
 pub(super) fn build_auth_required_card_model(

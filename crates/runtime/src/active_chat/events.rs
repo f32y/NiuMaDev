@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use nmd_platform::blocking::spawn_blocking;
 use nmd_protocol::chat::{
     BackgroundTaskStatus, ChatPhase, NoticeItem, NoticeKind, NoticeLevel, PermissionOptionKind,
     SubagentStatus, TranscriptItem, TurnOutcome, ViewSlotPatch,
@@ -139,10 +140,11 @@ impl ActiveChat {
             ClientEvent::AssistantImage(source) => {
                 let blobs = Arc::clone(&self.blobs);
                 let source = source.clone();
+
                 let cwd =
                     matches!(source, InlineImageSource::LocalFile { .. }).then(|| self.cwd.clone());
 
-                nmd_platform::blocking::spawn_blocking(move || {
+                spawn_blocking(move || {
                     persist_inline_image(&blobs, &source, cwd.as_deref())
                         .into_iter()
                         .collect()
@@ -152,17 +154,17 @@ impl ActiveChat {
             }
             ClientEvent::ToolCallUpdated(update) if !update.images.is_empty() => {
                 let raw_images = mem::take(&mut update.images);
+
                 let needs_cwd = raw_images
                     .iter()
                     .any(|src| matches!(src, InlineImageSource::LocalFile { .. }));
+
                 let blobs = Arc::clone(&self.blobs);
                 let cwd = needs_cwd.then(|| self.cwd.clone());
 
-                nmd_platform::blocking::spawn_blocking(move || {
-                    persist_inline_images(&blobs, &raw_images, cwd.as_deref())
-                })
-                .await
-                .unwrap_or_default()
+                spawn_blocking(move || persist_inline_images(&blobs, &raw_images, cwd.as_deref()))
+                    .await
+                    .unwrap_or_default()
             }
             ClientEvent::SubagentTranscript { event: inner, .. } => {
                 let raw_images = take_transcript_event_images(inner);
@@ -173,10 +175,11 @@ impl ActiveChat {
                     let needs_cwd = raw_images
                         .iter()
                         .any(|src| matches!(src, InlineImageSource::LocalFile { .. }));
+
                     let blobs = Arc::clone(&self.blobs);
                     let cwd = needs_cwd.then(|| self.cwd.clone());
 
-                    nmd_platform::blocking::spawn_blocking(move || {
+                    spawn_blocking(move || {
                         persist_inline_images(&blobs, &raw_images, cwd.as_deref())
                     })
                     .await

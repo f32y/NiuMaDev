@@ -16,6 +16,7 @@ use gpui::{
 use gpui::{Hsla, Rgba, svg};
 use nmd_chat_ui::{ChatExportMetadata, format_chat_as_markdown, sanitize_export_filename};
 use nmd_i18n::{UiLocale, tr};
+use nmd_platform::path::resolve_home_dir;
 use nmd_protocol::id::{ChatId, TerminalId};
 use nmd_terminal_ui::terminal_profile_icon;
 use nmd_ui::{
@@ -29,7 +30,7 @@ use super::{SIDEBAR_SPRING, ShellOverlayState};
 use crate::app_store::{
     ActiveSurface, AppStore, TerminalRuntimeState, TopbarSlice, display_chat_title,
 };
-use crate::runtime_bridge::now_ms;
+use crate::runtime_bridge::{RuntimeBridge, now_ms};
 use crate::shortcuts::{
     ACTION_NAV_BACK, ACTION_NAV_FORWARD, ACTION_NAV_QUICK_SEARCH, ACTION_NAV_TOGGLE_SIDEBAR,
     ACTION_TERMINAL_TOGGLE_DRAWER, shortcut_display_label,
@@ -365,11 +366,7 @@ impl TopbarView {
         &self,
         chat_id: &ChatId,
         cx: &App,
-    ) -> Result<(
-        crate::runtime_bridge::RuntimeBridge,
-        ChatExportMetadata,
-        PathBuf,
-    )> {
+    ) -> Result<(RuntimeBridge, ChatExportMetadata, PathBuf)> {
         let store = self.store.read(cx);
 
         let chat = store
@@ -425,7 +422,7 @@ impl TopbarView {
                 Ok(items) => {
                     let markdown = format_chat_as_markdown(&meta, &items);
 
-                    let _ = cx.update(|cx| {
+                    cx.update(|cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(markdown));
                     });
 
@@ -1384,7 +1381,7 @@ fn resolve_export_directory(workspace_root: Option<&str>, cwd: Option<&str>) -> 
         }
     }
 
-    if let Some(home) = nmd_platform::path::resolve_home_dir() {
+    if let Some(home) = resolve_home_dir() {
         let desktop = home.join("Desktop");
 
         if desktop.is_dir() {

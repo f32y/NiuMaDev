@@ -191,6 +191,7 @@ mod tests {
                 DiffPalette::FollowTheme,
                 mode,
             );
+
             assert_eq!(custom.add_fg, hex_hsla(0x10b981));
             assert_eq!(custom.del_fg, classic.del_fg);
         }

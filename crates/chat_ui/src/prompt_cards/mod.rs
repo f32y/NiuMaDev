@@ -38,6 +38,7 @@ use nmd_protocol::chat::{
     PermissionDecision, PermissionPrompt, PlanStep, QuestionFieldKind, QuestionPrompt, UrlDecision,
     UrlPrompt,
 };
+use nmd_protocol::format::truncate_chars_ascii_ellipsis;
 use nmd_protocol::id::SubagentId;
 use nmd_protocol::trust::RepoScriptApprovalMode;
 use nmd_ui::{Icon, IconName, SurfaceRim, Theme, blend_hsla};
@@ -230,5 +231,5 @@ pub fn estimate_prompt_stack_height(
 }
 
 pub(super) fn truncate_preview(raw: &str, max_chars: usize) -> String {
-    nmd_protocol::format::truncate_chars_ascii_ellipsis(raw, max_chars)
+    truncate_chars_ascii_ellipsis(raw, max_chars)
 }

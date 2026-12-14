@@ -193,6 +193,7 @@ impl ActiveChat {
                     if let Err(error) = db.set_mcp_approvals(&persisted, now) {
                         tracing::warn!(%error, "failed to persist mcp_approvals update");
                     }
+
                     Ok(())
                 });
         }

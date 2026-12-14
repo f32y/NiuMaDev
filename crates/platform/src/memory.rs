@@ -1,5 +1,12 @@
 //! Live resident memory (RSS) inspection for the current process.
 
+#[cfg(target_os = "macos")]
+use crate::macos::memory as macos_memory;
+#[cfg(target_os = "linux")]
+use crate::unix::memory as unix_memory;
+#[cfg(windows)]
+use crate::windows::memory as windows_memory;
+
 /// Resident memory sample for the current process.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MemorySnapshot {
@@ -14,17 +21,17 @@ pub fn read_process_memory() -> Option<MemorySnapshot> {
 fn read_platform_resident_bytes() -> Option<u64> {
     #[cfg(windows)]
     {
-        crate::windows::memory::read_resident_bytes()
+        windows_memory::read_resident_bytes()
     }
 
     #[cfg(target_os = "macos")]
     {
-        crate::macos::memory::read_resident_bytes()
+        macos_memory::read_resident_bytes()
     }
 
     #[cfg(target_os = "linux")]
     {
-        crate::unix::memory::read_resident_bytes()
+        unix_memory::read_resident_bytes()
     }
 
     #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]

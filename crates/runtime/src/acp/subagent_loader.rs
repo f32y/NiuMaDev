@@ -19,7 +19,9 @@ use crate::external_sessions::paths::{
     parse_timestamp_ms,
 };
 use crate::normalize_common::{extract_xml_tag, truncate_chars};
+use crate::provider_ops::get_env_value;
 use crate::time::now_ms;
+use crate::utils::extract_str_any;
 
 const MAX_DESCRIPTOR_BYTES: u64 = 256 * 1024;
 const MAX_DISCOVERED_SUBAGENTS: usize = 128;
@@ -40,7 +42,7 @@ pub fn resolve_antigravity_roots(env_overrides: &BTreeMap<String, String>) -> Ve
     };
 
     for key in ["AG_HOME", "ANTIGRAVITY_HOME"] {
-        if let Some(val) = crate::provider_ops::get_env_value(env_overrides, key)
+        if let Some(val) = get_env_value(env_overrides, key)
             .map(str::trim)
             .filter(|v| !v.is_empty())
         {
@@ -54,9 +56,9 @@ pub fn resolve_antigravity_roots(env_overrides: &BTreeMap<String, String>) -> Ve
         }
     }
 
-    if let Some(home_path) = resolve_home_dir_from_lookup(|key| {
-        crate::provider_ops::get_env_value(env_overrides, key).map(str::to_string)
-    }) {
+    if let Some(home_path) =
+        resolve_home_dir_from_lookup(|key| get_env_value(env_overrides, key).map(str::to_string))
+    {
         push_unique(home_path.join(".gemini").join("antigravity-cli"));
         push_unique(home_path.join(".gemini").join("antigravity"));
     }
@@ -1283,8 +1285,6 @@ fn extract_ag_tokens(record: &Value) -> Option<u64> {
         .and_then(Value::as_u64)
         .filter(|&val| val > 0)
 }
-
-use crate::utils::extract_str_any;
 
 #[cfg(test)]
 mod tests {

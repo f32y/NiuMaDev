@@ -6,8 +6,6 @@ use anyhow::{Context as _, Result};
 use gpui::Context;
 use nmd_protocol::id::{ChatId, TerminalId, TerminalProfileId, WorkspaceId};
 use nmd_protocol::state::AppPreferencesPatch;
-
-use crate::desktop_state::DesktopUiStatePatch;
 use nmd_protocol::terminal::{
     TerminalPlacement, TerminalPreferencesPatch, TerminalProfile, TerminalRecord,
     normalize_terminal_custom_title,
@@ -20,6 +18,7 @@ use super::models::{
     clamp_terminal_drawer_height, terminal_tab_order_key,
 };
 use super::{AppStore, StoreChange};
+use crate::desktop_state::DesktopUiStatePatch;
 use crate::runtime_bridge::now_ms;
 
 impl AppStore {
@@ -720,7 +719,7 @@ impl AppStore {
                 cx.background_executor()
                     .spawn(async move {
                         for (id, title, cwd, shell) in entries {
-                            let _ = bridge.update_terminal_meta(&id, &title, &cwd, &shell);
+                            bridge.update_terminal_meta(&id, &title, &cwd, &shell);
                         }
                     })
                     .await;

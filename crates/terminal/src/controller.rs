@@ -12,10 +12,12 @@ use crate::{
     expand_logical_line, expand_word,
 };
 
+type RowSearchMatches = SmallVec<[(u16, u16, usize); 2]>;
+
 /// Row-indexed search match spans `(start_col, end_col, match_index)` hiding internal hash-map
 /// and small-vector storage details from UI consumers.
 #[derive(Clone, Debug, Default)]
-pub struct SearchMatchIndex(FxHashMap<SearchMatchLocation, SmallVec<[(u16, u16, usize); 2]>>);
+pub struct SearchMatchIndex(FxHashMap<SearchMatchLocation, RowSearchMatches>);
 
 impl SearchMatchIndex {
     /// Returns all `(start_col, end_col, match_index)` spans recorded for `location`.

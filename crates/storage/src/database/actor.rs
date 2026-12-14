@@ -1,4 +1,5 @@
 use std::collections::{HashMap, VecDeque};
+use std::mem;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -12,7 +13,7 @@ use tokio::sync::oneshot;
 use tracing::{error, warn};
 
 use super::{DbRead, DbWrite, SqliteConn};
-use crate::error::StorageError;
+use crate::error::{DatabaseErrorKind, StorageError};
 use crate::records::{EarlierChatFindSummary, GlobalSearchQuery, GlobalSearchResponse};
 
 const WAL_READER_THREADS: usize = 2;
@@ -35,8 +36,10 @@ pub enum CoalesceKey {
 }
 
 type BoxedOrderedJob = Box<dyn FnOnce(&mut SqliteConn) + Send + 'static>;
+
 type BoxedCoalescedJob =
     Box<dyn FnOnce(&mut DbWrite<'_>) -> Result<(), StorageError> + Send + 'static>;
+
 type BoxedReadJob = Box<dyn FnOnce(&SqliteConn) + Send + 'static>;
 
 enum WriterJob {
@@ -116,7 +119,9 @@ impl WorkerExitTracker {
             }
 
             let (tx, rx) = oneshot::channel();
+
             waiters.push(tx);
+
             rx
         };
 
@@ -131,7 +136,7 @@ struct WorkerExitGuard {
 impl Drop for WorkerExitGuard {
     fn drop(&mut self) {
         if self.tracker.remaining.fetch_sub(1, Ordering::AcqRel) == 1 {
-            let waiters = std::mem::take(&mut *self.tracker.waiters.lock());
+            let waiters = mem::take(&mut *self.tracker.waiters.lock());
 
             for tx in waiters {
                 let _ = tx.send(());
@@ -410,7 +415,7 @@ impl Database {
                 Ok(result) => result,
                 Err(_) => Err(StorageError::Database {
                     message: "search superseded by newer query".to_string(),
-                    kind: crate::error::DatabaseErrorKind::Interrupted,
+                    kind: DatabaseErrorKind::Interrupted,
                 }),
             };
         }
@@ -446,6 +451,7 @@ impl Database {
                 checkpoint: false,
                 ack: tx,
             });
+
             self.inner.writer.condvar.notify_one();
         }
 
@@ -465,7 +471,9 @@ impl Database {
                     checkpoint: true,
                     ack: tx,
                 });
+
                 queue.shutdown_requested = true;
+
                 self.inner.writer.condvar.notify_one();
             } else {
                 drop(tx);
@@ -474,14 +482,18 @@ impl Database {
 
         if let Some(readers) = &self.inner.readers {
             let mut queue = readers.queue.lock();
+
             queue.shutdown_requested = true;
+
             readers.condvar.notify_all();
         }
 
         if let Some(search) = &self.inner.search {
             let mut slot = search.slot.lock();
+
             slot.shutdown_requested = true;
             slot.pending = None;
+
             search.interrupt_handle.interrupt();
             search.condvar.notify_all();
         }
@@ -543,6 +555,7 @@ impl Database {
                 .name("nmd-db-writer".to_string())
                 .spawn(move || {
                     let _exit_guard = writer_exit;
+
                     run_writer_loop(writer_conn, writer_channel);
                 })
                 .map_err(StorageError::Io)?,
@@ -558,6 +571,7 @@ impl Database {
                         .name(format!("nmd-db-reader-{index}"))
                         .spawn(move || {
                             let _exit_guard = reader_exit;
+
                             run_reader_loop(reader_conn, channel);
                         })
                         .map_err(StorageError::Io)?,
@@ -574,6 +588,7 @@ impl Database {
                     .name("nmd-db-search".to_string())
                     .spawn(move || {
                         let _exit_guard = search_exit;
+
                         run_search_loop(search_conn, channel);
                     })
                     .map_err(StorageError::Io)?,
@@ -597,25 +612,31 @@ impl Drop for DatabaseInner {
     fn drop(&mut self) {
         {
             let mut queue = self.writer.queue.lock();
+
             queue.shutdown_requested = true;
+
             self.writer.condvar.notify_all();
         }
 
         if let Some(readers) = &self.readers {
             let mut queue = readers.queue.lock();
+
             queue.shutdown_requested = true;
+
             readers.condvar.notify_all();
         }
 
         if let Some(search) = &self.search {
             let mut slot = search.slot.lock();
+
             slot.shutdown_requested = true;
             slot.pending = None;
+
             search.interrupt_handle.interrupt();
             search.condvar.notify_all();
         }
 
-        let handles = std::mem::take(&mut *self.threads.lock());
+        let handles = mem::take(&mut *self.threads.lock());
 
         for handle in handles {
             let _ = handle.join();
@@ -645,6 +666,7 @@ fn run_writer_loop(mut conn: SqliteConn, channel: Arc<WriterChannel>) {
                 };
 
                 let is_flush = matches!(job, WriterJob::Flush { .. });
+
                 ordered_batch.push(job);
 
                 if is_flush {
@@ -697,7 +719,9 @@ fn run_writer_loop(mut conn: SqliteConn, channel: Arc<WriterChannel>) {
 
             {
                 let mut queue = channel.queue.lock();
+
                 drain_coalesced_queue(&mut queue, &mut final_coalesced);
+
                 queue.closed = true;
             }
 
@@ -807,6 +831,7 @@ fn run_search_loop(conn: SqliteConn, channel: Arc<SearchChannel>) {
         }
 
         channel.in_flight.store(true, Ordering::Release);
+
         let _in_flight_guard = InFlightGuard(&channel.in_flight);
 
         let outcome = match catch_unwind(AssertUnwindSafe(|| {
@@ -832,11 +857,13 @@ fn run_search_loop(conn: SqliteConn, channel: Arc<SearchChannel>) {
 mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::thread;
     use std::time::{Duration, Instant};
 
     use nmd_protocol::id::{ChatId, WorkspaceId};
     use nmd_protocol::workspace::WorkspaceConfig;
     use tempfile::tempdir;
+    use tokio::time;
 
     use super::{CoalesceKey, Database};
     use crate::records::GlobalSearchQuery;
@@ -865,11 +892,13 @@ mod tests {
             .expect("seed workspace");
 
         let db_writer = db.clone();
+
         let writer_task = tokio::spawn(async move {
             db_writer
                 .write(|tx| {
                     tx.transaction(|tx| {
-                        std::thread::sleep(Duration::from_millis(250));
+                        thread::sleep(Duration::from_millis(250));
+
                         tx.set_workspace_temporary(&WorkspaceId::from("ws-1"), false, 2)
                     })
                 })
@@ -878,13 +907,15 @@ mod tests {
         });
 
         // Give the writer thread a moment to enter the slow transaction.
-        tokio::time::sleep(Duration::from_millis(25)).await;
+        time::sleep(Duration::from_millis(25)).await;
 
         let started = Instant::now();
+
         let workspaces = db
             .read(|rx| rx.list_workspaces())
             .await
             .expect("concurrent wal read");
+
         let elapsed = started.elapsed();
 
         assert_eq!(workspaces.len(), 1);
@@ -894,6 +925,7 @@ mod tests {
         );
 
         let _ = writer_task.await.expect("join writer");
+
         db.shutdown().await;
     }
 
@@ -907,29 +939,35 @@ mod tests {
 
         // Block the writer briefly so the burst of coalesced writes accumulates in the queue.
         let barrier_db = db.clone();
+
         let barrier = tokio::spawn(async move {
             barrier_db
                 .write(|_| {
-                    std::thread::sleep(Duration::from_millis(80));
+                    thread::sleep(Duration::from_millis(80));
+
                     Ok(())
                 })
                 .await
                 .expect("barrier")
         });
 
-        tokio::time::sleep(Duration::from_millis(15)).await;
+        time::sleep(Duration::from_millis(15)).await;
 
         for idx in 0..100_u64 {
             let counter = Arc::clone(&executed);
+
             db.write_coalesced(CoalesceKey::AppState("coalesce_counter"), move |tx| {
                 counter.fetch_add(1, Ordering::Relaxed);
+
                 tx.set_app_state_raw("coalesce_counter", &serde_json::json!(idx), idx)
             });
         }
 
         let draft_chat = ChatId::from("chat-draft-coalesce");
+
         for idx in 0..20_u64 {
             let key = CoalesceKey::ChatDraft(draft_chat.clone());
+
             db.write_coalesced(key, move |tx| {
                 tx.set_app_state_raw("draft_seq", &serde_json::json!(idx), idx)
             });
@@ -946,10 +984,12 @@ mod tests {
 
         // Re-open to verify the final coalesced values survived shutdown + WAL checkpoint.
         let reopened = Database::open(&db_path).expect("reopen db");
+
         let counter_val = reopened
             .read(|rx| rx.get_app_state_raw("coalesce_counter"))
             .await
             .expect("read counter");
+
         let draft_val = reopened
             .read(|rx| rx.get_app_state_raw("draft_seq"))
             .await
@@ -964,22 +1004,28 @@ mod tests {
     #[tokio::test]
     async fn search_global_works_for_file_and_in_memory_databases() {
         let mem = Database::open_in_memory().expect("in-memory db");
+
         let resp = mem
             .search_global(GlobalSearchQuery::default())
             .await
             .expect("search in-memory");
+
         assert!(resp.conversations.is_empty());
         assert!(resp.workspaces.is_empty());
+
         mem.shutdown().await;
 
         let dir = tempdir().expect("tempdir");
         let file_db = Database::open(dir.path().join("search.sqlite")).expect("file db");
+
         let resp = file_db
             .search_global(GlobalSearchQuery::default())
             .await
             .expect("search file");
+
         assert!(resp.conversations.is_empty());
         assert!(resp.workspaces.is_empty());
+
         file_db.shutdown().await;
     }
 }

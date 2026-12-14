@@ -18,6 +18,7 @@ use crate::claude::normalize::{
 use crate::external_sessions::jsonl::{for_each_jsonl_line, parse_jsonl_bytes};
 use crate::external_sessions::paths::{default_home_dir, parse_timestamp_ms};
 use crate::normalize_common::truncate_chars;
+use crate::provider_ops::get_env_value;
 
 pub const PROVISIONAL_SUBAGENT_PREFIX: &str = "provisional:";
 const MAX_SUBAGENT_HISTORY_LINES: usize = 5_000;
@@ -1185,7 +1186,7 @@ fn find_claude_subagent_jsonl(
         push_root(PathBuf::from(dir));
     }
 
-    if let Some(dir) = crate::provider_ops::get_env_value(env_overrides, "CLAUDE_CONFIG_DIR")
+    if let Some(dir) = get_env_value(env_overrides, "CLAUDE_CONFIG_DIR")
         .map(str::trim)
         .filter(|val| !val.is_empty())
     {
@@ -1198,9 +1199,9 @@ fn find_claude_subagent_jsonl(
         push_root(PathBuf::from(dir.trim()));
     }
 
-    if let Some(home) = resolve_home_dir_from_lookup(|key| {
-        crate::provider_ops::get_env_value(env_overrides, key).map(str::to_string)
-    }) {
+    if let Some(home) =
+        resolve_home_dir_from_lookup(|key| get_env_value(env_overrides, key).map(str::to_string))
+    {
         push_root(home.join(".claude"));
     }
 

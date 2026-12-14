@@ -900,6 +900,7 @@ impl TerminalPane {
         let key = TerminalKey::from_key_name(&event.keystroke.key);
         let mods = gpui_modifiers_to_terminal(event.keystroke.modifiers);
         let os = cx.platform_info().os;
+
         let platform = match os {
             OperatingSystem::Windows => TargetPlatform::Windows,
             OperatingSystem::Mac => TargetPlatform::MacOs,

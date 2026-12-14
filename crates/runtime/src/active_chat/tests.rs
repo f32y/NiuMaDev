@@ -438,6 +438,7 @@ async fn persists_assistant_and_tool_inline_images_deduplicated_and_rejects_inva
 
     db.write(move |db| {
         db.upsert_workspace(&workspace, Some(0))?;
+
         db.upsert_chat(&record_seed)
     })
     .await
@@ -728,6 +729,7 @@ async fn background_task_keeps_phase_prompting_until_reactive_followup_settles()
 
     db.write(move |db| {
         db.upsert_workspace(&workspace, None)?;
+
         db.upsert_chat(&rec_seed)
     })
     .await
@@ -1058,6 +1060,7 @@ async fn active_chat_multi_step_tool_turn_tracks_model_time_without_inflated_tps
 
     db.write(move |db| {
         db.upsert_workspace(&workspace, None)?;
+
         db.upsert_chat(&rec_seed)
     })
     .await
@@ -1243,6 +1246,7 @@ async fn background_poller_and_task_rebind_settle_antigravity_turn_to_ready() {
 
     db.write(move |db| {
         db.upsert_workspace(&workspace, None)?;
+
         db.upsert_chat(&rec_seed)
     })
     .await
@@ -1438,6 +1442,7 @@ async fn incremental_checkpoint_preserves_untouched_rows_and_start_turn_does_not
     db.write(move |db| {
         db.upsert_workspace(&ws_seed, None)?;
         db.upsert_chat(&rec_seed)?;
+
         db.replace_transcript(&chat_seed, &items_seed)
     })
     .await
@@ -1500,6 +1505,7 @@ async fn incremental_checkpoint_preserves_untouched_rows_and_start_turn_does_not
             .write(move |_| {
                 let _ = db_locked_tx.send(());
                 let _ = release_db_rx.recv();
+
                 Ok(())
             })
             .await;
@@ -2394,6 +2400,7 @@ async fn context_compacted_client_event_emits_deduplicated_notice() {
 
     db.write(move |db| {
         db.upsert_workspace(&ws_seed, None)?;
+
         db.upsert_chat(&rec_seed)
     })
     .await
@@ -2525,6 +2532,7 @@ async fn continuing_conversation_dismisses_pending_artifact_review_while_explici
 
     db.write(move |db| {
         db.upsert_workspace(&ws_seed, None)?;
+
         db.upsert_chat(&rec_seed)
     })
     .await
@@ -2804,6 +2812,7 @@ async fn turn_status_persists_completed_plan_and_clears_slot_on_next_turn() {
 
     db.write(move |db| {
         db.upsert_workspace(&ws_seed, None)?;
+
         db.upsert_chat(&rec_seed)
     })
     .await
@@ -3058,6 +3067,7 @@ async fn completed_turn_promotes_trailing_in_progress_plan_step_in_slot_and_snap
 
     db.write(move |db| {
         db.upsert_workspace(&ws_seed, None)?;
+
         db.upsert_chat(&rec_seed)
     })
     .await
@@ -3301,6 +3311,7 @@ async fn sync_provider_updates_identity_and_model_switch_serializes_before_turn(
 
     db.write(move |db| {
         db.upsert_workspace(&ws_seed, None)?;
+
         db.upsert_chat(&rec_seed)
     })
     .await

@@ -1,11 +1,10 @@
 //! DSH protocol normalization across launch config, catalogs, tools, waterfall prompts, and stream updates.
 
-pub use crate::drivers::DSH_DEFAULT_COMMAND;
-
 pub use self::catalog::*;
 pub use self::launch::*;
 pub use self::tools::*;
 pub use self::waterfall::*;
+pub use crate::drivers::DSH_DEFAULT_COMMAND;
 
 mod catalog;
 mod launch;
@@ -19,6 +18,7 @@ use nmd_protocol::chat::{
     PlanStepStatus, SlashCommand, SlashCommandKind,
 };
 use nmd_protocol::id::BackgroundTaskId;
+use nmd_protocol::utils::normalize_supported_image_media_type;
 use serde_json::{Value, json};
 
 use crate::agent_client::{
@@ -32,6 +32,7 @@ pub const DSH_BYPASS_MODE_ID: &str = "danger-full-access";
 pub const DSH_DEFAULT_MODE_ID: &str = "workspace-write";
 pub const DSH_CUSTOM_MODE_ID: &str = "custom";
 pub const DSH_DEFAULT_PROVIDER_ID: &str = "deepseek-official";
+
 #[cfg(any(test, feature = "test-support"))]
 pub const DSH_DEFAULT_PACKAGE: &str = "@deepseek-ai/dsh@0.2.2-rc.5";
 
@@ -49,8 +50,7 @@ pub fn map_prompt_to_dsh_content(submission: &PromptSubmission) -> Vec<Value> {
     }
 
     for image in &submission.images {
-        if let Some(mime) =
-            nmd_protocol::utils::normalize_supported_image_media_type(&image.media_type)
+        if let Some(mime) = normalize_supported_image_media_type(&image.media_type)
             && !image.base64_data.is_empty()
         {
             parts.push(json!({

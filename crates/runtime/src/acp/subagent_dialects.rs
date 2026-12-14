@@ -5,6 +5,7 @@ use serde_json::{Map, Value};
 use crate::agent_client::{ClientEvent, SubagentDelta, TranscriptEvent};
 use crate::normalize_common::truncate_chars;
 use crate::time::now_ms;
+use crate::utils::extract_str_any;
 
 const MAX_SUMMARY_CHARS: usize = 4_000;
 const MAX_OPERATION_CHARS: usize = 160;
@@ -372,5 +373,3 @@ pub fn client_event_to_transcript_event(event: ClientEvent) -> Option<Transcript
         _ => None,
     }
 }
-
-use crate::utils::extract_str_any;

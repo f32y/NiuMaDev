@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use nmd_protocol::format::format_subsec_duration;
+use nmd_protocol::format::{format_subsec_duration, truncate_chars};
 
 use crate::{BlockEntry, BlockSnapshot};
 
@@ -264,7 +264,7 @@ pub fn format_block_header_text(entry: &BlockEntry) -> Option<String> {
 pub fn truncate_command(command: &str, max_chars: usize) -> String {
     let single_line = command.trim().replace(['\r', '\n'], " ");
 
-    nmd_protocol::format::truncate_chars(&single_line, max_chars)
+    truncate_chars(&single_line, max_chars)
 }
 
 #[cfg(test)]

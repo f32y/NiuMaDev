@@ -4,8 +4,6 @@
 use std::env::consts::{ARCH, OS};
 use std::path::Path;
 
-use crate::APP_ICON_ASSET_PATH;
-use crate::app_identity::GITHUB_RELEASES_URL;
 use chrono::{Local, TimeZone};
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Entity, FontWeight, InteractiveElement, IntoElement,
@@ -20,6 +18,8 @@ use nmd_ui::{
 
 use super::ShellOverlayState;
 use super::onboarding_dialog::OnboardingMode;
+use crate::APP_ICON_ASSET_PATH;
+use crate::app_identity::GITHUB_RELEASES_URL;
 use crate::app_store::AppStore;
 use crate::update::UpdaterController;
 

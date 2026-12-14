@@ -11,6 +11,7 @@ use nmd_protocol::chat::{
 };
 use nmd_protocol::id::{ExternalChatId, SubagentId};
 use nmd_protocol::mcp::McpServerConfig;
+use nmd_protocol::provider::ProviderKind;
 use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
 use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot};
@@ -34,6 +35,7 @@ use crate::codex::normalize::{
 };
 use crate::codex::pool::CodexSharedServer;
 use crate::codex::title::CodexTitleGenerator;
+use crate::drivers::driver_for_kind;
 use crate::error::RuntimeError;
 use crate::interaction_bridge::PendingInteractionMap;
 use crate::json_rpc::JsonRpcId;
@@ -471,10 +473,7 @@ impl AgentClient for CodexClient {
                     supports_rewind_files: false,
                     steering_mode: Some(SteeringMode::Extension),
                     session_policy: Some(
-                        crate::drivers::driver_for_kind(
-                            nmd_protocol::provider::ProviderKind::Codex,
-                        )
-                        .default_session_policy(),
+                        driver_for_kind(ProviderKind::Codex).default_session_policy(),
                     ),
                 },
             })
@@ -832,12 +831,10 @@ impl AgentClient for CodexClient {
                 }
             }
 
-            done_rx.await.unwrap_or_else(|_| {
-                Ok(PromptOutcome {
-                    stop_reason: PromptStopReason::Cancelled,
-                    usage: None,
-                })
-            })
+            done_rx.await.unwrap_or(Ok(PromptOutcome {
+                stop_reason: PromptStopReason::Cancelled,
+                usage: None,
+            }))
         })
     }
 

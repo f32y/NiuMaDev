@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, HashSet, VecDeque};
 
 use gpui::{App, SharedString};
 use nmd_i18n::tr;
+use nmd_platform::path::normalize_path_for_compare;
 use nmd_protocol::chat::ChatPhase;
 use nmd_protocol::id::{
     ChatId, ProviderId, TerminalId, TerminalProfileId, TranscriptItemId, WorkspaceId,
@@ -663,5 +664,5 @@ pub fn next_relative_time_refresh_delay_ms(updated_at_ms: u64, current_ms: u64) 
 }
 
 pub(super) fn normalize_workspace_path_key(raw: &str) -> String {
-    nmd_platform::path::normalize_path_for_compare(raw)
+    normalize_path_for_compare(raw)
 }

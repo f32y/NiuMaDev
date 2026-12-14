@@ -2789,6 +2789,7 @@ async fn codex_forwards_workspace_additional_dirs_to_thread_and_sandbox_policy()
 
     db.write(move |db| {
         db.upsert_provider(&make_codex_provider("codex", "", true, Vec::new()), 1)?;
+
         db.upsert_workspace(&ws_seed, None)
     })
     .await
@@ -2938,6 +2939,7 @@ async fn codex_sticky_thought_level_persists_across_switches_chats_and_invalidat
 
     db.write(move |db| {
         db.upsert_provider(&make_codex_provider("codex", "", true, Vec::new()), 1)?;
+
         db.upsert_workspace(&ws_seed, None)
     })
     .await

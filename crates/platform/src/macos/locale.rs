@@ -7,14 +7,18 @@ const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
     fn CFLocaleCopyPreferredLanguages() -> *const c_void;
+
     fn CFArrayGetCount(the_array: *const c_void) -> isize;
+
     fn CFArrayGetValueAtIndex(the_array: *const c_void, idx: isize) -> *const c_void;
+
     fn CFStringGetCString(
         the_string: *const c_void,
         buffer: *mut c_char,
         buffer_size: isize,
         encoding: u32,
     ) -> bool;
+
     fn CFRelease(cf: *const c_void);
 }
 

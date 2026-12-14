@@ -12,6 +12,7 @@ use nmd_protocol::chat::{
     ArtifactStatus, BackgroundTask, BackgroundTaskOutputSnapshot, BlobRef, ChatBackendMeta,
     ChatConfigOption, ChatPatch, ChatPhase, ChatSnapshot, FileReference, PermissionDecision,
     QuestionDecision, RewindRuntimeOutcome, RewindScope, SubagentStopOutcome, UrlDecision,
+    is_thought_level_option_id,
 };
 use nmd_protocol::error::DomainErrorCode;
 use nmd_protocol::id::{
@@ -285,8 +286,7 @@ impl RuntimeBridge {
                     .config_options
                     .iter()
                     .find(|(id, _)| {
-                        nmd_protocol::chat::is_thought_level_option_id(id)
-                            || id.eq_ignore_ascii_case("thoughtlevel")
+                        is_thought_level_option_id(id) || id.eq_ignore_ascii_case("thoughtlevel")
                     })
                     .map(|(_, val)| val.clone())
             })
@@ -347,7 +347,7 @@ impl RuntimeBridge {
         if let Some(prev) = old_pending {
             for (id, value) in prev.config_options {
                 if !id.eq_ignore_ascii_case("model")
-                    && !nmd_protocol::chat::is_thought_level_option_id(&id)
+                    && !is_thought_level_option_id(&id)
                     && !id.eq_ignore_ascii_case("thoughtlevel")
                 {
                     next_pending.set_config_option(id, value);
@@ -488,6 +488,7 @@ impl RuntimeBridge {
         let _ = self.inner.db.flush().await;
 
         let chat_id = chat_id.clone();
+
         let patch = ChatRecordPatch {
             lifecycle: Some(ChatLifecycle::Open),
             hibernated: Some(false),

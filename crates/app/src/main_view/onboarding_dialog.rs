@@ -5,7 +5,6 @@
 use std::collections::{HashMap, HashSet};
 use std::mem;
 
-use crate::APP_ICON_ASSET_PATH;
 use gpui::{
     AnyElement, App, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement,
     IntoElement, ParentElement, PathPromptOptions, Render, ScrollHandle, SharedString,
@@ -27,7 +26,9 @@ use nmd_ui::{
 
 use super::ShellOverlayState;
 use super::settings_helpers::refresh_provider_models_silently;
+use crate::APP_ICON_ASSET_PATH;
 use crate::app_store::AppStore;
+use crate::utils::resolve_provider_logo;
 
 const ONBOARDING_MODAL_WIDTH: f32 = 816.0;
 const ONBOARDING_MODAL_MAX_HEIGHT: f32 = 744.0;
@@ -559,7 +560,7 @@ impl OnboardingDialog {
                     .find(|(key, enabled, _, _)| key == default_key && *enabled)
                     .and_then(|(_, _, id, _)| id.clone())
             {
-                let _ = store.update(cx, |store, cx| {
+                store.update(cx, |store, cx| {
                     let _ = store.set_default_provider_id(default_id, cx);
                 });
             }
@@ -1214,8 +1215,8 @@ impl OnboardingDialog {
         let is_default = self.selected_default_key.as_deref() == Some(row.key.as_str());
         let is_not_found = row.detect_state == OnboardingDetectState::NotFound;
 
-        let logo = crate::utils::resolve_provider_logo(Some(row.kind), Some(&row.icon))
-            .or_else(|| crate::utils::resolve_provider_logo(Some(row.kind), Some(&row.name)));
+        let logo = resolve_provider_logo(Some(row.kind), Some(&row.icon))
+            .or_else(|| resolve_provider_logo(Some(row.kind), Some(&row.name)));
 
         let mut title_line = div().flex().items_center().gap(px(6.0)).min_w_0().child(
             div()

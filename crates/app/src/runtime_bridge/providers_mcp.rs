@@ -9,6 +9,7 @@ use anyhow::{Context as _, Result};
 use gpui::{App, AsyncApp};
 use gpui_tokio::Tokio;
 use nmd_platform::login_env::LoginShellEnv;
+use nmd_platform::path::resolve_home_dir;
 use nmd_protocol::id::{McpServerId, ProviderId};
 use nmd_protocol::mcp::{McpServerApproval, McpServerConfig, McpTransportConfig};
 use nmd_protocol::provider::{
@@ -78,10 +79,12 @@ impl RuntimeBridge {
         spawn_bg(
             cx,
             move || {
-                let home_dir = nmd_platform::path::resolve_home_dir();
+                let home_dir = resolve_home_dir();
+
                 let ws_root = workspace
                     .as_ref()
                     .map(|ws| Path::new(ws.root_path.as_str()));
+
                 let ws_id = workspace.as_ref().map(|ws| &ws.id);
 
                 discover_external_mcp_configs(home_dir.as_deref(), ws_root, ws_id, now_ms())
@@ -194,10 +197,12 @@ impl RuntimeBridge {
         });
 
         self.inner.runtime.sync_provider_mcp_auto_allow(&template);
+
         self.inner
             .runtime
             .host_events()
             .emit(HostEvent::ProvidersChanged);
+
         self.invalidate_provider_pools_async(Some(provider_id.clone()), cx);
 
         Ok(template)

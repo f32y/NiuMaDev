@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 use std::{fs, slice};
 
@@ -655,7 +656,7 @@ enabled = true
 
     // 4. SQLite import conflict strategies (Overwrite vs Skip) and workspace override precedence.
     let db = Database::open(temp.path().join("mcp.db")).expect("open db");
-    let cipher = std::sync::Arc::new(SecretCipher::ephemeral());
+    let cipher = Arc::new(SecretCipher::ephemeral());
     let ws_cfg = make_workspace("ws-mcp", workspace_dir.clone(), Vec::new());
 
     let ws_override = parse_mcp_config_json(
@@ -666,7 +667,7 @@ enabled = true
     )
     .expect("parse override");
 
-    let cipher_write = std::sync::Arc::clone(&cipher);
+    let cipher_write = Arc::clone(&cipher);
 
     let (rep1, rep_skip, rep_overwrite, all) = db
         .write(move |db| {

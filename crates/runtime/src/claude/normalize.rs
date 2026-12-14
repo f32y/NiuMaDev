@@ -1,14 +1,15 @@
 use std::collections::{BTreeMap, HashMap};
 
 use nmd_protocol::chat::{
-    ChatConfigOption, ChatConfigOptionType, ConfigSelectOption, ContextUsage, PermissionOption,
-    PermissionOptionKind, PermissionPrompt, PlanStep, PlanStepStatus, QuestionField,
-    QuestionFieldKind, QuestionOption, QuestionPrompt, QuestionPromptSource, SlashCommand,
-    SlashCommandKind, ToolCallKind, ToolDiff, ToolLocation, UrlPrompt,
+    ChatConfigOption, ChatConfigOptionKind, ChatConfigOptionType, ConfigSelectOption, ContextUsage,
+    PermissionOption, PermissionOptionKind, PermissionPrompt, PlanStep, PlanStepStatus,
+    QuestionField, QuestionFieldKind, QuestionOption, QuestionPrompt, QuestionPromptSource,
+    SlashCommand, SlashCommandKind, ToolCallKind, ToolDiff, ToolLocation, UrlPrompt,
 };
 use nmd_protocol::id::ToolCallId;
 use nmd_protocol::mcp::{McpServerConfig, McpTransportConfig};
 use nmd_protocol::provider::{format_thought_level_label, thought_level_description};
+use nmd_protocol::utils::normalize_supported_image_media_type as normalize_anthropic_image_media_type;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
@@ -299,7 +300,7 @@ pub fn build_claude_config_options(snapshot: &ClaudeConfigSnapshot) -> Vec<ChatC
         options.push(ChatConfigOption {
             id: "fast_mode".to_string(),
             name: "Fast Mode".to_string(),
-            kind: nmd_protocol::chat::ChatConfigOptionKind::Other,
+            kind: ChatConfigOptionKind::Other,
             category: None,
             description: Some("Prefer lower-latency responses when supported.".to_string()),
             option_type: ChatConfigOptionType::Boolean,
@@ -311,7 +312,7 @@ pub fn build_claude_config_options(snapshot: &ClaudeConfigSnapshot) -> Vec<ChatC
             options.push(ChatConfigOption {
                 id: "thinking".to_string(),
                 name: "Thinking".to_string(),
-                kind: nmd_protocol::chat::ChatConfigOptionKind::Other,
+                kind: ChatConfigOptionKind::Other,
                 category: None,
                 description: Some("Enable extended adaptive thinking during turns.".to_string()),
                 option_type: ChatConfigOptionType::Boolean,
@@ -1291,8 +1292,6 @@ fn extract_text_from_tool_result_content(content: Option<&Value>) -> Option<Stri
         _ => None,
     }
 }
-
-use nmd_protocol::utils::normalize_supported_image_media_type as normalize_anthropic_image_media_type;
 
 pub fn build_claude_cli_args(
     mode: ClaudeStartMode<'_>,

@@ -285,6 +285,7 @@ impl AppRuntime {
             .await?;
 
         let global_env = Arc::new(global_env);
+
         let mut handles = Vec::with_capacity(providers.len());
 
         for provider in providers {
@@ -422,6 +423,7 @@ impl AppRuntime {
             self.db
                 .write_coalesced(CoalesceKey::ProviderModelCache(pid.clone()), move |db| {
                     let _ = db.set_provider_model_cache(&pid, &discovered, now);
+
                     Ok(())
                 });
         }

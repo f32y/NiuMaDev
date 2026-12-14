@@ -1,3 +1,5 @@
+pub use nmd_protocol::path::strip_windows_verbatim_prefix;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::env;
 use std::fs::{self, File};
@@ -10,7 +12,6 @@ use nmd_platform::path::{
     normalize_path_for_compare, resolve_home_dir, resolve_home_dir_from_lookup,
 };
 use nmd_protocol::id::WorkspaceId;
-pub use nmd_protocol::path::strip_windows_verbatim_prefix;
 use nmd_protocol::provider::ProviderKind;
 use nmd_protocol::trust::{
     InspectedRepoScriptFile, RepoScriptApprovalMode, RepoScriptFileDigest, RepoScriptFileStatus,
@@ -24,6 +25,9 @@ use parking_lot::Mutex;
 use serde_json::{Map, Value};
 use toml_edit::{DocumentMut, Item, Key, Table, value as toml_value};
 use tracing::warn;
+
+use crate::drivers::driver_for_kind;
+use crate::provider_ops::get_env_value;
 
 pub const WORKSPACE_PRETRUST_TARGET_KEY: &str = "workspace-pretrust-scripts";
 pub const MAX_APPROVED_SCRIPT_HASHES: usize = 20;
@@ -69,7 +73,7 @@ pub struct WorkspaceTrustEnvOptions {
 }
 
 pub fn resolve_agent_trust_preset(kind: ProviderKind) -> Option<AgentTrustPreset> {
-    crate::drivers::driver_for_kind(kind).trust_preset()
+    driver_for_kind(kind).trust_preset()
 }
 
 pub fn should_pre_trust_workspace(
@@ -967,9 +971,9 @@ fn resolve_agent_home(options: &WorkspaceTrustEnvOptions) -> PathBuf {
         return home.clone();
     }
 
-    if let Some(home) = resolve_home_dir_from_lookup(|key| {
-        crate::provider_ops::get_env_value(&options.env, key).map(str::to_string)
-    }) {
+    if let Some(home) =
+        resolve_home_dir_from_lookup(|key| get_env_value(&options.env, key).map(str::to_string))
+    {
         return home;
     }
 

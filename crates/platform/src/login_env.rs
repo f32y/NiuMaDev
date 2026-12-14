@@ -9,12 +9,15 @@ use std::time::{Duration, Instant};
 use std::{env, fs, str, thread};
 
 use parking_lot::Mutex;
+use tokio::sync::Mutex as AsyncMutex;
 use tracing::warn;
 
 use crate::blocking::run_blocking;
 use crate::dirs::current_os_tag;
 #[cfg(not(windows))]
 use crate::fs::is_executable_file;
+#[cfg(windows)]
+use crate::windows::env as windows_env;
 
 const CACHE_TTL: Duration = Duration::from_secs(300);
 const UNIX_SHELL_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -123,7 +126,7 @@ static LOGIN_ENV_PROBE_LOCK: Mutex<()> = Mutex::new(());
 
 // Deduplicates concurrent async cold-start probes before dispatching to the blocking pool so
 // only one OS worker thread executes the shell subprocess while peer async callers suspend.
-static ASYNC_LOGIN_ENV_PROBE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static ASYNC_LOGIN_ENV_PROBE_LOCK: AsyncMutex<()> = AsyncMutex::const_new(());
 
 /// Resolves and caches the user's login-shell environment variables for spawning CLI agents.
 pub struct LoginShellEnv;
@@ -582,7 +585,7 @@ fn extract_dp0_js_target(line: &str) -> Option<&str> {
 fn resolve_candidate_path(candidate: &Path) -> Option<PathBuf> {
     #[cfg(windows)]
     {
-        crate::windows::env::resolve_candidate_path(candidate)
+        windows_env::resolve_candidate_path(candidate)
     }
 
     #[cfg(not(windows))]

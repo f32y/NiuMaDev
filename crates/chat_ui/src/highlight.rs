@@ -454,6 +454,7 @@ impl HighlightCache {
         self.total_bytes = 0;
 
         self.in_flight.clear();
+
         self.generation = self.generation.wrapping_add(1);
     }
 }
@@ -861,28 +862,30 @@ pub fn dispatch_highlight_requests_for_view(
 
         guard.disarm();
 
-        let _ = cx.update(|cx| {
+        cx.update(|cx| {
             cx.notify(view_id);
         });
     })
     .detach();
 }
 
+type HighlightBatchTask = Task<Vec<(HighlightCacheKey, ComputedHighlightValue)>>;
+
+type SpawnedHighlightBatch = (u64, HighlightInFlightBatchGuard, HighlightBatchTask);
+
 fn spawn_highlight_batch(
     requests: Vec<HighlightRequest>,
     cx: &App,
-) -> Option<(
-    u64,
-    HighlightInFlightBatchGuard,
-    Task<Vec<(HighlightCacheKey, ComputedHighlightValue)>>,
-)> {
+) -> Option<SpawnedHighlightBatch> {
     if requests.is_empty() {
         return None;
     }
 
     let (generation, queued, queued_keys) = HIGHLIGHT_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
+
         let generation = cache.generation;
+
         let mut queued = Vec::new();
         let mut keys = Vec::new();
 
@@ -1245,6 +1248,7 @@ mod tests {
         };
 
         let mut cache = HighlightCache::default();
+
         let key = make_code_key_with_digest("rs", "fn main() {}", None, EmbeddedThemeName::Github);
 
         assert!(cache.mark_in_flight(key));

@@ -7,6 +7,11 @@ use std::sync::OnceLock;
 use parking_lot::Mutex;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
+#[cfg(all(unix, not(any(target_os = "ios", target_os = "android"))))]
+use crate::unix::notifications as unix_notifications;
+#[cfg(windows)]
+use crate::windows::notifications as windows_notifications;
+
 const MAX_WINDOWS_TAG_LEN: usize = 64;
 
 const DEFAULT_NOTIFICATION_IDENTITY: NotificationIdentity = NotificationIdentity {
@@ -87,7 +92,7 @@ pub fn init_os_notifications(identity: NotificationIdentity) {
     let _ = NOTIFICATION_IDENTITY.set(identity);
 
     #[cfg(windows)]
-    crate::windows::notifications::init_process_aumid();
+    windows_notifications::init_process_aumid();
 }
 
 /// Synchronizes persistent OS notification metadata (such as the Windows Start Menu shortcut).
@@ -95,7 +100,7 @@ pub fn init_os_notifications(identity: NotificationIdentity) {
 /// Intended to be invoked off the UI thread after startup.
 pub fn ensure_os_notification_identity() {
     #[cfg(windows)]
-    crate::windows::notifications::ensure_identity_once();
+    windows_notifications::ensure_identity_once();
 }
 
 /// Submits a native OS notification for delivery.
@@ -104,10 +109,10 @@ pub fn ensure_os_notification_identity() {
 /// synchronously on the calling thread (callers should invoke from a background executor).
 pub fn deliver_os_notification(notification: OsNotification) {
     #[cfg(windows)]
-    crate::windows::notifications::submit_show(notification);
+    windows_notifications::submit_show(notification);
 
     #[cfg(all(unix, not(any(target_os = "ios", target_os = "android"))))]
-    crate::unix::notifications::deliver_notification(&notification);
+    unix_notifications::deliver_notification(&notification);
 
     #[cfg(not(any(windows, all(unix, not(any(target_os = "ios", target_os = "android"))))))]
     let _ = notification;
@@ -116,7 +121,7 @@ pub fn deliver_os_notification(notification: OsNotification) {
 /// Dismisses any previously posted OS notification matching `tag`.
 pub fn dismiss_os_notification(_tag: String) {
     #[cfg(windows)]
-    crate::windows::notifications::submit_dismiss(_tag);
+    windows_notifications::submit_dismiss(_tag);
 }
 
 /// Normalizes a notification tag to fit Windows' 64-character Toast tag limit.

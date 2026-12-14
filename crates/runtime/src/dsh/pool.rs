@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use nmd_platform::login_env::LoginShellEnv;
 use nmd_protocol::id::ProviderId;
 use nmd_protocol::mcp::McpServerConfig;
 use parking_lot::Mutex;
@@ -29,7 +30,6 @@ use crate::dsh::transport::{
 use crate::error::RuntimeError;
 use crate::managed_process::{DEFAULT_TERMINATE_GRACE, ManagedProcess, ProcessLaunchSpec};
 use crate::provider_ops::{apply_env_overrides_and_unsets, contains_env_key, set_env_key};
-use nmd_platform::login_env::LoginShellEnv;
 
 pub const DEFAULT_DSH_IDLE_SHUTDOWN: Duration = Duration::from_secs(45);
 pub const DEFAULT_DSH_STARTUP_TIMEOUT: Duration = Duration::from_secs(20);

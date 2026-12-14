@@ -13,6 +13,7 @@ use crate::id::{ProviderId, ThemeId};
 use crate::provider::DEFAULT_PROVIDER_ID;
 use crate::terminal::{TerminalPreferences, TerminalPreferencesPatch};
 use crate::theme::{DEFAULT_THEME_ID, DiffPalettePreference};
+use crate::utils::deserialize_double_option;
 
 pub const CHAT_FONT_SIZE_MIN: f32 = 10.0;
 pub const CHAT_FONT_SIZE_MAX: f32 = 24.0;
@@ -464,8 +465,6 @@ fn default_transcript_font_size() -> f32 {
     TRANSCRIPT_FONT_SIZE_DEFAULT
 }
 
-use crate::utils::deserialize_double_option;
-
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppPreferencesPatch {
@@ -720,7 +719,9 @@ mod tests {
             serde_json::to_value(AppPreferences::default()).expect("serialize default preferences");
 
         let obj = legacy_json.as_object_mut().expect("preferences object");
+
         obj.remove("mergeProviderSkillsInSlash");
+
         obj.insert(
             "codexMergeSkillsInSlash".to_string(),
             serde_json::json!(true),

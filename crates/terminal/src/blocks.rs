@@ -1,3 +1,4 @@
+use std::mem;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::SystemTime;
@@ -127,7 +128,7 @@ impl BlockSnapshotStore {
         self.total_bytes
             .store(snapshot.total_bytes, Ordering::Relaxed);
 
-        let previous = std::mem::replace(&mut *self.current.lock(), snapshot);
+        let previous = mem::replace(&mut *self.current.lock(), snapshot);
 
         drop(previous);
     }

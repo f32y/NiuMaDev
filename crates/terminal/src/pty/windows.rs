@@ -435,6 +435,7 @@ pub(crate) fn spawn_managed_pty(options: &PtySpawnOptions) -> Result<WindowsPty>
     }
 
     let mut cmdline = win32_string(&command_line(&options.shell, &options.args));
+
     let cwd = options.cwd.as_deref().map(win32_string);
 
     let mut environment = build_environment_block(&options.env);

@@ -4,7 +4,6 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::utils::local_path_to_native_path_buf;
 use gpui::{
     AppContext, ClipboardItem, Context, Entity, Focusable, InteractiveElement, IntoElement,
     ParentElement, SharedString, Styled, Subscription, div, px,
@@ -33,6 +32,7 @@ use super::super::terminal_panes::{
 };
 use super::WorkspaceView;
 use crate::app_store::{TerminalRuntimeState, TerminalSummary};
+use crate::utils::local_path_to_native_path_buf;
 
 pub(super) struct HostedTerminal {
     pub(super) pane: Entity<TerminalPane>,

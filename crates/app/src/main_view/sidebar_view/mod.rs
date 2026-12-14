@@ -33,6 +33,7 @@ use crate::app_store::{
     resolve_workspace_tabs,
 };
 use crate::runtime_bridge::now_ms;
+use crate::utils::schedule_relative_time_refresh;
 
 #[derive(Clone, Debug)]
 pub(super) struct DraggedWorkspace {
@@ -508,21 +509,17 @@ impl SidebarView {
             return;
         };
 
-        self.relative_time_task = Some(crate::utils::schedule_relative_time_refresh(
-            delay_ms,
-            cx,
-            |this, cx| {
-                this.relative_time_task = None;
+        self.relative_time_task = Some(schedule_relative_time_refresh(delay_ms, cx, |this, cx| {
+            this.relative_time_task = None;
 
-                if !this.window_visible {
-                    return;
-                }
+            if !this.window_visible {
+                return;
+            }
 
-                this.sync_relative_time_timer(cx);
+            this.sync_relative_time_timer(cx);
 
-                cx.notify();
-            },
-        ));
+            cx.notify();
+        }));
     }
 
     #[cfg(test)]

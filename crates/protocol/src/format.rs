@@ -126,10 +126,12 @@ pub fn collapse_whitespace(text: &str) -> String {
         if ch.is_whitespace() {
             if !last_was_space {
                 output.push(' ');
+
                 last_was_space = true;
             }
         } else {
             output.push(ch);
+
             last_was_space = false;
         }
     }

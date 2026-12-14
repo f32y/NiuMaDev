@@ -1,8 +1,7 @@
 //! Single-use 5-minute pairing session manager for `nmd://pair?v=3&...` QR pairing.
 
-use nmd_protocol::now_ms;
-
 use nmd_protocol::id::DeviceId;
+use nmd_protocol::now_ms;
 use nmd_protocol::remote::{RemoteActivePairing, RemoteRelayHint};
 use nmd_remote_core::{PAIRING_PSK_LEN, PairingUri};
 use zeroize::Zeroize;

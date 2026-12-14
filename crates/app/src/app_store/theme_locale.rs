@@ -3,6 +3,7 @@
 use gpui::{App, TextRenderingMode};
 use nmd_chat_ui::{DiffPalette, DiffThemeColors, ThemeDiffSpec};
 use nmd_i18n::tr;
+use nmd_platform::locale::detect_os_locale_tag;
 use nmd_protocol::state::{FontAntialiasing, ResolvedLocale, ThemeContrastPreference};
 use nmd_protocol::theme::{CustomThemeFile, DiffPalettePreference, ThemeAppearance};
 use nmd_ui::{
@@ -158,7 +159,7 @@ pub fn parse_locale_tag(raw: &str) -> ResolvedLocale {
 
 /// Queries the host operating system's preferred user UI locale.
 pub fn detect_os_system_locale() -> ResolvedLocale {
-    nmd_platform::locale::detect_os_locale_tag()
+    detect_os_locale_tag()
         .as_deref()
         .map(parse_locale_tag)
         .unwrap_or(ResolvedLocale::En)

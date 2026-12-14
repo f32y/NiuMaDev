@@ -52,10 +52,13 @@ pub const WS_CLOSE_RELAY_QUOTA: u16 = 4429;
 
 #[cfg(any(feature = "client", feature = "host"))]
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+
 #[cfg(any(feature = "client", feature = "host"))]
 const KEEPALIVE_IDLE: Duration = Duration::from_secs(25);
+
 #[cfg(any(feature = "client", feature = "host"))]
 const KEEPALIVE_PONG_TIMEOUT: Duration = Duration::from_secs(5);
+
 #[cfg(any(feature = "client", feature = "host"))]
 const OUTBOUND_QUEUE_CAP: usize = 256;
 

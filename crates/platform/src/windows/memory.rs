@@ -31,6 +31,7 @@ pub(crate) fn read_resident_bytes() -> Option<u64> {
     }
 
     let size = u32::try_from(size_of::<ProcessMemoryCounters>()).ok()?;
+
     let mut counters = MaybeUninit::<ProcessMemoryCounters>::zeroed();
 
     // SAFETY: `counters` is properly aligned and `cb` is initialized to the struct size.

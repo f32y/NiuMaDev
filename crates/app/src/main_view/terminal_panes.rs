@@ -11,11 +11,11 @@ use nmd_terminal_ui::{
     TerminalActionLabels, TerminalConfig, TerminalCustomAction, TerminalDrawerLabels,
     TerminalHeaderState, TerminalHeaderStatus, TerminalTheme,
 };
-
-pub const ASK_AGENT_BLOCK_ACTION_ID: &str = "ask-agent";
 use nmd_ui::Theme;
 
 use crate::app_store::{AppStore, TerminalRuntimeState, TerminalSummary};
+
+pub const ASK_AGENT_BLOCK_ACTION_ID: &str = "ask-agent";
 
 /// Builds a pure value-type `TerminalConfig` from `AppStore` preferences and workspace root.
 pub fn build_terminal_config(store: &AppStore, workspace_root: Option<&str>) -> TerminalConfig {

@@ -222,8 +222,8 @@ impl AppRuntime {
             .needs_external_sync_hydrate
             .swap(false, Ordering::AcqRel);
 
-        if hydrate_mcp || hydrate_sync {
-            if let Ok((loaded_mcp, loaded_sync)) = self
+        if (hydrate_mcp || hydrate_sync)
+            && let Ok((loaded_mcp, loaded_sync)) = self
                 .db
                 .read(move |db| {
                     let mcp = hydrate_mcp.then(|| McpApprovalStore::load_from_db(db));
@@ -236,14 +236,13 @@ impl AppRuntime {
                     Ok((mcp, sync))
                 })
                 .await
-            {
-                if let Some(store) = loaded_mcp {
-                    *self.mcp_approvals.lock() = store;
-                }
+        {
+            if let Some(store) = loaded_mcp {
+                *self.mcp_approvals.lock() = store;
+            }
 
-                if let Some(enabled) = loaded_sync {
-                    self.set_external_sync_monitoring_enabled(enabled);
-                }
+            if let Some(enabled) = loaded_sync {
+                self.set_external_sync_monitoring_enabled(enabled);
             }
         }
 
@@ -309,16 +308,17 @@ impl AppRuntime {
         for active in chats {
             active.set_external_sync_monitoring_enabled(enabled);
 
-            if enabled && active.is_live() {
-                if let Some(ref rt_handle) = handle {
-                    let active_for_sync = Arc::clone(&active);
+            if enabled
+                && active.is_live()
+                && let Some(ref rt_handle) = handle
+            {
+                let active_for_sync = Arc::clone(&active);
 
-                    rt_handle.spawn(async move {
-                        active_for_sync
-                            .record_local_external_write_and_followup(true)
-                            .await;
-                    });
-                }
+                rt_handle.spawn(async move {
+                    active_for_sync
+                        .record_local_external_write_and_followup(true)
+                        .await;
+                });
             }
         }
     }

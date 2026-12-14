@@ -1,21 +1,22 @@
 //! App-domain desktop notification evaluation and GPUI bridge to `nmd_platform::notifications`.
 
+#[cfg(not(test))]
+pub use nmd_platform::notifications::subscribe_notification_activations;
+
 #[cfg(test)]
 use std::rc::Rc;
 
 use gpui::App;
+use nmd_platform::notifications;
 use nmd_protocol::chat::ChatPhase;
 use nmd_protocol::format::truncate_chars_bounded as truncate_chars;
 use nmd_protocol::id::ChatId;
-
-#[cfg(not(test))]
-pub use nmd_platform::notifications::subscribe_notification_activations;
 
 use crate::app_identity::APP_NOTIFICATION_IDENTITY;
 
 /// Registers NiuMaDev's process notification identity before any GUI window is created.
 pub fn init_os_notifications() {
-    nmd_platform::notifications::init_os_notifications(APP_NOTIFICATION_IDENTITY);
+    notifications::init_os_notifications(APP_NOTIFICATION_IDENTITY);
 }
 
 const MAX_TITLE_CHARS: usize = 120;
@@ -92,7 +93,7 @@ pub fn warm_os_notification_identity(cx: &App) {
     {
         cx.background_executor()
             .spawn(async {
-                nmd_platform::notifications::ensure_os_notification_identity();
+                notifications::ensure_os_notification_identity();
             })
             .detach();
     }
@@ -108,7 +109,7 @@ pub fn submit_os_notification(notification: DesktopNotification, cx: &App) {
         return;
     };
 
-    let os_notification = nmd_platform::notifications::OsNotification {
+    let os_notification = notifications::OsNotification {
         title,
         body,
         tag: notification
@@ -122,14 +123,14 @@ pub fn submit_os_notification(notification: DesktopNotification, cx: &App) {
     {
         let _ = cx;
 
-        nmd_platform::notifications::deliver_os_notification(os_notification);
+        notifications::deliver_os_notification(os_notification);
     }
 
     #[cfg(not(windows))]
     {
         cx.background_executor()
             .spawn(async move {
-                nmd_platform::notifications::deliver_os_notification(os_notification);
+                notifications::deliver_os_notification(os_notification);
             })
             .detach();
     }
@@ -138,7 +139,7 @@ pub fn submit_os_notification(notification: DesktopNotification, cx: &App) {
 /// Dismisses any active OS notification previously posted for `chat_id`.
 #[cfg(not(test))]
 pub fn dismiss_os_notification(chat_id: &ChatId) {
-    nmd_platform::notifications::dismiss_os_notification(chat_id.as_str().to_string());
+    notifications::dismiss_os_notification(chat_id.as_str().to_string());
 }
 
 #[cfg(test)]

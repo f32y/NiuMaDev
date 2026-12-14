@@ -1,5 +1,7 @@
 //! Safe zip archive extraction and in-place Windows package installation.
 
+pub use crate::self_update::{InstallError, cleanup_updates_dir};
+
 use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{Read, Write};
@@ -7,7 +9,6 @@ use std::path::Path;
 
 use zip::ZipArchive;
 
-pub use crate::self_update::{InstallError, cleanup_updates_dir};
 use crate::self_update::{is_install_dir_writable, is_permission_denied, replace_files};
 #[cfg(windows)]
 use crate::windows::file_version::version_string;

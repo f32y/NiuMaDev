@@ -4,6 +4,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
 use gpui::SharedString;
+use nmd_chat_core::{extract_focus_label, extract_thought_headline, is_internal_progress_tool};
 use nmd_protocol::chat::{
     PlanStep, ThoughtItem, ToolCallItem, ToolCallKind, ToolCallStatus, TranscriptItem, TurnOutcome,
 };
@@ -148,8 +149,6 @@ pub(super) fn build_or_reuse_work_group(
         })
     })
 }
-
-use nmd_chat_core::{extract_focus_label, extract_thought_headline, is_internal_progress_tool};
 
 fn derive_focus_label(
     slice: &[TranscriptItem],

@@ -2,6 +2,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
+use nmd_protocol::format::truncate_chars_bounded as truncate_chars;
 use nmd_protocol::id::{ChatId, DeviceId};
 use nmd_protocol::remote::{REMOTE_PUSH_PAYLOAD_VERSION, RemotePushKind, RemotePushPayload};
 use sha2::{Digest, Sha256};
@@ -189,8 +190,6 @@ pub fn derive_collapse_id(chat_id: &ChatId) -> String {
 
     hex_out
 }
-
-use nmd_protocol::format::truncate_chars_bounded as truncate_chars;
 
 #[cfg(test)]
 mod tests {

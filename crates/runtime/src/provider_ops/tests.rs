@@ -201,6 +201,7 @@ fn effective_env_merges_global_provider_secrets_unset_and_driver_dir() {
     ];
 
     let mut provider = sample_claude_provider();
+
     provider.env = vec![
         ProviderEnvVar {
             id: "p1".to_string(),
@@ -698,6 +699,7 @@ fn resolve_effective_thought_option_supports_inherit_disabled_custom_and_native_
             ConfigSelectOption::new("medium", "Medium"),
         ],
     );
+
     native_acp_opt.category = Some("thought_level".to_string());
 
     let mut specs = BTreeMap::new();
@@ -1205,6 +1207,7 @@ fn custom_api_endpoint_and_key_map_per_harness_and_precedence() {
     };
 
     let mut codex_secrets = ResolvedProviderSecrets::from_unsaved_provider(&codex);
+
     codex_secrets.custom_api_key = Some("sk-codex-gw".to_string());
     codex_secrets.custom_api_secret_stored = true;
 

@@ -40,10 +40,13 @@ impl RuntimeBridge {
         on_result: impl FnOnce(Vec<ExternalChatCandidate>, &mut AsyncApp) + 'static,
     ) {
         let db = self.inner.db.clone();
+
         #[cfg(test)]
         let overrides = self.inner.external_scan_roots_override.lock().clone();
+
         #[cfg(not(test))]
         let overrides = None;
+
         let bridge = self.clone();
 
         cx.spawn(async move |cx| {

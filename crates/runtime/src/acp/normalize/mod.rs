@@ -16,8 +16,8 @@ mod tests;
 
 use agent_client_protocol::v1::schema as acp;
 use nmd_protocol::chat::{
-    ChatConfigOption, ChatConfigOptionType, ConfigSelectOption, ContextUsage, PlanStep,
-    PlanStepPriority, PlanStepStatus, SlashCommand,
+    ChatConfigOption, ChatConfigOptionKind, ChatConfigOptionType, ConfigSelectOption, ContextUsage,
+    PlanStep, PlanStepPriority, PlanStepStatus, SlashCommand,
 };
 use serde_json::{Map, Value};
 
@@ -30,6 +30,7 @@ use crate::agent_client::{
     ClientEvent, TurnUsageMetricsSample, TurnUsageMetricsScope, extract_inline_image_from_block,
     normalize_chat_title,
 };
+use crate::drivers::is_elevated_permission_mode;
 use crate::external_sessions::paths::parse_timestamp_ms;
 use crate::normalize_common::json_u64;
 
@@ -157,10 +158,7 @@ pub fn normalize_session_setup_config(
                 let value = mode.id.to_string();
 
                 ConfigSelectOption {
-                    is_elevated_permission: crate::drivers::is_elevated_permission_mode(
-                        &value,
-                        Some(&mode.name),
-                    ),
+                    is_elevated_permission: is_elevated_permission_mode(&value, Some(&mode.name)),
                     value,
                     name: mode.name.clone(),
                     description: mode.description.clone(),
@@ -175,7 +173,7 @@ pub fn normalize_session_setup_config(
             ChatConfigOption {
                 id: "mode".to_string(),
                 name: "Mode".to_string(),
-                kind: nmd_protocol::chat::ChatConfigOptionKind::Mode,
+                kind: ChatConfigOptionKind::Mode,
                 category: Some("mode".to_string()),
                 description: None,
                 option_type: ChatConfigOptionType::Select,
@@ -488,12 +486,12 @@ pub fn normalize_config_options_json(raw: Option<&Value>) -> Vec<ChatConfigOptio
             }
         }
 
-        let kind = nmd_protocol::chat::ChatConfigOptionKind::infer(id, category.as_deref());
+        let kind = ChatConfigOptionKind::infer(id, category.as_deref());
 
-        if kind == nmd_protocol::chat::ChatConfigOptionKind::Mode {
+        if kind == ChatConfigOptionKind::Mode {
             for choice in &mut choices {
                 choice.is_elevated_permission =
-                    crate::drivers::is_elevated_permission_mode(&choice.value, Some(&choice.name));
+                    is_elevated_permission_mode(&choice.value, Some(&choice.name));
             }
         }
 

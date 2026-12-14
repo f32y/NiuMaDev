@@ -640,6 +640,7 @@ fn run_migration_step(conn: &Connection, step: &MigrationStep) -> Result<(), Sto
         let result = run_transaction(conn, |conn| {
             (step.apply)(conn)?;
             verify_foreign_keys(conn)?;
+
             conn.pragma_update(None, "user_version", i64::from(step.target_version))?;
 
             Ok(())
@@ -655,6 +656,7 @@ fn run_migration_step(conn: &Connection, step: &MigrationStep) -> Result<(), Sto
 
     run_transaction(conn, |conn| {
         (step.apply)(conn)?;
+
         conn.pragma_update(None, "user_version", i64::from(step.target_version))?;
 
         Ok(())

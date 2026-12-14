@@ -693,6 +693,7 @@ pub fn dispatch_mermaid_requests<T: 'static>(
                 } = job;
 
                 let key = req.key;
+
                 let mut in_flight_guard = MermaidInFlightGuard::new(key);
 
                 let entry = bg_exec

@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 
+use nmd_platform::path::normalize_path_for_compare;
 use nmd_protocol::id::{ChatId, ProviderId, TerminalId, WorkspaceId};
 use nmd_protocol::trust::{RepoScriptFileDigest, WorkspaceTrustPolicy};
 use nmd_protocol::workspace::WorkspaceConfig;
@@ -29,7 +30,7 @@ const REPO_SCRIPT_TRUST_COLUMNS: &str = "workspace_id, target_key, latest_hash,
   previous_hashes_json, always_trust, approved_files_json, approved_at_ms, updated_at_ms";
 
 pub fn normalize_workspace_path_key(raw: &str) -> String {
-    nmd_platform::path::normalize_path_for_compare(raw)
+    normalize_path_for_compare(raw)
 }
 
 fn map_workspace_row(row: &Row<'_>) -> SqliteResult<WorkspaceConfig> {

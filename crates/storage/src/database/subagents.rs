@@ -475,6 +475,7 @@ impl DbWrite<'_> {
             let from_rows = tx
                 .read()
                 .load_raw_subagent_items(chat_id, from_subagent_id)?;
+
             let to_rows = tx.read().load_raw_subagent_items(chat_id, to_subagent_id)?;
 
             // Deleting from chat_subagents cascades its old subagent_transcript_items.

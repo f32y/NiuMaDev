@@ -2,7 +2,6 @@
 
 use std::collections::HashSet;
 
-use crate::desktop_state::DesktopUiStatePatch;
 use anyhow::{Context as _, Result, bail};
 use gpui::{Context, Task};
 use nmd_i18n::tr;
@@ -17,6 +16,7 @@ use super::models::{
     chat_tab_order_key, display_chat_title, terminal_tab_order_key,
 };
 use super::{AppStore, StoreChange};
+use crate::desktop_state::DesktopUiStatePatch;
 use crate::notifications::{
     DesktopNotification, DesktopNotificationKind, PhaseNotificationInput,
     evaluate_phase_notification,
@@ -366,6 +366,7 @@ impl AppStore {
             &provider,
             cx,
         );
+
         let summary = ChatSummary::from(record);
 
         if let Some(pos) = self.chats.iter().position(|chat| &chat.chat_id == chat_id) {

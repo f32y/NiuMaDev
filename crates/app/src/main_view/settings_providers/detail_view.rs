@@ -29,6 +29,7 @@ use super::{
 };
 use crate::app_store::format_relative_time;
 use crate::runtime_bridge::now_ms;
+use crate::utils::resolve_provider_logo;
 
 impl ProvidersSettingsPanel {
     pub(super) fn render_toolbar(&self, cx: &Context<Self>) -> AnyElement {
@@ -171,10 +172,7 @@ impl ProvidersSettingsPanel {
                 (UiTone::Neutral, tr!(cx, "providers_page.status_unknown"))
             };
 
-            let logo = crate::utils::resolve_provider_logo(
-                Some(provider.kind()),
-                Some(provider.icon.as_str()),
-            );
+            let logo = resolve_provider_logo(Some(provider.kind()), Some(provider.icon.as_str()));
             let provider_id_select = provider.id.clone();
             let provider_id_toggle = provider.id.clone();
 
@@ -373,10 +371,7 @@ impl ProvidersSettingsPanel {
             provider_name
         };
 
-        let logo = crate::utils::resolve_provider_logo(
-            Some(draft.base.kind()),
-            Some(draft.base.icon.as_str()),
-        );
+        let logo = resolve_provider_logo(Some(draft.base.kind()), Some(draft.base.icon.as_str()));
         let driver_label = driver_display_label(draft.base.kind());
 
         let mut left_actions = div().flex().items_center().gap(px(6.0));

@@ -10,12 +10,14 @@ use agent_client_protocol::{
     on_receive_request,
 };
 use nmd_platform::blocking::spawn_blocking;
+use nmd_platform::login_env::LoginShellEnv;
 use nmd_protocol::chat::{ChatConfigOption, SteeringMode, SubagentStatus};
 use nmd_protocol::id::{ExternalChatId, SubagentId, ToolCallId};
 use nmd_protocol::mcp::{
     McpKeyValueEntry, McpPermissionTarget, McpServerConfig, McpTransportConfig,
 };
 use nmd_protocol::path::local_path_to_file_uri;
+use nmd_protocol::provider::ProviderKind;
 use parking_lot::Mutex;
 use serde_json::{Map, Value};
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -47,10 +49,10 @@ use crate::agent_client::{
     PromptSubmission, QuestionDecision, SubagentDelta, UrlDecision, sanitize_additional_dirs,
 };
 use crate::builtin_mcp::{MCP_BRIDGE_TOKEN_ENV, is_loopback_http_url};
+use crate::drivers::driver_for_kind;
 use crate::error::RuntimeError;
 use crate::managed_process::{DEFAULT_TERMINATE_GRACE, ManagedProcess, ProcessLaunchSpec};
 use crate::provider_ops::apply_env_overrides_and_unsets;
-use nmd_platform::login_env::LoginShellEnv;
 
 const ACP_AUTH_REQUIRED_CODE: i32 = -32000;
 const CLIENT_NAME: &str = "NiuMaDev";
@@ -750,13 +752,9 @@ impl AgentClient for AcpClient {
                 supports_rewind_files: false,
                 steering_mode: Some(SteeringMode::CancelRestart),
                 session_policy: Some(
-                    crate::drivers::driver_for_kind(match self.dialect {
-                        AcpDialect::Antigravity => {
-                            nmd_protocol::provider::ProviderKind::Antigravity
-                        }
-                        AcpDialect::OpenCode | AcpDialect::Generic => {
-                            nmd_protocol::provider::ProviderKind::Acp
-                        }
+                    driver_for_kind(match self.dialect {
+                        AcpDialect::Antigravity => ProviderKind::Antigravity,
+                        AcpDialect::OpenCode | AcpDialect::Generic => ProviderKind::Acp,
                     })
                     .default_session_policy(),
                 ),

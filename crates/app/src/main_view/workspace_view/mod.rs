@@ -16,7 +16,6 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use crate::utils::local_path_to_native_path_buf;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyWindowHandle, App, AppContext, Context, Entity, FocusHandle, IntoElement, KeyDownEvent,
@@ -60,7 +59,8 @@ use super::terminal_panes::{
 };
 use super::{INSET_MARGIN, ShellOverlayState, TerminalControlCommand};
 use crate::app_store::{ActiveContentSlice, ActiveSurface, AppStore, ChatSummary, TerminalSummary};
-use crate::runtime_bridge::{AttachedChat, DEFAULT_HISTORY_TAIL_SIZE};
+use crate::runtime_bridge::{AttachedChat, DEFAULT_HISTORY_TAIL_SIZE, RuntimeBridge};
+use crate::utils::local_path_to_native_path_buf;
 
 const STATUS_BAR_SLOT_HEIGHT: f32 = 34.0;
 const BUSY_GIT_BRANCH_POLL_INTERVAL: Duration = Duration::from_secs(6);
@@ -1648,7 +1648,7 @@ impl WorkspaceView {
 
     fn spawn_outline_load(
         &self,
-        bridge: crate::runtime_bridge::RuntimeBridge,
+        bridge: RuntimeBridge,
         chat_id: ChatId,
         pane_weak: gpui::WeakEntity<ChatView>,
         cx: &mut Context<Self>,

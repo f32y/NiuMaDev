@@ -2,6 +2,9 @@
 
 use std::io;
 
+#[cfg(windows)]
+use crate::windows::ipc as windows_ipc;
+
 /// Upper bound on one incoming IPC line to keep untrusted local writes bounded.
 pub const MAX_MESSAGE_BYTES: usize = 64 * 1024;
 
@@ -21,7 +24,7 @@ pub struct SingleInstanceSpec {
 pub fn try_become_primary_instance(spec: &SingleInstanceSpec) -> bool {
     #[cfg(windows)]
     {
-        crate::windows::ipc::try_become_primary_instance(spec)
+        windows_ipc::try_become_primary_instance(spec)
     }
 
     #[cfg(not(windows))]
@@ -36,7 +39,7 @@ pub fn try_become_primary_instance(spec: &SingleInstanceSpec) -> bool {
 pub fn send_ipc_line(spec: &SingleInstanceSpec, line: &str) -> io::Result<()> {
     #[cfg(windows)]
     {
-        crate::windows::ipc::send_ipc_line(spec, line)
+        windows_ipc::send_ipc_line(spec, line)
     }
 
     #[cfg(not(windows))]
@@ -54,7 +57,7 @@ pub async fn serve_ipc_lines(
 ) {
     #[cfg(windows)]
     {
-        crate::windows::ipc::serve_ipc_lines(spec, on_line).await;
+        windows_ipc::serve_ipc_lines(spec, on_line).await;
     }
 
     #[cfg(not(windows))]

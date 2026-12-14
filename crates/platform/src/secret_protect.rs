@@ -2,7 +2,19 @@
 //! and Linux Secret Service).
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+use std::str;
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 use tracing::warn;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use uuid::Uuid;
+
+#[cfg(target_os = "macos")]
+use crate::macos::secret_protect as macos_secret_protect;
+#[cfg(any(target_os = "linux", target_os = "ios"))]
+use crate::unix::secret_protect as unix_secret_protect;
+#[cfg(windows)]
+use crate::windows::secret_protect as windows_secret_protect;
 
 /// Length of sealed symmetric master keys (AES-256).
 pub const SECRET_KEY_BYTES: usize = 32;
@@ -59,7 +71,7 @@ pub(crate) fn decode_hex_secret_key(raw: &str) -> Result<[u8; SECRET_KEY_BYTES],
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn random_keychain_account_id(prefix: &str) -> String {
-    format!("{prefix}-{}", uuid::Uuid::new_v4().simple())
+    format!("{prefix}-{}", Uuid::new_v4().simple())
 }
 
 /// Seals a 32-byte master key using the active OS secret protection backend.
@@ -73,7 +85,7 @@ pub fn seal_master_key(
     #[cfg(windows)]
     {
         let _ = identity;
-        let payload = crate::windows::secret_protect::protect(key)?;
+        let payload = windows_secret_protect::protect(key)?;
 
         Ok(SealedMasterKey::Protected {
             backend: KeyProtectionBackend::WindowsDpapi,
@@ -85,9 +97,7 @@ pub fn seal_master_key(
     {
         let account = random_keychain_account_id(identity.account_prefix);
 
-        if let Err(error) =
-            crate::macos::secret_protect::store_key(identity.macos_service, &account, key)
-        {
+        if let Err(error) = macos_secret_protect::store_key(identity.macos_service, &account, key) {
             warn!(
                 ?error,
                 "macOS Keychain storage unavailable; falling back to local 0600 key file"
@@ -106,7 +116,7 @@ pub fn seal_master_key(
     {
         let account = random_keychain_account_id(identity.account_prefix);
 
-        if let Err(error) = crate::unix::secret_protect::store_linux_key(
+        if let Err(error) = unix_secret_protect::store_linux_key(
             identity.linux_service,
             identity.linux_label,
             &account,
@@ -146,7 +156,7 @@ pub fn unseal_master_key(
         KeyProtectionBackend::WindowsDpapi => {
             #[cfg(windows)]
             {
-                crate::windows::secret_protect::unprotect(payload)
+                windows_secret_protect::unprotect(payload)
             }
 
             #[cfg(not(windows))]
@@ -159,10 +169,10 @@ pub fn unseal_master_key(
         KeyProtectionBackend::MacOsKeychain => {
             #[cfg(target_os = "macos")]
             {
-                let account = std::str::from_utf8(payload)
+                let account = str::from_utf8(payload)
                     .map_err(|_| "invalid macOS keychain key handle".to_string())?;
 
-                crate::macos::secret_protect::load_key(identity.macos_service, account)
+                macos_secret_protect::load_key(identity.macos_service, account)
             }
 
             #[cfg(not(target_os = "macos"))]
@@ -178,10 +188,10 @@ pub fn unseal_master_key(
         KeyProtectionBackend::LinuxSecretService => {
             #[cfg(target_os = "linux")]
             {
-                let account = std::str::from_utf8(payload)
+                let account = str::from_utf8(payload)
                     .map_err(|_| "invalid Linux secret service key handle".to_string())?;
 
-                crate::unix::secret_protect::load_linux_key(identity.linux_service, account)
+                unix_secret_protect::load_linux_key(identity.linux_service, account)
             }
 
             #[cfg(not(target_os = "linux"))]
@@ -200,11 +210,11 @@ pub fn unseal_master_key(
 /// Loads a 32-byte generic password from the iOS Keychain.
 #[cfg(target_os = "ios")]
 pub fn load_ios_keychain_key(service: &str, account: &str) -> Option<[u8; SECRET_KEY_BYTES]> {
-    crate::unix::secret_protect::load_ios_key(service, account)
+    unix_secret_protect::load_ios_key(service, account)
 }
 
 /// Stores a 32-byte generic password in the iOS Keychain.
 #[cfg(target_os = "ios")]
 pub fn store_ios_keychain_key(service: &str, account: &str, key: &[u8; SECRET_KEY_BYTES]) -> bool {
-    crate::unix::secret_protect::store_ios_key(service, account, key)
+    unix_secret_protect::store_ios_key(service, account, key)
 }

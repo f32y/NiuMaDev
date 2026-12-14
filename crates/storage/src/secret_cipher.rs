@@ -819,6 +819,7 @@ mod tests {
     #[test]
     fn env_secret_aad_rejects_cross_scope_decryption() {
         let cipher = SecretCipher::ephemeral();
+
         let submitted = vec![ProviderEnvVar {
             id: "g-1".to_string(),
             name: "GLOBAL_TOKEN".to_string(),
@@ -843,6 +844,7 @@ mod tests {
             &prepared.encrypted_secrets,
             &cipher,
         );
+
         assert_eq!(ok_scope[0].value, "tok-999");
         assert!(!ok_scope[0].unreadable_secret);
 
@@ -852,6 +854,7 @@ mod tests {
             &prepared.encrypted_secrets,
             &cipher,
         );
+
         assert!(wrong_scope[0].unreadable_secret);
     }
 }

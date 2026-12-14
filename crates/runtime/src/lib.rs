@@ -20,70 +20,70 @@ pub mod workspace;
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub mod acp;
-#[cfg(not(any(test, feature = "test-support")))]
-pub(crate) mod acp;
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub mod claude;
-#[cfg(not(any(test, feature = "test-support")))]
-pub(crate) mod claude;
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub mod codex;
-#[cfg(not(any(test, feature = "test-support")))]
-pub(crate) mod codex;
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub mod dsh;
-#[cfg(not(any(test, feature = "test-support")))]
-pub(crate) mod dsh;
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub mod handoff;
-#[cfg(not(any(test, feature = "test-support")))]
-pub(crate) mod handoff;
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub mod json_rpc;
-#[cfg(not(any(test, feature = "test-support")))]
-pub(crate) mod json_rpc;
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub mod managed_process;
-#[cfg(not(any(test, feature = "test-support")))]
-pub(crate) mod managed_process;
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub mod metrics_tracker;
-#[cfg(not(any(test, feature = "test-support")))]
-pub(crate) mod metrics_tracker;
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub mod prompt_queue;
-#[cfg(not(any(test, feature = "test-support")))]
-pub(crate) mod prompt_queue;
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub mod stdio_transport;
-#[cfg(not(any(test, feature = "test-support")))]
-pub(crate) mod stdio_transport;
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub mod view_publisher;
-#[cfg(not(any(test, feature = "test-support")))]
-pub(crate) mod view_publisher;
 
+#[cfg(not(any(test, feature = "test-support")))]
+pub(crate) mod acp;
 pub(crate) mod backend_pool;
 pub(crate) mod background_task_output;
+#[cfg(not(any(test, feature = "test-support")))]
+pub(crate) mod claude;
 pub(crate) mod client_factory;
+#[cfg(not(any(test, feature = "test-support")))]
+pub(crate) mod codex;
 pub(crate) mod diff_builder;
+#[cfg(not(any(test, feature = "test-support")))]
+pub(crate) mod dsh;
+#[cfg(not(any(test, feature = "test-support")))]
+pub(crate) mod handoff;
 pub(crate) mod interaction_bridge;
+#[cfg(not(any(test, feature = "test-support")))]
+pub(crate) mod json_rpc;
+#[cfg(not(any(test, feature = "test-support")))]
+pub(crate) mod managed_process;
 pub(crate) mod mcp_approvals;
+#[cfg(not(any(test, feature = "test-support")))]
+pub(crate) mod metrics_tracker;
 pub(crate) mod normalize_common;
+#[cfg(not(any(test, feature = "test-support")))]
+pub(crate) mod prompt_queue;
+#[cfg(not(any(test, feature = "test-support")))]
+pub(crate) mod stdio_transport;
 pub(crate) mod subagent_coordinator;
 pub(crate) mod time;
 pub(crate) mod transcript_reducer;
 pub(crate) mod utils;
+#[cfg(not(any(test, feature = "test-support")))]
+pub(crate) mod view_publisher;
 
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]

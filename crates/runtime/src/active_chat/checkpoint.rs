@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use nmd_platform::blocking::spawn_blocking;
 use nmd_protocol::chat::ViewSlotPatch;
 use nmd_protocol::id::ChatId;
 use nmd_storage::DbWrite;
@@ -156,11 +157,9 @@ impl ActiveChat {
                     Some(path) => {
                         let path_buf = PathBuf::from(path);
 
-                        nmd_platform::blocking::spawn_blocking(move || {
-                            read_file_watermark(&path_buf)
-                        })
-                        .await
-                        .unwrap_or(None)
+                        spawn_blocking(move || read_file_watermark(&path_buf))
+                            .await
+                            .unwrap_or(None)
                     }
                     None => None,
                 }

@@ -6,10 +6,14 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
+use std::sync::mpsc::sync_channel;
+use std::thread;
 use std::time::Duration;
 
 #[cfg(windows)]
 use nmd_platform::KillOnCloseJob;
+#[cfg(unix)]
+use nmd_platform::process::send_process_group_signal;
 use parking_lot::Mutex;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
@@ -281,7 +285,7 @@ impl ManagedProcess {
 
         #[cfg(unix)]
         if let Some(pid) = self.pid {
-            nmd_platform::process::send_process_group_signal(pid, libc::SIGTERM);
+            send_process_group_signal(pid, libc::SIGTERM);
         }
 
         let exited_gracefully = timeout(grace, child.wait()).await.is_ok();
@@ -289,7 +293,7 @@ impl ManagedProcess {
         if !exited_gracefully {
             #[cfg(unix)]
             if let Some(pid) = self.pid {
-                nmd_platform::process::send_process_group_signal(pid, libc::SIGKILL);
+                send_process_group_signal(pid, libc::SIGKILL);
             }
 
             // Closing the Windows Job Object first terminates the child and every descendant
@@ -333,7 +337,7 @@ impl Drop for ManagedProcess {
         if let Some(pid) = self.pid
             && self.child.get_mut().is_some()
         {
-            nmd_platform::process::send_process_group_signal(pid, libc::SIGKILL);
+            send_process_group_signal(pid, libc::SIGKILL);
         }
 
         #[cfg(windows)]
@@ -363,9 +367,9 @@ fn spawn_stderr_reader(
     // Debug logs stay open for the entire child process lifetime, so give them an explicit named
     // OS thread with a bounded channel instead of pinning a Tokio blocking-pool thread.
     let debug_tx = debug_log.and_then(|mut file| {
-        let (tx, rx) = std::sync::mpsc::sync_channel::<String>(256);
+        let (tx, rx) = sync_channel::<String>(256);
 
-        let spawned = std::thread::Builder::new()
+        let spawned = thread::Builder::new()
             .name("nmd-proc-debug-log".to_string())
             .spawn(move || {
                 while let Ok(line) = rx.recv() {

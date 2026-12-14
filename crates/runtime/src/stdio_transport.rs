@@ -241,7 +241,7 @@ impl StdioLineTransport {
                 guard.close_reason = Some("Stdio transport closed".to_string());
             }
 
-            std::mem::take(&mut guard.entries)
+            mem::take(&mut guard.entries)
         };
 
         for entry in drained {
@@ -279,7 +279,7 @@ impl Drop for StdioLineTransport {
                 guard.close_reason = Some("Stdio transport dropped".to_string());
             }
 
-            std::mem::take(&mut guard.entries)
+            mem::take(&mut guard.entries)
         };
 
         for entry in drained {
@@ -355,7 +355,7 @@ where
                         guard.closed = true;
                         guard.close_reason = Some(reason.clone());
 
-                        std::mem::take(&mut guard.entries)
+                        mem::take(&mut guard.entries)
                     };
 
                     for pending in drained {

@@ -435,6 +435,7 @@ impl MainView {
                         CliAction::Activate => None,
                         CliAction::Open { path } => {
                             let check_path = path.clone();
+
                             let is_dir = cx
                                 .background_executor()
                                 .spawn(async move { check_path.is_dir() })

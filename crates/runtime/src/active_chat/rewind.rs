@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 
+use nmd_platform::blocking::spawn_blocking;
 use nmd_protocol::chat::{
     BackgroundTask, ChatPhase, RewindScope, RewoundPromptDraft, TranscriptItem, ViewSlotPatch,
     derive_last_model_activity_at_ms,
@@ -232,11 +233,9 @@ impl ActiveChat {
                         Some(path) => {
                             let path_buf = PathBuf::from(path);
 
-                            nmd_platform::blocking::spawn_blocking(move || {
-                                read_file_watermark(&path_buf)
-                            })
-                            .await
-                            .unwrap_or(None)
+                            spawn_blocking(move || read_file_watermark(&path_buf))
+                                .await
+                                .unwrap_or(None)
                         }
                         None => None,
                     }

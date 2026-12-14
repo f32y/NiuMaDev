@@ -1532,6 +1532,7 @@ mod tests {
 
     fn with_test_db(chat_id: &ChatId, f: impl FnOnce(&mut DbWrite<'_>)) {
         let dir = TempDir::new().expect("tempdir");
+
         let _ = nmd_storage::Database::open_in_memory_and_hydrate(|db| {
             let ws_id = WorkspaceId::from("ws-sub-test");
 
@@ -1590,6 +1591,7 @@ mod tests {
     #[test]
     fn coordinator_merges_monotonically_projects_nested_cards_rebinds_and_loads_dormant() {
         let chat_id = ChatId::from("chat-coord-1");
+
         with_test_db(&chat_id, |db| {
             let mut main = TranscriptReducer::new(
                 chat_id.clone(),
@@ -1807,6 +1809,7 @@ mod tests {
     #[test]
     fn lru_eviction_queues_dirty_snapshots_for_deferred_persistence_and_marks_rehydration() {
         let chat_id = ChatId::from("chat-evict-queue");
+
         with_test_db(&chat_id, |db| {
             let mut main = TranscriptReducer::new(
                 chat_id.clone(),

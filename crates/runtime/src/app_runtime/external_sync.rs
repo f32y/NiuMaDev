@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use nmd_platform::blocking::spawn_blocking;
 use nmd_protocol::chat::BackgroundTaskOutputSnapshot;
 use nmd_protocol::id::{BackgroundTaskId, ChatId};
 use nmd_protocol::mcp::McpServerConfig;
@@ -14,6 +15,7 @@ use tokio::time::timeout;
 use super::{AppRuntime, ResumeChatRequest};
 use crate::background_task_output::load_background_task_output_blocking;
 use crate::client_factory::{ClientSpawnRequest, MODEL_DISCOVERY_TIMEOUT};
+use crate::drivers::driver_for_kind;
 use crate::error::RuntimeError;
 use crate::external_sessions::jsonl::read_file_watermark;
 use crate::external_sessions::{
@@ -65,7 +67,7 @@ impl AppRuntime {
 
         let chat_id_owned = chat_id.clone();
 
-        let snapshot = nmd_platform::blocking::spawn_blocking(move || {
+        let snapshot = spawn_blocking(move || {
             load_background_task_output_blocking(chat_id_owned, entry, external_chat_id.as_deref())
         })
         .await
@@ -86,7 +88,7 @@ impl AppRuntime {
 
         for provider in providers {
             if !provider.enabled
-                || crate::drivers::driver_for_kind(provider.kind())
+                || driver_for_kind(provider.kind())
                     .capabilities()
                     .supports_external_sync
             {
@@ -182,7 +184,7 @@ impl AppRuntime {
         let source = import_meta.source;
         let path_buf = PathBuf::from(&file_path);
 
-        let (items, disk_watermark) = nmd_platform::blocking::spawn_blocking(move || {
+        let (items, disk_watermark) = spawn_blocking(move || {
             let items = hydrate_external_chat_file(source, &path_buf, &blobs);
             let watermark = read_file_watermark(&path_buf);
 

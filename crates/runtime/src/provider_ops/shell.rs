@@ -78,6 +78,7 @@ pub(super) fn build_command_preview_for_platform(
     }
 
     let (command, args) = resolve_provider_command(&provider.options);
+
     let mut cmd_parts: Vec<String> = Vec::new();
 
     if command.is_empty() {

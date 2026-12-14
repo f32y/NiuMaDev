@@ -320,6 +320,7 @@ mod tests {
     fn builds_channel_feed_urls_and_rejects_plain_http_remote() {
         let stable =
             feed_url_for_channel(TEST_POLICY.default_feed_base_url, UpdateChannel::Stable).unwrap();
+
         let nightly =
             feed_url_for_channel(TEST_POLICY.default_feed_base_url, UpdateChannel::Nightly)
                 .unwrap();

@@ -1,3 +1,6 @@
+pub use self::actor::{CoalesceKey, Database};
+pub use self::workspaces::{TemporaryWorkspacePurge, normalize_workspace_path_key};
+
 mod actor;
 mod app_state;
 mod background_tasks;
@@ -22,8 +25,6 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use tracing::{info, warn};
 
-pub use self::actor::{CoalesceKey, Database};
-pub use self::workspaces::{TemporaryWorkspacePurge, normalize_workspace_path_key};
 use crate::error::StorageError;
 use crate::migrations::{get_schema_version, run_migrations};
 use crate::records::StorageStats;
@@ -220,6 +221,7 @@ impl SqliteConn {
                 let _ = self
                     .conn
                     .execute_batch(&format!("ROLLBACK TO SAVEPOINT {name};"));
+
                 let _ = self
                     .conn
                     .execute_batch(&format!("RELEASE SAVEPOINT {name};"));
@@ -230,6 +232,7 @@ impl SqliteConn {
                 let _ = self
                     .conn
                     .execute_batch(&format!("ROLLBACK TO SAVEPOINT {name};"));
+
                 let _ = self
                     .conn
                     .execute_batch(&format!("RELEASE SAVEPOINT {name};"));

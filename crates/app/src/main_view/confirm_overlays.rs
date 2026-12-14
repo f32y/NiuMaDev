@@ -459,7 +459,7 @@ impl ShellOverlayHostView {
                             let res = task.await;
                             let ok = res.is_ok();
 
-                            let _ = cx.update(|cx| {
+                            cx.update(|cx| {
                                 let ok_toast = tr!(cx, "chat.forked_toast", turn = turn);
 
                                 finish_confirm_result(

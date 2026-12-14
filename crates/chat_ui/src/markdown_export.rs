@@ -8,6 +8,7 @@ use nmd_protocol::chat::{
     ToolCallStatus, TranscriptItem,
 };
 use nmd_protocol::format::format_elapsed_duration_ms;
+use nmd_protocol::utils::safe_markdown_fence as safe_fence;
 
 use crate::{compute_tool_diff_summary, format_compact_tokens};
 
@@ -405,8 +406,6 @@ fn append_fenced_block(out: &mut String, language: &str, body: &str) {
 
     let _ = writeln!(out, "{fence}\n");
 }
-
-use nmd_protocol::utils::safe_markdown_fence as safe_fence;
 
 fn escape_html_summary(text: &str) -> String {
     text.replace('&', "&amp;")

@@ -3,6 +3,9 @@
 use std::ops::Range;
 
 use nmd_protocol::chat::TranscriptItem;
+use nmd_protocol::format::{
+    collapse_whitespace, truncate_chars_ascii_ellipsis as truncate_chars_with_ellipsis,
+};
 
 use crate::records::HighlightedText;
 
@@ -405,10 +408,6 @@ fn truncate_utf8_bytes(text: &str, max_bytes: usize) -> &str {
 
     &text[..end]
 }
-
-use nmd_protocol::format::{
-    collapse_whitespace, truncate_chars_ascii_ellipsis as truncate_chars_with_ellipsis,
-};
 
 fn merge_overlapping_ranges(mut ranges: Vec<Range<usize>>) -> Vec<Range<usize>> {
     if ranges.len() <= 1 {

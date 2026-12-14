@@ -14,7 +14,12 @@ use gpui::{
 };
 use nmd_i18n::{UiLocale, tr};
 use nmd_platform::memory::{MemorySnapshot, read_process_memory};
+#[cfg(windows)]
+use nmd_platform::shell_integration::{
+    is_shell_integration_registered, register_shell_integration, unregister_shell_integration,
+};
 use nmd_protocol::format::format_iec_bytes;
+use nmd_protocol::remote::RemoteHostStatus;
 use nmd_protocol::state::{BusySubmitBehavior, FrameRateLimit, SendShortcut};
 use nmd_ui::{
     ActiveTheme, Badge, Button, Icon, IconButton, IconName, Kbd, ModalDialog,
@@ -42,10 +47,6 @@ use crate::memory::{format_mib, reclaim_unused_memory};
 use crate::runtime_bridge::StorageDiagnosticsSnapshot;
 use crate::shortcuts::{ACTION_NAV_OPEN_SETTINGS, send_shortcut_label, shortcut_display_label};
 use crate::update::UpdaterController;
-#[cfg(windows)]
-use nmd_platform::shell_integration::{
-    is_shell_integration_registered, register_shell_integration, unregister_shell_integration,
-};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) enum SettingsSection {
@@ -148,7 +149,7 @@ pub(crate) struct SettingsDialog {
     cold_start_duration: Duration,
     memory_snapshot: Option<MemorySnapshot>,
     storage_snapshot: Option<StorageDiagnosticsSnapshot>,
-    remote_status: Option<nmd_protocol::remote::RemoteHostStatus>,
+    remote_status: Option<RemoteHostStatus>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -462,6 +463,7 @@ impl SettingsDialog {
         self.close_all_transient_popovers(cx);
 
         self.section = section;
+
         self.overlays.read(cx).set_active_settings_section(section);
 
         self.activate_section_panel(section, cx);

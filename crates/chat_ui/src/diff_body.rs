@@ -19,6 +19,7 @@ use smallvec::SmallVec;
 use two_face::theme::EmbeddedThemeName;
 
 use crate::diff_stats::{DiffLineKind, DiffPreviewLine, FileDiffSummary};
+use crate::diff_theme::DiffThemeColors;
 use crate::highlight::{
     DIFF_HIGHLIGHT_CHUNK_LINES, DiffHighlightLookup, HighlightRequest, HighlightRun,
     HighlightedDiffLines, dispatch_highlight_requests_for_view, peek_or_queue_diff_chunk_highlight,
@@ -309,7 +310,7 @@ struct DiffBodyTheme {
 }
 
 impl DiffBodyTheme {
-    fn from_theme(theme: &Theme, diff_theme: crate::diff_theme::DiffThemeColors) -> Self {
+    fn from_theme(theme: &Theme, diff_theme: DiffThemeColors) -> Self {
         let code_font_size = theme.typography.code_font_size.min(12.0);
         let syntax_theme = resolve_syntax_theme(theme);
 
@@ -371,7 +372,7 @@ impl DiffBodyElement {
         visible_limit: usize,
         highlight_lookup: DiffHighlightLookup,
         theme: &Theme,
-        diff_theme: crate::diff_theme::DiffThemeColors,
+        diff_theme: DiffThemeColors,
     ) -> Self {
         let clamped_limit = file.lines.len().min(visible_limit);
 

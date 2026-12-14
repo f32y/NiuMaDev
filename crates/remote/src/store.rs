@@ -254,7 +254,9 @@ impl PairedHostStore {
         mutate: impl FnOnce(&mut Vec<PairedHostRecord>) -> (bool, T),
     ) -> Result<T, RemoteTransportError> {
         let _persist_guard = self.persist_lock.lock();
+
         let mut candidate = self.hosts.lock().clone();
+
         let (changed, output) = mutate(&mut candidate);
 
         if changed {

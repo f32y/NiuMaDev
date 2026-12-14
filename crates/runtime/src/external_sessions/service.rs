@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
+use nmd_platform::blocking::spawn_blocking;
 use nmd_protocol::chat::{ChatBackendMeta, ExternalImportMeta, TranscriptItem};
 use nmd_protocol::id::{ChatId, ExternalChatId, ProviderId};
 use nmd_protocol::provider::{ProviderConfig, ProviderKind};
@@ -518,7 +519,7 @@ pub async fn scan_external_chats_on_disk(
     let providers = providers.to_vec();
     let roots_override = roots_override.cloned();
 
-    let (candidates, updates) = nmd_platform::blocking::spawn_blocking(move || {
+    let (candidates, updates) = spawn_blocking(move || {
         run_parallel_external_disk_scan(
             &snapshot,
             &workspace,
@@ -534,6 +535,7 @@ pub async fn scan_external_chats_on_disk(
         let _ = db
             .write(move |db| {
                 commit_external_scan_cache_updates(db, &updates);
+
                 Ok(())
             })
             .await;
@@ -717,6 +719,7 @@ pub fn commit_prepared_external_chat(
         .find_chat_by_external_id(candidate.provider_kind, &candidate.external_chat_id)?
     {
         let prev_lifecycle = existing.lifecycle;
+
         let mut imported_item_count = 0usize;
 
         if candidate.has_external_update == Some(true)
@@ -939,7 +942,7 @@ pub async fn import_external_chat(
     let prepared = if candidate.file_path.is_some() {
         let candidate_for_io = candidate.clone();
 
-        nmd_platform::blocking::spawn_blocking(move || {
+        spawn_blocking(move || {
             prepare_external_chat_import(&blobs, &candidate_for_io, should_hydrate)
         })
         .await

@@ -32,6 +32,7 @@ use nmd_protocol::path::{
     is_windows_drive_path, parse_file_uri_to_local_path, percent_decode_bytes,
     strip_windows_drive_leading_slash,
 };
+use nmd_protocol::utils::looks_like_svg;
 use nmd_ui::{ActiveTheme, Icon, IconName, tooltip_text};
 use rustc_hash::FxHashSet;
 use smallvec::SmallVec;
@@ -449,6 +450,7 @@ pub fn dispatch_image_requests<T: 'static>(
 
     let svg_renderer = cx.svg_renderer();
     let bg_executor = cx.background_executor().clone();
+
     let mut in_flight_guard = ImageInFlightBatchGuard::new(to_run.iter().map(|req| req.key));
 
     cx.spawn(async move |cx| {
@@ -983,8 +985,6 @@ fn decode_data_uri(uri: &str) -> Result<LoadedImageBytes, String> {
         reveal_path: None,
     })
 }
-
-use nmd_protocol::utils::looks_like_svg;
 
 pub fn detect_media_type_from_bytes_and_path(bytes: &[u8], path: Option<&Path>) -> Option<String> {
     if looks_like_svg(bytes) {

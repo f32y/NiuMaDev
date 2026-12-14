@@ -437,6 +437,7 @@ impl AppearanceSettingsPanel {
         ];
 
         let diff_theme = cx.diff_theme();
+
         let diff_palette_options = vec![
             SelectOption::new(tr!(cx, "settings.follow_theme"))
                 .leading_split_color(diff_theme.add_fg, diff_theme.del_fg),

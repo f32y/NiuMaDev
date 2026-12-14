@@ -27,6 +27,7 @@ use crate::app_store::{
     ActiveSurface, ChatSummary, TerminalRuntimeState, TerminalSummary, WorkspaceTabRef,
     display_chat_title, format_relative_time, is_chat_busy,
 };
+use crate::utils::resolve_provider_logo;
 
 impl SidebarView {
     #[allow(clippy::too_many_arguments)]
@@ -779,7 +780,7 @@ impl SidebarView {
 
         let provider_meta = self.provider_meta(&chat.provider_id);
 
-        let provider_logo = crate::utils::resolve_provider_logo(
+        let provider_logo = resolve_provider_logo(
             Some(chat.provider_kind),
             provider_meta.map(|meta| meta.icon.as_str()),
         );

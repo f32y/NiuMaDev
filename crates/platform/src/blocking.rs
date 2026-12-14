@@ -4,6 +4,7 @@
 //! (dispatching at `Priority::Low` onto OS-managed thread pools), while Linux, headless CLI tools,
 //! mobile builds, and isolated unit tests automatically fall back to `tokio::task::spawn_blocking`.
 
+use std::error::Error;
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
@@ -11,7 +12,7 @@ use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll};
 
 use tokio::sync::oneshot;
-use tokio::task::JoinHandle;
+use tokio::task::{self, JoinHandle};
 
 /// Host-provided blocking execution pool (e.g. a GPUI `BackgroundExecutor` adapter).
 pub trait BlockingPool: Send + Sync + 'static {
@@ -37,7 +38,7 @@ impl fmt::Display for BlockingJoinError {
     }
 }
 
-impl std::error::Error for BlockingJoinError {}
+impl Error for BlockingJoinError {}
 
 /// Join handle for a task scheduled on the active blocking pool.
 ///
@@ -86,7 +87,7 @@ where
         }
     } else {
         BlockingHandle {
-            inner: BlockingHandleInner::Tokio(tokio::task::spawn_blocking(f)),
+            inner: BlockingHandleInner::Tokio(task::spawn_blocking(f)),
         }
     }
 }

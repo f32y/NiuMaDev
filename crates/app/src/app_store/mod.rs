@@ -85,10 +85,15 @@ pub(super) struct StoreChange(u8);
 
 impl StoreChange {
     pub(super) const SETTINGS: Self = Self(1 << 0);
+
     pub(super) const CHATS_CATALOG: Self = Self(1 << 1);
+
     pub(super) const FEED: Self = Self(1 << 2);
+
     pub(super) const TERMINALS: Self = Self(1 << 3);
+
     pub(super) const LAYOUT: Self = Self(1 << 4);
+
     pub(super) const ALL: Self = Self(0b0001_1111);
 
     pub(super) const fn union(self, other: Self) -> Self {

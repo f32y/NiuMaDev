@@ -5,8 +5,10 @@ use std::time::Duration;
 
 use gpui::{App, Context, SharedString, Task, WeakEntity};
 use nmd_chat_ui::{ChatView, ProviderLogo};
+use nmd_platform::path::to_native_path_buf;
 use nmd_protocol::chat::BackgroundTask;
 use nmd_protocol::id::{BackgroundTaskId, ChatId};
+use nmd_protocol::path::normalize_local_path;
 use nmd_protocol::provider::ProviderKind;
 use nmd_runtime::drivers::driver_for_kind;
 
@@ -27,7 +29,7 @@ pub(crate) fn resolve_provider_logo(
 
 /// Normalizes a local path or `file://` URI into a host-native `PathBuf`.
 pub(crate) fn local_path_to_native_path_buf(raw: &str) -> PathBuf {
-    nmd_platform::path::to_native_path_buf(&nmd_protocol::path::normalize_local_path(raw))
+    to_native_path_buf(&normalize_local_path(raw))
 }
 
 /// Schedules a single-shot timer for `delay_ms` milliseconds to refresh relative-time buckets.

@@ -1,8 +1,9 @@
 //! Persistent host-side Cloudflare Relay control connection and per-client data socket acceptor.
 
+pub use crate::utils::to_ws_origin;
+
 use std::time::Duration;
 
-pub use crate::utils::to_ws_origin;
 use futures::{SinkExt, StreamExt};
 use nmd_protocol::id::DeviceId;
 use nmd_protocol::remote::RemoteRelayStatus;

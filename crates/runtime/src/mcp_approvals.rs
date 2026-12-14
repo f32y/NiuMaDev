@@ -4,6 +4,7 @@ use nmd_protocol::chat::{
     MCP_ALLOW_ALWAYS_OPTION_ID, MCP_ALLOW_SESSION_OPTION_ID, PermissionOption,
     PermissionOptionKind, is_client_mcp_approval_option_id,
 };
+use nmd_protocol::format::{collapse_whitespace, truncate_chars_bounded};
 use nmd_protocol::mcp::{
     McpPermissionTarget, McpServerApproval, PersistedMcpApprovals, normalize_mcp_server_key,
 };
@@ -727,8 +728,6 @@ fn format_pretty_json_bounded(value: &Value) -> Option<String> {
 
     Some(truncate_chars_bounded(trimmed, MAX_TOOL_INPUT_TEXT_CHARS))
 }
-
-use nmd_protocol::format::{collapse_whitespace, truncate_chars_bounded};
 
 fn single_line_truncate(raw: &str, max_chars: usize) -> String {
     let collapsed = collapse_whitespace(raw);

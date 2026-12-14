@@ -6,6 +6,9 @@ use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags};
 
+#[cfg(any(test, feature = "test-support"))]
+use crate::error::StorageError;
+
 /// Raw row projected from Desktop Antigravity's `conversation_summaries.db`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AntigravitySummaryRow {
@@ -69,7 +72,7 @@ pub fn read_antigravity_summaries_db(
 pub fn write_antigravity_summaries_db_for_test(
     db_path: &Path,
     rows: &[AntigravitySummaryRow],
-) -> Result<(), crate::error::StorageError> {
+) -> Result<(), StorageError> {
     use rusqlite::params;
 
     let conn = Connection::open(db_path)?;

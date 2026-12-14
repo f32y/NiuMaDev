@@ -1114,6 +1114,7 @@ mod tests {
             user.clone(),
             TranscriptItem::Thought(Box::new(thought.clone())),
         ];
+
         let _ = grouper.reconcile(&items, &[], true);
 
         assert_eq!(grouper.len(), 2);

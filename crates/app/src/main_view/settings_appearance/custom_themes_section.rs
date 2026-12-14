@@ -150,7 +150,7 @@ impl CustomThemesSection {
                 cx.spawn(async move |cx| {
                     let result = import_task.await;
 
-                    let _ = cx.update(|cx| match result {
+                    cx.update(|cx| match result {
                         Ok(imported) => {
                             let theme = store.update(cx, |store, cx| {
                                 store.apply_custom_theme_import(imported, cx)
@@ -188,6 +188,7 @@ impl CustomThemesSection {
         }
 
         let bridge = self.store.read(cx).bridge().clone();
+
         let import_task = cx
             .background_executor()
             .spawn(async move { bridge.import_custom_theme(&raw).map_err(|e| e.to_string()) });
@@ -293,15 +294,17 @@ impl CustomThemesSection {
                 .icon(IconName::FolderOpen)
                 .on_click(move |_event, _window, cx| {
                     let dir = themes_dir.clone();
+
                     let create_task = cx.background_executor().spawn(async move {
                         let _ = fs::create_dir_all(&dir);
+
                         dir
                     });
 
                     cx.spawn(async move |cx| {
                         let dir = create_task.await;
 
-                        let _ = cx.update(|cx| {
+                        cx.update(|cx| {
                             cx.reveal_path(&dir);
                         });
                     })
@@ -315,6 +318,7 @@ impl CustomThemesSection {
                     .on_click(cx.listener(|this, _event, _window, cx| {
                         let bridge = this.store.read(cx).bridge().clone();
                         let store = this.store.clone();
+
                         let list_task = cx
                             .background_executor()
                             .spawn(async move { bridge.list_custom_themes() });
@@ -322,7 +326,7 @@ impl CustomThemesSection {
                         cx.spawn(async move |_weak, cx| {
                             let themes = list_task.await;
 
-                            let _ = cx.update(|cx| {
+                            cx.update(|cx| {
                                 store.update(cx, |store, cx| {
                                     store.set_custom_themes(themes, cx);
                                 });
@@ -442,7 +446,7 @@ impl CustomThemesSection {
                                     cx.spawn(async move |_weak, cx| {
                                         let res = delete_task.await;
 
-                                        let _ = cx.update(|cx| match res {
+                                        cx.update(|cx| match res {
                                             Ok(outcome) => {
                                                 store.update(cx, |store, cx| {
                                                     store.apply_custom_theme_delete(

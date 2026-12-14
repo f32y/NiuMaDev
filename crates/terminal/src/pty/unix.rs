@@ -12,7 +12,6 @@ use std::task::{Context, Poll, ready};
 use std::{env, ptr};
 
 use nmd_platform::fs::is_executable_file;
-
 use tokio::io::unix::AsyncFd;
 use tokio::signal::unix::{Signal, SignalKind, signal};
 use tracing::info;

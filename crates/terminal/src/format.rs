@@ -5,6 +5,7 @@ use std::path::Path;
 
 use nmd_protocol::path::normalize_osc7_cwd;
 use nmd_protocol::terminal::TerminalProfile;
+use nmd_protocol::utils::safe_markdown_fence;
 
 const MAX_ASK_AGENT_CHARS: usize = 12_000;
 const ASK_AGENT_HEAD_CHARS: usize = 3_000;
@@ -38,7 +39,7 @@ pub fn format_terminal_context_for_agent(
     let trimmed = output.trim_end_matches(['\r', '\n']);
     let body = truncate_terminal_output(trimmed);
 
-    let fence = nmd_protocol::utils::safe_markdown_fence(&body);
+    let fence = safe_markdown_fence(&body);
 
     let mut out = String::new();
 

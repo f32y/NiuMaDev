@@ -6,7 +6,6 @@ use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use crate::utils::to_ws_origin;
 use futures::{SinkExt, StreamExt};
 use nmd_protocol::chat::BlobRef;
 use nmd_protocol::id::{BlobId, DeviceId, HtmlRenderId};
@@ -32,6 +31,7 @@ use tracing::debug;
 
 use crate::error::RemoteTransportError;
 use crate::store::{PairedHostRecord, PairedHostStore};
+use crate::utils::to_ws_origin;
 use crate::ws_channel::{
     ChannelCloseReason, ChannelInbound, EncryptedChannel, EncryptedChannelRx,
     WS_CLOSE_HOST_OFFLINE, WS_CLOSE_RELAY_QUOTA, client_handshake, spawn_encrypted_channel,
@@ -564,6 +564,7 @@ impl RemoteHostClient {
                     }
                     Err(RemoteTransportError::DeviceRevoked) => {
                         client.set_state(HostConnectionState::Refused);
+
                         drop(client);
 
                         wait_for_manual_retry(&wake_notify, &mut shutdown_rx).await;
@@ -572,6 +573,7 @@ impl RemoteHostClient {
                     }
                     Err(RemoteTransportError::VersionMismatch { host_major }) => {
                         client.set_state(HostConnectionState::VersionMismatch { host_major });
+
                         drop(client);
 
                         wait_for_manual_retry(&wake_notify, &mut shutdown_rx).await;
@@ -583,6 +585,7 @@ impl RemoteHostClient {
 
                         if consecutive_preface_drops >= 2 {
                             client.set_state(HostConnectionState::Refused);
+
                             drop(client);
 
                             wait_for_manual_retry(&wake_notify, &mut shutdown_rx).await;
@@ -608,6 +611,7 @@ impl RemoteHostClient {
                         consecutive_preface_drops = 0;
 
                         client.set_state(HostConnectionState::Offline);
+
                         drop(client);
 
                         let delay =
@@ -624,6 +628,7 @@ impl RemoteHostClient {
                         client.set_state(HostConnectionState::Unreachable {
                             message: err.to_string(),
                         });
+
                         drop(client);
 
                         let delay = BACKOFF_SECS[attempt.min(BACKOFF_SECS.len() - 1)];

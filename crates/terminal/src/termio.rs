@@ -1053,6 +1053,7 @@ fn apply_sniffer_mark(
         *launch_cwd = Some(cwd);
 
         block_store.set_active_command(Some(start.clone()));
+
         blocks_dirty = true;
 
         send(TerminalEvent::CommandStarted(start));
@@ -1100,18 +1101,21 @@ fn apply_sniffer_mark(
                     ]);
 
                     block_snapshots.publish(block_store.snapshot());
+
                     blocks_dirty = false;
 
                     send(TerminalEvent::BlocksChanged);
                 }
                 Ok(None) => {
                     block_store.set_active_command(None);
+
                     blocks_dirty = true;
                 }
                 Err(error) => {
                     warn!("finish_block failed: {error}");
 
                     block_store.set_active_command(None);
+
                     blocks_dirty = true;
                 }
             }
@@ -1119,6 +1123,7 @@ fn apply_sniffer_mark(
             engine.write_vt(BLOCK_BOUNDARY_CLEAR);
         } else {
             block_store.set_active_command(None);
+
             blocks_dirty = true;
         }
 
@@ -1138,6 +1143,7 @@ fn apply_sniffer_mark(
 
             block_store.apply([BlockEvent::HistoryCleared]);
             block_snapshots.publish(block_store.snapshot());
+
             blocks_dirty = false;
 
             send(TerminalEvent::BlocksChanged);

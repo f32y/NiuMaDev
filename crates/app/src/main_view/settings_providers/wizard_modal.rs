@@ -29,6 +29,7 @@ use super::helpers::{
 use super::{
     PROVIDERS_SUBMODAL_PRIORITY, ProvidersSettingsPanel, ProvidersSubmodal, RailSelection,
 };
+use crate::utils::resolve_provider_logo;
 
 pub(super) enum WizardStep {
     ChooseTemplate,
@@ -429,8 +430,7 @@ impl ProvidersSettingsPanel {
                         continue;
                     }
 
-                    let logo =
-                        crate::utils::resolve_provider_logo(Some(kind), Some(meta.default_icon));
+                    let logo = resolve_provider_logo(Some(kind), Some(meta.default_icon));
 
                     native_grid = native_grid.child(
                         div()

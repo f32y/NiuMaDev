@@ -8,6 +8,8 @@ pub use crate::ipc::{
 pub use crate::logging::init_logging;
 pub use crate::runtime_bridge::resolve_data_dir;
 
+pub(crate) mod utils;
+
 mod app_identity;
 mod app_store;
 mod cli;
@@ -21,7 +23,6 @@ mod notifications;
 mod runtime_bridge;
 mod shortcuts;
 mod update;
-pub(crate) mod utils;
 mod window;
 
 use std::borrow::Cow;

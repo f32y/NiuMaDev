@@ -1,6 +1,5 @@
 //! Context menu and New-Tab dropdown builders for workspaces, chats, and terminals.
 
-use crate::utils::local_path_to_native_path_buf;
 use gpui::{Anchor, ClipboardItem, Context, SharedString, Window, point, px};
 use nmd_i18n::tr;
 use nmd_protocol::id::{ChatId, ProviderId, TerminalId, WorkspaceId};
@@ -10,6 +9,7 @@ use nmd_ui::{ContextMenu, ContextMenuItem, IconName, OverlayMotion};
 use super::super::settings_helpers::OverlayToastExt;
 use super::{SidebarContextMenu, SidebarMenuAnchor, SidebarView};
 use crate::app_store::SidebarProviderSummary;
+use crate::utils::local_path_to_native_path_buf;
 
 impl SidebarView {
     pub(super) fn open_workspace_menu_id(&self) -> Option<&WorkspaceId> {

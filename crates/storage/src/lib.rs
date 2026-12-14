@@ -1,18 +1,19 @@
-pub mod blob_store;
-mod database;
-pub mod error;
-pub mod external_db;
-pub mod html_render_store;
-mod migrations;
-pub mod records;
-mod search_extract;
-pub mod secret_cipher;
-pub mod theme_store;
-pub mod utils;
-
 pub use crate::database::{
     CoalesceKey, Database, DbRead, DbWrite, TemporaryWorkspacePurge, migrate_file_if_needed,
     normalize_workspace_path_key,
 };
 pub use crate::error::{DatabaseErrorKind, StorageError};
 pub use crate::migrations::CURRENT_SCHEMA_VERSION;
+
+pub mod blob_store;
+pub mod error;
+pub mod external_db;
+pub mod html_render_store;
+pub mod records;
+pub mod secret_cipher;
+pub mod theme_store;
+pub mod utils;
+
+mod database;
+mod migrations;
+mod search_extract;

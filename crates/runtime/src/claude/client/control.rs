@@ -1,5 +1,6 @@
 //! Claude Code control request/response protocol, permission bridging, and elicitation handling.
 
+use std::mem;
 use std::sync::Arc;
 
 use nmd_protocol::chat::SlashCommandKind;
@@ -373,7 +374,7 @@ pub(super) fn fail_pending_state(core: &Arc<Mutex<ClaudeClientCore>>, reason: &s
         guard.incoming_control_cancels.cancel_all();
 
         (
-            std::mem::take(&mut guard.pending_control_requests),
+            mem::take(&mut guard.pending_control_requests),
             guard.active_turn.take(),
         )
     };

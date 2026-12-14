@@ -11,6 +11,7 @@ use crate::id::{
     BackgroundTaskId, BlobId, ChatId, DeviceId, HtmlRenderId, ProviderId, SubagentId, WorkspaceId,
 };
 use crate::provider::{ProviderKind, ProviderStatusSnapshot};
+use crate::utils::is_false;
 use crate::workspace::{ChatKind, ChatLifecycle};
 
 pub const REMOTE_PROTOCOL_MAJOR: u32 = 3;
@@ -280,8 +281,6 @@ pub struct RemoteProviderSummary {
     pub accent_color: Option<String>,
     pub enabled: bool,
 }
-
-use crate::utils::is_false;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

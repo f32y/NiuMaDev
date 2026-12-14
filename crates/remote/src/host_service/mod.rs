@@ -183,6 +183,7 @@ impl RemoteHostService {
 
                     lan_sock = lan_incoming_rx.recv() => {
                         let Some(sock) = lan_sock else { break };
+
                         let Some(inner) = accept_weak.upgrade() else { break };
 
                         let svc = Self { inner };
@@ -198,6 +199,7 @@ impl RemoteHostService {
 
                     wt_sock = lan_wt_incoming_rx.recv() => {
                         let Some(sock) = wt_sock else { break };
+
                         let Some(inner) = accept_weak.upgrade() else { break };
 
                         let svc = Self { inner };
@@ -213,6 +215,7 @@ impl RemoteHostService {
 
                     relay_sock = relay_incoming_rx.recv() => {
                         let Some(sock) = relay_sock else { break };
+
                         let Some(inner) = accept_weak.upgrade() else { break };
 
                         let svc = Self { inner };

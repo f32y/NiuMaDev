@@ -1,6 +1,8 @@
 //! High-performance `imara-diff` line differ, shared 128-entry LRU cache, file type badges,
 //! and bounded unified diff hunk builder.
 
+pub use nmd_chat_core::diff::MaterializedDiffLineKind as DiffLineKind;
+
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::collections::hash_map::DefaultHasher;
@@ -9,7 +11,6 @@ use std::path::Path;
 use std::sync::Arc;
 
 use gpui::{Hsla, SharedString};
-pub use nmd_chat_core::diff::MaterializedDiffLineKind as DiffLineKind;
 use nmd_chat_core::diff::{format_unified_patch_lines, materialize_tool_diff};
 use nmd_protocol::chat::{ToolDiff, ToolDiffChangeKind};
 use nmd_protocol::path::{
@@ -417,6 +418,7 @@ fn compute_tool_diff_uncached(diff: &ToolDiff, content_hash: u64) -> FileDiffSum
         .collect();
 
     let total_text_bytes: usize = preview_lines.iter().map(|line| line.text.len()).sum();
+
     let effective_hash = diff
         .precomputed
         .as_ref()

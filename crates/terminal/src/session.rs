@@ -514,7 +514,10 @@ impl TerminalRuntimeRegistry {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use tokio::runtime::Builder;
+    use tokio::time;
 
     use super::*;
     use crate::pty::MockPty;
@@ -552,7 +555,7 @@ mod tests {
                     break;
                 }
 
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                time::sleep(Duration::from_millis(10)).await;
             }
         });
 
@@ -591,7 +594,7 @@ mod tests {
                     break;
                 }
 
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                time::sleep(Duration::from_millis(10)).await;
             }
 
             committed_c.shutdown_and_wait().await;

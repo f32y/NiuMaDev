@@ -1,8 +1,15 @@
+pub use nmd_platform::login_env::{
+    apply_env_overrides_and_unsets, contains_env_key, env_key_eq, get_env_value, remove_env_key,
+    set_env_key,
+};
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use nmd_protocol::provider::{ProviderConfig, ProviderOptions};
 use nmd_storage::secret_cipher::{ResolvedEnvVar, ResolvedProviderSecrets};
 use tracing::{debug, warn};
+
+use crate::drivers::driver_for_kind;
 
 /// Sanitizes an endpoint URL for diagnostic logs by removing userinfo, query string, and fragment
 /// so embedded tokens or credentials are never emitted to log files.
@@ -27,17 +34,12 @@ pub fn sanitize_endpoint_for_log(raw: &str) -> String {
     without_query_or_frag.to_string()
 }
 
-pub use nmd_platform::login_env::{
-    apply_env_overrides_and_unsets, contains_env_key, env_key_eq, get_env_value, remove_env_key,
-    set_env_key,
-};
-
 /// Returns the `(endpoint_env_var, api_key_env_var)` names mapped from a provider's dedicated
 /// Custom API endpoint / Custom API key fields.
 pub fn provider_custom_api_env_names(
     options: &ProviderOptions,
 ) -> (Option<&'static str>, Option<&'static str>) {
-    crate::drivers::driver_for_kind(options.kind()).custom_api_env_names(options)
+    driver_for_kind(options.kind()).custom_api_env_names(options)
 }
 
 /// Returns whether `args` already passes `--cloud_code_endpoint` (or `--cloud-code-endpoint`).
@@ -163,7 +165,7 @@ pub fn resolve_effective_provider_env(
 /// Applies driver-specific config/home directory variables (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`,
 /// `DSH_HOME`) onto a child process environment map.
 pub fn apply_driver_dir_env(base: &mut BTreeMap<String, String>, options: &ProviderOptions) {
-    crate::drivers::driver_for_kind(options.kind()).apply_dir_env(base, options);
+    driver_for_kind(options.kind()).apply_dir_env(base, options);
 }
 
 /// Applies resolved overrides and unsets onto a base environment map.

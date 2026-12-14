@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::env;
 use std::sync::Arc;
 
+use nmd_platform::blocking::run_blocking;
 use nmd_protocol::provider::ProviderConfig;
 use nmd_protocol::trust::{
     RepoScriptApprovalMode, RepoScriptFileDigest, WorkspaceTrustApproveResult,
@@ -18,6 +19,7 @@ use nmd_runtime::workspace::{
     approve_workspace_scripts_and_pre_trust, prepare_workspace_pre_trust,
     resolve_agent_trust_preset, should_pre_trust_workspace,
 };
+use tokio::runtime::Handle;
 
 use super::{RuntimeBridge, now_ms};
 
@@ -134,8 +136,8 @@ impl RuntimeBridge {
             return bg.spawn(async move { f() }).await;
         }
 
-        if tokio::runtime::Handle::try_current().is_ok() {
-            return nmd_platform::blocking::run_blocking(f)
+        if Handle::try_current().is_ok() {
+            return run_blocking(f)
                 .await
                 .expect("workspace trust blocking task must not panic");
         }

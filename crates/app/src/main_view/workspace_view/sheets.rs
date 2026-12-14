@@ -19,6 +19,7 @@ use super::super::composer_view::ComposerView;
 use super::super::settings_helpers::OverlayToastExt;
 use super::super::subagent_sheet::{SubagentSheet, SubagentSheetEvent, SubagentSheetInit};
 use super::WorkspaceView;
+use crate::utils::fetch_background_task_output_into_pane;
 
 impl WorkspaceView {
     pub(super) fn open_subagent_sheet(
@@ -449,9 +450,7 @@ impl WorkspaceView {
 
         let bridge = self.store.read(cx).bridge().clone();
 
-        crate::utils::fetch_background_task_output_into_pane(
-            &bridge, chat_id, task, pane_weak, task_id, cx,
-        );
+        fetch_background_task_output_into_pane(&bridge, chat_id, task, pane_weak, task_id, cx);
     }
 
     pub(super) fn schedule_focus_background_task_sheet(

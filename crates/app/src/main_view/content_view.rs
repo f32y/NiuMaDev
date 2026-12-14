@@ -129,6 +129,7 @@ impl ContentView {
 
         let state_sub = cx.observe(&store, move |this, store, cx| {
             let s = store.read(cx);
+
             let next_state = (
                 s.active_surface() == ActiveSurface::Gallery,
                 s.settings_revision(),

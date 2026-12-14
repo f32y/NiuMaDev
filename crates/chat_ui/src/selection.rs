@@ -630,9 +630,7 @@ impl<'a> SelectionRenderContext<'a> {
             let styled = match base_highlights {
                 HighlightSource::Owned(v) if v.is_empty() => StyledText::new(text.clone()),
                 HighlightSource::Owned(v) => StyledText::new(text.clone()).with_highlights(v),
-                HighlightSource::Borrowed(spans) if spans.is_empty() => {
-                    StyledText::new(text.clone())
-                }
+                HighlightSource::Borrowed([]) => StyledText::new(text.clone()),
                 HighlightSource::Borrowed(spans) => {
                     StyledText::new(text.clone()).with_highlights(spans.iter().cloned())
                 }

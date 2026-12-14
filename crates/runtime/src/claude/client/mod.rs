@@ -19,6 +19,7 @@ use nmd_protocol::chat::{
 };
 use nmd_protocol::id::{ExternalChatId, SubagentId};
 use nmd_protocol::mcp::McpServerConfig;
+use nmd_protocol::provider::ProviderKind;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot};
@@ -45,6 +46,7 @@ use crate::claude::subagent_tracker::{
     ChildStreamState, ClaudeSubagentTracker, is_provisional_subagent_id,
     load_claude_subagent_history,
 };
+use crate::drivers::driver_for_kind;
 use crate::error::RuntimeError;
 use crate::interaction_bridge::PendingInteractionMap;
 use crate::managed_process::{DEFAULT_TERMINATE_GRACE, ManagedProcess};
@@ -576,10 +578,7 @@ impl AgentClient for ClaudeClient {
                     supports_rewind_files: true,
                     steering_mode: Some(SteeringMode::PromptInject),
                     session_policy: Some(
-                        crate::drivers::driver_for_kind(
-                            nmd_protocol::provider::ProviderKind::Claude,
-                        )
-                        .default_session_policy(),
+                        driver_for_kind(ProviderKind::Claude).default_session_policy(),
                     ),
                 },
             })

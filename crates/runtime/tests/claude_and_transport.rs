@@ -1101,6 +1101,7 @@ async fn claude_client_full_stream_json_e2e_diffs_config_resume_and_fork() {
         .expect("create claude chat");
 
     let chat_id = chat.chat_id();
+
     let (snap0, _) = harness
         .runtime
         .attach_chat(&chat_id, None)

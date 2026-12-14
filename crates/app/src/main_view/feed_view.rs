@@ -7,7 +7,6 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use crate::utils::local_path_to_native_path_buf;
 use gpui::{
     AnyElement, App, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
     Render, ScrollHandle, SharedString, Styled, Subscription, Task, Window, div, px,
@@ -17,7 +16,9 @@ use nmd_chat_ui::{
     FeedPlanPreview, FeedTaskCard, FeedWorkingProgress,
 };
 use nmd_i18n::{UiLocale, tr};
-use nmd_protocol::chat::{ChatPhase, PermissionDecision};
+use nmd_protocol::chat::{
+    ChatFeedBucket, ChatPhase, PermissionDecision, classify_chat_feed_bucket,
+};
 use nmd_protocol::id::{ChatId, WorkspaceId};
 use nmd_ui::{
     ActiveTheme, Badge, EmptyState, Icon, IconName, InsetCanvas, ScrollArea, Theme, UiTone,
@@ -29,6 +30,9 @@ use crate::app_store::{
     next_relative_time_refresh_delay_ms,
 };
 use crate::runtime_bridge::now_ms;
+use crate::utils::{
+    local_path_to_native_path_buf, resolve_provider_logo, schedule_relative_time_refresh,
+};
 
 struct PendingDoneEntry {
     started_at: Instant,
@@ -173,23 +177,19 @@ impl FeedView {
             return;
         };
 
-        self.relative_time_task = Some(crate::utils::schedule_relative_time_refresh(
-            delay_ms,
-            cx,
-            |this, cx| {
-                this.relative_time_task = None;
+        self.relative_time_task = Some(schedule_relative_time_refresh(delay_ms, cx, |this, cx| {
+            this.relative_time_task = None;
 
-                if !this.window_visible {
-                    return;
-                }
+            if !this.window_visible {
+                return;
+            }
 
-                this.sync_relative_time_timer(cx);
+            this.sync_relative_time_timer(cx);
 
-                if this.store.read(cx).active_surface() == ActiveSurface::Feed {
-                    cx.notify();
-                }
-            },
-        ));
+            if this.store.read(cx).active_surface() == ActiveSurface::Feed {
+                cx.notify();
+            }
+        }));
     }
 
     fn start_mark_done(&mut self, chat_id: ChatId, cx: &mut Context<Self>) {
@@ -241,6 +241,7 @@ impl FeedView {
     fn finish_mark_done(&mut self, chat_id: &ChatId, cx: &mut Context<Self>) {
         self.pending_done.remove(chat_id);
         self.dismissed_chats.insert(chat_id.clone());
+
         self.cached_model.dirty = true;
 
         if self.pending_done.is_empty() {
@@ -301,7 +302,7 @@ impl FeedView {
     ) -> FeedCardData {
         let status = classify_feed_status(chat);
 
-        let provider_logo = crate::utils::resolve_provider_logo(Some(chat.provider_kind), None);
+        let provider_logo = resolve_provider_logo(Some(chat.provider_kind), None);
 
         let working = if status == FeedCardStatus::Working {
             let current_step = chat
@@ -518,7 +519,7 @@ impl FeedView {
 }
 
 pub(crate) fn classify_feed_status(chat: &ChatSummary) -> FeedCardStatus {
-    match nmd_protocol::chat::classify_chat_feed_bucket(
+    match classify_chat_feed_bucket(
         chat.phase,
         chat.hibernated,
         chat.activity.pending_blocker_title.is_some(),
@@ -527,10 +528,10 @@ pub(crate) fn classify_feed_status(chat: &ChatSummary) -> FeedCardStatus {
         chat.activity.plan_artifact_awaiting_review,
         chat.activity.has_unread,
     ) {
-        nmd_protocol::chat::ChatFeedBucket::NeedsYou => FeedCardStatus::NeedsYou,
-        nmd_protocol::chat::ChatFeedBucket::Working => FeedCardStatus::Working,
-        nmd_protocol::chat::ChatFeedBucket::Unread => FeedCardStatus::Unread,
-        nmd_protocol::chat::ChatFeedBucket::Earlier => FeedCardStatus::Done,
+        ChatFeedBucket::NeedsYou => FeedCardStatus::NeedsYou,
+        ChatFeedBucket::Working => FeedCardStatus::Working,
+        ChatFeedBucket::Unread => FeedCardStatus::Unread,
+        ChatFeedBucket::Earlier => FeedCardStatus::Done,
     }
 }
 
@@ -543,6 +544,7 @@ impl FeedView {
         let store_ref = self.store.read(cx);
 
         self.cached_model.workspace_names.clear();
+
         self.cached_model.workspace_names.extend(
             store_ref
                 .workspaces()
@@ -551,6 +553,7 @@ impl FeedView {
         );
 
         self.cached_model.chats.clear();
+
         self.cached_model.chats.extend(
             store_ref
                 .chats()
@@ -719,6 +722,7 @@ impl Render for FeedView {
 
                 for &chat_idx in group {
                     let chat = &model.chats[chat_idx];
+
                     let ws_name = model
                         .workspace_names
                         .get(&chat.workspace_id)

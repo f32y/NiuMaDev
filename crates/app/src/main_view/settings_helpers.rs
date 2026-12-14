@@ -20,6 +20,7 @@ use nmd_ui::{
 
 use super::ShellOverlayState;
 use crate::app_store::AppStore;
+use crate::utils::resolve_provider_logo;
 
 /// Ergonomic toast helpers on `Entity<ShellOverlayState>`.
 pub(super) trait OverlayToastExt {
@@ -428,10 +429,10 @@ pub(super) fn resolve_chat_provider_meta(
 
     let logo = provider
         .and_then(|p| {
-            crate::utils::resolve_provider_logo(Some(p.kind()), Some(&p.icon))
-                .or_else(|| crate::utils::resolve_provider_logo(Some(p.kind()), Some(&p.name)))
+            resolve_provider_logo(Some(p.kind()), Some(&p.icon))
+                .or_else(|| resolve_provider_logo(Some(p.kind()), Some(&p.name)))
         })
-        .or_else(|| crate::utils::resolve_provider_logo(Some(provider_kind), None));
+        .or_else(|| resolve_provider_logo(Some(provider_kind), None));
 
     let accent = provider.and_then(|p| p.accent_color.clone());
 

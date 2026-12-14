@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 
+use nmd_platform::dirs::current_os_tag;
 use nmd_protocol::id::DeviceId;
 use nmd_protocol::remote::{
     REMOTE_DEFAULT_LAN_PORT, REMOTE_DEFAULT_WEB_APP_URL, RemoteActivePairing, RemoteConnectionPath,
@@ -509,7 +510,7 @@ pub(super) fn sanitize_device_name(raw: &str) -> String {
 }
 
 pub(super) fn current_platform() -> RemoteDevicePlatform {
-    match nmd_platform::dirs::current_os_tag() {
+    match current_os_tag() {
         "macos" => RemoteDevicePlatform::Macos,
         "windows" => RemoteDevicePlatform::Windows,
         "linux" => RemoteDevicePlatform::Linux,

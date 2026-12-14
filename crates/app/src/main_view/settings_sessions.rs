@@ -27,6 +27,7 @@ use nmd_ui::{
 use super::ShellOverlayState;
 use crate::app_store::{AppStore, format_relative_time};
 use crate::runtime_bridge::now_ms;
+use crate::utils::resolve_provider_logo;
 
 const SESSIONS_SELECT_PRIORITY: usize = OVERLAY_PRIORITY_DIALOG + 5;
 const MAX_PREVIEW_CACHE: usize = 30;
@@ -135,6 +136,7 @@ impl ExternalSessionsSettingsPanel {
             }
 
             let store_ref = store.read(cx);
+
             let revs = (
                 store_ref.chats_catalog_revision(),
                 store_ref.settings_revision(),
@@ -1331,7 +1333,7 @@ impl ExternalSessionsSettingsPanel {
                 let is_checked = self.checked_keys.contains(&key);
                 let has_provider = !self.matching_providers(candidate, cx).is_empty();
 
-                let logo = crate::utils::resolve_provider_logo(
+                let logo = resolve_provider_logo(
                     Some(candidate.provider_kind),
                     Some(candidate.provider_kind.as_str()),
                 );

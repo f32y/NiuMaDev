@@ -385,6 +385,7 @@ pub(crate) fn build_acp_launch_config(
     match &request.provider.options {
         ProviderOptions::Antigravity(_) => {
             let spec = driver_for_kind(kind).build_launch_spec(&request.provider.options);
+
             let mut args = spec.args;
 
             let cwd_str = request.cwd.to_string_lossy();

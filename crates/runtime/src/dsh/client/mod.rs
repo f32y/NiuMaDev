@@ -13,6 +13,7 @@ use nmd_protocol::chat::{
 };
 use nmd_protocol::id::{ExternalChatId, SubagentId};
 use nmd_protocol::mcp::McpServerConfig;
+use nmd_protocol::provider::ProviderKind;
 use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
 use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot};
@@ -30,6 +31,7 @@ use crate::agent_client::{
     ListedExternalChat, LoadedSubagentHistory, PromptOutcome, PromptStopReason, PromptSubmission,
     normalize_chat_title,
 };
+use crate::drivers::driver_for_kind;
 use crate::dsh::normalize::{
     DSH_BYPASS_MODE_ID, DSH_CUSTOM_MODE_ID, DSH_DEFAULT_MODE_ID, DSH_DEFAULT_PROVIDER_ID,
     DSH_PLAN_MODE_ID, DshConfigSnapshot, DshPlanProjection, ParsedDshToolCall,
@@ -686,8 +688,7 @@ impl AgentClient for DshClient {
                     supports_rewind_files: false,
                     steering_mode: Some(SteeringMode::Extension),
                     session_policy: Some(
-                        crate::drivers::driver_for_kind(nmd_protocol::provider::ProviderKind::Dsh)
-                            .default_session_policy(),
+                        driver_for_kind(ProviderKind::Dsh).default_session_policy(),
                     ),
                 },
             })
@@ -985,12 +986,10 @@ impl AgentClient for DshClient {
                 }
             }
 
-            done_rx.await.unwrap_or_else(|_| {
-                Ok(PromptOutcome {
-                    stop_reason: PromptStopReason::Cancelled,
-                    usage: None,
-                })
-            })
+            done_rx.await.unwrap_or(Ok(PromptOutcome {
+                stop_reason: PromptStopReason::Cancelled,
+                usage: None,
+            }))
         })
     }
 

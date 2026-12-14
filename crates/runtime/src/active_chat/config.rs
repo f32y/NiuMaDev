@@ -5,6 +5,7 @@ use nmd_protocol::provider::ModelThoughtLevelsPolicy;
 use nmd_storage::records::ChatRecordPatch;
 
 use super::ActiveChat;
+use crate::drivers::is_elevated_permission_mode;
 use crate::error::RuntimeError;
 use crate::thought_level_memory::{is_thought_level_option_id, resolve_model_switch_thought_level};
 use crate::time::now_ms;
@@ -31,7 +32,7 @@ pub(super) fn config_options_have_native_full_access(options: &[ChatConfigOption
     options.iter().find(|opt| opt.is_mode()).is_some_and(|opt| {
         opt.options.iter().any(|choice| {
             choice.is_elevated_permission
-                || crate::drivers::is_elevated_permission_mode(&choice.value, Some(&choice.name))
+                || is_elevated_permission_mode(&choice.value, Some(&choice.name))
         })
     })
 }

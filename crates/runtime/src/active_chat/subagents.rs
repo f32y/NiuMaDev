@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use nmd_platform::blocking::spawn_blocking;
 use nmd_protocol::chat::{
     BackgroundTaskStatus, BlobRef, ChatSnapshot, SubagentStatus, SubagentStopOutcome,
     SubagentStreamEvent, SubagentViewSnapshot, TranscriptItem,
@@ -198,7 +199,7 @@ impl ActiveChat {
                 let blobs = Arc::clone(&self.blobs);
                 let cwd = self.cwd.clone();
 
-                nmd_platform::blocking::spawn_blocking(move || {
+                spawn_blocking(move || {
                     raw_event_images
                         .into_iter()
                         .map(|raw| {

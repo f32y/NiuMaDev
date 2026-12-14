@@ -2,8 +2,9 @@
 
 use std::path::{self, Path, PathBuf};
 
-use crate::app_identity::AWAIT_EXIT_FLAG;
 use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
+
+use crate::app_identity::AWAIT_EXIT_FLAG;
 
 const MCP_BRIDGE_URL_FLAG: &str = "--mcp-bridge-url";
 const OPEN_FLAG: &str = "--open";

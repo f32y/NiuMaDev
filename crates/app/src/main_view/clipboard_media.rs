@@ -1,4 +1,3 @@
-use nmd_protocol::utils::looks_like_svg;
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs::{self, File};
@@ -10,6 +9,7 @@ use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
 use image::{DynamicImage, ImageFormat as RasterImageFormat};
 use nmd_protocol::chat::{FileReference, FileReferenceKind};
+use nmd_protocol::utils::looks_like_svg;
 use nmd_storage::blob_store::{
     MAX_IMAGE_BLOB_BYTES, normalize_image_media_type, sniff_image_media_type,
 };

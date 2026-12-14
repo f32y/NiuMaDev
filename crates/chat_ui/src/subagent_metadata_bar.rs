@@ -15,6 +15,7 @@ use nmd_ui::{ActiveTheme, Theme};
 use crate::subagent_card::{
     format_compact_tokens, format_subagent_elapsed, subagent_status_colors, subagent_status_label,
 };
+use crate::utils::sync_elapsed_ticker;
 
 pub struct SubagentMetadataBar {
     summary: SubagentSummary,
@@ -58,7 +59,7 @@ impl SubagentMetadataBar {
     }
 
     fn sync_elapsed_ticker(&mut self, cx: &mut Context<Self>) {
-        crate::utils::sync_elapsed_ticker(
+        sync_elapsed_ticker(
             self,
             cx,
             |this| &mut this.elapsed_ticker,

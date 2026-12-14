@@ -119,6 +119,8 @@ pub use crate::subagent_switcher::{
     flatten_subagent_tree, group_subagent_tree, render_subagent_tree_switcher,
 };
 
+pub(crate) mod utils;
+
 mod agent_status;
 mod artifact_card;
 mod attachment_strip;
@@ -160,5 +162,4 @@ mod subagent_header;
 mod subagent_metadata_bar;
 mod subagent_switcher;
 mod user_bubble;
-pub(crate) mod utils;
 mod work_group;

@@ -964,6 +964,7 @@ impl AppRuntime {
                         ..ChatRecordPatch::default()
                     },
                 );
+
                 Ok(())
             });
 
@@ -989,6 +990,7 @@ impl AppRuntime {
                         ..ChatRecordPatch::default()
                     },
                 );
+
                 Ok(())
             });
 

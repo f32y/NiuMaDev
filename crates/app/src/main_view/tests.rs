@@ -11,8 +11,6 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc as std_mpsc};
 use std::time::{Duration, Instant};
 
-#[cfg(windows)]
-use crate::app_identity::{APP_WINDOWS_PACKAGE_LAYOUT, WINDOWS_EXECUTABLE_NAME};
 use gpui::{
     AppContext, Bounds, ClipboardEntry, ClipboardItem, ClipboardString, DisplayId,
     EntityInputHandler, ExternalPaths, Focusable, Image, ImageFormat, Keystroke, Modifiers,
@@ -64,6 +62,7 @@ use nmd_runtime::agent_client::{
     TurnUsageMetricsScope, UrlDecision,
 };
 use nmd_runtime::app_runtime::AgentClientFactory;
+use nmd_runtime::drivers::resolve_auth_guidance;
 use nmd_runtime::error::RuntimeError;
 use nmd_runtime::external_sessions::ExternalScanRootsOverride;
 use nmd_runtime::handoff::FORK_HANDOFF_OPEN_TAG;
@@ -76,6 +75,8 @@ use nmd_ui::{
     ActiveTheme, CollapsibleMotion, EditPaste, OverlayMotion, ThemeContrast,
     set_system_font_catalog,
 };
+#[cfg(not(windows))]
+use nmd_updater::InstallError;
 #[cfg(windows)]
 use nmd_updater::install_zip_package;
 use parking_lot::Mutex;
@@ -95,6 +96,8 @@ use super::test_support::{
     click_debug, click_debug_no_park, init_test_app, mount_main_view, mount_main_view_raw,
     pump_until, wait_for_runtime, wait_until,
 };
+#[cfg(windows)]
+use crate::app_identity::{APP_WINDOWS_PACKAGE_LAYOUT, WINDOWS_EXECUTABLE_NAME};
 use crate::app_store::{
     ActiveSurface, AppStore, BackgroundViewLru, MAX_CACHED_BACKGROUND_VIEWS, SIDEBAR_MAX_WIDTH,
     SIDEBAR_MIN_WIDTH, detect_os_system_locale, display_chat_title, format_relative_time,
@@ -4834,6 +4837,7 @@ async fn settings_providers_wizard_secrets_global_env_and_restart_persistence(
     });
 
     drop(panel);
+
     let bridge_for_flush = view.read_with(visual_cx, |mv, cx| mv.store().read(cx).bridge().clone());
 
     drop(settings_dialog);
@@ -7291,8 +7295,7 @@ fn auth_required_guidance_and_composer_height_cover_all_providers() {
         sort_order: 0,
     };
 
-    let claude_guidance =
-        nmd_runtime::drivers::resolve_auth_guidance(Some(&claude), Some(ProviderKind::Claude));
+    let claude_guidance = resolve_auth_guidance(Some(&claude), Some(ProviderKind::Claude));
 
     assert_eq!(claude_guidance.provider_name, "Claude Code");
     assert_eq!(
@@ -7312,10 +7315,7 @@ fn auth_required_guidance_and_composer_height_cover_all_providers() {
         custom_api: None,
     });
 
-    let custom_guidance = nmd_runtime::drivers::resolve_auth_guidance(
-        Some(&custom_claude),
-        Some(ProviderKind::Claude),
-    );
+    let custom_guidance = resolve_auth_guidance(Some(&custom_claude), Some(ProviderKind::Claude));
 
     assert_eq!(
         custom_guidance.login_command.as_deref(),
@@ -7343,8 +7343,7 @@ fn auth_required_guidance_and_composer_height_cover_all_providers() {
         sort_order: 1,
     };
 
-    let codex_guidance =
-        nmd_runtime::drivers::resolve_auth_guidance(Some(&codex), Some(ProviderKind::Codex));
+    let codex_guidance = resolve_auth_guidance(Some(&codex), Some(ProviderKind::Codex));
 
     assert_eq!(codex_guidance.login_command.as_deref(), Some("codex login"));
     assert_eq!(codex_guidance.env_var_hint, Some("OPENAI_API_KEY"));
@@ -7370,8 +7369,7 @@ fn auth_required_guidance_and_composer_height_cover_all_providers() {
         sort_order: 2,
     };
 
-    let dsh_guidance =
-        nmd_runtime::drivers::resolve_auth_guidance(Some(&dsh), Some(ProviderKind::Dsh));
+    let dsh_guidance = resolve_auth_guidance(Some(&dsh), Some(ProviderKind::Dsh));
 
     assert_eq!(dsh_guidance.login_command, None);
     assert_eq!(dsh_guidance.env_var_hint, Some("DEEPSEEK_API_KEY"));
@@ -7397,10 +7395,7 @@ fn auth_required_guidance_and_composer_height_cover_all_providers() {
         sort_order: 3,
     };
 
-    let agy_guidance = nmd_runtime::drivers::resolve_auth_guidance(
-        Some(&antigravity),
-        Some(ProviderKind::Antigravity),
-    );
+    let agy_guidance = resolve_auth_guidance(Some(&antigravity), Some(ProviderKind::Antigravity));
 
     assert_eq!(agy_guidance.provider_name, "Antigravity");
     assert_eq!(agy_guidance.login_command, None);
@@ -7430,8 +7425,7 @@ fn auth_required_guidance_and_composer_height_cover_all_providers() {
         sort_order: 4,
     };
 
-    let acp_guidance =
-        nmd_runtime::drivers::resolve_auth_guidance(Some(&acp), Some(ProviderKind::Acp));
+    let acp_guidance = resolve_auth_guidance(Some(&acp), Some(ProviderKind::Acp));
 
     assert_eq!(acp_guidance.provider_name, "Gemini CLI");
     assert_eq!(acp_guidance.login_command, None);
@@ -14567,6 +14561,7 @@ async fn updater_mock_flow_downloads_waits_for_busy_chat_and_installs_when_idle(
 
     #[cfg(windows)]
     let mock_binary_name = WINDOWS_EXECUTABLE_NAME;
+
     #[cfg(not(windows))]
     let mock_binary_name = "NiuMaDev";
 
@@ -14636,7 +14631,7 @@ async fn updater_mock_flow_downloads_waits_for_busy_chat_and_installs_when_idle(
                 let _ = &staging_dir;
 
                 fs::copy(archive, target_install.join(mock_binary_name))
-                    .map_err(nmd_updater::InstallError::Io)?;
+                    .map_err(InstallError::Io)?;
             }
 
             *installed_capture.lock() = Some(archive.to_path_buf());
@@ -19747,6 +19742,7 @@ async fn onboarding_wizard_commits_harnesses_and_prewarms_models(cx: &mut TestAp
     let persisted_claude = bridge
         .provider_discovered_models(&ProviderId::from("claude"))
         .await;
+
     let persisted_gemini = bridge.provider_discovered_models(&gemini_ids[0]).await;
 
     assert_eq!(persisted_claude.len(), 2);

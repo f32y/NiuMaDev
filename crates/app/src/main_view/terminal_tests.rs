@@ -1013,6 +1013,7 @@ async fn temporary_shell_workspace_shows_badge_activates_and_purges_on_cleanup(
         .rehydrate_state_for_test()
         .await
         .expect("re-hydrate state");
+
     let remaining_ids: Vec<_> = hydrated.workspaces.iter().map(|ws| ws.id.clone()).collect();
 
     assert!(remaining_ids.contains(&perm_ws.id));

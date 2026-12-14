@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use nmd_platform::blocking::spawn_blocking;
+use nmd_platform::login_env::LoginShellEnv;
 use nmd_protocol::id::ProviderId;
 use nmd_protocol::provider::{
     AcpProviderOptions, ProviderConfig, ProviderKind, ProviderOptions, ProviderStatusSnapshot,
@@ -25,7 +26,6 @@ use crate::dsh::normalize::{
     ensure_npx_yes_arg, extract_pinned_dsh_package_version, parse_dsh_command_line,
 };
 use crate::time::now_ms;
-use nmd_platform::login_env::LoginShellEnv;
 
 const CLI_VERIFY_TIMEOUT: Duration = Duration::from_secs(2);
 const VERSION_PROBE_MAX_BYTES: usize = 4_096;

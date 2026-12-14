@@ -321,6 +321,7 @@ async fn global_search_handles_substrings_cjk_short_queries_filters_and_ranking(
     db.write(|tx| tx.verify_search_index_integrity())
         .await
         .unwrap();
+
     db.shutdown().await;
 }
 
@@ -342,6 +343,7 @@ async fn search_index_remains_consistent_across_mutations_fork_deletes_and_backf
         db.write(move |tx| {
             tx.upsert_workspace(&ws, None)?;
             tx.upsert_chat(&c1)?;
+
             tx.append_transcript_items(
                 &c1.chat_id,
                 0,
@@ -351,6 +353,7 @@ async fn search_index_remains_consistent_across_mutations_fork_deletes_and_backf
                     empty_turn_status("s1", 1, 2_003),
                 ],
             )?;
+
             tx.fork_chat_record(&forked, &c1.chat_id, 1)?;
             tx.verify_search_index_integrity()?;
 
@@ -389,6 +392,7 @@ async fn search_index_remains_consistent_across_mutations_fork_deletes_and_backf
 
         db.write(move |tx| {
             tx.truncate_transcript_from_seq(&c1_id, 1)?;
+
             tx.verify_search_index_integrity()
         })
         .await
@@ -412,6 +416,7 @@ async fn search_index_remains_consistent_across_mutations_fork_deletes_and_backf
 
         db.write(move |tx| {
             tx.delete_chat(&forked_id, &ChatDeleteOptions::default())?;
+
             tx.verify_search_index_integrity()
         })
         .await
@@ -419,6 +424,7 @@ async fn search_index_remains_consistent_across_mutations_fork_deletes_and_backf
     }
 
     db.shutdown().await;
+
     drop(db);
 
     // Simulate legacy upgrade backfill by clearing search docs & resetting backfill marker directly
@@ -427,6 +433,7 @@ async fn search_index_remains_consistent_across_mutations_fork_deletes_and_backf
 
         raw.execute("DELETE FROM transcript_search_docs", [])
             .unwrap();
+
         raw.execute(
             "INSERT INTO app_state (key, value_json, updated_at_ms)
              VALUES ('search_index_backfill_v1', 'false', 0)
@@ -488,6 +495,7 @@ async fn search_index_remains_consistent_across_mutations_fork_deletes_and_backf
 
     db.write(move |tx| {
         tx.delete_workspace(&ws_id)?;
+
         tx.verify_search_index_integrity()
     })
     .await
@@ -500,6 +508,7 @@ async fn search_index_remains_consistent_across_mutations_fork_deletes_and_backf
 async fn find_earlier_in_chat_counts_matches_and_returns_latest_seq() {
     let db = Database::open_in_memory().unwrap();
     let ws = make_workspace("ws-find", "Demo", "/tmp/demo", 1_000);
+
     let chat = make_chat(
         "chat-find",
         "ws-find",
@@ -514,6 +523,7 @@ async fn find_earlier_in_chat_counts_matches_and_returns_latest_seq() {
         db.write(move |tx| {
             tx.upsert_workspace(&ws, None)?;
             tx.upsert_chat(&chat)?;
+
             tx.append_transcript_items(
                 &chat.chat_id,
                 0,

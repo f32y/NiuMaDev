@@ -1,15 +1,16 @@
 pub use crate::pty::mock::{MockPty, MockPtyController};
-#[cfg(windows)]
-pub(crate) use crate::pty::ps_compat::PowerShellCompatibility;
 #[cfg(unix)]
 pub use crate::pty::unix::{ProcessTree, UnixPty as LocalPty};
 #[cfg(windows)]
 pub use crate::pty::windows::{ProcessTree, WindowsPty as LocalPty};
 
+#[cfg(windows)]
+pub(crate) use crate::pty::ps_compat::PowerShellCompatibility;
+
 pub mod mock;
+
 #[cfg(windows)]
 mod ps_compat;
-
 #[cfg(unix)]
 mod unix;
 #[cfg(windows)]
@@ -22,6 +23,8 @@ mod windows_pipes;
 use std::path::PathBuf;
 use std::task::{Context, Poll};
 use std::{env, io};
+
+use nmd_platform::path::resolve_home_dir;
 
 /// True on Windows where local shells run behind bundled Windows Terminal ConPTY.
 pub const USES_CONPTY: bool = cfg!(windows);
@@ -159,5 +162,5 @@ pub fn resolve_cwd(preferred: Option<&str>) -> Option<PathBuf> {
 }
 
 pub(crate) fn home_directory() -> Option<PathBuf> {
-    nmd_platform::path::resolve_home_dir()
+    resolve_home_dir()
 }

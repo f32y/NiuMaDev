@@ -157,13 +157,16 @@ fn rejects_legacy_unversioned_database_and_initializes_v3_file_db() {
     assert!(matches!(err, StorageError::SchemaMismatch(_)));
 
     let fresh_path = dir.path().join("v3.db");
+
     let (db, version) = Database::open_and_hydrate(&fresh_path, |tx| tx.read().schema_version())
         .expect("open fresh v3 db");
 
     assert_eq!(version, CURRENT_SCHEMA_VERSION);
+
     drop(db);
 
     let raw = Connection::open(&fresh_path).expect("inspect fresh db");
+
     let auto_vacuum: i64 = raw
         .pragma_query_value(None, "auto_vacuum", |row| row.get(0))
         .unwrap();
@@ -318,6 +321,7 @@ fn mcp_servers_encrypt_headers_and_env_at_rest_and_enforce_constraints() {
 
             // Roundtrip decrypts transparently.
             let loaded = db.read().list_mcp_servers(&cipher)?;
+
             assert_eq!(loaded, vec![http_server.clone()]);
 
             // Duplicate global name violates unique index.
@@ -325,9 +329,11 @@ fn mcp_servers_encrypt_headers_and_env_at_rest_and_enforce_constraints() {
                 id: McpServerId::from("mcp-http-dup"),
                 ..http_server.clone()
             };
+
             let dup_err = db
                 .upsert_mcp_server(&dup_global, &cipher)
                 .expect_err("duplicate global name must fail");
+
             assert!(dup_err.is_constraint_violation());
 
             // Invalid scope/workspace_id combination violates CHECK constraint.
@@ -344,20 +350,24 @@ fn mcp_servers_encrypt_headers_and_env_at_rest_and_enforce_constraints() {
                     env: vec![],
                 },
             };
+
             let bad_err = db
                 .upsert_mcp_server(&bad_scope, &cipher)
                 .expect_err("invalid scope must fail");
+
             assert!(bad_err.is_constraint_violation());
 
             Ok(())
         })
         .unwrap();
+
         drop(db);
     }
 
     // Verify raw config_json in SQLite does NOT contain plaintext secret.
     {
         let raw = Connection::open(&db_path).unwrap();
+
         let raw_config: String = raw
             .query_row(
                 "SELECT config_json FROM mcp_servers WHERE id = 'mcp-http'",
@@ -375,11 +385,14 @@ fn mcp_servers_encrypt_headers_and_env_at_rest_and_enforce_constraints() {
         let (db, deleted) =
             Database::open_and_hydrate(&db_path, |db| db.delete_mcp_server(&http_server.id))
                 .unwrap();
+
         assert!(deleted);
+
         drop(db);
     }
 
     let raw = Connection::open(&db_path).unwrap();
+
     let remaining_secrets: i64 = raw
         .query_row("SELECT COUNT(*) FROM mcp_secrets", [], |row| row.get(0))
         .unwrap();
@@ -1215,9 +1228,11 @@ fn upgrades_v2_database_to_v3_with_terminals_table() {
 
     {
         let db = Database::open(&db_path).unwrap();
+
         drop(db);
 
         let raw = Connection::open(&db_path).unwrap();
+
         raw.execute_batch("DROP TABLE terminals; PRAGMA user_version = 2;")
             .unwrap();
     }
@@ -1241,20 +1256,26 @@ fn orthogonal_chat_titles_and_v3_to_v4_migration() {
             db.upsert_workspace(&make_workspace("ws-title", "/repo", None), None)?;
 
             let mut untitled = make_chat("chat-untitled", "ws-title", None);
+
             untitled.title = "New Chat".to_string();
+
             db.upsert_chat(&untitled)?;
 
             let mut named = make_chat("chat-named", "ws-title", None);
+
             named.title = "Existing Auto Title".to_string();
+
             db.upsert_chat(&named)?;
 
             Ok(())
         })
         .unwrap();
+
         drop(db);
 
         // Simulate a v3 database without custom_title and with the legacy "New Chat" sentinel.
         let raw = Connection::open(&db_path).unwrap();
+
         raw.execute_batch("ALTER TABLE chats DROP COLUMN custom_title; PRAGMA user_version = 3;")
             .unwrap();
     }
@@ -1338,6 +1359,7 @@ fn upgrades_v1_through_v8_preserving_subagent_children_and_fk_integrity() {
         let (db, ()) = Database::open_and_hydrate(&db_path, |db| {
             db.upsert_workspace(&make_workspace("ws-v1", "/repo/v1", None), None)?;
             db.upsert_chat(&make_chat("chat-v1", "ws-v1", None))?;
+
             db.upsert_remote_paired_device(&StoredRemotePairedDevice {
                 device_id: DeviceId::from("dev-v1"),
                 public_key_b64: "pub-v1".to_string(),
@@ -1357,11 +1379,13 @@ fn upgrades_v1_through_v8_preserving_subagent_children_and_fk_integrity() {
             Ok(())
         })
         .unwrap();
+
         drop(db);
 
         // Downgrade the schema to v1 with a subagent row + child transcript row so the v1->v2
         // table rebuild and v5->v6 remote table rebuild must execute cleanly with FK checks.
         let raw = Connection::open(&db_path).unwrap();
+
         raw.execute_batch(
             "PRAGMA foreign_keys = OFF;
              DROP TABLE transcript_search_fts;
@@ -1414,9 +1438,11 @@ fn upgrades_v1_through_v8_preserving_subagent_children_and_fk_integrity() {
     assert_eq!(subagents[0].summary.label, "Legacy Worker");
     assert_eq!(devices.len(), 1);
     assert_eq!(devices[0].name, "iPad");
+
     drop(upgraded);
 
     let raw = Connection::open(&db_path).unwrap();
+
     let idx_count: i64 = raw
         .query_row(
             "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_remote_devices_last_seen'",
@@ -1424,6 +1450,7 @@ fn upgrades_v1_through_v8_preserving_subagent_children_and_fk_integrity() {
             |row| row.get(0),
         )
         .unwrap();
+
     assert_eq!(idx_count, 1);
 }
 

@@ -3,9 +3,12 @@ use nmd_protocol::chat::{
     ChatConfigOption, ConfigSelectOption, QuestionField, QuestionFieldKind, QuestionOption,
     QuestionPrompt, QuestionPromptSource, UrlPrompt,
 };
+use nmd_protocol::format::truncate_chars_plain;
 use nmd_protocol::provider::{format_thought_level_label, thought_level_description};
 use serde_json::{Map, Value};
 use uuid::Uuid;
+
+use crate::drivers::is_elevated_permission_mode;
 
 /// Parses a non-negative JSON integer or finite non-negative float (rounded) into `u64`.
 pub(crate) fn json_u64(value: Option<&Value>) -> Option<u64> {
@@ -38,10 +41,7 @@ pub(crate) fn options_from_presets(presets: &[(&str, &str, &str)]) -> Vec<Config
         .map(|(value, name, desc)| {
             ConfigSelectOption::new(*value, *name)
                 .with_description(*desc)
-                .with_elevated_permission(crate::drivers::is_elevated_permission_mode(
-                    value,
-                    Some(name),
-                ))
+                .with_elevated_permission(is_elevated_permission_mode(value, Some(name)))
         })
         .collect()
 }
@@ -163,7 +163,7 @@ pub(crate) fn parse_mcp_elicitation_request(obj: &Map<String, Value>) -> ParsedM
 
 /// Truncates `text` to at most `max_chars` Unicode scalar values without splitting UTF-8 code points.
 pub(crate) fn truncate_chars(text: &str, max_chars: usize) -> String {
-    nmd_protocol::format::truncate_chars_plain(text, max_chars)
+    truncate_chars_plain(text, max_chars)
 }
 
 /// Validates that `url` uses `http://` or `https://` and extracts a non-empty host suitable

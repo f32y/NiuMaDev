@@ -293,7 +293,7 @@ impl ProvidersSettingsPanel {
             }
             Err(error) => {
                 if show_errors {
-                    let _ = overlays.update(cx, |overlays, cx| {
+                    overlays.update(cx, |overlays, cx| {
                         let title = tr!(cx, "providers_page.toast_error");
                         let detail = Some(SharedString::from(error.to_string()));
 
