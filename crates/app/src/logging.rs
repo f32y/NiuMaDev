@@ -39,7 +39,7 @@ pub const MAX_LOG_FILES: usize = 5;
 /// Primary environment variable for configuring log filter directives (falls back to `RUST_LOG`).
 pub const LOG_FILTER_ENV: &str = "NMT_LOG";
 
-const DEFAULT_LOG_DIRECTIVE: &str = "warn,NiuMaDev=info,nmd_app=info,nmd_chat_ui=info,nmd_runtime=info,nmd_storage=info,nmd_terminal=info,nmd_terminal_ui=info,nmd_ui=info,nmd_updater=info";
+const DEFAULT_LOG_DIRECTIVE: &str = "warn,NiuMaDev=info,nmd_chat_ui=info,nmd_runtime=info,nmd_storage=info,nmd_terminal=info,nmd_terminal_ui=info,nmd_ui=info,nmd_updater=info";
 
 const WRITER_CHANNEL_CAPACITY: usize = 8192;
 const LOG_WRITER_THREAD_NAME: &str = "nmd-log-writer";
@@ -269,7 +269,7 @@ fn install_panic_hook(writer: BackgroundLogWriter) {
 
         if let Some(location) = info.location() {
             tracing::error!(
-                target: "nmd_app::panic",
+                target: "NiuMaDev::panic",
                 thread = thread_name,
                 file = location.file(),
                 line = location.line(),
@@ -278,7 +278,7 @@ fn install_panic_hook(writer: BackgroundLogWriter) {
             );
         } else {
             tracing::error!(
-                target: "nmd_app::panic",
+                target: "NiuMaDev::panic",
                 thread = thread_name,
                 "thread panicked: {payload}"
             );
@@ -428,7 +428,7 @@ fn flush_dropped_notice(writer: &mut BufWriter<File>, dropped: &AtomicUsize) {
 
         let _ = writeln!(
             writer,
-            "{ts}  WARN nmd_app::logging: dropped {count} log event(s) due to writer backpressure"
+            "{ts}  WARN NiuMaDev::logging: dropped {count} log event(s) due to writer backpressure"
         );
     }
 }
@@ -597,7 +597,7 @@ mod tests {
         };
 
         let subscriber = registry()
-            .with(build_env_filter(Some("nmd_app=debug"), None))
+            .with(build_env_filter(Some("NiuMaDev=debug"), None))
             .with(
                 ts_fmt::layer()
                     .with_timer(LocalTimer)
@@ -627,9 +627,9 @@ mod tests {
 
     #[test]
     fn env_filter_prefers_nmt_log_over_rust_log_and_falls_back_cleanly() {
-        let preferred = build_env_filter(Some("nmd_app=debug"), Some("nmd_app=error"));
+        let preferred = build_env_filter(Some("NiuMaDev=debug"), Some("NiuMaDev=error"));
 
-        assert_eq!(preferred.to_string(), "nmd_app=debug");
+        assert_eq!(preferred.to_string(), "NiuMaDev=debug");
 
         let fallback_rust = build_env_filter(None, Some("nmd_runtime=trace"));
 
@@ -637,7 +637,7 @@ mod tests {
 
         let fallback_default = build_env_filter(Some("not===valid["), None);
 
-        assert!(fallback_default.to_string().contains("nmd_app=info"));
+        assert!(fallback_default.to_string().contains("NiuMaDev=info"));
     }
 
     #[test]
@@ -656,7 +656,7 @@ mod tests {
         };
 
         let subscriber = registry()
-            .with(build_env_filter(Some("nmd_app=info"), None))
+            .with(build_env_filter(Some("NiuMaDev=info"), None))
             .with(
                 ts_fmt::layer()
                     .with_timer(LocalTimer)
