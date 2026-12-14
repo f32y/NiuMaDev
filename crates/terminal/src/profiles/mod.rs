@@ -171,6 +171,7 @@ pub fn format_args(args: &[String]) -> String {
 }
 
 /// Returns true when the command invokes Windows PowerShell or PowerShell 7.
+#[cfg(windows)]
 pub fn is_powershell_command(command: &str) -> bool {
     let base = command_basename(command).to_ascii_lowercase();
 
