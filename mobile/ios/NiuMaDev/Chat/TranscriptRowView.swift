@@ -222,7 +222,7 @@ private struct WorkGroupCard: View {
 
                     Text(headerTitle)
                         .font(.system(size: captionSize, weight: .medium))
-                        .foregroundStyle(group.failedCount > 0 ? Theme.danger : Theme.secondary)
+                        .foregroundStyle(Theme.secondary)
                         .lineLimit(1)
                         .truncationMode(.tail)
 
@@ -496,10 +496,6 @@ private struct ToolCallCard: View {
         tool.status == "pending" || tool.status == "in_progress"
     }
 
-    private var isFailed: Bool {
-        tool.status == "failed"
-    }
-
     private var presentation: ToolDisplayPresentation {
         tool.displayPresentation
     }
@@ -525,7 +521,7 @@ private struct ToolCallCard: View {
                             .foregroundStyle(Theme.secondary)
                         + Text(" ")
                         + Text(presentation.target)
-                            .foregroundStyle(isFailed ? Theme.danger : Theme.ink2)
+                            .foregroundStyle(Theme.ink2)
                     )
                     .font(.system(size: captionSize, weight: .medium))
                     .lineLimit(expanded ? nil : 1)
@@ -541,7 +537,7 @@ private struct ToolCallCard: View {
                     if let code = tool.exitCode, code != 0 {
                         Text("exit \(code)")
                             .font(Theme.mono(10))
-                            .foregroundStyle(Theme.danger)
+                            .foregroundStyle(Theme.secondary)
                             .fixedSize()
                     }
 
@@ -1096,7 +1092,7 @@ private struct BackgroundTaskGroupCard: View {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(task.label)
                                         .font(.caption.weight(.medium))
-                                        .foregroundStyle(task.status == "failed" ? Theme.danger : Theme.ink2)
+                                        .foregroundStyle(Theme.ink2)
                                         .lineLimit(1)
 
                                     if let detail = task.progress ?? task.summary ?? task.command {
@@ -1112,7 +1108,7 @@ private struct BackgroundTaskGroupCard: View {
                                 if let exitCode = task.exitCode, exitCode != 0 {
                                     Text("exit \(exitCode)")
                                         .font(Theme.mono(10))
-                                        .foregroundStyle(Theme.danger)
+                                        .foregroundStyle(Theme.secondary)
                                 }
 
                                 Image(systemName: "chevron.right")

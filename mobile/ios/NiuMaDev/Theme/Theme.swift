@@ -3,7 +3,7 @@ import UIKit
 
 /// Pure-white light and true-black OLED dark color tokens with crisp neutral surfaces.
 enum Theme {
-    static let accent = Color(light: 0x2563EB, dark: 0x3B82F6)
+    static let accent = Color(light: 0x8C5A3C, dark: 0xB07D56)
     static let ink = Color(light: 0x0F0F12, dark: 0xF5F5F7)
     static let ink2 = Color(light: 0x3A3A40, dark: 0xD1D1D6)
     static let secondary = Color(light: 0x6E6E73, dark: 0x8E8E93)
@@ -24,7 +24,7 @@ enum Theme {
     static let danger = Color(light: 0xDC2626, dark: 0xFF453A)
     static let online = Color(light: 0x16A34A, dark: 0x32D74B)
     static let offline = Color(light: 0x98989F, dark: 0x52525B)
-    static let directory = Color(light: 0x2563EB, dark: 0x60A5FA)
+    static let directory = Color(light: 0x8C5A3C, dark: 0xC4926B)
 
     static let diffAddedBg = Color(light: 0x16A34A, lightOpacity: 0.12, dark: 0x2EA043, darkOpacity: 0.22)
     static let diffDeletedBg = Color(light: 0xDC2626, lightOpacity: 0.12, dark: 0xF85149, darkOpacity: 0.22)
