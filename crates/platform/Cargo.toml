@@ -10,6 +10,8 @@ workspace = true
 
 [dependencies]
 anyhow.workspace = true
+async-task.workspace = true
+gpui_scheduler.workspace = true
 parking_lot.workspace = true
 tokio.workspace = true
 tracing.workspace = true

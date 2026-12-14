@@ -150,24 +150,15 @@ pub fn run_application(started_at: Instant) {
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 fn install_desktop_blocking_pool(cx: &App) {
-    use std::sync::Arc;
+    use gpui::Priority;
+    use nmd_platform::blocking::install_background_executor_blocking_pool;
 
-    use gpui::{BackgroundExecutor, Priority};
-    use nmd_platform::blocking::{BlockingPool, install_blocking_pool};
-
-    struct GpuiBlockingPool(BackgroundExecutor);
-
-    impl BlockingPool for GpuiBlockingPool {
-        fn spawn_boxed(&self, job: Box<dyn FnOnce() + Send + 'static>) {
-            // Schedule backend blocking tasks at low priority so UI syntax highlighting and
-            // image decoding retain scheduling preference on OS-managed thread pools.
-            self.0
-                .spawn_with_priority(Priority::Low, async move { job() })
-                .detach();
-        }
-    }
-
-    install_blocking_pool(Arc::new(GpuiBlockingPool(cx.background_executor().clone())));
+    // Schedule backend blocking tasks at low priority so UI syntax highlighting and
+    // image decoding retain scheduling preference on OS-managed thread pools.
+    install_background_executor_blocking_pool(
+        cx.background_executor().scheduler_executor(),
+        Priority::Low,
+    );
 }
 
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]

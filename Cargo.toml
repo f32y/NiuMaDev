@@ -55,10 +55,12 @@ nmd_updater = { path = "crates/updater" }
 gpui_tokio = { path = "third_party/gpui_tokio" }
 gpui = { git = "https://github.com/f32y/gpui", branch = "nmd" }
 gpui_platform = { git = "https://github.com/f32y/gpui", branch = "nmd", features = ["font-kit", "wayland", "x11"] }
+gpui_scheduler = { git = "https://github.com/f32y/gpui", branch = "nmd" }
 
 aes-gcm = "0.10"
 agent-client-protocol = { version = "=5.5.1", features = ["unstable"] }
 anyhow = "1.0"
+async-task = "4.8"
 base64 = "0.23"
 bitflags = "2"
 bytes = "1.12"
