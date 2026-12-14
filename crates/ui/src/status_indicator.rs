@@ -26,7 +26,6 @@ pub const STATUS_INDICATOR_MAX_FPS: f32 = 30.0;
 const DOT_MIN_OPACITY: f32 = 0.20;
 const DOT_MAX_OPACITY: f32 = 1.0;
 
-#[cfg(test)]
 const DOT_PEAK_FRACTION: f32 = 0.30;
 
 const DOT_REDUCED_OPACITY: f32 = 0.80;
@@ -34,7 +33,6 @@ const DOT_REDUCED_OPACITY: f32 = 0.80;
 // Staggered cycle offsets matching CSS negative animation delays
 // `[TL: 0s, TR: -1.05s, BL: -0.35s, BR: -0.70s]` over a `1.4s` cycle.
 // Peak moves clockwise every `350ms`: BL (0.05) -> TL (0.30) -> TR (0.55) -> BR (0.80).
-#[cfg(test)]
 const DOT_PHASE_OFFSETS: [f32; 4] = [0.0, 0.75, 0.25, 0.50];
 
 static GLOBAL_ANIMATION_EPOCH: LazyLock<Instant> = LazyLock::new(Instant::now);
@@ -161,6 +159,16 @@ impl DotPulseSpinner {
     }
 }
 
+fn dot_spinner_dot_animation(phase_offset: f32) -> TimedTransformation {
+    TimedTransformation::new(Duration::from_millis(DOT_SPINNER_PERIOD_MS))
+        .from(Transformation::alpha(DOT_MIN_OPACITY))
+        .to(Transformation::alpha(DOT_MAX_OPACITY))
+        .alternate_with_peak(DOT_PEAK_FRACTION)
+        .with_phase_offset(phase_offset)
+        .with_alpha_easing(Easing::EaseInOut)
+        .with_max_fps(STATUS_INDICATOR_MAX_FPS)
+}
+
 impl RenderOnce for DotPulseSpinner {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let color = self.color.unwrap_or(cx.theme().fg_secondary);
@@ -172,28 +180,14 @@ impl RenderOnce for DotPulseSpinner {
                 .into_any_element();
         }
 
-        let period = Duration::from_millis(DOT_SPINNER_PERIOD_MS);
         let grid_extent = dot_px * 2.0 + gap_px;
         let origin = ((size_px - grid_extent) * 0.5).max(0.0);
         let step = dot_px + gap_px;
 
-        // Animate the 2x2 dot grid purely inside GPUI's scene animator (zero Rust re-renders,
-        // zero `PaneSlot` cache invalidations) using alternating diagonal pairs.
-        let phase_a = TimedTransformation::new(period)
-            .from(Transformation::alpha(DOT_MIN_OPACITY))
-            .to(Transformation::alpha(DOT_MAX_OPACITY))
-            .alternate()
-            .with_alpha_easing(Easing::EaseInOut)
-            .with_max_fps(STATUS_INDICATOR_MAX_FPS);
-
-        let phase_b = TimedTransformation::new(period)
-            .from(Transformation::alpha(DOT_MAX_OPACITY))
-            .to(Transformation::alpha(DOT_MIN_OPACITY))
-            .alternate()
-            .with_alpha_easing(Easing::EaseInOut)
-            .with_max_fps(STATUS_INDICATOR_MAX_FPS);
-
-        let dot = |dx: f32, dy: f32, anim: TimedTransformation| {
+        // Animate the 2x2 dot grid purely inside GPUI's scene animator so the
+        // enclosing `PaneSlot` cache stays valid with zero Rust re-renders while
+        // preserving the clockwise staggered chase (`BL -> TL -> TR -> BR`).
+        let dot = |dx: f32, dy: f32, phase_offset: f32| {
             svg()
                 .path(PRIMITIVE_DOT_CIRCLE_SVG)
                 .absolute()
@@ -201,7 +195,7 @@ impl RenderOnce for DotPulseSpinner {
                 .top(px(origin + dy))
                 .size(px(dot_px))
                 .text_color(color)
-                .with_timed_transformation(anim)
+                .with_timed_transformation(dot_spinner_dot_animation(phase_offset))
         };
 
         div()
@@ -210,10 +204,10 @@ impl RenderOnce for DotPulseSpinner {
             .relative()
             .size(px(size_px))
             .flex_shrink_0()
-            .child(dot(0.0, 0.0, phase_a))
-            .child(dot(step, 0.0, phase_b))
-            .child(dot(0.0, step, phase_b))
-            .child(dot(step, step, phase_a))
+            .child(dot(0.0, 0.0, DOT_PHASE_OFFSETS[0]))
+            .child(dot(step, 0.0, DOT_PHASE_OFFSETS[1]))
+            .child(dot(0.0, step, DOT_PHASE_OFFSETS[2]))
+            .child(dot(step, step, DOT_PHASE_OFFSETS[3]))
             .into_any_element()
     }
 }
@@ -464,6 +458,20 @@ mod tests {
                 (max_val - 1.0).abs() < 1e-4,
                 "expected peak ~1.0 at phase={phase}, got {max_val}"
             );
+        }
+    }
+
+    #[test]
+    fn dot_spinner_dots_have_four_distinct_staggered_scene_animations() {
+        let anims = DOT_PHASE_OFFSETS.map(dot_spinner_dot_animation);
+
+        for i in 0..anims.len() {
+            for j in (i + 1)..anims.len() {
+                assert_ne!(
+                    anims[i], anims[j],
+                    "dots {i} and {j} must not share the same phase animation"
+                );
+            }
         }
     }
 
