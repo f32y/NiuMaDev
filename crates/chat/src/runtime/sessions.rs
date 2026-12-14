@@ -247,6 +247,7 @@ impl ChatRuntime {
         })
         .await;
 
+        active.set_quota_service(self.quota_service.clone());
         active.set_external_sync_monitoring_enabled(monitoring_enabled);
         self.register_active_chat(chat_id, Arc::clone(&active));
 
@@ -748,6 +749,7 @@ impl ChatRuntime {
 
         let handle = self.resolve_tokio_handle();
 
+        dormant.set_quota_service(self.quota_service.clone());
         dormant.set_tokio_handle(handle.clone());
         dormant.set_external_sync_monitoring_enabled(self.is_external_sync_monitoring_enabled());
 
@@ -830,6 +832,7 @@ impl ChatRuntime {
         })
         .await;
 
+        dormant.set_quota_service(self.quota_service.clone());
         dormant.set_tokio_handle(self.resolve_tokio_handle());
         dormant.set_external_sync_monitoring_enabled(self.is_external_sync_monitoring_enabled());
 

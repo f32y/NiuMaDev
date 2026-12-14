@@ -1,6 +1,6 @@
 //! Preferences, appearance, themes, workspaces, trusts, keybindings, MCP servers, and providers mutations.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use anyhow::{Result, anyhow, bail};
 use gpui::{Context, Task};
@@ -13,6 +13,7 @@ use nmd_chat::workspace::{
 #[cfg(test)]
 use nmd_i18n::ResolvedLocale;
 use nmd_protocol::provider::{DiscoveredProviderModel, ProviderStatusSnapshot};
+use nmd_protocol::quota::{ProviderQuotaSnapshot, QuotaDisplayMode};
 use nmd_protocol::state::{
     ChatWidthPreference, FrameRateLimit, UpdateChannel, normalize_font_family_preference,
 };
@@ -785,6 +786,8 @@ impl AppState {
         self.provider_statuses.remove(provider_id);
         self.provider_model_caches.remove(provider_id);
         self.refreshing_model_providers.remove(provider_id);
+        self.provider_quotas.remove(provider_id);
+        self.refreshing_quota_providers.remove(provider_id);
 
         self.providers_revision = self.providers_revision.wrapping_add(1);
 
@@ -968,5 +971,94 @@ impl AppState {
         }
 
         self.set_status_bar_items(items, cx);
+    }
+
+    pub(super) fn apply_provider_quotas_inner(
+        &mut self,
+        quotas: Vec<ProviderQuotaSnapshot>,
+    ) -> bool {
+        let next: BTreeMap<ProviderId, ProviderQuotaSnapshot> = quotas
+            .into_iter()
+            .map(|snap| (snap.provider_id.clone(), snap))
+            .collect();
+
+        if self.provider_quotas == next {
+            return false;
+        }
+
+        self.provider_quotas = next;
+
+        true
+    }
+
+    pub fn apply_provider_quotas(
+        &mut self,
+        quotas: Vec<ProviderQuotaSnapshot>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.apply_provider_quotas_inner(quotas) {
+            self.notify_quota_only(cx);
+        }
+    }
+
+    pub fn refresh_provider_quotas(
+        &mut self,
+        provider_id: Option<ProviderId>,
+        force: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(ref pid) = provider_id {
+            if !self.refreshing_quota_providers.insert(pid.clone()) {
+                return;
+            }
+        } else {
+            if self.refreshing_all_quotas {
+                return;
+            }
+
+            self.refreshing_all_quotas = true;
+        }
+
+        self.notify_quota_only(cx);
+
+        let store_weak = cx.weak_entity();
+        let target_for_done = provider_id.clone();
+
+        self.runtime
+            .refresh_provider_quota(provider_id, force, cx, move |result, async_cx| {
+                let _ = store_weak.update(async_cx, |store, cx| {
+                    let mut changed = false;
+
+                    if let Some(pid) = target_for_done {
+                        changed |= store.refreshing_quota_providers.remove(&pid);
+                    } else if store.refreshing_all_quotas {
+                        store.refreshing_all_quotas = false;
+                        changed = true;
+                    }
+
+                    if let Ok(quotas) = result {
+                        changed |= store.apply_provider_quotas_inner(quotas);
+                    }
+
+                    if changed {
+                        store.notify_quota_only(cx);
+                    }
+                });
+            });
+    }
+
+    pub fn set_quota_display_mode(&mut self, mode: QuotaDisplayMode, cx: &mut Context<Self>) {
+        if self.preferences.quota_display_mode == mode {
+            return;
+        }
+
+        self.preferences.quota_display_mode = mode;
+
+        self.persist_preferences(AppPreferencesPatch {
+            quota_display_mode: Some(mode),
+            ..AppPreferencesPatch::default()
+        });
+
+        self.notify_quota_only(cx);
     }
 }

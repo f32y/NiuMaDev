@@ -30,10 +30,11 @@ use self::connector::{ProcessClaudeConnector, summarize_claude_account_for_log};
 use self::control::{fail_pending_state, send_claude_control_request};
 use self::incoming::handle_incoming_message;
 use crate::agent_client::{
-    AgentClient, BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent, InitializeOutcome,
-    ListedExternalChat, LoadedSubagentHistory, OwnedProcessTree, ProcessOwnership, PromptOutcome,
-    PromptStopReason, PromptSubmission, RewindChatOutcome, RewindChatRequest, normalize_chat_title,
-    provisional_title_from_prompt, sanitize_additional_dirs,
+    AgentClient, BoxFuture, ChatSessionStart, ClaudeUsageProbeData, ClientCapabilities,
+    ClientEvent, InitializeOutcome, ListedExternalChat, LoadedSubagentHistory, OwnedProcessTree,
+    ProcessOwnership, PromptOutcome, PromptStopReason, PromptSubmission, RewindChatOutcome,
+    RewindChatRequest, normalize_chat_title, provisional_title_from_prompt,
+    sanitize_additional_dirs,
 };
 use crate::claude::normalize::{
     CLAUDE_DEFAULT_PERMISSION_MODE, ClaudeConfigSnapshot, ClaudeStartMode,
@@ -94,6 +95,7 @@ struct ClaudeClientCore {
     process: Option<ManagedProcess>,
     config: ClaudeConfigSnapshot,
     known_commands: Vec<SlashCommand>,
+    account: Option<Value>,
     pending_control_requests: HashMap<String, oneshot::Sender<Result<Value, ChatError>>>,
     incoming_control_cancels: PendingInteractionMap<String>,
     active_turn: Option<ActiveTurnState>,
@@ -172,6 +174,7 @@ impl ClaudeClient {
                 allow_bypass_permissions,
             },
             known_commands: Vec::new(),
+            account: None,
             pending_control_requests: HashMap::new(),
             incoming_control_cancels: PendingInteractionMap::new(),
             active_turn: None,
@@ -300,10 +303,13 @@ impl ClaudeClient {
             .and_then(Value::as_str)
             .unwrap_or("");
 
-        let account_summary = summarize_claude_account_for_log(init_response.get("account"));
+        let account = init_response.get("account").cloned();
+        let account_summary = summarize_claude_account_for_log(account.as_ref());
 
         let (session_id, config_options, commands, selected_current_model) = {
             let mut core = self.core.lock();
+
+            core.account = account;
 
             let init_commands = parse_commands_list(init_response.get("commands"));
 
@@ -1184,6 +1190,32 @@ impl AgentClient for ClaudeClient {
                     "Claude rename_session declined or unavailable"
                 );
             }
+        })
+    }
+
+    fn read_claude_usage(&self) -> BoxFuture<'_, Result<Option<ClaudeUsageProbeData>, ChatError>> {
+        Box::pin(async move {
+            let account = {
+                let core = self.core.lock();
+
+                if core.closed || core.transport.is_none() {
+                    return Ok(None);
+                }
+
+                core.account.clone()
+            };
+
+            let response = self
+                .send_control_request(json!({
+                    "subtype": "get_usage",
+                    "skip_behaviors": true,
+                }))
+                .await?;
+
+            Ok(Some(ClaudeUsageProbeData {
+                response: Some(response),
+                account,
+            }))
         })
     }
 

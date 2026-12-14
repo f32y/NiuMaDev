@@ -9,6 +9,7 @@ use nmd_protocol::chat::{
     ArtifactStatus, ChatPatch, ChatPhase, TranscriptItem, ViewOp, ViewSlotPatch,
 };
 use nmd_protocol::provider::ProviderStatusSnapshot;
+use nmd_protocol::quota::ProviderQuotaSnapshot;
 use nmd_protocol::remote::RemotePushKind;
 use tokio::runtime::Handle;
 use tokio::sync::broadcast;
@@ -55,6 +56,7 @@ pub enum HostEvent {
     WorkspacesChanged,
     ProvidersChanged,
     ProviderStatus(Box<ProviderStatusSnapshot>),
+    ProviderQuotas(Vec<ProviderQuotaSnapshot>),
     ChatSummaryChanged { chat_id: ChatId },
     ChatDeleted { chat_id: ChatId },
     Attention(Box<HostAttentionEvent>),

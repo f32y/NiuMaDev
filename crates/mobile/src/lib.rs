@@ -9,8 +9,9 @@ pub use crate::error::MobileError;
 pub use crate::records::{
     AppPhase, ArtifactAction, BackgroundTaskObserver, BlobDownloadResult, ChatObserver,
     ChatSummaryRecord, CoreObserver, FeedBlockerKind, FeedEntryRecord, HostStatusKind, NetworkMode,
-    PairedHostRecordView, PromptIntent, ProviderRecord, PushEnvironment, PushKind,
-    PushRegistrationRecord, RewindScopeKind, SubagentObserver, UrlAction, WorkspaceRecord,
+    PairedHostRecordView, PromptIntent, ProviderQuotaRecord, ProviderRecord, PushEnvironment,
+    PushKind, PushRegistrationRecord, QuotaExtraUsageRecord, QuotaWindowRecord, RewindScopeKind,
+    SubagentObserver, UrlAction, WorkspaceRecord,
 };
 
 mod chat;

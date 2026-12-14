@@ -38,6 +38,7 @@ use nmd_base::FieldPatch;
 use nmd_base::id::{ChatId, ProviderId, TerminalId, TranscriptItemId, WorkspaceId};
 use nmd_i18n::{ResolvedLocale, UiLocale};
 use nmd_protocol::provider::{DiscoveredProviderModel, ProviderStatusSnapshot};
+use nmd_protocol::quota::{ProviderQuotaSnapshot, QuotaDisplayMode};
 use nmd_protocol::state::FrameRateLimit;
 use nmd_protocol::terminal::TerminalProfile;
 use nmd_protocol::theme::ThemeAppearance;
@@ -124,7 +125,9 @@ impl StateChange {
 
     pub(super) const LAYOUT: Self = Self(1 << 4);
 
-    pub(super) const ALL: Self = Self(0b0001_1111);
+    pub(super) const QUOTA: Self = Self(1 << 5);
+
+    pub(super) const ALL: Self = Self(0b0011_1111);
 
     pub(super) const fn union(self, other: Self) -> Self {
         Self(self.0 | other.0)
@@ -146,6 +149,13 @@ pub struct AppState {
     provider_statuses: BTreeMap<ProviderId, ProviderStatusSnapshot>,
     providers_last_checked_ms: Option<u64>,
     providers_revision: u64,
+    provider_quotas: BTreeMap<ProviderId, ProviderQuotaSnapshot>,
+    refreshing_all_quotas: bool,
+    refreshing_quota_providers: HashSet<ProviderId>,
+    quota_revision: u64,
+    last_quota_focus_check_ms: u64,
+    quota_watch_task: Option<Task<()>>,
+    quota_periodic_task: Option<Task<()>>,
     chats: Vec<ChatSummary>,
     terminals: Vec<TerminalSummary>,
     detected_terminal_profiles: Vec<TerminalProfile>,
@@ -347,6 +357,13 @@ impl AppState {
             provider_statuses: BTreeMap::new(),
             providers_last_checked_ms: None,
             providers_revision: 0,
+            provider_quotas: BTreeMap::new(),
+            refreshing_all_quotas: false,
+            refreshing_quota_providers: HashSet::new(),
+            quota_revision: 0,
+            last_quota_focus_check_ms: 0,
+            quota_watch_task: None,
+            quota_periodic_task: None,
             chats,
             terminals,
             detected_terminal_profiles: Vec::new(),
@@ -486,6 +503,33 @@ impl AppState {
     /// Monotonic revision incremented whenever terminal preferences change.
     pub fn terminal_prefs_revision(&self) -> u64 {
         self.terminal_prefs_revision
+    }
+
+    /// Monotonic revision incremented on subscription quota snapshot, refreshing state,
+    /// quota display mode, or provider list mutations. Isolated from `data_revision` so
+    /// quota updates never trigger unrelated shell/sidebar/chat redraws.
+    pub fn quota_revision(&self) -> u64 {
+        self.quota_revision
+    }
+
+    pub fn providers_revision(&self) -> u64 {
+        self.providers_revision
+    }
+
+    pub fn provider_quotas(&self) -> &BTreeMap<ProviderId, ProviderQuotaSnapshot> {
+        &self.provider_quotas
+    }
+
+    pub fn is_refreshing_all_quotas(&self) -> bool {
+        self.refreshing_all_quotas
+    }
+
+    pub fn is_provider_quota_refreshing(&self, provider_id: &ProviderId) -> bool {
+        self.refreshing_quota_providers.contains(provider_id)
+    }
+
+    pub fn quota_display_mode(&self) -> QuotaDisplayMode {
+        self.preferences.quota_display_mode
     }
 
     pub fn workspaces(&self) -> &[WorkspaceConfig] {
@@ -813,6 +857,8 @@ impl AppState {
             Ok(()) => {
                 self.runtime_ready = true;
                 self.runtime_error = None;
+
+                self.start_quota_watchers(cx);
             }
             Err(message) => {
                 self.runtime_ready = false;
@@ -844,8 +890,20 @@ impl AppState {
     pub fn set_window_active(&mut self, active: bool, cx: &mut Context<Self>) {
         self.window_active = active;
 
-        if active && self.clear_foreground_chat_unread() {
-            self.notify_changed(StateChange::FEED, cx);
+        if active {
+            if self.clear_foreground_chat_unread() {
+                self.notify_changed(StateChange::FEED, cx);
+            }
+
+            if self.runtime_ready && self.runtime.data_dir().is_some() {
+                let now = now_ms();
+
+                if now.saturating_sub(self.last_quota_focus_check_ms) >= 2_000 {
+                    self.last_quota_focus_check_ms = now;
+
+                    self.refresh_provider_quotas(None, false, cx);
+                }
+            }
         }
     }
 
@@ -1466,7 +1524,9 @@ impl AppState {
     }
 
     fn bump_revisions(&mut self, change: StateChange) {
-        self.data_revision = self.data_revision.wrapping_add(1);
+        if change != StateChange::QUOTA {
+            self.data_revision = self.data_revision.wrapping_add(1);
+        }
 
         if change.contains(StateChange::SETTINGS) {
             self.settings_revision = self.settings_revision.wrapping_add(1);
@@ -1479,6 +1539,84 @@ impl AppState {
         if change.contains(StateChange::FEED) {
             self.feed_revision = self.feed_revision.wrapping_add(1);
         }
+
+        if change.contains(StateChange::QUOTA) {
+            self.quota_revision = self.quota_revision.wrapping_add(1);
+        }
+    }
+
+    pub(super) fn notify_quota_only(&mut self, cx: &mut Context<Self>) {
+        self.quota_revision = self.quota_revision.wrapping_add(1);
+
+        if self.window_visible {
+            cx.notify();
+        }
+    }
+
+    fn start_quota_watchers(&mut self, cx: &mut Context<Self>) {
+        let initial = self.runtime.get_provider_quotas();
+
+        if !initial.is_empty() {
+            self.apply_provider_quotas_inner(initial);
+        }
+
+        let mut rx = self.runtime.subscribe_provider_quotas();
+
+        self.quota_watch_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                if rx.changed().await.is_err() {
+                    break;
+                }
+
+                let next = rx.borrow_and_update().clone();
+
+                let alive = this
+                    .update(cx, |store, cx| {
+                        store.apply_provider_quotas(next, cx);
+                    })
+                    .is_ok();
+
+                if !alive {
+                    break;
+                }
+            }
+        }));
+
+        if self.runtime.data_dir().is_none() {
+            return;
+        }
+
+        self.quota_periodic_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(2)).await;
+
+            let alive = this
+                .update(cx, |store, cx| {
+                    store.refresh_provider_quotas(None, false, cx);
+                })
+                .is_ok();
+
+            if !alive {
+                return;
+            }
+
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_secs(15 * 60))
+                    .await;
+
+                let alive = this
+                    .update(cx, |store, cx| {
+                        if store.window_visible && store.window_active {
+                            store.refresh_provider_quotas(None, false, cx);
+                        }
+                    })
+                    .is_ok();
+
+                if !alive {
+                    break;
+                }
+            }
+        }));
     }
 
     fn notify_changed(&mut self, change: StateChange, cx: &mut Context<Self>) {
@@ -1639,6 +1777,99 @@ mod tests {
                 .expect("rehydrated terminal exists");
 
             assert_eq!(hydrated_term.cwd, workspace.root_path);
+        });
+    }
+
+    #[gpui::test]
+    async fn quota_updates_advance_only_quota_revision_and_deduplicate(cx: &mut TestAppContext) {
+        use nmd_base::id::ProviderId;
+        use nmd_protocol::provider::ProviderKind;
+        use nmd_protocol::quota::{
+            ProviderQuotaSnapshot, ProviderQuotaSource, ProviderQuotaStatus, QuotaDisplayMode,
+            QuotaWindow, QuotaWindowKind,
+        };
+
+        let temp_dir = TempDir::new().expect("create temp dir");
+        let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+
+        let hydrated = bridge
+            .hydrate_initial_state()
+            .expect("hydrate initial state");
+
+        let store = cx.update(|cx| {
+            cx.new(|cx| AppState::hydrate(bridge.clone(), hydrated, WindowAppearance::Dark, cx))
+        });
+
+        let (base_data, base_settings, base_catalog, base_feed, base_quota) =
+            store.read_with(cx, |s, _| {
+                (
+                    s.data_revision(),
+                    s.settings_revision(),
+                    s.chats_catalog_revision(),
+                    s.feed_revision(),
+                    s.quota_revision(),
+                )
+            });
+
+        let snap = ProviderQuotaSnapshot {
+            provider_id: ProviderId::from("claude-code"),
+            kind: ProviderKind::Claude,
+            status: ProviderQuotaStatus::Ok,
+            source: Some(ProviderQuotaSource::Sdk),
+            plan_type: Some("max".to_string()),
+            email: None,
+            windows: vec![QuotaWindow {
+                id: "five_hour".to_string(),
+                kind: QuotaWindowKind::Session,
+                label: "Session".to_string(),
+                group: None,
+                group_description: None,
+                used_percent: 40.0,
+                resets_at_ms: None,
+                window_duration_mins: Some(300),
+            }],
+            extra_usage: None,
+            checked_at_ms: 1_750_000_000_000,
+            updated_at_ms: Some(1_750_000_000_000),
+            unavailable_reason: None,
+            error: None,
+            retry_at_ms: None,
+        };
+
+        store.update(cx, |s, cx| {
+            s.apply_provider_quotas(vec![snap.clone()], cx);
+        });
+
+        let rev_after_first = store.read_with(cx, |s, _| {
+            assert_eq!(s.data_revision(), base_data);
+            assert_eq!(s.settings_revision(), base_settings);
+            assert_eq!(s.chats_catalog_revision(), base_catalog);
+            assert_eq!(s.feed_revision(), base_feed);
+            assert_eq!(s.quota_revision(), base_quota + 1);
+
+            s.quota_revision()
+        });
+
+        // Applying an identical snapshot is a strict no-op (zero redraw).
+        store.update(cx, |s, cx| {
+            s.apply_provider_quotas(vec![snap], cx);
+        });
+
+        store.read_with(cx, |s, _| {
+            assert_eq!(s.quota_revision(), rev_after_first);
+            assert_eq!(s.data_revision(), base_data);
+        });
+
+        // Toggling quota display mode also isolates redraws to quota_revision.
+        store.update(cx, |s, cx| {
+            s.set_quota_display_mode(QuotaDisplayMode::Used, cx);
+        });
+
+        store.read_with(cx, |s, _| {
+            assert_eq!(s.quota_display_mode(), QuotaDisplayMode::Used);
+            assert_eq!(s.quota_revision(), rev_after_first + 1);
+            assert_eq!(s.data_revision(), base_data);
+            assert_eq!(s.settings_revision(), base_settings);
         });
     }
 }

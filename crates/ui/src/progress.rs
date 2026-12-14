@@ -8,12 +8,13 @@ use gpui::{
 use crate::styled_ext::UiTone;
 use crate::theme::ActiveTheme;
 
-/// Horizontal capsule progress bar.
+/// Horizontal capsule progress bar with optional pace marker tick.
 #[derive(IntoElement)]
 pub struct ProgressBar {
     ratio: f32,
     tone: UiTone,
     height: f32,
+    marker: Option<f32>,
 }
 
 impl ProgressBar {
@@ -22,6 +23,7 @@ impl ProgressBar {
             ratio: ratio.clamp(0.0, 1.0),
             tone: UiTone::Accent,
             height: 6.0,
+            marker: None,
         }
     }
 
@@ -36,6 +38,13 @@ impl ProgressBar {
 
         self
     }
+
+    /// Optional normalized (`0.0..=1.0`) vertical tick rendered over the track (e.g. quota pace).
+    pub fn marker(mut self, position: Option<f32>) -> Self {
+        self.marker = position.map(|p| p.clamp(0.0, 1.0));
+
+        self
+    }
 }
 
 impl RenderOnce for ProgressBar {
@@ -43,7 +52,7 @@ impl RenderOnce for ProgressBar {
         let theme = cx.theme();
         let fill = self.tone.color(theme);
 
-        div()
+        let track = div()
             .w_full()
             .h(px(self.height))
             .rounded_full()
@@ -55,6 +64,33 @@ impl RenderOnce for ProgressBar {
                     .w(relative(self.ratio))
                     .rounded_full()
                     .bg(fill),
+            );
+
+        let Some(marker) = self.marker.filter(|&pos| pos > 0.02 && pos < 0.98) else {
+            return track;
+        };
+
+        let marker_h = self.height + 4.0;
+
+        let marker_w = if self.height <= 6.0 { 1.5 } else { 2.0 };
+
+        let marker_top = -((marker_h - self.height) * 0.5);
+
+        div()
+            .relative()
+            .w_full()
+            .h(px(self.height))
+            .child(track)
+            .child(
+                div()
+                    .absolute()
+                    .top(px(marker_top))
+                    .left(relative(marker))
+                    .ml(px(-marker_w * 0.5))
+                    .w(px(marker_w))
+                    .h(px(marker_h))
+                    .rounded_full()
+                    .bg(theme.fg_primary.opacity(0.55)),
             )
     }
 }

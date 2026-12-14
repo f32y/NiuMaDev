@@ -581,6 +581,26 @@ pub struct ArtifactUpsertData {
     pub status: ArtifactStatus,
 }
 
+/// Raw usage snapshot read from a live Claude Code control channel (`get_usage`).
+#[derive(Clone, Debug)]
+pub struct ClaudeUsageProbeData {
+    pub response: Option<Value>,
+    pub account: Option<Value>,
+}
+
+/// Live provider rate-limit update observed mid-turn on an active agent connection.
+#[derive(Clone, Debug)]
+pub enum LiveRateLimitEvent {
+    Claude {
+        rate_limit_info: Value,
+        account: Option<Value>,
+    },
+    Codex {
+        rate_limits: Value,
+        account: Option<Value>,
+    },
+}
+
 /// Normalized runtime event stream emitted by every `AgentClient` implementation.
 pub enum ClientEvent {
     AssistantTextDelta {
@@ -653,6 +673,7 @@ pub enum ClientEvent {
     ContextCompacted {
         message: Option<String>,
     },
+    LiveRateLimit(LiveRateLimitEvent),
     Disconnected {
         reason: String,
     },
@@ -782,6 +803,11 @@ pub trait AgentClient: Send + Sync {
         _title: String,
     ) -> BoxFuture<'_, ()> {
         Box::pin(async {})
+    }
+
+    /// Reads live Claude subscription usage limits over an already-connected control channel.
+    fn read_claude_usage(&self) -> BoxFuture<'_, Result<Option<ClaudeUsageProbeData>, ChatError>> {
+        Box::pin(async move { Ok(None) })
     }
 
     /// Returns external OS process trees currently associated with this client.

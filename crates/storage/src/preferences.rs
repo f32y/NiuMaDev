@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use nmd_base::FieldPatch;
 use nmd_base::id::{ProviderId, ThemeId};
+use nmd_protocol::quota::QuotaDisplayMode;
 use nmd_protocol::state::{
     CHAT_FONT_SIZE_DEFAULT, CHAT_FONT_SIZE_MAX, CHAT_FONT_SIZE_MIN, ChatWidthPreference,
     FrameRateLimit, TRANSCRIPT_FONT_SIZE_DEFAULT, TRANSCRIPT_FONT_SIZE_MAX,
@@ -195,6 +196,8 @@ pub struct AppPreferences {
     pub update_channel: UpdateChannel,
     pub keybindings: BTreeMap<String, Option<String>>,
     #[serde(default)]
+    pub quota_display_mode: QuotaDisplayMode,
+    #[serde(default)]
     pub terminal: TerminalPreferences,
 }
 
@@ -239,6 +242,7 @@ pub fn create_default_preferences() -> AppPreferences {
         auto_check_updates: true,
         update_channel: UpdateChannel::Stable,
         keybindings: BTreeMap::new(),
+        quota_display_mode: QuotaDisplayMode::Remaining,
         terminal: TerminalPreferences::default(),
     }
 }
@@ -324,6 +328,8 @@ pub struct AppPreferencesPatch {
     pub update_channel: Option<UpdateChannel>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keybindings: Option<BTreeMap<String, Option<String>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_display_mode: Option<QuotaDisplayMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal: Option<TerminalPreferencesPatch>,
 }
@@ -472,6 +478,10 @@ impl AppPreferences {
             self.keybindings = keybindings;
         }
 
+        if let Some(quota_display_mode) = patch.quota_display_mode {
+            self.quota_display_mode = quota_display_mode;
+        }
+
         if let Some(terminal) = patch.terminal {
             self.terminal.apply_patch(terminal);
         }
@@ -565,5 +575,34 @@ mod tests {
             serde_json::from_value(legacy_json).expect("deserialize legacy preferences");
 
         assert!(legacy.notify_show_output_preview);
+    }
+
+    #[test]
+    fn quota_display_mode_defaults_remaining_and_patches() {
+        use nmd_protocol::quota::QuotaDisplayMode;
+
+        let mut prefs = AppPreferences::default();
+
+        assert_eq!(prefs.quota_display_mode, QuotaDisplayMode::Remaining);
+
+        prefs.apply_patch(AppPreferencesPatch {
+            quota_display_mode: Some(QuotaDisplayMode::Used),
+            ..AppPreferencesPatch::default()
+        });
+
+        assert_eq!(prefs.quota_display_mode, QuotaDisplayMode::Used);
+
+        let mut legacy_json =
+            serde_json::to_value(AppPreferences::default()).expect("serialize default preferences");
+
+        legacy_json
+            .as_object_mut()
+            .expect("preferences object")
+            .remove("quotaDisplayMode");
+
+        let legacy: AppPreferences =
+            serde_json::from_value(legacy_json).expect("deserialize legacy preferences");
+
+        assert_eq!(legacy.quota_display_mode, QuotaDisplayMode::Remaining);
     }
 }

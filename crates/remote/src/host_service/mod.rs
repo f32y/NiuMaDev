@@ -344,6 +344,9 @@ impl RemoteHostService {
             HostEvent::ProviderStatus(status) => {
                 self.broadcast_event(RemoteEvent::ProviderStatus { status });
             }
+            HostEvent::ProviderQuotas(quotas) => {
+                self.broadcast_event(RemoteEvent::ProviderQuotas { quotas });
+            }
             HostEvent::ChatSummaryChanged { chat_id } => {
                 self.broadcast_chat_summary(&chat_id).await;
             }

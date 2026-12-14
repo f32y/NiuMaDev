@@ -184,3 +184,71 @@ fn v3_remote_control_messages_round_trip() {
 
     assert_eq!(event_parsed, event);
 }
+
+#[test]
+fn quota_remote_commands_and_events_round_trip() {
+    use nmd_base::id::ProviderId;
+    use nmd_protocol::provider::ProviderKind;
+    use nmd_protocol::quota::{
+        ProviderQuotaSnapshot, ProviderQuotaSource, ProviderQuotaStatus, QuotaWindow,
+        QuotaWindowKind,
+    };
+
+    let cmds = [
+        RemoteCommand::ProviderGetQuotas,
+        RemoteCommand::ProviderRefreshQuota {
+            provider_id: Some(ProviderId::from("claude-code")),
+            force: true,
+        },
+        RemoteCommand::ProviderRefreshQuota {
+            provider_id: None,
+            force: false,
+        },
+    ];
+
+    for cmd in cmds {
+        let msg = RemoteControlMessage::Request {
+            id: "q1".to_string(),
+            command: Box::new(cmd),
+        };
+
+        let encoded = serde_json::to_string(&msg).unwrap();
+        let decoded: RemoteControlMessage = serde_json::from_str(&encoded).unwrap();
+
+        assert_eq!(decoded, msg);
+    }
+
+    let snap = ProviderQuotaSnapshot {
+        provider_id: ProviderId::from("codex"),
+        kind: ProviderKind::Codex,
+        status: ProviderQuotaStatus::Ok,
+        source: Some(ProviderQuotaSource::Rpc),
+        plan_type: Some("pro".to_string()),
+        email: Some("dev@example.com".to_string()),
+        windows: vec![QuotaWindow {
+            id: "primary".to_string(),
+            kind: QuotaWindowKind::Session,
+            label: "Session".to_string(),
+            group: None,
+            group_description: None,
+            used_percent: 33.5,
+            resets_at_ms: Some(1_750_005_000_000),
+            window_duration_mins: Some(300),
+        }],
+        extra_usage: None,
+        checked_at_ms: 1_750_000_000_000,
+        updated_at_ms: Some(1_750_000_000_000),
+        unavailable_reason: None,
+        error: None,
+        retry_at_ms: None,
+    };
+
+    let event = RemoteControlMessage::Event {
+        event: Box::new(RemoteEvent::ProviderQuotas { quotas: vec![snap] }),
+    };
+
+    let encoded = serde_json::to_string(&event).unwrap();
+    let decoded: RemoteControlMessage = serde_json::from_str(&encoded).unwrap();
+
+    assert_eq!(decoded, event);
+}

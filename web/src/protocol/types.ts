@@ -168,6 +168,65 @@ export interface RemoteFeedEntry {
   blocker?: RemoteFeedBlocker;
 }
 
+export type QuotaWindowKind = "session" | "weekly" | "monthly" | "other";
+
+export interface QuotaWindow {
+  id: string;
+  kind: QuotaWindowKind;
+  label: string;
+  group?: string | null;
+  groupDescription?: string | null;
+  usedPercent: number;
+  resetsAtMs?: number | null;
+  windowDurationMins?: number | null;
+}
+
+export type QuotaExtraUsage =
+  | {
+      unit: "currency";
+      enabled: boolean;
+      currencyCode: string;
+      spent: number | null;
+      limit: number | null;
+      spentPercent: number | null;
+      balance?: number | null;
+      disabledReason?: string | null;
+    }
+  | {
+      unit: "credits";
+      enabled: boolean;
+      balance: number | null;
+      unlimited: boolean;
+    };
+
+export type ProviderQuotaStatus = "idle" | "fetching" | "ok" | "unavailable" | "error";
+
+export type ProviderQuotaUnavailableReason =
+  | "unsupported"
+  | "not_signed_in"
+  | "api_key"
+  | "not_installed"
+  | "disabled"
+  | "probe_failed";
+
+export type ProviderQuotaSource = "sdk" | "rpc" | "cli" | "live";
+
+export interface ProviderQuotaSnapshot {
+  providerId: string;
+  kind: ProviderKind;
+  status: ProviderQuotaStatus;
+  source?: ProviderQuotaSource | null;
+  planType?: string | null;
+  email?: string | null;
+  windows: QuotaWindow[];
+  extraUsage?: QuotaExtraUsage | null;
+  checkedAtMs: number;
+  updatedAtMs: number | null;
+  unavailableReason?: ProviderQuotaUnavailableReason | null;
+  error?: string | null;
+  retryAtMs?: number | null;
+}
+
 export interface RemoteHostInfo {
   hostId: string;
   hostName: string;
@@ -177,6 +236,7 @@ export interface RemoteHostInfo {
   lanAddresses: string[];
   workspaces: RemoteWorkspaceSummary[];
   providers: RemoteProviderSummary[];
+  providerQuotas?: ProviderQuotaSnapshot[];
   chats: RemoteChatSummary[];
 }
 
@@ -524,6 +584,7 @@ export type RemoteEvent =
   | { type: "workspaces_changed"; workspaces: RemoteWorkspaceSummary[] }
   | { type: "providers_changed"; providers: RemoteProviderSummary[] }
   | { type: "provider_status"; status: Record<string, unknown> }
+  | { type: "provider_quotas"; quotas: ProviderQuotaSnapshot[] }
   | { type: "chat_snapshot"; snapshot: Record<string, unknown> }
   | { type: "chat_patch"; patch: Record<string, unknown> }
   | { type: "chat_summary_changed"; summary: RemoteChatSummary }

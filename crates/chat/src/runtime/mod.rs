@@ -13,17 +13,21 @@ mod providers;
 mod sessions;
 
 use std::collections::HashMap;
+use std::env;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Weak};
+use std::time::Duration;
 
 use nmd_base::id::{BackgroundTaskId, ChatId, ExternalChatId, ProviderId, SubagentId, WorkspaceId};
+use nmd_platform::login_env::LoginShellEnv;
 use nmd_protocol::chat::{
     ArtifactStatus, BlobRef, ChatBackendMeta, ChatPatch, ChatSnapshot, ConversationOutline,
     FileReference, MCP_ALLOW_ALWAYS_OPTION_ID, RewindScope, StoredComposerDraft,
     SubagentStopOutcome, SubagentStreamEvent, SubagentViewSnapshot, ViewSlots,
 };
 use nmd_protocol::provider::ProviderKind;
+use nmd_protocol::quota::ProviderQuotaSnapshot;
 use nmd_protocol::workspace::{ChatKind, ChatLifecycle};
 use nmd_storage::Database;
 use nmd_storage::blob_store::BlobStore;
@@ -36,20 +40,30 @@ use nmd_storage::records::{
 use nmd_storage::secret_cipher::SecretCipher;
 use parking_lot::Mutex;
 use tokio::runtime::Handle as TokioHandle;
-use tokio::sync::{OnceCell, broadcast};
+use tokio::sync::{OnceCell, broadcast, watch};
+use tokio::time::timeout;
 use uuid::Uuid;
 
 use self::fork::fork_local_chat_in_db_with_options;
 use self::sessions::ChatLifecycleState;
 use crate::active_chat::{ActiveChat, RewindChatOutcome};
 use crate::agent_client::{
-    PermissionDecision, QuestionDecision, UrlDecision, normalize_chat_title,
+    BoxFuture, ClaudeUsageProbeData, PermissionDecision, QuestionDecision, UrlDecision,
+    normalize_chat_title,
 };
 use crate::builtin_mcp::BuiltinMcpServer;
-use crate::client_factory::provider_auto_allow_mcp_in_auto_mode;
+use crate::client_factory::{
+    provider_auto_allow_mcp_in_auto_mode, resolve_provider_debug_log_path,
+};
 use crate::error::ChatError;
 use crate::host_events::{HostEvent, HostEventBus, spawn_chat_event_observer};
 use crate::mcp_approvals::McpApprovalStore;
+use crate::provider_ops::{EffectiveProviderEnv, apply_driver_dir_env, apply_resolved_env};
+use crate::quota::service::CodexRateLimitsPair;
+use crate::quota::{
+    ProviderQuotaService, QuotaActorRunner, QuotaProbeBackend, QuotaServiceConfig,
+    ResolvedQuotaProbeEnv,
+};
 use crate::subagent_coordinator::{
     SubagentStreamHandle, load_dormant_subagent_page, load_dormant_subagent_snapshot,
 };
@@ -149,6 +163,8 @@ pub struct ChatRuntime {
     needs_mcp_approvals_hydrate: AtomicBool,
     needs_external_sync_hydrate: AtomicBool,
     host_events: HostEventBus,
+    quota_service: ProviderQuotaService,
+    quota_actor_runner: Mutex<Option<QuotaActorRunner>>,
     tokio_handle: Mutex<Option<TokioHandle>>,
     file_index: WorkspaceFileIndex,
     git_branch: GitBranchReader,
@@ -186,6 +202,8 @@ impl ChatRuntime {
                 None => (false, true),
             };
 
+        let (quota_service, quota_actor_runner) = ProviderQuotaService::channel();
+
         Arc::new(Self {
             db: config.db,
             blobs: config.blobs,
@@ -201,6 +219,8 @@ impl ChatRuntime {
             needs_mcp_approvals_hydrate: AtomicBool::new(needs_mcp_approvals_hydrate),
             needs_external_sync_hydrate: AtomicBool::new(needs_external_sync_hydrate),
             host_events: HostEventBus::new(),
+            quota_service,
+            quota_actor_runner: Mutex::new(Some(quota_actor_runner)),
             tokio_handle: Mutex::new(TokioHandle::try_current().ok()),
             file_index: WorkspaceFileIndex::default(),
             git_branch: GitBranchReader::new(),
@@ -214,7 +234,7 @@ impl ChatRuntime {
     /// Starts async background services (the built-in MCP server, Tokio handle propagation, and
     /// deferred startup state hydration) for a runtime constructed via [`Self::new`]. Safe to call
     /// multiple times.
-    pub async fn start_services(&self) -> Result<(), ChatError> {
+    pub async fn start_services(self: &Arc<Self>) -> Result<(), ChatError> {
         let hydrate_mcp = self
             .needs_mcp_approvals_hydrate
             .swap(false, Ordering::AcqRel);
@@ -259,6 +279,16 @@ impl ChatRuntime {
         }
 
         let _ = self.ensure_mcp_server().await?;
+
+        if let Some(runner) = self.quota_actor_runner.lock().take() {
+            let backend: Arc<dyn QuotaProbeBackend> = Arc::new(RuntimeQuotaBackend {
+                runtime: Arc::downgrade(self),
+            });
+
+            let host_events = self.host_events.clone();
+
+            tokio::spawn(runner.run(backend, host_events, QuotaServiceConfig::default()));
+        }
 
         Ok(())
     }
@@ -362,6 +392,25 @@ impl ChatRuntime {
 
     pub fn subscribe_host_events(&self) -> broadcast::Receiver<HostEvent> {
         self.host_events.subscribe()
+    }
+
+    /// Lock-free read of the latest cached provider subscription quotas.
+    pub fn get_provider_quotas(&self) -> Vec<ProviderQuotaSnapshot> {
+        self.quota_service.get_quotas()
+    }
+
+    /// Subscribes to provider subscription quota snapshots.
+    pub fn subscribe_provider_quotas(&self) -> watch::Receiver<Vec<ProviderQuotaSnapshot>> {
+        self.quota_service.subscribe()
+    }
+
+    /// Refreshes subscription quotas for one or all supported providers.
+    pub async fn refresh_provider_quota(
+        &self,
+        provider_id: Option<ProviderId>,
+        force: bool,
+    ) -> Result<Vec<ProviderQuotaSnapshot>, ChatError> {
+        self.quota_service.refresh_quota(provider_id, force).await
     }
 
     fn resolve_tokio_handle(&self) -> Option<TokioHandle> {
@@ -1235,6 +1284,8 @@ impl ChatRuntime {
     }
 
     pub async fn shutdown(&self) {
+        self.quota_service.shutdown();
+
         let chats: Vec<Arc<ActiveChat>> =
             self.active_chats.lock().drain().map(|(_, v)| v).collect();
 
@@ -1259,6 +1310,119 @@ impl ChatRuntime {
             coalesce_ms: self.coalesce_ms.load(Ordering::Relaxed),
             ..ViewPublisherConfig::default()
         }
+    }
+}
+
+struct RuntimeQuotaBackend {
+    runtime: Weak<ChatRuntime>,
+}
+
+impl QuotaProbeBackend for RuntimeQuotaBackend {
+    fn list_providers(&self) -> BoxFuture<'_, Result<Vec<ProviderConfig>, ChatError>> {
+        Box::pin(async move {
+            let Some(rt) = self.runtime.upgrade() else {
+                return Ok(Vec::new());
+            };
+
+            rt.list_providers().await
+        })
+    }
+
+    fn resolve_probe_env(
+        &self,
+        provider: ProviderConfig,
+    ) -> BoxFuture<'_, Result<ResolvedQuotaProbeEnv, ChatError>> {
+        Box::pin(async move {
+            let Some(rt) = self.runtime.upgrade() else {
+                return Err(ChatError::not_ready("Chat runtime has been shut down"));
+            };
+
+            let (env_overrides, unset_env) = rt.resolve_provider_env(&provider).await?;
+
+            let mut env = LoginShellEnv::resolve_async().await;
+
+            apply_driver_dir_env(&mut env, &provider.options);
+
+            apply_resolved_env(
+                &mut env,
+                &EffectiveProviderEnv {
+                    overrides: env_overrides.clone(),
+                    unset_env: unset_env.clone(),
+                },
+            );
+
+            let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+
+            let debug_log_path =
+                resolve_provider_debug_log_path(rt.debug_log_dir.as_deref(), &provider, now_ms());
+
+            Ok(ResolvedQuotaProbeEnv {
+                env,
+                env_overrides,
+                unset_env,
+                cwd,
+                debug_log_path,
+            })
+        })
+    }
+
+    fn read_active_claude_usage(
+        &self,
+        provider_id: ProviderId,
+        timeout_duration: Duration,
+    ) -> BoxFuture<'_, Result<Option<ClaudeUsageProbeData>, ChatError>> {
+        Box::pin(async move {
+            let Some(rt) = self.runtime.upgrade() else {
+                return Ok(None);
+            };
+
+            let client = {
+                let chats = rt.active_chats.lock();
+
+                chats
+                    .values()
+                    .find_map(|active| active.live_client_if_provider(&provider_id))
+            };
+
+            let Some(client) = client else {
+                return Ok(None);
+            };
+
+            match timeout(timeout_duration, client.read_claude_usage()).await {
+                Ok(result) => result,
+                Err(_) => Err(ChatError::internal(
+                    "Timed out while reading Claude Code usage",
+                )),
+            }
+        })
+    }
+
+    fn probe_codex_rate_limits(
+        &self,
+        provider: ProviderConfig,
+        env: ResolvedQuotaProbeEnv,
+        timeout_duration: Duration,
+    ) -> BoxFuture<'_, Result<CodexRateLimitsPair, ChatError>> {
+        Box::pin(async move {
+            let Some(rt) = self.runtime.upgrade() else {
+                return Err(ChatError::not_ready("Chat runtime has been shut down"));
+            };
+
+            let request = ClientSpawnRequest {
+                provider,
+                cwd: env.cwd,
+                additional_dirs: Vec::new(),
+                env_overrides: env.env_overrides,
+                unset_env: env.unset_env,
+                mcp_servers: Vec::new(),
+                mcp_bridge_binary: None,
+                debug_log_path: env.debug_log_path,
+            };
+
+            rt.client_factory
+                .probe_codex_rate_limits(request, timeout_duration)
+                .await
+        })
     }
 }
 

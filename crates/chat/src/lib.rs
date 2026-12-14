@@ -13,6 +13,7 @@ pub mod error;
 pub mod external_sessions;
 pub mod host_events;
 pub mod provider_ops;
+pub mod quota;
 pub mod runtime;
 pub mod thought_level_memory;
 pub mod workspace;

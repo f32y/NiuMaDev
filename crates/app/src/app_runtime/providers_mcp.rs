@@ -23,10 +23,12 @@ use nmd_platform::path::resolve_home_dir;
 use nmd_protocol::provider::{
     DiscoveredProviderModel, ProviderStatusSnapshot, ProviderStatusState,
 };
+use nmd_protocol::quota::ProviderQuotaSnapshot;
 use nmd_storage::mcp::{McpServerApproval, McpServerConfig, McpTransportConfig};
 use nmd_storage::provider::{ProviderConfig, ProviderEnvVar};
 use nmd_storage::records::WorkspaceConfig;
 use tokio::net::TcpStream;
+use tokio::sync::watch;
 use tokio::time::timeout;
 
 use super::{
@@ -369,6 +371,48 @@ impl AppRuntime {
             async move {
                 runtime
                     .refresh_provider_models(&provider_id)
+                    .await
+                    .map_err(|err| err.to_string())
+            },
+            on_result,
+        );
+    }
+
+    /// Lock-free read of cached provider subscription quotas.
+    pub fn get_provider_quotas(&self) -> Vec<ProviderQuotaSnapshot> {
+        self.inner.chat_runtime.get_provider_quotas()
+    }
+
+    /// Subscribes to live and probed provider subscription quota updates.
+    pub fn subscribe_provider_quotas(&self) -> watch::Receiver<Vec<ProviderQuotaSnapshot>> {
+        self.inner.chat_runtime.subscribe_provider_quotas()
+    }
+
+    /// Probes subscription quotas for one or all supported providers via Tokio and relays results.
+    pub fn refresh_provider_quota(
+        &self,
+        provider_id: Option<ProviderId>,
+        force: bool,
+        cx: &mut App,
+        on_result: impl FnOnce(Result<Vec<ProviderQuotaSnapshot>, String>, &mut AsyncApp) + 'static,
+    ) {
+        let Some(runtime) = self.chat_runtime() else {
+            let cached = self.get_provider_quotas();
+
+            cx.spawn(async move |cx| {
+                on_result(Ok(cached), cx);
+            })
+            .detach();
+
+            return;
+        };
+
+        spawn_tokio_result(
+            cx,
+            "Quota refresh failed",
+            async move {
+                runtime
+                    .refresh_provider_quota(provider_id, force)
                     .await
                     .map_err(|err| err.to_string())
             },

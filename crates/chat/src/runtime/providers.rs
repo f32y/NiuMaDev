@@ -76,6 +76,14 @@ impl ChatRuntime {
 
         self.sync_provider_mcp_auto_allow(&sanitized);
 
+        if runtime_changed {
+            self.quota_service.invalidate_provider(sanitized.id.clone());
+        }
+
+        if let Ok(all) = self.list_providers().await {
+            self.quota_service.sync_providers(all);
+        }
+
         self.host_events.emit(HostEvent::ProvidersChanged);
 
         Ok((redacted, runtime_changed))
@@ -118,6 +126,11 @@ impl ChatRuntime {
 
         if deleted {
             self.invalidate_provider_pools(Some(provider_id)).await;
+            self.quota_service.invalidate_provider(provider_id.clone());
+
+            if let Ok(all) = self.list_providers().await {
+                self.quota_service.sync_providers(all);
+            }
 
             self.host_events.emit(HostEvent::ProvidersChanged);
         }
@@ -164,6 +177,11 @@ impl ChatRuntime {
 
         self.sync_provider_mcp_auto_allow(&template);
         self.invalidate_provider_pools(Some(provider_id)).await;
+        self.quota_service.invalidate_provider(provider_id.clone());
+
+        if let Ok(all) = self.list_providers().await {
+            self.quota_service.sync_providers(all);
+        }
 
         self.host_events.emit(HostEvent::ProvidersChanged);
 
@@ -198,6 +216,16 @@ impl ChatRuntime {
         self.client_factory
             .invalidate_provider_pools(provider_id)
             .await;
+
+        if let Some(pid) = provider_id {
+            self.quota_service.invalidate_provider(pid.clone());
+        } else if let Ok(all) = self.list_providers().await {
+            for p in &all {
+                self.quota_service.invalidate_provider(p.id.clone());
+            }
+
+            self.quota_service.sync_providers(all);
+        }
     }
 
     pub async fn verify_provider_draft(

@@ -4,6 +4,7 @@
 
 mod actions;
 mod context_menus;
+mod quota_button;
 mod rows;
 mod section_header;
 
@@ -25,6 +26,7 @@ use nmd_ui::{
     blend_hsla, hex_hsla, tooltip_text,
 };
 
+use self::quota_button::SidebarQuotaButton;
 use self::section_header::{WorkspacesHeaderEvent, WorkspacesSectionHeader};
 use super::ShellOverlayState;
 use crate::app_runtime::now_ms;
@@ -192,6 +194,7 @@ pub(crate) struct SidebarView {
     rename_input: Entity<TextInputView>,
     context_menu: AnimatedPresence<SidebarContextMenu>,
     workspaces_header: Entity<WorkspacesSectionHeader>,
+    quota_button: Entity<SidebarQuotaButton>,
     window_visible: bool,
     relative_time_task: Option<Task<()>>,
     render_count: Cell<usize>,
@@ -299,6 +302,9 @@ impl SidebarView {
         let workspaces_header =
             cx.new(|cx| WorkspacesSectionHeader::new(overlays.clone(), true, cx));
 
+        let quota_button =
+            cx.new(|cx| SidebarQuotaButton::new(store.clone(), overlays.clone(), cx));
+
         let header_sub = cx.subscribe_in(
             &workspaces_header,
             window,
@@ -344,6 +350,7 @@ impl SidebarView {
             rename_input,
             context_menu: AnimatedPresence::closed(),
             workspaces_header,
+            quota_button,
             window_visible,
             relative_time_task: None,
             render_count: Cell::new(0),
@@ -809,36 +816,42 @@ impl Render for SidebarView {
                 let fg_muted = theme.fg_muted;
                 let fg_primary = theme.fg_primary;
 
-                div().flex().items_center().pt(px(6.0)).child(
-                    div()
-                        .id("nav-settings")
-                        .debug_selector(|| "nav-settings".to_string())
-                        .group(settings_group.clone())
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .size(px(32.0))
-                        .rounded(px(8.0))
-                        .bg(Hsla::transparent_black())
-                        .cursor_pointer()
-                        .hover(move |style| style.bg(hover_surface))
-                        .tooltip(tooltip_text(tr!(cx, "nav.settings")))
-                        .on_click(move |_event, _window, cx| {
-                            overlays_settings.update(cx, |overlays, cx| {
-                                overlays.open_settings(cx);
-                            });
-                        })
-                        .child(
-                            svg()
-                                .path(IconName::Settings.path())
-                                .size(px(15.0))
-                                .flex_shrink_0()
-                                .text_color(fg_muted)
-                                .group_hover(settings_group, move |style| {
-                                    style.text_color(fg_primary)
-                                }),
-                        ),
-                )
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .pt(px(6.0))
+                    .child(
+                        div()
+                            .id("nav-settings")
+                            .debug_selector(|| "nav-settings".to_string())
+                            .group(settings_group.clone())
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(32.0))
+                            .rounded(px(8.0))
+                            .bg(Hsla::transparent_black())
+                            .cursor_pointer()
+                            .hover(move |style| style.bg(hover_surface))
+                            .tooltip(tooltip_text(tr!(cx, "nav.settings")))
+                            .on_click(move |_event, _window, cx| {
+                                overlays_settings.update(cx, |overlays, cx| {
+                                    overlays.open_settings(cx);
+                                });
+                            })
+                            .child(
+                                svg()
+                                    .path(IconName::Settings.path())
+                                    .size(px(15.0))
+                                    .flex_shrink_0()
+                                    .text_color(fg_muted)
+                                    .group_hover(settings_group, move |style| {
+                                        style.text_color(fg_primary)
+                                    }),
+                            ),
+                    )
+                    .child(self.quota_button.clone())
             });
 
         if let Some(menu) = self.render_context_menu(cx) {

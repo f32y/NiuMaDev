@@ -754,6 +754,11 @@ impl ActiveChat {
                         checkpoint_needed = true;
                     }
                 }
+                ClientEvent::LiveRateLimit(event) => {
+                    if let Some(quota_service) = core.quota_service.clone() {
+                        quota_service.ingest_live_rate_limit(core.provider_id.clone(), event);
+                    }
+                }
                 ClientEvent::Disconnected { reason } => {
                     core.turn_in_flight = false;
                     core.waiting_for_background_work = false;

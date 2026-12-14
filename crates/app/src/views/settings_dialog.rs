@@ -41,6 +41,7 @@ use super::settings_remote::RemoteSettingsPanel;
 use super::settings_sessions::ExternalSessionsSettingsPanel;
 use super::settings_shortcuts::ShortcutsSettingsPanel;
 use super::settings_terminal::TerminalSettingsPanel;
+use super::settings_usage::UsageSettingsPanel;
 use super::settings_workspaces::WorkspacesSettingsPanel;
 use super::workspace_view::WorkspaceView;
 #[cfg(windows)]
@@ -62,6 +63,7 @@ pub(crate) enum SettingsSection {
     Terminal,
     Remote,
     Providers,
+    Usage,
     Sessions,
     Mcp,
     Diagnostics,
@@ -79,12 +81,15 @@ impl SettingsSection {
         Self::Remote,
     ];
 
-    const AGENT_SECTIONS: &[Self] = &[Self::Providers, Self::Sessions, Self::Mcp];
+    const AGENT_SECTIONS: &[Self] = &[Self::Providers, Self::Usage, Self::Sessions, Self::Mcp];
 
     const BOTTOM_SECTIONS: &[Self] = &[Self::Diagnostics, Self::About];
 
     const fn is_agent_child(self) -> bool {
-        matches!(self, Self::Providers | Self::Sessions | Self::Mcp)
+        matches!(
+            self,
+            Self::Providers | Self::Usage | Self::Sessions | Self::Mcp
+        )
     }
 
     const fn is_full_bleed(self) -> bool {
@@ -101,6 +106,7 @@ impl SettingsSection {
             Self::Terminal => IconName::Terminal,
             Self::Remote => IconName::Globe,
             Self::Providers => IconName::Layers,
+            Self::Usage => IconName::Gauge,
             Self::Sessions => IconName::History,
             Self::Mcp => IconName::Wrench,
             Self::Diagnostics => IconName::Cpu,
@@ -118,6 +124,7 @@ impl SettingsSection {
             Self::Terminal => tr!(cx, "settings.terminal"),
             Self::Remote => tr!(cx, "settings.remote"),
             Self::Providers => tr!(cx, "settings.providers"),
+            Self::Usage => tr!(cx, "settings.usage"),
             Self::Sessions => tr!(cx, "settings.sessions"),
             Self::Mcp => tr!(cx, "settings.mcp"),
             Self::Diagnostics => tr!(cx, "settings.diagnostics"),
@@ -135,6 +142,7 @@ pub(crate) struct SettingsDialog {
     terminal_panel: Entity<TerminalSettingsPanel>,
     remote_panel: Entity<RemoteSettingsPanel>,
     providers_panel: Entity<ProvidersSettingsPanel>,
+    usage_panel: Entity<UsageSettingsPanel>,
     sessions_panel: Entity<ExternalSessionsSettingsPanel>,
     mcp_panel: Entity<McpSettingsPanel>,
     memory_panel: Entity<MemoryDiagnosticsPanel>,
@@ -147,6 +155,7 @@ pub(crate) struct SettingsDialog {
     applied_workspace_request_seq: u64,
     applied_sessions_request_seq: u64,
     applied_terminal_request_seq: u64,
+    applied_usage_request_seq: u64,
     was_open: bool,
     #[cfg(windows)]
     windows_context_menu_enabled: bool,
@@ -193,6 +202,8 @@ impl SettingsDialog {
         let providers_panel =
             cx.new(|cx| ProvidersSettingsPanel::new(store.clone(), overlays.clone(), cx));
 
+        let usage_panel = cx.new(|cx| UsageSettingsPanel::new(store.clone(), overlays.clone(), cx));
+
         let sessions_panel =
             cx.new(|cx| ExternalSessionsSettingsPanel::new(store.clone(), overlays.clone(), cx));
 
@@ -220,116 +231,134 @@ impl SettingsDialog {
             }
         });
 
-        let overlay_sub =
-            cx.observe(&overlays, |this, overlays, cx| {
-                let (
-                    is_open,
-                    provider_request,
-                    workspace_request,
-                    sessions_request,
-                    terminal_request,
-                ) = {
-                    let state = overlays.read(cx);
+        let overlay_sub = cx.observe(&overlays, |this, overlays, cx| {
+            let (
+                is_open,
+                provider_request,
+                workspace_request,
+                sessions_request,
+                terminal_request,
+                usage_request,
+            ) = {
+                let state = overlays.read(cx);
 
-                    (
-                        state.is_settings_open(),
-                        state
-                            .settings_provider_request()
-                            .map(|(seq, id)| (seq, id.clone())),
-                        state
-                            .settings_workspace_request()
-                            .map(|(seq, id)| (seq, id.clone())),
-                        state
-                            .settings_sessions_request()
-                            .map(|(seq, id)| (seq, id.cloned())),
-                        state.settings_terminal_request(),
-                    )
-                };
+                (
+                    state.is_settings_open(),
+                    state
+                        .settings_provider_request()
+                        .map(|(seq, id)| (seq, id.clone())),
+                    state
+                        .settings_workspace_request()
+                        .map(|(seq, id)| (seq, id.clone())),
+                    state
+                        .settings_sessions_request()
+                        .map(|(seq, id)| (seq, id.cloned())),
+                    state.settings_terminal_request(),
+                    state.settings_usage_request(),
+                )
+            };
 
-                let mut applied_target = false;
+            let mut applied_target = false;
 
-                if is_open
-                    && let Some((seq, provider_id)) = provider_request
-                    && seq != this.applied_provider_request_seq
-                {
-                    this.applied_provider_request_seq = seq;
+            if is_open
+                && let Some((seq, provider_id)) = provider_request
+                && seq != this.applied_provider_request_seq
+            {
+                this.applied_provider_request_seq = seq;
 
-                    this.select_section(SettingsSection::Providers, cx);
+                this.select_section(SettingsSection::Providers, cx);
 
-                    this.providers_panel.update(cx, |panel, cx| {
-                        panel.select_provider(provider_id, cx);
-                    });
+                this.providers_panel.update(cx, |panel, cx| {
+                    panel.select_provider(provider_id, cx);
+                });
 
-                    applied_target = true;
+                applied_target = true;
+            }
+
+            if is_open
+                && let Some((seq, workspace_id)) = workspace_request
+                && seq != this.applied_workspace_request_seq
+            {
+                this.applied_workspace_request_seq = seq;
+
+                this.select_section(SettingsSection::Workspaces, cx);
+
+                this.workspaces_panel.update(cx, |panel, cx| {
+                    panel.select_workspace(workspace_id, cx);
+                });
+
+                applied_target = true;
+            }
+
+            if is_open
+                && let Some((seq, workspace_id)) = sessions_request
+                && seq != this.applied_sessions_request_seq
+            {
+                this.applied_sessions_request_seq = seq;
+
+                this.select_section(SettingsSection::Sessions, cx);
+
+                this.sessions_panel.update(cx, |panel, cx| {
+                    panel.activate(workspace_id, cx);
+                });
+
+                applied_target = true;
+            }
+
+            if is_open
+                && let Some(seq) = terminal_request
+                && seq != this.applied_terminal_request_seq
+            {
+                this.applied_terminal_request_seq = seq;
+
+                this.select_section(SettingsSection::Terminal, cx);
+
+                this.terminal_panel
+                    .update(cx, |panel, cx| panel.on_activated(cx));
+
+                applied_target = true;
+            }
+
+            if is_open
+                && let Some(seq) = usage_request
+                && seq != this.applied_usage_request_seq
+            {
+                this.applied_usage_request_seq = seq;
+
+                this.select_section(SettingsSection::Usage, cx);
+
+                this.usage_panel
+                    .update(cx, |panel, cx| panel.on_activated(cx));
+
+                applied_target = true;
+            }
+
+            if this.was_open != is_open {
+                let was_open = this.was_open;
+
+                this.was_open = is_open;
+
+                if was_open && !is_open {
+                    this.close_all_transient_popovers(cx);
+
+                    this.providers_panel
+                        .update(cx, |panel, cx| panel.flush_pending_saves(cx));
+
+                    this.remote_panel
+                        .update(cx, |panel, _cx| panel.on_deactivated());
+
+                    this.memory_panel
+                        .update(cx, |panel, _cx| panel.on_deactivated());
+
+                    this.usage_panel
+                        .update(cx, |panel, _cx| panel.on_deactivated());
                 }
 
-                if is_open
-                    && let Some((seq, workspace_id)) = workspace_request
-                    && seq != this.applied_workspace_request_seq
-                {
-                    this.applied_workspace_request_seq = seq;
-
-                    this.select_section(SettingsSection::Workspaces, cx);
-
-                    this.workspaces_panel.update(cx, |panel, cx| {
-                        panel.select_workspace(workspace_id, cx);
-                    });
-
-                    applied_target = true;
-                }
-
-                if is_open
-                    && let Some((seq, workspace_id)) = sessions_request
-                    && seq != this.applied_sessions_request_seq
-                {
-                    this.applied_sessions_request_seq = seq;
-
-                    this.select_section(SettingsSection::Sessions, cx);
-
-                    this.sessions_panel.update(cx, |panel, cx| {
-                        panel.activate(workspace_id, cx);
-                    });
-
-                    applied_target = true;
-                }
-
-                if is_open
-                    && let Some(seq) = terminal_request
-                    && seq != this.applied_terminal_request_seq
-                {
-                    this.applied_terminal_request_seq = seq;
-
-                    this.select_section(SettingsSection::Terminal, cx);
-
-                    this.terminal_panel
-                        .update(cx, |panel, cx| panel.on_activated(cx));
-
-                    applied_target = true;
-                }
-
-                if this.was_open != is_open {
-                    let was_open = this.was_open;
-
-                    this.was_open = is_open;
-
-                    if was_open && !is_open {
-                        this.close_all_transient_popovers(cx);
-
-                        this.providers_panel
-                            .update(cx, |panel, cx| panel.flush_pending_saves(cx));
-
-                        this.remote_panel
-                            .update(cx, |panel, _cx| panel.on_deactivated());
-
-                        this.memory_panel
-                            .update(cx, |panel, _cx| panel.on_deactivated());
-                    }
-
-                    cx.notify();
-                } else if applied_target {
-                    cx.notify();
-                }
-            });
+                cx.notify();
+            } else if applied_target {
+                cx.notify();
+            }
+        });
 
         let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
         let locale_sub = cx.observe_global::<UiLocale>(|_this, cx| cx.notify());
@@ -343,6 +372,7 @@ impl SettingsDialog {
             terminal_panel,
             remote_panel,
             providers_panel,
+            usage_panel,
             sessions_panel,
             mcp_panel,
             memory_panel,
@@ -355,6 +385,7 @@ impl SettingsDialog {
             applied_workspace_request_seq: 0,
             applied_sessions_request_seq: 0,
             applied_terminal_request_seq: 0,
+            applied_usage_request_seq: 0,
             was_open: false,
             #[cfg(windows)]
             windows_context_menu_enabled: is_shell_integration_registered(
@@ -403,6 +434,10 @@ impl SettingsDialog {
             }
             SettingsSection::Providers => {
                 self.providers_panel
+                    .update(cx, |panel, cx| panel.on_activated(cx));
+            }
+            SettingsSection::Usage => {
+                self.usage_panel
                     .update(cx, |panel, cx| panel.on_activated(cx));
             }
             SettingsSection::Sessions => {
@@ -477,6 +512,11 @@ impl SettingsDialog {
 
         if self.section == SettingsSection::Diagnostics {
             self.memory_panel
+                .update(cx, |panel, _cx| panel.on_deactivated());
+        }
+
+        if self.section == SettingsSection::Usage {
+            self.usage_panel
                 .update(cx, |panel, _cx| panel.on_deactivated());
         }
 
@@ -1353,6 +1393,7 @@ impl Render for SettingsDialog {
                 SettingsSection::Shortcuts => self.shortcuts_panel.clone().into_any_element(),
                 SettingsSection::Terminal => self.terminal_panel.clone().into_any_element(),
                 SettingsSection::Remote => self.remote_panel.clone().into_any_element(),
+                SettingsSection::Usage => self.usage_panel.clone().into_any_element(),
                 SettingsSection::Mcp => self.mcp_panel.clone().into_any_element(),
                 SettingsSection::Diagnostics => self.render_diagnostics(cx),
                 SettingsSection::About => self.about_panel.clone().into_any_element(),

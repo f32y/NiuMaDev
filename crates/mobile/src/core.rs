@@ -8,6 +8,7 @@ use std::time::Duration;
 use nmd_base::id::{
     BackgroundTaskId, BlobId, ChatId, DeviceId, HtmlRenderId, ProviderId, SubagentId, WorkspaceId,
 };
+use nmd_protocol::quota::ProviderQuotaSnapshot;
 use nmd_remote::{
     ClientHostEvent, ClientIdentityMeta, ClientSecretStore, HostConnectionState, NetworkPreference,
     PairedHostStore, RemoteHostClient, pair_with_uri,
@@ -28,7 +29,7 @@ use crate::error::MobileError;
 use crate::records::{
     AppPhase, ArtifactAction, BackgroundTaskObserver, BlobDownloadResult, ChatObserver,
     ChatSummaryRecord, CoreObserver, FeedEntryRecord, NetworkMode, PairedHostRecordView,
-    ProviderRecord, PushRegistrationRecord, SubagentObserver, WorkspaceRecord,
+    ProviderQuotaRecord, ProviderRecord, PushRegistrationRecord, SubagentObserver, WorkspaceRecord,
 };
 
 const EVENT_BUS_CAP: usize = 256;
@@ -37,6 +38,7 @@ const EVENT_BUS_CAP: usize = 256;
 struct CachedHostData {
     workspaces: Vec<RemoteWorkspaceSummary>,
     providers: Vec<RemoteProviderSummary>,
+    provider_quotas: Vec<ProviderQuotaSnapshot>,
     chats: Vec<RemoteChatSummary>,
     feed: Vec<RemoteFeedEntry>,
 }
@@ -317,6 +319,56 @@ impl MobileCore {
             .get(&id)
             .map(|c| c.providers.iter().map(ProviderRecord::from).collect())
             .unwrap_or_default()
+    }
+
+    pub fn provider_quotas(&self, host_id: String) -> Vec<ProviderQuotaRecord> {
+        let id = DeviceId::from(host_id);
+        let st = self.state.lock();
+
+        st.cache
+            .get(&id)
+            .map(|c| {
+                c.provider_quotas
+                    .iter()
+                    .map(ProviderQuotaRecord::from)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn refresh_provider_quota(
+        &self,
+        host_id: String,
+        provider_id: Option<String>,
+        force: bool,
+    ) -> Result<Vec<ProviderQuotaRecord>, MobileError> {
+        let hid = DeviceId::from(host_id.clone());
+        let client = self.require_client(&hid)?;
+
+        let value = self
+            .runtime
+            .block_on(client.request(RemoteCommand::ProviderRefreshQuota {
+                provider_id: provider_id.map(ProviderId::from),
+                force,
+            }))?;
+
+        let quotas: Vec<ProviderQuotaSnapshot> =
+            serde_json::from_value(value).map_err(|err| MobileError::Internal {
+                message: err.to_string(),
+            })?;
+
+        let records: Vec<ProviderQuotaRecord> =
+            quotas.iter().map(ProviderQuotaRecord::from).collect();
+
+        {
+            let mut st = self.state.lock();
+
+            st.cache.entry(hid).or_default().provider_quotas = quotas;
+        }
+
+        self.observer.host_data_changed(host_id);
+
+        Ok(records)
     }
 
     pub fn chats(&self, host_id: String) -> Vec<ChatSummaryRecord> {
@@ -858,6 +910,15 @@ fn process_client_event(
 
                 observer.host_data_changed(host_id.as_str().to_string());
             }
+            RemoteEvent::ProviderQuotas { quotas } => {
+                {
+                    let mut st = state.lock();
+
+                    st.cache.entry(host_id.clone()).or_default().provider_quotas = quotas;
+                }
+
+                observer.host_data_changed(host_id.as_str().to_string());
+            }
             RemoteEvent::ChatSummaryChanged { summary } => {
                 upsert_cached_chat_into(state, observer, &host_id, *summary);
 
@@ -896,6 +957,7 @@ fn apply_host_info_into(
 
         entry.workspaces = info.workspaces;
         entry.providers = info.providers;
+        entry.provider_quotas = info.provider_quotas;
         entry.chats = info.chats;
     }
 

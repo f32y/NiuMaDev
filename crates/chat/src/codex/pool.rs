@@ -69,6 +69,7 @@ pub struct CodexCatalog {
     pub agent_version: Option<String>,
     pub models: Vec<CodexModelDescriptor>,
     pub requires_auth: bool,
+    pub account: Option<Value>,
 }
 
 pub enum CodexServerMessage {
@@ -350,6 +351,14 @@ impl CodexSharedServer {
         guard.rpc.as_ref().is_some_and(|rpc| !rpc.is_closed())
     }
 
+    pub fn cached_account(&self) -> Option<Value> {
+        self.inner
+            .lock()
+            .catalog
+            .as_ref()
+            .and_then(|catalog| catalog.account.clone())
+    }
+
     pub fn attach_subscriber(&self) -> (u64, mpsc::UnboundedReceiver<CodexServerMessage>) {
         let id = self.next_subscriber_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = mpsc::unbounded_channel();
@@ -514,13 +523,16 @@ impl CodexSharedServer {
             )
             .await;
 
-        let requires_auth = match account_resp {
+        let (requires_auth, account) = match account_resp {
             Ok(resp) => {
-                resp.get("requiresOpenaiAuth").and_then(Value::as_bool) == Some(true)
-                    && resp.get("account").is_none_or(Value::is_null)
+                let needs_auth = resp.get("requiresOpenaiAuth").and_then(Value::as_bool)
+                    == Some(true)
+                    && resp.get("account").is_none_or(Value::is_null);
+
+                (needs_auth, Some(resp))
             }
-            Err(error) if is_codex_auth_error(&error.user_message()) => true,
-            Err(_) => false,
+            Err(error) if is_codex_auth_error(&error.user_message()) => (true, None),
+            Err(_) => (false, None),
         };
 
         if requires_auth {
@@ -535,6 +547,7 @@ impl CodexSharedServer {
                 agent_version,
                 models: Vec::new(),
                 requires_auth: true,
+                account,
             });
         }
 
@@ -550,6 +563,7 @@ impl CodexSharedServer {
             agent_version,
             models,
             requires_auth: false,
+            account,
         };
 
         let commit_outcome = {
@@ -627,6 +641,47 @@ impl CodexSharedServer {
             .ok_or_else(|| ChatError::not_ready("Codex app-server is not running"))?;
 
         rpc.enqueue_request(method, params, DEFAULT_JSON_RPC_TIMEOUT)
+    }
+
+    /// Reads Codex account rate limits from an already-running shared server without starting
+    /// a new pooled process. Returns `Ok(None)` when the server is not currently running.
+    pub async fn read_rate_limits_if_running(
+        &self,
+        timeout_duration: Duration,
+    ) -> Result<Option<(Option<Value>, Option<Value>)>, ChatError> {
+        let (rpc, cached_account) = {
+            let guard = self.inner.lock();
+
+            let Some(rpc) = guard.rpc.clone().filter(|client| !client.is_closed()) else {
+                return Ok(None);
+            };
+
+            let account = guard.catalog.as_ref().and_then(|c| c.account.clone());
+
+            (rpc, account)
+        };
+
+        let account = match cached_account {
+            Some(acc) if acc.get("account").is_some_and(|v| !v.is_null()) => Some(acc),
+            _ => rpc
+                .request(
+                    "account/read",
+                    json!({ "refreshToken": false }),
+                    timeout_duration,
+                )
+                .await
+                .ok(),
+        };
+
+        if codex_account_skips_rate_limits(account.as_ref()) {
+            return Ok(Some((None, account)));
+        }
+
+        let response = rpc
+            .request("account/rateLimits/read", Value::Null, timeout_duration)
+            .await?;
+
+        Ok(Some((Some(response), account)))
     }
 
     pub async fn shutdown(&self) {
@@ -767,6 +822,86 @@ impl CodexProcessPool {
         self.pool.len()
     }
 
+    /// Reads Codex subscription rate limits by reusing an already-running pooled server for this
+    /// provider when available, or otherwise spawning a short-lived ephemeral `codex app-server`
+    /// that skips `model/list` and terminates immediately once read.
+    pub async fn read_rate_limits(
+        &self,
+        key: CodexPoolKey,
+        debug_log_path: Option<PathBuf>,
+        timeout_duration: Duration,
+    ) -> Result<(Option<Value>, Option<Value>), ChatError> {
+        for server in self.pool.servers_for_provider(&key.provider_id) {
+            if let Some(result) = server.read_rate_limits_if_running(timeout_duration).await? {
+                return Ok(result);
+            }
+        }
+
+        let config = CodexServerConfig {
+            key,
+            transport_config: self.transport_config,
+            idle_shutdown: self.idle_shutdown,
+            debug_log_path,
+        };
+
+        let connected = self.connector.connect(&config).await?;
+        let (rpc, _rpc_events) = JsonRpcClient::start(connected.transport, connected.incoming_rx);
+
+        let probe_result: Result<(Option<Value>, Option<Value>), ChatError> = async {
+            rpc.request(
+                "initialize",
+                json!({
+                    "clientInfo": {
+                        "name": CLIENT_NAME,
+                        "version": CLIENT_VERSION,
+                    },
+                    "capabilities": {
+                        "experimentalApi": true,
+                        "requestAttestation": false,
+                    }
+                }),
+                timeout_duration,
+            )
+            .await?;
+
+            let _ = rpc.notify("initialized", Value::Null).await;
+
+            let account = match rpc
+                .request(
+                    "account/read",
+                    json!({ "refreshToken": false }),
+                    timeout_duration,
+                )
+                .await
+            {
+                Ok(resp) => Some(resp),
+                Err(error) if is_codex_auth_error(&error.user_message()) => {
+                    Some(json!({ "account": null, "requiresOpenaiAuth": true }))
+                }
+                Err(_) => None,
+            };
+
+            if codex_account_skips_rate_limits(account.as_ref()) {
+                return Ok((None, account));
+            }
+
+            let response = rpc
+                .request("account/rateLimits/read", Value::Null, timeout_duration)
+                .await?;
+
+            Ok((Some(response), account))
+        }
+        .await;
+
+        rpc.close().await;
+
+        if let Some(process) = connected.process {
+            process.terminate(DEFAULT_TERMINATE_GRACE).await;
+        }
+
+        probe_result
+    }
+
     /// Removes and shuts down pooled servers for `provider_id` (or all servers when `None`).
     pub async fn invalidate(&self, provider_id: Option<&ProviderId>) {
         self.pool.invalidate(provider_id).await;
@@ -775,6 +910,25 @@ impl CodexProcessPool {
     pub async fn shutdown(&self) {
         self.pool.shutdown().await;
     }
+}
+
+fn codex_account_skips_rate_limits(account: Option<&Value>) -> bool {
+    let Some(resp) = account else {
+        return false;
+    };
+
+    let account_obj = resp.get("account");
+
+    if account_obj
+        .and_then(|acc| acc.get("type"))
+        .and_then(Value::as_str)
+        == Some("apiKey")
+    {
+        return true;
+    }
+
+    account_obj.is_none_or(Value::is_null)
+        && resp.get("requiresOpenaiAuth").and_then(Value::as_bool) == Some(true)
 }
 
 fn resolve_subscriber_for_thread(guard: &SharedServerInner, thread_id: &str) -> Option<u64> {
@@ -840,6 +994,16 @@ fn spawn_event_router(
                                 method,
                                 params,
                                 thread_id,
+                            });
+                        }
+                    } else if method == "account/rateLimits/updated" {
+                        if let Some(tx) =
+                            inner.lock().lifecycle.senders_snapshot().into_iter().next()
+                        {
+                            let _ = tx.send(CodexServerMessage::Notification {
+                                method,
+                                params,
+                                thread_id: None,
                             });
                         }
                     } else if method == "error" {

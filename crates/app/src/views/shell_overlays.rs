@@ -132,6 +132,7 @@ pub(crate) struct ShellOverlayState {
     settings_workspace_request: Option<(u64, WorkspaceId)>,
     settings_sessions_request: Option<(u64, Option<WorkspaceId>)>,
     settings_terminal_request: Option<u64>,
+    settings_usage_request: Option<u64>,
     terminal_command_request: Option<(u64, TerminalControlCommand)>,
     settings_request_seq: u64,
     pub(super) confirm_delete: AnimatedPresence<ConfirmTarget>,
@@ -151,6 +152,7 @@ impl ShellOverlayState {
             settings_workspace_request: None,
             settings_sessions_request: None,
             settings_terminal_request: None,
+            settings_usage_request: None,
             terminal_command_request: None,
             settings_request_seq: 0,
             confirm_delete: AnimatedPresence::closed(),
@@ -266,6 +268,10 @@ impl ShellOverlayState {
         self.settings_terminal_request
     }
 
+    pub fn settings_usage_request(&self) -> Option<u64> {
+        self.settings_usage_request
+    }
+
     pub fn terminal_command_request(&self) -> Option<(u64, &TerminalControlCommand)> {
         self.terminal_command_request
             .as_ref()
@@ -300,6 +306,18 @@ impl ShellOverlayState {
         let seq = self.next_request_seq();
 
         self.settings_terminal_request = Some(seq);
+
+        self.open_dialog(ActiveDialog::Settings, false, cx);
+    }
+
+    pub fn open_usage_settings(&mut self, cx: &mut Context<Self>) {
+        if self.is_first_launch_onboarding_open() {
+            return;
+        }
+
+        let seq = self.next_request_seq();
+
+        self.settings_usage_request = Some(seq);
 
         self.open_dialog(ActiveDialog::Settings, false, cx);
     }

@@ -13,6 +13,7 @@ use nmd_protocol::chat::{
     PermissionOption, RewindScope, SubagentSummary,
 };
 use nmd_protocol::provider::{ProviderKind, ProviderStatusSnapshot};
+use nmd_protocol::quota::ProviderQuotaSnapshot;
 use nmd_protocol::workspace::{ChatKind, ChatLifecycle};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -330,7 +331,7 @@ pub struct RemoteFeedEntry {
     pub blocker: Option<RemoteFeedBlocker>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteHostInfo {
     pub host_id: DeviceId,
@@ -341,6 +342,8 @@ pub struct RemoteHostInfo {
     pub lan_addresses: Vec<String>,
     pub workspaces: Vec<RemoteWorkspaceSummary>,
     pub providers: Vec<RemoteProviderSummary>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub provider_quotas: Vec<ProviderQuotaSnapshot>,
     pub chats: Vec<RemoteChatSummary>,
 }
 
@@ -414,6 +417,17 @@ pub enum RemoteCommand {
         limit: Option<u32>,
     },
     ProviderList,
+    ProviderGetQuotas,
+    ProviderRefreshQuota {
+        #[serde(
+            default,
+            rename = "providerId",
+            skip_serializing_if = "Option::is_none"
+        )]
+        provider_id: Option<ProviderId>,
+        #[serde(default)]
+        force: bool,
+    },
     FeedSnapshot,
     ChatList {
         #[serde(
@@ -748,6 +762,9 @@ pub enum RemoteEvent {
     },
     ProviderStatus {
         status: Box<ProviderStatusSnapshot>,
+    },
+    ProviderQuotas {
+        quotas: Vec<ProviderQuotaSnapshot>,
     },
     ChatSnapshot {
         snapshot: Box<ChatSnapshot>,

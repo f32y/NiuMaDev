@@ -117,6 +117,15 @@ impl RemoteHostService {
                 to_json_value(result.files)
             }
             RemoteCommand::ProviderList => to_json_value(self.list_remote_providers().await),
+            RemoteCommand::ProviderGetQuotas => to_json_value(rt.get_provider_quotas()),
+            RemoteCommand::ProviderRefreshQuota { provider_id, force } => {
+                let quotas = rt
+                    .refresh_provider_quota(provider_id, force)
+                    .await
+                    .map_err(chat_err)?;
+
+                to_json_value(quotas)
+            }
             RemoteCommand::FeedSnapshot => to_json_value(self.build_feed_snapshot().await),
             RemoteCommand::ChatList { workspace_id } => {
                 let mut chats = self.list_remote_chats().await;

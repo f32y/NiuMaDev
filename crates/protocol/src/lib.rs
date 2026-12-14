@@ -1,5 +1,6 @@
 pub mod chat;
 pub mod provider;
+pub mod quota;
 pub mod remote;
 pub mod state;
 pub mod terminal;

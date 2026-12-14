@@ -1,6 +1,7 @@
 //! Flat UniFFI records, enums, and callback interfaces exported to Swift (`NiuMaDevCore`).
 
 use nmd_protocol::chat::RewindScope;
+use nmd_protocol::quota::{ProviderQuotaSnapshot, QuotaExtraUsage, QuotaWindow};
 use nmd_protocol::workspace::ChatLifecycle;
 use nmd_remote::{HostConnectionState, NetworkPreference, PairedHostRecord};
 use nmd_remote_core::format_grouped_device_id;
@@ -152,6 +153,121 @@ impl From<&RemoteProviderSummary> for ProviderRecord {
             icon: p.icon.clone(),
             accent_color: p.accent_color.clone(),
             enabled: p.enabled,
+        }
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct QuotaWindowRecord {
+    pub id: String,
+    pub kind: String,
+    pub label: String,
+    pub group: Option<String>,
+    pub group_description: Option<String>,
+    pub used_percent: f64,
+    pub resets_at_ms: Option<u64>,
+    pub window_duration_mins: Option<u32>,
+}
+
+impl From<&QuotaWindow> for QuotaWindowRecord {
+    fn from(w: &QuotaWindow) -> Self {
+        Self {
+            id: w.id.clone(),
+            kind: w.kind.as_str().to_string(),
+            label: w.label.clone(),
+            group: w.group.clone(),
+            group_description: w.group_description.clone(),
+            used_percent: w.used_percent,
+            resets_at_ms: w.resets_at_ms,
+            window_duration_mins: w.window_duration_mins,
+        }
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Enum)]
+pub enum QuotaExtraUsageRecord {
+    Currency {
+        enabled: bool,
+        currency_code: String,
+        spent: Option<f64>,
+        limit: Option<f64>,
+        spent_percent: Option<f64>,
+        balance: Option<f64>,
+        disabled_reason: Option<String>,
+    },
+    Credits {
+        enabled: bool,
+        balance: Option<f64>,
+        unlimited: bool,
+    },
+}
+
+impl From<&QuotaExtraUsage> for QuotaExtraUsageRecord {
+    fn from(extra: &QuotaExtraUsage) -> Self {
+        match extra {
+            QuotaExtraUsage::Currency {
+                enabled,
+                currency_code,
+                spent,
+                limit,
+                spent_percent,
+                balance,
+                disabled_reason,
+            } => Self::Currency {
+                enabled: *enabled,
+                currency_code: currency_code.clone(),
+                spent: *spent,
+                limit: *limit,
+                spent_percent: *spent_percent,
+                balance: *balance,
+                disabled_reason: disabled_reason.clone(),
+            },
+            QuotaExtraUsage::Credits {
+                enabled,
+                balance,
+                unlimited,
+            } => Self::Credits {
+                enabled: *enabled,
+                balance: *balance,
+                unlimited: *unlimited,
+            },
+        }
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct ProviderQuotaRecord {
+    pub provider_id: String,
+    pub kind: String,
+    pub status: String,
+    pub source: Option<String>,
+    pub plan_type: Option<String>,
+    pub email: Option<String>,
+    pub windows: Vec<QuotaWindowRecord>,
+    pub extra_usage: Option<QuotaExtraUsageRecord>,
+    pub checked_at_ms: u64,
+    pub updated_at_ms: Option<u64>,
+    pub unavailable_reason: Option<String>,
+    pub error: Option<String>,
+    pub retry_at_ms: Option<u64>,
+}
+
+impl From<&ProviderQuotaSnapshot> for ProviderQuotaRecord {
+    fn from(q: &ProviderQuotaSnapshot) -> Self {
+        Self {
+            provider_id: q.provider_id.as_str().to_string(),
+            kind: q.kind.as_str().to_string(),
+            status: q.status.as_str().to_string(),
+            source: q.source.map(|s| s.as_str().to_string()),
+            plan_type: q.plan_type.clone(),
+            email: q.email.clone(),
+            windows: q.windows.iter().map(QuotaWindowRecord::from).collect(),
+            extra_usage: q.extra_usage.as_ref().map(QuotaExtraUsageRecord::from),
+            checked_at_ms: q.checked_at_ms,
+            updated_at_ms: q.updated_at_ms,
+            unavailable_reason: q.unavailable_reason.map(|r| r.as_str().to_string()),
+            error: q.error.clone(),
+            retry_at_ms: q.retry_at_ms,
         }
     }
 }

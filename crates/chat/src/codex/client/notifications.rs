@@ -12,9 +12,10 @@ use tokio::task::JoinHandle;
 
 use super::{CodexClientState, CodexCompactionSource, MAX_COMMAND_OUTPUT_TAIL_BYTES};
 use crate::agent_client::{
-    ClientEvent, PermissionDecision, PromptOutcome, PromptStopReason, QuestionDecision,
-    SubagentDelta, ToolCallUpdateData, TranscriptEvent, TranscriptTarget, TurnCheckpointKind,
-    UrlDecision, emit_transcript_event, extract_inline_images_from_value, normalize_chat_title,
+    ClientEvent, LiveRateLimitEvent, PermissionDecision, PromptOutcome, PromptStopReason,
+    QuestionDecision, SubagentDelta, ToolCallUpdateData, TranscriptEvent, TranscriptTarget,
+    TurnCheckpointKind, UrlDecision, emit_transcript_event, extract_inline_images_from_value,
+    normalize_chat_title,
 };
 use crate::codex::normalize::{
     CodexNormalizedServerRequest, build_codex_approval_response, build_codex_mcp_question_response,
@@ -450,6 +451,16 @@ pub(super) fn handle_notification(
     }
 
     match method {
+        "account/rateLimits/updated" => {
+            if let Some(rate_limits) = params.get("rateLimits").cloned() {
+                let account = server.cached_account();
+
+                let _ = events_tx.send(ClientEvent::LiveRateLimit(LiveRateLimitEvent::Codex {
+                    rate_limits,
+                    account,
+                }));
+            }
+        }
         "thread/compacted" => {
             let turn_id = extract_codex_compaction_turn_id(params);
 

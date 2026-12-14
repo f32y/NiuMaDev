@@ -25,6 +25,7 @@ use crate::provider_ops::{
     codex_models_to_discovered, dsh_catalog_to_discovered,
     extract_discovered_models_from_config_options,
 };
+use crate::quota::service::CodexRateLimitsPair;
 use crate::stdio_transport::StdioTransportConfig;
 
 pub(crate) const MODEL_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(15);
@@ -75,6 +76,14 @@ pub trait AgentClientFactory: Send + Sync {
                 Err(_) => Err(ChatError::internal("Timed out discovering provider models")),
             }
         })
+    }
+
+    fn probe_codex_rate_limits(
+        &self,
+        _request: ClientSpawnRequest,
+        _timeout_duration: Duration,
+    ) -> BoxFuture<'_, Result<CodexRateLimitsPair, ChatError>> {
+        Box::pin(async move { Ok((None, None)) })
     }
 
     fn invalidate_provider_pools<'a>(
@@ -309,6 +318,33 @@ impl AgentClientFactory for DefaultAgentClientFactory {
                     }
                 }
             }
+        })
+    }
+
+    fn probe_codex_rate_limits(
+        &self,
+        request: ClientSpawnRequest,
+        timeout_duration: Duration,
+    ) -> BoxFuture<'_, Result<CodexRateLimitsPair, ChatError>> {
+        Box::pin(async move {
+            let ProviderOptions::Codex(opts) = &request.provider.options else {
+                return Ok((None, None));
+            };
+
+            let key = CodexPoolKey {
+                provider_id: request.provider.id.clone(),
+                binary_path: opts.binary_path.clone(),
+                home_path: opts.home_path.clone(),
+                allow_bypass_permissions: true,
+                extra_args: opts.extra_args.clone(),
+                env_overrides: request.env_overrides,
+                unset_env: request.unset_env,
+                debug_log: opts.debug_log,
+            };
+
+            self.codex_pool
+                .read_rate_limits(key, request.debug_log_path, timeout_duration)
+                .await
         })
     }
 

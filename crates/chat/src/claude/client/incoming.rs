@@ -15,9 +15,9 @@ use super::control::{
     handle_control_cancel_request, handle_control_response, handle_incoming_control_request,
 };
 use crate::agent_client::{
-    ClientEvent, PromptOutcome, PromptStopReason, ToolCallUpdateData, TranscriptEvent,
-    TranscriptTarget, TurnCheckpointKind, TurnUsageMetricsScope, emit_transcript_event,
-    extract_inline_image_from_block, normalize_chat_title,
+    ClientEvent, LiveRateLimitEvent, PromptOutcome, PromptStopReason, ToolCallUpdateData,
+    TranscriptEvent, TranscriptTarget, TurnCheckpointKind, TurnUsageMetricsScope,
+    emit_transcript_event, extract_inline_image_from_block, normalize_chat_title,
 };
 use crate::claude::normalize::{
     build_claude_config_options, classify_claude_tool_kind, extract_claude_context_usage,
@@ -49,6 +49,16 @@ pub(super) fn handle_incoming_message(
         "assistant" => handle_assistant_message(core, events_tx, &message),
         "user" => handle_user_message(core, events_tx, &message),
         "result" => handle_result_message(core, events_tx, &message),
+        "rate_limit_event" => {
+            if let Some(rate_limit_info) = message.get("rate_limit_info").cloned() {
+                let account = core.lock().account.clone();
+
+                let _ = events_tx.send(ClientEvent::LiveRateLimit(LiveRateLimitEvent::Claude {
+                    rate_limit_info,
+                    account,
+                }));
+            }
+        }
         "custom-title" => {
             if let Some(title) = message
                 .get("customTitle")
@@ -1239,6 +1249,7 @@ mod error_dedup_tests {
                 allow_bypass_permissions: false,
             },
             known_commands: Vec::new(),
+            account: None,
             pending_control_requests: HashMap::new(),
             incoming_control_cancels: PendingInteractionMap::new(),
             active_turn: None,

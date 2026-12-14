@@ -64,6 +64,8 @@ impl RemoteHostService {
             self.list_remote_chats(),
         );
 
+        let provider_quotas = self.inner.runtime.get_provider_quotas();
+
         RemoteHostInfo {
             host_id: self.host_id(),
             host_name: cfg.device_name.clone(),
@@ -73,6 +75,7 @@ impl RemoteHostService {
             lan_addresses: self.resolve_advertised_lan_addresses(&cfg, bound),
             workspaces,
             providers,
+            provider_quotas,
             chats,
         }
     }
