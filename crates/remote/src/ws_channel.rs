@@ -1,7 +1,5 @@
 //! Noise-encrypted multiplexed WebSocket channel shared by host and client transports.
 
-#[cfg(any(feature = "client", feature = "host"))]
-use std::future::Future;
 use std::sync::Arc;
 #[cfg(any(feature = "client", feature = "host"))]
 use std::time::{Duration, Instant};
@@ -21,20 +19,16 @@ use nmd_remote_core::{
 };
 #[cfg(feature = "client")]
 use nmd_remote_core::{DeviceKey, NoiseHandshake};
-use tokio::io::{AsyncRead, AsyncWrite};
-#[cfg(feature = "host")]
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 #[cfg(any(feature = "client", feature = "host"))]
 use tokio::time::{sleep, timeout};
-#[cfg(feature = "host")]
-use tokio_tungstenite::MaybeTlsStream;
-use tokio_tungstenite::WebSocketStream;
 #[cfg(any(feature = "client", feature = "host"))]
 use tokio_tungstenite::tungstenite::Error as WsError;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 #[cfg(feature = "host")]
 use wtransport::VarInt;
 #[cfg(feature = "host")]
@@ -178,33 +172,26 @@ fn map_ws_next(next: Option<Result<Message, WsError>>) -> RawChannelEvent {
     }
 }
 
+pub type RemoteWsStream = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
 #[cfg(any(feature = "client", feature = "host"))]
-trait RawChannelSocket: Send + 'static {
-    fn send_binary_raw(
-        &mut self,
-        bytes: Vec<u8>,
-    ) -> impl Future<Output = Result<(), RemoteTransportError>> + Send;
-
-    fn send_close_raw(
-        &mut self,
-        code: u16,
-        reason: &str,
-    ) -> impl Future<Output = Result<(), RemoteTransportError>> + Send;
-
-    fn send_pong_raw(&mut self, data: Vec<u8>) -> impl Future<Output = ()> + Send;
-
-    fn recv_raw_event(&mut self) -> impl Future<Output = RawChannelEvent> + Send;
+enum ChannelSocket {
+    Ws(Box<RemoteWsStream>),
+    #[cfg(feature = "host")]
+    LanWt(IncomingWebTransportStream),
 }
 
-#[cfg(feature = "client")]
-impl<S> RawChannelSocket for WebSocketStream<S>
-where
-    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
-{
+#[cfg(any(feature = "client", feature = "host"))]
+impl ChannelSocket {
     async fn send_binary_raw(&mut self, bytes: Vec<u8>) -> Result<(), RemoteTransportError> {
-        self.send(Message::Binary(bytes.into()))
-            .await
-            .map_err(|err| RemoteTransportError::WebSocket(err.to_string()))
+        match self {
+            Self::Ws(ws) => ws
+                .send(Message::Binary(bytes.into()))
+                .await
+                .map_err(|err| RemoteTransportError::WebSocket(err.to_string())),
+            #[cfg(feature = "host")]
+            Self::LanWt(wt) => send_wt_binary(wt, bytes).await,
+        }
     }
 
     async fn send_close_raw(
@@ -212,21 +199,35 @@ where
         code: u16,
         reason: &str,
     ) -> Result<(), RemoteTransportError> {
-        send_ws_close(self, code, reason).await
+        match self {
+            Self::Ws(ws) => send_ws_close(ws, code, reason).await,
+            #[cfg(feature = "host")]
+            Self::LanWt(wt) => send_wt_close(wt, code, reason).await,
+        }
     }
 
     async fn send_pong_raw(&mut self, data: Vec<u8>) {
-        let _ = self.send(Message::Pong(data.into())).await;
+        match self {
+            Self::Ws(ws) => {
+                let _ = ws.send(Message::Pong(data.into())).await;
+            }
+            #[cfg(feature = "host")]
+            Self::LanWt(_) => {}
+        }
     }
 
     async fn recv_raw_event(&mut self) -> RawChannelEvent {
-        map_ws_next(self.next().await)
+        match self {
+            Self::Ws(ws) => map_ws_next(ws.next().await),
+            #[cfg(feature = "host")]
+            Self::LanWt(wt) => recv_wt_event(wt).await,
+        }
     }
 }
 
 #[cfg(any(feature = "client", feature = "host"))]
-async fn encrypt_and_send_raw<S: RawChannelSocket>(
-    sock: &mut S,
+async fn encrypt_and_send_raw(
+    sock: &mut ChannelSocket,
     transport: &mut NoiseTransport,
     stream: u32,
     kind: FrameKind,
@@ -244,8 +245,8 @@ async fn encrypt_and_send_raw<S: RawChannelSocket>(
 }
 
 #[cfg(any(feature = "client", feature = "host"))]
-fn spawn_encrypted_socket<S: RawChannelSocket>(
-    mut sock: S,
+fn spawn_encrypted_socket(
+    mut sock: ChannelSocket,
     mut transport: NoiseTransport,
 ) -> (EncryptedChannel, EncryptedChannelRx) {
     let (out_tx, mut out_rx) = mpsc::channel::<OutboundPacket>(OUTBOUND_QUEUE_CAP);
@@ -438,24 +439,18 @@ fn spawn_encrypted_socket<S: RawChannelSocket>(
 
 /// Spawns encrypted reader/writer tasks over an already handshaken WebSocket stream.
 #[cfg(feature = "client")]
-pub fn spawn_encrypted_channel<S>(
-    ws: WebSocketStream<S>,
+pub fn spawn_encrypted_channel(
+    ws: RemoteWsStream,
     transport: NoiseTransport,
-) -> (EncryptedChannel, EncryptedChannelRx)
-where
-    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
-{
-    spawn_encrypted_socket(ws, transport)
+) -> (EncryptedChannel, EncryptedChannelRx) {
+    spawn_encrypted_socket(ChannelSocket::Ws(Box::new(ws)), transport)
 }
 
-pub async fn send_ws_close<S>(
-    ws: &mut WebSocketStream<S>,
+pub async fn send_ws_close(
+    ws: &mut RemoteWsStream,
     code: u16,
     reason: &str,
-) -> Result<(), RemoteTransportError>
-where
-    S: AsyncRead + AsyncWrite + Unpin,
-{
+) -> Result<(), RemoteTransportError> {
     ws.send(Message::Close(Some(CloseFrame {
         code: CloseCode::from(code),
         reason: reason.into(),
@@ -482,13 +477,10 @@ pub fn classify_close_frame(frame: Option<&CloseFrame>) -> ChannelCloseReason {
 }
 
 #[cfg(feature = "client")]
-pub async fn read_binary_msg<S>(
-    ws: &mut WebSocketStream<S>,
+pub async fn read_binary_msg(
+    ws: &mut RemoteWsStream,
     after_preface: bool,
-) -> Result<Vec<u8>, RemoteTransportError>
-where
-    S: AsyncRead + AsyncWrite + Unpin,
-{
+) -> Result<Vec<u8>, RemoteTransportError> {
     loop {
         match ws.next().await {
             Some(Ok(Message::Binary(bytes))) => return Ok(bytes.to_vec()),
@@ -544,16 +536,13 @@ fn close_frame_to_error(frame: Option<&CloseFrame>, after_preface: bool) -> Remo
 
 /// Runs the client half of the v3 Preface + 1-RTT Noise IK (or IKpsk1) handshake.
 #[cfg(feature = "client")]
-pub async fn client_handshake<S>(
-    mut ws: WebSocketStream<S>,
+pub async fn client_handshake(
+    mut ws: RemoteWsStream,
     local_key: &DeviceKey,
     host_public_key: &[u8; 32],
     psk: Option<&[u8; 32]>,
     client_hello: &RemoteClientHello,
-) -> Result<(WebSocketStream<S>, NoiseTransport, RemoteHostHello), RemoteTransportError>
-where
-    S: AsyncRead + AsyncWrite + Unpin,
-{
+) -> Result<(RemoteWsStream, NoiseTransport, RemoteHostHello), RemoteTransportError> {
     timeout(HANDSHAKE_TIMEOUT, async move {
         let offer = if psk.is_some() {
             Preface::pairing_offer()
@@ -625,11 +614,82 @@ pub struct NegotiatedHostPreface {
 #[cfg(feature = "host")]
 const MAX_WT_MESSAGE_BYTES: usize = 65_535 + 1024;
 
-/// Host-side transport unifying LAN WebSocket, Relay WebSocket, and LAN WebTransport streams.
+#[cfg(feature = "host")]
+async fn send_wt_binary(
+    wt: &mut IncomingWebTransportStream,
+    bytes: Vec<u8>,
+) -> Result<(), RemoteTransportError> {
+    if bytes.len() > MAX_WT_MESSAGE_BYTES {
+        return Err(RemoteTransportError::WebSocket(
+            "WebTransport outbound frame exceeds limit".into(),
+        ));
+    }
+
+    let len_le = (bytes.len() as u32).to_le_bytes();
+
+    wt.send
+        .write_all(&len_le)
+        .await
+        .map_err(|err| RemoteTransportError::WebSocket(err.to_string()))?;
+
+    wt.send
+        .write_all(&bytes)
+        .await
+        .map_err(|err| RemoteTransportError::WebSocket(err.to_string()))
+}
+
+#[cfg(feature = "host")]
+async fn send_wt_close(
+    wt: &mut IncomingWebTransportStream,
+    code: u16,
+    reason: &str,
+) -> Result<(), RemoteTransportError> {
+    // Flush the QUIC send stream FIN before closing the connection so in-flight
+    // final messages (such as pairing msg2) are delivered before CONNECTION_CLOSE.
+    let _ = wt.send.finish().await;
+
+    if code == 1000 {
+        let _ = timeout(Duration::from_millis(250), wt.connection.closed()).await;
+    }
+
+    wt.connection
+        .close(VarInt::from_u32(u32::from(code)), reason.as_bytes());
+
+    Ok(())
+}
+
+#[cfg(feature = "host")]
+async fn recv_wt_event(wt: &mut IncomingWebTransportStream) -> RawChannelEvent {
+    let mut len_buf = [0u8; 4];
+
+    if let Err(err) = wt.recv.read_exact(&mut len_buf).await {
+        return match err {
+            StreamReadExactError::FinishedEarly(_) => RawChannelEvent::Eof,
+            other => RawChannelEvent::Error(other.to_string()),
+        };
+    }
+
+    let len = u32::from_le_bytes(len_buf) as usize;
+
+    if len > MAX_WT_MESSAGE_BYTES {
+        return RawChannelEvent::Error(format!(
+            "WebTransport inbound frame too large ({len} bytes)"
+        ));
+    }
+
+    let mut payload = vec![0u8; len];
+
+    if let Err(err) = wt.recv.read_exact(&mut payload).await {
+        return RawChannelEvent::Error(err.to_string());
+    }
+
+    RawChannelEvent::Binary(payload)
+}
+
+/// Host-side transport unifying LAN/Relay WebSocket and LAN WebTransport streams.
 #[cfg(feature = "host")]
 pub enum HostSocket {
-    LanWs(Box<WebSocketStream<TcpStream>>),
-    RelayWs(Box<WebSocketStream<MaybeTlsStream<TcpStream>>>),
+    Ws(Box<RemoteWsStream>),
     LanWt(IncomingWebTransportStream),
 }
 
@@ -637,33 +697,11 @@ pub enum HostSocket {
 impl HostSocket {
     pub async fn send_binary(&mut self, bytes: Vec<u8>) -> Result<(), RemoteTransportError> {
         match self {
-            Self::LanWs(ws) => ws
+            Self::Ws(ws) => ws
                 .send(Message::Binary(bytes.into()))
                 .await
                 .map_err(|err| RemoteTransportError::WebSocket(err.to_string())),
-            Self::RelayWs(ws) => ws
-                .send(Message::Binary(bytes.into()))
-                .await
-                .map_err(|err| RemoteTransportError::WebSocket(err.to_string())),
-            Self::LanWt(wt) => {
-                if bytes.len() > MAX_WT_MESSAGE_BYTES {
-                    return Err(RemoteTransportError::WebSocket(
-                        "WebTransport outbound frame exceeds limit".into(),
-                    ));
-                }
-
-                let len_le = (bytes.len() as u32).to_le_bytes();
-
-                wt.send
-                    .write_all(&len_le)
-                    .await
-                    .map_err(|err| RemoteTransportError::WebSocket(err.to_string()))?;
-
-                wt.send
-                    .write_all(&bytes)
-                    .await
-                    .map_err(|err| RemoteTransportError::WebSocket(err.to_string()))
-            }
+            Self::LanWt(wt) => send_wt_binary(wt, bytes).await,
         }
     }
 
@@ -673,67 +711,21 @@ impl HostSocket {
         reason: &str,
     ) -> Result<(), RemoteTransportError> {
         match self {
-            Self::LanWs(ws) => send_ws_close(ws, code, reason).await,
-            Self::RelayWs(ws) => send_ws_close(ws, code, reason).await,
-            Self::LanWt(wt) => {
-                // Flush the QUIC send stream FIN before closing the connection so in-flight
-                // final messages (such as pairing msg2) are delivered before CONNECTION_CLOSE.
-                let _ = wt.send.finish().await;
-
-                if code == 1000 {
-                    let _ = timeout(Duration::from_millis(250), wt.connection.closed()).await;
-                }
-
-                wt.connection
-                    .close(VarInt::from_u32(u32::from(code)), reason.as_bytes());
-
-                Ok(())
-            }
+            Self::Ws(ws) => send_ws_close(ws, code, reason).await,
+            Self::LanWt(wt) => send_wt_close(wt, code, reason).await,
         }
     }
 
     async fn send_pong(&mut self, data: Vec<u8>) {
-        match self {
-            Self::LanWs(ws) => {
-                let _ = ws.send(Message::Pong(data.into())).await;
-            }
-            Self::RelayWs(ws) => {
-                let _ = ws.send(Message::Pong(data.into())).await;
-            }
-            Self::LanWt(_) => {}
+        if let Self::Ws(ws) = self {
+            let _ = ws.send(Message::Pong(data.into())).await;
         }
     }
 
     async fn recv_event(&mut self) -> RawChannelEvent {
         match self {
-            Self::LanWs(ws) => map_ws_next(ws.next().await),
-            Self::RelayWs(ws) => map_ws_next(ws.next().await),
-            Self::LanWt(wt) => {
-                let mut len_buf = [0u8; 4];
-
-                if let Err(err) = wt.recv.read_exact(&mut len_buf).await {
-                    return match err {
-                        StreamReadExactError::FinishedEarly(_) => RawChannelEvent::Eof,
-                        other => RawChannelEvent::Error(other.to_string()),
-                    };
-                }
-
-                let len = u32::from_le_bytes(len_buf) as usize;
-
-                if len > MAX_WT_MESSAGE_BYTES {
-                    return RawChannelEvent::Error(format!(
-                        "WebTransport inbound frame too large ({len} bytes)"
-                    ));
-                }
-
-                let mut payload = vec![0u8; len];
-
-                if let Err(err) = wt.recv.read_exact(&mut payload).await {
-                    return RawChannelEvent::Error(err.to_string());
-                }
-
-                RawChannelEvent::Binary(payload)
-            }
+            Self::Ws(ws) => map_ws_next(ws.next().await),
+            Self::LanWt(wt) => recv_wt_event(wt).await,
         }
     }
 
@@ -814,34 +806,16 @@ impl HostSocket {
     }
 }
 
-#[cfg(feature = "host")]
-impl RawChannelSocket for HostSocket {
-    async fn send_binary_raw(&mut self, bytes: Vec<u8>) -> Result<(), RemoteTransportError> {
-        self.send_binary(bytes).await
-    }
-
-    async fn send_close_raw(
-        &mut self,
-        code: u16,
-        reason: &str,
-    ) -> Result<(), RemoteTransportError> {
-        self.send_close(code, reason).await
-    }
-
-    async fn send_pong_raw(&mut self, data: Vec<u8>) {
-        self.send_pong(data).await;
-    }
-
-    async fn recv_raw_event(&mut self) -> RawChannelEvent {
-        self.recv_event().await
-    }
-}
-
 /// Spawns encrypted reader/writer tasks over any handshaken host socket (WS or WebTransport).
 #[cfg(feature = "host")]
 pub fn spawn_host_encrypted_channel(
     sock: HostSocket,
     transport: NoiseTransport,
 ) -> (EncryptedChannel, EncryptedChannelRx) {
-    spawn_encrypted_socket(sock, transport)
+    let channel_sock = match sock {
+        HostSocket::Ws(ws) => ChannelSocket::Ws(ws),
+        HostSocket::LanWt(wt) => ChannelSocket::LanWt(wt),
+    };
+
+    spawn_encrypted_socket(channel_sock, transport)
 }

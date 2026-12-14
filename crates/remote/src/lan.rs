@@ -12,7 +12,7 @@ use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
 use tokio_tungstenite::tungstenite::http::StatusCode;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
-use tokio_tungstenite::{WebSocketStream, accept_hdr_async_with_config};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, accept_hdr_async_with_config};
 use tracing::{debug, warn};
 
 use crate::error::RemoteTransportError;
@@ -100,7 +100,7 @@ fn address_priority(ip: Ipv4Addr) -> u8 {
 }
 
 pub struct IncomingLanSocket {
-    pub stream: WebSocketStream<TcpStream>,
+    pub stream: WebSocketStream<MaybeTlsStream<TcpStream>>,
     pub peer_addr: SocketAddr,
 }
 
@@ -162,7 +162,7 @@ impl LanWebSocketServer {
                             let result = timeout(
                                 LAN_HANDSHAKE_TIMEOUT,
                                 accept_hdr_async_with_config(
-                                    tcp,
+                                    MaybeTlsStream::Plain(tcp),
                                     |req: &Request, resp: Response| -> Result<Response, ErrorResponse> {
                                         if req.uri().path() != WS_PATH_V3 {
                                             let mut err = ErrorResponse::new(Some("not found".into()));

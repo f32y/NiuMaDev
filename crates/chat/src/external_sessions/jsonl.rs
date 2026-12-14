@@ -100,6 +100,15 @@ pub fn for_each_jsonl_line(
     max_bytes: Option<u64>,
     mut on_line: impl FnMut(&[u8], u64) -> bool,
 ) -> io::Result<()> {
+    for_each_jsonl_line_inner(path, max_bytes, &mut on_line)
+}
+
+#[inline(never)]
+fn for_each_jsonl_line_inner(
+    path: &Path,
+    max_bytes: Option<u64>,
+    on_line: &mut dyn FnMut(&[u8], u64) -> bool,
+) -> io::Result<()> {
     let file = File::open(path)?;
 
     let mut reader = BufReader::with_capacity(64 * 1024, file);
@@ -197,6 +206,15 @@ pub fn for_each_jsonl_tail_line(
     tail_bytes: u64,
     mut on_line: impl FnMut(&[u8]) -> bool,
 ) -> io::Result<()> {
+    for_each_jsonl_tail_line_inner(path, tail_bytes, &mut on_line)
+}
+
+#[inline(never)]
+fn for_each_jsonl_tail_line_inner(
+    path: &Path,
+    tail_bytes: u64,
+    on_line: &mut dyn FnMut(&[u8]) -> bool,
+) -> io::Result<()> {
     let mut file = File::open(path)?;
 
     let len = file.metadata()?.len();
@@ -248,7 +266,15 @@ pub fn for_each_jsonl_value(
     path: &Path,
     mut on_value: impl FnMut(Value) -> bool,
 ) -> io::Result<()> {
-    for_each_jsonl_line(path, None, |trimmed, _| {
+    for_each_jsonl_value_inner(path, &mut on_value)
+}
+
+#[inline(never)]
+fn for_each_jsonl_value_inner(
+    path: &Path,
+    on_value: &mut dyn FnMut(Value) -> bool,
+) -> io::Result<()> {
+    for_each_jsonl_line_inner(path, None, &mut |trimmed, _| {
         if let Some(value) = parse_jsonl_bytes(trimmed) {
             on_value(value)
         } else {

@@ -237,31 +237,13 @@ impl Database {
         let (tx, rx) = oneshot::channel();
 
         let job: BoxedOrderedJob = Box::new(move |conn: &mut SqliteConn| {
-            let outcome = match catch_unwind(AssertUnwindSafe(|| {
-                let mut writer = DbWrite { conn };
+            let mut writer = DbWrite { conn };
 
-                f(&mut writer)
-            })) {
-                Ok(result) => result,
-                Err(_) => {
-                    error!("panic inside Database::write closure");
-
-                    Err(StorageError::Closed.into())
-                }
-            };
-
-            let _ = tx.send(outcome);
+            let _ = tx.send(f(&mut writer));
         });
 
-        {
-            let mut queue = self.inner.writer.queue.lock();
-
-            if queue.closed || queue.shutdown_requested {
-                return Err(StorageError::Closed.into());
-            }
-
-            queue.ordered.push_back(WriterJob::Ordered(job));
-            self.inner.writer.condvar.notify_one();
+        if !self.enqueue_ordered_job(job) {
+            return Err(StorageError::Closed.into());
         }
 
         rx.await.map_err(|_| StorageError::Closed)?
@@ -284,33 +266,7 @@ impl Database {
     where
         F: FnOnce(&mut DbWrite<'_>) -> Result<(), StorageError> + Send + 'static,
     {
-        let job: BoxedOrderedJob = Box::new(move |conn: &mut SqliteConn| {
-            let outcome = match catch_unwind(AssertUnwindSafe(|| {
-                let mut writer = DbWrite { conn };
-
-                f(&mut writer)
-            })) {
-                Ok(result) => result,
-                Err(_) => {
-                    error!("panic inside Database::write_detached closure");
-
-                    return;
-                }
-            };
-
-            if let Err(err) = outcome {
-                warn!(%err, "detached database write failed");
-            }
-        });
-
-        let mut queue = self.inner.writer.queue.lock();
-
-        if queue.closed || queue.shutdown_requested {
-            return;
-        }
-
-        queue.ordered.push_back(WriterJob::Ordered(job));
-        self.inner.writer.condvar.notify_one();
+        self.write_detached_boxed(Box::new(f));
     }
 
     /// Enqueues a fire-and-forget write that coalesces with any unstarted write sharing `key`.
@@ -318,19 +274,7 @@ impl Database {
     where
         F: FnOnce(&mut DbWrite<'_>) -> Result<(), StorageError> + Send + 'static,
     {
-        let mut queue = self.inner.writer.queue.lock();
-
-        if queue.closed || queue.shutdown_requested {
-            return;
-        }
-
-        let job: BoxedCoalescedJob = Box::new(f);
-
-        if queue.coalesced_jobs.insert(key.clone(), job).is_none() {
-            queue.coalesced_order.push_back(key);
-        }
-
-        self.inner.writer.condvar.notify_one();
+        self.enqueue_coalesced_job(key, Box::new(f));
     }
 
     /// Executes a compile-time read-only closure on the WAL reader pool (or on the writer thread
@@ -342,57 +286,77 @@ impl Database {
     {
         let (tx, rx) = oneshot::channel();
 
-        if let Some(readers) = &self.inner.readers {
-            let job: BoxedReadJob = Box::new(move |conn: &SqliteConn| {
-                let outcome = match catch_unwind(AssertUnwindSafe(|| f(DbRead { conn }))) {
-                    Ok(result) => result,
-                    Err(_) => {
-                        error!("panic inside Database::read closure");
+        let job: BoxedReadJob = Box::new(move |conn: &SqliteConn| {
+            let _ = tx.send(f(DbRead { conn }));
+        });
 
-                        Err(StorageError::Closed)
-                    }
-                };
-
-                let _ = tx.send(outcome);
-            });
-
-            {
-                let mut queue = readers.queue.lock();
-
-                if queue.shutdown_requested {
-                    return Err(StorageError::Closed);
-                }
-
-                queue.jobs.push_back(job);
-                readers.condvar.notify_one();
-            }
-        } else {
-            let job: BoxedOrderedJob = Box::new(move |conn: &mut SqliteConn| {
-                let outcome = match catch_unwind(AssertUnwindSafe(|| f(DbRead { conn }))) {
-                    Ok(result) => result,
-                    Err(_) => {
-                        error!("panic inside in-memory Database::read closure");
-
-                        Err(StorageError::Closed)
-                    }
-                };
-
-                let _ = tx.send(outcome);
-            });
-
-            {
-                let mut queue = self.inner.writer.queue.lock();
-
-                if queue.closed || queue.shutdown_requested {
-                    return Err(StorageError::Closed);
-                }
-
-                queue.ordered.push_back(WriterJob::Ordered(job));
-                self.inner.writer.condvar.notify_one();
-            }
+        if !self.enqueue_read_job(job) {
+            return Err(StorageError::Closed);
         }
 
         rx.await.map_err(|_| StorageError::Closed)?
+    }
+
+    #[inline(never)]
+    fn enqueue_ordered_job(&self, job: BoxedOrderedJob) -> bool {
+        let mut queue = self.inner.writer.queue.lock();
+
+        if queue.closed || queue.shutdown_requested {
+            return false;
+        }
+
+        queue.ordered.push_back(WriterJob::Ordered(job));
+        self.inner.writer.condvar.notify_one();
+
+        true
+    }
+
+    #[inline(never)]
+    fn write_detached_boxed(&self, f: BoxedCoalescedJob) {
+        let job: BoxedOrderedJob = Box::new(move |conn: &mut SqliteConn| {
+            let mut writer = DbWrite { conn };
+
+            if let Err(err) = f(&mut writer) {
+                warn!(%err, "detached database write failed");
+            }
+        });
+
+        self.enqueue_ordered_job(job);
+    }
+
+    #[inline(never)]
+    fn enqueue_coalesced_job(&self, key: CoalesceKey, job: BoxedCoalescedJob) {
+        let mut queue = self.inner.writer.queue.lock();
+
+        if queue.closed || queue.shutdown_requested {
+            return;
+        }
+
+        if queue.coalesced_jobs.insert(key.clone(), job).is_none() {
+            queue.coalesced_order.push_back(key);
+        }
+
+        self.inner.writer.condvar.notify_one();
+    }
+
+    #[inline(never)]
+    fn enqueue_read_job(&self, job: BoxedReadJob) -> bool {
+        if let Some(readers) = &self.inner.readers {
+            let mut queue = readers.queue.lock();
+
+            if queue.shutdown_requested {
+                return false;
+            }
+
+            queue.jobs.push_back(job);
+            readers.condvar.notify_one();
+
+            return true;
+        }
+
+        self.enqueue_ordered_job(Box::new(move |conn: &mut SqliteConn| {
+            job(conn);
+        }))
     }
 
     /// Executes an interruptible global FTS search. Starting a new query automatically interrupts
@@ -705,7 +669,11 @@ fn run_writer_loop(mut conn: SqliteConn, channel: Arc<WriterChannel>) {
 
         for job in ordered_batch {
             match job {
-                WriterJob::Ordered(run) => run(&mut conn),
+                WriterJob::Ordered(run) => {
+                    if catch_unwind(AssertUnwindSafe(|| run(&mut conn))).is_err() {
+                        error!("panic inside Database ordered job");
+                    }
+                }
                 WriterJob::Flush { checkpoint, ack } => {
                     pending_flush = Some((checkpoint, ack));
                 }
@@ -809,7 +777,9 @@ fn run_reader_loop(conn: SqliteConn, channel: Arc<ReaderChannel>) {
             }
         };
 
-        job(&conn);
+        if catch_unwind(AssertUnwindSafe(|| job(&conn))).is_err() {
+            error!("panic inside Database::read closure");
+        }
     }
 }
 

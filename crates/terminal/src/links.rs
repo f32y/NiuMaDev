@@ -64,6 +64,15 @@ pub fn resolve_link(
     workspace_root: Option<&Path>,
     row_at: impl Fn(i64) -> Option<RowLinkInput>,
 ) -> Option<ResolvedLink> {
+    resolve_link_inner(col, workspace_root, &row_at)
+}
+
+#[inline(never)]
+fn resolve_link_inner(
+    col: usize,
+    workspace_root: Option<&Path>,
+    row_at: &dyn Fn(i64) -> Option<RowLinkInput>,
+) -> Option<ResolvedLink> {
     let pointed = row_at(0)?;
 
     // 1. Explicit OSC 8 hyperlink on the hovered cell takes precedence.

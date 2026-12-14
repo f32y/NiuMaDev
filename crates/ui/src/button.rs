@@ -93,24 +93,39 @@ macro_rules! impl_button_common_builders {
                 self
             }
 
-            pub fn debug_selector(mut self, selector: impl Fn() -> String + 'static) -> Self {
-                self.common.debug_selector = Some(Box::new(selector));
+            pub fn debug_selector(self, selector: impl Fn() -> String + 'static) -> Self {
+                self.debug_selector_boxed(Box::new(selector))
+            }
+
+            #[inline(never)]
+            fn debug_selector_boxed(mut self, selector: DebugSelectorFn) -> Self {
+                self.common.debug_selector = Some(selector);
                 self
             }
 
             pub fn on_click(
-                mut self,
+                self,
                 handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
             ) -> Self {
-                self.common.on_click = Some(Box::new(handler));
+                self.on_click_boxed(Box::new(handler))
+            }
+
+            #[inline(never)]
+            fn on_click_boxed(mut self, handler: ClickHandler) -> Self {
+                self.common.on_click = Some(handler);
                 self
             }
 
             pub fn tooltip(
-                mut self,
+                self,
                 builder: impl Fn(&mut Window, &mut App) -> AnyView + 'static,
             ) -> Self {
-                self.common.tooltip = Some(Box::new(builder));
+                self.tooltip_boxed(Box::new(builder))
+            }
+
+            #[inline(never)]
+            fn tooltip_boxed(mut self, builder: TooltipBuilder) -> Self {
+                self.common.tooltip = Some(builder);
                 self
             }
         }
@@ -146,9 +161,14 @@ impl_button_common_builders!(Button);
 
 impl Button {
     pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        Self::new_inner(id.into(), label.into())
+    }
+
+    #[inline(never)]
+    fn new_inner(id: ElementId, label: SharedString) -> Self {
         Self {
-            common: ButtonCommon::new(id.into(), ButtonVariant::Secondary),
-            label: label.into(),
+            common: ButtonCommon::new(id, ButtonVariant::Secondary),
+            label,
             leading_icon: None,
             trailing_icon: None,
             pill: true,
@@ -254,8 +274,13 @@ impl_button_common_builders!(IconButton);
 
 impl IconButton {
     pub fn new(id: impl Into<ElementId>, icon: IconName) -> Self {
+        Self::new_inner(id.into(), icon)
+    }
+
+    #[inline(never)]
+    fn new_inner(id: ElementId, icon: IconName) -> Self {
         Self {
-            common: ButtonCommon::new(id.into(), ButtonVariant::Ghost),
+            common: ButtonCommon::new(id, ButtonVariant::Ghost),
             icon,
             rounded_full: false,
         }

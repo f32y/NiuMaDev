@@ -20,8 +20,13 @@ pub struct Badge {
 
 impl Badge {
     pub fn new(label: impl Into<SharedString>) -> Self {
+        Self::new_inner(label.into())
+    }
+
+    #[inline(never)]
+    fn new_inner(label: SharedString) -> Self {
         Self {
-            label: label.into(),
+            label,
             tone: UiTone::Neutral,
             icon: None,
             leading: None,
@@ -41,8 +46,13 @@ impl Badge {
         self
     }
 
-    pub fn leading(mut self, leading: impl IntoElement) -> Self {
-        self.leading = Some(leading.into_any_element());
+    pub fn leading(self, leading: impl IntoElement) -> Self {
+        self.leading_inner(leading.into_any_element())
+    }
+
+    #[inline(never)]
+    fn leading_inner(mut self, leading: AnyElement) -> Self {
+        self.leading = Some(leading);
 
         self
     }
@@ -97,16 +107,26 @@ pub struct Chip {
 
 impl Chip {
     pub fn code(label: impl Into<SharedString>) -> Self {
+        Self::code_inner(label.into())
+    }
+
+    #[inline(never)]
+    fn code_inner(label: SharedString) -> Self {
         Self {
-            label: label.into(),
+            label,
             icon: None,
             accent: false,
         }
     }
 
     pub fn file(label: impl Into<SharedString>) -> Self {
+        Self::file_inner(label.into())
+    }
+
+    #[inline(never)]
+    fn file_inner(label: SharedString) -> Self {
         Self {
-            label: label.into(),
+            label,
             icon: Some(IconName::FileCode),
             accent: true,
         }

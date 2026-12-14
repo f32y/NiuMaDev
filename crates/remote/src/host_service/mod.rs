@@ -190,7 +190,7 @@ impl RemoteHostService {
 
                         tokio::spawn(async move {
                             svc.handle_incoming_socket(
-                                HostSocket::LanWs(Box::new(sock.stream)),
+                                HostSocket::Ws(Box::new(sock.stream)),
                                 RemoteConnectionPath::Lan,
                             )
                             .await;
@@ -222,7 +222,7 @@ impl RemoteHostService {
 
                         tokio::spawn(async move {
                             svc.handle_incoming_socket(
-                                HostSocket::RelayWs(Box::new(sock.stream)),
+                                HostSocket::Ws(Box::new(sock.stream)),
                                 RemoteConnectionPath::Relay,
                             )
                             .await;

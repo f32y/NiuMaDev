@@ -127,25 +127,35 @@ impl ContextMenuItem {
         label: impl Into<SharedString>,
         on_click: impl Fn(&mut Window, &mut App) + 'static,
     ) -> Self {
+        Self::action_inner(label.into(), Rc::new(on_click))
+    }
+
+    #[inline(never)]
+    fn action_inner(label: SharedString, on_click: ActionHandler) -> Self {
         Self::Action {
-            label: label.into(),
+            label,
             icon: None,
             badge: None,
             shortcut: None,
             debug_selector: None,
             danger: false,
             disabled: false,
-            on_click: Some(Rc::new(on_click)),
+            on_click: Some(on_click),
         }
     }
 
-    pub fn with_debug_selector(mut self, selector: impl Into<SharedString>) -> Self {
+    pub fn with_debug_selector(self, selector: impl Into<SharedString>) -> Self {
+        self.with_debug_selector_inner(selector.into())
+    }
+
+    #[inline(never)]
+    fn with_debug_selector_inner(mut self, selector: SharedString) -> Self {
         if let Self::Action {
             debug_selector: slot,
             ..
         } = &mut self
         {
-            *slot = Some(selector.into());
+            *slot = Some(selector);
         }
 
         self
@@ -159,17 +169,27 @@ impl ContextMenuItem {
         self
     }
 
-    pub fn with_badge(mut self, badge: impl Into<SharedString>) -> Self {
+    pub fn with_badge(self, badge: impl Into<SharedString>) -> Self {
+        self.with_badge_inner(badge.into())
+    }
+
+    #[inline(never)]
+    fn with_badge_inner(mut self, badge: SharedString) -> Self {
         if let Self::Action { badge: slot, .. } = &mut self {
-            *slot = Some(badge.into());
+            *slot = Some(badge);
         }
 
         self
     }
 
-    pub fn with_shortcut(mut self, shortcut: impl Into<SharedString>) -> Self {
+    pub fn with_shortcut(self, shortcut: impl Into<SharedString>) -> Self {
+        self.with_shortcut_inner(shortcut.into())
+    }
+
+    #[inline(never)]
+    fn with_shortcut_inner(mut self, shortcut: SharedString) -> Self {
         if let Self::Action { shortcut: slot, .. } = &mut self {
-            *slot = Some(shortcut.into());
+            *slot = Some(shortcut);
         }
 
         self
@@ -225,8 +245,13 @@ impl ContextMenu {
         position: Point<Pixels>,
         items: Vec<ContextMenuItem>,
     ) -> Self {
+        Self::new_inner(id.into(), position, items)
+    }
+
+    #[inline(never)]
+    fn new_inner(id: SharedString, position: Point<Pixels>, items: Vec<ContextMenuItem>) -> Self {
         Self {
-            id: id.into(),
+            id,
             placement: ContextMenuPlacement::Position(position),
             items,
             min_width: px(196.0),
@@ -246,8 +271,20 @@ impl ContextMenu {
         offset: Point<Pixels>,
         items: Vec<ContextMenuItem>,
     ) -> Self {
+        Self::attached_inner(id.into(), target, corner, anchor, offset, items)
+    }
+
+    #[inline(never)]
+    fn attached_inner(
+        id: SharedString,
+        target: Bounds<Pixels>,
+        corner: Anchor,
+        anchor: Anchor,
+        offset: Point<Pixels>,
+        items: Vec<ContextMenuItem>,
+    ) -> Self {
         Self {
-            id: id.into(),
+            id,
             placement: ContextMenuPlacement::Attached {
                 target,
                 corner,
@@ -280,8 +317,13 @@ impl ContextMenu {
         self
     }
 
-    pub fn on_dismiss(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
-        self.on_dismiss = Some(Rc::new(handler));
+    pub fn on_dismiss(self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_dismiss_rc(Rc::new(handler))
+    }
+
+    #[inline(never)]
+    fn on_dismiss_rc(mut self, handler: ActionHandler) -> Self {
+        self.on_dismiss = Some(handler);
 
         self
     }

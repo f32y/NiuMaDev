@@ -194,6 +194,15 @@ pub fn parse_terminal_color_scheme_import(
     fallback_name: Option<&str>,
     mut generate_id: impl FnMut() -> String,
 ) -> Result<TerminalColorSchemeImport, TerminalColorSchemeImportError> {
+    parse_terminal_color_scheme_import_inner(raw_input, fallback_name, &mut generate_id)
+}
+
+#[inline(never)]
+fn parse_terminal_color_scheme_import_inner(
+    raw_input: &str,
+    fallback_name: Option<&str>,
+    generate_id: &mut dyn FnMut() -> String,
+) -> Result<TerminalColorSchemeImport, TerminalColorSchemeImportError> {
     let cleaned = raw_input.trim_start_matches('\u{feff}').trim();
 
     if cleaned.is_empty() {
@@ -206,16 +215,16 @@ pub fn parse_terminal_color_scheme_import(
         .unwrap_or("Imported Terminal Theme");
 
     if cleaned.starts_with('{') || cleaned.starts_with('[') {
-        return parse_windows_terminal_json(cleaned, fallback, &mut generate_id);
+        return parse_windows_terminal_json(cleaned, fallback, generate_id);
     }
 
-    parse_ghostty_scheme_text(cleaned, fallback, &mut generate_id)
+    parse_ghostty_scheme_text(cleaned, fallback, generate_id)
 }
 
 fn parse_windows_terminal_json(
     cleaned: &str,
     fallback_name: &str,
-    generate_id: &mut impl FnMut() -> String,
+    generate_id: &mut dyn FnMut() -> String,
 ) -> Result<TerminalColorSchemeImport, TerminalColorSchemeImportError> {
     let parsed: Value = serde_json::from_str(cleaned)
         .map_err(|error| TerminalColorSchemeImportError::InvalidJson(error.to_string()))?;
@@ -256,7 +265,7 @@ fn parse_windows_terminal_json(
 fn normalize_json_scheme_object(
     candidate: &Value,
     fallback_name: &str,
-    generate_id: &mut impl FnMut() -> String,
+    generate_id: &mut dyn FnMut() -> String,
 ) -> Option<TerminalColorScheme> {
     let record = candidate.as_object()?;
     let background = pick_record_color(record, &["background", "bg"])?;
@@ -336,7 +345,7 @@ fn normalize_json_scheme_object(
 fn parse_ghostty_scheme_text(
     raw: &str,
     fallback_name: &str,
-    generate_id: &mut impl FnMut() -> String,
+    generate_id: &mut dyn FnMut() -> String,
 ) -> Result<TerminalColorSchemeImport, TerminalColorSchemeImportError> {
     let mut palette_entries: BTreeMap<usize, String> = BTreeMap::new();
     let mut background: Option<String> = None;

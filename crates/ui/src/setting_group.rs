@@ -23,20 +23,35 @@ impl SettingGroup {
         }
     }
 
-    pub fn title(mut self, title: impl Into<SharedString>) -> Self {
-        self.title = Some(title.into());
+    pub fn title(self, title: impl Into<SharedString>) -> Self {
+        self.title_inner(title.into())
+    }
+
+    #[inline(never)]
+    fn title_inner(mut self, title: SharedString) -> Self {
+        self.title = Some(title);
 
         self
     }
 
-    pub fn subtitle(mut self, subtitle: impl Into<SharedString>) -> Self {
-        self.subtitle = Some(subtitle.into());
+    pub fn subtitle(self, subtitle: impl Into<SharedString>) -> Self {
+        self.subtitle_inner(subtitle.into())
+    }
+
+    #[inline(never)]
+    fn subtitle_inner(mut self, subtitle: SharedString) -> Self {
+        self.subtitle = Some(subtitle);
 
         self
     }
 
-    pub fn row(mut self, row: impl IntoElement) -> Self {
-        self.rows.push(row.into_any_element());
+    pub fn row(self, row: impl IntoElement) -> Self {
+        self.push_row(row.into_any_element())
+    }
+
+    #[inline(never)]
+    fn push_row(mut self, row: AnyElement) -> Self {
+        self.rows.push(row);
 
         self
     }
@@ -119,8 +134,13 @@ pub struct SettingRow {
 
 impl SettingRow {
     pub fn new(title: impl Into<SharedString>) -> Self {
+        Self::new_inner(title.into())
+    }
+
+    #[inline(never)]
+    fn new_inner(title: SharedString) -> Self {
         Self {
-            title: title.into(),
+            title,
             description: None,
             leading_icon: None,
             header_action: None,
@@ -130,26 +150,46 @@ impl SettingRow {
         }
     }
 
-    pub fn description(mut self, description: impl Into<SharedString>) -> Self {
-        self.description = Some(description.into());
+    pub fn description(self, description: impl Into<SharedString>) -> Self {
+        self.description_inner(description.into())
+    }
+
+    #[inline(never)]
+    fn description_inner(mut self, description: SharedString) -> Self {
+        self.description = Some(description);
 
         self
     }
 
-    pub fn leading_icon(mut self, icon: impl IntoElement) -> Self {
-        self.leading_icon = Some(icon.into_any_element());
+    pub fn leading_icon(self, icon: impl IntoElement) -> Self {
+        self.leading_icon_inner(icon.into_any_element())
+    }
+
+    #[inline(never)]
+    fn leading_icon_inner(mut self, icon: AnyElement) -> Self {
+        self.leading_icon = Some(icon);
 
         self
     }
 
-    pub fn header_action(mut self, action: impl IntoElement) -> Self {
-        self.header_action = Some(action.into_any_element());
+    pub fn header_action(self, action: impl IntoElement) -> Self {
+        self.header_action_inner(action.into_any_element())
+    }
+
+    #[inline(never)]
+    fn header_action_inner(mut self, action: AnyElement) -> Self {
+        self.header_action = Some(action);
 
         self
     }
 
-    pub fn control(mut self, control: impl IntoElement) -> Self {
-        self.control = Some(control.into_any_element());
+    pub fn control(self, control: impl IntoElement) -> Self {
+        self.control_inner(control.into_any_element())
+    }
+
+    #[inline(never)]
+    fn control_inner(mut self, control: AnyElement) -> Self {
+        self.control = Some(control);
 
         self
     }

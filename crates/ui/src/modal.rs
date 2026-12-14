@@ -58,8 +58,13 @@ pub struct ModalDialog {
 
 impl ModalDialog {
     pub fn new(id: impl Into<SharedString>) -> Self {
+        Self::new_inner(id.into())
+    }
+
+    #[inline(never)]
+    fn new_inner(id: SharedString) -> Self {
         Self {
-            id: id.into(),
+            id,
             title: None,
             subtitle: None,
             header_icon: None,
@@ -81,20 +86,35 @@ impl ModalDialog {
         }
     }
 
-    pub fn title(mut self, title: impl Into<SharedString>) -> Self {
-        self.title = Some(title.into());
+    pub fn title(self, title: impl Into<SharedString>) -> Self {
+        self.title_inner(title.into())
+    }
+
+    #[inline(never)]
+    fn title_inner(mut self, title: SharedString) -> Self {
+        self.title = Some(title);
 
         self
     }
 
-    pub fn subtitle(mut self, subtitle: impl Into<SharedString>) -> Self {
-        self.subtitle = Some(subtitle.into());
+    pub fn subtitle(self, subtitle: impl Into<SharedString>) -> Self {
+        self.subtitle_inner(subtitle.into())
+    }
+
+    #[inline(never)]
+    fn subtitle_inner(mut self, subtitle: SharedString) -> Self {
+        self.subtitle = Some(subtitle);
 
         self
     }
 
-    pub fn header_icon(mut self, icon: impl IntoElement) -> Self {
-        self.header_icon = Some(icon.into_any_element());
+    pub fn header_icon(self, icon: impl IntoElement) -> Self {
+        self.header_icon_inner(icon.into_any_element())
+    }
+
+    #[inline(never)]
+    fn header_icon_inner(mut self, icon: AnyElement) -> Self {
+        self.header_icon = Some(icon);
 
         self
     }
@@ -160,33 +180,58 @@ impl ModalDialog {
         self
     }
 
-    pub fn body(mut self, body: impl IntoElement) -> Self {
-        self.body = Some(body.into_any_element());
+    pub fn body(self, body: impl IntoElement) -> Self {
+        self.body_inner(body.into_any_element())
+    }
+
+    #[inline(never)]
+    fn body_inner(mut self, body: AnyElement) -> Self {
+        self.body = Some(body);
 
         self
     }
 
-    pub fn footer(mut self, footer: impl IntoElement) -> Self {
-        self.footer = Some(footer.into_any_element());
+    pub fn footer(self, footer: impl IntoElement) -> Self {
+        self.footer_inner(footer.into_any_element())
+    }
+
+    #[inline(never)]
+    fn footer_inner(mut self, footer: AnyElement) -> Self {
+        self.footer = Some(footer);
 
         self
     }
 
-    pub fn on_close(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
-        self.on_close = Some(Rc::new(handler));
+    pub fn on_close(self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_close_rc(Rc::new(handler))
+    }
+
+    #[inline(never)]
+    fn on_close_rc(mut self, handler: CloseHandler) -> Self {
+        self.on_close = Some(handler);
 
         self
     }
 
     /// Intercepts Escape before `on_close`. Return `true` if a nested submodal consumed the key.
-    pub fn on_escape(mut self, handler: impl Fn(&mut Window, &mut App) -> bool + 'static) -> Self {
-        self.on_escape = Some(Rc::new(handler));
+    pub fn on_escape(self, handler: impl Fn(&mut Window, &mut App) -> bool + 'static) -> Self {
+        self.on_escape_rc(Rc::new(handler))
+    }
+
+    #[inline(never)]
+    fn on_escape_rc(mut self, handler: EscapeHandler) -> Self {
+        self.on_escape = Some(handler);
 
         self
     }
 
-    pub fn on_enter(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
-        self.on_enter = Some(Rc::new(handler));
+    pub fn on_enter(self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_enter_rc(Rc::new(handler))
+    }
+
+    #[inline(never)]
+    fn on_enter_rc(mut self, handler: CloseHandler) -> Self {
+        self.on_enter = Some(handler);
 
         self
     }
@@ -421,10 +466,15 @@ impl ConfirmDialog {
         title: impl Into<SharedString>,
         message: impl Into<SharedString>,
     ) -> Self {
+        Self::new_inner(id.into(), title.into(), message.into())
+    }
+
+    #[inline(never)]
+    fn new_inner(id: SharedString, title: SharedString, message: SharedString) -> Self {
         Self {
-            id: id.into(),
-            title: title.into(),
-            message: message.into(),
+            id,
+            title,
+            message,
             detail: None,
             confirm_label: SharedString::new_static("Confirm"),
             cancel_label: SharedString::new_static("Cancel"),
@@ -438,9 +488,12 @@ impl ConfirmDialog {
         }
     }
 
-    pub fn detail(mut self, detail: impl Into<SharedString>) -> Self {
-        let value = detail.into();
+    pub fn detail(self, detail: impl Into<SharedString>) -> Self {
+        self.detail_inner(detail.into())
+    }
 
+    #[inline(never)]
+    fn detail_inner(mut self, value: SharedString) -> Self {
         if !value.trim().is_empty() {
             self.detail = Some(value);
         }
@@ -448,14 +501,24 @@ impl ConfirmDialog {
         self
     }
 
-    pub fn confirm_label(mut self, label: impl Into<SharedString>) -> Self {
-        self.confirm_label = label.into();
+    pub fn confirm_label(self, label: impl Into<SharedString>) -> Self {
+        self.confirm_label_inner(label.into())
+    }
+
+    #[inline(never)]
+    fn confirm_label_inner(mut self, label: SharedString) -> Self {
+        self.confirm_label = label;
 
         self
     }
 
-    pub fn cancel_label(mut self, label: impl Into<SharedString>) -> Self {
-        self.cancel_label = label.into();
+    pub fn cancel_label(self, label: impl Into<SharedString>) -> Self {
+        self.cancel_label_inner(label.into())
+    }
+
+    #[inline(never)]
+    fn cancel_label_inner(mut self, label: SharedString) -> Self {
+        self.cancel_label = label;
 
         self
     }
@@ -483,15 +546,25 @@ impl ConfirmDialog {
     }
 
     pub fn checkbox(
-        mut self,
+        self,
         label: impl Into<SharedString>,
         checked: bool,
         on_toggle: impl Fn(&bool, &mut Window, &mut App) + 'static,
     ) -> Self {
+        self.checkbox_inner(label.into(), checked, Rc::new(on_toggle))
+    }
+
+    #[inline(never)]
+    fn checkbox_inner(
+        mut self,
+        label: SharedString,
+        checked: bool,
+        on_toggle: CheckboxHandler,
+    ) -> Self {
         self.checkbox = Some(ConfirmCheckbox {
-            label: label.into(),
+            label,
             checked,
-            on_toggle: Rc::new(on_toggle),
+            on_toggle,
         });
 
         self
@@ -509,14 +582,24 @@ impl ConfirmDialog {
         self
     }
 
-    pub fn on_confirm(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
-        self.on_confirm = Some(Rc::new(handler));
+    pub fn on_confirm(self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_confirm_rc(Rc::new(handler))
+    }
+
+    #[inline(never)]
+    fn on_confirm_rc(mut self, handler: CloseHandler) -> Self {
+        self.on_confirm = Some(handler);
 
         self
     }
 
-    pub fn on_cancel(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
-        self.on_cancel = Some(Rc::new(handler));
+    pub fn on_cancel(self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_cancel_rc(Rc::new(handler))
+    }
+
+    #[inline(never)]
+    fn on_cancel_rc(mut self, handler: CloseHandler) -> Self {
+        self.on_cancel = Some(handler);
 
         self
     }

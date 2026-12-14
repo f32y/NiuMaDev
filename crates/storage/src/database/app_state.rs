@@ -105,72 +105,104 @@ impl DbRead<'_> {
     where
         T: Serialize + DeserializeOwned,
     {
-        let Some(saved) = self.get_app_state_raw(key)? else {
+        let Some(saved_obj) = self.load_app_state_object(key)? else {
             return Ok(fallback);
         };
 
-        let Value::Object(saved_obj) = saved else {
-            warn!(key, "app_state entry is not a JSON object; using defaults");
-
+        let Value::Object(default_obj) = serde_json::to_value(&fallback)? else {
             return Ok(fallback);
         };
 
-        let default_value = serde_json::to_value(&fallback)?;
-
-        let Value::Object(default_obj) = default_value else {
-            return Ok(fallback);
-        };
-
-        let mut merged_obj = default_obj.clone();
-
-        merge_json_object(&mut merged_obj, &saved_obj);
+        let merged_obj = merge_app_state_objects(&default_obj, &saved_obj);
 
         if let Ok(parsed) = serde_json::from_value::<T>(Value::Object(merged_obj)) {
             return Ok(parsed);
         }
 
-        // Fast-path deserialization failed: salvage every valid top-level field individually
-        // so one corrupted field never resets unrelated user preferences.
-        let mut recovered = default_obj.clone();
-
-        for (field, saved_val) in &saved_obj {
-            let mut probe = default_obj.clone();
-
-            if let (Some(Value::Object(def_nested)), Value::Object(saved_nested)) =
-                (probe.get_mut(field), saved_val)
-            {
-                let mut nested = def_nested.clone();
-
-                merge_json_object(&mut nested, saved_nested);
-
-                probe.insert(field.clone(), Value::Object(nested));
-            } else {
-                probe.insert(field.clone(), saved_val.clone());
-            }
-
-            match serde_json::from_value::<T>(Value::Object(probe)) {
-                Ok(_) => {
-                    if let (Some(Value::Object(rec_nested)), Value::Object(saved_nested)) =
-                        (recovered.get_mut(field), saved_val)
-                    {
-                        merge_json_object(rec_nested, saved_nested);
-                    } else {
-                        recovered.insert(field.clone(), saved_val.clone());
-                    }
-                }
-                Err(error) => {
-                    warn!(
-                        state_key = key,
-                        field = %field,
-                        %error,
-                        "falling back corrupted app_state field to default"
-                    );
-                }
-            }
-        }
+        let recovered =
+            recover_app_state_object(key, &default_obj, &saved_obj, &mut |probe_value| {
+                serde_json::from_value::<T>(probe_value).map(|_| ())
+            });
 
         Ok(serde_json::from_value(Value::Object(recovered)).unwrap_or(fallback))
     }
+
+    #[inline(never)]
+    fn load_app_state_object(&self, key: &str) -> Result<Option<Map<String, Value>>, StorageError> {
+        let Some(saved) = self.get_app_state_raw(key)? else {
+            return Ok(None);
+        };
+
+        let Value::Object(saved_obj) = saved else {
+            warn!(key, "app_state entry is not a JSON object; using defaults");
+
+            return Ok(None);
+        };
+
+        Ok(Some(saved_obj))
+    }
+}
+
+#[inline(never)]
+fn merge_app_state_objects(
+    default_obj: &Map<String, Value>,
+    saved_obj: &Map<String, Value>,
+) -> Map<String, Value> {
+    let mut merged_obj = default_obj.clone();
+
+    merge_json_object(&mut merged_obj, saved_obj);
+
+    merged_obj
+}
+
+#[inline(never)]
+fn recover_app_state_object(
+    key: &str,
+    default_obj: &Map<String, Value>,
+    saved_obj: &Map<String, Value>,
+    validate_probe: &mut dyn FnMut(Value) -> Result<(), serde_json::Error>,
+) -> Map<String, Value> {
+    // Fast-path deserialization failed: salvage every valid top-level field individually
+    // so one corrupted field never resets unrelated user preferences.
+    let mut recovered = default_obj.clone();
+
+    for (field, saved_val) in saved_obj {
+        let mut probe = default_obj.clone();
+
+        if let (Some(Value::Object(def_nested)), Value::Object(saved_nested)) =
+            (probe.get_mut(field), saved_val)
+        {
+            let mut nested = def_nested.clone();
+
+            merge_json_object(&mut nested, saved_nested);
+
+            probe.insert(field.clone(), Value::Object(nested));
+        } else {
+            probe.insert(field.clone(), saved_val.clone());
+        }
+
+        match validate_probe(Value::Object(probe)) {
+            Ok(()) => {
+                if let (Some(Value::Object(rec_nested)), Value::Object(saved_nested)) =
+                    (recovered.get_mut(field), saved_val)
+                {
+                    merge_json_object(rec_nested, saved_nested);
+                } else {
+                    recovered.insert(field.clone(), saved_val.clone());
+                }
+            }
+            Err(error) => {
+                warn!(
+                    state_key = key,
+                    field = %field,
+                    %error,
+                    "falling back corrupted app_state field to default"
+                );
+            }
+        }
+    }
+
+    recovered
 }
 
 impl DbWrite<'_> {

@@ -22,8 +22,13 @@ impl InsetCanvas {
         }
     }
 
-    pub fn child(mut self, child: impl IntoElement) -> Self {
-        self.children.push(child.into_any_element());
+    pub fn child(self, child: impl IntoElement) -> Self {
+        self.push_child(child.into_any_element())
+    }
+
+    #[inline(never)]
+    fn push_child(mut self, child: AnyElement) -> Self {
+        self.children.push(child);
 
         self
     }
@@ -97,8 +102,13 @@ impl Card {
         self
     }
 
-    pub fn child(mut self, child: impl IntoElement) -> Self {
-        self.children.push(child.into_any_element());
+    pub fn child(self, child: impl IntoElement) -> Self {
+        self.push_child(child.into_any_element())
+    }
+
+    #[inline(never)]
+    fn push_child(mut self, child: AnyElement) -> Self {
+        self.children.push(child);
 
         self
     }
@@ -350,11 +360,16 @@ pub struct Banner {
 
 impl Banner {
     pub fn new(tone: UiTone, message: impl Into<SharedString>) -> Self {
+        Self::new_inner(tone, message.into())
+    }
+
+    #[inline(never)]
+    fn new_inner(tone: UiTone, message: SharedString) -> Self {
         Self {
             tone,
             icon: None,
             title: None,
-            message: message.into(),
+            message,
             compact: false,
             flat: false,
         }
@@ -366,8 +381,13 @@ impl Banner {
         self
     }
 
-    pub fn title(mut self, title: impl Into<SharedString>) -> Self {
-        self.title = Some(title.into());
+    pub fn title(self, title: impl Into<SharedString>) -> Self {
+        self.title_inner(title.into())
+    }
+
+    #[inline(never)]
+    fn title_inner(mut self, title: SharedString) -> Self {
+        self.title = Some(title);
 
         self
     }
