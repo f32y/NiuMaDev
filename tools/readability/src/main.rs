@@ -1,4 +1,5 @@
 mod blank_lines;
+mod cargo_toml;
 mod declarations;
 mod expressions;
 mod spacing;
@@ -6,6 +7,7 @@ mod swift;
 
 use std::collections::BTreeSet;
 use std::error::Error;
+use std::ffi::OsStr;
 use std::io::Write;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
@@ -17,18 +19,20 @@ use tempfile::NamedTempFile;
 
 use crate::blank_lines::Issues;
 
-const HELP: &str = "Rust and Swift readability checks
+const HELP: &str = "Rust, Swift, and Cargo manifest readability checks
 
 Usage: cargo readability --check [--enable RULE ...] [PATH ...]
        cargo readability --fix [--enable RULE ...] [PATH ...]
        cargo readability --staged [--enable RULE ...]
 
-Without paths, --check and --fix scan tracked and unignored Rust files in crates/
-and Swift files in mobile/ios/.
+Without paths, --check and --fix scan tracked and unignored Rust sources and
+Cargo.toml manifests in crates/ and Swift files in mobile/ios/.
 Explicit paths are relative to the current directory and may name directories.
---staged checks changed boundaries and declarations in the same staged files.
+--staged checks changed boundaries, declarations, and Cargo.toml dependencies in
+the same staged files.
 --fix adds or removes blank lines in working files; it never stages changes.
-Declaration position, order, visibility, and attribute issues require manual edits.
+Declaration position, order, visibility, attribute, and Cargo.toml dependency
+issues require manual edits.
 Immediately calling an anonymous Rust closure is forbidden and requires a manual
 rewrite.
 --enable RULE opts into spacing/match-arms, spacing/enum-variants,
@@ -44,6 +48,7 @@ Exit codes: 0 clean or fixed, 1 readability issues, 2 invalid input or tool fail
 enum Language {
     Rust,
     Swift,
+    CargoToml,
 }
 
 #[derive(Default)]
@@ -56,6 +61,7 @@ pub(crate) struct Options {
 pub(crate) enum Category {
     Declarations,
     Expressions,
+    Dependencies,
 }
 
 /// A declaration or expression diagnostic. `lines` holds the 1-based line
@@ -83,6 +89,7 @@ struct Totals {
     spacing: usize,
     declarations: usize,
     expressions: usize,
+    dependencies: usize,
 }
 
 fn main() -> ExitCode {
@@ -149,6 +156,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
 
     let mut files = BTreeSet::new();
     let mut staged = Vec::new();
+    let mut staged_root = None;
 
     if mode == "--staged" || paths.is_empty() {
         let root = git(&directory, &["rev-parse", "--show-toplevel"])?;
@@ -157,6 +165,8 @@ fn run() -> Result<bool, Box<dyn Error>> {
         env::set_current_dir(&root)?;
 
         if mode == "--staged" {
+            staged_root = Some(root.clone());
+
             let names = git(
                 &root,
                 &[
@@ -233,11 +243,27 @@ fn run() -> Result<bool, Box<dyn Error>> {
     }
 
     let mut totals = Totals::default();
+    let mut workspaces = cargo_toml::WorkspaceCache::default();
+    let load_staged = |git_path: &str| -> Result<Option<String>, Box<dyn Error>> {
+        let Some(root) = staged_root.as_deref() else {
+            return Ok(None);
+        };
+
+        git_optional(root, &["show", &format!(":{git_path}")])
+    };
 
     let checked = files.len() + staged.len();
 
     for (path, language, source, ranges) in staged {
-        let inspection = inspect(language, &path, &source, &options)?;
+        let inspection = inspect(
+            language,
+            &path,
+            &source,
+            &options,
+            &mut workspaces,
+            staged_root.as_deref(),
+            &load_staged,
+        )?;
 
         report(&path, &inspection, Some(&ranges), &mut totals);
     }
@@ -249,12 +275,21 @@ fn run() -> Result<bool, Box<dyn Error>> {
 
         let source = fs::read_to_string(&path)?;
 
-        let mut inspection = inspect(language, &path, &source, &options)?;
+        let mut inspection = inspect(
+            language,
+            &path,
+            &source,
+            &options,
+            &mut workspaces,
+            None,
+            &load_staged,
+        )?;
 
         if mode == "--fix" && !inspection.spacing.is_empty() {
             let modified = match language {
                 Language::Rust => spacing::apply(&source, &inspection.spacing)?,
                 Language::Swift => swift::apply(&source, &inspection.spacing)?,
+                Language::CargoToml => unreachable!("Cargo.toml has no spacing edits"),
             };
 
             let parent = path
@@ -290,7 +325,15 @@ fn run() -> Result<bool, Box<dyn Error>> {
 
             inspection = Inspection {
                 spacing: Issues::new(),
-                ..inspect(language, &path, &modified, &options)?
+                ..inspect(
+                    language,
+                    &path,
+                    &modified,
+                    &options,
+                    &mut workspaces,
+                    None,
+                    &load_staged,
+                )?
             };
         }
 
@@ -298,24 +341,29 @@ fn run() -> Result<bool, Box<dyn Error>> {
     }
 
     println!(
-        "readability: checked {checked} source file(s), {} spacing issue(s){}, {} declaration issue(s), {} expression issue(s)",
+        "readability: checked {checked} source file(s), {} spacing issue(s){}, {} declaration issue(s), {} expression issue(s), {} dependency issue(s)",
         totals.spacing,
         if mode == "--fix" { " fixed" } else { "" },
         totals.declarations,
-        totals.expressions
+        totals.expressions,
+        totals.dependencies
     );
 
-    if (totals.spacing > 0 || totals.declarations > 0 || totals.expressions > 0)
+    if (totals.spacing > 0
+        || totals.declarations > 0
+        || totals.expressions > 0
+        || totals.dependencies > 0)
         && mode == "--staged"
     {
         eprintln!(
-            "readability: run cargo readability --fix <path> for spacing, correct declaration and expression issues, review the diff, then stage the intended changes"
+            "readability: run cargo readability --fix <path> for spacing, correct declaration, expression, and dependency issues, review the diff, then stage the intended changes"
         );
     }
 
     Ok((totals.spacing == 0 || mode == "--fix")
         && totals.declarations == 0
-        && totals.expressions == 0)
+        && totals.expressions == 0
+        && totals.dependencies == 0)
 }
 
 fn inspect(
@@ -323,6 +371,9 @@ fn inspect(
     path: &Path,
     source: &str,
     options: &Options,
+    workspaces: &mut cargo_toml::WorkspaceCache,
+    staged_root: Option<&Path>,
+    load_staged: cargo_toml::StagedLoader<'_>,
 ) -> Result<Inspection, Box<dyn Error>> {
     match language {
         Language::Rust => {
@@ -358,6 +409,11 @@ fn inspect(
             })
         }
         Language::Swift => swift::inspect(source, options),
+        Language::CargoToml => {
+            let workspace = workspaces.context_for(path, staged_root, load_staged)?;
+
+            cargo_toml::inspect(path, source, workspace)
+        }
     }
 }
 
@@ -416,6 +472,11 @@ fn report(
 
                     "expressions"
                 }
+                Category::Dependencies => {
+                    totals.dependencies += 1;
+
+                    "dependencies"
+                }
             };
 
             println!(
@@ -431,6 +492,10 @@ fn report(
 }
 
 fn language(path: &Path) -> Option<Language> {
+    if path.file_name() == Some(OsStr::new("Cargo.toml")) {
+        return Some(Language::CargoToml);
+    }
+
     match path.extension()?.to_str()? {
         "rs" => Some(Language::Rust),
         "swift" => Some(Language::Swift),
@@ -438,13 +503,14 @@ fn language(path: &Path) -> Option<Language> {
     }
 }
 
-/// Repository scans cover Rust sources under crates/ and the iOS app's Swift
-/// sources. Other directories hold vendored code and tools with their own
-/// conventions.
+/// Repository scans cover Rust sources and Cargo manifests under crates/ and
+/// the iOS app's Swift sources. Other directories hold vendored code and tools
+/// with their own conventions.
 fn tracked_language(name: &str) -> Option<Language> {
     match language(Path::new(name))? {
         Language::Rust if name.starts_with("crates/") => Some(Language::Rust),
         Language::Swift if name.starts_with("mobile/ios/") => Some(Language::Swift),
+        Language::CargoToml if name.starts_with("crates/") => Some(Language::CargoToml),
         _ => None,
     }
 }
@@ -478,6 +544,20 @@ fn git(directory: &Path, arguments: &[&str]) -> Result<String, Box<dyn Error>> {
     }
 
     Ok(String::from_utf8(output.stdout)?)
+}
+
+fn git_optional(directory: &Path, arguments: &[&str]) -> Result<Option<String>, Box<dyn Error>> {
+    let output = Command::new("git")
+        .current_dir(directory)
+        .env("GIT_LITERAL_PATHSPECS", "1")
+        .args(arguments)
+        .output()?;
+
+    if !output.status.success() {
+        return Ok(None);
+    }
+
+    Ok(Some(String::from_utf8(output.stdout)?))
 }
 
 fn changed_boundaries(diff: &str) -> Result<Vec<RangeInclusive<usize>>, Box<dyn Error>> {

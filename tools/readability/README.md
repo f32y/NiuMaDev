@@ -1,23 +1,25 @@
-# Rust and Swift readability checks
+# Rust, Swift, and Cargo manifest readability checks
 
 Run these commands from the repository root:
 
 ```sh
 cargo readability --check
 cargo readability --check crates/terminal/src
+cargo readability --check crates/chat/Cargo.toml
 cargo readability --fix crates/terminal/src/presentation/mod.rs
 cargo readability --check mobile/ios
 cargo readability --staged
 ```
 
 `--check` reports missing or unexpected blank lines, declaration organization issues,
-and forbidden expression patterns.
+forbidden expression patterns, and Cargo member dependency violations.
 `--fix` adds or removes blank lines in working files without staging anything. Declaration
-position, order, visibility, attribute, and expression issues remain errors until
+position, order, visibility, attribute, expression, and dependency issues remain errors until
 corrected manually.
 Explicit paths may name files or directories. Without paths, both modes inspect
-tracked and unignored Rust sources under `crates/` and Swift sources under
-`mobile/ios/`. Swift rules are described in [Swift](#swift).
+tracked and unignored Rust sources and `Cargo.toml` manifests under `crates/` and Swift
+sources under `mobile/ios/`. Swift rules are described in [Swift](#swift) and Cargo manifest
+rules in [Cargo.toml dependencies](#cargotoml-dependencies).
 
 The pre-commit hook runs `--staged`. It reads index blobs, so unstaged fixes cannot
 hide staged problems and unstaged mistakes cannot fail this check. Only boundaries
@@ -499,6 +501,48 @@ produce exit status `2`.
 
 There is no Swift rule for immediately called closures, because
 `let value: T = { ... }()` is the usual way to initialize a stored property.
+
+## Cargo.toml dependencies
+
+Member manifests under `crates/**/Cargo.toml` must declare third-party dependencies by
+inheriting them from the workspace root `Cargo.toml` without enabling or overriding
+features locally. This covers `[dependencies]`, `[dev-dependencies]`,
+`[build-dependencies]`, and `[target.<cfg>.*]` sections.
+
+Allowed forms for third-party dependencies:
+
+```toml
+anyhow.workspace = true
+reqwest = { workspace = true, optional = true }
+```
+
+The diagnostic rules are:
+
+- `dependencies/workspace-inheritance` requires `workspace = true` instead of declaring
+  `version`, `path`, `git`, or string requirements in member manifests.
+- `dependencies/member-features` forbids specifying `features` in member manifests.
+  Define features in the root `[workspace.dependencies]` table instead.
+- `dependencies/member-default-features` forbids specifying `default-features` in member
+  manifests.
+- `dependencies/member-field` forbids any dependency fields beyond `workspace = true`
+  and `optional = true`.
+- `dependencies/dotted-workspace` requires `<dep>.workspace = true` shorthand when no
+  other fields are present, rejecting `{ workspace = true }` inline tables and
+  `[dependencies.<dep>]` subtables.
+
+Exemptions:
+
+- **Workspace members** (resolved from the root `[workspace].members`) and self
+  dependencies are skipped so internal crates can expose role-specific or
+  `test-support` features.
+- **`gpui`** (a self-maintained fork) may specify `features` in member manifests, such as
+  `test-support` under `[dev-dependencies]`, while still requiring `workspace = true` and
+  forbidding `default-features`.
+- The root workspace `Cargo.toml`, `tools/`, and `third_party/` are excluded from default
+  scans; virtual workspace manifests without `[package]` are skipped even when passed as
+  a path.
+
+`--fix` reports dependency issues without editing `Cargo.toml`.
 
 ## Validation
 

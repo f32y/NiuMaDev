@@ -4423,6 +4423,7 @@ dependencies = [
  "quote",
  "syn 2.0.119",
  "tempfile",
+ "toml_edit 0.25.21+spec-1.1.0",
  "tree-sitter",
  "tree-sitter-swift",
 ]

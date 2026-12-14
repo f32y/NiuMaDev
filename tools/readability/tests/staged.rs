@@ -1258,3 +1258,146 @@ fn unrecognized_swift_syntax_is_reported_without_failing() {
     assert_eq!(result.status.code(), Some(0), "{result:?}");
     assert!(String::from_utf8_lossy(&result.stderr).contains("unrecognized Swift syntax"));
 }
+
+#[test]
+fn cargo_toml_checks_crates_manifests_and_exempts_members_and_gpui() {
+    let repo = Repository::new();
+
+    repo.write(
+        "Cargo.toml",
+        r#"[workspace]
+members = ["crates/demo", "crates/core", "tools/helper"]
+
+[workspace.dependencies]
+nmd_core = { path = "crates/core" }
+gpui = { git = "https://example.com/gpui", branch = "nmd" }
+serde = { version = "1.0", features = ["derive"] }
+reqwest = { version = "0.12", default-features = false }
+"#,
+    );
+    repo.write(
+        "crates/core/Cargo.toml",
+        r#"[package]
+name = "nmd_core"
+version.workspace = true
+
+[dependencies]
+serde.workspace = true
+"#,
+    );
+    repo.write(
+        "crates/demo/Cargo.toml",
+        r#"[package]
+name = "nmd_demo"
+version.workspace = true
+
+[dependencies]
+nmd_core = { workspace = true, features = ["host"] }
+gpui.workspace = true
+reqwest = { workspace = true, optional = true }
+serde = { workspace = true, features = ["derive"] }
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+nmd_demo = { path = ".", features = ["test-support"] }
+"#,
+    );
+    repo.write(
+        "tools/helper/Cargo.toml",
+        r#"[package]
+name = "helper"
+version = "0.1.0"
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+"#,
+    );
+    repo.git(&["add", "."]);
+
+    for mode in ["--check", "--staged"] {
+        let result = repo.tool(&[mode]);
+        let output = String::from_utf8_lossy(&result.stdout).replace('\\', "/");
+
+        assert_eq!(result.status.code(), Some(1), "{mode}: {result:?}");
+        assert!(
+            output.contains("crates/demo/Cargo.toml:9:29: dependencies/member-features"),
+            "{mode}: {output}"
+        );
+        assert!(!output.contains("tools/helper/Cargo.toml"), "{output}");
+        assert!(!output.contains("nmd_core"), "{output}");
+        assert!(!output.contains("gpui"), "{output}");
+    }
+
+    let before = fs::read_to_string(repo.0.path().join("crates/demo/Cargo.toml")).unwrap();
+    let fixed = repo.tool(&["--fix", "crates/demo/Cargo.toml"]);
+
+    assert_eq!(fixed.status.code(), Some(1), "{fixed:?}");
+    assert_eq!(
+        fs::read_to_string(repo.0.path().join("crates/demo/Cargo.toml")).unwrap(),
+        before
+    );
+}
+
+#[test]
+fn staged_cargo_toml_checks_only_changed_dependencies_including_multiline_features() {
+    let repo = Repository::new();
+
+    repo.write(
+        "Cargo.toml",
+        r#"[workspace]
+members = ["crates/demo"]
+
+[workspace.dependencies]
+anyhow = "1.0"
+serde = "1.0"
+windows = "0.62"
+"#,
+    );
+    repo.write(
+        "crates/demo/Cargo.toml",
+        r#"[package]
+name = "nmd_demo"
+
+[dependencies]
+anyhow = { workspace = true }
+serde.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+    "Foundation",
+] }
+"#,
+    );
+    repo.git(&["add", "."]);
+    repo.git(&["commit", "-m", "baseline"]);
+
+    // Edit only inside the multiline windows features array; the older inline
+    // anyhow table higher in the file must stay unreported in --staged mode.
+    repo.write(
+        "crates/demo/Cargo.toml",
+        r#"[package]
+name = "nmd_demo"
+
+[dependencies]
+anyhow = { workspace = true }
+serde.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+    "Foundation",
+    "Win32_Foundation",
+] }
+"#,
+    );
+    repo.git(&["add", "crates/demo/Cargo.toml"]);
+
+    let staged = repo.tool(&["--staged"]);
+    let output = String::from_utf8_lossy(&staged.stdout).replace('\\', "/");
+
+    assert_eq!(staged.status.code(), Some(1), "{staged:?}");
+    assert!(
+        output.contains("crates/demo/Cargo.toml:9:31: dependencies/member-features"),
+        "{output}"
+    );
+    assert!(!output.contains("dotted-workspace"), "{output}");
+}

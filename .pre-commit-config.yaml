@@ -59,10 +59,10 @@ repos:
         stages: [pre-commit]
 
       - id: readability
-        name: Check Rust and Swift readability
+        name: Check Rust, Swift, and Cargo.toml readability
         entry: python3 tools/hooks/pre_commit.py readability
         language: system
-        files: ^(crates/.*\.rs|mobile/ios/.*\.swift)$
+        files: ^(crates/.*(\.rs|Cargo\.toml)|mobile/ios/.*\.swift)$
         pass_filenames: false
         stages: [pre-commit]
 

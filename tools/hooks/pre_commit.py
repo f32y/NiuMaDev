@@ -447,7 +447,11 @@ def check_readability() -> int:
     readability_files = git_staged_names(
         "ACM",
         no_renames=True,
-        pathspecs=(":(glob)crates/**/*.rs", ":(glob)mobile/ios/**/*.swift"),
+        pathspecs=(
+            ":(glob)crates/**/*.rs",
+            ":(glob)crates/**/Cargo.toml",
+            ":(glob)mobile/ios/**/*.swift",
+        ),
     )
     if not readability_files:
         return 0
