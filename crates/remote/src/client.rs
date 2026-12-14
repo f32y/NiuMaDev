@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::mem;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures::{SinkExt, StreamExt};
 use nmd_base::id::{BlobId, DeviceId, HtmlRenderId};
@@ -21,13 +21,13 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::net::TcpStream;
 use tokio::sync::{Notify, broadcast, oneshot, watch};
-use tokio::task::JoinSet;
-use tokio::time::{sleep, timeout};
+use tokio::task::{JoinHandle, JoinSet};
+use tokio::time::{Instant as TokioInstant, sleep, timeout};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
-use tracing::debug;
+use tracing::{debug, info, warn};
 
 use crate::error::RemoteTransportError;
 use crate::store::{PairedHostRecord, PairedHostStore};
@@ -38,7 +38,8 @@ use crate::ws_channel::{
 };
 
 const LAN_HEAD_START: Duration = Duration::from_millis(300);
-const DIAL_TIMEOUT: Duration = Duration::from_secs(12);
+const LAN_DIAL_TIMEOUT: Duration = Duration::from_secs(3);
+const RELAY_DIAL_TIMEOUT: Duration = Duration::from_secs(12);
 const RELAY_OPEN_TIMEOUT: Duration = Duration::from_secs(15);
 const RPC_TIMEOUT: Duration = Duration::from_secs(20);
 const LAN_UPGRADE_INTERVAL: Duration = Duration::from_secs(120);
@@ -127,7 +128,8 @@ struct ClientInner {
     events_tx: broadcast::Sender<ClientHostEvent>,
     foreground_tx: watch::Sender<bool>,
     wake_notify: Arc<Notify>,
-    lan_probe_notify: Arc<Notify>,
+    dial_reset_tx: watch::Sender<u64>,
+    lan_probe_tx: watch::Sender<u64>,
     shutdown_tx: watch::Sender<bool>,
 }
 
@@ -190,6 +192,8 @@ impl RemoteHostClient {
         events_tx: broadcast::Sender<ClientHostEvent>,
     ) -> Self {
         let (foreground_tx, foreground_rx) = watch::channel(true);
+        let (dial_reset_tx, dial_reset_rx) = watch::channel(0u64);
+        let (lan_probe_tx, lan_probe_rx) = watch::channel(0u64);
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
         let inner = Arc::new(ClientInner {
@@ -209,13 +213,14 @@ impl RemoteHostClient {
             events_tx,
             foreground_tx,
             wake_notify: Arc::new(Notify::new()),
-            lan_probe_notify: Arc::new(Notify::new()),
+            dial_reset_tx,
+            lan_probe_tx,
             shutdown_tx,
         });
 
         let client = Self { inner };
 
-        client.spawn_connection_loop(foreground_rx, shutdown_rx);
+        client.spawn_connection_loop(foreground_rx, dial_reset_rx, lan_probe_rx, shutdown_rx);
 
         client
     }
@@ -229,7 +234,14 @@ impl RemoteHostClient {
     }
 
     pub fn set_network_preference(&self, pref: NetworkPreference) {
-        self.inner.preference.store(pref as u8, Ordering::Relaxed);
+        let prev =
+            NetworkPreference::from_u8(self.inner.preference.swap(pref as u8, Ordering::Relaxed));
+
+        if prev == pref {
+            return;
+        }
+
+        info!(host = %self.inner.host_id.as_str(), ?prev, ?pref, "network preference changed");
 
         if let Some(active) = self.inner.active.lock().as_ref() {
             let incompatible = matches!(
@@ -240,13 +252,26 @@ impl RemoteHostClient {
 
             if incompatible {
                 active.channel.close(1000, "network preference changed");
+            } else if pref == NetworkPreference::Auto && active.path == RemoteConnectionPath::Relay
+            {
+                bump_watch(&self.inner.lan_probe_tx);
             }
         }
+
+        bump_watch(&self.inner.dial_reset_tx);
 
         self.inner.wake_notify.notify_one();
     }
 
     pub fn set_foreground(&self, foreground: bool) {
+        let prev = *self.inner.foreground_tx.borrow();
+
+        if prev == foreground {
+            return;
+        }
+
+        info!(host = %self.inner.host_id.as_str(), foreground, "client foreground state changed");
+
         let _ = self.inner.foreground_tx.send(foreground);
 
         if !foreground {
@@ -262,18 +287,20 @@ impl RemoteHostClient {
     }
 
     pub fn network_changed(&self) {
+        debug!(host = %self.inner.host_id.as_str(), "network path changed");
+
+        bump_watch(&self.inner.dial_reset_tx);
+        bump_watch(&self.inner.lan_probe_tx);
+
         self.inner.wake_notify.notify_one();
-        self.inner.lan_probe_notify.notify_one();
     }
 
     pub fn retry_now(&self) {
-        if matches!(
-            self.state(),
-            HostConnectionState::Refused
-                | HostConnectionState::Offline
-                | HostConnectionState::Unreachable { .. }
-                | HostConnectionState::Disconnected
-        ) {
+        if !matches!(self.state(), HostConnectionState::Online { .. }) {
+            info!(host = %self.inner.host_id.as_str(), "manual retry requested");
+
+            bump_watch(&self.inner.dial_reset_tx);
+
             self.inner.wake_notify.notify_one();
         }
     }
@@ -441,11 +468,12 @@ impl RemoteHostClient {
     fn spawn_connection_loop(
         &self,
         mut foreground_rx: watch::Receiver<bool>,
+        mut dial_reset_rx: watch::Receiver<u64>,
+        mut lan_probe_rx: watch::Receiver<u64>,
         mut shutdown_rx: watch::Receiver<bool>,
     ) {
         let weak = Arc::downgrade(&self.inner);
         let wake_notify = Arc::clone(&self.inner.wake_notify);
-        let lan_probe_notify = Arc::clone(&self.inner.lan_probe_notify);
 
         tokio::spawn(async move {
             let mut attempt: usize = 0;
@@ -516,20 +544,83 @@ impl RemoteHostClient {
                 let pref =
                     NetworkPreference::from_u8(client.inner.preference.load(Ordering::Relaxed));
 
-                let dial_res = race_dial_and_handshake(
-                    &record.host_id,
-                    &host_pub,
-                    None,
-                    &record.lan_addresses,
-                    record.relay.as_ref(),
-                    pref,
-                    &client.inner.device_key,
-                    &client_hello,
-                )
-                .await;
+                let _ = dial_reset_rx.borrow_and_update();
+
+                let dial_started = Instant::now();
+
+                info!(
+                    host = %record.host_id.as_str(),
+                    attempt,
+                    ?pref,
+                    lan_endpoints = record.lan_addresses.len(),
+                    has_relay = record.relay.is_some(),
+                    "dialing remote host"
+                );
+
+                let dial_outcome = tokio::select! {
+                    changed = shutdown_rx.changed() => {
+                        if changed.is_err() || *shutdown_rx.borrow() {
+                            break;
+                        }
+
+                        None
+                    }
+
+                    changed = foreground_rx.changed() => {
+                        if changed.is_err() {
+                            break;
+                        }
+
+                        if !*foreground_rx.borrow() {
+                            debug!(host = %record.host_id.as_str(), "cancelled in-flight dial on background");
+
+                            None
+                        } else {
+                            None
+                        }
+                    }
+
+                    changed = dial_reset_rx.changed() => {
+                        if changed.is_err() {
+                            break;
+                        }
+
+                        info!(
+                            host = %record.host_id.as_str(),
+                            elapsed_ms = dial_started.elapsed().as_millis() as u64,
+                            "restarting in-flight dial after network or mode change"
+                        );
+
+                        attempt = 0;
+
+                        None
+                    }
+
+                    res = race_dial_and_handshake(
+                        &record.host_id,
+                        &host_pub,
+                        None,
+                        &record.lan_addresses,
+                        record.relay.as_ref(),
+                        pref,
+                        &client.inner.device_key,
+                        &client_hello,
+                    ) => Some(res),
+                };
+
+                let Some(dial_res) = dial_outcome else {
+                    continue;
+                };
 
                 match dial_res {
                     Ok((ws, transport, host_hello, path)) => {
+                        info!(
+                            host = %record.host_id.as_str(),
+                            ?path,
+                            elapsed_ms = dial_started.elapsed().as_millis() as u64,
+                            "connected to remote host"
+                        );
+
                         attempt = 0;
                         consecutive_preface_drops = 0;
 
@@ -554,7 +645,7 @@ impl RemoteHostClient {
 
                         Self::run_active_session(
                             &weak,
-                            &lan_probe_notify,
+                            &mut lan_probe_rx,
                             channel,
                             rx,
                             path,
@@ -563,6 +654,8 @@ impl RemoteHostClient {
                         .await;
                     }
                     Err(RemoteTransportError::DeviceRevoked) => {
+                        warn!(host = %record.host_id.as_str(), "remote host revoked this device");
+
                         client.set_state(HostConnectionState::Refused);
 
                         drop(client);
@@ -572,6 +665,12 @@ impl RemoteHostClient {
                         attempt = 0;
                     }
                     Err(RemoteTransportError::VersionMismatch { host_major }) => {
+                        warn!(
+                            host = %record.host_id.as_str(),
+                            host_major,
+                            "remote protocol version mismatch"
+                        );
+
                         client.set_state(HostConnectionState::VersionMismatch { host_major });
 
                         drop(client);
@@ -582,6 +681,13 @@ impl RemoteHostClient {
                     }
                     Err(RemoteTransportError::ClosedAfterPreface) => {
                         consecutive_preface_drops += 1;
+
+                        warn!(
+                            host = %record.host_id.as_str(),
+                            consecutive_preface_drops,
+                            elapsed_ms = dial_started.elapsed().as_millis() as u64,
+                            "connection closed immediately after preface"
+                        );
 
                         if consecutive_preface_drops >= 2 {
                             client.set_state(HostConnectionState::Refused);
@@ -610,12 +716,19 @@ impl RemoteHostClient {
                     Err(RemoteTransportError::HostOffline) => {
                         consecutive_preface_drops = 0;
 
+                        let delay =
+                            OFFLINE_BACKOFF_SECS[attempt.min(OFFLINE_BACKOFF_SECS.len() - 1)];
+
+                        warn!(
+                            host = %record.host_id.as_str(),
+                            elapsed_ms = dial_started.elapsed().as_millis() as u64,
+                            retry_in_secs = delay,
+                            "remote host offline on relay"
+                        );
+
                         client.set_state(HostConnectionState::Offline);
 
                         drop(client);
-
-                        let delay =
-                            OFFLINE_BACKOFF_SECS[attempt.min(OFFLINE_BACKOFF_SECS.len() - 1)];
 
                         attempt = attempt.saturating_add(1);
 
@@ -625,13 +738,21 @@ impl RemoteHostClient {
                     Err(err) => {
                         consecutive_preface_drops = 0;
 
+                        let delay = BACKOFF_SECS[attempt.min(BACKOFF_SECS.len() - 1)];
+
+                        warn!(
+                            host = %record.host_id.as_str(),
+                            error = %err,
+                            elapsed_ms = dial_started.elapsed().as_millis() as u64,
+                            retry_in_secs = delay,
+                            "remote dial failed"
+                        );
+
                         client.set_state(HostConnectionState::Unreachable {
                             message: err.to_string(),
                         });
 
                         drop(client);
-
-                        let delay = BACKOFF_SECS[attempt.min(BACKOFF_SECS.len() - 1)];
 
                         attempt = attempt.saturating_add(1);
 
@@ -645,7 +766,7 @@ impl RemoteHostClient {
 
     async fn run_active_session(
         weak: &Weak<ClientInner>,
-        lan_probe_notify: &Notify,
+        lan_probe_rx: &mut watch::Receiver<u64>,
         mut channel: EncryptedChannel,
         mut rx: EncryptedChannelRx,
         mut path: RemoteConnectionPath,
@@ -666,13 +787,18 @@ impl RemoteHostClient {
             return;
         }
 
-        loop {
-            let upgrade_wait = if path == RemoteConnectionPath::Relay {
-                LAN_UPGRADE_INTERVAL
-            } else {
-                Duration::from_secs(3600)
-            };
+        // Ignore network-change signals raised before this session connected so
+        // an unreachable LAN probe does not run immediately after Relay wins.
+        let _ = lan_probe_rx.borrow_and_update();
 
+        let upgrade_timer = sleep(LAN_UPGRADE_INTERVAL);
+
+        tokio::pin!(upgrade_timer);
+
+        let mut upgrade_task: Option<JoinHandle<Option<(EncryptedChannel, EncryptedChannelRx)>>> =
+            None;
+
+        loop {
             tokio::select! {
                 changed = shutdown_rx.changed() => {
                     if changed.is_err() || *shutdown_rx.borrow() {
@@ -682,41 +808,76 @@ impl RemoteHostClient {
                     }
                 }
 
-                _ = sleep(upgrade_wait), if path == RemoteConnectionPath::Relay => {
-                    let Some(inner) = weak.upgrade() else {
+                _ = &mut upgrade_timer, if path == RemoteConnectionPath::Relay && upgrade_task.is_none() => {
+                    upgrade_timer
+                        .as_mut()
+                        .reset(TokioInstant::now() + LAN_UPGRADE_INTERVAL);
+
+                    if let Some(inner) = weak.upgrade() {
+                        let client = Self { inner };
+
+                        if NetworkPreference::from_u8(client.inner.preference.load(Ordering::Relaxed))
+                            != NetworkPreference::RelayOnly
+                        {
+                            upgrade_task = Some(tokio::spawn(async move {
+                                client.try_lan_upgrade().await
+                            }));
+                        }
+                    } else {
                         channel.close(1000, "shutdown");
 
                         break;
-                    };
-
-                    let client = Self { inner };
-
-                    if let Some((new_ch, new_rx)) = client.try_lan_upgrade().await {
-                        channel.close(1000, "upgraded to LAN");
-
-                        channel = new_ch;
-                        rx = new_rx;
-                        path = RemoteConnectionPath::Lan;
-
-                        *client.inner.active.lock() = Some(ActiveChannelHandle {
-                            channel: channel.clone(),
-                            path,
-                        });
-
-                        client.set_state(HostConnectionState::Online { path });
                     }
                 }
 
-                _ = lan_probe_notify.notified(), if path == RemoteConnectionPath::Relay => {
-                    let Some(inner) = weak.upgrade() else {
-                        channel.close(1000, "shutdown");
+                changed = lan_probe_rx.changed(), if path == RemoteConnectionPath::Relay => {
+                    if changed.is_ok() && upgrade_task.is_none() {
+                        upgrade_timer
+                            .as_mut()
+                            .reset(TokioInstant::now() + LAN_UPGRADE_INTERVAL);
 
-                        break;
-                    };
+                        if let Some(inner) = weak.upgrade() {
+                            let client = Self { inner };
 
-                    let client = Self { inner };
+                            if NetworkPreference::from_u8(
+                                client.inner.preference.load(Ordering::Relaxed),
+                            ) != NetworkPreference::RelayOnly
+                            {
+                                upgrade_task = Some(tokio::spawn(async move {
+                                    client.try_lan_upgrade().await
+                                }));
+                            }
+                        } else {
+                            channel.close(1000, "shutdown");
 
-                    if let Some((new_ch, new_rx)) = client.try_lan_upgrade().await {
+                            break;
+                        }
+                    }
+                }
+
+                upgrade_res = async {
+                    upgrade_task
+                        .as_mut()
+                        .expect("upgrade task guarded by select precondition")
+                        .await
+                }, if upgrade_task.is_some() => {
+                    upgrade_task = None;
+
+                    if let Ok(Some((new_ch, new_rx))) = upgrade_res {
+                        let Some(inner) = weak.upgrade() else {
+                            new_ch.close(1000, "shutdown");
+                            channel.close(1000, "shutdown");
+
+                            break;
+                        };
+
+                        let client = Self { inner };
+
+                        info!(
+                            host = %client.inner.host_id.as_str(),
+                            "upgraded active session from Relay to LAN"
+                        );
+
                         channel.close(1000, "upgraded to LAN");
 
                         channel = new_ch;
@@ -765,16 +926,35 @@ impl RemoteHostClient {
                             }
                         }
                         Some(ChannelInbound::Closed(reason)) => {
+                            info!(
+                                host = %client.inner.host_id.as_str(),
+                                ?path,
+                                ?reason,
+                                "active remote session closed"
+                            );
+
                             if reason == ChannelCloseReason::DeviceRevoked {
                                 client.set_state(HostConnectionState::Refused);
                             }
 
                             break;
                         }
-                        None => break,
+                        None => {
+                            info!(
+                                host = %client.inner.host_id.as_str(),
+                                ?path,
+                                "active remote session stream ended"
+                            );
+
+                            break;
+                        }
                     }
                 }
             }
+        }
+
+        if let Some(task) = upgrade_task {
+            task.abort();
         }
 
         if let Some(inner) = weak.upgrade() {
@@ -969,13 +1149,38 @@ async fn race_dial_and_handshake(
             let hello = client_hello.clone();
 
             join_set.spawn(async move {
-                let (ws, _) = timeout(DIAL_TIMEOUT, connect_async(&ws_url))
+                let started = Instant::now();
+
+                let (ws, _) = timeout(LAN_DIAL_TIMEOUT, connect_async(&ws_url))
                     .await
-                    .map_err(|_| RemoteTransportError::HandshakeTimeout)?
-                    .map_err(|err| RemoteTransportError::WebSocket(err.to_string()))?;
+                    .map_err(|_| {
+                        debug!(
+                            endpoint = %ws_url,
+                            elapsed_ms = started.elapsed().as_millis() as u64,
+                            "LAN WebSocket connect timed out"
+                        );
+
+                        RemoteTransportError::HandshakeTimeout
+                    })?
+                    .map_err(|err| {
+                        debug!(
+                            endpoint = %ws_url,
+                            error = %err,
+                            elapsed_ms = started.elapsed().as_millis() as u64,
+                            "LAN WebSocket connect failed"
+                        );
+
+                        RemoteTransportError::WebSocket(err.to_string())
+                    })?;
 
                 let (ws, transport, host_hello) =
                     client_handshake(ws, &dk, &pub_key, psk_copy.as_ref(), &hello).await?;
+
+                debug!(
+                    endpoint = %ws_url,
+                    elapsed_ms = started.elapsed().as_millis() as u64,
+                    "LAN handshake completed"
+                );
 
                 Ok((ws, transport, host_hello, RemoteConnectionPath::Lan))
             });
@@ -1063,8 +1268,11 @@ async fn dial_relay_and_handshake(
     psk: Option<&[u8; 32]>,
     client_hello: &RemoteClientHello,
 ) -> Result<HandshakenStream, RemoteTransportError> {
+    let started = Instant::now();
     let ws_origin = to_ws_origin(&relay.url)?;
     let url = format!("{ws_origin}/v3/client/{}", host_id.as_str());
+
+    debug!(host = %host_id.as_str(), relay_url = %ws_origin, "connecting to relay");
 
     let mut request = url
         .into_client_request()
@@ -1075,10 +1283,35 @@ async fn dial_relay_and_handshake(
 
     request.headers_mut().insert("authorization", auth);
 
-    let (mut ws, _) = timeout(DIAL_TIMEOUT, connect_async(request))
+    let (mut ws, _) = timeout(RELAY_DIAL_TIMEOUT, connect_async(request))
         .await
-        .map_err(|_| RemoteTransportError::HandshakeTimeout)?
-        .map_err(|err| RemoteTransportError::WebSocket(err.to_string()))?;
+        .map_err(|_| {
+            warn!(
+                host = %host_id.as_str(),
+                relay_url = %ws_origin,
+                elapsed_ms = started.elapsed().as_millis() as u64,
+                "relay WebSocket connect timed out"
+            );
+
+            RemoteTransportError::HandshakeTimeout
+        })?
+        .map_err(|err| {
+            warn!(
+                host = %host_id.as_str(),
+                relay_url = %ws_origin,
+                error = %err,
+                elapsed_ms = started.elapsed().as_millis() as u64,
+                "relay WebSocket connect failed"
+            );
+
+            RemoteTransportError::WebSocket(err.to_string())
+        })?;
+
+    debug!(
+        host = %host_id.as_str(),
+        elapsed_ms = started.elapsed().as_millis() as u64,
+        "relay socket connected; awaiting host open frame"
+    );
 
     // Wait for `{"t":"open"}` confirmation from Cloudflare HostRoom DO before starting Noise.
     timeout(RELAY_OPEN_TIMEOUT, async {
@@ -1098,6 +1331,14 @@ async fn dial_relay_and_handshake(
                     if let Some(cf) = frame {
                         let code: u16 = cf.code.into();
 
+                        debug!(
+                            host = %host_id.as_str(),
+                            code,
+                            reason = %cf.reason,
+                            elapsed_ms = started.elapsed().as_millis() as u64,
+                            "relay closed before open frame"
+                        );
+
                         if code == WS_CLOSE_HOST_OFFLINE {
                             return Err(RemoteTransportError::HostOffline);
                         }
@@ -1116,12 +1357,36 @@ async fn dial_relay_and_handshake(
         }
     })
     .await
-    .map_err(|_| RemoteTransportError::HostOffline)??;
+    .map_err(|_| {
+        warn!(
+            host = %host_id.as_str(),
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "timed out waiting for relay open frame"
+        );
+
+        RemoteTransportError::HostOffline
+    })??;
+
+    debug!(
+        host = %host_id.as_str(),
+        elapsed_ms = started.elapsed().as_millis() as u64,
+        "relay open frame received; starting Noise handshake"
+    );
 
     let (ws, transport, host_hello) =
         client_handshake(ws, device_key, host_public_key, psk, client_hello).await?;
 
+    debug!(
+        host = %host_id.as_str(),
+        elapsed_ms = started.elapsed().as_millis() as u64,
+        "relay Noise handshake completed"
+    );
+
     Ok((ws, transport, host_hello, RemoteConnectionPath::Relay))
+}
+
+fn bump_watch(tx: &watch::Sender<u64>) {
+    tx.send_modify(|n| *n = n.wrapping_add(1));
 }
 
 fn error_priority(err: &RemoteTransportError) -> u8 {

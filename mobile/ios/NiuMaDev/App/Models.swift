@@ -49,6 +49,15 @@ extension HostStatusKind {
         }
     }
 
+    var isConnecting: Bool {
+        switch self {
+        case .connecting, .reconnecting:
+            return true
+        default:
+            return false
+        }
+    }
+
     var label: String {
         switch self {
         case .onlineLan: tr("LAN")

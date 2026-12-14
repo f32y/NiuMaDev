@@ -114,7 +114,7 @@ impl Write for RingWriter {
 /// Installs the global tracing subscriber capturing `nmd_mobile` and `nmd_remote` logs.
 pub(crate) fn init_mobile_logging() {
     INIT.get_or_init(|| {
-        let filter = EnvFilter::new("warn,nmd_mobile=debug,nmd_remote=info,nmd_remote_core=info");
+        let filter = EnvFilter::new("warn,nmd_mobile=debug,nmd_remote=debug,nmd_remote_core=info");
 
         let _ = tracing_subscriber::fmt()
             .with_env_filter(filter)
@@ -167,5 +167,19 @@ mod tests {
         assert!(!clean.contains("supersecret"));
         assert!(!clean.contains("tok123"));
         assert!(clean.contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn captures_tracing_events_in_diagnostic_log() {
+        init_mobile_logging();
+        clear_diagnostic_log();
+
+        tracing::info!("mobile diagnostic capture smoke test Bearer secret-token");
+
+        let log = diagnostic_log();
+
+        assert!(log.contains("mobile diagnostic capture smoke test"));
+        assert!(!log.contains("secret-token"));
+        assert!(log.contains("[REDACTED]"));
     }
 }

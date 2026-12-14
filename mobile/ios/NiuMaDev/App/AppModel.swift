@@ -143,6 +143,7 @@ final class AppModel {
 
     private let pathMonitor = NWPathMonitor()
     private let pathQueue = DispatchQueue(label: "io.f32.niumadev.network-path")
+    private var lastNetworkFingerprint: String?
     private var backgroundTaskId: UIBackgroundTaskIdentifier = .invalid
     private var observerBridge: CoreObserverBridge?
 
@@ -671,9 +672,28 @@ final class AppModel {
     }
 
     private func startNetworkMonitor() {
-        pathMonitor.pathUpdateHandler = { [weak self] _ in
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            let interfaces = path.availableInterfaces
+                .map { "\($0.name):\($0.type)" }
+                .sorted()
+                .joined(separator: ",")
+
+            let fingerprint = "\(path.status)|\(interfaces)|\(path.isExpensive)|\(path.isConstrained)"
+
             Task { @MainActor in
-                self?.core?.networkChanged()
+                guard let self else { return }
+
+                // Skip the initial snapshot emitted on monitor startup and duplicate updates
+                // so active dials and Relay sessions are not disturbed without a real path change.
+                if let previous = self.lastNetworkFingerprint {
+                    guard previous != fingerprint else { return }
+
+                    self.lastNetworkFingerprint = fingerprint
+
+                    self.core?.networkChanged()
+                } else {
+                    self.lastNetworkFingerprint = fingerprint
+                }
             }
         }
 

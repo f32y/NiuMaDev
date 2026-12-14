@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use nmd_base::id::{
     BackgroundTaskId, BlobId, ChatId, DeviceId, HtmlRenderId, ProviderId, SubagentId, WorkspaceId,
@@ -21,7 +21,8 @@ use nmd_remote_core::{DeviceKey, format_grouped_device_id};
 use parking_lot::Mutex;
 use tokio::runtime::{Builder as TokioBuilder, Handle as TokioHandle, Runtime as TokioRuntime};
 use tokio::sync::{broadcast, watch};
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
+use tracing::{debug, info, warn};
 
 use crate::chat::{BackgroundTaskHandle, ChatSessionHandle, SubagentSessionHandle};
 use crate::diagnostics::init_mobile_logging;
@@ -33,6 +34,7 @@ use crate::records::{
 };
 
 const EVENT_BUS_CAP: usize = 256;
+const HOST_READY_FALLBACK_DELAY: Duration = Duration::from_secs(2);
 
 #[derive(Default)]
 struct CachedHostData {
@@ -41,6 +43,9 @@ struct CachedHostData {
     provider_quotas: Vec<ProviderQuotaSnapshot>,
     chats: Vec<RemoteChatSummary>,
     feed: Vec<RemoteFeedEntry>,
+    has_synced: bool,
+    syncing: bool,
+    sync_generation: u64,
 }
 
 struct CoreState {
@@ -113,7 +118,15 @@ impl MobileCore {
         });
 
         // Spawn clients for all persisted hosts.
-        for host in core.store.list() {
+        let persisted_hosts = core.store.list();
+
+        info!(
+            device = %core.device_key.device_id().as_str(),
+            paired_hosts = persisted_hosts.len(),
+            "mobile core initialized"
+        );
+
+        for host in persisted_hosts {
             core.ensure_host_client(host.host_id);
         }
 
@@ -159,7 +172,12 @@ impl MobileCore {
     }
 
     pub fn set_app_phase(&self, phase: AppPhase) {
-        let foreground = phase == AppPhase::Active;
+        // Keep active sockets alive across transient iOS `.inactive` transitions
+        // (such as Control Center, Notification Center, or Face ID sheets).
+        let foreground = phase != AppPhase::Background;
+
+        info!(?phase, foreground, "mobile app phase updated");
+
         let clients: Vec<RemoteHostClient> = self.state.lock().clients.values().cloned().collect();
 
         for client in clients {
@@ -169,6 +187,8 @@ impl MobileCore {
 
     pub fn set_network_mode(&self, mode: NetworkMode) {
         let pref: NetworkPreference = mode.into();
+
+        info!(?mode, "mobile network mode updated");
 
         let clients: Vec<RemoteHostClient> = {
             let mut st = self.state.lock();
@@ -184,6 +204,8 @@ impl MobileCore {
     }
 
     pub fn network_changed(&self) {
+        debug!("mobile network path update received");
+
         let clients: Vec<RemoteHostClient> = self.state.lock().clients.values().cloned().collect();
 
         for client in clients {
@@ -199,6 +221,8 @@ impl MobileCore {
 
         let host_id = record.host_id.clone();
 
+        info!(host = %host_id.as_str(), "paired desktop host");
+
         self.store.upsert(record.clone())?;
         self.ensure_host_client(host_id);
         self.observer.hosts_changed();
@@ -206,6 +230,7 @@ impl MobileCore {
         Ok(PairedHostRecordView::from_record(
             &record,
             HostConnectionState::Connecting,
+            false,
         ))
     }
 
@@ -278,25 +303,38 @@ impl MobileCore {
     pub fn hosts(&self) -> Vec<PairedHostRecordView> {
         let records = self.store.list();
 
-        let clients: Vec<Option<RemoteHostClient>> = {
+        let snapshots: Vec<(Option<RemoteHostClient>, bool, bool)> = {
             let st = self.state.lock();
 
             records
                 .iter()
-                .map(|rec| st.clients.get(&rec.host_id).cloned())
+                .map(|rec| {
+                    let client = st.clients.get(&rec.host_id).cloned();
+
+                    let (syncing, has_synced) = st
+                        .cache
+                        .get(&rec.host_id)
+                        .map(|c| (c.syncing, c.has_synced))
+                        .unwrap_or((false, false));
+
+                    (client, syncing, has_synced)
+                })
                 .collect()
         };
 
         records
             .iter()
-            .zip(clients)
-            .map(|(rec, client)| {
+            .zip(snapshots)
+            .map(|(rec, (client, syncing, has_synced))| {
                 let status = client
                     .as_ref()
                     .map(RemoteHostClient::state)
                     .unwrap_or(HostConnectionState::Disconnected);
 
-                PairedHostRecordView::from_record(rec, status)
+                let is_syncing = matches!(status, HostConnectionState::Online { .. })
+                    && (syncing || !has_synced);
+
+                PairedHostRecordView::from_record(rec, status, is_syncing)
             })
             .collect()
     }
@@ -831,23 +869,91 @@ impl MobileCore {
         let state = Arc::clone(&self.state);
         let observer = Arc::clone(&self.observer);
 
+        {
+            let mut st = state.lock();
+
+            st.cache.entry(host_id.clone()).or_default().syncing = true;
+        }
+
+        observer.hosts_changed();
+
         self.runtime.spawn(async move {
-            if let Ok(val) = client.request(RemoteCommand::HostInfo).await
-                && let Ok(info) = serde_json::from_value::<RemoteHostInfo>(val)
-            {
-                apply_host_info_into(&state, &observer, &host_id, info);
+            let started = Instant::now();
+
+            let (info_res, feed_res) = tokio::join!(
+                client.request(RemoteCommand::HostInfo),
+                client.request(RemoteCommand::FeedSnapshot),
+            );
+
+            match info_res {
+                Ok(val) => match serde_json::from_value::<RemoteHostInfo>(val) {
+                    Ok(info) => {
+                        info!(
+                            host = %host_id.as_str(),
+                            workspaces = info.workspaces.len(),
+                            chats = info.chats.len(),
+                            elapsed_ms = started.elapsed().as_millis() as u64,
+                            "refreshed host info"
+                        );
+
+                        apply_host_info_into(&state, &observer, &host_id, info);
+                    }
+                    Err(err) => {
+                        warn!(
+                            host = %host_id.as_str(),
+                            error = %err,
+                            "failed to decode HostInfo response"
+                        );
+
+                        clear_host_syncing(&state, &observer, &host_id);
+                    }
+                },
+                Err(err) => {
+                    warn!(
+                        host = %host_id.as_str(),
+                        error = %err,
+                        elapsed_ms = started.elapsed().as_millis() as u64,
+                        "HostInfo RPC failed"
+                    );
+
+                    clear_host_syncing(&state, &observer, &host_id);
+                }
             }
 
-            if let Ok(val) = client.request(RemoteCommand::FeedSnapshot).await
-                && let Ok(feed) = serde_json::from_value::<Vec<RemoteFeedEntry>>(val)
-            {
-                {
-                    let mut st = state.lock();
+            match feed_res {
+                Ok(val) => match serde_json::from_value::<Vec<RemoteFeedEntry>>(val) {
+                    Ok(feed) => {
+                        debug!(
+                            host = %host_id.as_str(),
+                            entries = feed.len(),
+                            elapsed_ms = started.elapsed().as_millis() as u64,
+                            "refreshed feed snapshot"
+                        );
 
-                    st.cache.entry(host_id).or_default().feed = feed;
+                        {
+                            let mut st = state.lock();
+
+                            st.cache.entry(host_id).or_default().feed = feed;
+                        }
+
+                        observer.feed_changed();
+                    }
+                    Err(err) => {
+                        warn!(
+                            host = %host_id.as_str(),
+                            error = %err,
+                            "failed to decode FeedSnapshot response"
+                        );
+                    }
+                },
+                Err(err) => {
+                    warn!(
+                        host = %host_id.as_str(),
+                        error = %err,
+                        elapsed_ms = started.elapsed().as_millis() as u64,
+                        "FeedSnapshot RPC failed"
+                    );
                 }
-
-                observer.feed_changed();
             }
         });
     }
@@ -870,12 +976,36 @@ fn process_client_event(
             host_id,
             state: conn_state,
         } => {
+            info!(
+                host = %host_id.as_str(),
+                state = ?conn_state,
+                "host connection state changed"
+            );
+
+            let fallback_sync = if matches!(conn_state, HostConnectionState::Online { .. }) {
+                let mut st = state.lock();
+
+                let client = st.clients.get(&host_id).cloned();
+                let entry = st.cache.entry(host_id.clone()).or_default();
+
+                entry.syncing = true;
+                entry.sync_generation = entry.sync_generation.wrapping_add(1);
+
+                client.map(|c| (c, entry.sync_generation))
+            } else {
+                let mut st = state.lock();
+
+                if let Some(entry) = st.cache.get_mut(&host_id) {
+                    entry.syncing = false;
+                }
+
+                None
+            };
+
             observer.hosts_changed();
 
-            if matches!(conn_state, HostConnectionState::Online { .. })
-                && let Some(client) = state.lock().clients.get(&host_id).cloned()
-            {
-                spawn_refresh_feed_on(tokio, state, observer, host_id, client);
+            if let Some((client, generation)) = fallback_sync {
+                spawn_initial_sync_fallback(tokio, state, observer, host_id, client, generation);
             }
         }
         ClientHostEvent::HostUpdated { .. } => {
@@ -883,6 +1013,14 @@ fn process_client_event(
         }
         ClientHostEvent::RemoteEvent { host_id, event } => match *event {
             RemoteEvent::HostReady { info } => {
+                info!(
+                    host = %host_id.as_str(),
+                    workspaces = info.workspaces.len(),
+                    providers = info.providers.len(),
+                    chats = info.chats.len(),
+                    "received HostReady snapshot"
+                );
+
                 apply_host_info_into(state, observer, &host_id, *info);
 
                 if let Some(client) = state.lock().clients.get(&host_id).cloned() {
@@ -959,9 +1097,120 @@ fn apply_host_info_into(
         entry.providers = info.providers;
         entry.provider_quotas = info.provider_quotas;
         entry.chats = info.chats;
+        entry.has_synced = true;
+        entry.syncing = false;
+        entry.sync_generation = entry.sync_generation.wrapping_add(1);
     }
 
+    observer.hosts_changed();
     observer.host_data_changed(host_id.as_str().to_string());
+}
+
+fn clear_host_syncing(
+    state: &Arc<Mutex<CoreState>>,
+    observer: &Arc<dyn CoreObserver>,
+    host_id: &DeviceId,
+) {
+    let changed = {
+        let mut st = state.lock();
+
+        if let Some(entry) = st.cache.get_mut(host_id) {
+            let was = entry.syncing;
+
+            entry.syncing = false;
+
+            was
+        } else {
+            false
+        }
+    };
+
+    if changed {
+        observer.hosts_changed();
+    }
+}
+
+fn spawn_initial_sync_fallback(
+    tokio: &TokioHandle,
+    state: &Arc<Mutex<CoreState>>,
+    observer: &Arc<dyn CoreObserver>,
+    host_id: DeviceId,
+    client: RemoteHostClient,
+    expected_generation: u64,
+) {
+    let state = Arc::clone(state);
+    let observer = Arc::clone(observer);
+
+    tokio.spawn(async move {
+        sleep(HOST_READY_FALLBACK_DELAY).await;
+
+        let still_waiting = {
+            let st = state.lock();
+
+            st.cache
+                .get(&host_id)
+                .is_some_and(|c| c.syncing && c.sync_generation == expected_generation)
+        };
+
+        if !still_waiting || !matches!(client.state(), HostConnectionState::Online { .. }) {
+            return;
+        }
+
+        info!(
+            host = %host_id.as_str(),
+            "HostReady not received after connect; requesting HostInfo and FeedSnapshot"
+        );
+
+        let started = Instant::now();
+
+        let (info_res, feed_res) = tokio::join!(
+            client.request(RemoteCommand::HostInfo),
+            client.request(RemoteCommand::FeedSnapshot),
+        );
+
+        match info_res {
+            Ok(val) => match serde_json::from_value::<RemoteHostInfo>(val) {
+                Ok(info) => {
+                    info!(
+                        host = %host_id.as_str(),
+                        workspaces = info.workspaces.len(),
+                        chats = info.chats.len(),
+                        elapsed_ms = started.elapsed().as_millis() as u64,
+                        "fallback HostInfo succeeded"
+                    );
+
+                    apply_host_info_into(&state, &observer, &host_id, info);
+                }
+                Err(err) => {
+                    warn!(host = %host_id.as_str(), error = %err, "fallback HostInfo decode failed");
+
+                    clear_host_syncing(&state, &observer, &host_id);
+                }
+            },
+            Err(err) => {
+                warn!(
+                    host = %host_id.as_str(),
+                    error = %err,
+                    elapsed_ms = started.elapsed().as_millis() as u64,
+                    "fallback HostInfo RPC failed"
+                );
+
+                clear_host_syncing(&state, &observer, &host_id);
+            }
+        }
+
+        if let Ok(val) = feed_res
+            && let Ok(feed) = serde_json::from_value::<Vec<RemoteFeedEntry>>(val)
+        {
+            {
+                let mut st = state.lock();
+
+                st.cache.entry(host_id).or_default().feed = feed;
+            }
+
+            observer.feed_changed();
+        }
+    });
 }
 
 fn upsert_cached_chat_into(
@@ -1000,16 +1249,38 @@ fn spawn_refresh_feed_on(
     let observer = Arc::clone(observer);
 
     tokio.spawn(async move {
-        if let Ok(val) = client.request(RemoteCommand::FeedSnapshot).await
-            && let Ok(feed) = serde_json::from_value::<Vec<RemoteFeedEntry>>(val)
-        {
-            {
-                let mut st = state.lock();
+        let started = Instant::now();
 
-                st.cache.entry(host_id).or_default().feed = feed;
+        match client.request(RemoteCommand::FeedSnapshot).await {
+            Ok(val) => match serde_json::from_value::<Vec<RemoteFeedEntry>>(val) {
+                Ok(feed) => {
+                    debug!(
+                        host = %host_id.as_str(),
+                        entries = feed.len(),
+                        elapsed_ms = started.elapsed().as_millis() as u64,
+                        "feed snapshot updated"
+                    );
+
+                    {
+                        let mut st = state.lock();
+
+                        st.cache.entry(host_id).or_default().feed = feed;
+                    }
+
+                    observer.feed_changed();
+                }
+                Err(err) => {
+                    warn!(host = %host_id.as_str(), error = %err, "failed to decode FeedSnapshot");
+                }
+            },
+            Err(err) => {
+                warn!(
+                    host = %host_id.as_str(),
+                    error = %err,
+                    elapsed_ms = started.elapsed().as_millis() as u64,
+                    "FeedSnapshot RPC failed"
+                );
             }
-
-            observer.feed_changed();
         }
     });
 }

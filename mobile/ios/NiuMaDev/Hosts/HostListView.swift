@@ -312,6 +312,12 @@ private struct HostSectionView: View {
         Section {
             if !host.status.isOnline && chats.isEmpty {
                 HStack(spacing: 10) {
+                    if host.status.isConnecting {
+                        ProgressView()
+                            .controlSize(.small)
+                            .tint(Theme.accent)
+                    }
+
                     Text(statusHint)
                         .font(.subheadline)
                         .foregroundStyle(Theme.secondary)
@@ -324,6 +330,17 @@ private struct HostSectionView: View {
                         }
                         .buttonStyle(GlassActionPillStyle(tint: Theme.accent))
                     }
+                }
+                .listRowBackground(Theme.card)
+            } else if host.status.isOnline && host.isSyncing && workspaces.isEmpty && chats.isEmpty {
+                HStack(spacing: 10) {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(Theme.accent)
+
+                    Text(tr("Loading workspaces..."))
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.secondary)
                 }
                 .listRowBackground(Theme.card)
             } else if workspaces.isEmpty && chats.isEmpty {
@@ -459,6 +476,12 @@ private struct HostSectionView: View {
 
                 StatusBadge(text: host.status.label, color: host.status.color)
                     .textCase(nil)
+
+                if host.status.isOnline && host.isSyncing {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .tint(Theme.accent)
+                }
 
                 Spacer()
 

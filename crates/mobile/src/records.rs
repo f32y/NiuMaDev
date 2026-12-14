@@ -85,12 +85,17 @@ pub struct PairedHostRecordView {
     pub lan_addresses: Vec<String>,
     pub relay_url: Option<String>,
     pub status: HostStatusKind,
+    pub is_syncing: bool,
     pub paired_at_ms: u64,
     pub last_connected_at_ms: u64,
 }
 
 impl PairedHostRecordView {
-    pub fn from_record(record: &PairedHostRecord, status: HostConnectionState) -> Self {
+    pub fn from_record(
+        record: &PairedHostRecord,
+        status: HostConnectionState,
+        is_syncing: bool,
+    ) -> Self {
         Self {
             host_id: record.host_id.as_str().to_string(),
             formatted_host_id: format_grouped_device_id(record.host_id.as_str()),
@@ -100,6 +105,7 @@ impl PairedHostRecordView {
             lan_addresses: record.lan_addresses.clone(),
             relay_url: record.relay.as_ref().map(|r| r.url.clone()),
             status: status.into(),
+            is_syncing,
             paired_at_ms: record.paired_at_ms,
             last_connected_at_ms: record.last_connected_at_ms,
         }

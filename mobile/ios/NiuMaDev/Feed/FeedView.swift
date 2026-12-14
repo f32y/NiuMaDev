@@ -16,33 +16,45 @@ struct FeedView: View {
                     onPair: { model.showingPairing = true }
                 )
             } else if model.feedEntries.isEmpty {
+                let isSyncing = model.hosts.contains { $0.status.isConnecting || ($0.status.isOnline && $0.isSyncing) }
+
                 ScrollView {
                     VStack(spacing: 16) {
                         Spacer(minLength: 80)
 
-                        Image(systemName: "tray")
-                            .font(.system(size: 44))
-                            .foregroundStyle(Theme.tertiary)
+                        if isSyncing {
+                            ProgressView()
+                                .controlSize(.regular)
+                                .tint(Theme.accent)
 
-                        Text(tr("All Caught Up"))
-                            .font(.title3.weight(.semibold))
-                            .foregroundStyle(Theme.ink)
+                            Text(tr("Syncing sessions..."))
+                                .font(.title3.weight(.semibold))
+                                .foregroundStyle(Theme.ink)
+                        } else {
+                            Image(systemName: "tray")
+                                .font(.system(size: 44))
+                                .foregroundStyle(Theme.tertiary)
 
-                        Text(tr("Active Agent tasks and approvals across your paired computers will appear here."))
-                            .font(.subheadline)
-                            .foregroundStyle(Theme.secondary)
-                            .multilineTextAlignment(.center)
-                            .padding(.horizontal, 36)
+                            Text(tr("All Caught Up"))
+                                .font(.title3.weight(.semibold))
+                                .foregroundStyle(Theme.ink)
 
-                        if let firstOnline = model.hosts.first(where: { $0.status.isOnline }) {
-                            Button {
-                                model.newSessionHostId = firstOnline.hostId
-                            } label: {
-                                Label(tr("New Session"), systemImage: "plus")
+                            Text(tr("Active Agent tasks and approvals across your paired computers will appear here."))
+                                .font(.subheadline)
+                                .foregroundStyle(Theme.secondary)
+                                .multilineTextAlignment(.center)
+                                .padding(.horizontal, 36)
+
+                            if let firstOnline = model.hosts.first(where: { $0.status.isOnline }) {
+                                Button {
+                                    model.newSessionHostId = firstOnline.hostId
+                                } label: {
+                                    Label(tr("New Session"), systemImage: "plus")
+                                }
+                                .buttonStyle(PrimaryButtonStyle())
+                                .frame(maxWidth: 220)
+                                .padding(.top, 8)
                             }
-                            .buttonStyle(PrimaryButtonStyle())
-                            .frame(maxWidth: 220)
-                            .padding(.top, 8)
                         }
                     }
                     .frame(maxWidth: .infinity)

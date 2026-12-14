@@ -27,12 +27,20 @@ esac
 
 # Strip Xcode's iOS SDKROOT so proc macros and build scripts link against macOS.
 in_login_shell() {
-    env -i HOME="$HOME" USER="${USER:-}" LOGNAME="${LOGNAME:-}" \
-        TMPDIR="${TMPDIR:-/tmp}" \
-        DEVELOPER_DIR="${DEVELOPER_DIR:-}" \
-        CARGO_NET_OFFLINE="${CARGO_NET_OFFLINE:-}" \
-        IPHONEOS_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET:-18.0}" \
-        "${SHELL:-/bin/zsh}" -lc 'cd "$0" && exec "$@"' "$root" "$@"
+    if [ -n "${CARGO_NET_OFFLINE:-}" ]; then
+        env -i HOME="$HOME" USER="${USER:-}" LOGNAME="${LOGNAME:-}" \
+            TMPDIR="${TMPDIR:-/tmp}" \
+            DEVELOPER_DIR="${DEVELOPER_DIR:-}" \
+            CARGO_NET_OFFLINE="$CARGO_NET_OFFLINE" \
+            IPHONEOS_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET:-18.0}" \
+            "${SHELL:-/bin/zsh}" -lc 'cd "$0" && exec "$@"' "$root" "$@"
+    else
+        env -i HOME="$HOME" USER="${USER:-}" LOGNAME="${LOGNAME:-}" \
+            TMPDIR="${TMPDIR:-/tmp}" \
+            DEVELOPER_DIR="${DEVELOPER_DIR:-}" \
+            IPHONEOS_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET:-18.0}" \
+            "${SHELL:-/bin/zsh}" -lc 'cd "$0" && exec "$@"' "$root" "$@"
+    fi
 }
 
 in_login_shell cargo build -p nmd_mobile --lib --profile "$profile" --target "$target"

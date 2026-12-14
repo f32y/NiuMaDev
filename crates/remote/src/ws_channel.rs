@@ -29,6 +29,8 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+#[cfg(any(feature = "client", feature = "host"))]
+use tracing::warn;
 #[cfg(feature = "host")]
 use wtransport::VarInt;
 #[cfg(feature = "host")]
@@ -430,6 +432,10 @@ fn spawn_encrypted_socket(
                 }
             }
         };
+
+        if !matches!(close_reason, ChannelCloseReason::Normal) {
+            warn!(reason = ?close_reason, "encrypted remote channel closed");
+        }
 
         let _ = in_tx.send(ChannelInbound::Closed(close_reason)).await;
     });
