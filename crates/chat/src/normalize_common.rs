@@ -4,7 +4,7 @@ use nmd_protocol::chat::{
     ChatConfigOption, ConfigSelectOption, QuestionField, QuestionFieldKind, QuestionOption,
     QuestionPrompt, QuestionPromptSource, UrlPrompt,
 };
-use nmd_protocol::provider::{format_thought_level_label, thought_level_description};
+use nmd_storage::provider::{format_thought_level_label, thought_level_description};
 use serde_json::{Map, Value};
 use uuid::Uuid;
 

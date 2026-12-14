@@ -1,6 +1,5 @@
-use nmd_protocol::remote::REMOTE_PROTOCOL_MAJOR;
-
 use crate::error::RemoteCoreError;
+use crate::protocol::REMOTE_PROTOCOL_MAJOR;
 
 pub const PREFACE_MAGIC: [u8; 4] = *b"NMDR";
 pub const PREFACE_LEN: usize = 7;

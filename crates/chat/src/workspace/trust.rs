@@ -18,8 +18,7 @@ use nmd_protocol::trust::{
     WorkspaceTrustApproveResult, WorkspaceTrustDisabledReason, WorkspaceTrustPolicy,
     WorkspaceTrustPrepareResult,
 };
-use nmd_protocol::workspace::WorkspaceConfig;
-use nmd_storage::records::RepoScriptTrustRecord;
+use nmd_storage::records::{RepoScriptTrustRecord, WorkspaceConfig};
 use nmd_storage::utils::sha256_hex;
 use parking_lot::Mutex;
 use serde_json::{Map, Value};
@@ -1381,7 +1380,7 @@ mod path_normalization_tests {
         use nmd_protocol::trust::{
             RepoScriptApprovalMode, WorkspaceTrustPolicy, WorkspaceTrustPrepareResult,
         };
-        use nmd_protocol::workspace::WorkspaceConfig;
+        use nmd_storage::records::WorkspaceConfig;
         use tempfile::TempDir;
 
         use super::{

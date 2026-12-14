@@ -4,8 +4,10 @@ use nmd_protocol::chat::{
     ChatConfigOption, ChatConfigOptionKind, ChatConfigOptionType, ConfigSelectOption,
 };
 use nmd_protocol::provider::{
-    DiscoveredProviderModel, ModelOptionChoice, ModelOptionDescriptor, ModelThoughtLevelsPolicy,
-    ProviderConfig, ProviderKind, ProviderModelSettings, format_thought_level_label,
+    DiscoveredProviderModel, ModelOptionChoice, ModelOptionDescriptor, ProviderKind,
+};
+use nmd_storage::provider::{
+    ModelThoughtLevelsPolicy, ProviderConfig, ProviderModelSettings, format_thought_level_label,
 };
 
 use crate::codex::normalize::CodexModelDescriptor;

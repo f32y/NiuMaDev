@@ -13,12 +13,12 @@ use nmd_chat::workspace::{
     resolve_agent_trust_preset, should_pre_trust_workspace,
 };
 use nmd_platform::blocking::run_blocking;
-use nmd_protocol::provider::ProviderConfig;
 use nmd_protocol::trust::{
     RepoScriptApprovalMode, RepoScriptFileDigest, WorkspaceTrustApproveResult,
     WorkspaceTrustPrepareResult,
 };
-use nmd_protocol::workspace::WorkspaceConfig;
+use nmd_storage::provider::ProviderConfig;
+use nmd_storage::records::WorkspaceConfig;
 use tokio::runtime::Handle;
 
 use super::{AppRuntime, now_ms};

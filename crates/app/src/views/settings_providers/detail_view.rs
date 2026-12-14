@@ -9,9 +9,10 @@ use nmd_chat::provider_ops::{
 };
 use nmd_chat_ui::{ProviderIcon, ProviderLogo};
 use nmd_i18n::tr;
-use nmd_protocol::provider::{
+use nmd_protocol::provider::ProviderStatusState;
+use nmd_storage::provider::{
     DEFAULT_CUSTOM_CACHE_TTL_MINUTES, PROMPT_CACHE_TTL_MAX_MINUTES, PROMPT_CACHE_TTL_MIN_MINUTES,
-    PromptCacheTtl, ProviderOptions, ProviderStatusState,
+    PromptCacheTtl, ProviderOptions,
 };
 use nmd_ui::{
     ActiveTheme, Badge, Button, ConfirmDialog, Disableable, Divider, Icon, IconButton, IconName,

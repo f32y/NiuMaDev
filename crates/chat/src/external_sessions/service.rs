@@ -10,13 +10,16 @@ use nmd_base::FieldPatch;
 use nmd_base::id::{ChatId, ExternalChatId, ProviderId};
 use nmd_platform::blocking::spawn_blocking;
 use nmd_protocol::chat::{ChatBackendMeta, ExternalImportMeta, TranscriptItem};
-use nmd_protocol::provider::{ProviderConfig, ProviderKind};
+use nmd_protocol::provider::ProviderKind;
 use nmd_protocol::workspace::{
     ChatKind, ChatLifecycle, ExternalChatCandidate, ExternalChatImportOutcome, ExternalChatPreview,
-    ExternalChatSource, ExternalChatSyncState, WorkspaceConfig,
+    ExternalChatSource, ExternalChatSyncState,
 };
 use nmd_storage::blob_store::BlobStore;
-use nmd_storage::records::{ChatListFilter, ChatRecord, ChatRecordPatch, ExternalChatCacheRecord};
+use nmd_storage::provider::ProviderConfig;
+use nmd_storage::records::{
+    ChatListFilter, ChatRecord, ChatRecordPatch, ExternalChatCacheRecord, WorkspaceConfig,
+};
 use nmd_storage::{Database, DbRead, DbWrite, StorageError};
 use uuid::Uuid;
 

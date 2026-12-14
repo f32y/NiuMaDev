@@ -12,8 +12,8 @@ use nmd_protocol::chat::{
     ChatConfigOption, ContextUsage, SlashCommand, SlashCommandKind, SteeringMode,
     SubagentStopOutcome,
 };
-use nmd_protocol::mcp::McpServerConfig;
 use nmd_protocol::provider::ProviderKind;
+use nmd_storage::mcp::McpServerConfig;
 use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
 use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot};

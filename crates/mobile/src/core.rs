@@ -8,13 +8,13 @@ use std::time::Duration;
 use nmd_base::id::{
     BackgroundTaskId, BlobId, ChatId, DeviceId, HtmlRenderId, ProviderId, SubagentId, WorkspaceId,
 };
-use nmd_protocol::remote::{
-    RemoteChatSummary, RemoteCommand, RemoteDevicePlatform, RemoteEvent, RemoteFeedEntry,
-    RemoteHostInfo, RemoteProviderSummary, RemoteWorkspaceSummary,
-};
 use nmd_remote::{
     ClientHostEvent, ClientIdentityMeta, ClientSecretStore, HostConnectionState, NetworkPreference,
     PairedHostStore, RemoteHostClient, pair_with_uri,
+};
+use nmd_remote_core::protocol::{
+    RemoteChatSummary, RemoteCommand, RemoteDevicePlatform, RemoteEvent, RemoteFeedEntry,
+    RemoteHostInfo, RemoteProviderSummary, RemoteWorkspaceSummary,
 };
 use nmd_remote_core::{DeviceKey, format_grouped_device_id};
 use parking_lot::Mutex;

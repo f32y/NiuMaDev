@@ -20,12 +20,12 @@ use nmd_chat::workspace::{
 };
 use nmd_platform::login_env::LoginShellEnv;
 use nmd_platform::path::resolve_home_dir;
-use nmd_protocol::mcp::{McpServerApproval, McpServerConfig, McpTransportConfig};
 use nmd_protocol::provider::{
-    DiscoveredProviderModel, ProviderConfig, ProviderEnvVar, ProviderStatusSnapshot,
-    ProviderStatusState,
+    DiscoveredProviderModel, ProviderStatusSnapshot, ProviderStatusState,
 };
-use nmd_protocol::workspace::WorkspaceConfig;
+use nmd_storage::mcp::{McpServerApproval, McpServerConfig, McpTransportConfig};
+use nmd_storage::provider::{ProviderConfig, ProviderEnvVar};
+use nmd_storage::records::WorkspaceConfig;
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 

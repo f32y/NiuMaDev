@@ -12,7 +12,7 @@ use nmd_base::path::normalize_local_path;
 use nmd_platform::blocking as task;
 use nmd_platform::path::to_native_path_buf;
 use nmd_protocol::chat::{FileReference, FileReferenceKind};
-use nmd_protocol::workspace::WorkspaceConfig;
+use nmd_storage::records::WorkspaceConfig;
 use parking_lot::Mutex;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;

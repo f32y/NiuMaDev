@@ -7,7 +7,7 @@ use gpui::{
     Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
 use nmd_i18n::{UiLocale, tr, translate_in_app};
-use nmd_protocol::state::SendShortcut;
+use nmd_storage::preferences::SendShortcut;
 use nmd_ui::{
     ActiveTheme, Badge, Button, Disableable, Icon, IconButton, IconName, Kbd, SegmentOption,
     SegmentedControl, SettingGroup, SettingRow, TextInputEvent, TextInputView, Theme, UiSize,

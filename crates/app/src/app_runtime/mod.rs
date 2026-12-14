@@ -50,22 +50,23 @@ use nmd_protocol::chat::{
     BlobRef, ChatConfigOption, ChatPatch, ChatSnapshot, ConversationOutline, FileReference,
     SubagentViewSnapshot, TranscriptItem,
 };
-use nmd_protocol::mcp::{McpServerConfig, PersistedMcpApprovals};
-use nmd_protocol::provider::{DiscoveredProviderModel, ProviderConfig, ProviderEnvVar};
-use nmd_protocol::remote::{RemoteActivePairing, RemoteHostConfigPatch, RemoteHostStatus};
-use nmd_protocol::state::AppPreferencesPatch;
-use nmd_protocol::terminal::TerminalRecord;
-use nmd_protocol::theme::CustomThemeFile;
-use nmd_protocol::workspace::{ChatKind, WorkspaceConfig, WorkspaceGitBranch};
+use nmd_protocol::provider::DiscoveredProviderModel;
+use nmd_protocol::workspace::{ChatKind, WorkspaceGitBranch};
 use nmd_remote::RemoteHostService;
+use nmd_remote_core::protocol::{RemoteActivePairing, RemoteHostConfigPatch, RemoteHostStatus};
 use nmd_storage::blob_store::{BlobPruneResult, BlobStore, BlobStoreStats};
 use nmd_storage::error::StorageError;
 use nmd_storage::html_render_store::HtmlRenderStore;
+use nmd_storage::mcp::{McpServerConfig, PersistedMcpApprovals};
+use nmd_storage::preferences::AppPreferencesPatch;
+use nmd_storage::provider::{ProviderConfig, ProviderEnvVar};
 use nmd_storage::records::{
     ChatListFilter, ChatRecord, EarlierChatFindSummary, GlobalSearchQuery, GlobalSearchResponse,
-    RepoScriptTrustRecord, StorageStats, TranscriptPage, TranscriptSliceFilter,
+    RepoScriptTrustRecord, StorageStats, TerminalRecord, TranscriptPage, TranscriptSliceFilter,
+    WorkspaceConfig,
 };
 use nmd_storage::secret_cipher::{SecretCipher, load_or_create_secret_key};
+use nmd_storage::theme::CustomThemeFile;
 use nmd_storage::theme_store::{ThemeDeleteResult, ThemeImportResult, ThemeStore};
 use nmd_storage::{
     CoalesceKey, Database, DbRead, DbWrite, TemporaryWorkspacePurge, migrate_file_if_needed,

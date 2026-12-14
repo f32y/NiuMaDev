@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use nmd_base::id::ProviderId;
 use nmd_platform::login_env::LoginShellEnv;
-use nmd_protocol::mcp::McpServerConfig;
+use nmd_storage::mcp::McpServerConfig;
 use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};

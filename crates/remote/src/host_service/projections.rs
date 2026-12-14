@@ -9,12 +9,12 @@ use nmd_protocol::chat::{
     ViewCursor, ViewSlots, classify_chat_feed_bucket, derive_view_slots_activity,
     question_prompt_title,
 };
-use nmd_protocol::remote::{
+use nmd_protocol::workspace::ChatLifecycle;
+use nmd_remote_core::protocol::{
     REMOTE_PROTOCOL_MAJOR, RemoteChatSummary, RemoteError, RemoteErrorCode, RemoteFeedBlocker,
     RemoteFeedBucket, RemoteFeedEntry, RemoteHostHello, RemoteHostInfo, RemoteProviderSummary,
     RemoteWorkspaceSummary,
 };
-use nmd_protocol::workspace::ChatLifecycle;
 use nmd_storage::records::{ChatListFilter, ChatRecord};
 
 use super::RemoteHostService;

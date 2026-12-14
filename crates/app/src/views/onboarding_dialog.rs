@@ -16,8 +16,9 @@ use nmd_chat::provider_ops::{
 };
 use nmd_chat_ui::ProviderIcon;
 use nmd_i18n::{UiLocale, tr};
-use nmd_protocol::provider::{ProviderKind, ProviderOptions};
-use nmd_protocol::state::{LocalePreference, ThemePreference};
+use nmd_protocol::provider::ProviderKind;
+use nmd_storage::preferences::{LocalePreference, ThemePreference};
+use nmd_storage::provider::ProviderOptions;
 use nmd_ui::{
     ActiveTheme, Badge, Banner, Button, Disableable, Icon, IconButton, IconName, ModalDialog,
     ScrollArea, SegmentOption, SegmentedControl, SettingGroup, SettingRow, Spinner, Theme,

@@ -8,7 +8,7 @@ use std::time::Duration;
 use nmd_base::id::{BackgroundTaskId, ChatId, SubagentId};
 use nmd_chat::runtime::ChatRuntime;
 use nmd_protocol::chat::{BackgroundTaskOutputDelta, ChatPatch, SubagentStreamEvent};
-use nmd_protocol::remote::{
+use nmd_remote_core::protocol::{
     RemoteClientHello, RemoteConnectionPath, RemoteControlMessage, RemoteEvent,
 };
 use nmd_remote_core::{NoiseHandshake, PrefaceKind, derive_device_id, encode_public_key_b64};

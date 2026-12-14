@@ -11,7 +11,7 @@ use nmd_protocol::chat::{
     BackgroundTaskStatus, ChatPhase, NoticeItem, NoticeKind, NoticeLevel, PermissionOptionKind,
     SubagentStatus, TranscriptItem, TurnOutcome, ViewSlotPatch,
 };
-use nmd_protocol::mcp::normalize_mcp_server_key;
+use nmd_storage::mcp::normalize_mcp_server_key;
 use tokio::runtime::Handle as TokioHandle;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::sleep;

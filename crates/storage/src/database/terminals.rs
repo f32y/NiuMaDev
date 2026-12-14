@@ -1,9 +1,10 @@
 use nmd_base::id::{ChatId, TerminalId, TerminalProfileId, WorkspaceId};
-use nmd_protocol::terminal::{TerminalPlacement, TerminalRecord, normalize_terminal_custom_title};
+use nmd_protocol::terminal::normalize_terminal_custom_title;
 use rusqlite::{OptionalExtension, Result as SqliteResult, Row, params};
 
 use super::{DbRead, DbWrite, i64_to_u64, u64_to_i64};
 use crate::error::StorageError;
+use crate::records::{TerminalPlacement, TerminalRecord};
 
 const TERMINAL_SELECT_COLUMNS: &str = "id, workspace_id, chat_id, profile_id, cwd, shell,
   title, custom_title, hibernated, drawer_open, created_at_ms, updated_at_ms";

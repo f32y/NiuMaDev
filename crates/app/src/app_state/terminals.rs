@@ -6,11 +6,11 @@ use anyhow::{Context as _, Result};
 use gpui::Context;
 use nmd_base::FieldPatch;
 use nmd_base::id::{ChatId, TerminalId, TerminalProfileId, WorkspaceId};
-use nmd_protocol::state::AppPreferencesPatch;
 use nmd_protocol::terminal::{
-    TerminalPlacement, TerminalPreferencesPatch, TerminalProfile, TerminalRecord,
-    normalize_terminal_custom_title,
+    TerminalPreferencesPatch, TerminalProfile, normalize_terminal_custom_title,
 };
+use nmd_storage::preferences::AppPreferencesPatch;
+use nmd_storage::records::{TerminalPlacement, TerminalRecord};
 use nmd_terminal::{resolve_default_shell, resolve_effective_default_profile, resolve_profile_cwd};
 use uuid::Uuid;
 

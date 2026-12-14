@@ -12,8 +12,8 @@ use nmd_chat::provider_ops::{
 };
 use nmd_chat::runtime::{ChatRuntime, ResumeChatRequest};
 use nmd_protocol::chat::{ChatConfigOption, is_thought_level_option_id};
-use nmd_protocol::provider::{ModelThoughtLevelsPolicy, ProviderConfig};
 use nmd_storage::Database;
+use nmd_storage::provider::{ModelThoughtLevelsPolicy, ProviderConfig};
 use parking_lot::Mutex;
 use tracing::{debug, warn};
 

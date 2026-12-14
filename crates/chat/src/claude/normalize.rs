@@ -8,8 +8,8 @@ use nmd_protocol::chat::{
     QuestionField, QuestionFieldKind, QuestionOption, QuestionPrompt, QuestionPromptSource,
     SlashCommand, SlashCommandKind, ToolCallKind, ToolDiff, ToolLocation, UrlPrompt,
 };
-use nmd_protocol::mcp::{McpServerConfig, McpTransportConfig};
-use nmd_protocol::provider::{format_thought_level_label, thought_level_description};
+use nmd_storage::mcp::{McpServerConfig, McpTransportConfig};
+use nmd_storage::provider::{format_thought_level_label, thought_level_description};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
@@ -1717,7 +1717,7 @@ mod tests {
 
     #[test]
     fn build_claude_permission_prompt_extracts_mcp_target() {
-        use nmd_protocol::mcp::McpPermissionTarget;
+        use nmd_protocol::chat::McpPermissionTarget;
         use serde_json::Map;
 
         use super::build_claude_permission_prompt;

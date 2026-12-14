@@ -15,13 +15,13 @@ use nmd_protocol::chat::{
     ArtifactStatus, BlobRef, ChatSnapshot, PermissionDecision, QuestionDecision,
     StoredComposerDraft, UrlDecision, ViewCursor, ViewSlots,
 };
-use nmd_protocol::provider::ProviderConfig;
-use nmd_protocol::remote::{
+use nmd_protocol::workspace::ChatLifecycle;
+use nmd_remote_core::protocol::{
     ArtifactReviewAction, PromptSubmitIntent, RemoteAttachResult, RemoteBlobPutResult,
     RemoteCommand, RemoteError, RemoteErrorCode, RemoteHostConfigPatch, RemoteResponseResult,
     UrlElicitationAction,
 };
-use nmd_protocol::workspace::ChatLifecycle;
+use nmd_storage::provider::ProviderConfig;
 use nmd_storage::records::{ChatRecord, RemoteDevicePushUpdate};
 use nmd_storage::utils::sha256_hex;
 use serde_json::{Value, json};

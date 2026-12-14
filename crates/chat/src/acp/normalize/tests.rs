@@ -432,7 +432,7 @@ fn acp_paths_normalize_windows_file_uris_and_leading_slashes() {
 
 #[test]
 fn normalize_permission_request_extracts_antigravity_mcp_target() {
-    use nmd_protocol::mcp::McpPermissionTarget;
+    use nmd_protocol::chat::McpPermissionTarget;
 
     use super::{acp, normalize_permission_request};
 

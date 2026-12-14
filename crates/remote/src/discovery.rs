@@ -2,7 +2,7 @@
 
 use mdns_sd::{ServiceDaemon, ServiceInfo};
 use nmd_base::id::DeviceId;
-use nmd_protocol::remote::{REMOTE_MDNS_SERVICE_TYPE, REMOTE_PROTOCOL_MAJOR};
+use nmd_remote_core::protocol::{REMOTE_MDNS_SERVICE_TYPE, REMOTE_PROTOCOL_MAJOR};
 use tracing::warn;
 
 /// Advertises the host's LAN WebSocket endpoint over mDNS while active.

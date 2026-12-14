@@ -8,7 +8,7 @@ use gpui::{
 };
 use nmd_base::id::ChatId;
 use nmd_i18n::tr;
-use nmd_protocol::workspace::WorkspaceConfig;
+use nmd_storage::records::WorkspaceConfig;
 use nmd_terminal_ui::terminal_profile_icon;
 use nmd_ui::{
     ActiveTheme, Badge, Button, Card, ContextMenuItem, Icon, IconName, PopoverMenu,

@@ -7,10 +7,11 @@ use std::path::PathBuf;
 use nmd_protocol::chat::{
     BackgroundTask, ChatConfigOption, ConfigSelectOption, RewindCapabilities,
 };
-use nmd_protocol::provider::{
+use nmd_protocol::provider::ProviderKind;
+use nmd_storage::provider::{
     AcpProviderOptions, AntigravityProviderOptions, ClaudeProviderOptions, CodexProviderOptions,
     DshProviderOptions, ProviderAuthGuidanceTemplate, ProviderCapabilities, ProviderConfig,
-    ProviderDirFieldSpec, ProviderKind, ProviderKindMetadata, ProviderOptions,
+    ProviderDirFieldSpec, ProviderKindMetadata, ProviderOptions,
 };
 
 use crate::agent_client::ClientSessionPolicy;

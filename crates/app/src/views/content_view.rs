@@ -12,7 +12,7 @@ use nmd_chat_ui::{
 };
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::{ArtifactKind, ArtifactStatus};
-use nmd_protocol::state::SendShortcut;
+use nmd_storage::preferences::SendShortcut;
 use nmd_ui::{
     ActiveTheme, AnimatedPresence, Badge, Banner, Button, Card, Checkbox, Chip, Collapsible,
     ColorSwatchPill, ConfirmDialog, ContextMenu, ContextMenuItem, Disableable, DotPulseSpinner,

@@ -9,7 +9,7 @@ use gpui::{
 use nmd_base::id::{ProviderId, WorkspaceId};
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::trust::WorkspaceTrustPolicy;
-use nmd_protocol::workspace::WorkspaceConfig;
+use nmd_storage::records::WorkspaceConfig;
 use nmd_ui::{
     ActiveTheme, Badge, Button, Divider, Icon, IconButton, IconName, MasterDetailLayout,
     OVERLAY_PRIORITY_DIALOG, RailSectionLabel, Select, SelectAlign, SelectOption, SettingGroup,

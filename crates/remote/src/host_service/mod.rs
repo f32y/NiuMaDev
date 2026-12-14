@@ -15,11 +15,11 @@ use std::time::Duration;
 use nmd_base::id::{ChatId, DeviceId};
 use nmd_chat::host_events::HostEvent;
 use nmd_chat::runtime::ChatRuntime;
-use nmd_protocol::remote::{
+use nmd_remote_core::DeviceKey;
+use nmd_remote_core::protocol::{
     RemoteBinaryTransferMeta, RemoteConnectionPath, RemoteControlMessage, RemoteError, RemoteEvent,
     RemoteRelayStatus,
 };
-use nmd_remote_core::DeviceKey;
 use parking_lot::Mutex;
 use serde_json::Value;
 use tokio::sync::{Mutex as AsyncMutex, broadcast, mpsc, watch};

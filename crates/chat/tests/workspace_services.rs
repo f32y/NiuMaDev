@@ -16,14 +16,14 @@ use nmd_chat::workspace::{
     strip_windows_verbatim_prefix, upsert_codex_project_trust_content,
 };
 use nmd_protocol::chat::FileReferenceKind;
-use nmd_protocol::mcp::{McpServerScope, McpTransportConfig};
 use nmd_protocol::provider::ProviderKind;
 use nmd_protocol::trust::{
     RepoScriptApprovalMode, RepoScriptFileDigest, RepoScriptFileStatus,
     WorkspaceTrustDisabledReason, WorkspaceTrustPolicy, WorkspaceTrustPrepareResult,
 };
-use nmd_protocol::workspace::WorkspaceConfig;
 use nmd_storage::Database;
+use nmd_storage::mcp::{McpServerScope, McpTransportConfig};
+use nmd_storage::records::WorkspaceConfig;
 use nmd_storage::secret_cipher::SecretCipher;
 use serde_json::Value;
 use tempfile::TempDir;

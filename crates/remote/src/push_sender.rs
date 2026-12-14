@@ -6,7 +6,7 @@ use std::time::Duration;
 use nmd_base::id::DeviceId;
 use nmd_chat::host_events::{HostAttentionEvent, HostEvent};
 use nmd_chat::runtime::ChatRuntime;
-use nmd_protocol::remote::RemotePushKind;
+use nmd_remote_core::protocol::RemotePushKind;
 use nmd_remote_core::{build_bounded_push_payload, derive_collapse_id, seal_push_payload};
 use nmd_storage::records::RemoteDevicePushUpdate;
 use reqwest::Client;

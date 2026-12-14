@@ -1523,8 +1523,8 @@ mod tests {
     use nmd_base::id::{ExternalChatId, WorkspaceId};
     use nmd_protocol::chat::{ChatBackendMeta, SubagentStreamEvent};
     use nmd_protocol::provider::ProviderKind;
-    use nmd_protocol::workspace::{ChatKind, ChatLifecycle, WorkspaceConfig};
-    use nmd_storage::records::ChatRecord;
+    use nmd_protocol::workspace::{ChatKind, ChatLifecycle};
+    use nmd_storage::records::{ChatRecord, WorkspaceConfig};
     use tempfile::TempDir;
 
     use super::*;

@@ -7,18 +7,18 @@ use std::time::Duration;
 use nmd_base::FieldPatch;
 use nmd_base::id::WorkspaceId;
 use nmd_chat::runtime::{ChatRuntime, ChatRuntimeConfig};
-use nmd_protocol::remote::{
-    RemoteCommand, RemoteConnectionPath, RemoteDevicePlatform, RemoteHostConfigPatch,
-    RemoteHostInfo,
-};
-use nmd_protocol::workspace::WorkspaceConfig;
 use nmd_remote::{
     ClientHostEvent, ClientIdentityMeta, ClientSecretStore, HostConnectionState, NetworkPreference,
     PairedHostStore, RemoteHostClient, RemoteHostService, pair_with_uri,
 };
+use nmd_remote_core::protocol::{
+    RemoteCommand, RemoteConnectionPath, RemoteDevicePlatform, RemoteHostConfigPatch,
+    RemoteHostInfo,
+};
 use nmd_storage::Database;
 use nmd_storage::blob_store::BlobStore;
 use nmd_storage::html_render_store::HtmlRenderStore;
+use nmd_storage::records::WorkspaceConfig;
 use tempfile::tempdir;
 use tokio::sync::broadcast;
 use tokio::time::timeout;
@@ -244,7 +244,7 @@ async fn wt_recv_msg(recv: &mut wtransport::RecvStream) -> Vec<u8> {
 async fn end_to_end_v3_lan_webtransport_cert_hash_pairing_and_rpc() {
     use base64::Engine;
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-    use nmd_protocol::remote::{
+    use nmd_remote_core::protocol::{
         REMOTE_PROTOCOL_MAJOR, RemoteClientHello, RemoteControlMessage, RemoteEvent,
         RemoteHostHello, RemoteResponseResult,
     };

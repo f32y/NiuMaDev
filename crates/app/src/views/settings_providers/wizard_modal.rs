@@ -11,10 +11,10 @@ use nmd_chat::drivers::{ACP_PRESETS, AcpPreset, all_drivers, driver_for_kind};
 use nmd_chat::provider_ops::parse_shell_args;
 use nmd_chat_ui::{ProviderIcon, ProviderLogo};
 use nmd_i18n::{ActiveLocale, tr};
-use nmd_protocol::provider::{
+use nmd_protocol::provider::{ProviderKind, ProviderStatusSnapshot};
+use nmd_storage::provider::{
     AcpProviderOptions, AntigravityProviderOptions, ClaudeProviderOptions, CodexProviderOptions,
-    DshProviderOptions, ProviderApiConfig, ProviderConfig, ProviderKind, ProviderOptions,
-    ProviderStatusSnapshot,
+    DshProviderOptions, ProviderApiConfig, ProviderConfig, ProviderOptions,
 };
 use nmd_ui::{
     ActiveTheme, Button, Disableable, IconName, ModalDialog, Scrollbar, TextInputEvent,

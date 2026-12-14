@@ -5,7 +5,7 @@ pub use nmd_platform::login_env::{
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use nmd_protocol::provider::{ProviderConfig, ProviderOptions};
+use nmd_storage::provider::{ProviderConfig, ProviderOptions};
 use nmd_storage::secret_cipher::{ResolvedEnvVar, ResolvedProviderSecrets};
 use tracing::{debug, warn};
 

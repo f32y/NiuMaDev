@@ -6,9 +6,9 @@ use std::sync::Arc;
 use nmd_base::id::{BackgroundTaskId, ChatId};
 use nmd_platform::blocking::spawn_blocking;
 use nmd_protocol::chat::BackgroundTaskOutputSnapshot;
-use nmd_protocol::mcp::McpServerConfig;
-use nmd_protocol::provider::ProviderConfig;
 use nmd_protocol::workspace::ExternalChatSyncStatus;
+use nmd_storage::mcp::McpServerConfig;
+use nmd_storage::provider::ProviderConfig;
 use nmd_storage::records::{ChatRecord, ChatRecordPatch};
 use tokio::time::timeout;
 

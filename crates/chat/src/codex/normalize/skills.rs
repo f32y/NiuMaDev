@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use nmd_protocol::chat::SlashCommand;
-use nmd_protocol::mcp::{McpServerConfig, McpTransportConfig};
+use nmd_storage::mcp::{McpServerConfig, McpTransportConfig};
 use serde_json::{Map, Value, json};
 
 use crate::agent_client::PromptSubmission;

@@ -11,7 +11,7 @@ use gpui::{
     Action, App, Global, KeyBinding, KeyBindingContextPredicate, Keystroke, OperatingSystem,
     SharedString, actions,
 };
-use nmd_protocol::state::SendShortcut;
+use nmd_storage::preferences::SendShortcut;
 use nmd_terminal_ui::bind_terminal_keys;
 use nmd_ui::bind_input_keys;
 

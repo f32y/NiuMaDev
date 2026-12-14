@@ -9,11 +9,11 @@ use std::time::{Duration, Instant};
 use futures::SinkExt;
 #[cfg(any(feature = "client", feature = "host"))]
 use futures::StreamExt;
-use nmd_protocol::remote::RemoteControlMessage;
-#[cfg(feature = "client")]
-use nmd_protocol::remote::{RemoteClientHello, RemoteHostHello};
 #[cfg(feature = "host")]
 use nmd_remote_core::negotiate_preface;
+use nmd_remote_core::protocol::RemoteControlMessage;
+#[cfg(feature = "client")]
+use nmd_remote_core::protocol::{RemoteClientHello, RemoteHostHello};
 #[cfg(any(feature = "client", feature = "host"))]
 use nmd_remote_core::{
     BinaryTransferAssembler, FrameKind, FrameReassembler, NoiseTransport, Preface, PrefaceKind,

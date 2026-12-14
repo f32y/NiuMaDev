@@ -12,11 +12,11 @@ use gpui::{
 use nmd_base::FieldPatch;
 use nmd_base::id::DeviceId;
 use nmd_i18n::{UiLocale, tr};
-use nmd_protocol::remote::{
+use nmd_remote_core::format_grouped_device_id;
+use nmd_remote_core::protocol::{
     RemoteConnectionPath, RemoteDevicePlatform, RemoteHostConfigPatch, RemoteHostStatus,
     RemoteRelayStatus,
 };
-use nmd_remote_core::format_grouped_device_id;
 use nmd_ui::{
     ActiveTheme, Badge, Button, Disableable, Icon, IconName, Selectable, SettingGroup, SettingRow,
     TextInputView, Theme, ToastTone, ToggleSwitch, UiSize, UiTone,

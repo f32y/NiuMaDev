@@ -23,8 +23,9 @@ use nmd_protocol::chat::{
     QuestionDecision, RewindChatOutcome, RewindScope, SubagentStopOutcome, UrlDecision,
     is_thought_level_option_id,
 };
-use nmd_protocol::provider::{DiscoveredProviderModel, ProviderConfig};
+use nmd_protocol::provider::DiscoveredProviderModel;
 use nmd_protocol::workspace::{ChatKind, ChatLifecycle};
+use nmd_storage::provider::ProviderConfig;
 use nmd_storage::records::{ChatDeleteOptions, ChatListFilter, ChatRecord, ChatRecordPatch};
 use parking_lot::Mutex;
 use tokio::sync::Mutex as AsyncMutex;

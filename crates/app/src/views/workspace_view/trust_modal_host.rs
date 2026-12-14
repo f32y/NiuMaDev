@@ -11,9 +11,9 @@ use nmd_chat_ui::{
 };
 use nmd_i18n::tr;
 use nmd_protocol::chat::{BlobRef, FileReference};
-use nmd_protocol::provider::ProviderConfig;
 use nmd_protocol::trust::{InspectedRepoScriptFile, RepoScriptApprovalMode};
-use nmd_protocol::workspace::WorkspaceConfig;
+use nmd_storage::provider::ProviderConfig;
+use nmd_storage::records::WorkspaceConfig;
 use nmd_ui::{AnimatedPresence, OverlayMotion};
 
 use super::super::ShellOverlayState;

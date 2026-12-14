@@ -13,7 +13,7 @@ use nmd_protocol::chat::{
     SlashCommand, SteeringMode, SubagentOperation, SubagentStatus, SubagentStopOutcome,
     ToolCallKind, ToolCallStatus, ToolDiff, ToolLocation, UrlPrompt,
 };
-use nmd_protocol::mcp::McpServerConfig;
+use nmd_storage::mcp::McpServerConfig;
 use serde_json::{Map, Value};
 use tokio::sync::{mpsc, oneshot};
 

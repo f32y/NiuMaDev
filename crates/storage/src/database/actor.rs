@@ -872,12 +872,11 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use nmd_base::id::{ChatId, WorkspaceId};
-    use nmd_protocol::workspace::WorkspaceConfig;
     use tempfile::tempdir;
     use tokio::time;
 
     use super::{CoalesceKey, Database};
-    use crate::records::GlobalSearchQuery;
+    use crate::records::{GlobalSearchQuery, WorkspaceConfig};
 
     #[tokio::test]
     async fn wal_reads_do_not_block_behind_slow_write_transaction() {

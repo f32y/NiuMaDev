@@ -16,10 +16,9 @@ use nmd_chat_ui::{
 };
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::{ChatPhase, ChatTurnMetrics};
-use nmd_protocol::state::{
-    CHAT_WIDTH_COMFORTABLE_PX, CHAT_WIDTH_WIDE_PX, ChatWidthPreference, StatusBarItemId,
-};
+use nmd_protocol::state::{CHAT_WIDTH_COMFORTABLE_PX, CHAT_WIDTH_WIDE_PX, ChatWidthPreference};
 use nmd_protocol::workspace::WorkspaceGitBranch;
+use nmd_storage::preferences::StatusBarItemId;
 use nmd_ui::{
     ActiveTheme, Checkbox, Icon, IconName, OVERLAY_PRIORITY_POPOVER, PopoverMenu, Theme,
     tooltip_text,

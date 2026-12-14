@@ -1,13 +1,13 @@
 use std::collections::BTreeMap;
 
 use nmd_base::id::{McpServerId, WorkspaceId};
-use nmd_protocol::mcp::{McpKeyValueEntry, McpServerConfig, McpServerScope, McpTransportConfig};
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
 use super::{DbRead, DbWrite, i64_to_u64, u64_to_i64};
 use crate::error::StorageError;
+use crate::mcp::{McpKeyValueEntry, McpServerConfig, McpServerScope, McpTransportConfig};
 use crate::secret_cipher::{SecretCipher, mcp_secret_aad};
 
 const ENTRY_KIND_ENV: &str = "env";

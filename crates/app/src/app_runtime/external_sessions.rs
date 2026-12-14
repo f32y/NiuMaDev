@@ -15,13 +15,12 @@ use nmd_chat::external_sessions::{
     inspect_chat_external_sync, load_external_scan_db_snapshot, merge_remote_external_chats,
     preview_external_chat_file, run_parallel_external_disk_scan,
 };
-use nmd_protocol::provider::ProviderConfig;
 use nmd_protocol::workspace::{
     ExternalChatBatchImportFailure, ExternalChatBatchImportOutcome, ExternalChatCandidate,
     ExternalChatImportOutcome, ExternalChatPreview, ExternalChatSource, ExternalChatSyncStatus,
-    WorkspaceConfig,
 };
-use nmd_storage::records::ChatRecord;
+use nmd_storage::provider::ProviderConfig;
+use nmd_storage::records::{ChatRecord, WorkspaceConfig};
 
 use super::{AppRuntime, now_ms, spawn_bg, spawn_tokio_result};
 

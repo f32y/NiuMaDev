@@ -2,8 +2,6 @@ use std::collections::BTreeMap;
 
 use nmd_base::id::{ChatId, is_valid_sha256_hex};
 use nmd_protocol::chat::StoredComposerDraft;
-use nmd_protocol::mcp::PersistedMcpApprovals;
-use nmd_protocol::state::{AppPreferences, AppPreferencesPatch, create_default_preferences};
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -12,6 +10,8 @@ use tracing::warn;
 
 use super::{DbRead, DbWrite, u64_to_i64};
 use crate::error::StorageError;
+use crate::mcp::PersistedMcpApprovals;
+use crate::preferences::{AppPreferences, AppPreferencesPatch, create_default_preferences};
 
 pub const PREFERENCES_STATE_KEY: &str = "preferences";
 pub const MCP_APPROVALS_STATE_KEY: &str = "mcp_approvals";

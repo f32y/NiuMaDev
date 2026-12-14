@@ -12,10 +12,9 @@ use gpui::{
 use nmd_base::id::ThemeId;
 use nmd_chat_ui::{ActiveDiffTheme, CURATED_CODE_THEMES};
 use nmd_i18n::{UiLocale, tr, translate_in_app};
-use nmd_protocol::state::{LocalePreference, ThemePreference};
-use nmd_protocol::theme::{
-    CustomThemeFile, DiffPalettePreference, ThemeAppearance, builtin_themes,
-};
+use nmd_protocol::theme::ThemeAppearance;
+use nmd_storage::preferences::{LocalePreference, ThemePreference};
+use nmd_storage::theme::{CustomThemeFile, DiffPalettePreference, builtin_themes};
 #[cfg(test)]
 use nmd_ui::FontSelect;
 use nmd_ui::{

@@ -6,9 +6,10 @@ use gpui::{
     div, px,
 };
 use nmd_i18n::tr;
-use nmd_protocol::provider::{
-    CustomModelEntry, ModelOptionDescriptor, ModelThoughtLevelSpec, ModelThoughtLevelsPolicy,
-    ProviderModelSettings, STANDARD_THOUGHT_LEVELS, ThoughtLevelOption, format_thought_level_label,
+use nmd_protocol::provider::ModelOptionDescriptor;
+use nmd_storage::provider::{
+    CustomModelEntry, ModelThoughtLevelSpec, ModelThoughtLevelsPolicy, ProviderModelSettings,
+    STANDARD_THOUGHT_LEVELS, ThoughtLevelOption, format_thought_level_label,
 };
 use nmd_ui::{
     ActiveTheme, Button, Disableable, Divider, IconButton, IconName, ModalDialog, SegmentOption,

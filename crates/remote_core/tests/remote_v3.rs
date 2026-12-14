@@ -2,14 +2,14 @@ use std::collections::BTreeMap;
 
 use nmd_base::id::{ChatId, DeviceId, ProviderId, WorkspaceId};
 use nmd_protocol::chat::{ChatPhase, RewindScope};
-use nmd_protocol::remote::{
+use nmd_protocol::workspace::{ChatKind, ChatLifecycle};
+use nmd_remote_core::protocol::{
     ArtifactReviewAction, PromptSubmitIntent, REMOTE_PAIRING_SCHEME, REMOTE_PROTOCOL_MAJOR,
     REMOTE_PUSH_PAYLOAD_VERSION, RemoteChatSummary, RemoteClientHello, RemoteCommand,
     RemoteControlMessage, RemoteDevicePlatform, RemoteError, RemoteErrorCode, RemoteEvent,
     RemoteHostHello, RemotePushKind, RemotePushPayload, RemoteResponseResult, UrlElicitationAction,
     is_valid_remote_device_id,
 };
-use nmd_protocol::workspace::{ChatKind, ChatLifecycle};
 use serde_json::{Value, json};
 
 #[test]

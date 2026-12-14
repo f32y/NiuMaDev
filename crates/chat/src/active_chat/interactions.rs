@@ -9,8 +9,8 @@ use nmd_protocol::chat::{
     QuestionAnswerOutcome, QuestionAnswerReceiptEntry, QuestionAnswerRequestKind, QuestionField,
     QuestionPrompt, TranscriptItem, UrlPrompt,
 };
-use nmd_protocol::mcp::{PersistedMcpApprovals, normalize_mcp_server_key};
 use nmd_storage::CoalesceKey;
+use nmd_storage::mcp::{PersistedMcpApprovals, normalize_mcp_server_key};
 use serde_json::Value;
 use tokio::sync::oneshot;
 use uuid::Uuid;

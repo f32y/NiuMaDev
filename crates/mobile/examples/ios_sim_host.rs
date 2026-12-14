@@ -18,12 +18,13 @@ use nmd_protocol::chat::{
     QuestionAnswerRequestKind, ToolCallItem, ToolCallKind, ToolCallStatus, TranscriptItem,
     TurnOutcome, TurnStatusItem, UserMessageItem,
 };
-use nmd_protocol::remote::RemoteHostConfigPatch;
-use nmd_protocol::workspace::{ChatLifecycle, WorkspaceConfig};
+use nmd_protocol::workspace::ChatLifecycle;
 use nmd_remote::RemoteHostService;
+use nmd_remote_core::protocol::RemoteHostConfigPatch;
 use nmd_storage::Database;
 use nmd_storage::blob_store::BlobStore;
 use nmd_storage::html_render_store::HtmlRenderStore;
+use nmd_storage::records::WorkspaceConfig;
 use tempfile::tempdir;
 use tokio::signal;
 

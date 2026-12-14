@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use nmd_base::id::{BackgroundTaskId, ExternalChatId, SubagentId};
 use nmd_protocol::chat::{ChatConfigOption, SubagentStopOutcome};
-use nmd_protocol::mcp::McpServerConfig;
+use nmd_storage::mcp::McpServerConfig;
 use tokio::sync::mpsc;
 
 use crate::agent_client::{

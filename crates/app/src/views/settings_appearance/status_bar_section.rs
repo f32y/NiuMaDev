@@ -6,7 +6,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
 use nmd_i18n::{UiLocale, tr};
-use nmd_protocol::state::{
+use nmd_storage::preferences::{
     DEFAULT_STATUS_BAR_ITEMS, StatusBarItemConfig, StatusBarItemId, normalize_status_bar_items,
 };
 use nmd_ui::{ActiveTheme, Button, Icon, IconName, SettingGroup, Theme, UiSize};
@@ -676,7 +676,7 @@ fn apply_status_bar_drop(
 
 #[cfg(test)]
 mod tests {
-    use nmd_protocol::state::create_default_status_bar_items;
+    use nmd_storage::preferences::create_default_status_bar_items;
 
     use super::*;
 

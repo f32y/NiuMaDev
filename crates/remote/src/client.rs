@@ -9,7 +9,7 @@ use std::time::Duration;
 use futures::{SinkExt, StreamExt};
 use nmd_base::id::{BlobId, DeviceId, HtmlRenderId};
 use nmd_protocol::chat::BlobRef;
-use nmd_protocol::remote::{
+use nmd_remote_core::protocol::{
     REMOTE_PROTOCOL_MAJOR, RemoteBinaryTransferMeta, RemoteBlobPutResult, RemoteClientHello,
     RemoteCommand, RemoteConnectionPath, RemoteControlMessage, RemoteDevicePlatform, RemoteEvent,
     RemoteHostHello, RemoteRelayHint, RemoteResponseResult,

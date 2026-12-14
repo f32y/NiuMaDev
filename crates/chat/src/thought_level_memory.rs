@@ -4,7 +4,7 @@ use std::collections::{BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use nmd_base::id::ProviderId;
-use nmd_protocol::provider::{ModelThoughtLevelsPolicy, ProviderModelSettings};
+use nmd_storage::provider::{ModelThoughtLevelsPolicy, ProviderModelSettings};
 use parking_lot::Mutex;
 
 const MAX_RUNTIME_STICKY_ENTRIES: usize = 256;
@@ -418,7 +418,7 @@ mod tests {
 
     #[test]
     fn resolve_model_switch_respects_precedence_and_supported_values() {
-        use nmd_protocol::provider::ModelThoughtLevelSpec;
+        use nmd_storage::provider::ModelThoughtLevelSpec;
 
         let mut per_model = BTreeMap::new();
 
@@ -503,7 +503,7 @@ mod tests {
 
     #[test]
     fn collects_changed_per_model_thought_level_slugs() {
-        use nmd_protocol::provider::{ModelThoughtLevelSpec, ThoughtLevelOption};
+        use nmd_storage::provider::{ModelThoughtLevelSpec, ThoughtLevelOption};
 
         let mut prev_map = BTreeMap::new();
 

@@ -14,21 +14,22 @@ use nmd_protocol::chat::{
     ToolCallItem, ToolCallKind, ToolCallStatus, TranscriptItem, TurnCheckpointRecord,
     UserMessageItem,
 };
-use nmd_protocol::mcp::{McpKeyValueEntry, McpServerConfig, McpServerScope, McpTransportConfig};
-use nmd_protocol::provider::{
-    ClaudeProviderOptions, CodexProviderOptions, DiscoveredProviderModel, ModelThoughtLevelSpec,
-    ModelThoughtLevelsPolicy, PromptCacheTtl, ProviderConfig, ProviderEnvVar, ProviderKind,
-    ProviderModelSettings, ProviderOptions, ThoughtLevelOption,
-};
+use nmd_protocol::provider::{DiscoveredProviderModel, ProviderKind};
 use nmd_protocol::remote::{RemoteDevicePlatform, RemotePushEnvironment, RemotePushKind};
-use nmd_protocol::state::{LocalePreference, ThemePreference, create_default_preferences};
-use nmd_protocol::terminal::{TerminalPlacement, TerminalRecord};
 use nmd_protocol::trust::{RepoScriptFileDigest, WorkspaceTrustPolicy};
-use nmd_protocol::workspace::{ChatKind, ChatLifecycle, ExternalChatSource, WorkspaceConfig};
+use nmd_protocol::workspace::{ChatKind, ChatLifecycle, ExternalChatSource};
+use nmd_storage::mcp::{McpKeyValueEntry, McpServerConfig, McpServerScope, McpTransportConfig};
+use nmd_storage::preferences::{LocalePreference, ThemePreference, create_default_preferences};
+use nmd_storage::provider::{
+    ClaudeProviderOptions, CodexProviderOptions, ModelThoughtLevelSpec, ModelThoughtLevelsPolicy,
+    PromptCacheTtl, ProviderConfig, ProviderEnvVar, ProviderModelSettings, ProviderOptions,
+    ThoughtLevelOption,
+};
 use nmd_storage::records::{
     ChatDeleteOptions, ChatListFilter, ChatRecord, ChatRecordPatch, ExternalChatCacheRecord,
     RemoteDeviceHandshakeUpdate, RemoteDevicePushUpdate, RepoScriptTrustRecord,
-    StoredRemoteHostConfig, StoredRemotePairedDevice, StoredWebTransportCert,
+    StoredRemoteHostConfig, StoredRemotePairedDevice, StoredWebTransportCert, TerminalPlacement,
+    TerminalRecord, WorkspaceConfig,
 };
 use nmd_storage::secret_cipher::SecretCipher;
 use nmd_storage::{CURRENT_SCHEMA_VERSION, Database, StorageError};

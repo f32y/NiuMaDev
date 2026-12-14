@@ -9,8 +9,12 @@ pub mod blob_store;
 pub mod error;
 pub mod external_db;
 pub mod html_render_store;
+pub mod mcp;
+pub mod preferences;
+pub mod provider;
 pub mod records;
 pub mod secret_cipher;
+pub mod theme;
 pub mod theme_store;
 pub mod utils;
 

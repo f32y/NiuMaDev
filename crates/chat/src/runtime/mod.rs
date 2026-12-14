@@ -23,13 +23,16 @@ use nmd_protocol::chat::{
     FileReference, MCP_ALLOW_ALWAYS_OPTION_ID, RewindScope, StoredComposerDraft,
     SubagentStopOutcome, SubagentStreamEvent, SubagentViewSnapshot, ViewSlots,
 };
-use nmd_protocol::mcp::{McpServerApproval, McpServerConfig, PersistedMcpApprovals};
-use nmd_protocol::provider::{ProviderConfig, ProviderKind, ProviderModelSettings};
-use nmd_protocol::workspace::{ChatKind, ChatLifecycle, WorkspaceConfig};
+use nmd_protocol::provider::ProviderKind;
+use nmd_protocol::workspace::{ChatKind, ChatLifecycle};
 use nmd_storage::Database;
 use nmd_storage::blob_store::BlobStore;
 use nmd_storage::html_render_store::HtmlRenderStore;
-use nmd_storage::records::{ChatListFilter, ChatRecord, ChatRecordPatch, TranscriptPage};
+use nmd_storage::mcp::{McpServerApproval, McpServerConfig, PersistedMcpApprovals};
+use nmd_storage::provider::{ProviderConfig, ProviderModelSettings};
+use nmd_storage::records::{
+    ChatListFilter, ChatRecord, ChatRecordPatch, TranscriptPage, WorkspaceConfig,
+};
 use nmd_storage::secret_cipher::SecretCipher;
 use parking_lot::Mutex;
 use tokio::runtime::Handle as TokioHandle;
@@ -1254,7 +1257,7 @@ impl ChatRuntime {
 mod tests {
     use std::collections::BTreeMap;
 
-    use nmd_protocol::provider::{AcpProviderOptions, ProviderOptions};
+    use nmd_storage::provider::{AcpProviderOptions, ProviderOptions};
 
     use super::*;
     use crate::client_factory::{build_acp_launch_config, resolve_provider_debug_log_path};
@@ -1356,7 +1359,7 @@ mod tests {
 
     #[tokio::test]
     async fn attach_chat_preserves_live_chat_and_lifecycle_state_prunes_cleanly() {
-        use nmd_protocol::workspace::WorkspaceConfig;
+        use nmd_storage::records::WorkspaceConfig;
         use tempfile::TempDir;
 
         let dir = TempDir::new().expect("temp dir");

@@ -26,9 +26,9 @@ use nmd_protocol::chat::{
     ChatPhase, FileReference, FileReferenceKind, PermissionOptionKind, QueuePauseReason,
     RewindScope, SlashCommandKind, ToolCallStatus, ToolDiffChangeKind, TranscriptItem, TurnOutcome,
 };
-use nmd_protocol::provider::{ClaudeProviderOptions, ProviderConfig, ProviderOptions};
-use nmd_protocol::workspace::WorkspaceConfig;
 use nmd_storage::blob_store::{BlobStore, MAX_ATTACHMENTS_PER_MESSAGE, MAX_IMAGE_BLOB_BYTES};
+use nmd_storage::provider::{ClaudeProviderOptions, ProviderConfig, ProviderOptions};
+use nmd_storage::records::WorkspaceConfig;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 use tempfile::TempDir;

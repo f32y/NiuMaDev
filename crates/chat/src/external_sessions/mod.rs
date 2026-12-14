@@ -38,19 +38,17 @@ mod tests {
     use nmd_base::FieldPatch;
     use nmd_base::id::{ExternalChatId, ProviderId, WorkspaceId};
     use nmd_protocol::chat::{ToolCallKind, ToolCallStatus, TranscriptItem};
-    use nmd_protocol::provider::{
-        AntigravityProviderOptions, ClaudeProviderOptions, CodexProviderOptions, ProviderConfig,
-        ProviderOptions,
-    };
-    use nmd_protocol::workspace::{
-        ChatLifecycle, ExternalChatSource, ExternalChatSyncState, WorkspaceConfig,
-    };
+    use nmd_protocol::workspace::{ChatLifecycle, ExternalChatSource, ExternalChatSyncState};
     use nmd_storage::Database;
     use nmd_storage::blob_store::BlobStore;
     use nmd_storage::external_db::{
         AntigravitySummaryRow, write_antigravity_summaries_db_for_test,
     };
-    use nmd_storage::records::{ChatDeleteOptions, ChatRecordPatch};
+    use nmd_storage::provider::{
+        AntigravityProviderOptions, ClaudeProviderOptions, CodexProviderOptions, ProviderConfig,
+        ProviderOptions,
+    };
+    use nmd_storage::records::{ChatDeleteOptions, ChatRecordPatch, WorkspaceConfig};
     use serde_json::json;
     use tempfile::TempDir;
 

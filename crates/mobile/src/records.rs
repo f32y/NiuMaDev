@@ -1,15 +1,15 @@
 //! Flat UniFFI records, enums, and callback interfaces exported to Swift (`NiuMaDevCore`).
 
 use nmd_protocol::chat::RewindScope;
-use nmd_protocol::remote::{
+use nmd_protocol::workspace::ChatLifecycle;
+use nmd_remote::{HostConnectionState, NetworkPreference, PairedHostRecord};
+use nmd_remote_core::format_grouped_device_id;
+use nmd_remote_core::protocol::{
     ArtifactReviewAction, PromptSubmitIntent, RemoteChatSummary, RemoteConnectionPath,
     RemoteFeedBlocker, RemoteFeedBucket, RemoteFeedEntry, RemoteProviderSummary,
     RemotePushEnvironment, RemotePushKind, RemotePushRegistration, RemoteWorkspaceSummary,
     UrlElicitationAction,
 };
-use nmd_protocol::workspace::ChatLifecycle;
-use nmd_remote::{HostConnectionState, NetworkPreference, PairedHostRecord};
-use nmd_remote_core::format_grouped_device_id;
 
 macro_rules! mirror_uniffi_enum {
     (

@@ -12,20 +12,20 @@ use nmd_chat::workspace::{
 };
 #[cfg(test)]
 use nmd_i18n::ResolvedLocale;
-use nmd_protocol::mcp::{McpServerConfig, McpServerScope, McpTransportConfig};
-use nmd_protocol::provider::{
-    DiscoveredProviderModel, ProviderConfig, ProviderEnvVar, ProviderStatusSnapshot,
-};
+use nmd_protocol::provider::{DiscoveredProviderModel, ProviderStatusSnapshot};
 use nmd_protocol::state::{
-    AppPreferencesPatch, BusySubmitBehavior, ChatWidthPreference, FontAntialiasing, FrameRateLimit,
-    LocalePreference, SendShortcut, StatusBarItemConfig, StatusBarItemId, ThemePreference,
-    UpdateChannel, clamp_chat_font_size, clamp_transcript_font_size,
-    normalize_font_family_preference, normalize_status_bar_items,
+    ChatWidthPreference, FrameRateLimit, UpdateChannel, normalize_font_family_preference,
 };
-use nmd_protocol::theme::{
-    CustomThemeFile, DEFAULT_THEME_ID, DiffPalettePreference, ThemeAppearance,
+use nmd_protocol::theme::ThemeAppearance;
+use nmd_storage::mcp::{McpServerConfig, McpServerScope, McpTransportConfig};
+use nmd_storage::preferences::{
+    AppPreferencesPatch, BusySubmitBehavior, FontAntialiasing, LocalePreference, SendShortcut,
+    StatusBarItemConfig, StatusBarItemId, ThemePreference, clamp_chat_font_size,
+    clamp_transcript_font_size, normalize_status_bar_items,
 };
-use nmd_protocol::workspace::WorkspaceConfig;
+use nmd_storage::provider::{ProviderConfig, ProviderEnvVar};
+use nmd_storage::records::WorkspaceConfig;
+use nmd_storage::theme::{CustomThemeFile, DEFAULT_THEME_ID, DiffPalettePreference};
 use nmd_storage::theme_store::{ThemeDeleteResult, ThemeImportResult};
 use nmd_ui::ThemeContrast;
 use uuid::Uuid;

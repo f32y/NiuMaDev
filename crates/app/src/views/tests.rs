@@ -53,25 +53,27 @@ use nmd_protocol::chat::{
     ToolCallStatus, ToolDiff, ToolDiffChangeKind, ToolLocation, TranscriptItem, TurnOutcome,
     TurnStatusItem, UrlPrompt, UserMessageItem, ViewCursor, ViewOp, ViewSlotPatch, ViewSlots,
 };
-use nmd_protocol::mcp::{McpServerConfig, McpServerScope, McpTransportConfig};
 use nmd_protocol::provider::{
-    AcpProviderOptions, AntigravityProviderOptions, ClaudeProviderOptions, CodexProviderOptions,
-    DiscoveredProviderModel, DshProviderOptions, ModelOptionChoice, ModelOptionDescriptor,
-    PromptCacheTtl, ProviderApiConfig, ProviderConfig, ProviderKind, ProviderOptions,
+    DiscoveredProviderModel, ModelOptionChoice, ModelOptionDescriptor, ProviderKind,
 };
-use nmd_protocol::state::{
-    BusySubmitBehavior, ChatWidthPreference, DEFAULT_STATUS_BAR_ITEMS, FontAntialiasing,
-    FrameRateLimit, LocalePreference, StatusBarItemConfig, StatusBarItemId, ThemePreference,
-    UpdateChannel,
-};
+use nmd_protocol::state::{ChatWidthPreference, FrameRateLimit, UpdateChannel};
 use nmd_protocol::terminal::{
     TerminalPreferencesPatch, TerminalProfile, TerminalProfileIcon, TerminalProfileSource,
 };
-use nmd_protocol::theme::DiffPalettePreference;
 use nmd_protocol::trust::{WorkspaceTrustPolicy, WorkspaceTrustPrepareResult};
-use nmd_protocol::workspace::{ChatKind, ChatLifecycle, WorkspaceConfig};
+use nmd_protocol::workspace::{ChatKind, ChatLifecycle};
 use nmd_storage::Database;
-use nmd_storage::records::ChatRecord;
+use nmd_storage::mcp::{McpServerConfig, McpServerScope, McpTransportConfig};
+use nmd_storage::preferences::{
+    BusySubmitBehavior, DEFAULT_STATUS_BAR_ITEMS, FontAntialiasing, LocalePreference,
+    StatusBarItemConfig, StatusBarItemId, ThemePreference,
+};
+use nmd_storage::provider::{
+    AcpProviderOptions, AntigravityProviderOptions, ClaudeProviderOptions, CodexProviderOptions,
+    DshProviderOptions, PromptCacheTtl, ProviderApiConfig, ProviderConfig, ProviderOptions,
+};
+use nmd_storage::records::{ChatRecord, WorkspaceConfig};
+use nmd_storage::theme::DiffPalettePreference;
 use nmd_ui::{
     ActiveTheme, CollapsibleMotion, EditPaste, OverlayMotion, ThemeContrast,
     set_system_font_catalog,
@@ -16683,7 +16685,7 @@ async fn background_subagent_approval_notification_includes_subagent_label_prefi
 async fn antigravity_startup_and_resume_preserve_provider_defaults_and_saved_options(
     cx: &mut TestAppContext,
 ) {
-    use nmd_protocol::provider::{
+    use nmd_storage::provider::{
         ModelThoughtLevelSpec, ModelThoughtLevelsPolicy, ProviderModelSettings,
     };
 
@@ -19225,7 +19227,9 @@ async fn sidebar_add_workspace_button_fades_in_and_out_on_header_hover(cx: &mut 
 #[gpui::test]
 async fn remote_settings_pair_ios_button_stays_within_card_bounds(cx: &mut TestAppContext) {
     use nmd_base::id::DeviceId;
-    use nmd_protocol::remote::{RemoteHostStatus, RemoteRelayConfigSummary, RemoteRelayStatus};
+    use nmd_remote_core::protocol::{
+        RemoteHostStatus, RemoteRelayConfigSummary, RemoteRelayStatus,
+    };
 
     let temp_dir = TempDir::new().expect("temp data dir");
     let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
@@ -19387,7 +19391,7 @@ async fn onboarding_wizard_commits_harnesses_and_prewarms_models(cx: &mut TestAp
     use nmd_chat::error::ChatError;
     use nmd_chat::provider_ops::{OnboardingDetectState, OnboardingHarnessCandidate};
     use nmd_chat::runtime::{AgentClientFactory, ClientSpawnRequest};
-    use nmd_protocol::provider::ProviderOptions;
+    use nmd_storage::provider::ProviderOptions;
     use tokio::sync::mpsc;
 
     struct OnboardingDiscoveryFactory;

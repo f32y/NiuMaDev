@@ -4,7 +4,7 @@ use nmd_base::FieldPatch;
 use nmd_base::id::{BackgroundTaskId, ExternalChatId};
 use nmd_chat::load_background_task_output_blocking;
 use nmd_protocol::chat::{BackgroundTask, ConfigSelectOption};
-use nmd_protocol::provider::{
+use nmd_storage::provider::{
     AcpProviderOptions, AntigravityProviderOptions, ProviderModelSettings, ProviderOptions,
 };
 use nmd_storage::records::ChatRecordPatch;
@@ -219,8 +219,8 @@ async fn startup_model_switch_failure_aborts_explicit_and_default_models_but_tol
     use nmd_chat::agent_client::{BoxFuture, ChatSessionStart, PromptOutcome, PromptSubmission};
     use nmd_chat::error::ChatError;
     use nmd_chat::test_support::{TestAgentClient, simple_client_factory};
-    use nmd_protocol::mcp::McpServerConfig;
-    use nmd_protocol::provider::{ClaudeProviderOptions, CustomModelEntry};
+    use nmd_storage::mcp::McpServerConfig;
+    use nmd_storage::provider::{ClaudeProviderOptions, CustomModelEntry};
 
     struct RejectingModelClient {
         reject_error: Arc<Mutex<Option<(bool, String)>>>,

@@ -18,8 +18,8 @@ use nmd_platform::blocking::spawn_blocking;
 use nmd_protocol::chat::{
     ChatConfigOption, SlashCommand, SlashCommandKind, SteeringMode, SubagentStopOutcome,
 };
-use nmd_protocol::mcp::McpServerConfig;
 use nmd_protocol::provider::ProviderKind;
+use nmd_storage::mcp::McpServerConfig;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot};

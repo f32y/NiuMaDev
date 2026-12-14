@@ -8,9 +8,9 @@ use gpui::{
     div, px,
 };
 use nmd_i18n::tr;
-use nmd_protocol::provider::{
-    ModelOptionDescriptor, ModelThoughtLevelsPolicy, ProviderModelSettings, ThoughtLevelOption,
-    format_thought_level_label,
+use nmd_protocol::provider::ModelOptionDescriptor;
+use nmd_storage::provider::{
+    ModelThoughtLevelsPolicy, ProviderModelSettings, ThoughtLevelOption, format_thought_level_label,
 };
 use nmd_ui::{
     ActiveTheme, Button, Disableable, IconName, Select, SelectAlign, SelectOption, UiSize,

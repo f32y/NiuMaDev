@@ -31,14 +31,14 @@ use nmd_protocol::chat::{
     ChatPhase, QueuePauseReason, RewindScope, SlashCommandKind, ToolCallStatus, ToolDiffChangeKind,
     TranscriptItem, TurnOutcome,
 };
-use nmd_protocol::mcp::{McpServerConfig, McpServerScope, McpTransportConfig};
-use nmd_protocol::provider::{
-    CodexProviderOptions, ProviderConfig, ProviderEnvVar, ProviderModelSettings, ProviderOptions,
-};
-use nmd_protocol::workspace::WorkspaceConfig;
 use nmd_storage::Database;
 use nmd_storage::blob_store::BlobStore;
 use nmd_storage::html_render_store::HtmlRenderStore;
+use nmd_storage::mcp::{McpServerConfig, McpServerScope, McpTransportConfig};
+use nmd_storage::provider::{
+    CodexProviderOptions, ProviderConfig, ProviderEnvVar, ProviderModelSettings, ProviderOptions,
+};
+use nmd_storage::records::WorkspaceConfig;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 use tempfile::TempDir;

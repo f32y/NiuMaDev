@@ -7,8 +7,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use nmd_base::id::ProviderId;
-use nmd_protocol::mcp::McpServerConfig;
-use nmd_protocol::provider::{DiscoveredProviderModel, ProviderConfig, ProviderOptions};
+use nmd_protocol::provider::DiscoveredProviderModel;
+use nmd_storage::mcp::McpServerConfig;
+use nmd_storage::provider::{ProviderConfig, ProviderOptions};
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 

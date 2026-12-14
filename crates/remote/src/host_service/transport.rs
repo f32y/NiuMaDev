@@ -4,7 +4,7 @@ use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use nmd_platform::blocking::run_blocking;
-use nmd_protocol::remote::RemoteRelayStatus;
+use nmd_remote_core::protocol::RemoteRelayStatus;
 use nmd_storage::records::StoredRemoteHostConfig;
 use tokio::sync::watch;
 use tokio::time::sleep;

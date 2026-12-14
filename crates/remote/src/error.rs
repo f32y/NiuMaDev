@@ -1,7 +1,7 @@
 use std::io;
 
-use nmd_protocol::remote::RemoteError;
 use nmd_remote_core::RemoteCoreError;
+use nmd_remote_core::protocol::RemoteError;
 use thiserror::Error;
 
 #[derive(Debug, Error)]

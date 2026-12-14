@@ -7,7 +7,7 @@ use nmd_base::FieldPatch;
 use nmd_base::id::DeviceId;
 use nmd_chat::runtime::ChatRuntime;
 use nmd_platform::dirs::current_os_tag;
-use nmd_protocol::remote::{
+use nmd_remote_core::protocol::{
     REMOTE_DEFAULT_LAN_PORT, REMOTE_DEFAULT_WEB_APP_URL, RemoteActivePairing, RemoteConnectionPath,
     RemoteDevicePlatform, RemoteEvent, RemoteHostConfigPatch, RemoteHostStatus,
     RemotePairedDeviceSummary, RemoteRelayConfigSummary, RemoteRelayHint,

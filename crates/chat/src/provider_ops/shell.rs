@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::mem;
 
-use nmd_protocol::provider::{
+use nmd_storage::provider::{
     ProviderConfig, ProviderEnvVar, ProviderOptions, is_valid_provider_env_name,
 };
 

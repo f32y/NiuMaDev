@@ -1,14 +1,14 @@
-pub use nmd_protocol::mcp::McpImportConflictStrategy;
+pub use nmd_storage::mcp::McpImportConflictStrategy;
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use nmd_base::id::{McpServerId, WorkspaceId};
-use nmd_protocol::mcp::{
+use nmd_storage::DbWrite;
+use nmd_storage::mcp::{
     McpKeyValueEntry, McpServerConfig, McpServerScope, McpServerTransport, McpTransportConfig,
 };
-use nmd_storage::DbWrite;
 use nmd_storage::secret_cipher::SecretCipher;
 use serde_json::{Map, Value, json};
 use toml_edit::{DocumentMut, Item};

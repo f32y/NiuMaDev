@@ -37,17 +37,18 @@ use gpui::{App, Context, SharedString, Task, WindowAppearance};
 use nmd_base::FieldPatch;
 use nmd_base::id::{ChatId, ProviderId, TerminalId, TranscriptItemId, WorkspaceId};
 use nmd_i18n::{ResolvedLocale, UiLocale};
-use nmd_protocol::mcp::McpServerConfig;
-use nmd_protocol::provider::{
-    DiscoveredProviderModel, ProviderConfig, ProviderEnvVar, ProviderStatusSnapshot,
-};
-use nmd_protocol::state::{
-    AppPreferences, AppPreferencesPatch, FrameRateLimit, LocalePreference, ThemePreference,
-};
+use nmd_protocol::provider::{DiscoveredProviderModel, ProviderStatusSnapshot};
+use nmd_protocol::state::FrameRateLimit;
 use nmd_protocol::terminal::TerminalProfile;
-use nmd_protocol::theme::{CustomThemeFile, ThemeAppearance, builtin_themes};
-use nmd_protocol::workspace::{ExternalChatSyncStatus, WorkspaceConfig};
-use nmd_storage::records::RepoScriptTrustRecord;
+use nmd_protocol::theme::ThemeAppearance;
+use nmd_protocol::workspace::ExternalChatSyncStatus;
+use nmd_storage::mcp::McpServerConfig;
+use nmd_storage::preferences::{
+    AppPreferences, AppPreferencesPatch, LocalePreference, ThemePreference,
+};
+use nmd_storage::provider::{ProviderConfig, ProviderEnvVar};
+use nmd_storage::records::{RepoScriptTrustRecord, WorkspaceConfig};
+use nmd_storage::theme::{CustomThemeFile, builtin_themes};
 use nmd_terminal::{merge_profiles, resolve_effective_default_profile};
 use nmd_ui::{
     MotionConfig, ThemeContrast, TypographyScale, is_dark_window, resolve_default_mono_font_family,

@@ -8,7 +8,7 @@ use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use js_sys::{Array, Object, Reflect, Uint8Array};
 use nmd_base::id::DeviceId;
 use nmd_protocol::chat::{ChatPatch, ChatSnapshot};
-use nmd_protocol::remote::{RemoteClientHello, RemoteHostHello, RemoteRelayHint};
+use nmd_remote_core::protocol::{RemoteClientHello, RemoteHostHello, RemoteRelayHint};
 use nmd_remote_core::{
     BinaryTransferAssembler, ChatViewReplica, DeviceKey, FrameKind, FrameReassembler,
     NoiseHandshake, NoiseTransport, PREFACE_LEN, PairingUri, PatchApplyOutcome, Preface,
@@ -689,8 +689,8 @@ impl WasmChatReplica {
 
 #[cfg(test)]
 mod tests {
-    use nmd_protocol::remote::{REMOTE_PROTOCOL_MAJOR, RemoteDevicePlatform};
     use nmd_remote_core::negotiate_preface;
+    use nmd_remote_core::protocol::{REMOTE_PROTOCOL_MAJOR, RemoteDevicePlatform};
 
     use super::*;
 

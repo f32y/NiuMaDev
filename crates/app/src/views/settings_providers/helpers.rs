@@ -11,8 +11,10 @@ use nmd_chat::provider_ops::provider_custom_api_env_names;
 use nmd_i18n::tr;
 use nmd_protocol::chat::is_thought_level_option_id;
 use nmd_protocol::provider::{
-    ModelOptionDescriptor, ModelThoughtLevelsPolicy, ProviderKind, ProviderModelSettings,
-    ProviderOptions, ProviderStatusSnapshot, ProviderStatusState, STANDARD_THOUGHT_LEVELS,
+    ModelOptionDescriptor, ProviderKind, ProviderStatusSnapshot, ProviderStatusState,
+};
+use nmd_storage::provider::{
+    ModelThoughtLevelsPolicy, ProviderModelSettings, ProviderOptions, STANDARD_THOUGHT_LEVELS,
     ThoughtLevelOption, format_thought_level_label, thought_level_sort_rank,
 };
 use nmd_ui::{Banner, Icon, IconName, SelectOption, Theme, UiTone};

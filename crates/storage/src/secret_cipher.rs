@@ -10,9 +10,9 @@ use nmd_platform::fs::{AtomicWriteOptions, write_file_atomically};
 use nmd_platform::secret_protect::{
     KeyProtectionBackend, KeyringIdentity, SealedMasterKey, seal_master_key, unseal_master_key,
 };
-use nmd_protocol::provider::{ProviderApiConfig, ProviderConfig, ProviderEnvVar, SecretFieldValue};
 
 use crate::error::StorageError;
+use crate::provider::{ProviderApiConfig, ProviderConfig, ProviderEnvVar, SecretFieldValue};
 
 const FORMAT_VERSION: u8 = 2;
 const IV_BYTES: usize = 12;

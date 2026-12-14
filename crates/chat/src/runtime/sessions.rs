@@ -9,10 +9,10 @@ use nmd_base::id::{ChatId, ExternalChatId, ProviderId, WorkspaceId};
 use nmd_protocol::chat::{
     ChatBackendMeta, ChatPatch, ChatPhase, ChatSnapshot, TranscriptItem, ViewSlots,
 };
-use nmd_protocol::mcp::McpServerConfig;
-use nmd_protocol::provider::{ProviderConfig, ProviderOptions};
 use nmd_protocol::workspace::{ChatKind, ChatLifecycle, ExternalChatSyncState};
 use nmd_storage::CoalesceKey;
+use nmd_storage::mcp::McpServerConfig;
+use nmd_storage::provider::{ProviderConfig, ProviderOptions};
 use nmd_storage::records::{ChatDeleteOptions, ChatRecord, ChatRecordPatch};
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard, broadcast, mpsc};
 use tracing::warn;

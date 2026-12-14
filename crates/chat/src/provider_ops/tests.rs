@@ -7,9 +7,11 @@ use std::path::Path;
 use nmd_base::id::ProviderId;
 use nmd_protocol::chat::{ChatConfigOption, ConfigSelectOption};
 use nmd_protocol::provider::{
-    ClaudeProviderOptions, CodexProviderOptions, CustomModelEntry, DiscoveredProviderModel,
-    DshProviderOptions, ModelOptionChoice, ModelOptionDescriptor, ProviderConfig, ProviderEnvVar,
-    ProviderModelSettings, ProviderOptions, ProviderStatusState,
+    DiscoveredProviderModel, ModelOptionChoice, ModelOptionDescriptor, ProviderStatusState,
+};
+use nmd_storage::provider::{
+    ClaudeProviderOptions, CodexProviderOptions, CustomModelEntry, DshProviderOptions,
+    ProviderConfig, ProviderEnvVar, ProviderModelSettings, ProviderOptions,
 };
 use nmd_storage::secret_cipher::{ResolvedEnvVar, ResolvedProviderSecrets};
 
@@ -684,7 +686,7 @@ fn prestart_config_options_apply_mode_bypass_model_curation_and_pending_overlay(
 
 #[test]
 fn resolve_effective_thought_option_supports_inherit_disabled_custom_and_native_id() {
-    use nmd_protocol::provider::{
+    use nmd_storage::provider::{
         ModelThoughtLevelSpec, ModelThoughtLevelsPolicy, ThoughtLevelOption,
     };
 
@@ -815,9 +817,10 @@ fn resolve_effective_thought_option_supports_inherit_disabled_custom_and_native_
 
 #[test]
 fn antigravity_mode_defaults_template_override_and_saved_model_suffix_resolution() {
-    use nmd_protocol::provider::{
+    use nmd_protocol::provider::ProviderKind;
+    use nmd_storage::provider::{
         AcpProviderOptions, AntigravityProviderOptions, ModelThoughtLevelSpec,
-        ModelThoughtLevelsPolicy, ProviderKind,
+        ModelThoughtLevelsPolicy,
     };
 
     use super::{
@@ -1157,7 +1160,7 @@ async fn detect_onboarding_harnesses_distinguishes_installed_npx_and_acp_presets
 
 #[test]
 fn custom_api_endpoint_and_key_map_per_harness_and_precedence() {
-    use nmd_protocol::provider::{
+    use nmd_storage::provider::{
         AcpProviderOptions, AntigravityProviderOptions, CodexProviderOptions, DshProviderOptions,
         ProviderApiConfig,
     };

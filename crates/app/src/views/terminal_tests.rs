@@ -8,9 +8,9 @@ use nmd_base::FieldPatch;
 use nmd_base::id::{TerminalId, TerminalProfileId};
 use nmd_chat_ui::ChatViewEvent;
 use nmd_protocol::terminal::{
-    TerminalPlacement, TerminalPreferencesPatch, TerminalProfile, TerminalProfileIcon,
-    TerminalProfileSource,
+    TerminalPreferencesPatch, TerminalProfile, TerminalProfileIcon, TerminalProfileSource,
 };
+use nmd_storage::records::TerminalPlacement;
 use nmd_terminal::{MockPty, MockPtyController, PtySize, SessionConfig, TerminalSession};
 use nmd_terminal_ui::{TerminalPane, TerminalPaneEvent, create_wake_hook};
 use serde_json::{Value, from_str};

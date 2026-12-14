@@ -9,7 +9,7 @@ use nmd_protocol::chat::{
     BackgroundTask, ChatPhase, RewindScope, RewoundPromptDraft, TranscriptItem, ViewSlotPatch,
     derive_last_model_activity_at_ms,
 };
-use nmd_protocol::mcp::McpServerConfig;
+use nmd_storage::mcp::McpServerConfig;
 
 use super::background_tasks::latest_plan_artifact_from_items;
 use super::checkpoint::apply_transcript_persistence_plan;

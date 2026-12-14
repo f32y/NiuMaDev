@@ -7,10 +7,10 @@ use nmd_base::id::{ChatId, TranscriptItemId, WorkspaceId};
 use nmd_chat_ui::ChatView;
 use nmd_i18n::tr;
 use nmd_protocol::chat::{BlobRef, ChatPhase, FileReference};
-use nmd_protocol::provider::ProviderConfig;
 use nmd_protocol::trust::{
     RepoScriptApprovalMode, RepoScriptFileDigest, WorkspaceTrustPrepareResult,
 };
+use nmd_storage::provider::ProviderConfig;
 
 use super::super::composer_view::ComposerSessionState;
 use super::super::settings_helpers::OverlayToastExt;

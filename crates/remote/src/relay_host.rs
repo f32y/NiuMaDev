@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use futures::{SinkExt, StreamExt};
 use nmd_base::id::DeviceId;
-use nmd_protocol::remote::RemoteRelayStatus;
+use nmd_remote_core::protocol::RemoteRelayStatus;
 use serde::Deserialize;
 use tokio::net::TcpStream;
 use tokio::sync::{mpsc, watch};

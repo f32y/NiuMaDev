@@ -117,9 +117,8 @@ pub(crate) fn slice_to_key(bytes: &[u8]) -> Result<[u8; 32], RemoteCoreError> {
 
 #[cfg(test)]
 mod tests {
-    use nmd_protocol::remote::is_valid_remote_device_id;
-
     use super::*;
+    use crate::protocol::is_valid_remote_device_id;
 
     #[test]
     fn generated_device_key_produces_valid_id_and_roundtrips() {

@@ -9,7 +9,7 @@ use gpui::{
 };
 use nmd_chat::provider_ops::{is_sensitive_env_name, parse_dotenv};
 use nmd_i18n::tr;
-use nmd_protocol::provider::{ProviderEnvVar, is_valid_provider_env_name};
+use nmd_storage::provider::{ProviderEnvVar, is_valid_provider_env_name};
 use nmd_ui::{
     ActiveTheme, Badge, Banner, Button, Checkbox, Disableable, Icon, IconButton, IconName,
     ModalDialog, Select, SelectAlign, SelectOption, Selectable, TextAreaView, TextInputEvent,

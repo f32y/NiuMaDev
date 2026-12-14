@@ -39,13 +39,13 @@ use nmd_protocol::chat::{
     PermissionPrompt, PlanStep, QuestionDecision, QuestionPrompt, QueuePauseReason,
     QueuedPromptItem, RewoundPromptDraft, SlashCommand, UrlDecision, UrlPrompt, ViewSlots,
 };
-use nmd_protocol::provider::{ProviderConfig, ProviderKind};
-use nmd_protocol::state::{
-    BusySubmitBehavior, CHAT_WIDTH_COMFORTABLE_PX, CHAT_WIDTH_WIDE_PX, ChatWidthPreference,
-};
-use nmd_protocol::workspace::WorkspaceConfig;
+use nmd_protocol::provider::ProviderKind;
+use nmd_protocol::state::{CHAT_WIDTH_COMFORTABLE_PX, CHAT_WIDTH_WIDE_PX, ChatWidthPreference};
 #[cfg(test)]
 use nmd_storage::blob_store::{MAX_ATTACHMENTS_PER_MESSAGE, normalize_image_media_type};
+use nmd_storage::preferences::BusySubmitBehavior;
+use nmd_storage::provider::ProviderConfig;
+use nmd_storage::records::WorkspaceConfig;
 use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, AnimatedPresence, Icon, IconName, OverlayMotion,
     SurfaceRim, TextAreaEvent, TextAreaKey, TextAreaSnapshot, TextAreaView, TextInputEvent, Theme,

@@ -9,8 +9,10 @@ use nmd_base::id::{ExternalChatId, ProviderId};
 use nmd_base::path::{is_windows_drive_path, normalize_local_path, parse_file_uri_to_local_path};
 use nmd_platform::path::{resolve_home_dir, resolve_home_dir_from_lookup};
 use nmd_protocol::chat::{ToolCallKind, ToolLocation};
-use nmd_protocol::provider::{ProviderConfig, ProviderKind, ProviderOptions};
-use nmd_protocol::workspace::{ExternalChatSource, WorkspaceConfig};
+use nmd_protocol::provider::ProviderKind;
+use nmd_protocol::workspace::ExternalChatSource;
+use nmd_storage::provider::{ProviderConfig, ProviderOptions};
+use nmd_storage::records::WorkspaceConfig;
 use serde_json::Value;
 
 use super::jsonl::FileWatermark;

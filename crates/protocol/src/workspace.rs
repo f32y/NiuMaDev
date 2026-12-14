@@ -1,9 +1,7 @@
-use nmd_base::id::{ChatId, ExternalChatId, ProviderId, TerminalId, WorkspaceId};
-use nmd_base::utils::is_false;
+use nmd_base::id::{ChatId, ExternalChatId, ProviderId};
 use serde::{Deserialize, Serialize};
 
 use crate::provider::ProviderKind;
-use crate::trust::WorkspaceTrustPolicy;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -32,24 +30,6 @@ impl ExternalChatSource {
             _ => Self::Acp,
         }
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WorkspaceConfig {
-    pub id: WorkspaceId,
-    pub name: String,
-    pub root_path: String,
-    #[serde(default)]
-    pub additional_dirs: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub trust_policy: Option<WorkspaceTrustPolicy>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub default_provider_id: Option<ProviderId>,
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub temporary: bool,
-    pub created_at_ms: u64,
-    pub updated_at_ms: u64,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -101,19 +81,6 @@ impl ChatKind {
             _ => Self::Main,
         }
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "lowercase")]
-pub enum WorkspaceTab {
-    Chat {
-        #[serde(rename = "sessionId")]
-        chat_id: ChatId,
-    },
-    Terminal {
-        #[serde(rename = "terminalId")]
-        terminal_id: TerminalId,
-    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

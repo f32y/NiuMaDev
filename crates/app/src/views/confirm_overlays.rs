@@ -10,7 +10,7 @@ use gpui::{
 use nmd_base::id::{ChatId, WorkspaceId};
 use nmd_i18n::tr;
 use nmd_protocol::chat::{RewindChatOutcome, RewindScope};
-use nmd_protocol::provider::ProviderConfig;
+use nmd_storage::provider::ProviderConfig;
 use nmd_ui::{
     ActiveTheme, Button, ChoiceCard, ConfirmDialog, ConfirmTone, Icon, IconName, ModalDialog,
     OVERLAY_PRIORITY_CONFIRM, Selectable, ToastTone,

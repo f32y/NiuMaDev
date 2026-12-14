@@ -9,7 +9,7 @@ use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
 use nmd_base::id::DeviceId;
 use nmd_platform::blocking::run_blocking;
 use nmd_platform::fs::{AtomicWriteOptions, write_file_atomically};
-use nmd_protocol::remote::{RemoteDevicePlatform, RemoteHostHello, RemoteRelayHint};
+use nmd_remote_core::protocol::{RemoteDevicePlatform, RemoteHostHello, RemoteRelayHint};
 use nmd_remote_core::{DeviceKey, decode_public_key_b64, encode_public_key_b64};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};

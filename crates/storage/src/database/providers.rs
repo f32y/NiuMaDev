@@ -1,16 +1,16 @@
 use std::collections::BTreeMap;
 
 use nmd_base::id::ProviderId;
-use nmd_protocol::provider::{
-    DiscoveredProviderModel, PromptCacheTtl, ProviderConfig, ProviderEnvVar, ProviderKind,
-    ProviderModelSettings, ProviderOptions,
-};
+use nmd_protocol::provider::{DiscoveredProviderModel, ProviderKind};
 use rusqlite::{OptionalExtension, Result as SqliteResult, Row, params};
 use serde_json::{Value, json};
 use tracing::warn;
 
 use super::{DbRead, DbWrite, parse_validated_array_json, u64_to_i64};
 use crate::error::StorageError;
+use crate::provider::{
+    PromptCacheTtl, ProviderConfig, ProviderEnvVar, ProviderModelSettings, ProviderOptions,
+};
 use crate::secret_cipher::{
     PROVIDER_CUSTOM_API_KEY_SECRET_NAME, ResolvedEnvVar, ResolvedProviderSecrets,
     SavedProviderSecrets, SecretCipher, SecretScope, prepare_custom_api_for_storage,

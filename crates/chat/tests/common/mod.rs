@@ -9,11 +9,11 @@ use nmd_base::id::{ProviderId, WorkspaceId};
 use nmd_chat::active_chat::ActiveChat;
 use nmd_chat::runtime::{AgentClientFactory, ChatRuntime, ChatRuntimeConfig};
 use nmd_protocol::chat::{ChatPhase, TranscriptItem, ViewSlots};
-use nmd_protocol::provider::ProviderConfig;
-use nmd_protocol::workspace::WorkspaceConfig;
 use nmd_storage::Database;
 use nmd_storage::blob_store::BlobStore;
 use nmd_storage::html_render_store::HtmlRenderStore;
+use nmd_storage::provider::ProviderConfig;
+use nmd_storage::records::WorkspaceConfig;
 use tempfile::TempDir;
 use tokio::time::{Instant, sleep};
 

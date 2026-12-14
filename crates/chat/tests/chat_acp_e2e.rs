@@ -37,9 +37,9 @@ use nmd_protocol::chat::{
     AssistantMessageItem, ChatPhase, ContextUsage, PermissionOptionKind, QueuePauseReason,
     TranscriptItem, TurnOutcome, ViewOp, ViewSlotPatch, ViewSlots,
 };
-use nmd_protocol::provider::{AntigravityProviderOptions, ProviderConfig, ProviderOptions};
-use nmd_protocol::workspace::WorkspaceConfig;
 use nmd_storage::html_render_store::HtmlRenderStore;
+use nmd_storage::provider::{AntigravityProviderOptions, ProviderConfig, ProviderOptions};
+use nmd_storage::records::WorkspaceConfig;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 use tempfile::TempDir;

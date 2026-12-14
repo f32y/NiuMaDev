@@ -19,8 +19,9 @@ use nmd_platform::memory::{MemorySnapshot, read_process_memory};
 use nmd_platform::shell_integration::{
     is_shell_integration_registered, register_shell_integration, unregister_shell_integration,
 };
-use nmd_protocol::remote::RemoteHostStatus;
-use nmd_protocol::state::{BusySubmitBehavior, FrameRateLimit, SendShortcut};
+use nmd_protocol::state::FrameRateLimit;
+use nmd_remote_core::protocol::RemoteHostStatus;
+use nmd_storage::preferences::{BusySubmitBehavior, SendShortcut};
 use nmd_ui::{
     ActiveTheme, Badge, Button, Icon, IconButton, IconName, Kbd, ModalDialog,
     OVERLAY_PRIORITY_DIALOG, ScrollArea, Select, SelectAlign, SelectOption, SettingGroup,

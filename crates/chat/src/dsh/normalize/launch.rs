@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::{env, fs, io, process};
 
-use nmd_protocol::mcp::{McpServerConfig, McpTransportConfig};
+use nmd_storage::mcp::{McpServerConfig, McpTransportConfig};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
@@ -717,7 +717,7 @@ mod command_line_tests {
 
     #[test]
     fn normalize_dsh_approval_request_extracts_mcp_target() {
-        use nmd_protocol::mcp::McpPermissionTarget;
+        use nmd_protocol::chat::McpPermissionTarget;
 
         let parsed = normalize_dsh_waterfall_request(
             "approval/request",

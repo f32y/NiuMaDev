@@ -4,10 +4,10 @@ use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
 use nmd_base::format::truncate_chars_bounded as truncate_chars;
 use nmd_base::id::{ChatId, DeviceId};
-use nmd_protocol::remote::{REMOTE_PUSH_PAYLOAD_VERSION, RemotePushKind, RemotePushPayload};
 use sha2::{Digest, Sha256};
 
 use crate::error::RemoteCoreError;
+use crate::protocol::{REMOTE_PUSH_PAYLOAD_VERSION, RemotePushKind, RemotePushPayload};
 
 const NONCE_LEN: usize = 12;
 const TAG_LEN: usize = 16;

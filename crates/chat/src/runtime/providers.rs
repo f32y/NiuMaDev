@@ -6,11 +6,11 @@ use std::sync::Arc;
 
 use nmd_base::id::ProviderId;
 use nmd_protocol::chat::ChatConfigOption;
-use nmd_protocol::provider::{
+use nmd_protocol::provider::{DiscoveredProviderModel, ProviderStatusSnapshot};
+use nmd_storage::provider::{
     AntigravityProviderOptions, BUILTIN_ANTIGRAVITY_PROVIDER_ID, BUILTIN_CLAUDE_CODE_PROVIDER_ID,
     BUILTIN_CODEX_PROVIDER_ID, BUILTIN_DSH_PROVIDER_ID, ClaudeProviderOptions,
-    CodexProviderOptions, DiscoveredProviderModel, DshProviderOptions, ProviderConfig,
-    ProviderEnvVar, ProviderOptions, ProviderStatusSnapshot,
+    CodexProviderOptions, DshProviderOptions, ProviderConfig, ProviderEnvVar, ProviderOptions,
 };
 use nmd_storage::{CoalesceKey, DbWrite, StorageError};
 

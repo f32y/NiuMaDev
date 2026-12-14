@@ -4,10 +4,11 @@ use nmd_protocol::chat::{
     TurnStatusItem, UserMessageItem,
 };
 use nmd_protocol::provider::ProviderKind;
-use nmd_protocol::workspace::{ChatKind, ChatLifecycle, WorkspaceConfig};
+use nmd_protocol::workspace::{ChatKind, ChatLifecycle};
 use nmd_storage::Database;
 use nmd_storage::records::{
     ChatDeleteOptions, ChatRecord, GlobalSearchQuery, GlobalSearchScope, SearchMatchSource,
+    WorkspaceConfig,
 };
 use rusqlite::Connection;
 use tempfile::TempDir;

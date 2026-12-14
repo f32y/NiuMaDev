@@ -5,10 +5,9 @@ use std::collections::BTreeMap;
 use agent_client_protocol::v1::schema as acp;
 use nmd_base::id::ToolCallId;
 use nmd_protocol::chat::{
-    PermissionOption, PermissionOptionKind, PermissionPrompt, QuestionPrompt, QuestionPromptSource,
-    UrlPrompt,
+    McpPermissionTarget, PermissionOption, PermissionOptionKind, PermissionPrompt, QuestionPrompt,
+    QuestionPromptSource, UrlPrompt,
 };
-use nmd_protocol::mcp::McpPermissionTarget;
 use serde_json::Value;
 use uuid::Uuid;
 

@@ -8,9 +8,11 @@ use gpui::{
 use nmd_i18n::{ActiveLocale, UiLocale, tr};
 use nmd_protocol::state::{
     CHAT_FONT_SIZE_DEFAULT, CHAT_FONT_SIZE_MAX, CHAT_FONT_SIZE_MIN, CHAT_FONT_SIZE_STEP,
-    ChatWidthPreference, FontAntialiasing, TRANSCRIPT_FONT_SIZE_DEFAULT, TRANSCRIPT_FONT_SIZE_MAX,
-    TRANSCRIPT_FONT_SIZE_MIN, TRANSCRIPT_FONT_SIZE_STEP, clamp_chat_font_size,
-    clamp_transcript_font_size,
+    ChatWidthPreference, TRANSCRIPT_FONT_SIZE_DEFAULT, TRANSCRIPT_FONT_SIZE_MAX,
+    TRANSCRIPT_FONT_SIZE_MIN, TRANSCRIPT_FONT_SIZE_STEP,
+};
+use nmd_storage::preferences::{
+    FontAntialiasing, clamp_chat_font_size, clamp_transcript_font_size,
 };
 use nmd_ui::{
     ActiveTheme, FontChoice, FontSelect, FontSelectEvent, FontSelectPreset, SelectAlign,

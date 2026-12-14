@@ -13,11 +13,13 @@ use nmd_chat::drivers::does_backend_require_cwd_match;
 use nmd_chat::external_sessions::DEFAULT_PREVIEW_MAX_MESSAGES;
 use nmd_chat_ui::ProviderIcon;
 use nmd_i18n::{UiLocale, tr};
-use nmd_protocol::provider::{ProviderConfig, ProviderKind};
+use nmd_protocol::provider::ProviderKind;
 use nmd_protocol::workspace::{
     ChatLifecycle, ExternalChatCandidate, ExternalChatPreview, ExternalChatPreviewRole,
-    ExternalChatSource, WorkspaceConfig,
+    ExternalChatSource,
 };
+use nmd_storage::provider::ProviderConfig;
+use nmd_storage::records::WorkspaceConfig;
 use nmd_ui::{
     ActiveTheme, Badge, Button, Checkbox, Disableable, Divider, Icon, IconName,
     OVERLAY_PRIORITY_DIALOG, Scrollbar, Select, SelectAlign, SelectOption, Spinner, TextInputEvent,

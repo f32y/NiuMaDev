@@ -2,14 +2,113 @@ use std::ops::Range;
 use std::path::PathBuf;
 
 use nmd_base::FieldPatch;
-use nmd_base::id::{ChatId, DeviceId, ExternalChatId, ProviderId, TranscriptItemId, WorkspaceId};
+use nmd_base::id::{
+    ChatId, DeviceId, ExternalChatId, ProviderId, TerminalId, TerminalProfileId, TranscriptItemId,
+    WorkspaceId,
+};
+use nmd_base::utils::is_false;
 use nmd_protocol::chat::{
     BackgroundTask, ChatBackendMeta, ContextUsage, PlanStep, SubagentSummary, TranscriptItem,
 };
 use nmd_protocol::provider::ProviderKind;
 use nmd_protocol::remote::{RemoteDevicePlatform, RemotePushEnvironment, RemotePushKind};
-use nmd_protocol::trust::RepoScriptFileDigest;
+use nmd_protocol::trust::{RepoScriptFileDigest, WorkspaceTrustPolicy};
 use nmd_protocol::workspace::{ChatKind, ChatLifecycle, ExternalChatSource};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceConfig {
+    pub id: WorkspaceId,
+    pub name: String,
+    pub root_path: String,
+    #[serde(default)]
+    pub additional_dirs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trust_policy: Option<WorkspaceTrustPolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_provider_id: Option<ProviderId>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub temporary: bool,
+    pub created_at_ms: u64,
+    pub updated_at_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum TerminalPlacement {
+    WorkspaceTab,
+    ChatDrawer { chat_id: ChatId, open: bool },
+}
+
+impl TerminalPlacement {
+    pub fn chat_id(&self) -> Option<&ChatId> {
+        match self {
+            Self::WorkspaceTab => None,
+            Self::ChatDrawer { chat_id, .. } => Some(chat_id),
+        }
+    }
+
+    pub fn is_drawer_open(&self) -> bool {
+        match self {
+            Self::WorkspaceTab => false,
+            Self::ChatDrawer { open, .. } => *open,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalRecord {
+    pub id: TerminalId,
+    pub workspace_id: WorkspaceId,
+    pub placement: TerminalPlacement,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_id: Option<TerminalProfileId>,
+    pub cwd: String,
+    pub shell: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_title: Option<String>,
+    #[serde(default)]
+    pub hibernated: bool,
+    pub created_at_ms: u64,
+    pub updated_at_ms: u64,
+}
+
+impl TerminalRecord {
+    pub fn display_title<'a>(&'a self, profile_name: Option<&'a str>) -> &'a str {
+        if let Some(custom) = self
+            .custom_title
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            return custom;
+        }
+
+        let osc_title = self.title.trim();
+
+        if !osc_title.is_empty() {
+            return osc_title;
+        }
+
+        if let Some(profile) = profile_name
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            return profile;
+        }
+
+        let shell = self.shell.trim();
+
+        if !shell.is_empty() {
+            return shell;
+        }
+
+        "Terminal"
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChatRecord {
@@ -342,4 +441,46 @@ pub struct SearchBackfillProgress {
 pub struct EarlierChatFindSummary {
     pub match_count: usize,
     pub latest_matching_seq: Option<i64>,
+}
+
+#[cfg(test)]
+mod tests {
+    use nmd_base::id::{TerminalId, WorkspaceId};
+    use nmd_protocol::terminal::{TERMINAL_CUSTOM_TITLE_MAX_LEN, normalize_terminal_custom_title};
+
+    use super::{TerminalPlacement, TerminalRecord};
+
+    #[test]
+    fn display_title_follows_priority_and_custom_title_truncates() {
+        let mut record = TerminalRecord {
+            id: TerminalId::from("term-1"),
+            workspace_id: WorkspaceId::from("ws-1"),
+            placement: TerminalPlacement::WorkspaceTab,
+            profile_id: None,
+            cwd: "/tmp".to_string(),
+            shell: "zsh".to_string(),
+            title: String::new(),
+            custom_title: None,
+            hibernated: false,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        };
+
+        assert_eq!(record.display_title(None), "zsh");
+        assert_eq!(record.display_title(Some("PowerShell 7")), "PowerShell 7");
+
+        record.title = "cargo test".to_string();
+
+        assert_eq!(record.display_title(Some("PowerShell 7")), "cargo test");
+
+        record.custom_title = Some("Build Shell".to_string());
+
+        assert_eq!(record.display_title(Some("PowerShell 7")), "Build Shell");
+
+        let long_title = "x".repeat(250);
+        let normalized = normalize_terminal_custom_title(Some(&long_title)).unwrap();
+
+        assert_eq!(normalized.chars().count(), TERMINAL_CUSTOM_TITLE_MAX_LEN);
+        assert_eq!(normalize_terminal_custom_title(Some("   ")), None);
+    }
 }

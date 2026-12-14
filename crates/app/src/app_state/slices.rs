@@ -4,12 +4,13 @@ use std::collections::BTreeMap;
 
 use nmd_base::id::{ChatId, ProviderId, TerminalId, TerminalProfileId, WorkspaceId};
 use nmd_protocol::provider::ProviderKind;
-use nmd_protocol::state::{
-    BusySubmitBehavior, ChatWidthPreference, FrameRateLimit, SendShortcut, StatusBarItemConfig,
-    normalize_status_bar_items,
-};
+use nmd_protocol::state::{ChatWidthPreference, FrameRateLimit};
 use nmd_protocol::terminal::{TerminalProfile, TerminalProfileIcon};
-use nmd_protocol::workspace::{ExternalChatSyncStatus, WorkspaceConfig};
+use nmd_protocol::workspace::ExternalChatSyncStatus;
+use nmd_storage::preferences::{
+    BusySubmitBehavior, SendShortcut, StatusBarItemConfig, normalize_status_bar_items,
+};
+use nmd_storage::records::WorkspaceConfig;
 use nmd_terminal::{find_terminal_profile, resolve_effective_default_profile};
 
 use super::AppState;

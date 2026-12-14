@@ -31,11 +31,12 @@ use nmd_chat_ui::{
 };
 use nmd_i18n::UiLocale;
 use nmd_protocol::chat::{ChatPatch, ChatPhase, RewoundPromptDraft, SlashCommand, ViewSlots};
-use nmd_protocol::provider::ProviderConfig;
-use nmd_protocol::state::{ChatWidthPreference, StatusBarItemId};
+use nmd_protocol::state::ChatWidthPreference;
 use nmd_protocol::terminal::{DEFAULT_TERMINAL_DRAWER_HEIGHT, MIN_TERMINAL_DRAWER_HEIGHT};
 use nmd_protocol::trust::WorkspaceTrustPrepareResult;
 use nmd_protocol::workspace::ExternalChatSyncState;
+use nmd_storage::preferences::StatusBarItemId;
+use nmd_storage::provider::ProviderConfig;
 #[cfg(test)]
 use nmd_terminal::{TerminalEventReceiver, TerminalSession};
 #[cfg(test)]

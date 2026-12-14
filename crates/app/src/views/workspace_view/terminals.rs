@@ -12,7 +12,7 @@ use nmd_base::id::{TerminalId, TerminalProfileId, WorkspaceId};
 use nmd_base::path::parse_file_uri_to_local_path;
 use nmd_i18n::tr;
 use nmd_protocol::terminal::TerminalPreferencesPatch;
-use nmd_protocol::workspace::WorkspaceConfig;
+use nmd_storage::records::WorkspaceConfig;
 use nmd_terminal::{
     LinkTarget, PtySize, SessionConfig, TerminalEventReceiver, TerminalSession,
     find_terminal_profile, format_terminal_context_for_agent,

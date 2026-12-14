@@ -2,7 +2,7 @@
 
 use nmd_base::FieldPatch;
 use nmd_protocol::chat::{ChatConfigOption, ConfigSelectOption, ViewSlotPatch};
-use nmd_protocol::provider::ModelThoughtLevelsPolicy;
+use nmd_storage::provider::ModelThoughtLevelsPolicy;
 use nmd_storage::records::ChatRecordPatch;
 
 use super::ActiveChat;

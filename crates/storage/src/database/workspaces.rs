@@ -3,7 +3,6 @@ use std::collections::HashSet;
 use nmd_base::id::{ChatId, ProviderId, TerminalId, WorkspaceId};
 use nmd_platform::path::normalize_path_for_compare;
 use nmd_protocol::trust::{RepoScriptFileDigest, WorkspaceTrustPolicy};
-use nmd_protocol::workspace::WorkspaceConfig;
 use rusqlite::{OptionalExtension, Result as SqliteResult, Row, params};
 
 use super::search::{
@@ -13,7 +12,7 @@ use super::{
     DbRead, DbWrite, i64_to_u64, parse_string_array_json, parse_validated_array_json, u64_to_i64,
 };
 use crate::error::StorageError;
-use crate::records::RepoScriptTrustRecord;
+use crate::records::{RepoScriptTrustRecord, WorkspaceConfig};
 
 const WORKSPACE_SELECT_COLUMNS: &str = "id, name, root_path, additional_dirs_json, trust_policy,
   default_provider_id, temporary, created_at_ms, updated_at_ms";

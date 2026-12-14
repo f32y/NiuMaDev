@@ -14,7 +14,7 @@ use nmd_chat::workspace::{
     parse_mcp_config_json,
 };
 use nmd_i18n::{UiLocale, tr};
-use nmd_protocol::mcp::{
+use nmd_storage::mcp::{
     McpKeyValueEntry, McpServerApproval, McpServerConfig, McpServerScope, McpServerTransport,
     McpTransportConfig, normalize_mcp_server_key,
 };

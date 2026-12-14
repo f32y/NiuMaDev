@@ -27,8 +27,8 @@ use nmd_protocol::chat::{
     BackgroundTaskStatus, ChatPhase, NoticeKind, QueuePauseReason, SlashCommandKind,
     ToolCallStatus, TranscriptItem, TurnOutcome,
 };
-use nmd_protocol::mcp::{McpKeyValueEntry, McpServerConfig, McpServerScope, McpTransportConfig};
-use nmd_protocol::provider::{DshProviderOptions, ProviderConfig, ProviderEnvVar, ProviderOptions};
+use nmd_storage::mcp::{McpKeyValueEntry, McpServerConfig, McpServerScope, McpTransportConfig};
+use nmd_storage::provider::{DshProviderOptions, ProviderConfig, ProviderEnvVar, ProviderOptions};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 use tempfile::TempDir;

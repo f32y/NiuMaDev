@@ -10,8 +10,10 @@ use nmd_protocol::chat::{
     BackgroundTaskOutputSnapshot, BlobRef, ChatSnapshot, ConversationOutline, FileReference,
     SubagentSummary, SubagentViewSnapshot,
 };
-use nmd_protocol::remote::{RemoteAttachResult, RemoteChatSummary, RemoteCommand, RemoteEvent};
 use nmd_remote::{ClientHostEvent, HostConnectionState, RemoteHostClient};
+use nmd_remote_core::protocol::{
+    RemoteAttachResult, RemoteChatSummary, RemoteCommand, RemoteEvent,
+};
 use nmd_remote_core::{
     ChatViewReplica, DiffPayloadError, GroupedRowPayload, PatchApplyOutcome,
     compute_diff_payload_json, group_replica_rows, render_chat_payload_json,

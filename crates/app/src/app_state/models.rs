@@ -12,13 +12,12 @@ use nmd_i18n::tr;
 use nmd_platform::path::normalize_path_for_compare;
 use nmd_protocol::chat::{ChatPhase, StoredComposerDraft};
 use nmd_protocol::provider::ProviderKind;
-use nmd_protocol::state::AppPreferences;
 use nmd_protocol::terminal::{
     DEFAULT_TERMINAL_DRAWER_HEIGHT, MAX_TERMINAL_DRAWER_HEIGHT, MIN_TERMINAL_DRAWER_HEIGHT,
-    TerminalPlacement, TerminalProfile, TerminalRecord,
+    TerminalProfile,
 };
-use nmd_protocol::workspace::WorkspaceConfig;
-use nmd_storage::records::ChatRecord;
+use nmd_storage::preferences::AppPreferences;
+use nmd_storage::records::{ChatRecord, TerminalPlacement, TerminalRecord, WorkspaceConfig};
 use nmd_terminal::{find_terminal_profile, resolve_terminal_display_title};
 use serde::{Deserialize, Serialize};
 

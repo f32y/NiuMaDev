@@ -3,15 +3,15 @@ use std::net::SocketAddr;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use nmd_base::id::DeviceId;
-use nmd_protocol::remote::{
-    REMOTE_PAIRING_MAJOR, REMOTE_PAIRING_SCHEME, RemoteRelayHint, is_valid_remote_device_id,
-};
 use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 use url::Url;
 use zeroize::Zeroize;
 
 use crate::error::RemoteCoreError;
 use crate::identity::{derive_device_id, slice_to_key};
+use crate::protocol::{
+    REMOTE_PAIRING_MAJOR, REMOTE_PAIRING_SCHEME, RemoteRelayHint, is_valid_remote_device_id,
+};
 
 pub const PAIRING_PSK_LEN: usize = 32;
 

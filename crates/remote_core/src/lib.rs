@@ -44,6 +44,7 @@ pub mod identity;
 pub mod noise;
 pub mod pairing;
 pub mod preface;
+pub mod protocol;
 pub mod push;
 pub mod render_payload;
 pub mod replica;

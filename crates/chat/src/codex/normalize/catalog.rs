@@ -1,7 +1,7 @@
 //! Codex mode presets, sandbox policies, model discovery parsing, and config option builders.
 
 use nmd_protocol::chat::{ChatConfigOption, ConfigSelectOption};
-use nmd_protocol::provider::{format_thought_level_label, thought_level_description};
+use nmd_storage::provider::{format_thought_level_label, thought_level_description};
 use serde_json::{Value, json};
 
 use super::CODEX_FULL_ACCESS_UI_MODE;

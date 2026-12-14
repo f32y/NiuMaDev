@@ -10,8 +10,9 @@ use nmd_chat_ui::{
 };
 use nmd_i18n::{ActiveLocale, tr};
 use nmd_protocol::chat::{ChatConfigOption, ChatConfigOptionType, ChatPhase};
-use nmd_protocol::provider::{ProviderConfig, ProviderKind};
-use nmd_protocol::state::SendShortcut;
+use nmd_protocol::provider::ProviderKind;
+use nmd_storage::preferences::SendShortcut;
+use nmd_storage::provider::ProviderConfig;
 use nmd_ui::{AnimatedPresence, SubmitShortcut};
 
 use super::{ActiveDropdown, ComposerSessionState};

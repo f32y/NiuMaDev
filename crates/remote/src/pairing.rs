@@ -2,7 +2,7 @@
 
 use nmd_base::id::DeviceId;
 use nmd_base::now_ms;
-use nmd_protocol::remote::{RemoteActivePairing, RemoteRelayHint};
+use nmd_remote_core::protocol::{RemoteActivePairing, RemoteRelayHint};
 use nmd_remote_core::{PAIRING_PSK_LEN, PairingUri};
 use zeroize::Zeroize;
 

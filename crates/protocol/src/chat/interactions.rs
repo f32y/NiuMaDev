@@ -7,7 +7,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::transcript::ToolCallKind;
-use crate::mcp::McpPermissionTarget;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -85,6 +84,34 @@ pub struct PermissionPrompt {
     pub subagent_label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcp_target: Option<McpPermissionTarget>,
+}
+
+/// Structured MCP server/tool attribution attached to a `PermissionPrompt`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpPermissionTarget {
+    pub server_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_name: Option<String>,
+}
+
+impl McpPermissionTarget {
+    pub fn new(server_name: impl Into<String>, tool_name: Option<String>) -> Option<Self> {
+        let trimmed_server = server_name.into().trim().to_string();
+
+        if trimmed_server.is_empty() {
+            return None;
+        }
+
+        let cleaned_tool = tool_name
+            .map(|tool| tool.trim().to_string())
+            .filter(|tool| !tool.is_empty());
+
+        Some(Self {
+            server_name: trimmed_server,
+            tool_name: cleaned_tool,
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

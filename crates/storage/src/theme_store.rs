@@ -4,11 +4,11 @@ use std::path::{Path, PathBuf};
 
 use nmd_base::id::ThemeId;
 use nmd_platform::fs::{AtomicWriteOptions, write_file_atomically};
-use nmd_protocol::theme::{
-    CustomThemeFile, is_reserved_theme_id, is_valid_theme_id, parse_theme_import_json,
-};
 
 use crate::error::StorageError;
+use crate::theme::{
+    CustomThemeFile, is_reserved_theme_id, is_valid_theme_id, parse_theme_import_json,
+};
 
 pub const MAX_THEME_FILE_BYTES: usize = 256 * 1024;
 
