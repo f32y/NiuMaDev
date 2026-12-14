@@ -43,8 +43,9 @@ use crate::acp::subagent_loader::{
 };
 use crate::agent_client::{
     AgentClient, BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent, InitializeOutcome,
-    ListedExternalChat, LoadedSubagentHistory, PermissionDecision, PromptOutcome, PromptStopReason,
-    PromptSubmission, QuestionDecision, SubagentDelta, UrlDecision, sanitize_additional_dirs,
+    ListedExternalChat, LoadedSubagentHistory, OwnedProcessTree, PermissionDecision,
+    ProcessOwnership, PromptOutcome, PromptStopReason, PromptSubmission, QuestionDecision,
+    SubagentDelta, UrlDecision, sanitize_additional_dirs,
 };
 use crate::builtin_mcp::{MCP_BRIDGE_TOKEN_ENV, is_loopback_http_url};
 use crate::drivers::driver_for_kind;
@@ -1154,6 +1155,20 @@ impl AgentClient for AcpClient {
             self.reconcile_antigravity_background_work(&external_chat_id)
                 .await;
         })
+    }
+
+    fn process_trees(&self) -> Vec<OwnedProcessTree> {
+        self.runtime
+            .lock()
+            .process
+            .as_ref()
+            .and_then(ManagedProcess::process_tracker)
+            .map(|tracker| OwnedProcessTree {
+                tracker,
+                ownership: ProcessOwnership::Exclusive,
+            })
+            .into_iter()
+            .collect()
     }
 
     fn close(&self) -> BoxFuture<'_, ()> {

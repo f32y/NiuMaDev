@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use nmd_base::id::ProviderId;
+use nmd_platform::ProcessTracker;
 use nmd_platform::login_env::LoginShellEnv;
 use nmd_storage::mcp::McpServerConfig;
 use parking_lot::Mutex;
@@ -396,6 +397,15 @@ impl DshSharedServer {
 
     pub fn allow_bypass_permissions(&self) -> bool {
         self.config.key.allow_bypass_permissions
+    }
+
+    pub fn process_tracker(&self) -> Option<ProcessTracker> {
+        self.inner
+            .lock()
+            .backend
+            .as_ref()
+            .and_then(|backend| backend.process.as_ref())
+            .and_then(ManagedProcess::process_tracker)
     }
 
     pub fn active_subscriber_count(&self) -> usize {

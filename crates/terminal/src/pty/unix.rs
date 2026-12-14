@@ -64,6 +64,12 @@ impl ProcessTree {
             .upgrade()
             .map_or(Ok(0), |group| group_process_count(group.0))
     }
+
+    pub fn pgid(&self) -> Option<u32> {
+        self.0
+            .upgrade()
+            .and_then(|group| u32::try_from(group.0).ok())
+    }
 }
 
 #[cfg(target_os = "macos")]

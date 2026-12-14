@@ -31,9 +31,9 @@ use self::control::{fail_pending_state, send_claude_control_request};
 use self::incoming::handle_incoming_message;
 use crate::agent_client::{
     AgentClient, BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent, InitializeOutcome,
-    ListedExternalChat, LoadedSubagentHistory, PromptOutcome, PromptStopReason, PromptSubmission,
-    RewindChatOutcome, RewindChatRequest, normalize_chat_title, provisional_title_from_prompt,
-    sanitize_additional_dirs,
+    ListedExternalChat, LoadedSubagentHistory, OwnedProcessTree, ProcessOwnership, PromptOutcome,
+    PromptStopReason, PromptSubmission, RewindChatOutcome, RewindChatRequest, normalize_chat_title,
+    provisional_title_from_prompt, sanitize_additional_dirs,
 };
 use crate::claude::normalize::{
     CLAUDE_DEFAULT_PERMISSION_MODE, ClaudeConfigSnapshot, ClaudeStartMode,
@@ -1185,6 +1185,20 @@ impl AgentClient for ClaudeClient {
                 );
             }
         })
+    }
+
+    fn process_trees(&self) -> Vec<OwnedProcessTree> {
+        self.core
+            .lock()
+            .process
+            .as_ref()
+            .and_then(ManagedProcess::process_tracker)
+            .map(|tracker| OwnedProcessTree {
+                tracker,
+                ownership: ProcessOwnership::Exclusive,
+            })
+            .into_iter()
+            .collect()
     }
 
     fn close(&self) -> BoxFuture<'_, ()> {

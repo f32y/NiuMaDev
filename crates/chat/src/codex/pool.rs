@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use nmd_base::id::ProviderId;
+use nmd_platform::ProcessTracker;
 use nmd_platform::login_env::LoginShellEnv;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
@@ -329,6 +330,14 @@ impl CodexSharedServer {
 
     pub fn allow_bypass_permissions(&self) -> bool {
         self.config.key.allow_bypass_permissions
+    }
+
+    pub fn process_tracker(&self) -> Option<ProcessTracker> {
+        self.inner
+            .lock()
+            .process
+            .as_ref()
+            .and_then(ManagedProcess::process_tracker)
     }
 
     pub fn active_subscriber_count(&self) -> usize {

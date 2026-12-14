@@ -1,3 +1,4 @@
+use std::mem::size_of;
 use std::ops::Deref;
 use std::str;
 
@@ -371,6 +372,31 @@ impl SnapshotRow {
         }
 
         out
+    }
+
+    /// Estimates heap bytes owned by this snapshot row (sparse cells, heap graphemes, hyperlinks).
+    pub fn estimated_bytes(&self) -> usize {
+        let cells_buf = self.cells.capacity() * size_of::<TerminalCell>();
+
+        let cell_text_heap: usize = self
+            .cells
+            .iter()
+            .map(|cell| match &cell.text.0 {
+                CellTextRepr::Inline { .. } => 0,
+                CellTextRepr::Heap(s) => s.capacity(),
+            })
+            .sum();
+
+        let links_buf = self.meta.hyperlinks.capacity() * size_of::<HyperlinkSpan>();
+
+        let links_uri: usize = self
+            .meta
+            .hyperlinks
+            .iter()
+            .map(|span| span.uri.capacity())
+            .sum();
+
+        size_of::<Self>() + cells_buf + cell_text_heap + links_buf + links_uri
     }
 }
 

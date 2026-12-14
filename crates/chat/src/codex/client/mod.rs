@@ -23,9 +23,9 @@ use self::notifications::{
 };
 use crate::agent_client::{
     AgentClient, BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent, InitializeOutcome,
-    ListedExternalChat, LoadedSubagentHistory, PromptOutcome, PromptStopReason, PromptSubmission,
-    RewindChatOutcome, RewindChatRequest, TurnCheckpointKind, build_workspace_roots,
-    normalize_chat_title,
+    ListedExternalChat, LoadedSubagentHistory, OwnedProcessTree, ProcessOwnership, PromptOutcome,
+    PromptStopReason, PromptSubmission, RewindChatOutcome, RewindChatRequest, TurnCheckpointKind,
+    build_workspace_roots, normalize_chat_title,
 };
 use crate::codex::normalize::{
     CODEX_DEFAULT_MODE_ID, CODEX_FULL_ACCESS_UI_MODE, CodexConfigSnapshot,
@@ -1134,6 +1134,20 @@ impl AgentClient for CodexClient {
                 );
             }
         })
+    }
+
+    fn process_trees(&self) -> Vec<OwnedProcessTree> {
+        self.server
+            .process_tracker()
+            .map(|tracker| OwnedProcessTree {
+                tracker,
+                ownership: ProcessOwnership::SharedPool {
+                    pool_key: format!("codex:{:p}", Arc::as_ptr(&self.server)),
+                    label: "Codex".to_string(),
+                },
+            })
+            .into_iter()
+            .collect()
     }
 
     fn close(&self) -> BoxFuture<'_, ()> {

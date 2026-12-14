@@ -21,6 +21,7 @@ mod tests;
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::mem::size_of;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -61,9 +62,9 @@ use self::external_sync::ExternalSyncState;
 use self::inline_images::{is_duplicate_error_text, load_prompt_images};
 use self::interactions::{PendingPermission, PendingQuestion, PendingUrl};
 use crate::agent_client::{
-    ClientCapabilities, ClientEvent, ClientSessionPolicy, PermissionDecision, PromptOutcome,
-    PromptStopReason, PromptSubmission, QuestionDecision, SharedAgentClient, UrlDecision,
-    is_nameable_prompt_text, normalize_chat_title,
+    ClientCapabilities, ClientEvent, ClientSessionPolicy, OwnedProcessTree, PermissionDecision,
+    PromptOutcome, PromptStopReason, PromptSubmission, QuestionDecision, SharedAgentClient,
+    UrlDecision, is_nameable_prompt_text, normalize_chat_title,
 };
 use crate::drivers::driver_for_kind;
 use crate::error::ChatError;
@@ -791,6 +792,66 @@ impl ActiveChat {
 
     pub fn workspace_id(&self) -> WorkspaceId {
         self.workspace_id.clone()
+    }
+
+    /// Estimates backend in-memory heap usage held by this active chat runtime.
+    pub fn estimate_memory_bytes(&self) -> usize {
+        let core = self.core.lock();
+
+        let items_bytes: usize = core
+            .publisher
+            .items()
+            .iter()
+            .map(TranscriptItem::estimated_bytes)
+            .sum();
+
+        let bg_tasks_bytes: usize = core
+            .background_tasks
+            .values()
+            .map(|task| {
+                size_of::<BackgroundTask>()
+                    + task.group_id.capacity()
+                    + task.label.capacity()
+                    + task.command.as_ref().map_or(0, String::capacity)
+                    + task.cwd.as_ref().map_or(0, String::capacity)
+                    + task.progress.as_ref().map_or(0, String::capacity)
+                    + task.summary.as_ref().map_or(0, String::capacity)
+                    + task.error.as_ref().map_or(0, String::capacity)
+                    + task.output_preview.as_ref().map_or(0, String::capacity)
+                    + task.output_file.as_ref().map_or(0, String::capacity)
+            })
+            .sum();
+
+        let slots_plan_bytes: usize = core
+            .publisher
+            .slots()
+            .plan
+            .iter()
+            .map(|step| size_of::<PlanStep>() + step.content.capacity())
+            .sum();
+
+        let strings = self.cwd.capacity()
+            + core.auto_title.capacity()
+            + core.custom_title.as_ref().map_or(0, String::capacity)
+            + core
+                .pending_handoff_text
+                .as_ref()
+                .map_or(0, String::capacity)
+            + core.handoff_in_flight.as_ref().map_or(0, String::capacity);
+
+        size_of::<Self>()
+            + size_of::<ChatCore>()
+            + items_bytes
+            + bg_tasks_bytes
+            + slots_plan_bytes
+            + strings
+    }
+
+    /// Returns external OS process trees currently attached to this active chat's agent client.
+    pub fn process_trees(&self) -> Vec<OwnedProcessTree> {
+        let client = self.core.lock().client.clone();
+
+        client.map_or_else(Vec::new, |client| client.process_trees())
     }
 
     pub fn provider_id(&self) -> ProviderId {

@@ -44,6 +44,7 @@ pub mod mode {
     pub const SYNC_OUTPUT: u16 = 2026;
 }
 
+mod allocator;
 mod block;
 mod callbacks;
 mod error;
@@ -61,6 +62,7 @@ mod types;
 use std::path::PathBuf;
 use std::ptr::NonNull;
 use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
 use std::{mem, ptr, slice};
 
 use libghostty_vt_sys::{
@@ -92,6 +94,7 @@ use nmd_protocol::terminal::{
     TERMINAL_SCROLLBACK_DEFAULT_BYTES,
 };
 
+use crate::ghostty::allocator::CountingAllocator;
 use crate::ghostty::block::BlockSetLifetime;
 use crate::ghostty::callbacks::{Callbacks, install_callbacks, register_png_decoder};
 #[cfg(any(test, feature = "test-support"))]
@@ -160,6 +163,8 @@ pub struct GhosttyTerminal {
     callbacks: NonNull<Callbacks>,
     scrollbar_override: Option<ScrollbarInfo>,
     override_stale: bool,
+    // Keep custom allocator alive until after `ghostty_terminal_free` completes in `Drop`.
+    vt_allocator: CountingAllocator,
 }
 
 unsafe impl Send for GhosttyTerminal {}
@@ -185,10 +190,17 @@ impl GhosttyTerminal {
             return Err(VtError::InvalidValue);
         }
 
+        let vt_allocator = CountingAllocator::new();
+
         let mut terminal = ptr::null_mut();
 
         VtError::from_code(unsafe {
-            ghostty_terminal_new(ptr::null(), &mut terminal, config.cols, config.rows)
+            ghostty_terminal_new(
+                vt_allocator.as_ptr(),
+                &mut terminal,
+                config.cols,
+                config.rows,
+            )
         })?;
 
         let cleanup_on_err = |term: VtTerminal| unsafe { ghostty_terminal_free(term) };
@@ -300,11 +312,16 @@ impl GhosttyTerminal {
             callbacks,
             scrollbar_override: None,
             override_stale: false,
+            vt_allocator,
         };
 
         instance.set_palette(&config.palette);
 
         Ok(instance)
+    }
+
+    pub(crate) fn vt_bytes_counter(&self) -> Arc<AtomicUsize> {
+        self.vt_allocator.counter()
     }
 
     /// Returns a cloneable, thread-safe reader for frozen blocks.

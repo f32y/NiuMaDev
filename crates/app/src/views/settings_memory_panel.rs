@@ -1,0 +1,1069 @@
+//! Per-tab memory breakdown panel mounted inside `SettingsDialog -> Diagnostics`.
+
+use std::collections::HashSet;
+use std::time::Duration;
+
+use gpui::{
+    AnyElement, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    Render, SharedString, StatefulInteractiveElement, Styled, Task, WeakEntity, Window, div, px,
+};
+use nmd_base::format::format_iec_bytes;
+use nmd_i18n::{UiLocale, tr};
+use nmd_ui::{ActiveTheme, Badge, Button, Icon, IconName, Theme, UiSize, UiTone};
+
+use super::ShellOverlayState;
+use super::workspace_view::WorkspaceView;
+use crate::app_state::AppState;
+use crate::memory::format_mib;
+use crate::memory_diagnostics::{
+    SharedProcessPoolMemory, TabMemoryKind, TabMemoryRow, TabMemorySnapshot, TabMemoryStatus,
+    capture_main_thread_inputs,
+};
+
+const MEMORY_POLL_INTERVAL: Duration = Duration::from_secs(2);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum TabMemoryFilter {
+    #[default]
+    All,
+    Chat,
+    Terminal,
+    ActiveOnly,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum TabMemorySort {
+    #[default]
+    Total,
+    Internal,
+    ChatUi,
+    TerminalHistory,
+    TerminalBlocks,
+    ExternalProcesses,
+}
+
+impl TabMemorySort {
+    fn value_for(self, row: &TabMemoryRow) -> u64 {
+        match self {
+            Self::Total => row.total_bytes(),
+            Self::Internal => row.internal_bytes,
+            Self::ChatUi => row.chat_ui_bytes,
+            Self::TerminalHistory => row.terminal_history_bytes,
+            Self::TerminalBlocks => row.terminal_block_bytes,
+            Self::ExternalProcesses => row.external_process_bytes,
+        }
+    }
+}
+
+pub(crate) struct MemoryDiagnosticsPanel {
+    store: Entity<AppState>,
+    overlays: Entity<ShellOverlayState>,
+    workspace: WeakEntity<WorkspaceView>,
+    snapshot: Option<TabMemorySnapshot>,
+    filter: TabMemoryFilter,
+    sort: TabMemorySort,
+    expanded_keys: HashSet<String>,
+    active: bool,
+    sample_gen: u64,
+    sample_task: Option<Task<()>>,
+    poll_task: Option<Task<()>>,
+    _subscriptions: Vec<gpui::Subscription>,
+}
+
+impl MemoryDiagnosticsPanel {
+    pub(crate) fn new(
+        store: Entity<AppState>,
+        overlays: Entity<ShellOverlayState>,
+        workspace: WeakEntity<WorkspaceView>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
+        let locale_sub = cx.observe_global::<UiLocale>(|_this, cx| cx.notify());
+
+        Self {
+            store,
+            overlays,
+            workspace,
+            snapshot: None,
+            filter: TabMemoryFilter::All,
+            sort: TabMemorySort::Total,
+            expanded_keys: HashSet::new(),
+            active: false,
+            sample_gen: 0,
+            sample_task: None,
+            poll_task: None,
+            _subscriptions: vec![theme_sub, locale_sub],
+        }
+    }
+
+    pub(crate) fn on_activated(&mut self, cx: &mut Context<Self>) {
+        self.active = true;
+
+        self.ensure_poll_task(cx);
+    }
+
+    pub(crate) fn on_deactivated(&mut self) {
+        self.active = false;
+        self.poll_task = None;
+        self.sample_task = None;
+    }
+
+    pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.sample_gen = self.sample_gen.wrapping_add(1);
+
+        let generation = self.sample_gen;
+        let workspace_entity = self.workspace.upgrade();
+
+        let input = {
+            let store = self.store.read(cx);
+            let workspace_ref = workspace_entity.as_ref().map(|entity| entity.read(cx));
+
+            capture_main_thread_inputs(store, workspace_ref, cx)
+        };
+
+        let runtime = self.store.read(cx).runtime().clone();
+
+        self.sample_task = Some(cx.spawn(async move |this, cx| {
+            let snapshot = runtime.sample_tab_memory(input).await;
+
+            let _ = this.update(cx, |this, cx| {
+                if this.sample_gen != generation {
+                    return;
+                }
+
+                this.snapshot = Some(snapshot);
+
+                cx.notify();
+            });
+        }));
+    }
+
+    fn ensure_poll_task(&mut self, cx: &mut Context<Self>) {
+        if self.poll_task.is_some() {
+            return;
+        }
+
+        // Only poll while Settings -> Diagnostics is visible; dropped immediately on deactivation.
+        self.poll_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(MEMORY_POLL_INTERVAL).await;
+
+                let keep_going = this
+                    .update(cx, |this, cx| {
+                        if !this.active {
+                            this.poll_task = None;
+
+                            return false;
+                        }
+
+                        this.refresh(cx);
+
+                        true
+                    })
+                    .unwrap_or(false);
+
+                if !keep_going {
+                    break;
+                }
+            }
+        }));
+    }
+
+    fn toggle_expanded(&mut self, key: String, cx: &mut Context<Self>) {
+        if !self.expanded_keys.remove(&key) {
+            self.expanded_keys.insert(key);
+        }
+
+        cx.notify();
+    }
+
+    fn focus_tab(&mut self, kind: &TabMemoryKind, cx: &mut Context<Self>) {
+        self.store.update(cx, |store, cx| match kind {
+            TabMemoryKind::Chat(chat_id) => store.select_chat(chat_id, cx),
+            TabMemoryKind::Terminal(term_id) => store.select_terminal(term_id, cx),
+        });
+
+        self.overlays
+            .update(cx, |overlays, cx| overlays.dismiss_dialogs(cx));
+    }
+
+    fn hibernate_tab(&mut self, kind: &TabMemoryKind, cx: &mut Context<Self>) {
+        self.store.update(cx, |store, cx| match kind {
+            TabMemoryKind::Chat(chat_id) => store.hibernate_chat(chat_id, cx),
+            TabMemoryKind::Terminal(term_id) => store.hibernate_terminal(term_id, cx),
+        });
+
+        self.refresh(cx);
+    }
+
+    fn close_tab(&mut self, kind: &TabMemoryKind, cx: &mut Context<Self>) {
+        let _ = self.store.update(cx, |store, cx| match kind {
+            TabMemoryKind::Chat(chat_id) => store.close_chat_tab(chat_id, cx),
+            TabMemoryKind::Terminal(term_id) => store.close_terminal_tab(term_id, cx),
+        });
+
+        self.refresh(cx);
+    }
+
+    fn render_summary_bar(&self, snapshot: &TabMemorySnapshot, cx: &Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+
+        let main_rss_text = snapshot
+            .main_process_rss_bytes
+            .map_or_else(|| "N/A".to_string(), format_mib);
+
+        let external_text = if snapshot.total_external_process_count > 0 {
+            format!(
+                "{} ({})",
+                format_mib(snapshot.total_external_process_bytes),
+                snapshot.total_external_process_count
+            )
+        } else {
+            format_iec_bytes(0)
+        };
+
+        let combined_text = snapshot
+            .total_combined_bytes()
+            .map_or_else(|| "N/A".to_string(), format_mib);
+
+        let stat_tile = |label: SharedString, value: String, accent: bool| {
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w(px(120.0))
+                .gap(px(2.0))
+                .px(px(12.0))
+                .py(px(10.0))
+                .rounded(px(8.0))
+                .border_1()
+                .border_color(theme.border_subtle)
+                .bg(theme.bg_canvas)
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(theme.fg_muted)
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .text_size(px(14.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(if accent {
+                            theme.accent
+                        } else {
+                            theme.fg_primary
+                        })
+                        .child(value),
+                )
+        };
+
+        let mut breakdown = div()
+            .flex()
+            .items_center()
+            .flex_wrap()
+            .gap(px(12.0))
+            .text_size(px(11.5))
+            .text_color(theme.fg_muted)
+            .child(format!(
+                "{}: {}",
+                tr!(cx, "settings.memory_summary_tabs_in_app"),
+                format_iec_bytes(snapshot.total_tab_in_app_bytes)
+            ))
+            .child(format!(
+                "{}: {}",
+                tr!(cx, "settings.memory_summary_shared_caches"),
+                format_iec_bytes(snapshot.shared_ui_caches.total_bytes())
+            ));
+
+        if let Some(other_bytes) = snapshot.framework_and_other_bytes() {
+            breakdown = breakdown.child(format!(
+                "{}: {}",
+                tr!(cx, "settings.memory_summary_framework"),
+                format_iec_bytes(other_bytes)
+            ));
+        }
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .px(px(14.0))
+            .py(px(12.0))
+            .border_b_1()
+            .border_color(theme.border_subtle)
+            .child(
+                div()
+                    .flex()
+                    .items_stretch()
+                    .flex_wrap()
+                    .gap(px(8.0))
+                    .child(stat_tile(
+                        tr!(cx, "settings.memory_summary_main_rss"),
+                        main_rss_text,
+                        false,
+                    ))
+                    .child(stat_tile(
+                        tr!(cx, "settings.memory_summary_external"),
+                        external_text,
+                        false,
+                    ))
+                    .child(stat_tile(
+                        tr!(cx, "settings.memory_summary_total"),
+                        combined_text,
+                        true,
+                    )),
+            )
+            .child(breakdown)
+            .into_any_element()
+    }
+
+    fn render_toolbar(&self, cx: &Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+
+        let filter_btn = |id: &'static str, filter: TabMemoryFilter, label: SharedString| {
+            let active = self.filter == filter;
+
+            let btn = Button::new(id, label).size(UiSize::Xs);
+
+            if active { btn.primary() } else { btn.ghost() }.on_click(cx.listener(
+                move |this, _event, _window, cx| {
+                    if this.filter != filter {
+                        this.filter = filter;
+
+                        cx.notify();
+                    }
+                },
+            ))
+        };
+
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .flex_wrap()
+            .gap(px(8.0))
+            .px(px(14.0))
+            .py(px(8.0))
+            .border_b_1()
+            .border_color(theme.border_subtle)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .flex_wrap()
+                    .gap(px(4.0))
+                    .child(filter_btn(
+                        "mem-filter-all",
+                        TabMemoryFilter::All,
+                        tr!(cx, "settings.memory_filter_all"),
+                    ))
+                    .child(filter_btn(
+                        "mem-filter-chat",
+                        TabMemoryFilter::Chat,
+                        tr!(cx, "settings.memory_filter_chat"),
+                    ))
+                    .child(filter_btn(
+                        "mem-filter-terminal",
+                        TabMemoryFilter::Terminal,
+                        tr!(cx, "settings.memory_filter_terminal"),
+                    ))
+                    .child(filter_btn(
+                        "mem-filter-active",
+                        TabMemoryFilter::ActiveOnly,
+                        tr!(cx, "settings.memory_filter_active"),
+                    )),
+            )
+            .into_any_element()
+    }
+
+    fn render_table_header(&self, cx: &Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+
+        let sort_col = |id: &'static str, sort: TabMemorySort, label: SharedString, width: f32| {
+            let active = self.sort == sort;
+
+            let text_color = if active { theme.accent } else { theme.fg_muted };
+
+            div()
+                .id(id)
+                .w(px(width))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_end()
+                .cursor_pointer()
+                .text_size(px(11.0))
+                .font_weight(if active {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::MEDIUM
+                })
+                .text_color(text_color)
+                .hover(|style| style.text_color(theme.fg_primary))
+                .on_click(cx.listener(move |this, _event, _window, cx| {
+                    if this.sort != sort {
+                        this.sort = sort;
+
+                        cx.notify();
+                    }
+                }))
+                .child(label)
+        };
+
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .px(px(14.0))
+            .py(px(7.0))
+            .bg(theme.bg_canvas)
+            .border_b_1()
+            .border_color(theme.border_subtle)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(130.0))
+                    .text_size(px(11.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.fg_muted)
+                    .child(tr!(cx, "settings.memory_col_tab")),
+            )
+            .child(sort_col(
+                "mem-sort-internal",
+                TabMemorySort::Internal,
+                tr!(cx, "settings.memory_col_internal"),
+                66.0,
+            ))
+            .child(sort_col(
+                "mem-sort-chat-ui",
+                TabMemorySort::ChatUi,
+                tr!(cx, "settings.memory_col_chat_ui"),
+                66.0,
+            ))
+            .child(sort_col(
+                "mem-sort-term-hist",
+                TabMemorySort::TerminalHistory,
+                tr!(cx, "settings.memory_col_term_history"),
+                68.0,
+            ))
+            .child(sort_col(
+                "mem-sort-term-blocks",
+                TabMemorySort::TerminalBlocks,
+                tr!(cx, "settings.memory_col_term_blocks"),
+                68.0,
+            ))
+            .child(sort_col(
+                "mem-sort-ext",
+                TabMemorySort::ExternalProcesses,
+                tr!(cx, "settings.memory_col_external"),
+                74.0,
+            ))
+            .child(sort_col(
+                "mem-sort-total",
+                TabMemorySort::Total,
+                tr!(cx, "settings.memory_col_total"),
+                72.0,
+            ))
+            .into_any_element()
+    }
+
+    fn render_tab_row(
+        &self,
+        row: &TabMemoryRow,
+        index: usize,
+        is_last: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let row_key = row.kind.stable_key();
+        let expanded = self.expanded_keys.contains(&row_key);
+        let toggle_key = row_key.clone();
+
+        let type_icon = match row.kind {
+            TabMemoryKind::Chat(_) => IconName::Bot,
+            TabMemoryKind::Terminal(_) => IconName::Terminal,
+        };
+
+        let chevron_icon = if expanded {
+            IconName::ChevronDown
+        } else {
+            IconName::ChevronRight
+        };
+
+        let metric_cell = |bytes: u64, width: f32, bold: bool, sub: Option<String>| {
+            let formatted = if bytes == 0 {
+                "-".to_string()
+            } else {
+                format_iec_bytes(bytes)
+            };
+
+            let color = if bytes == 0 {
+                theme.fg_muted
+            } else if bold {
+                theme.fg_primary
+            } else {
+                theme.fg_secondary
+            };
+
+            let mut col = div()
+                .w(px(width))
+                .flex_shrink_0()
+                .flex()
+                .flex_col()
+                .items_end()
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .font_weight(if bold {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::NORMAL
+                        })
+                        .text_color(color)
+                        .child(formatted),
+                );
+
+            if let Some(sub_text) = sub {
+                col = col.child(
+                    div()
+                        .text_size(px(10.0))
+                        .text_color(theme.fg_muted)
+                        .child(sub_text),
+                );
+            }
+
+            col
+        };
+
+        let mut meta_line = div()
+            .flex()
+            .items_center()
+            .flex_wrap()
+            .gap(px(4.0))
+            .text_size(px(10.5))
+            .text_color(theme.fg_muted);
+
+        if !row.workspace_name.is_empty() {
+            meta_line = meta_line.child(row.workspace_name.clone());
+        }
+
+        match row.status {
+            TabMemoryStatus::Active => {
+                meta_line = meta_line.child(
+                    Badge::new(tr!(cx, "settings.memory_status_active"))
+                        .tone(UiTone::Accent)
+                        .compact(),
+                );
+            }
+            TabMemoryStatus::Hibernated => {
+                meta_line = meta_line.child(
+                    Badge::new(tr!(cx, "settings.memory_status_hibernated"))
+                        .tone(UiTone::Neutral)
+                        .compact(),
+                );
+            }
+            TabMemoryStatus::Background => {}
+        }
+
+        if row.has_drawer_terminal {
+            meta_line = meta_line.child(
+                Badge::new(tr!(cx, "settings.memory_badge_drawer"))
+                    .tone(UiTone::Neutral)
+                    .compact(),
+            );
+        }
+
+        for pool_label in &row.shared_pool_labels {
+            meta_line = meta_line.child(
+                Badge::new(tr!(
+                    cx,
+                    "settings.memory_badge_shared",
+                    name = pool_label.as_str()
+                ))
+                .tone(UiTone::Warn)
+                .compact(),
+            );
+        }
+
+        let block_sub = (row.terminal_block_count > 0).then(|| {
+            tr!(
+                cx,
+                "settings.memory_blocks_count",
+                count = row.terminal_block_count
+            )
+            .to_string()
+        });
+
+        let ext_sub = (!row.external_processes.is_empty())
+            .then(|| format!("{} proc", row.external_processes.len()));
+
+        let header = div()
+            .id(("mem-tab-row", index))
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .px(px(14.0))
+            .py(px(8.0))
+            .cursor_pointer()
+            .hover(|style| style.bg(theme.bg_control_hover))
+            .on_click(cx.listener(move |this, _event, _window, cx| {
+                this.toggle_expanded(toggle_key.clone(), cx);
+            }))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(130.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(Icon::new(chevron_icon).size(px(12.0)).color(theme.fg_muted))
+                    .child(
+                        Icon::new(type_icon)
+                            .size(px(13.0))
+                            .color(theme.fg_secondary),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .min_w_0()
+                            .flex_1()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.fg_primary)
+                                    .truncate()
+                                    .child(row.title.clone()),
+                            )
+                            .child(meta_line),
+                    ),
+            )
+            .child(metric_cell(row.internal_bytes, 66.0, false, None))
+            .child(metric_cell(row.chat_ui_bytes, 66.0, false, None))
+            .child(metric_cell(row.terminal_history_bytes, 68.0, false, None))
+            .child(metric_cell(
+                row.terminal_block_bytes,
+                68.0,
+                false,
+                block_sub,
+            ))
+            .child(metric_cell(
+                row.external_process_bytes,
+                74.0,
+                false,
+                ext_sub,
+            ))
+            .child(metric_cell(row.total_bytes(), 72.0, true, None));
+
+        let mut wrapper = div().flex().flex_col().w_full();
+
+        if !is_last {
+            wrapper = wrapper.border_b_1().border_color(theme.border_subtle);
+        }
+
+        wrapper = wrapper.child(header);
+
+        if expanded {
+            wrapper = wrapper.child(self.render_row_detail(row, index, cx));
+        }
+
+        wrapper.into_any_element()
+    }
+
+    fn render_row_detail(
+        &self,
+        row: &TabMemoryRow,
+        index: usize,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let kind_focus = row.kind.clone();
+        let kind_hibernate = row.kind.clone();
+        let kind_close = row.kind.clone();
+
+        let mut proc_section = div()
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .flex_1()
+            .min_w(px(220.0))
+            .child(
+                div()
+                    .text_size(px(11.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.fg_secondary)
+                    .child(tr!(cx, "settings.memory_detail_processes")),
+            );
+
+        if row.external_processes.is_empty() {
+            proc_section = proc_section.child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(theme.fg_muted)
+                    .child(tr!(cx, "settings.memory_detail_no_processes")),
+            );
+        } else {
+            for proc_entry in &row.external_processes {
+                proc_section = proc_section.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .text_size(px(11.0))
+                        .child(
+                            div()
+                                .text_color(theme.fg_primary)
+                                .truncate()
+                                .child(format!("{} (PID {})", proc_entry.name, proc_entry.pid)),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_color(theme.fg_secondary)
+                                .child(format_iec_bytes(proc_entry.resident_bytes)),
+                        ),
+                );
+            }
+        }
+
+        if !row.shared_pool_labels.is_empty() {
+            let pools_joined = row.shared_pool_labels.join(", ");
+
+            proc_section =
+                proc_section.child(div().text_size(px(10.5)).text_color(theme.fg_muted).child(
+                    tr!(
+                        cx,
+                        "settings.memory_detail_shared_note",
+                        pools = pools_joined.as_str()
+                    ),
+                ));
+        }
+
+        let mut actions = div()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .flex_shrink_0()
+            .child(
+                Button::new(
+                    ("mem-tab-focus", index),
+                    tr!(cx, "settings.memory_action_focus"),
+                )
+                .size(UiSize::Xs)
+                .secondary()
+                .icon(IconName::ExternalLink)
+                .on_click(cx.listener(move |this, _event, _window, cx| {
+                    this.focus_tab(&kind_focus, cx);
+                })),
+            );
+
+        if row.status != TabMemoryStatus::Hibernated {
+            actions = actions.child(
+                Button::new(
+                    ("mem-tab-hibernate", index),
+                    tr!(cx, "settings.memory_action_hibernate"),
+                )
+                .size(UiSize::Xs)
+                .secondary()
+                .icon(IconName::Moon)
+                .on_click(cx.listener(move |this, _event, _window, cx| {
+                    this.hibernate_tab(&kind_hibernate, cx);
+                })),
+            );
+        }
+
+        actions = actions.child(
+            Button::new(
+                ("mem-tab-close", index),
+                tr!(cx, "settings.memory_action_close"),
+            )
+            .size(UiSize::Xs)
+            .danger()
+            .icon(IconName::X)
+            .on_click(cx.listener(move |this, _event, _window, cx| {
+                this.close_tab(&kind_close, cx);
+            })),
+        );
+
+        div()
+            .flex()
+            .items_start()
+            .justify_between()
+            .flex_wrap()
+            .gap(px(12.0))
+            .px(px(28.0))
+            .py(px(10.0))
+            .bg(theme.bg_canvas)
+            .border_t_1()
+            .border_color(theme.border_subtle)
+            .child(proc_section)
+            .child(actions)
+            .into_any_element()
+    }
+
+    fn render_shared_pools(
+        &self,
+        pools: &[SharedProcessPoolMemory],
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+
+        let mut list = div()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .px(px(14.0))
+            .py(px(10.0))
+            .border_t_1()
+            .border_color(theme.border_subtle)
+            .child(
+                div()
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.fg_secondary)
+                    .child(tr!(cx, "settings.memory_shared_pools_title")),
+            );
+
+        for pool in pools {
+            let procs_desc = pool
+                .processes
+                .iter()
+                .map(|p| {
+                    format!(
+                        "{} (PID {}, {})",
+                        p.name,
+                        p.pid,
+                        format_iec_bytes(p.resident_bytes)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(" · ");
+
+            list = list.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .min_w_0()
+                            .flex_1()
+                            .gap(px(1.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(theme.fg_primary)
+                                            .child(pool.label.clone()),
+                                    )
+                                    .child(
+                                        Badge::new(tr!(
+                                            cx,
+                                            "settings.memory_shared_pool_tabs",
+                                            count = pool.tab_count
+                                        ))
+                                        .tone(UiTone::Neutral)
+                                        .compact(),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .text_color(theme.fg_muted)
+                                    .truncate()
+                                    .child(procs_desc),
+                            ),
+                    )
+                    .child(Badge::new(format_iec_bytes(pool.total_bytes)).tone(UiTone::Accent)),
+            );
+        }
+
+        list.into_any_element()
+    }
+
+    fn render_shared_ui_caches(
+        &self,
+        snapshot: &TabMemorySnapshot,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let caches = snapshot.shared_ui_caches;
+
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .flex_wrap()
+            .gap(px(8.0))
+            .px(px(14.0))
+            .py(px(10.0))
+            .border_t_1()
+            .border_color(theme.border_subtle)
+            .child(
+                div()
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.fg_secondary)
+                    .child(tr!(cx, "settings.memory_shared_caches_title")),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .flex_wrap()
+                    .gap(px(6.0))
+                    .child(
+                        Badge::new(format!(
+                            "{}: {}",
+                            tr!(cx, "settings.memory_cache_images"),
+                            format_iec_bytes(caches.image_cache_bytes)
+                        ))
+                        .tone(UiTone::Neutral)
+                        .compact(),
+                    )
+                    .child(
+                        Badge::new(format!(
+                            "{}: {}",
+                            tr!(cx, "settings.memory_cache_mermaid"),
+                            format_iec_bytes(caches.mermaid_cache_bytes)
+                        ))
+                        .tone(UiTone::Neutral)
+                        .compact(),
+                    )
+                    .child(
+                        Badge::new(format!(
+                            "{}: {}",
+                            tr!(cx, "settings.memory_cache_highlight"),
+                            format_iec_bytes(caches.highlight_cache_bytes)
+                        ))
+                        .tone(UiTone::Neutral)
+                        .compact(),
+                    ),
+            )
+            .into_any_element()
+    }
+}
+
+impl Render for MemoryDiagnosticsPanel {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+
+        let header = div()
+            .flex()
+            .flex_col()
+            .gap(px(3.0))
+            .child(
+                div()
+                    .text_size(px(14.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.fg_primary)
+                    .child(tr!(cx, "settings.memory_panel_title")),
+            )
+            .child(
+                div()
+                    .text_size(px(12.0))
+                    .text_color(theme.fg_muted)
+                    .child(tr!(cx, "settings.memory_panel_subtitle")),
+            );
+
+        let mut card = div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .min_w_0()
+            .rounded(px(12.0))
+            .border_1()
+            .border_color(theme.border_subtle)
+            .bg(theme.bg_panel)
+            .overflow_hidden();
+
+        let Some(snapshot) = &self.snapshot else {
+            card = card.child(
+                div()
+                    .px(px(16.0))
+                    .py(px(18.0))
+                    .text_size(px(12.0))
+                    .text_color(theme.fg_muted)
+                    .child(tr!(cx, "settings.memory_sampling")),
+            );
+
+            return div()
+                .flex()
+                .flex_col()
+                .w_full()
+                .min_w_0()
+                .gap(px(10.0))
+                .child(header)
+                .child(card);
+        };
+
+        card = card
+            .child(self.render_summary_bar(snapshot, cx))
+            .child(self.render_toolbar(cx))
+            .child(self.render_table_header(cx));
+
+        let mut visible_rows: Vec<&TabMemoryRow> = snapshot
+            .tabs
+            .iter()
+            .filter(|row| match self.filter {
+                TabMemoryFilter::All => true,
+                TabMemoryFilter::Chat => matches!(row.kind, TabMemoryKind::Chat(_)),
+                TabMemoryFilter::Terminal => matches!(row.kind, TabMemoryKind::Terminal(_)),
+                TabMemoryFilter::ActiveOnly => row.status != TabMemoryStatus::Hibernated,
+            })
+            .collect();
+
+        let sort = self.sort;
+
+        visible_rows.sort_by(|a, b| {
+            sort.value_for(b)
+                .cmp(&sort.value_for(a))
+                .then_with(|| b.total_bytes().cmp(&a.total_bytes()))
+                .then_with(|| a.title.cmp(&b.title))
+        });
+
+        if visible_rows.is_empty() {
+            card = card.child(
+                div()
+                    .px(px(16.0))
+                    .py(px(16.0))
+                    .text_size(px(12.0))
+                    .text_color(theme.fg_muted)
+                    .child(tr!(cx, "settings.memory_no_tabs")),
+            );
+        } else {
+            let row_count = visible_rows.len();
+
+            for (idx, row) in visible_rows.into_iter().enumerate() {
+                card = card.child(self.render_tab_row(row, idx, idx + 1 == row_count, cx));
+            }
+        }
+
+        if !snapshot.shared_pools.is_empty() {
+            card = card.child(self.render_shared_pools(&snapshot.shared_pools, cx));
+        }
+
+        card = card.child(self.render_shared_ui_caches(snapshot, cx));
+
+        div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .min_w_0()
+            .gap(px(10.0))
+            .child(header)
+            .child(card)
+    }
+}

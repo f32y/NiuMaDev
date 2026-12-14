@@ -13,6 +13,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
+use std::mem::size_of;
 use std::rc::Rc;
 
 use gpui::SharedString;
@@ -118,6 +119,20 @@ impl TranscriptGrouper {
 
     pub fn get(&self, index: usize) -> Option<&Rc<PreparedRow>> {
         self.rows.get(index)
+    }
+
+    /// Estimates UI-side prepared row and grouper cache bytes for diagnostics.
+    pub fn estimated_bytes(&self) -> usize {
+        let cached_buf = self.cached.capacity() * size_of::<CachedRow>();
+        let rows_buf = self.rows.capacity() * size_of::<Rc<PreparedRow>>();
+        let rows_data = self.rows.len() * size_of::<PreparedRow>();
+
+        let stream_cache = self
+            .stream_cache
+            .as_ref()
+            .map_or(0, |_| size_of::<AssistantStreamCache>() + 256);
+
+        cached_buf + rows_buf + rows_data + stream_cache
     }
 
     pub fn reconcile(

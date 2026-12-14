@@ -57,6 +57,7 @@ pub use crate::highlight::{
 pub use crate::image_cache::{
     ImageByteLoader, ImageGalleryItem, ImageLightboxRequest, ImageSourceRef, LoadedImageBytes,
     MAX_LOCAL_IMAGE_FILE_BYTES, clear_image_cache, detect_media_type_from_bytes_and_path,
+    image_cache_memory_bytes,
 };
 pub use crate::lightbox::{ImageLightboxEvent, ImageLightboxView, LightboxPayload};
 pub use crate::markdown::{
@@ -67,7 +68,7 @@ pub use crate::markdown_export::{
     ChatExportMetadata, format_chat_as_markdown, sanitize_export_filename,
 };
 pub use crate::math::clear_math_cache;
-pub use crate::mermaid::{MermaidLightboxRequest, clear_mermaid_cache};
+pub use crate::mermaid::{MermaidLightboxRequest, clear_mermaid_cache, mermaid_cache_memory_bytes};
 pub use crate::minimap::{
     MINIMAP_OVERLAY_WIDTH_PX, MINIMAP_RESTING_MAX_BARS, MinimapEvent, MinimapView,
 };

@@ -431,6 +431,11 @@ thread_local! {
     static MERMAID_CACHE: RefCell<MermaidCacheState> = RefCell::new(MermaidCacheState::new());
 }
 
+/// Returns total rendered diagram texture bytes currently retained in the thread-local Mermaid cache.
+pub fn mermaid_cache_memory_bytes() -> usize {
+    MERMAID_CACHE.with(|cache| cache.borrow().cache.total_gpu_bytes())
+}
+
 struct MermaidWorkerGuard;
 
 impl Drop for MermaidWorkerGuard {

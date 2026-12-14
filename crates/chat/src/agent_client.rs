@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use nmd_base::FieldPatch;
 use nmd_base::id::{BackgroundTaskId, ExternalChatId, SubagentId, ToolCallId};
+use nmd_platform::ProcessTracker;
 use nmd_protocol::chat::{
     ArtifactKind, ArtifactStatus, BackgroundTask, ChatConfigOption, ContextUsage, FileReference,
     NoticeLevel, PermissionPrompt, PlanStep, QuestionPrompt, RewindCapabilities, RewindScope,
@@ -657,6 +658,20 @@ pub enum ClientEvent {
     },
 }
 
+/// Whether an external OS process tree belongs exclusively to one chat or is shared across a pool.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProcessOwnership {
+    Exclusive,
+    SharedPool { pool_key: String, label: String },
+}
+
+/// Non-owning handle to an external process tree associated with a live chat client.
+#[derive(Clone)]
+pub struct OwnedProcessTree {
+    pub tracker: ProcessTracker,
+    pub ownership: ProcessOwnership,
+}
+
 /// Unified async interface implemented by ACP, Claude, Codex, and DSH provider clients.
 pub trait AgentClient: Send + Sync {
     fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, ChatError>>;
@@ -767,6 +782,11 @@ pub trait AgentClient: Send + Sync {
         _title: String,
     ) -> BoxFuture<'_, ()> {
         Box::pin(async {})
+    }
+
+    /// Returns external OS process trees currently associated with this client.
+    fn process_trees(&self) -> Vec<OwnedProcessTree> {
+        Vec::new()
     }
 
     fn close(&self) -> BoxFuture<'_, ()>;

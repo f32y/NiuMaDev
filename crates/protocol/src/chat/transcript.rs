@@ -564,4 +564,152 @@ impl TranscriptItem {
             out.insert(render.render_id);
         }
     }
+
+    /// Estimates owned heap + boxed struct bytes for this transcript item.
+    pub fn estimated_bytes(&self) -> usize {
+        use std::mem::size_of;
+
+        fn opt_str_cap(value: &Option<String>) -> usize {
+            value.as_ref().map_or(0, String::capacity)
+        }
+
+        fn blobs_bytes(blobs: &[BlobRef]) -> usize {
+            blobs
+                .iter()
+                .map(|b| size_of::<BlobRef>() + b.media_type.capacity())
+                .sum()
+        }
+
+        fn tool_diff_bytes(diff: &ToolDiff) -> usize {
+            size_of::<ToolDiff>()
+                + diff.path.capacity()
+                + opt_str_cap(&diff.old_text)
+                + diff.new_text.capacity()
+                + diff
+                    .precomputed
+                    .as_ref()
+                    .map_or(0, PrecomputedToolDiff::estimated_bytes)
+        }
+
+        match self {
+            Self::UserMessage(item) => {
+                let refs = item.references.as_ref().map_or(0, |list| {
+                    list.iter()
+                        .map(|r| {
+                            size_of::<FileReference>()
+                                + r.relative_path.capacity()
+                                + r.absolute_path.capacity()
+                        })
+                        .sum()
+                });
+
+                size_of::<UserMessageItem>()
+                    + item.text.capacity()
+                    + blobs_bytes(&item.attachments)
+                    + refs
+            }
+            Self::AssistantMessage(item) => {
+                size_of::<AssistantMessageItem>()
+                    + item.text.capacity()
+                    + item.images.as_deref().map_or(0, blobs_bytes)
+            }
+            Self::Thought(item) => size_of::<ThoughtItem>() + item.text.capacity(),
+            Self::ToolCall(item) => {
+                let locs: usize = item
+                    .locations
+                    .iter()
+                    .map(|l| size_of::<ToolLocation>() + l.path.capacity())
+                    .sum();
+
+                let diffs: usize = item
+                    .diffs
+                    .as_ref()
+                    .map_or(0, |d| d.iter().map(tool_diff_bytes).sum());
+
+                let render = item
+                    .html_render
+                    .as_ref()
+                    .map_or(0, |r| size_of::<HtmlRenderRef>() + r.title.capacity());
+
+                size_of::<ToolCallItem>()
+                    + item.name.capacity()
+                    + item.title.capacity()
+                    + locs
+                    + diffs
+                    + item.images.as_deref().map_or(0, blobs_bytes)
+                    + render
+                    + opt_str_cap(&item.input_text)
+                    + opt_str_cap(&item.output_text)
+            }
+            Self::QuestionAnswer(item) => {
+                let entries: usize = item
+                    .entries
+                    .iter()
+                    .map(|e| {
+                        size_of::<QuestionAnswerReceiptEntry>()
+                            + e.question.capacity()
+                            + e.answer.capacity()
+                    })
+                    .sum();
+
+                size_of::<QuestionAnswerItem>()
+                    + opt_str_cap(&item.title)
+                    + entries
+                    + opt_str_cap(&item.url)
+                    + opt_str_cap(&item.display_host)
+                    + opt_str_cap(&item.elicitation_id)
+            }
+            Self::Notice(item) => size_of::<NoticeItem>() + item.message.capacity(),
+            Self::TurnStatus(item) => {
+                let plan = item.plan.as_ref().map_or(0, |steps| {
+                    steps
+                        .iter()
+                        .map(|s| size_of::<PlanStep>() + s.content.capacity())
+                        .sum()
+                });
+
+                size_of::<TurnStatusItem>() + plan
+            }
+            Self::Subagent(item) => {
+                size_of::<SubagentItem>()
+                    + item.summary.label.capacity()
+                    + opt_str_cap(&item.summary.agent_type)
+                    + opt_str_cap(&item.summary.model)
+                    + opt_str_cap(&item.summary.effort)
+                    + opt_str_cap(&item.summary.last_message)
+                    + opt_str_cap(&item.summary.error)
+            }
+            Self::BackgroundTask(item) => {
+                let links = item.resource_links.as_ref().map_or(0, |list| {
+                    list.iter()
+                        .map(|l| {
+                            size_of::<BackgroundTaskResourceLink>()
+                                + l.uri.capacity()
+                                + l.name.capacity()
+                                + opt_str_cap(&l.title)
+                        })
+                        .sum()
+                });
+
+                size_of::<BackgroundTaskItem>()
+                    + item.group_id.capacity()
+                    + item.label.capacity()
+                    + opt_str_cap(&item.command)
+                    + opt_str_cap(&item.cwd)
+                    + opt_str_cap(&item.progress)
+                    + opt_str_cap(&item.summary)
+                    + opt_str_cap(&item.error)
+                    + opt_str_cap(&item.output_preview)
+                    + opt_str_cap(&item.output_file)
+                    + links
+            }
+            Self::Artifact(item) => {
+                size_of::<ArtifactItem>()
+                    + item.artifact_id.capacity()
+                    + item.title.capacity()
+                    + opt_str_cap(&item.summary)
+                    + opt_str_cap(&item.path)
+            }
+        }
+    }
 }

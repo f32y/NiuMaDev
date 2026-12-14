@@ -82,6 +82,9 @@ use crate::app_identity::APP_KEYRING_IDENTITY;
 use crate::app_state::{
     DESKTOP_UI_STATE_KEY, DesktopUiState, DesktopUiStatePatch, PersistedAppState,
 };
+use crate::memory_diagnostics::{
+    MainThreadMemoryInput, TabMemorySnapshot, sample_tab_memory_blocking,
+};
 use crate::window::PersistedWindowBounds;
 
 pub const DEFAULT_HISTORY_TAIL_SIZE: usize = 100;
@@ -1066,6 +1069,18 @@ impl AppRuntime {
             active_terminal_ptys,
             terminal_blocks_bytes,
         })
+    }
+
+    /// Samples per-tab backend memory, native terminal buffers, and external OS process trees on a
+    /// background blocking thread without stalling GPUI frames.
+    pub(crate) async fn sample_tab_memory(
+        &self,
+        input: MainThreadMemoryInput,
+    ) -> TabMemorySnapshot {
+        let runtime = self.clone();
+
+        self.run_on_bg(move || sample_tab_memory_blocking(&runtime, input))
+            .await
     }
 
     pub fn terminal_registry(&self) -> Option<Arc<TerminalRuntimeRegistry>> {

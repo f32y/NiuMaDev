@@ -10,7 +10,7 @@ use gpui::point;
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight,
     InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, px,
+    StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, div, px,
 };
 use nmd_base::format::format_iec_bytes;
 use nmd_i18n::{UiLocale, tr};
@@ -35,12 +35,14 @@ use super::settings_about::AboutSettingsPanel;
 use super::settings_appearance::AppearanceSettingsPanel;
 use super::settings_helpers::{OverlayToastExt, enum_segmented_control, pref_toggle_row};
 use super::settings_mcp::McpSettingsPanel;
+use super::settings_memory_panel::MemoryDiagnosticsPanel;
 use super::settings_providers::ProvidersSettingsPanel;
 use super::settings_remote::RemoteSettingsPanel;
 use super::settings_sessions::ExternalSessionsSettingsPanel;
 use super::settings_shortcuts::ShortcutsSettingsPanel;
 use super::settings_terminal::TerminalSettingsPanel;
 use super::settings_workspaces::WorkspacesSettingsPanel;
+use super::workspace_view::WorkspaceView;
 #[cfg(windows)]
 use crate::app_identity::APP_SHELL_INTEGRATION_SPEC;
 use crate::app_runtime::StorageDiagnosticsSnapshot;
@@ -135,6 +137,7 @@ pub(crate) struct SettingsDialog {
     providers_panel: Entity<ProvidersSettingsPanel>,
     sessions_panel: Entity<ExternalSessionsSettingsPanel>,
     mcp_panel: Entity<McpSettingsPanel>,
+    memory_panel: Entity<MemoryDiagnosticsPanel>,
     about_panel: Entity<AboutSettingsPanel>,
     focus_handle: FocusHandle,
     scroll_handle: ScrollHandle,
@@ -166,6 +169,7 @@ impl SettingsDialog {
         store: Entity<AppState>,
         overlays: Entity<ShellOverlayState>,
         updater: Entity<UpdaterController>,
+        workspace: WeakEntity<WorkspaceView>,
         cx: &mut Context<Self>,
     ) -> Self {
         let cold_start_duration = started_at.elapsed();
@@ -193,6 +197,9 @@ impl SettingsDialog {
             cx.new(|cx| ExternalSessionsSettingsPanel::new(store.clone(), overlays.clone(), cx));
 
         let mcp_panel = cx.new(|cx| McpSettingsPanel::new(store.clone(), overlays.clone(), cx));
+
+        let memory_panel = cx
+            .new(|cx| MemoryDiagnosticsPanel::new(store.clone(), overlays.clone(), workspace, cx));
 
         let about_panel =
             cx.new(|cx| AboutSettingsPanel::new(store.clone(), overlays.clone(), updater, cx));
@@ -313,6 +320,9 @@ impl SettingsDialog {
 
                         this.remote_panel
                             .update(cx, |panel, _cx| panel.on_deactivated());
+
+                        this.memory_panel
+                            .update(cx, |panel, _cx| panel.on_deactivated());
                     }
 
                     cx.notify();
@@ -335,6 +345,7 @@ impl SettingsDialog {
             providers_panel,
             sessions_panel,
             mcp_panel,
+            memory_panel,
             about_panel,
             focus_handle: cx.focus_handle(),
             scroll_handle: ScrollHandle::new(),
@@ -419,6 +430,9 @@ impl SettingsDialog {
             }
             SettingsSection::Diagnostics => {
                 self.refresh_diagnostics(cx);
+
+                self.memory_panel
+                    .update(cx, |panel, cx| panel.on_activated(cx));
             }
             _ => {}
         }
@@ -458,6 +472,11 @@ impl SettingsDialog {
 
         if self.section == SettingsSection::Remote {
             self.remote_panel
+                .update(cx, |panel, _cx| panel.on_deactivated());
+        }
+
+        if self.section == SettingsSection::Diagnostics {
+            self.memory_panel
                 .update(cx, |panel, _cx| panel.on_deactivated());
         }
 
@@ -568,6 +587,8 @@ impl SettingsDialog {
 
     fn refresh_diagnostics(&mut self, cx: &mut Context<Self>) {
         self.memory_snapshot = read_process_memory();
+
+        self.memory_panel.update(cx, |panel, cx| panel.refresh(cx));
 
         let bridge = self.store.read(cx).runtime().clone();
 
@@ -1148,8 +1169,9 @@ impl SettingsDialog {
             .flex()
             .flex_col()
             .gap(px(16.0))
-            .child(storage_group)
+            .child(self.memory_panel.clone())
             .child(runtime_group)
+            .child(storage_group)
             .child(
                 div()
                     .flex()

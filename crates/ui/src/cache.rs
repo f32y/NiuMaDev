@@ -39,6 +39,10 @@ where
         self.current.len() + self.previous.len()
     }
 
+    pub fn values(&self) -> impl Iterator<Item = &V> {
+        self.current.values().chain(self.previous.values())
+    }
+
     pub fn clear(&mut self) {
         self.current.clear();
         self.previous.clear();

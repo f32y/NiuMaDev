@@ -12,6 +12,7 @@ use std::time::Duration;
 
 #[cfg(windows)]
 use nmd_platform::KillOnCloseJob;
+use nmd_platform::ProcessTracker;
 #[cfg(unix)]
 use nmd_platform::process::send_process_group_signal;
 use parking_lot::Mutex;
@@ -262,6 +263,31 @@ impl ManagedProcess {
 
     pub fn pid(&self) -> Option<u32> {
         self.pid
+    }
+
+    /// Returns a cross-platform tracker for enumerating live OS PIDs in this child's process tree.
+    pub fn process_tracker(&self) -> Option<ProcessTracker> {
+        #[cfg(windows)]
+        {
+            if let Some(job) = self.windows_job.lock().as_ref() {
+                return Some(ProcessTracker::from_windows_job(job.process_tree()));
+            }
+
+            self.pid
+                .map(|pid| ProcessTracker::from_pid_and_group(Some(pid), None))
+        }
+
+        #[cfg(unix)]
+        {
+            self.pid
+                .map(|pid| ProcessTracker::from_pid_and_group(Some(pid), Some(pid)))
+        }
+
+        #[cfg(not(any(windows, unix)))]
+        {
+            self.pid
+                .map(|pid| ProcessTracker::from_pid_and_group(Some(pid), None))
+        }
     }
 
     pub fn recent_stderr(&self) -> Vec<String> {

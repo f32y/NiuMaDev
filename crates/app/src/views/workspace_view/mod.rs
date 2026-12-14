@@ -61,6 +61,7 @@ use super::terminal_panes::{
 use super::{INSET_MARGIN, ShellOverlayState, TerminalControlCommand};
 use crate::app_runtime::{AppRuntime, AttachedChat, DEFAULT_HISTORY_TAIL_SIZE};
 use crate::app_state::{ActiveContentSlice, ActiveSurface, AppState, ChatSummary, TerminalSummary};
+use crate::memory_diagnostics::WorkspaceUiMemorySnapshot;
 use crate::utils::local_path_to_native_path_buf;
 
 const STATUS_BAR_SLOT_HEIGHT: f32 = 34.0;
@@ -392,6 +393,29 @@ impl WorkspaceView {
             && !chat.hibernated
         {
             self.fetch_git_branch(chat.cwd, cx);
+        }
+    }
+
+    /// Captures per-tab GPUI view memory estimates from cached `ChatView` and `TerminalPane` instances.
+    pub(crate) fn collect_ui_memory_snapshot(&self, cx: &App) -> WorkspaceUiMemorySnapshot {
+        let mut chat_ui_bytes = HashMap::with_capacity(self.cached_views.len());
+
+        for (chat_id, entry) in &self.cached_views {
+            chat_ui_bytes.insert(chat_id.clone(), entry.pane.read(cx).estimate_memory_bytes());
+        }
+
+        let mut terminal_ui_stats = HashMap::with_capacity(self.hosted_terminals.len());
+
+        for (term_id, hosted) in &self.hosted_terminals {
+            terminal_ui_stats.insert(
+                term_id.clone(),
+                hosted.pane.read(cx).estimated_ui_memory_bytes(),
+            );
+        }
+
+        WorkspaceUiMemorySnapshot {
+            chat_ui_bytes,
+            terminal_ui_stats,
         }
     }
 

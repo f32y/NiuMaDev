@@ -49,7 +49,8 @@ pub use crate::selection::{
     expand_logical_line, expand_word, extract_selected_text,
 };
 pub use crate::session::{
-    SessionConfig, TerminalEventReceiver, TerminalRuntimeRegistry, TerminalSession,
+    SessionConfig, TerminalEventReceiver, TerminalMemoryStats, TerminalRuntimeRegistry,
+    TerminalSession,
 };
 pub use crate::shell_integration::{
     ShellIntegrationLaunch, resolve_shell_integration, resolve_shell_integration_for_platform,

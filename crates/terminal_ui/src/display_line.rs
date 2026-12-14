@@ -1,9 +1,10 @@
 use std::hash::{Hash, Hasher};
+use std::mem::size_of;
 use std::rc::Rc;
 
 use gpui::{
-    Font, FontStyle, FontWeight, Hsla, Pixels, ShapedLine, SharedString, StrikethroughStyle,
-    TextRun, UnderlineStyle as GpuiUnderlineStyle, Window, px, rgb,
+    Font, FontStyle, FontWeight, Hsla, Pixels, ShapedLine, ShapedRun, SharedString,
+    StrikethroughStyle, TextRun, UnderlineStyle as GpuiUnderlineStyle, Window, px, rgb,
 };
 use nmd_terminal::{CellFlags, CellWide, PLACEHOLDER, Rgb, SnapshotRow, UnderlineStyle};
 use nmd_ui::TwoGenCache;
@@ -99,6 +100,15 @@ impl DisplayLine {
 
     pub fn decorations(&self) -> &[DecorationSpan] {
         &self.0.decorations
+    }
+
+    pub fn estimated_bytes(&self) -> usize {
+        size_of::<DisplayLineData>()
+            + self.0.text.len()
+            + self.0.backgrounds.len() * size_of::<BgCell>()
+            + self.0.runs.len() * size_of::<StyleRun>()
+            + self.0.vector_glyphs.len() * size_of::<VectorGlyph>()
+            + self.0.decorations.len() * size_of::<DecorationSpan>()
     }
 }
 
@@ -380,6 +390,26 @@ impl ShapedLineCache {
     pub fn invalidate_font(&mut self) {
         self.lines.clear();
         self.headers.clear();
+    }
+
+    pub fn estimated_bytes(&self) -> usize {
+        let lines_bytes: usize = self
+            .lines
+            .values()
+            .map(|line| {
+                size_of::<ShapedLine>() + line.text.len() + line.runs.len() * size_of::<ShapedRun>()
+            })
+            .sum();
+
+        let headers_bytes: usize = self
+            .headers
+            .values()
+            .map(|line| {
+                size_of::<ShapedLine>() + line.text.len() + line.runs.len() * size_of::<ShapedRun>()
+            })
+            .sum();
+
+        lines_bytes + headers_bytes
     }
 
     pub fn shape_line(

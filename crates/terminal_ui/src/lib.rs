@@ -9,7 +9,7 @@ pub use crate::drawer::{
     TERMINAL_DRAWER_HEADER_HEIGHT, TerminalDrawerAction, TerminalDrawerPane, TerminalHeaderState,
     TerminalHeaderStatus, render_terminal_spawning_placeholder, render_terminal_status_badges,
 };
-pub use crate::pane::{TerminalPane, TerminalPaneEvent, create_wake_hook};
+pub use crate::pane::{TerminalPane, TerminalPaneEvent, TerminalPaneMemoryStats, create_wake_hook};
 
 pub mod terminal_theme;
 

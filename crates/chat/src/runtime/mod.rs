@@ -290,6 +290,15 @@ impl ChatRuntime {
         self.coalesce_ms.load(Ordering::Relaxed)
     }
 
+    /// Returns a snapshot of all currently loaded `ActiveChat` hosts indexed by chat ID.
+    pub fn active_chats_snapshot(&self) -> Vec<(ChatId, Arc<ActiveChat>)> {
+        self.active_chats
+            .lock()
+            .iter()
+            .map(|(id, chat)| (id.clone(), Arc::clone(chat)))
+            .collect()
+    }
+
     pub fn is_external_sync_monitoring_enabled(&self) -> bool {
         self.external_sync_monitoring_enabled
             .load(Ordering::Relaxed)

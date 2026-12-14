@@ -120,6 +120,31 @@ impl PublishedFrame {
 
         out.trim_end_matches('\n').to_string()
     }
+
+    /// Estimates Rust-side heap bytes held by this published frame and its live scrollback window.
+    pub fn estimated_bytes(&self) -> usize {
+        let viewport_rows: usize = self.rows_data.iter().map(|row| row.estimated_bytes()).sum();
+
+        let scrollback_rows: usize = self
+            .live_scrollback
+            .rows
+            .iter()
+            .map(|row| row.estimated_bytes())
+            .sum();
+
+        let placements = self.placements.capacity() * mem::size_of::<SnapshotPlacement>();
+        let title = self.title.capacity();
+        let cwd = self.cwd.as_ref().map_or(0, String::capacity);
+
+        mem::size_of::<Self>()
+            + self.rows_data.capacity() * mem::size_of::<Arc<SnapshotRow>>()
+            + self.live_scrollback.rows.len() * mem::size_of::<Arc<SnapshotRow>>()
+            + viewport_rows
+            + scrollback_rows
+            + placements
+            + title
+            + cwd
+    }
 }
 
 /// Shared single-slot atomic frame publication store (`O(1)` `Arc` load/swap).

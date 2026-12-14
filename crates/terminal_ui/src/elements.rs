@@ -78,6 +78,10 @@ impl FrozenRowCache {
     pub fn is_empty(&self) -> bool {
         self.cache.is_empty()
     }
+
+    pub fn estimated_bytes(&self) -> usize {
+        self.cache.values().map(DisplayLine::estimated_bytes).sum()
+    }
 }
 
 /// Bounded two-generation cache of live scrollback `DisplayLine`s so scrolling through
@@ -105,6 +109,10 @@ impl LiveScrollbackRowCache {
 
     pub fn clear(&mut self) {
         self.cache.clear();
+    }
+
+    pub fn estimated_bytes(&self) -> usize {
+        self.cache.values().map(DisplayLine::estimated_bytes).sum()
     }
 }
 
@@ -144,6 +152,22 @@ impl TerminalRenderState {
         self.frame_cache.invalidate_theme();
         self.frozen_rows.clear();
         self.live_scrollback_rows.clear();
+    }
+
+    /// Returns `(history_ui_bytes, block_ui_bytes)` for this pane's cached lines and textures.
+    pub fn estimated_memory_bytes(&self) -> (usize, usize) {
+        let history_ui = self
+            .frame_cache
+            .estimated_bytes()
+            .saturating_add(self.live_scrollback_rows.estimated_bytes())
+            .saturating_add(self.shaped_cache.estimated_bytes());
+
+        let block_ui = self
+            .frozen_rows
+            .estimated_bytes()
+            .saturating_add(self.frozen_images.estimated_bytes());
+
+        (history_ui, block_ui)
     }
 
     /// Re-measures font cell metrics only when family, size, or line-height changes.

@@ -1,12 +1,14 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io;
+use std::mem::size_of;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use nmd_base::id::TerminalId;
+use nmd_platform::ProcessTracker;
 use nmd_protocol::terminal::{
     TERMINAL_BLOCK_BUDGET_DEFAULT_BYTES, TERMINAL_KITTY_STORAGE_LIMIT_BYTES,
     TERMINAL_SCROLLBACK_DEFAULT_BYTES,
@@ -101,12 +103,22 @@ impl Default for SessionConfig {
     }
 }
 
+/// Per-session terminal memory breakdown reported to diagnostics.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TerminalMemoryStats {
+    pub internal_bytes: usize,
+    pub history_bytes: usize,
+    pub block_bytes: usize,
+    pub block_count: usize,
+}
+
 struct SessionInner {
     cmd_tx: mpsc::UnboundedSender<TermioCmd>,
     frame_store: Arc<FrameStore>,
     block_snapshots: Arc<BlockSnapshotStore>,
     block_reader: BlockReader,
     vt_modes: Arc<AtomicU32>,
+    vt_bytes: Arc<AtomicUsize>,
     process_tree: Option<ProcessTree>,
     shell: String,
     uses_conpty: bool,
@@ -220,6 +232,7 @@ impl TerminalSession {
         let _ = ghostty.set_default_cursor_shape(config.cursor_shape);
 
         let block_reader = ghostty.block_reader();
+        let vt_bytes = ghostty.vt_bytes_counter();
         let process_tree = pty.process_tree();
 
         let frame_store = Arc::new(FrameStore::new(PublishedFrame::empty(
@@ -259,6 +272,7 @@ impl TerminalSession {
                 block_snapshots,
                 block_reader,
                 vt_modes,
+                vt_bytes,
                 process_tree,
                 shell,
                 uses_conpty,
@@ -301,8 +315,51 @@ impl TerminalSession {
         self.inner.process_tree.clone()
     }
 
+    /// Returns a cross-platform tracker for enumerating live OS PIDs under this terminal PTY.
+    pub fn process_tracker(&self) -> Option<ProcessTracker> {
+        #[cfg(windows)]
+        {
+            self.inner
+                .process_tree
+                .clone()
+                .map(ProcessTracker::from_windows_job)
+        }
+
+        #[cfg(unix)]
+        {
+            self.inner
+                .process_tree
+                .as_ref()
+                .and_then(ProcessTree::pgid)
+                .map(|pgid| ProcessTracker::from_pid_and_group(Some(pgid), Some(pgid)))
+        }
+
+        #[cfg(not(any(windows, unix)))]
+        {
+            None
+        }
+    }
+
     pub fn total_blocks_bytes(&self) -> usize {
         self.inner.block_snapshots.total_bytes()
+    }
+
+    /// Samples terminal native VT history bytes, frozen block bytes, and Rust session metadata.
+    pub fn memory_stats(&self) -> TerminalMemoryStats {
+        let block_snapshot = self.block_snapshot();
+        let vt_total = self.inner.vt_bytes.load(Ordering::Relaxed);
+        let vt_blocks = block_snapshot.total_bytes();
+        let vt_history = vt_total.saturating_sub(vt_blocks);
+        let frame_bytes = self.latest_frame().estimated_bytes();
+        let block_meta = block_snapshot.metadata_heap_bytes();
+        let internal_bytes = size_of::<SessionInner>() + self.inner.shell.capacity();
+
+        TerminalMemoryStats {
+            internal_bytes,
+            history_bytes: vt_history.saturating_add(frame_bytes),
+            block_bytes: vt_blocks.saturating_add(block_meta),
+            block_count: block_snapshot.entries().len(),
+        }
     }
 
     pub fn send_input(&self, bytes: impl Into<Cow<'static, [u8]>>) {
@@ -511,6 +568,15 @@ impl TerminalRuntimeRegistry {
 
     pub fn active_count(&self) -> usize {
         self.state.lock().sessions.len()
+    }
+
+    pub fn sessions_snapshot(&self) -> Vec<(TerminalId, TerminalSession)> {
+        self.state
+            .lock()
+            .sessions
+            .iter()
+            .map(|(id, session)| (id.clone(), session.clone()))
+            .collect()
     }
 
     pub fn total_blocks_bytes(&self) -> usize {

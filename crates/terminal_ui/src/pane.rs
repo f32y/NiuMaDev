@@ -88,6 +88,13 @@ struct TerminalContextMenuState {
     transition_key: u64,
 }
 
+/// UI-side terminal memory caches split between live history rendering and frozen block caches.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TerminalPaneMemoryStats {
+    pub history_ui_bytes: usize,
+    pub block_ui_bytes: usize,
+}
+
 /// Reusable GPUI terminal view backed by `nmd_terminal::TerminalSession`.
 pub struct TerminalPane {
     session: TerminalSession,
@@ -287,6 +294,17 @@ impl TerminalPane {
 
     pub fn pending_image_release_count(&self) -> usize {
         self.release_queue.borrow().pending_count()
+    }
+
+    /// Estimates UI-side line, glyph, and decoded image caches held by this terminal pane.
+    pub fn estimated_ui_memory_bytes(&self) -> TerminalPaneMemoryStats {
+        let (history_ui, block_ui) = self.render_state.borrow().estimated_memory_bytes();
+        let live_images = self.generations.borrow().estimated_bytes();
+
+        TerminalPaneMemoryStats {
+            history_ui_bytes: history_ui.saturating_add(live_images),
+            block_ui_bytes: block_ui,
+        }
     }
 
     pub fn find_matches(&self) -> &[SearchMatch] {

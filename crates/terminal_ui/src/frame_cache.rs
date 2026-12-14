@@ -1,3 +1,4 @@
+use std::mem::size_of;
 use std::sync::Arc;
 
 use nmd_terminal::{CursorShape, PublishedFrame, Rgb};
@@ -27,6 +28,18 @@ pub struct TerminalFrameCache {
 impl TerminalFrameCache {
     pub fn invalidate_theme(&mut self) {
         self.theme_epoch = self.theme_epoch.wrapping_add(1);
+    }
+
+    pub fn estimated_bytes(&self) -> usize {
+        let lines: usize = self
+            .cached_lines
+            .iter()
+            .map(DisplayLine::estimated_bytes)
+            .sum();
+
+        let keys = self.cached_keys.capacity() * size_of::<RowCacheKey>();
+
+        lines + keys
     }
 
     /// Synchronizes cached display lines with `frame`, rebuilding only rows whose

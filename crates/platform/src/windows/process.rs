@@ -122,6 +122,13 @@ impl ProcessTree {
             .upgrade()
             .map_or(Ok(0), |job| query_process_count(job.0))
     }
+
+    /// Returns all active OS process IDs currently assigned to this Job Object.
+    pub fn pids(&self) -> io::Result<Vec<u32>> {
+        self.0
+            .upgrade()
+            .map_or(Ok(Vec::new()), |job| query_process_ids(job.0))
+    }
 }
 
 fn query_process_count(job: HANDLE) -> io::Result<usize> {
@@ -147,5 +154,62 @@ fn query_process_count(job: HANDLE) -> io::Result<usize> {
         Ok(buffer.list.NumberOfAssignedProcesses as usize)
     } else {
         Err(io::Error::last_os_error())
+    }
+}
+
+fn query_process_ids(job: HANDLE) -> io::Result<Vec<u32>> {
+    let header_words = mem::offset_of!(JOBOBJECT_BASIC_PROCESS_ID_LIST, ProcessIdList)
+        .div_ceil(mem::size_of::<usize>());
+
+    let mut capacity = 32usize;
+
+    loop {
+        let mut storage = vec![0usize; header_words + capacity];
+
+        let byte_len = u32::try_from(storage.len() * mem::size_of::<usize>())
+            .map_err(|_| io::Error::other("job process list buffer exceeds u32"))?;
+
+        // SAFETY: `storage` is usize-aligned and sized for `header_words + capacity` entries.
+        let result = unsafe {
+            QueryInformationJobObject(
+                job,
+                JobObjectBasicProcessIdList,
+                storage.as_mut_ptr().cast::<ffi::c_void>(),
+                byte_len,
+                ptr::null_mut(),
+            )
+        };
+
+        let header = unsafe { &*(storage.as_ptr().cast::<JOBOBJECT_BASIC_PROCESS_ID_LIST>()) };
+
+        if result != 0 {
+            let count = (header.NumberOfProcessIdsInList as usize).min(capacity);
+            let list_ptr = ptr::addr_of!(header.ProcessIdList) as *const usize;
+
+            let mut pids = Vec::with_capacity(count);
+
+            for idx in 0..count {
+                // SAFETY: `count <= capacity` fits inside `storage` past the header.
+                let raw_pid = unsafe { *list_ptr.add(idx) };
+
+                if let Ok(pid) = u32::try_from(raw_pid)
+                    && pid != 0
+                {
+                    pids.push(pid);
+                }
+            }
+
+            return Ok(pids);
+        }
+
+        if unsafe { GetLastError() } == ERROR_MORE_DATA {
+            let needed = (header.NumberOfAssignedProcesses as usize).saturating_add(8);
+
+            capacity = needed.max(capacity * 2);
+
+            continue;
+        }
+
+        return Err(io::Error::last_os_error());
     }
 }

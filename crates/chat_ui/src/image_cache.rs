@@ -279,6 +279,11 @@ thread_local! {
     static IMAGE_CACHE: RefCell<ImageCacheState> = RefCell::new(ImageCacheState::new());
 }
 
+/// Returns total decoded RGBA pixel bytes currently retained in the thread-local image cache.
+pub fn image_cache_memory_bytes() -> usize {
+    IMAGE_CACHE.with(|cache| cache.borrow().cache.total_gpu_bytes())
+}
+
 struct ImageInFlightBatchGuard {
     remaining: FxHashSet<ImageCacheKey>,
 }

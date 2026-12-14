@@ -14,6 +14,7 @@ mod cli;
 mod ipc;
 mod logging;
 mod memory;
+mod memory_diagnostics;
 mod menus;
 mod notifications;
 mod shortcuts;

@@ -2,6 +2,7 @@
 //! and an isolated `ShellOverlayHostView` overlay layer.
 
 pub(crate) use self::shell_overlays::{ShellOverlayState, TerminalControlCommand};
+pub(crate) use self::workspace_view::WorkspaceView;
 
 mod add_workspace_dialog;
 mod cache_expiry;
@@ -20,6 +21,7 @@ mod settings_appearance;
 mod settings_dialog;
 mod settings_helpers;
 mod settings_mcp;
+mod settings_memory_panel;
 mod settings_providers;
 mod settings_remote;
 mod settings_sessions;
@@ -75,7 +77,6 @@ use self::settings_dialog::SettingsDialog;
 use self::settings_helpers::OverlayToastExt;
 use self::sidebar_view::SidebarView;
 use self::topbar_view::TopbarView;
-use self::workspace_view::WorkspaceView;
 use crate::app_runtime::AppRuntime;
 use crate::app_state::{
     ActiveSurface, AppState, SIDEBAR_DEFAULT_WIDTH, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH,
@@ -198,6 +199,7 @@ impl MainView {
                 store.clone(),
                 overlays.clone(),
                 updater.clone(),
+                workspace_view.downgrade(),
                 cx,
             )
         });

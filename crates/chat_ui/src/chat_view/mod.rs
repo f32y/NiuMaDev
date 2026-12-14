@@ -9,6 +9,7 @@ mod selection_controller;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::mem::size_of;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -604,6 +605,67 @@ impl ChatView {
 
     pub fn chat_id(&self) -> &ChatId {
         &self.chat_id
+    }
+
+    /// Estimates UI-side heap memory held by this `ChatView` (transcript copy, grouper rows,
+    /// background task output cache, minimap/outline metadata, and selection/find state).
+    pub fn estimate_memory_bytes(&self) -> usize {
+        let items_bytes: usize = self.items.iter().map(TranscriptItem::estimated_bytes).sum();
+
+        let pending_user_bytes: usize = self
+            .pending_user_messages
+            .iter()
+            .map(|msg| size_of::<UserMessageItem>() + msg.text.capacity())
+            .sum();
+
+        let bg_outputs_bytes: usize = self
+            .bg_task_outputs
+            .values()
+            .map(|output| size_of::<(BackgroundTaskId, SharedString)>() + output.len())
+            .sum();
+
+        let outline_bytes = self.outline_entries.capacity() * size_of::<OutlineEntry>()
+            + self
+                .outline_entries
+                .iter()
+                .map(|entry| {
+                    entry.user_preview.len()
+                        + entry.assistant_preview.as_ref().map_or(0, |s| s.len())
+                })
+                .sum::<usize>();
+
+        let minimap_bytes = self.minimap_turns.len() * size_of::<MinimapTurn>()
+            + self
+                .minimap_turns
+                .iter()
+                .map(|turn| {
+                    turn.user_preview.len() + turn.assistant_preview.as_ref().map_or(0, |s| s.len())
+                })
+                .sum::<usize>();
+
+        let row_index_bytes = self.cached_row_index_by_key.capacity()
+            * (size_of::<(SharedString, usize)>() + 1)
+            + self
+                .cached_row_index_by_key
+                .keys()
+                .map(|key| key.len())
+                .sum::<usize>();
+
+        let stream_fade_bytes = self.stream_fade_items.capacity()
+            * (size_of::<(TranscriptItemId, StreamFadeItemState)>() + 1);
+
+        let grouper_bytes = self.grouper.estimated_bytes();
+
+        size_of::<Self>()
+            + self.items.capacity() * size_of::<TranscriptItem>()
+            + items_bytes
+            + pending_user_bytes
+            + bg_outputs_bytes
+            + outline_bytes
+            + minimap_bytes
+            + row_index_bytes
+            + stream_fade_bytes
+            + grouper_bytes
     }
 
     pub(crate) fn list_state(&self) -> ListState {

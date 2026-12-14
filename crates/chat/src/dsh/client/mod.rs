@@ -28,8 +28,8 @@ use self::events::{
 use self::subagent::{normalize_dsh_subagent_history, schedule_subagent_discovery};
 use crate::agent_client::{
     AgentClient, BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent, InitializeOutcome,
-    ListedExternalChat, LoadedSubagentHistory, PromptOutcome, PromptStopReason, PromptSubmission,
-    normalize_chat_title,
+    ListedExternalChat, LoadedSubagentHistory, OwnedProcessTree, ProcessOwnership, PromptOutcome,
+    PromptStopReason, PromptSubmission, normalize_chat_title,
 };
 use crate::drivers::driver_for_kind;
 use crate::dsh::normalize::{
@@ -1271,6 +1271,20 @@ impl AgentClient for DshClient {
                 );
             }
         })
+    }
+
+    fn process_trees(&self) -> Vec<OwnedProcessTree> {
+        self.server
+            .process_tracker()
+            .map(|tracker| OwnedProcessTree {
+                tracker,
+                ownership: ProcessOwnership::SharedPool {
+                    pool_key: format!("dsh:{:p}", Arc::as_ptr(&self.server)),
+                    label: "DSH".to_string(),
+                },
+            })
+            .into_iter()
+            .collect()
     }
 
     fn close(&self) -> BoxFuture<'_, ()> {

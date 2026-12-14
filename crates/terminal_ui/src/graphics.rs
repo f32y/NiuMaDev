@@ -83,6 +83,12 @@ impl ImageGeneration {
         self.width
     }
 
+    pub fn rgba_bytes(&self) -> usize {
+        (self.width as usize)
+            .saturating_mul(self.height as usize)
+            .saturating_mul(4)
+    }
+
     pub fn height(&self) -> u32 {
         self.height
     }
@@ -157,6 +163,13 @@ impl GenerationStore {
         }
     }
 
+    pub fn estimated_bytes(&self) -> usize {
+        self.generations
+            .values()
+            .map(|entry| entry.rgba_bytes())
+            .sum()
+    }
+
     pub fn has_live_images(&self) -> bool {
         !self.generations.is_empty()
     }
@@ -208,6 +221,10 @@ impl FrozenImageCache {
 
     pub fn is_empty(&self) -> bool {
         self.cache.is_empty()
+    }
+
+    pub fn estimated_bytes(&self) -> usize {
+        self.cache.values().map(|entry| entry.rgba_bytes()).sum()
     }
 
     fn decode_and_insert(

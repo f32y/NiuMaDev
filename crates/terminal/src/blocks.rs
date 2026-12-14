@@ -94,6 +94,30 @@ impl BlockSnapshot {
     pub fn active_command(&self) -> Option<&CommandStart> {
         self.active_command.as_ref()
     }
+
+    /// Estimates Rust-side metadata heap bytes held for frozen block descriptors.
+    pub fn metadata_heap_bytes(&self) -> usize {
+        let slice_bytes = self.entries.len() * mem::size_of::<BlockEntry>();
+
+        let entries_bytes: usize = self
+            .entries
+            .iter()
+            .map(|entry| {
+                let cmd = entry.meta.command.as_ref().map_or(0, String::capacity);
+                let cwd = entry.meta.cwd.as_ref().map_or(0, String::capacity);
+                let placements = entry.placements.capacity() * mem::size_of::<BlockPlacement>();
+
+                cmd + cwd + placements
+            })
+            .sum();
+
+        let active_cmd = self.active_command.as_ref().map_or(0, |cmd| {
+            cmd.command.as_ref().map_or(0, String::capacity)
+                + cmd.cwd.as_ref().map_or(0, |cwd| cwd.capacity())
+        });
+
+        slice_bytes + entries_bytes + active_cmd
+    }
 }
 
 /// Single-slot O(1) snapshot publication channel for command block metadata (mirrors `FrameStore`).

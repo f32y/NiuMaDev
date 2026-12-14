@@ -1,8 +1,8 @@
 //! Cross-platform OS primitives and desktop integrations shared across workspace crates.
 
-pub use self::process::configure_no_window;
 #[cfg(windows)]
 pub use self::process::{KillOnCloseJob, ProcessTree};
+pub use self::process::{ProcessTracker, configure_no_window};
 
 pub mod blocking;
 pub mod dirs;
