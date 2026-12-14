@@ -98,9 +98,8 @@ fn main() -> ExitCode {
     wait_for_startup_predecessor(env::args().skip(1), AWAIT_EXIT_FLAG);
 
     let (argv_action, argv_error) = match parse_startup_cli_action(env::args().skip(1)) {
-        Some(Ok(action)) => (Some(action), None),
-        Some(Err(error)) => (Some(CliAction::Activate), Some(error)),
-        None => (None, None),
+        Ok(action) => (action, None),
+        Err(error) => (Some(CliAction::Activate), Some(error)),
     };
 
     let mut pipe_error = None;

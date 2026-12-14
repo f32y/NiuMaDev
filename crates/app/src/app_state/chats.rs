@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use anyhow::{Context as _, Result, bail};
 use gpui::{Context, Task};
 use nmd_i18n::tr;
+use nmd_protocol::FieldPatch;
 use nmd_protocol::chat::ChatPhase;
 use nmd_protocol::id::{ChatId, ProviderId, TerminalId, WorkspaceId};
 use nmd_protocol::terminal::TerminalPlacement;
@@ -28,9 +29,9 @@ use crate::notifications::{dismiss_os_notification, submit_os_notification};
 impl AppState {
     pub(super) fn persist_active_selection(&self, include_sidebar_layout: bool) {
         self.persist_desktop_ui(DesktopUiStatePatch {
-            active_workspace_id: Some(self.active_workspace_id.clone()),
-            active_chat_id: Some(self.active_chat_id.clone()),
-            active_terminal_id: Some(self.active_terminal_id.clone()),
+            active_workspace_id: FieldPatch::from_option(self.active_workspace_id.clone()),
+            active_chat_id: FieldPatch::from_option(self.active_chat_id.clone()),
+            active_terminal_id: FieldPatch::from_option(self.active_terminal_id.clone()),
             collapsed_workspace_ids: include_sidebar_layout
                 .then(|| self.collapsed_workspaces.iter().cloned().collect()),
             workspace_tab_order: include_sidebar_layout.then(|| self.workspace_tab_order.clone()),
@@ -236,9 +237,9 @@ impl AppState {
         self.nav_history.push(self.current_nav_target());
 
         self.persist_desktop_ui(DesktopUiStatePatch {
-            active_workspace_id: Some(Some(summary.workspace_id.clone())),
-            active_chat_id: Some(Some(summary.chat_id.clone())),
-            active_terminal_id: Some(None),
+            active_workspace_id: FieldPatch::Set(summary.workspace_id.clone()),
+            active_chat_id: FieldPatch::Set(summary.chat_id.clone()),
+            active_terminal_id: FieldPatch::Clear,
             collapsed_workspace_ids: Some(self.collapsed_workspaces.iter().cloned().collect()),
             workspace_tab_order: Some(self.workspace_tab_order.clone()),
             ..DesktopUiStatePatch::default()
@@ -331,9 +332,9 @@ impl AppState {
         }
 
         self.persist_desktop_ui(DesktopUiStatePatch {
-            active_workspace_id: Some(Some(workspace_id)),
-            active_chat_id: Some(Some(chat_id.clone())),
-            active_terminal_id: Some(None),
+            active_workspace_id: FieldPatch::Set(workspace_id),
+            active_chat_id: FieldPatch::Set(chat_id.clone()),
+            active_terminal_id: FieldPatch::Clear,
             ..DesktopUiStatePatch::default()
         });
 
@@ -410,9 +411,9 @@ impl AppState {
         }
 
         self.persist_desktop_ui(DesktopUiStatePatch {
-            active_workspace_id: Some(self.active_workspace_id.clone()),
-            active_chat_id: Some(self.active_chat_id.clone()),
-            active_terminal_id: Some(self.active_terminal_id.clone()),
+            active_workspace_id: FieldPatch::from_option(self.active_workspace_id.clone()),
+            active_chat_id: FieldPatch::from_option(self.active_chat_id.clone()),
+            active_terminal_id: FieldPatch::from_option(self.active_terminal_id.clone()),
             workspace_tab_order: Some(self.workspace_tab_order.clone()),
             ..DesktopUiStatePatch::default()
         });
@@ -482,8 +483,8 @@ impl AppState {
         self.remove_open_chat_from_shell(chat_id);
 
         self.persist_desktop_ui(DesktopUiStatePatch {
-            active_workspace_id: Some(self.active_workspace_id.clone()),
-            active_chat_id: Some(self.active_chat_id.clone()),
+            active_workspace_id: FieldPatch::from_option(self.active_workspace_id.clone()),
+            active_chat_id: FieldPatch::from_option(self.active_chat_id.clone()),
             workspace_tab_order: Some(self.workspace_tab_order.clone()),
             ..DesktopUiStatePatch::default()
         });
@@ -526,9 +527,9 @@ impl AppState {
         }
 
         self.persist_desktop_ui(DesktopUiStatePatch {
-            active_workspace_id: Some(self.active_workspace_id.clone()),
-            active_chat_id: Some(self.active_chat_id.clone()),
-            active_terminal_id: Some(self.active_terminal_id.clone()),
+            active_workspace_id: FieldPatch::from_option(self.active_workspace_id.clone()),
+            active_chat_id: FieldPatch::from_option(self.active_chat_id.clone()),
+            active_terminal_id: FieldPatch::from_option(self.active_terminal_id.clone()),
             workspace_tab_order: Some(self.workspace_tab_order.clone()),
             ..DesktopUiStatePatch::default()
         });
@@ -543,8 +544,8 @@ impl AppState {
         self.remove_open_chat_from_shell(chat_id);
 
         self.persist_desktop_ui(DesktopUiStatePatch {
-            active_workspace_id: Some(self.active_workspace_id.clone()),
-            active_chat_id: Some(self.active_chat_id.clone()),
+            active_workspace_id: FieldPatch::from_option(self.active_workspace_id.clone()),
+            active_chat_id: FieldPatch::from_option(self.active_chat_id.clone()),
             workspace_tab_order: Some(self.workspace_tab_order.clone()),
             ..DesktopUiStatePatch::default()
         });
@@ -619,9 +620,9 @@ impl AppState {
         self.nav_history.push(self.current_nav_target());
 
         self.persist_desktop_ui(DesktopUiStatePatch {
-            active_workspace_id: Some(Some(summary.workspace_id.clone())),
-            active_chat_id: Some(Some(summary.chat_id.clone())),
-            active_terminal_id: Some(None),
+            active_workspace_id: FieldPatch::Set(summary.workspace_id.clone()),
+            active_chat_id: FieldPatch::Set(summary.chat_id.clone()),
+            active_terminal_id: FieldPatch::Clear,
             collapsed_workspace_ids: Some(self.collapsed_workspaces.iter().cloned().collect()),
             workspace_tab_order: Some(self.workspace_tab_order.clone()),
             ..DesktopUiStatePatch::default()
@@ -637,8 +638,8 @@ impl AppState {
         self.remove_open_chat_from_shell(chat_id);
 
         self.persist_desktop_ui(DesktopUiStatePatch {
-            active_workspace_id: Some(self.active_workspace_id.clone()),
-            active_chat_id: Some(self.active_chat_id.clone()),
+            active_workspace_id: FieldPatch::from_option(self.active_workspace_id.clone()),
+            active_chat_id: FieldPatch::from_option(self.active_chat_id.clone()),
             workspace_tab_order: Some(self.workspace_tab_order.clone()),
             ..DesktopUiStatePatch::default()
         });
@@ -805,9 +806,9 @@ impl AppState {
         }
 
         self.persist_desktop_ui(DesktopUiStatePatch {
-            active_workspace_id: Some(self.active_workspace_id.clone()),
-            active_chat_id: Some(self.active_chat_id.clone()),
-            active_terminal_id: Some(self.active_terminal_id.clone()),
+            active_workspace_id: FieldPatch::from_option(self.active_workspace_id.clone()),
+            active_chat_id: FieldPatch::from_option(self.active_chat_id.clone()),
+            active_terminal_id: FieldPatch::from_option(self.active_terminal_id.clone()),
             collapsed_workspace_ids: Some(self.collapsed_workspaces.iter().cloned().collect()),
             workspace_tab_order: Some(self.workspace_tab_order.clone()),
             ..DesktopUiStatePatch::default()

@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use nmd_protocol::FieldPatch;
 use nmd_protocol::chat::{SubagentStatus, ToolCallKind, ToolCallStatus};
 use nmd_protocol::id::{SubagentId, ToolCallId};
 use parking_lot::Mutex;
@@ -834,7 +835,7 @@ pub(super) fn handle_child_thread_notification(
                 parent_subagent_id,
                 status: Some(status),
                 settled_at_ms: Some(now_ms()),
-                current_operation: Some(None),
+                current_operation: FieldPatch::Clear,
                 error,
                 can_stop: Some(false),
                 has_transcript: Some(true),
@@ -896,7 +897,7 @@ pub(super) fn handle_child_thread_notification(
                     parent_subagent_id,
                     status: Some(SubagentStatus::Failed),
                     settled_at_ms: Some(now_ms()),
-                    current_operation: Some(None),
+                    current_operation: FieldPatch::Clear,
                     error: Some(message.to_string()),
                     can_stop: Some(false),
                     ..SubagentDelta::default()

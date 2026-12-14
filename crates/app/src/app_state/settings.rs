@@ -8,6 +8,7 @@ use nmd_chat::workspace::{
     McpImportConflictStrategy, McpImportReport, ParsedMcpImport, normalize_mcp_key_value_entries,
     sort_mcp_servers, validate_mcp_http_url,
 };
+use nmd_protocol::FieldPatch;
 use nmd_protocol::id::{McpServerId, ProviderId, ThemeId, WorkspaceId};
 use nmd_protocol::mcp::{McpServerConfig, McpServerScope, McpTransportConfig};
 use nmd_protocol::provider::{
@@ -71,7 +72,7 @@ macro_rules! pref_setter {
             }
             self.preferences.$field = normalized.clone();
             self.persist_preferences(AppPreferencesPatch {
-                $field: Some(normalized),
+                $field: FieldPatch::from_option(normalized),
                 ..AppPreferencesPatch::default()
             });
             self.apply_theme(cx);
@@ -164,7 +165,7 @@ impl AppState {
         self.preferences.accent_color = next.clone();
 
         self.persist_preferences(AppPreferencesPatch {
-            accent_color: Some(next),
+            accent_color: FieldPatch::from_option(next),
             ..AppPreferencesPatch::default()
         });
 

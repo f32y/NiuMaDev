@@ -5,6 +5,7 @@ use std::net::SocketAddr;
 
 use nmd_chat::runtime::ChatRuntime;
 use nmd_platform::dirs::current_os_tag;
+use nmd_protocol::FieldPatch;
 use nmd_protocol::id::DeviceId;
 use nmd_protocol::remote::{
     REMOTE_DEFAULT_LAN_PORT, REMOTE_DEFAULT_WEB_APP_URL, RemoteActivePairing, RemoteConnectionPath,
@@ -185,36 +186,51 @@ impl RemoteHostService {
                 .collect();
         }
 
-        if let Some(web_app_url_opt) = patch.web_app_url {
-            cfg.web_app_url = web_app_url_opt
-                .map(|raw| raw.trim().trim_end_matches('/').to_string())
-                .filter(|raw| !raw.is_empty());
-        }
+        match patch.web_app_url {
+            FieldPatch::Unchanged => {}
+            FieldPatch::Clear => cfg.web_app_url = None,
+            FieldPatch::Set(raw) => {
+                let normalized = raw.trim().trim_end_matches('/').to_string();
 
-        if let Some(relay_url_opt) = patch.relay_url {
-            cfg.relay_url = relay_url_opt
-                .map(|raw| raw.trim().to_string())
-                .filter(|raw| !raw.is_empty());
-
-            if cfg.relay_url.is_none() {
-                cfg.relay_access_key_enc = None;
+                cfg.web_app_url = (!normalized.is_empty()).then_some(normalized);
             }
         }
 
-        if let Some(relay_key_opt) = patch.relay_access_key {
-            cfg.relay_access_key_enc = match relay_key_opt
-                .map(|raw| raw.trim().to_string())
-                .filter(|raw| !raw.is_empty())
-            {
-                Some(plain) => Some(
-                    self.inner
-                        .runtime
-                        .cipher()
-                        .encrypt_with_aad(&plain, RELAY_ACCESS_KEY_AAD)
-                        .map_err(|err| RemoteTransportError::Storage(err.to_string()))?,
-                ),
-                None => None,
-            };
+        match patch.relay_url {
+            FieldPatch::Unchanged => {}
+            FieldPatch::Clear => {
+                cfg.relay_url = None;
+                cfg.relay_access_key_enc = None;
+            }
+            FieldPatch::Set(raw) => {
+                let normalized = raw.trim().to_string();
+
+                cfg.relay_url = (!normalized.is_empty()).then_some(normalized);
+
+                if cfg.relay_url.is_none() {
+                    cfg.relay_access_key_enc = None;
+                }
+            }
+        }
+
+        match patch.relay_access_key {
+            FieldPatch::Unchanged => {}
+            FieldPatch::Clear => cfg.relay_access_key_enc = None,
+            FieldPatch::Set(raw) => {
+                let plain = raw.trim();
+
+                cfg.relay_access_key_enc = if plain.is_empty() {
+                    None
+                } else {
+                    Some(
+                        self.inner
+                            .runtime
+                            .cipher()
+                            .encrypt_with_aad(plain, RELAY_ACCESS_KEY_AAD)
+                            .map_err(|err| RemoteTransportError::Storage(err.to_string()))?,
+                    )
+                };
+            }
         }
 
         if cfg.relay_url.is_some() && cfg.relay_host_token_enc.is_none() {

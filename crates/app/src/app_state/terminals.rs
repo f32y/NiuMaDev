@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use gpui::Context;
+use nmd_protocol::FieldPatch;
 use nmd_protocol::id::{ChatId, TerminalId, TerminalProfileId, WorkspaceId};
 use nmd_protocol::state::AppPreferencesPatch;
 use nmd_protocol::terminal::{
@@ -270,9 +271,9 @@ impl AppState {
         self.active_surface = ActiveSurface::Workspace;
 
         self.persist_desktop_ui(DesktopUiStatePatch {
-            active_workspace_id: Some(Some(workspace_id)),
-            active_chat_id: Some(None),
-            active_terminal_id: Some(Some(terminal_id.clone())),
+            active_workspace_id: FieldPatch::Set(workspace_id),
+            active_chat_id: FieldPatch::Clear,
+            active_terminal_id: FieldPatch::Set(terminal_id.clone()),
             ..DesktopUiStatePatch::default()
         });
 
@@ -287,9 +288,9 @@ impl AppState {
         self.remove_terminal_from_shell(terminal_id)?;
 
         self.persist_desktop_ui(DesktopUiStatePatch {
-            active_workspace_id: Some(self.active_workspace_id.clone()),
-            active_chat_id: Some(self.active_chat_id.clone()),
-            active_terminal_id: Some(self.active_terminal_id.clone()),
+            active_workspace_id: FieldPatch::from_option(self.active_workspace_id.clone()),
+            active_chat_id: FieldPatch::from_option(self.active_chat_id.clone()),
+            active_terminal_id: FieldPatch::from_option(self.active_terminal_id.clone()),
             workspace_tab_order: Some(self.workspace_tab_order.clone()),
             ..DesktopUiStatePatch::default()
         });

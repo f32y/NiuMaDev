@@ -1,3 +1,4 @@
+use nmd_protocol::FieldPatch;
 use nmd_protocol::chat::{SubagentOperation, SubagentStatus};
 use nmd_protocol::id::SubagentId;
 use serde_json::{Map, Value};
@@ -105,7 +106,7 @@ pub fn normalize_generic_acp_subagent_update(
     .map(|val| truncate_chars(&val, MAX_SUMMARY_CHARS));
 
     let current_operation = if is_terminal {
-        Some(None)
+        FieldPatch::Clear
     } else if let Some(op_obj) = update
         .get("currentOperation")
         .or_else(|| update.get("current_operation"))
@@ -115,15 +116,15 @@ pub fn normalize_generic_acp_subagent_update(
             extract_str_any(op_obj, &["summary", "title", "label", "message"]).unwrap_or_default();
 
         if summary.is_empty() {
-            None
+            FieldPatch::Unchanged
         } else {
             let op_kind = extract_str_any(op_obj, &["kind", "tool", "name"])
                 .unwrap_or_else(|| "tool".to_string());
 
-            Some(Some(SubagentOperation {
+            FieldPatch::Set(SubagentOperation {
                 tool_name: op_kind,
                 summary: Some(truncate_chars(&summary, MAX_OPERATION_CHARS)),
-            }))
+            })
         }
     } else if matches!(
         kind,
@@ -131,12 +132,12 @@ pub fn normalize_generic_acp_subagent_update(
     ) && let Some(progress) =
         extract_str_any(update, &["progress", "message", "operation"])
     {
-        Some(Some(SubagentOperation {
+        FieldPatch::Set(SubagentOperation {
             tool_name: "progress".to_string(),
             summary: Some(truncate_chars(&progress, MAX_OPERATION_CHARS)),
-        }))
+        })
     } else {
-        None
+        FieldPatch::Unchanged
     };
 
     let started_at_ms = update
@@ -324,7 +325,7 @@ pub fn normalize_opencode_child_update(
             status: status.or(Some(SubagentStatus::Running)),
             started_at_ms: (!is_terminal).then_some(now),
             settled_at_ms: is_terminal.then_some(now),
-            current_operation: is_terminal.then_some(None),
+            current_operation: FieldPatch::clear_if(is_terminal),
             error,
             can_stop: Some(false),
             has_transcript: Some(true),

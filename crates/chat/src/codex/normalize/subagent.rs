@@ -1,5 +1,6 @@
 //! Codex subagent/collab thread normalization and thread history replay helpers.
 
+use nmd_protocol::FieldPatch;
 use nmd_protocol::chat::SubagentStatus;
 use nmd_protocol::id::SubagentId;
 use serde_json::{Map, Value};
@@ -340,7 +341,7 @@ pub fn normalize_codex_collab_subagent_deltas(
                 settled_at_ms: is_terminal.then_some(now),
                 tokens: None,
                 tool_count: None,
-                current_operation: is_terminal.then_some(None),
+                current_operation: FieldPatch::clear_if(is_terminal),
                 last_message,
                 error,
                 is_background: None,

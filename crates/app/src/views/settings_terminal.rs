@@ -10,6 +10,7 @@ use gpui::{
 };
 use gpui_tokio::Tokio;
 use nmd_i18n::{UiLocale, tr};
+use nmd_protocol::FieldPatch;
 use nmd_protocol::id::TerminalProfileId;
 use nmd_protocol::terminal::{
     TERMINAL_COLOR_SCHEME_FOLLOW_APP, TERMINAL_PROFILE_NAME_MAX_LEN, TerminalPreferencesPatch,
@@ -422,7 +423,7 @@ impl TerminalSettingsPanel {
         };
 
         patch_terminal_prefs(&self.store, cx, |p| {
-            p.default_profile_id = Some(Some(profile_id));
+            p.default_profile_id = FieldPatch::Set(profile_id);
         });
     }
 
@@ -504,11 +505,7 @@ impl TerminalSettingsPanel {
             return;
         }
 
-        let next_default = if current_default.as_ref() == Some(&profile_id) {
-            Some(None)
-        } else {
-            None
-        };
+        let next_default = FieldPatch::clear_if(current_default.as_ref() == Some(&profile_id));
 
         self.store.update(cx, |store, cx| {
             store.patch_terminal_preferences(

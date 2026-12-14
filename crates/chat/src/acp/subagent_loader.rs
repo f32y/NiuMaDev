@@ -5,6 +5,7 @@ use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use nmd_platform::path::resolve_home_dir_from_lookup;
+use nmd_protocol::FieldPatch;
 use nmd_protocol::chat::{SubagentStatus, ToolCallStatus};
 use nmd_protocol::id::{SubagentId, ToolCallId};
 use serde_json::{Map, Value};
@@ -301,7 +302,7 @@ impl AntigravitySubagentObserver {
                     subagent_id: SubagentId::from(id.clone()),
                     status: Some(SubagentStatus::Stopped),
                     settled_at_ms: Some(now),
-                    current_operation: Some(None),
+                    current_operation: FieldPatch::Clear,
                     can_stop: Some(false),
                     ..SubagentDelta::default()
                 }));
@@ -876,7 +877,7 @@ fn parse_antigravity_descriptor(
         started_at_ms,
         settled_at_ms,
         tokens: obj.get("tokens").and_then(Value::as_u64),
-        current_operation: is_terminal.then_some(None),
+        current_operation: FieldPatch::clear_if(is_terminal),
         last_message,
         error,
         can_stop: Some(false),
@@ -1050,7 +1051,7 @@ fn enrich_delta_from_subagent_log(roots: &[PathBuf], subagent_id: &str, delta: &
 
     if delta.status.is_some_and(SubagentStatus::is_terminal) && delta.settled_at_ms.is_none() {
         delta.settled_at_ms = last_ts;
-        delta.current_operation = Some(None);
+        delta.current_operation = FieldPatch::Clear;
     }
 }
 

@@ -39,6 +39,7 @@ use nmd_chat_ui::{
     PreparedRow, clear_mermaid_cache, detect_completion_trigger, filter_merged_slash_commands,
 };
 use nmd_i18n::ActiveLocale;
+use nmd_protocol::FieldPatch;
 use nmd_protocol::chat::{
     AssistantMessageItem, ChatBackendMeta, ChatConfigOption, ChatPatch, ChatPhase, ChatSnapshot,
     ConfigSelectOption, ContextUsage, FileReference, FileReferenceKind, PermissionOption,
@@ -12910,7 +12911,7 @@ async fn sidebar_new_tab_menu_and_workspace_default_provider_resolution(cx: &mut
 
         store.patch_terminal_preferences(
             TerminalPreferencesPatch {
-                default_profile_id: Some(Some(TerminalProfileId::from("git-bash"))),
+                default_profile_id: FieldPatch::Set(TerminalProfileId::from("git-bash")),
                 ..TerminalPreferencesPatch::default()
             },
             cx,
@@ -16253,10 +16254,10 @@ async fn subagent_end_to_end_live_stream_rebind_nesting_needs_you_stop_and_dorma
     provisional_delta.status = Some(SubagentStatus::Running);
     provisional_delta.started_at_ms = Some(now_ms().saturating_sub(2_000));
 
-    provisional_delta.current_operation = Some(Some(SubagentOperation {
+    provisional_delta.current_operation = FieldPatch::Set(SubagentOperation {
         tool_name: "Read".to_string(),
         summary: Some("src/auth.rs".to_string()),
-    }));
+    });
 
     provisional_delta.can_stop = Some(true);
     provisional_delta.has_transcript = Some(true);

@@ -309,13 +309,36 @@ pub fn system_font_catalog_snapshot(cx: &App) -> (Option<Rc<SystemFontCatalog>>,
         .unwrap_or((None, false))
 }
 
+/// Font selection choice distinguishing the platform default from an explicit family name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FontChoice {
+    SystemDefault,
+    Family(SharedString),
+}
+
+impl FontChoice {
+    pub fn from_option(family: Option<SharedString>) -> Self {
+        match family {
+            Some(family) => Self::Family(family),
+            None => Self::SystemDefault,
+        }
+    }
+
+    pub fn into_option(self) -> Option<SharedString> {
+        match self {
+            Self::SystemDefault => None,
+            Self::Family(family) => Some(family),
+        }
+    }
+}
+
 /// Events emitted by [`FontSelect`] when selection, hover preview, or open state changes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FontSelectEvent {
     /// User committed a font choice (`None` = System Default).
     Select(Option<SharedString>),
     /// Live preview changed (`None` = no preview override, `Some(choice)` = previewing `choice`).
-    PreviewChanged(Option<Option<SharedString>>),
+    PreviewChanged(Option<FontChoice>),
     /// Popover open state changed.
     OpenChanged(bool),
 }
@@ -336,9 +359,9 @@ impl FontPickerRow {
         matches!(self, Self::Option { .. })
     }
 
-    fn option_family(&self) -> Option<Option<SharedString>> {
+    fn option_choice(&self) -> Option<FontChoice> {
         match self {
-            Self::Option { family, .. } => Some(family.clone()),
+            Self::Option { family, .. } => Some(FontChoice::from_option(family.clone())),
             Self::SectionHeader(_) | Self::LoadingIndicator => None,
         }
     }
@@ -358,7 +381,7 @@ pub struct FontSelect {
     rows: Vec<FontPickerRow>,
     highlighted_row: Option<usize>,
     hovered_row: Option<usize>,
-    preview_font: Option<Option<SharedString>>,
+    preview_font: Option<FontChoice>,
     pending_restore_focus: bool,
     disabled: bool,
     align: SelectAlign,
@@ -407,10 +430,10 @@ impl FontSelect {
                         if let Some(idx) = this.highlighted_row {
                             this.scroll_handle.scroll_to_item(idx, ScrollStrategy::Top);
 
-                            if let Some(family) =
-                                this.rows.get(idx).and_then(FontPickerRow::option_family)
+                            if let Some(choice) =
+                                this.rows.get(idx).and_then(FontPickerRow::option_choice)
                             {
-                                this.set_preview(Some(family), cx);
+                                this.set_preview(Some(choice), cx);
                             }
                         } else {
                             this.set_preview(None, cx);
@@ -658,7 +681,7 @@ impl FontSelect {
             .collect()
     }
 
-    fn set_preview(&mut self, next: Option<Option<SharedString>>, cx: &mut Context<Self>) {
+    fn set_preview(&mut self, next: Option<FontChoice>, cx: &mut Context<Self>) {
         if self.preview_font == next {
             return;
         }
@@ -683,14 +706,14 @@ impl FontSelect {
             .filter(|&idx| self.rows.get(idx).is_some_and(FontPickerRow::is_selectable))
             .or_else(|| self.first_selectable_row());
 
-        let Some(family) = target_idx
+        let Some(choice) = target_idx
             .and_then(|idx| self.rows.get(idx))
-            .and_then(FontPickerRow::option_family)
+            .and_then(FontPickerRow::option_choice)
         else {
             return;
         };
 
-        self.select_option(family, cx);
+        self.select_option(choice.into_option(), cx);
     }
 
     fn move_highlight(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -747,12 +770,12 @@ impl FontSelect {
         self.scroll_handle
             .scroll_to_item(next_row, ScrollStrategy::Nearest);
 
-        if let Some(family) = self
+        if let Some(choice) = self
             .rows
             .get(next_row)
-            .and_then(FontPickerRow::option_family)
+            .and_then(FontPickerRow::option_choice)
         {
-            self.set_preview(Some(family), cx);
+            self.set_preview(Some(choice), cx);
         }
 
         cx.notify();
@@ -1055,7 +1078,8 @@ impl Render for FontSelect {
                                     if is_open {
                                         item = item
                                             .on_hover(move |&hovered, _window, cx| {
-                                                let preview_target = family_hover.clone();
+                                                let preview_target =
+                                                    FontChoice::from_option(family_hover.clone());
 
                                                 entity_hover.update(cx, |this, cx| {
                                                     if hovered {
@@ -1471,8 +1495,7 @@ mod tests {
 
         let selected_events: Rc<RefCell<Vec<Option<SharedString>>>> = Rc::new(RefCell::new(vec![]));
 
-        let preview_events: Rc<RefCell<Vec<Option<Option<SharedString>>>>> =
-            Rc::new(RefCell::new(vec![]));
+        let preview_events: Rc<RefCell<Vec<Option<FontChoice>>>> = Rc::new(RefCell::new(vec![]));
 
         let (picker, visual_cx) = cx.add_window_view(|_window, cx| {
             FontSelect::new(
@@ -1544,7 +1567,9 @@ mod tests {
 
         assert_eq!(
             preview_events.borrow().last().cloned(),
-            Some(Some(Some(SharedString::new_static("MyJetSans"))))
+            Some(Some(FontChoice::Family(SharedString::new_static(
+                "MyJetSans"
+            ))))
         );
 
         // Enter commits highlighted font, closes dropdown, and resets live preview.

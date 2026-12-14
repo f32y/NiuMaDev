@@ -10,6 +10,7 @@ use gpui::{
     canvas, div, fill, hsla, point, px, size,
 };
 use nmd_i18n::{UiLocale, tr};
+use nmd_protocol::FieldPatch;
 use nmd_protocol::id::DeviceId;
 use nmd_protocol::remote::{
     RemoteConnectionPath, RemoteDevicePlatform, RemoteHostConfigPatch, RemoteHostStatus,
@@ -317,7 +318,7 @@ impl RemoteSettingsPanel {
         let raw = self.web_app_url_input.read(cx).text().trim().to_string();
 
         self.patch_remote(
-            |p| p.web_app_url = Some((!raw.is_empty()).then_some(raw)),
+            |p| p.web_app_url = FieldPatch::from_option((!raw.is_empty()).then_some(raw)),
             cx,
         );
     }
@@ -328,8 +329,13 @@ impl RemoteSettingsPanel {
 
         self.patch_remote(
             |p| {
-                p.relay_url = Some((!url.is_empty()).then_some(url));
-                p.relay_access_key = (!key.is_empty()).then_some(Some(key));
+                p.relay_url = FieldPatch::from_option((!url.is_empty()).then_some(url));
+
+                p.relay_access_key = if key.is_empty() {
+                    FieldPatch::Unchanged
+                } else {
+                    FieldPatch::Set(key)
+                };
             },
             cx,
         );
@@ -620,8 +626,8 @@ impl Render for RemoteSettingsPanel {
                                 |this, _event, _window, cx| {
                                     this.apply_patch(
                                         RemoteHostConfigPatch {
-                                            relay_url: Some(None),
-                                            relay_access_key: Some(None),
+                                            relay_url: FieldPatch::Clear,
+                                            relay_access_key: FieldPatch::Clear,
                                             ..RemoteHostConfigPatch::default()
                                         },
                                         cx,

@@ -64,8 +64,8 @@ pub fn parse_action_url(url: &str) -> Result<CliAction, String> {
 /// Extracts a startup CLI action from arguments after `argv[0]`.
 ///
 /// Known internal flags (`--await-exit`, `--mcp-bridge-url`) are skipped along with their values.
-/// Returns `None` for a plain launch without an action argument.
-pub fn parse_startup_cli_action<I, S>(args: I) -> Option<Result<CliAction, String>>
+/// Returns `Ok(None)` for a plain launch without an action argument.
+pub fn parse_startup_cli_action<I, S>(args: I) -> Result<Option<CliAction>, String>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
@@ -91,28 +91,28 @@ where
 
         if arg == OPEN_FLAG {
             let Some(value) = iter.next() else {
-                return Some(Err("missing path argument for --open".to_string()));
+                return Err("missing path argument for --open".to_string());
             };
 
-            return Some(parse_directory_arg(value.as_ref()));
+            return parse_directory_arg(value.as_ref()).map(Some);
         }
 
         if let Some(value) = arg.strip_prefix("--open=") {
-            return Some(parse_directory_arg(value));
+            return parse_directory_arg(value).map(Some);
         }
 
         if arg.starts_with("nmd://") || arg.starts_with("nmt://") {
-            return Some(parse_action_url(arg));
+            return parse_action_url(arg).map(Some);
         }
 
         if arg.starts_with('-') {
             continue;
         }
 
-        return Some(parse_directory_arg(arg));
+        return parse_directory_arg(arg).map(Some);
     }
 
-    None
+    Ok(None)
 }
 
 fn parse_directory_arg(raw: &str) -> Result<CliAction, String> {
@@ -176,7 +176,7 @@ mod tests {
     fn parses_startup_cli_args_while_skipping_internal_flags() {
         let cwd = env::current_dir().unwrap();
 
-        assert_eq!(parse_startup_cli_action(["--await-exit", "4242"]), None);
+        assert_eq!(parse_startup_cli_action(["--await-exit", "4242"]), Ok(None));
 
         let from_url =
             parse_startup_cli_action(["--await-exit", "4242", "nmd://action/open?path=demo"])

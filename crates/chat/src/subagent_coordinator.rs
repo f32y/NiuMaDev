@@ -375,7 +375,7 @@ impl SubagentCoordinator {
                 current_operation: if status.is_terminal() {
                     None
                 } else {
-                    delta.current_operation.flatten()
+                    delta.current_operation.into_set()
                 },
                 last_message: delta
                     .last_message
@@ -471,11 +471,11 @@ impl SubagentCoordinator {
                     summary_changed = true;
                 }
 
-                if let Some(op_update) = outcome.current_operation {
+                if outcome.current_operation.is_changed() {
                     let next_op = if entry.summary.status.is_terminal() {
                         None
                     } else {
-                        op_update
+                        outcome.current_operation.into_set()
                     };
 
                     if entry.summary.current_operation != next_op {
@@ -1446,10 +1446,11 @@ fn merge_delta_into_summary(
         );
     }
 
-    if let Some(op_patch) = &delta.current_operation
-        && !summary.status.is_terminal()
-    {
-        summary.current_operation = op_patch.clone();
+    if !summary.status.is_terminal() {
+        delta
+            .current_operation
+            .clone()
+            .apply_to(&mut summary.current_operation);
     }
 
     if let Some(last_msg) = delta.last_message.as_deref()

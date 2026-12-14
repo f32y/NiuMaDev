@@ -34,6 +34,7 @@ use std::time::Duration;
 use anyhow::{Result, bail};
 use gpui::{App, Context, SharedString, Task, WindowAppearance};
 use nmd_i18n::UiLocale;
+use nmd_protocol::FieldPatch;
 use nmd_protocol::id::{ChatId, ProviderId, TerminalId, TranscriptItemId, WorkspaceId};
 use nmd_protocol::mcp::McpServerConfig;
 use nmd_protocol::provider::{
@@ -922,7 +923,7 @@ impl AppState {
         self.window_bounds = Some(bounds);
 
         self.persist_desktop_ui(DesktopUiStatePatch {
-            window_bounds: Some(Some(bounds)),
+            window_bounds: FieldPatch::Set(bounds),
             ..DesktopUiStatePatch::default()
         });
     }
@@ -1209,9 +1210,9 @@ impl AppState {
         self.nav_history.push(self.current_nav_target());
 
         self.persist_desktop_ui(DesktopUiStatePatch {
-            active_workspace_id: Some(Some(workspace.id.clone())),
-            active_chat_id: Some(None),
-            active_terminal_id: Some(None),
+            active_workspace_id: FieldPatch::Set(workspace.id.clone()),
+            active_chat_id: FieldPatch::Clear,
+            active_terminal_id: FieldPatch::Clear,
             ..DesktopUiStatePatch::default()
         });
 
@@ -1297,9 +1298,9 @@ impl AppState {
         }
 
         self.persist_desktop_ui(DesktopUiStatePatch {
-            active_workspace_id: Some(self.active_workspace_id.clone()),
-            active_chat_id: Some(self.active_chat_id.clone()),
-            active_terminal_id: Some(self.active_terminal_id.clone()),
+            active_workspace_id: FieldPatch::from_option(self.active_workspace_id.clone()),
+            active_chat_id: FieldPatch::from_option(self.active_chat_id.clone()),
+            active_terminal_id: FieldPatch::from_option(self.active_terminal_id.clone()),
             collapsed_workspace_ids: Some(self.collapsed_workspaces.iter().cloned().collect()),
             workspace_tab_order: Some(self.workspace_tab_order.clone()),
             ..DesktopUiStatePatch::default()
@@ -1393,9 +1394,9 @@ impl AppState {
         }
 
         self.persist_desktop_ui(DesktopUiStatePatch {
-            active_workspace_id: Some(self.active_workspace_id.clone()),
-            active_chat_id: Some(self.active_chat_id.clone()),
-            active_terminal_id: Some(self.active_terminal_id.clone()),
+            active_workspace_id: FieldPatch::from_option(self.active_workspace_id.clone()),
+            active_chat_id: FieldPatch::from_option(self.active_chat_id.clone()),
+            active_terminal_id: FieldPatch::from_option(self.active_terminal_id.clone()),
             ..DesktopUiStatePatch::default()
         });
 

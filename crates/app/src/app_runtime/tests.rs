@@ -1,6 +1,7 @@
 //! Unit and integration tests for `AppRuntime` startup option reconciliation and SQLite migration.
 
 use nmd_chat::load_background_task_output_blocking;
+use nmd_protocol::FieldPatch;
 use nmd_protocol::chat::{BackgroundTask, ConfigSelectOption};
 use nmd_protocol::id::{BackgroundTaskId, ExternalChatId};
 use nmd_protocol::provider::{
@@ -512,7 +513,7 @@ async fn startup_model_switch_failure_aborts_explicit_and_default_models_but_tol
         db.update_chat(
             &resumed_chat_id,
             &ChatRecordPatch {
-                last_model_id: Some(Some("retired-model".to_string())),
+                last_model_id: FieldPatch::Set("retired-model".to_string()),
                 ..ChatRecordPatch::default()
             },
         )

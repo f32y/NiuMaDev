@@ -2,6 +2,7 @@
 
 use std::rc::Rc;
 
+use anyhow::{Error, Result};
 use gpui::{App, AppContext, ClipboardItem, Context, Entity, Focusable, SharedString};
 use nmd_chat_ui::{
     BackgroundTaskOutputLoader, BackgroundTaskSheet, BackgroundTaskSheetEvent, ChatViewEvent,
@@ -20,6 +21,26 @@ use super::super::settings_helpers::OverlayToastExt;
 use super::super::subagent_sheet::{SubagentSheet, SubagentSheetEvent, SubagentSheetInit};
 use super::WorkspaceView;
 use crate::utils::fetch_background_task_output_into_pane;
+
+pub(super) enum PromptResponseOutcome {
+    Submitted,
+    NoActiveChat,
+    Failed(Error),
+}
+
+fn dispatch_prompt_action(
+    chat_id: Option<ChatId>,
+    action: impl FnOnce(&ChatId) -> Result<()>,
+) -> PromptResponseOutcome {
+    let Some(id) = chat_id.as_ref() else {
+        return PromptResponseOutcome::NoActiveChat;
+    };
+
+    match action(id) {
+        Ok(()) => PromptResponseOutcome::Submitted,
+        Err(err) => PromptResponseOutcome::Failed(err),
+    }
+}
 
 impl WorkspaceView {
     pub(super) fn open_subagent_sheet(
@@ -226,7 +247,7 @@ impl WorkspaceView {
         from_composer: bool,
         cx: &mut Context<Self>,
     ) {
-        let result = chat_id.as_ref().map(|id| {
+        let outcome = dispatch_prompt_action(chat_id, |id| {
             self.store
                 .read(cx)
                 .runtime()
@@ -234,7 +255,7 @@ impl WorkspaceView {
         });
 
         self.finish_prompt_response(
-            result,
+            outcome,
             "Failed to submit approval",
             from_composer,
             |composer, cx| composer.clear_permission_submitting(request_id, cx),
@@ -251,7 +272,7 @@ impl WorkspaceView {
         from_composer: bool,
         cx: &mut Context<Self>,
     ) {
-        let result = chat_id.as_ref().map(|id| {
+        let outcome = dispatch_prompt_action(chat_id, |id| {
             self.store
                 .read(cx)
                 .runtime()
@@ -259,7 +280,7 @@ impl WorkspaceView {
         });
 
         self.finish_prompt_response(
-            result,
+            outcome,
             "Failed to submit response",
             from_composer,
             |composer, cx| composer.clear_question_submitting(request_id, cx),
@@ -276,7 +297,7 @@ impl WorkspaceView {
         from_composer: bool,
         cx: &mut Context<Self>,
     ) {
-        let result = chat_id.as_ref().map(|id| {
+        let outcome = dispatch_prompt_action(chat_id, |id| {
             self.store
                 .read(cx)
                 .runtime()
@@ -284,7 +305,7 @@ impl WorkspaceView {
         });
 
         self.finish_prompt_response(
-            result,
+            outcome,
             "Failed to respond to link request",
             from_composer,
             |composer, cx| composer.clear_url_submitting(request_id, cx),
@@ -295,14 +316,14 @@ impl WorkspaceView {
 
     pub(super) fn finish_prompt_response(
         &self,
-        result: Option<anyhow::Result<()>>,
+        outcome: PromptResponseOutcome,
         err_title: &'static str,
         from_composer: bool,
         clear_composer: impl FnOnce(&mut ComposerView, &mut Context<ComposerView>),
         clear_sheet: impl FnOnce(&mut SubagentSheet, &mut Context<SubagentSheet>),
         cx: &mut Context<Self>,
     ) {
-        if matches!(result, Some(Ok(()))) {
+        if matches!(outcome, PromptResponseOutcome::Submitted) {
             return;
         }
 
@@ -312,7 +333,7 @@ impl WorkspaceView {
             sheet.clone().update(cx, clear_sheet);
         }
 
-        if let Some(Err(err)) = result {
+        if let PromptResponseOutcome::Failed(err) = outcome {
             self.overlays
                 .toast_err(err_title, Some(SharedString::from(err.to_string())), cx);
         }

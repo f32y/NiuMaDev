@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 
+use nmd_protocol::FieldPatch;
 use nmd_protocol::chat::{ChatBackendMeta, ContextUsage, PlanStep};
 use nmd_protocol::id::{ChatId, ExternalChatId, ProviderId, TranscriptItemId, WorkspaceId};
 use nmd_protocol::provider::ProviderKind;
@@ -375,17 +376,33 @@ impl DbWrite<'_> {
             }};
         }
 
-        if let Some(v) = &patch.provider_id {
-            push_set!("provider_id", opt_text_value(v.as_deref()));
+        macro_rules! push_patch_text {
+            ($col:literal, $patch:expr) => {
+                match $patch.as_deref() {
+                    FieldPatch::Unchanged => {}
+                    FieldPatch::Clear => push_set!($col, SqlValue::Null),
+                    FieldPatch::Set(value) => push_set!($col, SqlValue::Text(value.to_string())),
+                }
+            };
         }
+
+        macro_rules! push_patch_int {
+            ($col:literal, $patch:expr, $conv:expr) => {
+                match $patch {
+                    FieldPatch::Unchanged => {}
+                    FieldPatch::Clear => push_set!($col, SqlValue::Null),
+                    FieldPatch::Set(value) => push_set!($col, SqlValue::Integer($conv(value))),
+                }
+            };
+        }
+
+        push_patch_text!("provider_id", patch.provider_id);
 
         if let Some(v) = &patch.title {
             push_set!("title", SqlValue::Text(v.clone()));
         }
 
-        if let Some(v) = &patch.custom_title {
-            push_set!("custom_title", opt_text_value(v.as_deref()));
-        }
+        push_patch_text!("custom_title", patch.custom_title);
 
         if let Some(v) = patch.lifecycle {
             push_set!("lifecycle", SqlValue::Text(v.as_str().to_string()));
@@ -399,48 +416,36 @@ impl DbWrite<'_> {
             push_set!("chat_kind", SqlValue::Text(v.as_str().to_string()));
         }
 
-        if let Some(v) = &patch.parent_chat_id {
-            push_set!("parent_chat_id", opt_text_value(v.as_deref()));
-        }
-
-        if let Some(v) = patch.forked_from_turn {
-            push_set!("forked_from_turn", opt_int_value(v.map(i64::from)));
-        }
-
-        if let Some(v) = &patch.forked_from_item_id {
-            push_set!("forked_from_item_id", opt_text_value(v.as_deref()));
-        }
-
-        if let Some(v) = &patch.pending_handoff_text {
-            push_set!("pending_handoff_text", opt_text_value(v.as_deref()));
-        }
+        push_patch_text!("parent_chat_id", patch.parent_chat_id);
+        push_patch_int!("forked_from_turn", patch.forked_from_turn, i64::from);
+        push_patch_text!("forked_from_item_id", patch.forked_from_item_id);
+        push_patch_text!("pending_handoff_text", patch.pending_handoff_text);
 
         if let Some(v) = patch.tab_order {
             push_set!("tab_order", SqlValue::Integer(v));
         }
 
-        if let Some(v) = &patch.last_mode_id {
-            push_set!("last_mode_id", opt_text_value(v.as_deref()));
-        }
+        push_patch_text!("last_mode_id", patch.last_mode_id);
+        push_patch_text!("last_model_id", patch.last_model_id);
+        push_patch_text!("last_thought_level", patch.last_thought_level);
 
-        if let Some(v) = &patch.last_model_id {
-            push_set!("last_model_id", opt_text_value(v.as_deref()));
-        }
+        match patch.usage {
+            FieldPatch::Unchanged => {}
+            FieldPatch::Clear => {
+                push_set!("usage_used_tokens", SqlValue::Null);
+                push_set!("usage_window_tokens", SqlValue::Null);
+            }
+            FieldPatch::Set(usage) => {
+                push_set!(
+                    "usage_used_tokens",
+                    SqlValue::Integer(u64_to_i64(usage.used_tokens))
+                );
 
-        if let Some(v) = &patch.last_thought_level {
-            push_set!("last_thought_level", opt_text_value(v.as_deref()));
-        }
-
-        if let Some(usage) = patch.usage {
-            push_set!(
-                "usage_used_tokens",
-                opt_int_value(usage.map(|u| u64_to_i64(u.used_tokens)))
-            );
-
-            push_set!(
-                "usage_window_tokens",
-                opt_int_value(usage.map(|u| u64_to_i64(u.window_tokens)))
-            );
+                push_set!(
+                    "usage_window_tokens",
+                    SqlValue::Integer(u64_to_i64(usage.window_tokens))
+                );
+            }
         }
 
         if let Some(plan) = &patch.plan {
@@ -464,9 +469,7 @@ impl DbWrite<'_> {
             push_set!("updated_at_ms", SqlValue::Integer(u64_to_i64(v)));
         }
 
-        if let Some(v) = patch.archived_at_ms {
-            push_set!("archived_at_ms", opt_int_value(v.map(u64_to_i64)));
-        }
+        push_patch_int!("archived_at_ms", patch.archived_at_ms, u64_to_i64);
 
         if sets.is_empty() {
             return self.read().get_chat(chat_id);
@@ -548,7 +551,7 @@ impl DbWrite<'_> {
             &ChatRecordPatch {
                 lifecycle: Some(ChatLifecycle::Closed),
                 hibernated: Some(false),
-                archived_at_ms: Some(None),
+                archived_at_ms: FieldPatch::Clear,
                 updated_at_ms: Some(closed_at_ms),
                 ..ChatRecordPatch::default()
             },
@@ -564,7 +567,7 @@ impl DbWrite<'_> {
             chat_id,
             &ChatRecordPatch {
                 lifecycle: Some(ChatLifecycle::Open),
-                archived_at_ms: Some(None),
+                archived_at_ms: FieldPatch::Clear,
                 updated_at_ms: Some(updated_at_ms),
                 ..ChatRecordPatch::default()
             },
@@ -581,7 +584,7 @@ impl DbWrite<'_> {
             &ChatRecordPatch {
                 lifecycle: Some(ChatLifecycle::Archived),
                 hibernated: Some(false),
-                archived_at_ms: Some(Some(archived_at_ms)),
+                archived_at_ms: FieldPatch::Set(archived_at_ms),
                 updated_at_ms: Some(archived_at_ms),
                 ..ChatRecordPatch::default()
             },
@@ -659,19 +662,5 @@ impl DbWrite<'_> {
         let changes = statement.execute([])?;
 
         Ok(changes)
-    }
-}
-
-fn opt_text_value(value: Option<&str>) -> SqlValue {
-    match value {
-        Some(text) => SqlValue::Text(text.to_string()),
-        None => SqlValue::Null,
-    }
-}
-
-fn opt_int_value(value: Option<i64>) -> SqlValue {
-    match value {
-        Some(number) => SqlValue::Integer(number),
-        None => SqlValue::Null,
     }
 }

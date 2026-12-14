@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::id::{ChatId, TerminalId, TerminalProfileId, WorkspaceId};
 use crate::state::normalize_font_family_preference;
 use crate::theme::ThemeAppearance;
-use crate::utils::deserialize_double_option;
+use crate::utils::FieldPatch;
 
 pub const TERMINAL_COLOR_SCHEME_FOLLOW_APP: &str = "follow-app";
 pub const DEFAULT_TERMINAL_PROMPT_POSITION: TerminalPromptPosition = TerminalPromptPosition::Bottom;
@@ -169,18 +169,10 @@ impl Default for TerminalPreferences {
 pub struct TerminalPreferencesPatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profiles: Option<Vec<TerminalProfile>>,
-    #[serde(
-        default,
-        deserialize_with = "deserialize_double_option",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub default_profile_id: Option<Option<TerminalProfileId>>,
-    #[serde(
-        default,
-        deserialize_with = "deserialize_double_option",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub font_family: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "FieldPatch::is_unchanged")]
+    pub default_profile_id: FieldPatch<TerminalProfileId>,
+    #[serde(default, skip_serializing_if = "FieldPatch::is_unchanged")]
+    pub font_family: FieldPatch<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub font_size: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -207,12 +199,16 @@ impl TerminalPreferences {
             self.profiles = profiles;
         }
 
-        if let Some(default_profile_id) = patch.default_profile_id {
-            self.default_profile_id = default_profile_id;
-        }
+        patch
+            .default_profile_id
+            .apply_to(&mut self.default_profile_id);
 
-        if let Some(font_family) = patch.font_family {
-            self.font_family = normalize_font_family_preference(font_family.as_deref());
+        match patch.font_family {
+            FieldPatch::Unchanged => {}
+            FieldPatch::Clear => self.font_family = None,
+            FieldPatch::Set(value) => {
+                self.font_family = normalize_font_family_preference(Some(value.as_str()));
+            }
         }
 
         if let Some(font_size) = patch.font_size {
@@ -452,7 +448,7 @@ mod tests {
         assert!(!prefs.option_as_meta);
 
         prefs.apply_patch(TerminalPreferencesPatch {
-            font_family: Some(Some("  JetBrains Mono; , 'Cascadia Mono' ".to_string())),
+            font_family: FieldPatch::Set("  JetBrains Mono; , 'Cascadia Mono' ".to_string()),
             font_size: Some(40),
             line_height: Some(1.36),
             prompt_position: Some(TerminalPromptPosition::Top),

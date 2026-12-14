@@ -8,6 +8,7 @@ use gpui::{
     Window, div, px,
 };
 use nmd_i18n::{UiLocale, tr};
+use nmd_protocol::FieldPatch;
 use nmd_protocol::terminal::{
     TERMINAL_COLOR_SCHEME_FOLLOW_APP, TERMINAL_FONT_SIZE_DEFAULT, TERMINAL_FONT_SIZE_MAX,
     TERMINAL_FONT_SIZE_MIN, TERMINAL_LINE_HEIGHT_DEFAULT, TERMINAL_LINE_HEIGHT_MAX,
@@ -23,10 +24,10 @@ use nmd_protocol::terminal_theme::{
 use nmd_protocol::theme::ThemeAppearance;
 use nmd_terminal_ui::resolve_terminal_color_scheme;
 use nmd_ui::{
-    ActiveTheme, Badge, Button, FontSelect, FontSelectEvent, FontSelectPreset, IconButton,
-    IconName, OVERLAY_PRIORITY_DIALOG, SegmentOption, SegmentedControl, Select, SelectAlign,
-    SelectOption, SettingGroup, SettingRow, TextAreaView, TextInputView, Theme, ToastTone, UiSize,
-    UiTone, ValueStepper, parse_css_color,
+    ActiveTheme, Badge, Button, FontChoice, FontSelect, FontSelectEvent, FontSelectPreset,
+    IconButton, IconName, OVERLAY_PRIORITY_DIALOG, SegmentOption, SegmentedControl, Select,
+    SelectAlign, SelectOption, SettingGroup, SettingRow, TextAreaView, TextInputView, Theme,
+    ToastTone, UiSize, UiTone, ValueStepper, parse_css_color,
 };
 use uuid::Uuid;
 
@@ -211,7 +212,7 @@ pub(crate) struct TerminalAppearanceSection {
     store: Entity<AppState>,
     overlays: Entity<ShellOverlayState>,
     font_select: Entity<FontSelect>,
-    font_preview_override: Option<Option<SharedString>>,
+    font_preview_override: Option<FontChoice>,
     open_select: Option<OpenSchemeSelect>,
     import_open: bool,
     import_input: Entity<TextAreaView>,
@@ -295,7 +296,7 @@ impl TerminalAppearanceSection {
                     this.store.update(cx, |store, cx| {
                         store.patch_terminal_preferences(
                             TerminalPreferencesPatch {
-                                font_family: Some(next),
+                                font_family: FieldPatch::from_option(next),
                                 ..TerminalPreferencesPatch::default()
                             },
                             cx,
@@ -786,8 +787,8 @@ impl TerminalAppearanceSection {
         let default_mono = store_ref.default_mono_font_family().clone();
 
         let effective_font: SharedString = match &self.font_preview_override {
-            Some(Some(family)) => family.clone(),
-            Some(None) => default_mono,
+            Some(FontChoice::Family(family)) => family.clone(),
+            Some(FontChoice::SystemDefault) => default_mono,
             None => prefs
                 .font_family
                 .as_deref()

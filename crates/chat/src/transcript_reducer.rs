@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::ops::{Deref, DerefMut};
 
+use nmd_protocol::FieldPatch;
 use nmd_protocol::chat::{
     AssistantMessageItem, BlobRef, ChatPatch, ChatSnapshot, NoticeItem, NoticeKind, SubagentItem,
     SubagentOperation, SubagentSummary, ThoughtItem, ToolCallItem, ToolCallKind, ToolCallStatus,
@@ -28,7 +29,7 @@ pub struct ReducerOutcome {
     pub schedule_coalesced_flush: bool,
     pub checkpoint_needed: bool,
     pub latest_assistant_text: Option<String>,
-    pub current_operation: Option<Option<SubagentOperation>>,
+    pub current_operation: FieldPatch<SubagentOperation>,
     pub tool_started: bool,
 }
 
@@ -499,10 +500,10 @@ impl TranscriptReducer {
                 };
 
                 if matches!(status, ToolCallStatus::Pending | ToolCallStatus::InProgress) {
-                    outcome.current_operation = Some(Some(SubagentOperation {
+                    outcome.current_operation = FieldPatch::Set(SubagentOperation {
                         tool_name: op_name,
                         summary: summary_hint,
-                    }));
+                    });
                 }
 
                 if let Some(&existing_index) = self.tool_indices.get(&tool_call_id)
@@ -581,17 +582,17 @@ impl TranscriptReducer {
                 }
 
                 if is_terminal {
-                    outcome.current_operation = Some(None);
+                    outcome.current_operation = FieldPatch::Clear;
                     outcome.flush_immediately = true;
                     outcome.checkpoint_needed = true;
                 } else {
                     let summary_hint = (!tool_title.trim().is_empty() && tool_title != tool_name)
                         .then_some(tool_title);
 
-                    outcome.current_operation = Some(Some(SubagentOperation {
+                    outcome.current_operation = FieldPatch::Set(SubagentOperation {
                         tool_name,
                         summary: summary_hint,
-                    }));
+                    });
 
                     if has_images {
                         outcome.flush_immediately = true;

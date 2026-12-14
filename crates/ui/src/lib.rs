@@ -20,7 +20,7 @@ pub use crate::drag_preview::{DragGrip, DragPreviewPill};
 pub use crate::find_bar::FindBar;
 pub use crate::floating_scroll_pill::FloatingScrollPill;
 pub use crate::font_select::{
-    FontSelect, FontSelectEvent, FontSelectPreset, ensure_system_fonts_loaded,
+    FontChoice, FontSelect, FontSelectEvent, FontSelectPreset, ensure_system_fonts_loaded,
     set_system_font_catalog,
 };
 pub use crate::hover_action_bar::{ACTION_FADE_SPRING, HoverActionBar, HoverActionItem};

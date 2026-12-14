@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use nmd_protocol::FieldPatch;
 use nmd_protocol::chat::{
     BackgroundTask, BackgroundTaskKind, BackgroundTaskStatus, ContextUsage, SlashCommandKind,
     SubagentStatus, ToolCallStatus,
@@ -151,7 +152,7 @@ pub(super) fn spawn_server_message_pump(
                                 parent_subagent_id,
                                 status: Some(mapped),
                                 settled_at_ms: is_terminal.then(now_ms),
-                                current_operation: is_terminal.then_some(None),
+                                current_operation: FieldPatch::clear_if(is_terminal),
                                 can_stop: Some(mapped.is_active()),
                                 has_transcript: Some(true),
                                 ..SubagentDelta::default()
@@ -253,7 +254,7 @@ pub(super) fn spawn_server_message_pump(
                             parent_subagent_id,
                             status: Some(SubagentStatus::Failed),
                             settled_at_ms: Some(now_ms()),
-                            current_operation: Some(None),
+                            current_operation: FieldPatch::Clear,
                             error: Some(message),
                             can_stop: Some(false),
                             has_transcript: Some(true),

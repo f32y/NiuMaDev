@@ -43,6 +43,7 @@ use nmd_chat_ui::{
 };
 use nmd_platform::dirs;
 use nmd_platform::path::expand_leading_tilde;
+use nmd_protocol::FieldPatch;
 use nmd_protocol::chat::{
     BlobRef, ChatConfigOption, ChatPatch, ChatSnapshot, ConversationOutline, FileReference,
     SubagentViewSnapshot, TranscriptItem,
@@ -266,7 +267,7 @@ fn cleanup_temporary_workspaces_in_db(
                 .as_ref()
                 .is_some_and(|id| removed_ws.contains(id))
             {
-                patch.active_workspace_id = Some(None);
+                patch.active_workspace_id = FieldPatch::Clear;
                 changed = true;
             }
 
@@ -275,7 +276,7 @@ fn cleanup_temporary_workspaces_in_db(
                 .as_ref()
                 .is_some_and(|id| removed_chats.contains(id))
             {
-                patch.active_chat_id = Some(None);
+                patch.active_chat_id = FieldPatch::Clear;
                 changed = true;
             }
 
@@ -284,7 +285,7 @@ fn cleanup_temporary_workspaces_in_db(
                 .as_ref()
                 .is_some_and(|id| removed_terms.contains(id))
             {
-                patch.active_terminal_id = Some(None);
+                patch.active_terminal_id = FieldPatch::Clear;
                 changed = true;
             }
 

@@ -13,7 +13,7 @@ use crate::id::{ProviderId, ThemeId};
 use crate::provider::DEFAULT_PROVIDER_ID;
 use crate::terminal::{TerminalPreferences, TerminalPreferencesPatch};
 use crate::theme::{DEFAULT_THEME_ID, DiffPalettePreference};
-use crate::utils::deserialize_double_option;
+use crate::utils::FieldPatch;
 
 pub const CHAT_FONT_SIZE_MIN: f32 = 10.0;
 pub const CHAT_FONT_SIZE_MAX: f32 = 24.0;
@@ -478,12 +478,8 @@ pub struct AppPreferencesPatch {
     pub light_theme_id: Option<ThemeId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dark_theme_id: Option<ThemeId>,
-    #[serde(
-        default,
-        deserialize_with = "deserialize_double_option",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub accent_color: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "FieldPatch::is_unchanged")]
+    pub accent_color: FieldPatch<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code_theme: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -500,26 +496,14 @@ pub struct AppPreferencesPatch {
         skip_serializing_if = "Option::is_none"
     )]
     pub merge_provider_skills_in_slash: Option<bool>,
-    #[serde(
-        default,
-        deserialize_with = "deserialize_double_option",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub ui_font_family: Option<Option<String>>,
-    #[serde(
-        default,
-        deserialize_with = "deserialize_double_option",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub mono_font_family: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "FieldPatch::is_unchanged")]
+    pub ui_font_family: FieldPatch<String>,
+    #[serde(default, skip_serializing_if = "FieldPatch::is_unchanged")]
+    pub mono_font_family: FieldPatch<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub font_antialiasing: Option<FontAntialiasing>,
-    #[serde(
-        default,
-        deserialize_with = "deserialize_double_option",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub chat_font_family: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "FieldPatch::is_unchanged")]
+    pub chat_font_family: FieldPatch<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub font_size: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -580,9 +564,7 @@ impl AppPreferences {
             self.dark_theme_id = dark_theme_id;
         }
 
-        if let Some(accent_color) = patch.accent_color {
-            self.accent_color = accent_color;
-        }
+        patch.accent_color.apply_to(&mut self.accent_color);
 
         if let Some(code_theme) = patch.code_theme {
             self.code_theme = code_theme;
@@ -608,20 +590,32 @@ impl AppPreferences {
             self.merge_provider_skills_in_slash = merge_provider_skills_in_slash;
         }
 
-        if let Some(ui_font_family) = patch.ui_font_family {
-            self.ui_font_family = normalize_font_family_preference(ui_font_family.as_deref());
+        match patch.ui_font_family {
+            FieldPatch::Unchanged => {}
+            FieldPatch::Clear => self.ui_font_family = None,
+            FieldPatch::Set(value) => {
+                self.ui_font_family = normalize_font_family_preference(Some(value.as_str()));
+            }
         }
 
-        if let Some(mono_font_family) = patch.mono_font_family {
-            self.mono_font_family = normalize_font_family_preference(mono_font_family.as_deref());
+        match patch.mono_font_family {
+            FieldPatch::Unchanged => {}
+            FieldPatch::Clear => self.mono_font_family = None,
+            FieldPatch::Set(value) => {
+                self.mono_font_family = normalize_font_family_preference(Some(value.as_str()));
+            }
         }
 
         if let Some(font_antialiasing) = patch.font_antialiasing {
             self.font_antialiasing = font_antialiasing;
         }
 
-        if let Some(chat_font_family) = patch.chat_font_family {
-            self.chat_font_family = normalize_font_family_preference(chat_font_family.as_deref());
+        match patch.chat_font_family {
+            FieldPatch::Unchanged => {}
+            FieldPatch::Clear => self.chat_font_family = None,
+            FieldPatch::Set(value) => {
+                self.chat_font_family = normalize_font_family_preference(Some(value.as_str()));
+            }
         }
 
         if let Some(font_size) = patch.font_size {

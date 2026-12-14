@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext};
 use gpui_tokio::Tokio;
 use nmd_chat_ui::ChatViewEvent;
+use nmd_protocol::FieldPatch;
 use nmd_protocol::id::{TerminalId, TerminalProfileId};
 use nmd_protocol::terminal::{
     TerminalPlacement, TerminalPreferencesPatch, TerminalProfile, TerminalProfileIcon,
@@ -1087,7 +1088,7 @@ async fn welcome_panel_shows_chat_and_terminal_split_menu_respecting_hidden_prof
             store.patch_terminal_preferences(
                 TerminalPreferencesPatch {
                     profiles: Some(vec![visible_default, visible_bash, hidden_cmd]),
-                    default_profile_id: Some(Some(TerminalProfileId::from("profile-pwsh"))),
+                    default_profile_id: FieldPatch::Set(TerminalProfileId::from("profile-pwsh")),
                     ..TerminalPreferencesPatch::default()
                 },
                 cx,

@@ -26,6 +26,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use nmd_platform::blocking::spawn_blocking;
+use nmd_protocol::FieldPatch;
 use nmd_protocol::chat::{
     ArtifactItem, ArtifactKind, ArtifactStatus, BackgroundTask, BackgroundTaskStatus, BlobRef,
     ChatConfigOption, ChatPatch, ChatPhase, ChatSnapshot, ConversationOutline, FileReference,
@@ -1649,7 +1650,7 @@ impl ActiveChat {
                 .db
                 .write(move |db| {
                     let patch = ChatRecordPatch {
-                        pending_handoff_text: Some(None),
+                        pending_handoff_text: FieldPatch::Clear,
                         ..ChatRecordPatch::default()
                     };
 
@@ -1898,7 +1899,7 @@ impl ActiveChat {
                 .db
                 .write(move |db| {
                     let patch = ChatRecordPatch {
-                        pending_handoff_text: Some(None),
+                        pending_handoff_text: FieldPatch::Clear,
                         ..ChatRecordPatch::default()
                     };
 

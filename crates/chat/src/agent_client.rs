@@ -5,6 +5,7 @@ use std::iter;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use nmd_protocol::FieldPatch;
 use nmd_protocol::chat::{
     ArtifactKind, ArtifactStatus, BackgroundTask, ChatConfigOption, ContextUsage, FileReference,
     NoticeLevel, PermissionPrompt, PlanStep, QuestionPrompt, RewindCapabilities, RewindScope,
@@ -457,8 +458,8 @@ pub struct SubagentDelta {
     pub tokens: Option<u64>,
     pub tool_count: Option<u32>,
 
-    /// `None` preserves the existing operation; `Some(None)` clears it; `Some(Some(op))` sets it.
-    pub current_operation: Option<Option<SubagentOperation>>,
+    /// `Unchanged` preserves the existing operation; `Clear` removes it; `Set(op)` replaces it.
+    pub current_operation: FieldPatch<SubagentOperation>,
 
     pub last_message: Option<String>,
     pub error: Option<String>,

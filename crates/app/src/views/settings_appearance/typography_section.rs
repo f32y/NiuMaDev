@@ -13,8 +13,9 @@ use nmd_protocol::state::{
     clamp_transcript_font_size,
 };
 use nmd_ui::{
-    ActiveTheme, FontSelect, FontSelectEvent, FontSelectPreset, SelectAlign, SettingGroup,
-    SettingRow, TextInputEvent, TextInputView, Theme, UiSize, ValueStepper, ui_font_display_name,
+    ActiveTheme, FontChoice, FontSelect, FontSelectEvent, FontSelectPreset, SelectAlign,
+    SettingGroup, SettingRow, TextInputEvent, TextInputView, Theme, UiSize, ValueStepper,
+    ui_font_display_name,
 };
 
 use super::super::ShellOverlayState;
@@ -69,7 +70,7 @@ impl FontSlot {
 
 struct FontSlotState {
     select: Entity<FontSelect>,
-    preview_override: Option<Option<SharedString>>,
+    preview_override: Option<FontChoice>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -546,11 +547,11 @@ impl TypographySection {
             .any(|font| font.preview_override.is_some());
 
         let effective_preview_font: SharedString = match chat_preview {
-            Some(Some(family)) => family.clone(),
-            Some(None) => theme.ui_font_family.clone(),
+            Some(FontChoice::Family(family)) => family.clone(),
+            Some(FontChoice::SystemDefault) => theme.ui_font_family.clone(),
             None => match ui_preview {
-                Some(Some(family)) => family.clone(),
-                Some(None) => default_ui_font.clone(),
+                Some(FontChoice::Family(family)) => family.clone(),
+                Some(FontChoice::SystemDefault) => default_ui_font.clone(),
                 None => theme
                     .prose_font_family
                     .clone()
@@ -559,31 +560,36 @@ impl TypographySection {
         };
 
         let effective_mono_preview_font: SharedString = match mono_preview {
-            Some(Some(family)) => family.clone(),
-            Some(None) => default_mono_font.clone(),
+            Some(FontChoice::Family(family)) => family.clone(),
+            Some(FontChoice::SystemDefault) => default_mono_font.clone(),
             None => theme.mono_font_family.clone(),
         };
 
         let preview_font_label: SharedString = if let Some(override_choice) = mono_preview {
-            override_choice.clone().unwrap_or_else(|| {
-                cx.t_args(
+            match override_choice {
+                FontChoice::Family(family) => family.clone(),
+                FontChoice::SystemDefault => cx.t_args(
                     "settings.font_default_with_name",
                     &[("name", default_mono_font.as_ref())],
-                )
-            })
+                ),
+            }
         } else if let Some(override_choice) = ui_preview {
-            override_choice.clone().unwrap_or_else(|| {
-                let display = ui_font_display_name(default_ui_font.as_ref());
+            match override_choice {
+                FontChoice::Family(family) => family.clone(),
+                FontChoice::SystemDefault => {
+                    let display = ui_font_display_name(default_ui_font.as_ref());
 
-                cx.t_args(
-                    "settings.font_default_with_name",
-                    &[("name", display.as_ref())],
-                )
-            })
+                    cx.t_args(
+                        "settings.font_default_with_name",
+                        &[("name", display.as_ref())],
+                    )
+                }
+            }
         } else if let Some(override_choice) = chat_preview {
-            override_choice
-                .clone()
-                .unwrap_or_else(|| tr!(cx, "settings.font_system_default"))
+            match override_choice {
+                FontChoice::Family(family) => family.clone(),
+                FontChoice::SystemDefault => tr!(cx, "settings.font_system_default"),
+            }
         } else {
             theme
                 .prose_font_family

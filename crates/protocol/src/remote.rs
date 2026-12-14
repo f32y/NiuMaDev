@@ -11,7 +11,7 @@ use crate::id::{
     BackgroundTaskId, BlobId, ChatId, DeviceId, HtmlRenderId, ProviderId, SubagentId, WorkspaceId,
 };
 use crate::provider::{ProviderKind, ProviderStatusSnapshot};
-use crate::utils::is_false;
+use crate::utils::{FieldPatch, is_false};
 use crate::workspace::{ChatKind, ChatLifecycle};
 
 pub const REMOTE_PROTOCOL_MAJOR: u32 = 3;
@@ -261,12 +261,12 @@ pub struct RemoteHostConfigPatch {
     pub lan_announce: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lan_wss_urls: Option<Vec<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub web_app_url: Option<Option<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub relay_url: Option<Option<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub relay_access_key: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "FieldPatch::is_unchanged")]
+    pub web_app_url: FieldPatch<String>,
+    #[serde(default, skip_serializing_if = "FieldPatch::is_unchanged")]
+    pub relay_url: FieldPatch<String>,
+    #[serde(default, skip_serializing_if = "FieldPatch::is_unchanged")]
+    pub relay_access_key: FieldPatch<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

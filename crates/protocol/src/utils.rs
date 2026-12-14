@@ -1,14 +1,113 @@
 //! Shared cross-crate utilities for serde, image/SVG sniffing, and Markdown fencing.
 
-use serde::{Deserialize, Deserializer};
+use std::ops::Deref;
 
-/// Serde helper that distinguishes an omitted field (`None`) from an explicit `null` (`Some(None)`).
-pub fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
-where
-    T: Deserialize<'de>,
-    D: Deserializer<'de>,
-{
-    Deserialize::deserialize(deserializer).map(Some)
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+/// Three-state patch value distinguishing an omitted field (`Unchanged`), an explicit clear
+/// (`Clear`, serialized as JSON `null`), and a replacement value (`Set(T)`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum FieldPatch<T> {
+    #[default]
+    Unchanged,
+    Clear,
+    Set(T),
+}
+
+impl<T> FieldPatch<T> {
+    /// Converts an `Option<T>` into `FieldPatch::Set(value)` or `FieldPatch::Clear`.
+    pub fn from_option(value: Option<T>) -> Self {
+        match value {
+            Some(value) => Self::Set(value),
+            None => Self::Clear,
+        }
+    }
+
+    /// Returns `FieldPatch::Clear` when `clear` is `true`, otherwise `FieldPatch::Unchanged`.
+    pub fn clear_if(clear: bool) -> Self {
+        if clear { Self::Clear } else { Self::Unchanged }
+    }
+
+    /// Returns `Some(value)` when `Set(value)`, or `None` when `Unchanged` or `Clear`.
+    pub fn into_set(self) -> Option<T> {
+        match self {
+            Self::Set(value) => Some(value),
+            Self::Unchanged | Self::Clear => None,
+        }
+    }
+
+    /// Returns `true` when the field should remain unmodified (used by serde `skip_serializing_if`).
+    pub fn is_unchanged(&self) -> bool {
+        matches!(self, Self::Unchanged)
+    }
+
+    /// Returns `true` when the patch modifies the field (`Clear` or `Set`).
+    pub fn is_changed(&self) -> bool {
+        !self.is_unchanged()
+    }
+
+    /// Borrows the inner value while preserving the patch state.
+    pub fn as_ref(&self) -> FieldPatch<&T> {
+        match self {
+            Self::Unchanged => FieldPatch::Unchanged,
+            Self::Clear => FieldPatch::Clear,
+            Self::Set(value) => FieldPatch::Set(value),
+        }
+    }
+
+    /// Dereferences the inner value while preserving the patch state.
+    pub fn as_deref(&self) -> FieldPatch<&T::Target>
+    where
+        T: Deref,
+    {
+        match self {
+            Self::Unchanged => FieldPatch::Unchanged,
+            Self::Clear => FieldPatch::Clear,
+            Self::Set(value) => FieldPatch::Set(value.deref()),
+        }
+    }
+
+    /// Transforms the inner value when `Set`, leaving `Unchanged` and `Clear` untouched.
+    pub fn map<U>(self, f: impl FnOnce(T) -> U) -> FieldPatch<U> {
+        match self {
+            Self::Unchanged => FieldPatch::Unchanged,
+            Self::Clear => FieldPatch::Clear,
+            Self::Set(value) => FieldPatch::Set(f(value)),
+        }
+    }
+
+    /// Applies this patch in place to an `Option<T>` target.
+    pub fn apply_to(self, target: &mut Option<T>) {
+        match self {
+            Self::Unchanged => {}
+            Self::Clear => *target = None,
+            Self::Set(value) => *target = Some(value),
+        }
+    }
+}
+
+impl<T: Serialize> Serialize for FieldPatch<T> {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        match self {
+            Self::Set(value) => value.serialize(serializer),
+            Self::Unchanged | Self::Clear => serializer.serialize_none(),
+        }
+    }
+}
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for FieldPatch<T> {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        match Option::<T>::deserialize(deserializer)? {
+            Some(value) => Ok(Self::Set(value)),
+            None => Ok(Self::Clear),
+        }
+    }
 }
 
 /// Serde `skip_serializing_if` predicate for default-false boolean fields.
@@ -96,6 +195,39 @@ mod tests {
             Some("image/png")
         );
         assert_eq!(normalize_supported_image_media_type("image/svg+xml"), None);
+    }
+
+    #[test]
+    fn field_patch_serde_distinguishes_omitted_null_and_value() {
+        #[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+        struct SamplePatch {
+            #[serde(default, skip_serializing_if = "FieldPatch::is_unchanged")]
+            value: FieldPatch<String>,
+        }
+
+        let unchanged: SamplePatch = serde_json::from_str("{}").expect("parse omitted");
+
+        assert_eq!(unchanged.value, FieldPatch::Unchanged);
+        assert_eq!(
+            serde_json::to_string(&unchanged).expect("serialize unchanged"),
+            "{}"
+        );
+
+        let cleared: SamplePatch = serde_json::from_str(r#"{"value":null}"#).expect("parse null");
+
+        assert_eq!(cleared.value, FieldPatch::Clear);
+        assert_eq!(
+            serde_json::to_string(&cleared).expect("serialize clear"),
+            r#"{"value":null}"#
+        );
+
+        let set: SamplePatch = serde_json::from_str(r#"{"value":"hello"}"#).expect("parse value");
+
+        assert_eq!(set.value, FieldPatch::Set("hello".to_string()));
+        assert_eq!(
+            serde_json::to_string(&set).expect("serialize set"),
+            r#"{"value":"hello"}"#
+        );
     }
 
     #[test]

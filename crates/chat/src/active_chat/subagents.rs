@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use nmd_platform::blocking::spawn_blocking;
+use nmd_protocol::FieldPatch;
 use nmd_protocol::chat::{
     BackgroundTaskStatus, BlobRef, ChatSnapshot, SubagentStatus, SubagentStopOutcome,
     SubagentStreamEvent, SubagentViewSnapshot, TranscriptItem,
@@ -339,7 +340,7 @@ impl ActiveChat {
                 delta.status = Some(SubagentStatus::Stopped);
                 delta.settled_at_ms = Some(now);
                 delta.can_stop = Some(false);
-                delta.current_operation = Some(None);
+                delta.current_operation = FieldPatch::Clear;
 
                 let ChatCore {
                     publisher,

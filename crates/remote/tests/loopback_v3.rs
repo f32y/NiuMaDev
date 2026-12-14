@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use nmd_chat::runtime::{ChatRuntime, ChatRuntimeConfig};
+use nmd_protocol::FieldPatch;
 use nmd_protocol::id::WorkspaceId;
 use nmd_protocol::remote::{
     RemoteCommand, RemoteConnectionPath, RemoteDevicePlatform, RemoteHostConfigPatch,
@@ -533,7 +534,7 @@ async fn reconcile_transports_preserves_and_cleanly_rebinds_configured_lan_port(
         let updated = host
             .update_config(RemoteHostConfigPatch {
                 device_name: Some(format!("Rebind Mac {i}")),
-                web_app_url: Some(Some(format!("https://example.test/{i}"))),
+                web_app_url: FieldPatch::Set(format!("https://example.test/{i}")),
                 ..RemoteHostConfigPatch::default()
             })
             .await

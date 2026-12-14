@@ -1,5 +1,6 @@
 //! Live session mode switching, config option updates, full-access overlay, and sticky thought levels.
 
+use nmd_protocol::FieldPatch;
 use nmd_protocol::chat::{ChatConfigOption, ConfigSelectOption, ViewSlotPatch};
 use nmd_protocol::provider::ModelThoughtLevelsPolicy;
 use nmd_storage::records::ChatRecordPatch;
@@ -189,7 +190,7 @@ impl ActiveChat {
             .db
             .write(move |db| {
                 let patch = ChatRecordPatch {
-                    last_mode_id: Some(Some(mode_id)),
+                    last_mode_id: FieldPatch::Set(mode_id),
                     updated_at_ms: Some(now_ms()),
                     ..ChatRecordPatch::default()
                 };
@@ -511,18 +512,18 @@ impl ActiveChat {
         let mut persist_patch = false;
 
         if is_model_change {
-            patch.last_model_id = Some(Some(value));
+            patch.last_model_id = FieldPatch::Set(value);
 
             if let Some(thought) = synced_thought_value {
-                patch.last_thought_level = Some(Some(thought));
+                patch.last_thought_level = FieldPatch::Set(thought);
             }
 
             persist_patch = true;
         } else if is_thought_change {
-            patch.last_thought_level = Some(Some(value));
+            patch.last_thought_level = FieldPatch::Set(value);
             persist_patch = true;
         } else if is_mode_change {
-            patch.last_mode_id = Some(Some(value));
+            patch.last_mode_id = FieldPatch::Set(value);
             persist_patch = true;
         }
 

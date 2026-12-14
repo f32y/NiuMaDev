@@ -35,6 +35,7 @@ mod tests {
 
     use base64::Engine;
     use base64::engine::general_purpose::STANDARD;
+    use nmd_protocol::FieldPatch;
     use nmd_protocol::chat::{ToolCallKind, ToolCallStatus, TranscriptItem};
     use nmd_protocol::id::{ExternalChatId, ProviderId, WorkspaceId};
     use nmd_protocol::provider::{
@@ -726,7 +727,7 @@ mod tests {
                 &first_id,
                 &ChatRecordPatch {
                     lifecycle: Some(ChatLifecycle::Archived),
-                    archived_at_ms: Some(Some(now_ms())),
+                    archived_at_ms: FieldPatch::Set(now_ms()),
                     ..Default::default()
                 },
             )

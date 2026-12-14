@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::{env, fs};
 
 use nmd_platform::path::resolve_home_dir_from_lookup;
+use nmd_protocol::FieldPatch;
 use nmd_protocol::chat::{SubagentOperation, SubagentStatus, ToolCallStatus};
 use nmd_protocol::id::{SubagentId, ToolCallId};
 use serde_json::{Map, Value};
@@ -352,7 +353,7 @@ impl ClaudeSubagentTracker {
             settled_at_ms: None,
             tokens: None,
             tool_count: None,
-            current_operation: None,
+            current_operation: FieldPatch::Unchanged,
             last_message: None,
             error: None,
             is_background: run_in_background.then_some(true),
@@ -570,21 +571,22 @@ impl ClaudeSubagentTracker {
             .map(str::to_string);
 
         let current_operation = if is_terminal {
-            Some(None)
+            FieldPatch::Clear
         } else if subtype == "task_progress" {
             let op_summary = summary_text
                 .clone()
                 .or_else(|| description.clone())
                 .or_else(|| last_tool_name.clone());
 
-            op_summary.map(|summary| {
-                Some(SubagentOperation {
+            match op_summary {
+                Some(summary) => FieldPatch::Set(SubagentOperation {
                     tool_name: last_tool_name.clone().unwrap_or_else(|| "tool".to_string()),
                     summary: Some(truncate_chars(&summary, MAX_OPERATION_SUMMARY_CHARS)),
-                })
-            })
+                }),
+                None => FieldPatch::Unchanged,
+            }
         } else {
-            None
+            FieldPatch::Unchanged
         };
 
         let label = match subtype {
@@ -745,7 +747,7 @@ impl ClaudeSubagentTracker {
                 settled_at_ms: None,
                 tokens: total_tokens,
                 tool_count: None,
-                current_operation: None,
+                current_operation: FieldPatch::Unchanged,
                 last_message: None,
                 error: None,
                 is_background: Some(true),
@@ -780,7 +782,7 @@ impl ClaudeSubagentTracker {
             settled_at_ms: Some(now),
             tokens: total_tokens,
             tool_count: None,
-            current_operation: Some(None),
+            current_operation: FieldPatch::Clear,
             last_message: (!is_error).then(|| output_text.clone()).flatten(),
             error: is_error.then_some(output_text).flatten(),
             is_background: None,

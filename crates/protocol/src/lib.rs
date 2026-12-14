@@ -1,4 +1,5 @@
 pub use self::time::now_ms;
+pub use self::utils::FieldPatch;
 
 pub mod chat;
 pub mod error;

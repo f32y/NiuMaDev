@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use nmd_protocol::FieldPatch;
 use nmd_protocol::chat::{
     ChatBackendMeta, ChatPhase, PendingNativeFork, TranscriptItem, ViewSlots,
 };
@@ -281,7 +282,7 @@ impl ChatRuntime {
                     .db
                     .write(move |db| {
                         let patch = ChatRecordPatch {
-                            pending_handoff_text: Some(handoff),
+                            pending_handoff_text: FieldPatch::from_option(handoff),
                             updated_at_ms: Some(now),
                             ..ChatRecordPatch::default()
                         };

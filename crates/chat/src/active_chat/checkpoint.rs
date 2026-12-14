@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use nmd_platform::blocking::spawn_blocking;
+use nmd_protocol::FieldPatch;
 use nmd_protocol::chat::ViewSlotPatch;
 use nmd_protocol::id::ChatId;
 use nmd_storage::DbWrite;
@@ -224,7 +225,7 @@ impl ActiveChat {
 
                     let patch = ChatRecordPatch {
                         title: (!auto_title.is_empty()).then_some(auto_title),
-                        usage: Some(usage),
+                        usage: FieldPatch::from_option(usage),
                         plan: Some(plan),
                         backend_meta,
                         updated_at_ms: has_activity_changes.then_some(checkpoint_now),

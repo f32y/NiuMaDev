@@ -46,26 +46,32 @@ pub struct OsNotification {
     pub activation_id: Option<String>,
 }
 
+/// Payload delivered when the user clicks an OS desktop notification.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NotificationActivation {
+    pub activation_id: Option<String>,
+}
+
 /// Opaque receiver yielding notification click activation payloads without exposing `tokio`
 /// channel types in `nmd_platform`'s public API.
 pub struct NotificationActivationReceiver {
-    rx: UnboundedReceiver<Option<String>>,
+    rx: UnboundedReceiver<NotificationActivation>,
 }
 
 impl NotificationActivationReceiver {
     /// Waits for the next OS notification click activation, returning `None` once superseded or
     /// closed.
-    pub async fn recv(&mut self) -> Option<Option<String>> {
+    pub async fn recv(&mut self) -> Option<NotificationActivation> {
         self.rx.recv().await
     }
 
     #[cfg(test)]
-    pub(crate) fn try_recv(&mut self) -> Option<Option<String>> {
+    pub(crate) fn try_recv(&mut self) -> Option<NotificationActivation> {
         self.rx.try_recv().ok()
     }
 }
 
-static ACTIVATION_SLOT: Mutex<Option<UnboundedSender<Option<String>>>> = Mutex::new(None);
+static ACTIVATION_SLOT: Mutex<Option<UnboundedSender<NotificationActivation>>> = Mutex::new(None);
 
 /// Registers the latest subscriber for OS notification click activations.
 pub fn subscribe_notification_activations() -> NotificationActivationReceiver {
@@ -81,7 +87,9 @@ pub fn emit_notification_activation(activation_id: Option<String>) {
     let mut slot = ACTIVATION_SLOT.lock();
 
     if let Some(sender) = slot.as_ref()
-        && sender.send(activation_id).is_err()
+        && sender
+            .send(NotificationActivation { activation_id })
+            .is_err()
     {
         *slot = None;
     }
@@ -180,8 +188,8 @@ fn escape_xml(value: &str, attribute: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        build_windows_toast_xml, emit_notification_activation, normalize_toast_tag,
-        subscribe_notification_activations,
+        NotificationActivation, build_windows_toast_xml, emit_notification_activation,
+        normalize_toast_tag, subscribe_notification_activations,
     };
 
     #[test]
@@ -216,13 +224,28 @@ mod tests {
         emit_notification_activation(Some("chat-1".to_string()));
         emit_notification_activation(None);
 
-        assert_eq!(rx.try_recv(), Some(Some("chat-1".to_string())));
-        assert_eq!(rx.try_recv(), Some(None));
+        assert_eq!(
+            rx.try_recv(),
+            Some(NotificationActivation {
+                activation_id: Some("chat-1".to_string()),
+            })
+        );
+        assert_eq!(
+            rx.try_recv(),
+            Some(NotificationActivation {
+                activation_id: None,
+            })
+        );
 
         let mut replacement_rx = subscribe_notification_activations();
 
         emit_notification_activation(Some("chat-2".to_string()));
 
-        assert_eq!(replacement_rx.try_recv(), Some(Some("chat-2".to_string())));
+        assert_eq!(
+            replacement_rx.try_recv(),
+            Some(NotificationActivation {
+                activation_id: Some("chat-2".to_string()),
+            })
+        );
     }
 }

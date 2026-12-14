@@ -3,13 +3,13 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use nmd_protocol::FieldPatch;
 use nmd_protocol::chat::StoredComposerDraft;
 use nmd_protocol::id::{ChatId, TerminalId, WorkspaceId};
 use nmd_protocol::state::{AppPreferences, AppPreferencesPatch, FrameRateLimit};
 use nmd_protocol::terminal::{
     DEFAULT_TERMINAL_DRAWER_HEIGHT, MAX_TERMINAL_DRAWER_HEIGHT, MIN_TERMINAL_DRAWER_HEIGHT,
 };
-use nmd_protocol::utils::deserialize_double_option;
 use nmd_storage::{DbRead, DbWrite, StorageError};
 use serde::{Deserialize, Serialize};
 
@@ -113,33 +113,20 @@ pub struct DesktopUiStatePatch {
     pub collapsed_workspace_ids: Option<Vec<WorkspaceId>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_tab_order: Option<BTreeMap<WorkspaceId, Vec<String>>>,
-    #[serde(
-        default,
-        deserialize_with = "deserialize_double_option",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub active_workspace_id: Option<Option<WorkspaceId>>,
+    #[serde(default, skip_serializing_if = "FieldPatch::is_unchanged")]
+    pub active_workspace_id: FieldPatch<WorkspaceId>,
     #[serde(
         rename = "activeSessionId",
         default,
-        deserialize_with = "deserialize_double_option",
-        skip_serializing_if = "Option::is_none"
+        skip_serializing_if = "FieldPatch::is_unchanged"
     )]
-    pub active_chat_id: Option<Option<ChatId>>,
-    #[serde(
-        default,
-        deserialize_with = "deserialize_double_option",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub active_terminal_id: Option<Option<TerminalId>>,
+    pub active_chat_id: FieldPatch<ChatId>,
+    #[serde(default, skip_serializing_if = "FieldPatch::is_unchanged")]
+    pub active_terminal_id: FieldPatch<TerminalId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal_drawer_height: Option<u32>,
-    #[serde(
-        default,
-        deserialize_with = "deserialize_double_option",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub window_bounds: Option<Option<PersistedWindowBounds>>,
+    #[serde(default, skip_serializing_if = "FieldPatch::is_unchanged")]
+    pub window_bounds: FieldPatch<PersistedWindowBounds>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub onboarding_completed: Option<bool>,
 }
@@ -162,26 +149,22 @@ impl DesktopUiState {
             self.workspace_tab_order = workspace_tab_order;
         }
 
-        if let Some(active_workspace_id) = patch.active_workspace_id {
-            self.active_workspace_id = active_workspace_id;
-        }
+        patch
+            .active_workspace_id
+            .apply_to(&mut self.active_workspace_id);
 
-        if let Some(active_chat_id) = patch.active_chat_id {
-            self.active_chat_id = active_chat_id;
-        }
+        patch.active_chat_id.apply_to(&mut self.active_chat_id);
 
-        if let Some(active_terminal_id) = patch.active_terminal_id {
-            self.active_terminal_id = active_terminal_id;
-        }
+        patch
+            .active_terminal_id
+            .apply_to(&mut self.active_terminal_id);
 
         if let Some(terminal_drawer_height) = patch.terminal_drawer_height {
             self.terminal_drawer_height = terminal_drawer_height
                 .clamp(MIN_TERMINAL_DRAWER_HEIGHT, MAX_TERMINAL_DRAWER_HEIGHT);
         }
 
-        if let Some(window_bounds) = patch.window_bounds {
-            self.window_bounds = window_bounds;
-        }
+        patch.window_bounds.apply_to(&mut self.window_bounds);
 
         if let Some(onboarding_completed) = patch.onboarding_completed {
             self.onboarding_completed = onboarding_completed;

@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
 use nmd_platform::blocking::spawn_blocking;
+use nmd_protocol::FieldPatch;
 use nmd_protocol::chat::{ChatBackendMeta, ExternalImportMeta, TranscriptItem};
 use nmd_protocol::id::{ChatId, ExternalChatId, ProviderId};
 use nmd_protocol::provider::{ProviderConfig, ProviderKind};
@@ -778,10 +779,10 @@ pub fn commit_prepared_external_chat(
         tx.update_chat(
             &existing.chat_id,
             &ChatRecordPatch {
-                provider_id: Some(existing.provider_id.clone()),
+                provider_id: FieldPatch::from_option(existing.provider_id.clone()),
                 lifecycle: Some(next_lifecycle),
                 hibernated: (next_lifecycle != ChatLifecycle::Open).then_some(false),
-                archived_at_ms: Some(None),
+                archived_at_ms: FieldPatch::Clear,
                 backend_meta: Some(existing.backend_meta.clone()),
                 updated_at_ms: Some(existing.updated_at_ms),
                 ..ChatRecordPatch::default()

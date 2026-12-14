@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
+use nmd_protocol::FieldPatch;
 use nmd_protocol::chat::SubagentStatus;
 use nmd_protocol::id::SubagentId;
 use parking_lot::Mutex;
@@ -283,7 +284,7 @@ pub(super) fn discover_dsh_subagent_tree(
                     status,
                     started_at_ms,
                     settled_at_ms,
-                    current_operation: is_terminal.then_some(None),
+                    current_operation: FieldPatch::clear_if(is_terminal),
                     can_stop: Some(status.is_some_and(SubagentStatus::is_active)),
                     has_transcript: Some(true),
                     ..SubagentDelta::default()
@@ -536,7 +537,7 @@ pub(super) fn handle_child_session_event(
                 parent_subagent_id,
                 status: Some(status),
                 settled_at_ms: Some(now_ms()),
-                current_operation: Some(None),
+                current_operation: FieldPatch::Clear,
                 error,
                 can_stop: Some(false),
                 has_transcript: Some(true),

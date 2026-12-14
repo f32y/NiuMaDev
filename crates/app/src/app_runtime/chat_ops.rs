@@ -12,6 +12,7 @@ use nmd_chat::load_background_task_output_blocking;
 use nmd_chat::provider_ops::{PendingChatOptions, sanitize_endpoint_for_log};
 use nmd_chat::runtime::{RewindChatRequest, rename_chat_in_db};
 use nmd_chat::thought_level_memory::ModelThoughtLevelMemory;
+use nmd_protocol::FieldPatch;
 #[cfg(test)]
 use nmd_protocol::chat::TranscriptItem;
 use nmd_protocol::chat::{
@@ -494,7 +495,7 @@ impl AppRuntime {
         let patch = ChatRecordPatch {
             lifecycle: Some(ChatLifecycle::Open),
             hibernated: Some(false),
-            archived_at_ms: Some(None),
+            archived_at_ms: FieldPatch::Clear,
             updated_at_ms: Some(now_ms()),
             ..ChatRecordPatch::default()
         };
