@@ -16,13 +16,13 @@ use nmd_protocol::terminal::{
     TerminalColorSchemeSource, TerminalPreferencesPatch, detect_terminal_scheme_appearance,
     normalize_hex_color,
 };
-use nmd_protocol::terminal_theme::{
+use nmd_protocol::theme::ThemeAppearance;
+use nmd_terminal_ui::resolve_terminal_color_scheme;
+use nmd_terminal_ui::terminal_theme::{
     builtin_terminal_color_schemes, create_custom_terminal_color_scheme,
     export_terminal_color_scheme_to_json, list_all_terminal_color_schemes,
     parse_terminal_color_scheme_import,
 };
-use nmd_protocol::theme::ThemeAppearance;
-use nmd_terminal_ui::resolve_terminal_color_scheme;
 use nmd_ui::{
     ActiveTheme, Badge, Button, FontChoice, FontSelect, FontSelectEvent, FontSelectPreset,
     IconButton, IconName, OVERLAY_PRIORITY_DIALOG, SegmentOption, SegmentedControl, Select,

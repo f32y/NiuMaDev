@@ -7,12 +7,13 @@
 //!   replacement on writable installations.
 
 pub use crate::client::{
-    CheckOutcome, DownloadOutcome, UpdaterError, check_for_update, download_and_verify,
+    CheckOutcome, DownloadOutcome, UpdateDownloadProgress, UpdaterError, check_for_update,
+    download_and_verify,
 };
 pub use crate::manifest::{
-    AvailableUpdate, UpdateManifest, UpdatePolicy, UpdateTargetAsset, current_target_key,
-    feed_url_for_channel, is_newer_version, is_valid_sha256, resolve_feed_base_url,
-    validate_download_url, validate_release_page_url,
+    AvailableUpdate, UpdateManifest, UpdatePolicy, UpdateReleaseInfo, UpdateTargetAsset,
+    current_target_key, feed_url_for_channel, is_newer_version, is_valid_sha256,
+    resolve_feed_base_url, validate_download_url, validate_release_page_url,
 };
 pub use crate::self_update::{
     InstallError, ReplaceFilesError, cleanup_updates_dir, discard_previous,

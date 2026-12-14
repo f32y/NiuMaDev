@@ -16,6 +16,7 @@ use nmd_chat_ui::{
     highlight_code_blocking, is_highlight_engine_loaded, parse_markdown_blocks,
     peek_or_queue_code_highlight, resolve_syntax_theme,
 };
+use nmd_i18n::ResolvedLocale;
 use nmd_protocol::chat::{
     AssistantMessageItem, ChatPatch, ChatPhase, ChatSnapshot, NoticeItem, NoticeKind, NoticeLevel,
     PlanStep, PlanStepStatus, QuestionAnswerItem, QuestionAnswerOutcome,
@@ -24,7 +25,7 @@ use nmd_protocol::chat::{
     TurnStatusItem, UserMessageItem, ViewCursor, ViewOp, ViewSlotPatch, ViewSlots,
 };
 use nmd_protocol::id::{ChatId, ToolCallId, TranscriptItemId};
-use nmd_protocol::state::{ChatWidthPreference, ResolvedLocale};
+use nmd_protocol::state::ChatWidthPreference;
 use nmd_ui::{CollapsibleMotion, Theme};
 use parking_lot::Mutex;
 

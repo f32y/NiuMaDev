@@ -4542,7 +4542,6 @@ name = "nmd_i18n"
 version = "3.1.201"
 dependencies = [
  "gpui",
- "nmd_protocol",
  "rust-i18n",
  "serde_json",
 ]
@@ -4723,7 +4722,9 @@ dependencies = [
  "nmd_terminal",
  "nmd_ui",
  "rustc-hash 2.1.4",
+ "serde_json",
  "smallvec",
+ "thiserror 2.0.21",
  "tokio",
 ]
 

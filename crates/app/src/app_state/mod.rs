@@ -34,7 +34,7 @@ use std::time::Duration;
 
 use anyhow::{Result, bail};
 use gpui::{App, Context, SharedString, Task, WindowAppearance};
-use nmd_i18n::UiLocale;
+use nmd_i18n::{ResolvedLocale, UiLocale};
 use nmd_protocol::FieldPatch;
 use nmd_protocol::id::{ChatId, ProviderId, TerminalId, TranscriptItemId, WorkspaceId};
 use nmd_protocol::mcp::McpServerConfig;
@@ -42,8 +42,7 @@ use nmd_protocol::provider::{
     DiscoveredProviderModel, ProviderConfig, ProviderEnvVar, ProviderStatusSnapshot,
 };
 use nmd_protocol::state::{
-    AppPreferences, AppPreferencesPatch, FrameRateLimit, LocalePreference, ResolvedLocale,
-    ThemePreference,
+    AppPreferences, AppPreferencesPatch, FrameRateLimit, LocalePreference, ThemePreference,
 };
 use nmd_protocol::terminal::TerminalProfile;
 use nmd_protocol::theme::{CustomThemeFile, ThemeAppearance, builtin_themes};

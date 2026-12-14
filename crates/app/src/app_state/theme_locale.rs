@@ -2,9 +2,9 @@
 
 use gpui::{App, TextRenderingMode};
 use nmd_chat_ui::{DiffPalette, DiffThemeColors, ThemeDiffSpec};
-use nmd_i18n::tr;
+use nmd_i18n::{ResolvedLocale, tr};
 use nmd_platform::locale::detect_os_locale_tag;
-use nmd_protocol::state::{FontAntialiasing, ResolvedLocale, ThemeContrastPreference};
+use nmd_protocol::state::{FontAntialiasing, ThemeContrastPreference};
 use nmd_protocol::theme::{CustomThemeFile, DiffPalettePreference, ThemeAppearance};
 use nmd_ui::{
     MotionConfig, Theme, ThemeColorSpec, ThemeContrast, ThemeMode, ThemeSpec, TypographyScale,

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{Context, Entity, Subscription, Task};
 use gpui_tokio::Tokio;
-use nmd_protocol::state::{AppUpdateState, AppUpdateStatus, UpdateChannel, UpdateDownloadProgress};
+use nmd_protocol::state::UpdateChannel;
 #[cfg(target_os = "linux")]
 use nmd_updater::linux::{
     current_appimage_path, install_and_relaunch as linux_install_and_relaunch,
@@ -20,9 +20,9 @@ use nmd_updater::macos::Updater as SparkleUpdater;
 #[cfg(windows)]
 use nmd_updater::windows::install_and_relaunch as windows_install_and_relaunch;
 use nmd_updater::{
-    AvailableUpdate, CheckOutcome, InstallError, UpdaterError, check_for_update,
-    current_install_dir, current_target_key, download_and_verify, is_install_dir_writable,
-    resolve_feed_base_url,
+    AvailableUpdate, CheckOutcome, InstallError, UpdateDownloadProgress, UpdateReleaseInfo,
+    UpdaterError, check_for_update, current_install_dir, current_target_key, download_and_verify,
+    is_install_dir_writable, resolve_feed_base_url,
 };
 use tokio::sync::mpsc;
 use tokio::task::JoinError;
@@ -39,6 +39,35 @@ pub const INITIAL_AUTO_CHECK_DELAY: Duration = Duration::from_secs(10);
 
 /// Interval between subsequent periodic automatic update checks.
 pub const PERIODIC_AUTO_CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+
+/// Lifecycle state of the desktop auto-updater.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AppUpdateStatus {
+    Disabled,
+    Idle,
+    Checking,
+    UpToDate,
+    Available,
+    Downloading,
+    Downloaded,
+    Installing,
+    Error,
+}
+
+/// Snapshot of the desktop auto-updater rendered by the About panel and notification card.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AppUpdateState {
+    pub status: AppUpdateStatus,
+    pub enabled: bool,
+    pub disabled_reason: Option<String>,
+    pub current_version: String,
+    pub channel: UpdateChannel,
+    pub auto_check: bool,
+    pub checked_at_ms: Option<u64>,
+    pub release: Option<UpdateReleaseInfo>,
+    pub progress: Option<UpdateDownloadProgress>,
+    pub error_message: Option<String>,
+}
 
 /// Semantic classification of the latest updater error so UI copy can adapt dynamically.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

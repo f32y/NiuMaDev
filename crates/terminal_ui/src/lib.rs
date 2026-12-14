@@ -11,6 +11,8 @@ pub use crate::drawer::{
 };
 pub use crate::pane::{TerminalPane, TerminalPaneEvent, create_wake_hook};
 
+pub mod terminal_theme;
+
 mod block_list;
 mod config;
 mod display_line;

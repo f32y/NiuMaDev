@@ -4,8 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use gpui::TestAppContext;
 #[cfg(feature = "gpui")]
 use nmd_i18n::{ActiveLocale, UiLocale, tr};
-use nmd_i18n::{translate_args_for, translate_dynamic_for};
-use nmd_protocol::state::ResolvedLocale;
+use nmd_i18n::{ResolvedLocale, translate_args_for, translate_dynamic_for};
 use serde_json::Value;
 
 const EN_JSON: &str = include_str!("../../../assets/locales/en.json");

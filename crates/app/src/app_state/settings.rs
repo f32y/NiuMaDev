@@ -8,14 +8,14 @@ use nmd_chat::workspace::{
     McpImportConflictStrategy, McpImportReport, ParsedMcpImport, normalize_mcp_key_value_entries,
     sort_mcp_servers, validate_mcp_http_url,
 };
+#[cfg(test)]
+use nmd_i18n::ResolvedLocale;
 use nmd_protocol::FieldPatch;
 use nmd_protocol::id::{McpServerId, ProviderId, ThemeId, WorkspaceId};
 use nmd_protocol::mcp::{McpServerConfig, McpServerScope, McpTransportConfig};
 use nmd_protocol::provider::{
     DiscoveredProviderModel, ProviderConfig, ProviderEnvVar, ProviderStatusSnapshot,
 };
-#[cfg(test)]
-use nmd_protocol::state::ResolvedLocale;
 use nmd_protocol::state::{
     AppPreferencesPatch, BusySubmitBehavior, ChatWidthPreference, FontAntialiasing, FrameRateLimit,
     LocalePreference, SendShortcut, StatusBarItemConfig, StatusBarItemId, ThemePreference,

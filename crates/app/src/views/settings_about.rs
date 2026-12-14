@@ -10,18 +10,19 @@ use gpui::{
     ParentElement, Render, SharedString, Styled, Subscription, Window, div, img, px,
 };
 use nmd_i18n::tr;
-use nmd_protocol::state::{AppUpdateState, AppUpdateStatus, UpdateChannel, UpdateDownloadProgress};
+use nmd_protocol::state::UpdateChannel;
 use nmd_ui::{
     ActiveTheme, Badge, Button, Disableable, Icon, IconName, ProgressBar, SegmentOption,
     SegmentedControl, SettingGroup, SettingRow, ToastTone, ToggleSwitch, UiSize, UiTone,
 };
+use nmd_updater::UpdateDownloadProgress;
 
 use super::ShellOverlayState;
 use super::onboarding_dialog::OnboardingMode;
 use crate::APP_ICON_ASSET_PATH;
 use crate::app_identity::GITHUB_RELEASES_URL;
 use crate::app_state::AppState;
-use crate::update::UpdaterController;
+use crate::update::{AppUpdateState, AppUpdateStatus, UpdaterController};
 
 pub(crate) struct AboutSettingsPanel {
     store: Entity<AppState>,

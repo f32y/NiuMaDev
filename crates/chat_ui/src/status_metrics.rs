@@ -295,8 +295,7 @@ pub fn format_tokens_per_sec_display(
 #[cfg(test)]
 mod tests {
     use gpui::TestAppContext;
-    use nmd_i18n::UiLocale;
-    use nmd_protocol::state::ResolvedLocale;
+    use nmd_i18n::{ResolvedLocale, UiLocale};
 
     use super::*;
 

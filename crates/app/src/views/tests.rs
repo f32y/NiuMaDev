@@ -38,7 +38,7 @@ use nmd_chat_ui::{
     CompletionTrigger, MINIMAP_RESTING_MAX_BARS, MergedSlashCommand, MessageActionTarget,
     PreparedRow, clear_mermaid_cache, detect_completion_trigger, filter_merged_slash_commands,
 };
-use nmd_i18n::ActiveLocale;
+use nmd_i18n::{ActiveLocale, ResolvedLocale};
 use nmd_protocol::FieldPatch;
 use nmd_protocol::chat::{
     AssistantMessageItem, ChatBackendMeta, ChatConfigOption, ChatPatch, ChatPhase, ChatSnapshot,
@@ -60,9 +60,9 @@ use nmd_protocol::provider::{
     PromptCacheTtl, ProviderApiConfig, ProviderConfig, ProviderKind, ProviderOptions,
 };
 use nmd_protocol::state::{
-    AppUpdateStatus, BusySubmitBehavior, ChatWidthPreference, DEFAULT_STATUS_BAR_ITEMS,
-    FontAntialiasing, FrameRateLimit, LocalePreference, ResolvedLocale, StatusBarItemConfig,
-    StatusBarItemId, ThemePreference, UpdateChannel,
+    BusySubmitBehavior, ChatWidthPreference, DEFAULT_STATUS_BAR_ITEMS, FontAntialiasing,
+    FrameRateLimit, LocalePreference, StatusBarItemConfig, StatusBarItemId, ThemePreference,
+    UpdateChannel,
 };
 use nmd_protocol::terminal::{
     TerminalPreferencesPatch, TerminalProfile, TerminalProfileIcon, TerminalProfileSource,
@@ -113,7 +113,7 @@ use crate::shortcuts::{
     find_shortcut_conflicts, format_shortcut_for_os, keystroke_to_shortcut_spec,
     normalize_shortcut_spec, resolve_shortcut_for_os, shortcut_display_label,
 };
-use crate::update::{UpdateErrorKind, UpdaterController, UpdaterRuntimeConfig};
+use crate::update::{AppUpdateStatus, UpdateErrorKind, UpdaterController, UpdaterRuntimeConfig};
 use crate::views::MainView;
 use crate::views::composer_view::{
     ComposerEvent, ComposerSessionState, compute_composer_height_with_prompt_state,

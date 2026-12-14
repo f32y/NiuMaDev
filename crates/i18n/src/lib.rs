@@ -7,7 +7,6 @@ use std::fmt::{self, Write as _};
 
 #[cfg(feature = "gpui")]
 use gpui::{App, Global, SharedString};
-use nmd_protocol::state::ResolvedLocale;
 use rust_i18n::{i18n, set_locale, t};
 
 i18n!("../../assets/locales", fallback = "en");
@@ -17,6 +16,12 @@ const _LOCALE_WATCH: (&[u8], &[u8]) = (
     include_bytes!("../../../assets/locales/en.json"),
     include_bytes!("../../../assets/locales/zh-CN.json"),
 );
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ResolvedLocale {
+    En,
+    ZhCn,
+}
 
 pub const fn locale_code(locale: ResolvedLocale) -> &'static str {
     match locale {

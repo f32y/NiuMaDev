@@ -20,7 +20,9 @@ nmd_protocol.workspace = true
 nmd_terminal.workspace = true
 nmd_ui.workspace = true
 rustc-hash.workspace = true
+serde_json.workspace = true
 smallvec.workspace = true
+thiserror.workspace = true
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }

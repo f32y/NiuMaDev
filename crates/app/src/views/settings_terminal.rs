@@ -16,9 +16,9 @@ use nmd_protocol::terminal::{
     TERMINAL_COLOR_SCHEME_FOLLOW_APP, TERMINAL_PROFILE_NAME_MAX_LEN, TerminalPreferencesPatch,
     TerminalProfile, TerminalProfileIcon, TerminalProfileSource, TerminalPromptPosition,
 };
-use nmd_protocol::terminal_theme::list_all_terminal_color_schemes;
 use nmd_terminal::{detect_terminal_profiles, format_args, parse_args, resolve_default_shell};
 use nmd_terminal_ui::terminal_profile_icon;
+use nmd_terminal_ui::terminal_theme::list_all_terminal_color_schemes;
 use nmd_ui::{
     ActiveTheme, Badge, Button, Disableable, Icon, IconButton, IconName, MasterDetailLayout,
     OVERLAY_PRIORITY_DIALOG, Select, SelectAlign, SelectOption, SettingGroup, SettingRow,

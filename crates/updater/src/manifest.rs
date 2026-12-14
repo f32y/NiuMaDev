@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::env;
 
-use nmd_protocol::state::{UpdateChannel, UpdateReleaseInfo};
+use nmd_protocol::state::UpdateChannel;
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use url::{Host, Url};
@@ -55,6 +55,16 @@ pub struct UpdateManifest {
     pub release_page_url: Option<String>,
     #[serde(default)]
     pub targets: BTreeMap<String, UpdateTargetAsset>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateReleaseInfo {
+    pub version: String,
+    pub release_tag: String,
+    pub release_page_url: String,
+    pub release_notes: String,
+    pub release_date: Option<String>,
 }
 
 /// Validated release candidate ready for display and download.

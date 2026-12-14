@@ -8,10 +8,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use nmd_platform::blocking::spawn_blocking;
-use nmd_protocol::state::{UpdateChannel, UpdateDownloadProgress};
+use nmd_protocol::state::UpdateChannel;
 use reqwest::Client;
 use reqwest::header::ACCEPT;
 use reqwest::redirect::Policy;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 use tokio::sync::mpsc;
@@ -41,6 +42,15 @@ pub const MAX_PACKAGE_BYTES: u64 = 256 * 1024 * 1024;
 pub const PROGRESS_THROTTLE: Duration = Duration::from_millis(250);
 
 const MAX_REDIRECTS: usize = 5;
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateDownloadProgress {
+    pub percent: f64,
+    pub bytes_per_second: f64,
+    pub transferred: f64,
+    pub total: f64,
+}
 
 #[derive(Debug, Error)]
 pub enum UpdaterError {

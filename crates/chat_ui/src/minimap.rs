@@ -1809,7 +1809,7 @@ mod tests {
         use std::time::Duration;
 
         use gpui::{Modifiers, WindowAppearance};
-        use nmd_protocol::state::ResolvedLocale;
+        use nmd_i18n::ResolvedLocale;
 
         cx.update(|cx| {
             nmd_ui::init(cx, WindowAppearance::Light);

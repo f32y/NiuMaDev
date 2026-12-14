@@ -1,14 +1,13 @@
 use std::collections::{BTreeMap, HashSet};
 use std::sync::OnceLock;
 
-use serde_json::{Map, Value, json};
-use thiserror::Error;
-
-use crate::terminal::{
+use nmd_protocol::terminal::{
     TERMINAL_COLOR_SCHEME_FOLLOW_APP, TERMINAL_SCHEME_NAME_MAX_LEN, TerminalColorScheme,
     TerminalColorSchemeSource, detect_terminal_scheme_appearance, normalize_hex_color,
 };
-use crate::theme::ThemeAppearance;
+use nmd_protocol::theme::ThemeAppearance;
+use serde_json::{Map, Value, json};
+use thiserror::Error;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TerminalColorSchemeImportFormat {

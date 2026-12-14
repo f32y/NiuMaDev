@@ -30,14 +30,6 @@ pub const MAX_FONT_FAMILY_LENGTH: usize = 240;
 pub const CHAT_WIDTH_COMFORTABLE_PX: u32 = 768;
 pub const CHAT_WIDTH_WIDE_PX: u32 = 1024;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum ResolvedLocale {
-    #[serde(rename = "en")]
-    En,
-    #[serde(rename = "zh-CN")]
-    ZhCn,
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum LocalePreference {
     #[default]
@@ -205,54 +197,6 @@ pub enum UpdateChannel {
     #[default]
     Stable,
     Nightly,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum AppUpdateStatus {
-    Disabled,
-    Idle,
-    Checking,
-    UpToDate,
-    Available,
-    Downloading,
-    Downloaded,
-    Installing,
-    Error,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct UpdateReleaseInfo {
-    pub version: String,
-    pub release_tag: String,
-    pub release_page_url: String,
-    pub release_notes: String,
-    pub release_date: Option<String>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct UpdateDownloadProgress {
-    pub percent: f64,
-    pub bytes_per_second: f64,
-    pub transferred: f64,
-    pub total: f64,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AppUpdateState {
-    pub status: AppUpdateStatus,
-    pub enabled: bool,
-    pub disabled_reason: Option<String>,
-    pub current_version: String,
-    pub channel: UpdateChannel,
-    pub auto_check: bool,
-    pub checked_at_ms: Option<u64>,
-    pub release: Option<UpdateReleaseInfo>,
-    pub progress: Option<UpdateDownloadProgress>,
-    pub error_message: Option<String>,
 }
 
 pub fn clamp_chat_font_size(value: f64) -> f32 {

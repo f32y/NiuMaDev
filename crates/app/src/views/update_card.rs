@@ -6,7 +6,6 @@ use gpui::{
     ParentElement, SharedString, Styled, deferred, div, px,
 };
 use nmd_i18n::tr;
-use nmd_protocol::state::AppUpdateStatus;
 use nmd_ui::{
     ActiveTheme, Button, Icon, IconButton, IconName, OVERLAY_PRIORITY_TOAST, ProgressBar, Spinner,
     UiSize,
@@ -14,7 +13,7 @@ use nmd_ui::{
 
 use super::settings_about::format_progress_bytes;
 use crate::app_state::AppState;
-use crate::update::UpdaterController;
+use crate::update::{AppUpdateStatus, UpdaterController};
 
 /// Renders the floating update card when `updater.should_show_floating_card()` is true.
 pub(crate) fn render_update_notification_card(

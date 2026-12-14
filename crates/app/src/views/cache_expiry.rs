@@ -108,8 +108,7 @@ pub(crate) fn format_elapsed_cache_duration(elapsed_ms: u64, cx: &App) -> Shared
 #[cfg(test)]
 mod tests {
     use gpui::TestAppContext;
-    use nmd_i18n::UiLocale;
-    use nmd_protocol::state::ResolvedLocale;
+    use nmd_i18n::{ResolvedLocale, UiLocale};
 
     use super::*;
 

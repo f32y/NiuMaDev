@@ -2,7 +2,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, WindowAppearance};
 use gpui_tokio::Tokio;
-use nmd_protocol::state::ResolvedLocale;
+use nmd_i18n::ResolvedLocale;
 use tokio::time::sleep;
 
 use super::MainView;

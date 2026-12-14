@@ -6,13 +6,14 @@ use nmd_protocol::terminal::{
     TERMINAL_FONT_SIZE_DEFAULT, TERMINAL_LINE_HEIGHT_DEFAULT, TerminalColorScheme,
     TerminalPreferences, TerminalProfile, TerminalProfileIcon, TerminalPromptPosition,
 };
-use nmd_protocol::terminal_theme::{
-    ResolveTerminalColorSchemeParams, builtin_terminal_color_schemes,
-    resolve_effective_terminal_color_scheme,
-};
 use nmd_protocol::theme::ThemeAppearance;
 use nmd_terminal::{CursorShape, Rgb, TerminalPalette, find_terminal_profile};
 use nmd_ui::{IconName, Theme, default_font_fallbacks, default_mono_font_family};
+
+use crate::terminal_theme::{
+    ResolveTerminalColorSchemeParams, builtin_terminal_color_schemes,
+    resolve_effective_terminal_color_scheme,
+};
 
 /// Pure value-type display configuration for `TerminalPane`.
 #[derive(Clone, Debug, PartialEq)]
