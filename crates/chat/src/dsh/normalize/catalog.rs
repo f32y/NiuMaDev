@@ -351,7 +351,7 @@ pub fn parse_dsh_model_selection(raw: &Value) -> Option<DshModelSelection> {
 }
 
 pub fn resolve_effective_dsh_mode_id(snapshot: &DshConfigSnapshot) -> String {
-    if snapshot.plan.active || snapshot.plan.pending {
+    if snapshot.plan.active != snapshot.plan.pending {
         return DSH_PLAN_MODE_ID.to_string();
     }
 
@@ -399,13 +399,16 @@ pub fn build_dsh_config_options(snapshot: &DshConfigSnapshot) -> Vec<ChatConfigO
             continue;
         }
 
+        let (label, description) = resolve_dsh_preset_presentation(
+            &preset.value,
+            Some(&preset.name),
+            preset.description.as_deref(),
+        );
+
         mode_choices.push(
-            ConfigSelectOption::new(preset.value.clone(), preset.name.clone())
-                .with_optional_description(preset.description.clone())
-                .with_elevated_permission(is_elevated_permission_mode(
-                    &preset.value,
-                    Some(&preset.name),
-                )),
+            ConfigSelectOption::new(preset.value.clone(), label.clone())
+                .with_optional_description(description)
+                .with_elevated_permission(is_elevated_permission_mode(&preset.value, Some(&label))),
         );
     }
 
@@ -420,13 +423,14 @@ pub fn build_dsh_config_options(snapshot: &DshConfigSnapshot) -> Vec<ChatConfigO
         .iter()
         .any(|choice| choice.value == current_mode)
     {
-        let label = if current_mode == DSH_CUSTOM_MODE_ID {
-            "Custom".to_string()
-        } else {
-            current_mode.clone()
-        };
+        let (label, description) = resolve_dsh_preset_presentation(&current_mode, None, None);
 
-        mode_choices.insert(0, ConfigSelectOption::new(current_mode.clone(), label));
+        mode_choices.insert(
+            0,
+            ConfigSelectOption::new(current_mode.clone(), label.clone())
+                .with_optional_description(description)
+                .with_elevated_permission(is_elevated_permission_mode(&current_mode, Some(&label))),
+        );
     }
 
     let mut options = vec![ChatConfigOption::select(
@@ -512,6 +516,85 @@ pub fn build_dsh_config_options(snapshot: &DshConfigSnapshot) -> Vec<ChatConfigO
     options
 }
 
+fn known_dsh_permission_preset(value: &str) -> Option<(&'static str, &'static str)> {
+    match value {
+        "read-only" => Some((
+            "Read Only",
+            "Read files and inspect workspace without writing or running mutating commands.",
+        )),
+        DSH_DEFAULT_MODE_ID => Some((
+            "Workspace Write",
+            "Read anywhere in workspace, write within workspace, ask before escalation.",
+        )),
+        DSH_BYPASS_MODE_ID => Some((
+            "Full Access",
+            "Allow full filesystem and shell execution without approval prompts.",
+        )),
+        "auto" => Some((
+            "Auto Review",
+            "Run without a sandbox; review each tool call with the model before execution.",
+        )),
+        DSH_CUSTOM_MODE_ID => Some((
+            "Custom",
+            "Current sandbox and approval settings do not match a preset.",
+        )),
+        _ => None,
+    }
+}
+
+fn format_kebab_preset_name(raw: &str) -> String {
+    let is_kebab = !raw.is_empty()
+        && raw.split('-').all(|segment| {
+            !segment.is_empty()
+                && segment
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        });
+
+    if !is_kebab {
+        return raw.to_string();
+    }
+
+    raw.split('-')
+        .map(|segment| {
+            let mut chars = segment.chars();
+
+            match chars.next() {
+                Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn resolve_dsh_preset_presentation(
+    value: &str,
+    raw_name: Option<&str>,
+    raw_description: Option<&str>,
+) -> (String, Option<String>) {
+    let trimmed_name = raw_name.map(str::trim).filter(|v| !v.is_empty());
+    let trimmed_desc = raw_description.map(str::trim).filter(|v| !v.is_empty());
+
+    if let Some((default_label, default_desc)) = known_dsh_permission_preset(value) {
+        let label = match trimmed_name {
+            None => default_label.to_string(),
+            Some(name) if name == value => default_label.to_string(),
+            Some(name) => format_kebab_preset_name(name),
+        };
+
+        let description = trimmed_desc
+            .map(str::to_string)
+            .or_else(|| Some(default_desc.to_string()));
+
+        return (label, description);
+    }
+
+    let label = format_kebab_preset_name(trimmed_name.unwrap_or(value));
+
+    (label, trimmed_desc.map(str::to_string))
+}
+
 pub(super) fn parse_preset_options(raw_options: &[Value]) -> Vec<DshPresetOption> {
     raw_options
         .iter()
@@ -523,20 +606,10 @@ pub(super) fn parse_preset_options(raw_options: &[Value]) -> Vec<DshPresetOption
                 return None;
             }
 
-            let name = obj
-                .get("name")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|v| !v.is_empty())
-                .unwrap_or(value)
-                .to_string();
+            let raw_name = obj.get("name").and_then(Value::as_str);
+            let raw_desc = obj.get("description").and_then(Value::as_str);
 
-            let description = obj
-                .get("description")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|v| !v.is_empty())
-                .map(str::to_string);
+            let (name, description) = resolve_dsh_preset_presentation(value, raw_name, raw_desc);
 
             Some(DshPresetOption {
                 value: value.to_string(),
@@ -548,29 +621,128 @@ pub(super) fn parse_preset_options(raw_options: &[Value]) -> Vec<DshPresetOption
 }
 
 pub(super) fn default_permission_presets() -> Vec<DshPresetOption> {
-    vec![
-        DshPresetOption {
-            value: DSH_DEFAULT_MODE_ID.to_string(),
-            name: "Workspace Write".to_string(),
-            description: Some(
-                "Read anywhere in workspace, write within workspace, ask before escalation."
-                    .to_string(),
-            ),
-        },
-        DshPresetOption {
-            value: "read-only".to_string(),
-            name: "Read Only".to_string(),
-            description: Some(
-                "Read files and inspect workspace without writing or running mutating commands."
-                    .to_string(),
-            ),
-        },
-        DshPresetOption {
-            value: DSH_BYPASS_MODE_ID.to_string(),
-            name: "Full Access".to_string(),
-            description: Some(
-                "Allow full filesystem and shell execution without approval prompts.".to_string(),
-            ),
-        },
-    ]
+    [DSH_DEFAULT_MODE_ID, "read-only", DSH_BYPASS_MODE_ID]
+        .into_iter()
+        .map(|value| {
+            let (name, description) = resolve_dsh_preset_presentation(value, None, None);
+
+            DshPresetOption {
+                value: value.to_string(),
+                name,
+                description,
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn raw_dsh_permission_catalog_maps_friendly_labels_descriptions_and_risk_flags() {
+        let catalog = parse_dsh_permission_catalog(&json!({
+            "defaultPreset": "workspace-write",
+            "options": [
+                { "value": "read-only", "name": "read-only" },
+                { "value": "workspace-write", "name": "workspace-write" },
+                { "value": "danger-full-access", "name": "danger-full-access" },
+                { "value": "auto", "name": "auto" },
+                { "value": "team-review", "name": "team-review" },
+                {
+                    "value": "custom-org",
+                    "name": "Org Policy",
+                    "description": "Custom org description."
+                }
+            ]
+        }))
+        .expect("parsed permission catalog");
+
+        let snapshot = DshConfigSnapshot {
+            catalog: None,
+            permission_catalog: Some(catalog),
+            permissions: None,
+            plan: DshPlanProjection::default(),
+            fallback_mode_id: DSH_DEFAULT_MODE_ID.to_string(),
+            current_model_slug: None,
+            current_effort: None,
+            allow_bypass_permissions: true,
+        };
+
+        let options = build_dsh_config_options(&snapshot);
+
+        let mode_opt = options
+            .iter()
+            .find(|opt| opt.id == "mode")
+            .expect("mode opt");
+
+        assert_eq!(mode_opt.current_value, "workspace-write");
+
+        let find = |value: &str| {
+            mode_opt
+                .options
+                .iter()
+                .find(|c| c.value == value)
+                .unwrap_or_else(|| panic!("missing choice {value}"))
+        };
+
+        assert_eq!(find("read-only").name, "Read Only");
+        assert!(find("read-only").description.is_some());
+        assert!(!find("read-only").is_elevated_permission);
+
+        assert_eq!(find("workspace-write").name, "Workspace Write");
+        assert!(find("workspace-write").description.is_some());
+        assert!(!find("workspace-write").is_elevated_permission);
+
+        assert_eq!(find("danger-full-access").name, "Full Access");
+        assert!(find("danger-full-access").description.is_some());
+        assert!(find("danger-full-access").is_elevated_permission);
+
+        assert_eq!(find("auto").name, "Auto Review");
+        assert!(find("auto").description.is_some());
+        assert!(!find("auto").is_elevated_permission);
+
+        assert_eq!(find("team-review").name, "Team Review");
+        assert_eq!(find("team-review").description, None);
+        assert!(!find("team-review").is_elevated_permission);
+
+        assert_eq!(find("custom-org").name, "Org Policy");
+        assert_eq!(
+            find("custom-org").description.as_deref(),
+            Some("Custom org description.")
+        );
+
+        assert_eq!(find("plan").name, "Plan");
+        assert!(find("plan").description.is_some());
+    }
+
+    #[test]
+    fn resolve_effective_mode_handles_plan_entering_and_exiting_states() {
+        let make = |active: bool, pending: bool| DshConfigSnapshot {
+            catalog: None,
+            permission_catalog: None,
+            permissions: Some(DshPermissionSelect {
+                current_value: "workspace-write".to_string(),
+                options: Vec::new(),
+            }),
+            plan: DshPlanProjection { active, pending },
+            fallback_mode_id: DSH_DEFAULT_MODE_ID.to_string(),
+            current_model_slug: None,
+            current_effort: None,
+            allow_bypass_permissions: true,
+        };
+
+        assert_eq!(
+            resolve_effective_dsh_mode_id(&make(false, false)),
+            "workspace-write"
+        );
+        assert_eq!(resolve_effective_dsh_mode_id(&make(false, true)), "plan");
+        assert_eq!(resolve_effective_dsh_mode_id(&make(true, false)), "plan");
+        assert_eq!(
+            resolve_effective_dsh_mode_id(&make(true, true)),
+            "workspace-write"
+        );
+    }
 }

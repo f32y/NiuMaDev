@@ -12,20 +12,20 @@ use tokio::sync::mpsc;
 use tokio::time::sleep;
 
 use super::events::{
-    dsh_assistant_message_events, dsh_tool_call_started_event, dsh_tool_result_event,
-    parse_dsh_stream_frame, parse_dsh_tool_call_data,
+    DshAssistantStreamTracker, StreamedMessageCoverage, dsh_assistant_message_events,
+    dsh_tool_call_started_event, dsh_tool_result_event, parse_dsh_tool_call_data,
 };
 use super::{
     ChildFollowEntry, DSH_SUBAGENT_DISCOVERY_DEBOUNCE, DshClientState,
     MAX_CONCURRENT_CHILD_FOLLOWS, MAX_DSH_SUBAGENT_DEPTH, MAX_DSH_SUBAGENTS, MAX_DSH_SUMMARY_CHARS,
-    MAX_STREAMED_MESSAGE_SEQS,
 };
 use crate::agent_client::{
     ClientEvent, InlineImageSource, LoadedSubagentHistory, SubagentDelta, TranscriptEvent,
     TranscriptTarget, emit_transcript_event, extract_inline_image_from_block,
 };
 use crate::dsh::normalize::{
-    extract_dsh_assistant_usage_metrics, extract_dsh_session_title, parse_dsh_model_selection,
+    extract_assistant_stream_record_updates, extract_dsh_assistant_usage_metrics,
+    extract_dsh_session_title, parse_dsh_model_selection,
 };
 use crate::dsh::pool::DshSharedServer;
 use crate::dsh::transport::DshStreamEvent;
@@ -384,7 +384,7 @@ pub(super) fn spawn_child_follow_stream(
             return;
         }
 
-        let mut streamed_seqs: VecDeque<i64> = VecDeque::new();
+        let mut stream_tracker = DshAssistantStreamTracker::default();
         let mut child_tool_names: HashMap<String, String> = HashMap::new();
 
         let subagent_id = SubagentId::from(sid_clone.as_str());
@@ -395,6 +395,8 @@ pub(super) fn spawn_child_follow_stream(
             match ev {
                 DshStreamEvent::Item(frame) => match frame.get("type").and_then(Value::as_str) {
                     Some("snapshot") => {
+                        stream_tracker.reset();
+
                         if let Some(records) = frame.get("records").and_then(Value::as_array) {
                             for entry in records {
                                 if let Some(event) = entry.get("event").and_then(Value::as_object) {
@@ -406,24 +408,60 @@ pub(super) fn spawn_child_follow_stream(
                                         &subagent_id,
                                         parent_subagent_id.clone(),
                                         event,
-                                        &streamed_seqs,
+                                        &mut stream_tracker,
                                         &mut child_tool_names,
                                     );
+                                }
+                            }
+                        }
+
+                        if let Some(active_attempt) = frame
+                            .get("assistantStream")
+                            .and_then(|s| s.get("activeAttempt"))
+                            .and_then(Value::as_object)
+                            && let Some(active_stream) =
+                                active_attempt.get("stream").and_then(Value::as_array)
+                        {
+                            let updates = extract_assistant_stream_record_updates(active_stream);
+
+                            stream_tracker.adopt_snapshot_attempt(active_attempt, &updates);
+
+                            let target = TranscriptTarget::Subagent {
+                                subagent_id: &subagent_id,
+                                parent_subagent_id: parent_subagent_id.as_ref(),
+                            };
+
+                            for update in updates {
+                                match update {
+                                    ClientEvent::AssistantTextDelta { delta } => {
+                                        emit_transcript_event(
+                                            &events_tx,
+                                            target,
+                                            TranscriptEvent::AssistantTextDelta(delta),
+                                        );
+                                    }
+                                    ClientEvent::ThoughtTextDelta { delta } => {
+                                        emit_transcript_event(
+                                            &events_tx,
+                                            target,
+                                            TranscriptEvent::ThoughtTextDelta(delta),
+                                        );
+                                    }
+                                    ClientEvent::AssistantImage(image) => {
+                                        emit_transcript_event(
+                                            &events_tx,
+                                            target,
+                                            TranscriptEvent::AssistantImage(image),
+                                        );
+                                    }
+                                    _ => {}
                                 }
                             }
                         }
                     }
                     Some("assistant-stream") => {
                         if let Some(inner) = frame.get("frame").and_then(Value::as_object)
-                            && let Some(event) = parse_dsh_stream_frame(inner, |seq| {
-                                if !streamed_seqs.contains(&seq) {
-                                    streamed_seqs.push_back(seq);
-
-                                    while streamed_seqs.len() > MAX_STREAMED_MESSAGE_SEQS {
-                                        streamed_seqs.pop_front();
-                                    }
-                                }
-                            })
+                            && let Some(event) = stream_tracker.accept_stream_frame(inner)
                         {
                             emit_transcript_event(
                                 &events_tx,
@@ -445,7 +483,7 @@ pub(super) fn spawn_child_follow_stream(
                                 &subagent_id,
                                 parent_subagent_id,
                                 event,
-                                &streamed_seqs,
+                                &mut stream_tracker,
                                 &mut child_tool_names,
                             );
                         }
@@ -485,11 +523,10 @@ pub(super) fn handle_child_session_event(
     subagent_id: &SubagentId,
     parent_subagent_id: Option<SubagentId>,
     event: &Map<String, Value>,
-    streamed_seqs: &VecDeque<i64>,
+    stream_tracker: &mut DshAssistantStreamTracker,
     tool_names: &mut HashMap<String, String>,
 ) {
     let event_type = event.get("type").and_then(Value::as_str).unwrap_or("");
-    let seq = event.get("seq").and_then(Value::as_i64).unwrap_or(0);
     let data = event.get("data");
 
     match event_type {
@@ -558,7 +595,7 @@ pub(super) fn handle_child_session_event(
             }
         }
         "assistant/message" => {
-            let already_streamed = streamed_seqs.contains(&seq);
+            let already_streamed = stream_tracker.take_streamed_coverage_for_message(event);
 
             let mut text_parts = Vec::new();
 
@@ -569,7 +606,7 @@ pub(super) fn handle_child_session_event(
 
             dsh_assistant_message_events(
                 data,
-                !already_streamed,
+                already_streamed,
                 |ev| emit_transcript_event(events_tx, target, ev),
                 |text| text_parts.push(text.to_string()),
             );
@@ -720,7 +757,7 @@ pub(super) fn normalize_dsh_subagent_history(
             "assistant/message" => {
                 dsh_assistant_message_events(
                     data,
-                    true,
+                    StreamedMessageCoverage::default(),
                     |ev| events.push(ev),
                     |text| last_assistant_text = Some(text.to_string()),
                 );
@@ -946,7 +983,7 @@ mod subagent_tests {
             registered_commands: HashSet::new(),
             active_turn: None,
             last_turn_usage: None,
-            streamed_message_seqs: VecDeque::new(),
+            stream_tracker: DshAssistantStreamTracker::default(),
             tool_calls_by_id: HashMap::new(),
             pending_waterfalls: PendingInteractionMap::new(),
             child_parent_sessions: HashMap::new(),
@@ -987,5 +1024,201 @@ mod subagent_tests {
             events_rx.try_recv(),
             Ok(ClientEvent::ContextCompacted { message: Some(ref msg) }) if msg == "Context trimmed"
         ));
+    }
+
+    #[test]
+    fn assistant_stream_deduplicates_when_durable_message_precedes_end_frame() {
+        let mut tracker = DshAssistantStreamTracker::default();
+
+        let start = json!({
+            "type": "start",
+            "attemptId": "sess-1:1",
+            "revision": 1,
+            "startedAfterSeq": 10,
+            "turn": 1,
+            "step": 1
+        });
+
+        assert!(
+            tracker
+                .accept_stream_frame(start.as_object().unwrap())
+                .is_none()
+        );
+
+        let thought_chunk = json!({
+            "type": "chunk",
+            "attemptId": "sess-1:1",
+            "revision": 2,
+            "index": 0,
+            "time": 1000,
+            "chunk": { "type": "reasoning-delta", "text": "Thinking..." }
+        });
+
+        assert!(matches!(
+            tracker.accept_stream_frame(thought_chunk.as_object().unwrap()),
+            Some(TranscriptEvent::ThoughtTextDelta(ref s)) if s == "Thinking..."
+        ));
+
+        let text_chunk = json!({
+            "type": "chunk",
+            "attemptId": "sess-1:1",
+            "revision": 3,
+            "index": 1,
+            "time": 1001,
+            "chunk": { "type": "text-delta", "text": "Answer." }
+        });
+
+        assert!(matches!(
+            tracker.accept_stream_frame(text_chunk.as_object().unwrap()),
+            Some(TranscriptEvent::AssistantTextDelta(ref s)) if s == "Answer."
+        ));
+
+        // Durable assistant/message arrives before the terminal end frame in DSH.
+        let durable = json!({
+            "type": "assistant/message",
+            "seq": 11,
+            "time": 1002,
+            "surfaceOp": "append",
+            "data": {
+                "turn": 1,
+                "step": 1,
+                "message": {
+                    "content": [
+                        { "type": "reasoning", "text": "Thinking..." },
+                        { "type": "text", "text": "Answer." }
+                    ]
+                }
+            }
+        });
+
+        let coverage = tracker.take_streamed_coverage_for_message(durable.as_object().unwrap());
+
+        assert!(coverage.thought);
+        assert!(coverage.text);
+
+        let mut emitted = Vec::new();
+        let mut summary_texts = Vec::new();
+
+        dsh_assistant_message_events(
+            durable.get("data"),
+            coverage,
+            |ev| emitted.push(ev),
+            |t| summary_texts.push(t.to_string()),
+        );
+
+        assert!(
+            emitted.is_empty(),
+            "streamed thought/text must not be emitted twice"
+        );
+        assert_eq!(summary_texts, vec!["Answer.".to_string()]);
+
+        let end = json!({
+            "type": "end",
+            "attemptId": "sess-1:1",
+            "revision": 4,
+            "index": 2,
+            "outcome": { "kind": "committed", "eventType": "assistant/message", "seq": 11 }
+        });
+
+        assert!(
+            tracker
+                .accept_stream_frame(end.as_object().unwrap())
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn assistant_stream_deduplicates_after_snapshot_reconnect_and_allows_unstreamed_messages() {
+        let mut tracker = DshAssistantStreamTracker::default();
+
+        let active_attempt = json!({
+            "attemptId": "sess-1:2",
+            "startedAfterSeq": 20,
+            "turn": 2,
+            "step": 1
+        });
+
+        let snapshot_updates = vec![
+            ClientEvent::ThoughtTextDelta {
+                delta: "Resumed thought".to_string(),
+            },
+            ClientEvent::AssistantTextDelta {
+                delta: "Resumed answer".to_string(),
+            },
+        ];
+
+        tracker.adopt_snapshot_attempt(active_attempt.as_object().unwrap(), &snapshot_updates);
+
+        let durable = json!({
+            "type": "assistant/message",
+            "seq": 21,
+            "surfaceOp": "append",
+            "data": {
+                "turn": 2,
+                "step": 1,
+                "message": {
+                    "content": [
+                        { "type": "reasoning", "text": "Resumed thought" },
+                        { "type": "text", "text": "Resumed answer" }
+                    ]
+                }
+            }
+        });
+
+        let coverage = tracker.take_streamed_coverage_for_message(durable.as_object().unwrap());
+
+        assert!(coverage.thought && coverage.text);
+
+        // A subsequent unstreamed durable message in another step must still emit.
+        let unstreamed = json!({
+            "type": "assistant/message",
+            "seq": 22,
+            "surfaceOp": "append",
+            "data": {
+                "turn": 2,
+                "step": 2,
+                "message": {
+                    "content": [{ "type": "text", "text": "Non-streamed fallback" }]
+                }
+            }
+        });
+
+        let fallback_cov =
+            tracker.take_streamed_coverage_for_message(unstreamed.as_object().unwrap());
+
+        assert_eq!(fallback_cov, StreamedMessageCoverage::default());
+    }
+
+    #[test]
+    fn assistant_stream_does_not_drop_message_when_attempt_streamed_zero_chunks() {
+        let mut tracker = DshAssistantStreamTracker::default();
+
+        let start = json!({
+            "type": "start",
+            "attemptId": "sess-1:3",
+            "revision": 1,
+            "startedAfterSeq": 30,
+            "turn": 3,
+            "step": 1
+        });
+
+        tracker.accept_stream_frame(start.as_object().unwrap());
+
+        let durable = json!({
+            "type": "assistant/message",
+            "seq": 31,
+            "surfaceOp": "append",
+            "data": {
+                "turn": 3,
+                "step": 1,
+                "message": {
+                    "content": [{ "type": "text", "text": "Only in durable event" }]
+                }
+            }
+        });
+
+        let coverage = tracker.take_streamed_coverage_for_message(durable.as_object().unwrap());
+
+        assert_eq!(coverage, StreamedMessageCoverage::default());
     }
 }

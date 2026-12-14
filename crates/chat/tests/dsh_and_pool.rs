@@ -457,9 +457,10 @@ async fn handle_fake_unary_rpc(
             "value": {
                 "defaultPreset": "workspace-write",
                 "options": [
-                    { "value": "workspace-write", "name": "Workspace Write" },
-                    { "value": "read-only", "name": "Read Only" },
-                    { "value": "danger-full-access", "name": "Full Access" }
+                    { "value": "read-only", "name": "read-only" },
+                    { "value": "workspace-write", "name": "workspace-write" },
+                    { "value": "danger-full-access", "name": "danger-full-access" },
+                    { "value": "auto", "name": "auto" }
                 ],
                 "defaultOptions": []
             }
@@ -752,6 +753,23 @@ async fn run_fake_dsh_turn(
             // Exercise WS Ping -> Pong + fragmented text frame + delta deduplication.
             instance.send_ping(b"ping-dsh".to_vec());
 
+            let msg_seq = turn_num * 100 + 10;
+
+            instance.send_mux_item(
+                &follow_id,
+                json!({
+                    "type": "assistant-stream",
+                    "frame": {
+                        "type": "start",
+                        "attemptId": "att-1",
+                        "revision": 1,
+                        "startedAfterSeq": msg_seq - 1,
+                        "turn": turn_num,
+                        "step": 1
+                    }
+                }),
+            );
+
             instance.send_mux_item(
                 &follow_id,
                 json!({
@@ -759,7 +777,7 @@ async fn run_fake_dsh_turn(
                     "frame": {
                         "type": "chunk",
                         "attemptId": "att-1",
-                        "revision": 1,
+                        "revision": 2,
                         "index": 0,
                         "time": 1001,
                         "chunk": { "type": "reasoning-delta", "text": "Checking workspace files" }
@@ -774,7 +792,7 @@ async fn run_fake_dsh_turn(
                     "frame": {
                         "type": "chunk",
                         "attemptId": "att-1",
-                        "revision": 1,
+                        "revision": 3,
                         "index": 1,
                         "time": 1002,
                         "chunk": { "type": "text-delta", "text": "Session A " }
@@ -789,7 +807,7 @@ async fn run_fake_dsh_turn(
                     "frame": {
                         "type": "chunk",
                         "attemptId": "att-1",
-                        "revision": 1,
+                        "revision": 4,
                         "index": 2,
                         "time": 1003,
                         "chunk": { "type": "text-delta", "text": "complete." }
@@ -797,27 +815,8 @@ async fn run_fake_dsh_turn(
                 }),
             );
 
-            let msg_seq = turn_num * 100 + 10;
-
-            instance.send_mux_item(
-                &follow_id,
-                json!({
-                    "type": "assistant-stream",
-                    "frame": {
-                        "type": "end",
-                        "attemptId": "att-1",
-                        "revision": 1,
-                        "index": 3,
-                        "outcome": {
-                            "kind": "committed",
-                            "eventType": "assistant/message",
-                            "seq": msg_seq
-                        }
-                    }
-                }),
-            );
-
-            // Durable assistant/message with matching seq must NOT duplicate streamed text.
+            // Real DSH commits and enqueues the durable assistant/message BEFORE emitting the
+            // terminal assistant-stream `end` frame; it must NOT duplicate streamed reasoning/text.
             instance.send_mux_item(
                 &follow_id,
                 json!({
@@ -826,7 +825,10 @@ async fn run_fake_dsh_turn(
                         "type": "assistant/message",
                         "seq": msg_seq,
                         "time": 1004,
+                        "surfaceOp": "append",
                         "data": {
+                            "turn": turn_num,
+                            "step": 1,
                             "message": {
                                 "id": "msg-a",
                                 "content": [
@@ -834,6 +836,24 @@ async fn run_fake_dsh_turn(
                                     { "type": "text", "text": "Session A complete." }
                                 ]
                             }
+                        }
+                    }
+                }),
+            );
+
+            instance.send_mux_item(
+                &follow_id,
+                json!({
+                    "type": "assistant-stream",
+                    "frame": {
+                        "type": "end",
+                        "attemptId": "att-1",
+                        "revision": 5,
+                        "index": 3,
+                        "outcome": {
+                            "kind": "committed",
+                            "eventType": "assistant/message",
+                            "seq": msg_seq
                         }
                     }
                 }),
@@ -2244,6 +2264,41 @@ async fn dsh_config_mutations_not_found_resume_and_pool_key_isolation() {
     assert_eq!(state.spawn_count.load(Ordering::SeqCst), 2);
 
     let chat_a_id = chat_a.chat_id();
+
+    let mode_opt = chat_a
+        .config_options()
+        .into_iter()
+        .find(|opt| opt.id == "mode")
+        .expect("DSH mode config option");
+
+    assert_eq!(mode_opt.current_value, "workspace-write");
+
+    let by_value = |val: &str| {
+        mode_opt
+            .options
+            .iter()
+            .find(|choice| choice.value == val)
+            .unwrap_or_else(|| panic!("missing mode choice {val}"))
+    };
+
+    assert_eq!(by_value("read-only").name, "Read Only");
+    assert!(by_value("read-only").description.is_some());
+    assert!(!by_value("read-only").is_elevated_permission);
+
+    assert_eq!(by_value("workspace-write").name, "Workspace Write");
+    assert!(by_value("workspace-write").description.is_some());
+    assert!(!by_value("workspace-write").is_elevated_permission);
+
+    assert_eq!(by_value("danger-full-access").name, "Full Access");
+    assert!(by_value("danger-full-access").description.is_some());
+    assert!(by_value("danger-full-access").is_elevated_permission);
+
+    assert_eq!(by_value("auto").name, "Auto Review");
+    assert!(by_value("auto").description.is_some());
+    assert!(!by_value("auto").is_elevated_permission);
+
+    assert_eq!(by_value("plan").name, "Plan");
+    assert!(by_value("plan").description.is_some());
 
     // Bypass mode is enabled by default even for legacy configs with allow_bypass_permissions = false.
     runtime

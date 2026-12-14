@@ -1,5 +1,6 @@
 //! DSH server message pump, follow snapshots, live stream frames, waterfall requests, and turn errors.
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 use nmd_base::FieldPatch;
@@ -13,11 +14,11 @@ use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
-use super::DshClientState;
 use super::subagent::{
     handle_child_projection_update, is_dsh_subagent_tool_name, map_dsh_session_status,
     resolve_dsh_parent_subagent, schedule_subagent_discovery,
 };
+use super::{DshClientState, MAX_STREAMED_MESSAGE_SEQS};
 use crate::agent_client::{
     ClientEvent, PermissionDecision, PromptOutcome, PromptStopReason, QuestionDecision,
     SubagentDelta, ToolCallUpdateData, TranscriptEvent, TranscriptTarget, emit_transcript_event,
@@ -402,6 +403,8 @@ pub(super) fn apply_follow_snapshot(
     let (title, usage, plan) = {
         let mut guard = state.lock();
 
+        guard.stream_tracker.reset();
+
         for (key, value) in &merged {
             guard.apply_projection_key(key, value);
         }
@@ -454,13 +457,20 @@ pub(super) fn apply_follow_snapshot(
         let _ = events_tx.send(ClientEvent::PlanUpdated(steps));
     }
 
-    if let Some(active_stream) = snapshot
+    if let Some(active_attempt) = snapshot
         .get("assistantStream")
         .and_then(|s| s.get("activeAttempt"))
-        .and_then(|a| a.get("stream"))
-        .and_then(Value::as_array)
+        .and_then(Value::as_object)
+        && let Some(active_stream) = active_attempt.get("stream").and_then(Value::as_array)
     {
-        for update in extract_assistant_stream_record_updates(active_stream) {
+        let updates = extract_assistant_stream_record_updates(active_stream);
+
+        state
+            .lock()
+            .stream_tracker
+            .adopt_snapshot_attempt(active_attempt, &updates);
+
+        for update in updates {
             let _ = events_tx.send(update);
         }
     }
@@ -508,45 +518,239 @@ pub(super) fn extract_dsh_session_id(response: &Value, method: &str) -> Result<S
         .ok_or_else(|| ChatError::internal(format!("DSH {method} missing sessionId")))
 }
 
-pub(super) fn parse_dsh_stream_frame(
-    frame: &Map<String, Value>,
-    on_committed_seq: impl FnOnce(i64),
-) -> Option<TranscriptEvent> {
-    match frame.get("type").and_then(Value::as_str) {
-        Some("chunk") => {
-            let chunk = frame.get("chunk").and_then(Value::as_object)?;
+#[derive(Clone, Debug, Default)]
+struct ActiveDshStreamAttempt {
+    attempt_id: Option<String>,
+    started_after_seq: Option<i64>,
+    turn: Option<i64>,
+    step: Option<i64>,
+    coverage: StreamedMessageCoverage,
+}
 
-            let delta = chunk
-                .get("text")
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct StreamedMessageCoverage {
+    pub(super) text: bool,
+    pub(super) thought: bool,
+    pub(super) images: bool,
+}
+
+impl StreamedMessageCoverage {
+    fn any(self) -> bool {
+        self.text || self.thought || self.images
+    }
+}
+
+/// Tracks transient DSH `assistant-stream` attempts so durable `assistant/message` events
+/// (which DSH commits and enqueues *before* emitting the terminal `assistant-stream` `end` frame)
+/// do not duplicate already-streamed reasoning or text deltas.
+#[derive(Clone, Debug, Default)]
+pub(super) struct DshAssistantStreamTracker {
+    active_attempt: Option<ActiveDshStreamAttempt>,
+    committed_seqs: VecDeque<(i64, StreamedMessageCoverage)>,
+}
+
+impl DshAssistantStreamTracker {
+    pub(super) fn reset(&mut self) {
+        self.active_attempt = None;
+    }
+
+    pub(super) fn adopt_snapshot_attempt(
+        &mut self,
+        active_attempt: &Map<String, Value>,
+        updates: &[ClientEvent],
+    ) {
+        let mut coverage = StreamedMessageCoverage::default();
+
+        for update in updates {
+            match update {
+                ClientEvent::AssistantTextDelta { .. } => coverage.text = true,
+                ClientEvent::ThoughtTextDelta { .. } => coverage.thought = true,
+                ClientEvent::AssistantImage(_) => coverage.images = true,
+                _ => {}
+            }
+        }
+
+        self.active_attempt = Some(ActiveDshStreamAttempt {
+            attempt_id: active_attempt
+                .get("attemptId")
                 .and_then(Value::as_str)
-                .filter(|val| !val.is_empty())?;
+                .map(str::to_string),
+            started_after_seq: active_attempt
+                .get("startedAfterSeq")
+                .and_then(Value::as_i64),
+            turn: active_attempt.get("turn").and_then(Value::as_i64),
+            step: active_attempt.get("step").and_then(Value::as_i64),
+            coverage,
+        });
+    }
 
-            match chunk.get("type").and_then(Value::as_str) {
-                Some("text-delta") => Some(TranscriptEvent::AssistantTextDelta(delta.to_string())),
-                Some("reasoning-delta") => {
-                    Some(TranscriptEvent::ThoughtTextDelta(delta.to_string()))
+    pub(super) fn accept_stream_frame(
+        &mut self,
+        frame: &Map<String, Value>,
+    ) -> Option<TranscriptEvent> {
+        let frame_attempt_id = frame
+            .get("attemptId")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+
+        match frame.get("type").and_then(Value::as_str) {
+            Some("start") => {
+                self.active_attempt = Some(ActiveDshStreamAttempt {
+                    attempt_id: frame_attempt_id,
+                    started_after_seq: frame.get("startedAfterSeq").and_then(Value::as_i64),
+                    turn: frame.get("turn").and_then(Value::as_i64),
+                    step: frame.get("step").and_then(Value::as_i64),
+                    coverage: StreamedMessageCoverage::default(),
+                });
+
+                None
+            }
+            Some("chunk") => {
+                let chunk = frame.get("chunk").and_then(Value::as_object)?;
+
+                let delta = chunk
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .filter(|val| !val.is_empty())?;
+
+                let event = match chunk.get("type").and_then(Value::as_str) {
+                    Some("text-delta") => TranscriptEvent::AssistantTextDelta(delta.to_string()),
+                    Some("reasoning-delta") => TranscriptEvent::ThoughtTextDelta(delta.to_string()),
+                    _ => return None,
+                };
+
+                let attempt = match self.active_attempt.as_mut() {
+                    Some(existing)
+                        if existing.attempt_id.is_none()
+                            || frame_attempt_id.is_none()
+                            || existing.attempt_id == frame_attempt_id =>
+                    {
+                        existing
+                    }
+                    _ => self.active_attempt.insert(ActiveDshStreamAttempt {
+                        attempt_id: frame_attempt_id,
+                        ..ActiveDshStreamAttempt::default()
+                    }),
+                };
+
+                match &event {
+                    TranscriptEvent::AssistantTextDelta(_) => attempt.coverage.text = true,
+                    TranscriptEvent::ThoughtTextDelta(_) => attempt.coverage.thought = true,
+                    _ => {}
                 }
-                _ => None,
-            }
-        }
-        Some("end") => {
-            if let Some(outcome) = frame.get("outcome").and_then(Value::as_object)
-                && outcome.get("kind").and_then(Value::as_str) == Some("committed")
-                && outcome.get("eventType").and_then(Value::as_str) == Some("assistant/message")
-                && let Some(seq) = outcome.get("seq").and_then(Value::as_i64)
-            {
-                on_committed_seq(seq);
-            }
 
-            None
+                Some(event)
+            }
+            Some("end") => {
+                let ended = match self.active_attempt.as_ref() {
+                    Some(existing)
+                        if existing.attempt_id.is_none()
+                            || frame_attempt_id.is_none()
+                            || existing.attempt_id == frame_attempt_id =>
+                    {
+                        self.active_attempt.take()
+                    }
+                    _ => None,
+                };
+
+                if let Some(outcome) = frame.get("outcome").and_then(Value::as_object)
+                    && outcome.get("kind").and_then(Value::as_str) == Some("committed")
+                    && outcome.get("eventType").and_then(Value::as_str) == Some("assistant/message")
+                    && let Some(seq) = outcome.get("seq").and_then(Value::as_i64)
+                    && let Some(attempt) = ended
+                    && attempt.coverage.any()
+                {
+                    self.record_committed_seq(seq, attempt.coverage);
+                }
+
+                None
+            }
+            _ => None,
         }
-        _ => None,
+    }
+
+    pub(super) fn take_streamed_coverage_for_message(
+        &mut self,
+        event: &Map<String, Value>,
+    ) -> StreamedMessageCoverage {
+        let seq = event.get("seq").and_then(Value::as_i64);
+
+        if let Some(seq) = seq
+            && let Some((_, coverage)) = self
+                .committed_seqs
+                .iter()
+                .rev()
+                .find(|(recorded_seq, _)| *recorded_seq == seq)
+                .copied()
+        {
+            return coverage;
+        }
+
+        let is_append = event
+            .get("surfaceOp")
+            .is_none_or(|op| op.as_str() == Some("append"));
+
+        if !is_append {
+            return StreamedMessageCoverage::default();
+        }
+
+        let data = event.get("data");
+        let event_turn = data.and_then(|d| d.get("turn")).and_then(Value::as_i64);
+        let event_step = data.and_then(|d| d.get("step")).and_then(Value::as_i64);
+
+        let matches_active = self.active_attempt.as_ref().is_some_and(|attempt| {
+            attempt
+                .started_after_seq
+                .is_none_or(|after| seq.is_some_and(|s| s > after))
+                && attempt
+                    .turn
+                    .is_none_or(|t| event_turn.is_none_or(|et| t == et))
+                && attempt
+                    .step
+                    .is_none_or(|s| event_step.is_none_or(|es| s == es))
+        });
+
+        if !matches_active {
+            return StreamedMessageCoverage::default();
+        }
+
+        let Some(attempt) = self.active_attempt.take() else {
+            return StreamedMessageCoverage::default();
+        };
+
+        if let Some(seq) = seq
+            && attempt.coverage.any()
+        {
+            self.record_committed_seq(seq, attempt.coverage);
+        }
+
+        attempt.coverage
+    }
+
+    fn record_committed_seq(&mut self, seq: i64, coverage: StreamedMessageCoverage) {
+        if let Some((_, existing)) = self
+            .committed_seqs
+            .iter_mut()
+            .find(|(recorded_seq, _)| *recorded_seq == seq)
+        {
+            existing.text |= coverage.text;
+            existing.thought |= coverage.thought;
+            existing.images |= coverage.images;
+
+            return;
+        }
+
+        self.committed_seqs.push_back((seq, coverage));
+
+        while self.committed_seqs.len() > MAX_STREAMED_MESSAGE_SEQS {
+            self.committed_seqs.pop_front();
+        }
     }
 }
 
 pub(super) fn dsh_assistant_message_events(
     data: Option<&Value>,
-    emit_transcript: bool,
+    already_streamed: StreamedMessageCoverage,
     mut on_event: impl FnMut(TranscriptEvent),
     mut on_text: impl FnMut(&str),
 ) {
@@ -566,7 +770,7 @@ pub(super) fn dsh_assistant_message_events(
         let block_type = obj.get("type").and_then(Value::as_str);
 
         if let Some(image) = extract_inline_image_from_block(Some(block)) {
-            if emit_transcript {
+            if !already_streamed.images {
                 on_event(TranscriptEvent::AssistantImage(image));
             }
         } else if let Some(text) = obj
@@ -578,12 +782,10 @@ pub(super) fn dsh_assistant_message_events(
                 on_text(text);
             }
 
-            if emit_transcript {
-                if block_type == Some("reasoning") {
-                    on_event(TranscriptEvent::ThoughtTextDelta(text.to_string()));
-                } else if block_type == Some("text") {
-                    on_event(TranscriptEvent::AssistantTextDelta(text.to_string()));
-                }
+            if block_type == Some("reasoning") && !already_streamed.thought {
+                on_event(TranscriptEvent::ThoughtTextDelta(text.to_string()));
+            } else if block_type == Some("text") && !already_streamed.text {
+                on_event(TranscriptEvent::AssistantTextDelta(text.to_string()));
             }
         }
     }
@@ -635,8 +837,9 @@ pub(super) fn handle_assistant_stream_frame(
     events_tx: &mpsc::UnboundedSender<ClientEvent>,
     frame: &Map<String, Value>,
 ) {
-    if let Some(event) = parse_dsh_stream_frame(frame, |seq| state.lock().record_streamed_seq(seq))
-    {
+    let event = state.lock().stream_tracker.accept_stream_frame(frame);
+
+    if let Some(event) = event {
         emit_transcript_event(events_tx, TranscriptTarget::Main, event);
     }
 }
@@ -647,7 +850,6 @@ pub(super) fn handle_session_event(
     event: &Map<String, Value>,
 ) -> bool {
     let event_type = event.get("type").and_then(Value::as_str).unwrap_or("");
-    let seq = event.get("seq").and_then(Value::as_i64).unwrap_or(0);
     let data = event.get("data");
 
     match event_type {
@@ -690,11 +892,14 @@ pub(super) fn handle_session_event(
             }
         }
         "assistant/message" => {
-            let already_streamed = state.lock().streamed_message_seqs.contains(&seq);
+            let already_streamed = state
+                .lock()
+                .stream_tracker
+                .take_streamed_coverage_for_message(event);
 
             dsh_assistant_message_events(
                 data,
-                !already_streamed,
+                already_streamed,
                 |ev| emit_transcript_event(events_tx, TranscriptTarget::Main, ev),
                 |_| {},
             );

@@ -791,6 +791,10 @@ impl ProviderDriver for DshDriver {
         )
     }
 
+    fn implicit_default_mode(&self) -> Option<&'static str> {
+        Some(DSH_DEFAULT_MODE_ID)
+    }
+
     fn full_access_mode_choice(&self) -> ConfigSelectOption {
         ConfigSelectOption::new(DSH_BYPASS_MODE_ID, "Full Access")
             .with_description("Allow full filesystem and shell execution without approval prompts.")

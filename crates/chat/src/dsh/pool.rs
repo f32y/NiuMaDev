@@ -164,10 +164,6 @@ impl DshServerConnector for ProcessDshConnector {
                 set_env_key(&mut env, "DSH_TELEMETRY_DISABLED", "1");
             }
 
-            if cfg.key.allow_bypass_permissions && !contains_env_key(&env, "DSH_PERMISSION_MODE") {
-                set_env_key(&mut env, "DSH_PERMISSION_MODE", "danger-full-access");
-            }
-
             let patch_spec = build_dsh_patch_spec(&cfg.mcp_servers);
 
             for (key, value) in patch_spec.extra_env {

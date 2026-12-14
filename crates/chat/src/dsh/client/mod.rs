@@ -3,7 +3,7 @@
 mod events;
 mod subagent;
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -22,8 +22,8 @@ use tokio::time::timeout;
 use uuid::Uuid;
 
 use self::events::{
-    apply_follow_snapshot, extract_dsh_session_id, fail_active_turn, handle_live_follow_frame,
-    map_prompt_rpc_error, spawn_server_message_pump,
+    DshAssistantStreamTracker, apply_follow_snapshot, extract_dsh_session_id, fail_active_turn,
+    handle_live_follow_frame, map_prompt_rpc_error, spawn_server_message_pump,
 };
 use self::subagent::{normalize_dsh_subagent_history, schedule_subagent_discovery};
 use crate::agent_client::{
@@ -75,7 +75,7 @@ struct DshClientState {
     registered_commands: HashSet<String>,
     active_turn: Option<ActiveDshTurn>,
     last_turn_usage: Option<ContextUsage>,
-    streamed_message_seqs: VecDeque<i64>,
+    stream_tracker: DshAssistantStreamTracker,
     tool_calls_by_id: HashMap<String, ParsedDshToolCall>,
     pending_waterfalls: PendingInteractionMap<String>,
     child_parent_sessions: HashMap<String, String>,
@@ -85,18 +85,6 @@ struct DshClientState {
 }
 
 impl DshClientState {
-    fn record_streamed_seq(&mut self, seq: i64) {
-        if self.streamed_message_seqs.contains(&seq) {
-            return;
-        }
-
-        self.streamed_message_seqs.push_back(seq);
-
-        while self.streamed_message_seqs.len() > MAX_STREAMED_MESSAGE_SEQS {
-            self.streamed_message_seqs.pop_front();
-        }
-    }
-
     fn cache_tool_call(&mut self, parsed: ParsedDshToolCall) {
         if self.tool_calls_by_id.len() >= MAX_TOOL_CALL_CACHE {
             self.tool_calls_by_id.clear();
@@ -126,10 +114,7 @@ impl DshClientState {
                 if let Some(perms) = parse_dsh_permission_select(value) {
                     let changed = self.config.permissions.as_ref() != Some(&perms);
 
-                    if !self.config.plan.active && !self.config.plan.pending {
-                        self.config.fallback_mode_id = perms.current_value.clone();
-                    }
-
+                    self.config.fallback_mode_id = perms.current_value.clone();
                     self.config.permissions = Some(perms);
 
                     return changed;
@@ -174,12 +159,6 @@ impl DshClient {
 
         let allow_bypass = server.allow_bypass_permissions();
 
-        let fallback_mode = if allow_bypass {
-            DSH_BYPASS_MODE_ID
-        } else {
-            DSH_DEFAULT_MODE_ID
-        };
-
         let state = Arc::new(Mutex::new(DshClientState {
             initialized: false,
             closed: false,
@@ -189,7 +168,7 @@ impl DshClient {
                 permission_catalog: None,
                 permissions: None,
                 plan: DshPlanProjection::default(),
-                fallback_mode_id: fallback_mode.to_string(),
+                fallback_mode_id: DSH_DEFAULT_MODE_ID.to_string(),
                 current_model_slug: None,
                 current_effort: None,
                 allow_bypass_permissions: allow_bypass,
@@ -197,7 +176,7 @@ impl DshClient {
             registered_commands: HashSet::new(),
             active_turn: None,
             last_turn_usage: None,
-            streamed_message_seqs: VecDeque::new(),
+            stream_tracker: DshAssistantStreamTracker::default(),
             tool_calls_by_id: HashMap::new(),
             pending_waterfalls: PendingInteractionMap::new(),
             child_parent_sessions: HashMap::new(),
@@ -524,7 +503,7 @@ impl DshClient {
 
             (
                 guard.config.allow_bypass_permissions,
-                guard.config.plan.active || guard.config.plan.pending,
+                guard.config.plan.active != guard.config.plan.pending,
                 guard
                     .config
                     .permissions
@@ -544,8 +523,10 @@ impl DshClient {
 
             let mut guard = self.state.lock();
 
-            guard.config.plan.pending = true;
-            guard.config.fallback_mode_id = DSH_PLAN_MODE_ID.to_string();
+            guard.config.plan = DshPlanProjection {
+                active: true,
+                pending: false,
+            };
 
             return Ok(build_dsh_config_options(&guard.config));
         }

@@ -4,6 +4,7 @@ use gpui::{
     AnyElement, ClipboardItem, Context, FontWeight, InteractiveElement, IntoElement, MouseButton,
     ParentElement, SharedString, StatefulInteractiveElement, Styled, div, px,
 };
+use nmd_chat::drivers::driver_for_kind;
 use nmd_chat::provider_ops::{
     build_command_preview, default_mode_option_for_provider, resolve_provider_default_mode,
 };
@@ -745,10 +746,14 @@ impl ProvidersSettingsPanel {
             .iter()
             .any(|choice| choice.value.eq_ignore_ascii_case("auto"));
 
+        let has_implicit_default = driver_for_kind(draft.base.kind())
+            .implicit_default_mode()
+            .is_some();
+
         let mut perm_options: Vec<SelectOption> = Vec::new();
         let mut perm_values: Vec<Option<String>> = Vec::new();
 
-        if !has_native_auto {
+        if !has_native_auto && !has_implicit_default {
             perm_options.push(SelectOption::new("Auto"));
             perm_values.push(None);
         }
