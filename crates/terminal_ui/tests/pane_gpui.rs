@@ -572,3 +572,108 @@ fn block_mode_scrolling_up_during_continuous_output_shows_live_scrollback_not_pr
 
     drop(rt);
 }
+
+#[gpui::test]
+fn block_action_pill_is_hidden_on_hover_and_toggles_on_click(cx: &mut TestAppContext) {
+    let rt = build_runtime();
+
+    let config = TerminalConfig {
+        prompt_position: TerminalPromptPosition::Top,
+        command_blocks: true,
+        ..TerminalConfig::default()
+    };
+
+    let (pane, visual_cx, controller, session) = setup_pane(cx, &rt, config, true);
+
+    wait_until(visual_cx, Duration::from_secs(2), |vcx| {
+        vcx.read(|cx| pane.read(cx).cursor_ime_bounds().is_some())
+    });
+
+    // Establish OSC 133 trust and produce two frozen blocks followed by a live prompt.
+    controller.push_output(
+        b"\x1b]133;A\x07\x1b]133;B\x07\x1b]133;C\x07\x1b]133;D;0\x07\
+          \x1b]133;A\x07$ \x1b]133;B\x07echo first\r\n\x1b]133;C\x07first-output\r\n\x1b]133;D;0\x07\
+          \x1b]133;A\x07$ \x1b]133;B\x07echo second\r\n\x1b]133;C\x07second-output\r\n\x1b]133;D;0\x07\
+          \x1b]133;A\x07$ \x1b]133;B\x07live-prompt",
+    );
+
+    wait_until(visual_cx, Duration::from_secs(3), |_vcx| {
+        session.block_snapshot().entries().len() == 2
+            && session.latest_frame().plain_text().contains("live-prompt")
+    });
+
+    let blocks = session.block_snapshot();
+    let first_id = blocks.entries()[0].handle.id();
+    let second_id = blocks.entries()[1].handle.id();
+
+    let cursor_rect = visual_cx.read(|cx| pane.read(cx).cursor_ime_bounds().unwrap());
+    let cell_h = f32::from(cursor_rect.size.height);
+
+    // Locate block 0, block 1, and the live block vertically in Top alignment.
+    let block0_pt = point(px(30.0), px(cell_h));
+    let block1_pt = point(px(30.0), px(cell_h * 4.5));
+    let live_pt = point(px(30.0), cursor_rect.origin.y + px(cell_h * 0.5));
+
+    // Hidden by default, and hovering over a frozen block keeps it hidden.
+    visual_cx.simulate_mouse_move(block0_pt, None, Modifiers::default());
+    visual_cx.run_until_parked();
+
+    assert_eq!(visual_cx.read(|cx| pane.read(cx).active_block_id()), None);
+
+    // Single click on block 0 shows its quick-action bar.
+    visual_cx.simulate_mouse_down(block0_pt, MouseButton::Left, Modifiers::default());
+    visual_cx.simulate_mouse_up(block0_pt, MouseButton::Left, Modifiers::default());
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        visual_cx.read(|cx| pane.read(cx).active_block_id()),
+        Some(first_id)
+    );
+
+    // Clicking block 0 again hides its quick-action bar.
+    visual_cx.simulate_mouse_down(block0_pt, MouseButton::Left, Modifiers::default());
+    visual_cx.simulate_mouse_up(block0_pt, MouseButton::Left, Modifiers::default());
+    visual_cx.run_until_parked();
+
+    assert_eq!(visual_cx.read(|cx| pane.read(cx).active_block_id()), None);
+
+    // Clicking block 0 then clicking block 1 switches active bar to block 1.
+    visual_cx.simulate_mouse_down(block0_pt, MouseButton::Left, Modifiers::default());
+    visual_cx.simulate_mouse_up(block0_pt, MouseButton::Left, Modifiers::default());
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        visual_cx.read(|cx| pane.read(cx).active_block_id()),
+        Some(first_id)
+    );
+
+    visual_cx.simulate_mouse_down(block1_pt, MouseButton::Left, Modifiers::default());
+    visual_cx.simulate_mouse_up(block1_pt, MouseButton::Left, Modifiers::default());
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        visual_cx.read(|cx| pane.read(cx).active_block_id()),
+        Some(second_id)
+    );
+
+    // Clicking the live block hides the active block's bar.
+    visual_cx.simulate_mouse_down(live_pt, MouseButton::Left, Modifiers::default());
+    visual_cx.simulate_mouse_up(live_pt, MouseButton::Left, Modifiers::default());
+    visual_cx.run_until_parked();
+
+    assert_eq!(visual_cx.read(|cx| pane.read(cx).active_block_id()), None);
+
+    // Drag-selecting text on block 0 does not open its quick-action bar.
+    let drag_end = point(px(120.0), block0_pt.y);
+
+    visual_cx.simulate_mouse_down(block0_pt, MouseButton::Left, Modifiers::default());
+    visual_cx.simulate_mouse_move(drag_end, Some(MouseButton::Left), Modifiers::default());
+    visual_cx.simulate_mouse_up(drag_end, MouseButton::Left, Modifiers::default());
+    visual_cx.run_until_parked();
+
+    assert_eq!(visual_cx.read(|cx| pane.read(cx).active_block_id()), None);
+
+    session.shutdown();
+
+    drop(rt);
+}

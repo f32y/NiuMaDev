@@ -8,7 +8,7 @@ use crate::block_list::BlockChrome;
 use crate::config::TerminalActionLabels;
 use crate::pane::TerminalPane;
 
-/// Action triggered from the hovered command-block floating pill.
+/// Action triggered from the active command-block floating pill.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BlockPillAction {
     CopyCommand,
@@ -17,7 +17,7 @@ pub enum BlockPillAction {
     CustomAction(SharedString),
 }
 
-/// Renders the hover action pill anchored to the top-right of the hovered frozen command block.
+/// Renders the quick-action pill anchored to the top-right of the clicked frozen command block.
 /// Every button stops mouse propagation without focusing itself so terminal keyboard focus stays intact.
 pub fn render_block_action_pill(
     chrome: &BlockChrome,

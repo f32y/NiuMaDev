@@ -106,6 +106,7 @@ pub struct TerminalPane {
     find_input: Entity<TextInputView>,
     context_menu: Option<TerminalContextMenuState>,
     context_menu_counter: u64,
+    pending_block_click: Option<Option<u64>>,
     last_alignment: ListAlignment,
     last_cwd: Option<String>,
     visible: bool,
@@ -268,6 +269,7 @@ impl TerminalPane {
             find_input,
             context_menu: None,
             context_menu_counter: 0,
+            pending_block_click: None,
             last_alignment: alignment,
             last_cwd: None,
             visible: true,
@@ -289,6 +291,10 @@ impl TerminalPane {
 
     pub fn find_matches(&self) -> &[SearchMatch] {
         &self.controller.find.matches
+    }
+
+    pub fn active_block_id(&self) -> Option<u64> {
+        self.controller.active_block_id
     }
 
     pub fn cursor_ime_bounds(&self) -> Option<Bounds<Pixels>> {
@@ -436,7 +442,12 @@ impl TerminalPane {
 
     pub fn clear_terminal(&mut self, cx: &mut Context<Self>) {
         self.controller.clear_selection();
+
+        self.controller.active_block_id = None;
+
         self.controller.search_cache.clear();
+
+        self.pending_block_click = None;
 
         {
             let mut state = self.render_state.borrow_mut();
@@ -616,8 +627,13 @@ impl TerminalPane {
                     let mut payload = cmd.into_bytes();
 
                     payload.push(b'\r');
+
+                    self.controller.active_block_id = None;
+
                     self.scroll_to_bottom();
                     self.session.send_input(payload);
+
+                    cx.notify();
                 }
             }
             BlockPillAction::CustomAction(action_id) => {
@@ -701,7 +717,8 @@ impl TerminalPane {
 
                 self.controller.hovered_link = None;
                 self.controller.last_link_probe = None;
-                self.controller.hovered_block_id = None;
+                self.controller.active_block_id = None;
+                self.pending_block_click = None;
 
                 self.notify_if_visible(cx);
             }
@@ -713,6 +730,16 @@ impl TerminalPane {
             }
             TerminalEvent::BlocksChanged => {
                 self.controller.last_link_probe = None;
+
+                if let Some(active_id) = self.controller.active_block_id
+                    && self
+                        .session
+                        .block_snapshot()
+                        .find_by_id(active_id)
+                        .is_none()
+                {
+                    self.controller.active_block_id = None;
+                }
 
                 {
                     let mut state = self.render_state.borrow_mut();
@@ -1041,11 +1068,13 @@ impl TerminalPane {
     ) {
         window.focus(&self.focus_handle, cx);
 
-        if self.context_menu.is_some() {
-            self.context_menu = None;
+        let dismissed_menu = self.context_menu.take().is_some();
 
+        if dismissed_menu {
             cx.notify();
         }
+
+        self.pending_block_click = None;
 
         let frame = self.session.latest_frame();
 
@@ -1127,6 +1156,17 @@ impl TerminalPane {
             )
         {
             return;
+        }
+
+        if !dismissed_menu && event.click_count == 1 && !event.modifiers.alt {
+            let clicked_block = self
+                .render_state
+                .borrow()
+                .hit_map
+                .hovered_block(event.position)
+                .and_then(|c| c.block_id);
+
+            self.pending_block_click = Some(clicked_block);
         }
 
         let hit = self
@@ -1248,18 +1288,6 @@ impl TerminalPane {
 
         let mut changed = false;
 
-        let hovered_block = self
-            .render_state
-            .borrow()
-            .hit_map
-            .hovered_block(event.position)
-            .and_then(|c| c.block_id);
-
-        if self.controller.hovered_block_id != hovered_block {
-            self.controller.hovered_block_id = hovered_block;
-            changed = true;
-        }
-
         if nmd_ui::is_primary_modifier(event.modifiers, cx.platform_info().os) {
             let hit = self
                 .render_state
@@ -1326,12 +1354,34 @@ impl TerminalPane {
             );
         }
 
+        let mut should_notify = false;
+
         if self.controller.drag.active {
             self.controller.finish_selection_drag();
 
-            if self.controller.hovered_block_id.is_some() {
-                cx.notify();
+            if self.controller.active_block_id.is_some() {
+                should_notify = true;
             }
+        }
+
+        if event.button == GpuiMouseButton::Left
+            && let Some(down_block) = self.pending_block_click.take()
+            && self.controller.selection.is_none()
+        {
+            let up_block = self
+                .render_state
+                .borrow()
+                .hit_map
+                .hovered_block(event.position)
+                .and_then(|c| c.block_id);
+
+            if up_block == down_block && self.controller.toggle_active_block(up_block) {
+                should_notify = true;
+            }
+        }
+
+        if should_notify {
+            cx.notify();
         }
     }
 
@@ -1715,8 +1765,8 @@ impl Render for TerminalPane {
 
         let frame = self.session.latest_frame();
 
-        let hovered_id = (!self.controller.drag.active && self.context_menu.is_none())
-            .then_some(self.controller.hovered_block_id)
+        let active_block_id = (!self.controller.drag.active && self.context_menu.is_none())
+            .then_some(self.controller.active_block_id)
             .flatten();
 
         // Measure font cell metrics up front so BlockListMirror uses the current cell height
@@ -1727,7 +1777,7 @@ impl Render for TerminalPane {
             .sync_font_and_theme(&self.config, &self.theme, window)
             .height_px;
 
-        let (mode, catalog, live_rows, has_active_command, hovered_has_command, list_ops) = {
+        let (mode, catalog, live_rows, has_active_command, active_block_has_command, list_ops) = {
             let blocks = self.session.block_snapshot();
 
             if self.controller.find.dirty {
@@ -1767,7 +1817,7 @@ impl Render for TerminalPane {
 
             let active = blocks.active_command().is_some();
 
-            let hovered_has_command = hovered_id.is_some_and(|id| {
+            let active_block_has_command = active_block_id.is_some_and(|id| {
                 blocks
                     .find_by_id(id)
                     .is_some_and(|entry| entry.meta.command.is_some())
@@ -1778,7 +1828,7 @@ impl Render for TerminalPane {
                 catalog,
                 live_rows,
                 active,
-                hovered_has_command,
+                active_block_has_command,
                 list_ops,
             )
         };
@@ -1891,8 +1941,8 @@ impl Render for TerminalPane {
             .on_drop(cx.listener(Self::handle_drop_paths))
             .child(canvas);
 
-        // Overlay 1: Hovered frozen block quick-action pill.
-        if let Some(hovered_id) = hovered_id {
+        // Overlay 1: Clicked frozen block quick-action pill.
+        if let Some(active_id) = active_block_id {
             let chrome_and_top = {
                 let state = self.render_state.borrow();
 
@@ -1905,7 +1955,7 @@ impl Render for TerminalPane {
                     .hit_map
                     .chrome
                     .iter()
-                    .find(|c| c.block_id == Some(hovered_id))
+                    .find(|c| c.block_id == Some(active_id))
                     .cloned();
 
                 chrome.map(|c| (c, pane_top))
@@ -1915,7 +1965,7 @@ impl Render for TerminalPane {
                 && let Some(pill) = render_block_action_pill(
                     &chrome,
                     pane_top,
-                    hovered_has_command,
+                    active_block_has_command,
                     &self.labels,
                     cx,
                 )

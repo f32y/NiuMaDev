@@ -120,15 +120,15 @@ impl FindState {
 }
 
 /// Pure GPUI-free interaction controller for `TerminalPane`.
-/// Holds selection, hover link/block state, find matches, pressed-key tracking,
-/// and wheel routing so all core UX rules can be unit-tested without a window.
+/// Holds selection, link hover, active command-block pill state, find matches,
+/// pressed-key tracking, and wheel routing so all core UX rules can be unit-tested without a window.
 #[derive(Default)]
 pub struct PaneController {
     pub selection: Option<SelectionRange>,
     pub drag: SelectionDragState,
     pub hovered_link: Option<HoveredLink>,
     pub last_link_probe: Option<(SelectionPoint, Option<u64>, u64)>,
-    pub hovered_block_id: Option<u64>,
+    pub active_block_id: Option<u64>,
     pub find: FindState,
     pub search_cache: SearchCache,
     pressed_keys: SmallVec<[TerminalKey; 8]>,
@@ -323,6 +323,24 @@ impl PaneController {
         self.drag.active = false;
 
         self.selection.take().is_some()
+    }
+
+    /// Toggles the command-block quick-action bar on single click: clicking the active block
+    /// hides it, clicking another frozen block switches to it (hiding the previous one),
+    /// and clicking the live block or empty area hides it.
+    pub fn toggle_active_block(&mut self, clicked: Option<u64>) -> bool {
+        let next = match (self.active_block_id, clicked) {
+            (Some(active), Some(target)) if active == target => None,
+            (_, target) => target,
+        };
+
+        if self.active_block_id != next {
+            self.active_block_id = next;
+
+            true
+        } else {
+            false
+        }
     }
 
     /// Computes edge auto-scroll velocity while dragging above or below the viewport.
@@ -753,5 +771,30 @@ mod tests {
         ctrl.clear_pressed_keys();
 
         assert!(!ctrl.take_key_release(TerminalKey::A));
+    }
+
+    #[test]
+    fn active_block_toggles_on_click_and_switches_or_hides_on_other_blocks() {
+        let mut ctrl = PaneController::default();
+
+        assert_eq!(ctrl.active_block_id, None);
+
+        // First click shows the clicked block's action bar.
+        assert!(ctrl.toggle_active_block(Some(10)));
+        assert_eq!(ctrl.active_block_id, Some(10));
+
+        // Second click on the same block hides it.
+        assert!(ctrl.toggle_active_block(Some(10)));
+        assert_eq!(ctrl.active_block_id, None);
+
+        // Clicking a different frozen block hides the previous bar and shows the new one.
+        assert!(ctrl.toggle_active_block(Some(10)));
+        assert!(ctrl.toggle_active_block(Some(20)));
+        assert_eq!(ctrl.active_block_id, Some(20));
+
+        // Clicking the live block or empty space hides the active bar.
+        assert!(ctrl.toggle_active_block(None));
+        assert_eq!(ctrl.active_block_id, None);
+        assert!(!ctrl.toggle_active_block(None));
     }
 }
