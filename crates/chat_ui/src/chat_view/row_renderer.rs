@@ -27,6 +27,7 @@ use crate::grouper::{
 use crate::highlight::HighlightRequest;
 use crate::image_cache::{ImageDecodeRequest, ImageGalleryItem, render_inline_image_gallery};
 use crate::markdown::{MarkdownPendingRequests, MarkdownRenderContext, render_markdown_block_iter};
+use crate::math::MathRenderRequest;
 use crate::mermaid::MermaidRenderRequest;
 use crate::minimap::MINIMAP_MIN_TURNS;
 use crate::plan_card::{render_plan_card, render_standalone_plan_chip};
@@ -46,6 +47,7 @@ impl ChatView {
         pending_highlights: &mut Vec<HighlightRequest>,
         pending_images: &mut Vec<ImageDecodeRequest>,
         pending_mermaid: &mut Vec<MermaidRenderRequest>,
+        pending_math: &mut Vec<MathRenderRequest>,
         cx: &App,
     ) -> AnyElement {
         let Some(row) = self.grouper.get(index).cloned() else {
@@ -195,6 +197,7 @@ impl ChatView {
                         highlights: pending_highlights,
                         images: pending_images,
                         mermaid: pending_mermaid,
+                        math: pending_math,
                     };
 
                     body = body.child(render_markdown_block_iter(
@@ -304,6 +307,7 @@ impl ChatView {
                     highlights: pending_highlights,
                     images: pending_images,
                     mermaid: pending_mermaid,
+                    math: pending_math,
                 };
 
                 render_subagent_group_row(group, &sub_ctx, &mut pending_md, cx)

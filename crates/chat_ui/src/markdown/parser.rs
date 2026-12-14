@@ -9,17 +9,50 @@ use gpui::SharedString;
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
 use super::{
-    FootnoteItem, INITIAL_VISIBLE_CODE_LINES, InlineSpanKind, InlineStyleRun, ListItemBlock,
-    MarkdownBlock, StyledSpans, TableAlignment,
+    FootnoteItem, INITIAL_VISIBLE_CODE_LINES, InlineMathSpan, InlineSpanKind, InlineStyleRun,
+    ListItemBlock, MarkdownBlock, StyledSpans, TableAlignment,
 };
 use crate::cache_util::ContentDigest;
 
-/// Stable boundary byte offset outside fenced code blocks where preceding Markdown blocks are
-/// complete and can be cached across streaming appends.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MathBlockKind {
+    Dollar,
+    Bracket,
+}
+
+fn is_math_language(language: Option<&SharedString>) -> bool {
+    language.is_some_and(|lang| lang.trim().eq_ignore_ascii_case("math"))
+}
+
+fn detect_math_block_open(trimmed: &str) -> Option<MathBlockKind> {
+    if let Some(rest) = trimmed.strip_prefix("$$") {
+        // Single-line `$$...$$` closes on the same line and does not open a multi-line block.
+        if !rest.contains("$$") {
+            return Some(MathBlockKind::Dollar);
+        }
+    } else if let Some(rest) = trimmed.strip_prefix(r"\[")
+        && !rest.contains(r"\]")
+    {
+        return Some(MathBlockKind::Bracket);
+    }
+
+    None
+}
+
+fn is_math_block_close(trimmed: &str, kind: MathBlockKind) -> bool {
+    match kind {
+        MathBlockKind::Dollar => trimmed == "$$" || trimmed.ends_with("$$"),
+        MathBlockKind::Bracket => trimmed == r"\]" || trimmed.ends_with(r"\]"),
+    }
+}
+
+/// Stable boundary byte offset outside fenced code blocks and multi-line math blocks where
+/// preceding Markdown blocks are complete and can be cached across streaming appends.
 pub fn find_stable_markdown_split(source: &str) -> usize {
     let mut in_fence = false;
     let mut fence_char = '\0';
     let mut fence_len = 0usize;
+    let mut in_math_block: Option<MathBlockKind> = None;
     let mut last_stable = 0usize;
     let mut offset = 0usize;
     let mut prev_blank = false;
@@ -28,7 +61,9 @@ pub fn find_stable_markdown_split(source: &str) -> usize {
         let line_end = offset + raw_line.len();
         let trimmed = raw_line.trim();
 
-        if let Some((ch, count, rest)) = detect_fence_marker(trimmed) {
+        if in_math_block.is_none()
+            && let Some((ch, count, rest)) = detect_fence_marker(trimmed)
+        {
             if !in_fence {
                 in_fence = true;
                 fence_char = ch;
@@ -49,12 +84,39 @@ pub fn find_stable_markdown_split(source: &str) -> usize {
             continue;
         }
 
-        if !in_fence && trimmed.is_empty() {
-            if !prev_blank && raw_line.ends_with('\n') {
-                last_stable = line_end;
+        if !in_fence {
+            if let Some(kind) = in_math_block {
+                if is_math_block_close(trimmed, kind) {
+                    in_math_block = None;
+
+                    if raw_line.ends_with('\n') {
+                        last_stable = line_end;
+                    }
+                }
+
+                prev_blank = false;
+                offset = line_end;
+
+                continue;
             }
 
-            prev_blank = true;
+            if let Some(kind) = detect_math_block_open(trimmed) {
+                in_math_block = Some(kind);
+                prev_blank = false;
+                offset = line_end;
+
+                continue;
+            }
+
+            if trimmed.is_empty() {
+                if !prev_blank && raw_line.ends_with('\n') {
+                    last_stable = line_end;
+                }
+
+                prev_blank = true;
+            } else {
+                prev_blank = false;
+            }
         } else {
             prev_blank = false;
         }
@@ -66,34 +128,65 @@ pub fn find_stable_markdown_split(source: &str) -> usize {
 }
 
 /// Parses GFM Markdown into precomputed `MarkdownBlock` nodes.
-/// When `streaming` is true, an unclosed trailing code fence is emitted with `is_closed = false`
-/// and dangling inline markers on the active tail are closed so rendering stays stable.
+/// When `streaming` is true, an unclosed trailing code fence or display math block is emitted
+/// with `is_closed = false` and dangling inline markers on the active tail are closed so
+/// rendering stays stable.
 pub fn parse_markdown_blocks(source: &str, streaming: bool) -> Vec<MarkdownBlock> {
     if source.is_empty() {
         return Vec::new();
     }
 
-    if streaming && let Some(split) = split_unclosed_trailing_fence(source) {
-        let mut blocks = if split.prefix.trim().is_empty() {
-            Vec::new()
-        } else {
-            parse_complete_gfm(split.prefix)
-        };
+    if streaming && let Some(split) = split_unclosed_trailing_block(source) {
+        match split {
+            UnclosedTrailingBlock::CodeFence {
+                prefix,
+                language,
+                code,
+            } => {
+                let mut blocks = if prefix.trim().is_empty() {
+                    Vec::new()
+                } else {
+                    parse_complete_gfm(prefix)
+                };
 
-        let code = SharedString::from(split.code.to_string());
-        let line_count = count_code_lines(split.code);
+                if is_math_language(language.as_ref()) {
+                    blocks.push(MarkdownBlock::MathBlock {
+                        latex: SharedString::from(code.trim().to_string()),
+                        is_closed: false,
+                        content_digest: ContentDigest::ZERO,
+                    });
+                } else {
+                    let line_count = count_code_lines(code);
 
-        blocks.push(MarkdownBlock::CodeBlock {
-            language: split.language,
-            code,
-            collapsed_preview: None,
-            line_count,
-            is_closed: false,
-            content_digest: ContentDigest::ZERO,
-            collapsed_digest: None,
-        });
+                    blocks.push(MarkdownBlock::CodeBlock {
+                        language,
+                        code: SharedString::from(code.to_string()),
+                        collapsed_preview: None,
+                        line_count,
+                        is_closed: false,
+                        content_digest: ContentDigest::ZERO,
+                        collapsed_digest: None,
+                    });
+                }
 
-        return blocks;
+                return blocks;
+            }
+            UnclosedTrailingBlock::MathBlock { prefix, latex } => {
+                let mut blocks = if prefix.trim().is_empty() {
+                    Vec::new()
+                } else {
+                    parse_complete_gfm(prefix)
+                };
+
+                blocks.push(MarkdownBlock::MathBlock {
+                    latex: SharedString::from(latex.trim().to_string()),
+                    is_closed: false,
+                    content_digest: ContentDigest::ZERO,
+                });
+
+                return blocks;
+            }
+        }
     }
 
     let prepared = if streaming {
@@ -105,10 +198,16 @@ pub fn parse_markdown_blocks(source: &str, streaming: bool) -> Vec<MarkdownBlock
     parse_complete_gfm(&prepared)
 }
 
-struct UnclosedFenceSplit<'a> {
-    prefix: &'a str,
-    language: Option<SharedString>,
-    code: &'a str,
+enum UnclosedTrailingBlock<'a> {
+    CodeFence {
+        prefix: &'a str,
+        language: Option<SharedString>,
+        code: &'a str,
+    },
+    MathBlock {
+        prefix: &'a str,
+        latex: &'a str,
+    },
 }
 
 fn detect_fence_marker(trimmed: &str) -> Option<(char, usize, &str)> {
@@ -127,11 +226,12 @@ fn detect_fence_marker(trimmed: &str) -> Option<(char, usize, &str)> {
     Some((first, count, &trimmed[count..]))
 }
 
-fn split_unclosed_trailing_fence(source: &str) -> Option<UnclosedFenceSplit<'_>> {
+fn split_unclosed_trailing_block(source: &str) -> Option<UnclosedTrailingBlock<'_>> {
     let mut in_fence = false;
     let mut fence_char = '\0';
     let mut fence_len = 0usize;
-    let mut fence_start = 0usize;
+    let mut in_math_block: Option<MathBlockKind> = None;
+    let mut block_start = 0usize;
     let mut body_start = 0usize;
     let mut fence_lang: Option<SharedString> = None;
     let mut offset = 0usize;
@@ -140,12 +240,14 @@ fn split_unclosed_trailing_fence(source: &str) -> Option<UnclosedFenceSplit<'_>>
         let line_end = offset + raw_line.len();
         let trimmed = raw_line.trim();
 
-        if let Some((ch, count, rest)) = detect_fence_marker(trimmed) {
+        if in_math_block.is_none()
+            && let Some((ch, count, rest)) = detect_fence_marker(trimmed)
+        {
             if !in_fence {
                 in_fence = true;
                 fence_char = ch;
                 fence_len = count;
-                fence_start = offset;
+                block_start = offset;
                 body_start = line_end;
 
                 let lang_token = rest.split_whitespace().next().unwrap_or("");
@@ -158,22 +260,49 @@ fn split_unclosed_trailing_fence(source: &str) -> Option<UnclosedFenceSplit<'_>>
                 fence_len = 0;
                 fence_lang = None;
             }
+        } else if !in_fence {
+            if let Some(kind) = in_math_block {
+                if is_math_block_close(trimmed, kind) {
+                    in_math_block = None;
+                }
+            } else if let Some(kind) = detect_math_block_open(trimmed) {
+                in_math_block = Some(kind);
+                block_start = offset;
+
+                let leading_ws = raw_line.len() - raw_line.trim_start().len();
+                let after_open = offset + leading_ws + 2;
+
+                body_start = if raw_line[leading_ws + 2..].trim().is_empty() {
+                    line_end
+                } else {
+                    after_open
+                };
+            }
         }
 
         offset = line_end;
     }
 
-    if !in_fence {
-        return None;
+    if in_fence {
+        let code = source.get(body_start..).unwrap_or("");
+
+        return Some(UnclosedTrailingBlock::CodeFence {
+            prefix: &source[..block_start],
+            language: fence_lang,
+            code,
+        });
     }
 
-    let code = source.get(body_start..).unwrap_or("");
+    if in_math_block.is_some() {
+        let latex = source.get(body_start..).unwrap_or("");
 
-    Some(UnclosedFenceSplit {
-        prefix: &source[..fence_start],
-        language: fence_lang,
-        code,
-    })
+        return Some(UnclosedTrailingBlock::MathBlock {
+            prefix: &source[..block_start],
+            latex,
+        });
+    }
+
+    None
 }
 
 fn close_dangling_inline_syntax(source: &str) -> Cow<'_, str> {
@@ -199,6 +328,7 @@ fn find_active_inline_tail_start(source: &str) -> usize {
     let mut in_fence = false;
     let mut fence_char = '\0';
     let mut fence_len = 0usize;
+    let mut in_math_block: Option<MathBlockKind> = None;
     let mut tail_start = 0usize;
     let mut offset = 0usize;
 
@@ -206,7 +336,9 @@ fn find_active_inline_tail_start(source: &str) -> usize {
         let line_end = offset + raw_line.len();
         let trimmed = raw_line.trim();
 
-        if let Some((ch, count, rest)) = detect_fence_marker(trimmed) {
+        if in_math_block.is_none()
+            && let Some((ch, count, rest)) = detect_fence_marker(trimmed)
+        {
             if !in_fence {
                 in_fence = true;
                 fence_char = ch;
@@ -217,8 +349,17 @@ fn find_active_inline_tail_start(source: &str) -> usize {
                 fence_len = 0;
                 tail_start = line_end;
             }
-        } else if !in_fence && trimmed.is_empty() {
-            tail_start = line_end;
+        } else if !in_fence {
+            if let Some(kind) = in_math_block {
+                if is_math_block_close(trimmed, kind) {
+                    in_math_block = None;
+                    tail_start = line_end;
+                }
+            } else if let Some(kind) = detect_math_block_open(trimmed) {
+                in_math_block = Some(kind);
+            } else if trimmed.is_empty() {
+                tail_start = line_end;
+            }
         }
 
         offset = line_end;
@@ -261,6 +402,22 @@ fn rewrite_dangling_link_or_image(tail: &str) -> Cow<'_, str> {
             let run = count_byte_run(bytes, idx, b'`');
 
             open_backticks = Some(run);
+            idx += run;
+
+            continue;
+        }
+
+        if bytes[idx] == b'$' {
+            let run = count_byte_run(bytes, idx, b'$');
+
+            if run <= 2
+                && let Some(close_end) = find_closing_dollar_math(bytes, idx + run, run)
+            {
+                idx = close_end;
+
+                continue;
+            }
+
             idx += run;
 
             continue;
@@ -351,6 +508,22 @@ fn find_matching_bracket(bytes: &[u8], open_idx: usize) -> Option<usize> {
             let run = count_byte_run(bytes, idx, b'`');
 
             open_backticks = Some(run);
+            idx += run;
+
+            continue;
+        }
+
+        if bytes[idx] == b'$' {
+            let run = count_byte_run(bytes, idx, b'$');
+
+            if run <= 2
+                && let Some(close_end) = find_closing_dollar_math(bytes, idx + run, run)
+            {
+                idx = close_end;
+
+                continue;
+            }
+
             idx += run;
 
             continue;
@@ -466,6 +639,22 @@ fn compute_dangling_delimiter_suffix(tail: &str) -> String {
             continue;
         }
 
+        if bytes[idx] == b'$' {
+            let run = count_byte_run(bytes, idx, b'$');
+
+            if run <= 2
+                && let Some(close_end) = find_closing_dollar_math(bytes, idx + run, run)
+            {
+                idx = close_end;
+
+                continue;
+            }
+
+            idx += run;
+
+            continue;
+        }
+
         if bytes[idx..].starts_with(b"**") {
             let next_byte = bytes.get(idx + 2).copied();
             let prev_byte = idx.checked_sub(1).and_then(|p| bytes.get(p).copied());
@@ -547,6 +736,38 @@ fn count_byte_run(bytes: &[u8], start: usize, target: u8) -> usize {
     }
 
     end - start
+}
+
+fn find_closing_dollar_math(bytes: &[u8], start: usize, delim_len: usize) -> Option<usize> {
+    let mut idx = start;
+
+    while idx < bytes.len() {
+        if bytes[idx] == b'\\' && idx + 1 < bytes.len() {
+            idx += 2;
+
+            continue;
+        }
+
+        if delim_len == 1 && bytes[idx] == b'\n' {
+            return None;
+        }
+
+        if bytes[idx] == b'$' {
+            let run = count_byte_run(bytes, idx, b'$');
+
+            if run == delim_len {
+                return Some(idx + run);
+            }
+
+            idx += run;
+
+            continue;
+        }
+
+        idx += 1;
+    }
+
+    None
 }
 
 fn is_star_thematic_break(line: &str) -> bool {
@@ -639,6 +860,7 @@ pub(crate) fn build_streaming_code_tail_preview(
 struct InlineBuilder {
     text: String,
     runs: Vec<InlineStyleRun>,
+    inline_maths: Vec<InlineMathSpan>,
     bold_depth: usize,
     italic_depth: usize,
     strike_depth: usize,
@@ -713,6 +935,38 @@ impl InlineBuilder {
         }
     }
 
+    fn push_inline_math(&mut self, latex: &str) {
+        let trimmed = latex.trim();
+
+        if trimmed.is_empty() {
+            return;
+        }
+
+        let start = self.text.len();
+
+        self.text.push_str(trimmed);
+
+        let end = self.text.len();
+
+        self.runs.push(InlineStyleRun {
+            range: start..end,
+            kind: InlineSpanKind::Math,
+        });
+
+        if let Some(url) = self.link_stack.last() {
+            self.runs.push(InlineStyleRun {
+                range: start..end,
+                kind: InlineSpanKind::Link(url.clone()),
+            });
+        }
+
+        self.inline_maths.push(InlineMathSpan {
+            range: start..end,
+            latex: SharedString::from(trimmed.to_string()),
+            content_digest: ContentDigest::of_str(trimmed),
+        });
+    }
+
     fn push_footnote_ref(&mut self, marker: &str) {
         if marker.is_empty() {
             return;
@@ -750,6 +1004,7 @@ impl InlineBuilder {
     fn take_spans(&mut self) -> StyledSpans {
         let mut runs = mem::take(&mut self.runs);
 
+        let inline_maths = mem::take(&mut self.inline_maths);
         let text = mem::take(&mut self.text);
 
         append_bare_url_autolinks(&text, &mut runs);
@@ -757,6 +1012,7 @@ impl InlineBuilder {
         StyledSpans {
             text: SharedString::from(text),
             runs,
+            inline_maths,
         }
     }
 
@@ -775,7 +1031,10 @@ fn append_bare_url_autolinks(text: &str, runs: &mut Vec<InlineStyleRun>) {
         .filter(|run| {
             matches!(
                 run.kind,
-                InlineSpanKind::Code | InlineSpanKind::Link(_) | InlineSpanKind::FootnoteRef
+                InlineSpanKind::Code
+                    | InlineSpanKind::Math
+                    | InlineSpanKind::Link(_)
+                    | InlineSpanKind::FootnoteRef
             )
         })
         .map(|run| run.range.clone())
@@ -1037,13 +1296,242 @@ fn resolve_footnote_ordinal(
     assigned
 }
 
+/// Normalizes LaTeX `\(...\)` and `\[...\]` delimiters outside code blocks and inline code
+/// spans into `$...$` / `$$...$$` so `pulldown-cmark`'s `ENABLE_MATH` handles all nesting uniformly.
+fn normalize_latex_delimiters(source: &str) -> Cow<'_, str> {
+    if !source.contains(r"\(") && !source.contains(r"\[") {
+        return Cow::Borrowed(source);
+    }
+
+    let bytes = source.as_bytes();
+    let len = bytes.len();
+
+    let mut out: Option<String> = None;
+    let mut copied_until = 0usize;
+    let mut idx = 0usize;
+    let mut at_line_start = true;
+    let mut in_fence = false;
+    let mut fence_char = '\0';
+    let mut fence_len = 0usize;
+    let mut open_backticks: Option<usize> = None;
+
+    while idx < len {
+        if at_line_start && open_backticks.is_none() {
+            let line_end = source[idx..].find('\n').map_or(len, |rel| idx + rel + 1);
+            let trimmed = source[idx..line_end].trim();
+
+            if let Some((ch, count, rest)) = detect_fence_marker(trimmed) {
+                if !in_fence {
+                    in_fence = true;
+                    fence_char = ch;
+                    fence_len = count;
+                } else if ch == fence_char && count >= fence_len && rest.trim().is_empty() {
+                    in_fence = false;
+                    fence_char = '\0';
+                    fence_len = 0;
+                }
+
+                idx = line_end;
+                at_line_start = true;
+
+                continue;
+            }
+
+            if in_fence {
+                idx = line_end;
+                at_line_start = true;
+
+                continue;
+            }
+        }
+
+        if bytes[idx] == b'\n' {
+            idx += 1;
+            at_line_start = true;
+
+            continue;
+        }
+
+        at_line_start = false;
+
+        if let Some(expected) = open_backticks {
+            if bytes[idx] == b'`' {
+                let run = count_byte_run(bytes, idx, b'`');
+
+                if run == expected {
+                    open_backticks = None;
+                }
+
+                idx += run;
+            } else {
+                idx += 1;
+            }
+
+            continue;
+        }
+
+        if bytes[idx] == b'`' {
+            let run = count_byte_run(bytes, idx, b'`');
+
+            open_backticks = Some(run);
+            idx += run;
+
+            continue;
+        }
+
+        if bytes[idx] == b'\\' && idx + 1 < len {
+            match bytes[idx + 1] {
+                b'\\' => {
+                    idx += 2;
+
+                    continue;
+                }
+                b'[' => {
+                    if let Some(close_idx) = find_closing_latex_delim(bytes, idx + 2, b']', true) {
+                        let inner = &source[idx + 2..close_idx];
+
+                        if !inner.trim().is_empty() {
+                            let buf = out.get_or_insert_with(|| String::with_capacity(len));
+
+                            buf.push_str(&source[copied_until..idx]);
+                            buf.push_str("$$");
+                            buf.push_str(inner);
+                            buf.push_str("$$");
+
+                            idx = close_idx + 2;
+                            copied_until = idx;
+
+                            continue;
+                        }
+                    }
+                }
+                b'(' => {
+                    if let Some(close_idx) = find_closing_latex_delim(bytes, idx + 2, b')', false) {
+                        let inner = source[idx + 2..close_idx].trim();
+
+                        if !inner.is_empty() {
+                            let buf = out.get_or_insert_with(|| String::with_capacity(len));
+
+                            buf.push_str(&source[copied_until..idx]);
+                            buf.push('$');
+                            buf.push_str(inner);
+                            buf.push('$');
+
+                            idx = close_idx + 2;
+                            copied_until = idx;
+
+                            continue;
+                        }
+                    }
+                }
+                _ => {}
+            }
+
+            idx += 2;
+
+            continue;
+        }
+
+        idx += 1;
+    }
+
+    match out {
+        Some(mut buf) => {
+            buf.push_str(&source[copied_until..]);
+
+            Cow::Owned(buf)
+        }
+        None => Cow::Borrowed(source),
+    }
+}
+
+fn find_closing_latex_delim(
+    bytes: &[u8],
+    start: usize,
+    close_char: u8,
+    allow_blank_lines: bool,
+) -> Option<usize> {
+    let mut idx = start;
+
+    let len = bytes.len();
+
+    while idx + 1 < len {
+        if !allow_blank_lines && bytes[idx] == b'\n' && bytes.get(idx + 1) == Some(&b'\n') {
+            return None;
+        }
+
+        if bytes[idx] == b'\\' {
+            if bytes[idx + 1] == close_char {
+                return Some(idx);
+            }
+
+            idx += 2;
+
+            continue;
+        }
+
+        idx += 1;
+    }
+
+    None
+}
+
+/// Guards against currency ranges (`$10-$20`, `$5 to $10`) and shell variables (`$HOME/$USER`,
+/// `$PATH:$HOME`) that satisfy `$...$` delimiter rules without representing mathematical notation.
+fn looks_like_currency_false_positive(raw: &str) -> bool {
+    let trimmed = raw.trim();
+
+    if trimmed.is_empty() {
+        return true;
+    }
+
+    // Contains explicit LaTeX or mathematical operators (`\`, `^`, `=`, `<`, `>`, `+`, `*`).
+    if trimmed
+        .bytes()
+        .any(|b| matches!(b, b'\\' | b'^' | b'=' | b'<' | b'>' | b'+' | b'*'))
+    {
+        return false;
+    }
+
+    let last = trimmed.as_bytes()[trimmed.len() - 1];
+
+    // Trailing path/list separator (e.g. `$HOME/$USER`, `$PATH:$HOME`) is never standalone math.
+    if matches!(last, b'/' | b':') {
+        return true;
+    }
+
+    let first = trimmed.as_bytes()[0];
+
+    if !first.is_ascii_digit() {
+        return false;
+    }
+
+    if trimmed.contains('_') {
+        return false;
+    }
+
+    // Trailing range punctuation like `10-` in `$10-$20`.
+    if matches!(last, b'-' | b'~' | b',') || trimmed.ends_with('–') || trimmed.ends_with('—') {
+        return true;
+    }
+
+    // Pure prose between two prices, e.g. `10 and ` / `50 per month vs `.
+    trimmed.contains(' ')
+        && trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b' ' | b'.' | b',' | b'-' | b'/'))
+}
+
 fn parse_complete_gfm(source: &str) -> Vec<MarkdownBlock> {
+    let normalized = normalize_latex_delimiters(source);
+
     let options = Options::ENABLE_TABLES
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS
-        | Options::ENABLE_FOOTNOTES;
+        | Options::ENABLE_FOOTNOTES
+        | Options::ENABLE_MATH;
 
-    let parser = Parser::new_ext(source, options);
+    let parser = Parser::new_ext(&normalized, options);
 
     let mut stack: Vec<ContainerFrame> = vec![ContainerFrame::Root(Vec::new())];
     let mut footnote_ordinals: HashMap<String, usize> = HashMap::new();
@@ -1212,6 +1700,22 @@ fn parse_complete_gfm(source: &str) -> Vec<MarkdownBlock> {
                     if let Some(ContainerFrame::CodeBlock { language, mut code }) = stack.pop() {
                         if code.ends_with('\n') {
                             code.pop();
+                        }
+
+                        if is_math_language(language.as_ref()) && !code.trim().is_empty() {
+                            let trimmed = code.trim();
+                            let content_digest = ContentDigest::of_str(trimmed);
+
+                            push_block(
+                                &mut stack,
+                                MarkdownBlock::MathBlock {
+                                    latex: SharedString::from(trimmed.to_string()),
+                                    is_closed: true,
+                                    content_digest,
+                                },
+                            );
+
+                            continue;
                         }
 
                         let line_count = count_code_lines(&code);
@@ -1465,6 +1969,73 @@ fn parse_complete_gfm(source: &str) -> Vec<MarkdownBlock> {
                     alt.push_str(&code);
                 } else if let Some(inline) = active_inline_mut(&mut stack) {
                     inline.push_inline_code(&code);
+                }
+            }
+            Event::InlineMath(math) => {
+                if let Some(ContainerFrame::Image { alt, .. }) = stack.last_mut() {
+                    alt.push_str(&math);
+                } else if let Some(inline) = active_inline_mut(&mut stack) {
+                    if looks_like_currency_false_positive(&math) {
+                        inline.push_text("$");
+                        inline.push_text(&math);
+                        inline.push_text("$");
+                    } else {
+                        inline.push_inline_math(&math);
+                    }
+                }
+            }
+            Event::DisplayMath(math) => {
+                let trimmed = math.trim();
+
+                if trimmed.is_empty() {
+                    continue;
+                }
+
+                if let Some(
+                    ContainerFrame::Table {
+                        current_cell: Some(inline),
+                        ..
+                    }
+                    | ContainerFrame::Heading { inline, .. },
+                ) = stack.last_mut()
+                {
+                    inline.push_inline_math(trimmed);
+
+                    continue;
+                }
+
+                if let Some(ContainerFrame::Paragraph(inline)) = stack.last_mut()
+                    && !inline.text.is_empty()
+                {
+                    let preceding = inline.take_spans();
+
+                    if !preceding.is_empty() {
+                        let paragraph = stack.pop();
+
+                        push_block(&mut stack, MarkdownBlock::Paragraph(preceding));
+
+                        if let Some(frame) = paragraph {
+                            stack.push(frame);
+                        }
+                    }
+                }
+
+                let block = MarkdownBlock::MathBlock {
+                    latex: SharedString::from(trimmed.to_string()),
+                    is_closed: true,
+                    content_digest: ContentDigest::of_str(trimmed),
+                };
+
+                if matches!(stack.last(), Some(ContainerFrame::Paragraph(_))) {
+                    let para = stack.pop();
+
+                    push_block(&mut stack, block);
+
+                    if let Some(frame) = para {
+                        stack.push(frame);
+                    }
+                } else {
+                    push_block(&mut stack, block);
                 }
             }
             Event::SoftBreak => {

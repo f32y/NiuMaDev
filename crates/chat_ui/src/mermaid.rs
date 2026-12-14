@@ -35,7 +35,10 @@ use parking_lot::Mutex;
 use rustc_hash::FxHashMap;
 use serde_json::{Map, Value};
 
-use crate::cache_util::{BoundedGpuCache, ContentDigest, FNV_OFFSET_BASIS, GpuCacheEntry, fnv_mix};
+use crate::cache_util::{
+    BoundedGpuCache, ContentDigest, FNV_OFFSET_BASIS, GpuCacheEntry, composite_rgba, fnv_mix,
+    opaque_base, rgba_bytes, rgba_hex,
+};
 
 pub const MAX_MERMAID_SOURCE_BYTES: usize = 64 * 1024;
 pub const MAX_MERMAID_CACHE_ENTRIES: usize = 64;
@@ -277,38 +280,6 @@ fn mermaid_font_stack_for_ui_font(ui_font: &str) -> String {
     format!(r#""{escaped}", {MERMAID_FONT_STACK}"#)
 }
 
-fn opaque_base(color: Hsla, dark_mode: bool) -> Rgba {
-    let fallback = if dark_mode {
-        Rgba {
-            r: 0.08,
-            g: 0.08,
-            b: 0.10,
-            a: 1.0,
-        }
-    } else {
-        Rgba {
-            r: 1.0,
-            g: 1.0,
-            b: 1.0,
-            a: 1.0,
-        }
-    };
-
-    composite_rgba(Rgba::from(color), fallback)
-}
-
-fn composite_rgba(fg: Rgba, bg: Rgba) -> Rgba {
-    let alpha = fg.a.clamp(0.0, 1.0);
-    let inv = 1.0 - alpha;
-
-    Rgba {
-        r: (fg.r * alpha + bg.r * inv).clamp(0.0, 1.0),
-        g: (fg.g * alpha + bg.g * inv).clamp(0.0, 1.0),
-        b: (fg.b * alpha + bg.b * inv).clamp(0.0, 1.0),
-        a: 1.0,
-    }
-}
-
 fn blend_rgba(base: Rgba, overlay: Rgba, ratio: f32) -> Rgba {
     let t = ratio.clamp(0.0, 1.0);
     let inv = 1.0 - t;
@@ -319,20 +290,6 @@ fn blend_rgba(base: Rgba, overlay: Rgba, ratio: f32) -> Rgba {
         b: (base.b * inv + overlay.b * t).clamp(0.0, 1.0),
         a: 1.0,
     }
-}
-
-fn rgba_bytes(rgba: Rgba) -> [u8; 4] {
-    let r = (rgba.r.clamp(0.0, 1.0) * 255.0).round() as u8;
-    let g = (rgba.g.clamp(0.0, 1.0) * 255.0).round() as u8;
-    let b = (rgba.b.clamp(0.0, 1.0) * 255.0).round() as u8;
-
-    [r, g, b, 255]
-}
-
-fn rgba_hex(rgba: Rgba) -> String {
-    let [r, g, b, _] = rgba_bytes(rgba);
-
-    format!("#{r:02x}{g:02x}{b:02x}")
 }
 
 /// Cached vector + initial raster output for one Mermaid diagram under one theme.

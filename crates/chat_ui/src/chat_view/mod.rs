@@ -47,6 +47,7 @@ use crate::image_cache::{
     ImageByteLoader, ImageLightboxRequest, dispatch_image_requests, flush_pending_image_gpu_drops,
     resolve_local_image_gallery_item,
 };
+use crate::math::{dispatch_math_requests, flush_pending_math_gpu_drops};
 use crate::mermaid::{
     MermaidLightboxRequest, dispatch_mermaid_requests, flush_pending_mermaid_gpu_drops,
 };
@@ -492,6 +493,7 @@ impl ChatView {
         let release_sub = cx.on_release(|_this, cx| {
             flush_pending_image_gpu_drops(cx);
             flush_pending_mermaid_gpu_drops(cx);
+            flush_pending_math_gpu_drops(cx);
         });
 
         let locale_sub = cx.observe_global::<UiLocale>(|this, cx| {
@@ -1181,6 +1183,7 @@ impl Render for ChatView {
             let mut pending_highlights = Vec::new();
             let mut pending_images = Vec::new();
             let mut pending_mermaid = Vec::new();
+            let mut pending_math = Vec::new();
 
             let element = list_entity.read(cx).render_row(
                 ix,
@@ -1189,6 +1192,7 @@ impl Render for ChatView {
                 &mut pending_highlights,
                 &mut pending_images,
                 &mut pending_mermaid,
+                &mut pending_math,
                 cx,
             );
 
@@ -1204,6 +1208,10 @@ impl Render for ChatView {
 
             if !pending_mermaid.is_empty() {
                 dispatch_mermaid_requests(pending_mermaid, list_entity.downgrade(), cx);
+            }
+
+            if !pending_math.is_empty() {
+                dispatch_math_requests(pending_math, list_entity.downgrade(), cx);
             }
 
             element

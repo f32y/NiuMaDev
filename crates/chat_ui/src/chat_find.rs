@@ -323,6 +323,18 @@ fn scan_markdown_block(
                 );
             }
         }
+        MarkdownBlock::MathBlock { latex, .. } => {
+            push_text_matches(
+                matches,
+                row_index,
+                row_key,
+                ordinal,
+                latex.as_ref(),
+                needle,
+                None,
+                None,
+            );
+        }
         MarkdownBlock::List { items, .. } => {
             for (item_idx, item) in items.iter().enumerate() {
                 if !item.spans.is_empty() {
@@ -450,6 +462,7 @@ fn push_text_matches(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::markdown::parse_markdown_blocks;
 
     #[test]
     fn finds_case_insensitive_and_sensitive_matches_across_cjk_and_ascii() {
@@ -470,5 +483,34 @@ mod tests {
 
         assert_eq!(cjk.len(), 1);
         assert_eq!(&text[cjk[0].clone()], "测试");
+    }
+
+    #[test]
+    fn scans_display_math_block_and_inline_math_for_find_matches() {
+        let blocks = parse_markdown_blocks("Inline $E = mc^2$.\n\n$$\nE = mc^2 + p\n$$", false);
+
+        let mut matches = Vec::new();
+        let mut ordinal = 0usize;
+
+        let row_key = SharedString::new_static("row-math");
+        let needle = FindNeedle::new("mc^2", Some("mc^2"), false);
+        let expanded = HashSet::new();
+
+        for (idx, block) in blocks.iter().enumerate() {
+            scan_markdown_block(
+                &mut matches,
+                0,
+                &row_key,
+                &mut ordinal,
+                idx,
+                block,
+                &expanded,
+                needle,
+            );
+        }
+
+        assert_eq!(matches.len(), 2);
+        assert_eq!(matches[0].ordinal_in_row, 0);
+        assert_eq!(matches[1].ordinal_in_row, 1);
     }
 }

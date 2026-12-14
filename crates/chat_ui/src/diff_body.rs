@@ -896,7 +896,7 @@ fn cap_code_line_text(text: &SharedString) -> SharedString {
     SharedString::from(raw[..end].to_string())
 }
 
-fn build_code_text_runs(
+pub(crate) fn build_code_text_runs(
     text: &str,
     highlights: Option<&[HighlightRun]>,
     base_font: &Font,

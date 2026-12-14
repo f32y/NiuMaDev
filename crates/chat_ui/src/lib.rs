@@ -66,6 +66,7 @@ pub use crate::markdown::{
 pub use crate::markdown_export::{
     ChatExportMetadata, format_chat_as_markdown, sanitize_export_filename,
 };
+pub use crate::math::clear_math_cache;
 pub use crate::mermaid::{MermaidLightboxRequest, clear_mermaid_cache};
 pub use crate::minimap::{
     MINIMAP_OVERLAY_WIDTH_PX, MINIMAP_RESTING_MAX_BARS, MinimapEvent, MinimapView,
@@ -145,6 +146,7 @@ mod image_cache;
 mod lightbox;
 mod markdown;
 mod markdown_export;
+mod math;
 mod mermaid;
 mod minimap;
 mod model_options_picker;

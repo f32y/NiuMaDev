@@ -567,11 +567,13 @@ fn render_question_prompt_markdown(
     let mut pending_highlights = Vec::new();
     let mut pending_images = Vec::new();
     let mut pending_mermaid = Vec::new();
+    let mut pending_math = Vec::new();
 
     let mut pending = MarkdownPendingRequests {
         highlights: &mut pending_highlights,
         images: &mut pending_images,
         mermaid: &mut pending_mermaid,
+        math: &mut pending_math,
     };
 
     let md_ctx = MarkdownRenderContext {

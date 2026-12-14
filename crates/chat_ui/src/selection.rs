@@ -10,8 +10,8 @@ use std::rc::Rc;
 
 use gpui::{
     App, Bounds, Corners, CursorStyle, Element, ElementId, GlobalElementId, HighlightStyle, Hitbox,
-    HitboxBehavior, Hsla, InspectorElementId, LayoutId, Pixels, Point, SharedString, Size,
-    StyledText, TextLayout, Window, fill, point, px,
+    HitboxBehavior, Hsla, InspectorElementId, LayoutId, Pixels, Point, ShapedLine, SharedString,
+    Size, StyledText, TextLayout, Window, fill, point, px,
 };
 use nmd_base::path::{
     parse_file_uri_to_local_path, starts_with_ignore_ascii_case, strip_windows_drive_leading_slash,
@@ -180,11 +180,213 @@ impl TranscriptSelection {
     }
 }
 
+/// Per-piece geometry inside a wrapped inline-math paragraph line.
+#[derive(Clone)]
+pub enum InlineMathLayoutPiece {
+    Text {
+        byte_range: Range<usize>,
+        x: Pixels,
+        width: Pixels,
+        shaped: Box<ShapedLine>,
+    },
+    Math {
+        byte_range: Range<usize>,
+        x: Pixels,
+        width: Pixels,
+    },
+}
+
+/// One visual line inside a wrapped inline-math paragraph.
+#[derive(Clone)]
+pub struct InlineMathLayoutLine {
+    pub top: Pixels,
+    pub height: Pixels,
+    pub pieces: Vec<InlineMathLayoutPiece>,
+}
+
+/// Lightweight per-frame layout geometry for a paragraph containing inline math formulas.
+#[derive(Clone, Default)]
+pub struct InlineMathLayout {
+    pub lines: Vec<InlineMathLayoutLine>,
+}
+
+impl InlineMathLayout {
+    pub fn index_for_position(&self, pos: Point<Pixels>, text: &str) -> Result<usize, usize> {
+        let Some(first_line) = self.lines.first() else {
+            return Err(0);
+        };
+
+        if pos.y < first_line.top {
+            return Err(0);
+        }
+
+        let Some(last_line) = self.lines.last() else {
+            return Err(0);
+        };
+
+        if pos.y >= last_line.top + last_line.height {
+            return Err(text.len());
+        }
+
+        let line = self
+            .lines
+            .iter()
+            .find(|line| pos.y >= line.top && pos.y < line.top + line.height)
+            .unwrap_or(last_line);
+
+        let Some(first_piece) = line.pieces.first() else {
+            return Err(0);
+        };
+
+        if pos.x < piece_x(first_piece) {
+            return Err(piece_byte_range(first_piece).start);
+        }
+
+        for piece in &line.pieces {
+            let x = piece_x(piece);
+            let width = piece_width(piece);
+
+            if pos.x >= x && pos.x <= x + width {
+                return Ok(match piece {
+                    InlineMathLayoutPiece::Text {
+                        byte_range,
+                        x,
+                        shaped,
+                        ..
+                    } => {
+                        let local = shaped.closest_index_for_x(pos.x - *x);
+
+                        text.floor_char_boundary((byte_range.start + local).min(byte_range.end))
+                    }
+                    InlineMathLayoutPiece::Math {
+                        byte_range,
+                        x,
+                        width,
+                    } => {
+                        if pos.x < *x + *width * 0.5 {
+                            byte_range.start
+                        } else {
+                            byte_range.end
+                        }
+                    }
+                });
+            }
+        }
+
+        let last_piece = line.pieces.last().expect("non-empty line pieces");
+
+        Err(piece_byte_range(last_piece).end)
+    }
+
+    pub fn compute_range_rects(&self, text: &str, byte_range: Range<usize>) -> Vec<Bounds<Pixels>> {
+        if text.is_empty() || byte_range.start >= byte_range.end {
+            return Vec::new();
+        }
+
+        let sel_start = text.floor_char_boundary(byte_range.start.min(text.len()));
+        let sel_end = text.floor_char_boundary(byte_range.end.min(text.len()));
+
+        if sel_start >= sel_end {
+            return Vec::new();
+        }
+
+        let mut rects: Vec<Bounds<Pixels>> = Vec::new();
+
+        for line in &self.lines {
+            for piece in &line.pieces {
+                let piece_range = piece_byte_range(piece);
+
+                if sel_end <= piece_range.start || sel_start >= piece_range.end {
+                    continue;
+                }
+
+                let (rect_x, rect_w) = match piece {
+                    InlineMathLayoutPiece::Text {
+                        byte_range,
+                        x,
+                        shaped,
+                        ..
+                    } => {
+                        let local_start = sel_start.max(byte_range.start) - byte_range.start;
+                        let local_end = sel_end.min(byte_range.end) - byte_range.start;
+
+                        let x0 = *x + shaped.x_for_index(local_start);
+                        let x1 = *x + shaped.x_for_index(local_end);
+
+                        (x0, (x1 - x0).max(px(2.0)))
+                    }
+                    InlineMathLayoutPiece::Math { x, width, .. } => (*x, (*width).max(px(2.0))),
+                };
+
+                let next = Bounds::new(point(rect_x, line.top), Size::new(rect_w, line.height));
+
+                // Merge adjacent highlight rects on the same visual line into one seamless bar.
+                if let Some(prev) = rects.last_mut()
+                    && prev.origin.y == next.origin.y
+                    && prev.size.height == next.size.height
+                    && (f32::from(next.left()) - f32::from(prev.right())).abs() <= 1.5
+                {
+                    let right = prev.right().max(next.right());
+
+                    prev.size.width = right - prev.left();
+                } else {
+                    rects.push(next);
+                }
+            }
+        }
+
+        rects
+    }
+}
+
+fn piece_x(piece: &InlineMathLayoutPiece) -> Pixels {
+    match piece {
+        InlineMathLayoutPiece::Text { x, .. } | InlineMathLayoutPiece::Math { x, .. } => *x,
+    }
+}
+
+fn piece_width(piece: &InlineMathLayoutPiece) -> Pixels {
+    match piece {
+        InlineMathLayoutPiece::Text { width, .. } | InlineMathLayoutPiece::Math { width, .. } => {
+            *width
+        }
+    }
+}
+
+fn piece_byte_range(piece: &InlineMathLayoutPiece) -> &Range<usize> {
+    match piece {
+        InlineMathLayoutPiece::Text { byte_range, .. }
+        | InlineMathLayoutPiece::Math { byte_range, .. } => byte_range,
+    }
+}
+
+/// Layout representation captured for one visible selectable segment.
+pub enum SegmentLayout {
+    Text(TextLayout),
+    InlineMath(InlineMathLayout),
+}
+
+impl SegmentLayout {
+    fn index_for_position(&self, pos: Point<Pixels>, text: &str) -> Result<usize, usize> {
+        match self {
+            Self::Text(layout) => layout.index_for_position(pos),
+            Self::InlineMath(layout) => layout.index_for_position(pos, text),
+        }
+    }
+
+    pub fn compute_range_rects(&self, text: &str, range: Range<usize>) -> Vec<Bounds<Pixels>> {
+        match self {
+            Self::Text(layout) => compute_range_rects(layout, text, range),
+            Self::InlineMath(layout) => layout.compute_range_rects(text, range),
+        }
+    }
+}
+
 /// Geometry and layout metadata captured for one visible text segment during prepaint.
 pub struct RegisteredTextSegment {
     pub id: TextSegmentId,
     pub row_index: usize,
-    pub layout: TextLayout,
+    pub layout: SegmentLayout,
     pub text: SharedString,
     pub bounds: Bounds<Pixels>,
     pub links: Vec<(Range<usize>, SharedString)>,
@@ -327,17 +529,16 @@ impl SelectionRegistry {
                 continue;
             }
 
-            let Ok(byte_ix) = seg.layout.index_for_position(pos) else {
+            let Ok(byte_ix) = seg.layout.index_for_position(pos, seg.text.as_ref()) else {
                 continue;
             };
 
             for (range, href) in &seg.links {
                 if range.contains(&byte_ix) {
-                    let anchor_bounds = union_bounds(&compute_range_rects(
-                        &seg.layout,
-                        seg.text.as_ref(),
-                        range.clone(),
-                    ))
+                    let anchor_bounds = union_bounds(
+                        &seg.layout
+                            .compute_range_rects(seg.text.as_ref(), range.clone()),
+                    )
                     .unwrap_or(seg.bounds);
 
                     return Some((href.clone(), anchor_bounds));
@@ -421,7 +622,7 @@ impl SelectionRegistry {
             if let Some(range) =
                 selection.range_for_segment(seg.row_index, seg.id.segment_index, seg.text.len())
             {
-                rects.extend(compute_range_rects(&seg.layout, seg.text.as_ref(), range));
+                rects.extend(seg.layout.compute_range_rects(seg.text.as_ref(), range));
             }
         }
 
@@ -438,11 +639,21 @@ pub struct FindHighlightSpec<'a> {
     pub active_rect_out: Rc<Cell<Option<Bounds<Pixels>>>>,
 }
 
-struct FindPaintConfig {
-    ranges: Vec<(Range<usize>, bool)>,
-    match_bg: Hsla,
-    active_match_bg: Hsla,
-    active_rect_out: Rc<Cell<Option<Bounds<Pixels>>>>,
+pub(crate) struct FindPaintConfig {
+    pub(crate) ranges: Vec<(Range<usize>, bool)>,
+    pub(crate) match_bg: Hsla,
+    pub(crate) active_match_bg: Hsla,
+    pub(crate) active_rect_out: Rc<Cell<Option<Bounds<Pixels>>>>,
+}
+
+/// Allocated per-segment selection/find state handed to `InlineMathTextElement`.
+pub(crate) struct InlineMathSelectionBinding {
+    pub(crate) segment_id: TextSegmentId,
+    pub(crate) row_index: usize,
+    pub(crate) selection_range: Option<Range<usize>>,
+    pub(crate) selection_bg: Hsla,
+    pub(crate) find_paint: Option<FindPaintConfig>,
+    pub(crate) registry: Rc<RefCell<SelectionRegistry>>,
 }
 
 /// Per-row context threaded through row renderers to allocate monotonic segment indices and
@@ -516,6 +727,74 @@ impl<'a> SelectionRenderContext<'a> {
             active_match_bg: spec.active_match_bg,
             active_rect_out: Rc::clone(&spec.active_rect_out),
         })
+    }
+
+    /// Advances segment and find-ordinal counters for a rasterized block (e.g. rendered display
+    /// math) so subsequent paragraphs retain exact selection and find indices.
+    /// Returns `(is_selected, has_find_match, is_active_find_match)`.
+    pub fn reserve_non_text_segment(&self, searchable_text: &str) -> (bool, bool, bool) {
+        let segment_index = self.next_segment.get();
+
+        self.next_segment.set(segment_index + 1);
+
+        let is_selected = self.selection.is_some_and(|sel| {
+            sel.range_for_segment(self.row_index, segment_index, searchable_text.len())
+                .is_some()
+        });
+
+        let mut has_find_match = false;
+        let mut is_active_find = false;
+
+        if let Some(spec) = self.find.as_ref()
+            && !spec.needle.raw.is_empty()
+            && !searchable_text.is_empty()
+        {
+            let raw_ranges = find_substring_ranges_with_needle(searchable_text, spec.needle);
+
+            if !raw_ranges.is_empty() {
+                has_find_match = true;
+
+                let mut ordinal = self.next_find_ordinal.get();
+
+                for _ in &raw_ranges {
+                    if spec.active_ordinal_in_row == Some(ordinal) {
+                        is_active_find = true;
+                    }
+
+                    ordinal += 1;
+                }
+
+                self.next_find_ordinal.set(ordinal);
+            }
+        }
+
+        (is_selected, has_find_match, is_active_find)
+    }
+
+    /// Allocates a monotonic segment index and projects active selection/find state onto an
+    /// `InlineMathTextElement` without duplicating `SelectionRenderContext` bookkeeping.
+    pub(crate) fn allocate_inline_math_binding(&self, text: &str) -> InlineMathSelectionBinding {
+        let segment_index = self.next_segment.get();
+
+        self.next_segment.set(segment_index + 1);
+
+        let selection_range = self
+            .selection
+            .and_then(|sel| sel.range_for_segment(self.row_index, segment_index, text.len()));
+
+        let find_paint = self.collect_find_paint(text);
+
+        InlineMathSelectionBinding {
+            segment_id: TextSegmentId {
+                row_key: self.row_key.clone(),
+                segment_index,
+            },
+            row_index: self.row_index,
+            selection_range,
+            selection_bg: self.selection_bg,
+            find_paint,
+            registry: Rc::clone(&self.registry),
+        }
     }
 
     pub fn wrap_plain_text(&self, text: SharedString) -> SelectableTextElement {
@@ -835,7 +1114,7 @@ impl Element for SelectableTextElement {
                 segment_index: self.segment_id.segment_index,
             },
             row_index: self.row_index,
-            layout,
+            layout: SegmentLayout::Text(layout),
             text: mem::take(&mut self.text),
             bounds,
             links: mem::take(&mut self.links),
@@ -1006,8 +1285,8 @@ fn union_bounds(rects: &[Bounds<Pixels>]) -> Option<Bounds<Pixels>> {
     ))
 }
 
-fn clamped_index_for_position(layout: &TextLayout, text: &str, pos: Point<Pixels>) -> usize {
-    let raw = match layout.index_for_position(pos) {
+fn clamped_index_for_position(layout: &SegmentLayout, text: &str, pos: Point<Pixels>) -> usize {
+    let raw = match layout.index_for_position(pos, text) {
         Ok(ix) | Err(ix) => ix,
     };
 
@@ -1354,6 +1633,14 @@ fn collect_markdown_block_pieces(
                 text: visible_code,
                 join_before: "\n\n",
             });
+        }
+        MarkdownBlock::MathBlock { latex, .. } => {
+            if !latex.is_empty() {
+                out.push(RowTextPiece {
+                    text: SharedString::from(format!("$$\n{latex}\n$$")),
+                    join_before: "\n\n",
+                });
+            }
         }
         MarkdownBlock::List { items, .. } => {
             for (item_idx, item) in items.iter().enumerate() {
@@ -2004,5 +2291,103 @@ mod tests {
             extracted,
             "foo()\n\nFirst paragraph.\n\nfn foo() {}\n\nClosing"
         );
+    }
+
+    #[test]
+    fn extract_selected_text_preserves_display_and_inline_math() {
+        let md = "Energy $E = mc^2$ satisfies\n\n$$\n\\sum_{i=1}^n i\n$$\n\nEnd.";
+
+        let blocks = parse_markdown_blocks(md, false)
+            .into_iter()
+            .map(Rc::new)
+            .collect();
+
+        let assistant_row = Rc::new(PreparedRow::AssistantMarkdown(AssistantRow {
+            key: SharedString::from("a-math"),
+            item_id: TranscriptItemId::from("a-math"),
+            turn: 1,
+            raw_text: SharedString::from(md),
+            blocks,
+            stable_block_count: 3,
+            images: Vec::new(),
+            streaming: false,
+            created_at_ms: 1500,
+        }));
+
+        let rows = vec![assistant_row];
+
+        let selection = TranscriptSelection {
+            anchor: SelectionPoint {
+                row_key: SharedString::from("a-math"),
+                row_index: 0,
+                segment_index: 0,
+                byte_offset: 0,
+            },
+            focus: SelectionPoint {
+                row_key: SharedString::from("a-math"),
+                row_index: 0,
+                segment_index: 2,
+                byte_offset: 4,
+            },
+        };
+
+        let extracted = extract_selected_text(
+            &rows,
+            &selection,
+            &HashSet::new(),
+            &AnimatedDisclosureSet::new(),
+            &AnimatedDisclosureSet::new(),
+            &AnimatedDisclosureSet::new(),
+        );
+
+        assert_eq!(
+            extracted,
+            "Energy E = mc^2 satisfies\n\n$$\n\\sum_{i=1}^n i\n$$\n\nEnd."
+        );
+    }
+
+    #[test]
+    fn inline_math_layout_hit_tests_and_merges_adjacent_selection_rects() {
+        let text = "a E=mc^2 b";
+
+        let layout = InlineMathLayout {
+            lines: vec![InlineMathLayoutLine {
+                top: px(10.0),
+                height: px(24.0),
+                pieces: vec![
+                    InlineMathLayoutPiece::Math {
+                        byte_range: 2..8,
+                        x: px(20.0),
+                        width: px(50.0),
+                    },
+                    InlineMathLayoutPiece::Math {
+                        byte_range: 8..10,
+                        x: px(70.5),
+                        width: px(16.0),
+                    },
+                ],
+            }],
+        };
+
+        assert_eq!(
+            layout.index_for_position(point(px(30.0), px(20.0)), text),
+            Ok(2)
+        );
+        assert_eq!(
+            layout.index_for_position(point(px(60.0), px(20.0)), text),
+            Ok(8)
+        );
+        assert_eq!(
+            layout.index_for_position(point(px(10.0), px(20.0)), text),
+            Err(2)
+        );
+
+        let rects = layout.compute_range_rects(text, 2..10);
+
+        assert_eq!(rects.len(), 1, "adjacent rects on one line should merge");
+        assert_eq!(rects[0].left(), px(20.0));
+        assert_eq!(rects[0].right(), px(86.5));
+        assert_eq!(rects[0].top(), px(10.0));
+        assert_eq!(rects[0].size.height, px(24.0));
     }
 }

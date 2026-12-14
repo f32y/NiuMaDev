@@ -5623,3 +5623,156 @@ async fn chat_find_bar_searches_highlights_toggles_case_and_navigates_matches(
 
     visual_cx.run_until_parked();
 }
+
+#[gpui::test]
+async fn chat_view_renders_latex_math_blocks_without_redundant_redraws(cx: &mut TestAppContext) {
+    use nmd_chat_ui::clear_math_cache;
+
+    let (chat_id, pane, visual_cx) = mount_chat_view(cx, "chat-latex-math", "NiuMaDev");
+
+    visual_cx.update(|_window, cx| clear_math_cache(cx));
+
+    let items = vec![assistant_item(
+        "a-math",
+        1,
+        concat!(
+            "Inline $E = mc^2$ and display:\n\n",
+            "$$\n\\sum_{i=1}^n i = \\frac{n(n+1)}{2}\n$$\n\n",
+            "\\[\n\\int_0^1 x^2\\,dx = \\frac{1}{3}\n\\]\n\n",
+            "$$\n\\nonexistentcmd{1}\n$$"
+        ),
+        false,
+        1_000,
+    )];
+
+    pane.update(visual_cx, |pane, cx| {
+        pane.apply_snapshot(
+            ChatSnapshot {
+                chat_id: chat_id.clone(),
+                cursor: ViewCursor {
+                    revision: 1,
+                    start_index: 0,
+                    end_index: items.len(),
+                    total_items: items.len(),
+                },
+                items,
+                slots: ViewSlots {
+                    phase: ChatPhase::Ready,
+                    title: "LaTeX Math".to_string(),
+                    ..ViewSlots::default()
+                },
+            },
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    // Both valid display formulas render as math cards and the invalid one falls back cleanly.
+    assert!(
+        visual_cx
+            .debug_bounds("assistant-a-math-math-card-1")
+            .is_some(),
+        "first display math block should render into a math card"
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("assistant-a-math-math-card-2")
+            .is_some(),
+        "second display math block should render into a math card"
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("assistant-a-math-math-fallback-3")
+            .is_some(),
+        "invalid LaTeX block should render fallback banner"
+    );
+
+    // Warm cache must not trigger any additional background dispatches or redraws.
+    let settled_renders = pane.read_with(visual_cx, |pane, _| pane.render_count());
+
+    visual_cx.run_until_parked();
+
+    let after_idle_renders = pane.read_with(visual_cx, |pane, _| pane.render_count());
+
+    assert_eq!(
+        after_idle_renders, settled_renders,
+        "warm math cache must not cause redundant GPUI redraws"
+    );
+
+    visual_cx.update(|_window, cx| clear_math_cache(cx));
+}
+
+#[gpui::test]
+async fn chat_view_renders_inline_math_flow_with_find_and_zero_extra_redraws(
+    cx: &mut TestAppContext,
+) {
+    use nmd_chat_ui::clear_math_cache;
+
+    let (chat_id, pane, visual_cx) = mount_chat_view(cx, "chat-inline-math", "NiuMaDev");
+
+    visual_cx.update(|_window, cx| clear_math_cache(cx));
+
+    let items = vec![assistant_item(
+        "a-inline",
+        1,
+        concat!(
+            "## 能量公式 $E = mc^2$\n\n",
+            "中文混排测试：当 $x > 0$ 时，分式 $\\frac{a + b}{c + d}$ 与 \\( \\alpha + \\beta \\) ",
+            "以及 **加粗**、`code`、[链接](https://example.com) 和异常公式 $\\badmacro{1}$ 同行排版。\n\n",
+            "| 名称 | 表达式 |\n| --- | --- |\n| 爱因斯坦 | $E = mc^2$ |"
+        ),
+        false,
+        1_000,
+    )];
+
+    pane.update(visual_cx, |pane, cx| {
+        pane.apply_snapshot(
+            ChatSnapshot {
+                chat_id: chat_id.clone(),
+                cursor: ViewCursor {
+                    revision: 1,
+                    start_index: 0,
+                    end_index: items.len(),
+                    total_items: items.len(),
+                },
+                items,
+                slots: ViewSlots {
+                    phase: ChatPhase::Ready,
+                    title: "Inline LaTeX".to_string(),
+                    ..ViewSlots::default()
+                },
+            },
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    // Find bar locates inline math matches across headings and table cells.
+    pane.update_in(visual_cx, |pane, window, cx| {
+        pane.open_find(window, cx);
+        pane.set_find_query("mc^2", cx);
+
+        assert_eq!(pane.find_match_count(), 2);
+        assert_eq!(pane.find_active_index(), Some(0));
+
+        pane.close_find(cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    // Warm inline math cache must not schedule any background jobs or redraws when idle.
+    let settled_renders = pane.read_with(visual_cx, |pane, _| pane.render_count());
+
+    visual_cx.run_until_parked();
+
+    let after_idle_renders = pane.read_with(visual_cx, |pane, _| pane.render_count());
+
+    assert_eq!(
+        after_idle_renders, settled_renders,
+        "warm inline math cache must not trigger extra GPUI redraws"
+    );
+
+    visual_cx.update(|_window, cx| clear_math_cache(cx));
+}

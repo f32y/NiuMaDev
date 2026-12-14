@@ -96,6 +96,7 @@ image = { version = "0.25.1", default-features = false, features = [
 ] }
 imara-diff = "0.2"
 js-sys = "0.3.107"
+katex-native = "0.1"
 libc = "0.2"
 mach2 = "0.8"
 mdns-sd = "0.23.0"
@@ -135,6 +136,7 @@ percent-encoding = "2.3.2"
 pulldown-cmark = { version = "0.13", default-features = false }
 qrcode = { version = "0.15.0", default-features = false }
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "system-proxy"] }
+resvg = { version = "0.49", default-features = false, features = ["text", "system-fonts"] }
 rmcp = { version = "3.12", features = ["server", "transport-io"] }
 rusqlite = { version = "0.44", features = ["bundled"] }
 rustc-hash = "2"
@@ -219,7 +221,9 @@ codegen-units = 1
 strip = "symbols"
 
 [profile.release.package]
-# Mermaid rendering runs off-thread with cached outputs; optimize for size without impacting hot UI/terminal paths.
+# Math & Mermaid rendering run off-thread with cached outputs; optimize for size without impacting hot UI/terminal paths.
+katex-native = { opt-level = "s" }
+katex-rs = { opt-level = "s" }
 merman = { opt-level = "s" }
 merman-core = { opt-level = "s" }
 merman-core-flow = { opt-level = "s" }

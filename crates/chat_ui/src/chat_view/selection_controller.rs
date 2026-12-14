@@ -16,8 +16,8 @@ use super::{
     DRAG_SELECTION_THRESHOLD_PX,
 };
 use crate::selection::{
-    DetectedTarget, TranscriptSelection, classify_markdown_href, compute_range_rects,
-    detect_target_from_selection, extract_selected_text,
+    DetectedTarget, TranscriptSelection, classify_markdown_href, detect_target_from_selection,
+    extract_selected_text,
 };
 use crate::selection_menu::{LinkMenuState, SelectionMenuCallbacks};
 
@@ -52,7 +52,9 @@ impl ChatView {
         for seg in registry.segments() {
             for (range, href) in &seg.links {
                 if href.contains(href_substr) {
-                    let rects = compute_range_rects(&seg.layout, seg.text.as_ref(), range.clone());
+                    let rects = seg
+                        .layout
+                        .compute_range_rects(seg.text.as_ref(), range.clone());
 
                     if let Some(first) = rects.first().copied() {
                         return Some(first);

@@ -881,6 +881,12 @@
     "expand": "Expand diagram",
     "fallback_notice": "Could not render Mermaid diagram; showing source instead."
   },
+  "math": {
+    "title": "LaTeX",
+    "formula_tab": "Formula",
+    "source_tab": "Source",
+    "fallback_notice": "Could not render LaTeX formula; showing source instead."
+  },
   "auth_required": {
     "title": "Authentication required",
     "hint_cli_or_env": "Run `%{command}` in your terminal, or configure %{env_var} in Provider Settings, then reconnect.",

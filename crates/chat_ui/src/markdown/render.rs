@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, FontStyle, FontWeight, HighlightStyle, InteractiveElement,
+    AnyElement, App, ClickEvent, FontStyle, FontWeight, HighlightStyle, Hsla, InteractiveElement,
     IntoElement, ObjectFit, ParentElement, SharedString, StatefulInteractiveElement,
     StrikethroughStyle, Styled, StyledImage, StyledText, UnderlineStyle, Window, div, img, px,
     transparent_black,
@@ -14,6 +14,7 @@ use gpui::{
 use nmd_i18n::tr;
 use nmd_ui::{ActiveTheme, Icon, IconName, Spinner, Theme, tooltip_text};
 
+use super::inline_math::InlineMathTextElement;
 use super::parser::{build_collapsed_code_preview, build_streaming_code_tail_preview};
 use super::{
     FootnoteItem, INITIAL_VISIBLE_CODE_LINES, INITIAL_VISIBLE_TABLE_ROWS, InlineSpanKind,
@@ -26,6 +27,7 @@ use crate::image_cache::{
     ImageDecodeRequest, ImageGalleryItem, ImageOpenHandler, MarkdownImageTarget,
     classify_markdown_image_src, compute_inline_display_size, render_inline_image_gallery,
 };
+use crate::math::{MathCacheEntry, MathRenderRequest, pack_math_fg_rgba, peek_or_queue_math};
 use crate::mermaid::{
     MermaidCacheEntry, MermaidLightboxRequest, MermaidOpenHandler, MermaidRenderRequest,
     is_mermaid_language, peek_or_queue_mermaid,
@@ -56,6 +58,7 @@ pub struct MarkdownPendingRequests<'a> {
     pub highlights: &'a mut Vec<HighlightRequest>,
     pub images: &'a mut Vec<ImageDecodeRequest>,
     pub mermaid: &'a mut Vec<MermaidRenderRequest>,
+    pub math: &'a mut Vec<MathRenderRequest>,
 }
 
 /// Renders precomputed Markdown blocks into flat GPUI elements without re-parsing text.
@@ -127,7 +130,15 @@ fn render_markdown_block(
                 .line_height(px(font_size * 1.4))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.fg_primary)
-                .child(render_selectable_spans(spans, fade, ctx, theme))
+                .child(render_selectable_spans(
+                    spans,
+                    font_size,
+                    theme.fg_primary,
+                    fade,
+                    ctx,
+                    theme,
+                    pending.math,
+                ))
                 .into_any_element()
         }
         MarkdownBlock::Paragraph(spans) => div()
@@ -135,7 +146,15 @@ fn render_markdown_block(
             .text_size(px(chat_size))
             .line_height(chat_line_height)
             .text_color(theme.fg_primary)
-            .child(render_selectable_spans(spans, fade, ctx, theme))
+            .child(render_selectable_spans(
+                spans,
+                chat_size,
+                theme.fg_primary,
+                fade,
+                ctx,
+                theme,
+                pending.math,
+            ))
             .into_any_element(),
         MarkdownBlock::CodeBlock {
             language,
@@ -177,6 +196,21 @@ fn render_markdown_block(
                 )
             }
         }
+        MarkdownBlock::MathBlock {
+            latex,
+            is_closed,
+            content_digest,
+        } => render_math_block(
+            latex,
+            *is_closed,
+            *content_digest,
+            block_idx,
+            fade,
+            ctx,
+            theme,
+            pending,
+            cx,
+        ),
         MarkdownBlock::List {
             ordered_start,
             items,
@@ -227,7 +261,15 @@ fn render_markdown_block(
                             .text_size(px(chat_size))
                             .line_height(chat_line_height)
                             .text_color(theme.fg_primary)
-                            .child(render_selectable_spans(&item.spans, fade, ctx, theme)),
+                            .child(render_selectable_spans(
+                                &item.spans,
+                                chat_size,
+                                theme.fg_primary,
+                                fade,
+                                ctx,
+                                theme,
+                                pending.math,
+                            )),
                     );
                 }
 
@@ -295,6 +337,7 @@ fn render_markdown_block(
             fade,
             ctx,
             theme,
+            pending.math,
             cx,
         ),
         MarkdownBlock::Image { alt, src, href } => render_markdown_image(
@@ -498,13 +541,64 @@ fn render_markdown_image(
     }
 }
 
+fn collect_span_links(spans: &StyledSpans) -> Vec<(Range<usize>, SharedString)> {
+    spans
+        .runs
+        .iter()
+        .filter_map(|run| match &run.kind {
+            InlineSpanKind::Link(href) => Some((run.range.clone(), href.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
 fn render_selectable_spans(
     spans: &StyledSpans,
+    font_size_px: f32,
+    fg_color: Hsla,
     fade: Option<StreamFadeBinding<'_>>,
     ctx: &MarkdownRenderContext<'_>,
     theme: &Theme,
+    pending_math: &mut Vec<MathRenderRequest>,
 ) -> AnyElement {
     let base_highlights = build_span_highlights(spans, theme);
+
+    if !spans.inline_maths.is_empty() {
+        let fg_rgba = pack_math_fg_rgba(fg_color, theme);
+
+        let mut resolved_maths = Vec::new();
+
+        for math in &spans.inline_maths {
+            if let Some(MathCacheEntry::Ready(rendered)) = peek_or_queue_math(
+                &math.latex,
+                math.content_digest,
+                false,
+                font_size_px,
+                fg_rgba,
+                pending_math,
+            ) {
+                resolved_maths.push((math.range.clone(), rendered));
+            }
+        }
+
+        if !resolved_maths.is_empty() {
+            let links = collect_span_links(spans);
+
+            let selection = ctx
+                .selection
+                .map(|sel| sel.allocate_inline_math_binding(spans.text.as_ref()));
+
+            return InlineMathTextElement::new(
+                spans.text.clone(),
+                base_highlights,
+                links,
+                resolved_maths,
+                selection,
+            )
+            .into_any_element();
+        }
+    }
 
     let Some(sel_ctx) = ctx.selection else {
         return if base_highlights.is_empty() {
@@ -516,14 +610,7 @@ fn render_selectable_spans(
         };
     };
 
-    let links: Vec<(Range<usize>, SharedString)> = spans
-        .runs
-        .iter()
-        .filter_map(|run| match &run.kind {
-            InlineSpanKind::Link(href) => Some((run.range.clone(), href.clone())),
-            _ => None,
-        })
-        .collect();
+    let links = collect_span_links(spans);
 
     sel_ctx
         .wrap_streaming_text(
@@ -677,6 +764,12 @@ fn style_for_inline_span(kind: &InlineSpanKind, theme: &Theme) -> HighlightStyle
         },
         InlineSpanKind::Code => HighlightStyle {
             color: Some(theme.fg_primary),
+            background_color: Some(theme.bg_inline_code),
+            ..HighlightStyle::default()
+        },
+        InlineSpanKind::Math => HighlightStyle {
+            color: Some(theme.fg_primary),
+            font_style: Some(FontStyle::Italic),
             background_color: Some(theme.bg_inline_code),
             ..HighlightStyle::default()
         },
@@ -863,23 +956,23 @@ fn render_mermaid_block(
     let hover_bg = theme.bg_control_hover;
     let title = tr!(cx, "mermaid.title");
 
-    let toggle_to_diagram = render_mermaid_tab_button(
+    let toggle_to_diagram = render_mode_tab_button(
         SharedString::from(format!("{block_key}-tab-diagram")),
         format!("{}-mermaid-diagram-tab-{block_idx}", ctx.row_key),
         tr!(cx, "mermaid.diagram_tab"),
         !show_code,
         block_key.clone(),
-        ctx,
+        ctx.on_toggle_mermaid_code.as_ref(),
         theme,
     );
 
-    let toggle_to_code = render_mermaid_tab_button(
+    let toggle_to_code = render_mode_tab_button(
         SharedString::from(format!("{block_key}-tab-code")),
         format!("{}-mermaid-code-tab-{block_idx}", ctx.row_key),
         tr!(cx, "mermaid.code_tab"),
         show_code,
         block_key.clone(),
-        ctx,
+        ctx.on_toggle_mermaid_code.as_ref(),
         theme,
     );
 
@@ -1188,6 +1281,407 @@ fn render_mermaid_fallback_block(
     card.into_any_element()
 }
 
+#[allow(clippy::too_many_arguments)]
+fn render_math_block(
+    latex: &SharedString,
+    is_closed: bool,
+    content_digest: ContentDigest,
+    block_idx: usize,
+    fade: Option<StreamFadeBinding<'_>>,
+    ctx: &MarkdownRenderContext<'_>,
+    theme: &Theme,
+    pending: &mut MarkdownPendingRequests<'_>,
+    cx: &App,
+) -> AnyElement {
+    if latex.is_empty() {
+        return div().into_any_element();
+    }
+
+    let block_key = SharedString::from(format!("{}-math-{block_idx}", ctx.row_key));
+    let show_source = is_closed && ctx.mermaid_code_blocks.contains(&block_key);
+
+    if !is_closed {
+        let code_font_size = theme.typography.code_font_size;
+
+        let text_el: AnyElement = if let Some(sel_ctx) = ctx.selection {
+            sel_ctx
+                .wrap_streaming_text(
+                    latex.clone(),
+                    Vec::new(),
+                    Vec::new(),
+                    None,
+                    fade.map(StreamFadeSpec::Auto),
+                )
+                .into_any_element()
+        } else {
+            StyledText::new(latex.clone()).into_any_element()
+        };
+
+        return div()
+            .w_full()
+            .rounded(px(10.0))
+            .border_1()
+            .border_color(theme.border_subtle)
+            .bg(theme.bg_code)
+            .px(px(14.0))
+            .py(px(10.0))
+            .font_family(theme.mono_font_family.clone())
+            .text_size(px(code_font_size))
+            .line_height(px(code_font_size * 1.5))
+            .text_color(theme.fg_muted)
+            .child(text_el)
+            .into_any_element();
+    }
+
+    let line_count = latex.lines().count().max(1);
+    let latex_lang = SharedString::new_static("latex");
+
+    if show_source {
+        let title = tr!(cx, "math.title");
+
+        let toggle_to_formula = render_mode_tab_button(
+            SharedString::from(format!("{block_key}-tab-formula")),
+            format!("{}-math-formula-tab-{block_idx}", ctx.row_key),
+            tr!(cx, "math.formula_tab"),
+            false,
+            block_key.clone(),
+            ctx.on_toggle_mermaid_code.as_ref(),
+            theme,
+        );
+
+        let toggle_to_source = render_mode_tab_button(
+            SharedString::from(format!("{block_key}-tab-source")),
+            format!("{}-math-source-tab-{block_idx}", ctx.row_key),
+            tr!(cx, "math.source_tab"),
+            true,
+            block_key.clone(),
+            ctx.on_toggle_mermaid_code.as_ref(),
+            theme,
+        );
+
+        let mode_tabs = div()
+            .flex()
+            .items_center()
+            .gap(px(2.0))
+            .p(px(2.0))
+            .rounded(px(7.0))
+            .bg(theme.bg_canvas)
+            .border_1()
+            .border_color(theme.border_subtle)
+            .child(toggle_to_formula)
+            .child(toggle_to_source);
+
+        let copy_btn = render_code_copy_button(
+            SharedString::from(format!("{block_key}-copy")),
+            latex.clone(),
+            true,
+            ctx,
+            theme,
+            cx,
+        );
+
+        let code_body = render_code_body_section(
+            Some(&latex_lang),
+            latex,
+            None,
+            content_digest,
+            None,
+            line_count,
+            true,
+            block_idx,
+            "math-source-scroll",
+            None,
+            ctx,
+            theme,
+            pending.highlights,
+            cx,
+        );
+
+        let mut card = div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .rounded(px(10.0))
+            .border_1()
+            .border_color(theme.border_subtle)
+            .bg(theme.bg_code)
+            .overflow_hidden()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .h(px(34.0))
+                    .px(px(12.0))
+                    .border_b_1()
+                    .border_color(theme.border_subtle)
+                    .bg(theme.bg_panel)
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.fg_muted)
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(mode_tabs)
+                            .child(copy_btn),
+                    ),
+            )
+            .child(code_body.body);
+
+        if let Some(footer) = code_body.footer {
+            card = card.child(footer);
+        }
+
+        return card.into_any_element();
+    }
+
+    let math_font_size = (theme.typography.body_font_size * 1.12).clamp(12.0, 28.0);
+    let fg_rgba = pack_math_fg_rgba(theme.fg_primary, theme);
+
+    let cache_entry = peek_or_queue_math(
+        latex,
+        content_digest,
+        true,
+        math_font_size,
+        fg_rgba,
+        pending.math,
+    );
+
+    match cache_entry {
+        Some(MathCacheEntry::Ready(rendered)) => {
+            let (is_selected, has_find_match, is_active_find) =
+                ctx.selection.map_or((false, false, false), |sel| {
+                    sel.reserve_non_text_segment(latex.as_ref())
+                });
+
+            let hover_group = SharedString::from(format!("{block_key}-hover"));
+            let card_debug_id = format!("{}-math-card-{block_idx}", ctx.row_key);
+            let hover_bg = theme.bg_control_hover;
+            let hover_fg = theme.fg_primary;
+
+            let mut source_btn = div()
+                .id(SharedString::from(format!("{block_key}-to-source")))
+                .flex()
+                .items_center()
+                .h(px(22.0))
+                .px(px(7.0))
+                .rounded(px(6.0))
+                .text_size(px(11.5))
+                .text_color(theme.fg_muted)
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
+                .child(tr!(cx, "math.source_tab"));
+
+            if let Some(on_toggle) = ctx.on_toggle_mermaid_code.as_ref().map(Rc::clone) {
+                let toggle_key = block_key.clone();
+
+                source_btn = source_btn.on_click(move |_event: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+
+                    on_toggle(toggle_key.clone(), window, cx);
+                });
+            }
+
+            let copy_btn = render_code_copy_button(
+                SharedString::from(format!("{block_key}-copy")),
+                latex.clone(),
+                true,
+                ctx,
+                theme,
+                cx,
+            );
+
+            let toolbar = div()
+                .absolute()
+                .top(px(6.0))
+                .right(px(8.0))
+                .flex()
+                .items_center()
+                .gap(px(2.0))
+                .p(px(2.0))
+                .rounded(px(7.0))
+                .border_1()
+                .border_color(theme.border_subtle)
+                .bg(theme.bg_panel)
+                .opacity(0.0)
+                .group_hover(hover_group.clone(), |s| s.opacity(1.0))
+                .child(source_btn)
+                .child(copy_btn);
+
+            let mut card = div()
+                .group(hover_group)
+                .debug_selector(move || card_debug_id.clone())
+                .relative()
+                .w_full()
+                .rounded(px(10.0))
+                .border_1()
+                .border_color(if is_active_find {
+                    theme.accent
+                } else if has_find_match {
+                    theme.warn
+                } else {
+                    theme.border_subtle
+                })
+                .bg(if is_selected {
+                    theme.accent.opacity(0.14)
+                } else {
+                    theme.bg_panel
+                })
+                .overflow_hidden()
+                .child(
+                    div()
+                        .id(SharedString::from(format!("{block_key}-scroll")))
+                        .w_full()
+                        .overflow_x_scroll()
+                        .restrict_scroll_to_axis()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .min_w_full()
+                                .px(px(16.0))
+                                .py(px(12.0))
+                                .child(
+                                    img(Arc::clone(&rendered.render_image))
+                                        .w(px(rendered.metrics.width_px))
+                                        .h(px(rendered.metrics.height_px))
+                                        .flex_shrink_0(),
+                                ),
+                        ),
+                )
+                .child(toolbar);
+
+            if has_find_match && !is_selected {
+                card = card.bg(if is_active_find {
+                    theme.accent_soft
+                } else {
+                    theme.warn_soft
+                });
+            }
+
+            card.into_any_element()
+        }
+        Some(MathCacheEntry::Failed(reason)) => {
+            let fallback_debug = format!("{}-math-fallback-{block_idx}", ctx.row_key);
+
+            let copy_btn = render_code_copy_button(
+                SharedString::from(format!("{block_key}-fallback-copy")),
+                latex.clone(),
+                true,
+                ctx,
+                theme,
+                cx,
+            );
+
+            let code_body = render_code_body_section(
+                Some(&latex_lang),
+                latex,
+                None,
+                content_digest,
+                None,
+                line_count,
+                true,
+                block_idx,
+                "math-fallback-scroll",
+                None,
+                ctx,
+                theme,
+                pending.highlights,
+                cx,
+            );
+
+            let mut card = div()
+                .flex()
+                .flex_col()
+                .w_full()
+                .rounded(px(10.0))
+                .border_1()
+                .border_color(theme.border_subtle)
+                .bg(theme.bg_code)
+                .overflow_hidden()
+                .child(
+                    div()
+                        .id(SharedString::from(format!("{block_key}-fallback-banner")))
+                        .debug_selector(move || fallback_debug.clone())
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .min_h(px(32.0))
+                        .px(px(12.0))
+                        .py(px(4.0))
+                        .border_b_1()
+                        .border_color(theme.border_subtle)
+                        .bg(theme.warn_soft)
+                        .tooltip(tooltip_text(reason))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .min_w_0()
+                                .child(
+                                    Icon::new(IconName::TriangleAlert)
+                                        .size(px(12.5))
+                                        .color(theme.warn),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(theme.fg_secondary)
+                                        .truncate()
+                                        .child(tr!(cx, "math.fallback_notice")),
+                                ),
+                        )
+                        .child(copy_btn),
+                )
+                .child(code_body.body);
+
+            if let Some(footer) = code_body.footer {
+                card = card.child(footer);
+            }
+
+            card.into_any_element()
+        }
+        None => {
+            // Rendering in background: show muted source text without any spinner animation
+            // so zero animation frames are scheduled while waiting for the batch to complete.
+            let code_font_size = theme.typography.code_font_size;
+
+            let text_el: AnyElement = if let Some(sel_ctx) = ctx.selection {
+                sel_ctx
+                    .wrap_streaming_text(latex.clone(), Vec::new(), Vec::new(), None, None)
+                    .into_any_element()
+            } else {
+                StyledText::new(latex.clone()).into_any_element()
+            };
+
+            div()
+                .w_full()
+                .rounded(px(10.0))
+                .border_1()
+                .border_color(theme.border_subtle)
+                .bg(theme.bg_panel)
+                .px(px(14.0))
+                .py(px(12.0))
+                .font_family(theme.mono_font_family.clone())
+                .text_size(px(code_font_size))
+                .line_height(px(code_font_size * 1.5))
+                .text_color(theme.fg_muted)
+                .child(text_el)
+                .into_any_element()
+        }
+    }
+}
+
 struct CodeBodySection {
     body: AnyElement,
     footer: Option<AnyElement>,
@@ -1236,13 +1730,13 @@ fn render_code_copy_button(
     copy_btn.into_any_element()
 }
 
-fn render_mermaid_tab_button(
+fn render_mode_tab_button(
     id: SharedString,
     debug_id: String,
     label: SharedString,
     active: bool,
     block_key: SharedString,
-    ctx: &MarkdownRenderContext<'_>,
+    on_toggle: Option<&CodeBlockActionHandler>,
     theme: &Theme,
 ) -> AnyElement {
     let hover_fg = theme.fg_primary;
@@ -1276,7 +1770,7 @@ fn render_mermaid_tab_button(
         .hover(move |s| s.text_color(hover_fg))
         .child(label);
 
-    if !active && let Some(on_toggle) = ctx.on_toggle_mermaid_code.as_ref().map(Rc::clone) {
+    if !active && let Some(on_toggle) = on_toggle.map(Rc::clone) {
         btn = btn.on_click(move |_event: &ClickEvent, window, cx| {
             cx.stop_propagation();
 
@@ -1471,6 +1965,7 @@ fn render_table(
     fade: Option<StreamFadeBinding<'_>>,
     ctx: &MarkdownRenderContext<'_>,
     theme: &Theme,
+    pending_math: &mut Vec<MathRenderRequest>,
     cx: &App,
 ) -> AnyElement {
     let total_min_w: f32 = col_min_widths_bits
@@ -1533,8 +2028,15 @@ fn render_table(
                 TableAlignment::Right => cell_el.items_end().text_right(),
             };
 
-            header_row =
-                header_row.child(cell_el.child(render_selectable_spans(cell, fade, ctx, theme)));
+            header_row = header_row.child(cell_el.child(render_selectable_spans(
+                cell,
+                12.5,
+                theme.fg_primary,
+                fade,
+                ctx,
+                theme,
+                pending_math,
+            )));
         }
 
         inner = inner.child(header_row);
@@ -1578,7 +2080,15 @@ fn render_table(
                 TableAlignment::Right => cell_el.items_end().text_right(),
             };
 
-            row_el = row_el.child(cell_el.child(render_selectable_spans(cell, fade, ctx, theme)));
+            row_el = row_el.child(cell_el.child(render_selectable_spans(
+                cell,
+                13.0,
+                theme.fg_primary,
+                fade,
+                ctx,
+                theme,
+                pending_math,
+            )));
         }
 
         inner = inner.child(row_el);
@@ -1675,7 +2185,15 @@ fn render_footnotes(
                     .text_size(px(footnote_size))
                     .line_height(footnote_line_height)
                     .text_color(theme.fg_secondary)
-                    .child(render_selectable_spans(spans, fade, ctx, theme))
+                    .child(render_selectable_spans(
+                        spans,
+                        footnote_size,
+                        theme.fg_secondary,
+                        fade,
+                        ctx,
+                        theme,
+                        pending.math,
+                    ))
                     .into_any_element(),
                 other => render_markdown_block(
                     other,

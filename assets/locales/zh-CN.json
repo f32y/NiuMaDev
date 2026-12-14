@@ -881,6 +881,12 @@
     "expand": "放大查看",
     "fallback_notice": "无法渲染该 Mermaid 图表，已切换为源码显示。"
   },
+  "math": {
+    "title": "LaTeX",
+    "formula_tab": "公式",
+    "source_tab": "源码",
+    "fallback_notice": "无法渲染该 LaTeX 公式，已切换为源码显示。"
+  },
   "auth_required": {
     "title": "需要认证或登录",
     "hint_cli_or_env": "请在终端运行 `%{command}`，或在提供方设置中配置 %{env_var} 后重新连接。",

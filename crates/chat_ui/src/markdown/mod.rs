@@ -6,6 +6,7 @@ pub use self::render::{MarkdownPendingRequests, MarkdownRenderContext, render_ma
 pub(crate) use self::parser::build_streaming_code_tail_preview;
 pub(crate) use self::render::render_markdown_block_iter;
 
+mod inline_math;
 mod parser;
 mod render;
 
@@ -24,6 +25,7 @@ pub enum InlineSpanKind {
     Italic,
     BoldItalic,
     Code,
+    Math,
     Strikethrough,
     Link(SharedString),
     FootnoteRef,
@@ -49,10 +51,18 @@ pub struct InlineStyleRun {
     pub kind: InlineSpanKind,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InlineMathSpan {
+    pub range: Range<usize>,
+    pub latex: SharedString,
+    pub content_digest: ContentDigest,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StyledSpans {
     pub text: SharedString,
     pub runs: Vec<InlineStyleRun>,
+    pub inline_maths: Vec<InlineMathSpan>,
 }
 
 impl StyledSpans {
@@ -83,6 +93,11 @@ pub enum MarkdownBlock {
         is_closed: bool,
         content_digest: ContentDigest,
         collapsed_digest: Option<ContentDigest>,
+    },
+    MathBlock {
+        latex: SharedString,
+        is_closed: bool,
+        content_digest: ContentDigest,
     },
     List {
         ordered_start: Option<u64>,
@@ -445,5 +460,183 @@ mod tests {
         assert_eq!(tail_nl_lines.len(), INITIAL_VISIBLE_CODE_LINES);
         assert_eq!(tail_nl_lines.first().copied(), Some("line 26"));
         assert_eq!(tail_nl_lines.last().copied(), Some("line 185"));
+    }
+
+    #[test]
+    fn latex_delimiters_parse_block_and_inline_math_while_ignoring_code_and_escapes() {
+        let source = concat!(
+            "Inline $E = mc^2$ and \\( a^2 + b^2 = c^2 \\).\n\n",
+            "$$\n\\sum_{i=1}^n i = \\frac{n(n+1)}{2}\n$$\n\n",
+            "\\[\n\\int_0^1 x^2\\,dx = \\frac{1}{3}\n\\]\n\n",
+            "```math\n\\det(A) = 0\n```\n\n",
+            "```latex\n\\documentclass{article}\n```\n\n",
+            "Keep `$x$` and \\$5 and \\\\(not math\\\\) literal."
+        );
+
+        let blocks = parse_markdown_blocks(source, false);
+
+        let MarkdownBlock::Paragraph(first_p) = &blocks[0] else {
+            panic!("expected opening paragraph");
+        };
+
+        assert_eq!(first_p.inline_maths.len(), 2);
+        assert_eq!(first_p.inline_maths[0].latex.as_ref(), "E = mc^2");
+        assert_eq!(first_p.inline_maths[1].latex.as_ref(), "a^2 + b^2 = c^2");
+        assert_eq!(
+            &first_p.text[first_p.inline_maths[0].range.clone()],
+            "E = mc^2"
+        );
+        assert!(
+            first_p
+                .runs
+                .iter()
+                .filter(|run| matches!(run.kind, InlineSpanKind::Math))
+                .count()
+                == 2
+        );
+
+        let math_blocks: Vec<&str> = blocks
+            .iter()
+            .filter_map(|b| match b {
+                MarkdownBlock::MathBlock {
+                    latex,
+                    is_closed: true,
+                    content_digest,
+                } => {
+                    assert_ne!(*content_digest, ContentDigest::ZERO);
+
+                    Some(latex.as_ref())
+                }
+                _ => None,
+            })
+            .collect();
+
+        assert_eq!(
+            math_blocks,
+            vec![
+                "\\sum_{i=1}^n i = \\frac{n(n+1)}{2}",
+                "\\int_0^1 x^2\\,dx = \\frac{1}{3}",
+                "\\det(A) = 0",
+            ]
+        );
+
+        assert!(blocks.iter().any(|b| matches!(
+            b,
+            MarkdownBlock::CodeBlock { language, code, is_closed: true, .. }
+                if language.as_deref() == Some("latex") && code.contains("\\documentclass")
+        )));
+
+        let Some(MarkdownBlock::Paragraph(last_p)) = blocks.last() else {
+            panic!("expected trailing literal paragraph");
+        };
+
+        assert!(
+            last_p.inline_maths.is_empty(),
+            "code spans and escaped delimiters must not parse as math"
+        );
+    }
+
+    #[test]
+    fn currency_and_shell_vars_do_not_false_positive_as_inline_math() {
+        let source = "Prices are $5, $10-$20, or $5 to $10 per seat; env is $HOME/$USER.";
+        let blocks = parse_markdown_blocks(source, false);
+
+        let MarkdownBlock::Paragraph(spans) = &blocks[0] else {
+            panic!("expected paragraph");
+        };
+
+        assert!(
+            spans.inline_maths.is_empty(),
+            "unexpected inline math detected: {:?}",
+            spans.inline_maths
+        );
+        assert!(spans.text.contains("$10-$20"));
+        assert!(spans.text.contains("$HOME/$USER"));
+    }
+
+    #[test]
+    fn streaming_math_blocks_stay_stable_across_blank_lines_and_unclosed_tails() {
+        let with_blank = "Intro\n\n$$\na = 1\n\nb = 2\n";
+
+        assert_eq!(
+            find_stable_markdown_split(with_blank),
+            "Intro\n\n".len(),
+            "must not split inside unclosed multi-line math block"
+        );
+
+        let closed = "Intro\n\n$$\na = 1\n\nb = 2\n$$\nTail";
+
+        assert_eq!(
+            find_stable_markdown_split(closed),
+            "Intro\n\n$$\na = 1\n\nb = 2\n$$\n".len()
+        );
+
+        let unclosed_dollar = parse_markdown_blocks("Before\n\n$$\n\\frac{a}{b", true);
+
+        assert!(matches!(
+            unclosed_dollar.last(),
+            Some(MarkdownBlock::MathBlock {
+                latex,
+                is_closed: false,
+                content_digest,
+            }) if latex.as_ref() == "\\frac{a}{b" && *content_digest == ContentDigest::ZERO
+        ));
+
+        let unclosed_bracket = parse_markdown_blocks("Before\n\n\\[\nx + y", true);
+
+        assert!(matches!(
+            unclosed_bracket.last(),
+            Some(MarkdownBlock::MathBlock {
+                latex,
+                is_closed: false,
+                ..
+            }) if latex.as_ref() == "x + y"
+        ));
+
+        let unclosed_fence = parse_markdown_blocks("```math\nx^2 + 1", true);
+
+        assert!(matches!(
+            unclosed_fence.last(),
+            Some(MarkdownBlock::MathBlock {
+                latex,
+                is_closed: false,
+                ..
+            }) if latex.as_ref() == "x^2 + 1"
+        ));
+
+        let mul_stream = parse_markdown_blocks("Compute $a * b$ then next", true);
+
+        let MarkdownBlock::Paragraph(mul_spans) = &mul_stream[0] else {
+            panic!("expected paragraph");
+        };
+
+        assert_eq!(mul_spans.inline_maths.len(), 1);
+        assert!(
+            !mul_spans
+                .runs
+                .iter()
+                .any(|run| matches!(run.kind, InlineSpanKind::Italic)),
+            "asterisks inside inline math must not trigger dangling emphasis closure"
+        );
+    }
+
+    #[test]
+    fn display_math_in_headings_and_tables_degrades_to_inline_math() {
+        let source = "# Title $$x^2$$\n\n| Expr |\n| --- |\n| $$a + b$$ |";
+        let blocks = parse_markdown_blocks(source, false);
+
+        let MarkdownBlock::Heading { spans, .. } = &blocks[0] else {
+            panic!("expected heading");
+        };
+
+        assert_eq!(spans.inline_maths.len(), 1);
+        assert_eq!(spans.inline_maths[0].latex.as_ref(), "x^2");
+
+        let MarkdownBlock::Table { rows, .. } = &blocks[1] else {
+            panic!("expected table");
+        };
+
+        assert_eq!(rows[0][0].inline_maths.len(), 1);
+        assert_eq!(rows[0][0].inline_maths[0].latex.as_ref(), "a + b");
     }
 }
