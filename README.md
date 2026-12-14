@@ -19,7 +19,7 @@
 - **100% Native Desktop UI**: No Electron, no WebView. Built in Rust with a GPU-accelerated UI powered by [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui).
 - **Multi-Agent Workbench**:
   - Built-in integrations for **Antigravity**, **Claude Code**, **Codex**, and **DeepSeek Harness (DSH)**.
-  - **Agent Client Protocol (ACP)** support with presets for **Gemini CLI**, **OpenCode**, **Cursor**, **GitHub Copilot**, **Kiro**, **Goose**, **Amp**, **Cline**, **Roo Code**, **Windsurf**, and custom ACP agents.
+  - **Agent Client Protocol (ACP)** support with presets for any custom ACP agents.
 - **High-Performance Embedded Terminal**: Powered by [libghostty-vt](https://github.com/ghostty-org/ghostty), supporting multi-tab workspace terminals.
 - **End-to-End Encrypted Remote Control**: Access your desktop sessions on [iOS app](mobile/ios/README.md) or on web (https://nmd.f32.io).
 
