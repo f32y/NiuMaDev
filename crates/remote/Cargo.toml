@@ -39,10 +39,7 @@ nmd_remote_core.workspace = true
 nmd_chat = { workspace = true, optional = true }
 nmd_storage = { workspace = true, optional = true }
 parking_lot.workspace = true
-reqwest = { workspace = true, optional = true, features = [
-    "rustls-tls-native-roots",
-    "system-proxy",
-] }
+reqwest = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

@@ -12,10 +12,7 @@ workspace = true
 hex.workspace = true
 nmd_platform.workspace = true
 nmd_protocol.workspace = true
-reqwest = { workspace = true, features = [
-    "rustls-tls-native-roots",
-    "system-proxy",
-] }
+reqwest.workspace = true
 semver.workspace = true
 serde.workspace = true
 serde_json.workspace = true

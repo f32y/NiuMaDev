@@ -28,8 +28,8 @@ getrandom.workspace = true
 hex.workspace = true
 http.workspace = true
 http-body-util.workspace = true
-hyper = { workspace = true, features = ["http1", "server"] }
-hyper-util = { workspace = true, features = ["tokio"] }
+hyper.workspace = true
+hyper-util.workspace = true
 nmd_base.workspace = true
 nmd_chat_core.workspace = true
 nmd_platform.workspace = true
