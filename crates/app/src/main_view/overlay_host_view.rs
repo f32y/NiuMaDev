@@ -23,7 +23,7 @@ use super::settings_helpers::OverlayToastExt;
 use super::shell_overlays::{ActiveDialog, ActiveDialogKind, ShellOverlayState};
 use super::update_card::render_update_notification_card;
 use super::workspace_view::WorkspaceView;
-use crate::app_store::AppStore;
+use crate::app_state::AppState;
 use crate::update::UpdaterController;
 
 #[derive(Clone, Copy, Debug)]
@@ -33,7 +33,7 @@ pub(crate) enum OverlayHostEvent {
 }
 
 pub(crate) struct ShellOverlayHostInit {
-    pub store: Entity<AppStore>,
+    pub store: Entity<AppState>,
     pub overlays: Entity<ShellOverlayState>,
     pub updater: Entity<UpdaterController>,
     pub workspace_view: Entity<WorkspaceView>,
@@ -47,7 +47,7 @@ pub(crate) struct ShellOverlayHostInit {
 
 pub(crate) struct ShellOverlayHostView {
     pub(super) confirm_focus_handle: FocusHandle,
-    pub(super) store: Entity<AppStore>,
+    pub(super) store: Entity<AppState>,
     pub(super) overlays: Entity<ShellOverlayState>,
     pub(super) updater: Entity<UpdaterController>,
     pub(super) workspace_view: Entity<WorkspaceView>,

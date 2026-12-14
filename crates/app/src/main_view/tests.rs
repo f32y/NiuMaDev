@@ -20,6 +20,20 @@ use gpui::{
 };
 use gpui_tokio::Tokio;
 use image::{ImageBuffer, ImageFormat as RasterImageFormat, Rgba};
+use nmd_chat::agent_client::{
+    BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent, InitializeOutcome,
+    PermissionDecision, PromptOutcome, PromptStopReason, PromptSubmission, QuestionDecision,
+    SharedAgentClient, SubagentDelta, ToolCallUpdateData, TranscriptEvent, TurnUsageMetricsSample,
+    TurnUsageMetricsScope, UrlDecision,
+};
+use nmd_chat::drivers::resolve_auth_guidance;
+use nmd_chat::error::ChatError;
+use nmd_chat::external_sessions::ExternalScanRootsOverride;
+use nmd_chat::handoff::FORK_HANDOFF_OPEN_TAG;
+use nmd_chat::metrics_tracker::parse_cached_turn_metrics;
+use nmd_chat::runtime::AgentClientFactory;
+use nmd_chat::test_support::{TestAgentClient, fn_client_factory, simple_client_factory};
+use nmd_chat::workspace::{McpImportConflictStrategy, parse_mcp_config_json};
 use nmd_chat_ui::{
     CompletionTrigger, MINIMAP_RESTING_MAX_BARS, MergedSlashCommand, MessageActionTarget,
     PreparedRow, clear_mermaid_cache, detect_completion_trigger, filter_merged_slash_commands,
@@ -55,20 +69,6 @@ use nmd_protocol::terminal::{
 use nmd_protocol::theme::DiffPalettePreference;
 use nmd_protocol::trust::{WorkspaceTrustPolicy, WorkspaceTrustPrepareResult};
 use nmd_protocol::workspace::{ChatKind, ChatLifecycle, WorkspaceConfig};
-use nmd_runtime::agent_client::{
-    BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent, InitializeOutcome,
-    PermissionDecision, PromptOutcome, PromptStopReason, PromptSubmission, QuestionDecision,
-    SharedAgentClient, SubagentDelta, ToolCallUpdateData, TranscriptEvent, TurnUsageMetricsSample,
-    TurnUsageMetricsScope, UrlDecision,
-};
-use nmd_runtime::app_runtime::AgentClientFactory;
-use nmd_runtime::drivers::resolve_auth_guidance;
-use nmd_runtime::error::RuntimeError;
-use nmd_runtime::external_sessions::ExternalScanRootsOverride;
-use nmd_runtime::handoff::FORK_HANDOFF_OPEN_TAG;
-use nmd_runtime::metrics_tracker::parse_cached_turn_metrics;
-use nmd_runtime::test_support::{TestAgentClient, fn_client_factory, simple_client_factory};
-use nmd_runtime::workspace::{McpImportConflictStrategy, parse_mcp_config_json};
 use nmd_storage::Database;
 use nmd_storage::records::ChatRecord;
 use nmd_ui::{
@@ -98,8 +98,9 @@ use super::test_support::{
 };
 #[cfg(windows)]
 use crate::app_identity::{APP_WINDOWS_PACKAGE_LAYOUT, WINDOWS_EXECUTABLE_NAME};
-use crate::app_store::{
-    ActiveSurface, AppStore, BackgroundViewLru, MAX_CACHED_BACKGROUND_VIEWS, SIDEBAR_MAX_WIDTH,
+use crate::app_runtime::{AppRuntime, now_ms};
+use crate::app_state::{
+    ActiveSurface, AppState, BackgroundViewLru, MAX_CACHED_BACKGROUND_VIEWS, SIDEBAR_MAX_WIDTH,
     SIDEBAR_MIN_WIDTH, detect_os_system_locale, display_chat_title, format_relative_time,
     next_relative_time_refresh_delay_ms, parse_locale_tag,
 };
@@ -111,7 +112,6 @@ use crate::main_view::composer_view::{
 };
 use crate::main_view::settings_dialog::SettingsSection;
 use crate::menus::build_app_menus;
-use crate::runtime_bridge::{RuntimeBridge, now_ms};
 use crate::shortcuts::{
     ACTION_APP_HIDE, ACTION_CHAT_NEW, ACTION_NAV_BACK, ACTION_NAV_OPEN_SETTINGS,
     ACTION_NAV_QUICK_SEARCH, ACTION_WORKSPACE_ADD, ActiveShortcuts, apply_keybindings,
@@ -130,7 +130,7 @@ use crate::window::{TITLEBAR_HEIGHT, WINDOWS_CAPTION_BUTTON_WIDTH};
 #[gpui::test]
 async fn main_view_mounts_switches_surfaces_and_persists_theme_and_locale(cx: &mut TestAppContext) {
     let temp_dir = TempDir::new().expect("temp data dir");
-    let bridge = RuntimeBridge::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
+    let bridge = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
 
     init_test_app(cx);
 
@@ -162,11 +162,11 @@ async fn main_view_mounts_switches_surfaces_and_persists_theme_and_locale(cx: &m
     assert_eq!(locale, ResolvedLocale::ZhCn);
 
     // Reopen SQLite from disk and verify preferences survived restart.
-    view.read_with(visual_cx, |mv, cx| mv.store().read(cx).bridge().clone())
+    view.read_with(visual_cx, |mv, cx| mv.state().read(cx).runtime().clone())
         .flush_db()
         .await;
 
-    let reopened = RuntimeBridge::open_at(temp_dir.path().to_path_buf()).expect("reopen bridge");
+    let reopened = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("reopen bridge");
     let hydrated = reopened.hydrate_initial_state().expect("rehydrate");
 
     assert_eq!(
@@ -182,13 +182,13 @@ async fn main_view_mounts_switches_surfaces_and_persists_theme_and_locale(cx: &m
 #[gpui::test]
 async fn workspace_chat_lifecycle_persistence_and_nav_history(cx: &mut TestAppContext) {
     let temp_dir = TempDir::new().expect("temp data dir");
-    let bridge = RuntimeBridge::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
+    let bridge = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
 
     init_test_app(cx);
 
     let (view, visual_cx) = mount_main_view(bridge, cx);
 
-    let store = view.read_with(visual_cx, |main_view, _| main_view.store().clone());
+    let store = view.read_with(visual_cx, |main_view, _| main_view.state().clone());
 
     let (ws_alpha, chat_1, chat_2, fork_task) = store.update(visual_cx, |store, cx| {
         assert!(!store.providers().is_empty(), "default providers seeded");
@@ -308,11 +308,11 @@ async fn workspace_chat_lifecycle_persistence_and_nav_history(cx: &mut TestAppCo
     visual_cx.run_until_parked();
 
     store
-        .read_with(visual_cx, |s, _| s.bridge().clone())
+        .read_with(visual_cx, |s, _| s.runtime().clone())
         .flush_db()
         .await;
 
-    let reopened = RuntimeBridge::open_at(temp_dir.path().to_path_buf()).expect("reopen bridge");
+    let reopened = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("reopen bridge");
     let hydrated = reopened.hydrate_initial_state().expect("rehydrate");
 
     assert_eq!(hydrated.workspaces.len(), 2);
@@ -329,13 +329,13 @@ async fn background_chat_phase_update_isolates_topbar_and_active_workspace_view(
     cx: &mut TestAppContext,
 ) {
     let temp_dir = TempDir::new().expect("temp data dir");
-    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
 
     init_test_app(cx);
 
     let (view, visual_cx) = mount_main_view(bridge, cx);
 
-    let store = view.read_with(visual_cx, |main_view, _| main_view.store().clone());
+    let store = view.read_with(visual_cx, |main_view, _| main_view.state().clone());
 
     let (bg_chat, active_chat) = store.update(visual_cx, |store, cx| {
         let ws = store
@@ -443,11 +443,11 @@ async fn desktop_notifications_fire_for_background_approval_and_unfocused_turn_c
     init_test_app(cx);
 
     let temp_dir = TempDir::new().expect("temp data dir");
-    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open bridge");
+    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open bridge");
 
     let (view, visual_cx) = mount_main_view_raw(bridge, cx);
 
-    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let captured = Arc::new(Mutex::new(Vec::<DesktopNotification>::new()));
     let sink = Arc::clone(&captured);
@@ -603,17 +603,17 @@ async fn desktop_notifications_fire_for_background_approval_and_unfocused_turn_c
 
 #[gpui::test]
 async fn desktop_notifications_toggle_harness_output_preview_detail(cx: &mut TestAppContext) {
-    use crate::app_store::ChatActivitySummary;
+    use crate::app_state::ChatActivitySummary;
     use crate::notifications::{DesktopNotification, DesktopNotificationKind};
 
     init_test_app(cx);
 
     let temp_dir = TempDir::new().expect("temp data dir");
-    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open bridge");
+    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open bridge");
 
     let (view, visual_cx) = mount_main_view_raw(bridge, cx);
 
-    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let captured = Arc::new(Mutex::new(Vec::<DesktopNotification>::new()));
     let sink = Arc::clone(&captured);
@@ -766,7 +766,7 @@ fn main_window_options_use_expected_geometry(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn quick_search_dialog_renders_centered_filters_and_selects_match(cx: &mut TestAppContext) {
     let temp_dir = TempDir::new().expect("temp data dir");
-    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
 
     init_test_app(cx);
 
@@ -774,7 +774,7 @@ async fn quick_search_dialog_renders_centered_filters_and_selects_match(cx: &mut
 
     let (store, overlays, quick_search) = view.read_with(visual_cx, |main_view, _| {
         (
-            main_view.store().clone(),
+            main_view.state().clone(),
             main_view.overlays().clone(),
             main_view.quick_search().clone(),
         )
@@ -871,7 +871,7 @@ async fn quick_search_dialog_searches_transcript_content_filters_and_reopens_arc
     use nmd_storage::records::GlobalSearchScope;
 
     let temp_dir = TempDir::new().expect("temp data dir");
-    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
 
     init_test_app(cx);
 
@@ -879,7 +879,7 @@ async fn quick_search_dialog_searches_transcript_content_filters_and_reopens_arc
 
     let (store, overlays, quick_search) = view.read_with(visual_cx, |main_view, _| {
         (
-            main_view.store().clone(),
+            main_view.state().clone(),
             main_view.overlays().clone(),
             main_view.quick_search().clone(),
         )
@@ -1090,7 +1090,7 @@ async fn find_in_chat_shortcut_opens_find_bar_and_loads_earlier_history_matches(
     use crate::shortcuts::FindInChat;
 
     let temp_dir = TempDir::new().expect("temp data dir");
-    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
 
     init_test_app(cx);
 
@@ -1279,13 +1279,13 @@ async fn sidebar_toggle_animates_width_smoothly_and_respects_reduce_motion(
     cx: &mut TestAppContext,
 ) {
     let temp_dir = TempDir::new().expect("temp data dir");
-    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
 
     init_test_app(cx);
 
     let (view, visual_cx) = mount_main_view(bridge, cx);
 
-    let store = view.read_with(visual_cx, |main_view, _| main_view.store().clone());
+    let store = view.read_with(visual_cx, |main_view, _| main_view.state().clone());
 
     let open_width = f32::from(
         visual_cx
@@ -1389,7 +1389,7 @@ async fn sidebar_toggle_animates_width_smoothly_and_respects_reduce_motion(
 #[gpui::test]
 async fn settings_dialog_opens_as_modal_and_persists_preferences(cx: &mut TestAppContext) {
     let temp_dir = TempDir::new().expect("temp data dir");
-    let bridge = RuntimeBridge::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
+    let bridge = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
 
     init_test_app(cx);
 
@@ -1397,7 +1397,7 @@ async fn settings_dialog_opens_as_modal_and_persists_preferences(cx: &mut TestAp
 
     let (store, overlays, settings_dialog) = view.read_with(visual_cx, |main_view, _| {
         (
-            main_view.store().clone(),
+            main_view.state().clone(),
             main_view.overlays().clone(),
             main_view.settings_dialog().clone(),
         )
@@ -1506,11 +1506,11 @@ async fn settings_dialog_opens_as_modal_and_persists_preferences(cx: &mut TestAp
     assert!(!overlays.read_with(visual_cx, |overlays, _| overlays.is_settings_open()));
     assert!(!overlays.read_with(visual_cx, |overlays, _| overlays.is_settings_mounted()));
 
-    view.read_with(visual_cx, |mv, cx| mv.store().read(cx).bridge().clone())
+    view.read_with(visual_cx, |mv, cx| mv.state().read(cx).runtime().clone())
         .flush_db()
         .await;
 
-    let reopened = RuntimeBridge::open_at(temp_dir.path().to_path_buf()).expect("reopen bridge");
+    let reopened = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("reopen bridge");
     let hydrated = reopened.hydrate_initial_state().expect("rehydrate");
     let prefs = hydrated.persisted_app_state.preferences;
 
@@ -1525,14 +1525,14 @@ async fn settings_dialog_opens_as_modal_and_persists_preferences(cx: &mut TestAp
 #[gpui::test]
 async fn settings_dialog_exit_transition_respects_reduce_motion(cx: &mut TestAppContext) {
     let temp_dir = TempDir::new().expect("temp data dir");
-    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
 
     init_test_app(cx);
 
     let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let (store, overlays) = view.read_with(visual_cx, |main_view, _| {
-        (main_view.store().clone(), main_view.overlays().clone())
+        (main_view.state().clone(), main_view.overlays().clone())
     });
 
     overlays.update(visual_cx, |overlays, cx| {
@@ -1725,14 +1725,14 @@ fn shortcut_registry_normalizes_resolves_and_formats_across_platforms() {
 #[gpui::test]
 async fn keyboard_shortcuts_and_localized_menus_drive_main_view_actions(cx: &mut TestAppContext) {
     let temp_dir = TempDir::new().expect("temp data dir");
-    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
 
     init_test_app(cx);
 
     let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let (store, overlays) = view.read_with(visual_cx, |main_view, _| {
-        (main_view.store().clone(), main_view.overlays().clone())
+        (main_view.state().clone(), main_view.overlays().clone())
     });
 
     let en_menu_titles: Vec<String> = visual_cx.update(|_window, cx| {
@@ -1831,13 +1831,13 @@ async fn streaming_append_text_isolates_topbar_sidebar_composer_and_status_bar(
     cx: &mut TestAppContext,
 ) {
     let temp_dir = TempDir::new().expect("temp data dir");
-    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
 
     init_test_app(cx);
 
     let (view, visual_cx) = mount_main_view(bridge, cx);
 
-    let store = view.read_with(visual_cx, |main_view, _| main_view.store().clone());
+    let store = view.read_with(visual_cx, |main_view, _| main_view.state().clone());
 
     let chat = store.update(visual_cx, |store, cx| {
         let ws = store
@@ -1979,7 +1979,7 @@ impl TestAgentClient for MockStreamingClient {
         &self,
         _external_chat_id: ExternalChatId,
         _submission: PromptSubmission,
-    ) -> BoxFuture<'_, Result<PromptOutcome, RuntimeError>> {
+    ) -> BoxFuture<'_, Result<PromptOutcome, ChatError>> {
         let tx = self.events_tx.clone();
 
         Box::pin(async move {
@@ -2041,20 +2041,20 @@ async fn live_runtime_streaming_turn_and_lru_view_eviction(cx: &mut TestAppConte
     let temp_dir = TempDir::new().expect("temp data dir");
 
     let bridge =
-        RuntimeBridge::open_in_memory_with_factory(temp_dir.path(), Some(mock_streaming_factory()))
+        AppRuntime::open_in_memory_with_factory(temp_dir.path(), Some(mock_streaming_factory()))
             .expect("open mock runtime bridge");
 
     init_test_app(cx);
 
     let (view, visual_cx) = mount_main_view_raw(bridge, cx);
 
-    // Wait for Tokio AppRuntime boot to settle on real wall time.
+    // Wait for Tokio ChatRuntime boot to settle on real wall time.
     pump_until(visual_cx, |visual_cx| {
-        view.read_with(visual_cx, |v, cx| v.store().read(cx).runtime_ready())
+        view.read_with(visual_cx, |v, cx| v.state().read(cx).runtime_ready())
     })
     .await;
 
-    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     assert!(store.read_with(visual_cx, |s, _| s.runtime_ready()));
 
@@ -2194,11 +2194,11 @@ async fn sidebar_workspace_plus_button_creates_chat_without_collapsing_list(
     init_test_app(cx);
 
     let dir = TempDir::new().expect("temp dir");
-    let bridge = RuntimeBridge::open_in_memory(dir.path()).expect("open in-memory runtime");
+    let bridge = AppRuntime::open_in_memory(dir.path()).expect("open in-memory runtime");
 
     let (view, visual_cx) = mount_main_view_raw(bridge, cx);
 
-    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let ws = store.update(visual_cx, |store, cx| {
         store
@@ -2280,7 +2280,7 @@ impl TestAgentClient for MockInteractiveClient {
         &self,
         _external_chat_id: ExternalChatId,
         _submission: PromptSubmission,
-    ) -> BoxFuture<'_, Result<PromptOutcome, RuntimeError>> {
+    ) -> BoxFuture<'_, Result<PromptOutcome, ChatError>> {
         let tx = self.events_tx.clone();
         let outcomes = Arc::clone(&self.outcomes);
         let finish_signal = Arc::clone(&self.finish_signal);
@@ -2470,7 +2470,7 @@ async fn interactive_permission_question_url_cards_and_plan_bar_roundtrip(cx: &m
     let finish_signal = Arc::new(Mutex::new(Some(finish_rx)));
     let outcomes_for_factory = Arc::clone(&outcomes);
 
-    let bridge = RuntimeBridge::open_in_memory_with_factory(
+    let bridge = AppRuntime::open_in_memory_with_factory(
         dir.path(),
         Some(simple_client_factory(move |events_tx| {
             MockInteractiveClient {
@@ -2486,7 +2486,7 @@ async fn interactive_permission_question_url_cards_and_plan_bar_roundtrip(cx: &m
 
     wait_for_runtime(&bridge, visual_cx).await;
 
-    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let ws = store.update(visual_cx, |store, cx| {
         store
@@ -2801,14 +2801,14 @@ async fn workspace_trust_modal_prompts_for_repo_scripts_and_persists_approval(
     .expect("write .mcp.json");
 
     let bridge =
-        RuntimeBridge::open_in_memory_with_factory(data_dir.path(), Some(mock_streaming_factory()))
+        AppRuntime::open_in_memory_with_factory(data_dir.path(), Some(mock_streaming_factory()))
             .expect("open runtime");
 
     let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
 
     wait_for_runtime(&bridge, visual_cx).await;
 
-    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let ws = store.update(visual_cx, |store, cx| {
         store
@@ -2988,7 +2988,7 @@ struct MockCaptureClient {
 }
 
 impl TestAgentClient for MockCaptureClient {
-    fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, RuntimeError>> {
+    fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, ChatError>> {
         Box::pin(async {
             Ok(InitializeOutcome {
                 agent_name: Some("CaptureMock".to_string()),
@@ -3006,7 +3006,7 @@ impl TestAgentClient for MockCaptureClient {
         _cwd: String,
         _additional_dirs: Vec<String>,
         _mcp_servers: Vec<McpServerConfig>,
-    ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+    ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
         Box::pin(async {
             Ok(ChatSessionStart {
                 external_chat_id: ExternalChatId::from("ext-capture-1"),
@@ -3023,7 +3023,7 @@ impl TestAgentClient for MockCaptureClient {
         &self,
         _external_chat_id: ExternalChatId,
         submission: PromptSubmission,
-    ) -> BoxFuture<'_, Result<PromptOutcome, RuntimeError>> {
+    ) -> BoxFuture<'_, Result<PromptOutcome, ChatError>> {
         let tx = self.events_tx.clone();
         let captured = Arc::clone(&self.captured);
 
@@ -3083,7 +3083,7 @@ async fn composer_at_mention_slash_completion_and_image_attachments_roundtrip(
 
     let captured = Arc::new(Mutex::new(Vec::new()));
 
-    let bridge = RuntimeBridge::open_in_memory_with_factory(
+    let bridge = AppRuntime::open_in_memory_with_factory(
         data_dir.path(),
         Some(mock_capture_factory(Arc::clone(&captured))),
     )
@@ -3093,7 +3093,7 @@ async fn composer_at_mention_slash_completion_and_image_attachments_roundtrip(
 
     wait_for_runtime(&bridge, visual_cx).await;
 
-    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let ws = store.update(visual_cx, |store, cx| {
         store
@@ -3324,13 +3324,13 @@ async fn composer_toolbar_positions_mode_left_and_model_with_effort_radio_group_
     init_test_app(cx);
 
     let dir = TempDir::new().expect("temp dir");
-    let bridge = RuntimeBridge::open_in_memory(dir.path()).expect("open bridge");
+    let bridge = AppRuntime::open_in_memory(dir.path()).expect("open bridge");
 
     let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
 
     wait_for_runtime(&bridge, visual_cx).await;
 
-    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let ws = store.update(visual_cx, |store, cx| {
         store
@@ -3615,13 +3615,13 @@ fn build_multi_turn_snapshot(chat_id: &ChatId, turn_count: usize) -> ChatSnapsho
 #[gpui::test]
 async fn minimap_caps_resting_bars_expands_on_hover_and_stretches_fisheye(cx: &mut TestAppContext) {
     let temp_dir = TempDir::new().expect("temp data dir");
-    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
 
     init_test_app(cx);
 
     let (view, visual_cx) = mount_main_view(bridge, cx);
 
-    let store = view.read_with(visual_cx, |main_view, _| main_view.store().clone());
+    let store = view.read_with(visual_cx, |main_view, _| main_view.state().clone());
 
     let chat = store.update(visual_cx, |store, cx| {
         let ws = store
@@ -3816,13 +3816,13 @@ async fn minimap_tracks_exact_scroll_position_jumps_and_isolates_streaming(
     cx: &mut TestAppContext,
 ) {
     let temp_dir = TempDir::new().expect("temp data dir");
-    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
 
     init_test_app(cx);
 
     let (view, visual_cx) = mount_main_view(bridge, cx);
 
-    let store = view.read_with(visual_cx, |main_view, _| main_view.store().clone());
+    let store = view.read_with(visual_cx, |main_view, _| main_view.state().clone());
 
     let chat = store.update(visual_cx, |store, cx| {
         let ws = store
@@ -3971,13 +3971,13 @@ async fn transcript_cross_block_selection_menus_quote_copy_and_links_roundtrip(
     fs::create_dir_all(workspace_dir.join("src")).expect("create workspace src dir");
     fs::write(workspace_dir.join("src/main.rs"), "fn main() {}\n").expect("write main.rs");
 
-    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
 
     init_test_app(cx);
 
     let (view, visual_cx) = mount_main_view(bridge, cx);
 
-    let store = view.read_with(visual_cx, |main_view, _| main_view.store().clone());
+    let store = view.read_with(visual_cx, |main_view, _| main_view.state().clone());
 
     let chat = store.update(visual_cx, |store, cx| {
         let ws = store
@@ -4230,7 +4230,7 @@ async fn transcript_cross_block_selection_menus_quote_copy_and_links_roundtrip(
 #[gpui::test]
 async fn settings_agent_providers_navigation_and_master_detail_render(cx: &mut TestAppContext) {
     let temp_dir = TempDir::new().expect("temp data dir");
-    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open bridge");
+    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open bridge");
 
     init_test_app(cx);
 
@@ -4302,7 +4302,7 @@ async fn settings_agent_providers_navigation_and_master_detail_render(cx: &mut T
 
     // Seed discovered models and verify merged single-row default selectors, compact row height,
     // and editing a model's display name and ID via the edit modal.
-    let store = view.read_with(visual_cx, |main_view, _| main_view.store().clone());
+    let store = view.read_with(visual_cx, |main_view, _| main_view.state().clone());
 
     store.update(visual_cx, |s, cx| {
         s.set_provider_discovered_models(
@@ -4519,7 +4519,7 @@ async fn settings_providers_wizard_secrets_global_env_and_restart_persistence(
     cx: &mut TestAppContext,
 ) {
     let temp_dir = TempDir::new().expect("temp data dir");
-    let bridge = RuntimeBridge::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
+    let bridge = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
 
     init_test_app(cx);
 
@@ -4553,7 +4553,7 @@ async fn settings_providers_wizard_secrets_global_env_and_restart_persistence(
         pump_until(visual_cx, |vcx| {
             view.read_with(vcx, |main_view, cx| {
                 main_view
-                    .store()
+                    .state()
                     .read(cx)
                     .providers()
                     .iter()
@@ -4566,7 +4566,7 @@ async fn settings_providers_wizard_secrets_global_env_and_restart_persistence(
 
     let created_id = view.read_with(visual_cx, |main_view, cx| {
         main_view
-            .store()
+            .state()
             .read(cx)
             .providers()
             .iter()
@@ -4590,7 +4590,7 @@ async fn settings_providers_wizard_secrets_global_env_and_restart_persistence(
         pump_until(visual_cx, |vcx| {
             view.read_with(vcx, |main_view, cx| {
                 main_view
-                    .store()
+                    .state()
                     .read(cx)
                     .provider_by_id(&created_id)
                     .is_some_and(|p| p.env.iter().any(|entry| entry.name == "GEMINI_API_KEY"))
@@ -4603,7 +4603,7 @@ async fn settings_providers_wizard_secrets_global_env_and_restart_persistence(
     // Verify client-side state receives redacted secret immediately without manual Save.
     let saved_provider = view.read_with(visual_cx, |main_view, cx| {
         main_view
-            .store()
+            .state()
             .read(cx)
             .provider_by_id(&created_id)
             .cloned()
@@ -4632,7 +4632,7 @@ async fn settings_providers_wizard_secrets_global_env_and_restart_persistence(
 
     let before_switch_cmd = view.read_with(visual_cx, |main_view, cx| {
         match &main_view
-            .store()
+            .state()
             .read(cx)
             .provider_by_id(&created_id)
             .expect("provider present")
@@ -4657,7 +4657,7 @@ async fn settings_providers_wizard_secrets_global_env_and_restart_persistence(
             view.read_with(vcx, |main_view, cx| {
                 matches!(
                     main_view
-                        .store()
+                        .state()
                         .read(cx)
                         .provider_by_id(&created_id)
                         .map(|p| &p.options),
@@ -4671,7 +4671,7 @@ async fn settings_providers_wizard_secrets_global_env_and_restart_persistence(
 
     let after_switch_cmd = view.read_with(visual_cx, |main_view, cx| {
         match &main_view
-            .store()
+            .state()
             .read(cx)
             .provider_by_id(&created_id)
             .expect("provider present")
@@ -4704,7 +4704,7 @@ async fn settings_providers_wizard_secrets_global_env_and_restart_persistence(
         pump_until(visual_cx, |vcx| {
             view.read_with(vcx, |main_view, cx| {
                 main_view
-                    .store()
+                    .state()
                     .read(cx)
                     .provider_by_id(&ProviderId::from("claude"))
                     .is_some_and(|p| p.name == "Claude Renamed")
@@ -4716,7 +4716,7 @@ async fn settings_providers_wizard_secrets_global_env_and_restart_persistence(
 
     let claude_name_after_section = view.read_with(visual_cx, |main_view, cx| {
         main_view
-            .store()
+            .state()
             .read(cx)
             .provider_by_id(&ProviderId::from("claude"))
             .expect("claude present")
@@ -4751,7 +4751,7 @@ async fn settings_providers_wizard_secrets_global_env_and_restart_persistence(
             view.read_with(vcx, |main_view, cx| {
                 matches!(
                     main_view
-                        .store()
+                        .state()
                         .read(cx)
                         .provider_by_id(&ProviderId::from("claude"))
                         .map(|p| &p.options),
@@ -4765,7 +4765,7 @@ async fn settings_providers_wizard_secrets_global_env_and_restart_persistence(
 
     let claude_bin_after_close = view.read_with(visual_cx, |main_view, cx| {
         match &main_view
-            .store()
+            .state()
             .read(cx)
             .provider_by_id(&ProviderId::from("claude"))
             .expect("claude present")
@@ -4796,7 +4796,7 @@ async fn settings_providers_wizard_secrets_global_env_and_restart_persistence(
         pump_until(visual_cx, |vcx| {
             view.read_with(vcx, |main_view, cx| {
                 main_view
-                    .store()
+                    .state()
                     .read(cx)
                     .global_env()
                     .iter()
@@ -4817,7 +4817,7 @@ async fn settings_providers_wizard_secrets_global_env_and_restart_persistence(
 
     let no_proxy_before_close = view.read_with(visual_cx, |main_view, cx| {
         main_view
-            .store()
+            .state()
             .read(cx)
             .global_env()
             .iter()
@@ -4838,7 +4838,8 @@ async fn settings_providers_wizard_secrets_global_env_and_restart_persistence(
 
     drop(panel);
 
-    let bridge_for_flush = view.read_with(visual_cx, |mv, cx| mv.store().read(cx).bridge().clone());
+    let bridge_for_flush =
+        view.read_with(visual_cx, |mv, cx| mv.state().read(cx).runtime().clone());
 
     drop(settings_dialog);
     drop(overlays);
@@ -4849,7 +4850,7 @@ async fn settings_providers_wizard_secrets_global_env_and_restart_persistence(
     bridge_for_flush.flush_db().await;
 
     // 7. Reopen SQLite + secret.key from disk and verify everything survived & decrypts.
-    let reopened = RuntimeBridge::open_at(temp_dir.path().to_path_buf()).expect("reopen bridge");
+    let reopened = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("reopen bridge");
     let hydrated = reopened.hydrate_initial_state().expect("rehydrate");
 
     let persisted_gemini = hydrated
@@ -4904,13 +4905,13 @@ async fn settings_providers_enable_guard_default_reassignment_reset_and_delete(
     cx: &mut TestAppContext,
 ) {
     let temp_dir = TempDir::new().expect("temp data dir");
-    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open bridge");
+    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open bridge");
 
     init_test_app(cx);
 
     let (view, visual_cx) = mount_main_view(bridge, cx);
 
-    let store = view.read_with(visual_cx, |main_view, _| main_view.store().clone());
+    let store = view.read_with(visual_cx, |main_view, _| main_view.state().clone());
 
     // Disabling the current default provider automatically reassigns default_provider_id.
     let initial_default = store.read_with(visual_cx, |s, _| s.default_provider_id().clone());
@@ -4995,7 +4996,7 @@ struct RecordingPrestartClient {
 }
 
 impl TestAgentClient for RecordingPrestartClient {
-    fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, RuntimeError>> {
+    fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, ChatError>> {
         Box::pin(async {
             Ok(InitializeOutcome {
                 agent_name: Some("Mock Claude".to_string()),
@@ -5013,7 +5014,7 @@ impl TestAgentClient for RecordingPrestartClient {
         _cwd: String,
         _additional_dirs: Vec<String>,
         _mcp_servers: Vec<McpServerConfig>,
-    ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+    ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
         let initial_options = self.options.lock().clone();
 
         Box::pin(async move {
@@ -5031,8 +5032,8 @@ impl TestAgentClient for RecordingPrestartClient {
         _cwd: String,
         _additional_dirs: Vec<String>,
         _mcp_servers: Vec<McpServerConfig>,
-    ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-        Box::pin(async { Err(RuntimeError::unsupported("load not supported")) })
+    ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
+        Box::pin(async { Err(ChatError::unsupported("load not supported")) })
     }
 
     fn resume_chat(
@@ -5041,8 +5042,8 @@ impl TestAgentClient for RecordingPrestartClient {
         _cwd: String,
         _additional_dirs: Vec<String>,
         _mcp_servers: Vec<McpServerConfig>,
-    ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-        Box::pin(async { Err(RuntimeError::unsupported("resume not supported")) })
+    ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
+        Box::pin(async { Err(ChatError::unsupported("resume not supported")) })
     }
 
     fn fork_chat(
@@ -5051,15 +5052,15 @@ impl TestAgentClient for RecordingPrestartClient {
         _cwd: String,
         _additional_dirs: Vec<String>,
         _mcp_servers: Vec<McpServerConfig>,
-    ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-        Box::pin(async { Err(RuntimeError::unsupported("fork not supported")) })
+    ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
+        Box::pin(async { Err(ChatError::unsupported("fork not supported")) })
     }
 
     fn send_prompt(
         &self,
         _external_chat_id: ExternalChatId,
         submission: PromptSubmission,
-    ) -> BoxFuture<'_, Result<PromptOutcome, RuntimeError>> {
+    ) -> BoxFuture<'_, Result<PromptOutcome, ChatError>> {
         let call_log = Arc::clone(&self.call_log);
         let tx = self.events_tx.clone();
         let release_rx = self.turn_release.lock().take();
@@ -5088,7 +5089,7 @@ impl TestAgentClient for RecordingPrestartClient {
         &self,
         _external_chat_id: ExternalChatId,
         mode_id: String,
-    ) -> BoxFuture<'_, Result<(), RuntimeError>> {
+    ) -> BoxFuture<'_, Result<(), ChatError>> {
         let call_log = Arc::clone(&self.call_log);
         let options = Arc::clone(&self.options);
         let tx = self.events_tx.clone();
@@ -5113,7 +5114,7 @@ impl TestAgentClient for RecordingPrestartClient {
         _external_chat_id: ExternalChatId,
         config_id: String,
         value: String,
-    ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, RuntimeError>> {
+    ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, ChatError>> {
         let call_log = Arc::clone(&self.call_log);
         let options = Arc::clone(&self.options);
 
@@ -5187,7 +5188,7 @@ async fn new_chat_shows_prestart_selectors_queues_options_and_locks_mode_while_w
         options: Arc::new(Mutex::new(live_initial_options.clone())),
     });
 
-    let bridge = RuntimeBridge::open_in_memory_with_factory(temp_dir.path(), Some(factory))
+    let bridge = AppRuntime::open_in_memory_with_factory(temp_dir.path(), Some(factory))
         .expect("open bridge with recording factory");
 
     init_test_app(cx);
@@ -5198,7 +5199,7 @@ async fn new_chat_shows_prestart_selectors_queues_options_and_locks_mode_while_w
 
     let (store, composer) = view.read_with(visual_cx, |main_view, cx| {
         (
-            main_view.store().clone(),
+            main_view.state().clone(),
             main_view.workspace_view().read(cx).composer_view().clone(),
         )
     });
@@ -5407,7 +5408,7 @@ async fn new_chat_shows_prestart_selectors_queues_options_and_locks_mode_while_w
         "permission mode dropdown must stay closed while agent is working"
     );
 
-    let live_runtime = bridge.runtime().expect("live runtime");
+    let live_runtime = bridge.chat_runtime().expect("live runtime");
 
     let busy_set_mode_result = visual_cx
         .update(|_window, cx| {
@@ -5471,7 +5472,7 @@ async fn new_chat_shows_prestart_selectors_queues_options_and_locks_mode_while_w
 
 #[test]
 fn permission_mode_highlight_matches_only_full_access() {
-    use nmd_runtime::drivers::is_elevated_permission_mode;
+    use nmd_chat::drivers::is_elevated_permission_mode;
 
     assert!(is_elevated_permission_mode(
         "full-access",
@@ -5519,7 +5520,7 @@ async fn transcript_images_render_across_all_four_sources_and_open_lightbox(
 
     fs::write(project_dir.path().join("diagram.png"), TINY_PNG).expect("write diagram.png");
 
-    let bridge = RuntimeBridge::open_in_memory(data_dir.path()).expect("open runtime");
+    let bridge = AppRuntime::open_in_memory(data_dir.path()).expect("open runtime");
 
     let blob_user_1 = bridge
         .store_image_blob(TINY_PNG, "image/png")
@@ -5560,7 +5561,7 @@ async fn transcript_images_render_across_all_four_sources_and_open_lightbox(
 
     visual_cx.update(|_window, cx| clear_image_cache(cx));
 
-    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let ws_id = store.update(visual_cx, |s, cx| {
         s.add_workspace(
@@ -5774,13 +5775,13 @@ async fn mermaid_diagrams_render_toggle_fallback_and_open_lightbox(cx: &mut Test
 
     let data_dir = TempDir::new().expect("data dir");
     let project_dir = TempDir::new().expect("project dir");
-    let bridge = RuntimeBridge::open_in_memory(data_dir.path()).expect("open runtime");
+    let bridge = AppRuntime::open_in_memory(data_dir.path()).expect("open runtime");
 
     let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
 
     visual_cx.update(|_window, cx| clear_mermaid_cache(cx));
 
-    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let ws_id = store.update(visual_cx, |s, cx| {
         s.add_workspace(
@@ -5997,7 +5998,7 @@ async fn fork_from_historical_turn_confirms_truncates_and_sends_handoff_context(
     let project_dir = TempDir::new().expect("project dir");
     let captured = Arc::new(Mutex::new(Vec::new()));
 
-    let bridge = RuntimeBridge::open_in_memory_with_factory(
+    let bridge = AppRuntime::open_in_memory_with_factory(
         data_dir.path(),
         Some(mock_capture_factory(Arc::clone(&captured))),
     )
@@ -6007,7 +6008,7 @@ async fn fork_from_historical_turn_confirms_truncates_and_sends_handoff_context(
 
     wait_for_runtime(&bridge, visual_cx).await;
 
-    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let ws = store.update(visual_cx, |s, cx| {
         s.add_workspace(
@@ -6039,7 +6040,7 @@ async fn fork_from_historical_turn_confirms_truncates_and_sends_handoff_context(
         )
     });
 
-    // Run 2 real completed turns through AppRuntime + Composer.
+    // Run 2 real completed turns through ChatRuntime + Composer.
     for (expected_footers, prompt) in [
         (1usize, "First turn architecture question"),
         (2usize, "Second turn deep dive excluded"),
@@ -6325,8 +6326,8 @@ async fn fork_from_historical_turn_confirms_truncates_and_sends_handoff_context(
 async fn rewind_turn_ui_gates_by_capability_selects_scope_truncates_and_prefills_composer(
     cx: &mut TestAppContext,
 ) {
+    use nmd_chat::agent_client::{RewindChatOutcome, RewindChatRequest};
     use nmd_protocol::chat::RewindScope;
-    use nmd_runtime::agent_client::{RewindChatOutcome, RewindChatRequest};
     use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
     use tokio::time::sleep;
 
@@ -6337,7 +6338,7 @@ async fn rewind_turn_ui_gates_by_capability_selects_scope_truncates_and_prefills
     }
 
     impl TestAgentClient for MockRewindClient {
-        fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, RuntimeError>> {
+        fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, ChatError>> {
             let supports_rewind = self.supports_rewind;
 
             Box::pin(async move {
@@ -6358,7 +6359,7 @@ async fn rewind_turn_ui_gates_by_capability_selects_scope_truncates_and_prefills
             &self,
             _external_chat_id: ExternalChatId,
             submission: PromptSubmission,
-        ) -> BoxFuture<'_, Result<PromptOutcome, RuntimeError>> {
+        ) -> BoxFuture<'_, Result<PromptOutcome, ChatError>> {
             let tx = self.events_tx.clone();
 
             Box::pin(async move {
@@ -6378,7 +6379,7 @@ async fn rewind_turn_ui_gates_by_capability_selects_scope_truncates_and_prefills
         fn rewind_chat(
             &self,
             request: RewindChatRequest,
-        ) -> BoxFuture<'_, Result<RewindChatOutcome, RuntimeError>> {
+        ) -> BoxFuture<'_, Result<RewindChatOutcome, ChatError>> {
             self.rewinds.lock().push(request);
 
             Box::pin(async { Ok(RewindChatOutcome::default()) })
@@ -6404,14 +6405,14 @@ async fn rewind_turn_ui_gates_by_capability_selects_scope_truncates_and_prefills
         Ok((client, rx))
     });
 
-    let bridge = RuntimeBridge::open_in_memory_with_factory(data_dir.path(), Some(factory))
+    let bridge = AppRuntime::open_in_memory_with_factory(data_dir.path(), Some(factory))
         .expect("in-memory bridge");
 
     let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
 
     wait_for_runtime(&bridge, visual_cx).await;
 
-    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let workspace = store.update(visual_cx, |s, cx| {
         s.add_workspace(
@@ -6658,7 +6659,7 @@ async fn queued_prompts_full_controls_edit_reorder_pause_overflow_and_steer(
     }
 
     impl TestAgentClient for BlockingQueueClient {
-        fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, RuntimeError>> {
+        fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, ChatError>> {
             Box::pin(async {
                 Ok(InitializeOutcome {
                     agent_name: Some("BlockingQueue".to_string()),
@@ -6676,7 +6677,7 @@ async fn queued_prompts_full_controls_edit_reorder_pause_overflow_and_steer(
             &self,
             _external_chat_id: ExternalChatId,
             submission: PromptSubmission,
-        ) -> BoxFuture<'_, Result<PromptOutcome, RuntimeError>> {
+        ) -> BoxFuture<'_, Result<PromptOutcome, ChatError>> {
             let tx = self.events_tx.clone();
             let cancel_signal = Arc::clone(&self.cancel_signal);
             let sent_prompts = Arc::clone(&self.sent_prompts);
@@ -6715,7 +6716,7 @@ async fn queued_prompts_full_controls_edit_reorder_pause_overflow_and_steer(
         fn cancel_turn(
             &self,
             _external_chat_id: ExternalChatId,
-        ) -> BoxFuture<'_, Result<(), RuntimeError>> {
+        ) -> BoxFuture<'_, Result<(), ChatError>> {
             let cancel_signal = Arc::clone(&self.cancel_signal);
 
             Box::pin(async move {
@@ -6741,14 +6742,14 @@ async fn queued_prompts_full_controls_edit_reorder_pause_overflow_and_steer(
         sent_prompts: Arc::clone(&sent_prompts_for_factory),
     });
 
-    let bridge = RuntimeBridge::open_in_memory_with_factory(data_dir.path(), Some(factory))
+    let bridge = AppRuntime::open_in_memory_with_factory(data_dir.path(), Some(factory))
         .expect("in-memory bridge");
 
     let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
 
     wait_for_runtime(&bridge, visual_cx).await;
 
-    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let workspace = store.update(visual_cx, |s, cx| {
         s.add_workspace(
@@ -7130,7 +7131,7 @@ async fn topbar_more_menu_markdown_copy_and_file_export(cx: &mut TestAppContext)
             &self,
             _external_chat_id: ExternalChatId,
             submission: PromptSubmission,
-        ) -> BoxFuture<'_, Result<PromptOutcome, RuntimeError>> {
+        ) -> BoxFuture<'_, Result<PromptOutcome, ChatError>> {
             let tx = self.events_tx.clone();
 
             Box::pin(async move {
@@ -7152,14 +7153,14 @@ async fn topbar_more_menu_markdown_copy_and_file_export(cx: &mut TestAppContext)
     let ws1_dir = TempDir::new().expect("ws1 dir");
     let factory = simple_client_factory(|events_tx| SimpleEchoClient { events_tx });
 
-    let bridge = RuntimeBridge::open_in_memory_with_factory(data_dir.path(), Some(factory))
+    let bridge = AppRuntime::open_in_memory_with_factory(data_dir.path(), Some(factory))
         .expect("in-memory bridge");
 
     let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
 
     wait_for_runtime(&bridge, visual_cx).await;
 
-    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let ws1 = store.update(visual_cx, |s, cx| {
         s.add_workspace(
@@ -7513,7 +7514,7 @@ async fn auth_required_card_copy_command_settings_deep_link_and_reconnect(cx: &m
             &self,
             _external_chat_id: ExternalChatId,
             submission: PromptSubmission,
-        ) -> BoxFuture<'_, Result<PromptOutcome, RuntimeError>> {
+        ) -> BoxFuture<'_, Result<PromptOutcome, ChatError>> {
             let events_tx = self.events_tx.clone();
             let should_fail = self.fail_prompt.load(Ordering::SeqCst);
 
@@ -7527,7 +7528,7 @@ async fn auth_required_card_copy_command_settings_deep_link_and_reconnect(cx: &m
                         delta: message.to_string(),
                     });
 
-                    return Err(RuntimeError::auth_required(message));
+                    return Err(ChatError::auth_required(message));
                 }
 
                 let _ = events_tx.send(ClientEvent::AssistantTextDelta {
@@ -7560,14 +7561,14 @@ async fn auth_required_card_copy_command_settings_deep_link_and_reconnect(cx: &m
         }
     });
 
-    let bridge = RuntimeBridge::open_in_memory_with_factory(data_dir.path(), Some(factory))
+    let bridge = AppRuntime::open_in_memory_with_factory(data_dir.path(), Some(factory))
         .expect("in-memory bridge");
 
     let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
 
     wait_for_runtime(&bridge, visual_cx).await;
 
-    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let ws = store.update(visual_cx, |s, cx| {
         s.add_workspace(
@@ -7769,12 +7770,12 @@ async fn auth_required_during_startup_resume_shows_card_and_retries_prompt(
     }
 
     impl TestAgentClient for StartupAuthClient {
-        fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, RuntimeError>> {
+        fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, ChatError>> {
             let should_fail = self.fail_initialize.load(Ordering::SeqCst);
 
             Box::pin(async move {
                 if should_fail {
-                    return Err(RuntimeError::auth_required(
+                    return Err(ChatError::auth_required(
                         "Missing OPENAI_API_KEY; run codex login",
                     ));
                 }
@@ -7791,7 +7792,7 @@ async fn auth_required_during_startup_resume_shows_card_and_retries_prompt(
             &self,
             _external_chat_id: ExternalChatId,
             submission: PromptSubmission,
-        ) -> BoxFuture<'_, Result<PromptOutcome, RuntimeError>> {
+        ) -> BoxFuture<'_, Result<PromptOutcome, ChatError>> {
             let events_tx = self.events_tx.clone();
 
             Box::pin(async move {
@@ -7825,14 +7826,14 @@ async fn auth_required_during_startup_resume_shows_card_and_retries_prompt(
         }
     });
 
-    let bridge = RuntimeBridge::open_in_memory_with_factory(data_dir.path(), Some(factory))
+    let bridge = AppRuntime::open_in_memory_with_factory(data_dir.path(), Some(factory))
         .expect("in-memory bridge");
 
     let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
 
     wait_for_runtime(&bridge, visual_cx).await;
 
-    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let ws = store.update(visual_cx, |s, cx| {
         s.add_workspace(
@@ -7961,13 +7962,13 @@ async fn window_visibility_throttles_streaming_and_flushes_on_restore(cx: &mut T
 
     fs::create_dir_all(&workspace_dir).expect("create workspace dir");
 
-    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
 
     init_test_app(cx);
 
     let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
 
-    let store = view.read_with(visual_cx, |main_view, _| main_view.store().clone());
+    let store = view.read_with(visual_cx, |main_view, _| main_view.state().clone());
 
     let chat = store.update(visual_cx, |store, cx| {
         store
@@ -8136,7 +8137,7 @@ async fn frame_rate_limit_setting_and_display_refresh_update_coalescing(cx: &mut
 
     fs::create_dir_all(&workspace_dir).expect("create workspace dir");
 
-    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
 
     init_test_app(cx);
 
@@ -8144,7 +8145,7 @@ async fn frame_rate_limit_setting_and_display_refresh_update_coalescing(cx: &mut
 
     let (store, overlays, settings_dialog) = view.read_with(visual_cx, |main_view, _| {
         (
-            main_view.store().clone(),
+            main_view.state().clone(),
             main_view.overlays().clone(),
             main_view.settings_dialog().clone(),
         )
@@ -8337,7 +8338,7 @@ async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
     cx: &mut TestAppContext,
 ) {
     let temp_dir = TempDir::new().expect("temp data dir");
-    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
 
     init_test_app(cx);
 
@@ -8345,7 +8346,7 @@ async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
 
     let (store, overlays, settings_dialog) = view.read_with(visual_cx, |v, _| {
         (
-            v.store().clone(),
+            v.state().clone(),
             v.overlays().clone(),
             v.settings_dialog().clone(),
         )
@@ -8890,7 +8891,7 @@ async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
 #[gpui::test]
 async fn settings_status_bar_dual_lane_drag_drop_reorder_and_quick_toggle(cx: &mut TestAppContext) {
     let temp_dir = TempDir::new().expect("temp data dir");
-    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
 
     init_test_app(cx);
 
@@ -8898,7 +8899,7 @@ async fn settings_status_bar_dual_lane_drag_drop_reorder_and_quick_toggle(cx: &m
 
     let (store, overlays, settings_dialog, status_bar) = view.read_with(visual_cx, |v, cx| {
         (
-            v.store().clone(),
+            v.state().clone(),
             v.overlays().clone(),
             v.settings_dialog().clone(),
             v.workspace_view().read(cx).status_bar().clone(),
@@ -9136,7 +9137,7 @@ async fn settings_workspaces_shortcuts_mcp_and_diagnostics_roundtrip(cx: &mut Te
     fs::create_dir_all(&workspace_dir).expect("create workspace dir");
     fs::create_dir_all(&extra_dir).expect("create extra dir");
 
-    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
 
     init_test_app(cx);
 
@@ -9144,7 +9145,7 @@ async fn settings_workspaces_shortcuts_mcp_and_diagnostics_roundtrip(cx: &mut Te
 
     let (store, overlays, settings_dialog) = view.read_with(visual_cx, |v, _| {
         (
-            v.store().clone(),
+            v.state().clone(),
             v.overlays().clone(),
             v.settings_dialog().clone(),
         )
@@ -9512,7 +9513,7 @@ async fn empty_chat_title_falls_back_to_localized_default_in_sidebar_and_topbar(
         drop(db);
     }
 
-    let bridge = RuntimeBridge::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
+    let bridge = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
 
     init_test_app(cx);
 
@@ -9548,7 +9549,7 @@ async fn empty_chat_title_falls_back_to_localized_default_in_sidebar_and_topbar(
         "topbar breadcrumb must render fallback title for empty chat title"
     );
 
-    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let forked = store
         .update(visual_cx, |store, cx| {
@@ -9574,7 +9575,7 @@ async fn empty_chat_title_falls_back_to_localized_default_in_sidebar_and_topbar(
 #[gpui::test]
 async fn windows_topbar_renders_flush_right_window_control_buttons(cx: &mut TestAppContext) {
     let temp_dir = TempDir::new().expect("temp data dir");
-    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
 
     init_test_app(cx);
 
@@ -9622,13 +9623,13 @@ async fn topbar_breadcrumb_inline_rename_selects_old_title_and_cancels_on_outsid
     cx: &mut TestAppContext,
 ) {
     let temp_dir = TempDir::new().expect("temp data dir");
-    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
 
     init_test_app(cx);
 
     let (view, visual_cx) = mount_main_view(bridge, cx);
 
-    let (store, topbar) = view.read_with(visual_cx, |v, _| (v.store().clone(), v.topbar().clone()));
+    let (store, topbar) = view.read_with(visual_cx, |v, _| (v.state().clone(), v.topbar().clone()));
 
     let chat = store.update(visual_cx, |store, cx| {
         let ws = store
@@ -9836,14 +9837,14 @@ async fn sidebar_workspace_list_aligns_section_header_indentation_spacing_and_ro
     cx: &mut TestAppContext,
 ) {
     let temp_dir = TempDir::new().expect("temp data dir");
-    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
 
     init_test_app(cx);
 
     let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let (store, overlays, sidebar) = view.read_with(visual_cx, |v, _| {
-        (v.store().clone(), v.overlays().clone(), v.sidebar().clone())
+        (v.state().clone(), v.overlays().clone(), v.sidebar().clone())
     });
 
     let (ws, chat_a, chat_b) = store.update(visual_cx, |store, cx| {
@@ -10077,14 +10078,14 @@ async fn sidebar_workspace_list_aligns_section_header_indentation_spacing_and_ro
 #[gpui::test]
 async fn popup_menu_buttons_toggle_switch_and_reopen_cleanly(cx: &mut TestAppContext) {
     let temp_dir = TempDir::new().expect("temp data dir");
-    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
 
     init_test_app(cx);
 
     let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let (store, sidebar) =
-        view.read_with(visual_cx, |v, _| (v.store().clone(), v.sidebar().clone()));
+        view.read_with(visual_cx, |v, _| (v.state().clone(), v.sidebar().clone()));
 
     let (ws, chat_a, chat_b) = store.update(visual_cx, |store, cx| {
         let ws = store
@@ -10330,7 +10331,7 @@ impl TestAgentClient for MockWizardAndStackClient {
         &self,
         _external_chat_id: ExternalChatId,
         _submission: PromptSubmission,
-    ) -> BoxFuture<'_, Result<PromptOutcome, RuntimeError>> {
+    ) -> BoxFuture<'_, Result<PromptOutcome, ChatError>> {
         let tx = self.events_tx.clone();
         let outcomes = Arc::clone(&self.outcomes);
 
@@ -10558,7 +10559,7 @@ async fn question_wizard_shortcuts_collapse_validation_and_stacked_cards(cx: &mu
     let outcomes = Arc::new(Mutex::new(MultiStepCardOutcomes::default()));
     let outcomes_for_factory = Arc::clone(&outcomes);
 
-    let bridge = RuntimeBridge::open_in_memory_with_factory(
+    let bridge = AppRuntime::open_in_memory_with_factory(
         dir.path(),
         Some(simple_client_factory(move |events_tx| {
             MockWizardAndStackClient {
@@ -10573,7 +10574,7 @@ async fn question_wizard_shortcuts_collapse_validation_and_stacked_cards(cx: &mu
 
     wait_for_runtime(&bridge, visual_cx).await;
 
-    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let ws = store.update(visual_cx, |store, cx| {
         store
@@ -10911,7 +10912,7 @@ async fn prompt_cache_expiry_shows_banner_and_confirms_before_sending(cx: &mut T
             &self,
             _external_chat_id: ExternalChatId,
             submission: PromptSubmission,
-        ) -> BoxFuture<'_, Result<PromptOutcome, RuntimeError>> {
+        ) -> BoxFuture<'_, Result<PromptOutcome, ChatError>> {
             let events_tx = self.events_tx.clone();
             let sent_prompts = Arc::clone(&self.sent_prompts);
 
@@ -10942,14 +10943,14 @@ async fn prompt_cache_expiry_shows_banner_and_confirms_before_sending(cx: &mut T
         sent_prompts: Arc::clone(&sent_prompts_for_factory),
     });
 
-    let bridge = RuntimeBridge::open_in_memory_with_factory(data_dir.path(), Some(factory))
+    let bridge = AppRuntime::open_in_memory_with_factory(data_dir.path(), Some(factory))
         .expect("in-memory bridge");
 
     let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
 
     wait_for_runtime(&bridge, visual_cx).await;
 
-    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
     let overlays = view.read_with(visual_cx, |v, _| v.overlays().clone());
 
     let ws = store.update(visual_cx, |s, cx| {
@@ -11189,7 +11190,7 @@ async fn status_bar_tracks_live_ttft_cache_hit_rate_and_exact_throughput(cx: &mu
             &self,
             _external_chat_id: ExternalChatId,
             _submission: PromptSubmission,
-        ) -> BoxFuture<'_, Result<PromptOutcome, RuntimeError>> {
+        ) -> BoxFuture<'_, Result<PromptOutcome, ChatError>> {
             let events_tx = self.events_tx.clone();
             let release_rx = self.release_rx.lock().take();
 
@@ -11240,14 +11241,14 @@ async fn status_bar_tracks_live_ttft_cache_hit_rate_and_exact_throughput(cx: &mu
         release_rx: Mutex::new(release_slot.lock().take()),
     });
 
-    let bridge = RuntimeBridge::open_in_memory_with_factory(data_dir.path(), Some(factory))
+    let bridge = AppRuntime::open_in_memory_with_factory(data_dir.path(), Some(factory))
         .expect("in-memory bridge");
 
     let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
 
     wait_for_runtime(&bridge, visual_cx).await;
 
-    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let ws = store.update(visual_cx, |s, cx| {
         s.add_workspace(
@@ -11428,13 +11429,13 @@ async fn composer_supports_images_false_blocks_images_but_allows_file_references
     fs::write(project_dir.path().join("shot.png"), TINY_PNG).expect("write png");
     fs::write(project_dir.path().join("notes.rs"), "pub fn note() {}\n").expect("write rs");
 
-    let bridge = RuntimeBridge::open_in_memory(data_dir.path()).expect("open runtime");
+    let bridge = AppRuntime::open_in_memory(data_dir.path()).expect("open runtime");
 
     let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
 
     wait_for_runtime(&bridge, visual_cx).await;
 
-    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let ws = store.update(visual_cx, |store, cx| {
         store
@@ -11541,13 +11542,13 @@ async fn composer_model_picker_search_keyboard_nav_and_descriptions(cx: &mut Tes
 
     let data_dir = TempDir::new().expect("data dir");
     let project_dir = TempDir::new().expect("project dir");
-    let bridge = RuntimeBridge::open_in_memory(data_dir.path()).expect("open runtime");
+    let bridge = AppRuntime::open_in_memory(data_dir.path()).expect("open runtime");
 
     let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
 
     wait_for_runtime(&bridge, visual_cx).await;
 
-    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let ws = store.update(visual_cx, |store, cx| {
         store
@@ -11806,13 +11807,13 @@ async fn composer_queue_expand_drag_reorder_up_edit_and_alternate_submit(cx: &mu
 
     let data_dir = TempDir::new().expect("data dir");
     let project_dir = TempDir::new().expect("project dir");
-    let bridge = RuntimeBridge::open_in_memory(data_dir.path()).expect("open runtime");
+    let bridge = AppRuntime::open_in_memory(data_dir.path()).expect("open runtime");
 
     let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
 
     wait_for_runtime(&bridge, visual_cx).await;
 
-    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let ws = store.update(visual_cx, |store, cx| {
         store
@@ -12065,13 +12066,13 @@ async fn composer_builtin_slash_commands_reset_fork_resume_and_tab_complete(
 
     let data_dir = TempDir::new().expect("data dir");
     let project_dir = TempDir::new().expect("project dir");
-    let bridge = RuntimeBridge::open_in_memory(data_dir.path()).expect("open runtime");
+    let bridge = AppRuntime::open_in_memory(data_dir.path()).expect("open runtime");
 
     let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
 
     wait_for_runtime(&bridge, visual_cx).await;
 
-    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let ws = store.update(visual_cx, |store, cx| {
         store
@@ -12438,13 +12439,13 @@ async fn codex_skill_completion_slash_merge_toggle_and_prestart_cache(cx: &mut T
 
     let data_dir = TempDir::new().expect("temp data dir");
     let project_dir = TempDir::new().expect("temp project dir");
-    let bridge = RuntimeBridge::open_in_memory(data_dir.path()).expect("open runtime");
+    let bridge = AppRuntime::open_in_memory(data_dir.path()).expect("open runtime");
 
     let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
 
     wait_for_runtime(&bridge, visual_cx).await;
 
-    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let ws = store.update(visual_cx, |store, cx| {
         store
@@ -12665,13 +12666,13 @@ async fn theme_contrast_non_active_workspace_provider_and_shortcut_recording_pau
     let ws_a_dir = TempDir::new().expect("ws a dir");
     let ws_b_dir = TempDir::new().expect("ws b dir");
 
-    let bridge = RuntimeBridge::open_in_memory(data_dir.path()).expect("open bridge");
+    let bridge = AppRuntime::open_in_memory(data_dir.path()).expect("open bridge");
 
     let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
 
-    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
-    // 1. ThemeContrast persists in SQLite preferences and rehydrates into a fresh AppStore.
+    // 1. ThemeContrast persists in SQLite preferences and rehydrates into a fresh AppState.
     store.update(visual_cx, |store, cx| {
         store.set_contrast(ThemeContrast::Strong, cx);
     });
@@ -12687,7 +12688,7 @@ async fn theme_contrast_non_active_workspace_provider_and_shortcut_recording_pau
         .expect("hydrate state");
 
     let rehydrated_store = visual_cx.update(|window, cx| {
-        cx.new(|cx| AppStore::hydrate(bridge.clone(), hydrated, window.appearance(), cx))
+        cx.new(|cx| AppState::hydrate(bridge.clone(), hydrated, window.appearance(), cx))
     });
 
     assert_eq!(
@@ -12812,14 +12813,14 @@ async fn theme_contrast_non_active_workspace_provider_and_shortcut_recording_pau
 #[gpui::test]
 async fn sidebar_new_tab_menu_and_workspace_default_provider_resolution(cx: &mut TestAppContext) {
     let temp_dir = TempDir::new().expect("temp data dir");
-    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
 
     init_test_app(cx);
 
     let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let (store, sidebar, overlays) = view.read_with(visual_cx, |v, _| {
-        (v.store().clone(), v.sidebar().clone(), v.overlays().clone())
+        (v.state().clone(), v.sidebar().clone(), v.overlays().clone())
     });
 
     let (ws_a, ws_b, claude_id, codex_id) = store.update(visual_cx, |store, cx| {
@@ -13084,13 +13085,13 @@ async fn sidebar_new_tab_menu_and_workspace_default_provider_resolution(cx: &mut
 #[gpui::test]
 async fn sidebar_workspace_and_chat_reorder_persists_across_rehydration(cx: &mut TestAppContext) {
     let temp_dir = TempDir::new().expect("temp data dir");
-    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
 
     init_test_app(cx);
 
     let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
 
-    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let (ws_1, ws_2, chat_1, chat_2, chat_3) = store.update(visual_cx, |store, cx| {
         let ws_1 = store
@@ -13154,7 +13155,7 @@ async fn sidebar_workspace_and_chat_reorder_persists_across_rehydration(cx: &mut
         );
     });
 
-    // Rehydrate a fresh AppStore from the same SQLite bridge and confirm both orders persist.
+    // Rehydrate a fresh AppState from the same SQLite bridge and confirm both orders persist.
     let hydrated = bridge
         .rehydrate_state_for_test()
         .await
@@ -13165,7 +13166,7 @@ async fn sidebar_workspace_and_chat_reorder_persists_across_rehydration(cx: &mut
 
         let appearance = window.appearance();
 
-        cx.new(|cx| AppStore::hydrate(bridge.clone(), hydrated, appearance, cx))
+        cx.new(|cx| AppState::hydrate(bridge.clone(), hydrated, appearance, cx))
     });
 
     rehydrated_store.read_with(visual_cx, |store, _| {
@@ -13195,7 +13196,7 @@ async fn sidebar_workspace_context_menu_rename_settings_history_and_bulk_actions
     cx: &mut TestAppContext,
 ) {
     let temp_dir = TempDir::new().expect("temp data dir");
-    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
 
     init_test_app(cx);
 
@@ -13204,7 +13205,7 @@ async fn sidebar_workspace_context_menu_rename_settings_history_and_bulk_actions
     let (store, overlays, sidebar, settings_dialog, project_history) =
         view.read_with(visual_cx, |v, _| {
             (
-                v.store().clone(),
+                v.state().clone(),
                 v.overlays().clone(),
                 v.sidebar().clone(),
                 v.settings_dialog().clone(),
@@ -13373,14 +13374,14 @@ async fn sidebar_workspace_context_menu_rename_settings_history_and_bulk_actions
 #[gpui::test]
 async fn sidebar_chat_row_indicators_and_lifecycle_menus(cx: &mut TestAppContext) {
     let temp_dir = TempDir::new().expect("temp data dir");
-    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
 
     init_test_app(cx);
 
     let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let (store, overlays) =
-        view.read_with(visual_cx, |v, _| (v.store().clone(), v.overlays().clone()));
+        view.read_with(visual_cx, |v, _| (v.state().clone(), v.overlays().clone()));
 
     let (ws, parent_chat, fork_task) = store.update(visual_cx, |store, cx| {
         let ws = store
@@ -13472,7 +13473,7 @@ async fn sidebar_chat_row_indicators_and_lifecycle_menus(cx: &mut TestAppContext
                 .any(|c| c.chat_id == forked_chat.chat_id)
         );
 
-        store.bridge().clone()
+        store.runtime().clone()
     });
 
     let history = archive_bridge
@@ -13525,11 +13526,11 @@ async fn hibernated_chat_persists_across_restart_closes_and_resumes_with_backgro
 
     let (ws_id, chat_a_id) = {
         let bridge =
-            RuntimeBridge::open_at(persist_dir.path().to_path_buf()).expect("open persistent db");
+            AppRuntime::open_at(persist_dir.path().to_path_buf()).expect("open persistent db");
 
         let (view, visual_cx) = mount_main_view(bridge, cx);
 
-        let store = view.read_with(visual_cx, |v, _| v.store().clone());
+        let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
         let (ws, chat_a) = store.update(visual_cx, |s, cx| {
             let ws = s
@@ -13561,7 +13562,7 @@ async fn hibernated_chat_persists_across_restart_closes_and_resumes_with_backgro
         assert!(visual_cx.debug_bounds("hibernated-close-btn").is_some());
 
         store
-            .read_with(visual_cx, |s, _| s.bridge().clone())
+            .read_with(visual_cx, |s, _| s.runtime().clone())
             .flush_db()
             .await;
 
@@ -13571,12 +13572,12 @@ async fn hibernated_chat_persists_across_restart_closes_and_resumes_with_backgro
     // Reopen from the same SQLite directory to simulate an app restart.
     {
         let reopened =
-            RuntimeBridge::open_at(persist_dir.path().to_path_buf()).expect("reopen persistent db");
+            AppRuntime::open_at(persist_dir.path().to_path_buf()).expect("reopen persistent db");
 
         let (view, visual_cx) = mount_main_view(reopened, cx);
 
         let (store, overlays) =
-            view.read_with(visual_cx, |v, _| (v.store().clone(), v.overlays().clone()));
+            view.read_with(visual_cx, |v, _| (v.state().clone(), v.overlays().clone()));
 
         store.read_with(visual_cx, |s, _| {
             let active = s.active_chat().expect("restored active chat");
@@ -13610,7 +13611,7 @@ async fn hibernated_chat_persists_across_restart_closes_and_resumes_with_backgro
         let close_bridge = store.read_with(visual_cx, |s, _| {
             assert!(!s.chats().iter().any(|c| c.chat_id == chat_a_id));
 
-            s.bridge().clone()
+            s.runtime().clone()
         });
 
         let history = close_bridge
@@ -13637,7 +13638,7 @@ async fn hibernated_chat_persists_across_restart_closes_and_resumes_with_backgro
     }
 
     impl TestAgentClient for PausedWarmClient {
-        fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, RuntimeError>> {
+        fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, ChatError>> {
             let startup_barrier = self.startup_barrier.clone();
             let paused_in_init = self.paused_in_init.clone();
 
@@ -13665,7 +13666,7 @@ async fn hibernated_chat_persists_across_restart_closes_and_resumes_with_backgro
             &self,
             _external_chat_id: ExternalChatId,
             submission: PromptSubmission,
-        ) -> BoxFuture<'_, Result<PromptOutcome, RuntimeError>> {
+        ) -> BoxFuture<'_, Result<PromptOutcome, ChatError>> {
             let events_tx = self.events_tx.clone();
 
             Box::pin(async move {
@@ -13704,15 +13705,15 @@ async fn hibernated_chat_persists_across_restart_closes_and_resumes_with_backgro
         }
     });
 
-    let bridge = RuntimeBridge::open_in_memory_with_factory(data_dir.path(), Some(factory))
+    let bridge = AppRuntime::open_in_memory_with_factory(data_dir.path(), Some(factory))
         .expect("warm bridge");
 
     let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
 
     wait_for_runtime(&bridge, visual_cx).await;
 
-    let runtime = bridge.runtime().expect("runtime started");
-    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+    let runtime = bridge.chat_runtime().expect("runtime started");
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let ws = store.update(visual_cx, |s, cx| {
         s.add_workspace(
@@ -13757,7 +13758,7 @@ async fn hibernated_chat_persists_across_restart_closes_and_resumes_with_backgro
 
     assert_eq!(spawn_count.load(Ordering::SeqCst), 1);
 
-    // Hibernate and verify ActiveChat is evicted from AppRuntime memory.
+    // Hibernate and verify ActiveChat is evicted from ChatRuntime memory.
     store.update(visual_cx, |s, cx| {
         s.hibernate_chat(&chat.chat_id, cx);
     });
@@ -13769,7 +13770,7 @@ async fn hibernated_chat_persists_across_restart_closes_and_resumes_with_backgro
 
     assert!(
         runtime.get_active_chat(&chat.chat_id).is_none(),
-        "hibernating must evict ActiveChat from AppRuntime"
+        "hibernating must evict ActiveChat from ChatRuntime"
     );
     assert!(visual_cx.debug_bounds("hibernated-chat-card").is_some());
 
@@ -13906,11 +13907,11 @@ async fn workspace_trust_modal_switches_file_tabs_copies_full_preview_and_shows_
     )
     .expect("write .claude/settings.json");
 
-    let bridge = RuntimeBridge::open_in_memory(data_dir.path()).expect("open bridge");
+    let bridge = AppRuntime::open_in_memory(data_dir.path()).expect("open bridge");
 
     let (view, visual_cx) = mount_main_view(bridge, cx);
 
-    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let ws = store.update(visual_cx, |s, cx| {
         s.add_workspace(
@@ -14047,12 +14048,12 @@ async fn window_bounds_close_guard_and_dont_ask_again_roundtrip(cx: &mut TestApp
 
     // 2. Persistent window bounds, "Don't ask again", and window close guard.
     let temp_dir = TempDir::new().expect("sys integration data dir");
-    let bridge = RuntimeBridge::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
+    let bridge = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
 
     let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let (store, overlays) =
-        view.read_with(visual_cx, |v, _| (v.store().clone(), v.overlays().clone()));
+        view.read_with(visual_cx, |v, _| (v.state().clone(), v.overlays().clone()));
 
     let saved = PersistedWindowBounds {
         x: 160,
@@ -14067,11 +14068,11 @@ async fn window_bounds_close_guard_and_dont_ask_again_roundtrip(cx: &mut TestApp
     });
 
     store
-        .read_with(visual_cx, |s, _| s.bridge().clone())
+        .read_with(visual_cx, |s, _| s.runtime().clone())
         .flush_db()
         .await;
 
-    let reopened = RuntimeBridge::open_at(temp_dir.path().to_path_buf()).expect("reopen bridge");
+    let reopened = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("reopen bridge");
 
     assert_eq!(reopened.load_saved_window_bounds(), Some(saved));
 
@@ -14183,11 +14184,11 @@ async fn system_locale_detection_and_three_way_selector_roundtrip(cx: &mut TestA
     let _os_locale = detect_os_system_locale();
 
     let temp_dir = TempDir::new().expect("system locale data dir");
-    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open bridge");
+    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open bridge");
 
     let (view, visual_cx) = mount_main_view(bridge, cx);
 
-    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     store.update(visual_cx, |s, cx| {
         s.set_system_locale_for_test(ResolvedLocale::ZhCn, cx);
@@ -14230,13 +14231,13 @@ async fn shortcut_recording_pauses_global_hotkeys_and_captures_existing_chords(
     init_test_app(cx);
 
     let temp_dir = TempDir::new().expect("shortcut recording data dir");
-    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open bridge");
+    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open bridge");
 
     let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let (store, overlays, settings_dialog) = view.read_with(visual_cx, |v, _| {
         (
-            v.store().clone(),
+            v.state().clone(),
             v.overlays().clone(),
             v.settings_dialog().clone(),
         )
@@ -14498,14 +14499,14 @@ async fn settings_about_copies_system_info_and_persists_update_preferences(
 ) {
     let temp_dir = TempDir::new().expect("temp data dir");
     let data_path = temp_dir.path().to_path_buf();
-    let bridge = RuntimeBridge::open_at(data_path.clone()).expect("open bridge");
+    let bridge = AppRuntime::open_at(data_path.clone()).expect("open bridge");
 
     init_test_app(cx);
 
     let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let (store, overlays) = view.read_with(visual_cx, |main_view, _| {
-        (main_view.store().clone(), main_view.overlays().clone())
+        (main_view.state().clone(), main_view.overlays().clone())
     });
 
     overlays.update(visual_cx, |overlays, cx| {
@@ -14536,11 +14537,11 @@ async fn settings_about_copies_system_info_and_persists_update_preferences(
     visual_cx.run_until_parked();
 
     store
-        .read_with(visual_cx, |s, _| s.bridge().clone())
+        .read_with(visual_cx, |s, _| s.runtime().clone())
         .flush_db()
         .await;
 
-    let reopened = RuntimeBridge::open_at(data_path).expect("reopen bridge");
+    let reopened = AppRuntime::open_at(data_path).expect("reopen bridge");
     let hydrated = reopened.hydrate_initial_state().expect("hydrate state");
 
     assert!(!hydrated.persisted_app_state.preferences.auto_check_updates);
@@ -14569,7 +14570,7 @@ async fn updater_mock_flow_downloads_waits_for_busy_chat_and_installs_when_idle(
     fs::create_dir_all(&workspace_dir).expect("create workspace dir");
     fs::write(install_dir.join(mock_binary_name), b"old-v3-exe").expect("seed old exe");
 
-    let bridge = RuntimeBridge::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
+    let bridge = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
 
     init_test_app(cx);
 
@@ -14605,7 +14606,7 @@ async fn updater_mock_flow_downloads_waits_for_busy_chat_and_installs_when_idle(
     let feed_base_url = spawn_mock_update_feed_server("3.0.1", zip_bytes, visual_cx);
 
     let (store, updater) = view.read_with(visual_cx, |main_view, _| {
-        (main_view.store().clone(), main_view.updater().clone())
+        (main_view.state().clone(), main_view.updater().clone())
     });
 
     let real_config = UpdaterRuntimeConfig {
@@ -14713,7 +14714,7 @@ async fn updater_non_writable_install_dir_prompts_manual_download_and_can_dismis
     let temp_dir = TempDir::new().expect("temp data dir");
     let updates_dir = temp_dir.path().join("updates");
     let unwritable_install_dir = temp_dir.path().join("missing-readonly-install");
-    let bridge = RuntimeBridge::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
+    let bridge = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
 
     init_test_app(cx);
 
@@ -14746,7 +14747,7 @@ async fn updater_non_writable_install_dir_prompts_manual_download_and_can_dismis
 
     let (store, overlays, updater) = view.read_with(visual_cx, |main_view, _| {
         (
-            main_view.store().clone(),
+            main_view.state().clone(),
             main_view.overlays().clone(),
             main_view.updater().clone(),
         )
@@ -14822,13 +14823,13 @@ async fn composer_isolates_draft_state_per_chat_tab_and_prunes_closed_tabs(
     cx: &mut TestAppContext,
 ) {
     let temp_dir = TempDir::new().expect("temp data dir");
-    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
 
     init_test_app(cx);
 
     let (view, visual_cx) = mount_main_view(bridge, cx);
 
-    let store = view.read_with(visual_cx, |main_view, _| main_view.store().clone());
+    let store = view.read_with(visual_cx, |main_view, _| main_view.state().clone());
 
     let (ws_id, chat_a, chat_b) = store.update(visual_cx, |store, cx| {
         let ws = store
@@ -15012,13 +15013,13 @@ async fn composer_isolates_draft_state_per_chat_tab_and_prunes_closed_tabs(
 #[gpui::test]
 async fn composer_focuses_on_chat_click_and_tab_switch(cx: &mut TestAppContext) {
     let temp_dir = TempDir::new().expect("temp data dir");
-    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
 
     init_test_app(cx);
 
     let (view, visual_cx) = mount_main_view(bridge, cx);
 
-    let store = view.read_with(visual_cx, |main_view, _| main_view.store().clone());
+    let store = view.read_with(visual_cx, |main_view, _| main_view.state().clone());
 
     let (chat_a, chat_b) = store.update(visual_cx, |store, cx| {
         let ws = store
@@ -15210,14 +15211,14 @@ async fn submitting_prompt_shows_optimistic_bubble_before_background_trust_and_d
     .expect("write .mcp.json");
 
     let bridge =
-        RuntimeBridge::open_in_memory_with_factory(data_dir.path(), Some(mock_streaming_factory()))
+        AppRuntime::open_in_memory_with_factory(data_dir.path(), Some(mock_streaming_factory()))
             .expect("open runtime");
 
     let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
 
     wait_for_runtime(&bridge, visual_cx).await;
 
-    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let ws = store.update(visual_cx, |store, cx| {
         store
@@ -15472,7 +15473,7 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
 
     fs::write(&codex_file, format!("{}\n", codex_lines.join("\n"))).expect("write codex jsonl");
 
-    let bridge = RuntimeBridge::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
+    let bridge = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
 
     bridge.set_external_scan_roots_override(Some(ExternalScanRootsOverride {
         claude_dirs: Some(vec![claude_root.path().to_path_buf()]),
@@ -15485,7 +15486,7 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
     let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
 
     // Add workspace + an initial blank chat so composer `/import` is active.
-    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let ws = store
         .update(visual_cx, |s, cx| {
@@ -16113,7 +16114,7 @@ impl TestAgentClient for ScriptedSubagentClient {
         &self,
         _external_chat_id: ExternalChatId,
         _prompt: PromptSubmission,
-    ) -> BoxFuture<'_, Result<PromptOutcome, RuntimeError>> {
+    ) -> BoxFuture<'_, Result<PromptOutcome, ChatError>> {
         let state = Arc::clone(&self.state);
 
         Box::pin(async move {
@@ -16133,7 +16134,7 @@ impl TestAgentClient for ScriptedSubagentClient {
     fn cancel_turn(
         &self,
         _external_chat_id: ExternalChatId,
-    ) -> BoxFuture<'_, Result<(), RuntimeError>> {
+    ) -> BoxFuture<'_, Result<(), ChatError>> {
         let state = Arc::clone(&self.state);
 
         Box::pin(async move {
@@ -16149,7 +16150,7 @@ impl TestAgentClient for ScriptedSubagentClient {
         &self,
         _external_chat_id: ExternalChatId,
         subagent_id: SubagentId,
-    ) -> BoxFuture<'_, Result<SubagentStopOutcome, RuntimeError>> {
+    ) -> BoxFuture<'_, Result<SubagentStopOutcome, ChatError>> {
         let state = Arc::clone(&self.state);
 
         Box::pin(async move {
@@ -16177,7 +16178,7 @@ async fn subagent_end_to_end_live_stream_rebind_nesting_needs_you_stop_and_dorma
 
     let state_for_factory = Arc::clone(&state);
 
-    let bridge = RuntimeBridge::open_in_memory_with_factory(
+    let bridge = AppRuntime::open_in_memory_with_factory(
         data_dir.path(),
         Some(simple_client_factory(move |tx| {
             *state_for_factory.events_tx.lock() = Some(tx);
@@ -16193,13 +16194,13 @@ async fn subagent_end_to_end_live_stream_rebind_nesting_needs_you_stop_and_dorma
 
     assert!(
         pump_until(visual_cx, |vcx| {
-            view.read_with(vcx, |v, cx| v.store().read(cx).runtime_ready())
+            view.read_with(vcx, |v, cx| v.state().read(cx).runtime_ready())
         })
         .await,
         "runtime must boot"
     );
 
-    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let (ws_id, chat_id) = store.update(visual_cx, |store, cx| {
         let ws = store
@@ -16618,13 +16619,13 @@ async fn background_subagent_approval_notification_includes_subagent_label_prefi
     init_test_app(cx);
 
     let data_dir = TempDir::new().expect("data dir");
-    let bridge = RuntimeBridge::open_in_memory(data_dir.path()).expect("open bridge");
+    let bridge = AppRuntime::open_in_memory(data_dir.path()).expect("open bridge");
 
     let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let captured = Arc::new(Mutex::new(Vec::<DesktopNotification>::new()));
     let sink = Arc::clone(&captured);
-    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let bg_chat_id = store.update(visual_cx, |store, cx| {
         store.set_notification_sink_for_test(Some(Rc::new(move |note| {
@@ -16692,7 +16693,7 @@ async fn antigravity_startup_and_resume_preserve_provider_defaults_and_saved_opt
     }
 
     impl TestAgentClient for AntigravityDefaultsClient {
-        fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, RuntimeError>> {
+        fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, ChatError>> {
             Box::pin(async {
                 Ok(InitializeOutcome {
                     agent_name: Some("MockAntigravity".to_string()),
@@ -16715,7 +16716,7 @@ async fn antigravity_startup_and_resume_preserve_provider_defaults_and_saved_opt
             _cwd: String,
             _additional_dirs: Vec<String>,
             _mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+        ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
             let initial_options = self.options.lock().clone();
 
             Box::pin(async move {
@@ -16733,7 +16734,7 @@ async fn antigravity_startup_and_resume_preserve_provider_defaults_and_saved_opt
             _cwd: String,
             _additional_dirs: Vec<String>,
             _mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+        ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
             let initial_options = self.options.lock().clone();
 
             Box::pin(async move {
@@ -16749,7 +16750,7 @@ async fn antigravity_startup_and_resume_preserve_provider_defaults_and_saved_opt
             &self,
             _external_chat_id: ExternalChatId,
             submission: PromptSubmission,
-        ) -> BoxFuture<'_, Result<PromptOutcome, RuntimeError>> {
+        ) -> BoxFuture<'_, Result<PromptOutcome, ChatError>> {
             let call_log = Arc::clone(&self.call_log);
             let tx = self.events_tx.clone();
 
@@ -16773,7 +16774,7 @@ async fn antigravity_startup_and_resume_preserve_provider_defaults_and_saved_opt
             &self,
             _external_chat_id: ExternalChatId,
             mode_id: String,
-        ) -> BoxFuture<'_, Result<(), RuntimeError>> {
+        ) -> BoxFuture<'_, Result<(), ChatError>> {
             let call_log = Arc::clone(&self.call_log);
             let options = Arc::clone(&self.options);
             let tx = self.events_tx.clone();
@@ -16805,7 +16806,7 @@ async fn antigravity_startup_and_resume_preserve_provider_defaults_and_saved_opt
             _external_chat_id: ExternalChatId,
             config_id: String,
             value: String,
-        ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, RuntimeError>> {
+        ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, ChatError>> {
             let call_log = Arc::clone(&self.call_log);
             let options = Arc::clone(&self.options);
             let tx = self.events_tx.clone();
@@ -16882,7 +16883,7 @@ async fn antigravity_startup_and_resume_preserve_provider_defaults_and_saved_opt
         options: Arc::new(Mutex::new(harness_defaults.clone())),
     });
 
-    let bridge = RuntimeBridge::open_in_memory_with_factory(temp_dir.path(), Some(factory))
+    let bridge = AppRuntime::open_in_memory_with_factory(temp_dir.path(), Some(factory))
         .expect("open bridge");
 
     init_test_app(cx);
@@ -16893,7 +16894,7 @@ async fn antigravity_startup_and_resume_preserve_provider_defaults_and_saved_opt
 
     let (store, composer) = view.read_with(visual_cx, |main_view, cx| {
         (
-            main_view.store().clone(),
+            main_view.state().clone(),
             main_view.workspace_view().read(cx).composer_view().clone(),
         )
     });
@@ -17146,13 +17147,13 @@ async fn composer_clipboard_paste_images_files_limit_and_generation_guard(cx: &m
     fs::write(&rust_file, "fn main() {}\n").unwrap();
     fs::create_dir(&sub_dir).unwrap();
 
-    let bridge = RuntimeBridge::open_in_memory(data_dir.path()).expect("open runtime");
+    let bridge = AppRuntime::open_in_memory(data_dir.path()).expect("open runtime");
 
     let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
 
     wait_for_runtime(&bridge, visual_cx).await;
 
-    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let ws = store.update(visual_cx, |store, cx| {
         store
@@ -17369,11 +17370,11 @@ async fn composer_clipboard_paste_images_files_limit_and_generation_guard(cx: &m
 async fn antigravity_live_resume_and_working_turn_do_not_trigger_false_external_sync_banner(
     cx: &mut TestAppContext,
 ) {
-    use nmd_protocol::chat::ExternalImportMeta;
-    use nmd_protocol::workspace::{ExternalChatSource, ExternalChatSyncState};
-    use nmd_runtime::external_sessions::{
+    use nmd_chat::external_sessions::{
         LOCAL_WRITE_SUPPRESSION_MS, inspect_chat_external_sync, read_file_watermark,
     };
+    use nmd_protocol::chat::ExternalImportMeta;
+    use nmd_protocol::workspace::{ExternalChatSource, ExternalChatSyncState};
     use nmd_storage::records::ChatRecordPatch;
 
     init_test_app(cx);
@@ -17391,7 +17392,7 @@ async fn antigravity_live_resume_and_working_turn_do_not_trigger_false_external_
             _cwd: String,
             _additional_dirs: Vec<String>,
             _mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+        ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
             Box::pin(async {
                 Ok(ChatSessionStart {
                     external_chat_id: ExternalChatId::from("ag-live-sync-1"),
@@ -17407,7 +17408,7 @@ async fn antigravity_live_resume_and_working_turn_do_not_trigger_false_external_
             _cwd: String,
             _additional_dirs: Vec<String>,
             _mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+        ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
             let log_path = self.log_path.clone();
             let resume_writes = Arc::clone(&self.resume_writes);
 
@@ -17439,7 +17440,7 @@ async fn antigravity_live_resume_and_working_turn_do_not_trigger_false_external_
             &self,
             _external_chat_id: ExternalChatId,
             _submission: PromptSubmission,
-        ) -> BoxFuture<'_, Result<PromptOutcome, RuntimeError>> {
+        ) -> BoxFuture<'_, Result<PromptOutcome, ChatError>> {
             let log_path = self.log_path.clone();
             let tx = self.events_tx.clone();
             let turn_release = Arc::clone(&self.turn_release);
@@ -17504,7 +17505,7 @@ async fn antigravity_live_resume_and_working_turn_do_not_trigger_false_external_
     let resume_writes_for_factory = Arc::clone(&resume_writes);
     let turn_release_for_factory = Arc::clone(&turn_release);
 
-    let bridge = RuntimeBridge::open_in_memory_with_factory(
+    let bridge = AppRuntime::open_in_memory_with_factory(
         data_dir.path(),
         Some(simple_client_factory(move |events_tx| {
             ResumeWriteAntigravityClient {
@@ -17521,13 +17522,13 @@ async fn antigravity_live_resume_and_working_turn_do_not_trigger_false_external_
 
     assert!(
         pump_until(visual_cx, |vcx| {
-            view.read_with(vcx, |v, cx| v.store().read(cx).runtime_ready())
+            view.read_with(vcx, |v, cx| v.state().read(cx).runtime_ready())
         })
         .await,
         "runtime must boot"
     );
 
-    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let ag_provider_id = store
         .read_with(visual_cx, |s, _| {
@@ -17898,7 +17899,7 @@ async fn harness_title_update_refreshes_topbar_and_sidebar_and_manual_rename_loc
             &self,
             _external_chat_id: ExternalChatId,
             _submission: PromptSubmission,
-        ) -> BoxFuture<'_, Result<PromptOutcome, RuntimeError>> {
+        ) -> BoxFuture<'_, Result<PromptOutcome, ChatError>> {
             let events_tx = self.events_tx.clone();
             let turn = self.turn_count.fetch_add(1, Ordering::SeqCst);
 
@@ -17946,7 +17947,7 @@ async fn harness_title_update_refreshes_topbar_and_sidebar_and_manual_rename_loc
     let renamed_titles = Arc::new(Mutex::new(Vec::new()));
     let renamed_for_factory = Arc::clone(&renamed_titles);
 
-    let bridge = RuntimeBridge::open_in_memory_with_factory(
+    let bridge = AppRuntime::open_in_memory_with_factory(
         data_dir.path(),
         Some(simple_client_factory(move |events_tx| AutoTitleClient {
             events_tx,
@@ -17962,7 +17963,7 @@ async fn harness_title_update_refreshes_topbar_and_sidebar_and_manual_rename_loc
 
     wait_for_runtime(&bridge, visual_cx).await;
 
-    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let ws = store.update(visual_cx, |store, cx| {
         store
@@ -18134,13 +18135,13 @@ async fn chat_tab_updated_at_tracks_user_messages_and_agent_replies_across_turns
     init_test_app(cx);
 
     let dir = TempDir::new().expect("temp dir");
-    let bridge = RuntimeBridge::open_in_memory(dir.path()).expect("open in-memory db");
+    let bridge = AppRuntime::open_in_memory(dir.path()).expect("open in-memory db");
 
     let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
 
     wait_for_runtime(&bridge, visual_cx).await;
 
-    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let ws = store.update(visual_cx, |store, cx| {
         store
@@ -18428,13 +18429,13 @@ async fn clicking_composer_send_and_stop_buttons_preserve_focus_and_sibling_cach
     cx: &mut TestAppContext,
 ) {
     let temp_dir = TempDir::new().expect("temp data dir");
-    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
 
     init_test_app(cx);
 
     let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
 
-    let store = view.read_with(visual_cx, |main_view, _| main_view.store().clone());
+    let store = view.read_with(visual_cx, |main_view, _| main_view.state().clone());
 
     let chat = store.update(visual_cx, |store, cx| {
         let ws = store
@@ -18661,13 +18662,13 @@ async fn sidebar_workspace_collapse_animates_smoothly_and_isolates_sibling_panes
     cx: &mut TestAppContext,
 ) {
     let temp_dir = TempDir::new().expect("temp data dir");
-    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
 
     init_test_app(cx);
 
     let (view, visual_cx) = mount_main_view(bridge, cx);
 
-    let store = view.read_with(visual_cx, |main_view, _| main_view.store().clone());
+    let store = view.read_with(visual_cx, |main_view, _| main_view.state().clone());
 
     let ws = store.update(visual_cx, |store, cx| {
         let ws = store
@@ -18811,7 +18812,7 @@ async fn sidebar_workspace_collapse_animates_smoothly_and_isolates_sibling_panes
         "sidebar workspace collapse animation must not redraw sibling cached panes"
     );
 
-    // Expanding programmatically via AppStore animates the workspace back to full height.
+    // Expanding programmatically via AppState animates the workspace back to full height.
     store.update(visual_cx, |store, cx| {
         store.toggle_workspace_collapsed(&ws.id, cx);
     });
@@ -18880,7 +18881,7 @@ async fn sidebar_workspace_collapse_animates_smoothly_and_isolates_sibling_panes
 #[gpui::test]
 async fn terminal_settings_profiles_scroll_does_not_scroll_outer_dialog(cx: &mut TestAppContext) {
     let temp_dir = TempDir::new().expect("temp data dir");
-    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
 
     init_test_app(cx);
 
@@ -18888,7 +18889,7 @@ async fn terminal_settings_profiles_scroll_does_not_scroll_outer_dialog(cx: &mut
 
     let (store, overlays, settings_dialog) = view.read_with(visual_cx, |main_view, _| {
         (
-            main_view.store().clone(),
+            main_view.state().clone(),
             main_view.overlays().clone(),
             main_view.settings_dialog().clone(),
         )
@@ -18990,7 +18991,7 @@ async fn terminal_settings_profiles_scroll_does_not_scroll_outer_dialog(cx: &mut
 #[gpui::test]
 async fn sidebar_add_workspace_button_fades_in_and_out_on_header_hover(cx: &mut TestAppContext) {
     let temp_dir = TempDir::new().expect("temp data dir");
-    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
 
     init_test_app(cx);
 
@@ -19226,7 +19227,7 @@ async fn remote_settings_pair_ios_button_stays_within_card_bounds(cx: &mut TestA
     use nmd_protocol::remote::{RemoteHostStatus, RemoteRelayConfigSummary, RemoteRelayStatus};
 
     let temp_dir = TempDir::new().expect("temp data dir");
-    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
 
     init_test_app(cx);
 
@@ -19310,7 +19311,7 @@ async fn onboarding_fresh_vs_existing_user_hydration(cx: &mut TestAppContext) {
     let fresh_dir = TempDir::new().expect("fresh temp dir");
 
     let fresh_bridge =
-        RuntimeBridge::open_in_memory(fresh_dir.path()).expect("open fresh in-memory bridge");
+        AppRuntime::open_in_memory(fresh_dir.path()).expect("open fresh in-memory bridge");
 
     init_test_app(cx);
 
@@ -19320,7 +19321,7 @@ async fn onboarding_fresh_vs_existing_user_hydration(cx: &mut TestAppContext) {
 
     fresh_visual_cx.run_until_parked();
 
-    let fresh_store = fresh_view.read_with(fresh_visual_cx, |v, _| v.store().clone());
+    let fresh_store = fresh_view.read_with(fresh_visual_cx, |v, _| v.state().clone());
 
     assert!(!fresh_store.read_with(fresh_visual_cx, |s, _| s.onboarding_completed()));
     assert!(fresh_store.read_with(fresh_visual_cx, |s, _| {
@@ -19331,7 +19332,7 @@ async fn onboarding_fresh_vs_existing_user_hydration(cx: &mut TestAppContext) {
     let existing_dir = TempDir::new().expect("existing temp dir");
 
     let existing_bridge =
-        RuntimeBridge::open_at(existing_dir.path().to_path_buf()).expect("open existing bridge");
+        AppRuntime::open_at(existing_dir.path().to_path_buf()).expect("open existing bridge");
 
     let ws_root = TempDir::new().expect("ws root");
 
@@ -19350,7 +19351,7 @@ async fn onboarding_fresh_vs_existing_user_hydration(cx: &mut TestAppContext) {
     existing_bridge.flush_db().await;
 
     let existing_bridge =
-        RuntimeBridge::open_at(existing_dir.path().to_path_buf()).expect("reopen seeded bridge");
+        AppRuntime::open_at(existing_dir.path().to_path_buf()).expect("reopen seeded bridge");
 
     let (existing_view, existing_visual_cx) = cx.add_window_view(|window, cx| {
         MainView::new_with_bridge(Instant::now(), existing_bridge.clone(), window, cx)
@@ -19358,7 +19359,7 @@ async fn onboarding_fresh_vs_existing_user_hydration(cx: &mut TestAppContext) {
 
     existing_visual_cx.run_until_parked();
 
-    let existing_store = existing_view.read_with(existing_visual_cx, |v, _| v.store().clone());
+    let existing_store = existing_view.read_with(existing_visual_cx, |v, _| v.state().clone());
 
     assert!(existing_store.read_with(existing_visual_cx, |s, _| s.onboarding_completed()));
     assert!(!existing_store.read_with(existing_visual_cx, |s, _| {
@@ -19381,11 +19382,11 @@ async fn onboarding_fresh_vs_existing_user_hydration(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn onboarding_wizard_commits_harnesses_and_prewarms_models(cx: &mut TestAppContext) {
+    use nmd_chat::agent_client::{BoxFuture, ClientEvent, SharedAgentClient};
+    use nmd_chat::error::ChatError;
+    use nmd_chat::provider_ops::{OnboardingDetectState, OnboardingHarnessCandidate};
+    use nmd_chat::runtime::{AgentClientFactory, ClientSpawnRequest};
     use nmd_protocol::provider::ProviderOptions;
-    use nmd_runtime::agent_client::{BoxFuture, ClientEvent, SharedAgentClient};
-    use nmd_runtime::app_runtime::{AgentClientFactory, ClientSpawnRequest};
-    use nmd_runtime::error::RuntimeError;
-    use nmd_runtime::provider_ops::{OnboardingDetectState, OnboardingHarnessCandidate};
     use tokio::sync::mpsc;
 
     struct OnboardingDiscoveryFactory;
@@ -19396,15 +19397,15 @@ async fn onboarding_wizard_commits_harnesses_and_prewarms_models(cx: &mut TestAp
             _request: ClientSpawnRequest,
         ) -> BoxFuture<
             '_,
-            Result<(SharedAgentClient, mpsc::UnboundedReceiver<ClientEvent>), RuntimeError>,
+            Result<(SharedAgentClient, mpsc::UnboundedReceiver<ClientEvent>), ChatError>,
         > {
-            Box::pin(async { Err(RuntimeError::internal("spawn not used in onboarding test")) })
+            Box::pin(async { Err(ChatError::internal("spawn not used in onboarding test")) })
         }
 
         fn discover_provider_models(
             &self,
             request: ClientSpawnRequest,
-        ) -> BoxFuture<'_, Result<Vec<DiscoveredProviderModel>, RuntimeError>> {
+        ) -> BoxFuture<'_, Result<Vec<DiscoveredProviderModel>, ChatError>> {
             Box::pin(async move {
                 match request.provider.kind() {
                     ProviderKind::Claude => Ok(vec![
@@ -19430,9 +19431,9 @@ async fn onboarding_wizard_commits_harnesses_and_prewarms_models(cx: &mut TestAp
                         is_default: Some(true),
                         options: None,
                     }]),
-                    ProviderKind::Codex => Err(RuntimeError::auth_required(
-                        "Codex account is not signed in.",
-                    )),
+                    ProviderKind::Codex => {
+                        Err(ChatError::auth_required("Codex account is not signed in."))
+                    }
                     _ => Ok(Vec::new()),
                 }
             })
@@ -19442,7 +19443,7 @@ async fn onboarding_wizard_commits_harnesses_and_prewarms_models(cx: &mut TestAp
     let temp_dir = TempDir::new().expect("temp data dir");
     let factory: Arc<dyn AgentClientFactory> = Arc::new(OnboardingDiscoveryFactory);
 
-    let bridge = RuntimeBridge::open_in_memory_with_factory(temp_dir.path(), Some(factory))
+    let bridge = AppRuntime::open_in_memory_with_factory(temp_dir.path(), Some(factory))
         .expect("open in-memory bridge with onboarding factory");
 
     bridge.set_onboarding_candidates_override(Some(vec![
@@ -19516,13 +19517,13 @@ async fn onboarding_wizard_commits_harnesses_and_prewarms_models(cx: &mut TestAp
 
     let (store, overlays, onboarding) = view.read_with(visual_cx, |v, _| {
         (
-            v.store().clone(),
+            v.state().clone(),
             v.overlays().clone(),
             v.onboarding_dialog().clone(),
         )
     });
 
-    // Wait for async AppRuntime boot so refresh_provider_models executes immediately.
+    // Wait for async ChatRuntime boot so refresh_provider_models executes immediately.
     pump_until(visual_cx, |visual_cx| {
         store.read_with(visual_cx, |s, _| s.runtime_ready())
     })
@@ -19803,7 +19804,7 @@ async fn onboarding_wizard_commits_harnesses_and_prewarms_models(cx: &mut TestAp
 #[gpui::test]
 async fn onboarding_skip_marks_completed_and_composer_tracks_refreshing(cx: &mut TestAppContext) {
     let temp_dir = TempDir::new().expect("temp data dir");
-    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
 
     bridge.set_onboarding_candidates_override(Some(Vec::new()));
 
@@ -19813,7 +19814,7 @@ async fn onboarding_skip_marks_completed_and_composer_tracks_refreshing(cx: &mut
 
     let (store, overlays, onboarding) = view.read_with(visual_cx, |v, _| {
         (
-            v.store().clone(),
+            v.state().clone(),
             v.overlays().clone(),
             v.onboarding_dialog().clone(),
         )
@@ -19872,7 +19873,7 @@ async fn provider_settings_custom_api_endpoint_and_key_persist_encrypted_and_cle
     init_test_app(cx);
 
     let data_dir = TempDir::new().expect("data dir");
-    let bridge = RuntimeBridge::open_in_memory(data_dir.path()).expect("open runtime");
+    let bridge = AppRuntime::open_in_memory(data_dir.path()).expect("open runtime");
 
     let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
 
@@ -19922,7 +19923,7 @@ async fn provider_settings_custom_api_endpoint_and_key_persist_encrypted_and_cle
         pump_until(visual_cx, |vcx| {
             view.read_with(vcx, |main_view, cx| {
                 main_view
-                    .store()
+                    .state()
                     .read(cx)
                     .provider_by_id(&codex_id)
                     .is_some_and(|p| {
@@ -19936,7 +19937,7 @@ async fn provider_settings_custom_api_endpoint_and_key_persist_encrypted_and_cle
 
     let saved_codex = view.read_with(visual_cx, |main_view, cx| {
         main_view
-            .store()
+            .state()
             .read(cx)
             .provider_by_id(&codex_id)
             .cloned()
@@ -19983,7 +19984,7 @@ async fn provider_settings_custom_api_endpoint_and_key_persist_encrypted_and_cle
             view.read_with(vcx, |main_view, cx| {
                 matches!(
                     main_view
-                        .store()
+                        .state()
                         .read(cx)
                         .provider_by_id(&codex_id)
                         .map(|p| &p.options),
@@ -19997,7 +19998,7 @@ async fn provider_settings_custom_api_endpoint_and_key_persist_encrypted_and_cle
 
     let codex_after_edit = view.read_with(visual_cx, |main_view, cx| {
         main_view
-            .store()
+            .state()
             .read(cx)
             .provider_by_id(&codex_id)
             .cloned()
@@ -20063,7 +20064,7 @@ async fn live_composer_mouse_click_model_switch_updates_backend_and_turn_after_p
             _cwd: String,
             _additional_dirs: Vec<String>,
             _mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+        ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
             let options = self.build_options();
 
             Box::pin(async move {
@@ -20081,7 +20082,7 @@ async fn live_composer_mouse_click_model_switch_updates_backend_and_turn_after_p
             cwd: String,
             additional_dirs: Vec<String>,
             mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+        ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
             self.start_chat(cwd, additional_dirs, mcp_servers)
         }
 
@@ -20091,7 +20092,7 @@ async fn live_composer_mouse_click_model_switch_updates_backend_and_turn_after_p
             cwd: String,
             additional_dirs: Vec<String>,
             mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+        ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
             self.start_chat(cwd, additional_dirs, mcp_servers)
         }
 
@@ -20099,7 +20100,7 @@ async fn live_composer_mouse_click_model_switch_updates_backend_and_turn_after_p
             &self,
             _id: ExternalChatId,
             _submission: PromptSubmission,
-        ) -> BoxFuture<'_, Result<PromptOutcome, RuntimeError>> {
+        ) -> BoxFuture<'_, Result<PromptOutcome, ChatError>> {
             let active_model = self.current_model.lock().clone();
 
             self.prompt_models.lock().push(active_model);
@@ -20117,7 +20118,7 @@ async fn live_composer_mouse_click_model_switch_updates_backend_and_turn_after_p
             _id: ExternalChatId,
             config_id: String,
             value: String,
-        ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, RuntimeError>> {
+        ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, ChatError>> {
             self.config_calls
                 .lock()
                 .push((config_id.clone(), value.clone()));
@@ -20174,17 +20175,17 @@ async fn live_composer_mouse_click_model_switch_updates_backend_and_turn_after_p
         Ok((client, rx))
     });
 
-    let bridge = RuntimeBridge::open_in_memory_with_factory(data_dir.path(), Some(factory))
+    let bridge = AppRuntime::open_in_memory_with_factory(data_dir.path(), Some(factory))
         .expect("open runtime with factory");
 
     let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
 
     assert!(
-        pump_until(visual_cx, |_| bridge.runtime().is_some()).await,
+        pump_until(visual_cx, |_| bridge.chat_runtime().is_some()).await,
         "runtime must initialize"
     );
 
-    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let composer = view.read_with(visual_cx, |v, cx| {
         v.workspace_view().read(cx).composer_view().clone()
@@ -20330,7 +20331,7 @@ async fn question_card_wraps_long_text_and_folds_optional_freeform_inline(cx: &m
             &self,
             _external_chat_id: ExternalChatId,
             _submission: PromptSubmission,
-        ) -> BoxFuture<'_, Result<PromptOutcome, RuntimeError>> {
+        ) -> BoxFuture<'_, Result<PromptOutcome, ChatError>> {
             let tx = self.events_tx.clone();
             let answer_out = Arc::clone(&self.answer_out);
 
@@ -20453,7 +20454,7 @@ async fn question_card_wraps_long_text_and_folds_optional_freeform_inline(cx: &m
     let answer_out: Arc<Mutex<Option<QuestionDecision>>> = Arc::new(Mutex::new(None));
     let answer_out_for_factory = Arc::clone(&answer_out);
 
-    let bridge = RuntimeBridge::open_in_memory_with_factory(
+    let bridge = AppRuntime::open_in_memory_with_factory(
         dir.path(),
         Some(simple_client_factory(move |events_tx| LongQuestionClient {
             events_tx,
@@ -20466,7 +20467,7 @@ async fn question_card_wraps_long_text_and_folds_optional_freeform_inline(cx: &m
 
     wait_for_runtime(&bridge, visual_cx).await;
 
-    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
     let ws = store.update(visual_cx, |store, cx| {
         store
@@ -20604,7 +20605,7 @@ async fn provider_env_editor_uses_preset_select_and_type_dropdown_after_checkbox
     init_test_app(cx);
 
     let data_dir = TempDir::new().expect("data dir");
-    let bridge = RuntimeBridge::open_in_memory(data_dir.path()).expect("open runtime");
+    let bridge = AppRuntime::open_in_memory(data_dir.path()).expect("open runtime");
 
     let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
 
@@ -20697,7 +20698,7 @@ async fn provider_env_editor_uses_preset_select_and_type_dropdown_after_checkbox
         pump_until(visual_cx, |vcx| {
             view.read_with(vcx, |main_view, cx| {
                 main_view
-                    .store()
+                    .state()
                     .read(cx)
                     .provider_by_id(&claude_id)
                     .is_some_and(|p| {
@@ -20713,7 +20714,7 @@ async fn provider_env_editor_uses_preset_select_and_type_dropdown_after_checkbox
 
     let env_after_unset = view.read_with(visual_cx, |main_view, cx| {
         main_view
-            .store()
+            .state()
             .read(cx)
             .provider_by_id(&claude_id)
             .expect("claude present")
@@ -20733,7 +20734,7 @@ async fn provider_env_editor_uses_preset_select_and_type_dropdown_after_checkbox
         pump_until(visual_cx, |vcx| {
             view.read_with(vcx, |main_view, cx| {
                 main_view
-                    .store()
+                    .state()
                     .read(cx)
                     .provider_by_id(&claude_id)
                     .is_some_and(|p| {
@@ -20749,7 +20750,7 @@ async fn provider_env_editor_uses_preset_select_and_type_dropdown_after_checkbox
 
     let env_after_set = view.read_with(visual_cx, |main_view, cx| {
         main_view
-            .store()
+            .state()
             .read(cx)
             .provider_by_id(&claude_id)
             .expect("claude present")

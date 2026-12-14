@@ -5,7 +5,7 @@ use nmd_protocol::chat::{
     question_prompt_title,
 };
 
-use crate::app_store::ChatActivitySummary;
+use crate::app_state::ChatActivitySummary;
 
 pub(super) fn derive_chat_activity(
     slots: &ViewSlots,

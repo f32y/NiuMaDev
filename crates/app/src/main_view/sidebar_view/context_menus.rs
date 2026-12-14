@@ -8,7 +8,7 @@ use nmd_ui::{ContextMenu, ContextMenuItem, IconName, OverlayMotion};
 
 use super::super::settings_helpers::OverlayToastExt;
 use super::{SidebarContextMenu, SidebarMenuAnchor, SidebarView};
-use crate::app_store::SidebarProviderSummary;
+use crate::app_state::SidebarProviderSummary;
 use crate::utils::local_path_to_native_path_buf;
 
 impl SidebarView {

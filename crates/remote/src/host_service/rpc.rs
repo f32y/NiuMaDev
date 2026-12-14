@@ -6,6 +6,8 @@ use std::sync::atomic::Ordering;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use nmd_chat::error::ChatError;
+use nmd_chat::runtime::{CreateChatRequest, ForkChatRequest, ResumeChatRequest, RewindChatRequest};
 use nmd_platform::blocking::run_blocking;
 use nmd_protocol::chat::{
     ArtifactStatus, BlobRef, ChatSnapshot, PermissionDecision, QuestionDecision,
@@ -20,10 +22,6 @@ use nmd_protocol::remote::{
     UrlElicitationAction,
 };
 use nmd_protocol::workspace::ChatLifecycle;
-use nmd_runtime::app_runtime::{
-    CreateChatRequest, ForkChatRequest, ResumeChatRequest, RewindRuntimeRequest,
-};
-use nmd_runtime::error::RuntimeError;
 use nmd_storage::records::{ChatRecord, RemoteDevicePushUpdate};
 use nmd_storage::utils::sha256_hex;
 use serde_json::{Value, json};
@@ -102,7 +100,7 @@ impl RemoteHostService {
                 let workspace = rt
                     .list_workspaces()
                     .await
-                    .map_err(runtime_err)?
+                    .map_err(chat_err)?
                     .into_iter()
                     .find(|ws| ws.id == workspace_id)
                     .ok_or_else(|| {
@@ -137,7 +135,7 @@ impl RemoteHostService {
                 let workspace = rt
                     .list_workspaces()
                     .await
-                    .map_err(runtime_err)?
+                    .map_err(chat_err)?
                     .into_iter()
                     .find(|ws| ws.id == workspace_id)
                     .ok_or_else(|| {
@@ -147,7 +145,7 @@ impl RemoteHostService {
                 let provider = rt
                     .list_providers()
                     .await
-                    .map_err(runtime_err)?
+                    .map_err(chat_err)?
                     .into_iter()
                     .find(|p| p.id == provider_id)
                     .ok_or_else(|| {
@@ -169,7 +167,7 @@ impl RemoteHostService {
                         allow_html_file_read: true,
                     })
                     .await
-                    .map_err(runtime_err)?;
+                    .map_err(chat_err)?;
 
                 let summary = self
                     .build_chat_summary(&active.chat_id())
@@ -184,7 +182,7 @@ impl RemoteHostService {
                 let record = rt
                     .get_chat(&chat_id)
                     .await
-                    .map_err(runtime_err)?
+                    .map_err(chat_err)?
                     .ok_or_else(|| RemoteError::new(RemoteErrorCode::NotFound, "Chat not found"))?;
 
                 let provider = self.resolve_chat_provider(&record).await?;
@@ -203,7 +201,7 @@ impl RemoteHostService {
                     allow_html_file_read: true,
                 })
                 .await
-                .map_err(runtime_err)?;
+                .map_err(chat_err)?;
 
                 let summary = self
                     .build_chat_summary(&chat_id)
@@ -246,7 +244,7 @@ impl RemoteHostService {
                     let (snapshot, rx) = rt
                         .attach_chat(&chat_id, Some(limit))
                         .await
-                        .map_err(runtime_err)?;
+                        .map_err(chat_err)?;
 
                     (
                         RemoteAttachResult::Snapshot {
@@ -272,7 +270,7 @@ impl RemoteHostService {
                 let page = rt
                     .load_history_page_before(&chat_id, before_index as i64, limit)
                     .await
-                    .map_err(runtime_err)?;
+                    .map_err(chat_err)?;
 
                 let start_index = page.first_seq.unwrap_or(0).max(0) as usize;
                 let end_index = start_index + page.items.len();
@@ -299,7 +297,7 @@ impl RemoteHostService {
                 Ok(json!({ "ok": true }))
             }
             RemoteCommand::ChatOutline { chat_id } => {
-                let outline = rt.outline(&chat_id).await.map_err(runtime_err)?;
+                let outline = rt.outline(&chat_id).await.map_err(chat_err)?;
 
                 to_json_value(outline)
             }
@@ -307,7 +305,7 @@ impl RemoteHostService {
                 let updated = rt
                     .rename_chat(&chat_id, Some(title.trim()))
                     .await
-                    .map_err(runtime_err)?
+                    .map_err(chat_err)?
                     .ok_or_else(|| RemoteError::new(RemoteErrorCode::NotFound, "Chat not found"))?;
 
                 Ok(json!({ "title": updated.effective_title() }))
@@ -331,14 +329,14 @@ impl RemoteHostService {
             RemoteCommand::ChatUnarchive { chat_id } => {
                 rt.set_chat_lifecycle(&chat_id, ChatLifecycle::Open)
                     .await
-                    .map_err(runtime_err)?;
+                    .map_err(chat_err)?;
 
                 self.broadcast_chat_summary(&chat_id).await;
 
                 ok_json()
             }
             RemoteCommand::ChatDelete { chat_id } => {
-                let deleted = rt.delete_chat(&chat_id).await.map_err(runtime_err)?;
+                let deleted = rt.delete_chat(&chat_id).await.map_err(chat_err)?;
 
                 Ok(json!({ "deleted": deleted }))
             }
@@ -349,7 +347,7 @@ impl RemoteHostService {
                 let record = rt
                     .get_chat(&chat_id)
                     .await
-                    .map_err(runtime_err)?
+                    .map_err(chat_err)?
                     .ok_or_else(|| RemoteError::new(RemoteErrorCode::NotFound, "Chat not found"))?;
 
                 let provider = self.resolve_chat_provider(&record).await?;
@@ -368,7 +366,7 @@ impl RemoteHostService {
                         allow_html_file_read: true,
                     })
                     .await
-                    .map_err(runtime_err)?;
+                    .map_err(chat_err)?;
 
                 let summary = self
                     .build_chat_summary(&forked.chat_id())
@@ -387,7 +385,7 @@ impl RemoteHostService {
                 let record = rt
                     .get_chat(&chat_id)
                     .await
-                    .map_err(runtime_err)?
+                    .map_err(chat_err)?
                     .ok_or_else(|| RemoteError::new(RemoteErrorCode::NotFound, "Chat not found"))?;
 
                 let provider = self.resolve_chat_provider(&record).await?;
@@ -398,7 +396,7 @@ impl RemoteHostService {
                     .unwrap_or_default();
 
                 let outcome = rt
-                    .rewind_chat(RewindRuntimeRequest {
+                    .rewind_chat(RewindChatRequest {
                         chat_id,
                         target_turn,
                         scope,
@@ -407,7 +405,7 @@ impl RemoteHostService {
                         allow_html_file_read: true,
                     })
                     .await
-                    .map_err(runtime_err)?;
+                    .map_err(chat_err)?;
 
                 Ok(json!({
                     "ok": true,
@@ -435,32 +433,32 @@ impl RemoteHostService {
                     PromptSubmitIntent::Steer => {
                         rt.steer_prompt(&chat_id, text, attachments, references)
                             .await
-                            .map_err(runtime_err)?;
+                            .map_err(chat_err)?;
                     }
                     PromptSubmitIntent::Auto | PromptSubmitIntent::Queue => {
                         rt.submit_prompt(&chat_id, text, attachments, references)
-                            .map_err(runtime_err)?;
+                            .map_err(chat_err)?;
                     }
                 }
 
                 Ok(json!({ "ok": true }))
             }
             RemoteCommand::TurnCancel { chat_id } => {
-                rt.cancel_turn(&chat_id).await.map_err(runtime_err)?;
+                rt.cancel_turn(&chat_id).await.map_err(chat_err)?;
 
                 Ok(json!({ "ok": true }))
             }
             RemoteCommand::QueueSteer { chat_id, item_id } => {
                 rt.steer_queued_prompt(&chat_id, &item_id)
                     .await
-                    .map_err(runtime_err)?;
+                    .map_err(chat_err)?;
 
                 Ok(json!({ "ok": true }))
             }
             RemoteCommand::QueueRemove { chat_id, item_id } => {
                 let removed = rt
                     .remove_queued_prompt(&chat_id, &item_id)
-                    .map_err(runtime_err)?;
+                    .map_err(chat_err)?;
 
                 Ok(json!({ "removed": removed }))
             }
@@ -471,7 +469,7 @@ impl RemoteHostService {
             } => {
                 let updated = rt
                     .update_queued_prompt(&chat_id, &item_id, text, Vec::new(), Vec::new())
-                    .map_err(runtime_err)?;
+                    .map_err(chat_err)?;
 
                 Ok(json!({ "updated": updated }))
             }
@@ -493,14 +491,14 @@ impl RemoteHostService {
 
                 let moved = rt
                     .move_queued_prompt(&chat_id, &item_id, delta)
-                    .map_err(runtime_err)?;
+                    .map_err(chat_err)?;
 
                 Ok(json!({ "moved": moved }))
             }
             RemoteCommand::QueueSetEditing { chat_id, item_id } => {
                 let updated = if let Some(id) = item_id {
                     rt.set_queued_prompt_editing(&chat_id, &id, true)
-                        .map_err(runtime_err)?
+                        .map_err(chat_err)?
                 } else {
                     let _ = rt.clear_queued_prompt_editing(&chat_id);
 
@@ -510,17 +508,17 @@ impl RemoteHostService {
                 Ok(json!({ "updated": updated }))
             }
             RemoteCommand::QueuePause { chat_id } => {
-                rt.pause_queue(&chat_id).map_err(runtime_err)?;
+                rt.pause_queue(&chat_id).map_err(chat_err)?;
 
                 Ok(json!({ "ok": true }))
             }
             RemoteCommand::QueueResume { chat_id } => {
-                rt.resume_queue(&chat_id).map_err(runtime_err)?;
+                rt.resume_queue(&chat_id).map_err(chat_err)?;
 
                 Ok(json!({ "ok": true }))
             }
             RemoteCommand::QueueClear { chat_id } => {
-                rt.clear_queue(&chat_id).map_err(runtime_err)?;
+                rt.clear_queue(&chat_id).map_err(chat_err)?;
 
                 Ok(json!({ "ok": true }))
             }
@@ -533,13 +531,13 @@ impl RemoteHostService {
 
                 rt.set_config_option(&chat_id, config_id, value)
                     .await
-                    .map_err(runtime_err)?;
+                    .map_err(chat_err)?;
 
                 Ok(json!({ "ok": true }))
             }
             RemoteCommand::ModeSet { chat_id, mode_id } => {
                 self.ensure_chat_live(&chat_id).await?;
-                rt.set_mode(&chat_id, mode_id).await.map_err(runtime_err)?;
+                rt.set_mode(&chat_id, mode_id).await.map_err(chat_err)?;
 
                 Ok(json!({ "ok": true }))
             }
@@ -555,7 +553,7 @@ impl RemoteHostService {
                     references,
                 };
 
-                rt.set_draft(&chat_id, &draft).await.map_err(runtime_err)?;
+                rt.set_draft(&chat_id, &draft).await.map_err(chat_err)?;
 
                 Ok(json!({ "ok": true }))
             }
@@ -623,7 +621,7 @@ impl RemoteHostService {
                 };
 
                 rt.submit_prompt(&chat_id, prompt, Vec::new(), Vec::new())
-                    .map_err(runtime_err)?;
+                    .map_err(chat_err)?;
 
                 Ok(json!({ "ok": true }))
             }
@@ -689,7 +687,7 @@ impl RemoteHostService {
                 let outcome = rt
                     .stop_subagent(&chat_id, subagent_id)
                     .await
-                    .map_err(runtime_err)?;
+                    .map_err(chat_err)?;
 
                 to_json_value(outcome)
             }
@@ -703,7 +701,7 @@ impl RemoteHostService {
                 let snapshot = rt
                     .load_background_task_output(&chat_id, &task_id)
                     .await
-                    .map_err(runtime_err)?
+                    .map_err(chat_err)?
                     .ok_or_else(|| {
                         RemoteError::new(RemoteErrorCode::NotFound, "Background task not found")
                     })?;
@@ -733,7 +731,7 @@ impl RemoteHostService {
                 let outcome = rt
                     .stop_background_task(&chat_id, task_id)
                     .await
-                    .map_err(runtime_err)?;
+                    .map_err(chat_err)?;
 
                 to_json_value(outcome)
             }
@@ -937,7 +935,7 @@ impl RemoteHostService {
         let record = rt
             .get_chat(chat_id)
             .await
-            .map_err(runtime_err)?
+            .map_err(chat_err)?
             .ok_or_else(|| RemoteError::new(RemoteErrorCode::NotFound, "Chat not found"))?;
 
         let provider = self.resolve_chat_provider(&record).await?;
@@ -956,7 +954,7 @@ impl RemoteHostService {
             allow_html_file_read: true,
         })
         .await
-        .map_err(runtime_err)?;
+        .map_err(chat_err)?;
 
         Ok(())
     }
@@ -970,7 +968,7 @@ impl RemoteHostService {
             .runtime
             .list_providers()
             .await
-            .map_err(runtime_err)?;
+            .map_err(chat_err)?;
 
         let matched = record
             .provider_id
@@ -987,7 +985,7 @@ fn ok_json() -> Result<Value, RemoteError> {
     Ok(json!({ "ok": true }))
 }
 
-fn map_prompt_response(res: Result<(), RuntimeError>) -> Result<Value, RemoteError> {
+fn map_prompt_response(res: Result<(), ChatError>) -> Result<Value, RemoteError> {
     match res {
         Ok(()) => Ok(json!({ "status": "resolved" })),
         Err(err)
@@ -998,7 +996,7 @@ fn map_prompt_response(res: Result<(), RuntimeError>) -> Result<Value, RemoteErr
         {
             Ok(json!({ "status": "already_resolved" }))
         }
-        Err(err) => Err(runtime_err(err)),
+        Err(err) => Err(chat_err(err)),
     }
 }
 
@@ -1007,7 +1005,7 @@ pub(super) fn to_json_value<T: serde::Serialize>(value: T) -> Result<Value, Remo
         .map_err(|err| RemoteError::new(RemoteErrorCode::Internal, err.to_string()))
 }
 
-pub(super) fn runtime_err(err: RuntimeError) -> RemoteError {
+pub(super) fn chat_err(err: ChatError) -> RemoteError {
     let msg = err.user_message();
 
     let code = match err.code() {

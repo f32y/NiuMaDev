@@ -13,7 +13,7 @@ use nmd_ui::{
 
 use super::super::ShellOverlayState;
 use super::super::settings_helpers::{OverlayToastExt, pick_single_path};
-use crate::app_store::AppStore;
+use crate::app_state::AppState;
 
 const CUSTOM_THEME_TEMPLATE: &str = r##"{
   "version": 1,
@@ -44,7 +44,7 @@ const CUSTOM_THEME_TEMPLATE: &str = r##"{
 "##;
 
 pub(super) struct CustomThemesSection {
-    store: Entity<AppStore>,
+    store: Entity<AppState>,
     overlays: Entity<ShellOverlayState>,
     theme_json_open: bool,
     theme_json_input: Entity<TextAreaView>,
@@ -54,7 +54,7 @@ pub(super) struct CustomThemesSection {
 
 impl CustomThemesSection {
     pub(super) fn new(
-        store: Entity<AppStore>,
+        store: Entity<AppState>,
         overlays: Entity<ShellOverlayState>,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -126,7 +126,7 @@ impl CustomThemesSection {
 
     fn import_theme_from_file(&mut self, cx: &mut Context<Self>) {
         let store = self.store.clone();
-        let bridge = self.store.read(cx).bridge().clone();
+        let bridge = self.store.read(cx).runtime().clone();
         let overlays = self.overlays.clone();
 
         pick_single_path(
@@ -187,7 +187,7 @@ impl CustomThemesSection {
             return;
         }
 
-        let bridge = self.store.read(cx).bridge().clone();
+        let bridge = self.store.read(cx).runtime().clone();
 
         let import_task = cx
             .background_executor()
@@ -233,7 +233,7 @@ impl CustomThemesSection {
         let theme = cx.theme();
         let store = self.store.read(cx);
         let custom_themes = store.custom_themes().to_vec();
-        let themes_dir = store.bridge().themes_dir();
+        let themes_dir = store.runtime().themes_dir();
 
         let actions = div()
             .flex()
@@ -316,7 +316,7 @@ impl CustomThemesSection {
                     .size(UiSize::Xs)
                     .ghost()
                     .on_click(cx.listener(|this, _event, _window, cx| {
-                        let bridge = this.store.read(cx).bridge().clone();
+                        let bridge = this.store.read(cx).runtime().clone();
                         let store = this.store.clone();
 
                         let list_task = cx
@@ -427,7 +427,7 @@ impl CustomThemesSection {
                                 .size(UiSize::Xs)
                                 .ghost()
                                 .on_click(cx.listener(move |this, _event, _window, cx| {
-                                    let bridge = this.store.read(cx).bridge().clone();
+                                    let bridge = this.store.read(cx).runtime().clone();
                                     let store = this.store.clone();
                                     let overlays = this.overlays.clone();
                                     let delete_id = theme_id.clone();

@@ -10,6 +10,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 use std::{env, fs};
 
+use nmd_chat::runtime::{ChatRuntime, ChatRuntimeConfig};
 use nmd_protocol::chat::{
     AssistantMessageItem, NoticeItem, NoticeKind, NoticeLevel, PlanStep, PlanStepStatus,
     QuestionAnswerItem, QuestionAnswerOutcome, QuestionAnswerReceiptEntry,
@@ -20,7 +21,6 @@ use nmd_protocol::id::{ToolCallId, TranscriptItemId, WorkspaceId};
 use nmd_protocol::remote::RemoteHostConfigPatch;
 use nmd_protocol::workspace::{ChatLifecycle, WorkspaceConfig};
 use nmd_remote::RemoteHostService;
-use nmd_runtime::app_runtime::{AppRuntime, AppRuntimeConfig};
 use nmd_storage::Database;
 use nmd_storage::blob_store::BlobStore;
 use nmd_storage::html_render_store::HtmlRenderStore;
@@ -46,7 +46,7 @@ async fn main() {
     let html_renders =
         Arc::new(HtmlRenderStore::open(dir.path().join("html")).expect("html renders"));
 
-    let runtime = AppRuntime::start(AppRuntimeConfig::new(
+    let runtime = ChatRuntime::start(ChatRuntimeConfig::new(
         db.clone(),
         Arc::clone(&blobs),
         Arc::clone(&html_renders),

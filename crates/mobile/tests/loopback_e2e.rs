@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use nmd_chat::runtime::{ChatRuntime, ChatRuntimeConfig};
 use nmd_mobile::{ChatObserver, CoreObserver, HostStatusKind, MobileCore};
 use nmd_protocol::chat::{
     AssistantMessageItem, NoticeItem, NoticeKind, NoticeLevel, PlanStep, PlanStepStatus,
@@ -17,7 +18,6 @@ use nmd_protocol::id::{ToolCallId, TranscriptItemId, WorkspaceId};
 use nmd_protocol::remote::RemoteHostConfigPatch;
 use nmd_protocol::workspace::{ChatLifecycle, WorkspaceConfig};
 use nmd_remote::RemoteHostService;
-use nmd_runtime::app_runtime::{AppRuntime, AppRuntimeConfig};
 use nmd_storage::Database;
 use nmd_storage::blob_store::BlobStore;
 use nmd_storage::html_render_store::HtmlRenderStore;
@@ -82,7 +82,7 @@ fn mobile_core_e2e_web_pairing_temporary_ws_archive_delete_and_recent_transcript
 
     let (host, runtime, main_chat_id, archived_chat_id, web_pairing_url) =
         host_rt.block_on(async {
-            let runtime = AppRuntime::start(AppRuntimeConfig::new(
+            let runtime = ChatRuntime::start(ChatRuntimeConfig::new(
                 db.clone(),
                 Arc::clone(&blobs),
                 Arc::clone(&html_renders),

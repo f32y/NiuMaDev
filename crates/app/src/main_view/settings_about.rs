@@ -20,11 +20,11 @@ use super::ShellOverlayState;
 use super::onboarding_dialog::OnboardingMode;
 use crate::APP_ICON_ASSET_PATH;
 use crate::app_identity::GITHUB_RELEASES_URL;
-use crate::app_store::AppStore;
+use crate::app_state::AppState;
 use crate::update::UpdaterController;
 
 pub(crate) struct AboutSettingsPanel {
-    store: Entity<AppStore>,
+    store: Entity<AppState>,
     overlays: Entity<ShellOverlayState>,
     updater: Entity<UpdaterController>,
     release_notes_expanded: bool,
@@ -33,7 +33,7 @@ pub(crate) struct AboutSettingsPanel {
 
 impl AboutSettingsPanel {
     pub fn new(
-        store: Entity<AppStore>,
+        store: Entity<AppState>,
         overlays: Entity<ShellOverlayState>,
         updater: Entity<UpdaterController>,
         cx: &mut Context<Self>,
@@ -84,7 +84,7 @@ impl AboutSettingsPanel {
         let update_state = self.updater.read(cx).state().clone();
 
         let data_dir = store
-            .bridge()
+            .runtime()
             .data_dir()
             .map(|dir| dir.display().to_string())
             .unwrap_or_else(|| "in-memory".to_string());
@@ -115,7 +115,7 @@ impl AboutSettingsPanel {
         let theme = cx.theme();
         let store = self.store.read(cx);
         let update_state = self.updater.read(cx).state().clone();
-        let data_dir_path = store.bridge().data_dir().map(Path::to_path_buf);
+        let data_dir_path = store.runtime().data_dir().map(Path::to_path_buf);
 
         let channel_label = match update_state.channel {
             UpdateChannel::Stable => tr!(cx, "updates.channel_stable"),

@@ -8,6 +8,8 @@ use gpui::{
     IntoElement, MouseButton, ParentElement, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
+use nmd_chat::drivers::does_backend_require_cwd_match;
+use nmd_chat::external_sessions::DEFAULT_PREVIEW_MAX_MESSAGES;
 use nmd_chat_ui::ProviderIcon;
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::id::{ExternalChatId, ProviderId, WorkspaceId};
@@ -16,8 +18,6 @@ use nmd_protocol::workspace::{
     ChatLifecycle, ExternalChatCandidate, ExternalChatPreview, ExternalChatPreviewRole,
     ExternalChatSource, WorkspaceConfig,
 };
-use nmd_runtime::drivers::does_backend_require_cwd_match;
-use nmd_runtime::external_sessions::DEFAULT_PREVIEW_MAX_MESSAGES;
 use nmd_ui::{
     ActiveTheme, Badge, Button, Checkbox, Disableable, Divider, Icon, IconName,
     OVERLAY_PRIORITY_DIALOG, Scrollbar, Select, SelectAlign, SelectOption, Spinner, TextInputEvent,
@@ -25,8 +25,8 @@ use nmd_ui::{
 };
 
 use super::ShellOverlayState;
-use crate::app_store::{AppStore, format_relative_time};
-use crate::runtime_bridge::now_ms;
+use crate::app_runtime::now_ms;
+use crate::app_state::{AppState, format_relative_time};
 use crate::utils::resolve_provider_logo;
 
 const SESSIONS_SELECT_PRIORITY: usize = OVERLAY_PRIORITY_DIALOG + 5;
@@ -63,7 +63,7 @@ enum OpenSessionsSelect {
 }
 
 pub(crate) struct ExternalSessionsSettingsPanel {
-    store: Entity<AppStore>,
+    store: Entity<AppState>,
     overlays: Entity<ShellOverlayState>,
     target_workspace_id: Option<WorkspaceId>,
     search_input: Entity<TextInputView>,
@@ -91,7 +91,7 @@ pub(crate) struct ExternalSessionsSettingsPanel {
 
 impl ExternalSessionsSettingsPanel {
     pub fn new(
-        store: Entity<AppStore>,
+        store: Entity<AppState>,
         overlays: Entity<ShellOverlayState>,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -209,7 +209,7 @@ impl ExternalSessionsSettingsPanel {
         self.tombstone_refresh_gen = self.tombstone_refresh_gen.wrapping_add(1);
 
         let generation = self.tombstone_refresh_gen;
-        let bridge = self.store.read(cx).bridge().clone();
+        let bridge = self.store.read(cx).runtime().clone();
 
         cx.spawn(async move |this, cx| {
             let count = bridge.deleted_tombstone_count().await;
@@ -278,7 +278,7 @@ impl ExternalSessionsSettingsPanel {
         let (bridge, providers) = {
             let store_ref = self.store.read(cx);
 
-            (store_ref.bridge().clone(), store_ref.providers().to_vec())
+            (store_ref.runtime().clone(), store_ref.providers().to_vec())
         };
 
         self.scan_generation = self.scan_generation.wrapping_add(1);
@@ -320,7 +320,7 @@ impl ExternalSessionsSettingsPanel {
         let (bridge, providers) = {
             let store_ref = self.store.read(cx);
 
-            (store_ref.bridge().clone(), store_ref.providers().to_vec())
+            (store_ref.runtime().clone(), store_ref.providers().to_vec())
         };
 
         let generation = self.scan_generation;
@@ -447,7 +447,7 @@ impl ExternalSessionsSettingsPanel {
 
         self.preview_loading_key = Some(key.clone());
 
-        let bridge = self.store.read(cx).bridge().clone();
+        let bridge = self.store.read(cx).runtime().clone();
         let weak_self = cx.weak_entity();
         let target_key = key.clone();
 
@@ -635,7 +635,7 @@ impl ExternalSessionsSettingsPanel {
 
         let should_open_after = candidate.already_imported;
         let title_label = candidate.title.clone();
-        let bridge = self.store.read(cx).bridge().clone();
+        let bridge = self.store.read(cx).runtime().clone();
         let weak_self = cx.weak_entity();
 
         self.importing = true;
@@ -741,7 +741,7 @@ impl ExternalSessionsSettingsPanel {
             return;
         }
 
-        let bridge = self.store.read(cx).bridge().clone();
+        let bridge = self.store.read(cx).runtime().clone();
         let weak_self = cx.weak_entity();
 
         self.importing = true;
@@ -814,7 +814,7 @@ impl ExternalSessionsSettingsPanel {
     }
 
     fn clear_tombstones(&mut self, cx: &mut Context<Self>) {
-        let bridge = self.store.read(cx).bridge().clone();
+        let bridge = self.store.read(cx).runtime().clone();
 
         cx.spawn(async move |this, cx| {
             if let Ok(cleared) = bridge.clear_deleted_tombstones().await {

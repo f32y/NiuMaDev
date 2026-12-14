@@ -1,4 +1,4 @@
-//! Thin `AppStore` and `nmd_i18n` adapters bridging desktop state onto `nmd_terminal_ui`
+//! Thin `AppState` and `nmd_i18n` adapters bridging desktop state onto `nmd_terminal_ui`
 //! configuration builders and `TerminalDrawerPane`.
 
 pub use nmd_terminal_ui::{TerminalDrawerAction, TerminalDrawerPane};
@@ -13,12 +13,12 @@ use nmd_terminal_ui::{
 };
 use nmd_ui::Theme;
 
-use crate::app_store::{AppStore, TerminalRuntimeState, TerminalSummary};
+use crate::app_state::{AppState, TerminalRuntimeState, TerminalSummary};
 
 pub const ASK_AGENT_BLOCK_ACTION_ID: &str = "ask-agent";
 
-/// Builds a pure value-type `TerminalConfig` from `AppStore` preferences and workspace root.
-pub fn build_terminal_config(store: &AppStore, workspace_root: Option<&str>) -> TerminalConfig {
+/// Builds a pure value-type `TerminalConfig` from `AppState` preferences and workspace root.
+pub fn build_terminal_config(store: &AppState, workspace_root: Option<&str>) -> TerminalConfig {
     nmd_terminal_ui::build_terminal_config(
         &store.preferences().terminal,
         store.default_mono_font_family(),
@@ -28,7 +28,7 @@ pub fn build_terminal_config(store: &AppStore, workspace_root: Option<&str>) -> 
 
 /// Builds a resolved `TerminalTheme` honoring profile override -> appearance slot -> follow-theme.
 pub fn build_terminal_theme(
-    store: &AppStore,
+    store: &AppState,
     profile_id: Option<&TerminalProfileId>,
     ui_theme: &Theme,
 ) -> TerminalTheme {

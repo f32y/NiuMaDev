@@ -31,7 +31,7 @@ use super::super::terminal_panes::{
     build_terminal_drawer_labels, build_terminal_header_state, build_terminal_theme,
 };
 use super::WorkspaceView;
-use crate::app_store::{TerminalRuntimeState, TerminalSummary};
+use crate::app_state::{TerminalRuntimeState, TerminalSummary};
 use crate::utils::local_path_to_native_path_buf;
 
 pub(super) struct HostedTerminal {
@@ -220,7 +220,7 @@ impl WorkspaceView {
 
         let (registry, data_dir, profile, config, term_theme, labels, shell_integration) = {
             let store = self.store.read(cx);
-            let bridge = store.bridge();
+            let bridge = store.runtime();
             let registry = bridge.ensure_terminal_registry(cx);
             let data_dir = bridge.data_dir().map(PathBuf::from);
             let profiles = store.merged_terminal_profiles();
@@ -377,7 +377,7 @@ impl WorkspaceView {
         let grid = (initial_frame.cols, initial_frame.rows);
 
         // Register test-injected sessions so hibernation, diagnostics, and window close cover them.
-        if let Some(registry) = self.store.read(cx).bridge().terminal_registry()
+        if let Some(registry) = self.store.read(cx).runtime().terminal_registry()
             && registry.get(&terminal_id).is_none()
         {
             registry.insert_session(terminal_id.clone(), session.clone());
@@ -442,7 +442,7 @@ impl WorkspaceView {
     }
 
     pub(super) fn restart_terminal(&mut self, terminal_id: &TerminalId, cx: &mut Context<Self>) {
-        if let Some(registry) = self.store.read(cx).bridge().terminal_registry() {
+        if let Some(registry) = self.store.read(cx).runtime().terminal_registry() {
             registry.remove_and_shutdown(terminal_id);
         }
 

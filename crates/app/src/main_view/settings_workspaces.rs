@@ -20,7 +20,7 @@ use super::ShellOverlayState;
 use super::settings_helpers::{
     OverlayToastExt, enum_segmented_control, pick_single_path, pref_toggle_row,
 };
-use crate::app_store::AppStore;
+use crate::app_state::AppState;
 
 const WORKSPACES_SELECT_PRIORITY: usize = OVERLAY_PRIORITY_DIALOG + 5;
 
@@ -36,7 +36,7 @@ enum OpenWorkspaceSelect {
 }
 
 pub(crate) struct WorkspacesSettingsPanel {
-    store: Entity<AppStore>,
+    store: Entity<AppState>,
     overlays: Entity<ShellOverlayState>,
     selection: WorkspaceRailSelection,
     had_workspaces: bool,
@@ -50,7 +50,7 @@ pub(crate) struct WorkspacesSettingsPanel {
 
 impl WorkspacesSettingsPanel {
     pub fn new(
-        store: Entity<AppStore>,
+        store: Entity<AppState>,
         overlays: Entity<ShellOverlayState>,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -167,7 +167,7 @@ impl WorkspacesSettingsPanel {
         self.select_global_defaults(cx);
     }
 
-    fn reconcile_selection(&mut self, store: &Entity<AppStore>, cx: &mut Context<Self>) {
+    fn reconcile_selection(&mut self, store: &Entity<AppState>, cx: &mut Context<Self>) {
         let store_ref = store.read(cx);
         let workspaces = store_ref.workspaces();
         let has_workspaces_now = !workspaces.is_empty();
@@ -1031,7 +1031,7 @@ impl WorkspacesSettingsPanel {
             auto_pre_trust,
             None,
             &self.store,
-            AppStore::set_auto_pre_trust_workspaces,
+            AppState::set_auto_pre_trust_workspaces,
         ));
 
         let mut col = div()

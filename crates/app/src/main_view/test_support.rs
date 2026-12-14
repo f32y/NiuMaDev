@@ -6,8 +6,8 @@ use nmd_protocol::state::ResolvedLocale;
 use tokio::time::sleep;
 
 use super::MainView;
-use crate::app_store::sync_ui_labels;
-use crate::runtime_bridge::RuntimeBridge;
+use crate::app_runtime::AppRuntime;
+use crate::app_state::sync_ui_labels;
 
 pub(super) fn init_test_app(cx: &mut TestAppContext) {
     cx.background_executor.allow_parking();
@@ -21,14 +21,14 @@ pub(super) fn init_test_app(cx: &mut TestAppContext) {
 }
 
 pub(super) fn mount_main_view_raw(
-    bridge: RuntimeBridge,
+    bridge: AppRuntime,
     cx: &mut TestAppContext,
 ) -> (Entity<MainView>, &mut VisualTestContext) {
     cx.add_window_view(|window, cx| MainView::new_with_bridge(Instant::now(), bridge, window, cx))
 }
 
 pub(super) fn mount_main_view(
-    bridge: RuntimeBridge,
+    bridge: AppRuntime,
     cx: &mut TestAppContext,
 ) -> (Entity<MainView>, &mut VisualTestContext) {
     let (view, visual_cx) = mount_main_view_raw(bridge, cx);
@@ -113,9 +113,9 @@ where
     false
 }
 
-pub(super) async fn wait_for_runtime(bridge: &RuntimeBridge, visual_cx: &mut VisualTestContext) {
+pub(super) async fn wait_for_runtime(bridge: &AppRuntime, visual_cx: &mut VisualTestContext) {
     assert!(
-        wait_until(visual_cx, 80, 10, |_| bridge.runtime().is_some()).await,
+        wait_until(visual_cx, 80, 10, |_| bridge.chat_runtime().is_some()).await,
         "runtime bridge failed to initialize"
     );
 }

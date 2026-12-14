@@ -20,7 +20,7 @@ use nmd_ui::{
 use super::super::ShellOverlayState;
 use super::super::settings_helpers::enum_segmented_control;
 use super::APPEARANCE_SELECT_PRIORITY;
-use crate::app_store::AppStore;
+use crate::app_state::AppState;
 
 pub(super) enum TypographySectionEvent {
     FontSelectOpened,
@@ -48,7 +48,7 @@ impl FontSlot {
         }
     }
 
-    fn read_pref(self, store: &AppStore) -> Option<String> {
+    fn read_pref(self, store: &AppState) -> Option<String> {
         let prefs = store.preferences();
 
         match self {
@@ -58,7 +58,7 @@ impl FontSlot {
         }
     }
 
-    fn write_pref(self, store: &mut AppStore, family: Option<&str>, cx: &mut Context<AppStore>) {
+    fn write_pref(self, store: &mut AppState, family: Option<&str>, cx: &mut Context<AppState>) {
         match self {
             Self::Ui => store.set_ui_font_family(family, cx),
             Self::Mono => store.set_mono_font_family(family, cx),
@@ -119,7 +119,7 @@ impl FontSizeSlot {
         }
     }
 
-    fn read_pref(self, store: &AppStore) -> f32 {
+    fn read_pref(self, store: &AppState) -> f32 {
         let prefs = store.preferences();
 
         match self {
@@ -128,7 +128,7 @@ impl FontSizeSlot {
         }
     }
 
-    fn write_pref(self, store: &mut AppStore, size: f32, cx: &mut Context<AppStore>) {
+    fn write_pref(self, store: &mut AppState, size: f32, cx: &mut Context<AppState>) {
         match self {
             Self::Chat => store.set_chat_font_size(size, cx),
             Self::Transcript => store.set_transcript_font_size(size, cx),
@@ -143,7 +143,7 @@ struct FontSizeSlotState {
 }
 
 pub(super) struct TypographySection {
-    store: Entity<AppStore>,
+    store: Entity<AppState>,
     overlays: Entity<ShellOverlayState>,
     focus_handle: FocusHandle,
     font_sizes: [FontSizeSlotState; 2],
@@ -156,7 +156,7 @@ impl EventEmitter<TypographySectionEvent> for TypographySection {}
 
 impl TypographySection {
     pub(super) fn new(
-        store: Entity<AppStore>,
+        store: Entity<AppState>,
         overlays: Entity<ShellOverlayState>,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -318,7 +318,7 @@ impl TypographySection {
         }
     }
 
-    pub(super) fn sync_from_store(&mut self, store: &Entity<AppStore>, cx: &mut Context<Self>) {
+    pub(super) fn sync_from_store(&mut self, store: &Entity<AppState>, cx: &mut Context<Self>) {
         let (target_fonts, target_sizes) = {
             let store_ref = store.read(cx);
 

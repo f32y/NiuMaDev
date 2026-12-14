@@ -4440,6 +4440,7 @@ dependencies = [
  "hex",
  "image",
  "mimalloc",
+ "nmd_chat",
  "nmd_chat_core",
  "nmd_chat_ui",
  "nmd_i18n",
@@ -4448,7 +4449,6 @@ dependencies = [
  "nmd_protocol",
  "nmd_remote",
  "nmd_remote_core",
- "nmd_runtime",
  "nmd_storage",
  "nmd_terminal",
  "nmd_terminal_ui",
@@ -4466,6 +4466,43 @@ dependencies = [
  "tracing-subscriber",
  "uuid",
  "zip",
+]
+
+[[package]]
+name = "nmd_chat"
+version = "3.1.201"
+dependencies = [
+ "agent-client-protocol",
+ "base64 0.23.1",
+ "bytes",
+ "futures",
+ "getrandom 0.4.4",
+ "hex",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "libc",
+ "nmd_chat",
+ "nmd_chat_core",
+ "nmd_platform",
+ "nmd_protocol",
+ "nmd_storage",
+ "parking_lot",
+ "reqwest",
+ "rmcp",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-tungstenite",
+ "tokio-util",
+ "toml_edit 0.25.21+spec-1.1.0",
+ "tracing",
+ "url",
+ "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4514,10 +4551,10 @@ dependencies = [
 name = "nmd_mobile"
 version = "3.1.201"
 dependencies = [
+ "nmd_chat",
  "nmd_protocol",
  "nmd_remote",
  "nmd_remote_core",
- "nmd_runtime",
  "nmd_storage",
  "parking_lot",
  "serde",
@@ -4578,11 +4615,11 @@ dependencies = [
  "hex",
  "if-addrs",
  "mdns-sd",
+ "nmd_chat",
  "nmd_chat_core",
  "nmd_platform",
  "nmd_protocol",
  "nmd_remote_core",
- "nmd_runtime",
  "nmd_storage",
  "parking_lot",
  "reqwest",
@@ -4618,43 +4655,6 @@ dependencies = [
  "thiserror 2.0.21",
  "url",
  "zeroize",
-]
-
-[[package]]
-name = "nmd_runtime"
-version = "3.1.201"
-dependencies = [
- "agent-client-protocol",
- "base64 0.23.1",
- "bytes",
- "futures",
- "getrandom 0.4.4",
- "hex",
- "http",
- "http-body-util",
- "hyper",
- "hyper-util",
- "libc",
- "nmd_chat_core",
- "nmd_platform",
- "nmd_protocol",
- "nmd_runtime",
- "nmd_storage",
- "parking_lot",
- "reqwest",
- "rmcp",
- "serde_json",
- "sha2 0.10.9",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tokio-tungstenite",
- "tokio-util",
- "toml_edit 0.25.21+spec-1.1.0",
- "tracing",
- "url",
- "uuid",
- "windows-sys 0.61.2",
 ]
 
 [[package]]

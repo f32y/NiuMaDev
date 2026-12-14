@@ -12,10 +12,10 @@ use nmd_ui::{
 
 use super::settings_helpers::OverlayToastExt;
 use super::shell_overlays::ShellOverlayState;
-use crate::app_store::AppStore;
+use crate::app_state::AppState;
 
 pub(crate) struct AddWorkspaceDialog {
-    store: Entity<AppStore>,
+    store: Entity<AppState>,
     overlays: Entity<ShellOverlayState>,
     path_input: Entity<TextInputView>,
     name_input: Entity<TextInputView>,
@@ -25,7 +25,7 @@ pub(crate) struct AddWorkspaceDialog {
 
 impl AddWorkspaceDialog {
     pub(crate) fn new(
-        store: Entity<AppStore>,
+        store: Entity<AppState>,
         overlays: Entity<ShellOverlayState>,
         window: &mut Window,
         cx: &mut Context<Self>,

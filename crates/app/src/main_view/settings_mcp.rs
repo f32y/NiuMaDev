@@ -7,16 +7,16 @@ use gpui::{
     AnyElement, AppContext, Context, Entity, Focusable, FontWeight, InteractiveElement,
     IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Window, div, px,
 };
+use nmd_chat::provider_ops::{format_shell_args, parse_shell_args};
+use nmd_chat::workspace::{
+    DiscoveredExternalMcp, ExternalMcpSource, McpImportConflictStrategy, ParsedMcpImport,
+    parse_mcp_config_json,
+};
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::id::{McpServerId, WorkspaceId};
 use nmd_protocol::mcp::{
     McpKeyValueEntry, McpServerApproval, McpServerConfig, McpServerScope, McpServerTransport,
     McpTransportConfig, normalize_mcp_server_key,
-};
-use nmd_runtime::provider_ops::{format_shell_args, parse_shell_args};
-use nmd_runtime::workspace::{
-    DiscoveredExternalMcp, ExternalMcpSource, McpImportConflictStrategy, ParsedMcpImport,
-    parse_mcp_config_json,
 };
 use nmd_ui::{
     ActiveTheme, Badge, Button, Disableable, Icon, IconButton, IconName, OVERLAY_PRIORITY_DIALOG,
@@ -26,8 +26,8 @@ use nmd_ui::{
 
 use super::ShellOverlayState;
 use super::settings_helpers::{OverlayToastExt, enum_segmented_control, inline_drawer_footer};
-use crate::app_store::AppStore;
-use crate::runtime_bridge::{McpVerifyOutcome, now_ms};
+use crate::app_runtime::{McpVerifyOutcome, now_ms};
+use crate::app_state::AppState;
 
 const MCP_SELECT_PRIORITY: usize = OVERLAY_PRIORITY_DIALOG + 5;
 
@@ -46,7 +46,7 @@ enum OpenMcpSelect {
 }
 
 pub(crate) struct McpSettingsPanel {
-    store: Entity<AppStore>,
+    store: Entity<AppState>,
     overlays: Entity<ShellOverlayState>,
     scope_filter: McpScopeFilter,
     open_select: Option<OpenMcpSelect>,
@@ -75,7 +75,7 @@ pub(crate) struct McpSettingsPanel {
 
 impl McpSettingsPanel {
     pub fn new(
-        store: Entity<AppStore>,
+        store: Entity<AppState>,
         overlays: Entity<ShellOverlayState>,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -237,7 +237,7 @@ impl McpSettingsPanel {
         let (active_ws, bridge) = {
             let store = self.store.read(cx);
 
-            (store.active_workspace().cloned(), store.bridge().clone())
+            (store.active_workspace().cloned(), store.runtime().clone())
         };
 
         let weak = cx.weak_entity();
@@ -416,7 +416,7 @@ impl McpSettingsPanel {
 
         self.verifying_ids.insert(server_id.clone());
 
-        let bridge = self.store.read(cx).bridge().clone();
+        let bridge = self.store.read(cx).runtime().clone();
         let weak = cx.weak_entity();
 
         bridge.verify_mcp_server(server, cx, move |outcome, cx| {
@@ -912,7 +912,7 @@ impl McpSettingsPanel {
                         .ghost()
                         .on_click(cx.listener(
                             |this, _event, _window, cx| {
-                                let bridge = this.store.read(cx).bridge().clone();
+                                let bridge = this.store.read(cx).runtime().clone();
 
                                 cx.spawn(async move |this, cx| {
                                     let res = bridge.clear_all_mcp_server_approvals().await;
@@ -989,7 +989,7 @@ impl McpSettingsPanel {
                                     .secondary()
                                     .on_click(cx.listener(
                                         move |this, _event, _window, cx| {
-                                            let bridge = this.store.read(cx).bridge().clone();
+                                            let bridge = this.store.read(cx).runtime().clone();
                                             let server_name = server_name.clone();
 
                                             cx.spawn(async move |this, cx| {
@@ -1042,7 +1042,7 @@ impl Render for McpSettingsPanel {
             (
                 store.mcp_servers().to_vec(),
                 store.workspaces().to_vec(),
-                store.bridge().list_always_allowed_mcp_servers(),
+                store.runtime().list_always_allowed_mcp_servers(),
             )
         };
 

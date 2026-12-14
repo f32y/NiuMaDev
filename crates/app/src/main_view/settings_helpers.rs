@@ -19,7 +19,7 @@ use nmd_ui::{
 };
 
 use super::ShellOverlayState;
-use crate::app_store::AppStore;
+use crate::app_state::AppState;
 use crate::utils::resolve_provider_logo;
 
 /// Ergonomic toast helpers on `Entity<ShellOverlayState>`.
@@ -168,15 +168,15 @@ pub(super) fn enum_segmented_control<T: Copy + PartialEq + 'static>(
     })
 }
 
-/// Builds a standard boolean preference `SettingRow` wired directly to an `AppStore` setter.
+/// Builds a standard boolean preference `SettingRow` wired directly to an `AppState` setter.
 pub(super) fn pref_toggle_row(
     id: &'static str,
     title: impl Into<SharedString>,
     description: Option<SharedString>,
     checked: bool,
     debug_selector: Option<&'static str>,
-    store: &Entity<AppStore>,
-    setter: fn(&mut AppStore, bool, &mut Context<AppStore>),
+    store: &Entity<AppState>,
+    setter: fn(&mut AppState, bool, &mut Context<AppState>),
 ) -> SettingRow {
     let store = store.clone();
 
@@ -230,9 +230,9 @@ pub(super) fn pick_single_path<V: 'static>(
     .detach();
 }
 
-/// Patches terminal preferences through `AppStore` with a single field-mutation closure.
+/// Patches terminal preferences through `AppState` with a single field-mutation closure.
 pub(super) fn patch_terminal_prefs(
-    store: &Entity<AppStore>,
+    store: &Entity<AppState>,
     cx: &mut App,
     configure: impl FnOnce(&mut TerminalPreferencesPatch),
 ) {
@@ -243,13 +243,13 @@ pub(super) fn patch_terminal_prefs(
     store.update(cx, |store, cx| store.patch_terminal_preferences(patch, cx));
 }
 
-/// Silently refreshes a provider's discovered model catalog and updates `AppStore` in place.
+/// Silently refreshes a provider's discovered model catalog and updates `AppState` in place.
 pub(super) fn refresh_provider_models_silently(
-    store: &Entity<AppStore>,
+    store: &Entity<AppState>,
     provider_id: ProviderId,
     cx: &mut App,
 ) {
-    let bridge = store.read(cx).bridge().clone();
+    let bridge = store.read(cx).runtime().clone();
     let store_ref = store.clone();
     let target_id = provider_id.clone();
 
@@ -273,12 +273,12 @@ pub(super) fn refresh_provider_models_silently(
 /// Probes a provider's local installation/auth status and optionally warms its empty model cache
 /// once the probe reports `ProviderStatusState::Ready`.
 pub(super) fn probe_provider_and_warm_models(
-    store: &Entity<AppStore>,
+    store: &Entity<AppState>,
     provider_id: ProviderId,
     warm_if_ready: bool,
     cx: &mut App,
 ) {
-    let bridge = store.read(cx).bridge().clone();
+    let bridge = store.read(cx).runtime().clone();
     let store_ref = store.clone();
 
     bridge.probe_provider(provider_id, cx, move |snapshot, async_cx| {
@@ -417,7 +417,7 @@ pub(super) fn reset_and_focus_search_input(
 
 /// Resolves display name, logo, and optional accent color for a chat record's provider.
 pub(super) fn resolve_chat_provider_meta(
-    store: &AppStore,
+    store: &AppState,
     provider_id: Option<&ProviderId>,
     provider_kind: ProviderKind,
 ) -> (String, Option<ProviderLogo>, Option<String>) {

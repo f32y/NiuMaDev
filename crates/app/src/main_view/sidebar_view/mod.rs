@@ -27,12 +27,12 @@ use nmd_ui::{
 
 use self::section_header::{WorkspacesHeaderEvent, WorkspacesSectionHeader};
 use super::ShellOverlayState;
-use crate::app_store::{
-    ActiveSurface, AppStore, ChatSummary, SidebarSlice, TerminalSummary, WorkspaceTabRef,
+use crate::app_runtime::now_ms;
+use crate::app_state::{
+    ActiveSurface, AppState, ChatSummary, SidebarSlice, TerminalSummary, WorkspaceTabRef,
     is_chat_busy, next_relative_time_refresh_delay_ms, relative_time_bucket,
     resolve_workspace_tabs,
 };
-use crate::runtime_bridge::now_ms;
 use crate::utils::schedule_relative_time_refresh;
 
 #[derive(Clone, Debug)]
@@ -179,7 +179,7 @@ pub(super) fn workspace_disclosure_key(workspace_id: &WorkspaceId) -> SharedStri
 }
 
 pub(crate) struct SidebarView {
-    store: Entity<AppStore>,
+    store: Entity<AppState>,
     overlays: Entity<ShellOverlayState>,
     last_slice: SidebarSlice,
     last_data_revision: u64,
@@ -200,7 +200,7 @@ pub(crate) struct SidebarView {
 
 impl SidebarView {
     pub fn new(
-        store: Entity<AppStore>,
+        store: Entity<AppState>,
         overlays: Entity<ShellOverlayState>,
         window: &mut Window,
         cx: &mut Context<Self>,

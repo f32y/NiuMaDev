@@ -4,6 +4,7 @@ use std::net::{IpAddr, Ipv4Addr, TcpListener};
 use std::sync::Arc;
 use std::time::Duration;
 
+use nmd_chat::runtime::{ChatRuntime, ChatRuntimeConfig};
 use nmd_protocol::id::WorkspaceId;
 use nmd_protocol::remote::{
     RemoteCommand, RemoteConnectionPath, RemoteDevicePlatform, RemoteHostConfigPatch,
@@ -14,7 +15,6 @@ use nmd_remote::{
     ClientHostEvent, ClientIdentityMeta, ClientSecretStore, HostConnectionState, NetworkPreference,
     PairedHostStore, RemoteHostClient, RemoteHostService, pair_with_uri,
 };
-use nmd_runtime::app_runtime::{AppRuntime, AppRuntimeConfig};
 use nmd_storage::Database;
 use nmd_storage::blob_store::BlobStore;
 use nmd_storage::html_render_store::HtmlRenderStore;
@@ -29,7 +29,7 @@ async fn end_to_end_v3_pairing_rpc_blobs_html_and_revocation() {
     let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).unwrap());
     let html_renders = Arc::new(HtmlRenderStore::open(dir.path().join("html")).unwrap());
 
-    let runtime = AppRuntime::start(AppRuntimeConfig::new(
+    let runtime = ChatRuntime::start(ChatRuntimeConfig::new(
         db,
         Arc::clone(&blobs),
         Arc::clone(&html_renders),
@@ -259,7 +259,7 @@ async fn end_to_end_v3_lan_webtransport_cert_hash_pairing_and_rpc() {
     let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).unwrap());
     let html_renders = Arc::new(HtmlRenderStore::open(dir.path().join("html")).unwrap());
 
-    let runtime = AppRuntime::start(AppRuntimeConfig::new(
+    let runtime = ChatRuntime::start(ChatRuntimeConfig::new(
         db,
         Arc::clone(&blobs),
         Arc::clone(&html_renders),
@@ -483,7 +483,7 @@ async fn reconcile_transports_preserves_and_cleanly_rebinds_configured_lan_port(
     let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).unwrap());
     let html_renders = Arc::new(HtmlRenderStore::open(dir.path().join("html")).unwrap());
 
-    let runtime = AppRuntime::start(AppRuntimeConfig::new(
+    let runtime = ChatRuntime::start(ChatRuntimeConfig::new(
         db,
         Arc::clone(&blobs),
         Arc::clone(&html_renders),

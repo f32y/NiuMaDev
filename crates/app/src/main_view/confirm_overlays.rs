@@ -8,7 +8,7 @@ use gpui::{
     SharedString, Styled, Window, div, px,
 };
 use nmd_i18n::tr;
-use nmd_protocol::chat::{RewindRuntimeOutcome, RewindScope};
+use nmd_protocol::chat::{RewindChatOutcome, RewindScope};
 use nmd_protocol::id::{ChatId, WorkspaceId};
 use nmd_protocol::provider::ProviderConfig;
 use nmd_ui::{
@@ -20,8 +20,8 @@ use super::cache_expiry::{format_cache_minutes_label, format_elapsed_cache_durat
 use super::overlay_host_view::ShellOverlayHostView;
 use super::settings_helpers::OverlayToastExt;
 use super::shell_overlays::{ConfirmTarget, ShellOverlayState};
-use crate::app_store::AppStore;
-use crate::runtime_bridge::RuntimeBridge;
+use crate::app_runtime::AppRuntime;
+use crate::app_state::AppState;
 
 impl ShellOverlayHostView {
     #[allow(clippy::too_many_arguments)]
@@ -686,10 +686,10 @@ fn finish_confirm_result<T, E: Display>(
 }
 
 fn resolve_rewind_context(
-    store: &Entity<AppStore>,
+    store: &Entity<AppState>,
     chat_id: &ChatId,
     cx: &App,
-) -> Option<(RuntimeBridge, WorkspaceId, ProviderConfig)> {
+) -> Option<(AppRuntime, WorkspaceId, ProviderConfig)> {
     let state = store.read(cx);
 
     let chat = state
@@ -699,10 +699,10 @@ fn resolve_rewind_context(
 
     let provider = state.provider_by_id(&chat.provider_id)?.clone();
 
-    Some((state.bridge().clone(), chat.workspace_id.clone(), provider))
+    Some((state.runtime().clone(), chat.workspace_id.clone(), provider))
 }
 
-fn format_rewind_success_toast(outcome: &RewindRuntimeOutcome, cx: &App) -> SharedString {
+fn format_rewind_success_toast(outcome: &RewindChatOutcome, cx: &App) -> SharedString {
     let turn = outcome.target_turn;
     let file_count = outcome.files_changed.as_ref().map(Vec::len);
 

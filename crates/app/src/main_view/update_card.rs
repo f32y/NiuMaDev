@@ -13,13 +13,13 @@ use nmd_ui::{
 };
 
 use super::settings_about::format_progress_bytes;
-use crate::app_store::AppStore;
+use crate::app_state::AppState;
 use crate::update::UpdaterController;
 
 /// Renders the floating update card when `updater.should_show_floating_card()` is true.
 pub(crate) fn render_update_notification_card(
     updater: Entity<UpdaterController>,
-    store: Entity<AppStore>,
+    store: Entity<AppState>,
     has_visible_toasts: bool,
     cx: &App,
 ) -> Option<AnyElement> {

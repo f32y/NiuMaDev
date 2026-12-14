@@ -7,9 +7,9 @@ use gpui::{
     AnyElement, App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
     ParentElement, SharedString, Styled, Subscription, div, px,
 };
+use nmd_chat::provider_ops::{is_sensitive_env_name, parse_dotenv};
 use nmd_i18n::tr;
 use nmd_protocol::provider::{ProviderEnvVar, is_valid_provider_env_name};
-use nmd_runtime::provider_ops::{is_sensitive_env_name, parse_dotenv};
 use nmd_ui::{
     ActiveTheme, Badge, Banner, Button, Checkbox, Disableable, Icon, IconButton, IconName,
     ModalDialog, Select, SelectAlign, SelectOption, Selectable, TextAreaView, TextInputEvent,

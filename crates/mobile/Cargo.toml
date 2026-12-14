@@ -30,5 +30,5 @@ tempfile.workspace = true
 
 [target.'cfg(not(target_os = "ios"))'.dev-dependencies]
 nmd_remote = { workspace = true, features = ["host", "client"] }
-nmd_runtime.workspace = true
+nmd_chat.workspace = true
 nmd_storage.workspace = true

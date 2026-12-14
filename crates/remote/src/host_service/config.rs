@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 
+use nmd_chat::runtime::ChatRuntime;
 use nmd_platform::dirs::current_os_tag;
 use nmd_protocol::id::DeviceId;
 use nmd_protocol::remote::{
@@ -11,7 +12,6 @@ use nmd_protocol::remote::{
     RemotePairedDeviceSummary, RemoteRelayConfigSummary, RemoteRelayHint,
 };
 use nmd_remote_core::{DeviceKey, decode_public_key_b64};
-use nmd_runtime::app_runtime::AppRuntime;
 use nmd_storage::records::StoredRemoteHostConfig;
 use zeroize::Zeroizing;
 
@@ -432,7 +432,7 @@ fn default_stored_config(device_public_key_b64: String) -> StoredRemoteHostConfi
 }
 
 pub(super) async fn load_or_create_host_identity(
-    runtime: &AppRuntime,
+    runtime: &ChatRuntime,
 ) -> Result<DeviceKey, RemoteTransportError> {
     let cipher = runtime.cipher();
 

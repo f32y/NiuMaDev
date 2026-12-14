@@ -42,9 +42,9 @@ use super::settings_terminal::TerminalSettingsPanel;
 use super::settings_workspaces::WorkspacesSettingsPanel;
 #[cfg(windows)]
 use crate::app_identity::APP_SHELL_INTEGRATION_SPEC;
-use crate::app_store::AppStore;
+use crate::app_runtime::StorageDiagnosticsSnapshot;
+use crate::app_state::AppState;
 use crate::memory::{format_mib, reclaim_unused_memory};
-use crate::runtime_bridge::StorageDiagnosticsSnapshot;
 use crate::shortcuts::{ACTION_NAV_OPEN_SETTINGS, send_shortcut_label, shortcut_display_label};
 use crate::update::UpdaterController;
 
@@ -124,7 +124,7 @@ impl SettingsSection {
 }
 
 pub(crate) struct SettingsDialog {
-    store: Entity<AppStore>,
+    store: Entity<AppState>,
     overlays: Entity<ShellOverlayState>,
     appearance_panel: Entity<AppearanceSettingsPanel>,
     shortcuts_panel: Entity<ShortcutsSettingsPanel>,
@@ -162,7 +162,7 @@ impl Focusable for SettingsDialog {
 impl SettingsDialog {
     pub fn new(
         started_at: Instant,
-        store: Entity<AppStore>,
+        store: Entity<AppState>,
         overlays: Entity<ShellOverlayState>,
         updater: Entity<UpdaterController>,
         cx: &mut Context<Self>,
@@ -549,7 +549,7 @@ impl SettingsDialog {
     }
 
     fn refresh_remote_status(&mut self, cx: &mut Context<Self>) {
-        let bridge = self.store.read(cx).bridge().clone();
+        let bridge = self.store.read(cx).runtime().clone();
 
         cx.spawn(async move |this, cx| {
             let status = bridge.remote_host_status().await;
@@ -568,7 +568,7 @@ impl SettingsDialog {
     fn refresh_diagnostics(&mut self, cx: &mut Context<Self>) {
         self.memory_snapshot = read_process_memory();
 
-        let bridge = self.store.read(cx).bridge().clone();
+        let bridge = self.store.read(cx).runtime().clone();
 
         cx.spawn(async move |this, cx| {
             let snapshot = bridge.storage_diagnostics_snapshot().await.ok();
@@ -615,7 +615,7 @@ impl SettingsDialog {
     }
 
     fn clear_transcript_cache(&mut self, cx: &mut Context<Self>) {
-        let bridge = self.store.read(cx).bridge().clone();
+        let bridge = self.store.read(cx).runtime().clone();
 
         cx.spawn(async move |this, cx| {
             let res = bridge.clear_transcript_cache().await;
@@ -632,7 +632,7 @@ impl SettingsDialog {
     }
 
     fn clear_deleted_tombstones(&mut self, cx: &mut Context<Self>) {
-        let bridge = self.store.read(cx).bridge().clone();
+        let bridge = self.store.read(cx).runtime().clone();
 
         cx.spawn(async move |this, cx| {
             let res = bridge.clear_deleted_tombstones().await;
@@ -649,7 +649,7 @@ impl SettingsDialog {
     }
 
     fn prune_orphan_blobs(&mut self, cx: &mut Context<Self>) {
-        let bridge = self.store.read(cx).bridge().clone();
+        let bridge = self.store.read(cx).runtime().clone();
 
         cx.spawn(async move |this, cx| {
             let res = bridge.prune_orphan_blobs().await;
@@ -775,7 +775,7 @@ impl SettingsDialog {
                 codex_merge_skills,
                 Some("settings-codex-merge-skills"),
                 &self.store,
-                AppStore::set_merge_provider_skills_in_slash,
+                AppState::set_merge_provider_skills_in_slash,
             ))
             .row(pref_toggle_row(
                 "settings-auto-pre-trust",
@@ -784,7 +784,7 @@ impl SettingsDialog {
                 auto_pre_trust,
                 None,
                 &self.store,
-                AppStore::set_auto_pre_trust_workspaces,
+                AppState::set_auto_pre_trust_workspaces,
             ))
             .row(pref_toggle_row(
                 "settings-monitor-external-sessions",
@@ -793,7 +793,7 @@ impl SettingsDialog {
                 monitor_external_sessions,
                 Some("settings-monitor-external-sessions"),
                 &self.store,
-                AppStore::set_monitor_external_session_changes,
+                AppState::set_monitor_external_session_changes,
             ))
             .row(pref_toggle_row(
                 "settings-confirm-close-tab",
@@ -802,7 +802,7 @@ impl SettingsDialog {
                 confirm_close_tab,
                 None,
                 &self.store,
-                AppStore::set_confirm_before_close_tab,
+                AppState::set_confirm_before_close_tab,
             ))
             .row(pref_toggle_row(
                 "settings-confirm-close-window",
@@ -811,7 +811,7 @@ impl SettingsDialog {
                 confirm_close_window,
                 None,
                 &self.store,
-                AppStore::set_confirm_before_close_window,
+                AppState::set_confirm_before_close_window,
             ))
             .row(pref_toggle_row(
                 "settings-reduce-motion",
@@ -820,7 +820,7 @@ impl SettingsDialog {
                 reduce_motion,
                 None,
                 &self.store,
-                AppStore::set_reduce_motion,
+                AppState::set_reduce_motion,
             ))
             .row(
                 SettingRow::new(tr!(cx, "settings.frame_rate_limit")).control(
@@ -917,7 +917,7 @@ impl SettingsDialog {
                 notify_turn,
                 None,
                 &self.store,
-                AppStore::set_notify_on_turn_complete,
+                AppState::set_notify_on_turn_complete,
             ))
             .row(pref_toggle_row(
                 "settings-notify-approval",
@@ -926,7 +926,7 @@ impl SettingsDialog {
                 notify_approval,
                 None,
                 &self.store,
-                AppStore::set_notify_on_approval,
+                AppState::set_notify_on_approval,
             ))
             .row(pref_toggle_row(
                 "settings-notify-show-output",
@@ -935,7 +935,7 @@ impl SettingsDialog {
                 notify_show_output,
                 None,
                 &self.store,
-                AppStore::set_notify_show_output_preview,
+                AppState::set_notify_show_output_preview,
             ))
             .row(
                 SettingRow::new(tr!(cx, "settings.notify_mobile_push"))
@@ -995,7 +995,7 @@ impl SettingsDialog {
             Badge::new(tr!(cx, "settings.runtime_starting")).tone(UiTone::Warn)
         };
 
-        let data_dir_path = store.bridge().data_dir().map(Path::to_path_buf);
+        let data_dir_path = store.runtime().data_dir().map(Path::to_path_buf);
 
         let data_dir_text = data_dir_path.as_ref().map_or_else(
             || tr!(cx, "settings.in_memory").to_string(),

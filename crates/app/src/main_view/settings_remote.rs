@@ -24,13 +24,13 @@ use qrcode::{Color, QrCode};
 
 use super::ShellOverlayState;
 use super::settings_helpers::OverlayToastExt;
-use crate::app_store::AppStore;
-use crate::runtime_bridge::now_ms;
+use crate::app_runtime::now_ms;
+use crate::app_state::AppState;
 
 const QR_QUIET_ZONE_MODULES: usize = 4;
 
 pub(crate) struct RemoteSettingsPanel {
-    store: Entity<AppStore>,
+    store: Entity<AppState>,
     overlays: Entity<ShellOverlayState>,
     device_name_input: Entity<TextInputView>,
     lan_port_input: Entity<TextInputView>,
@@ -49,7 +49,7 @@ pub(crate) struct RemoteSettingsPanel {
 
 impl RemoteSettingsPanel {
     pub fn new(
-        store: Entity<AppStore>,
+        store: Entity<AppState>,
         overlays: Entity<ShellOverlayState>,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -158,7 +158,7 @@ impl RemoteSettingsPanel {
         self.status_refresh_gen = self.status_refresh_gen.wrapping_add(1);
 
         let generation = self.status_refresh_gen;
-        let bridge = self.store.read(cx).bridge().clone();
+        let bridge = self.store.read(cx).runtime().clone();
 
         cx.spawn(async move |this, cx| {
             let next = bridge.remote_host_status().await;
@@ -236,7 +236,7 @@ impl RemoteSettingsPanel {
 
         cx.notify();
 
-        let bridge = self.store.read(cx).bridge().clone();
+        let bridge = self.store.read(cx).runtime().clone();
         let entity = cx.entity().downgrade();
 
         bridge.update_remote_config(patch, cx, move |outcome, cx| {
@@ -336,7 +336,7 @@ impl RemoteSettingsPanel {
     }
 
     fn start_pairing(&mut self, cx: &mut Context<Self>) {
-        let bridge = self.store.read(cx).bridge().clone();
+        let bridge = self.store.read(cx).runtime().clone();
 
         cx.spawn(async move |this, cx| {
             let res = bridge.start_remote_pairing().await;
@@ -350,12 +350,12 @@ impl RemoteSettingsPanel {
     }
 
     fn cancel_pairing(&mut self, cx: &mut Context<Self>) {
-        self.store.read(cx).bridge().cancel_remote_pairing();
+        self.store.read(cx).runtime().cancel_remote_pairing();
         self.refresh_status(cx);
     }
 
     fn revoke_device(&mut self, device_id: DeviceId, cx: &mut Context<Self>) {
-        let bridge = self.store.read(cx).bridge().clone();
+        let bridge = self.store.read(cx).runtime().clone();
 
         cx.spawn(async move |this, cx| {
             let res = bridge.revoke_remote_device(&device_id).await;

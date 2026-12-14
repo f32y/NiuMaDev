@@ -4,15 +4,15 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use gpui::{App, Context, SharedString, Task, WeakEntity};
+use nmd_chat::drivers::driver_for_kind;
 use nmd_chat_ui::{ChatView, ProviderLogo};
 use nmd_platform::path::to_native_path_buf;
 use nmd_protocol::chat::BackgroundTask;
 use nmd_protocol::id::{BackgroundTaskId, ChatId};
 use nmd_protocol::path::normalize_local_path;
 use nmd_protocol::provider::ProviderKind;
-use nmd_runtime::drivers::driver_for_kind;
 
-use crate::runtime_bridge::RuntimeBridge;
+use crate::app_runtime::AppRuntime;
 
 /// Resolves a provider's icon logo from its configured icon key, falling back to the driver's
 /// default icon key when `kind` is provided.
@@ -49,7 +49,7 @@ pub(crate) fn schedule_relative_time_refresh<T: 'static>(
 
 /// Fetches a background task's log output via `bridge` and delivers the combined text into `pane_weak`.
 pub(crate) fn fetch_background_task_output_into_pane(
-    bridge: &RuntimeBridge,
+    bridge: &AppRuntime,
     chat_id: ChatId,
     task: BackgroundTask,
     pane_weak: WeakEntity<ChatView>,

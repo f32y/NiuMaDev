@@ -10,9 +10,9 @@ use gpui::{
 };
 use nmd_ui::Theme;
 
+use crate::app_runtime::AppRuntime;
 use crate::desktop_state::PersistedWindowBounds;
 use crate::main_view::MainView;
-use crate::runtime_bridge::RuntimeBridge;
 
 pub const DEFAULT_WINDOW_WIDTH: f32 = 1180.0;
 pub const DEFAULT_WINDOW_HEIGHT: f32 = 760.0;
@@ -144,10 +144,10 @@ pub fn main_window_options_with_saved_bounds(
 
 /// Opens the primary application window, restoring persisted geometry and constructing the root view.
 pub fn open_main_window(started_at: Instant, cx: &mut App) -> Task<Result<WindowHandle<MainView>>> {
-    let bridge = RuntimeBridge::open_default().unwrap_or_else(|_| {
+    let bridge = AppRuntime::open_default().unwrap_or_else(|_| {
         let fallback = env::temp_dir().join("niumadev-fallback");
 
-        RuntimeBridge::open_in_memory(&fallback).expect("in-memory fallback storage should open")
+        AppRuntime::open_in_memory(&fallback).expect("in-memory fallback storage should open")
     });
 
     let saved_bounds = bridge.load_saved_window_bounds();

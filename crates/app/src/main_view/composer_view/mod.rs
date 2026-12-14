@@ -55,8 +55,8 @@ use nmd_ui::{
 use self::attachments::image_format_from_media_type;
 use self::layout::{composer_placeholder, map_submit_shortcut, partition_config_options};
 use super::clipboard_media::clipboard_has_attachable_media;
-use crate::app_store::{AppStore, ComposerPrefsSlice};
-use crate::runtime_bridge::{RuntimeBridge, now_ms};
+use crate::app_runtime::{AppRuntime, now_ms};
+use crate::app_state::{AppState, ComposerPrefsSlice};
 
 #[derive(Clone, Debug)]
 pub enum ComposerEvent {
@@ -225,7 +225,7 @@ const PLAN_DISCLOSURE_KEY: &str = "composer-plan";
 
 /// Independent floating composer pane isolated from streaming text updates.
 pub(crate) struct ComposerView {
-    bridge: RuntimeBridge,
+    bridge: AppRuntime,
     prefs: ComposerPrefsSlice,
     providers: Vec<ProviderConfig>,
     last_settings_revision: u64,
@@ -262,12 +262,12 @@ pub(crate) struct ComposerView {
 impl EventEmitter<ComposerEvent> for ComposerView {}
 
 impl ComposerView {
-    pub fn new(store: Entity<AppStore>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(store: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (bridge, prefs, providers, last_settings_revision) = {
             let s = store.read(cx);
 
             (
-                s.bridge().clone(),
+                s.runtime().clone(),
                 s.composer_prefs_slice(),
                 s.providers().to_vec(),
                 s.settings_revision(),

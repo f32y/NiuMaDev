@@ -19,8 +19,8 @@ use super::settings_helpers::{
     provider_leading_icon, reset_and_focus_search_input, resolve_chat_provider_meta,
     wrap_selection_index,
 };
-use crate::app_store::{AppStore, display_chat_title, format_relative_time};
-use crate::runtime_bridge::now_ms;
+use crate::app_runtime::now_ms;
+use crate::app_state::{AppState, display_chat_title, format_relative_time};
 
 #[derive(Clone, Debug)]
 struct ResumeSessionRow {
@@ -34,7 +34,7 @@ struct ResumeSessionRow {
 }
 
 pub(crate) struct ResumeSessionDialog {
-    store: Entity<AppStore>,
+    store: Entity<AppState>,
     overlays: Entity<ShellOverlayState>,
     search_input: Entity<TextInputView>,
     scroll_handle: ScrollHandle,
@@ -48,7 +48,7 @@ pub(crate) struct ResumeSessionDialog {
 
 impl ResumeSessionDialog {
     pub fn new(
-        store: Entity<AppStore>,
+        store: Entity<AppState>,
         overlays: Entity<ShellOverlayState>,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -160,7 +160,7 @@ impl ResumeSessionDialog {
             return;
         };
 
-        let bridge = self.store.read(cx).bridge().clone();
+        let bridge = self.store.read(cx).runtime().clone();
 
         cx.spawn(async move |this, cx| {
             let records = bridge

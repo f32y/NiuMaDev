@@ -27,8 +27,8 @@ use super::settings_helpers::{
     OverlayToastExt, picker_empty_state, provider_leading_icon, reset_and_focus_search_input,
     resolve_chat_provider_meta, wrap_selection_index,
 };
-use crate::app_store::{AppStore, display_chat_title, format_relative_time};
-use crate::runtime_bridge::now_ms;
+use crate::app_runtime::now_ms;
+use crate::app_state::{AppState, display_chat_title, format_relative_time};
 
 const SEARCH_DEBOUNCE_MS: u64 = 85;
 const SEARCH_RESULT_LIMIT: usize = 50;
@@ -59,7 +59,7 @@ enum RenderedRow<'a> {
 }
 
 pub(crate) struct QuickSearchDialog {
-    store: Entity<AppStore>,
+    store: Entity<AppState>,
     overlays: Entity<ShellOverlayState>,
     search_input: Entity<TextInputView>,
     scroll_handle: ScrollHandle,
@@ -80,7 +80,7 @@ pub(crate) struct QuickSearchDialog {
 
 impl QuickSearchDialog {
     pub fn new(
-        store: Entity<AppStore>,
+        store: Entity<AppState>,
         overlays: Entity<ShellOverlayState>,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -282,7 +282,7 @@ impl QuickSearchDialog {
 
         let generation = self.search_generation;
         let query = self.build_query(cx);
-        let bridge = self.store.read(cx).bridge().clone();
+        let bridge = self.store.read(cx).runtime().clone();
 
         cx.spawn(async move |this, cx| {
             let response = bridge
@@ -414,7 +414,7 @@ impl QuickSearchDialog {
 
     fn dispatch_async_search_with_generation(&mut self, generation: u64, cx: &mut Context<Self>) {
         let query = self.build_query(cx);
-        let bridge = self.store.read(cx).bridge().clone();
+        let bridge = self.store.read(cx).runtime().clone();
         let entity = cx.entity().downgrade();
 
         bridge.global_search(query, cx, move |outcome, async_cx| {

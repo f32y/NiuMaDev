@@ -27,10 +27,10 @@ use nmd_ui::{
 
 use super::settings_helpers::OverlayToastExt;
 use super::{SIDEBAR_SPRING, ShellOverlayState};
-use crate::app_store::{
-    ActiveSurface, AppStore, TerminalRuntimeState, TopbarSlice, display_chat_title,
+use crate::app_runtime::{AppRuntime, now_ms};
+use crate::app_state::{
+    ActiveSurface, AppState, TerminalRuntimeState, TopbarSlice, display_chat_title,
 };
-use crate::runtime_bridge::{RuntimeBridge, now_ms};
 use crate::shortcuts::{
     ACTION_NAV_BACK, ACTION_NAV_FORWARD, ACTION_NAV_QUICK_SEARCH, ACTION_NAV_TOGGLE_SIDEBAR,
     ACTION_TERMINAL_TOGGLE_DRAWER, shortcut_display_label,
@@ -46,7 +46,7 @@ enum InlineRenameTarget {
 }
 
 pub(crate) struct TopbarView {
-    store: Entity<AppStore>,
+    store: Entity<AppState>,
     overlays: Entity<ShellOverlayState>,
     last_slice: TopbarSlice,
     last_data_revision: u64,
@@ -68,7 +68,7 @@ pub(crate) struct TopbarView {
 
 impl TopbarView {
     pub fn new(
-        store: Entity<AppStore>,
+        store: Entity<AppState>,
         overlays: Entity<ShellOverlayState>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -366,7 +366,7 @@ impl TopbarView {
         &self,
         chat_id: &ChatId,
         cx: &App,
-    ) -> Result<(RuntimeBridge, ChatExportMetadata, PathBuf)> {
+    ) -> Result<(AppRuntime, ChatExportMetadata, PathBuf)> {
         let store = self.store.read(cx);
 
         let chat = store
@@ -398,7 +398,7 @@ impl TopbarView {
             meta.cwd.as_deref(),
         );
 
-        Ok((store.bridge().clone(), meta, default_dir))
+        Ok((store.runtime().clone(), meta, default_dir))
     }
 
     fn copy_chat_markdown(&mut self, chat_id: &ChatId, cx: &mut Context<Self>) {

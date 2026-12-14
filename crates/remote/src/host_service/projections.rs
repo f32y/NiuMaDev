@@ -19,7 +19,7 @@ use nmd_storage::records::{ChatListFilter, ChatRecord};
 
 use super::RemoteHostService;
 use super::config::current_platform;
-use super::rpc::runtime_err;
+use super::rpc::chat_err;
 use crate::lan_wt::advertised_cert_hashes;
 
 impl RemoteHostService {
@@ -373,13 +373,13 @@ impl RemoteHostService {
         let record = rt
             .get_chat(chat_id)
             .await
-            .map_err(runtime_err)?
+            .map_err(chat_err)?
             .ok_or_else(|| RemoteError::new(RemoteErrorCode::NotFound, "Chat not found"))?;
 
         let page = rt
             .load_history_tail(chat_id, page_size)
             .await
-            .map_err(runtime_err)?;
+            .map_err(chat_err)?;
 
         let start_index = page.first_seq.unwrap_or(0).max(0) as usize;
         let end_index = start_index + page.items.len();

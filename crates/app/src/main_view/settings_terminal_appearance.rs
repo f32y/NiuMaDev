@@ -32,7 +32,7 @@ use uuid::Uuid;
 
 use super::ShellOverlayState;
 use super::settings_helpers::patch_terminal_prefs;
-use crate::app_store::AppStore;
+use crate::app_state::AppState;
 
 const TERMINAL_APPEARANCE_SELECT_PRIORITY: usize = OVERLAY_PRIORITY_DIALOG + 6;
 const TERMINAL_LINE_HEIGHT_STEP: f32 = 0.05;
@@ -208,7 +208,7 @@ impl SchemeEditorState {
 }
 
 pub(crate) struct TerminalAppearanceSection {
-    store: Entity<AppStore>,
+    store: Entity<AppState>,
     overlays: Entity<ShellOverlayState>,
     font_select: Entity<FontSelect>,
     font_preview_override: Option<Option<SharedString>>,
@@ -222,7 +222,7 @@ pub(crate) struct TerminalAppearanceSection {
 
 impl TerminalAppearanceSection {
     pub fn new(
-        store: Entity<AppStore>,
+        store: Entity<AppState>,
         overlays: Entity<ShellOverlayState>,
         cx: &mut Context<Self>,
     ) -> Self {

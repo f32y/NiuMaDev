@@ -21,6 +21,9 @@ use gpui::{
     AnyWindowHandle, App, AppContext, Context, Entity, FocusHandle, IntoElement, KeyDownEvent,
     ParentElement, Pixels, Render, SharedString, Styled, Subscription, Task, Window, div, px,
 };
+use nmd_chat::provider_ops::{
+    apply_pending_option_overlay, apply_provider_model_curation, build_prestart_config_options,
+};
 use nmd_chat_ui::{
     BackgroundTaskSheet, ChatTranscriptHost, ChatView, ExternalSyncBannerHandlers, ForkBannerInfo,
     MinimapView, RunningItemsTrayEvent, RunningItemsTrayView, render_external_sync_banner,
@@ -33,9 +36,6 @@ use nmd_protocol::state::{ChatWidthPreference, StatusBarItemId};
 use nmd_protocol::terminal::{DEFAULT_TERMINAL_DRAWER_HEIGHT, MIN_TERMINAL_DRAWER_HEIGHT};
 use nmd_protocol::trust::WorkspaceTrustPrepareResult;
 use nmd_protocol::workspace::ExternalChatSyncState;
-use nmd_runtime::provider_ops::{
-    apply_pending_option_overlay, apply_provider_model_curation, build_prestart_config_options,
-};
 #[cfg(test)]
 use nmd_terminal::{TerminalEventReceiver, TerminalSession};
 #[cfg(test)]
@@ -58,8 +58,8 @@ use super::terminal_panes::{
     build_terminal_action_labels, build_terminal_config, build_terminal_theme,
 };
 use super::{INSET_MARGIN, ShellOverlayState, TerminalControlCommand};
-use crate::app_store::{ActiveContentSlice, ActiveSurface, AppStore, ChatSummary, TerminalSummary};
-use crate::runtime_bridge::{AttachedChat, DEFAULT_HISTORY_TAIL_SIZE, RuntimeBridge};
+use crate::app_runtime::{AppRuntime, AttachedChat, DEFAULT_HISTORY_TAIL_SIZE};
+use crate::app_state::{ActiveContentSlice, ActiveSurface, AppState, ChatSummary, TerminalSummary};
 use crate::utils::local_path_to_native_path_buf;
 
 const STATUS_BAR_SLOT_HEIGHT: f32 = 34.0;
@@ -74,7 +74,7 @@ struct CachedChatEntry {
 }
 
 pub(crate) struct WorkspaceView {
-    store: Entity<AppStore>,
+    store: Entity<AppState>,
     overlays: Entity<ShellOverlayState>,
     last_slice: ActiveContentSlice,
     minimap: Entity<MinimapView>,
@@ -123,7 +123,7 @@ pub(crate) struct WorkspaceView {
 
 impl WorkspaceView {
     pub fn new(
-        store: Entity<AppStore>,
+        store: Entity<AppState>,
         overlays: Entity<ShellOverlayState>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -913,7 +913,7 @@ impl WorkspaceView {
             let (composer_state, metrics, phase, minimap_state, tray_slots, subagents_docked) = {
                 let pane_ref = pane.read(cx);
                 let slots = pane_ref.slots();
-                let is_live = self.store.read(cx).bridge().is_chat_live(&chat_id);
+                let is_live = self.store.read(cx).runtime().is_chat_live(&chat_id);
 
                 (
                     self.build_composer_session_state(
@@ -971,7 +971,7 @@ impl WorkspaceView {
                     let target_seq_usize = target_seq as usize;
 
                     if target_seq_usize < before_index {
-                        let bridge = self.store.read(cx).bridge().clone();
+                        let bridge = self.store.read(cx).runtime().clone();
                         let target_chat = chat_id.clone();
                         let target_item_id = jump.item_id.clone();
                         let target_turn = jump.turn;
@@ -1046,7 +1046,7 @@ impl WorkspaceView {
                 .cloned();
 
             (
-                store.bridge().clone(),
+                store.runtime().clone(),
                 provider,
                 store.preferences().auto_pre_trust_workspaces,
             )
@@ -1090,7 +1090,7 @@ impl WorkspaceView {
                         .iter()
                         .any(|entry| entry.chat_id == chat_id && !entry.hibernated);
 
-                    if !still_open_and_awake || this.store.read(cx).bridge().is_chat_live(&chat_id)
+                    if !still_open_and_awake || this.store.read(cx).runtime().is_chat_live(&chat_id)
                     {
                         return;
                     }
@@ -1120,7 +1120,7 @@ impl WorkspaceView {
         provider: ProviderConfig,
         cx: &mut Context<Self>,
     ) {
-        let bridge = self.store.read(cx).bridge().clone();
+        let bridge = self.store.read(cx).runtime().clone();
         let this_weak = cx.weak_entity();
         let target_chat_id = chat_id.clone();
 
@@ -1253,7 +1253,7 @@ impl WorkspaceView {
         }
 
         let store = self.store.read(cx);
-        let bridge = store.bridge();
+        let bridge = store.runtime();
 
         if let Some(provider) = store.provider_by_id(&chat.provider_id) {
             state.models_refreshing = store.is_provider_models_refreshing(&provider.id);
@@ -1340,7 +1340,7 @@ impl WorkspaceView {
             (pane_ref.slots().clone(), pane_ref.is_plan_docked())
         };
 
-        let is_live = self.store.read(cx).bridge().is_chat_live(&chat.chat_id);
+        let is_live = self.store.read(cx).runtime().is_chat_live(&chat.chat_id);
         let next_state = self.build_composer_session_state(&chat, is_live, &slots, plan_docked, cx);
 
         self.composer.update(cx, |composer, cx| {
@@ -1451,7 +1451,7 @@ impl WorkspaceView {
 
     fn attach_chat_entry(&mut self, chat: &ChatSummary, cx: &mut Context<Self>) {
         let chat_id = chat.chat_id.clone();
-        let bridge = self.store.read(cx).bridge().clone();
+        let bridge = self.store.read(cx).runtime().clone();
         let chat_width = self.last_slice.chat_width;
         let fork_info = self.resolve_fork_banner_info(chat);
 
@@ -1648,7 +1648,7 @@ impl WorkspaceView {
 
     fn spawn_outline_load(
         &self,
-        bridge: RuntimeBridge,
+        bridge: AppRuntime,
         chat_id: ChatId,
         pane_weak: gpui::WeakEntity<ChatView>,
         cx: &mut Context<Self>,
@@ -1744,7 +1744,7 @@ impl WorkspaceView {
 
         let pane = entry.pane.clone();
         let revision = pane.read(cx).cursor().revision;
-        let bridge = self.store.read(cx).bridge().clone();
+        let bridge = self.store.read(cx).runtime().clone();
 
         if let Some(missed) = bridge.patches_since(chat_id, revision)
             && !missed.is_empty()

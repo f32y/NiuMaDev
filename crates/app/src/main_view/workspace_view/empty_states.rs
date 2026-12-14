@@ -17,7 +17,7 @@ use nmd_ui::{
 
 use super::super::settings_helpers::OverlayToastExt;
 use super::{EXTERNAL_SYNC_FOCUS_THROTTLE, WorkspaceView};
-use crate::app_store::{ChatSummary, display_chat_title};
+use crate::app_state::{ChatSummary, display_chat_title};
 
 impl WorkspaceView {
     pub(super) fn render_welcome(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -527,7 +527,7 @@ impl WorkspaceView {
         let (bridge, chat_ids) = {
             let store = self.store.read(cx);
 
-            (store.bridge().clone(), store.open_awake_chat_ids())
+            (store.runtime().clone(), store.open_awake_chat_ids())
         };
 
         if chat_ids.is_empty() {
@@ -562,7 +562,7 @@ impl WorkspaceView {
                 .and_then(|chat| store.provider_by_id(&chat.provider_id))
                 .cloned();
 
-            (store.bridge().clone(), provider)
+            (store.runtime().clone(), provider)
         };
 
         cx.notify();
@@ -607,7 +607,7 @@ impl WorkspaceView {
     }
 
     pub(super) fn dismiss_external_sync(&mut self, chat_id: ChatId, cx: &mut Context<Self>) {
-        let bridge = self.store.read(cx).bridge().clone();
+        let bridge = self.store.read(cx).runtime().clone();
         let store_weak = self.store.downgrade();
 
         bridge.dismiss_external_sync(chat_id, cx, move |result, async_cx| {

@@ -25,11 +25,11 @@ use nmd_ui::{
 };
 
 use super::INSET_MARGIN;
-use crate::app_store::{
-    ActiveSurface, AppStore, ChatSummary, display_chat_title, format_relative_time, is_chat_busy,
+use crate::app_runtime::now_ms;
+use crate::app_state::{
+    ActiveSurface, AppState, ChatSummary, display_chat_title, format_relative_time, is_chat_busy,
     next_relative_time_refresh_delay_ms,
 };
-use crate::runtime_bridge::now_ms;
 use crate::utils::{
     local_path_to_native_path_buf, resolve_provider_logo, schedule_relative_time_refresh,
 };
@@ -64,7 +64,7 @@ impl Default for CachedFeedModel {
 }
 
 pub(crate) struct FeedView {
-    store: Entity<AppStore>,
+    store: Entity<AppState>,
     scroll_handle: ScrollHandle,
     pending_done: HashMap<ChatId, PendingDoneEntry>,
     dismissed_chats: HashSet<ChatId>,
@@ -76,7 +76,7 @@ pub(crate) struct FeedView {
 }
 
 impl FeedView {
-    pub fn new(store: Entity<AppStore>, cx: &mut Context<Self>) -> Self {
+    pub fn new(store: Entity<AppState>, cx: &mut Context<Self>) -> Self {
         let mut last_feed_revision = store.read(cx).feed_revision();
 
         let store_sub = cx.observe(&store, move |this, store, cx| {
@@ -427,7 +427,7 @@ impl FeedView {
             chat.activity.pending_permission_request_id.clone(),
             chat.activity.pending_approve_option_id.clone(),
         ) {
-            let bridge = self.store.read(cx).bridge().clone();
+            let bridge = self.store.read(cx).runtime().clone();
             let target_chat = chat.chat_id.clone();
 
             Some(Rc::new(move |_window: &mut Window, _cx: &mut App| {
@@ -454,7 +454,7 @@ impl FeedView {
 
         let on_deny_blocker: Option<FeedCardAction> =
             if let Some(req_id) = chat.activity.pending_permission_request_id.clone() {
-                let bridge = self.store.read(cx).bridge().clone();
+                let bridge = self.store.read(cx).runtime().clone();
                 let target_chat = chat.chat_id.clone();
                 let opt_id = chat.activity.pending_deny_option_id.clone();
 
@@ -473,7 +473,7 @@ impl FeedView {
             };
 
         let on_pause: Option<FeedCardAction> = if data.status == FeedCardStatus::Working {
-            let bridge = self.store.read(cx).bridge().clone();
+            let bridge = self.store.read(cx).runtime().clone();
             let target_chat = chat.chat_id.clone();
 
             Some(Rc::new(move |_window: &mut Window, cx: &mut App| {

@@ -12,14 +12,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use nmd_chat::host_events::HostEvent;
+use nmd_chat::runtime::ChatRuntime;
 use nmd_protocol::id::{ChatId, DeviceId};
 use nmd_protocol::remote::{
     RemoteBinaryTransferMeta, RemoteConnectionPath, RemoteControlMessage, RemoteError, RemoteEvent,
     RemoteRelayStatus,
 };
 use nmd_remote_core::DeviceKey;
-use nmd_runtime::app_runtime::AppRuntime;
-use nmd_runtime::host_events::HostEvent;
 use parking_lot::Mutex;
 use serde_json::Value;
 use tokio::sync::{Mutex as AsyncMutex, broadcast, mpsc, watch};
@@ -69,7 +69,7 @@ struct ActiveHostTransport {
 }
 
 struct HostInner {
-    runtime: Arc<AppRuntime>,
+    runtime: Arc<ChatRuntime>,
     host_key: DeviceKey,
     app_version: String,
     bind_ip_override: Option<IpAddr>,
@@ -94,7 +94,7 @@ impl Drop for HostInner {
     }
 }
 
-/// Top-level v3 desktop remote host coordinator owned by `RuntimeBridge`.
+/// Top-level v3 desktop remote host coordinator owned by `AppRuntime`.
 #[derive(Clone)]
 pub struct RemoteHostService {
     inner: Arc<HostInner>,
@@ -103,7 +103,7 @@ pub struct RemoteHostService {
 impl RemoteHostService {
     /// Starts the desktop remote host service using persisted SQLite config.
     pub async fn start(
-        runtime: Arc<AppRuntime>,
+        runtime: Arc<ChatRuntime>,
         app_version: String,
     ) -> Result<Self, RemoteTransportError> {
         Self::start_with_options(runtime, app_version, None, true).await
@@ -111,7 +111,7 @@ impl RemoteHostService {
 
     /// Starts the host service with custom bind IP and mDNS toggle (used by loopback tests).
     pub async fn start_with_options(
-        runtime: Arc<AppRuntime>,
+        runtime: Arc<ChatRuntime>,
         app_version: String,
         bind_ip_override: Option<IpAddr>,
         allow_mdns: bool,

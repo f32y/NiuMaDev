@@ -39,7 +39,7 @@ pub const MAX_LOG_FILES: usize = 5;
 /// Primary environment variable for configuring log filter directives (falls back to `RUST_LOG`).
 pub const LOG_FILTER_ENV: &str = "NMT_LOG";
 
-const DEFAULT_LOG_DIRECTIVE: &str = "warn,NiuMaDev=info,nmd_chat_ui=info,nmd_runtime=info,nmd_storage=info,nmd_terminal=info,nmd_terminal_ui=info,nmd_ui=info,nmd_updater=info";
+const DEFAULT_LOG_DIRECTIVE: &str = "warn,NiuMaDev=info,nmd_chat_ui=info,nmd_chat=info,nmd_storage=info,nmd_terminal=info,nmd_terminal_ui=info,nmd_ui=info,nmd_updater=info";
 
 const WRITER_CHANNEL_CAPACITY: usize = 8192;
 const LOG_WRITER_THREAD_NAME: &str = "nmd-log-writer";
@@ -631,9 +631,9 @@ mod tests {
 
         assert_eq!(preferred.to_string(), "NiuMaDev=debug");
 
-        let fallback_rust = build_env_filter(None, Some("nmd_runtime=trace"));
+        let fallback_rust = build_env_filter(None, Some("nmd_chat=trace"));
 
-        assert_eq!(fallback_rust.to_string(), "nmd_runtime=trace");
+        assert_eq!(fallback_rust.to_string(), "nmd_chat=trace");
 
         let fallback_default = build_env_filter(Some("not===valid["), None);
 

@@ -15,6 +15,9 @@ use gpui::{
 };
 #[cfg(test)]
 use gpui::{EntityInputHandler, Pixels, point};
+#[cfg(test)]
+use nmd_chat::drivers::ACP_PRESETS;
+use nmd_chat::provider_ops::{format_shell_args, is_provider_runtime_equal, parse_shell_args};
 use nmd_chat_ui::ProviderLogo;
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::id::ProviderId;
@@ -22,9 +25,6 @@ use nmd_protocol::provider::{
     DEFAULT_CUSTOM_CACHE_TTL_MINUTES, PROMPT_CACHE_TTL_MAX_MINUTES, PROMPT_CACHE_TTL_MIN_MINUTES,
     PromptCacheTtl, ProviderApiConfig, ProviderConfig, ProviderOptions, ProviderStatusSnapshot,
 };
-#[cfg(test)]
-use nmd_runtime::drivers::ACP_PRESETS;
-use nmd_runtime::provider_ops::{format_shell_args, is_provider_runtime_equal, parse_shell_args};
 use nmd_ui::{
     MasterDetailLayout, OVERLAY_PRIORITY_DIALOG, TextInputEvent, TextInputView, Theme, ToastTone,
 };
@@ -37,7 +37,7 @@ use self::wizard_modal::AddProviderWizard;
 use self::wizard_modal::WizardTemplate;
 use super::ShellOverlayState;
 use super::settings_helpers::probe_provider_and_warm_models;
-use crate::app_store::AppStore;
+use crate::app_state::AppState;
 
 const PROVIDERS_SELECT_PRIORITY: usize = OVERLAY_PRIORITY_DIALOG + 5;
 const PROVIDERS_SUBMODAL_PRIORITY: usize = OVERLAY_PRIORITY_DIALOG + 10;
@@ -110,7 +110,7 @@ enum ProvidersSubmodal {
 
 /// Master-detail Providers settings panel mounted inside `SettingsDialog` under `Agent -> Providers`.
 pub(crate) struct ProvidersSettingsPanel {
-    store: Entity<AppStore>,
+    store: Entity<AppState>,
     overlays: Entity<ShellOverlayState>,
     rail_scroll: ScrollHandle,
     detail_scroll: ScrollHandle,
@@ -126,7 +126,7 @@ pub(crate) struct ProvidersSettingsPanel {
 
 impl ProvidersSettingsPanel {
     pub fn new(
-        store: Entity<AppStore>,
+        store: Entity<AppState>,
         overlays: Entity<ShellOverlayState>,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -259,7 +259,7 @@ impl ProvidersSettingsPanel {
         false
     }
 
-    fn sync_after_store_change(&mut self, store: &Entity<AppStore>, cx: &mut Context<Self>) {
+    fn sync_after_store_change(&mut self, store: &Entity<AppState>, cx: &mut Context<Self>) {
         let providers = store.read(cx).providers().to_vec();
         let global_env = store.read(cx).global_env().to_vec();
 
@@ -623,7 +623,7 @@ impl ProvidersSettingsPanel {
 
         cx.notify();
 
-        let bridge = self.store.read(cx).bridge().clone();
+        let bridge = self.store.read(cx).runtime().clone();
         let store = self.store.clone();
         let panel_weak = cx.entity().downgrade();
 
@@ -654,7 +654,7 @@ impl ProvidersSettingsPanel {
 
         cx.notify();
 
-        let bridge = self.store.read(cx).bridge().clone();
+        let bridge = self.store.read(cx).runtime().clone();
         let store = self.store.clone();
         let panel_weak = cx.entity().downgrade();
 
@@ -699,7 +699,7 @@ impl ProvidersSettingsPanel {
 
         cx.notify();
 
-        let bridge = self.store.read(cx).bridge().clone();
+        let bridge = self.store.read(cx).runtime().clone();
         let store = self.store.clone();
         let overlays = self.overlays.clone();
         let panel_weak = cx.entity().downgrade();
@@ -854,7 +854,7 @@ impl ProvidersSettingsPanel {
 
                 if allow_probe && runtime_changed {
                     cx.update(|cx| {
-                        let bridge = store.read(cx).bridge().clone();
+                        let bridge = store.read(cx).runtime().clone();
                         let store_for_probe = store.clone();
 
                         bridge.probe_provider(provider_id, cx, move |snapshot, async_cx| {

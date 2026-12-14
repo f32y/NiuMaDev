@@ -25,13 +25,13 @@ use nmd_ui::{
     tooltip_text,
 };
 
-use crate::app_store::{AppStore, StatusBarPrefsSlice};
+use crate::app_state::{AppState, StatusBarPrefsSlice};
 
 const TTFT_PULSE_PERIOD_MS: u64 = 1_400;
 
 /// Independent leaf view isolated from transcript streaming redraws.
 pub(crate) struct StatusBar {
-    store: Entity<AppStore>,
+    store: Entity<AppState>,
     prefs: StatusBarPrefsSlice,
     last_settings_revision: u64,
     git_branch: Option<WorkspaceGitBranch>,
@@ -44,7 +44,7 @@ pub(crate) struct StatusBar {
 }
 
 impl StatusBar {
-    pub fn new(store: Entity<AppStore>, window_visible: bool, cx: &mut Context<Self>) -> Self {
+    pub fn new(store: Entity<AppState>, window_visible: bool, cx: &mut Context<Self>) -> Self {
         let (prefs, last_settings_revision) = {
             let s = store.read(cx);
 

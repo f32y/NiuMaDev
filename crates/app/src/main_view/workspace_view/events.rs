@@ -11,7 +11,7 @@ use super::super::composer_view::ComposerEvent;
 use super::super::settings_helpers::OverlayToastExt;
 use super::WorkspaceView;
 use super::chat_activity::{derive_chat_activity, first_pending_subagent_label};
-use crate::runtime_bridge::HISTORY_PAGE_SIZE;
+use crate::app_runtime::HISTORY_PAGE_SIZE;
 
 impl WorkspaceView {
     pub(super) fn handle_chat_view_event(&mut self, event: &ChatViewEvent, cx: &mut Context<Self>) {
@@ -61,7 +61,7 @@ impl WorkspaceView {
                     return;
                 };
 
-                let bridge = self.store.read(cx).bridge().clone();
+                let bridge = self.store.read(cx).runtime().clone();
                 let composer = self.composer.clone();
                 let overlays = self.overlays.clone();
                 let raw_path = raw_path.to_string();
@@ -176,7 +176,7 @@ impl WorkspaceView {
                 let target_artifact = artifact_id.clone();
                 let prompt_text = format!("Proceed with {}", title.as_ref());
                 let entity = cx.entity().clone();
-                let bridge = self.store.read(cx).bridge().clone();
+                let bridge = self.store.read(cx).runtime().clone();
 
                 let _ = bridge.set_artifact_status(
                     &target_chat,
@@ -245,7 +245,7 @@ impl WorkspaceView {
                 chat_id,
                 before_index,
             } => {
-                let bridge = self.store.read(cx).bridge().clone();
+                let bridge = self.store.read(cx).runtime().clone();
                 let target_chat = chat_id.clone();
                 let before = *before_index;
 
@@ -290,7 +290,7 @@ impl WorkspaceView {
                 case_sensitive,
                 before_index,
             } => {
-                let bridge = self.store.read(cx).bridge().clone();
+                let bridge = self.store.read(cx).runtime().clone();
                 let target_chat = chat_id.clone();
                 let query_owned = query.clone();
                 let case_sensitive = *case_sensitive;
@@ -347,7 +347,7 @@ impl WorkspaceView {
             } => {
                 self.earlier_find_task = None;
 
-                let bridge = self.store.read(cx).bridge().clone();
+                let bridge = self.store.read(cx).runtime().clone();
                 let target_chat = chat_id.clone();
                 let query_owned = query.clone();
                 let case_sensitive = *case_sensitive;
@@ -484,7 +484,7 @@ impl WorkspaceView {
                             self.fetch_git_branch(chat.cwd, cx);
                         }
 
-                        let bridge = self.store.read(cx).bridge().clone();
+                        let bridge = self.store.read(cx).runtime().clone();
                         let provider_id = chat.provider_id.clone();
                         let store_weak = self.store.downgrade();
 
@@ -510,7 +510,7 @@ impl WorkspaceView {
                     && self.active_chat_id.as_ref() == Some(chat_id)
                     && let Some(chat) = self.last_slice.active_chat.as_ref()
                 {
-                    let is_live = self.store.read(cx).bridge().is_chat_live(chat_id);
+                    let is_live = self.store.read(cx).runtime().is_chat_live(chat_id);
 
                     let next_state =
                         self.build_composer_session_state(chat, is_live, &slots, plan_docked, cx);
@@ -691,7 +691,7 @@ impl WorkspaceView {
                 };
 
                 let before_index = pane.read(cx).cursor().start_index;
-                let bridge = self.store.read(cx).bridge().clone();
+                let bridge = self.store.read(cx).runtime().clone();
                 let target_chat = active_chat_id.clone();
                 let target_item_id = item_id.clone();
                 let pane_weak = pane.downgrade();
@@ -800,7 +800,7 @@ impl WorkspaceView {
                     return;
                 }
 
-                let bridge = self.store.read(cx).bridge().clone();
+                let bridge = self.store.read(cx).runtime().clone();
                 let overlays = self.overlays.downgrade();
 
                 bridge.cancel_turn(chat_id, cx, move |result, async_cx| {
@@ -855,7 +855,7 @@ impl WorkspaceView {
                     return;
                 }
 
-                let bridge = self.store.read(cx).bridge().clone();
+                let bridge = self.store.read(cx).runtime().clone();
 
                 if !bridge.is_chat_live(&chat.chat_id) && !self.composer.read(cx).is_live_session()
                 {
@@ -920,7 +920,7 @@ impl WorkspaceView {
                     return;
                 }
 
-                let bridge = self.store.read(cx).bridge().clone();
+                let bridge = self.store.read(cx).runtime().clone();
 
                 if !bridge.is_chat_live(&chat.chat_id) && !self.composer.read(cx).is_live_session()
                 {
@@ -952,18 +952,18 @@ impl WorkspaceView {
                 if let Some(chat_id) = &self.active_chat_id {
                     self.store
                         .read(cx)
-                        .bridge()
+                        .runtime()
                         .remove_queued_prompt(chat_id, item_id, cx);
                 }
             }
             ComposerEvent::PauseQueue => {
                 if let Some(chat_id) = &self.active_chat_id {
-                    self.store.read(cx).bridge().pause_queue(chat_id);
+                    self.store.read(cx).runtime().pause_queue(chat_id);
                 }
             }
             ComposerEvent::ClearQueue => {
                 if let Some(chat_id) = &self.active_chat_id {
-                    self.store.read(cx).bridge().clear_queue(chat_id);
+                    self.store.read(cx).runtime().clear_queue(chat_id);
                 }
             }
             ComposerEvent::SetQueuedPromptEditing {
@@ -974,7 +974,7 @@ impl WorkspaceView {
                 let target_chat_id = chat_id.as_ref().or(self.active_chat_id.as_ref());
 
                 if let Some(target_chat_id) = target_chat_id
-                    && let Err(err) = self.store.read(cx).bridge().set_queued_prompt_editing(
+                    && let Err(err) = self.store.read(cx).runtime().set_queued_prompt_editing(
                         target_chat_id,
                         item_id,
                         *editing,
@@ -995,7 +995,7 @@ impl WorkspaceView {
                 references,
             } => {
                 if let Some(chat_id) = &self.active_chat_id
-                    && let Err(err) = self.store.read(cx).bridge().update_queued_prompt(
+                    && let Err(err) = self.store.read(cx).runtime().update_queued_prompt(
                         chat_id,
                         item_id,
                         text.clone(),
@@ -1015,7 +1015,7 @@ impl WorkspaceView {
                 if let Some(chat_id) = &self.active_chat_id {
                     self.store
                         .read(cx)
-                        .bridge()
+                        .runtime()
                         .move_queued_prompt(chat_id, item_id, *delta);
                 }
             }
@@ -1024,7 +1024,7 @@ impl WorkspaceView {
                     return;
                 };
 
-                let bridge = self.store.read(cx).bridge().clone();
+                let bridge = self.store.read(cx).runtime().clone();
                 let overlays = self.overlays.downgrade();
 
                 bridge.steer_queued_prompt(
@@ -1044,7 +1044,7 @@ impl WorkspaceView {
             }
             ComposerEvent::ResumeQueue => {
                 if let Some(chat_id) = &self.active_chat_id
-                    && let Err(err) = self.store.read(cx).bridge().resume_queue(chat_id, cx)
+                    && let Err(err) = self.store.read(cx).runtime().resume_queue(chat_id, cx)
                 {
                     self.overlays.toast_err(
                         "Failed to resume queue",

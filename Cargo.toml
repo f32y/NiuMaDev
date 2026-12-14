@@ -8,6 +8,7 @@ publish = false
 resolver = "3"
 members = [
     "crates/app",
+    "crates/chat",
     "crates/chat_core",
     "crates/chat_ui",
     "crates/i18n",
@@ -17,7 +18,6 @@ members = [
     "crates/protocol",
     "crates/remote",
     "crates/remote_core",
-    "crates/runtime",
     "crates/shell_extension",
     "crates/storage",
     "crates/terminal",
@@ -36,6 +36,7 @@ default-members = [
 
 [workspace.dependencies]
 libghostty-vt-sys = { path = "third_party/libghostty-vt-sys" }
+nmd_chat = { path = "crates/chat" }
 nmd_chat_core = { path = "crates/chat_core" }
 nmd_chat_ui = { path = "crates/chat_ui" }
 nmd_i18n = { path = "crates/i18n", default-features = false }
@@ -44,7 +45,6 @@ nmd_profiling = { path = "crates/profiling" }
 nmd_protocol = { path = "crates/protocol" }
 nmd_remote = { path = "crates/remote", default-features = false }
 nmd_remote_core = { path = "crates/remote_core" }
-nmd_runtime = { path = "crates/runtime" }
 nmd_storage = { path = "crates/storage" }
 nmd_terminal = { path = "crates/terminal" }
 nmd_terminal_ui = { path = "crates/terminal_ui" }

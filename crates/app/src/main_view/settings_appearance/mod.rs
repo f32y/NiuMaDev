@@ -32,7 +32,7 @@ use self::typography_section::{TypographySection, TypographySectionEvent};
 use super::ShellOverlayState;
 use super::settings_helpers::{OverlayToastExt, enum_segmented_control};
 use super::settings_terminal_appearance::TerminalAppearanceSection;
-use crate::app_store::AppStore;
+use crate::app_state::AppState;
 
 const APPEARANCE_SELECT_PRIORITY: usize = OVERLAY_PRIORITY_DIALOG + 5;
 
@@ -55,7 +55,7 @@ enum OpenAppearanceSelect {
 }
 
 pub(crate) struct AppearanceSettingsPanel {
-    store: Entity<AppStore>,
+    store: Entity<AppState>,
     overlays: Entity<ShellOverlayState>,
     focus_handle: FocusHandle,
     open_select: Option<OpenAppearanceSelect>,
@@ -73,7 +73,7 @@ pub(crate) struct AppearanceSettingsPanel {
 
 impl AppearanceSettingsPanel {
     pub fn new(
-        store: Entity<AppStore>,
+        store: Entity<AppState>,
         overlays: Entity<ShellOverlayState>,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -161,7 +161,7 @@ impl AppearanceSettingsPanel {
         }
     }
 
-    fn sync_from_store(&mut self, store: &Entity<AppStore>, cx: &mut Context<Self>) {
+    fn sync_from_store(&mut self, store: &Entity<AppState>, cx: &mut Context<Self>) {
         let accent = store.read(cx).preferences().accent_color.clone();
 
         if self.last_synced_accent != accent {

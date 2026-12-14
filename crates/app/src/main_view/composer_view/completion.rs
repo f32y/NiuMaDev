@@ -1,6 +1,7 @@
 //! Slash command, skill, and workspace `@mention` completion controller for `ComposerView`.
 
 use gpui::{App, Context, Focusable, Window};
+use nmd_chat::drivers::driver_for_kind;
 use nmd_chat_ui::{
     ClientCommandCapabilities, ClientCommandDescriptions, CompletionItem, CompletionPopupState,
     CompletionTrigger, MAX_COMPLETION_ITEMS, MergedSlashCommand, detect_completion_trigger,
@@ -9,7 +10,6 @@ use nmd_chat_ui::{
     parse_client_command,
 };
 use nmd_protocol::chat::{SlashCommand, SlashCommandKind};
-use nmd_runtime::drivers::driver_for_kind;
 
 use super::{ComposerEvent, ComposerView};
 

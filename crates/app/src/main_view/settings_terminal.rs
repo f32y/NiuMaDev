@@ -27,7 +27,7 @@ use uuid::Uuid;
 
 use super::ShellOverlayState;
 use super::settings_helpers::{enum_segmented_control, patch_terminal_prefs, pick_single_path};
-use crate::app_store::AppStore;
+use crate::app_state::AppState;
 
 const TERMINAL_SETTINGS_SELECT_PRIORITY: usize = OVERLAY_PRIORITY_DIALOG + 5;
 
@@ -153,7 +153,7 @@ impl ProfileDraft {
 }
 
 pub(crate) struct TerminalSettingsPanel {
-    store: Entity<AppStore>,
+    store: Entity<AppState>,
     overlays: Entity<ShellOverlayState>,
     selected_profile_id: Option<TerminalProfileId>,
     draft: Option<ProfileDraft>,
@@ -166,7 +166,7 @@ pub(crate) struct TerminalSettingsPanel {
 
 impl TerminalSettingsPanel {
     pub fn new(
-        store: Entity<AppStore>,
+        store: Entity<AppState>,
         overlays: Entity<ShellOverlayState>,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -266,7 +266,7 @@ impl TerminalSettingsPanel {
         f32::from(self.rail_scroll.max_offset().y)
     }
 
-    fn reconcile_selection(&mut self, store: &Entity<AppStore>, cx: &mut Context<Self>) {
+    fn reconcile_selection(&mut self, store: &Entity<AppState>, cx: &mut Context<Self>) {
         let merged = store.read(cx).merged_terminal_profiles();
 
         if let Some(selected_id) = &self.selected_profile_id

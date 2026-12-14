@@ -5,13 +5,13 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use nmd_chat::runtime::ChatRuntime;
 use nmd_protocol::chat::{BackgroundTaskOutputDelta, ChatPatch, SubagentStreamEvent};
 use nmd_protocol::id::{BackgroundTaskId, ChatId, SubagentId};
 use nmd_protocol::remote::{
     RemoteClientHello, RemoteConnectionPath, RemoteControlMessage, RemoteEvent,
 };
 use nmd_remote_core::{NoiseHandshake, PrefaceKind, derive_device_id, encode_public_key_b64};
-use nmd_runtime::app_runtime::AppRuntime;
 use nmd_storage::records::{RemoteDeviceHandshakeUpdate, StoredRemotePairedDevice};
 use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
@@ -457,7 +457,7 @@ pub(super) fn spawn_subagent_forwarder(
 }
 
 pub(super) fn spawn_bgtask_poller(
-    runtime: Arc<AppRuntime>,
+    runtime: Arc<ChatRuntime>,
     channel: EncryptedChannel,
     chat_id: ChatId,
     task_id: BackgroundTaskId,

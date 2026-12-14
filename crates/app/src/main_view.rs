@@ -76,8 +76,9 @@ use self::settings_helpers::OverlayToastExt;
 use self::sidebar_view::SidebarView;
 use self::topbar_view::TopbarView;
 use self::workspace_view::WorkspaceView;
-use crate::app_store::{
-    ActiveSurface, AppStore, SIDEBAR_DEFAULT_WIDTH, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH,
+use crate::app_runtime::AppRuntime;
+use crate::app_state::{
+    ActiveSurface, AppState, SIDEBAR_DEFAULT_WIDTH, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH,
     ShellLayoutSlice, TerminalSummary, display_chat_title, is_chat_busy,
 };
 #[cfg(not(test))]
@@ -86,7 +87,6 @@ use crate::cli::CliAction;
 use crate::ipc::subscribe_cli_actions;
 #[cfg(not(test))]
 use crate::notifications::subscribe_notification_activations;
-use crate::runtime_bridge::RuntimeBridge;
 use crate::shortcuts::{
     AddWorkspace, CloseTab, CloseWindow, FindInChat, ImportSessions, NavigateBack, NavigateForward,
     NewChat, NewTerminal, NextTab, OpenSettings, PrevTab, QuickSearch, Quit, SelectTab1,
@@ -102,7 +102,7 @@ pub(crate) const SIDEBAR_SPRING: SpringConfig = SpringConfig::new(900.0, 60.0, 1
 /// Top-level application view hosted by the main desktop window.
 pub struct MainView {
     focus_handle: FocusHandle,
-    store: Entity<AppStore>,
+    store: Entity<AppState>,
     overlays: Entity<ShellOverlayState>,
     #[cfg(test)]
     updater: Entity<UpdaterController>,
@@ -132,10 +132,10 @@ pub struct MainView {
 }
 
 impl MainView {
-    /// Creates the root view with a caller-supplied `RuntimeBridge` (used by isolated tests).
+    /// Creates the root view with a caller-supplied `AppRuntime` (used by isolated tests).
     pub fn new_with_bridge(
         started_at: Instant,
-        bridge: RuntimeBridge,
+        bridge: AppRuntime,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -144,10 +144,10 @@ impl MainView {
         Self::new_with_bridge_and_updater_config(started_at, bridge, updater_config, window, cx)
     }
 
-    /// Creates the root view with a caller-supplied `RuntimeBridge` and `UpdaterRuntimeConfig`.
+    /// Creates the root view with a caller-supplied `AppRuntime` and `UpdaterRuntimeConfig`.
     pub fn new_with_bridge_and_updater_config(
         started_at: Instant,
-        bridge: RuntimeBridge,
+        bridge: AppRuntime,
         updater_config: UpdaterRuntimeConfig,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -161,7 +161,7 @@ impl MainView {
             .hydrate_initial_state()
             .expect("initial SQLite shell state should hydrate");
 
-        let store = cx.new(|cx| AppStore::hydrate(bridge.clone(), hydrated, appearance, cx));
+        let store = cx.new(|cx| AppState::hydrate(bridge.clone(), hydrated, appearance, cx));
 
         store.update(cx, |store, cx| {
             store.set_display_refresh_interval(initial_refresh_interval, cx);
@@ -325,7 +325,7 @@ impl MainView {
             }
 
             if allow_close_hook.get() {
-                let bridge = store_for_close.read(cx).bridge();
+                let bridge = store_for_close.read(cx).runtime();
 
                 bridge.shutdown_all_terminals();
 
@@ -346,7 +346,7 @@ impl MainView {
             };
 
             if busy_count == 0 && !confirm_pref {
-                let bridge = store_for_close.read(cx).bridge();
+                let bridge = store_for_close.read(cx).runtime();
 
                 bridge.shutdown_all_terminals();
 
@@ -365,7 +365,7 @@ impl MainView {
         });
 
         let quit_sub = cx.on_app_quit(|this, cx| {
-            let bridge = this.store.read(cx).bridge().clone();
+            let bridge = this.store.read(cx).runtime().clone();
 
             bridge.shutdown_all_terminals();
 
@@ -751,7 +751,7 @@ impl MainView {
     ) {
         self.flush_window_bounds(window, cx);
 
-        let bridge = self.store.read(cx).bridge();
+        let bridge = self.store.read(cx).runtime();
 
         bridge.shutdown_all_terminals();
 
@@ -775,7 +775,7 @@ impl MainView {
     }
 
     #[cfg(test)]
-    pub fn store(&self) -> &Entity<AppStore> {
+    pub fn state(&self) -> &Entity<AppState> {
         &self.store
     }
 

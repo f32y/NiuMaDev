@@ -1,13 +1,13 @@
-//! End-to-end encrypted push dispatcher triggered by `AppRuntime` host attention events.
+//! End-to-end encrypted push dispatcher triggered by `ChatRuntime` host attention events.
 
 use std::sync::Arc;
 use std::time::Duration;
 
+use nmd_chat::host_events::{HostAttentionEvent, HostEvent};
+use nmd_chat::runtime::ChatRuntime;
 use nmd_protocol::id::DeviceId;
 use nmd_protocol::remote::RemotePushKind;
 use nmd_remote_core::{build_bounded_push_payload, derive_collapse_id, seal_push_payload};
-use nmd_runtime::app_runtime::AppRuntime;
-use nmd_runtime::host_events::{HostAttentionEvent, HostEvent};
 use nmd_storage::records::RemoteDevicePushUpdate;
 use reqwest::Client;
 use serde::Serialize;
@@ -29,13 +29,13 @@ struct RelayPushBody {
     collapse: String,
 }
 
-/// Subscribes to `AppRuntime::subscribe_host_events()` and sends ChaCha20-Poly1305 sealed pushes.
+/// Subscribes to `ChatRuntime::subscribe_host_events()` and sends ChaCha20-Poly1305 sealed pushes.
 pub struct PushDispatcher {
     shutdown_tx: watch::Sender<bool>,
 }
 
 impl PushDispatcher {
-    pub fn start(runtime: Arc<AppRuntime>, host_id: DeviceId) -> Self {
+    pub fn start(runtime: Arc<ChatRuntime>, host_id: DeviceId) -> Self {
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
 
         let http = Client::builder()
@@ -91,7 +91,7 @@ impl Drop for PushDispatcher {
 }
 
 async fn dispatch_attention(
-    runtime: &Arc<AppRuntime>,
+    runtime: &Arc<ChatRuntime>,
     host_id: &DeviceId,
     http: &Client,
     permits: &Arc<Semaphore>,
@@ -317,7 +317,7 @@ fn is_invalid_token_response(status: u16, body: &str) -> bool {
                 || body.contains("Unregistered")))
 }
 
-async fn clear_invalid_push_registration(runtime: &AppRuntime, device_id: &DeviceId) {
+async fn clear_invalid_push_registration(runtime: &ChatRuntime, device_id: &DeviceId) {
     let device_id = device_id.clone();
 
     let _ = runtime

@@ -31,8 +31,8 @@ use tracing::{info, warn};
 #[cfg(windows)]
 use crate::app_identity::APP_WINDOWS_PACKAGE_LAYOUT;
 use crate::app_identity::{APP_UPDATE_POLICY, GITHUB_RELEASES_URL};
-use crate::app_store::AppStore;
-use crate::runtime_bridge::now_ms;
+use crate::app_runtime::now_ms;
+use crate::app_state::AppState;
 
 /// Delay before running the first automatic update check after window startup.
 pub const INITIAL_AUTO_CHECK_DELAY: Duration = Duration::from_secs(10);
@@ -86,7 +86,7 @@ impl UpdaterRuntimeConfig {
 
 /// Reactive GPUI entity owning client update state and coordinating background operations.
 pub struct UpdaterController {
-    store: Entity<AppStore>,
+    store: Entity<AppState>,
     config: UpdaterRuntimeConfig,
     state: AppUpdateState,
     available_update: Option<AvailableUpdate>,
@@ -109,7 +109,7 @@ pub struct UpdaterController {
 
 impl UpdaterController {
     pub fn new_with_config(
-        store: Entity<AppStore>,
+        store: Entity<AppState>,
         config: UpdaterRuntimeConfig,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -739,7 +739,7 @@ impl UpdaterController {
         }));
     }
 
-    fn handle_store_changed(&mut self, store: &Entity<AppStore>, cx: &mut Context<Self>) {
+    fn handle_store_changed(&mut self, store: &Entity<AppState>, cx: &mut Context<Self>) {
         let (auto_check, channel, busy_count) = {
             let state = store.read(cx);
             let prefs = state.preferences();

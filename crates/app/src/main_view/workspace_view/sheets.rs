@@ -76,7 +76,7 @@ impl WorkspaceView {
             .as_ref()
             .map(|ws| SharedString::from(ws.root_path.clone()));
 
-        let bridge = self.store.read(cx).bridge().clone();
+        let bridge = self.store.read(cx).runtime().clone();
         let image_loader = Some(bridge.image_byte_loader());
         let chat_width = self.last_slice.chat_width;
         let frame_rate_limit = self.last_slice.frame_rate_limit;
@@ -190,7 +190,7 @@ impl WorkspaceView {
         subagent_id: SubagentId,
         cx: &mut Context<Self>,
     ) {
-        let bridge = self.store.read(cx).bridge().clone();
+        let bridge = self.store.read(cx).runtime().clone();
         let weak = cx.weak_entity();
         let target_chat_id = chat_id.clone();
 
@@ -229,7 +229,7 @@ impl WorkspaceView {
         let result = chat_id.as_ref().map(|id| {
             self.store
                 .read(cx)
-                .bridge()
+                .runtime()
                 .respond_permission(id, request_id, decision.clone())
         });
 
@@ -254,7 +254,7 @@ impl WorkspaceView {
         let result = chat_id.as_ref().map(|id| {
             self.store
                 .read(cx)
-                .bridge()
+                .runtime()
                 .respond_question(id, request_id, decision.clone())
         });
 
@@ -279,7 +279,7 @@ impl WorkspaceView {
         let result = chat_id.as_ref().map(|id| {
             self.store
                 .read(cx)
-                .bridge()
+                .runtime()
                 .respond_url(id, request_id, decision)
         });
 
@@ -448,7 +448,7 @@ impl WorkspaceView {
             return;
         };
 
-        let bridge = self.store.read(cx).bridge().clone();
+        let bridge = self.store.read(cx).runtime().clone();
 
         fetch_background_task_output_into_pane(&bridge, chat_id, task, pane_weak, task_id, cx);
     }
@@ -496,7 +496,7 @@ impl WorkspaceView {
             return;
         }
 
-        let bridge = self.store.read(cx).bridge().clone();
+        let bridge = self.store.read(cx).runtime().clone();
 
         let output_loader: BackgroundTaskOutputLoader =
             Rc::new(move |chat_id, task, cx, on_loaded| {
@@ -552,7 +552,7 @@ impl WorkspaceView {
         task_id: BackgroundTaskId,
         cx: &mut Context<Self>,
     ) {
-        let bridge = self.store.read(cx).bridge().clone();
+        let bridge = self.store.read(cx).runtime().clone();
         let weak_self = cx.weak_entity();
         let target_chat = chat_id.clone();
 

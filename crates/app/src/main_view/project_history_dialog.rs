@@ -21,8 +21,8 @@ use super::settings_helpers::{
     OverlayToastExt, enum_segmented_control, new_search_input_with_locale, picker_modal_dialog,
     reset_and_focus_search_input, resolve_chat_provider_meta,
 };
-use crate::app_store::{AppStore, display_chat_title, format_relative_time};
-use crate::runtime_bridge::now_ms;
+use crate::app_runtime::now_ms;
+use crate::app_state::{AppState, display_chat_title, format_relative_time};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum HistoryFilter {
@@ -45,7 +45,7 @@ impl HistoryFilter {
 }
 
 pub(crate) struct ProjectHistoryDialog {
-    store: Entity<AppStore>,
+    store: Entity<AppState>,
     overlays: Entity<ShellOverlayState>,
     search_input: Entity<TextInputView>,
     scroll_handle: ScrollHandle,
@@ -59,7 +59,7 @@ pub(crate) struct ProjectHistoryDialog {
 
 impl ProjectHistoryDialog {
     pub fn new(
-        store: Entity<AppStore>,
+        store: Entity<AppState>,
         overlays: Entity<ShellOverlayState>,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -204,7 +204,7 @@ impl ProjectHistoryDialog {
             return;
         };
 
-        let bridge = self.store.read(cx).bridge().clone();
+        let bridge = self.store.read(cx).runtime().clone();
 
         cx.spawn(async move |this, cx| {
             let records = bridge

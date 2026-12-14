@@ -4,14 +4,14 @@ use gpui::{
     AnyElement, ClipboardItem, Context, FontWeight, InteractiveElement, IntoElement, MouseButton,
     ParentElement, SharedString, StatefulInteractiveElement, Styled, div, px,
 };
+use nmd_chat::provider_ops::{
+    build_command_preview, default_mode_option_for_provider, resolve_provider_default_mode,
+};
 use nmd_chat_ui::{ProviderIcon, ProviderLogo};
 use nmd_i18n::tr;
 use nmd_protocol::provider::{
     DEFAULT_CUSTOM_CACHE_TTL_MINUTES, PROMPT_CACHE_TTL_MAX_MINUTES, PROMPT_CACHE_TTL_MIN_MINUTES,
     PromptCacheTtl, ProviderOptions, ProviderStatusState,
-};
-use nmd_runtime::provider_ops::{
-    build_command_preview, default_mode_option_for_provider, resolve_provider_default_mode,
 };
 use nmd_ui::{
     ActiveTheme, Badge, Button, ConfirmDialog, Disableable, Divider, Icon, IconButton, IconName,
@@ -27,8 +27,8 @@ use super::{
     ACP_ICON_OPTIONS, ActiveSelectMenu, PROVIDERS_SELECT_PRIORITY, ProviderDraft,
     ProvidersSettingsPanel, ProvidersSubmodal, RailSelection,
 };
-use crate::app_store::format_relative_time;
-use crate::runtime_bridge::now_ms;
+use crate::app_runtime::now_ms;
+use crate::app_state::format_relative_time;
 use crate::utils::resolve_provider_logo;
 
 impl ProvidersSettingsPanel {

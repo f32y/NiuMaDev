@@ -6,6 +6,8 @@ use gpui::{
     ParentElement, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription,
     div, px,
 };
+use nmd_chat::drivers::{ACP_PRESETS, AcpPreset, all_drivers, driver_for_kind};
+use nmd_chat::provider_ops::parse_shell_args;
 use nmd_chat_ui::{ProviderIcon, ProviderLogo};
 use nmd_i18n::{ActiveLocale, tr};
 use nmd_protocol::id::ProviderId;
@@ -14,8 +16,6 @@ use nmd_protocol::provider::{
     DshProviderOptions, ProviderApiConfig, ProviderConfig, ProviderKind, ProviderOptions,
     ProviderStatusSnapshot,
 };
-use nmd_runtime::drivers::{ACP_PRESETS, AcpPreset, all_drivers, driver_for_kind};
-use nmd_runtime::provider_ops::parse_shell_args;
 use nmd_ui::{
     ActiveTheme, Button, Disableable, IconName, ModalDialog, Scrollbar, TextInputEvent,
     TextInputView, ToastTone, UiSize,
@@ -328,7 +328,7 @@ impl ProvidersSettingsPanel {
 
         cx.notify();
 
-        let bridge = self.store.read(cx).bridge().clone();
+        let bridge = self.store.read(cx).runtime().clone();
         let panel_weak = cx.entity().downgrade();
 
         bridge.verify_provider_draft(config, cx, move |snapshot, async_cx| {

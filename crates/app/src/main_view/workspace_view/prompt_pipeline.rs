@@ -17,7 +17,7 @@ use super::super::settings_helpers::OverlayToastExt;
 use super::WorkspaceView;
 use super::chat_activity::derive_chat_activity;
 use super::trust_modal_host::PendingTrustApproval;
-use crate::runtime_bridge::now_ms;
+use crate::app_runtime::now_ms;
 
 #[derive(Clone)]
 pub(super) struct PendingAuthRetryPrompt {
@@ -69,7 +69,7 @@ impl WorkspaceView {
                 .or_else(|| store.default_provider())
                 .cloned();
 
-            (store.bridge().clone(), provider)
+            (store.runtime().clone(), provider)
         };
 
         let Some(provider) = provider else {
@@ -83,7 +83,7 @@ impl WorkspaceView {
             .cached_views
             .get(&chat.chat_id)
             .is_none_or(|entry| !entry.attached_live)
-            && bridge.runtime().is_some()
+            && bridge.chat_runtime().is_some()
         {
             self.attach_chat_entry(&chat, cx);
         }
@@ -342,7 +342,7 @@ impl WorkspaceView {
                 .or_else(|| store.default_provider())
                 .cloned();
 
-            (store.bridge().clone(), provider)
+            (store.runtime().clone(), provider)
         };
 
         let Some(provider) = provider else {
@@ -355,7 +355,7 @@ impl WorkspaceView {
             .cached_views
             .get(&chat.chat_id)
             .is_none_or(|entry| !entry.attached_live)
-            && bridge.runtime().is_some()
+            && bridge.chat_runtime().is_some()
         {
             self.attach_chat_entry(&chat, cx);
         }
@@ -494,7 +494,7 @@ impl WorkspaceView {
         optimistic_entry: Option<(WeakEntity<ChatView>, TranscriptItemId)>,
         cx: &mut Context<Self>,
     ) {
-        let bridge = self.store.read(cx).bridge().clone();
+        let bridge = self.store.read(cx).runtime().clone();
         let overlays = self.overlays.downgrade();
         let store_weak = self.store.downgrade();
         let this_weak = cx.weak_entity();
@@ -637,7 +637,7 @@ impl WorkspaceView {
         }
 
         if let Some(mode) = approval {
-            let bridge = self.store.read(cx).bridge().clone();
+            let bridge = self.store.read(cx).runtime().clone();
             let auto_pre_trust = self.store.read(cx).preferences().auto_pre_trust_workspaces;
 
             let digests: Vec<RepoScriptFileDigest> = pending
@@ -755,7 +755,7 @@ impl WorkspaceView {
     }
 
     pub(super) fn fetch_git_branch(&self, cwd: String, cx: &mut Context<Self>) {
-        let bridge = self.store.read(cx).bridge().clone();
+        let bridge = self.store.read(cx).runtime().clone();
         let target_cwd = cwd.clone();
         let weak_self = cx.weak_entity();
         let status_bar = self.status_bar.downgrade();

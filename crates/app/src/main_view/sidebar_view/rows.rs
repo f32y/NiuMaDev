@@ -23,7 +23,7 @@ use super::{
     SidebarContextMenu, SidebarInlineEdit, SidebarMenuAnchor, SidebarRowPalette, SidebarView,
     WORKSPACE_TAB_BODY_INDENT, workspace_disclosure_key,
 };
-use crate::app_store::{
+use crate::app_state::{
     ActiveSurface, ChatSummary, TerminalRuntimeState, TerminalSummary, WorkspaceTabRef,
     display_chat_title, format_relative_time, is_chat_busy,
 };

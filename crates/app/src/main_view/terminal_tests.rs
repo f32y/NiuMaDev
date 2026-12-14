@@ -18,8 +18,8 @@ use tempfile::TempDir;
 use super::MainView;
 use super::settings_dialog::SettingsSection;
 use super::test_support::{click_debug, init_test_app as init_terminal_test_app, mount_main_view};
-use crate::app_store::{TerminalRuntimeState, WorkspaceTabRef};
-use crate::runtime_bridge::RuntimeBridge;
+use crate::app_runtime::AppRuntime;
+use crate::app_state::{TerminalRuntimeState, WorkspaceTabRef};
 
 fn attach_mock_terminal(
     view: &Entity<MainView>,
@@ -46,9 +46,9 @@ fn attach_mock_terminal(
         let handle = Tokio::handle(cx);
 
         let _registry = main_view
-            .store()
+            .state()
             .read(cx)
-            .bridge()
+            .runtime()
             .ensure_terminal_registry(cx);
 
         let (session, events) =
@@ -107,14 +107,14 @@ async fn terminal_drawer_and_tab_output_isolates_shell_and_chat_renders(cx: &mut
 
     fs::create_dir_all(&workspace_dir).expect("workspace dir");
 
-    let bridge = RuntimeBridge::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
+    let bridge = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
 
     init_terminal_test_app(cx);
 
     let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let drawer_id = view.update(visual_cx, |main_view, cx| {
-        let store = main_view.store().clone();
+        let store = main_view.state().clone();
 
         let ws = store
             .update(cx, |store, cx| {
@@ -221,7 +221,7 @@ async fn terminal_drawer_and_tab_output_isolates_shell_and_chat_renders(cx: &mut
 
     // Promote to standalone tab and confirm high-frequency output stays isolated.
     view.update(visual_cx, |main_view, cx| {
-        main_view.store().update(cx, |store, cx| {
+        main_view.state().update(cx, |store, cx| {
             store
                 .promote_terminal_drawer_to_tab(&drawer_id, cx)
                 .expect("promote drawer")
@@ -265,14 +265,14 @@ async fn promote_drawer_to_tab_preserves_live_pty_and_scrollback_without_restart
 
     fs::create_dir_all(&workspace_dir).expect("workspace dir");
 
-    let bridge = RuntimeBridge::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
+    let bridge = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
 
     init_terminal_test_app(cx);
 
     let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let drawer_id = view.update(visual_cx, |main_view, cx| {
-        let store = main_view.store().clone();
+        let store = main_view.state().clone();
 
         let ws = store
             .update(cx, |store, cx| {
@@ -307,7 +307,7 @@ async fn promote_drawer_to_tab_preserves_live_pty_and_scrollback_without_restart
 
     let promoted = view.update(visual_cx, |main_view, cx| {
         main_view
-            .store()
+            .state()
             .update(cx, |store, cx| {
                 store.promote_terminal_drawer_to_tab(&drawer_id, cx)
             })
@@ -319,7 +319,7 @@ async fn promote_drawer_to_tab_preserves_live_pty_and_scrollback_without_restart
     visual_cx.run_until_parked();
 
     let (pane_after, placement, active_terminal_id) = view.read_with(visual_cx, |main_view, cx| {
-        let store = main_view.store().read(cx);
+        let store = main_view.state().read(cx);
         let term = store.terminal_by_id(&drawer_id).expect("promoted terminal");
 
         (
@@ -352,14 +352,14 @@ async fn reset_chat_rebinds_live_terminal_drawer_without_restart(cx: &mut TestAp
 
     fs::create_dir_all(&workspace_dir).expect("workspace dir");
 
-    let bridge = RuntimeBridge::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
+    let bridge = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
 
     init_terminal_test_app(cx);
 
     let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let (old_chat_id, drawer_id) = view.update(visual_cx, |main_view, cx| {
-        let store = main_view.store().clone();
+        let store = main_view.state().clone();
 
         let ws = store
             .update(cx, |store, cx| {
@@ -395,7 +395,7 @@ async fn reset_chat_rebinds_live_terminal_drawer_without_restart(cx: &mut TestAp
 
     let new_chat = view.update(visual_cx, |main_view, cx| {
         main_view
-            .store()
+            .state()
             .update(cx, |store, cx| store.reset_chat(&old_chat_id, cx))
             .expect("reset chat")
     });
@@ -405,7 +405,7 @@ async fn reset_chat_rebinds_live_terminal_drawer_without_restart(cx: &mut TestAp
     visual_cx.run_until_parked();
 
     let (rebound_drawer, pane_after) = view.read_with(visual_cx, |main_view, cx| {
-        let store = main_view.store().read(cx);
+        let store = main_view.state().read(cx);
 
         (
             store.chat_drawer(&new_chat.chat_id).cloned(),
@@ -440,14 +440,14 @@ async fn terminal_close_hibernate_guards_and_mixed_tab_navigation(cx: &mut TestA
 
     fs::create_dir_all(&workspace_dir).expect("workspace dir");
 
-    let bridge = RuntimeBridge::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
+    let bridge = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
 
     init_terminal_test_app(cx);
 
     let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let (ws_id, chat_id, term_id) = view.update(visual_cx, |main_view, cx| {
-        let store = main_view.store().clone();
+        let store = main_view.state().clone();
 
         let ws = store
             .update(cx, |store, cx| {
@@ -478,7 +478,7 @@ async fn terminal_close_hibernate_guards_and_mixed_tab_navigation(cx: &mut TestA
 
     // Verify mixed tab order, cycling, index selection, and custom title reset on empty string.
     view.update(visual_cx, |main_view, cx| {
-        main_view.store().update(cx, |store, cx| {
+        main_view.state().update(cx, |store, cx| {
             let initial = store.workspace_tabs(&ws_id);
 
             assert_eq!(
@@ -551,7 +551,7 @@ async fn terminal_close_hibernate_guards_and_mixed_tab_navigation(cx: &mut TestA
         (
             main_view.overlays().read(cx).has_blocking_modal(),
             main_view
-                .store()
+                .state()
                 .read(cx)
                 .terminal_by_id(&term_id)
                 .is_some(),
@@ -563,7 +563,7 @@ async fn terminal_close_hibernate_guards_and_mixed_tab_navigation(cx: &mut TestA
 
     // Hibernating tears down the PTY and marks the tab Hibernated; resuming restores Dormant.
     view.update(visual_cx, |main_view, cx| {
-        main_view.store().update(cx, |store, cx| {
+        main_view.state().update(cx, |store, cx| {
             store.hibernate_terminal(&term_id, cx);
         });
     });
@@ -582,7 +582,7 @@ async fn terminal_close_hibernate_guards_and_mixed_tab_navigation(cx: &mut TestA
 
     let (is_hibernated, state, hosted_after_hib) = view.read_with(visual_cx, |main_view, cx| {
         let term = main_view
-            .store()
+            .state()
             .read(cx)
             .terminal_by_id(&term_id)
             .expect("hibernated terminal remains in list");
@@ -603,7 +603,7 @@ async fn terminal_close_hibernate_guards_and_mixed_tab_navigation(cx: &mut TestA
     assert!(!hosted_after_hib);
 
     view.update(visual_cx, |main_view, cx| {
-        main_view.store().update(cx, |store, cx| {
+        main_view.state().update(cx, |store, cx| {
             store.resume_terminal(&term_id, cx);
         });
     });
@@ -612,7 +612,7 @@ async fn terminal_close_hibernate_guards_and_mixed_tab_navigation(cx: &mut TestA
 
     let resumed_state = view.read_with(visual_cx, |main_view, cx| {
         main_view
-            .store()
+            .state()
             .read(cx)
             .terminal_by_id(&term_id)
             .map(|t| (t.hibernated, t.state))
@@ -628,14 +628,14 @@ async fn bidirectional_send_to_terminal_and_ask_agent_integration(cx: &mut TestA
 
     fs::create_dir_all(&workspace_dir).expect("workspace dir");
 
-    let bridge = RuntimeBridge::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
+    let bridge = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
 
     init_terminal_test_app(cx);
 
     let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let (chat_id, drawer_id) = view.update(visual_cx, |main_view, cx| {
-        let store = main_view.store().clone();
+        let store = main_view.state().clone();
 
         let ws = store
             .update(cx, |store, cx| {
@@ -719,7 +719,7 @@ async fn bidirectional_send_to_terminal_and_ask_agent_integration(cx: &mut TestA
 
     // Promote terminal, hibernate the only chat, and verify AskAgent falls back to clipboard.
     view.update(visual_cx, |main_view, cx| {
-        main_view.store().update(cx, |store, cx| {
+        main_view.state().update(cx, |store, cx| {
             store
                 .promote_terminal_drawer_to_tab(&drawer_id, cx)
                 .expect("promote");
@@ -758,14 +758,14 @@ async fn terminal_settings_appearance_and_diagnostics_mount_and_persist(cx: &mut
 
     fs::create_dir_all(&workspace_dir).expect("workspace dir");
 
-    let bridge = RuntimeBridge::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
+    let bridge = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
 
     init_terminal_test_app(cx);
 
     let (view, visual_cx) = mount_main_view(bridge, cx);
 
     let term_id = view.update(visual_cx, |main_view, cx| {
-        let store = main_view.store().clone();
+        let store = main_view.state().clone();
 
         let ws = store
             .update(cx, |store, cx| {
@@ -813,7 +813,7 @@ async fn terminal_settings_appearance_and_diagnostics_mount_and_persist(cx: &mut
     visual_cx.run_until_parked();
 
     let (active_ptys, _blocks_bytes) = view.read_with(visual_cx, |main_view, cx| {
-        main_view.store().read(cx).bridge().terminal_diagnostics()
+        main_view.state().read(cx).runtime().terminal_diagnostics()
     });
 
     assert_eq!(active_ptys, 1);
@@ -822,7 +822,7 @@ async fn terminal_settings_appearance_and_diagnostics_mount_and_persist(cx: &mut
 #[gpui::test]
 async fn terminal_settings_scan_system_shells_runs_on_tokio_runtime(cx: &mut TestAppContext) {
     let temp_dir = TempDir::new().expect("temp data dir");
-    let bridge = RuntimeBridge::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
+    let bridge = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
 
     init_terminal_test_app(cx);
 
@@ -862,7 +862,7 @@ async fn terminal_settings_scan_system_shells_runs_on_tokio_runtime(cx: &mut Tes
     );
 
     let detected_count = view.read_with(visual_cx, |main_view, cx| {
-        main_view.store().read(cx).merged_terminal_profiles().len()
+        main_view.state().read(cx).merged_terminal_profiles().len()
     });
 
     assert!(
@@ -914,7 +914,7 @@ async fn temporary_shell_workspace_shows_badge_activates_and_purges_on_cleanup(
     fs::create_dir_all(&temp_keep_dir).expect("temp keep dir");
     fs::create_dir_all(&temp_drop_dir).expect("temp drop dir");
 
-    let bridge = RuntimeBridge::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
+    let bridge = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
 
     init_terminal_test_app(cx);
 
@@ -923,7 +923,7 @@ async fn temporary_shell_workspace_shows_badge_activates_and_purges_on_cleanup(
     });
 
     let (perm_ws, temp_keep_ws, temp_drop_ws) = view.update(visual_cx, |main_view, cx| {
-        main_view.store().update(cx, |store, cx| {
+        main_view.state().update(cx, |store, cx| {
             let perm = store
                 .add_workspace(perm_dir.to_string_lossy().into_owned(), None, cx)
                 .expect("permanent workspace");
@@ -985,7 +985,7 @@ async fn temporary_shell_workspace_shows_badge_activates_and_purges_on_cleanup(
 
     let keep_is_temp = view.read_with(visual_cx, |main_view, cx| {
         main_view
-            .store()
+            .state()
             .read(cx)
             .workspaces()
             .iter()
@@ -1035,7 +1035,7 @@ async fn welcome_panel_shows_chat_and_terminal_split_menu_respecting_hidden_prof
 
     fs::create_dir_all(&workspace_dir).expect("workspace dir");
 
-    let bridge = RuntimeBridge::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
+    let bridge = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
 
     init_terminal_test_app(cx);
 
@@ -1044,7 +1044,7 @@ async fn welcome_panel_shows_chat_and_terminal_split_menu_respecting_hidden_prof
     });
 
     view.update(visual_cx, |main_view, cx| {
-        main_view.store().update(cx, |store, cx| {
+        main_view.state().update(cx, |store, cx| {
             let visible_default = TerminalProfile {
                 id: TerminalProfileId::from("profile-pwsh"),
                 name: "PowerShell".to_string(),
@@ -1165,7 +1165,7 @@ async fn welcome_panel_shows_chat_and_terminal_split_menu_respecting_hidden_prof
 
     let launched_profile = view.read_with(visual_cx, |main_view, cx| {
         main_view
-            .store()
+            .state()
             .read(cx)
             .active_terminal()
             .and_then(|term| term.profile_id.clone())

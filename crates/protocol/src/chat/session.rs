@@ -505,7 +505,7 @@ pub struct RewoundPromptDraft {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RewindRuntimeOutcome {
+pub struct RewindChatOutcome {
     pub scope: RewindScope,
     pub target_turn: u32,
     pub restored_prompt: Option<RewoundPromptDraft>,

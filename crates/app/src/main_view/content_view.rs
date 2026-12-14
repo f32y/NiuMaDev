@@ -25,7 +25,7 @@ use nmd_ui::{
 };
 
 use super::INSET_MARGIN;
-use crate::app_store::{ActiveSurface, AppStore};
+use crate::app_state::{ActiveSurface, AppState};
 
 const ACCENT_SWATCHES: &[(&str, &str)] = &[
     ("#2F75C3", "Blue"),
@@ -76,7 +76,7 @@ pub(crate) struct ContentView {
 }
 
 impl ContentView {
-    pub fn new(store: Entity<AppStore>, cx: &mut Context<Self>) -> Self {
+    pub fn new(store: Entity<AppState>, cx: &mut Context<Self>) -> Self {
         let probe_task = Tokio::spawn(cx, async {});
 
         let _tokio_probe_task = cx.spawn(async move |pane, cx| {

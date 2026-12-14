@@ -10,14 +10,14 @@ use gpui::{
     IntoElement, ParentElement, PathPromptOptions, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, div, img, px,
 };
+use nmd_chat::provider_ops::{
+    OnboardingDetectState, OnboardingHarnessCandidate, build_acp_preset_provider_config,
+};
 use nmd_chat_ui::ProviderIcon;
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::id::ProviderId;
 use nmd_protocol::provider::{ProviderKind, ProviderOptions};
 use nmd_protocol::state::{LocalePreference, ThemePreference};
-use nmd_runtime::provider_ops::{
-    OnboardingDetectState, OnboardingHarnessCandidate, build_acp_preset_provider_config,
-};
 use nmd_ui::{
     ActiveTheme, Badge, Banner, Button, Disableable, Icon, IconButton, IconName, ModalDialog,
     ScrollArea, SegmentOption, SegmentedControl, SettingGroup, SettingRow, Spinner, Theme,
@@ -27,7 +27,7 @@ use nmd_ui::{
 use super::ShellOverlayState;
 use super::settings_helpers::refresh_provider_models_silently;
 use crate::APP_ICON_ASSET_PATH;
-use crate::app_store::AppStore;
+use crate::app_state::AppState;
 use crate::utils::resolve_provider_logo;
 
 const ONBOARDING_MODAL_WIDTH: f32 = 816.0;
@@ -124,7 +124,7 @@ impl HarnessRowState {
 
 /// Centered multi-step onboarding wizard mounted in `MainView`'s `OverlayHost`.
 pub(crate) struct OnboardingDialog {
-    store: Entity<AppStore>,
+    store: Entity<AppState>,
     overlays: Entity<ShellOverlayState>,
     focus_handle: FocusHandle,
     mode: OnboardingMode,
@@ -149,7 +149,7 @@ impl Focusable for OnboardingDialog {
 
 impl OnboardingDialog {
     pub fn new(
-        store: Entity<AppStore>,
+        store: Entity<AppState>,
         overlays: Entity<ShellOverlayState>,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -303,7 +303,7 @@ impl OnboardingDialog {
 
         cx.notify();
 
-        let bridge = self.store.read(cx).bridge().clone();
+        let bridge = self.store.read(cx).runtime().clone();
         let dialog_weak = cx.entity().downgrade();
 
         bridge.detect_onboarding_harnesses(cx, move |candidates, async_cx| {

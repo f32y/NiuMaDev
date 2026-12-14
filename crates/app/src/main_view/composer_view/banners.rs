@@ -22,7 +22,7 @@ use super::super::cache_expiry::{
 };
 use super::layout::{dropdown_state, resolve_provider_logo};
 use super::{ActiveDropdown, ComposerEvent, ComposerView};
-use crate::runtime_bridge::now_ms;
+use crate::app_runtime::now_ms;
 
 impl ComposerView {
     pub(super) fn active_provider(&self) -> Option<&ProviderConfig> {

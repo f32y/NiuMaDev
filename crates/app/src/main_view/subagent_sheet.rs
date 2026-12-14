@@ -9,6 +9,7 @@ use gpui::{
     IntoElement, KeyDownEvent, ParentElement, Render, SharedString, Styled, Subscription, Task,
     Window, div, px,
 };
+use nmd_chat::SubagentStreamHandle;
 use nmd_chat_ui::{
     ChatTranscriptHost, ChatView, ChatViewEvent, ImageByteLoader, PromptCardsPanel,
     PromptCardsPanelEvent, PromptCardsPanelStyle, SubagentHeaderHandlers, SubagentHeaderProps,
@@ -23,13 +24,12 @@ use nmd_protocol::chat::{
 };
 use nmd_protocol::id::{BackgroundTaskId, ChatId, SubagentId};
 use nmd_protocol::state::{ChatWidthPreference, FrameRateLimit};
-use nmd_runtime::SubagentStreamHandle;
 use nmd_ui::{ActiveTheme, BottomSheet, DotPulseSpinner, Theme};
 use tokio::sync::broadcast;
 use tokio::sync::broadcast::error::RecvError;
 
-use crate::runtime_bridge::{
-    DEFAULT_HISTORY_TAIL_SIZE, HISTORY_PAGE_SIZE, OpenedSubagent, RuntimeBridge,
+use crate::app_runtime::{
+    AppRuntime, DEFAULT_HISTORY_TAIL_SIZE, HISTORY_PAGE_SIZE, OpenedSubagent,
 };
 use crate::utils::fetch_background_task_output_into_pane;
 
@@ -60,7 +60,7 @@ pub(crate) enum SubagentSheetEvent {
 }
 
 pub(crate) struct SubagentSheetInit {
-    pub bridge: RuntimeBridge,
+    pub bridge: AppRuntime,
     pub chat_id: ChatId,
     pub subagent_id: SubagentId,
     pub workspace_name: SharedString,
@@ -87,7 +87,7 @@ struct NeedsYouAlert {
 }
 
 pub(crate) struct SubagentSheet {
-    bridge: RuntimeBridge,
+    bridge: AppRuntime,
     chat_id: ChatId,
     active_subagent_id: SubagentId,
     summary: SubagentSummary,

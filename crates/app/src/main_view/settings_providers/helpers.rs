@@ -6,6 +6,8 @@ use gpui::{
     AnyElement, App, ClickEvent, FontWeight, InteractiveElement, IntoElement, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
+use nmd_chat::drivers::driver_for_kind;
+use nmd_chat::provider_ops::provider_custom_api_env_names;
 use nmd_i18n::tr;
 use nmd_protocol::chat::is_thought_level_option_id;
 use nmd_protocol::provider::{
@@ -13,8 +15,6 @@ use nmd_protocol::provider::{
     ProviderOptions, ProviderStatusSnapshot, ProviderStatusState, STANDARD_THOUGHT_LEVELS,
     ThoughtLevelOption, format_thought_level_label, thought_level_sort_rank,
 };
-use nmd_runtime::drivers::driver_for_kind;
-use nmd_runtime::provider_ops::provider_custom_api_env_names;
 use nmd_ui::{Banner, Icon, IconName, SelectOption, Theme, UiTone};
 
 use super::models_section::ResolvedModelRow;

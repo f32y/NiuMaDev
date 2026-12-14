@@ -8,7 +8,8 @@
 pub(crate) mod utils;
 
 mod app_identity;
-mod app_store;
+mod app_runtime;
+mod app_state;
 mod cli;
 mod desktop_state;
 mod ipc;
@@ -17,7 +18,6 @@ mod main_view;
 mod memory;
 mod menus;
 mod notifications;
-mod runtime_bridge;
 mod shortcuts;
 mod update;
 mod window;
@@ -31,22 +31,20 @@ use std::time::Instant;
 use gpui::{App, AssetSource, Result, SharedString, WindowAppearance, frame_stats};
 use gpui_platform::application;
 use mimalloc::MiMalloc;
+use nmd_chat::builtin_mcp::{MCP_BRIDGE_TOKEN_ENV, parse_mcp_bridge_url_arg, run_mcp_stdio_bridge};
 use nmd_chat_ui::ProviderAssets;
 use nmd_profiling::allocation::ProfilingAllocator;
-use nmd_runtime::builtin_mcp::{
-    MCP_BRIDGE_TOKEN_ENV, parse_mcp_bridge_url_arg, run_mcp_stdio_bridge,
-};
 use nmd_ui::UiAssets;
 use nmd_updater::{cleanup_startup_update, wait_for_startup_predecessor};
 use tokio::runtime::Builder;
 use tracing::{error, warn};
 
 use crate::app_identity::AWAIT_EXIT_FLAG;
-use crate::app_store::detect_os_system_locale;
+use crate::app_runtime::resolve_data_dir;
+use crate::app_state::detect_os_system_locale;
 use crate::cli::{CliAction, parse_startup_cli_action};
 use crate::ipc::{enqueue_cli_action, forward_cli_action_to_primary, try_become_primary_instance};
 use crate::logging::init_logging;
-use crate::runtime_bridge::resolve_data_dir;
 use crate::window::open_main_window;
 
 #[global_allocator]
@@ -206,7 +204,7 @@ fn run_application(started_at: Instant) {
         ipc::spawn_ipc_server(cx);
         nmd_ui::init(cx, WindowAppearance::Light);
         nmd_i18n::UiLocale::init(cx, detect_os_system_locale());
-        app_store::sync_ui_labels(cx);
+        app_state::sync_ui_labels(cx);
         menus::register_app_actions(cx);
         shortcuts::apply_keybindings(&BTreeMap::new(), cx);
 

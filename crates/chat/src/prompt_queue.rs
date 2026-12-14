@@ -1,0 +1,285 @@
+use std::collections::VecDeque;
+
+use nmd_protocol::chat::{BlobRef, FileReference, QueuePauseReason, QueuedPromptItem};
+
+use crate::error::ChatError;
+
+pub const MAX_QUEUED_PROMPTS: usize = 64;
+
+/// Bounded FIFO prompt queue supporting pause/resume, editing, removal, and reordering.
+#[derive(Clone, Debug, Default)]
+pub struct PromptQueue {
+    items: VecDeque<QueuedPromptItem>,
+    paused_reason: Option<QueuePauseReason>,
+}
+
+impl PromptQueue {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    pub fn paused_reason(&self) -> Option<QueuePauseReason> {
+        self.paused_reason
+    }
+
+    pub fn snapshot(&self) -> Vec<QueuedPromptItem> {
+        self.items.iter().cloned().collect()
+    }
+
+    pub fn enqueue(
+        &mut self,
+        id: String,
+        text: String,
+        attachments: Vec<BlobRef>,
+        references: Option<Vec<FileReference>>,
+        created_at_ms: u64,
+    ) -> Result<QueuedPromptItem, ChatError> {
+        if self.items.len() >= MAX_QUEUED_PROMPTS {
+            return Err(ChatError::busy(format!(
+                "Prompt queue limit ({MAX_QUEUED_PROMPTS}) reached"
+            )));
+        }
+
+        let item = QueuedPromptItem {
+            id,
+            text,
+            attachments,
+            references,
+            created_at_ms,
+            editing: None,
+        };
+
+        self.items.push_back(item.clone());
+
+        Ok(item)
+    }
+
+    pub fn pop_next(&mut self) -> Option<QueuedPromptItem> {
+        if self.paused_reason.is_some() {
+            return None;
+        }
+
+        if self
+            .items
+            .front()
+            .is_some_and(|item| item.editing == Some(true))
+        {
+            return None;
+        }
+
+        self.items.pop_front()
+    }
+
+    pub fn is_editing(&self, id: &str) -> bool {
+        self.items
+            .iter()
+            .any(|item| item.id == id && item.editing == Some(true))
+    }
+
+    pub fn remove(&mut self, id: &str) -> bool {
+        let before = self.items.len();
+
+        self.items.retain(|item| item.id != id);
+
+        if self.items.is_empty() {
+            self.paused_reason = None;
+        }
+
+        self.items.len() != before
+    }
+
+    pub fn take(&mut self, id: &str) -> Option<QueuedPromptItem> {
+        let pos = self
+            .items
+            .iter()
+            .position(|item| item.id == id && item.editing != Some(true))?;
+
+        let item = self.items.remove(pos)?;
+
+        if self.items.is_empty() {
+            self.paused_reason = None;
+        }
+
+        Some(item)
+    }
+
+    pub fn push_front(&mut self, item: QueuedPromptItem) {
+        self.items.push_front(item);
+    }
+
+    pub fn update_item(
+        &mut self,
+        id: &str,
+        text: String,
+        attachments: Vec<BlobRef>,
+        references: Option<Vec<FileReference>>,
+    ) -> bool {
+        for item in &mut self.items {
+            if item.id == id {
+                item.text = text;
+                item.attachments = attachments;
+                item.references = references;
+                item.editing = Some(false);
+
+                return true;
+            }
+        }
+
+        false
+    }
+
+    pub fn move_item(&mut self, id: &str, delta: isize) -> bool {
+        if delta == 0 {
+            return false;
+        }
+
+        let Some(from) = self.items.iter().position(|item| item.id == id) else {
+            return false;
+        };
+
+        let target = from as isize + delta;
+
+        if target < 0 || target as usize >= self.items.len() {
+            return false;
+        }
+
+        let to = target as usize;
+
+        if from == to {
+            return false;
+        }
+
+        let Some(item) = self.items.remove(from) else {
+            return false;
+        };
+
+        self.items.insert(to, item);
+
+        true
+    }
+
+    pub fn set_editing(&mut self, id: &str, editing: bool) -> bool {
+        for item in &mut self.items {
+            if item.id == id {
+                item.editing = Some(editing);
+
+                return true;
+            }
+        }
+
+        false
+    }
+
+    pub fn pause(&mut self, reason: QueuePauseReason) {
+        if !self.items.is_empty() {
+            self.paused_reason = Some(reason);
+        }
+    }
+
+    pub fn resume(&mut self) {
+        self.paused_reason = None;
+    }
+
+    pub fn clear(&mut self) {
+        self.items.clear();
+
+        self.paused_reason = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use nmd_protocol::chat::{BlobRef, FileReference, FileReferenceKind, QueuePauseReason};
+    use nmd_protocol::id::BlobId;
+
+    use super::PromptQueue;
+
+    #[test]
+    fn prompt_queue_take_move_update_and_clear_pause_on_last_remove() {
+        let mut queue = PromptQueue::new();
+
+        queue
+            .enqueue("a".to_string(), "first".to_string(), Vec::new(), None, 1)
+            .expect("enqueue a");
+
+        queue
+            .enqueue("b".to_string(), "second".to_string(), Vec::new(), None, 2)
+            .expect("enqueue b");
+
+        queue
+            .enqueue("c".to_string(), "third".to_string(), Vec::new(), None, 3)
+            .expect("enqueue c");
+
+        assert!(!queue.move_item("a", -1));
+        assert!(!queue.move_item("c", 1));
+        assert!(!queue.move_item("missing", -1));
+        assert!(queue.move_item("c", -1));
+        assert!(queue.move_item("c", -1));
+
+        let ids: Vec<String> = queue.snapshot().into_iter().map(|i| i.id).collect();
+
+        assert_eq!(ids, vec!["c", "a", "b"]);
+
+        assert!(queue.set_editing("c", true));
+        assert!(queue.is_editing("c"));
+        assert!(queue.pop_next().is_none());
+        assert!(queue.take("c").is_none());
+
+        let blob = BlobRef {
+            blob_id: BlobId::from("blob-1"),
+            media_type: "image/png".to_string(),
+            byte_length: 12,
+        };
+
+        let refs = vec![FileReference {
+            relative_path: "src/main.rs".to_string(),
+            absolute_path: "/tmp/src/main.rs".to_string(),
+            kind: FileReferenceKind::File,
+        }];
+
+        assert!(queue.update_item(
+            "c",
+            "third edited".to_string(),
+            vec![blob.clone()],
+            Some(refs.clone()),
+        ));
+        assert!(!queue.is_editing("c"));
+
+        let front = queue.snapshot().into_iter().next().expect("front item");
+
+        assert_eq!(front.text, "third edited");
+        assert_eq!(front.attachments, vec![blob]);
+        assert_eq!(front.references, Some(refs));
+        assert_eq!(front.editing, Some(false));
+
+        queue.pause(QueuePauseReason::Manual);
+
+        assert_eq!(queue.paused_reason(), Some(QueuePauseReason::Manual));
+        assert!(queue.pop_next().is_none());
+
+        let taken = queue.take("a").expect("take a while paused");
+
+        assert_eq!(taken.id, "a");
+
+        queue.push_front(taken);
+
+        assert_eq!(queue.snapshot()[0].id, "a");
+
+        assert!(queue.remove("a"));
+        assert!(queue.remove("c"));
+        assert_eq!(queue.paused_reason(), Some(QueuePauseReason::Manual));
+
+        assert!(queue.remove("b"));
+        assert!(queue.is_empty());
+        assert_eq!(queue.paused_reason(), None);
+    }
+}

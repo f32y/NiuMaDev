@@ -12,7 +12,7 @@ use nmd_protocol::state::{
 use nmd_ui::{ActiveTheme, Button, Icon, IconName, SettingGroup, Theme, UiSize};
 
 use super::super::ShellOverlayState;
-use crate::app_store::AppStore;
+use crate::app_state::AppState;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum StatusBarLane {
@@ -66,7 +66,7 @@ impl Render for DraggedStatusBarChipPreview {
 }
 
 pub(super) struct StatusBarEditorSection {
-    store: Entity<AppStore>,
+    store: Entity<AppState>,
     overlays: Entity<ShellOverlayState>,
     status_bar_active_drag: Option<DraggedStatusBarItem>,
     status_bar_drop_target: Option<StatusBarDropTarget>,
@@ -76,7 +76,7 @@ pub(super) struct StatusBarEditorSection {
 
 impl StatusBarEditorSection {
     pub(super) fn new(
-        store: Entity<AppStore>,
+        store: Entity<AppState>,
         overlays: Entity<ShellOverlayState>,
         cx: &mut Context<Self>,
     ) -> Self {

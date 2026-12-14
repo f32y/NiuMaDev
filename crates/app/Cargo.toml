@@ -28,7 +28,7 @@ nmd_profiling.workspace = true
 nmd_protocol.workspace = true
 nmd_remote = { workspace = true, features = ["host"] }
 nmd_remote_core.workspace = true
-nmd_runtime.workspace = true
+nmd_chat.workspace = true
 nmd_storage.workspace = true
 nmd_terminal.workspace = true
 nmd_terminal_ui.workspace = true
@@ -47,7 +47,7 @@ uuid.workspace = true
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
 hex.workspace = true
-nmd_runtime = { workspace = true, features = ["test-support"] }
+nmd_chat = { workspace = true, features = ["test-support"] }
 nmd_ui = { workspace = true, features = ["test-support"] }
 sha2.workspace = true
 tempfile.workspace = true

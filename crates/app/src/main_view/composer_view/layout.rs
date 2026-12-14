@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 
 use gpui::{App, Pixels, SharedString, px};
+use nmd_chat::drivers::resolve_auth_guidance;
 use nmd_chat_ui::{
     AuthRequiredCardModel, ProviderLogo, VISIBLE_QUEUE_ROWS, estimate_auth_required_card_height,
     estimate_prompt_stack_height, is_queued_item_expandable,
@@ -11,7 +12,6 @@ use nmd_i18n::{ActiveLocale, tr};
 use nmd_protocol::chat::{ChatConfigOption, ChatConfigOptionType, ChatPhase};
 use nmd_protocol::provider::{ProviderConfig, ProviderKind};
 use nmd_protocol::state::SendShortcut;
-use nmd_runtime::drivers::resolve_auth_guidance;
 use nmd_ui::{AnimatedPresence, SubmitShortcut};
 
 use super::{ActiveDropdown, ComposerSessionState};

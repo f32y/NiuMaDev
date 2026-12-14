@@ -14,7 +14,7 @@ use nmd_ui::{
     UiTone,
 };
 
-use crate::app_store::AppStore;
+use crate::app_state::AppState;
 use crate::shortcuts::{
     ACTION_APP_HIDE, ACTION_APP_HIDE_OTHERS, SHORTCUT_SPECS, ShortcutCategory,
     find_shortcut_conflicts, format_shortcut_for_os, keystroke_to_shortcut_spec,
@@ -30,7 +30,7 @@ enum ShortcutFilter {
 }
 
 pub(crate) struct ShortcutsSettingsPanel {
-    store: Entity<AppStore>,
+    store: Entity<AppState>,
     search_input: Entity<TextInputView>,
     recorder_focus: FocusHandle,
     filter: ShortcutFilter,
@@ -46,7 +46,7 @@ impl Focusable for ShortcutsSettingsPanel {
 }
 
 impl ShortcutsSettingsPanel {
-    pub fn new(store: Entity<AppStore>, cx: &mut Context<Self>) -> Self {
+    pub fn new(store: Entity<AppState>, cx: &mut Context<Self>) -> Self {
         let search_input = cx.new(|cx| {
             TextInputView::new(cx)
                 .search()
