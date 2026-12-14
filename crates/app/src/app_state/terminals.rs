@@ -651,13 +651,14 @@ impl AppState {
             return;
         };
 
-        let mut changed = false;
+        let mut title_changed = false;
+        let mut cwd_changed = false;
 
         if let Some(next_title) = title
             && term.title != next_title
         {
             term.title = next_title;
-            changed = true;
+            title_changed = true;
         }
 
         if let Some(next_cwd) = cwd
@@ -665,21 +666,25 @@ impl AppState {
             && term.cwd != next_cwd
         {
             term.cwd = next_cwd;
-            changed = true;
+            cwd_changed = true;
         }
 
-        if !changed {
+        if !title_changed && !cwd_changed {
             return;
         }
 
         term.updated_at_ms = now_ms();
 
-        let pending_entry = (term.title.clone(), term.cwd.clone(), term.shell.clone());
+        // Keep runtime CWD updates in memory only; app restarts reset terminals
+        // back to their workspace root during hydrate.
+        if title_changed {
+            let pending_entry = (term.title.clone(), term.cwd.clone(), term.shell.clone());
 
-        self.pending_terminal_meta_writes
-            .insert(terminal_id.clone(), pending_entry);
+            self.pending_terminal_meta_writes
+                .insert(terminal_id.clone(), pending_entry);
 
-        self.schedule_terminal_meta_flush(cx);
+            self.schedule_terminal_meta_flush(cx);
+        }
 
         self.notify_changed(StateChange::TERMINALS, cx);
     }

@@ -24,9 +24,9 @@ use crate::ghostty::{
     TerminalInitConfig, TerminalModes, TerminalPalette,
 };
 #[cfg(windows)]
-use crate::profiles::is_powershell_command;
+use crate::profiles::{command_basename, is_powershell_command};
 use crate::pty::{
-    AsyncPty, ProcessTree, PtySize, PtySpawnOptions, USES_CONPTY, resolve_cwd,
+    AsyncPty, ProcessTree, PtySize, PtySpawnOptions, USES_CONPTY, resolve_cwd_with_fallback,
     resolve_default_shell, spawn_pty,
 };
 use crate::shell_integration::resolve_shell_integration;
@@ -60,6 +60,7 @@ pub struct SessionConfig {
     pub shell: Option<String>,
     pub args: Vec<String>,
     pub cwd: Option<String>,
+    pub fallback_cwd: Option<String>,
     pub env: Vec<(String, String)>,
     pub starting_title: Option<String>,
     pub size: PtySize,
@@ -85,6 +86,7 @@ impl Default for SessionConfig {
             shell: None,
             args: Vec::new(),
             cwd: None,
+            fallback_cwd: None,
             env: Vec::new(),
             starting_title: None,
             size: PtySize::default(),
@@ -159,10 +161,13 @@ impl TerminalSession {
             bootstrap = integration.bootstrap;
         }
 
+        #[cfg(windows)]
+        ensure_git_bash_preserves_cwd(&shell, &args, &mut env);
+
         let spawn_opts = PtySpawnOptions {
             shell: shell.clone(),
             args,
-            cwd: resolve_cwd(config.cwd.as_deref()),
+            cwd: resolve_cwd_with_fallback(config.cwd.as_deref(), config.fallback_cwd.as_deref()),
             env,
             size: config.size,
             starting_title: config.starting_title.clone(),
@@ -589,6 +594,35 @@ impl TerminalRuntimeRegistry {
     }
 }
 
+/// Tells MSYS2/Git Bash `/etc/profile` to keep the inherited PTY working directory
+/// instead of running `cd "$HOME"` when launched as a login shell.
+#[cfg(windows)]
+fn ensure_git_bash_preserves_cwd(shell: &str, args: &[String], env: &mut Vec<(String, String)>) {
+    let base = command_basename(shell);
+
+    if !base.eq_ignore_ascii_case("bash") && !base.eq_ignore_ascii_case("bash.exe") {
+        return;
+    }
+
+    let is_login = args.iter().any(|arg| {
+        arg == "--login"
+            || arg == "-l"
+            || (arg.starts_with('-') && !arg.starts_with("--") && arg[1..].contains('l'))
+    });
+
+    if !is_login {
+        return;
+    }
+
+    let already_set = env
+        .iter()
+        .any(|(key, _)| key.eq_ignore_ascii_case("CHERE_INVOKING"));
+
+    if !already_set {
+        env.push(("CHERE_INVOKING".to_string(), "1".to_string()));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -685,5 +719,35 @@ mod tests {
             ctrl_c.is_closed(),
             "shutdown_and_wait must close active PTY"
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn git_bash_login_injects_chere_invoking() {
+        let login_args = vec!["--login".to_string(), "-i".to_string()];
+
+        let mut env = Vec::new();
+
+        ensure_git_bash_preserves_cwd(r"C:\Program Files\Git\bin\bash.exe", &login_args, &mut env);
+
+        assert_eq!(env, vec![("CHERE_INVOKING".to_string(), "1".to_string())]);
+
+        // Existing CHERE_INVOKING value is preserved without duplicating.
+        let mut preset = vec![("chere_invoking".to_string(), "0".to_string())];
+
+        ensure_git_bash_preserves_cwd("bash", &["-li".to_string()], &mut preset);
+
+        assert_eq!(
+            preset,
+            vec![("chere_invoking".to_string(), "0".to_string())]
+        );
+
+        // Non-login bash and other shells are left untouched.
+        let mut non_login = Vec::new();
+
+        ensure_git_bash_preserves_cwd("bash.exe", &["-i".to_string()], &mut non_login);
+        ensure_git_bash_preserves_cwd("pwsh.exe", &login_args, &mut non_login);
+
+        assert!(non_login.is_empty());
     }
 }

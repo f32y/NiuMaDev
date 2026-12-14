@@ -37,7 +37,8 @@ if (Get-Module PSReadLine) {
         $b = [char]7
         $osc7 = ''
         if ($pwd.Provider.Name -eq 'FileSystem') {
-            $osc7 = "$e]7;file:///$($pwd.ProviderPath -replace '\\','/')$b"
+            $uri = try { [System.Uri]::new($pwd.ProviderPath).AbsoluteUri } catch { "file:///$($pwd.ProviderPath -replace '\\','/')" }
+            $osc7 = "$e]7;$uri$b"
         }
         $clearAtBoundary = ($Global:__NmtReadLineCompleted -eq $true)
         $Global:__NmtReadLineCompleted = $false

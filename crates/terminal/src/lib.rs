@@ -41,7 +41,7 @@ pub use crate::profiles::{
 };
 pub use crate::pty::{
     AsyncPty, LocalPty, MockPty, MockPtyController, ProcessTree, PtySize, PtySpawnOptions,
-    resolve_cwd, resolve_default_shell, spawn_pty,
+    resolve_cwd, resolve_cwd_with_fallback, resolve_default_shell, spawn_pty,
 };
 pub use crate::search::{SearchCache, SearchMatch, SearchMatchLocation, SearchOptions};
 pub use crate::selection::{

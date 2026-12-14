@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use nmd_base::path::normalize_osc7_cwd;
 use nmd_platform::blocking::run_blocking;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::yield_now;
@@ -559,8 +560,12 @@ impl<P: AsyncPty> Termio<P> {
         let sync_output = self.ghostty.mode(mode::SYNC_OUTPUT);
         let sync_finished = self.sync_output_started_at.is_some() && !sync_output;
 
-        if let Some(cwd) = pwd {
-            self.emit(TerminalEvent::CwdChanged(cwd));
+        if let Some(raw_cwd) = pwd {
+            let cwd = normalize_osc7_cwd(&raw_cwd);
+
+            if !cwd.is_empty() {
+                self.emit(TerminalEvent::CwdChanged(cwd));
+            }
         }
 
         if bell > 0 {

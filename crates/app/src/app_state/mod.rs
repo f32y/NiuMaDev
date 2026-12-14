@@ -222,10 +222,26 @@ impl AppState {
         let mut chats: Vec<ChatSummary> =
             hydrated.chats.into_iter().map(ChatSummary::from).collect();
 
+        let workspace_roots: HashMap<&WorkspaceId, &str> = workspaces
+            .iter()
+            .filter(|ws| !ws.root_path.trim().is_empty())
+            .map(|ws| (&ws.id, ws.root_path.as_str()))
+            .collect();
+
+        // Always reset workspace terminals to their workspace root on app restart;
+        // runtime CWD changes stay in memory for the lifetime of the running session.
         let terminals: Vec<TerminalSummary> = hydrated
             .terminals
             .into_iter()
-            .map(TerminalSummary::from)
+            .map(|record| {
+                let mut summary = TerminalSummary::from(record);
+
+                if let Some(&root) = workspace_roots.get(&summary.workspace_id) {
+                    summary.cwd = root.to_string();
+                }
+
+                summary
+            })
             .collect();
 
         let ui_state = hydrated.persisted_app_state.desktop_ui;
@@ -1482,13 +1498,18 @@ impl AppState {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
     use std::time::Duration;
 
+    use gpui::{AppContext as _, TestAppContext, WindowAppearance};
     use nmd_protocol::state::FrameRateLimit;
+    use tempfile::TempDir;
 
     use super::{
-        HIDDEN_PUBLISHER_COALESCE_MS, effective_coalesce_ms, publisher_coalesce_ms_for_display,
+        AppState, HIDDEN_PUBLISHER_COALESCE_MS, effective_coalesce_ms,
+        publisher_coalesce_ms_for_display,
     };
+    use crate::app_runtime::AppRuntime;
 
     #[test]
     fn frame_rate_limit_coalesce_covers_display_rates_and_hidden_state() {
@@ -1545,5 +1566,79 @@ mod tests {
                 publisher_coalesce_ms_for_display(*variant, hz_144)
             );
         }
+    }
+
+    #[gpui::test]
+    async fn terminal_cwd_stays_in_memory_and_resets_to_workspace_root_on_hydrate(
+        cx: &mut TestAppContext,
+    ) {
+        cx.background_executor.allow_parking();
+
+        let temp_dir = TempDir::new().expect("temp data dir");
+        let ws_root = temp_dir.path().join("workspace-root");
+        let nested_dir = ws_root.join("subdir");
+
+        fs::create_dir_all(&nested_dir).expect("create workspace dirs");
+
+        let ws_root_str = ws_root.to_string_lossy().into_owned();
+        let nested_str = nested_dir.to_string_lossy().into_owned();
+
+        let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+
+        let initial_hydrated = bridge
+            .rehydrate_state_for_test()
+            .await
+            .expect("initial hydrate");
+
+        let store = cx.update(|cx| {
+            cx.new(|cx| {
+                AppState::hydrate(bridge.clone(), initial_hydrated, WindowAppearance::Dark, cx)
+            })
+        });
+
+        let (workspace, term) = store.update(cx, |store, cx| {
+            let ws = store
+                .add_workspace(ws_root_str.clone(), Some("Repo".to_string()), cx)
+                .expect("add workspace");
+
+            let term = store
+                .create_terminal_tab(Some(ws.id.clone()), None, None, cx)
+                .expect("create terminal");
+
+            (ws, term)
+        });
+
+        // Runtime OSC 7 CWD update stays in memory without queuing a DB write.
+        store.update(cx, |store, cx| {
+            store.update_terminal_osc_meta(&term.id, None, Some(nested_str.clone()), cx);
+        });
+
+        store.read_with(cx, |store, _| {
+            assert_eq!(
+                store.terminal_by_id(&term.id).map(|t| t.cwd.as_str()),
+                Some(nested_str.as_str())
+            );
+            assert!(store.pending_terminal_meta_writes.is_empty());
+        });
+
+        // Simulate a stale/legacy URI saved in SQLite before an app restart.
+        bridge.update_terminal_meta(&term.id, "shell", "file:///C:/projects/demo", "pwsh");
+
+        let rehydrated = bridge
+            .rehydrate_state_for_test()
+            .await
+            .expect("rehydrate shell state");
+
+        let rehydrated_store = cx.update(|cx| {
+            cx.new(|cx| AppState::hydrate(bridge.clone(), rehydrated, WindowAppearance::Dark, cx))
+        });
+
+        rehydrated_store.read_with(cx, |store, _| {
+            let hydrated_term = store
+                .terminal_by_id(&term.id)
+                .expect("rehydrated terminal exists");
+
+            assert_eq!(hydrated_term.cwd, workspace.root_path);
+        });
     }
 }

@@ -29,7 +29,16 @@ fi
 __nmt_in_prompt=1
 
 __nmt_report_cwd() {
-  printf '\033]7;file://%s%s\007' "$HOSTNAME" "$PWD"
+  case "${OSTYPE:-}" in
+    msys*|cygwin*)
+      local __nmt_win_pwd
+      __nmt_win_pwd=$(pwd -W 2>/dev/null || cygpath -m "$PWD" 2>/dev/null || printf '%s' "$PWD")
+      printf '\033]7;file:///%s\007' "$__nmt_win_pwd"
+      ;;
+    *)
+      printf '\033]7;file://%s%s\007' "$HOSTNAME" "$PWD"
+      ;;
+  esac
 }
 
 __nmt_precmd() {

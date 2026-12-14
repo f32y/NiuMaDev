@@ -218,7 +218,16 @@ impl WorkspaceView {
             );
         });
 
-        let (registry, data_dir, profile, config, term_theme, labels, shell_integration) = {
+        let (
+            registry,
+            data_dir,
+            profile,
+            workspace_root,
+            config,
+            term_theme,
+            labels,
+            shell_integration,
+        ) = {
             let store = self.store.read(cx);
             let bridge = store.runtime();
             let registry = bridge.ensure_terminal_registry(cx);
@@ -237,6 +246,10 @@ impl WorkspaceView {
                 .find(|ws| ws.id == summary.workspace_id)
                 .map(|ws| ws.root_path.as_str());
 
+            let workspace_root = ws_root
+                .filter(|root| !root.trim().is_empty())
+                .map(str::to_string);
+
             let config = build_terminal_config(store, ws_root);
             let term_theme = build_terminal_theme(store, summary.profile_id.as_ref(), cx.theme());
             let labels = build_terminal_action_labels(cx);
@@ -246,6 +259,7 @@ impl WorkspaceView {
                 registry,
                 data_dir,
                 profile,
+                workspace_root,
                 config,
                 term_theme,
                 labels,
@@ -274,6 +288,7 @@ impl WorkspaceView {
             shell: shell_cmd,
             args,
             cwd: (!summary.cwd.trim().is_empty()).then(|| summary.cwd.clone()),
+            fallback_cwd: workspace_root,
             env,
             starting_title,
             size: PtySize::default(),

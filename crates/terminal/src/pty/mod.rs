@@ -24,6 +24,7 @@ use std::path::PathBuf;
 use std::task::{Context, Poll};
 use std::{env, io};
 
+use nmd_base::path::normalize_osc7_cwd;
 use nmd_platform::path::resolve_home_dir;
 
 /// True on Windows where local shells run behind bundled Windows Terminal ConPTY.
@@ -143,13 +144,27 @@ pub fn resolve_default_shell() -> String {
 
 /// Resolve an initial working directory, falling back to home or process cwd.
 pub fn resolve_cwd(preferred: Option<&str>) -> Option<PathBuf> {
-    if let Some(dir) = preferred
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        && dir.is_dir()
-    {
-        return Some(dir);
+    resolve_cwd_with_fallback(preferred, None)
+}
+
+/// Resolves an initial working directory from `preferred`, falling back to `fallback`,
+/// then the user's home directory or current process directory.
+pub fn resolve_cwd_with_fallback(
+    preferred: Option<&str>,
+    fallback: Option<&str>,
+) -> Option<PathBuf> {
+    for candidate in [preferred, fallback].into_iter().flatten() {
+        let normalized = normalize_osc7_cwd(candidate);
+
+        if normalized.is_empty() {
+            continue;
+        }
+
+        let dir = PathBuf::from(&normalized);
+
+        if dir.is_dir() {
+            return Some(dir);
+        }
     }
 
     if let Some(home) = home_directory()
@@ -163,4 +178,40 @@ pub fn resolve_cwd(preferred: Option<&str>) -> Option<PathBuf> {
 
 pub(crate) fn home_directory() -> Option<PathBuf> {
     resolve_home_dir()
+}
+
+#[cfg(test)]
+mod tests {
+    use tempfile::tempdir;
+
+    use super::{resolve_cwd, resolve_cwd_with_fallback};
+
+    #[test]
+    fn resolve_cwd_normalizes_osc7_file_uri_and_falls_back_to_workspace_root() {
+        let primary = tempdir().expect("primary dir");
+        let workspace = tempdir().expect("workspace dir");
+
+        let primary_uri = format!(
+            "file:///{}",
+            primary
+                .path()
+                .to_string_lossy()
+                .replace('\\', "/")
+                .trim_start_matches('/')
+        );
+
+        assert_eq!(
+            resolve_cwd(Some(&primary_uri)),
+            Some(primary.path().to_path_buf())
+        );
+
+        let missing = primary.path().join("does-not-exist");
+
+        let resolved = resolve_cwd_with_fallback(
+            Some(&missing.to_string_lossy()),
+            Some(&workspace.path().to_string_lossy()),
+        );
+
+        assert_eq!(resolved, Some(workspace.path().to_path_buf()));
+    }
 }
