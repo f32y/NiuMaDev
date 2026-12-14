@@ -726,7 +726,7 @@ struct MinimapLastFrameParams {
 pub struct MinimapView {
     sync: MinimapSyncState,
     hovered: bool,
-    pointer_y: Rc<Cell<Option<f32>>>,
+    pointer_y: Option<f32>,
     hovered_turn_index: Option<usize>,
     dragging: bool,
     pending_jump_item_id: Option<TranscriptItemId>,
@@ -746,7 +746,7 @@ impl MinimapView {
         Self {
             sync: MinimapSyncState::default(),
             hovered: false,
-            pointer_y: Rc::new(Cell::new(None)),
+            pointer_y: None,
             hovered_turn_index: None,
             dragging: false,
             pending_jump_item_id: None,
@@ -803,7 +803,7 @@ impl MinimapView {
         self.sync = MinimapSyncState::default();
         self.hovered = false;
 
-        self.pointer_y.set(None);
+        self.pointer_y = None;
 
         self.hovered_turn_index = None;
         self.dragging = false;
@@ -879,7 +879,7 @@ impl MinimapView {
         self.hovered = is_hovered;
 
         if !is_hovered {
-            self.pointer_y.set(None);
+            self.pointer_y = None;
 
             self.hovered_turn_index = None;
             self.dragging = false;
@@ -888,12 +888,7 @@ impl MinimapView {
         cx.notify();
     }
 
-    fn handle_mouse_move(
-        &mut self,
-        event: &MouseMoveEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn handle_mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
         let window_y = f32::from(event.position.y);
         let next_turn = self.resolve_turn_for_window_y(window_y);
 
@@ -905,7 +900,6 @@ impl MinimapView {
 
         let pointer_changed = self
             .pointer_y
-            .get()
             .is_none_or(|prev| (prev - window_y).abs() >= 2.0);
 
         let turn_changed = self.hovered_turn_index != next_turn;
@@ -915,7 +909,7 @@ impl MinimapView {
         }
 
         if pointer_changed || !was_hovered || turn_changed {
-            self.pointer_y.set(Some(window_y));
+            self.pointer_y = Some(window_y);
         }
 
         self.hovered_turn_index = next_turn;
@@ -927,10 +921,8 @@ impl MinimapView {
             self.emit_jump(turn_index, cx);
         }
 
-        if !was_hovered || turn_changed {
+        if !was_hovered || pointer_changed || turn_changed {
             cx.notify();
-        } else if pointer_changed {
-            window.request_animation_frame();
         }
     }
 
@@ -943,7 +935,7 @@ impl MinimapView {
         self.hovered = true;
         self.dragging = true;
 
-        self.pointer_y.set(Some(window_y));
+        self.pointer_y = Some(window_y);
 
         self.hovered_turn_index = next_turn;
 
@@ -1161,7 +1153,6 @@ impl Render for MinimapView {
 
         let effective_hovered_turn = if self.hovered {
             self.pointer_y
-                .get()
                 .and_then(|py| self.resolve_turn_for_window_y(py))
                 .or(self.hovered_turn_index)
         } else {
@@ -1173,7 +1164,7 @@ impl Render for MinimapView {
             turns: Rc::clone(&self.sync.turns),
             active_turn_index: self.sync.active_turn_index,
             hovered: self.hovered,
-            pointer_y: Rc::clone(&self.pointer_y),
+            pointer_y: self.pointer_y,
             viewport_height: self.sync.viewport_height_px,
             compact_gutter,
             rail_left_in_hit,
@@ -1197,8 +1188,8 @@ impl Render for MinimapView {
             .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
                 this.update_hover(*hovered, cx);
             }))
-            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
-                this.handle_mouse_move(event, window, cx);
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _window, cx| {
+                this.handle_mouse_move(event, cx);
             }))
             .on_mouse_down(
                 MouseButton::Left,
@@ -1254,7 +1245,7 @@ struct MinimapTrackElement {
     turns: Rc<[MinimapTurn]>,
     active_turn_index: Option<usize>,
     hovered: bool,
-    pointer_y: Rc<Cell<Option<f32>>>,
+    pointer_y: Option<f32>,
     viewport_height: f32,
     compact_gutter: bool,
     rail_left_in_hit: f32,
@@ -1304,7 +1295,7 @@ impl Element for MinimapTrackElement {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
-        let pointer_target = self.pointer_y.get();
+        let pointer_target = self.pointer_y;
 
         let target_expand = if self.hovered { 1.0 } else { 0.0 };
 
@@ -1808,6 +1799,89 @@ mod tests {
         assert!(
             (hovered.bars[1].width - BAR_REST_INACTIVE_WIDTH_PX).abs() < 0.1,
             "distant bar must remain at resting width"
+        );
+    }
+
+    #[gpui::test]
+    async fn hovering_and_moving_pointer_within_same_turn_does_not_panic(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use std::time::Duration;
+
+        use gpui::{Modifiers, WindowAppearance};
+        use nmd_protocol::state::ResolvedLocale;
+
+        cx.update(|cx| {
+            nmd_ui::init(cx, WindowAppearance::Light);
+            UiLocale::init(cx, ResolvedLocale::En);
+        });
+
+        let (minimap, visual_cx) = cx.add_window_view(|_window, cx| MinimapView::new(cx));
+
+        minimap.update(visual_cx, |view, cx| {
+            view.sync_state(
+                MinimapSyncState {
+                    turns: Rc::from(sample_turns(4, 0)),
+                    active_turn_index: Some(3),
+                    left_gutter_px: 120.0,
+                    viewport_height_px: 600.0,
+                },
+                cx,
+            );
+        });
+
+        visual_cx.run_until_parked();
+
+        let bounds = visual_cx
+            .debug_bounds("transcript-minimap")
+            .expect("minimap rail bounds must render for >= 2 turns");
+
+        let start = bounds.center();
+
+        // First move enters hover (`was_hovered == false`).
+        visual_cx.simulate_mouse_move(start, None, Modifiers::none());
+        visual_cx.run_until_parked();
+
+        let initial_turn = minimap.read_with(visual_cx, |view, _| view.hovered_turn_index);
+
+        // Move >= 2px vertically while staying on the same turn (`was_hovered == true`,
+        // `turn_changed == false`, `pointer_changed == true`). Previously panicked inside
+        // `window.request_animation_frame()` -> `window.current_view()`.
+        let nudged = point(start.x, start.y + px(3.0));
+
+        visual_cx.simulate_mouse_move(nudged, None, Modifiers::none());
+        visual_cx.run_until_parked();
+
+        let after_turn = minimap.read_with(visual_cx, |view, _| view.hovered_turn_index);
+
+        assert_eq!(
+            after_turn, initial_turn,
+            "small +3px move on a 4-turn rail should stay on the same turn"
+        );
+
+        for _ in 0..20 {
+            visual_cx
+                .background_executor
+                .advance_clock(Duration::from_millis(16));
+
+            let ran = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+            visual_cx.run_until_parked();
+
+            if ran == 0 {
+                break;
+            }
+        }
+
+        let pointer_y = minimap
+            .read_with(visual_cx, |view, _| view.last_frame_params.get())
+            .and_then(|frame| frame.animated_pointer_y)
+            .expect("animated pointer_y must remain active while hovered");
+
+        assert!(
+            (pointer_y - f32::from(nudged.y)).abs() < 1.0,
+            "pointer spring must settle onto the nudged y coordinate: expected {}, got {pointer_y}",
+            f32::from(nudged.y)
         );
     }
 }
