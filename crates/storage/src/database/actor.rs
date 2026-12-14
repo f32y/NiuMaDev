@@ -226,11 +226,13 @@ impl Database {
         self.inner.db_path.as_deref()
     }
 
-    /// Executes a serialized read-write closure on `nmd-db-writer`.
-    pub async fn write<T, F>(&self, f: F) -> Result<T, StorageError>
+    /// Executes a serialized read-write closure on `nmd-db-writer` with a caller-chosen error
+    /// type convertible from [`StorageError`].
+    pub async fn try_write<T, E, F>(&self, f: F) -> Result<T, E>
     where
         T: Send + 'static,
-        F: FnOnce(&mut DbWrite<'_>) -> Result<T, StorageError> + Send + 'static,
+        E: From<StorageError> + Send + 'static,
+        F: FnOnce(&mut DbWrite<'_>) -> Result<T, E> + Send + 'static,
     {
         let (tx, rx) = oneshot::channel();
 
@@ -244,7 +246,7 @@ impl Database {
                 Err(_) => {
                     error!("panic inside Database::write closure");
 
-                    Err(StorageError::Closed)
+                    Err(StorageError::Closed.into())
                 }
             };
 
@@ -255,7 +257,7 @@ impl Database {
             let mut queue = self.inner.writer.queue.lock();
 
             if queue.closed || queue.shutdown_requested {
-                return Err(StorageError::Closed);
+                return Err(StorageError::Closed.into());
             }
 
             queue.ordered.push_back(WriterJob::Ordered(job));
@@ -263,6 +265,15 @@ impl Database {
         }
 
         rx.await.map_err(|_| StorageError::Closed)?
+    }
+
+    /// Executes a serialized read-write closure on `nmd-db-writer`.
+    pub async fn write<T, F>(&self, f: F) -> Result<T, StorageError>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut DbWrite<'_>) -> Result<T, StorageError> + Send + 'static,
+    {
+        self.try_write(f).await
     }
 
     /// Enqueues a fire-and-forget ordered write on `nmd-db-writer`.

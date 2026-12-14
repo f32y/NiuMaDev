@@ -99,7 +99,7 @@ impl ChatRuntime {
 
         let deleted = self
             .db
-            .write(move |db| {
+            .try_write(move |db| {
                 let providers = db.read().list_providers()?;
 
                 if providers
@@ -107,14 +107,14 @@ impl ChatRuntime {
                     .find(|entry| entry.id == pid)
                     .is_some_and(|entry| entry.is_builtin)
                 {
-                    return Ok(Err(ChatError::invalid_request(
+                    return Err(ChatError::invalid_request(
                         "Built-in providers cannot be deleted",
-                    )));
+                    ));
                 }
 
-                Ok(Ok(db.delete_provider(&pid)?))
+                Ok(db.delete_provider(&pid)?)
             })
-            .await??;
+            .await?;
 
         if deleted {
             self.invalidate_provider_pools(Some(provider_id)).await;

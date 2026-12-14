@@ -269,7 +269,7 @@ impl SelectionSurface for UnifiedSurface<'_> {
                 let local_row = index - offset;
                 let block_ref = self.reader.acquire(entry.handle)?;
                 let palette = self.reader.palette();
-                let snapshot = block_ref.read_row(local_row, &palette).ok()??;
+                let snapshot = block_ref.read_row(local_row, &palette).ok().flatten()?;
 
                 return Some(SelectionLine::from_snapshot_row(
                     &snapshot,

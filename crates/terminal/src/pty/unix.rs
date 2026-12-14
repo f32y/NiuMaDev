@@ -133,21 +133,27 @@ fn group_process_count(pgid: libc::pid_t) -> io::Result<usize> {
         .count())
 }
 
+#[derive(Clone, Copy, Debug)]
+enum ChildWaitStatus {
+    Running,
+    Exited(Option<i32>),
+}
+
 /// Unix PTY backed by a single owned `AsyncFd<OwnedFd>`, SIGCHLD watcher, and
 /// process-group termination on drop.
 pub struct UnixPty {
     master: AsyncFd<OwnedFd>,
     pid: libc::pid_t,
     _child_process: ChildProcess,
-    reaped: Option<Option<i32>>,
+    child_status: ChildWaitStatus,
     child_signals: Signal,
     job: Option<KillOnCloseJob>,
 }
 
 impl UnixPty {
-    fn try_wait_child(&mut self) -> io::Result<Option<Option<i32>>> {
-        if let Some(code) = self.reaped {
-            return Ok(Some(code));
+    fn try_wait_child(&mut self) -> io::Result<ChildWaitStatus> {
+        if let ChildWaitStatus::Exited(code) = self.child_status {
+            return Ok(ChildWaitStatus::Exited(code));
         }
 
         let mut status: libc::c_int = 0;
@@ -158,23 +164,23 @@ impl UnixPty {
             let error = Error::last_os_error();
 
             if error.raw_os_error() == Some(libc::ECHILD) {
-                self.reaped = Some(None);
+                self.child_status = ChildWaitStatus::Exited(None);
 
-                return Ok(Some(None));
+                return Ok(ChildWaitStatus::Exited(None));
             }
 
             return Err(error);
         }
 
         if res == 0 {
-            return Ok(None);
+            return Ok(ChildWaitStatus::Running);
         }
 
         let exit_code = decode_wait_status(status);
 
-        self.reaped = Some(exit_code);
+        self.child_status = ChildWaitStatus::Exited(exit_code);
 
-        Ok(Some(exit_code))
+        Ok(ChildWaitStatus::Exited(exit_code))
     }
 
     fn set_winsize(&self, size: PtySize) -> io::Result<()> {
@@ -264,13 +270,18 @@ impl AsyncPty for UnixPty {
     fn poll_exit(&mut self, cx: &mut Context<'_>) -> Poll<Option<i32>> {
         loop {
             match self.try_wait_child() {
-                Ok(Some(code)) => return Poll::Ready(code),
+                Ok(ChildWaitStatus::Exited(code)) => return Poll::Ready(code),
                 Err(_) => return Poll::Ready(None),
-                Ok(None) => {}
+                Ok(ChildWaitStatus::Running) => {}
             }
 
             if ready!(self.child_signals.poll_recv(cx)).is_none() {
-                return Poll::Ready(self.try_wait_child().ok().flatten().flatten());
+                let code = match self.try_wait_child() {
+                    Ok(ChildWaitStatus::Exited(code)) => code,
+                    Ok(ChildWaitStatus::Running) | Err(_) => None,
+                };
+
+                return Poll::Ready(code);
             }
         }
     }
@@ -489,7 +500,7 @@ pub(crate) fn spawn_managed_pty(options: &PtySpawnOptions) -> io::Result<UnixPty
         master,
         pid,
         _child_process: child_process,
-        reaped: None,
+        child_status: ChildWaitStatus::Running,
         child_signals,
         job: Some(job),
     })

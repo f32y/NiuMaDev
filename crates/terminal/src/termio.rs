@@ -213,7 +213,7 @@ pub(crate) struct Termio<P: AsyncPty> {
     ps_compat: PowerShellCompatibility,
     sniffer: PromptSniffer,
     activity: ActivityTracker,
-    launch_cwd: Option<Option<PathBuf>>,
+    launch_cwd: Option<PathBuf>,
     command_blocks: bool,
     visible: bool,
     mark_seq: u64,
@@ -1023,7 +1023,7 @@ fn collect_live_blocks(
 #[allow(clippy::too_many_arguments)]
 fn apply_sniffer_mark(
     engine_cell: &RefCell<&mut GhosttyTerminal>,
-    launch_cwd: &mut Option<Option<PathBuf>>,
+    launch_cwd: &mut Option<PathBuf>,
     mark_seq: &mut u64,
     block_store: &mut BlockStore,
     block_snapshots: &Arc<BlockSnapshotStore>,
@@ -1050,7 +1050,7 @@ fn apply_sniffer_mark(
 
         start.seq = *mark_seq;
         start.cwd = cwd.clone();
-        *launch_cwd = Some(cwd);
+        *launch_cwd = cwd;
 
         block_store.set_active_command(Some(start.clone()));
 
@@ -1060,7 +1060,7 @@ fn apply_sniffer_mark(
     }
 
     if let Some(mut cmd) = mark.command_finished.take() {
-        let cwd = launch_cwd.take().unwrap_or(None);
+        let cwd = launch_cwd.take();
 
         cmd.seq = *mark_seq;
         cmd.cwd = cwd;

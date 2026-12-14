@@ -1453,7 +1453,10 @@ impl TerminalPane {
                         return None;
                     }
 
-                    let snap = block_ref.read_row(target as usize, &palette).ok()??;
+                    let snap = block_ref
+                        .read_row(target as usize, &palette)
+                        .ok()
+                        .flatten()?;
 
                     Some(RowLinkInput {
                         text: snap.plain_text(cols),

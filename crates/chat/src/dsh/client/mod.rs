@@ -405,16 +405,12 @@ impl DshClient {
         *self.follow_stream.lock() = Some(stream_handle);
         *self.follow_task.lock() = Some(task);
 
-        match timeout(FOLLOW_SNAPSHOT_TIMEOUT, snapshot_rx).await {
-            Ok(Ok(Ok(()))) => Ok(()),
-            Ok(Ok(Err(error))) => Err(error),
-            Ok(Err(_)) => Err(ChatError::internal(
-                "DSH session/follow task terminated before snapshot",
-            )),
-            Err(_) => Err(ChatError::internal(
-                "Timed out waiting for DSH session/follow snapshot",
-            )),
-        }
+        timeout(FOLLOW_SNAPSHOT_TIMEOUT, snapshot_rx)
+            .await
+            .map_err(|_| ChatError::internal("Timed out waiting for DSH session/follow snapshot"))?
+            .map_err(|_| {
+                ChatError::internal("DSH session/follow task terminated before snapshot")
+            })?
     }
 
     async fn fetch_commands_and_skills(&self, session_id: &str) -> Vec<SlashCommand> {

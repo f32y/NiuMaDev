@@ -7,12 +7,19 @@ use parking_lot::Mutex;
 
 use crate::pty::{AsyncPty, PtySize};
 
+#[derive(Clone, Copy, Default)]
+enum MockExitState {
+    #[default]
+    Running,
+    Exited(Option<i32>),
+}
+
 #[derive(Default)]
 struct SharedMockState {
     output_queue: VecDeque<u8>,
     written_input: Vec<u8>,
     resizes: Vec<PtySize>,
-    exit_code: Option<Option<i32>>,
+    exit_state: MockExitState,
     closed: bool,
     read_waker: Option<Waker>,
     exit_waker: Option<Waker>,
@@ -57,7 +64,7 @@ impl MockPtyController {
     pub fn exit(&self, code: Option<i32>) {
         let mut state = self.state.lock();
 
-        state.exit_code = Some(code);
+        state.exit_state = MockExitState::Exited(code);
 
         if let Some(waker) = state.exit_waker.take() {
             waker.wake();
@@ -97,7 +104,7 @@ impl AsyncPty for MockPty {
             return Poll::Ready(Ok(count));
         }
 
-        if state.exit_code.is_some() || state.closed {
+        if matches!(state.exit_state, MockExitState::Exited(_)) || state.closed {
             return Poll::Ready(Err(io::Error::from(ErrorKind::BrokenPipe)));
         }
 
@@ -125,7 +132,7 @@ impl AsyncPty for MockPty {
     fn poll_exit(&mut self, cx: &mut Context<'_>) -> Poll<Option<i32>> {
         let mut state = self.state.lock();
 
-        if let Some(code) = state.exit_code {
+        if let MockExitState::Exited(code) = state.exit_state {
             return Poll::Ready(code);
         }
 

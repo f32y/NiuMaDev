@@ -104,13 +104,11 @@ impl AppRuntime {
     ) -> Result<McpImportReport> {
         let cipher = Arc::clone(&self.inner.cipher);
 
-        let report = self
+        Ok(self
             .inner
             .db
-            .write(move |db| Ok(import_mcp_servers_into_db(db, &cipher, incoming, strategy)))
-            .await??;
-
-        Ok(report)
+            .try_write(move |db| import_mcp_servers_into_db(db, &cipher, incoming, strategy))
+            .await?)
     }
 
     /// Probes an MCP server's executable path or HTTP/SSE socket reachability off the UI thread.

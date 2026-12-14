@@ -331,7 +331,7 @@ impl AppState {
         &mut self,
         chat_id: &ChatId,
         cx: &mut Context<Self>,
-    ) -> Result<Option<TerminalSummary>> {
+    ) -> Result<TerminalSummary> {
         if let Some(existing) = self
             .terminals
             .iter()
@@ -362,13 +362,11 @@ impl AppState {
 
                 self.notify_changed(StateChange::TERMINALS, cx);
 
-                return Ok(Some(updated));
+                return Ok(updated);
             }
         }
 
-        let created = self.open_or_create_chat_drawer(chat_id, cx)?;
-
-        Ok(Some(created))
+        self.open_or_create_chat_drawer(chat_id, cx)
     }
 
     /// Ensures `chat_id` has an open, non-hibernated bottom terminal drawer.
