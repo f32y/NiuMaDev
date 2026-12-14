@@ -84,7 +84,7 @@ impl Spacing<'_> {
                     }
                 }
                 _ if property(a.node) && property(b.node) => {
-                    if a.commented || b.commented {
+                    if self.options.documented_fields && (a.commented || b.commented) {
                         self.separate(a.node, b.node, "documented-properties");
                     }
                 }

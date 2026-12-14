@@ -60,7 +60,7 @@ Ok(())
 
 The parser checks boundaries around control flow, bindings followed by actions,
 multiline statements, returned values, and assertion groups. It also separates
-items, documented fields, and UI notification calls after other actions.
+items and UI notification calls after other actions.
 
 These rules are enabled by default in all modes, including the pre-commit check:
 
@@ -79,10 +79,12 @@ and literal contents are preserved. Checks inside arm bodies and variant fields
 still apply. These rules only inspect gaps between entries; they do not remove
 blank lines before the first entry or after the last entry.
 
-The optional `spacing/match-arms` and `spacing/enum-variants` rules remain disabled
-by default. Enabling either via `--enable` replaces the corresponding default rule
-for that invocation, so adding and removing blank lines never compete at the same
-position. Repeat `--enable` to select both optional rules:
+The optional `spacing/match-arms`, `spacing/enum-variants`, and
+`spacing/documented-fields` rules remain disabled by default. Enabling
+`spacing/match-arms` or `spacing/enum-variants` via `--enable` replaces the
+corresponding default rule for that invocation, so adding and removing blank
+lines never compete at the same position. Repeat `--enable` to select multiple
+optional rules:
 
 ```sh
 cargo readability --check --enable spacing/match-arms crates/terminal/src
@@ -91,8 +93,10 @@ cargo readability --fix --enable spacing/match-arms --enable spacing/enum-varian
 
 When enabled, `spacing/match-arms` separates adjacent arms if either spans multiple
 lines. `spacing/enum-variants` separates adjacent variants if either has documentation,
-an `#[error(...)]` attribute, or fields spanning multiple lines. These options also
-work with `--staged`.
+an `#[error(...)]` attribute, or fields spanning multiple lines.
+`spacing/documented-fields` separates adjacent named struct fields (and Swift stored
+or protocol properties) when either is documented. These options also work with
+`--staged`.
 
 Module declarations and imports must stay compact within their groups. Consecutive
 short bindings, assertions, and single-line mapping arms may also stay compact.
@@ -418,8 +422,9 @@ final expression gets no `result` boundary.
 
 Adjacent declarations at file level (`spacing/items`) and in type, extension,
 and protocol bodies (`spacing/members`) need a blank line between them. Two
-single-line stored or protocol properties may stay together, unless either is
-preceded by a comment, which produces `spacing/documented-properties`:
+single-line stored or protocol properties may stay together; when
+`spacing/documented-fields` is enabled, commenting either property requires a
+blank line (`spacing/documented-properties`):
 
 ```swift
 struct Row {

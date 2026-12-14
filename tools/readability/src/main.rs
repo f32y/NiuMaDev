@@ -31,8 +31,9 @@ Explicit paths are relative to the current directory and may name directories.
 Declaration position, order, visibility, and attribute issues require manual edits.
 Immediately calling an anonymous Rust closure is forbidden and requires a manual
 rewrite.
---enable RULE opts into spacing/match-arms, spacing/enum-variants, or
-expressions/fixed-option-return; repeat to enable multiple rules.
+--enable RULE opts into spacing/match-arms, spacing/enum-variants,
+spacing/documented-fields, or expressions/fixed-option-return; repeat to enable
+multiple rules.
 By default, blank lines between match arms and enum variants are forbidden.
 Swift switch cases and enum cases follow the match arm and enum variant rules.
 Blank lines within module declaration groups and import groups are also forbidden.
@@ -120,6 +121,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
             match rule.to_str() {
                 Some("spacing/match-arms") => options.spacing.match_arms = true,
                 Some("spacing/enum-variants") => options.spacing.enum_variants = true,
+                Some("spacing/documented-fields") => options.spacing.documented_fields = true,
                 Some("expressions/fixed-option-return") => {
                     options.expressions.fixed_option_returns = true;
                 }

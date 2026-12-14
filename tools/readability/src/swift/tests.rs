@@ -119,7 +119,7 @@ fn removes_blank_lines_between_switch_cases_unless_enabled_otherwise() {
     let options = Options {
         spacing: spacing::Options {
             match_arms: true,
-            enum_variants: false,
+            ..spacing::Options::default()
         },
         ..Options::default()
     };
@@ -141,8 +141,8 @@ fn removes_blank_lines_between_enum_cases_unless_enabled_otherwise() {
 
     let options = Options {
         spacing: spacing::Options {
-            match_arms: false,
             enum_variants: true,
+            ..spacing::Options::default()
         },
         ..Options::default()
     };
@@ -162,11 +162,25 @@ fn keeps_single_line_properties_together_and_separates_other_members() {
 
     assert_fixes(
         source,
-        "struct Row {\n    let id: Int\n    var title = \"\"\n\n    /// Rows above this one.\n    var depth: Int\n\n    var body: some View {\n        Text(title)\n    }\n\n    init() {}\n}\n",
+        "struct Row {\n    let id: Int\n    var title = \"\"\n    /// Rows above this one.\n    var depth: Int\n\n    var body: some View {\n        Text(title)\n    }\n\n    init() {}\n}\n",
     );
 
     assert_eq!(
         spacing_rules(&check(source)),
+        [(6, "members"), (9, "members")]
+    );
+
+    let options = Options {
+        spacing: spacing::Options {
+            documented_fields: true,
+            ..spacing::Options::default()
+        },
+        ..Options::default()
+    };
+    let inspection = inspect(source, &options).unwrap();
+
+    assert_eq!(
+        spacing_rules(&inspection),
         [(4, "documented-properties"), (6, "members"), (9, "members")]
     );
 }

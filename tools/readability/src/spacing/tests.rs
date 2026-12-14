@@ -265,7 +265,7 @@ fn leaves_trailing_multiline_comments_untouched() {
 }
 
 #[test]
-fn checks_fields_and_arm_bodies_without_requiring_match_arm_spacing() {
+fn checks_arm_bodies_without_requiring_match_arm_or_field_spacing() {
     let source = r#"struct Values {
     /// The first value.
     first: u8,
@@ -286,9 +286,9 @@ fn run(value: u8) {
 
     let issues = inspect(source).unwrap();
 
-    assert_eq!(issues.len(), 2);
+    assert_eq!(issues.len(), 1);
     assert!(
-        issues
+        !issues
             .values()
             .any(|reasons| reasons.rule == "documented-fields")
     );
@@ -297,6 +297,22 @@ fn run(value: u8) {
         issues
             .values()
             .any(|reasons| reasons.rule == "binding-and-action")
+    );
+
+    let enabled = spacing::inspect(
+        source,
+        &syn::parse_file(source).unwrap(),
+        &Options {
+            documented_fields: true,
+            ..Options::default()
+        },
+    );
+
+    assert_eq!(enabled.len(), 2);
+    assert!(
+        enabled
+            .values()
+            .any(|reasons| reasons.rule == "documented-fields")
     );
 }
 
@@ -510,16 +526,40 @@ fn adds_required_spacing_inside_compacted_groups_and_respects_skip() {
     let source = "enum Value {\n    Named {\n        /// First value.\n        first: u8,\n        /// Second value.\n        second: u8,\n    },\n\n    Empty,\n}\n\nfn run() {\n    match value {\n        0 => {\n            let item = 1;\n            consume(item);\n        }\n\n        _ => {},\n    }\n}\n";
 
     let expected = source
-        .replace("first: u8,\n", "first: u8,\n\n")
         .replace("item = 1;\n", "item = 1;\n\n")
         .replace("    },\n\n", "    },\n")
         .replace("        }\n\n", "        }\n");
 
     let issues = inspect(source).unwrap();
 
-    assert_eq!(issues.len(), 4);
+    assert_eq!(issues.len(), 3);
     assert_eq!(apply(source, &issues).unwrap(), expected);
     assert!(inspect(&expected).unwrap().is_empty());
+
+    let with_documented_fields = Options {
+        documented_fields: true,
+        ..Options::default()
+    };
+    let expected_with_fields = expected.replace("first: u8,\n", "first: u8,\n\n");
+    let enabled_issues = spacing::inspect(
+        source,
+        &syn::parse_file(source).unwrap(),
+        &with_documented_fields,
+    );
+
+    assert_eq!(enabled_issues.len(), 4);
+    assert_eq!(
+        apply(source, &enabled_issues).unwrap(),
+        expected_with_fields
+    );
+    assert!(
+        spacing::inspect(
+            &expected_with_fields,
+            &syn::parse_file(&expected_with_fields).unwrap(),
+            &with_documented_fields,
+        )
+        .is_empty()
+    );
 
     let skipped = format!(
         "#[rustfmt::skip]\n{}",

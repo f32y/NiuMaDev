@@ -23,6 +23,7 @@ enum CallKind {
 pub(crate) struct Options {
     pub(crate) match_arms: bool,
     pub(crate) enum_variants: bool,
+    pub(crate) documented_fields: bool,
 }
 
 struct Spacing<'a> {
@@ -490,11 +491,13 @@ impl<'ast> Visit<'ast> for Spacing<'_> {
     }
 
     fn visit_fields_named(&mut self, fields: &'ast syn::FieldsNamed) {
-        let fields_list: Vec<_> = fields.named.iter().collect();
+        if self.options.documented_fields {
+            let fields_list: Vec<_> = fields.named.iter().collect();
 
-        for pair in fields_list.windows(2) {
-            if documented(&pair[0].attrs) || documented(&pair[1].attrs) {
-                self.separate(pair[0].span(), pair[1].span(), "documented-fields");
+            for pair in fields_list.windows(2) {
+                if documented(&pair[0].attrs) || documented(&pair[1].attrs) {
+                    self.separate(pair[0].span(), pair[1].span(), "documented-fields");
+                }
             }
         }
 
