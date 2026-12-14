@@ -68,6 +68,8 @@ export interface PairedHostRecord {
   lastSentHelloMs: number;
 }
 
+export type ProviderKind = "antigravity" | "claude" | "codex" | "dsh" | "acp";
+
 export interface RemoteProviderSummary {
   id: string;
   kind: string;
