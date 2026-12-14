@@ -66,14 +66,12 @@ async-task = "4.8"
 base64 = "0.23"
 bitflags = "2"
 bytes = "1.12"
-chacha20poly1305 = "0.10.1"
+chacha20poly1305 = { version = "0.10.1", default-features = false, features = ["alloc"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 embed-resource = "3.0.12"
 futures = "0.3"
 gethostname = "1.1.0"
 getrandom = { version = "0.4", features = ["wasm_js"] }
-getrandom_02 = { package = "getrandom", version = "0.2", features = ["js"] }
-getrandom_03 = { package = "getrandom", version = "0.3", features = ["wasm_js"] }
 hex = "0.4"
 http = "1.6"
 http-body-util = "0.1"
