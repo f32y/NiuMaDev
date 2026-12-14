@@ -3,8 +3,8 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
 
-use aes_gcm::aead::rand_core::RngCore;
-use aes_gcm::aead::{AeadCore, AeadInPlace, KeyInit, OsRng};
+use aes_gcm::aead::inout::InOutBuf;
+use aes_gcm::aead::{AeadInOut, KeyInit};
 use aes_gcm::{Aes256Gcm, Key, Nonce, Tag};
 use nmd_platform::fs::{AtomicWriteOptions, write_file_atomically};
 use nmd_platform::secret_protect::{
@@ -67,7 +67,7 @@ pub fn inspect_secret_key_protection(path: &Path) -> Option<SecretKeyProtection>
 pub fn create_ephemeral_secret_key() -> [u8; KEY_BYTES] {
     let mut key = [0u8; KEY_BYTES];
 
-    OsRng.fill_bytes(&mut key);
+    getrandom::fill(&mut key).expect("OS RNG unavailable");
 
     key
 }
@@ -186,10 +186,10 @@ pub struct SecretCipher {
 
 impl SecretCipher {
     pub fn new(key: &[u8; KEY_BYTES]) -> Self {
-        let key_ref = Key::<Aes256Gcm>::from_slice(key);
+        let key = Key::<Aes256Gcm>::from(*key);
 
         Self {
-            cipher: Aes256Gcm::new(key_ref),
+            cipher: Aes256Gcm::new(&key),
         }
     }
 
@@ -221,13 +221,18 @@ impl SecretCipher {
         plaintext: &[u8],
         aad: &[u8],
     ) -> Result<Vec<u8>, StorageError> {
-        let nonce = Aes256Gcm::generate_nonce(&mut OsRng);
+        let mut nonce_bytes = [0u8; IV_BYTES];
+
+        getrandom::fill(&mut nonce_bytes)
+            .map_err(|_| StorageError::Crypto("aes-256-gcm nonce generation failed".to_string()))?;
+
+        let nonce = Nonce::from(nonce_bytes);
 
         let mut buffer = plaintext.to_vec();
 
         let tag = self
             .cipher
-            .encrypt_in_place_detached(&nonce, aad, &mut buffer)
+            .encrypt_inout_detached(&nonce, aad, InOutBuf::from(buffer.as_mut_slice()))
             .map_err(|_| StorageError::Crypto("aes-256-gcm encrypt failed".to_string()))?;
 
         let mut output = Vec::with_capacity(1 + IV_BYTES + TAG_BYTES + buffer.len());
@@ -251,13 +256,13 @@ impl SecretCipher {
             return None;
         }
 
-        let nonce = Nonce::from_slice(&payload[1..1 + IV_BYTES]);
-        let tag = Tag::from_slice(&payload[1 + IV_BYTES..1 + IV_BYTES + TAG_BYTES]);
+        let nonce = Nonce::try_from(&payload[1..1 + IV_BYTES]).ok()?;
+        let tag = Tag::try_from(&payload[1 + IV_BYTES..1 + IV_BYTES + TAG_BYTES]).ok()?;
 
         let mut buffer = payload[1 + IV_BYTES + TAG_BYTES..].to_vec();
 
         self.cipher
-            .decrypt_in_place_detached(nonce, aad, &mut buffer, tag)
+            .decrypt_inout_detached(&nonce, aad, InOutBuf::from(buffer.as_mut_slice()), &tag)
             .ok()?;
 
         Some(buffer)

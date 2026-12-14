@@ -108,7 +108,7 @@ fn pipe_pair(direction: Direction) -> io::Result<(OwnedHandle, OwnedHandle)> {
     Ok((ours, unsafe { OwnedHandle::from_raw_handle(theirs) }))
 }
 
-unsafe extern "system" fn operation_completed(ctx: *mut c_void, _timed_out: bool) {
+unsafe extern "system" fn operation_completed(ctx: *mut c_void, _timed_out: u8) {
     let waker = unsafe { &*(ctx as *const AtomicWaker) };
 
     waker.wake();

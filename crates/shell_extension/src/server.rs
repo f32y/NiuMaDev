@@ -29,7 +29,7 @@ use windows::Win32::UI::Shell::{
     SID_STopLevelBrowser, SIGDN_FILESYSPATH,
 };
 use windows::core::{GUID, IUnknown, PCWSTR, PWSTR, Result, implement};
-use windows_core::{BOOL, Interface, Ref};
+use windows_core::{AgileReference, BOOL, Interface, Ref};
 
 // Reuses the v1 CLSID so enabling shell integration in v3 seamlessly replaces a legacy registration.
 const CLSID_NIUMADEV_OPEN: GUID = GUID::from_u128(0xF1D94FEB_1AA5_4B27_9440_C3BC16247C61);
@@ -284,8 +284,8 @@ fn launch_for_folder(folder: Option<&str>) -> Result<()> {
     IObjectWithSelection
 )]
 struct NiuMaDevOpenCommand {
-    site: Mutex<Option<IUnknown>>,
-    selection: Mutex<Option<IShellItemArray>>,
+    site: Mutex<Option<AgileReference<IUnknown>>>,
+    selection: Mutex<Option<AgileReference<IShellItemArray>>>,
     directory: Mutex<Option<String>>,
 }
 
@@ -301,11 +301,17 @@ impl NiuMaDevOpenCommand {
     }
 
     fn current_site(&self) -> Option<IUnknown> {
-        self.site.lock().clone()
+        self.site
+            .lock()
+            .as_ref()
+            .and_then(|site| site.resolve().ok())
     }
 
     fn current_selection(&self) -> Option<IShellItemArray> {
-        self.selection.lock().clone()
+        self.selection
+            .lock()
+            .as_ref()
+            .and_then(|selection| selection.resolve().ok())
     }
 
     fn current_directory(&self) -> Option<String> {
@@ -321,7 +327,7 @@ impl Drop for NiuMaDevOpenCommand {
 
 impl IObjectWithSite_Impl for NiuMaDevOpenCommand_Impl {
     fn SetSite(&self, punksite: Ref<'_, IUnknown>) -> Result<()> {
-        *self.site.lock() = punksite.cloned();
+        *self.site.lock() = punksite.as_ref().map(AgileReference::new).transpose()?;
 
         Ok(())
     }
@@ -346,7 +352,7 @@ impl IObjectWithSite_Impl for NiuMaDevOpenCommand_Impl {
 
 impl IObjectWithSelection_Impl for NiuMaDevOpenCommand_Impl {
     fn SetSelection(&self, psia: Ref<'_, IShellItemArray>) -> Result<()> {
-        *self.selection.lock() = psia.cloned();
+        *self.selection.lock() = psia.as_ref().map(AgileReference::new).transpose()?;
 
         Ok(())
     }

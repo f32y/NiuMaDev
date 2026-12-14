@@ -13,6 +13,7 @@ test-support = []
 
 [dependencies]
 aes-gcm.workspace = true
+getrandom.workspace = true
 hex.workspace = true
 nmd_base.workspace = true
 nmd_chat_core.workspace = true

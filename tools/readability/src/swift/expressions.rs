@@ -61,7 +61,7 @@ fn fixed_nil(function: Node) -> bool {
     // A single-expression body returns its value implicitly. In longer
     // bodies a final expression is discarded, so only `return nil` counts.
     let ends_in_nil = match code.as_slice() {
-        [only] if only.kind() == "nil" => true,
+        [only] if only.kind() == "nil_literal" => true,
         [.., last] => returns_nil(*last),
         [] => false,
     };
@@ -80,7 +80,7 @@ fn returns_nil(node: Node) -> bool {
             .is_some_and(|keyword| keyword.kind() == "return")
         && node
             .child_by_field_name("result")
-            .is_some_and(|result| result.kind() == "nil")
+            .is_some_and(|result| result.kind() == "nil_literal")
 }
 
 /// Collects `return` statements of the enclosing function. Closures, nested

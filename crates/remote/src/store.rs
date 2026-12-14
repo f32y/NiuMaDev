@@ -170,11 +170,13 @@ impl ClientSecretStore {
         getrandom::fill(&mut nonce_bytes)
             .map_err(|_| RemoteTransportError::Storage("random failed".into()))?;
 
-        let cipher = ChaCha20Poly1305::new(Key::from_slice(&self.seal_key));
+        let key = Key::from(self.seal_key);
+        let cipher = ChaCha20Poly1305::new(&key);
+        let nonce = Nonce::from(nonce_bytes);
 
         let ciphertext = cipher
             .encrypt(
-                Nonce::from_slice(&nonce_bytes),
+                &nonce,
                 Payload {
                     msg: plaintext,
                     aad,
@@ -197,11 +199,15 @@ impl ClientSecretStore {
             ));
         }
 
-        let cipher = ChaCha20Poly1305::new(Key::from_slice(&self.seal_key));
+        let key = Key::from(self.seal_key);
+        let cipher = ChaCha20Poly1305::new(&key);
+
+        let nonce = Nonce::try_from(&blob[..NONCE_LEN])
+            .map_err(|_| RemoteTransportError::Storage("sealed blob too short".into()))?;
 
         cipher
             .decrypt(
-                Nonce::from_slice(&blob[..NONCE_LEN]),
+                &nonce,
                 Payload {
                     msg: &blob[NONCE_LEN..],
                     aad,

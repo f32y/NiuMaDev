@@ -56,7 +56,7 @@ fn parse(source: &str) -> Result<Tree, Box<dyn Error>> {
 
 /// Lists every token's kind and text in source order. Whitespace is not a
 /// token, so equal lists mean a blank-line edit changed only layout.
-fn leaves<'a>(tree: &Tree, source: &'a str) -> Vec<(&'static str, &'a str)> {
+fn leaves<'a>(tree: &'a Tree, source: &'a str) -> Vec<(&'a str, &'a str)> {
     let mut leaves = Vec::new();
     let mut cursor = tree.walk();
 

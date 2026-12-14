@@ -297,7 +297,7 @@ fn refuses_edits_that_change_tokens() {
 
 #[test]
 fn skips_unrecognized_syntax_and_reports_its_position() {
-    let source = "func run() async {\n    if try await !handle.ok() {}\n    let value = 1\n    consume(value)\n}\n\nfunc other() {\n    let value = 1\n    consume(value)\n}\n";
+    let source = "func run() async {\n    let broken = @@@\n    let value = 1\n    consume(value)\n}\n\nfunc other() {\n    let value = 1\n    consume(value)\n}\n";
     let inspection = check(source);
 
     assert!(inspection.unrecognized.is_some());

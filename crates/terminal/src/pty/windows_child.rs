@@ -51,7 +51,7 @@ impl<T> RegisteredWait<T> {
     pub(crate) fn new(
         object: HANDLE,
         context: T,
-        callback: unsafe extern "system" fn(*mut c_void, bool),
+        callback: unsafe extern "system" fn(*mut c_void, u8),
         flags: u32,
     ) -> io::Result<Self>
     where
@@ -99,8 +99,8 @@ impl<T> Drop for RegisteredWait<T> {
     }
 }
 
-unsafe extern "system" fn child_exit_callback(ctx: *mut c_void, timed_out: bool) {
-    if timed_out {
+unsafe extern "system" fn child_exit_callback(ctx: *mut c_void, timed_out: u8) {
+    if timed_out != 0 {
         return;
     }
 

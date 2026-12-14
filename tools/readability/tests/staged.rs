@@ -1247,7 +1247,7 @@ fn default_check_includes_ios_swift_sources_only() {
 #[test]
 fn unrecognized_swift_syntax_is_reported_without_failing() {
     let repo = Repository::new();
-    let source = "func run() async {\n    if try await !handle.ok() {}\n}\n";
+    let source = "func run() async {\n    let broken = @@@\n}\n";
 
     repo.baseline(CLEAN);
     repo.write(SWIFT, source);

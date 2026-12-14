@@ -40,12 +40,13 @@ pub fn seal_push_payload_with_nonce(
     nonce_bytes: &[u8; NONCE_LEN],
 ) -> Result<String, RemoteCoreError> {
     let json = serde_json::to_vec(payload)?;
-    let cipher = ChaCha20Poly1305::new(Key::from_slice(key_bytes));
-    let nonce = Nonce::from_slice(nonce_bytes);
+    let key = Key::from(*key_bytes);
+    let cipher = ChaCha20Poly1305::new(&key);
+    let nonce = Nonce::from(*nonce_bytes);
     let aad = payload.host.as_str().as_bytes();
 
     let ciphertext = cipher
-        .encrypt(nonce, Payload { msg: &json, aad })
+        .encrypt(&nonce, Payload { msg: &json, aad })
         .map_err(|_| RemoteCoreError::Crypto("push payload encryption failed"))?;
 
     let mut combined = Vec::with_capacity(NONCE_LEN + ciphertext.len());
@@ -88,14 +89,18 @@ pub fn open_push_payload(
         ));
     }
 
-    let cipher = ChaCha20Poly1305::new(Key::from_slice(key_bytes));
-    let nonce = Nonce::from_slice(&combined[..NONCE_LEN]);
+    let key = Key::from(*key_bytes);
+    let cipher = ChaCha20Poly1305::new(&key);
+
+    let nonce = Nonce::try_from(&combined[..NONCE_LEN])
+        .map_err(|_| RemoteCoreError::Malformed("sealed push shorter than nonce + tag"))?;
+
     let ciphertext = &combined[NONCE_LEN..];
     let aad = expected_host.as_str().as_bytes();
 
     let plaintext = cipher
         .decrypt(
-            nonce,
+            &nonce,
             Payload {
                 msg: ciphertext,
                 aad,

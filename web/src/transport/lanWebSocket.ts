@@ -187,7 +187,12 @@ export class WebSocketByteTransport implements ByteTransport {
       throw new TransportDialError("transport", "WebSocket is not open");
     }
 
-    this.ws.send(bytes);
+    const payload =
+      bytes.buffer instanceof ArrayBuffer
+        ? (bytes as Uint8Array<ArrayBuffer>)
+        : new Uint8Array(bytes);
+
+    this.ws.send(payload);
   }
 
   recvBinary(timeoutMs = 10_000): Promise<Uint8Array> {
