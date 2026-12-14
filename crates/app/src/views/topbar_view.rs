@@ -14,10 +14,10 @@ use gpui::{
 };
 #[cfg(target_os = "windows")]
 use gpui::{Hsla, Rgba, svg};
+use nmd_base::id::{ChatId, TerminalId};
 use nmd_chat_ui::{ChatExportMetadata, format_chat_as_markdown, sanitize_export_filename};
 use nmd_i18n::{UiLocale, tr};
 use nmd_platform::path::resolve_home_dir;
-use nmd_protocol::id::{ChatId, TerminalId};
 use nmd_terminal_ui::terminal_profile_icon;
 use nmd_ui::{
     ActiveTheme, Badge, ContextMenuItem, Disableable, Icon, IconButton, IconName, PopoverMenu,

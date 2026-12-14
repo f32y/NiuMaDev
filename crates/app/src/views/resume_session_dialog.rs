@@ -5,11 +5,11 @@ use gpui::{
     Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
     div, px,
 };
+use nmd_base::id::{ChatId, WorkspaceId};
 use nmd_chat_ui::{
     ProviderLogo, chat_lifecycle_badge_label, chat_lifecycle_badge_tone, chat_lifecycle_sort_rank,
 };
 use nmd_i18n::tr;
-use nmd_protocol::id::{ChatId, WorkspaceId};
 use nmd_protocol::workspace::ChatLifecycle;
 use nmd_ui::{ActiveTheme, Badge, PickerList, TextInputEvent, TextInputView, Theme};
 

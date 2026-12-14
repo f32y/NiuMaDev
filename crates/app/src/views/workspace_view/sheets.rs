@@ -4,6 +4,7 @@ use std::rc::Rc;
 
 use anyhow::{Error, Result};
 use gpui::{App, AppContext, ClipboardItem, Context, Entity, Focusable, SharedString};
+use nmd_base::id::{BackgroundTaskId, ChatId, SubagentId};
 use nmd_chat_ui::{
     BackgroundTaskOutputLoader, BackgroundTaskSheet, BackgroundTaskSheetEvent, ChatViewEvent,
 };
@@ -12,7 +13,6 @@ use nmd_protocol::chat::{
     BackgroundTask, PermissionDecision, QuestionDecision, SubagentStopOutcome, TranscriptItem,
     UrlDecision,
 };
-use nmd_protocol::id::{BackgroundTaskId, ChatId, SubagentId};
 use nmd_protocol::state::ChatWidthPreference;
 use nmd_ui::ToastTone;
 

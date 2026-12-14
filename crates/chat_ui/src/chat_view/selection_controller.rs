@@ -8,7 +8,7 @@ use gpui::{
     App, Bounds, Context, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     Pixels, Point, SharedString, Window, px,
 };
-use nmd_protocol::path::{is_local_absolute_path, normalize_local_path, relative_path_within_root};
+use nmd_base::path::{is_local_absolute_path, normalize_local_path, relative_path_within_root};
 use nmd_ui::is_primary_modifier;
 
 use super::{

@@ -6,10 +6,10 @@ mod settings;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use nmd_base::id::{ExternalChatId, SubagentId};
 use nmd_protocol::chat::{
     ChatConfigOption, ContextUsage, SlashCommand, SteeringMode, SubagentStopOutcome,
 };
-use nmd_protocol::id::{ExternalChatId, SubagentId};
 use nmd_protocol::mcp::McpServerConfig;
 use nmd_protocol::provider::ProviderKind;
 use parking_lot::Mutex;

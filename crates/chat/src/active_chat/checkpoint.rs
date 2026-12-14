@@ -4,10 +4,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use nmd_base::FieldPatch;
+use nmd_base::id::ChatId;
 use nmd_platform::blocking::spawn_blocking;
-use nmd_protocol::FieldPatch;
 use nmd_protocol::chat::ViewSlotPatch;
-use nmd_protocol::id::ChatId;
 use nmd_storage::DbWrite;
 use nmd_storage::records::ChatRecordPatch;
 use tokio::runtime::Handle as TokioHandle;

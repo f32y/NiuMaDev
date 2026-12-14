@@ -3,10 +3,10 @@
 use std::path::PathBuf;
 
 use gpui::{AppContext, Context, SharedString, Task, WeakEntity, Window};
+use nmd_base::id::{ChatId, TranscriptItemId, WorkspaceId};
 use nmd_chat_ui::ChatView;
 use nmd_i18n::tr;
 use nmd_protocol::chat::{BlobRef, ChatPhase, FileReference};
-use nmd_protocol::id::{ChatId, TranscriptItemId, WorkspaceId};
 use nmd_protocol::provider::ProviderConfig;
 use nmd_protocol::trust::{
     RepoScriptApprovalMode, RepoScriptFileDigest, WorkspaceTrustPrepareResult,

@@ -7,8 +7,8 @@ use gpui::{
     IntoElement, ParentElement, PathPromptOptions, Render, SharedString, Styled, Subscription,
     Window, div, px,
 };
+use nmd_base::FieldPatch;
 use nmd_i18n::{UiLocale, tr};
-use nmd_protocol::FieldPatch;
 use nmd_protocol::terminal::{
     TERMINAL_COLOR_SCHEME_FOLLOW_APP, TERMINAL_FONT_SIZE_DEFAULT, TERMINAL_FONT_SIZE_MAX,
     TERMINAL_FONT_SIZE_MIN, TERMINAL_LINE_HEIGHT_DEFAULT, TERMINAL_LINE_HEIGHT_MAX,

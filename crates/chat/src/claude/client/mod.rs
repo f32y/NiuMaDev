@@ -13,11 +13,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use nmd_base::id::{ExternalChatId, SubagentId};
 use nmd_platform::blocking::spawn_blocking;
 use nmd_protocol::chat::{
     ChatConfigOption, SlashCommand, SlashCommandKind, SteeringMode, SubagentStopOutcome,
 };
-use nmd_protocol::id::{ExternalChatId, SubagentId};
 use nmd_protocol::mcp::McpServerConfig;
 use nmd_protocol::provider::ProviderKind;
 use parking_lot::Mutex;

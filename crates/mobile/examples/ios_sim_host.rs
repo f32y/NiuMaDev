@@ -10,6 +10,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 use std::{env, fs};
 
+use nmd_base::id::{ToolCallId, TranscriptItemId, WorkspaceId};
 use nmd_chat::runtime::{ChatRuntime, ChatRuntimeConfig};
 use nmd_protocol::chat::{
     AssistantMessageItem, NoticeItem, NoticeKind, NoticeLevel, PlanStep, PlanStepStatus,
@@ -17,7 +18,6 @@ use nmd_protocol::chat::{
     QuestionAnswerRequestKind, ToolCallItem, ToolCallKind, ToolCallStatus, TranscriptItem,
     TurnOutcome, TurnStatusItem, UserMessageItem,
 };
-use nmd_protocol::id::{ToolCallId, TranscriptItemId, WorkspaceId};
 use nmd_protocol::remote::RemoteHostConfigPatch;
 use nmd_protocol::workspace::{ChatLifecycle, WorkspaceConfig};
 use nmd_remote::RemoteHostService;

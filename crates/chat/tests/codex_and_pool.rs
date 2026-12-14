@@ -9,6 +9,8 @@ use common::{
     wait_for_permission, wait_for_permission_ne, wait_for_phase, wait_for_question, wait_for_turns,
     wait_for_url,
 };
+use nmd_base::error::DomainErrorCode;
+use nmd_base::id::{ExternalChatId, McpServerId, ProviderId, WorkspaceId};
 use nmd_chat::active_chat::ActiveChat;
 use nmd_chat::agent_client::{
     AgentClient, BoxFuture, PermissionDecision, PromptStopReason, PromptSubmission,
@@ -29,8 +31,6 @@ use nmd_protocol::chat::{
     ChatPhase, QueuePauseReason, RewindScope, SlashCommandKind, ToolCallStatus, ToolDiffChangeKind,
     TranscriptItem, TurnOutcome,
 };
-use nmd_protocol::error::DomainErrorCode;
-use nmd_protocol::id::{ExternalChatId, McpServerId, ProviderId, WorkspaceId};
 use nmd_protocol::mcp::{McpServerConfig, McpServerScope, McpTransportConfig};
 use nmd_protocol::provider::{
     CodexProviderOptions, ProviderConfig, ProviderEnvVar, ProviderModelSettings, ProviderOptions,

@@ -198,8 +198,8 @@ impl PromptQueue {
 
 #[cfg(test)]
 mod tests {
+    use nmd_base::id::BlobId;
     use nmd_protocol::chat::{BlobRef, FileReference, FileReferenceKind, QueuePauseReason};
-    use nmd_protocol::id::BlobId;
 
     use super::PromptQueue;
 

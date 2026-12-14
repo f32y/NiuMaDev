@@ -188,5 +188,5 @@ fn render_meta_chip(label: SharedString, mono: bool, theme: &Theme) -> AnyElemen
 }
 
 fn now_ms() -> u64 {
-    nmd_protocol::now_ms()
+    nmd_base::now_ms()
 }

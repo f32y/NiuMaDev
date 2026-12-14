@@ -6,8 +6,8 @@ use gpui::{
     AnyElement, App, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div, px,
 };
+use nmd_base::format::format_byte_size;
 use nmd_i18n::tr;
-use nmd_protocol::format::format_byte_size;
 use nmd_protocol::trust::{InspectedRepoScriptFile, RepoScriptApprovalMode, RepoScriptFileStatus};
 use nmd_ui::{
     ActiveTheme, Badge, Button, IconName, ModalDialog, OVERLAY_PRIORITY_DIALOG, UiSize, UiTone,

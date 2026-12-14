@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
+use nmd_base::id::{ChatId, ProviderId, TranscriptItemId, WorkspaceId};
 use nmd_protocol::chat::TranscriptItem;
-use nmd_protocol::id::{ChatId, ProviderId, TranscriptItemId, WorkspaceId};
 use nmd_protocol::provider::ProviderKind;
 use nmd_protocol::workspace::ChatLifecycle;
 use rusqlite::types::Value as SqlValue;

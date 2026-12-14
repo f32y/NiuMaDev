@@ -2,11 +2,11 @@
 
 use std::collections::BTreeMap;
 
+use nmd_base::id::ToolCallId;
 use nmd_protocol::chat::{
     PermissionOption, PermissionOptionKind, PermissionPrompt, QuestionField, QuestionFieldKind,
     QuestionOption, QuestionPrompt, QuestionPromptSource, ToolCallKind, UrlPrompt,
 };
-use nmd_protocol::id::ToolCallId;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 

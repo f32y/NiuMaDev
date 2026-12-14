@@ -11,10 +11,10 @@ mod tests;
 
 use std::collections::{HashMap, HashSet};
 
+use nmd_base::id::{BackgroundTaskId, SubagentId, ToolCallId};
 use nmd_protocol::chat::{
     BackgroundTask, BackgroundTaskKind, BackgroundTaskStatus, ToolCallKind, ToolCallStatus,
 };
-use nmd_protocol::id::{BackgroundTaskId, SubagentId, ToolCallId};
 use serde_json::{Map, Value};
 
 use self::classify::*;

@@ -1,8 +1,7 @@
 //! Background task metadata, resource links, and output streaming protocol types.
 
+use nmd_base::id::{BackgroundTaskId, ChatId, SubagentId, ToolCallId};
 use serde::{Deserialize, Serialize};
-
-use crate::id::{BackgroundTaskId, ChatId, SubagentId, ToolCallId};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

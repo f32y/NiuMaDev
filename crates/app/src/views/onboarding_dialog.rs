@@ -10,12 +10,12 @@ use gpui::{
     IntoElement, ParentElement, PathPromptOptions, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, div, img, px,
 };
+use nmd_base::id::ProviderId;
 use nmd_chat::provider_ops::{
     OnboardingDetectState, OnboardingHarnessCandidate, build_acp_preset_provider_config,
 };
 use nmd_chat_ui::ProviderIcon;
 use nmd_i18n::{UiLocale, tr};
-use nmd_protocol::id::ProviderId;
 use nmd_protocol::provider::{ProviderKind, ProviderOptions};
 use nmd_protocol::state::{LocalePreference, ThemePreference};
 use nmd_ui::{

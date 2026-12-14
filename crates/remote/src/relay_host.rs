@@ -5,7 +5,7 @@ pub use crate::utils::to_ws_origin;
 use std::time::Duration;
 
 use futures::{SinkExt, StreamExt};
-use nmd_protocol::id::DeviceId;
+use nmd_base::id::DeviceId;
 use nmd_protocol::remote::RemoteRelayStatus;
 use serde::Deserialize;
 use tokio::net::TcpStream;

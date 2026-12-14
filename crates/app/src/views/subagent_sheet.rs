@@ -9,6 +9,7 @@ use gpui::{
     IntoElement, KeyDownEvent, ParentElement, Render, SharedString, Styled, Subscription, Task,
     Window, div, px,
 };
+use nmd_base::id::{BackgroundTaskId, ChatId, SubagentId};
 use nmd_chat::SubagentStreamHandle;
 use nmd_chat_ui::{
     ChatTranscriptHost, ChatView, ChatViewEvent, ImageByteLoader, PromptCardsPanel,
@@ -22,7 +23,6 @@ use nmd_protocol::chat::{
     PermissionDecision, PermissionPrompt, QuestionDecision, QuestionPrompt, SubagentStatus,
     SubagentStreamEvent, SubagentSummary, TranscriptItem, UrlDecision, UrlPrompt,
 };
-use nmd_protocol::id::{BackgroundTaskId, ChatId, SubagentId};
 use nmd_protocol::state::{ChatWidthPreference, FrameRateLimit};
 use nmd_ui::{ActiveTheme, BottomSheet, DotPulseSpinner, Theme};
 use tokio::sync::broadcast;

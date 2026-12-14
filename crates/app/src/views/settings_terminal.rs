@@ -9,9 +9,9 @@ use gpui::{
     Styled, Subscription, Window, div, px,
 };
 use gpui_tokio::Tokio;
+use nmd_base::FieldPatch;
+use nmd_base::id::TerminalProfileId;
 use nmd_i18n::{UiLocale, tr};
-use nmd_protocol::FieldPatch;
-use nmd_protocol::id::TerminalProfileId;
 use nmd_protocol::terminal::{
     TERMINAL_COLOR_SCHEME_FOLLOW_APP, TERMINAL_PROFILE_NAME_MAX_LEN, TerminalPreferencesPatch,
     TerminalProfile, TerminalProfileIcon, TerminalProfileSource, TerminalPromptPosition,

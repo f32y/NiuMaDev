@@ -2,9 +2,9 @@
 
 use std::sync::Arc;
 
-use nmd_protocol::FieldPatch;
+use nmd_base::FieldPatch;
+use nmd_base::id::{SubagentId, ToolCallId};
 use nmd_protocol::chat::{SubagentStatus, ToolCallKind, ToolCallStatus};
-use nmd_protocol::id::{SubagentId, ToolCallId};
 use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;

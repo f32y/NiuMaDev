@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result};
 use gpui::{App, AsyncApp};
 use gpui_tokio::Tokio;
+use nmd_base::id::{McpServerId, ProviderId};
 use nmd_chat::host_events::HostEvent;
 use nmd_chat::provider_ops::{
     OnboardingHarnessCandidate, detect_onboarding_harnesses as run_detect_onboarding_harnesses,
@@ -19,7 +20,6 @@ use nmd_chat::workspace::{
 };
 use nmd_platform::login_env::LoginShellEnv;
 use nmd_platform::path::resolve_home_dir;
-use nmd_protocol::id::{McpServerId, ProviderId};
 use nmd_protocol::mcp::{McpServerApproval, McpServerConfig, McpTransportConfig};
 use nmd_protocol::provider::{
     DiscoveredProviderModel, ProviderConfig, ProviderEnvVar, ProviderStatusSnapshot,

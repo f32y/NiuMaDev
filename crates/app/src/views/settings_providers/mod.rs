@@ -15,12 +15,12 @@ use gpui::{
 };
 #[cfg(test)]
 use gpui::{EntityInputHandler, Pixels, point};
+use nmd_base::id::ProviderId;
 #[cfg(test)]
 use nmd_chat::drivers::ACP_PRESETS;
 use nmd_chat::provider_ops::{format_shell_args, is_provider_runtime_equal, parse_shell_args};
 use nmd_chat_ui::ProviderLogo;
 use nmd_i18n::{UiLocale, tr};
-use nmd_protocol::id::ProviderId;
 use nmd_protocol::provider::{
     DEFAULT_CUSTOM_CACHE_TTL_MINUTES, PROMPT_CACHE_TTL_MAX_MINUTES, PROMPT_CACHE_TTL_MIN_MINUTES,
     PromptCacheTtl, ProviderApiConfig, ProviderConfig, ProviderOptions, ProviderStatusSnapshot,

@@ -6,11 +6,11 @@ use gpui::{
     ParentElement, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription,
     div, px,
 };
+use nmd_base::id::ProviderId;
 use nmd_chat::drivers::{ACP_PRESETS, AcpPreset, all_drivers, driver_for_kind};
 use nmd_chat::provider_ops::parse_shell_args;
 use nmd_chat_ui::{ProviderIcon, ProviderLogo};
 use nmd_i18n::{ActiveLocale, tr};
-use nmd_protocol::id::ProviderId;
 use nmd_protocol::provider::{
     AcpProviderOptions, AntigravityProviderOptions, ClaudeProviderOptions, CodexProviderOptions,
     DshProviderOptions, ProviderApiConfig, ProviderConfig, ProviderKind, ProviderOptions,

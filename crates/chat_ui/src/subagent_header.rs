@@ -7,9 +7,9 @@ use gpui::{
     AnyElement, App, ClickEvent, FontWeight, InteractiveElement, IntoElement, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
+use nmd_base::id::SubagentId;
 use nmd_i18n::tr;
 use nmd_protocol::chat::SubagentSummary;
-use nmd_protocol::id::SubagentId;
 use nmd_ui::{ActiveTheme, Button, Disableable, Icon, IconName, UiSize, blend_hsla, tooltip_text};
 
 use crate::subagent_card::subagent_status_icon_for;

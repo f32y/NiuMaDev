@@ -31,6 +31,7 @@ getrandom.workspace = true
 hex = { workspace = true, optional = true }
 if-addrs = { workspace = true, optional = true }
 mdns-sd = { workspace = true, optional = true }
+nmd_base.workspace = true
 nmd_chat_core.workspace = true
 nmd_platform.workspace = true
 nmd_protocol.workspace = true

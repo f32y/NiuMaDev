@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use nmd_protocol::id::TerminalId;
+use nmd_base::id::TerminalId;
 #[cfg(windows)]
 use nmd_terminal::TerminalModes;
 use nmd_terminal::{

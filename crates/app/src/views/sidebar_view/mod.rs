@@ -15,10 +15,10 @@ use gpui::{
     IntoElement, ParentElement, Pixels, Point, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Task, Window, div, hsla, px, svg,
 };
+use nmd_base::id::{ChatId, TerminalId, WorkspaceId};
 use nmd_chat_ui::{ProviderIcon, ProviderLogo};
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::ChatPhase;
-use nmd_protocol::id::{ChatId, TerminalId, WorkspaceId};
 use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, AnimatedPresence, Badge, CollapsibleReveal,
     DragPreviewPill, Icon, IconName, Scrollbar, TextInputEvent, TextInputView, Theme, UiTone,

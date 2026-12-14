@@ -261,8 +261,8 @@ fn apply_slot_patch(slots: &mut ViewSlots, patch: &ViewSlotPatch) {
 
 #[cfg(test)]
 mod tests {
+    use nmd_base::id::{ChatId, TranscriptItemId};
     use nmd_protocol::chat::{AssistantMessageItem, ChatPhase};
-    use nmd_protocol::id::{ChatId, TranscriptItemId};
 
     use super::*;
 

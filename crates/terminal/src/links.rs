@@ -1,8 +1,8 @@
 use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
 
+use nmd_base::path::{normalize_local_path, starts_with_ignore_ascii_case};
 use nmd_platform::path::to_native_path_buf;
-use nmd_protocol::path::{normalize_local_path, starts_with_ignore_ascii_case};
 
 use crate::ghostty::HyperlinkSpan;
 

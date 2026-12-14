@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use gpui::{FontFallbacks, Hsla, Rgba, SharedString, hsla, rgb};
-use nmd_protocol::id::TerminalProfileId;
+use nmd_base::id::TerminalProfileId;
 use nmd_protocol::terminal::{
     TERMINAL_FONT_SIZE_DEFAULT, TERMINAL_LINE_HEIGHT_DEFAULT, TerminalColorScheme,
     TerminalPreferences, TerminalProfile, TerminalProfileIcon, TerminalPromptPosition,

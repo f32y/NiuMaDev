@@ -111,7 +111,7 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for FieldPatch<T> {
 }
 
 /// Serde `skip_serializing_if` predicate for default-false boolean fields.
-pub(crate) fn is_false(value: &bool) -> bool {
+pub fn is_false(value: &bool) -> bool {
     !*value
 }
 

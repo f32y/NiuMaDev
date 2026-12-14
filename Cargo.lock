@@ -4440,6 +4440,7 @@ dependencies = [
  "hex",
  "image",
  "mimalloc",
+ "nmd_base",
  "nmd_chat",
  "nmd_chat_core",
  "nmd_chat_ui",
@@ -4469,6 +4470,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "nmd_base"
+version = "3.1.201"
+dependencies = [
+ "serde",
+ "serde_json",
+ "smol_str",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "nmd_chat"
 version = "3.1.201"
 dependencies = [
@@ -4483,6 +4494,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "libc",
+ "nmd_base",
  "nmd_chat",
  "nmd_chat_core",
  "nmd_platform",
@@ -4510,6 +4522,7 @@ name = "nmd_chat_core"
 version = "3.1.201"
 dependencies = [
  "imara-diff",
+ "nmd_base",
  "nmd_protocol",
  "serde",
  "serde_json",
@@ -4524,6 +4537,7 @@ dependencies = [
  "gpui",
  "image",
  "merman",
+ "nmd_base",
  "nmd_chat_core",
  "nmd_i18n",
  "nmd_protocol",
@@ -4550,6 +4564,7 @@ dependencies = [
 name = "nmd_mobile"
 version = "3.1.201"
 dependencies = [
+ "nmd_base",
  "nmd_chat",
  "nmd_protocol",
  "nmd_remote",
@@ -4576,6 +4591,7 @@ dependencies = [
  "hex",
  "libc",
  "mach2",
+ "nmd_base",
  "notify-rust",
  "parking_lot",
  "security-framework",
@@ -4596,10 +4612,9 @@ version = "3.1.201"
 name = "nmd_protocol"
 version = "3.1.201"
 dependencies = [
+ "nmd_base",
  "serde",
  "serde_json",
- "smol_str",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -4614,6 +4629,7 @@ dependencies = [
  "hex",
  "if-addrs",
  "mdns-sd",
+ "nmd_base",
  "nmd_chat",
  "nmd_chat_core",
  "nmd_platform",
@@ -4644,6 +4660,7 @@ dependencies = [
  "getrandom 0.2.17",
  "getrandom 0.3.4",
  "getrandom 0.4.4",
+ "nmd_base",
  "nmd_chat_core",
  "nmd_protocol",
  "percent-encoding",
@@ -4673,6 +4690,7 @@ version = "3.1.201"
 dependencies = [
  "aes-gcm",
  "hex",
+ "nmd_base",
  "nmd_chat_core",
  "nmd_platform",
  "nmd_protocol",
@@ -4698,6 +4716,7 @@ dependencies = [
  "libc",
  "libghostty-vt-sys",
  "memchr",
+ "nmd_base",
  "nmd_platform",
  "nmd_protocol",
  "nmd_terminal",
@@ -4718,6 +4737,7 @@ dependencies = [
  "futures",
  "gpui",
  "image",
+ "nmd_base",
  "nmd_protocol",
  "nmd_terminal",
  "nmd_ui",
@@ -4767,6 +4787,7 @@ version = "3.1.201"
 dependencies = [
  "base64 0.23.1",
  "js-sys",
+ "nmd_base",
  "nmd_protocol",
  "nmd_remote_core",
  "serde",

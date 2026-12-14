@@ -1,55 +1,16 @@
 //! Host-OS path normalization, home-directory discovery, and native path conversion.
 
+pub use nmd_base::path::strip_windows_verbatim_prefix;
+
 use std::env;
 use std::path::PathBuf;
+
+use nmd_base::path::normalize_path_for_compare_with;
 
 /// Returns `true` on platforms whose default filesystems compare paths case-insensitively
 /// (Windows and macOS).
 pub const fn host_path_case_insensitive() -> bool {
     cfg!(any(windows, target_os = "macos"))
-}
-
-/// Removes Windows extended-length verbatim prefixes (`\\?\`, `\\?\UNC\`, `//?/`, `//?/UNC/`)
-/// emitted by `fs::canonicalize` so paths match regular user-facing paths.
-pub fn strip_windows_verbatim_prefix(raw: &str) -> String {
-    if let Some(rest) = raw.strip_prefix(r"\\?\") {
-        if rest.len() >= 4
-            && rest.as_bytes()[..3].eq_ignore_ascii_case(b"UNC")
-            && rest.as_bytes()[3] == b'\\'
-        {
-            return format!(r"\\{}", &rest[4..]);
-        }
-
-        return rest.to_string();
-    }
-
-    if let Some(rest) = raw.strip_prefix("//?/") {
-        if rest.len() >= 4
-            && rest.as_bytes()[..3].eq_ignore_ascii_case(b"UNC")
-            && rest.as_bytes()[3] == b'/'
-        {
-            return format!("//{}", &rest[4..]);
-        }
-
-        return rest.to_string();
-    }
-
-    raw.to_string()
-}
-
-fn strip_windows_drive_leading_slash(path: &str) -> &str {
-    let bytes = path.as_bytes();
-
-    if bytes.len() >= 3
-        && matches!(bytes[0], b'/' | b'\\')
-        && bytes[1].is_ascii_alphabetic()
-        && bytes[2] == b':'
-        && bytes.get(3).is_none_or(|&b| matches!(b, b'/' | b'\\'))
-    {
-        &path[1..]
-    } else {
-        path
-    }
 }
 
 /// Normalizes a filesystem path into a canonical host-OS comparison key.
@@ -58,26 +19,7 @@ fn strip_windows_drive_leading_slash(path: &str) -> &str {
 /// (`/C:/...`), converts backslashes to `/`, trims redundant trailing slashes while preserving `/`
 /// and `C:/` drive roots, and folds case on case-insensitive host platforms (Windows and macOS).
 pub fn normalize_path_for_compare(raw: &str) -> String {
-    let trimmed = raw.trim();
-
-    if trimmed.is_empty() {
-        return String::new();
-    }
-
-    let stripped = strip_windows_verbatim_prefix(trimmed);
-    let slashed = strip_windows_drive_leading_slash(&stripped).replace('\\', "/");
-    let without_trailing = slashed.trim_end_matches('/');
-
-    let canonical = if without_trailing.is_empty() {
-        "/".to_string()
-    } else if without_trailing.len() == 2
-        && without_trailing.as_bytes()[0].is_ascii_alphabetic()
-        && without_trailing.as_bytes()[1] == b':'
-    {
-        format!("{without_trailing}/")
-    } else {
-        without_trailing.to_string()
-    };
+    let canonical = normalize_path_for_compare_with(raw, false);
 
     #[cfg(windows)]
     {

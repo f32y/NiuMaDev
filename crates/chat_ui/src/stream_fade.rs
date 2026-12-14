@@ -6,7 +6,7 @@ pub use nmd_ui::{
     StreamFadeParams, StreamFadeSpec, apply_stream_fade_to_highlights,
 };
 
-use nmd_protocol::id::TranscriptItemId;
+use nmd_base::id::TranscriptItemId;
 
 /// Read-only view into `ChatView`'s active streaming fade table for a render pass.
 pub type StreamFadeLookup<'a> = nmd_ui::StreamFadeLookup<'a, TranscriptItemId>;

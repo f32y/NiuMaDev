@@ -4,15 +4,11 @@ use std::collections::{BTreeMap, HashMap};
 use std::env;
 use std::path::{Path, PathBuf};
 
+use nmd_base::format::{collapse_whitespace, truncate_chars_ascii_ellipsis, truncate_chars_plain};
+use nmd_base::id::{ExternalChatId, ProviderId};
+use nmd_base::path::{is_windows_drive_path, normalize_local_path, parse_file_uri_to_local_path};
 use nmd_platform::path::{resolve_home_dir, resolve_home_dir_from_lookup};
 use nmd_protocol::chat::{ToolCallKind, ToolLocation};
-use nmd_protocol::format::{
-    collapse_whitespace, truncate_chars_ascii_ellipsis, truncate_chars_plain,
-};
-use nmd_protocol::id::{ExternalChatId, ProviderId};
-use nmd_protocol::path::{
-    is_windows_drive_path, normalize_local_path, parse_file_uri_to_local_path,
-};
 use nmd_protocol::provider::{ProviderConfig, ProviderKind, ProviderOptions};
 use nmd_protocol::workspace::{ExternalChatSource, WorkspaceConfig};
 use serde_json::Value;

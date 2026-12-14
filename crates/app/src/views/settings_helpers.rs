@@ -8,9 +8,9 @@ use gpui::{
     Focusable, Hsla, InteractiveElement, IntoElement, ParentElement, PathPromptOptions, Pixels,
     SharedString, Styled, Subscription, WeakEntity, Window, div, px,
 };
+use nmd_base::id::ProviderId;
 use nmd_chat_ui::{ProviderIcon, ProviderLogo};
 use nmd_i18n::{UiLocale, translate_in_app};
-use nmd_protocol::id::ProviderId;
 use nmd_protocol::provider::{ProviderKind, ProviderStatusState};
 use nmd_protocol::terminal::TerminalPreferencesPatch;
 use nmd_ui::{

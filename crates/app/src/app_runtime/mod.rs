@@ -22,6 +22,9 @@ use std::{env, fs, result};
 use anyhow::{Context as _, Result};
 use gpui::{App, AsyncApp, BackgroundExecutor};
 use gpui_tokio::Tokio;
+use nmd_base::FieldPatch;
+use nmd_base::error::DomainErrorCode;
+use nmd_base::id::{ChatId, DeviceId, ProviderId, TerminalId, ThemeId, WorkspaceId};
 use nmd_chat::builtin_mcp::discover_mcp_bridge_binary;
 use nmd_chat::error::ChatError;
 #[cfg(test)]
@@ -43,13 +46,10 @@ use nmd_chat_ui::{
 };
 use nmd_platform::dirs;
 use nmd_platform::path::expand_leading_tilde;
-use nmd_protocol::FieldPatch;
 use nmd_protocol::chat::{
     BlobRef, ChatConfigOption, ChatPatch, ChatSnapshot, ConversationOutline, FileReference,
     SubagentViewSnapshot, TranscriptItem,
 };
-use nmd_protocol::error::DomainErrorCode;
-use nmd_protocol::id::{ChatId, DeviceId, ProviderId, TerminalId, ThemeId, WorkspaceId};
 use nmd_protocol::mcp::{McpServerConfig, PersistedMcpApprovals};
 use nmd_protocol::provider::{DiscoveredProviderModel, ProviderConfig, ProviderEnvVar};
 use nmd_protocol::remote::{RemoteActivePairing, RemoteHostConfigPatch, RemoteHostStatus};
@@ -1491,5 +1491,5 @@ pub fn resolve_data_dir() -> PathBuf {
 }
 
 pub fn now_ms() -> u64 {
-    nmd_protocol::now_ms()
+    nmd_base::now_ms()
 }

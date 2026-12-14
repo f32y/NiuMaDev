@@ -10,11 +10,11 @@ mod interactions;
 mod skills;
 mod subagent;
 
+use nmd_base::id::ToolCallId;
 use nmd_protocol::chat::{
     ContextUsage, PlanStep, PlanStepStatus, ToolCallKind, ToolCallStatus, ToolDiff,
     ToolDiffChangeKind, ToolLocation,
 };
-use nmd_protocol::id::ToolCallId;
 use serde_json::{Map, Value};
 
 use crate::agent_client::{
@@ -680,7 +680,7 @@ mod tests {
             normalize_codex_thread_read_history,
         };
         use crate::agent_client::TranscriptEvent;
-        use nmd_protocol::id::SubagentId;
+        use nmd_base::id::SubagentId;
 
         let started = json!({
             "id": "call-1",

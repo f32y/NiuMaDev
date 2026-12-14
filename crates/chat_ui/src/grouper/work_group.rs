@@ -4,11 +4,11 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
 use gpui::SharedString;
+use nmd_base::path::short_display_path as protocol_short_display_path;
 use nmd_chat_core::{extract_focus_label, extract_thought_headline, is_internal_progress_tool};
 use nmd_protocol::chat::{
     PlanStep, ThoughtItem, ToolCallItem, ToolCallKind, ToolCallStatus, TranscriptItem, TurnOutcome,
 };
-use nmd_protocol::path::short_display_path as protocol_short_display_path;
 use rustc_hash::FxHashSet;
 
 use super::rows::{PreparedRow, SemanticWorkGroup, WorkGroupRow, WorkStep};

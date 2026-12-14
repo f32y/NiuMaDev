@@ -6,6 +6,7 @@ use gpui::{
     Entity, Modifiers, ScrollDelta, ScrollEvent, ScrollSource, SharedString, TestAppContext,
     TouchPhase, VisualTestContext, WindowAppearance, point, px,
 };
+use nmd_base::id::{ChatId, ToolCallId, TranscriptItemId};
 use nmd_chat_ui::{
     ChatView, ChatViewEvent, DIFF_CACHE_CAPACITY, DiffLineKind, ForkBannerInfo, GrouperUpdate,
     INITIAL_VISIBLE_DIFF_LINES, MAX_HIGHLIGHT_BLOCK_BYTES, MAX_HIGHLIGHT_CACHE_BYTES,
@@ -24,7 +25,6 @@ use nmd_protocol::chat::{
     ToolCallStatus, ToolDiff, ToolDiffChangeKind, ToolLocation, TranscriptItem, TurnOutcome,
     TurnStatusItem, UserMessageItem, ViewCursor, ViewOp, ViewSlotPatch, ViewSlots,
 };
-use nmd_protocol::id::{ChatId, ToolCallId, TranscriptItemId};
 use nmd_protocol::state::ChatWidthPreference;
 use nmd_ui::{CollapsibleMotion, Theme};
 use parking_lot::Mutex;
@@ -3821,7 +3821,7 @@ fn chat_view_turn_diff_rows_expose_hover_open_and_reveal_actions(cx: &mut TestAp
 
 #[test]
 fn split_display_file_path_strips_workspace_root_and_separates_dir() {
-    use nmd_protocol::path::split_display_file_path;
+    use nmd_base::path::split_display_file_path;
 
     let (base, dir) = split_display_file_path("crates/chat_ui/src/diff_summary.rs", None);
 
@@ -3997,11 +3997,11 @@ async fn lightbox_open_source_file_button_and_controls_hint_render_and_emit(
 async fn work_group_read_and_image_view_tools_render_local_image_fallback_previews(
     cx: &mut TestAppContext,
 ) {
+    use nmd_base::id::BlobId;
     use nmd_chat_ui::{
         ImageByteLoader, ImageLightboxRequest, ImageSourceRef, LoadedImageBytes, clear_image_cache,
     };
     use nmd_protocol::chat::BlobRef;
-    use nmd_protocol::id::BlobId;
 
     const TINY_PNG: &[u8] = &[
         0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,

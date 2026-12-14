@@ -7,11 +7,11 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
+use nmd_base::id::{ExternalChatId, SubagentId};
 use nmd_protocol::chat::{
     ChatConfigOption, ContextUsage, SlashCommand, SlashCommandKind, SteeringMode,
     SubagentStopOutcome,
 };
-use nmd_protocol::id::{ExternalChatId, SubagentId};
 use nmd_protocol::mcp::McpServerConfig;
 use nmd_protocol::provider::ProviderKind;
 use parking_lot::Mutex;

@@ -1,6 +1,5 @@
+use nmd_base::id::{McpServerId, WorkspaceId};
 use serde::{Deserialize, Serialize};
-
-use crate::id::{McpServerId, WorkspaceId};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

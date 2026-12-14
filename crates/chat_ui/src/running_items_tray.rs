@@ -11,9 +11,9 @@ use gpui::{
     InteractiveElement, IntoElement, MouseButton, ParentElement, Render, SharedString,
     StatefulInteractiveElement, Styled, Window, div, point, px,
 };
+use nmd_base::id::{BackgroundTaskId, ChatId, SubagentId};
 use nmd_i18n::tr;
 use nmd_protocol::chat::{BackgroundTask, SubagentSummary, ViewSlots};
-use nmd_protocol::id::{BackgroundTaskId, ChatId, SubagentId};
 use nmd_protocol::state::{CHAT_WIDTH_COMFORTABLE_PX, CHAT_WIDTH_WIDE_PX, ChatWidthPreference};
 use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, Badge, Button, CollapsibleReveal, DotPulseSpinner,
@@ -1002,7 +1002,7 @@ impl Render for RunningItemsTrayView {
         let chat_open_bg = chat_id.clone();
         let chat_stop_bg = chat_id;
 
-        let now_ms = nmd_protocol::now_ms();
+        let now_ms = nmd_base::now_ms();
 
         render_running_items_tray(
             RunningItemsTrayData {

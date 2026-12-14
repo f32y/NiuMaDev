@@ -1,6 +1,6 @@
 //! Live session mode switching, config option updates, full-access overlay, and sticky thought levels.
 
-use nmd_protocol::FieldPatch;
+use nmd_base::FieldPatch;
 use nmd_protocol::chat::{ChatConfigOption, ConfigSelectOption, ViewSlotPatch};
 use nmd_protocol::provider::ModelThoughtLevelsPolicy;
 use nmd_storage::records::ChatRecordPatch;

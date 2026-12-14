@@ -1,9 +1,9 @@
+use nmd_base::id::{ChatId, ExternalChatId, ProviderId, TerminalId, WorkspaceId};
+use nmd_base::utils::is_false;
 use serde::{Deserialize, Serialize};
 
-use crate::id::{ChatId, ExternalChatId, ProviderId, TerminalId, WorkspaceId};
 use crate::provider::ProviderKind;
 use crate::trust::WorkspaceTrustPolicy;
-use crate::utils::is_false;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

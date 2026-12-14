@@ -53,9 +53,9 @@ use gpui::{
     SpringAnimation, SpringConfig, SpringPlayback, Styled, Subscription, Task, Window, div, px,
 };
 use gpui_tokio::Tokio;
+use nmd_base::id::{ChatId, TerminalId};
 use nmd_chat_ui::ImageLightboxView;
 use nmd_i18n::tr;
-use nmd_protocol::id::{ChatId, TerminalId};
 #[cfg(not(test))]
 use nmd_terminal::detect_terminal_profiles;
 use nmd_ui::{ActiveTheme, PaneSlot, ResizableSplit};

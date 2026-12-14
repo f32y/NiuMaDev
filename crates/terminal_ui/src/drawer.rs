@@ -8,7 +8,7 @@ use gpui::{
     AnyElement, AppContext, Context, Entity, EventEmitter, FontWeight, InteractiveElement,
     IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Window, div, px,
 };
-use nmd_protocol::id::TerminalId;
+use nmd_base::id::TerminalId;
 use nmd_protocol::terminal::TerminalProfileIcon;
 use nmd_ui::{
     ActiveTheme, Badge, Icon, IconButton, IconName, PaneSlot, PromptCaretIndicator, Theme, UiSize,

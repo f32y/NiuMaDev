@@ -12,6 +12,7 @@ workspace = true
 anyhow.workspace = true
 async-task.workspace = true
 gpui_scheduler.workspace = true
+nmd_base.workspace = true
 parking_lot.workspace = true
 tokio.workspace = true
 tracing.workspace = true

@@ -2,10 +2,10 @@
 
 pub use nmd_chat_core::diff::DIFF_CONTEXT_LINES;
 
+use nmd_base::format::{FNV_OFFSET_BASIS, fnv_mix};
+use nmd_base::path::normalize_local_path;
 use nmd_chat_core::diff::{compute_histogram_hunks, infer_diff_change_kind, split_diff_lines};
 use nmd_protocol::chat::{PrecomputedToolDiff, ToolDiff, ToolDiffChangeKind, ToolDiffHunk};
-use nmd_protocol::format::{FNV_OFFSET_BASIS, fnv_mix};
-use nmd_protocol::path::normalize_local_path;
 
 /// Upper bound per side on raw file input fed into `imara-diff` to prevent OOM on huge blobs.
 pub const MAX_RAW_DIFF_INPUT_BYTES: usize = 16 * 1024 * 1024;

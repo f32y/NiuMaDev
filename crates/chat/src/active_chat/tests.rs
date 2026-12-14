@@ -5,12 +5,12 @@ use std::sync::mpsc as std_mpsc;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use nmd_base::id::ToolCallId;
 use nmd_protocol::chat::{
     BackgroundTaskItem, BackgroundTaskKind, ChatBackendMeta, ConfigSelectOption,
     MCP_ALLOW_ALWAYS_OPTION_ID, MCP_ALLOW_SESSION_OPTION_ID, PermissionOptionKind, PlanStepStatus,
     QuestionAnswerOutcome, QuestionField, ToolCallKind, ToolCallStatus, ViewOp,
 };
-use nmd_protocol::id::ToolCallId;
 use nmd_protocol::workspace::{ChatKind, ChatLifecycle, WorkspaceConfig};
 use serde_json::Value;
 use tempfile::TempDir;
@@ -1567,8 +1567,8 @@ async fn incremental_checkpoint_preserves_untouched_rows_and_start_turn_does_not
 
 #[tokio::test]
 async fn client_managed_mcp_permissions_support_session_and_always_allow() {
+    use nmd_base::id::ToolCallId;
     use nmd_protocol::chat::{PermissionOption, ToolCallKind};
-    use nmd_protocol::id::ToolCallId;
     use nmd_protocol::mcp::McpPermissionTarget;
 
     let dir = tempfile::tempdir().expect("tempdir");
@@ -1899,8 +1899,8 @@ async fn client_managed_mcp_permissions_support_session_and_always_allow() {
 
 #[tokio::test]
 async fn antigravity_auto_allow_mcp_in_auto_mode_respects_mode_and_live_toggle() {
+    use nmd_base::id::ToolCallId;
     use nmd_protocol::chat::{ConfigSelectOption, PermissionOption, ToolCallKind};
-    use nmd_protocol::id::ToolCallId;
     use nmd_protocol::mcp::McpPermissionTarget;
 
     let dir = tempfile::tempdir().expect("tempdir");

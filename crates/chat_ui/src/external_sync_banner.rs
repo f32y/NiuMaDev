@@ -5,8 +5,8 @@ use std::rc::Rc;
 use gpui::{
     App, FontWeight, InteractiveElement, IntoElement, ParentElement, Styled, Window, div, px,
 };
+use nmd_base::id::ChatId;
 use nmd_i18n::tr;
-use nmd_protocol::id::ChatId;
 use nmd_protocol::workspace::{ExternalChatSource, ExternalChatSyncStatus};
 use nmd_ui::{ActiveTheme, Button, Disableable, Icon, IconName, UiSize};
 

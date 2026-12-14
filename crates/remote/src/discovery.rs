@@ -1,7 +1,7 @@
 //! Bonjour / mDNS advertisement for the v3 LAN remote host (`_niumadev._tcp.local.`).
 
 use mdns_sd::{ServiceDaemon, ServiceInfo};
-use nmd_protocol::id::DeviceId;
+use nmd_base::id::DeviceId;
 use nmd_protocol::remote::{REMOTE_MDNS_SERVICE_TYPE, REMOTE_PROTOCOL_MAJOR};
 use tracing::warn;
 

@@ -4,6 +4,7 @@ use gpui::{
     Render, ScrollHandle, SharedString, Styled, Subscription, Task, Window, div, point, px,
 };
 use gpui_tokio::Tokio;
+use nmd_base::id::ChatId;
 use nmd_chat_ui::{
     AgentStatusIcon, AgentVisualStatus, ArtifactCardVariant, ContextUsageRing, FeedBlockerPreview,
     FeedCardData, FeedCardStatus, FeedPlanPreview, FeedTaskCard, FeedWorkingProgress,
@@ -11,7 +12,6 @@ use nmd_chat_ui::{
 };
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::{ArtifactKind, ArtifactStatus};
-use nmd_protocol::id::ChatId;
 use nmd_protocol::state::SendShortcut;
 use nmd_ui::{
     ActiveTheme, AnimatedPresence, Badge, Banner, Button, Card, Checkbox, Chip, Collapsible,

@@ -2,13 +2,13 @@
 
 use std::sync::Arc;
 
+use nmd_base::id::TranscriptItemId;
 use nmd_chat_core::normalize_question_receipt_entries;
 use nmd_protocol::chat::{
     MCP_ALLOW_ALWAYS_OPTION_ID, MCP_ALLOW_SESSION_OPTION_ID, PermissionPrompt, QuestionAnswerItem,
     QuestionAnswerOutcome, QuestionAnswerReceiptEntry, QuestionAnswerRequestKind, QuestionField,
     QuestionPrompt, TranscriptItem, UrlPrompt,
 };
-use nmd_protocol::id::TranscriptItemId;
 use nmd_protocol::mcp::{PersistedMcpApprovals, normalize_mcp_server_key};
 use nmd_storage::CoalesceKey;
 use serde_json::Value;

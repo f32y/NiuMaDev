@@ -2,6 +2,10 @@
 
 use std::collections::HashSet;
 
+use nmd_base::id::{
+    BackgroundTaskId, BlobId, HtmlRenderId, SubagentId, ToolCallId, TranscriptItemId,
+    is_valid_sha256_hex,
+};
 use serde::{Deserialize, Serialize};
 
 use super::background_tasks::{
@@ -13,10 +17,6 @@ use super::interactions::{
 };
 use super::session::PlanStep;
 use super::subagents::SubagentSummary;
-use crate::id::{
-    BackgroundTaskId, BlobId, HtmlRenderId, SubagentId, ToolCallId, TranscriptItemId,
-    is_valid_sha256_hex,
-};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

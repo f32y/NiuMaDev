@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
+use nmd_base::id::{ChatId, is_valid_sha256_hex};
 use nmd_protocol::chat::StoredComposerDraft;
-use nmd_protocol::id::{ChatId, is_valid_sha256_hex};
 use nmd_protocol::mcp::PersistedMcpApprovals;
 use nmd_protocol::state::{AppPreferences, AppPreferencesPatch, create_default_preferences};
 use rusqlite::{OptionalExtension, params};

@@ -2,10 +2,10 @@
 
 use std::sync::Arc;
 
+use nmd_base::id::ExternalChatId;
 use nmd_protocol::chat::{
     BlobRef, ChatPhase, FileReference, QueuePauseReason, QueuedPromptItem, ViewSlotPatch,
 };
-use nmd_protocol::id::ExternalChatId;
 use uuid::Uuid;
 
 use super::ActiveChat;

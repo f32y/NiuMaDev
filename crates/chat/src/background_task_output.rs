@@ -4,13 +4,13 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use nmd_base::id::ChatId;
+use nmd_base::path::normalize_local_path;
 use nmd_platform::path::to_native_path_buf;
 use nmd_protocol::chat::{
     BackgroundTask, BackgroundTaskOutputChannel, BackgroundTaskOutputChunk,
     BackgroundTaskOutputSnapshot,
 };
-use nmd_protocol::id::ChatId;
-use nmd_protocol::path::normalize_local_path;
 
 use crate::acp::subagent_loader::{is_valid_antigravity_id, resolve_antigravity_roots};
 use crate::drivers::all_drivers;

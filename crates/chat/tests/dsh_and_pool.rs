@@ -7,6 +7,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use common::{wait_for_permission, wait_for_phase, wait_for_question, wait_for_turns};
+use nmd_base::error::DomainErrorCode;
+use nmd_base::id::{ExternalChatId, McpServerId, ProviderId, WorkspaceId};
 use nmd_chat::agent_client::{AgentClient, BoxFuture, PermissionDecision, QuestionDecision};
 use nmd_chat::builtin_mcp::{HTML_RENDER_MCP_SERVER_NAME, post_mcp_loopback_request};
 use nmd_chat::dsh::normalize::{
@@ -25,8 +27,6 @@ use nmd_protocol::chat::{
     BackgroundTaskStatus, ChatPhase, NoticeKind, QueuePauseReason, SlashCommandKind,
     ToolCallStatus, TranscriptItem, TurnOutcome,
 };
-use nmd_protocol::error::DomainErrorCode;
-use nmd_protocol::id::{ExternalChatId, McpServerId, ProviderId, WorkspaceId};
 use nmd_protocol::mcp::{McpKeyValueEntry, McpServerConfig, McpServerScope, McpTransportConfig};
 use nmd_protocol::provider::{DshProviderOptions, ProviderConfig, ProviderEnvVar, ProviderOptions};
 use parking_lot::Mutex;

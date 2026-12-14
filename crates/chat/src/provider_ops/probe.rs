@@ -4,9 +4,9 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
+use nmd_base::id::ProviderId;
 use nmd_platform::blocking::spawn_blocking;
 use nmd_platform::login_env::LoginShellEnv;
-use nmd_protocol::id::ProviderId;
 use nmd_protocol::provider::{
     AcpProviderOptions, ProviderConfig, ProviderKind, ProviderOptions, ProviderStatusSnapshot,
     ProviderStatusState,

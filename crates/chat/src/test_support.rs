@@ -2,8 +2,8 @@
 
 use std::sync::Arc;
 
+use nmd_base::id::{BackgroundTaskId, ExternalChatId, SubagentId};
 use nmd_protocol::chat::{ChatConfigOption, SubagentStopOutcome};
-use nmd_protocol::id::{BackgroundTaskId, ExternalChatId, SubagentId};
 use nmd_protocol::mcp::McpServerConfig;
 use tokio::sync::mpsc;
 

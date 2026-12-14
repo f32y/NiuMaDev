@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use nmd_protocol::format::{format_subsec_duration, truncate_chars};
+use nmd_base::format::{format_subsec_duration, truncate_chars};
 
 use crate::{BlockEntry, BlockSnapshot};
 

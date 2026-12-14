@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use nmd_protocol::id::{McpServerId, WorkspaceId};
+use nmd_base::id::{McpServerId, WorkspaceId};
 use nmd_protocol::mcp::{
     McpKeyValueEntry, McpServerConfig, McpServerScope, McpServerTransport, McpTransportConfig,
 };

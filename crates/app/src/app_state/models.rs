@@ -4,13 +4,13 @@
 use std::collections::{BTreeMap, HashSet, VecDeque};
 
 use gpui::{App, SharedString};
-use nmd_i18n::tr;
-use nmd_platform::path::normalize_path_for_compare;
-use nmd_protocol::FieldPatch;
-use nmd_protocol::chat::{ChatPhase, StoredComposerDraft};
-use nmd_protocol::id::{
+use nmd_base::FieldPatch;
+use nmd_base::id::{
     ChatId, ProviderId, TerminalId, TerminalProfileId, TranscriptItemId, WorkspaceId,
 };
+use nmd_i18n::tr;
+use nmd_platform::path::normalize_path_for_compare;
+use nmd_protocol::chat::{ChatPhase, StoredComposerDraft};
 use nmd_protocol::provider::ProviderKind;
 use nmd_protocol::state::AppPreferences;
 use nmd_protocol::terminal::{

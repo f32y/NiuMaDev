@@ -1,14 +1,14 @@
 use std::collections::HashMap;
 use std::ops::{Deref, DerefMut};
 
-use nmd_protocol::FieldPatch;
+use nmd_base::FieldPatch;
+use nmd_base::id::{ChatId, SubagentId, ToolCallId, TranscriptItemId};
 use nmd_protocol::chat::{
     AssistantMessageItem, BlobRef, ChatPatch, ChatSnapshot, NoticeItem, NoticeKind, SubagentItem,
     SubagentOperation, SubagentSummary, ThoughtItem, ToolCallItem, ToolCallKind, ToolCallStatus,
     TranscriptItem, UserMessageItem, ViewSlots, extract_html_render_ref_from_tool_output,
     is_builtin_html_render_tool_name,
 };
-use nmd_protocol::id::{ChatId, SubagentId, ToolCallId, TranscriptItemId};
 use uuid::Uuid;
 
 use crate::agent_client::{ToolCallUpdateData, TranscriptEvent};
@@ -798,7 +798,7 @@ fn should_preserve_existing_tool_title(existing: &str, incoming: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use nmd_protocol::id::ChatId;
+    use nmd_base::id::ChatId;
 
     use super::*;
     use crate::view_publisher::ViewPublisherConfig;

@@ -4,9 +4,9 @@
 use std::cell::Cell;
 
 use gpui::{AppContext, Context, Entity, SharedString};
+use nmd_base::id::{ChatId, ProviderId, TerminalId, WorkspaceId};
 use nmd_chat_ui::{ImageLightboxRequest, LightboxPayload, MermaidLightboxRequest};
 use nmd_protocol::chat::{BlobRef, FileReference, RewindCapabilities, RewindScope};
-use nmd_protocol::id::{ChatId, ProviderId, TerminalId, WorkspaceId};
 use nmd_ui::{AnimatedPresence, OverlayMotion, ToastQueue, ToastTone};
 
 use super::onboarding_dialog::OnboardingMode;

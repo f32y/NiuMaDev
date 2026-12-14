@@ -1,6 +1,6 @@
-use nmd_protocol::FieldPatch;
+use nmd_base::FieldPatch;
+use nmd_base::id::SubagentId;
 use nmd_protocol::chat::{SubagentOperation, SubagentStatus};
-use nmd_protocol::id::SubagentId;
 use serde_json::{Map, Value};
 
 use crate::agent_client::{ClientEvent, SubagentDelta, TranscriptEvent};

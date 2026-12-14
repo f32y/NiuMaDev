@@ -1,8 +1,8 @@
 //! Context menu and New-Tab dropdown builders for workspaces, chats, and terminals.
 
 use gpui::{Anchor, ClipboardItem, Context, SharedString, Window, point, px};
+use nmd_base::id::{ChatId, ProviderId, TerminalId, WorkspaceId};
 use nmd_i18n::tr;
-use nmd_protocol::id::{ChatId, ProviderId, TerminalId, WorkspaceId};
 use nmd_terminal_ui::terminal_profile_icon;
 use nmd_ui::{ContextMenu, ContextMenuItem, IconName, OverlayMotion};
 

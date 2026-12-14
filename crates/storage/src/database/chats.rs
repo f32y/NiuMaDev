@@ -1,8 +1,8 @@
 use std::collections::HashSet;
 
-use nmd_protocol::FieldPatch;
+use nmd_base::FieldPatch;
+use nmd_base::id::{ChatId, ExternalChatId, ProviderId, TranscriptItemId, WorkspaceId};
 use nmd_protocol::chat::{ChatBackendMeta, ContextUsage, PlanStep};
-use nmd_protocol::id::{ChatId, ExternalChatId, ProviderId, TranscriptItemId, WorkspaceId};
 use nmd_protocol::provider::ProviderKind;
 use nmd_protocol::workspace::{ChatKind, ChatLifecycle};
 use rusqlite::types::Value as SqlValue;

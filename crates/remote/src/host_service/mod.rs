@@ -12,9 +12,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use nmd_base::id::{ChatId, DeviceId};
 use nmd_chat::host_events::HostEvent;
 use nmd_chat::runtime::ChatRuntime;
-use nmd_protocol::id::{ChatId, DeviceId};
 use nmd_protocol::remote::{
     RemoteBinaryTransferMeta, RemoteConnectionPath, RemoteControlMessage, RemoteError, RemoteEvent,
     RemoteRelayStatus,
@@ -438,5 +438,5 @@ impl RemoteHostService {
 }
 
 fn now_ms() -> u64 {
-    nmd_protocol::now_ms()
+    nmd_base::now_ms()
 }

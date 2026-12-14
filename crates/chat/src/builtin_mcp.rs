@@ -13,11 +13,11 @@ use hyper::body::{Body as HttpBody, Incoming};
 use hyper::server::conn::http1::Builder as Http1ServerBuilder;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
+use nmd_base::id::{ChatId, McpServerId};
 use nmd_protocol::chat::{
     HTML_RENDER_DEFAULT_HEIGHT, HTML_RENDER_MAX_HEIGHT, HTML_RENDER_MAX_TITLE_LENGTH,
     HTML_RENDER_MIN_HEIGHT, HtmlRenderRef, clamp_html_render_height,
 };
-use nmd_protocol::id::{ChatId, McpServerId};
 use nmd_protocol::mcp::{McpKeyValueEntry, McpServerConfig, McpServerScope, McpTransportConfig};
 use nmd_storage::html_render_store::HtmlRenderStore;
 use parking_lot::Mutex;

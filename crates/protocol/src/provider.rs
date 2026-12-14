@@ -1,8 +1,7 @@
 use std::collections::BTreeMap;
 
+use nmd_base::id::ProviderId;
 use serde::{Deserialize, Serialize};
-
-use crate::id::ProviderId;
 
 pub const BUILTIN_ANTIGRAVITY_PROVIDER_ID: &str = "antigravity";
 pub const BUILTIN_CLAUDE_CODE_PROVIDER_ID: &str = "claude";

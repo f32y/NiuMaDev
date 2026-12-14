@@ -375,12 +375,12 @@ pub fn to_grouped_row_payload(row: GroupedRow) -> GroupedRowPayload {
 
 #[cfg(test)]
 mod tests {
+    use nmd_base::id::{ToolCallId, TranscriptItemId};
     use nmd_protocol::chat::{
         NoticeItem, NoticeKind, NoticeLevel, PlanStep, PlanStepStatus, QuestionAnswerItem,
         QuestionAnswerOutcome, QuestionAnswerReceiptEntry, QuestionAnswerRequestKind, ToolCallItem,
         ToolCallKind, ToolCallStatus, TurnOutcome, TurnStatusItem,
     };
-    use nmd_protocol::id::{ToolCallId, TranscriptItemId};
 
     use super::*;
 

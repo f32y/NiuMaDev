@@ -3,12 +3,12 @@
 
 use std::fmt::Write as _;
 
+use nmd_base::format::format_elapsed_duration_ms;
+use nmd_base::utils::safe_markdown_fence as safe_fence;
 use nmd_protocol::chat::{
     NoticeKind, NoticeLevel, QuestionAnswerOutcome, SubagentItem, SubagentStatus, ToolCallItem,
     ToolCallStatus, TranscriptItem,
 };
-use nmd_protocol::format::format_elapsed_duration_ms;
-use nmd_protocol::utils::safe_markdown_fence as safe_fence;
 
 use crate::{compute_tool_diff_summary, format_compact_tokens};
 
@@ -524,6 +524,7 @@ fn append_subagent_markdown(out: &mut String, sub: &SubagentItem) {
 
 #[cfg(test)]
 mod tests {
+    use nmd_base::id::{BlobId, SubagentId, ToolCallId, TranscriptItemId};
     use nmd_protocol::chat::{
         AssistantMessageItem, BlobRef, FileReference, FileReferenceKind, NoticeItem, NoticeKind,
         NoticeLevel, QuestionAnswerItem, QuestionAnswerOutcome, QuestionAnswerReceiptEntry,
@@ -531,7 +532,6 @@ mod tests {
         ToolCallItem, ToolCallKind, ToolCallStatus, ToolDiff, ToolDiffChangeKind, ToolLocation,
         TranscriptItem, UserMessageItem,
     };
-    use nmd_protocol::id::{BlobId, SubagentId, ToolCallId, TranscriptItemId};
 
     use super::{ChatExportMetadata, format_chat_as_markdown, sanitize_export_filename};
 

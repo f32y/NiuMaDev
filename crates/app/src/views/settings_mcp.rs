@@ -7,13 +7,13 @@ use gpui::{
     AnyElement, AppContext, Context, Entity, Focusable, FontWeight, InteractiveElement,
     IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Window, div, px,
 };
+use nmd_base::id::{McpServerId, WorkspaceId};
 use nmd_chat::provider_ops::{format_shell_args, parse_shell_args};
 use nmd_chat::workspace::{
     DiscoveredExternalMcp, ExternalMcpSource, McpImportConflictStrategy, ParsedMcpImport,
     parse_mcp_config_json,
 };
 use nmd_i18n::{UiLocale, tr};
-use nmd_protocol::id::{McpServerId, WorkspaceId};
 use nmd_protocol::mcp::{
     McpKeyValueEntry, McpServerApproval, McpServerConfig, McpServerScope, McpServerTransport,
     McpTransportConfig, normalize_mcp_server_key,

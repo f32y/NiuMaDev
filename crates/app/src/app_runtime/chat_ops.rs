@@ -6,13 +6,15 @@ use std::sync::Arc;
 use anyhow::{Context as _, Result, anyhow};
 use gpui::{App, AsyncApp};
 use gpui_tokio::Tokio;
+use nmd_base::FieldPatch;
+use nmd_base::error::DomainErrorCode;
+use nmd_base::id::{BackgroundTaskId, ChatId, ExternalChatId, ProviderId, SubagentId, WorkspaceId};
 use nmd_chat::agent_client::normalize_chat_title;
 use nmd_chat::host_events::HostEvent;
 use nmd_chat::load_background_task_output_blocking;
 use nmd_chat::provider_ops::{PendingChatOptions, sanitize_endpoint_for_log};
 use nmd_chat::runtime::{RewindChatRequest, rename_chat_in_db};
 use nmd_chat::thought_level_memory::ModelThoughtLevelMemory;
-use nmd_protocol::FieldPatch;
 #[cfg(test)]
 use nmd_protocol::chat::TranscriptItem;
 use nmd_protocol::chat::{
@@ -20,10 +22,6 @@ use nmd_protocol::chat::{
     ChatConfigOption, ChatPatch, ChatPhase, ChatSnapshot, FileReference, PermissionDecision,
     QuestionDecision, RewindChatOutcome, RewindScope, SubagentStopOutcome, UrlDecision,
     is_thought_level_option_id,
-};
-use nmd_protocol::error::DomainErrorCode;
-use nmd_protocol::id::{
-    BackgroundTaskId, ChatId, ExternalChatId, ProviderId, SubagentId, WorkspaceId,
 };
 use nmd_protocol::provider::{DiscoveredProviderModel, ProviderConfig};
 use nmd_protocol::workspace::{ChatKind, ChatLifecycle};

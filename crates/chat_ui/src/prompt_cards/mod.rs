@@ -34,12 +34,12 @@ use gpui::{
     AnyElement, App, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
+use nmd_base::format::truncate_chars_ascii_ellipsis;
+use nmd_base::id::SubagentId;
 use nmd_protocol::chat::{
     PermissionDecision, PermissionPrompt, PlanStep, QuestionFieldKind, QuestionPrompt, UrlDecision,
     UrlPrompt,
 };
-use nmd_protocol::format::truncate_chars_ascii_ellipsis;
-use nmd_protocol::id::SubagentId;
 use nmd_protocol::trust::RepoScriptApprovalMode;
 use nmd_ui::{Icon, IconName, SurfaceRim, Theme, blend_hsla};
 

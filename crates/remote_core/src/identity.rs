@@ -2,7 +2,7 @@ use std::fmt;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use nmd_protocol::id::DeviceId;
+use nmd_base::id::DeviceId;
 use sha2::{Digest, Sha256};
 use snow::Builder;
 use zeroize::Zeroize;

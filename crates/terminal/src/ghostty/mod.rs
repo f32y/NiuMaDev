@@ -82,7 +82,7 @@ use libghostty_vt_sys::{
     FormatterFormat as VtFormatterFormat, FormatterTerminalExtra as VtFormatterTerminalExtra,
     Selection as VtSelection, sized as vt_sized,
 };
-use nmd_protocol::path::normalize_osc7_cwd;
+use nmd_base::path::normalize_osc7_cwd;
 use nmd_protocol::terminal::{
     TERMINAL_BLOCK_BUDGET_DEFAULT_BYTES, TERMINAL_KITTY_STORAGE_LIMIT_BYTES,
     TERMINAL_SCROLLBACK_DEFAULT_BYTES,

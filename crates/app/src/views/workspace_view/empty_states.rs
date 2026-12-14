@@ -6,8 +6,8 @@ use gpui::{
     Anchor, App, Context, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, Window, div, point, px,
 };
+use nmd_base::id::ChatId;
 use nmd_i18n::tr;
-use nmd_protocol::id::ChatId;
 use nmd_protocol::workspace::WorkspaceConfig;
 use nmd_terminal_ui::terminal_profile_icon;
 use nmd_ui::{

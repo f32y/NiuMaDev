@@ -17,13 +17,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+use nmd_base::id::{BackgroundTaskId, ChatId, ExternalChatId, ProviderId, SubagentId, WorkspaceId};
 use nmd_protocol::chat::{
     ArtifactStatus, BlobRef, ChatBackendMeta, ChatPatch, ChatSnapshot, ConversationOutline,
     FileReference, MCP_ALLOW_ALWAYS_OPTION_ID, RewindScope, StoredComposerDraft,
     SubagentStopOutcome, SubagentStreamEvent, SubagentViewSnapshot, ViewSlots,
-};
-use nmd_protocol::id::{
-    BackgroundTaskId, ChatId, ExternalChatId, ProviderId, SubagentId, WorkspaceId,
 };
 use nmd_protocol::mcp::{McpServerApproval, McpServerConfig, PersistedMcpApprovals};
 use nmd_protocol::provider::{ProviderConfig, ProviderKind, ProviderModelSettings};

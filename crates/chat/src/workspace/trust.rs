@@ -1,4 +1,4 @@
-pub use nmd_protocol::path::strip_windows_verbatim_prefix;
+pub use nmd_base::path::strip_windows_verbatim_prefix;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::env;
@@ -7,11 +7,11 @@ use std::io::{self, ErrorKind, Read};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, OnceLock, Weak};
 
+use nmd_base::id::WorkspaceId;
 use nmd_platform::fs::{AtomicWriteOptions, write_file_atomically as write_atomic_with_options};
 use nmd_platform::path::{
     normalize_path_for_compare, resolve_home_dir, resolve_home_dir_from_lookup,
 };
-use nmd_protocol::id::WorkspaceId;
 use nmd_protocol::provider::ProviderKind;
 use nmd_protocol::trust::{
     InspectedRepoScriptFile, RepoScriptApprovalMode, RepoScriptFileDigest, RepoScriptFileStatus,
@@ -1376,7 +1376,7 @@ mod path_normalization_tests {
         use std::collections::BTreeMap;
         use std::fs;
 
-        use nmd_protocol::id::WorkspaceId;
+        use nmd_base::id::WorkspaceId;
         use nmd_protocol::provider::ProviderKind;
         use nmd_protocol::trust::{
             RepoScriptApprovalMode, WorkspaceTrustPolicy, WorkspaceTrustPrepareResult,

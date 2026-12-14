@@ -103,7 +103,7 @@ pub struct ConfigSelectOption {
     pub is_custom: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub is_favorite: Option<bool>,
-    #[serde(default, skip_serializing_if = "crate::utils::is_false")]
+    #[serde(default, skip_serializing_if = "nmd_base::utils::is_false")]
     pub is_elevated_permission: bool,
 }
 

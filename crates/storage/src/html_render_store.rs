@@ -2,8 +2,8 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use nmd_base::id::{HtmlRenderId, is_valid_sha256_hex};
 use nmd_platform::fs::{AtomicWriteOptions, write_file_atomically};
-use nmd_protocol::id::{HtmlRenderId, is_valid_sha256_hex};
 
 use crate::error::StorageError;
 use crate::utils::{file_mtime_ms, sha256_hex};

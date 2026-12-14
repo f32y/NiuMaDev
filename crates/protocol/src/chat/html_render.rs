@@ -1,10 +1,10 @@
 //! Built-in HTML render artifact parsing and height validation helpers.
 
+use nmd_base::format::truncate_chars_plain;
+use nmd_base::id::{HtmlRenderId, is_valid_sha256_hex};
 use serde_json::Value;
 
 use super::transcript::HtmlRenderRef;
-use crate::format::truncate_chars_plain;
-use crate::id::{HtmlRenderId, is_valid_sha256_hex};
 
 pub const HTML_RENDER_MIN_HEIGHT: u32 = 80;
 pub const HTML_RENDER_MAX_HEIGHT: u32 = 4000;

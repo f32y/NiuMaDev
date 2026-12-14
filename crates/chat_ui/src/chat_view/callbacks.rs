@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use gpui::{App, Context, SharedString, WeakEntity, Window};
-use nmd_protocol::id::{BackgroundTaskId, SubagentId};
+use nmd_base::id::{BackgroundTaskId, SubagentId};
 
 use super::{ChatView, ChatViewEvent};
 use crate::image_cache::ImageOpenHandler;

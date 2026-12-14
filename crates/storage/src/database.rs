@@ -418,7 +418,7 @@ fn configure_writer_connection(conn: &Connection, is_file: bool) -> Result<(), S
 }
 
 pub(super) fn now_ms() -> u64 {
-    nmd_protocol::now_ms()
+    nmd_base::now_ms()
 }
 
 pub(super) fn u64_to_i64(value: u64) -> i64 {

@@ -1,6 +1,11 @@
 use std::collections::{BTreeMap, HashSet};
 use std::slice;
 
+use nmd_base::id::{
+    BackgroundTaskId, BlobId, ChatId, DeviceId, ExternalChatId, HtmlRenderId, McpServerId,
+    ProviderId, SubagentId, TerminalId, TerminalProfileId, ToolCallId, TranscriptItemId,
+    WorkspaceId,
+};
 use nmd_protocol::chat::{
     AssistantMessageItem, BackgroundTask, BackgroundTaskItem, BackgroundTaskKind,
     BackgroundTaskStatus, BlobRef, ChatBackendMeta, ChatTurnMetrics, ContextUsage, FileReference,
@@ -8,11 +13,6 @@ use nmd_protocol::chat::{
     PlanStepStatus, StoredComposerDraft, SubagentItem, SubagentStatus, SubagentSummary,
     ToolCallItem, ToolCallKind, ToolCallStatus, TranscriptItem, TurnCheckpointRecord,
     UserMessageItem,
-};
-use nmd_protocol::id::{
-    BackgroundTaskId, BlobId, ChatId, DeviceId, ExternalChatId, HtmlRenderId, McpServerId,
-    ProviderId, SubagentId, TerminalId, TerminalProfileId, ToolCallId, TranscriptItemId,
-    WorkspaceId,
 };
 use nmd_protocol::mcp::{McpKeyValueEntry, McpServerConfig, McpServerScope, McpTransportConfig};
 use nmd_protocol::provider::{

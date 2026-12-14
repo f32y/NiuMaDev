@@ -1,6 +1,6 @@
 //! Inline subagent run cards and collapsible multi-subagent group cards.
 
-pub use nmd_protocol::format::format_compact_tokens;
+pub use nmd_base::format::format_compact_tokens;
 
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -9,9 +9,9 @@ use gpui::{
     AnyElement, App, ClickEvent, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
     ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
+use nmd_base::id::SubagentId;
 use nmd_i18n::tr;
 use nmd_protocol::chat::{SubagentStatus, SubagentSummary};
-use nmd_protocol::id::SubagentId;
 use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, CollapsibleReveal, Icon, IconName, ShimmerText, SurfaceRim,
     Theme, render_rotating_chevron, tooltip_text,

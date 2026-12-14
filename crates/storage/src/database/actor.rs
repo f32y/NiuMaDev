@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread::{self, JoinHandle};
 
-use nmd_protocol::id::{ChatId, ProviderId, TerminalId};
+use nmd_base::id::{ChatId, ProviderId, TerminalId};
 use parking_lot::{Condvar, Mutex};
 use rusqlite::InterruptHandle;
 use tokio::sync::oneshot;
@@ -871,7 +871,7 @@ mod tests {
     use std::thread;
     use std::time::{Duration, Instant};
 
-    use nmd_protocol::id::{ChatId, WorkspaceId};
+    use nmd_base::id::{ChatId, WorkspaceId};
     use nmd_protocol::workspace::WorkspaceConfig;
     use tempfile::tempdir;
     use tokio::time;

@@ -3,9 +3,9 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use nmd_base::id::{BackgroundTaskId, ChatId};
 use nmd_platform::blocking::spawn_blocking;
 use nmd_protocol::chat::BackgroundTaskOutputSnapshot;
-use nmd_protocol::id::{BackgroundTaskId, ChatId};
 use nmd_protocol::mcp::McpServerConfig;
 use nmd_protocol::provider::ProviderConfig;
 use nmd_protocol::workspace::ExternalChatSyncStatus;

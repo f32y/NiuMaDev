@@ -1,9 +1,9 @@
 //! Unit and integration tests for `AppRuntime` startup option reconciliation and SQLite migration.
 
+use nmd_base::FieldPatch;
+use nmd_base::id::{BackgroundTaskId, ExternalChatId};
 use nmd_chat::load_background_task_output_blocking;
-use nmd_protocol::FieldPatch;
 use nmd_protocol::chat::{BackgroundTask, ConfigSelectOption};
-use nmd_protocol::id::{BackgroundTaskId, ExternalChatId};
 use nmd_protocol::provider::{
     AcpProviderOptions, AntigravityProviderOptions, ProviderModelSettings, ProviderOptions,
 };

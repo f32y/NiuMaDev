@@ -1,6 +1,5 @@
+use nmd_base::id::WorkspaceId;
 use serde::{Deserialize, Serialize};
-
-use crate::id::WorkspaceId;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum WorkspaceTrustPolicy {

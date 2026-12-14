@@ -11,6 +11,7 @@ use gpui::{
     AnyElement, App, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
     Render, ScrollHandle, SharedString, Styled, Subscription, Task, Window, div, px,
 };
+use nmd_base::id::{ChatId, WorkspaceId};
 use nmd_chat_ui::{
     FEED_CARD_COMPLETE_UNDO_MS, FeedBlockerPreview, FeedCardAction, FeedCardData, FeedCardStatus,
     FeedPlanPreview, FeedTaskCard, FeedWorkingProgress,
@@ -19,7 +20,6 @@ use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::{
     ChatFeedBucket, ChatPhase, PermissionDecision, classify_chat_feed_bucket,
 };
-use nmd_protocol::id::{ChatId, WorkspaceId};
 use nmd_ui::{
     ActiveTheme, Badge, EmptyState, Icon, IconName, InsetCanvas, ScrollArea, Theme, UiTone,
 };

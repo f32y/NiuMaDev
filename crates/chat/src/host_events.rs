@@ -3,11 +3,11 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use nmd_base::id::{ChatId, WorkspaceId};
 use nmd_chat_core::format_assistant_reply_preview;
 use nmd_protocol::chat::{
     ArtifactStatus, ChatPatch, ChatPhase, TranscriptItem, ViewOp, ViewSlotPatch,
 };
-use nmd_protocol::id::{ChatId, WorkspaceId};
 use nmd_protocol::provider::ProviderStatusSnapshot;
 use nmd_protocol::remote::RemotePushKind;
 use tokio::runtime::Handle;

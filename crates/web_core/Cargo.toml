@@ -15,6 +15,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 base64.workspace = true
 js-sys.workspace = true
+nmd_base.workspace = true
 nmd_protocol.workspace = true
 nmd_remote_core.workspace = true
 serde.workspace = true

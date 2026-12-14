@@ -2,10 +2,10 @@
 
 use std::ops::Range;
 
-use nmd_protocol::chat::TranscriptItem;
-use nmd_protocol::format::{
+use nmd_base::format::{
     collapse_whitespace, truncate_chars_ascii_ellipsis as truncate_chars_with_ellipsis,
 };
+use nmd_protocol::chat::TranscriptItem;
 
 use crate::records::HighlightedText;
 

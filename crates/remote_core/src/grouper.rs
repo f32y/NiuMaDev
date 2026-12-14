@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 use std::mem;
 
+use nmd_base::format::{collapse_whitespace, truncate_chars_bounded as truncate_chars};
+use nmd_base::path::short_display_path;
 use nmd_chat_core::diff::{
     MaterializedDiffLineKind, format_tool_diff_unified_patch, infer_tool_diff_change_kind,
     materialize_tool_diff,
@@ -11,8 +13,6 @@ use nmd_protocol::chat::{
     SubagentItem, ThoughtItem, ToolCallItem, ToolCallKind, ToolCallStatus, ToolDiff,
     ToolDiffChangeKind, TranscriptItem, TurnStatusItem, UserMessageItem,
 };
-use nmd_protocol::format::{collapse_whitespace, truncate_chars_bounded as truncate_chars};
-use nmd_protocol::path::short_display_path;
 
 const MAX_DISPLAY_DIFF_LINES: usize = 800;
 
@@ -645,7 +645,7 @@ pub fn format_unified_patch(diff: &ToolDiff) -> String {
 
 #[cfg(test)]
 mod tests {
-    use nmd_protocol::id::{ToolCallId, TranscriptItemId};
+    use nmd_base::id::{ToolCallId, TranscriptItemId};
 
     use super::*;
 

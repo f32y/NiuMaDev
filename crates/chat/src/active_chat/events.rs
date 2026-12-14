@@ -5,12 +5,12 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use nmd_base::id::{ChatId, TranscriptItemId};
 use nmd_platform::blocking::spawn_blocking;
 use nmd_protocol::chat::{
     BackgroundTaskStatus, ChatPhase, NoticeItem, NoticeKind, NoticeLevel, PermissionOptionKind,
     SubagentStatus, TranscriptItem, TurnOutcome, ViewSlotPatch,
 };
-use nmd_protocol::id::{ChatId, TranscriptItemId};
 use nmd_protocol::mcp::normalize_mcp_server_key;
 use tokio::runtime::Handle as TokioHandle;
 use tokio::sync::{mpsc, oneshot};

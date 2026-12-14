@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use anyhow::Result;
+use nmd_base::id::{ChatId, ProviderId, WorkspaceId};
 use nmd_chat::active_chat::ActiveChat;
 use nmd_chat::provider_ops::{
     PendingChatOptions, normalize_provider_mode_id, resolve_provider_default_mode,
@@ -11,7 +12,6 @@ use nmd_chat::provider_ops::{
 };
 use nmd_chat::runtime::{ChatRuntime, ResumeChatRequest};
 use nmd_protocol::chat::{ChatConfigOption, is_thought_level_option_id};
-use nmd_protocol::id::{ChatId, ProviderId, WorkspaceId};
 use nmd_protocol::provider::{ModelThoughtLevelsPolicy, ProviderConfig};
 use nmd_storage::Database;
 use parking_lot::Mutex;

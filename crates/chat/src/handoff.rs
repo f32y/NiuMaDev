@@ -267,10 +267,10 @@ fn clip_chars(text: &str, max_chars: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    use nmd_base::id::TranscriptItemId;
     use nmd_protocol::chat::{
         AssistantMessageItem, FileReference, FileReferenceKind, UserMessageItem,
     };
-    use nmd_protocol::id::TranscriptItemId;
 
     use super::*;
 

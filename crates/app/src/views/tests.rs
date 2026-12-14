@@ -20,6 +20,11 @@ use gpui::{
 };
 use gpui_tokio::Tokio;
 use image::{ImageBuffer, ImageFormat as RasterImageFormat, Rgba};
+use nmd_base::FieldPatch;
+use nmd_base::id::{
+    ChatId, ExternalChatId, McpServerId, ProviderId, SubagentId, TerminalProfileId, ThemeId,
+    ToolCallId, TranscriptItemId, WorkspaceId,
+};
 use nmd_chat::agent_client::{
     BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent, InitializeOutcome,
     PermissionDecision, PromptOutcome, PromptStopReason, PromptSubmission, QuestionDecision,
@@ -39,7 +44,6 @@ use nmd_chat_ui::{
     PreparedRow, clear_mermaid_cache, detect_completion_trigger, filter_merged_slash_commands,
 };
 use nmd_i18n::{ActiveLocale, ResolvedLocale};
-use nmd_protocol::FieldPatch;
 use nmd_protocol::chat::{
     AssistantMessageItem, ChatBackendMeta, ChatConfigOption, ChatPatch, ChatPhase, ChatSnapshot,
     ConfigSelectOption, ContextUsage, FileReference, FileReferenceKind, PermissionOption,
@@ -48,10 +52,6 @@ use nmd_protocol::chat::{
     SlashCommand, SubagentOperation, SubagentStatus, SubagentStopOutcome, ToolCallKind,
     ToolCallStatus, ToolDiff, ToolDiffChangeKind, ToolLocation, TranscriptItem, TurnOutcome,
     TurnStatusItem, UrlPrompt, UserMessageItem, ViewCursor, ViewOp, ViewSlotPatch, ViewSlots,
-};
-use nmd_protocol::id::{
-    ChatId, ExternalChatId, McpServerId, ProviderId, SubagentId, TerminalProfileId, ThemeId,
-    ToolCallId, TranscriptItemId, WorkspaceId,
 };
 use nmd_protocol::mcp::{McpServerConfig, McpServerScope, McpTransportConfig};
 use nmd_protocol::provider::{
@@ -867,8 +867,8 @@ async fn quick_search_dialog_renders_centered_filters_and_selects_match(cx: &mut
 async fn quick_search_dialog_searches_transcript_content_filters_and_reopens_archived(
     cx: &mut TestAppContext,
 ) {
+    use nmd_base::id::TranscriptItemId;
     use nmd_protocol::chat::{AssistantMessageItem, UserMessageItem};
-    use nmd_protocol::id::TranscriptItemId;
     use nmd_storage::records::GlobalSearchScope;
 
     let temp_dir = TempDir::new().expect("temp data dir");
@@ -1084,8 +1084,8 @@ async fn quick_search_dialog_searches_transcript_content_filters_and_reopens_arc
 async fn find_in_chat_shortcut_opens_find_bar_and_loads_earlier_history_matches(
     cx: &mut TestAppContext,
 ) {
+    use nmd_base::id::{ChatId, ExternalChatId, TranscriptItemId, WorkspaceId};
     use nmd_protocol::chat::{AssistantMessageItem, UserMessageItem};
-    use nmd_protocol::id::{ChatId, ExternalChatId, TranscriptItemId, WorkspaceId};
     use nmd_storage::records::ChatRecord;
 
     use crate::shortcuts::FindInChat;
@@ -5510,9 +5510,9 @@ fn permission_mode_highlight_matches_only_full_access() {
 async fn transcript_images_render_across_all_four_sources_and_open_lightbox(
     cx: &mut TestAppContext,
 ) {
+    use nmd_base::id::ToolCallId;
     use nmd_chat_ui::clear_image_cache;
     use nmd_protocol::chat::{AssistantMessageItem, ToolCallItem, ToolCallKind, ToolCallStatus};
-    use nmd_protocol::id::ToolCallId;
 
     init_test_app(cx);
 
@@ -19224,7 +19224,7 @@ async fn sidebar_add_workspace_button_fades_in_and_out_on_header_hover(cx: &mut 
 
 #[gpui::test]
 async fn remote_settings_pair_ios_button_stays_within_card_bounds(cx: &mut TestAppContext) {
-    use nmd_protocol::id::DeviceId;
+    use nmd_base::id::DeviceId;
     use nmd_protocol::remote::{RemoteHostStatus, RemoteRelayConfigSummary, RemoteRelayStatus};
 
     let temp_dir = TempDir::new().expect("temp data dir");

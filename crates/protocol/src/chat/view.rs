@@ -1,5 +1,6 @@
 //! Live chat view projection slots, snapshots, and incremental patch payloads.
 
+use nmd_base::id::{ChatId, TranscriptItemId};
 use serde::{Deserialize, Serialize};
 
 use super::background_tasks::BackgroundTask;
@@ -10,7 +11,6 @@ use super::session::{
 };
 use super::subagents::SubagentSummary;
 use super::transcript::{ArtifactItem, ArtifactStatus, TranscriptItem};
-use crate::id::{ChatId, TranscriptItemId};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

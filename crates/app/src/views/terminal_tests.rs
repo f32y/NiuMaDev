@@ -4,9 +4,9 @@ use std::time::{Duration, Instant};
 
 use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext};
 use gpui_tokio::Tokio;
+use nmd_base::FieldPatch;
+use nmd_base::id::{TerminalId, TerminalProfileId};
 use nmd_chat_ui::ChatViewEvent;
-use nmd_protocol::FieldPatch;
-use nmd_protocol::id::{TerminalId, TerminalProfileId};
 use nmd_protocol::terminal::{
     TerminalPlacement, TerminalPreferencesPatch, TerminalProfile, TerminalProfileIcon,
     TerminalProfileSource,

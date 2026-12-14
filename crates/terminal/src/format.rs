@@ -3,9 +3,9 @@
 
 use std::path::Path;
 
-use nmd_protocol::path::normalize_osc7_cwd;
+use nmd_base::path::normalize_osc7_cwd;
+use nmd_base::utils::safe_markdown_fence;
 use nmd_protocol::terminal::TerminalProfile;
-use nmd_protocol::utils::safe_markdown_fence;
 
 const MAX_ASK_AGENT_CHARS: usize = 12_000;
 const ASK_AGENT_HEAD_CHARS: usize = 3_000;

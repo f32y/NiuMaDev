@@ -1,7 +1,7 @@
 //! Conversation outline extraction and markdown/user message preview formatting.
 
+use nmd_base::format::{collapse_whitespace, truncate_chars_plain};
 use nmd_protocol::chat::{FileReference, OutlineEntry, TranscriptItem};
-use nmd_protocol::format::{collapse_whitespace, truncate_chars_plain};
 
 pub const OUTLINE_PREVIEW_MAX_CHARS: usize = 240;
 

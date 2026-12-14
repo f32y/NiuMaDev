@@ -1,9 +1,9 @@
 //! Wire-level conversation outline types and transcript activity timestamp derivation.
 
+use nmd_base::id::{ChatId, TranscriptItemId};
 use serde::{Deserialize, Serialize};
 
 use super::transcript::{TranscriptItem, TurnOutcome};
-use crate::id::{ChatId, TranscriptItemId};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

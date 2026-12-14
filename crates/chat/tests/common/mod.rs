@@ -5,10 +5,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use nmd_base::id::{ProviderId, WorkspaceId};
 use nmd_chat::active_chat::ActiveChat;
 use nmd_chat::runtime::{AgentClientFactory, ChatRuntime, ChatRuntimeConfig};
 use nmd_protocol::chat::{ChatPhase, TranscriptItem, ViewSlots};
-use nmd_protocol::id::{ProviderId, WorkspaceId};
 use nmd_protocol::provider::ProviderConfig;
 use nmd_protocol::workspace::WorkspaceConfig;
 use nmd_storage::Database;

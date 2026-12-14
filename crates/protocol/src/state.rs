@@ -7,13 +7,13 @@ pub use crate::terminal::{
 use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
 
+use nmd_base::FieldPatch;
+use nmd_base::id::{ProviderId, ThemeId};
 use serde::{Deserialize, Serialize};
 
-use crate::id::{ProviderId, ThemeId};
 use crate::provider::DEFAULT_PROVIDER_ID;
 use crate::terminal::{TerminalPreferences, TerminalPreferencesPatch};
 use crate::theme::{DEFAULT_THEME_ID, DiffPalettePreference};
-use crate::utils::FieldPatch;
 
 pub const CHAT_FONT_SIZE_MIN: f32 = 10.0;
 pub const CHAT_FONT_SIZE_MAX: f32 = 24.0;

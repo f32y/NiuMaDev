@@ -16,6 +16,7 @@ workspace = true
 futures.workspace = true
 gpui.workspace = true
 image.workspace = true
+nmd_base.workspace = true
 nmd_protocol.workspace = true
 nmd_terminal.workspace = true
 nmd_ui.workspace = true

@@ -2,11 +2,11 @@
 
 use std::collections::BTreeMap;
 
+use nmd_base::id::{SubagentId, ToolCallId};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::transcript::ToolCallKind;
-use crate::id::{SubagentId, ToolCallId};
 use crate::mcp::McpPermissionTarget;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

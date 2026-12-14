@@ -11,11 +11,11 @@ use gpui::{
     ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled, Subscription,
     Window, div, px,
 };
+use nmd_base::id::SubagentId;
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::{
     PermissionDecision, PermissionPrompt, QuestionDecision, QuestionPrompt, UrlDecision, UrlPrompt,
 };
-use nmd_protocol::id::SubagentId;
 use nmd_ui::{ActiveTheme, AnimatedDisclosureSet, Theme};
 
 use super::permission::render_permission_card;

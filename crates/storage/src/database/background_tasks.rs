@@ -1,9 +1,9 @@
 use std::collections::HashSet;
 
+use nmd_base::id::{BackgroundTaskId, ChatId, SubagentId, ToolCallId};
 use nmd_protocol::chat::{
     BackgroundTask, BackgroundTaskKind, BackgroundTaskResourceLink, BackgroundTaskStatus,
 };
-use nmd_protocol::id::{BackgroundTaskId, ChatId, SubagentId, ToolCallId};
 use rusqlite::{Result as SqliteResult, Row, params};
 use serde::Deserialize;
 

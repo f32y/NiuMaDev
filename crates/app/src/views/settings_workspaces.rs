@@ -6,8 +6,8 @@ use gpui::{
     IntoElement, ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement,
     Styled, Subscription, Window, div, point, px,
 };
+use nmd_base::id::{ProviderId, WorkspaceId};
 use nmd_i18n::{UiLocale, tr};
-use nmd_protocol::id::{ProviderId, WorkspaceId};
 use nmd_protocol::trust::WorkspaceTrustPolicy;
 use nmd_protocol::workspace::WorkspaceConfig;
 use nmd_ui::{

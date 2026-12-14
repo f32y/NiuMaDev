@@ -24,6 +24,8 @@ use gpui::{
     ParentElement, Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
     Subscription, Task, Window, div, px,
 };
+use nmd_base::format::format_compact_tokens;
+use nmd_base::id::{ChatId, ProviderId, SubagentId};
 use nmd_chat_ui::{
     AuthRequiredCardHandlers, ClientSlashCommand, CompletionPopupState, ContextUsageRing,
     ImageLightboxRequest, ModelOptionsPicker, ModelOptionsPickerEvent, PromptCardsPanel,
@@ -37,8 +39,6 @@ use nmd_protocol::chat::{
     PermissionPrompt, PlanStep, QuestionDecision, QuestionPrompt, QueuePauseReason,
     QueuedPromptItem, RewoundPromptDraft, SlashCommand, UrlDecision, UrlPrompt, ViewSlots,
 };
-use nmd_protocol::format::format_compact_tokens;
-use nmd_protocol::id::{ChatId, ProviderId, SubagentId};
 use nmd_protocol::provider::{ProviderConfig, ProviderKind};
 use nmd_protocol::state::{
     BusySubmitBehavior, CHAT_WIDTH_COMFORTABLE_PX, CHAT_WIDTH_WIDE_PX, ChatWidthPreference,

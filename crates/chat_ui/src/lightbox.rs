@@ -16,8 +16,8 @@ use gpui::{
     Point, Render, RenderImage, ScrollDelta, ScrollEvent, SharedString, StatefulInteractiveElement,
     Styled, StyledImage, Task, Window, canvas, div, img, px,
 };
+use nmd_base::format::format_byte_size;
 use nmd_i18n::tr;
-use nmd_protocol::format::format_byte_size;
 use nmd_ui::{
     ActiveTheme, Icon, IconButton, IconName, OverlayMotion, Spinner, Theme, UiSize,
     overlay_backdrop_transition, overlay_surface_transition, tooltip_text,

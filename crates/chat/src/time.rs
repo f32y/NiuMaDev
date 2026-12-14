@@ -1,1 +1,1 @@
-pub(crate) use nmd_protocol::now_ms;
+pub(crate) use nmd_base::now_ms;

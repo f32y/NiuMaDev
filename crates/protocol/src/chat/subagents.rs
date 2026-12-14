@@ -1,9 +1,9 @@
 //! Subagent status, summary, and live stream protocol types.
 
+use nmd_base::id::SubagentId;
 use serde::{Deserialize, Serialize};
 
 use super::view::{ChatPatch, ChatSnapshot};
-use crate::id::SubagentId;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

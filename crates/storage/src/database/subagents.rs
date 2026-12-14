@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
+use nmd_base::id::{ChatId, SubagentId};
 use nmd_protocol::chat::{SubagentStatus, SubagentSummary, TranscriptItem};
-use nmd_protocol::id::{ChatId, SubagentId};
 use rusqlite::{OptionalExtension, Result as SqliteResult, Row, params};
 use serde::Deserialize;
 use tracing::warn;

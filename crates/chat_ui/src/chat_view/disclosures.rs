@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::ops::Range;
 
 use gpui::{Context, SharedString};
-use nmd_protocol::id::BackgroundTaskId;
+use nmd_base::id::BackgroundTaskId;
 use nmd_ui::AnimatedDisclosureSet;
 
 use super::{ChatView, ChatViewEvent};

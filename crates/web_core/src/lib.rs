@@ -6,8 +6,8 @@ use std::fmt::Write as _;
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use js_sys::{Array, Object, Reflect, Uint8Array};
+use nmd_base::id::DeviceId;
 use nmd_protocol::chat::{ChatPatch, ChatSnapshot};
-use nmd_protocol::id::DeviceId;
 use nmd_protocol::remote::{RemoteClientHello, RemoteHostHello, RemoteRelayHint};
 use nmd_remote_core::{
     BinaryTransferAssembler, ChatViewReplica, DeviceKey, FrameKind, FrameReassembler,

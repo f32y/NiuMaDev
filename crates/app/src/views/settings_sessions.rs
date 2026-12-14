@@ -8,11 +8,11 @@ use gpui::{
     IntoElement, MouseButton, ParentElement, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
+use nmd_base::id::{ExternalChatId, ProviderId, WorkspaceId};
 use nmd_chat::drivers::does_backend_require_cwd_match;
 use nmd_chat::external_sessions::DEFAULT_PREVIEW_MAX_MESSAGES;
 use nmd_chat_ui::ProviderIcon;
 use nmd_i18n::{UiLocale, tr};
-use nmd_protocol::id::{ExternalChatId, ProviderId, WorkspaceId};
 use nmd_protocol::provider::{ProviderConfig, ProviderKind};
 use nmd_protocol::workspace::{
     ChatLifecycle, ExternalChatCandidate, ExternalChatPreview, ExternalChatPreviewRole,

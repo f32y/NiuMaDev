@@ -3,11 +3,11 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use nmd_base::id::{ExternalChatId, ToolCallId, TranscriptItemId};
 use nmd_protocol::chat::{
     AssistantMessageItem, BlobRef, ThoughtItem, ToolCallItem, ToolCallStatus, TranscriptItem,
     UserMessageItem,
 };
-use nmd_protocol::id::{ExternalChatId, ToolCallId, TranscriptItemId};
 use nmd_protocol::provider::ProviderKind;
 use nmd_protocol::workspace::{
     ExternalChatPreview, ExternalChatPreviewMessage, ExternalChatPreviewRole, ExternalChatSource,

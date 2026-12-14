@@ -3,13 +3,13 @@ use std::mem;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use nmd_base::id::{ChatId, SubagentId, TranscriptItemId};
 use nmd_chat_core::truncate_preview_text;
 use nmd_protocol::chat::{
     BlobRef, ChatPhase, ChatSnapshot, SubagentStatus, SubagentStreamEvent, SubagentSummary,
     SubagentViewSnapshot, ToolCallStatus, TranscriptItem, UserMessageItem, ViewCursor,
     ViewSlotPatch, ViewSlots,
 };
-use nmd_protocol::id::{ChatId, SubagentId, TranscriptItemId};
 use nmd_storage::records::StoredSubagentRecord;
 use nmd_storage::{DbRead, DbWrite};
 use tokio::sync::broadcast;
@@ -1520,8 +1520,8 @@ fn subagent_status_to_phase(status: SubagentStatus) -> ChatPhase {
 
 #[cfg(test)]
 mod tests {
+    use nmd_base::id::{ExternalChatId, WorkspaceId};
     use nmd_protocol::chat::{ChatBackendMeta, SubagentStreamEvent};
-    use nmd_protocol::id::{ExternalChatId, WorkspaceId};
     use nmd_protocol::provider::ProviderKind;
     use nmd_protocol::workspace::{ChatKind, ChatLifecycle, WorkspaceConfig};
     use nmd_storage::records::ChatRecord;

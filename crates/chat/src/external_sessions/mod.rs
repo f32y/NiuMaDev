@@ -35,9 +35,9 @@ mod tests {
 
     use base64::Engine;
     use base64::engine::general_purpose::STANDARD;
-    use nmd_protocol::FieldPatch;
+    use nmd_base::FieldPatch;
+    use nmd_base::id::{ExternalChatId, ProviderId, WorkspaceId};
     use nmd_protocol::chat::{ToolCallKind, ToolCallStatus, TranscriptItem};
-    use nmd_protocol::id::{ExternalChatId, ProviderId, WorkspaceId};
     use nmd_protocol::provider::{
         AntigravityProviderOptions, ClaudeProviderOptions, CodexProviderOptions, ProviderConfig,
         ProviderOptions,

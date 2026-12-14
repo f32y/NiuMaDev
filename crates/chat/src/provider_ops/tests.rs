@@ -4,8 +4,8 @@ use std::env;
 use std::fs;
 use std::path::Path;
 
+use nmd_base::id::ProviderId;
 use nmd_protocol::chat::{ChatConfigOption, ConfigSelectOption};
-use nmd_protocol::id::ProviderId;
 use nmd_protocol::provider::{
     ClaudeProviderOptions, CodexProviderOptions, CustomModelEntry, DiscoveredProviderModel,
     DshProviderOptions, ModelOptionChoice, ModelOptionDescriptor, ProviderConfig, ProviderEnvVar,

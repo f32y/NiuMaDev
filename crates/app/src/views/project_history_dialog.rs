@@ -6,9 +6,9 @@ use gpui::{
     ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
     Subscription, Window, div, px,
 };
+use nmd_base::id::{ChatId, WorkspaceId};
 use nmd_chat_ui::ProviderIcon;
 use nmd_i18n::tr;
-use nmd_protocol::id::{ChatId, WorkspaceId};
 use nmd_protocol::workspace::ChatLifecycle;
 use nmd_storage::records::ChatRecord;
 use nmd_ui::{

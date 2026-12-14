@@ -7,10 +7,10 @@ pub use nmd_platform::notifications::subscribe_notification_activations;
 use std::rc::Rc;
 
 use gpui::App;
+use nmd_base::format::truncate_chars_bounded as truncate_chars;
+use nmd_base::id::ChatId;
 use nmd_platform::notifications;
 use nmd_protocol::chat::ChatPhase;
-use nmd_protocol::format::truncate_chars_bounded as truncate_chars;
-use nmd_protocol::id::ChatId;
 
 use crate::app_identity::APP_NOTIFICATION_IDENTITY;
 

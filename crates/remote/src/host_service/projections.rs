@@ -2,13 +2,13 @@
 
 use std::collections::HashMap;
 
+use nmd_base::id::{ChatId, ProviderId, WorkspaceId};
 use nmd_chat_core::format_assistant_reply_preview;
 use nmd_protocol::chat::{
     ArtifactStatus, ChatFeedBucket, ChatPhase, ChatSnapshot, PlanStepStatus, TranscriptItem,
     ViewCursor, ViewSlots, classify_chat_feed_bucket, derive_view_slots_activity,
     question_prompt_title,
 };
-use nmd_protocol::id::{ChatId, ProviderId, WorkspaceId};
 use nmd_protocol::remote::{
     REMOTE_PROTOCOL_MAJOR, RemoteChatSummary, RemoteError, RemoteErrorCode, RemoteFeedBlocker,
     RemoteFeedBucket, RemoteFeedEntry, RemoteHostHello, RemoteHostInfo, RemoteProviderSummary,

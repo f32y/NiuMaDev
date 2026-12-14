@@ -7,13 +7,13 @@ use std::sync::Arc;
 use gpui::{
     AnyElement, ClipboardItem, Context, Image, ImageFormat, PathPromptOptions, SharedString,
 };
+use nmd_base::id::ChatId;
 use nmd_chat_ui::{
     AttachmentStripHandlers, AttachmentThumbnailRef, ImageGalleryItem, ImageLightboxRequest,
     ImageSourceRef, render_attachment_strip,
 };
 use nmd_i18n::tr;
 use nmd_protocol::chat::{BlobRef, FileReference};
-use nmd_protocol::id::ChatId;
 use nmd_storage::blob_store::{
     MAX_ATTACHMENTS_PER_MESSAGE, MAX_IMAGE_BLOB_BYTES, normalize_image_media_type,
 };

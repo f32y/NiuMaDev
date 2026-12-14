@@ -9,9 +9,9 @@ use gpui::{
     IntoElement, ParentElement, Pixels, Render, SharedString, Styled, Subscription, Task, Window,
     canvas, div, fill, hsla, point, px, size,
 };
+use nmd_base::FieldPatch;
+use nmd_base::id::DeviceId;
 use nmd_i18n::{UiLocale, tr};
-use nmd_protocol::FieldPatch;
-use nmd_protocol::id::DeviceId;
 use nmd_protocol::remote::{
     RemoteConnectionPath, RemoteDevicePlatform, RemoteHostConfigPatch, RemoteHostStatus,
     RemoteRelayStatus,

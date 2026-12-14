@@ -9,9 +9,9 @@ use gpui::{
     AnyElement, AppContext, Context, Entity, FocusHandle, Focusable, Hsla, InteractiveElement,
     IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Window, div, px,
 };
+use nmd_base::id::ThemeId;
 use nmd_chat_ui::{ActiveDiffTheme, CURATED_CODE_THEMES};
 use nmd_i18n::{UiLocale, tr, translate_in_app};
-use nmd_protocol::id::ThemeId;
 use nmd_protocol::state::{LocalePreference, ThemePreference};
 use nmd_protocol::theme::{
     CustomThemeFile, DiffPalettePreference, ThemeAppearance, builtin_themes,

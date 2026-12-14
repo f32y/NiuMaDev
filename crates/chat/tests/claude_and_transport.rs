@@ -5,6 +5,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use nmd_base::error::DomainErrorCode;
+use nmd_base::id::{ProviderId, WorkspaceId};
 use nmd_chat::active_chat::ActiveChat;
 use nmd_chat::agent_client::{
     AgentClient, BoxFuture, ClientEvent, PermissionDecision, QuestionDecision, SharedAgentClient,
@@ -24,8 +26,6 @@ use nmd_protocol::chat::{
     ChatPhase, FileReference, FileReferenceKind, PermissionOptionKind, QueuePauseReason,
     RewindScope, SlashCommandKind, ToolCallStatus, ToolDiffChangeKind, TranscriptItem, TurnOutcome,
 };
-use nmd_protocol::error::DomainErrorCode;
-use nmd_protocol::id::{ProviderId, WorkspaceId};
 use nmd_protocol::provider::{ClaudeProviderOptions, ProviderConfig, ProviderOptions};
 use nmd_protocol::workspace::WorkspaceConfig;
 use nmd_storage::blob_store::{BlobStore, MAX_ATTACHMENTS_PER_MESSAGE, MAX_IMAGE_BLOB_BYTES};

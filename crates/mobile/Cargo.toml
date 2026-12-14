@@ -13,6 +13,7 @@ name = "nmd_mobile"
 crate-type = ["lib", "staticlib"]
 
 [dependencies]
+nmd_base.workspace = true
 nmd_protocol.workspace = true
 nmd_remote = { workspace = true, features = ["client"] }
 nmd_remote_core.workspace = true

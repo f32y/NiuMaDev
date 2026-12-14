@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use nmd_protocol::id::ProviderId;
+use nmd_base::id::ProviderId;
 use nmd_protocol::mcp::McpServerConfig;
 use nmd_protocol::provider::{DiscoveredProviderModel, ProviderConfig, ProviderOptions};
 use tokio::sync::mpsc;

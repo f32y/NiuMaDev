@@ -18,6 +18,7 @@ futures.workspace = true
 image.workspace = true
 libghostty-vt-sys.workspace = true
 memchr.workspace = true
+nmd_base.workspace = true
 nmd_platform.workspace = true
 nmd_protocol.workspace = true
 parking_lot.workspace = true

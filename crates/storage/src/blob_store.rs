@@ -3,10 +3,10 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
+use nmd_base::id::{BlobId, is_valid_sha256_hex};
+use nmd_base::utils::normalize_supported_image_media_type;
 use nmd_platform::fs::{AtomicWriteOptions, write_file_atomically};
 use nmd_protocol::chat::BlobRef;
-use nmd_protocol::id::{BlobId, is_valid_sha256_hex};
-use nmd_protocol::utils::normalize_supported_image_media_type;
 use serde::{Deserialize, Serialize};
 
 use crate::error::StorageError;
@@ -103,7 +103,7 @@ pub fn validate_blob_payload(bytes: &[u8], media_type: &str) -> Result<String, S
 }
 
 fn now_ms() -> u64 {
-    nmd_protocol::now_ms()
+    nmd_base::now_ms()
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), StorageError> {

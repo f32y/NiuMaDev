@@ -2,10 +2,10 @@
 
 use std::sync::Arc;
 
+use nmd_base::id::{BackgroundTaskId, ToolCallId};
 use nmd_protocol::chat::{
     BackgroundTask, BackgroundTaskKind, BackgroundTaskStatus, SlashCommandKind, ToolCallStatus,
 };
-use nmd_protocol::id::{BackgroundTaskId, ToolCallId};
 use parking_lot::Mutex;
 use serde_json::Value;
 use tokio::sync::mpsc;
@@ -1217,8 +1217,8 @@ pub(super) fn extract_result_error_text(message: &Value) -> Option<String> {
 
 #[cfg(test)]
 mod error_dedup_tests {
+    use nmd_base::error::DomainErrorCode;
     use nmd_protocol::chat::SubagentStatus;
-    use nmd_protocol::error::DomainErrorCode;
     use serde_json::json;
 
     use super::super::*;

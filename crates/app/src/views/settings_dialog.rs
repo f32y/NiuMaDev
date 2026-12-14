@@ -12,13 +12,13 @@ use gpui::{
     InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
+use nmd_base::format::format_iec_bytes;
 use nmd_i18n::{UiLocale, tr};
 use nmd_platform::memory::{MemorySnapshot, read_process_memory};
 #[cfg(windows)]
 use nmd_platform::shell_integration::{
     is_shell_integration_registered, register_shell_integration, unregister_shell_integration,
 };
-use nmd_protocol::format::format_iec_bytes;
 use nmd_protocol::remote::RemoteHostStatus;
 use nmd_protocol::state::{BusySubmitBehavior, FrameRateLimit, SendShortcut};
 use nmd_ui::{

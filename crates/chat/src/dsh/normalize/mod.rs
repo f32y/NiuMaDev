@@ -13,12 +13,12 @@ mod waterfall;
 
 use std::collections::HashSet;
 
+use nmd_base::id::BackgroundTaskId;
+use nmd_base::utils::normalize_supported_image_media_type;
 use nmd_protocol::chat::{
     BackgroundTask, BackgroundTaskKind, BackgroundTaskStatus, ContextUsage, PlanStep,
     PlanStepStatus, SlashCommand, SlashCommandKind,
 };
-use nmd_protocol::id::BackgroundTaskId;
-use nmd_protocol::utils::normalize_supported_image_media_type;
 use serde_json::{Value, json};
 
 use crate::agent_client::{

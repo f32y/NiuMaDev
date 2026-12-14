@@ -16,12 +16,12 @@ use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 use gpui::SharedString;
+use nmd_base::id::TranscriptItemId;
 use nmd_chat_core::extract_thought_headline;
 use nmd_protocol::chat::{
     AssistantMessageItem, PlanStep, PlanStepStatus, ThoughtItem, ToolCallStatus, ToolDiff,
     TranscriptItem, TurnOutcome, UserMessageItem, settle_turn_plan_steps,
 };
-use nmd_protocol::id::TranscriptItemId;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use self::plan_placement::{
@@ -1084,8 +1084,8 @@ fn diff_row_lists(old: &[Rc<PreparedRow>], new: &[Rc<PreparedRow>]) -> GrouperUp
 
 #[cfg(test)]
 mod tests {
+    use nmd_base::id::TranscriptItemId;
     use nmd_protocol::chat::{ThoughtItem, TranscriptItem, UserMessageItem};
-    use nmd_protocol::id::TranscriptItemId;
 
     use super::{GrouperUpdate, PreparedRow, TranscriptGrouper, WorkStep};
 

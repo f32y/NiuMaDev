@@ -1,11 +1,11 @@
 use std::collections::BTreeMap;
 
+use nmd_base::FieldPatch;
+use nmd_base::id::{ChatId, TerminalId, TerminalProfileId, WorkspaceId};
 use serde::{Deserialize, Serialize};
 
-use crate::id::{ChatId, TerminalId, TerminalProfileId, WorkspaceId};
 use crate::state::normalize_font_family_preference;
 use crate::theme::ThemeAppearance;
-use crate::utils::FieldPatch;
 
 pub const TERMINAL_COLOR_SCHEME_FOLLOW_APP: &str = "follow-app";
 pub const DEFAULT_TERMINAL_PROMPT_POSITION: TerminalPromptPosition = TerminalPromptPosition::Bottom;

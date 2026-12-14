@@ -21,6 +21,7 @@ use gpui::{
     AnyWindowHandle, App, AppContext, Context, Entity, FocusHandle, IntoElement, KeyDownEvent,
     ParentElement, Pixels, Render, SharedString, Styled, Subscription, Task, Window, div, px,
 };
+use nmd_base::id::{ChatId, ProviderId, SubagentId, TerminalId, WorkspaceId};
 use nmd_chat::provider_ops::{
     apply_pending_option_overlay, apply_provider_model_curation, build_prestart_config_options,
 };
@@ -30,7 +31,6 @@ use nmd_chat_ui::{
 };
 use nmd_i18n::UiLocale;
 use nmd_protocol::chat::{ChatPatch, ChatPhase, RewoundPromptDraft, SlashCommand, ViewSlots};
-use nmd_protocol::id::{ChatId, ProviderId, SubagentId, TerminalId, WorkspaceId};
 use nmd_protocol::provider::ProviderConfig;
 use nmd_protocol::state::{ChatWidthPreference, StatusBarItemId};
 use nmd_protocol::terminal::{DEFAULT_TERMINAL_DRAWER_HEIGHT, MIN_TERMINAL_DRAWER_HEIGHT};

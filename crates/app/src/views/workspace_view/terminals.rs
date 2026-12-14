@@ -8,9 +8,9 @@ use gpui::{
     AppContext, ClipboardItem, Context, Entity, Focusable, InteractiveElement, IntoElement,
     ParentElement, SharedString, Styled, Subscription, div, px,
 };
+use nmd_base::id::{TerminalId, TerminalProfileId, WorkspaceId};
+use nmd_base::path::parse_file_uri_to_local_path;
 use nmd_i18n::tr;
-use nmd_protocol::id::{TerminalId, TerminalProfileId, WorkspaceId};
-use nmd_protocol::path::parse_file_uri_to_local_path;
 use nmd_protocol::terminal::TerminalPreferencesPatch;
 use nmd_protocol::workspace::WorkspaceConfig;
 use nmd_terminal::{

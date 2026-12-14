@@ -1,8 +1,8 @@
 //! Sidebar inline renaming and workspace/chat/terminal lifecycle action dispatch.
 
 use gpui::{Context, Focusable, Window};
+use nmd_base::id::{ChatId, ProviderId, TerminalId, TerminalProfileId, WorkspaceId};
 use nmd_i18n::tr;
-use nmd_protocol::id::{ChatId, ProviderId, TerminalId, TerminalProfileId, WorkspaceId};
 use nmd_ui::OverlayMotion;
 
 use super::super::settings_helpers::OverlayToastExt;

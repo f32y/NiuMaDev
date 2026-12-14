@@ -9,9 +9,9 @@ use gpui::{
     MouseButton, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled,
     Window, div, px, relative,
 };
+use nmd_base::format::truncate_chars;
+use nmd_base::id::ChatId;
 use nmd_i18n::tr;
-use nmd_protocol::format::truncate_chars;
-use nmd_protocol::id::ChatId;
 use nmd_ui::{
     ActiveTheme, Button, DotPulseSpinner, Icon, IconName, ProgressBar, ShimmerText, SurfaceRim,
     UiSize, UiTone, render_status_dot_ring,

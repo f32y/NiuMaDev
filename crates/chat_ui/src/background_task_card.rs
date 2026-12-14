@@ -9,9 +9,9 @@ use gpui::{
     AnyElement, App, ClickEvent, InteractiveElement, IntoElement, MouseButton, ParentElement,
     Pixels, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
+use nmd_base::id::BackgroundTaskId;
 use nmd_i18n::tr;
 use nmd_protocol::chat::BackgroundTaskStatus;
-use nmd_protocol::id::BackgroundTaskId;
 use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, CollapsibleReveal, Icon, IconName, PromptCaretIndicator,
     Theme, render_rotating_chevron, tooltip_text,

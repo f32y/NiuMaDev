@@ -1,10 +1,10 @@
 use std::collections::BTreeMap;
 
+use nmd_base::format::{collapse_whitespace, truncate_chars_bounded};
 use nmd_protocol::chat::{
     MCP_ALLOW_ALWAYS_OPTION_ID, MCP_ALLOW_SESSION_OPTION_ID, PermissionOption,
     PermissionOptionKind, is_client_mcp_approval_option_id,
 };
-use nmd_protocol::format::{collapse_whitespace, truncate_chars_bounded};
 use nmd_protocol::mcp::{
     McpPermissionTarget, McpServerApproval, PersistedMcpApprovals, normalize_mcp_server_key,
 };

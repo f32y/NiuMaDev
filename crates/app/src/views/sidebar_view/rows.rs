@@ -6,10 +6,10 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, div, linear_color_stop, linear_gradient, point, px,
     svg,
 };
+use nmd_base::id::WorkspaceId;
 use nmd_chat_ui::{AgentStatusIcon, AgentVisualStatus, resolve_agent_visual_status};
 use nmd_i18n::tr;
 use nmd_protocol::chat::ChatPhase;
-use nmd_protocol::id::WorkspaceId;
 use nmd_protocol::workspace::WorkspaceConfig;
 use nmd_terminal::find_terminal_profile;
 use nmd_terminal_ui::terminal_profile_icon;

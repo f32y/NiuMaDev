@@ -1,9 +1,9 @@
+use nmd_base::format::truncate_chars_plain;
 use nmd_chat_core::fold_optional_freeform_fields;
 use nmd_protocol::chat::{
     ChatConfigOption, ConfigSelectOption, QuestionField, QuestionFieldKind, QuestionOption,
     QuestionPrompt, QuestionPromptSource, UrlPrompt,
 };
-use nmd_protocol::format::truncate_chars_plain;
 use nmd_protocol::provider::{format_thought_level_label, thought_level_description};
 use serde_json::{Map, Value};
 use uuid::Uuid;

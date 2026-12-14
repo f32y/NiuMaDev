@@ -4,9 +4,9 @@ use std::net::{IpAddr, Ipv4Addr, TcpListener};
 use std::sync::Arc;
 use std::time::Duration;
 
+use nmd_base::FieldPatch;
+use nmd_base::id::WorkspaceId;
 use nmd_chat::runtime::{ChatRuntime, ChatRuntimeConfig};
-use nmd_protocol::FieldPatch;
-use nmd_protocol::id::WorkspaceId;
 use nmd_protocol::remote::{
     RemoteCommand, RemoteConnectionPath, RemoteDevicePlatform, RemoteHostConfigPatch,
     RemoteHostInfo,

@@ -1,5 +1,9 @@
 use std::collections::BTreeMap;
 
+use nmd_base::id::{
+    BackgroundTaskId, BlobId, ChatId, DeviceId, HtmlRenderId, ProviderId, SubagentId, WorkspaceId,
+};
+use nmd_base::utils::{FieldPatch, is_false};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -7,11 +11,7 @@ use crate::chat::{
     BackgroundTaskOutputDelta, BlobRef, ChatPatch, ChatPhase, ChatSnapshot, FileReference,
     PermissionOption, RewindScope, SubagentSummary,
 };
-use crate::id::{
-    BackgroundTaskId, BlobId, ChatId, DeviceId, HtmlRenderId, ProviderId, SubagentId, WorkspaceId,
-};
 use crate::provider::{ProviderKind, ProviderStatusSnapshot};
-use crate::utils::{FieldPatch, is_false};
 use crate::workspace::{ChatKind, ChatLifecycle};
 
 pub const REMOTE_PROTOCOL_MAJOR: u32 = 3;

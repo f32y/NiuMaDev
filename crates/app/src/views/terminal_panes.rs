@@ -4,8 +4,8 @@
 pub use nmd_terminal_ui::{TerminalDrawerAction, TerminalDrawerPane};
 
 use gpui::{App, SharedString};
+use nmd_base::id::TerminalProfileId;
 use nmd_i18n::tr;
-use nmd_protocol::id::TerminalProfileId;
 use nmd_protocol::terminal::TerminalProfileIcon;
 use nmd_terminal_ui::{
     TerminalActionLabels, TerminalConfig, TerminalCustomAction, TerminalDrawerLabels,

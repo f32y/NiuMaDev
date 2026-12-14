@@ -5,11 +5,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use nmd_base::id::{BackgroundTaskId, ChatId, SubagentId};
 use nmd_protocol::chat::{
     BackgroundTaskOutputSnapshot, BlobRef, ChatSnapshot, ConversationOutline, FileReference,
     SubagentSummary, SubagentViewSnapshot,
 };
-use nmd_protocol::id::{BackgroundTaskId, ChatId, SubagentId};
 use nmd_protocol::remote::{RemoteAttachResult, RemoteChatSummary, RemoteCommand, RemoteEvent};
 use nmd_remote::{ClientHostEvent, HostConnectionState, RemoteHostClient};
 use nmd_remote_core::{

@@ -6,6 +6,8 @@ use std::sync::atomic::Ordering;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use nmd_base::error::DomainErrorCode;
+use nmd_base::id::{BackgroundTaskId, BlobId, ChatId, DeviceId, SubagentId};
 use nmd_chat::error::ChatError;
 use nmd_chat::runtime::{CreateChatRequest, ForkChatRequest, ResumeChatRequest, RewindChatRequest};
 use nmd_platform::blocking::run_blocking;
@@ -13,8 +15,6 @@ use nmd_protocol::chat::{
     ArtifactStatus, BlobRef, ChatSnapshot, PermissionDecision, QuestionDecision,
     StoredComposerDraft, UrlDecision, ViewCursor, ViewSlots,
 };
-use nmd_protocol::error::DomainErrorCode;
-use nmd_protocol::id::{BackgroundTaskId, BlobId, ChatId, DeviceId, SubagentId};
 use nmd_protocol::provider::ProviderConfig;
 use nmd_protocol::remote::{
     ArtifactReviewAction, PromptSubmitIntent, RemoteAttachResult, RemoteBlobPutResult,

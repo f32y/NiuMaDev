@@ -13,10 +13,10 @@ use gpui::{
     HitboxBehavior, Hsla, InspectorElementId, LayoutId, Pixels, Point, SharedString, Size,
     StyledText, TextLayout, Window, fill, point, px,
 };
-use nmd_protocol::chat::NoticeKind;
-use nmd_protocol::path::{
+use nmd_base::path::{
     parse_file_uri_to_local_path, starts_with_ignore_ascii_case, strip_windows_drive_leading_slash,
 };
+use nmd_protocol::chat::NoticeKind;
 use nmd_ui::AnimatedDisclosureSet;
 use rustc_hash::FxHashMap;
 
@@ -1835,7 +1835,7 @@ fn has_known_extension(filename: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use nmd_protocol::id::TranscriptItemId;
+    use nmd_base::id::TranscriptItemId;
 
     use super::*;
     use crate::grouper::{AssistantRow, UserRow};

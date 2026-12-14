@@ -34,9 +34,9 @@ use std::time::Duration;
 
 use anyhow::{Result, bail};
 use gpui::{App, Context, SharedString, Task, WindowAppearance};
+use nmd_base::FieldPatch;
+use nmd_base::id::{ChatId, ProviderId, TerminalId, TranscriptItemId, WorkspaceId};
 use nmd_i18n::{ResolvedLocale, UiLocale};
-use nmd_protocol::FieldPatch;
-use nmd_protocol::id::{ChatId, ProviderId, TerminalId, TranscriptItemId, WorkspaceId};
 use nmd_protocol::mcp::McpServerConfig;
 use nmd_protocol::provider::{
     DiscoveredProviderModel, ProviderConfig, ProviderEnvVar, ProviderStatusSnapshot,

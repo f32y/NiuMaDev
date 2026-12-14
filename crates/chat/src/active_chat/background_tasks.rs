@@ -1,10 +1,10 @@
 //! Background task registry indices, rebinding, artifact upserts, and review settlement.
 
+use nmd_base::id::{BackgroundTaskId, TranscriptItemId};
 use nmd_protocol::chat::{
     ArtifactItem, ArtifactKind, ArtifactStatus, BACKGROUND_TASK_SETTLED_ID_PREFIX, BackgroundTask,
     BackgroundTaskItem, TranscriptItem, ViewSlotPatch,
 };
-use nmd_protocol::id::{BackgroundTaskId, TranscriptItemId};
 
 use super::ChatCore;
 use crate::agent_client::ArtifactUpsertData;

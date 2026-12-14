@@ -1,7 +1,6 @@
+use nmd_base::id::ThemeId;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-
-use crate::id::ThemeId;
 
 pub const DEFAULT_THEME_ID: &str = "default";
 

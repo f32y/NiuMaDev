@@ -1,12 +1,12 @@
 use std::collections::{BTreeSet, VecDeque};
 use std::mem;
 
+use nmd_base::id::{ChatId, TranscriptItemId};
 use nmd_chat_core::build_conversation_outline_entries;
 use nmd_protocol::chat::{
     ChatPatch, ChatSnapshot, ConversationOutline, TranscriptItem, ViewCursor, ViewOp,
     ViewSlotPatch, ViewSlots,
 };
-use nmd_protocol::id::{ChatId, TranscriptItemId};
 use tokio::sync::broadcast;
 
 pub const DEFAULT_COALESCE_MS: u64 = 16;

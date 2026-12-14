@@ -430,7 +430,7 @@ mod spawn_validation_tests {
     use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
 
-    use nmd_protocol::error::DomainErrorCode;
+    use nmd_base::error::DomainErrorCode;
     use tempfile::TempDir;
 
     use super::{ManagedProcess, ProcessLaunchSpec};

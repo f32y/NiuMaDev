@@ -25,8 +25,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use nmd_base::FieldPatch;
+use nmd_base::error::DomainErrorCode;
+use nmd_base::id::{
+    BackgroundTaskId, ChatId, ExternalChatId, ProviderId, SubagentId, TranscriptItemId, WorkspaceId,
+};
 use nmd_platform::blocking::spawn_blocking;
-use nmd_protocol::FieldPatch;
 use nmd_protocol::chat::{
     ArtifactItem, ArtifactKind, ArtifactStatus, BackgroundTask, BackgroundTaskStatus, BlobRef,
     ChatConfigOption, ChatPatch, ChatPhase, ChatSnapshot, ConversationOutline, FileReference,
@@ -34,10 +38,6 @@ use nmd_protocol::chat::{
     QueuePauseReason, QueuedPromptItem, SlashCommand, SubagentStatus, TranscriptItem,
     TurnCheckpointRecord, TurnOutcome, TurnStatusItem, UrlPrompt, UserMessageItem, ViewSlotPatch,
     ViewSlots, derive_last_model_activity_at_ms, settle_turn_plan_steps,
-};
-use nmd_protocol::error::DomainErrorCode;
-use nmd_protocol::id::{
-    BackgroundTaskId, ChatId, ExternalChatId, ProviderId, SubagentId, TranscriptItemId, WorkspaceId,
 };
 use nmd_protocol::provider::ProviderKind;
 use nmd_storage::Database;

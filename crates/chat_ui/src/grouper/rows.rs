@@ -4,12 +4,12 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::SharedString;
+use nmd_base::id::{BackgroundTaskId, ChatId, TranscriptItemId};
 use nmd_protocol::chat::{
     ArtifactKind, ArtifactStatus, BackgroundTaskKind, BackgroundTaskStatus, BlobRef, FileReference,
     NoticeKind, NoticeLevel, PlanStep, QuestionAnswerOutcome, QuestionAnswerReceiptEntry,
     SubagentSummary, ToolCallKind, ToolCallStatus, TurnOutcome,
 };
-use nmd_protocol::id::{BackgroundTaskId, ChatId, TranscriptItemId};
 
 use crate::diff_stats::{FileDiffSummary, FileExtBadge};
 use crate::markdown::MarkdownBlock;

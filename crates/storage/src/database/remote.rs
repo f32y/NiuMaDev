@@ -1,4 +1,4 @@
-use nmd_protocol::id::DeviceId;
+use nmd_base::id::DeviceId;
 use nmd_protocol::remote::{RemoteDevicePlatform, RemotePushEnvironment, RemotePushKind};
 use rusqlite::{OptionalExtension, Result as SqliteResult, Row, params};
 

@@ -3,9 +3,9 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
-use nmd_protocol::FieldPatch;
+use nmd_base::FieldPatch;
+use nmd_base::id::SubagentId;
 use nmd_protocol::chat::SubagentStatus;
-use nmd_protocol::id::SubagentId;
 use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;

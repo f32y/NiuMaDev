@@ -1,8 +1,8 @@
 //! ACP tool call normalization, title/input extraction, output truncation, and diff parsing.
 
+use nmd_base::id::ToolCallId;
+use nmd_base::path::normalize_local_path;
 use nmd_protocol::chat::{ToolCallKind, ToolCallStatus, ToolDiff, ToolLocation};
-use nmd_protocol::id::ToolCallId;
-use nmd_protocol::path::normalize_local_path;
 use serde_json::{Map, Value};
 
 use super::artifacts::extract_artifact_from_tool_call;

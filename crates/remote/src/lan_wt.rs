@@ -402,7 +402,7 @@ fn build_server_config(bind_addr: SocketAddr, identity: Identity) -> ServerConfi
 }
 
 pub fn now_ms() -> u64 {
-    nmd_protocol::now_ms()
+    nmd_base::now_ms()
 }
 
 #[cfg(test)]

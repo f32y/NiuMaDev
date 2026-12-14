@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
+use nmd_base::id::{ChatId, ProviderId, TerminalId, WorkspaceId};
 use nmd_platform::path::normalize_path_for_compare;
-use nmd_protocol::id::{ChatId, ProviderId, TerminalId, WorkspaceId};
 use nmd_protocol::trust::{RepoScriptFileDigest, WorkspaceTrustPolicy};
 use nmd_protocol::workspace::WorkspaceConfig;
 use rusqlite::{OptionalExtension, Result as SqliteResult, Row, params};

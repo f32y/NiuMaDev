@@ -1,6 +1,6 @@
 use std::io;
 
-use nmd_protocol::error::{DomainError, DomainErrorCode};
+use nmd_base::error::{DomainError, DomainErrorCode};
 use nmd_storage::error::StorageError;
 use thiserror::Error;
 

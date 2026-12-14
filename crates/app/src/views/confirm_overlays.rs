@@ -7,9 +7,9 @@ use gpui::{
     App, AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement,
     SharedString, Styled, Window, div, px,
 };
+use nmd_base::id::{ChatId, WorkspaceId};
 use nmd_i18n::tr;
 use nmd_protocol::chat::{RewindChatOutcome, RewindScope};
-use nmd_protocol::id::{ChatId, WorkspaceId};
 use nmd_protocol::provider::ProviderConfig;
 use nmd_ui::{
     ActiveTheme, Button, ChoiceCard, ConfirmDialog, ConfirmTone, Icon, IconName, ModalDialog,

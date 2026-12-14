@@ -6,6 +6,7 @@ use std::sync::Arc;
 use anyhow::Result;
 use gpui::{App, AsyncApp};
 use gpui_tokio::Tokio;
+use nmd_base::id::{ChatId, ExternalChatId};
 #[cfg(test)]
 use nmd_chat::external_sessions::ExternalScanRootsOverride;
 use nmd_chat::external_sessions::{
@@ -14,7 +15,6 @@ use nmd_chat::external_sessions::{
     inspect_chat_external_sync, load_external_scan_db_snapshot, merge_remote_external_chats,
     preview_external_chat_file, run_parallel_external_disk_scan,
 };
-use nmd_protocol::id::{ChatId, ExternalChatId};
 use nmd_protocol::provider::ProviderConfig;
 use nmd_protocol::workspace::{
     ExternalChatBatchImportFailure, ExternalChatBatchImportOutcome, ExternalChatCandidate,

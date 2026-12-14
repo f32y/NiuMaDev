@@ -1,12 +1,10 @@
 use std::ops::Range;
 use std::path::PathBuf;
 
-use nmd_protocol::FieldPatch;
+use nmd_base::FieldPatch;
+use nmd_base::id::{ChatId, DeviceId, ExternalChatId, ProviderId, TranscriptItemId, WorkspaceId};
 use nmd_protocol::chat::{
     BackgroundTask, ChatBackendMeta, ContextUsage, PlanStep, SubagentSummary, TranscriptItem,
-};
-use nmd_protocol::id::{
-    ChatId, DeviceId, ExternalChatId, ProviderId, TranscriptItemId, WorkspaceId,
 };
 use nmd_protocol::provider::ProviderKind;
 use nmd_protocol::remote::{RemoteDevicePlatform, RemotePushEnvironment, RemotePushKind};

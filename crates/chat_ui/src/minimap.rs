@@ -16,12 +16,12 @@ use gpui::{
     StatefulInteractiveElement, Style, Styled, Subscription, Window, anchored, deferred, div, fill,
     point, px,
 };
+use nmd_base::id::TranscriptItemId;
 use nmd_chat_core::{
     OUTLINE_PREVIEW_MAX_CHARS, format_assistant_reply_preview, format_user_message_preview,
 };
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::{OutlineEntry, TranscriptItem};
-use nmd_protocol::id::TranscriptItemId;
 use nmd_ui::{ActiveTheme, OVERLAY_PRIORITY_POPOVER, Spinner, Theme, blend_hsla};
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;

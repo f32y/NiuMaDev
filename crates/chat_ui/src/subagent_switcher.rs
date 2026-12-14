@@ -8,12 +8,12 @@ use gpui::{
     AnyElement, App, ClickEvent, FontWeight, InteractiveElement, IntoElement, MouseButton,
     ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
+use nmd_base::id::SubagentId;
 use nmd_i18n::tr;
 use nmd_protocol::chat::{
     PermissionDecision, PermissionOptionKind, PermissionPrompt, QuestionPrompt, SubagentStatus,
     SubagentSummary, UrlPrompt, is_client_mcp_approval_option_id,
 };
-use nmd_protocol::id::SubagentId;
 use nmd_ui::{ActiveTheme, Badge, Button, Disableable, Icon, IconName, UiSize, UiTone};
 
 use crate::prompt_cards::PermissionRespondFn;

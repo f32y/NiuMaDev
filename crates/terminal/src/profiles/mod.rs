@@ -5,7 +5,7 @@ use std::process::Stdio;
 use std::time::Duration;
 use std::{env, fs, mem};
 
-use nmd_protocol::id::TerminalProfileId;
+use nmd_base::id::TerminalProfileId;
 use nmd_protocol::terminal::{TerminalProfile, TerminalProfileIcon, TerminalProfileSource};
 use tokio::process::Command as AsyncCommand;
 use tokio::runtime::Handle as TokioHandle;

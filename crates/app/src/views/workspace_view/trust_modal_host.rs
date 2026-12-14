@@ -5,12 +5,12 @@ use std::rc::Rc;
 use gpui::{
     ClipboardItem, Context, Empty, Entity, EventEmitter, IntoElement, Render, WeakEntity, Window,
 };
+use nmd_base::id::{ChatId, TranscriptItemId, WorkspaceId};
 use nmd_chat_ui::{
     ChatView, TrustModalHandlers, WorkspaceTrustModalData, render_workspace_trust_modal,
 };
 use nmd_i18n::tr;
 use nmd_protocol::chat::{BlobRef, FileReference};
-use nmd_protocol::id::{ChatId, TranscriptItemId, WorkspaceId};
 use nmd_protocol::provider::ProviderConfig;
 use nmd_protocol::trust::{InspectedRepoScriptFile, RepoScriptApprovalMode};
 use nmd_protocol::workspace::WorkspaceConfig;

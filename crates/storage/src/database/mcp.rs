@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use nmd_protocol::id::{McpServerId, WorkspaceId};
+use nmd_base::id::{McpServerId, WorkspaceId};
 use nmd_protocol::mcp::{McpKeyValueEntry, McpServerConfig, McpServerScope, McpTransportConfig};
 use rusqlite::params;
 use serde::{Deserialize, Serialize};

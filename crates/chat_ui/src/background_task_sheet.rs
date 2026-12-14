@@ -10,11 +10,11 @@ use gpui::{
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, StyledText,
     Subscription, Task, Window, div, list, px,
 };
+use nmd_base::id::{BackgroundTaskId, ChatId};
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::{
     BackgroundTask, BackgroundTaskOutputChannel, BackgroundTaskOutputSnapshot, BackgroundTaskStatus,
 };
-use nmd_protocol::id::{BackgroundTaskId, ChatId};
 use nmd_ui::{
     ActiveTheme, Badge, Banner, BottomSheet, Button, Disableable, FloatingScrollPill, Icon,
     IconName, Scrollbar, Theme, UiSize, UiTone, tooltip_text,
@@ -404,7 +404,7 @@ fn flatten_output_lines(snapshot: &BackgroundTaskOutputSnapshot) -> Vec<LogLine>
 }
 
 fn now_ms() -> u64 {
-    nmd_protocol::now_ms()
+    nmd_base::now_ms()
 }
 
 impl Render for BackgroundTaskSheet {

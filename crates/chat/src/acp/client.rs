@@ -9,14 +9,14 @@ use agent_client_protocol::{
     Agent, ByteStreams, Client, Error as AcpError, UntypedMessage, on_receive_notification,
     on_receive_request,
 };
+use nmd_base::id::{ExternalChatId, SubagentId, ToolCallId};
+use nmd_base::path::local_path_to_file_uri;
 use nmd_platform::blocking::spawn_blocking;
 use nmd_platform::login_env::LoginShellEnv;
 use nmd_protocol::chat::{ChatConfigOption, SteeringMode, SubagentStatus};
-use nmd_protocol::id::{ExternalChatId, SubagentId, ToolCallId};
 use nmd_protocol::mcp::{
     McpKeyValueEntry, McpPermissionTarget, McpServerConfig, McpTransportConfig,
 };
-use nmd_protocol::path::local_path_to_file_uri;
 use nmd_protocol::provider::ProviderKind;
 use parking_lot::Mutex;
 use serde_json::{Map, Value};

@@ -1,8 +1,8 @@
 //! Transcript presentation heuristics: internal progress-tool detection, focus label extraction,
 //! and thought headline extraction.
 
+use nmd_base::format::truncate_chars_bounded;
 use nmd_protocol::chat::ToolCallItem;
-use nmd_protocol::format::truncate_chars_bounded;
 
 /// Returns whether a tool call is an internal progress bookkeeping call (`update_focus`/`update_steps`)
 /// that should be folded out of user-facing work group steps.

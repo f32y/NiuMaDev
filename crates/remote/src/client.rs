@@ -7,8 +7,8 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use futures::{SinkExt, StreamExt};
+use nmd_base::id::{BlobId, DeviceId, HtmlRenderId};
 use nmd_protocol::chat::BlobRef;
-use nmd_protocol::id::{BlobId, DeviceId, HtmlRenderId};
 use nmd_protocol::remote::{
     REMOTE_PROTOCOL_MAJOR, RemoteBinaryTransferMeta, RemoteBlobPutResult, RemoteClientHello,
     RemoteCommand, RemoteConnectionPath, RemoteControlMessage, RemoteDevicePlatform, RemoteEvent,
@@ -1147,5 +1147,5 @@ fn pick_higher_priority_error(
 }
 
 fn now_ms() -> u64 {
-    nmd_protocol::now_ms()
+    nmd_base::now_ms()
 }

@@ -8,6 +8,7 @@ publish = false
 resolver = "3"
 members = [
     "crates/app",
+    "crates/base",
     "crates/chat",
     "crates/chat_core",
     "crates/chat_ui",
@@ -36,6 +37,7 @@ default-members = [
 
 [workspace.dependencies]
 libghostty-vt-sys = { path = "third_party/libghostty-vt-sys" }
+nmd_base = { path = "crates/base" }
 nmd_chat = { path = "crates/chat" }
 nmd_chat_core = { path = "crates/chat_core" }
 nmd_chat_ui = { path = "crates/chat_ui" }

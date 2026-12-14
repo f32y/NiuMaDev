@@ -20,13 +20,13 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, canvas, div,
     list, px,
 };
+use nmd_base::id::{BackgroundTaskId, ChatId, SubagentId, TranscriptItemId};
 use nmd_chat_core::format_assistant_reply_preview;
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::{
     ChatPhase, ChatTurnMetrics, OutlineEntry, RewindCapabilities, TranscriptItem, UserMessageItem,
     ViewCursor, ViewSlots,
 };
-use nmd_protocol::id::{BackgroundTaskId, ChatId, SubagentId, TranscriptItemId};
 use nmd_protocol::state::{
     CHAT_WIDTH_COMFORTABLE_PX, CHAT_WIDTH_WIDE_PX, ChatWidthPreference, FrameRateLimit,
 };
@@ -1812,5 +1812,5 @@ fn chat_max_width_px(chat_width: ChatWidthPreference) -> Option<f32> {
 }
 
 fn now_ms() -> u64 {
-    nmd_protocol::now_ms()
+    nmd_base::now_ms()
 }

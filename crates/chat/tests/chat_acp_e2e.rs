@@ -11,6 +11,7 @@ use agent_client_protocol::{
     Agent, ByteStreams, Client, Error as AcpError, UntypedMessage, on_receive_notification,
     on_receive_request,
 };
+use nmd_base::id::{ChatId, HtmlRenderId, ProviderId, TranscriptItemId, WorkspaceId};
 use nmd_chat::acp::{AcpClient, AcpDialect};
 use nmd_chat::active_chat::ActiveChat;
 use nmd_chat::agent_client::{
@@ -36,7 +37,6 @@ use nmd_protocol::chat::{
     AssistantMessageItem, ChatPhase, ContextUsage, PermissionOptionKind, QueuePauseReason,
     TranscriptItem, TurnOutcome, ViewOp, ViewSlotPatch, ViewSlots,
 };
-use nmd_protocol::id::{ChatId, HtmlRenderId, ProviderId, TranscriptItemId, WorkspaceId};
 use nmd_protocol::provider::{AntigravityProviderOptions, ProviderConfig, ProviderOptions};
 use nmd_protocol::workspace::WorkspaceConfig;
 use nmd_storage::html_render_store::HtmlRenderStore;

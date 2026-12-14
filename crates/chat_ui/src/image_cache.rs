@@ -25,14 +25,14 @@ use gpui::{
 };
 use image::imageops::{FilterType, resize};
 use image::{DynamicImage, Frame, ImageDecoder, ImageFormat, ImageReader};
-use nmd_i18n::tr;
-use nmd_protocol::chat::BlobRef;
-use nmd_protocol::id::BlobId;
-use nmd_protocol::path::{
+use nmd_base::id::BlobId;
+use nmd_base::path::{
     is_windows_drive_path, parse_file_uri_to_local_path, percent_decode_bytes,
     strip_windows_drive_leading_slash,
 };
-use nmd_protocol::utils::looks_like_svg;
+use nmd_base::utils::looks_like_svg;
+use nmd_i18n::tr;
+use nmd_protocol::chat::BlobRef;
 use nmd_ui::{ActiveTheme, Icon, IconName, tooltip_text};
 use rustc_hash::FxHashSet;
 use smallvec::SmallVec;

@@ -10,8 +10,8 @@ use gpui::{
     ScrollHandle, SharedString, StatefulInteractiveElement, Styled, StyledText, Subscription, Task,
     Window, div, px,
 };
+use nmd_base::id::{ChatId, TranscriptItemId, WorkspaceId};
 use nmd_i18n::{UiLocale, tr, translate_in_app};
-use nmd_protocol::id::{ChatId, TranscriptItemId, WorkspaceId};
 use nmd_protocol::workspace::ChatLifecycle;
 use nmd_storage::records::{
     ConversationSearchHit, GlobalSearchQuery, GlobalSearchResponse, GlobalSearchScope,

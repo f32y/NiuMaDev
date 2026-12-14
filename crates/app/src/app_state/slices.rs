@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use nmd_protocol::id::{ChatId, ProviderId, TerminalId, TerminalProfileId, WorkspaceId};
+use nmd_base::id::{ChatId, ProviderId, TerminalId, TerminalProfileId, WorkspaceId};
 use nmd_protocol::provider::ProviderKind;
 use nmd_protocol::state::{
     BusySubmitBehavior, ChatWidthPreference, FrameRateLimit, SendShortcut, StatusBarItemConfig,

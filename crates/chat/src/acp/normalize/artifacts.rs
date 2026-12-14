@@ -1,8 +1,8 @@
 //! ACP plan and file artifact extraction helpers.
 
+use nmd_base::path::normalize_local_path;
 use nmd_chat_core::format_assistant_reply_preview;
 use nmd_protocol::chat::{ArtifactKind, ArtifactStatus, ToolLocation};
-use nmd_protocol::path::normalize_local_path;
 use serde_json::{Map, Value};
 
 use crate::agent_client::ArtifactUpsertData;

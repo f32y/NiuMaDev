@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use std::{fs, slice};
 
+use nmd_base::id::WorkspaceId;
 use nmd_chat::workspace::{
     ExternalMcpSource, GitBranchReader, McpImportConflictStrategy, TrustWriteOutcome,
     WORKSPACE_PRETRUST_TARGET_KEY, WorkspaceFileIndex, WorkspaceFileIndexOptions,
@@ -15,7 +16,6 @@ use nmd_chat::workspace::{
     strip_windows_verbatim_prefix, upsert_codex_project_trust_content,
 };
 use nmd_protocol::chat::FileReferenceKind;
-use nmd_protocol::id::WorkspaceId;
 use nmd_protocol::mcp::{McpServerScope, McpTransportConfig};
 use nmd_protocol::provider::ProviderKind;
 use nmd_protocol::trust::{

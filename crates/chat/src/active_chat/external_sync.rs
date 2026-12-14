@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
-use nmd_protocol::id::ChatId;
+use nmd_base::id::ChatId;
 use tokio::runtime::Handle as TokioHandle;
 use tokio::time::sleep;
 

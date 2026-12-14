@@ -2,7 +2,7 @@ use std::net::SocketAddr;
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use nmd_protocol::id::DeviceId;
+use nmd_base::id::DeviceId;
 use nmd_protocol::remote::{
     REMOTE_PAIRING_MAJOR, REMOTE_PAIRING_SCHEME, RemoteRelayHint, is_valid_remote_device_id,
 };

@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
+use nmd_base::id::{ChatId, DeviceId, ProviderId, WorkspaceId};
 use nmd_protocol::chat::{ChatPhase, RewindScope};
-use nmd_protocol::id::{ChatId, DeviceId, ProviderId, WorkspaceId};
 use nmd_protocol::remote::{
     ArtifactReviewAction, PromptSubmitIntent, REMOTE_PAIRING_SCHEME, REMOTE_PROTOCOL_MAJOR,
     REMOTE_PUSH_PAYLOAD_VERSION, RemoteChatSummary, RemoteClientHello, RemoteCommand,

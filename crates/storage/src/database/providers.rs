@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use nmd_protocol::id::ProviderId;
+use nmd_base::id::ProviderId;
 use nmd_protocol::provider::{
     DiscoveredProviderModel, PromptCacheTtl, ProviderConfig, ProviderEnvVar, ProviderKind,
     ProviderModelSettings, ProviderOptions,

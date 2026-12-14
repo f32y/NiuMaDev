@@ -2,11 +2,11 @@
 
 use std::sync::Arc;
 
-use nmd_protocol::FieldPatch;
+use nmd_base::FieldPatch;
+use nmd_base::id::{ChatId, ExternalChatId, TranscriptItemId};
 use nmd_protocol::chat::{
     ChatBackendMeta, ChatPhase, PendingNativeFork, TranscriptItem, ViewSlots,
 };
-use nmd_protocol::id::{ChatId, ExternalChatId, TranscriptItemId};
 use nmd_protocol::provider::ProviderConfig;
 use nmd_protocol::workspace::{ChatKind, ChatLifecycle};
 use nmd_storage::records::{ChatRecord, ChatRecordPatch, TranscriptSliceFilter};

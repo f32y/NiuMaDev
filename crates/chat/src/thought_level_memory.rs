@@ -3,7 +3,7 @@ pub use nmd_protocol::chat::is_thought_level_option_id;
 use std::collections::{BTreeSet, VecDeque};
 use std::sync::Arc;
 
-use nmd_protocol::id::ProviderId;
+use nmd_base::id::ProviderId;
 use nmd_protocol::provider::{ModelThoughtLevelsPolicy, ProviderModelSettings};
 use parking_lot::Mutex;
 

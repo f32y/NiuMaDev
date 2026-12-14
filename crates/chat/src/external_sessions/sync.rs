@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
+use nmd_base::id::ChatId;
 use nmd_platform::blocking::spawn_blocking;
-use nmd_protocol::id::ChatId;
 use nmd_protocol::workspace::{ExternalChatSyncState, ExternalChatSyncStatus};
 use nmd_storage::records::{ChatRecord, ChatRecordPatch};
 use nmd_storage::{Database, StorageError};

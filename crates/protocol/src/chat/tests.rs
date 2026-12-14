@@ -179,11 +179,12 @@ fn settle_turn_plan_steps_promotes_trailing_in_progress_only_on_completed_turn_w
 
 #[test]
 fn derive_last_chat_activity_at_ms_tracks_user_assistant_and_settled_turns() {
+    use nmd_base::id::TranscriptItemId;
+
     use super::{
         AssistantMessageItem, TranscriptItem, TurnOutcome, TurnStatusItem, UserMessageItem,
         derive_last_chat_activity_at_ms,
     };
-    use crate::id::TranscriptItemId;
 
     assert_eq!(derive_last_chat_activity_at_ms(&[]), None);
 

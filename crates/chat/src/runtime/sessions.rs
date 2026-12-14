@@ -4,11 +4,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use nmd_base::error::DomainErrorCode;
+use nmd_base::id::{ChatId, ExternalChatId, ProviderId, WorkspaceId};
 use nmd_protocol::chat::{
     ChatBackendMeta, ChatPatch, ChatPhase, ChatSnapshot, TranscriptItem, ViewSlots,
 };
-use nmd_protocol::error::DomainErrorCode;
-use nmd_protocol::id::{ChatId, ExternalChatId, ProviderId, WorkspaceId};
 use nmd_protocol::mcp::McpServerConfig;
 use nmd_protocol::provider::{ProviderConfig, ProviderOptions};
 use nmd_protocol::workspace::{ChatKind, ChatLifecycle, ExternalChatSyncState};
