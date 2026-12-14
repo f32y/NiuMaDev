@@ -15,6 +15,8 @@ rm -f "${OUT_DIR}"/nmd_web_core*
 
 wasm-bindgen \
   --target web \
+  --remove-name-section \
+  --remove-producers-section \
   --out-dir "${OUT_DIR}" \
   --out-name nmd_web_core \
   "${ROOT_DIR}/target/wasm32-unknown-unknown/wasm-release/nmd_web_core.wasm"

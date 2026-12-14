@@ -16,6 +16,8 @@ Get-ChildItem -Path $OutDir -Filter "nmd_web_core*" -ErrorAction SilentlyContinu
 
 wasm-bindgen `
   --target web `
+  --remove-name-section `
+  --remove-producers-section `
   --out-dir $OutDir `
   --out-name nmd_web_core `
   (Join-Path $RootDir "target\wasm32-unknown-unknown\wasm-release\nmd_web_core.wasm")

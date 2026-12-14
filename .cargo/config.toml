@@ -17,6 +17,10 @@ rustflags = [
     # Match libghostty-vt static MSVC CRT (/MT) across Windows builds.
     "-C",
     "target-feature=+crt-static",
+    "-C",
+    "link-arg=/OPT:REF",
+    "-C",
+    "link-arg=/OPT:ICF",
     "-D",
     "warnings",
 ]
