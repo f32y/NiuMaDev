@@ -2,9 +2,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::fs;
 #[cfg(windows)]
 use std::fs::File;
-use std::io::Cursor;
-#[cfg(windows)]
-use std::io::Write;
+use std::io::{Cursor, Write};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -14636,7 +14634,7 @@ async fn updater_mock_flow_downloads_waits_for_busy_chat_and_installs_when_idle(
                 let _ = &staging_dir;
 
                 fs::copy(archive, target_install.join(mock_binary_name))
-                    .map_err(InstallError::Io)?;
+                    .map_err(|err| InstallError::Install(err.to_string()))?;
             }
 
             *installed_capture.lock() = Some(archive.to_path_buf());

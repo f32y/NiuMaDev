@@ -5,14 +5,20 @@
 use nmd_platform::ipc::SingleInstanceSpec;
 use nmd_platform::notifications::NotificationIdentity;
 use nmd_platform::secret_protect::KeyringIdentity;
+#[cfg(windows)]
 use nmd_platform::shell_integration::ShellIntegrationSpec;
 use nmd_updater::UpdatePolicy;
 #[cfg(windows)]
 use nmd_updater::WindowsPackageLayout;
 
 pub const APP_NAME: &str = "NiuMaDev";
+
+#[cfg(windows)]
 pub const WINDOWS_EXECUTABLE_NAME: &str = "NiuMaDev.exe";
+
+#[cfg(windows)]
 pub const WINDOWS_SHELL_EXTENSION_DLL: &str = "NmdShellExt.dll";
+
 pub const AWAIT_EXIT_FLAG: &str = "--await-exit";
 pub const GITHUB_RELEASES_URL: &str = "https://github.com/f32y/NiuMaDev/releases";
 
@@ -33,6 +39,7 @@ pub const APP_SINGLE_INSTANCE_SPEC: SingleInstanceSpec = SingleInstanceSpec {
     pipe_name: r"\\.\pipe\NiuMaDev.Ipc",
 };
 
+#[cfg(windows)]
 pub const APP_SHELL_INTEGRATION_SPEC: ShellIntegrationSpec = ShellIntegrationSpec {
     dll_name: WINDOWS_SHELL_EXTENSION_DLL,
     clsid: "{f1d94feb-1aa5-4b27-9440-c3bc16247c61}",
