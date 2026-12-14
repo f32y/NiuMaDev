@@ -28,7 +28,7 @@ use crate::markdown::{
     list_item_child_block_idx,
 };
 use crate::stream_fade::{
-    StreamFadeConfig, StreamFadeElementState, StreamFadeSpec, apply_stream_fade_to_highlights,
+    StreamFadeConfig, StreamFadeSegmentKey, StreamFadeSpec, apply_stream_fade_to_highlights,
 };
 use crate::work_group::{format_command_output_display, format_tool_input_display};
 
@@ -565,7 +565,7 @@ impl<'a> SelectionRenderContext<'a> {
         base_highlights: Vec<(Range<usize>, HighlightStyle)>,
         links: Vec<(Range<usize>, SharedString)>,
         code_language: Option<SharedString>,
-        stream_fade: Option<StreamFadeSpec>,
+        stream_fade: Option<StreamFadeSpec<'_>>,
     ) -> SelectableTextElement {
         self.wrap_streaming_text_inner(
             text,
@@ -582,7 +582,7 @@ impl<'a> SelectionRenderContext<'a> {
         base_highlights: Option<&[(Range<usize>, HighlightStyle)]>,
         links: Vec<(Range<usize>, SharedString)>,
         code_language: Option<SharedString>,
-        stream_fade: Option<StreamFadeSpec>,
+        stream_fade: Option<StreamFadeSpec<'_>>,
     ) -> SelectableTextElement {
         let source = match base_highlights {
             Some(spans) => HighlightSource::Borrowed(spans),
@@ -598,7 +598,7 @@ impl<'a> SelectionRenderContext<'a> {
         base_highlights: HighlightSource<'_>,
         links: Vec<(Range<usize>, SharedString)>,
         code_language: Option<SharedString>,
-        stream_fade: Option<StreamFadeSpec>,
+        stream_fade: Option<StreamFadeSpec<'_>>,
     ) -> SelectableTextElement {
         let segment_index = self.next_segment.get();
 
@@ -611,14 +611,18 @@ impl<'a> SelectionRenderContext<'a> {
         let find_paint = self.collect_find_paint(text.as_ref());
 
         let resolved_fade = stream_fade.map(|spec| match spec {
-            StreamFadeSpec::Auto(params) => StreamFadeConfig {
-                id: ElementId::Name(SharedString::from(format!(
-                    "{}-sf-{segment_index}",
-                    self.row_key
-                ))),
-                params,
+            StreamFadeSpec::Auto(binding) => StreamFadeConfig {
+                item_id: binding.item_id.clone(),
+                segment: StreamFadeSegmentKey::Auto(segment_index),
+                params: binding.params,
+                states: Rc::clone(binding.states),
             },
-            StreamFadeSpec::Keyed { id, params } => StreamFadeConfig { id, params },
+            StreamFadeSpec::Keyed { segment, binding } => StreamFadeConfig {
+                item_id: binding.item_id.clone(),
+                segment: StreamFadeSegmentKey::Keyed(segment),
+                params: binding.params,
+                states: Rc::clone(binding.states),
+            },
         });
 
         let (styled_text, pending_highlights) = if resolved_fade.is_some() {
@@ -711,7 +715,7 @@ impl Element for SelectableTextElement {
     type PrepaintState = SelectableTextPrepaint;
 
     fn id(&self) -> Option<ElementId> {
-        self.stream_fade.as_ref().map(|cfg| cfg.id.clone())
+        None
     }
 
     fn source_location(&self) -> Option<&'static Location<'static>> {
@@ -720,37 +724,22 @@ impl Element for SelectableTextElement {
 
     fn request_layout(
         &mut self,
-        id: Option<&GlobalElementId>,
+        _id: Option<&GlobalElementId>,
         inspector_id: Option<&InspectorElementId>,
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
         self.min_fade_alpha = None;
 
-        if let Some(cfg) = &self.stream_fade
-            && let Some(global_id) = id
-        {
+        if let Some(cfg) = &self.stream_fade {
             let now = cx.background_executor().now();
             let text = self.text.as_ref();
             let params = cfg.params;
 
-            let frame = window.with_element_state(
-                global_id,
-                |prev: Option<StreamFadeElementState>, _window| {
-                    let mut state = prev.unwrap_or_else(|| {
-                        StreamFadeElementState::new(
-                            text,
-                            now,
-                            params.animate_initial,
-                            params.duration_ms,
-                        )
-                    });
-
-                    let frame = state.advance(text, now, params.duration_ms);
-
-                    (frame, state)
-                },
-            );
+            let frame =
+                cfg.states
+                    .borrow_mut()
+                    .advance(&cfg.item_id, &cfg.segment, text, now, params);
 
             if frame.needs_next_frame {
                 if let Some(interval) = params.frame_interval {

@@ -4,8 +4,8 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, ElementId, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, StyledText, Window, div, px,
+    AnyElement, App, ClickEvent, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, StyledText, Window, div, px,
 };
 use nmd_i18n::tr;
 use nmd_protocol::chat::{ToolCallKind, ToolCallStatus, ToolDiffChangeKind, TurnOutcome};
@@ -397,10 +397,10 @@ fn render_work_step(
             {
                 let fade_spec = ctx
                     .stream_fade
-                    .and_then(|lookup| lookup.params_for(item_id))
-                    .map(|params| StreamFadeSpec::Keyed {
-                        id: ElementId::Name(SharedString::from(format!("{id}-sf"))),
-                        params,
+                    .and_then(|lookup| lookup.binding_for(item_id))
+                    .map(|binding| StreamFadeSpec::Keyed {
+                        segment: id.clone(),
+                        binding,
                     });
 
                 sel_ctx

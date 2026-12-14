@@ -3146,6 +3146,221 @@ async fn chat_view_streaming_text_fades_smoothly_settles_and_respects_reduce_mot
     );
 }
 
+#[gpui::test]
+async fn chat_view_scrolling_away_and_back_to_bottom_never_retriggers_streaming_fade(
+    cx: &mut TestAppContext,
+) {
+    let (chat_id, pane, visual_cx) =
+        mount_chat_view(cx, "chat-stream-fade-scroll-remount", "NiuMaDev");
+
+    let mut items = Vec::new();
+
+    for turn in 1..=25u32 {
+        items.push(user_item(
+            &format!("u-{turn}"),
+            turn,
+            "Long conversation prompt to force virtualized scrolling past overdraw",
+            u64::from(turn) * 1000,
+        ));
+
+        items.push(assistant_item(
+            &format!("a-{turn}"),
+            turn,
+            "Historical assistant response with enough height to push the tail well past overdraw.",
+            false,
+            u64::from(turn) * 1000 + 500,
+        ));
+    }
+
+    let base_count = items.len();
+
+    pane.update(visual_cx, |pane, cx| {
+        pane.apply_snapshot(
+            ChatSnapshot {
+                chat_id: chat_id.clone(),
+                cursor: ViewCursor {
+                    revision: 1,
+                    start_index: 0,
+                    end_index: base_count,
+                    total_items: base_count,
+                },
+                items,
+                slots: ViewSlots {
+                    phase: ChatPhase::Ready,
+                    title: "Scroll Fade Regression".to_string(),
+                    ..ViewSlots::default()
+                },
+            },
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    // Start a live streaming assistant message with a completed prefix block and a trailing line.
+    pane.update(visual_cx, |pane, cx| {
+        pane.apply_patches_batch(
+            &[ChatPatch {
+                chat_id: chat_id.clone(),
+                from_revision: 1,
+                to_revision: 2,
+                ops: vec![
+                    ViewOp::SpliceItems {
+                        from_index: base_count,
+                        delete_count: 0,
+                        items: vec![assistant_item(
+                            "a-tail",
+                            26,
+                            "First paragraph already stable.\n\nBottom trailing line.",
+                            true,
+                            1_750_000_050_000,
+                        )],
+                    },
+                    ViewOp::ReplaceSlot {
+                        slot: ViewSlotPatch::Phase(ChatPhase::Prompting),
+                    },
+                ],
+            }],
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        pane.read_with(visual_cx, |p, _| p
+            .registered_min_fade_alpha("assistant-a-tail"))
+            .is_some(),
+        "initial live trailing line must fade in"
+    );
+
+    // Let the initial fade finish while keeping the item actively streaming (still within stale window).
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(240));
+
+    let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        pane.read_with(visual_cx, |p, _| p
+            .registered_min_fade_alpha("assistant-a-tail")),
+        None,
+        "trailing line must settle after fade duration"
+    );
+
+    // 1. Rapidly scroll far up (unmounting the bottom row past LIST_OVERDRAW_PX), then snap back to bottom.
+    pane.update(visual_cx, |pane, cx| {
+        pane.scroll_to_top(cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        pane.read_with(visual_cx, |p, _| p.show_scroll_to_bottom()),
+        "scrolling to top must move viewport away from tail row"
+    );
+
+    pane.update(visual_cx, |pane, cx| {
+        pane.scroll_by_wheel(ScrollDelta::Pixels(point(px(0.0), px(-20_000.0))), cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        pane.read_with(visual_cx, |p, _| p
+            .registered_min_fade_alpha("assistant-a-tail")),
+        None,
+        "rapidly scrolling back to the bottom must never re-trigger fade-in on settled bottom text"
+    );
+
+    let remount_frames = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    assert_eq!(
+        remount_frames, 0,
+        "scrolling back to settled streaming text must schedule zero fade animation frames"
+    );
+
+    // 2. Appending a brand-new paragraph while visible at the bottom still fades in smoothly.
+    pane.update(visual_cx, |pane, cx| {
+        pane.apply_patches_batch(
+            &[ChatPatch {
+                chat_id: chat_id.clone(),
+                from_revision: 2,
+                to_revision: 3,
+                ops: vec![ViewOp::AppendText {
+                    item_id: TranscriptItemId::from("a-tail"),
+                    delta: "\n\nFresh third paragraph.".to_string(),
+                }],
+            }],
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    let new_para_alpha = pane
+        .read_with(visual_cx, |p, _| {
+            p.registered_min_fade_alpha("assistant-a-tail")
+        })
+        .expect("newly streamed paragraph while visible must still fade in");
+
+    assert!(
+        new_para_alpha < 0.15,
+        "new paragraph fade should start near 0, got {new_para_alpha}"
+    );
+
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(240));
+
+    let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    // 3. Stale off-screen text appended while scrolled away must not fade when scrolling back later.
+    pane.update(visual_cx, |pane, cx| {
+        pane.scroll_to_top(cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    pane.update(visual_cx, |pane, cx| {
+        pane.apply_patches_batch(
+            &[ChatPatch {
+                chat_id: chat_id.clone(),
+                from_revision: 3,
+                to_revision: 4,
+                ops: vec![ViewOp::AppendText {
+                    item_id: TranscriptItemId::from("a-tail"),
+                    delta: "\n\nOffscreen fourth paragraph.".to_string(),
+                }],
+            }],
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(500));
+
+    pane.update(visual_cx, |pane, cx| {
+        pane.scroll_by_wheel(ScrollDelta::Pixels(point(px(0.0), px(-20_000.0))), cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        pane.read_with(visual_cx, |p, _| p
+            .registered_min_fade_alpha("assistant-a-tail")),
+        None,
+        "stale off-screen streaming text must appear settled without replaying fade-in"
+    );
+}
+
 fn turn_status_item(id: &str, turn: u32, status: TurnOutcome, ts: u64) -> TranscriptItem {
     TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
         id: TranscriptItemId::from(id),

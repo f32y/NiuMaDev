@@ -59,7 +59,7 @@ use crate::selection_menu::{
     LinkMenuCallbacks, LinkMenuState, render_link_menu, render_selection_context_menu,
     render_selection_menu,
 };
-use crate::stream_fade::{STREAM_FADE_SETTLE_GRACE_MS, StreamFadeItemState};
+use crate::stream_fade::{STREAM_FADE_SETTLE_GRACE_MS, StreamFadeItemState, StreamFadeStateStore};
 
 pub const HISTORY_PREFETCH_THRESHOLD_PX: f32 = 800.0;
 const LIST_OVERDRAW_PX: f32 = 400.0;
@@ -242,6 +242,7 @@ pub struct ChatView {
     expanded_code_blocks: HashSet<SharedString>,
     mermaid_code_blocks: HashSet<SharedString>,
     stream_fade_items: HashMap<TranscriptItemId, StreamFadeItemState>,
+    stream_fade_states: Rc<RefCell<StreamFadeStateStore>>,
     hovered_message_row: Option<(SharedString, MessageActionTarget)>,
     cached_row_index_by_key: FxHashMap<SharedString, usize>,
     cached_turns_with_footer: FxHashSet<u32>,
@@ -539,6 +540,7 @@ impl ChatView {
             expanded_code_blocks: HashSet::new(),
             mermaid_code_blocks: HashSet::new(),
             stream_fade_items: HashMap::new(),
+            stream_fade_states: Rc::new(RefCell::new(StreamFadeStateStore::new())),
             hovered_message_row: None,
             cached_row_index_by_key: FxHashMap::default(),
             cached_turns_with_footer: FxHashSet::default(),
@@ -647,6 +649,7 @@ impl ChatView {
             self.elapsed_ticker = None;
 
             self.stream_fade_items.clear();
+            self.stream_fade_states.borrow_mut().clear();
 
             return;
         }
@@ -742,14 +745,25 @@ impl ChatView {
     }
 
     fn prune_expired_stream_fades(&mut self, now: Instant) {
+        let before = self.stream_fade_items.len();
+
         self.stream_fade_items.retain(|_, state| {
             !matches!(state, StreamFadeItemState::SettlingUntil(deadline) if now >= *deadline)
         });
+
+        if self.stream_fade_items.len() != before {
+            let active = &self.stream_fade_items;
+
+            self.stream_fade_states
+                .borrow_mut()
+                .retain_items(|item_id| active.contains_key(item_id));
+        }
     }
 
     fn mark_item_streaming(
         &mut self,
         item_id: &TranscriptItemId,
+        now: Instant,
         duration_ms: u64,
         upgrade_animate_initial: bool,
     ) {
@@ -758,14 +772,20 @@ impl ChatView {
         }
 
         match self.stream_fade_items.get_mut(item_id) {
-            Some(StreamFadeItemState::Streaming { animate_initial }) => {
+            Some(StreamFadeItemState::Streaming {
+                animate_initial,
+                last_update_at,
+            }) => {
                 if upgrade_animate_initial {
                     *animate_initial = true;
                 }
+
+                *last_update_at = Some(now);
             }
             Some(slot) => {
                 *slot = StreamFadeItemState::Streaming {
                     animate_initial: true,
+                    last_update_at: Some(now),
                 };
             }
             None => {
@@ -773,6 +793,7 @@ impl ChatView {
                     item_id.clone(),
                     StreamFadeItemState::Streaming {
                         animate_initial: true,
+                        last_update_at: Some(now),
                     },
                 );
             }
@@ -782,6 +803,7 @@ impl ChatView {
     fn mark_item_settling(&mut self, item_id: &TranscriptItemId, now: Instant, duration_ms: u64) {
         if duration_ms == 0 {
             self.stream_fade_items.remove(item_id);
+            self.stream_fade_states.borrow_mut().remove_item(item_id);
 
             return;
         }
@@ -802,6 +824,7 @@ impl ChatView {
     fn settle_all_streaming_fades(&mut self, now: Instant, duration_ms: u64) {
         if duration_ms == 0 {
             self.stream_fade_items.clear();
+            self.stream_fade_states.borrow_mut().clear();
 
             return;
         }

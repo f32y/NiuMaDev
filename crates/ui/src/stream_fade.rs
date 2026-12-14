@@ -1,12 +1,15 @@
 //! Incremental streaming text fade-in state machine, burst wave splitter, and highlight merger.
 
 use std::borrow::Borrow;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::Hash;
 use std::ops::Range;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use gpui::{ElementId, HighlightStyle};
+use gpui::{HighlightStyle, SharedString};
+use rustc_hash::FxHashMap;
 
 pub const MAX_STREAM_FADE_CHUNKS: usize = 32;
 pub const INITIAL_FADE_MAX_BYTES: usize = 512;
@@ -20,13 +23,108 @@ pub const STREAM_FADE_SETTLE_GRACE_MS: u64 = MAX_WAVE_STAGGER_MS + 80;
 /// Per-item streaming fade lifecycle tracked by a streaming text surface.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StreamFadeItemState {
-    Streaming { animate_initial: bool },
+    Streaming {
+        animate_initial: bool,
+        last_update_at: Option<Instant>,
+    },
     SettlingUntil(Instant),
+}
+
+/// Identifies one selectable text segment within a streaming item.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum StreamFadeSegmentKey {
+    Auto(u32),
+    Keyed(SharedString),
+}
+
+/// Persistent per-item, per-segment streaming fade state owned by the view so virtualized
+/// list scroll-out and remount never discard progress or replay settled fade-in animations.
+#[derive(Debug)]
+pub struct StreamFadeStateStore<K> {
+    items: FxHashMap<K, FxHashMap<StreamFadeSegmentKey, StreamFadeElementState>>,
+}
+
+impl<K> Default for StreamFadeStateStore<K> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<K> StreamFadeStateStore<K> {
+    pub fn new() -> Self {
+        Self {
+            items: FxHashMap::default(),
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.items.clear();
+    }
+
+    #[cfg(test)]
+    pub fn item_count(&self) -> usize {
+        self.items.len()
+    }
+}
+
+impl<K: Eq + Hash> StreamFadeStateStore<K> {
+    pub fn remove_item<Q>(&mut self, item_id: &Q)
+    where
+        K: Borrow<Q>,
+        Q: Eq + Hash + ?Sized,
+    {
+        self.items.remove(item_id);
+    }
+
+    pub fn retain_items(&mut self, mut predicate: impl FnMut(&K) -> bool) {
+        self.items.retain(|item_id, _| predicate(item_id));
+    }
+
+    pub fn advance(
+        &mut self,
+        item_id: &K,
+        segment: &StreamFadeSegmentKey,
+        text: &str,
+        now: Instant,
+        params: StreamFadeParams,
+    ) -> StreamFadeFrame
+    where
+        K: Clone,
+    {
+        if params.duration_ms == 0 {
+            return StreamFadeFrame::default();
+        }
+
+        if let Some(segments) = self.items.get_mut(item_id)
+            && let Some(state) = segments.get_mut(segment)
+        {
+            return state.advance_with_policy(
+                text,
+                now,
+                params.duration_ms,
+                params.allow_delta_fade,
+            );
+        }
+
+        let mut state =
+            StreamFadeElementState::new(text, now, params.animate_initial, params.duration_ms);
+
+        let frame =
+            state.advance_with_policy(text, now, params.duration_ms, params.allow_delta_fade);
+
+        self.items
+            .entry(item_id.clone())
+            .or_default()
+            .insert(segment.clone(), state);
+
+        frame
+    }
 }
 
 /// Read-only view into an active streaming fade table keyed by `K` for a render pass.
 pub struct StreamFadeLookup<'a, K> {
     pub items: &'a HashMap<K, StreamFadeItemState>,
+    pub states: &'a Rc<RefCell<StreamFadeStateStore<K>>>,
     pub now: Instant,
     pub duration_ms: u64,
     pub frame_interval: Option<Duration>,
@@ -40,7 +138,7 @@ impl<K> Clone for StreamFadeLookup<'_, K> {
 
 impl<K> Copy for StreamFadeLookup<'_, K> {}
 
-impl<K: Eq + Hash> StreamFadeLookup<'_, K> {
+impl<'a, K: Eq + Hash> StreamFadeLookup<'a, K> {
     pub fn params_for<Q>(&self, item_id: &Q) -> Option<StreamFadeParams>
     where
         K: Borrow<Q>,
@@ -50,15 +148,28 @@ impl<K: Eq + Hash> StreamFadeLookup<'_, K> {
             return None;
         }
 
+        let stale_window = Duration::from_millis(self.duration_ms + STREAM_FADE_SETTLE_GRACE_MS);
+
         match self.items.get(item_id)? {
-            StreamFadeItemState::Streaming { animate_initial } => Some(StreamFadeParams {
-                animate_initial: *animate_initial,
-                duration_ms: self.duration_ms,
-                frame_interval: self.frame_interval,
-            }),
+            StreamFadeItemState::Streaming {
+                animate_initial,
+                last_update_at,
+            } => {
+                let is_fresh = last_update_at.is_some_and(|updated_at| {
+                    self.now.saturating_duration_since(updated_at) < stale_window
+                });
+
+                Some(StreamFadeParams {
+                    animate_initial: *animate_initial && is_fresh,
+                    allow_delta_fade: is_fresh,
+                    duration_ms: self.duration_ms,
+                    frame_interval: self.frame_interval,
+                })
+            }
             StreamFadeItemState::SettlingUntil(deadline) if self.now < *deadline => {
                 Some(StreamFadeParams {
                     animate_initial: false,
+                    allow_delta_fade: true,
                     duration_ms: self.duration_ms,
                     frame_interval: self.frame_interval,
                 })
@@ -66,12 +177,49 @@ impl<K: Eq + Hash> StreamFadeLookup<'_, K> {
             StreamFadeItemState::SettlingUntil(_) => None,
         }
     }
+
+    pub fn binding_for<'b>(&self, item_id: &'b K) -> Option<StreamFadeBinding<'b, K>>
+    where
+        'a: 'b,
+    {
+        let params = self.params_for(item_id)?;
+
+        Some(StreamFadeBinding {
+            item_id,
+            params,
+            states: self.states,
+        })
+    }
+}
+
+/// Borrowed per-item streaming fade context bound to the view's persistent segment store.
+pub struct StreamFadeBinding<'a, K> {
+    pub item_id: &'a K,
+    pub params: StreamFadeParams,
+    pub states: &'a Rc<RefCell<StreamFadeStateStore<K>>>,
+}
+
+impl<K> Clone for StreamFadeBinding<'_, K> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<K> Copy for StreamFadeBinding<'_, K> {}
+
+impl<K> StreamFadeBinding<'_, K> {
+    pub const fn with_animate_initial(mut self, animate_initial: bool) -> Self {
+        self.params.animate_initial = animate_initial;
+
+        self
+    }
 }
 
 /// Parameters passed to a selectable text segment participating in streaming fade-in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StreamFadeParams {
     pub animate_initial: bool,
+    pub allow_delta_fade: bool,
     pub duration_ms: u64,
     pub frame_interval: Option<Duration>,
 }
@@ -85,20 +233,20 @@ impl StreamFadeParams {
 }
 
 /// Fade specification attached to a `SelectableTextElement`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum StreamFadeSpec {
-    Auto(StreamFadeParams),
+pub enum StreamFadeSpec<'a, K> {
+    Auto(StreamFadeBinding<'a, K>),
     Keyed {
-        id: ElementId,
-        params: StreamFadeParams,
+        segment: SharedString,
+        binding: StreamFadeBinding<'a, K>,
     },
 }
 
-/// Resolved fade configuration with a stable GPUI element identity.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct StreamFadeConfig {
-    pub id: ElementId,
+/// Resolved fade configuration bound to the view's persistent segment store.
+pub struct StreamFadeConfig<K> {
+    pub item_id: K,
+    pub segment: StreamFadeSegmentKey,
     pub params: StreamFadeParams,
+    pub states: Rc<RefCell<StreamFadeStateStore<K>>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -146,6 +294,19 @@ impl StreamFadeElementState {
     /// Advances active fade chunks for `text` at `now` and returns the alpha ranges to paint.
     /// Repeated calls with identical `(text.len(), now)` are idempotent.
     pub fn advance(&mut self, text: &str, now: Instant, duration_ms: u64) -> StreamFadeFrame {
+        self.advance_with_policy(text, now, duration_ms, true)
+    }
+
+    /// Advances active fade chunks for `text` at `now`, optionally snapping newly appended bytes
+    /// without starting fresh fade chunks when `allow_delta_fade` is `false` (e.g. stale off-screen
+    /// updates scrolled back into view long after streaming paused).
+    pub fn advance_with_policy(
+        &mut self,
+        text: &str,
+        now: Instant,
+        duration_ms: u64,
+        allow_delta_fade: bool,
+    ) -> StreamFadeFrame {
         let next_len = text.len();
 
         if duration_ms == 0 {
@@ -165,15 +326,17 @@ impl StreamFadeElementState {
         } else if next_len > self.total_len {
             self.sanitize_chunk_boundaries(text);
 
-            let delta_start = text.floor_char_boundary(self.total_len.min(next_len));
-            let delta_len = next_len.saturating_sub(delta_start);
+            if allow_delta_fade {
+                let delta_start = text.floor_char_boundary(self.total_len.min(next_len));
+                let delta_len = next_len.saturating_sub(delta_start);
 
-            if delta_len > INITIAL_FADE_MAX_BYTES {
-                self.chunks.clear();
-            } else if delta_len > 0 {
-                push_wave_chunks(text, delta_start, next_len, now, &mut self.chunks);
+                if delta_len > INITIAL_FADE_MAX_BYTES {
+                    self.chunks.clear();
+                } else if delta_len > 0 {
+                    push_wave_chunks(text, delta_start, next_len, now, &mut self.chunks);
 
-                self.enforce_chunk_limit();
+                    self.enforce_chunk_limit();
+                }
             }
 
             self.total_len = next_len;
@@ -531,13 +694,19 @@ fn is_soft_break_char(ch: char) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    use std::rc::Rc;
     use std::time::{Duration, Instant};
 
-    use gpui::{FontWeight, HighlightStyle, StrikethroughStyle, UnderlineStyle, hsla, px};
+    use gpui::{
+        FontWeight, HighlightStyle, SharedString, StrikethroughStyle, UnderlineStyle, hsla, px,
+    };
 
     use super::{
-        INITIAL_FADE_MAX_BYTES, MAX_STREAM_FADE_CHUNKS, StreamFadeElementState,
-        apply_stream_fade_to_highlights,
+        INITIAL_FADE_MAX_BYTES, MAX_STREAM_FADE_CHUNKS, STREAM_FADE_SETTLE_GRACE_MS,
+        StreamFadeElementState, StreamFadeItemState, StreamFadeLookup, StreamFadeSegmentKey,
+        StreamFadeStateStore, apply_stream_fade_to_highlights,
     };
 
     #[test]
@@ -778,5 +947,119 @@ mod tests {
                 .abs()
                 < 1e-4
         );
+    }
+
+    #[test]
+    fn state_store_preserves_settled_progress_and_suppresses_stale_offscreen_deltas() {
+        let t0 = Instant::now();
+        let duration_ms = 220;
+
+        let mut items = HashMap::new();
+
+        items.insert(
+            "a1".to_string(),
+            StreamFadeItemState::Streaming {
+                animate_initial: true,
+                last_update_at: Some(t0),
+            },
+        );
+
+        let store = Rc::new(RefCell::new(StreamFadeStateStore::<String>::new()));
+        let seg = StreamFadeSegmentKey::Auto(0);
+        let item_id = "a1".to_string();
+
+        // Initial render starts fading in.
+        let lookup0 = StreamFadeLookup {
+            items: &items,
+            states: &store,
+            now: t0,
+            duration_ms,
+            frame_interval: None,
+        };
+
+        let binding0 = lookup0.binding_for(&item_id).expect("active binding");
+
+        let frame0 = store
+            .borrow_mut()
+            .advance(&item_id, &seg, "Bottom line", t0, binding0.params);
+
+        assert!(frame0.needs_next_frame);
+        assert_eq!(frame0.ranges.len(), 1);
+        assert!(frame0.ranges[0].1 < 0.05);
+
+        // Advance past fade duration while still inside the item's freshness window:
+        // simulating virtualized scroll-out + scroll-back must NOT replay fade-in.
+        let t_settled = t0 + Duration::from_millis(duration_ms + 20);
+
+        let lookup_settled = StreamFadeLookup {
+            items: &items,
+            states: &store,
+            now: t_settled,
+            duration_ms,
+            frame_interval: None,
+        };
+
+        let binding_settled = lookup_settled.binding_for(&item_id).expect("still active");
+
+        assert!(
+            binding_settled.params.animate_initial,
+            "fresh streaming item still enables animate_initial for brand-new segments"
+        );
+
+        let frame_remount = store.borrow_mut().advance(
+            &item_id,
+            &seg,
+            "Bottom line",
+            t_settled,
+            binding_settled.params,
+        );
+
+        assert!(!frame_remount.needs_next_frame);
+        assert!(frame_remount.ranges.is_empty());
+
+        // Stale off-screen delta after streaming paused past settle grace must snap without fading.
+        let t_stale = t0 + Duration::from_millis(duration_ms + STREAM_FADE_SETTLE_GRACE_MS + 50);
+
+        let lookup_stale = StreamFadeLookup {
+            items: &items,
+            states: &store,
+            now: t_stale,
+            duration_ms,
+            frame_interval: None,
+        };
+
+        let binding_stale = lookup_stale.binding_for(&item_id).expect("still streaming");
+
+        assert!(!binding_stale.params.animate_initial);
+        assert!(!binding_stale.params.allow_delta_fade);
+
+        let frame_stale_delta = store.borrow_mut().advance(
+            &item_id,
+            &seg,
+            "Bottom line + stale offscreen text",
+            t_stale,
+            binding_stale.params,
+        );
+
+        assert!(!frame_stale_delta.needs_next_frame);
+        assert!(frame_stale_delta.ranges.is_empty());
+
+        let new_seg = StreamFadeSegmentKey::Keyed(SharedString::from("thought-1"));
+
+        let frame_stale_new_seg = store.borrow_mut().advance(
+            &item_id,
+            &new_seg,
+            "Stale brand-new segment",
+            t_stale,
+            binding_stale.params,
+        );
+
+        assert!(!frame_stale_new_seg.needs_next_frame);
+        assert!(frame_stale_new_seg.ranges.is_empty());
+
+        // Pruning settled items evicts their stored segment states.
+        store.borrow_mut().retain_items(|_| false);
+
+        assert_eq!(store.borrow().item_count(), 0);
     }
 }

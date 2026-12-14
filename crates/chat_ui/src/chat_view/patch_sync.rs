@@ -625,6 +625,7 @@ impl ChatView {
         self.last_stream_reconcile_at = None;
 
         self.stream_fade_items.clear();
+        self.stream_fade_states.borrow_mut().clear();
 
         for item in &self.items {
             match item {
@@ -633,6 +634,7 @@ impl ChatView {
                         msg.id.clone(),
                         StreamFadeItemState::Streaming {
                             animate_initial: false,
+                            last_update_at: None,
                         },
                     );
                 }
@@ -641,6 +643,7 @@ impl ChatView {
                         thought.id.clone(),
                         StreamFadeItemState::Streaming {
                             animate_initial: false,
+                            last_update_at: None,
                         },
                     );
                 }
@@ -815,7 +818,7 @@ impl ChatView {
                         }
 
                         if appended_stream {
-                            self.mark_item_streaming(item_id, fade_duration_ms, true);
+                            self.mark_item_streaming(item_id, fade_now, fade_duration_ms, true);
                         }
                     }
                     ViewOp::SetStreaming { item_id, streaming } => {
@@ -854,7 +857,12 @@ impl ChatView {
 
                         if changed_stream_state {
                             if *streaming {
-                                self.mark_item_streaming(item_id, fade_duration_ms, false);
+                                self.mark_item_streaming(
+                                    item_id,
+                                    fade_now,
+                                    fade_duration_ms,
+                                    false,
+                                );
                             } else {
                                 self.mark_item_settling(item_id, fade_now, fade_duration_ms);
                             }
@@ -902,6 +910,7 @@ impl ChatView {
                                         if msg.streaming {
                                             self.mark_item_streaming(
                                                 &msg.id,
+                                                fade_now,
                                                 fade_duration_ms,
                                                 false,
                                             );
@@ -919,6 +928,7 @@ impl ChatView {
                                         if thought.streaming {
                                             self.mark_item_streaming(
                                                 &thought.id,
+                                                fade_now,
                                                 fade_duration_ms,
                                                 false,
                                             );

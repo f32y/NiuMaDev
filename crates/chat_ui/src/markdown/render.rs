@@ -31,7 +31,7 @@ use crate::mermaid::{
     is_mermaid_language, peek_or_queue_mermaid,
 };
 use crate::selection::SelectionRenderContext;
-use crate::stream_fade::{StreamFadeParams, StreamFadeSpec};
+use crate::stream_fade::{StreamFadeBinding, StreamFadeSpec};
 
 pub type CodeBlockActionHandler = Rc<dyn Fn(SharedString, &mut Window, &mut App)>;
 
@@ -41,7 +41,7 @@ pub struct MarkdownRenderContext<'a> {
     pub expanded_code_blocks: &'a HashSet<SharedString>,
     pub mermaid_code_blocks: &'a HashSet<SharedString>,
     pub selection: Option<&'a SelectionRenderContext<'a>>,
-    pub stream_fade: Option<StreamFadeParams>,
+    pub stream_fade: Option<StreamFadeBinding<'a>>,
     pub stable_block_count: usize,
     pub on_copy_code: Option<CodeBlockActionHandler>,
     pub on_toggle_code_expand: Option<CodeBlockActionHandler>,
@@ -102,7 +102,7 @@ pub(crate) fn render_markdown_block_iter<'a>(
 fn render_markdown_block(
     block: &MarkdownBlock,
     block_idx: usize,
-    fade: Option<StreamFadeParams>,
+    fade: Option<StreamFadeBinding<'_>>,
     ctx: &MarkdownRenderContext<'_>,
     theme: &Theme,
     pending: &mut MarkdownPendingRequests<'_>,
@@ -500,7 +500,7 @@ fn render_markdown_image(
 
 fn render_selectable_spans(
     spans: &StyledSpans,
-    fade: Option<StreamFadeParams>,
+    fade: Option<StreamFadeBinding<'_>>,
     ctx: &MarkdownRenderContext<'_>,
     theme: &Theme,
 ) -> AnyElement {
@@ -748,7 +748,7 @@ fn render_code_block(
     line_count: usize,
     is_closed: bool,
     block_idx: usize,
-    fade: Option<StreamFadeParams>,
+    fade: Option<StreamFadeBinding<'_>>,
     ctx: &MarkdownRenderContext<'_>,
     theme: &Theme,
     pending_highlights: &mut Vec<HighlightRequest>,
@@ -1298,7 +1298,7 @@ fn render_code_body_section(
     is_closed: bool,
     block_idx: usize,
     scroll_id_suffix: &str,
-    fade: Option<StreamFadeParams>,
+    fade: Option<StreamFadeBinding<'_>>,
     ctx: &MarkdownRenderContext<'_>,
     theme: &Theme,
     pending_highlights: &mut Vec<HighlightRequest>,
@@ -1468,7 +1468,7 @@ fn render_table(
     rows: &[Vec<StyledSpans>],
     col_min_widths_bits: &[u32],
     block_idx: usize,
-    fade: Option<StreamFadeParams>,
+    fade: Option<StreamFadeBinding<'_>>,
     ctx: &MarkdownRenderContext<'_>,
     theme: &Theme,
     cx: &App,
@@ -1644,7 +1644,7 @@ fn render_table(
 fn render_footnotes(
     items: &[FootnoteItem],
     block_idx: usize,
-    fade: Option<StreamFadeParams>,
+    fade: Option<StreamFadeBinding<'_>>,
     ctx: &MarkdownRenderContext<'_>,
     theme: &Theme,
     pending: &mut MarkdownPendingRequests<'_>,

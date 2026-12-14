@@ -70,6 +70,7 @@ impl ChatView {
         let fade_lookup = (!self.stream_fade_items.is_empty() && fade_duration_ms > 0).then(|| {
             StreamFadeLookup {
                 items: &self.stream_fade_items,
+                states: &self.stream_fade_states,
                 now: cx.background_executor().now(),
                 duration_ms: fade_duration_ms,
                 frame_interval: fade_frame_interval,
@@ -177,7 +178,7 @@ impl ChatView {
                     mermaid_code_blocks: &self.mermaid_code_blocks,
                     selection: Some(&sel_ctx),
                     stream_fade: fade_lookup
-                        .and_then(|lookup| lookup.params_for(&assistant.item_id)),
+                        .and_then(|lookup| lookup.binding_for(&assistant.item_id)),
                     stable_block_count: assistant.stable_block_count,
                     on_copy_code: Some(Rc::clone(&cbs.on_copy_text)),
                     on_toggle_code_expand: Some(Rc::clone(&cbs.on_toggle_code_expand)),
