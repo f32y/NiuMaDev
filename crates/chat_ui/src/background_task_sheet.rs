@@ -173,6 +173,12 @@ impl BackgroundTaskSheet {
         }
 
         let changed_command = self.task.command != task.command;
+
+        let changed_output_meta = self.task.output_file != task.output_file
+            || self.task.output_preview != task.output_preview
+            || self.task.summary != task.summary
+            || self.task.error != task.error;
+
         let was_active = is_background_task_active(self.task.status);
         let now_active = is_background_task_active(task.status);
 
@@ -186,7 +192,7 @@ impl BackgroundTaskSheet {
             self.command_highlights = None;
         }
 
-        if was_active != now_active || !now_active {
+        if was_active != now_active || !now_active || changed_output_meta {
             self.refresh_output(cx);
             self.sync_poll_task(cx);
         }
@@ -203,6 +209,8 @@ impl BackgroundTaskSheet {
 
         self.task = task;
         self.lines = Rc::from([]);
+        self.last_snapshot_sig = None;
+        self.last_polled_elapsed_secs = 0;
         self.truncated = false;
         self.command_expanded = false;
         self.command_highlights = None;

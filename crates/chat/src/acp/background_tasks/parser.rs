@@ -446,9 +446,167 @@ pub(super) fn match_settlement_verb(
     None
 }
 
-pub(super) fn parse_task_settlement_notifications(
-    text: &str,
-) -> Vec<(String, BackgroundTaskStatus, Option<i32>)> {
+pub(super) const MAX_SETTLEMENT_PREVIEW_CHARS: usize = 4096;
+
+pub(super) struct ParsedTaskSettlement {
+    pub(super) task_id: String,
+    pub(super) status: BackgroundTaskStatus,
+    pub(super) exit_code: Option<i32>,
+    pub(super) output_preview: Option<String>,
+    pub(super) log_file_name: Option<String>,
+}
+
+pub(super) fn parse_u64_field(value: Option<&Value>) -> Option<u64> {
+    match value? {
+        Value::Number(num) => num.as_u64(),
+        Value::String(text) => text.trim().parse::<u64>().ok(),
+        _ => None,
+    }
+}
+
+pub(super) fn format_duration_seconds(total_secs: u64) -> String {
+    let hours = total_secs / 3600;
+    let mins = (total_secs % 3600) / 60;
+    let secs = total_secs % 60;
+
+    if hours > 0 {
+        if mins > 0 {
+            format!("{hours}h {mins}m")
+        } else {
+            format!("{hours}h")
+        }
+    } else if mins > 0 {
+        if secs > 0 {
+            format!("{mins}m {secs}s")
+        } else {
+            format!("{mins}m")
+        }
+    } else {
+        format!("{secs}s")
+    }
+}
+
+pub(super) fn is_one_shot_schedule_input(input_obj: Option<&Map<String, Value>>) -> bool {
+    let Some(obj) = input_obj else {
+        return false;
+    };
+
+    let has_duration = parse_u64_field(obj.get("DurationSeconds")).is_some();
+    let has_cron = non_empty_str(obj.get("CronExpression")).is_some();
+
+    if has_duration && !has_cron {
+        return true;
+    }
+
+    has_cron && parse_u64_field(obj.get("MaxIterations")) == Some(1)
+}
+
+pub(super) fn format_schedule_summary(input_obj: Option<&Map<String, Value>>) -> Option<String> {
+    let obj = input_obj?;
+
+    let mut lines = Vec::new();
+
+    if let Some(secs) = parse_u64_field(obj.get("DurationSeconds")) {
+        let mut header = format!("Timer: {}", format_duration_seconds(secs));
+
+        if let Some(cond) = non_empty_str(obj.get("TimerCondition"))
+            && !cond.eq_ignore_ascii_case("never")
+        {
+            header.push_str(&format!(" (cancel on: {cond})"));
+        }
+
+        lines.push(header);
+    } else if let Some(cron) = non_empty_str(obj.get("CronExpression")) {
+        let mut header = format!("Cron: {cron}");
+
+        if let Some(max_iter) = parse_u64_field(obj.get("MaxIterations")) {
+            header.push_str(&format!(" (max iterations: {max_iter})"));
+        }
+
+        lines.push(header);
+    }
+
+    if let Some(prompt) = non_empty_str(obj.get("Prompt")) {
+        lines.push(format!("Prompt: {prompt}"));
+    }
+
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
+pub(super) fn is_still_running_notice(text: &str) -> bool {
+    contains_ascii_case_insensitive(text, "still running")
+}
+
+pub(super) fn extract_log_name_anywhere(text: &str) -> Option<String> {
+    for line in text.lines() {
+        if let Some(name) = extract_log_name_from_path(line) {
+            return Some(name);
+        }
+    }
+
+    None
+}
+
+fn truncate_preview(text: &str, max_chars: usize) -> String {
+    let mut chars = text.chars();
+
+    let preview: String = chars.by_ref().take(max_chars).collect();
+
+    if chars.next().is_some() {
+        format!("{preview}...")
+    } else {
+        preview
+    }
+}
+
+fn clean_settlement_output_preview(raw_tail: &str) -> Option<String> {
+    let mut body = raw_tail.trim_start();
+
+    let lower = body.to_ascii_lowercase();
+
+    for prefix in ["with result:", "with output:", "with error:"] {
+        if lower.starts_with(prefix) && body.is_char_boundary(prefix.len()) {
+            body = &body[prefix.len()..];
+
+            break;
+        }
+    }
+
+    body = body.trim_start_matches([':', '.']).trim();
+
+    let kept_lines: Vec<&str> = body
+        .lines()
+        .filter(|line| {
+            let trimmed = line.trim();
+            let trimmed_lower = trimmed.to_ascii_lowercase();
+
+            !(trimmed_lower.starts_with("log:") && extract_log_name_from_path(trimmed).is_some())
+        })
+        .collect();
+
+    let cleaned = kept_lines.join("\n").trim().to_string();
+
+    (!cleaned.is_empty()).then(|| truncate_preview(&cleaned, MAX_SETTLEMENT_PREVIEW_CHARS))
+}
+
+fn slice_until_message_boundary(text: &str) -> &str {
+    let lower = text.to_ascii_lowercase();
+
+    let mut end = text.len();
+
+    for marker in ["</system_message>", "\n[message]"] {
+        if let Some(pos) = lower.find(marker)
+            && pos < end
+            && text.is_char_boundary(pos)
+        {
+            end = pos;
+        }
+    }
+
+    &text[..end]
+}
+
+pub(super) fn parse_task_settlement_notifications(text: &str) -> Vec<ParsedTaskSettlement> {
     let lower = text.to_ascii_lowercase();
     let bytes = lower.as_bytes();
 
@@ -507,15 +665,97 @@ pub(super) fn parse_task_settlement_notifications(
             };
 
             let snippet_start = &after_ws[matched_len..];
-            let snippet: String = snippet_start.chars().take(600).collect();
+            let bounded_tail = slice_until_message_boundary(snippet_start);
+            let snippet: String = bounded_tail.chars().take(600).collect();
 
             let (status, exit_code) = match forced_status {
                 Some(status) => (status, parse_sync_exit_code(&snippet)),
                 None => parse_completion_from_snippet(&snippet),
             };
 
-            results.push((task_id, status, exit_code));
+            let log_file_name = extract_log_name_anywhere(bounded_tail);
+            let output_preview = clean_settlement_output_preview(bounded_tail);
+
+            results.push(ParsedTaskSettlement {
+                task_id,
+                status,
+                exit_code,
+                output_preview,
+                log_file_name,
+            });
         }
+    }
+
+    results
+}
+
+/// Parses Antigravity `[Message] ... sender=<task_id> ... content=<text>` system messages
+/// emitted when scheduled timers or background tasks deliver a message to the parent session.
+pub(super) fn parse_sender_message_notifications(text: &str) -> Vec<(String, String)> {
+    let mut results = Vec::new();
+
+    let lines: Vec<&str> = text.lines().collect();
+
+    let mut idx = 0;
+
+    while idx < lines.len() {
+        let trimmed = lines[idx].trim();
+
+        if !trimmed.starts_with("[Message]") {
+            idx += 1;
+
+            continue;
+        }
+
+        let Some(sender_pos) = trimmed.find(" sender=") else {
+            idx += 1;
+
+            continue;
+        };
+
+        let after_sender = &trimmed[sender_pos + " sender=".len()..];
+
+        let sender_id: String = after_sender
+            .chars()
+            .take_while(|ch| is_valid_task_id_char(*ch))
+            .take(160)
+            .collect();
+
+        if sender_id.is_empty() {
+            idx += 1;
+
+            continue;
+        }
+
+        let mut content_parts = Vec::new();
+
+        if let Some(content_pos) = trimmed.find(" content=") {
+            let first = trimmed[content_pos + " content=".len()..].trim();
+
+            if !first.is_empty() {
+                content_parts.push(first);
+            }
+        }
+
+        idx += 1;
+
+        while idx < lines.len() {
+            let next_trimmed = lines[idx].trim();
+
+            if next_trimmed.eq_ignore_ascii_case("</SYSTEM_MESSAGE>")
+                || next_trimmed.starts_with("[Message]")
+            {
+                break;
+            }
+
+            content_parts.push(lines[idx]);
+
+            idx += 1;
+        }
+
+        let content = content_parts.join("\n").trim().to_string();
+
+        results.push((sender_id, content));
     }
 
     results

@@ -475,9 +475,10 @@ impl ActiveChat {
 
                     reactive_settle_action = core.note_background_work_updated();
 
-                    if core.waiting_for_background_work
-                        && !core.turn_in_flight
-                        && core.has_awaited_background_work()
+                    if (core.turn_in_flight && core.has_active_background_work())
+                        || (core.waiting_for_background_work
+                            && !core.turn_in_flight
+                            && core.has_awaited_background_work())
                     {
                         ensure_bg_poller = true;
                     }
@@ -544,9 +545,10 @@ impl ActiveChat {
 
                     reactive_settle_action = core.note_background_work_updated();
 
-                    if core.waiting_for_background_work
-                        && !core.turn_in_flight
-                        && core.has_awaited_background_work()
+                    if (core.turn_in_flight && core.has_active_background_work())
+                        || (core.waiting_for_background_work
+                            && !core.turn_in_flight
+                            && core.has_awaited_background_work())
                     {
                         ensure_bg_poller = true;
                     }

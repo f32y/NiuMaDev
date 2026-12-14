@@ -259,6 +259,15 @@ impl ChatCore {
             || !self.pending_urls.is_empty()
     }
 
+    fn has_active_background_work(&self) -> bool {
+        let has_active_bg = self
+            .background_tasks
+            .values()
+            .any(|task| task.status.is_active());
+
+        has_active_bg || self.subagents.has_active()
+    }
+
     fn has_awaited_background_work(&self) -> bool {
         let has_active_bg = self
             .background_tasks
@@ -1364,7 +1373,7 @@ impl ActiveChat {
         let started_at_ms = now_ms();
         let prompt_attachments = attachments.clone();
 
-        let (client, external_chat_id, submission_text, title_prompt) = {
+        let (client, external_chat_id, submission_text, title_prompt, has_active_bg_work) = {
             let mut core = self.core.lock();
 
             let Some(client) = core.client.clone() else {
@@ -1440,8 +1449,13 @@ impl ActiveChat {
                 core.external_chat_id.clone(),
                 submission_text,
                 title_prompt,
+                core.has_active_background_work(),
             )
         };
+
+        if has_active_bg_work {
+            self.ensure_background_work_poller();
+        }
 
         let active = Arc::clone(self);
 
@@ -1514,11 +1528,12 @@ impl ActiveChat {
                 let target = {
                     let core = active.core.lock();
 
-                    if core.closed
-                        || core.turn_in_flight
-                        || !core.waiting_for_background_work
-                        || !core.has_awaited_background_work()
-                    {
+                    let should_poll = !core.closed
+                        && ((core.turn_in_flight && core.has_active_background_work())
+                            || (core.waiting_for_background_work
+                                && core.has_awaited_background_work()));
+
+                    if !should_poll {
                         None
                     } else {
                         core.client

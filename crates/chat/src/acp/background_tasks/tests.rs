@@ -961,3 +961,452 @@ fn antigravity_observer_recognizes_unnamed_manage_task_list_settlement() {
     ));
     assert!(!observer.has_active_awaited_tasks());
 }
+
+#[test]
+fn antigravity_observer_schedule_timer_in_turn_handoff_and_completion() {
+    let mut observer = AntigravityBackgroundTaskObserver::default();
+
+    let (before, after) = run_update(
+        &mut observer,
+        json!({
+            "sessionId": "agy-1",
+            "update": {
+                "sessionUpdate": "tool_call",
+                "toolCallId": "call_timer_1",
+                "name": "schedule",
+                "title": "Run schedule",
+                "kind": "other",
+                "status": "in_progress",
+                "rawInput": {
+                    "DurationSeconds": 150,
+                    "Prompt": "Check fastsh session s1 for release build completion."
+                }
+            }
+        }),
+        false,
+    );
+
+    assert!(before.is_empty());
+    assert!(after.is_empty());
+
+    // Assistant replies while timer is waiting -> promoted as an active Monitor task with summary.
+    let (before_chunk, after_chunk) = run_update(
+        &mut observer,
+        json!({
+            "sessionId": "agy-1",
+            "update": {
+                "sessionUpdate": "agent_message_chunk",
+                "content": { "type": "text", "text": "Waiting for release build..." }
+            }
+        }),
+        false,
+    );
+
+    assert_eq!(before_chunk.len(), 1);
+    assert!(after_chunk.is_empty());
+
+    match &before_chunk[0] {
+        ClientEvent::BackgroundTaskUpserted(task) => {
+            assert_eq!(task.task_id.as_str(), "call_timer_1");
+            assert_eq!(task.task_kind, BackgroundTaskKind::Monitor);
+            assert_eq!(task.status, BackgroundTaskStatus::Running);
+            assert_eq!(task.has_output, Some(true));
+            assert_eq!(
+                task.summary.as_deref(),
+                Some(
+                    "Timer: 2m 30s\nPrompt: Check fastsh session s1 for release build completion."
+                )
+            );
+        }
+        _ => panic!("expected promoted schedule BackgroundTaskUpserted"),
+    }
+
+    assert!(observer.has_active_tasks());
+    assert!(observer.has_active_awaited_tasks());
+
+    // Timer expires: Antigravity ACP sends tool_call_update(completed) with no rawOutput.
+    // It must settle to Completed instead of fabricating a zombie Running task.
+    let (_, settled) = run_update(
+        &mut observer,
+        json!({
+            "sessionId": "agy-1",
+            "update": {
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "call_timer_1",
+                "status": "completed"
+            }
+        }),
+        false,
+    );
+
+    assert_eq!(settled.len(), 1);
+
+    match &settled[0] {
+        ClientEvent::BackgroundTaskUpserted(task) => {
+            assert_eq!(task.task_id.as_str(), "call_timer_1");
+            assert_eq!(task.status, BackgroundTaskStatus::Completed);
+            assert_eq!(task.has_output, Some(true));
+            assert_eq!(
+                task.summary.as_deref(),
+                Some(
+                    "Timer: 2m 30s\nPrompt: Check fastsh session s1 for release build completion."
+                )
+            );
+        }
+        _ => panic!("expected settled schedule BackgroundTaskUpserted"),
+    }
+
+    assert!(!observer.has_active_tasks());
+    assert!(!observer.has_active_awaited_tasks());
+}
+
+#[test]
+fn antigravity_observer_schedule_completion_without_handoff_does_not_create_zombie_task() {
+    let mut observer = AntigravityBackgroundTaskObserver::default();
+
+    run_update(
+        &mut observer,
+        json!({
+            "sessionId": "agy-1",
+            "update": {
+                "sessionUpdate": "tool_call",
+                "toolCallId": "call_timer_direct",
+                "name": "schedule",
+                "title": "Run schedule",
+                "kind": "other",
+                "status": "in_progress",
+                "rawInput": {
+                    "DurationSeconds": 120,
+                    "Prompt": "Check release build"
+                }
+            }
+        }),
+        false,
+    );
+
+    let (_, after) = run_update(
+        &mut observer,
+        json!({
+            "sessionId": "agy-1",
+            "update": {
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "call_timer_direct",
+                "status": "completed"
+            }
+        }),
+        false,
+    );
+
+    assert!(
+        after.is_empty(),
+        "completed schedule without explicit background announcement must not spawn a zombie Running task"
+    );
+    assert!(!observer.has_active_tasks());
+    assert!(!observer.has_active_awaited_tasks());
+}
+
+#[test]
+fn antigravity_observer_settles_explicit_one_shot_timer_on_sender_message() {
+    let mut observer = AntigravityBackgroundTaskObserver::default();
+
+    run_update(
+        &mut observer,
+        json!({
+            "sessionId": "agy-1",
+            "update": {
+                "sessionUpdate": "tool_call",
+                "toolCallId": "call_sched_explicit",
+                "name": "schedule",
+                "status": "in_progress",
+                "rawInput": {
+                    "DurationSeconds": 150,
+                    "Prompt": "Check fastsh session s1 for release build completion."
+                }
+            }
+        }),
+        false,
+    );
+
+    let (_, promoted) = run_update(
+        &mut observer,
+        json!({
+            "sessionId": "agy-1",
+            "update": {
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "call_sched_explicit",
+                "status": "completed",
+                "rawOutput": "Tool is running as a background task with task id: conv-1/task-191\nTask Description: Timer: 2m 30s, Prompt: Check fastsh session s1 for release build completion.\nTask logs are available at: file:///C:/tmp/brain/conv-1/.system_generated/tasks/task-191.log"
+            }
+        }),
+        false,
+    );
+
+    assert_eq!(promoted.len(), 1);
+    assert!(observer.has_active_tasks());
+
+    let settled = observer.observe_notification_text(
+        "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-14T08:25:37Z sender=conv-1/task-191 priority=MESSAGE_PRIORITY_HIGH content=Check fastsh session s1 for release build completion.\n</SYSTEM_MESSAGE>",
+    );
+
+    assert_eq!(settled.len(), 1);
+    assert_eq!(settled[0].task_id.as_str(), "conv-1/task-191");
+    assert_eq!(settled[0].status, BackgroundTaskStatus::Completed);
+    assert_eq!(
+        settled[0].output_preview.as_deref(),
+        Some("Check fastsh session s1 for release build completion.")
+    );
+    assert_eq!(settled[0].has_output, Some(true));
+    assert!(!observer.has_active_tasks());
+}
+
+#[test]
+fn antigravity_observer_ignores_still_running_and_recurring_cron_sender_messages() {
+    let mut observer = AntigravityBackgroundTaskObserver::default();
+
+    // 1. Background run_command must NOT settle on NotificationTimeoutSeconds heartbeat.
+    run_update(
+        &mut observer,
+        json!({
+            "sessionId": "agy-1",
+            "update": {
+                "sessionUpdate": "tool_call",
+                "toolCallId": "tc-cmd-hb",
+                "name": "run_command",
+                "status": "in_progress",
+                "rawInput": { "CommandLine": "cargo build --release" }
+            }
+        }),
+        false,
+    );
+
+    run_update(
+        &mut observer,
+        json!({
+            "sessionId": "agy-1",
+            "update": {
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "tc-cmd-hb",
+                "status": "completed",
+                "rawOutput": "Tool is running as a background task with task id: conv-1/task-50"
+            }
+        }),
+        false,
+    );
+
+    let heartbeat = observer.observe_notification_text(
+        "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-14T08:25:37Z sender=conv-1/task-50 priority=MESSAGE_PRIORITY_HIGH content=Background command is still running after 180s: cargo build --release\n</SYSTEM_MESSAGE>",
+    );
+
+    assert!(heartbeat.is_empty());
+    assert!(observer.has_active_awaited_tasks());
+
+    // 2. Recurring cron schedule must NOT settle on a single periodic firing.
+    run_update(
+        &mut observer,
+        json!({
+            "sessionId": "agy-1",
+            "update": {
+                "sessionUpdate": "tool_call",
+                "toolCallId": "tc-cron",
+                "name": "schedule",
+                "status": "in_progress",
+                "rawInput": {
+                    "CronExpression": "*/5 * * * *",
+                    "Prompt": "Check deployment health"
+                }
+            }
+        }),
+        false,
+    );
+
+    run_update(
+        &mut observer,
+        json!({
+            "sessionId": "agy-1",
+            "update": {
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "tc-cron",
+                "status": "completed",
+                "rawOutput": "Tool is running as a background task with task id: conv-1/task-51"
+            }
+        }),
+        false,
+    );
+
+    let cron_tick = observer.observe_notification_text(
+        "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-14T08:30:00Z sender=conv-1/task-51 priority=MESSAGE_PRIORITY_HIGH content=Check deployment health\n</SYSTEM_MESSAGE>",
+    );
+
+    assert!(cron_tick.is_empty());
+    assert!(observer.has_active_tasks());
+}
+
+#[test]
+fn antigravity_observer_preserves_output_and_log_file_on_settlement() {
+    let mut observer = AntigravityBackgroundTaskObserver::default();
+
+    // 1. In-turn handoff command settling via tool_call_update preserves output_preview.
+    run_update(
+        &mut observer,
+        json!({
+            "sessionId": "agy-1",
+            "update": {
+                "sessionUpdate": "tool_call",
+                "toolCallId": "tc-handoff-out",
+                "name": "run_command",
+                "kind": "execute",
+                "status": "in_progress",
+                "rawInput": { "CommandLine": "cargo test" }
+            }
+        }),
+        false,
+    );
+
+    run_update(
+        &mut observer,
+        json!({
+            "sessionId": "agy-1",
+            "update": {
+                "sessionUpdate": "agent_message_chunk",
+                "content": { "type": "text", "text": "Running tests..." }
+            }
+        }),
+        false,
+    );
+
+    let (_, settled_handoff) = run_update(
+        &mut observer,
+        json!({
+            "sessionId": "agy-1",
+            "update": {
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "tc-handoff-out",
+                "status": "completed",
+                "rawOutput": "Command exited with code 0.\nAll 42 tests passed."
+            }
+        }),
+        false,
+    );
+
+    assert_eq!(settled_handoff.len(), 1);
+
+    match &settled_handoff[0] {
+        ClientEvent::BackgroundTaskUpserted(task) => {
+            assert_eq!(task.status, BackgroundTaskStatus::Completed);
+            assert_eq!(task.has_output, Some(true));
+            assert!(
+                task.output_preview
+                    .as_deref()
+                    .is_some_and(|text| text.contains("All 42 tests passed."))
+            );
+        }
+        _ => panic!("expected settled BackgroundTaskUpserted"),
+    }
+
+    // 2. Explicit background task settling via SYSTEM_MESSAGE attaches output_preview & log_file.
+    run_update(
+        &mut observer,
+        json!({
+            "sessionId": "agy-1",
+            "update": {
+                "sessionUpdate": "tool_call",
+                "toolCallId": "tc-bg-msg",
+                "name": "run_command",
+                "status": "in_progress",
+                "rawInput": { "CommandLine": "cargo build" }
+            }
+        }),
+        false,
+    );
+
+    run_update(
+        &mut observer,
+        json!({
+            "sessionId": "agy-1",
+            "update": {
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "tc-bg-msg",
+                "status": "completed",
+                "rawOutput": "Tool is running as a background task with task id: conv-1/task-88"
+            }
+        }),
+        false,
+    );
+
+    let settled_msg = observer.observe_notification_text(
+        "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-14T08:30:00Z sender=conv-1/task-88 content=Task id \"conv-1/task-88\" finished with result:\nDuration: 12s\nCommand exited with code 0.\n\nCommand output:\nBuild succeeded\nLog: file:///C:/tmp/brain/conv-1/.system_generated/tasks/task-88.log\n</SYSTEM_MESSAGE>",
+    );
+
+    assert_eq!(settled_msg.len(), 1);
+    assert_eq!(settled_msg[0].status, BackgroundTaskStatus::Completed);
+    assert_eq!(settled_msg[0].exit_code, Some(0));
+    assert_eq!(settled_msg[0].output_file.as_deref(), Some("task-88.log"));
+    assert_eq!(settled_msg[0].has_output, Some(true));
+    assert!(
+        settled_msg[0]
+            .output_preview
+            .as_deref()
+            .is_some_and(|text| text.contains("Build succeeded"))
+    );
+}
+
+#[test]
+fn antigravity_observer_settles_in_turn_handoff_daemon_on_terminal_update() {
+    let mut observer = AntigravityBackgroundTaskObserver::default();
+
+    run_update(
+        &mut observer,
+        json!({
+            "sessionId": "agy-1",
+            "update": {
+                "sessionUpdate": "tool_call",
+                "toolCallId": "tc-daemon-handoff",
+                "name": "run_command",
+                "kind": "execute",
+                "status": "in_progress",
+                "rawInput": {
+                    "CommandLine": "pnpm dev",
+                    "IsDaemon": true
+                }
+            }
+        }),
+        false,
+    );
+
+    let (before, _) = run_update(
+        &mut observer,
+        json!({
+            "sessionId": "agy-1",
+            "update": {
+                "sessionUpdate": "agent_message_chunk",
+                "content": { "type": "text", "text": "Dev server started." }
+            }
+        }),
+        false,
+    );
+
+    assert_eq!(before.len(), 1);
+    assert!(observer.has_active_tasks());
+
+    let (_, settled) = run_update(
+        &mut observer,
+        json!({
+            "sessionId": "agy-1",
+            "update": {
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "tc-daemon-handoff",
+                "status": "completed"
+            }
+        }),
+        false,
+    );
+
+    assert_eq!(settled.len(), 1);
+    assert!(matches!(
+        &settled[0],
+        ClientEvent::BackgroundTaskUpserted(task)
+            if task.task_id.as_str() == "tc-daemon-handoff"
+                && task.status == BackgroundTaskStatus::Completed
+    ));
+    assert!(!observer.has_active_tasks());
+}

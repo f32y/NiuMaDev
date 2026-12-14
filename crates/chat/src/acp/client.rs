@@ -482,7 +482,7 @@ impl AcpClient {
             let state = self.shared.lock();
 
             let check_subagents = state.had_live_subagent_activity;
-            let check_bg_tasks = state.background_observer.has_active_awaited_tasks();
+            let check_bg_tasks = state.background_observer.has_active_tasks();
 
             if !check_subagents && !check_bg_tasks {
                 return;
