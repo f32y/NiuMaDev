@@ -3,6 +3,7 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::future::poll_fn;
 use std::io::{self, ErrorKind};
+use std::ops::Range;
 use std::path::PathBuf;
 use std::pin::pin;
 use std::sync::Arc;
@@ -21,8 +22,8 @@ use crate::blocks::{BlockEntry, BlockEvent, BlockMeta, BlockSnapshotStore, Block
 use crate::frame::{FrameStore, PublishedFrame};
 use crate::ghostty::{
     BlockHandle, BlockPlacement, ClipboardKind, CursorShape, GhosttyTerminal, ImageDelta, KeyInput,
-    MouseEventInput, OptionAsAlt, ProgressReport, TerminalModes, TerminalPalette, encode_focus,
-    mode,
+    LiveScrollbackMode, MouseEventInput, OptionAsAlt, ProgressReport, TerminalModes,
+    TerminalPalette, encode_focus, mode,
 };
 use crate::osc133::{CommandCapture, CommandStart, PromptSniffer, SnifferMark};
 #[cfg(windows)]
@@ -80,6 +81,7 @@ pub(crate) enum TermioCmd {
     ScrollDelta(isize),
     ScrollTo(u64),
     ScrollToBottom,
+    SetLiveScrollbackWindow(Option<Range<usize>>),
     SetVisible(bool),
     SetPalette(TerminalPalette),
     SetCursorShape(CursorShape),
@@ -215,6 +217,7 @@ pub(crate) struct Termio<P: AsyncPty> {
     activity: ActivityTracker,
     launch_cwd: Option<PathBuf>,
     command_blocks: bool,
+    live_scrollback_window: Option<Range<usize>>,
     visible: bool,
     mark_seq: u64,
     content_version: u64,
@@ -254,6 +257,7 @@ impl<P: AsyncPty> Termio<P> {
             activity: ActivityTracker::new(Instant::now()),
             launch_cwd: None,
             command_blocks: init.command_blocks,
+            live_scrollback_window: None,
             visible: init.visible,
             mark_seq: 0,
             content_version: 0,
@@ -465,6 +469,7 @@ impl<P: AsyncPty> Termio<P> {
     }
 
     fn on_pty_chunk(&mut self, input: &[u8]) {
+        let prev_history_epoch = self.block_store.history_epoch();
         let engine_cell = RefCell::new(&mut self.ghostty);
         let launch_cwd = &mut self.launch_cwd;
         let mark_seq = &mut self.mark_seq;
@@ -502,6 +507,10 @@ impl<P: AsyncPty> Termio<P> {
                 );
             },
         );
+
+        if self.block_store.history_epoch() != prev_history_epoch {
+            self.live_scrollback_window = None;
+        }
 
         if let Some(trusted) = self.sniffer.take_boundary_trust_changed() {
             self.emit(TerminalEvent::PromptBoundaryTrusted(trusted));
@@ -595,7 +604,15 @@ impl<P: AsyncPty> Termio<P> {
             return Ok(());
         }
 
-        match self.ghostty.extract_frame() {
+        let live_scrollback_mode = if !alt_screen && self.block_list_enabled() {
+            LiveScrollbackMode::Enabled {
+                requested_window: self.live_scrollback_window.clone(),
+            }
+        } else {
+            LiveScrollbackMode::Disabled
+        };
+
+        match self.ghostty.extract_frame(&live_scrollback_mode) {
             Ok(mut extracted) => {
                 if self.ghostty.progress_active() {
                     extracted.cursor.visible = false;
@@ -614,6 +631,7 @@ impl<P: AsyncPty> Termio<P> {
                     rows: self.ghostty.rows(),
                     viewport_top: self.ghostty.viewport_top_screen(),
                     rows_data: extracted.rows,
+                    live_scrollback: extracted.live_scrollback,
                     cursor: extracted.cursor,
                     colors: extracted.colors,
                     scrollbar: extracted.scrollbar,
@@ -692,6 +710,16 @@ impl<P: AsyncPty> Termio<P> {
                     ) {
                         self.pending_commands
                             .push_back((TermioCmd::ScrollToBottom, None));
+                    }
+                }
+                TermioCmd::SetLiveScrollbackWindow(window) => {
+                    if let Some((TermioCmd::SetLiveScrollbackWindow(prev), _)) =
+                        self.pending_commands.back_mut()
+                    {
+                        *prev = window;
+                    } else {
+                        self.pending_commands
+                            .push_back((TermioCmd::SetLiveScrollbackWindow(window), None));
                     }
                 }
                 TermioCmd::Input(bytes) => {
@@ -842,6 +870,15 @@ impl<P: AsyncPty> Termio<P> {
                     self.ghostty.scroll_viewport_bottom();
                     self.publish_command();
                 }
+                TermioCmd::SetLiveScrollbackWindow(window) => {
+                    if self.live_scrollback_window != window {
+                        self.live_scrollback_window = window;
+
+                        if !self.ghostty.mode(mode::ALT_SCREEN) && self.block_list_enabled() {
+                            self.publish_command();
+                        }
+                    }
+                }
                 TermioCmd::SetVisible(visible) => {
                     let became_visible = !self.visible && visible;
 
@@ -864,9 +901,21 @@ impl<P: AsyncPty> Termio<P> {
                     }
                 }
                 TermioCmd::SetCommandBlocks(enabled) => {
-                    self.command_blocks = enabled;
+                    if self.command_blocks != enabled {
+                        self.command_blocks = enabled;
+
+                        if enabled && !self.ghostty.mode(mode::ALT_SCREEN) {
+                            self.ghostty.scroll_viewport_bottom();
+                        } else if !enabled && self.block_store.is_empty() {
+                            self.live_scrollback_window = None;
+                        }
+
+                        self.publish_command();
+                    }
                 }
                 TermioCmd::Clear => {
+                    self.live_scrollback_window = None;
+
                     if self.command_blocks && !self.ghostty.mode(mode::ALT_SCREEN) {
                         self.ghostty.clear_blocks();
                         self.ghostty.write_vt(BLOCK_BOUNDARY_CLEAR);
@@ -918,6 +967,10 @@ impl<P: AsyncPty> Termio<P> {
         self.publish_command();
 
         grid_changed
+    }
+
+    fn block_list_enabled(&self) -> bool {
+        self.command_blocks || !self.block_store.is_empty()
     }
 
     fn publish_command(&mut self) {

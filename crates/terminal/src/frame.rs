@@ -4,8 +4,8 @@ use std::sync::Arc;
 use parking_lot::Mutex;
 
 use crate::ghostty::{
-    ColorsSnapshot, CursorSnapshot, RawPalette, ScrollbarInfo, SnapshotPlacement, SnapshotRow,
-    TerminalModes, TerminalPalette,
+    ColorsSnapshot, CursorSnapshot, LiveScrollbackSnapshot, RawPalette, ScrollbarInfo,
+    SnapshotPlacement, SnapshotRow, TerminalModes, TerminalPalette,
 };
 
 /// Immutable published snapshot of the live terminal viewport.
@@ -17,6 +17,7 @@ pub struct PublishedFrame {
     pub rows: u16,
     pub viewport_top: Option<u32>,
     pub rows_data: Vec<Arc<SnapshotRow>>,
+    pub live_scrollback: Arc<LiveScrollbackSnapshot>,
     pub cursor: CursorSnapshot,
     pub colors: ColorsSnapshot,
     pub scrollbar: ScrollbarInfo,
@@ -41,6 +42,7 @@ impl PublishedFrame {
             rows,
             viewport_top: Some(0),
             rows_data: vec![blank_row; rows as usize],
+            live_scrollback: Arc::new(LiveScrollbackSnapshot::default()),
             cursor: CursorSnapshot {
                 col: 0,
                 row: 0,
@@ -70,6 +72,31 @@ impl PublishedFrame {
 
     pub fn row(&self, index: usize) -> Option<&SnapshotRow> {
         self.rows_data.get(index).map(Arc::as_ref)
+    }
+
+    /// Number of live scrollback rows above the active viewport tracked in `live_scrollback`.
+    /// Returns `0` in ClassicGrid / alternate-screen mode.
+    pub fn live_scrollback_rows(&self) -> usize {
+        self.live_scrollback.total_scrollback_rows
+    }
+
+    /// Total rows addressable in the live block (`live_scrollback_rows() + rows_data.len()`).
+    pub fn live_block_row_count(&self) -> usize {
+        self.live_scrollback
+            .total_scrollback_rows
+            .saturating_add(self.rows_data.len())
+    }
+
+    /// Reads a row from the live block in block-local coordinates
+    /// (`0..live_scrollback_rows()` reads from `live_scrollback`; above that reads from `rows_data`).
+    pub fn live_block_row(&self, local_row: usize) -> Option<&SnapshotRow> {
+        let scrollback = self.live_scrollback.total_scrollback_rows;
+
+        if local_row < scrollback {
+            self.live_scrollback.row(local_row)
+        } else {
+            self.row(local_row - scrollback)
+        }
     }
 
     /// Exports visible rows as plain text with soft wraps joined and trailing

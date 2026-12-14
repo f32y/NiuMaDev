@@ -22,13 +22,13 @@ pub use crate::ghostty::GhosttyTerminal;
 pub use crate::ghostty::{
     BlockHandle, BlockPlacement, BlockReader, BlockRef, CellFlags, CellStyle, CellText, CellWide,
     ClipboardKind, ColorsSnapshot, CursorShape, CursorSnapshot, GraphicData, GraphicId,
-    HyperlinkSpan, ImageDelta, IncompletePlacement, KeyAction, KeyEncoder, KeyInput, MouseAction,
-    MouseButton, MouseEncoder, MouseEventInput, OptionAsAlt, PLACEHOLDER, PasteOutcome,
-    PixelFormat, PlaceholderRun, ProgressReport, ProgressState, RawPalette, Rgb, RowMeta,
-    RunGeometry, ScrollbarInfo, SnapshotPlacement, SnapshotRow, TerminalCell, TerminalInitConfig,
-    TerminalKey, TerminalModes, TerminalModifiers, TerminalPalette, UnderlineStyle, VtError,
-    VtResult, compute_run_geometry, encode_focus, encode_paste, format_shell_command_for_input,
-    is_paste_safe,
+    HyperlinkSpan, ImageDelta, IncompletePlacement, KeyAction, KeyEncoder, KeyInput,
+    LiveScrollbackSnapshot, MouseAction, MouseButton, MouseEncoder, MouseEventInput, OptionAsAlt,
+    PLACEHOLDER, PasteOutcome, PixelFormat, PlaceholderRun, ProgressReport, ProgressState,
+    RawPalette, Rgb, RowMeta, RunGeometry, ScrollbarInfo, SnapshotPlacement, SnapshotRow,
+    TerminalCell, TerminalInitConfig, TerminalKey, TerminalModes, TerminalModifiers,
+    TerminalPalette, UnderlineStyle, VtError, VtResult, compute_run_geometry, encode_focus,
+    encode_paste, format_shell_command_for_input, is_paste_safe,
 };
 pub use crate::links::{LinkTarget, ResolvedLink, RowLinkInput, RowSegment, resolve_link};
 pub use crate::osc133::{

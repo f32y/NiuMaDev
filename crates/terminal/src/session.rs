@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io;
+use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -345,6 +346,16 @@ impl TerminalSession {
 
     pub fn scroll_to_bottom(&self) {
         let _ = self.inner.cmd_tx.send(TermioCmd::ScrollToBottom);
+    }
+
+    /// Requests a specific screen-row window of live scrollback rows (`PointTag::SCREEN` indices)
+    /// to be snapshotted into `PublishedFrame::live_scrollback` in BlockList mode.
+    /// Passing `None` returns to the lightweight default tail overscan.
+    pub fn set_live_scrollback_window(&self, window: Option<Range<usize>>) {
+        let _ = self
+            .inner
+            .cmd_tx
+            .send(TermioCmd::SetLiveScrollbackWindow(window));
     }
 
     pub fn set_visible(&self, visible: bool) {

@@ -10,8 +10,8 @@ use gpui::{
     Pixels, ScrollEvent, SharedString, Style, Styled, TextRun, Window, fill, list, px, relative,
 };
 use nmd_terminal::{
-    BlockEntry, BlockReader, BlockSnapshot, PaneController, PtySize, PublishedFrame, Rgb,
-    SearchMatchIndex, SearchMatchLocation, SelectionRange, TerminalSession,
+    BlockEntry, BlockReader, BlockSnapshot, LiveScrollbackSnapshot, PaneController, PtySize,
+    PublishedFrame, Rgb, SearchMatchIndex, SearchMatchLocation, SelectionRange, TerminalSession,
 };
 use nmd_ui::TwoGenCache;
 use rustc_hash::FxHashSet;
@@ -35,8 +35,13 @@ use crate::viewport::{
 };
 
 const FROZEN_ROW_CACHE_GENERATION_LIMIT: usize = 256;
+const LIVE_SCROLLBACK_ROW_CACHE_GENERATION_LIMIT: usize = 256;
+const LIVE_SCROLLBACK_OVERSCAN: usize = 256;
+const LIVE_SCROLLBACK_REFETCH_MARGIN: usize = 64;
 
 type FrozenRowCacheKey = (u64, u64, usize, Rgb, Rgb);
+
+type LiveScrollbackRowCacheKey = (u64, usize, u64, Rgb, Rgb);
 
 /// Bounded two-generation cache of immutable frozen-block `DisplayLine`s so scrolling,
 /// hovering, and selecting in frozen blocks avoid repeated `BlockRef::read_row` + shaping prep.
@@ -75,6 +80,34 @@ impl FrozenRowCache {
     }
 }
 
+/// Bounded two-generation cache of live scrollback `DisplayLine`s so scrolling through
+/// a running block's scrollback avoids repeated `build_display_line` work.
+pub struct LiveScrollbackRowCache {
+    cache: TwoGenCache<LiveScrollbackRowCacheKey, DisplayLine>,
+}
+
+impl Default for LiveScrollbackRowCache {
+    fn default() -> Self {
+        Self {
+            cache: TwoGenCache::new(LIVE_SCROLLBACK_ROW_CACHE_GENERATION_LIMIT),
+        }
+    }
+}
+
+impl LiveScrollbackRowCache {
+    pub fn get(&mut self, key: LiveScrollbackRowCacheKey) -> Option<DisplayLine> {
+        self.cache.get_promoted(key).cloned()
+    }
+
+    pub fn insert(&mut self, key: LiveScrollbackRowCacheKey, line: DisplayLine) {
+        self.cache.insert(key, line);
+    }
+
+    pub fn clear(&mut self) {
+        self.cache.clear();
+    }
+}
+
 /// Mutable rendering caches shared across elements within a single `TerminalPane`
 /// via `Rc<RefCell<_>>` so prepaint/paint update hit maps and line caches without
 /// triggering recursive GPUI entity updates.
@@ -83,6 +116,8 @@ pub struct TerminalRenderState {
     pub shaped_cache: ShapedLineCache,
     pub frozen_images: FrozenImageCache,
     pub frozen_rows: FrozenRowCache,
+    pub live_scrollback_rows: LiveScrollbackRowCache,
+    pub last_live_scrollback_request: Option<(Range<usize>, u64)>,
     pub hit_map: FrozenHitMap,
     pub last_pty_size: Option<PtySize>,
     pub last_cell: CellMetrics,
@@ -96,6 +131,8 @@ impl TerminalRenderState {
             shaped_cache: ShapedLineCache::default(),
             frozen_images: FrozenImageCache::new(release),
             frozen_rows: FrozenRowCache::default(),
+            live_scrollback_rows: LiveScrollbackRowCache::default(),
+            last_live_scrollback_request: None,
             hit_map: FrozenHitMap::default(),
             last_pty_size: None,
             last_cell: CellMetrics::default(),
@@ -106,6 +143,7 @@ impl TerminalRenderState {
     pub fn invalidate_theme(&mut self) {
         self.frame_cache.invalidate_theme();
         self.frozen_rows.clear();
+        self.live_scrollback_rows.clear();
     }
 
     /// Re-measures font cell metrics only when family, size, or line-height changes.
@@ -361,6 +399,7 @@ impl Element for TerminalGridElement {
                 cell,
                 origin_x,
                 live_origin_y,
+                0,
                 0..frame.rows_data.len(),
                 0,
                 bounds,
@@ -385,6 +424,7 @@ impl Element for TerminalGridElement {
 struct BlockListFrameSnapshot {
     catalog: Rc<BlockCatalogSnapshot>,
     live_rows: usize,
+    live_scrollback_rows: usize,
     has_active_command: bool,
     block_reader: BlockReader,
 }
@@ -407,10 +447,12 @@ impl BlockListElement {
         has_active_command: bool,
     ) -> Self {
         let block_reader = input.session.block_reader().clone();
+        let live_scrollback_rows = input.frame.live_scrollback_rows();
 
         let snapshot = Rc::new(BlockListFrameSnapshot {
             catalog,
             live_rows,
+            live_scrollback_rows,
             has_active_command,
             block_reader,
         });
@@ -661,7 +703,8 @@ impl Element for BlockListItemElement {
         let is_live = self.item_ix >= self.snapshot.catalog.entries.len();
 
         let (total_rows, unified_start, block_id, accent, header) = if is_live {
-            state.hit_map.live_origin_y = content_top;
+            state.hit_map.live_origin_y =
+                content_top + self.snapshot.live_scrollback_rows as f32 * cell.height_px;
 
             let live_accent = if self.snapshot.has_active_command {
                 self.input.theme.block_running
@@ -689,6 +732,16 @@ impl Element for BlockListItemElement {
         };
 
         let row_range = visible_rows(total_rows, item_top_in_vp, pane_height, cell.height_px);
+
+        if is_live {
+            sync_live_scrollback_window(
+                &mut state,
+                &self.input.session,
+                &self.input.frame.live_scrollback,
+                self.snapshot.live_scrollback_rows,
+                &row_range,
+            );
+        }
 
         for local_row in row_range.clone() {
             let y_top = content_top + local_row as f32 * cell.height_px;
@@ -753,6 +806,7 @@ impl Element for BlockListItemElement {
                 cell,
                 origin_x,
                 prepaint.content_top,
+                self.snapshot.live_scrollback_rows,
                 prepaint.visible_row_range.clone(),
                 prepaint.unified_line_start,
                 viewport_bounds,
@@ -889,15 +943,63 @@ impl Element for BlockListItemElement {
 
 /// Computes the height-driving row count of the trailing live item inside `BlockListElement`.
 pub fn live_rows_for_block_list(frame: &PublishedFrame) -> usize {
-    if frame.scrollbar.total > frame.scrollbar.len {
+    let scrollback = frame.live_scrollback_rows();
+
+    let active = if scrollback > 0 && !frame.cursor.in_viewport {
         frame.rows_data.len().max(1)
     } else {
         used_live_rows(frame)
+    };
+
+    scrollback.saturating_add(active).max(1)
+}
+
+fn sync_live_scrollback_window(
+    state: &mut TerminalRenderState,
+    session: &TerminalSession,
+    sb: &LiveScrollbackSnapshot,
+    scrollback_rows: usize,
+    visible_row_range: &Range<usize>,
+) {
+    let vis_start = visible_row_range.start.min(scrollback_rows);
+    let vis_end = visible_row_range.end.min(scrollback_rows);
+
+    if scrollback_rows == 0 || vis_start >= vis_end {
+        if state.last_live_scrollback_request.take().is_some() {
+            session.set_live_scrollback_window(None);
+        }
+
+        return;
+    }
+
+    let sb_start = sb.start_row;
+    let sb_end = sb.end_row();
+    let missing_visible = vis_start < sb_start || vis_end > sb_end;
+
+    let needs_more_above =
+        vis_start > 0 && vis_start.saturating_sub(LIVE_SCROLLBACK_REFETCH_MARGIN) < sb_start;
+
+    let needs_more_below = vis_end < scrollback_rows
+        && vis_end.saturating_add(LIVE_SCROLLBACK_REFETCH_MARGIN) > sb_end;
+
+    if !missing_visible && !needs_more_above && !needs_more_below {
+        return;
+    }
+
+    let desired = vis_start.saturating_sub(LIVE_SCROLLBACK_OVERSCAN)
+        ..(vis_end.saturating_add(LIVE_SCROLLBACK_OVERSCAN)).min(scrollback_rows);
+
+    let key = (desired.clone(), sb.epoch);
+
+    if state.last_live_scrollback_request.as_ref() != Some(&key) {
+        state.last_live_scrollback_request = Some(key);
+
+        session.set_live_scrollback_window(Some(desired));
     }
 }
 
-/// Shared 6-layer live terminal viewport painter used by both `TerminalGridElement`
-/// and `BlockListItemElement`.
+/// Shared 6-layer live terminal painter used by both `TerminalGridElement`
+/// and `BlockListItemElement`, supporting live scrollback rows above the active viewport.
 #[allow(clippy::too_many_arguments)]
 fn paint_live_viewport_rows(
     input: &TerminalPaintInput,
@@ -907,6 +1009,7 @@ fn paint_live_viewport_rows(
     cell: CellMetrics,
     origin_x: f32,
     origin_y: f32,
+    scrollback_rows: usize,
     visible_rows: Range<usize>,
     unified_line_start: usize,
     clip_bounds: Bounds<Pixels>,
@@ -916,6 +1019,63 @@ fn paint_live_viewport_rows(
     let frame = &input.frame;
     let theme = &input.theme;
     let font_size = px(cell.font_size_px);
+    let active_origin_y = origin_y + scrollback_rows as f32 * cell.height_px;
+
+    let sb_range = visible_rows.start.min(scrollback_rows)..visible_rows.end.min(scrollback_rows);
+
+    let active_start = visible_rows
+        .start
+        .saturating_sub(scrollback_rows)
+        .min(frame.rows_data.len());
+
+    let active_end = visible_rows
+        .end
+        .saturating_sub(scrollback_rows)
+        .min(frame.rows_data.len());
+
+    let active_range = active_start..active_end;
+
+    let mut sb_built: Vec<(usize, DisplayLine)> = Vec::with_capacity(sb_range.len());
+
+    if !sb_range.is_empty() {
+        let sb = &frame.live_scrollback;
+        let default_fg = frame.colors.fg;
+        let default_bg = frame.colors.bg;
+        let sb_cols = sb.cols.max(frame.cols);
+
+        for local_row in sb_range {
+            let Some(snapshot_row) = sb.row(local_row) else {
+                continue;
+            };
+
+            let cache_key = (
+                sb.epoch,
+                local_row,
+                snapshot_row.version,
+                default_fg,
+                default_bg,
+            );
+
+            let display = if let Some(cached) = state.live_scrollback_rows.get(cache_key) {
+                cached
+            } else {
+                let built = build_display_line(
+                    snapshot_row,
+                    sb_cols,
+                    default_fg,
+                    default_bg,
+                    None,
+                    (default_bg, default_fg),
+                );
+
+                state.live_scrollback_rows.insert(cache_key, built.clone());
+
+                built
+            };
+
+            sb_built.push((local_row, display));
+        }
+    }
 
     let display_lines = state.frame_cache.sync_frame(frame, theme, input.focused);
 
@@ -925,7 +1085,7 @@ fn paint_live_viewport_rows(
         KittyZLayer::BelowBackground,
         generations,
         origin_x,
-        origin_y,
+        active_origin_y,
         cell.width_px,
         cell.height_px,
         clip_bounds,
@@ -933,23 +1093,49 @@ fn paint_live_viewport_rows(
     );
 
     // Layer 2: Batched cell backgrounds, selection, and search highlights.
-    for row_idx in visible_rows.clone() {
+    for (local_row, line) in &sb_built {
+        let row_matches = input
+            .search_index
+            .matches_for(&SearchMatchLocation::LiveViewport { row: *local_row });
+
+        let params = RowPaintParams {
+            origin_x,
+            origin_y: origin_y + *local_row as f32 * cell.height_px,
+            cell_w: cell.width_px,
+            cell_h: cell.height_px,
+            font_size,
+            cols: frame.cols,
+            unified_line: unified_line_start + *local_row,
+            base_run,
+            theme,
+            selection: input.selection,
+            hovered_link: input.hovered_link.as_ref(),
+            search_matches: row_matches,
+            active_match_index: input.active_match_index,
+        };
+
+        paint_row_backgrounds(line, &params, window);
+    }
+
+    for row_idx in active_range.clone() {
         let Some(line) = display_lines.get(row_idx) else {
             continue;
         };
 
         let row_matches = input
             .search_index
-            .matches_for(&SearchMatchLocation::LiveViewport { row: row_idx });
+            .matches_for(&SearchMatchLocation::LiveViewport {
+                row: scrollback_rows + row_idx,
+            });
 
         let params = RowPaintParams {
             origin_x,
-            origin_y: origin_y + row_idx as f32 * cell.height_px,
+            origin_y: active_origin_y + row_idx as f32 * cell.height_px,
             cell_w: cell.width_px,
             cell_h: cell.height_px,
             font_size,
             cols: frame.cols,
-            unified_line: unified_line_start + row_idx,
+            unified_line: unified_line_start + scrollback_rows + row_idx,
             base_run,
             theme,
             selection: input.selection,
@@ -967,7 +1153,7 @@ fn paint_live_viewport_rows(
         KittyZLayer::BelowText,
         generations,
         origin_x,
-        origin_y,
+        active_origin_y,
         cell.width_px,
         cell.height_px,
         clip_bounds,
@@ -975,19 +1161,54 @@ fn paint_live_viewport_rows(
     );
 
     // Layer 4: Shaped text, procedural vector glyphs, SGR decorations, virtual images.
-    for row_idx in visible_rows {
+    for (local_row, line) in &sb_built {
+        let params = RowPaintParams {
+            origin_x,
+            origin_y: origin_y + *local_row as f32 * cell.height_px,
+            cell_w: cell.width_px,
+            cell_h: cell.height_px,
+            font_size,
+            cols: frame.cols,
+            unified_line: unified_line_start + *local_row,
+            base_run,
+            theme,
+            selection: None,
+            hovered_link: input.hovered_link.as_ref(),
+            search_matches: &[],
+            active_match_index: None,
+        };
+
+        paint_row_foreground(line, &mut state.shaped_cache, &params, window, cx);
+
+        if let Some(raw_row) = frame.live_scrollback.row(*local_row) {
+            paint_virtual_placeholders_for_row(
+                raw_row,
+                &frame.placements,
+                generations,
+                origin_x,
+                origin_y,
+                cell.width_px,
+                cell.height_px,
+                *local_row,
+                clip_bounds,
+                window,
+            );
+        }
+    }
+
+    for row_idx in active_range.clone() {
         let Some(line) = display_lines.get(row_idx) else {
             continue;
         };
 
         let params = RowPaintParams {
             origin_x,
-            origin_y: origin_y + row_idx as f32 * cell.height_px,
+            origin_y: active_origin_y + row_idx as f32 * cell.height_px,
             cell_w: cell.width_px,
             cell_h: cell.height_px,
             font_size,
             cols: frame.cols,
-            unified_line: unified_line_start + row_idx,
+            unified_line: unified_line_start + scrollback_rows + row_idx,
             base_run,
             theme,
             selection: None,
@@ -1004,7 +1225,7 @@ fn paint_live_viewport_rows(
                 &frame.placements,
                 generations,
                 origin_x,
-                origin_y,
+                active_origin_y,
                 cell.width_px,
                 cell.height_px,
                 row_idx,
@@ -1015,26 +1236,30 @@ fn paint_live_viewport_rows(
     }
 
     // Layer 5: Cursor.
-    let cursor_occupied = frame
-        .row(frame.cursor.row as usize)
-        .is_some_and(|row| row.cells.iter().any(|c| c.col == frame.cursor.col));
+    let cursor_row = frame.cursor.row as usize;
 
-    let cursor_color = frame
-        .colors
-        .cursor
-        .map_or(theme.cursor, |c| rgb_to_hsla(c, 1.0));
+    if scrollback_rows == 0 || active_range.contains(&cursor_row) {
+        let cursor_occupied = frame
+            .row(cursor_row)
+            .is_some_and(|row| row.cells.iter().any(|c| c.col == frame.cursor.col));
 
-    paint_cursor(
-        &frame.cursor,
-        origin_x,
-        origin_y,
-        cell.width_px,
-        cell.height_px,
-        cursor_color,
-        input.focused,
-        cursor_occupied,
-        window,
-    );
+        let cursor_color = frame
+            .colors
+            .cursor
+            .map_or(theme.cursor, |c| rgb_to_hsla(c, 1.0));
+
+        paint_cursor(
+            &frame.cursor,
+            origin_x,
+            active_origin_y,
+            cell.width_px,
+            cell.height_px,
+            cursor_color,
+            input.focused,
+            cursor_occupied,
+            window,
+        );
+    }
 
     // Layer 6: Kitty images above text.
     paint_live_kitty_layer(
@@ -1042,7 +1267,7 @@ fn paint_live_viewport_rows(
         KittyZLayer::AboveText,
         generations,
         origin_x,
-        origin_y,
+        active_origin_y,
         cell.width_px,
         cell.height_px,
         clip_bounds,

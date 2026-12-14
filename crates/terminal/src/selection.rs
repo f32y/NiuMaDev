@@ -252,12 +252,15 @@ impl<'a> UnifiedSurface<'a> {
 
 impl SelectionSurface for UnifiedSurface<'_> {
     fn line_count(&self) -> usize {
-        self.frozen_total_rows + self.frame.rows_data.len()
+        self.frozen_total_rows + self.frame.live_block_row_count()
     }
 
     fn line(&self, index: usize) -> Option<SelectionLine> {
         if index >= self.frozen_total_rows {
-            return self.frame.line(index - self.frozen_total_rows);
+            let local_row = index - self.frozen_total_rows;
+            let row = self.frame.live_block_row(local_row)?;
+
+            return Some(SelectionLine::from_snapshot_row(row, self.frame.cols));
         }
 
         let mut offset = 0usize;

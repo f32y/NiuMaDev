@@ -477,6 +477,210 @@ async fn mock_session_dirty_row_reuse_cross_block_selection_and_search() {
 }
 
 #[tokio::test]
+async fn block_mode_live_scrollback_window_reuses_rows_under_continuous_output() {
+    let (pty, ctrl) = MockPty::pair();
+
+    let (session, mut events) = TerminalSession::from_pty(
+        &Handle::current(),
+        pty,
+        SessionConfig {
+            size: PtySize::new(60, 10, 8, 16),
+            command_blocks: true,
+            ..SessionConfig::default()
+        },
+    )
+    .unwrap();
+
+    // Establish OSC 133 trust, freeze one previous block, then start a long-running command
+    // (no ;D yet) that emits 120 lines, well past the 10-row active viewport.
+    let mut stream = String::from(
+        "\x1b]133;A\x07\x1b]133;B\x07\x1b]133;C\x07\x1b]133;D;0\x07\
+         \x1b]133;A\x07$ \x1b]133;B\x07echo prev\x1b]133;C\x07\r\nprev-block-line\r\n\x1b]133;D;0\x07\
+         \x1b]133;A\x07$ \x1b]133;B\x07long-cmd\x1b]133;C\x07\r\n",
+    );
+
+    for i in 0..120 {
+        stream.push_str(&format!("running-line-{i:03}\r\n"));
+    }
+
+    ctrl.push_output(stream.as_bytes());
+
+    let frame1 = timeout(Duration::from_secs(3), async {
+        loop {
+            let f = session.latest_frame();
+
+            if f.plain_text().contains("running-line-119") && f.live_scrollback_rows() >= 100 {
+                return f;
+            }
+
+            let _ = events.recv().await;
+        }
+    })
+    .await
+    .expect("live scrollback should populate during long-running output");
+
+    let sb1 = &frame1.live_scrollback;
+    let total_sb1 = frame1.live_scrollback_rows();
+
+    assert!(
+        total_sb1 >= 100,
+        "expected >=100 scrollback rows, got {total_sb1}"
+    );
+    assert_eq!(
+        sb1.end_row(),
+        total_sb1,
+        "default tail overscan should end at active boundary"
+    );
+    assert!(sb1.rows.len() <= 64 && !sb1.rows.is_empty());
+
+    // Request an earlier window starting at row 0 of the running command.
+    session.set_live_scrollback_window(Some(0..40));
+
+    let frame2 = timeout(Duration::from_secs(3), async {
+        loop {
+            let f = session.latest_frame();
+
+            if f.live_scrollback.start_row == 0 && f.live_scrollback.end_row() >= 40 {
+                return f;
+            }
+
+            let _ = events.recv().await;
+        }
+    })
+    .await
+    .expect("requested scrollback window 0..40 should publish");
+
+    let window_text: String = (0..40)
+        .filter_map(|row| frame2.live_block_row(row))
+        .map(|row| row.plain_text(frame2.cols))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    assert!(
+        window_text.contains("running-line-000"),
+        "expected earliest running output in window 0..40, got: {window_text:?}"
+    );
+    assert!(
+        window_text.contains("running-line-020"),
+        "expected middle running output in window 0..40, got: {window_text:?}"
+    );
+
+    // Search finds matches inside both the live scrollback window and the active viewport.
+    let blocks = session.block_snapshot();
+
+    let mut search = SearchCache::default();
+
+    let hits = search.search(
+        "running-line-000",
+        SearchOptions {
+            case_sensitive: true,
+        },
+        &blocks,
+        session.block_reader(),
+        &frame2,
+    );
+
+    assert_eq!(hits.len(), 1, "expected match in live scrollback: {hits:?}");
+    assert!(matches!(
+        hits[0].location,
+        SearchMatchLocation::LiveViewport { row } if row < frame2.live_scrollback_rows()
+    ));
+
+    // UnifiedSurface spans frozen block + live scrollback + active viewport.
+    let surface = UnifiedSurface::new(&blocks, session.block_reader(), &frame2);
+    let frozen_lines = surface.frozen_line_count();
+
+    let sel = extract_selected_text(
+        &surface,
+        SelectionRange::new(
+            SelectionPoint::new(0, 0),
+            SelectionPoint::new(frozen_lines + 5, 59),
+            SelectionMode::Char,
+        ),
+    );
+
+    assert!(
+        sel.contains("prev-block-line"),
+        "selection should include frozen block: {sel:?}"
+    );
+    assert!(
+        sel.contains("running-line-000"),
+        "selection should include live scrollback row: {sel:?}"
+    );
+
+    // Stream additional output while scrolled up at 0..40: cached window rows should be reused
+    // (same Arc pointer) and total_scrollback_rows should grow smoothly.
+    let row0_before = Arc::clone(frame2.live_scrollback.row_arc(0).unwrap());
+
+    let mut more = String::new();
+
+    for i in 120..150 {
+        more.push_str(&format!("running-line-{i:03}\r\n"));
+    }
+
+    ctrl.push_output(more.as_bytes());
+
+    let frame3 = timeout(Duration::from_secs(3), async {
+        loop {
+            let f = session.latest_frame();
+
+            if f.plain_text().contains("running-line-149")
+                && f.live_scrollback_rows() >= total_sb1 + 30
+            {
+                return f;
+            }
+
+            let _ = events.recv().await;
+        }
+    })
+    .await
+    .expect("continuous output should advance scrollback while scrolled up");
+
+    assert_eq!(frame3.live_scrollback.start_row, 0);
+    assert!(
+        Arc::ptr_eq(&row0_before, frame3.live_scrollback.row_arc(0).unwrap()),
+        "scrolled-up live scrollback rows should be reused without re-extracting"
+    );
+
+    // Finish the command: live scrollback resets to 0 and all 150 lines freeze into block 1.
+    ctrl.push_output(b"\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;B\x07");
+
+    let frame4 = timeout(Duration::from_secs(3), async {
+        loop {
+            let f = session.latest_frame();
+            let b = session.block_snapshot();
+
+            if b.entries().len() == 2 && f.live_scrollback_rows() == 0 {
+                return f;
+            }
+
+            let _ = events.recv().await;
+        }
+    })
+    .await
+    .expect("finishing command should freeze block and clear live scrollback");
+
+    assert_eq!(frame4.live_scrollback_rows(), 0);
+    assert!(frame4.live_scrollback.is_empty());
+
+    let frozen = session.block_snapshot();
+
+    let frozen_plain = {
+        let block_ref = session
+            .block_reader()
+            .acquire(frozen.entries()[1].handle)
+            .expect("newly frozen block should be readable");
+
+        block_ref.format_plain().unwrap()
+    };
+
+    assert!(frozen_plain.contains("running-line-000"));
+    assert!(frozen_plain.contains("running-line-149"));
+
+    session.shutdown_and_wait().await;
+}
+
+#[tokio::test]
 async fn registry_spawn_token_prevents_stale_session_leak() {
     let registry = TerminalRuntimeRegistry::new(Handle::current());
     let id = TerminalId::from("term-race");

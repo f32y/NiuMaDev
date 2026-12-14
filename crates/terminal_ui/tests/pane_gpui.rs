@@ -3,7 +3,8 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     Entity, EntityInputHandler, Focusable, KeyDownEvent, Keystroke, Modifiers, MouseButton,
-    TestAppContext, VisualTestContext, WindowAppearance, point, px,
+    ScrollDelta, ScrollEvent, ScrollSource, TestAppContext, TouchPhase, VisualTestContext,
+    WindowAppearance, point, px,
 };
 use nmd_protocol::terminal::TerminalPromptPosition;
 use nmd_terminal::{
@@ -441,6 +442,131 @@ fn kitty_image_release_queue_drains_cleanly_via_window_drop_image(cx: &mut TestA
         0,
         "all released Kitty images should have drained through window.drop_image"
     );
+
+    session.shutdown();
+
+    drop(rt);
+}
+
+#[gpui::test]
+fn block_mode_scrolling_up_during_continuous_output_shows_live_scrollback_not_previous_block(
+    cx: &mut TestAppContext,
+) {
+    let rt = build_runtime();
+
+    let config = TerminalConfig {
+        prompt_position: TerminalPromptPosition::Bottom,
+        command_blocks: true,
+        ..TerminalConfig::default()
+    };
+
+    let (pane, visual_cx, controller, session) = setup_pane(cx, &rt, config, true);
+
+    // Wait for initial layout resize so PTY row count is settled.
+    wait_until(visual_cx, Duration::from_secs(2), |vcx| {
+        vcx.read(|cx| pane.read(cx).cursor_ime_bounds().is_some())
+    });
+
+    // Establish OSC 133 trust, freeze 1 previous block, then start a running command (no ;D yet)
+    // and emit 200 lines so output spans many screens beyond the viewport height.
+    let mut stream = String::from(
+        "\x1b]133;A\x07\x1b]133;B\x07\x1b]133;C\x07\x1b]133;D;0\x07\
+         \x1b]133;A\x07$ \x1b]133;B\x07echo prev\x1b]133;C\x07\r\nprev-frozen-block\r\n\x1b]133;D;0\x07\
+         \x1b]133;A\x07$ \x1b]133;B\x07stream\x1b]133;C\x07\r\n",
+    );
+
+    for i in 0..200 {
+        stream.push_str(&format!("stream-line-{i:03}\r\n"));
+    }
+
+    controller.push_output(stream.as_bytes());
+
+    wait_until(visual_cx, Duration::from_secs(3), |_vcx| {
+        let f = session.latest_frame();
+
+        session.block_snapshot().entries().len() == 1
+            && f.plain_text().contains("stream-line-199")
+            && f.live_scrollback_rows() > 0
+    });
+
+    let initial_sb = session.latest_frame().live_scrollback_rows();
+
+    assert!(
+        initial_sb >= 100,
+        "expected substantial live scrollback for 200 lines, got {initial_sb}"
+    );
+
+    // Scroll UP by ~2 screens inside the terminal pane while the command is still running.
+    let pane_center = visual_cx.update(|window, _| {
+        let b = window.bounds();
+
+        point(
+            b.origin.x + b.size.width * 0.5,
+            b.origin.y + b.size.height * 0.5,
+        )
+    });
+
+    for _ in 0..10 {
+        visual_cx.simulate_event(ScrollEvent {
+            position: pane_center,
+            delta: ScrollDelta::Pixels(point(px(0.0), px(200.0))),
+            modifiers: Modifiers::default(),
+            touch_phase: TouchPhase::Moved,
+            source: ScrollSource::default(),
+        });
+
+        visual_cx.run_until_parked();
+    }
+
+    // Because the live block exposes its full scrollback height, scrolling up ~2000px stays
+    // inside the running block's live scrollback and requests an earlier scrollback window
+    // instead of jumping straight into the previous frozen block.
+    wait_until(visual_cx, Duration::from_secs(3), |_vcx| {
+        let f = session.latest_frame();
+
+        f.live_scrollback.start_row < initial_sb.saturating_sub(64)
+    });
+
+    // Clicking & double-clicking near the center of the viewport should select a live scrollback
+    // `stream-line-...` row, NOT `prev-frozen-block`.
+    visual_cx.simulate_mouse_down(pane_center, MouseButton::Left, Modifiers::default());
+    visual_cx.simulate_mouse_up(pane_center, MouseButton::Left, Modifiers::default());
+    visual_cx.simulate_mouse_down(pane_center, MouseButton::Left, Modifiers::default());
+    visual_cx.simulate_mouse_up(pane_center, MouseButton::Left, Modifiers::default());
+    visual_cx.run_until_parked();
+
+    // Even simpler and deterministic: drag-select across the middle of the viewport.
+    let drag_start = point(px(16.0), pane_center.y);
+    let drag_end = point(px(260.0), pane_center.y + px(32.0));
+
+    visual_cx.simulate_mouse_down(drag_start, MouseButton::Left, Modifiers::default());
+    visual_cx.simulate_mouse_move(drag_end, Some(MouseButton::Left), Modifiers::default());
+    visual_cx.simulate_mouse_up(drag_end, MouseButton::Left, Modifiers::default());
+    visual_cx.run_until_parked();
+
+    let selected = visual_cx.read(|cx| pane.read(cx).extract_selected_text().unwrap_or_default());
+
+    assert!(
+        selected.contains("stream-line-"),
+        "expected scrolled-up viewport to display running block scrollback, got: {selected:?}"
+    );
+    assert!(
+        !selected.contains("prev-frozen-block"),
+        "scrolling up inside >1-screen live output must not jump directly to previous block: {selected:?}"
+    );
+    assert!(
+        !selected.contains("stream-line-199"),
+        "scrolled-up viewport should show earlier scrollback lines, not the bottom active screen: {selected:?}"
+    );
+
+    // Finish the running command and verify live scrollback resets cleanly to 0 while the full
+    // 200-line output freezes into block 1.
+    controller.push_output(b"\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;B\x07");
+
+    wait_until(visual_cx, Duration::from_secs(3), |_vcx| {
+        session.block_snapshot().entries().len() == 2
+            && session.latest_frame().live_scrollback_rows() == 0
+    });
 
     session.shutdown();
 

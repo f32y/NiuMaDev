@@ -155,6 +155,14 @@ impl BlockStore {
         })
     }
 
+    pub(crate) fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub(crate) fn history_epoch(&self) -> u64 {
+        self.history_epoch
+    }
+
     pub(crate) fn set_active_command(&mut self, command: Option<CommandStart>) {
         self.active_command = command;
     }

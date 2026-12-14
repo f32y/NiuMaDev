@@ -144,6 +144,24 @@ impl SearchCache {
         self.block_rows.retain(|key, _| live_keys.contains(key));
         self.block_matches.retain(|key, _| live_keys.contains(key));
 
+        let sb = &live_frame.live_scrollback;
+        let scrollback_rows = sb.total_scrollback_rows;
+
+        for (offset, row) in sb.rows.iter().enumerate() {
+            let projected = project_row(row, sb.cols.max(live_frame.cols));
+
+            find_row_matches(
+                &projected,
+                &needle,
+                &needle_chars,
+                options.case_sensitive,
+                SearchMatchLocation::LiveViewport {
+                    row: sb.start_row + offset,
+                },
+                &mut matches,
+            );
+        }
+
         for (row_idx, row) in live_frame.rows_data.iter().enumerate() {
             let projected = project_row(row, live_frame.cols);
 
@@ -152,7 +170,9 @@ impl SearchCache {
                 &needle,
                 &needle_chars,
                 options.case_sensitive,
-                SearchMatchLocation::LiveViewport { row: row_idx },
+                SearchMatchLocation::LiveViewport {
+                    row: scrollback_rows + row_idx,
+                },
                 &mut matches,
             );
         }

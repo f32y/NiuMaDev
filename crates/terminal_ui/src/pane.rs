@@ -443,6 +443,9 @@ impl TerminalPane {
 
             state.frozen_images.clear();
             state.frozen_rows.clear();
+            state.live_scrollback_rows.clear();
+
+            state.last_live_scrollback_request = None;
         }
 
         self.session.clear();
@@ -711,6 +714,14 @@ impl TerminalPane {
             TerminalEvent::BlocksChanged => {
                 self.controller.last_link_probe = None;
 
+                {
+                    let mut state = self.render_state.borrow_mut();
+
+                    state.live_scrollback_rows.clear();
+
+                    state.last_live_scrollback_request = None;
+                }
+
                 let needs_prune = {
                     let state = self.render_state.borrow();
 
@@ -781,8 +792,21 @@ impl TerminalPane {
                     });
                 }
             }
-            SearchMatchLocation::LiveViewport { .. } => {
-                self.list_state.scroll_to_end();
+            SearchMatchLocation::LiveViewport { row } => {
+                let frame = self.session.latest_frame();
+                let scrollback = frame.live_scrollback_rows();
+
+                if scrollback > 0 && row < scrollback {
+                    let live_ix = self.session.block_snapshot().entries().len();
+                    let cell_h = self.render_state.borrow().last_cell.height_px;
+
+                    self.list_state.scroll_to(ListOffset {
+                        item_ix: live_ix,
+                        offset_in_item: px(row as f32 * cell_h),
+                    });
+                } else {
+                    self.list_state.scroll_to_end();
+                }
             }
         }
     }
@@ -1473,7 +1497,7 @@ impl TerminalPane {
             })?
         } else {
             let base_row = hit.local_row as i64;
-            let row_count = frame.rows_data.len() as i64;
+            let row_count = frame.live_block_row_count() as i64;
 
             resolve_link(hit.point.col as usize, workspace_root, |delta| {
                 let target = base_row + delta;
@@ -1482,7 +1506,7 @@ impl TerminalPane {
                     return None;
                 }
 
-                let snap = frame.row(target as usize)?;
+                let snap = frame.live_block_row(target as usize)?;
 
                 Some(RowLinkInput {
                     text: snap.plain_text(frame.cols),

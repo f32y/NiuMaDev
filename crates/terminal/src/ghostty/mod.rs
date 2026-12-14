@@ -7,6 +7,7 @@ pub use crate::ghostty::kitty::{
     BlockPlacement, GraphicData, GraphicId, ImageDelta, IncompletePlacement, PLACEHOLDER,
     PixelFormat, PlaceholderRun, RunGeometry, SnapshotPlacement, compute_run_geometry,
 };
+pub use crate::ghostty::live_scrollback::LiveScrollbackSnapshot;
 pub use crate::ghostty::mouse_encoder::{
     MouseAction, MouseButton, MouseEncoder, MouseEventInput, encode_focus,
 };
@@ -18,6 +19,8 @@ pub use crate::ghostty::types::{
     CursorSnapshot, HyperlinkSpan, ProgressReport, ProgressState, RawPalette, Rgb, RowMeta,
     ScrollbarInfo, SnapshotRow, TerminalCell, TerminalModes, TerminalPalette, UnderlineStyle,
 };
+
+pub(crate) use crate::ghostty::live_scrollback::{LiveScrollbackCache, LiveScrollbackMode};
 
 /// Ghostty packed VT mode tags (DEC private raw number, ANSI mode sets bit 15).
 pub mod mode {
@@ -49,6 +52,7 @@ mod format;
 mod grid_read;
 mod key_encoder;
 mod kitty;
+mod live_scrollback;
 mod mouse_encoder;
 mod paste;
 mod render_extract;
@@ -101,6 +105,7 @@ use crate::pty::USES_CONPTY;
 /// Extracted live-viewport frame bundle returned by `GhosttyTerminal::extract_frame`.
 pub(crate) struct ExtractedFrame {
     pub rows: Vec<Arc<SnapshotRow>>,
+    pub live_scrollback: Arc<LiveScrollbackSnapshot>,
     pub cursor: CursorSnapshot,
     pub colors: ColorsSnapshot,
     pub placements: Vec<SnapshotPlacement>,
@@ -142,6 +147,7 @@ impl Default for TerminalInitConfig {
 pub struct GhosttyTerminal {
     terminal: VtTerminal,
     render: RenderStateReader,
+    live_scrollback: LiveScrollbackCache,
     kitty: KittyState,
     key_encoder: KeyEncoder,
     mouse_encoder: MouseEncoder,
@@ -160,6 +166,9 @@ unsafe impl Send for GhosttyTerminal {}
 
 impl Drop for GhosttyTerminal {
     fn drop(&mut self) {
+        // Release tracked scrollback anchors before freeing the native terminal.
+        self.live_scrollback.invalidate();
+
         // Drain any cross-thread BlockRefs before freeing the terminal and its BlockSet.
         self.block_lifetime.close_and_wait();
 
@@ -280,6 +289,7 @@ impl GhosttyTerminal {
         let mut instance = Self {
             terminal,
             render,
+            live_scrollback: LiveScrollbackCache::default(),
             kitty,
             key_encoder,
             mouse_encoder,
@@ -541,6 +551,8 @@ impl GhosttyTerminal {
         self.cols = cols;
         self.rows = rows;
 
+        self.live_scrollback.invalidate();
+
         self.update_scrollbar_override();
 
         Ok(())
@@ -739,10 +751,16 @@ impl GhosttyTerminal {
             ghostty_terminal_finish_block(self.terminal, &mut handle)
         })?;
 
+        if finished {
+            self.live_scrollback.invalidate();
+        }
+
         Ok(finished.then_some(BlockHandle::from_raw(handle)))
     }
 
     pub fn clear_blocks(&mut self) {
+        self.live_scrollback.invalidate();
+
         unsafe { ghostty_terminal_clear_blocks(self.terminal) }
     }
 
@@ -819,8 +837,12 @@ impl GhosttyTerminal {
     }
 
     /// Captures the visible viewport incrementally (skipping clean rows),
-    /// cursor state, resolved colors, scrollbar geometry, and Kitty placements.
-    pub(crate) fn extract_frame(&mut self) -> VtResult<ExtractedFrame> {
+    /// cursor state, resolved colors, scrollbar geometry, live scrollback window,
+    /// and Kitty placements.
+    pub(crate) fn extract_frame(
+        &mut self,
+        live_scrollback_mode: &LiveScrollbackMode,
+    ) -> VtResult<ExtractedFrame> {
         if self.override_stale {
             self.update_scrollbar_override();
         }
@@ -840,9 +862,19 @@ impl GhosttyTerminal {
 
         let placements = self.kitty.placements(self.terminal);
         let scrollbar = self.scrollbar();
+        let scrollback_rows = scrollbar.total.saturating_sub(scrollbar.len) as usize;
+
+        let live_scrollback = self.live_scrollback.sync(
+            self.terminal,
+            self.cols,
+            &palette,
+            scrollback_rows,
+            live_scrollback_mode,
+        );
 
         Ok(ExtractedFrame {
             rows,
+            live_scrollback,
             cursor,
             colors,
             placements,

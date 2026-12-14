@@ -79,6 +79,11 @@ impl BlockListMirror {
         let item_count = store_len + 1;
         let evicted_delta = store.evicted_items().saturating_sub(self.evicted_items) as usize;
 
+        let prev_live_ix = self
+            .item_count
+            .saturating_sub(evicted_delta)
+            .saturating_sub(1);
+
         let mut was_reset = false;
 
         match plan_list_reconcile(self.item_count, evicted_delta, item_count) {
@@ -131,7 +136,7 @@ impl BlockListMirror {
                     let start = if live_only {
                         store_len.min(item_count)
                     } else {
-                        store_len.saturating_sub(1)
+                        prev_live_ix.min(store_len.saturating_sub(1))
                     };
 
                     ops.push(ListOp::Remeasure(start..item_count));
@@ -171,11 +176,7 @@ pub fn plan_list_reconcile(
         return ListReconcile::Reset;
     }
 
-    let tail_splice = (item_count != mirrored).then(|| {
-        let old_live = mirrored.saturating_sub(1);
-
-        (old_live..mirrored, item_count - old_live)
-    });
+    let tail_splice = (item_count != mirrored).then(|| (mirrored..mirrored, item_count - mirrored));
 
     ListReconcile::Patch {
         front_evict,
@@ -277,7 +278,7 @@ mod tests {
             plan_list_reconcile(5, 2, 4),
             ListReconcile::Patch {
                 front_evict: 2,
-                tail_splice: Some((2..3, 2)),
+                tail_splice: Some((3..3, 1)),
             }
         );
 
