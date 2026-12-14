@@ -12,7 +12,7 @@ use nmd_ui::Theme;
 
 use crate::app_runtime::AppRuntime;
 use crate::desktop_state::PersistedWindowBounds;
-use crate::main_view::MainView;
+use crate::views::MainView;
 
 pub const DEFAULT_WINDOW_WIDTH: f32 = 1180.0;
 pub const DEFAULT_WINDOW_HEIGHT: f32 = 760.0;

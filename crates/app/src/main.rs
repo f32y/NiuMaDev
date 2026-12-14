@@ -14,12 +14,12 @@ mod cli;
 mod desktop_state;
 mod ipc;
 mod logging;
-mod main_view;
 mod memory;
 mod menus;
 mod notifications;
 mod shortcuts;
 mod update;
+mod views;
 mod window;
 
 use std::borrow::Cow;

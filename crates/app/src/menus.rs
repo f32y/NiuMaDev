@@ -4,12 +4,12 @@ use gpui::{App, Menu, MenuItem, OperatingSystem, OsAction, SystemMenuType};
 use nmd_i18n::tr;
 use nmd_ui::{EditCopy, EditCut, EditPaste, EditRedo, EditSelectAll, EditUndo};
 
-use crate::main_view::MainView;
 use crate::shortcuts::{
     AddWorkspace, CloseTab, CloseWindow, FindInChat, Hide, HideOthers, Minimize, NavigateBack,
     NavigateForward, NewChat, NewTerminal, NextTab, OpenSettings, PrevTab, QuickSearch, Quit,
     ShowAll, ToggleAppearance, ToggleFullScreen, ToggleSidebar, ToggleTerminalDrawer, Zoom,
 };
+use crate::views::MainView;
 
 /// Registers global application and window chrome action handlers that remain reachable
 /// regardless of focus state.

@@ -105,12 +105,6 @@ use crate::app_state::{
     next_relative_time_refresh_delay_ms, parse_locale_tag,
 };
 use crate::desktop_state::{HIDDEN_PUBLISHER_COALESCE_MS, PersistedWindowBounds};
-use crate::main_view::MainView;
-use crate::main_view::composer_view::{
-    ComposerEvent, ComposerSessionState, compute_composer_height_with_prompt_state,
-    filter_model_options, is_queued_item_expandable,
-};
-use crate::main_view::settings_dialog::SettingsSection;
 use crate::menus::build_app_menus;
 use crate::shortcuts::{
     ACTION_APP_HIDE, ACTION_CHAT_NEW, ACTION_NAV_BACK, ACTION_NAV_OPEN_SETTINGS,
@@ -119,6 +113,12 @@ use crate::shortcuts::{
     normalize_shortcut_spec, resolve_shortcut_for_os, shortcut_display_label,
 };
 use crate::update::{UpdateErrorKind, UpdaterController, UpdaterRuntimeConfig};
+use crate::views::MainView;
+use crate::views::composer_view::{
+    ComposerEvent, ComposerSessionState, compute_composer_height_with_prompt_state,
+    filter_model_options, is_queued_item_expandable,
+};
+use crate::views::settings_dialog::SettingsSection;
 use crate::window::{
     DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, MACOS_TRAFFIC_LIGHT_X, MACOS_TRAFFIC_LIGHT_Y,
     MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, main_window_options_with_saved_bounds,
