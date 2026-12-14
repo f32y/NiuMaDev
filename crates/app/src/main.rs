@@ -11,7 +11,6 @@ mod app_identity;
 mod app_runtime;
 mod app_state;
 mod cli;
-mod desktop_state;
 mod ipc;
 mod logging;
 mod memory;

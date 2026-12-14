@@ -101,11 +101,11 @@ use super::test_support::{
 use crate::app_identity::{APP_WINDOWS_PACKAGE_LAYOUT, WINDOWS_EXECUTABLE_NAME};
 use crate::app_runtime::{AppRuntime, now_ms};
 use crate::app_state::{
-    ActiveSurface, AppState, BackgroundViewLru, MAX_CACHED_BACKGROUND_VIEWS, SIDEBAR_MAX_WIDTH,
-    SIDEBAR_MIN_WIDTH, detect_os_system_locale, display_chat_title, format_relative_time,
-    next_relative_time_refresh_delay_ms, parse_locale_tag,
+    ActiveSurface, AppState, BackgroundViewLru, HIDDEN_PUBLISHER_COALESCE_MS,
+    MAX_CACHED_BACKGROUND_VIEWS, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, detect_os_system_locale,
+    display_chat_title, format_relative_time, next_relative_time_refresh_delay_ms,
+    parse_locale_tag,
 };
-use crate::desktop_state::{HIDDEN_PUBLISHER_COALESCE_MS, PersistedWindowBounds};
 use crate::menus::build_app_menus;
 use crate::shortcuts::{
     ACTION_APP_HIDE, ACTION_CHAT_NEW, ACTION_NAV_BACK, ACTION_NAV_OPEN_SETTINGS,
@@ -122,8 +122,8 @@ use crate::views::composer_view::{
 use crate::views::settings_dialog::SettingsSection;
 use crate::window::{
     DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, MACOS_TRAFFIC_LIGHT_X, MACOS_TRAFFIC_LIGHT_Y,
-    MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, main_window_options_with_saved_bounds,
-    resolve_window_bounds,
+    MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, PersistedWindowBounds,
+    main_window_options_with_saved_bounds, resolve_window_bounds,
 };
 #[cfg(target_os = "windows")]
 use crate::window::{TITLEBAR_HEIGHT, WINDOWS_CAPTION_BUTTON_WIDTH};

@@ -4,7 +4,8 @@
 #[cfg(test)]
 pub use self::models::MAX_CACHED_BACKGROUND_VIEWS;
 pub use self::models::{
-    ActiveSurface, BackgroundViewLru, ChatActivitySummary, ChatSummary, NavHistory, NavTarget,
+    ActiveSurface, BackgroundViewLru, ChatActivitySummary, ChatSummary, DESKTOP_UI_STATE_KEY,
+    DesktopUiState, DesktopUiStatePatch, NavHistory, NavTarget, PersistedAppState,
     SIDEBAR_DEFAULT_WIDTH, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, TerminalRuntimeState,
     TerminalSummary, WorkspaceTabRef, clamp_sidebar_width, display_chat_title,
     format_relative_time, is_chat_busy, next_relative_time_refresh_delay_ms, relative_time_bucket,
@@ -40,10 +41,9 @@ use nmd_protocol::mcp::McpServerConfig;
 use nmd_protocol::provider::{
     DiscoveredProviderModel, ProviderConfig, ProviderEnvVar, ProviderStatusSnapshot,
 };
-#[cfg(test)]
-use nmd_protocol::state::FrameRateLimit;
 use nmd_protocol::state::{
-    AppPreferences, AppPreferencesPatch, LocalePreference, ResolvedLocale, ThemePreference,
+    AppPreferences, AppPreferencesPatch, FrameRateLimit, LocalePreference, ResolvedLocale,
+    ThemePreference,
 };
 use nmd_protocol::terminal::TerminalProfile;
 use nmd_protocol::theme::{CustomThemeFile, ThemeAppearance, builtin_themes};
@@ -63,13 +63,42 @@ use self::theme_locale::{
     contrast_from_preference, initial_system_locale, resolve_theme_from_file,
 };
 use crate::app_runtime::{AppRuntime, HydratedShellState, now_ms};
-use crate::desktop_state::{DesktopUiStatePatch, PersistedWindowBounds, effective_coalesce_ms};
 use crate::menus::refresh_app_menus;
 #[cfg(test)]
 use crate::notifications::DesktopNotificationSink;
 #[cfg(not(test))]
 use crate::notifications::dismiss_os_notification;
 use crate::shortcuts::apply_keybindings;
+use crate::window::PersistedWindowBounds;
+
+pub const HIDDEN_PUBLISHER_COALESCE_MS: u64 = 150;
+
+fn publisher_coalesce_ms_for_display(
+    limit: FrameRateLimit,
+    display_refresh_interval: Option<Duration>,
+) -> u64 {
+    match limit {
+        FrameRateLimit::Vsync => display_refresh_interval
+            .map_or(16, |interval| interval.as_millis() as u64)
+            .clamp(4, 16),
+        FrameRateLimit::Fps144 => 6,
+        FrameRateLimit::Fps120 => 8,
+        FrameRateLimit::Fps60 => 16,
+        FrameRateLimit::Fps30 => 33,
+    }
+}
+
+fn effective_coalesce_ms(
+    limit: FrameRateLimit,
+    window_visible: bool,
+    display_refresh_interval: Option<Duration>,
+) -> u64 {
+    if !window_visible {
+        HIDDEN_PUBLISHER_COALESCE_MS
+    } else {
+        publisher_coalesce_ms_for_display(limit, display_refresh_interval)
+    }
+}
 
 /// Deferred scroll target queued when opening a conversation from global content search.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1447,6 +1476,74 @@ impl AppState {
     fn notify_layout_only_if_visible(&self, cx: &mut Context<Self>) {
         if self.window_visible {
             cx.notify();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use nmd_protocol::state::FrameRateLimit;
+
+    use super::{
+        HIDDEN_PUBLISHER_COALESCE_MS, effective_coalesce_ms, publisher_coalesce_ms_for_display,
+    };
+
+    #[test]
+    fn frame_rate_limit_coalesce_covers_display_rates_and_hidden_state() {
+        let hz_144 = Some(Duration::from_secs(1) / 144);
+        let hz_120 = Some(Duration::from_secs(1) / 120);
+        let hz_60 = Some(Duration::from_secs(1) / 60);
+        let hz_240 = Some(Duration::from_secs(1) / 240);
+
+        assert_eq!(
+            publisher_coalesce_ms_for_display(FrameRateLimit::Vsync, hz_144),
+            6
+        );
+        assert_eq!(
+            publisher_coalesce_ms_for_display(FrameRateLimit::Vsync, hz_120),
+            8
+        );
+        assert_eq!(
+            publisher_coalesce_ms_for_display(FrameRateLimit::Vsync, hz_60),
+            16
+        );
+        assert_eq!(
+            publisher_coalesce_ms_for_display(FrameRateLimit::Vsync, hz_240),
+            4
+        );
+        assert_eq!(
+            publisher_coalesce_ms_for_display(FrameRateLimit::Vsync, None),
+            16
+        );
+
+        assert_eq!(
+            publisher_coalesce_ms_for_display(FrameRateLimit::Fps144, hz_60),
+            6
+        );
+        assert_eq!(
+            publisher_coalesce_ms_for_display(FrameRateLimit::Fps120, hz_60),
+            8
+        );
+        assert_eq!(
+            publisher_coalesce_ms_for_display(FrameRateLimit::Fps60, hz_144),
+            16
+        );
+        assert_eq!(
+            publisher_coalesce_ms_for_display(FrameRateLimit::Fps30, hz_144),
+            33
+        );
+
+        for variant in FrameRateLimit::ALL {
+            assert_eq!(
+                effective_coalesce_ms(*variant, false, hz_144),
+                HIDDEN_PUBLISHER_COALESCE_MS
+            );
+            assert_eq!(
+                effective_coalesce_ms(*variant, true, hz_144),
+                publisher_coalesce_ms_for_display(*variant, hz_144)
+            );
         }
     }
 }

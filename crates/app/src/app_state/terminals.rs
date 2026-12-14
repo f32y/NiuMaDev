@@ -15,12 +15,11 @@ use nmd_terminal::{resolve_default_shell, resolve_effective_default_profile, res
 use uuid::Uuid;
 
 use super::models::{
-    ActiveSurface, TerminalRuntimeState, TerminalSummary, WorkspaceTabRef,
+    ActiveSurface, DesktopUiStatePatch, TerminalRuntimeState, TerminalSummary, WorkspaceTabRef,
     clamp_terminal_drawer_height, terminal_tab_order_key,
 };
 use super::{AppState, StateChange};
 use crate::app_runtime::now_ms;
-use crate::desktop_state::DesktopUiStatePatch;
 
 impl AppState {
     pub fn set_detected_terminal_profiles(

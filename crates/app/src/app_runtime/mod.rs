@@ -78,10 +78,10 @@ use tokio::time::timeout;
 use tracing::warn;
 
 use crate::app_identity::APP_KEYRING_IDENTITY;
-use crate::desktop_state::{
-    DesktopUiStatePatch, PersistedAppState, PersistedWindowBounds, load_desktop_ui_state,
-    load_persisted_app_state, patch_persisted_app_state,
+use crate::app_state::{
+    DESKTOP_UI_STATE_KEY, DesktopUiState, DesktopUiStatePatch, PersistedAppState,
 };
+use crate::window::PersistedWindowBounds;
 
 pub const DEFAULT_HISTORY_TAIL_SIZE: usize = 100;
 pub const HISTORY_PAGE_SIZE: usize = 200;
@@ -246,6 +246,42 @@ fn spawn_bg<T: Send + 'static>(
         on_result(task.await, cx);
     })
     .detach();
+}
+
+fn load_desktop_ui_state(db: &DbRead<'_>) -> Result<DesktopUiState, StorageError> {
+    db.get_app_state_merged(DESKTOP_UI_STATE_KEY, DesktopUiState::default())
+}
+
+fn load_persisted_app_state(db: &DbRead<'_>) -> Result<PersistedAppState, StorageError> {
+    Ok(PersistedAppState {
+        preferences: db.get_preferences()?,
+        desktop_ui: load_desktop_ui_state(db)?,
+        drafts: db.list_drafts()?,
+    })
+}
+
+fn patch_persisted_app_state(
+    db: &mut DbWrite<'_>,
+    preferences_patch: Option<AppPreferencesPatch>,
+    desktop_ui_patch: Option<DesktopUiStatePatch>,
+    updated_at_ms: u64,
+) -> Result<(), StorageError> {
+    db.transaction(|tx| {
+        if let Some(patch) = preferences_patch {
+            let _ = tx.patch_preferences(patch, updated_at_ms)?;
+        }
+
+        if let Some(patch) = desktop_ui_patch {
+            let _ = tx.update_app_state_json(
+                DESKTOP_UI_STATE_KEY,
+                DesktopUiState::default(),
+                updated_at_ms,
+                |ui| ui.apply_patch(patch),
+            )?;
+        }
+
+        Ok(())
+    })
 }
 
 fn cleanup_temporary_workspaces_in_db(

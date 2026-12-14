@@ -1,15 +1,18 @@
-//! Shell summary data models, navigation history, background view LRU, and workspace tab ordering helpers.
+//! Shell summary data models, persisted desktop UI state, navigation history, background view LRU,
+//! and workspace tab ordering helpers.
 
 use std::collections::{BTreeMap, HashSet, VecDeque};
 
 use gpui::{App, SharedString};
 use nmd_i18n::tr;
 use nmd_platform::path::normalize_path_for_compare;
-use nmd_protocol::chat::ChatPhase;
+use nmd_protocol::FieldPatch;
+use nmd_protocol::chat::{ChatPhase, StoredComposerDraft};
 use nmd_protocol::id::{
     ChatId, ProviderId, TerminalId, TerminalProfileId, TranscriptItemId, WorkspaceId,
 };
 use nmd_protocol::provider::ProviderKind;
+use nmd_protocol::state::AppPreferences;
 use nmd_protocol::terminal::{
     DEFAULT_TERMINAL_DRAWER_HEIGHT, MAX_TERMINAL_DRAWER_HEIGHT, MIN_TERMINAL_DRAWER_HEIGHT,
     TerminalPlacement, TerminalProfile, TerminalRecord,
@@ -17,12 +20,19 @@ use nmd_protocol::terminal::{
 use nmd_protocol::workspace::WorkspaceConfig;
 use nmd_storage::records::ChatRecord;
 use nmd_terminal::{find_terminal_profile, resolve_terminal_display_title};
+use serde::{Deserialize, Serialize};
 
+use crate::window::PersistedWindowBounds;
+
+pub const DESKTOP_UI_STATE_KEY: &str = "desktop_ui";
 pub const SIDEBAR_DEFAULT_WIDTH: f32 = 240.0;
 pub const SIDEBAR_MIN_WIDTH: f32 = 200.0;
 pub const SIDEBAR_MAX_WIDTH: f32 = 400.0;
 pub const MAX_CACHED_BACKGROUND_VIEWS: usize = 5;
 pub const MAX_NAV_HISTORY: usize = 64;
+const PERSISTED_SIDEBAR_DEFAULT_WIDTH: u32 = 268;
+const PERSISTED_SIDEBAR_MIN_WIDTH: u32 = 160;
+const PERSISTED_SIDEBAR_MAX_WIDTH: u32 = 640;
 const CHAT_TAB_ORDER_PREFIX: &str = "chat:";
 const TERMINAL_TAB_ORDER_PREFIX: &str = "terminal:";
 
@@ -663,6 +673,160 @@ pub fn next_relative_time_refresh_delay_ms(updated_at_ms: u64, current_ms: u64) 
     remaining_ms.saturating_add(SAFETY_BUFFER_MS).max(1_000)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopUiState {
+    pub sidebar_collapsed: bool,
+    pub sidebar_width: u32,
+    #[serde(default)]
+    pub collapsed_workspace_ids: Vec<WorkspaceId>,
+    #[serde(default)]
+    pub workspace_tab_order: BTreeMap<WorkspaceId, Vec<String>>,
+    pub active_workspace_id: Option<WorkspaceId>,
+    #[serde(rename = "activeSessionId")]
+    pub active_chat_id: Option<ChatId>,
+    #[serde(default)]
+    pub active_terminal_id: Option<TerminalId>,
+    #[serde(default = "default_terminal_drawer_height")]
+    pub terminal_drawer_height: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_bounds: Option<PersistedWindowBounds>,
+    #[serde(default)]
+    pub onboarding_completed: bool,
+}
+
+impl Default for DesktopUiState {
+    fn default() -> Self {
+        Self {
+            sidebar_collapsed: false,
+            sidebar_width: PERSISTED_SIDEBAR_DEFAULT_WIDTH,
+            collapsed_workspace_ids: Vec::new(),
+            workspace_tab_order: BTreeMap::new(),
+            active_workspace_id: None,
+            active_chat_id: None,
+            active_terminal_id: None,
+            terminal_drawer_height: DEFAULT_TERMINAL_DRAWER_HEIGHT,
+            window_bounds: None,
+            onboarding_completed: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopUiStatePatch {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sidebar_collapsed: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sidebar_width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collapsed_workspace_ids: Option<Vec<WorkspaceId>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_tab_order: Option<BTreeMap<WorkspaceId, Vec<String>>>,
+    #[serde(default, skip_serializing_if = "FieldPatch::is_unchanged")]
+    pub active_workspace_id: FieldPatch<WorkspaceId>,
+    #[serde(
+        rename = "activeSessionId",
+        default,
+        skip_serializing_if = "FieldPatch::is_unchanged"
+    )]
+    pub active_chat_id: FieldPatch<ChatId>,
+    #[serde(default, skip_serializing_if = "FieldPatch::is_unchanged")]
+    pub active_terminal_id: FieldPatch<TerminalId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal_drawer_height: Option<u32>,
+    #[serde(default, skip_serializing_if = "FieldPatch::is_unchanged")]
+    pub window_bounds: FieldPatch<PersistedWindowBounds>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub onboarding_completed: Option<bool>,
+}
+
+impl DesktopUiState {
+    pub fn apply_patch(&mut self, patch: DesktopUiStatePatch) {
+        if let Some(sidebar_collapsed) = patch.sidebar_collapsed {
+            self.sidebar_collapsed = sidebar_collapsed;
+        }
+
+        if let Some(sidebar_width) = patch.sidebar_width {
+            self.sidebar_width =
+                sidebar_width.clamp(PERSISTED_SIDEBAR_MIN_WIDTH, PERSISTED_SIDEBAR_MAX_WIDTH);
+        }
+
+        if let Some(collapsed_workspace_ids) = patch.collapsed_workspace_ids {
+            self.collapsed_workspace_ids = collapsed_workspace_ids;
+        }
+
+        if let Some(workspace_tab_order) = patch.workspace_tab_order {
+            self.workspace_tab_order = workspace_tab_order;
+        }
+
+        patch
+            .active_workspace_id
+            .apply_to(&mut self.active_workspace_id);
+
+        patch.active_chat_id.apply_to(&mut self.active_chat_id);
+
+        patch
+            .active_terminal_id
+            .apply_to(&mut self.active_terminal_id);
+
+        if let Some(terminal_drawer_height) = patch.terminal_drawer_height {
+            self.terminal_drawer_height = terminal_drawer_height
+                .clamp(MIN_TERMINAL_DRAWER_HEIGHT, MAX_TERMINAL_DRAWER_HEIGHT);
+        }
+
+        patch.window_bounds.apply_to(&mut self.window_bounds);
+
+        if let Some(onboarding_completed) = patch.onboarding_completed {
+            self.onboarding_completed = onboarding_completed;
+        }
+    }
+}
+
+fn default_terminal_drawer_height() -> u32 {
+    DEFAULT_TERMINAL_DRAWER_HEIGHT
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PersistedAppState {
+    pub preferences: AppPreferences,
+    pub desktop_ui: DesktopUiState,
+    pub drafts: BTreeMap<ChatId, StoredComposerDraft>,
+}
+
 pub(super) fn normalize_workspace_path_key(raw: &str) -> String {
     normalize_path_for_compare(raw)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DesktopUiState, DesktopUiStatePatch};
+
+    #[test]
+    fn desktop_ui_onboarding_completed_defaults_false_and_patches() {
+        let mut ui = DesktopUiState::default();
+
+        assert!(!ui.onboarding_completed);
+
+        ui.apply_patch(DesktopUiStatePatch {
+            onboarding_completed: Some(true),
+            ..DesktopUiStatePatch::default()
+        });
+
+        assert!(ui.onboarding_completed);
+
+        let mut legacy_json =
+            serde_json::to_value(DesktopUiState::default()).expect("serialize desktop ui");
+
+        legacy_json
+            .as_object_mut()
+            .expect("desktop ui object")
+            .remove("onboardingCompleted");
+
+        let legacy: DesktopUiState =
+            serde_json::from_value(legacy_json).expect("deserialize legacy desktop ui");
+
+        assert!(!legacy.onboarding_completed);
+    }
 }

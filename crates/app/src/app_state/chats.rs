@@ -13,12 +13,11 @@ use nmd_protocol::workspace::{ChatLifecycle, ExternalChatSyncState, ExternalChat
 use nmd_storage::records::ChatRecord;
 
 use super::models::{
-    ActiveSurface, ChatActivitySummary, ChatSummary, TerminalSummary, WorkspaceTabRef,
-    chat_tab_order_key, display_chat_title, terminal_tab_order_key,
+    ActiveSurface, ChatActivitySummary, ChatSummary, DesktopUiStatePatch, TerminalSummary,
+    WorkspaceTabRef, chat_tab_order_key, display_chat_title, terminal_tab_order_key,
 };
 use super::{AppState, StateChange};
 use crate::app_runtime::now_ms;
-use crate::desktop_state::DesktopUiStatePatch;
 use crate::notifications::{
     DesktopNotification, DesktopNotificationKind, PhaseNotificationInput,
     evaluate_phase_notification,
