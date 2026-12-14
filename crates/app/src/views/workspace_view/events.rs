@@ -175,7 +175,6 @@ impl WorkspaceView {
                 let target_chat = chat_id.clone();
                 let target_artifact = artifact_id.clone();
                 let prompt_text = format!("Proceed with {}", title.as_ref());
-                let entity = cx.entity().clone();
                 let bridge = self.store.read(cx).runtime().clone();
 
                 let _ = bridge.set_artifact_status(
@@ -184,25 +183,15 @@ impl WorkspaceView {
                     ArtifactStatus::Approved,
                 );
 
-                let win_handle = cx
-                    .active_window()
-                    .or_else(|| cx.windows().into_iter().next());
-
-                if let Some(handle) = win_handle {
-                    let _ = handle.update(cx, |_root, window, cx| {
-                        entity.update(cx, |this, cx| {
-                            this.submit_prompt_for_active_chat(
-                                Some(&target_chat),
-                                prompt_text,
-                                Vec::new(),
-                                Vec::new(),
-                                false,
-                                window,
-                                cx,
-                            );
-                        });
-                    });
-                }
+                self.submit_prompt_for_active_chat(
+                    Some(&target_chat),
+                    prompt_text,
+                    Vec::new(),
+                    Vec::new(),
+                    false,
+                    None,
+                    cx,
+                );
             }
             ChatViewEvent::OpenArtifact { path, .. } => {
                 if let Some(raw_path) = path {
@@ -752,7 +741,7 @@ impl WorkspaceView {
                     attachments.clone(),
                     references.clone(),
                     *steer,
-                    window,
+                    Some(window),
                     cx,
                 );
             }

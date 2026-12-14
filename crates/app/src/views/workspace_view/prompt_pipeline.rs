@@ -48,7 +48,7 @@ impl WorkspaceView {
         attachments: Vec<BlobRef>,
         references: Vec<FileReference>,
         steer: bool,
-        window: &mut Window,
+        clear_draft_window: Option<&Window>,
         cx: &mut Context<Self>,
     ) {
         let Some(chat) = self.last_slice.active_chat.clone() else {
@@ -104,9 +104,11 @@ impl WorkspaceView {
                 steer,
             });
 
-            self.composer.update(cx, |composer, cx| {
-                composer.clear_draft(window, cx);
-            });
+            if let Some(window) = clear_draft_window {
+                self.composer.update(cx, |composer, cx| {
+                    composer.clear_draft(window, cx);
+                });
+            }
 
             return;
         }
@@ -170,9 +172,11 @@ impl WorkspaceView {
             }
         }
 
-        self.composer.update(cx, |composer, cx| {
-            composer.clear_draft(window, cx);
-        });
+        if let Some(window) = clear_draft_window {
+            self.composer.update(cx, |composer, cx| {
+                composer.clear_draft(window, cx);
+            });
+        }
 
         if !is_live && let Some(workspace) = self.last_slice.active_workspace.clone() {
             let auto_pre_trust = self.store.read(cx).preferences().auto_pre_trust_workspaces;

@@ -40,8 +40,9 @@ use nmd_chat::runtime::AgentClientFactory;
 use nmd_chat::test_support::{TestAgentClient, fn_client_factory, simple_client_factory};
 use nmd_chat::workspace::{McpImportConflictStrategy, parse_mcp_config_json};
 use nmd_chat_ui::{
-    CompletionTrigger, MINIMAP_RESTING_MAX_BARS, MergedSlashCommand, MessageActionTarget,
-    PreparedRow, clear_mermaid_cache, detect_completion_trigger, filter_merged_slash_commands,
+    ChatViewEvent, CompletionTrigger, MINIMAP_RESTING_MAX_BARS, MergedSlashCommand,
+    MessageActionTarget, PreparedRow, clear_mermaid_cache, detect_completion_trigger,
+    filter_merged_slash_commands,
 };
 use nmd_i18n::{ActiveLocale, ResolvedLocale};
 use nmd_protocol::chat::{
@@ -20765,4 +20766,119 @@ async fn provider_env_editor_uses_preset_select_and_type_dropdown_after_checkbox
 
     assert_eq!(env_after_set.len(), 1);
     assert_eq!(env_after_set[0].unset, None);
+}
+
+#[gpui::test]
+async fn proceed_artifact_submits_prompt_without_reentrant_panic_or_clearing_draft(
+    cx: &mut TestAppContext,
+) {
+    struct ProceedArtifactClient {
+        events_tx: mpsc::UnboundedSender<ClientEvent>,
+        sent_prompts: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl TestAgentClient for ProceedArtifactClient {
+        fn send_prompt(
+            &self,
+            _external_chat_id: ExternalChatId,
+            submission: PromptSubmission,
+        ) -> BoxFuture<'_, Result<PromptOutcome, ChatError>> {
+            let events_tx = self.events_tx.clone();
+            let sent_prompts = Arc::clone(&self.sent_prompts);
+
+            Box::pin(async move {
+                sent_prompts.lock().push(submission.text.clone());
+
+                let _ = events_tx.send(ClientEvent::AssistantTextDelta {
+                    delta: format!("Proceeding: {}", submission.text),
+                });
+
+                Ok(PromptOutcome {
+                    stop_reason: PromptStopReason::EndTurn,
+                    usage: None,
+                })
+            })
+        }
+    }
+
+    init_test_app(cx);
+
+    let data_dir = TempDir::new().expect("data dir");
+    let ws_dir = TempDir::new().expect("ws dir");
+    let sent_prompts = Arc::new(Mutex::new(Vec::new()));
+    let sent_prompts_for_factory = Arc::clone(&sent_prompts);
+
+    let factory = simple_client_factory(move |events_tx| ProceedArtifactClient {
+        events_tx,
+        sent_prompts: Arc::clone(&sent_prompts_for_factory),
+    });
+
+    let bridge = AppRuntime::open_in_memory_with_factory(data_dir.path(), Some(factory))
+        .expect("in-memory bridge");
+
+    let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
+
+    wait_for_runtime(&bridge, visual_cx).await;
+
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
+
+    let ws = store.update(visual_cx, |s, cx| {
+        s.add_workspace(
+            ws_dir.path().to_string_lossy().to_string(),
+            Some("Artifact Lab".to_string()),
+            cx,
+        )
+        .expect("add workspace")
+    });
+
+    let chat = store.update(visual_cx, |s, cx| {
+        s.create_chat(
+            Some(ws.id.clone()),
+            Some(ProviderId::from("claude")),
+            Some("Plan Chat".to_string()),
+            cx,
+        )
+        .expect("create chat")
+    });
+
+    visual_cx.run_until_parked();
+
+    let (chat_view, composer) = view.read_with(visual_cx, |v, cx| {
+        let ws_view = v.workspace_view().read(cx);
+
+        (
+            ws_view.active_chat_view().expect("active chat view"),
+            ws_view.composer_view().clone(),
+        )
+    });
+
+    composer.update_in(visual_cx, |c, window, cx| {
+        c.set_draft_text("Unsent follow-up notes", window, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    chat_view.update(visual_cx, |_pane, cx| {
+        cx.emit(ChatViewEvent::ProceedArtifact {
+            chat_id: chat.chat_id.clone(),
+            artifact_id: gpui::SharedString::from("plan-1"),
+            title: gpui::SharedString::from("implementation_plan.md"),
+            path: None,
+        });
+    });
+
+    assert!(
+        pump_until(visual_cx, |_vcx| !sent_prompts.lock().is_empty()).await,
+        "proceeding an artifact must submit the proceed prompt without panicking"
+    );
+
+    assert_eq!(
+        sent_prompts.lock().as_slice(),
+        &["Proceed with implementation_plan.md".to_string()]
+    );
+    assert_eq!(
+        composer.read_with(visual_cx, |c, cx| c.draft_text(cx)),
+        "Unsent follow-up notes",
+        "proceeding an artifact must preserve the user's unsent composer draft"
+    );
 }

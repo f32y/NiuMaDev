@@ -637,7 +637,7 @@ impl ShellOverlayHostView {
                                 attachments.clone(),
                                 references.clone(),
                                 steer,
-                                window,
+                                Some(window),
                                 cx,
                             );
                         });
