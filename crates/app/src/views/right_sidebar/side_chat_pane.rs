@@ -30,6 +30,7 @@ use super::super::composer_view::map_submit_shortcut;
 use super::super::settings_helpers::OverlayToastExt;
 use crate::app_runtime::{AppRuntime, AttachedChat, DEFAULT_HISTORY_TAIL_SIZE};
 use crate::app_state::{AppState, SideChatEntry};
+use crate::shortcuts::{ACTION_CHAT_FIND, FindInChat, tooltip_for_action};
 
 #[derive(Clone, Debug)]
 pub(crate) enum SideChatPaneEvent {
@@ -116,8 +117,24 @@ impl SideChatPane {
 
         chat_host.bind_chat(&chat_view, cx);
 
-        let chat_sub = cx.subscribe(&chat_view, |_this, _view, event, cx| {
-            cx.emit(SideChatPaneEvent::ChatViewEvent(Box::new(event.clone())));
+        let chat_sub = cx.subscribe(&chat_view, |this, _view, event, cx| match event {
+            ChatViewEvent::FocusComposer => {
+                let window_handle = this.window_handle;
+                let input = this.input.clone();
+
+                cx.defer(move |cx| {
+                    let _ = window_handle.update(cx, |_, window, cx| {
+                        let handle = input.focus_handle(cx);
+
+                        window.focus(&handle, cx);
+                    });
+                });
+            }
+            ChatViewEvent::FindQueryChanged { .. } | ChatViewEvent::LoadEarlierFindMatch { .. } => {
+            }
+            _ => {
+                cx.emit(SideChatPaneEvent::ChatViewEvent(Box::new(event.clone())));
+            }
         });
 
         let prompt_cards =
@@ -252,10 +269,26 @@ impl SideChatPane {
         self.input.focus_handle(cx)
     }
 
+    pub(crate) fn contains_focused(&self, window: &Window, cx: &App) -> bool {
+        self.input.focus_handle(cx).contains_focused(window, cx)
+            || self.chat_view.focus_handle(cx).contains_focused(window, cx)
+    }
+
     pub(crate) fn focus_input(&self, window: &mut Window, cx: &mut App) {
         let handle = self.input.focus_handle(cx);
 
         window.focus(&handle, cx);
+    }
+
+    pub(crate) fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.chat_view.update(cx, |view, cx| {
+            view.open_find(window, cx);
+        });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn chat_view(&self) -> &Entity<ChatView> {
+        &self.chat_view
     }
 
     pub(crate) fn is_working(&self) -> bool {
@@ -310,6 +343,14 @@ impl SideChatPane {
     }
 
     pub(crate) fn handle_escape(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.chat_view.read(cx).is_find_open() {
+            self.chat_view.update(cx, |view, cx| {
+                view.close_find(cx);
+            });
+
+            return true;
+        }
+
         if self.confirming_delete {
             self.confirming_delete = false;
 
@@ -785,6 +826,23 @@ impl SideChatPane {
             actions = actions
                 .child(
                     div()
+                        .id("side-chat-find-btn")
+                        .debug_selector(|| "side-chat-find-btn".to_string())
+                        .child(
+                            IconButton::new("side-chat-find-icon-btn", IconName::Search)
+                                .size(UiSize::Xs)
+                                .ghost()
+                                .tooltip(tooltip_for_action(
+                                    tr!(cx, "menu.find_in_chat"),
+                                    ACTION_CHAT_FIND,
+                                ))
+                                .on_click(cx.listener(|this, _ev, window, cx| {
+                                    this.open_find(window, cx);
+                                })),
+                        ),
+                )
+                .child(
+                    div()
                         .id("side-chat-promote-btn")
                         .debug_selector(|| "side-chat-promote-btn".to_string())
                         .child(
@@ -952,6 +1010,9 @@ impl Render for SideChatPane {
         div()
             .id("side-chat-pane")
             .debug_selector(|| format!("side-chat-pane-{}", self.entry.chat_id.as_str()))
+            .on_action(cx.listener(|this, _: &FindInChat, window, cx| {
+                this.open_find(window, cx);
+            }))
             .flex()
             .flex_col()
             .size_full()

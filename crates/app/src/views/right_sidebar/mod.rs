@@ -258,13 +258,33 @@ impl RightSidebarPane {
             return false;
         };
 
-        let focus_handle = hosted.pane.read(cx).input_focus_handle(cx);
-
-        if !focus_handle.contains_focused(window, cx) {
+        if !hosted.pane.read(cx).contains_focused(window, cx) {
             return false;
         }
 
         hosted.pane.update(cx, |pane, cx| pane.handle_escape(cx))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn active_side_chat_view_for_test(
+        &self,
+        cx: &gpui::App,
+    ) -> Option<Entity<nmd_chat_ui::ChatView>> {
+        let active_id = self.panel_state.active_side_chat_id()?;
+        let hosted = self.side_panes.get(active_id)?;
+
+        Some(hosted.pane.read(cx).chat_view().clone())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn active_side_chat_focus_handle_for_test(
+        &self,
+        cx: &gpui::App,
+    ) -> Option<gpui::FocusHandle> {
+        let active_id = self.panel_state.active_side_chat_id()?;
+        let hosted = self.side_panes.get(active_id)?;
+
+        Some(hosted.pane.read(cx).input_focus_handle(cx))
     }
 
     pub(crate) fn active_side_chat_working(&self, cx: &gpui::App) -> bool {

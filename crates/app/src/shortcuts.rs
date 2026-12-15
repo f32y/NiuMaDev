@@ -8,12 +8,12 @@ use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
 use gpui::{
-    Action, App, Global, KeyBinding, KeyBindingContextPredicate, Keystroke, OperatingSystem,
-    SharedString, actions,
+    Action, AnyView, App, AppContext, Global, KeyBinding, KeyBindingContextPredicate, Keystroke,
+    OperatingSystem, SharedString, Window, actions,
 };
 use nmd_storage::preferences::SendShortcut;
 use nmd_terminal_ui::bind_terminal_keys;
-use nmd_ui::bind_input_keys;
+use nmd_ui::{TooltipView, bind_input_keys};
 
 use crate::menus::refresh_app_menus;
 
@@ -164,7 +164,7 @@ pub const SHORTCUT_SPECS: &[ShortcutSpec] = &[
         category: ShortcutCategory::Chat,
         label_key: "menu.find_in_chat",
         default: PlatformShortcut::Unified("secondary-f"),
-        context: None,
+        context: Some("Workspace && !Terminal"),
         build_action: || Box::new(FindInChat),
     },
     ShortcutSpec {
@@ -597,6 +597,23 @@ pub fn shortcut_display_label(action_id: &str, cx: &App) -> Option<SharedString>
     let effective = resolve_active_shortcut(action_id, cx)?;
 
     format_shortcut_for_os(&effective, cx.platform_info().os).map(SharedString::from)
+}
+
+/// Builds a tooltip factory that resolves the current active shortcut for `action_id` on demand,
+/// keeping cached chrome views from redrawing when shortcut overrides change.
+pub fn tooltip_for_action(
+    label: SharedString,
+    action_id: &'static str,
+) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    move |_window, cx| {
+        let mut view = TooltipView::new(label.clone());
+
+        if let Some(key) = shortcut_display_label(action_id, cx) {
+            view = view.shortcut(key);
+        }
+
+        cx.new(|_| view).into()
+    }
 }
 
 /// Formats the send-message shortcut choice (`Enter` vs `⌘↩` / `Ctrl+Enter`) for the host OS.

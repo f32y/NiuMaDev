@@ -1178,3 +1178,100 @@ async fn welcome_panel_shows_chat_and_terminal_split_menu_respecting_hidden_prof
         "clicking New Terminal should launch the default profile"
     );
 }
+
+#[gpui::test]
+async fn find_in_chat_shortcut_does_not_intercept_terminal_focus(cx: &mut TestAppContext) {
+    use gpui::Focusable;
+
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let workspace_dir = temp_dir.path().join("repo");
+
+    fs::create_dir_all(&workspace_dir).expect("workspace dir");
+
+    let bridge = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
+
+    init_terminal_test_app(cx);
+
+    let (view, visual_cx) = mount_main_view(bridge, cx);
+
+    let drawer_id = view.update(visual_cx, |main_view, cx| {
+        let store = main_view.state().clone();
+
+        let ws = store
+            .update(cx, |store, cx| {
+                store.add_workspace(
+                    workspace_dir.to_string_lossy().into_owned(),
+                    Some("TermFindRepo".to_string()),
+                    cx,
+                )
+            })
+            .expect("add workspace");
+
+        let chat = store
+            .update(cx, |store, cx| {
+                store.create_chat(Some(ws.id), None, None, cx)
+            })
+            .expect("create chat");
+
+        store
+            .update(cx, |store, cx| {
+                store.open_or_create_chat_drawer(&chat.chat_id, cx)
+            })
+            .expect("open chat drawer")
+            .id
+    });
+
+    let (terminal_pane, _controller, _session) =
+        attach_mock_terminal(&view, drawer_id.clone(), visual_cx);
+
+    visual_cx.run_until_parked();
+
+    let (main_chat_view, composer_focus, terminal_focus) = view.read_with(visual_cx, |v, cx| {
+        let ws_view = v.workspace_view().read(cx);
+
+        (
+            ws_view
+                .active_chat_view_for_test()
+                .expect("active chat view"),
+            ws_view.composer_focus_handle(cx),
+            terminal_pane.read(cx).focus_handle(cx),
+        )
+    });
+
+    visual_cx.update(|window, cx| {
+        window.focus(&terminal_focus, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let mod_prefix = visual_cx.update(|_w, cx| {
+        if cx.platform_info().os == gpui::OperatingSystem::Mac {
+            "cmd"
+        } else {
+            "ctrl"
+        }
+    });
+
+    visual_cx.simulate_keystrokes(&format!("{mod_prefix}-f"));
+    visual_cx.run_until_parked();
+
+    assert!(
+        !main_chat_view.read_with(visual_cx, |p, _| p.is_find_open()),
+        "FindInChat shortcut must not intercept keystrokes while Terminal context is focused"
+    );
+
+    // Returning focus to the chat composer restores normal FindInChat behavior.
+    visual_cx.update(|window, cx| {
+        window.focus(&composer_focus, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    visual_cx.simulate_keystrokes(&format!("{mod_prefix}-f"));
+    visual_cx.run_until_parked();
+
+    assert!(
+        main_chat_view.read_with(visual_cx, |p, _| p.is_find_open()),
+        "FindInChat shortcut must open the main chat FindBar once focus leaves Terminal"
+    );
+}

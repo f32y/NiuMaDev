@@ -7,10 +7,10 @@ use std::{env, fs};
 
 use anyhow::{Context as _, Result};
 use gpui::{
-    Anchor, AnimationExt, AnyView, App, AppContext, ClipboardItem, Context, Entity, Focusable,
-    FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
-    ParentElement, Pixels, Render, SharedString, SpringAnimation, SpringPlayback,
-    StatefulInteractiveElement, Styled, Subscription, Window, WindowControlArea, div, point, px,
+    Anchor, AnimationExt, App, AppContext, ClipboardItem, Context, Entity, Focusable, FontWeight,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement,
+    Pixels, Render, SharedString, SpringAnimation, SpringPlayback, StatefulInteractiveElement,
+    Styled, Subscription, Window, WindowControlArea, div, point, px,
 };
 #[cfg(target_os = "windows")]
 use gpui::{Hsla, Rgba, svg};
@@ -21,8 +21,8 @@ use nmd_platform::path::resolve_home_dir;
 use nmd_terminal_ui::terminal_profile_icon;
 use nmd_ui::{
     ActiveTheme, Badge, ContextMenuItem, Disableable, Icon, IconButton, IconName, PopoverMenu,
-    PromptCaretIndicator, TextInputEvent, TextInputView, Theme, ToastTone, TooltipView, UiSize,
-    UiTone, tooltip_text,
+    PromptCaretIndicator, TextInputEvent, TextInputView, Theme, ToastTone, UiSize, UiTone,
+    tooltip_text,
 };
 
 use super::settings_helpers::OverlayToastExt;
@@ -32,8 +32,8 @@ use crate::app_state::{
     ActiveSurface, AppState, TerminalRuntimeState, TopbarSlice, display_chat_title,
 };
 use crate::shortcuts::{
-    ACTION_NAV_BACK, ACTION_NAV_FORWARD, ACTION_NAV_QUICK_SEARCH, ACTION_NAV_TOGGLE_SIDEBAR,
-    ACTION_TERMINAL_TOGGLE_DRAWER, shortcut_display_label,
+    ACTION_CHAT_FIND, ACTION_NAV_BACK, ACTION_NAV_FORWARD, ACTION_NAV_QUICK_SEARCH,
+    ACTION_NAV_TOGGLE_SIDEBAR, ACTION_TERMINAL_TOGGLE_DRAWER, FindInChat, tooltip_for_action,
 };
 use crate::window::MACOS_TITLEBAR_LEFT_INSET;
 #[cfg(target_os = "windows")]
@@ -634,7 +634,6 @@ impl Render for TopbarView {
                             .tooltip(tooltip_for_action(
                                 tr!(cx, "nav.toggle_sidebar"),
                                 ACTION_NAV_TOGGLE_SIDEBAR,
-                                cx,
                             ))
                             .on_click(move |_event, _window, cx| {
                                 store_sidebar.update(cx, |store, cx| {
@@ -647,7 +646,7 @@ impl Render for TopbarView {
                             .size(UiSize::Sm)
                             .ghost()
                             .disabled(!slice.can_go_back)
-                            .tooltip(tooltip_for_action(tr!(cx, "nav.back"), ACTION_NAV_BACK, cx))
+                            .tooltip(tooltip_for_action(tr!(cx, "nav.back"), ACTION_NAV_BACK))
                             .on_click(move |_event, _window, cx| {
                                 store_back.update(cx, |store, cx| {
                                     store.go_back(cx);
@@ -662,7 +661,6 @@ impl Render for TopbarView {
                             .tooltip(tooltip_for_action(
                                 tr!(cx, "nav.forward"),
                                 ACTION_NAV_FORWARD,
-                                cx,
                             ))
                             .on_click(move |_event, _window, cx| {
                                 store_forward.update(cx, |store, cx| {
@@ -677,7 +675,6 @@ impl Render for TopbarView {
                             .tooltip(tooltip_for_action(
                                 tr!(cx, "nav.quick_search"),
                                 ACTION_NAV_QUICK_SEARCH,
-                                cx,
                             ))
                             .on_click(move |_event, _window, cx| {
                                 overlays_search.update(cx, |overlays, cx| {
@@ -886,7 +883,7 @@ impl Render for TopbarView {
             {
                 let store_drawer = self.store.clone();
                 let drawer_open = slice.active_chat_drawer_open;
-                let drawer_shortcut = shortcut_display_label(ACTION_TERMINAL_TOGGLE_DRAWER, cx);
+                let find_tip = tr!(cx, "menu.find_in_chat");
                 let drawer_tip = tr!(cx, "terminal.toggle_drawer");
                 let active_bg = theme.accent_soft;
                 let hover_bg = theme.bg_control;
@@ -897,45 +894,55 @@ impl Render for TopbarView {
                     theme.fg_muted
                 };
 
-                right_controls = right_controls.child(
-                    div()
-                        .id("topbar-toggle-terminal-drawer")
-                        .debug_selector(|| "topbar-toggle-terminal-drawer".to_string())
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .size(px(28.0))
-                        .rounded(px(7.0))
-                        .cursor_pointer()
-                        .bg(if drawer_open {
-                            active_bg
-                        } else {
-                            theme.bg_frame.opacity(0.0)
-                        })
-                        .hover(move |s| s.bg(if drawer_open { active_bg } else { hover_bg }))
-                        .tooltip(move |_window, cx| {
-                            let tip = drawer_tip.clone();
-                            let shortcut = drawer_shortcut.clone();
-
-                            cx.new(move |_| match shortcut {
-                                Some(key) => TooltipView::new(tip).shortcut(key),
-                                None => TooltipView::new(tip),
+                right_controls = right_controls
+                    .child(
+                        div()
+                            .id("topbar-find-in-chat-wrap")
+                            .debug_selector(|| "topbar-find-in-chat".to_string())
+                            .child(
+                                IconButton::new("topbar-find-in-chat", IconName::Search)
+                                    .size(UiSize::Sm)
+                                    .ghost()
+                                    .tooltip(tooltip_for_action(find_tip, ACTION_CHAT_FIND))
+                                    .on_click(|_ev, window, cx| {
+                                        cx.stop_propagation();
+                                        window.dispatch_action(Box::new(FindInChat), cx);
+                                    }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("topbar-toggle-terminal-drawer")
+                            .debug_selector(|| "topbar-toggle-terminal-drawer".to_string())
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(28.0))
+                            .rounded(px(7.0))
+                            .cursor_pointer()
+                            .bg(if drawer_open {
+                                active_bg
+                            } else {
+                                theme.bg_frame.opacity(0.0)
                             })
-                            .into()
-                        })
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(move |_ev, _window, cx| {
-                            cx.stop_propagation();
+                            .hover(move |s| s.bg(if drawer_open { active_bg } else { hover_bg }))
+                            .tooltip(tooltip_for_action(
+                                drawer_tip,
+                                ACTION_TERMINAL_TOGGLE_DRAWER,
+                            ))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(move |_ev, _window, cx| {
+                                cx.stop_propagation();
 
-                            let _ = store_drawer
-                                .update(cx, |store, cx| store.toggle_chat_drawer(&chat_id, cx));
-                        })
-                        .child(
-                            Icon::new(IconName::PanelBottom)
-                                .size(px(15.0))
-                                .color(icon_color),
-                        ),
-                );
+                                let _ = store_drawer
+                                    .update(cx, |store, cx| store.toggle_chat_drawer(&chat_id, cx));
+                            })
+                            .child(
+                                Icon::new(IconName::PanelBottom)
+                                    .size(px(15.0))
+                                    .color(icon_color),
+                            ),
+                    );
 
                 let store_right = self.store.clone();
                 let right_chat_id = slice.chat_id.clone().unwrap();
@@ -1463,22 +1470,4 @@ fn resolve_export_directory(workspace_root: Option<&str>, cwd: Option<&str>) -> 
     }
 
     env::temp_dir()
-}
-
-fn tooltip_for_action(
-    label: SharedString,
-    action_id: &str,
-    cx: &App,
-) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
-    let shortcut = shortcut_display_label(action_id, cx);
-
-    move |_window, cx| {
-        let mut view = TooltipView::new(label.clone());
-
-        if let Some(key) = &shortcut {
-            view = view.shortcut(key.clone());
-        }
-
-        cx.new(|_| view).into()
-    }
 }

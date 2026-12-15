@@ -760,9 +760,20 @@ impl WorkspaceView {
         self.composer.read(cx).input_focus_handle(cx)
     }
 
-    /// Opens and focuses the in-conversation `FindBar` on the active `ChatView`.
+    /// Opens and focuses the in-conversation `FindBar` on the foreground `ChatView`
+    /// (`SubagentSheet` when open, otherwise the active main `ChatView`).
     pub fn open_active_chat_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.last_slice.active_surface != ActiveSurface::Workspace {
+            return;
+        }
+
+        if let Some((_, sheet, _)) = &self.subagent_sheet {
+            let sheet = sheet.clone();
+
+            sheet.update(cx, |sheet, cx| {
+                sheet.open_find(window, cx);
+            });
+
             return;
         }
 
@@ -964,9 +975,14 @@ impl WorkspaceView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.subagent_sheet.is_some() {
+        if let Some((_, sheet, _)) = &self.subagent_sheet {
             if event.keystroke.key == "escape" {
-                self.close_subagent_sheet(true, true, cx);
+                let sheet = sheet.clone();
+                let closed_find = sheet.update(cx, |sheet, cx| sheet.close_find_if_open(cx));
+
+                if !closed_find {
+                    self.close_subagent_sheet(true, true, cx);
+                }
 
                 return true;
             }
@@ -1015,6 +1031,11 @@ impl WorkspaceView {
     #[cfg(test)]
     pub(crate) fn terminal_drawer_pane(&self) -> &Entity<TerminalDrawerPane> {
         &self.terminal_drawer_pane
+    }
+
+    #[cfg(test)]
+    pub(crate) fn right_sidebar(&self) -> &Entity<RightSidebarPane> {
+        &self.right_sidebar
     }
 
     #[cfg(test)]

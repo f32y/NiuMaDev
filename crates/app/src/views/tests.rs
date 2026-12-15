@@ -22405,3 +22405,376 @@ async fn composer_context_usage_popover_isolates_redraws_and_renders_details(
         "switching chats must close the context usage popover"
     );
 }
+
+#[gpui::test]
+async fn find_in_chat_topbar_button_and_side_chat_routing(cx: &mut TestAppContext) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+
+    init_test_app(cx);
+
+    let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
+
+    wait_for_runtime(&bridge, visual_cx).await;
+
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
+
+    let main_chat = store.update(visual_cx, |store, cx| {
+        let ws = store
+            .add_workspace(
+                "/tmp/nmd-find-routing-test".to_string(),
+                Some("FindRouting".to_string()),
+                cx,
+            )
+            .expect("add workspace");
+
+        store
+            .create_chat(Some(ws.id), None, Some("Main Chat".to_string()), cx)
+            .expect("main_chat")
+    });
+
+    visual_cx.run_until_parked();
+
+    let sidebar = view.read_with(visual_cx, |v, _| v.sidebar().clone());
+    let topbar = view.read_with(visual_cx, |v, _| v.topbar().clone());
+
+    let main_chat_view = view
+        .read_with(visual_cx, |v, cx| {
+            v.workspace_view().read(cx).active_chat_view_for_test()
+        })
+        .expect("active main chat view");
+
+    // 1. Clicking the visible topbar Find-in-Chat button opens main ChatView FindBar
+    //    without bumping AppState revisions; typing queries into FindBar must not redraw
+    //    TopbarView or SidebarView.
+    let data_rev_before = store.read_with(visual_cx, |s, _| s.data_revision());
+    let settings_rev_before = store.read_with(visual_cx, |s, _| s.settings_revision());
+
+    let find_btn_bounds = visual_cx
+        .debug_bounds("topbar-find-in-chat")
+        .expect("topbar find-in-chat button must be visible on active chat");
+
+    visual_cx.simulate_click(find_btn_bounds.center(), Modifiers::default());
+    visual_cx.run_until_parked();
+
+    assert!(
+        main_chat_view.read_with(visual_cx, |p, _| p.is_find_open()),
+        "clicking topbar-find-in-chat must open the main chat FindBar"
+    );
+    assert_eq!(
+        store.read_with(visual_cx, |s, _| s.data_revision()),
+        data_rev_before,
+        "opening FindBar must not bump AppState data_revision"
+    );
+    assert_eq!(
+        store.read_with(visual_cx, |s, _| s.settings_revision()),
+        settings_rev_before,
+        "opening FindBar must not bump AppState settings_revision"
+    );
+
+    let topbar_renders_after_open = topbar.read_with(visual_cx, |t, _| t.render_count());
+    let sidebar_renders_after_open = sidebar.read_with(visual_cx, |s, _| s.render_count());
+
+    main_chat_view.update(visual_cx, |pane, cx| {
+        pane.set_find_query("needle", cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        topbar.read_with(visual_cx, |t, _| t.render_count()),
+        topbar_renders_after_open,
+        "updating FindBar query must not redraw TopbarView"
+    );
+    assert_eq!(
+        sidebar.read_with(visual_cx, |s, _| s.render_count()),
+        sidebar_renders_after_open,
+        "updating FindBar query must not redraw SidebarView"
+    );
+
+    visual_cx.simulate_keystrokes("escape");
+    visual_cx.run_until_parked();
+
+    assert!(
+        !main_chat_view.read_with(visual_cx, |p, _| p.is_find_open()),
+        "Escape should close main chat FindBar"
+    );
+
+    // 2. Opening a side chat and pressing secondary-f while focused inside SideChatPane
+    //    opens the side chat FindBar instead of the main chat FindBar.
+    store.update(visual_cx, |store, cx| {
+        store.toggle_right_panel(&main_chat.chat_id, cx);
+    });
+
+    let _side = store
+        .update(visual_cx, |store, cx| {
+            store.create_side_chat(&main_chat.chat_id, Some("Side".to_string()), cx)
+        })
+        .await
+        .expect("create side chat");
+
+    visual_cx.run_until_parked();
+
+    let right_sidebar = view.read_with(visual_cx, |v, cx| {
+        v.workspace_view().read(cx).right_sidebar().clone()
+    });
+
+    let (side_chat_view, side_input_focus) = right_sidebar.read_with(visual_cx, |panel, cx| {
+        (
+            panel
+                .active_side_chat_view_for_test(cx)
+                .expect("active side chat view"),
+            panel
+                .active_side_chat_focus_handle_for_test(cx)
+                .expect("active side chat focus handle"),
+        )
+    });
+
+    visual_cx.update(|window, cx| {
+        window.focus(&side_input_focus, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let mod_prefix = visual_cx.update(|_w, cx| {
+        if cx.platform_info().os == OperatingSystem::Mac {
+            "cmd"
+        } else {
+            "ctrl"
+        }
+    });
+
+    visual_cx.simulate_keystrokes(&format!("{mod_prefix}-f"));
+    visual_cx.run_until_parked();
+
+    assert!(
+        side_chat_view.read_with(visual_cx, |p, _| p.is_find_open()),
+        "FindInChat while focused in SideChatPane must open the side chat FindBar"
+    );
+    assert!(
+        !main_chat_view.read_with(visual_cx, |p, _| p.is_find_open()),
+        "FindInChat routed to SideChatPane must not open the main chat FindBar"
+    );
+
+    // Pressing Escape closes the side chat FindBar and returns focus to the side chat input.
+    visual_cx.simulate_keystrokes("escape");
+    visual_cx.run_until_parked();
+
+    assert!(
+        !side_chat_view.read_with(visual_cx, |p, _| p.is_find_open()),
+        "Escape must close the side chat FindBar"
+    );
+    assert!(
+        visual_cx.update(|window, _cx| side_input_focus.is_focused(window)),
+        "closing side chat FindBar must return focus to the side chat input, not the main composer"
+    );
+
+    // Clicking the side-chat header find button also opens the side chat FindBar.
+    let side_find_btn = visual_cx
+        .debug_bounds("side-chat-find-btn")
+        .expect("side-chat-find-btn must be visible in side chat header");
+
+    visual_cx.simulate_click(side_find_btn.center(), Modifiers::default());
+    visual_cx.run_until_parked();
+
+    assert!(
+        side_chat_view.read_with(visual_cx, |p, _| p.is_find_open()),
+        "clicking side-chat-find-btn must open the side chat FindBar"
+    );
+}
+
+#[gpui::test]
+async fn find_in_chat_routes_to_subagent_sheet_and_escape_closes_find_first(
+    cx: &mut TestAppContext,
+) {
+    init_test_app(cx);
+
+    let data_dir = TempDir::new().expect("data dir");
+    let project_dir = TempDir::new().expect("project dir");
+
+    let state = Arc::new(ScriptedSubagentState {
+        events_tx: Mutex::new(None),
+        turn_release: Mutex::new(None),
+        stopped_subagents: Mutex::new(Vec::new()),
+    });
+
+    let state_for_factory = Arc::clone(&state);
+
+    let bridge = AppRuntime::open_in_memory_with_factory(
+        data_dir.path(),
+        Some(simple_client_factory(move |tx| {
+            *state_for_factory.events_tx.lock() = Some(tx);
+
+            ScriptedSubagentClient {
+                state: Arc::clone(&state_for_factory),
+            }
+        })),
+    )
+    .expect("open runtime bridge");
+
+    let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
+
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            view.read_with(vcx, |v, cx| v.state().read(cx).runtime_ready())
+        })
+        .await,
+        "runtime must boot"
+    );
+
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
+
+    store.update(visual_cx, |store, cx| {
+        let ws = store
+            .add_workspace(
+                project_dir.path().to_string_lossy().to_string(),
+                Some("SubagentFindRepo".to_string()),
+                cx,
+            )
+            .expect("add workspace");
+
+        store
+            .create_chat(
+                Some(ws.id),
+                None,
+                Some("Subagent Find Test".to_string()),
+                cx,
+            )
+            .expect("create chat");
+    });
+
+    visual_cx.run_until_parked();
+
+    let composer = view.read_with(visual_cx, |v, cx| {
+        v.workspace_view().read(cx).composer_view().clone()
+    });
+
+    composer.update_in(visual_cx, |composer, window, cx| {
+        composer.set_draft_text("Inspect subagent transcript", window, cx);
+        composer.submit_current(window, cx);
+    });
+
+    assert!(
+        pump_until(visual_cx, |_| state.events_tx.lock().is_some()).await,
+        "mock client must start and expose events channel"
+    );
+
+    let tx = state.events_tx.lock().as_ref().expect("events tx").clone();
+
+    let mut delta = SubagentDelta::new(SubagentId::from("provisional:find-1"));
+
+    delta.label = Some("Searchable Worker".to_string());
+    delta.status = Some(SubagentStatus::Running);
+    delta.started_at_ms = Some(now_ms());
+    delta.has_transcript = Some(true);
+
+    tx.send(ClientEvent::SubagentUpserted(delta))
+        .expect("send subagent");
+
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            vcx.debug_bounds("subagent-card:provisional:find-1")
+                .is_some()
+        })
+        .await,
+        "subagent card must render"
+    );
+
+    click_debug_no_park(visual_cx, "subagent-card-open:provisional:find-1");
+
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            vcx.debug_bounds("subagent-sheet-drawer").is_some()
+        })
+        .await,
+        "SubagentSheet must open"
+    );
+
+    tx.send(ClientEvent::SubagentTranscript {
+        subagent_id: SubagentId::from("provisional:find-1"),
+        parent_subagent_id: None,
+        event: TranscriptEvent::AssistantTextDelta(
+            "Subagent searchable token alpha-99".to_string(),
+        ),
+    })
+    .expect("send subagent transcript delta");
+
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            view.read_with(vcx, |v, cx| {
+                v.workspace_view()
+                    .read(cx)
+                    .subagent_sheet()
+                    .is_some_and(|sheet| sheet.read(cx).chat_view().read(cx).row_count() > 0)
+            })
+        })
+        .await,
+        "SubagentSheet must render transcript rows before find"
+    );
+
+    let main_chat_view = view
+        .read_with(visual_cx, |v, cx| {
+            v.workspace_view().read(cx).active_chat_view_for_test()
+        })
+        .expect("main chat view");
+
+    let subagent_chat_view = view.read_with(visual_cx, |v, cx| {
+        v.workspace_view()
+            .read(cx)
+            .subagent_sheet()
+            .expect("open subagent sheet")
+            .read(cx)
+            .chat_view()
+            .clone()
+    });
+
+    let mod_prefix = visual_cx.update(|_w, cx| {
+        if cx.platform_info().os == OperatingSystem::Mac {
+            "cmd"
+        } else {
+            "ctrl"
+        }
+    });
+
+    visual_cx.simulate_keystrokes(&format!("{mod_prefix}-f"));
+    visual_cx.run_until_parked();
+
+    assert!(
+        subagent_chat_view.read_with(visual_cx, |p, _| p.is_find_open()),
+        "FindInChat while SubagentSheet is open must open the SubagentSheet FindBar"
+    );
+    assert!(
+        !main_chat_view.read_with(visual_cx, |p, _| p.is_find_open()),
+        "FindInChat while SubagentSheet is open must not open the main chat FindBar"
+    );
+
+    // First Escape closes only the SubagentSheet FindBar while keeping the sheet open.
+    visual_cx.simulate_keystrokes("escape");
+    visual_cx.run_until_parked();
+
+    assert!(
+        !subagent_chat_view.read_with(visual_cx, |p, _| p.is_find_open()),
+        "first Escape must close the SubagentSheet FindBar"
+    );
+    assert!(
+        view.read_with(visual_cx, |v, cx| v
+            .workspace_view()
+            .read(cx)
+            .subagent_sheet()
+            .is_some()),
+        "first Escape must keep SubagentSheet open after closing its FindBar"
+    );
+
+    // Second Escape closes the SubagentSheet itself.
+    visual_cx.simulate_keystrokes("escape");
+    visual_cx.run_until_parked();
+
+    assert!(
+        view.read_with(visual_cx, |v, cx| v
+            .workspace_view()
+            .read(cx)
+            .subagent_sheet()
+            .is_none()),
+        "second Escape must close SubagentSheet once FindBar is closed"
+    );
+}

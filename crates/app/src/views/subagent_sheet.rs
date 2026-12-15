@@ -5,8 +5,8 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, AppContext, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    IntoElement, KeyDownEvent, ParentElement, Render, SharedString, Styled, Subscription, Task,
-    Window, div, px,
+    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, SharedString, Styled,
+    Subscription, Task, Window, div, px,
 };
 use nmd_base::id::{BackgroundTaskId, ChatId, SubagentId};
 use nmd_chat::SubagentStreamHandle;
@@ -30,11 +30,13 @@ use tokio::sync::broadcast::error::RecvError;
 use crate::app_runtime::{
     AppRuntime, DEFAULT_HISTORY_TAIL_SIZE, HISTORY_PAGE_SIZE, OpenedSubagent,
 };
+use crate::shortcuts::FindInChat;
 use crate::utils::fetch_background_task_output_into_pane;
 
 #[derive(Clone, Debug)]
 pub(crate) enum SubagentSheetEvent {
     Close,
+    FocusSheet,
     SubagentChanged(SubagentId),
     SubagentRebound {
         from_subagent_id: SubagentId,
@@ -240,6 +242,28 @@ impl SubagentSheet {
 
     pub(crate) fn chat_view(&self) -> &Entity<ChatView> {
         &self.chat_view
+    }
+
+    pub(crate) fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.chat_view.read(cx).row_count() == 0 {
+            return;
+        }
+
+        self.chat_view.update(cx, |view, cx| {
+            view.open_find(window, cx);
+        });
+    }
+
+    pub(crate) fn close_find_if_open(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.chat_view.read(cx).is_find_open() {
+            return false;
+        }
+
+        self.chat_view.update(cx, |view, cx| {
+            view.close_find(cx);
+        });
+
+        true
     }
 
     pub(crate) fn set_window_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
@@ -607,6 +631,9 @@ impl SubagentSheet {
             ChatViewEvent::StopBackgroundTask { task_id, .. } => {
                 cx.emit(SubagentSheetEvent::StopBackgroundTask(task_id.clone()));
             }
+            ChatViewEvent::FocusComposer => {
+                cx.emit(SubagentSheetEvent::FocusSheet);
+            }
             ChatViewEvent::OpenParentChat(_)
             | ChatViewEvent::ProceedArtifact { .. }
             | ChatViewEvent::OpenArtifact { .. }
@@ -618,8 +645,7 @@ impl SubagentSheet {
             | ChatViewEvent::SubagentsDockedChanged { .. }
             | ChatViewEvent::MinimapChanged { .. }
             | ChatViewEvent::FindQueryChanged { .. }
-            | ChatViewEvent::LoadEarlierFindMatch { .. }
-            | ChatViewEvent::FocusComposer => {}
+            | ChatViewEvent::LoadEarlierFindMatch { .. } => {}
         }
     }
 
@@ -705,11 +731,17 @@ impl SubagentSheet {
     fn handle_key_down(
         &mut self,
         event: &KeyDownEvent,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if event.keystroke.key == "escape" {
             cx.stop_propagation();
+
+            if self.close_find_if_open(cx) {
+                window.focus(&self.focus_handle, cx);
+
+                return;
+            }
 
             if self.switcher_open {
                 self.switcher_open = false;
@@ -996,7 +1028,13 @@ impl Render for SubagentSheet {
             drawer = drawer.child(dropdown);
         }
 
-        drawer
+        div()
+            .absolute()
+            .inset_0()
+            .on_action(cx.listener(|this, _: &FindInChat, window, cx| {
+                this.open_find(window, cx);
+            }))
+            .child(drawer)
     }
 }
 

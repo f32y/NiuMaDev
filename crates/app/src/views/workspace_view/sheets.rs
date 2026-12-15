@@ -356,6 +356,13 @@ impl WorkspaceView {
             SubagentSheetEvent::Close => {
                 self.close_subagent_sheet(true, true, cx);
             }
+            SubagentSheetEvent::FocusSheet => {
+                if let Some((_, sheet, _)) = &self.subagent_sheet {
+                    let sheet = sheet.clone();
+
+                    self.schedule_focus_subagent_sheet(&sheet, cx);
+                }
+            }
             SubagentSheetEvent::SubagentChanged(next_id) => {
                 self.chat_state_mut(&chat_id).open_subagent_id = Some(next_id.clone());
             }
