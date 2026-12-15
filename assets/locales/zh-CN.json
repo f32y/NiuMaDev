@@ -1557,5 +1557,32 @@
     "unavailable_desc": "请先安装 Node.js，以便 NiuMaDev 运行 `npx ccusage@latest` 读取本地 Token 统计。",
     "error_title": "无法读取 Token 统计数据",
     "retained_error": "上次刷新失败（%{error}），当前展示上次统计数据。"
+  },
+  "side_chat": {
+    "toggle_panel": "展开/收起右侧栏",
+    "panel_title": "旁路提问",
+    "default_tab_title": "旁路提问",
+    "new_tab": "新建旁路提问",
+    "close_tab": "隐藏标签页",
+    "close_panel": "收起右侧栏",
+    "hidden_history": "已隐藏的旁路对话（%{count}）",
+    "hidden_section_title": "已隐藏的旁路对话",
+    "reopen_tab": "重新打开",
+    "empty_title": "不打断主对话，随时旁路提问",
+    "empty_desc": "使用 /btw、/side 或新建标签页，携带当前对话上下文发起独立提问。",
+    "empty_transcript_hint": "在这里发起旁路提问，不会中断或污染主对话。",
+    "branched_from_turn": "基于第 %{turn} 轮上下文",
+    "branched_context": "旁路上下文",
+    "input_placeholder": "输入旁路提问...",
+    "send": "发送",
+    "stop": "停止",
+    "promote": "提升为主对话",
+    "promote_disabled_running": "请等待旁路回复完成后再提升为主对话",
+    "promote_failed": "提升为主对话失败",
+    "create_failed": "创建旁路对话失败",
+    "delete": "删除旁路对话",
+    "delete_confirm": "确认删除",
+    "delete_cancel": "取消",
+    "send_failed": "发送旁路提问失败"
   }
 }

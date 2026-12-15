@@ -19,7 +19,7 @@ use super::{ActiveDropdown, ComposerSessionState};
 use crate::shortcuts::send_shortcut_label;
 use crate::utils;
 
-pub(super) fn map_submit_shortcut(shortcut: SendShortcut) -> SubmitShortcut {
+pub(crate) fn map_submit_shortcut(shortcut: SendShortcut) -> SubmitShortcut {
     match shortcut {
         SendShortcut::Enter => SubmitShortcut::Enter,
         SendShortcut::ModEnter => SubmitShortcut::CmdEnter,

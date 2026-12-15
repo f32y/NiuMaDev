@@ -49,6 +49,7 @@ pub struct TopbarSlice {
     pub chat_title: Option<String>,
     pub active_chat_hibernated: bool,
     pub active_chat_drawer_open: bool,
+    pub active_chat_right_panel_open: bool,
     pub active_terminal: Option<TopbarTerminalSummary>,
     pub active_terminal_display_title: Option<String>,
     pub active_terminal_profile_icon: Option<TerminalProfileIcon>,
@@ -165,6 +166,9 @@ impl AppState {
             .and_then(|chat| self.chat_drawer(&chat.chat_id))
             .is_some_and(TerminalSummary::is_drawer_open);
 
+        let active_chat_right_panel_open =
+            active_chat.is_some_and(|chat| self.is_right_panel_open(&chat.chat_id));
+
         TopbarSlice {
             sidebar_open: self.sidebar_open,
             sidebar_width_px: self.sidebar_width.round() as u32,
@@ -174,6 +178,7 @@ impl AppState {
             chat_title: active_chat.map(|chat| chat.title.clone()),
             active_chat_hibernated: active_chat.is_some_and(|chat| chat.hibernated),
             active_chat_drawer_open,
+            active_chat_right_panel_open,
             active_terminal: active_terminal.map(|term| TopbarTerminalSummary {
                 id: term.id.clone(),
                 hibernated: term.hibernated,

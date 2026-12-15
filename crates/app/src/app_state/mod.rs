@@ -6,11 +6,15 @@ pub use self::models::MAX_CACHED_BACKGROUND_VIEWS;
 pub use self::models::{
     ActiveSurface, BackgroundViewLru, ChatActivitySummary, ChatSummary, DESKTOP_UI_STATE_KEY,
     DesktopUiState, DesktopUiStatePatch, NavHistory, NavTarget, PersistedAppState,
-    SIDEBAR_DEFAULT_WIDTH, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, TerminalRuntimeState,
-    TerminalSummary, WorkspaceTabRef, clamp_sidebar_width, display_chat_title,
-    format_relative_time, is_chat_busy, next_relative_time_refresh_delay_ms, relative_time_bucket,
+    RIGHT_PANEL_DEFAULT_WIDTH, RIGHT_PANEL_MAX_WIDTH, RIGHT_PANEL_MIN_WIDTH, SIDEBAR_DEFAULT_WIDTH,
+    SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, TerminalRuntimeState, TerminalSummary, WorkspaceTabRef,
+    clamp_right_panel_width, clamp_sidebar_width, display_chat_title, format_relative_time,
+    is_chat_busy, next_relative_time_refresh_delay_ms, relative_time_bucket,
     resolve_workspace_tabs,
 };
+#[cfg(test)]
+pub use self::right_panel::AuxTabId;
+pub use self::right_panel::{AuxTab, AuxTabKind, ChatRightPanelState, SideChatEntry};
 pub use self::slices::{
     ActiveContentSlice, ComposerPrefsSlice, ShellLayoutSlice, SidebarProviderSummary, SidebarSlice,
     StatusBarPrefsSlice, TopbarSlice,
@@ -23,6 +27,7 @@ pub use self::theme_locale::{
 
 mod chats;
 mod models;
+mod right_panel;
 mod settings;
 mod slices;
 mod terminals;
@@ -180,6 +185,9 @@ pub struct AppState {
     active_surface: ActiveSurface,
     sidebar_open: bool,
     sidebar_width: f32,
+    right_panel_width: f32,
+    right_panels: HashMap<ChatId, ChatRightPanelState>,
+    loading_right_panels: HashSet<ChatId>,
     nav_history: NavHistory,
     background_views: BackgroundViewLru,
     last_evicted_chat_id: Option<ChatId>,
@@ -221,6 +229,8 @@ pub struct AppState {
 
     sidebar_width_revision: u64,
     drawer_height_revision: u64,
+    right_panel_revision: u64,
+    right_panel_width_revision: u64,
     pending_chat_jump: Option<PendingChatJump>,
     pending_jump_revision: u64,
     pending_terminal_meta_writes: HashMap<TerminalId, (String, String, String)>,
@@ -276,6 +286,7 @@ impl AppState {
         let sidebar_open = !ui_state.sidebar_collapsed;
 
         let sidebar_width = clamp_sidebar_width(ui_state.sidebar_width as f32);
+        let right_panel_width = clamp_right_panel_width(ui_state.right_panel_width as f32);
         let terminal_drawer_height = clamp_terminal_drawer_height(ui_state.terminal_drawer_height);
         let window_bounds = ui_state.window_bounds;
 
@@ -396,6 +407,9 @@ impl AppState {
             active_surface: ActiveSurface::Workspace,
             sidebar_open,
             sidebar_width,
+            right_panel_width,
+            right_panels: HashMap::new(),
+            loading_right_panels: HashSet::new(),
             nav_history: NavHistory::new(initial_target),
             background_views,
             last_evicted_chat_id: None,
@@ -424,6 +438,8 @@ impl AppState {
             feed_revision: 0,
             sidebar_width_revision: 0,
             drawer_height_revision: 0,
+            right_panel_revision: 0,
+            right_panel_width_revision: 0,
             pending_chat_jump: None,
             pending_jump_revision: 0,
             pending_terminal_meta_writes: HashMap::new(),
@@ -1642,6 +1658,14 @@ impl AppState {
         }
     }
 
+    pub(super) fn notify_right_panel_only(&mut self, cx: &mut Context<Self>) {
+        self.right_panel_revision = self.right_panel_revision.wrapping_add(1);
+
+        if self.window_visible {
+            cx.notify();
+        }
+    }
+
     fn start_quota_watchers(&mut self, cx: &mut Context<Self>) {
         let initial = self.runtime.get_provider_quotas();
 
@@ -2090,6 +2114,250 @@ mod tests {
         store.read_with(cx, |s, _| {
             assert_eq!(s.token_usage_revision(), rev_after_first);
             assert_eq!(s.data_revision(), base_data);
+        });
+    }
+
+    #[gpui::test]
+    async fn right_panel_isolates_revisions_and_supports_hide_reopen_delete_promote(
+        cx: &mut TestAppContext,
+    ) {
+        use nmd_base::id::TranscriptItemId;
+        use nmd_protocol::chat::{ChatPhase, TranscriptItem, UserMessageItem};
+
+        use super::AuxTabId;
+
+        cx.background_executor.allow_parking();
+        cx.update(gpui_tokio::init);
+
+        let temp_dir = TempDir::new().expect("create temp dir");
+        let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+
+        let hydrated = bridge
+            .hydrate_initial_state()
+            .expect("hydrate initial state");
+
+        let store = cx.update(|cx| {
+            cx.new(|cx| AppState::hydrate(bridge.clone(), hydrated, WindowAppearance::Dark, cx))
+        });
+
+        let workspace_path = temp_dir.path().to_string_lossy().to_string();
+
+        let ws = store
+            .update(cx, |s, cx| s.add_workspace(workspace_path, None, cx))
+            .expect("add workspace");
+
+        let main_chat = store
+            .update(cx, |s, cx| s.create_chat(Some(ws.id), None, None, cx))
+            .expect("create main chat");
+
+        bridge
+            .seed_transcript_for_test(
+                &main_chat.chat_id,
+                vec![TranscriptItem::UserMessage(Box::new(UserMessageItem {
+                    id: TranscriptItemId::from("u1"),
+                    turn: 1,
+                    text: "Explain the right sidebar architecture".to_string(),
+                    attachments: Vec::new(),
+                    references: None,
+                    created_at_ms: 1_000,
+                }))],
+            )
+            .await
+            .expect("seed transcript");
+
+        let (
+            base_data,
+            base_settings,
+            base_catalog,
+            base_feed,
+            base_right_rev,
+            base_right_width_rev,
+        ) = store.read_with(cx, |s, _| {
+            (
+                s.data_revision(),
+                s.settings_revision(),
+                s.chats_catalog_revision(),
+                s.feed_revision(),
+                s.right_panel_revision(),
+                s.right_panel_width_revision(),
+            )
+        });
+
+        // Opening the right panel advances only right_panel_revision.
+        store.update(cx, |s, cx| {
+            s.toggle_right_panel(&main_chat.chat_id, cx);
+        });
+
+        let rev_after_open = store.read_with(cx, |s, _| {
+            assert!(s.is_right_panel_open(&main_chat.chat_id));
+            assert_eq!(s.data_revision(), base_data);
+            assert_eq!(s.settings_revision(), base_settings);
+            assert_eq!(s.chats_catalog_revision(), base_catalog);
+            assert_eq!(s.feed_revision(), base_feed);
+            assert_eq!(s.right_panel_revision(), base_right_rev + 1);
+
+            s.right_panel_revision()
+        });
+
+        // Creating two side chats opens multi-tab strip without touching main chat catalog.
+        let s1 = store
+            .update(cx, |s, cx| s.create_side_chat(&main_chat.chat_id, None, cx))
+            .await
+            .expect("create side chat 1");
+
+        let s2 = store
+            .update(cx, |s, cx| {
+                s.create_side_chat(&main_chat.chat_id, Some("Second side".to_string()), cx)
+            })
+            .await
+            .expect("create side chat 2");
+
+        store.read_with(cx, |s, _| {
+            assert_eq!(s.chats().len(), 1);
+            assert_eq!(s.data_revision(), base_data);
+            assert_eq!(s.chats_catalog_revision(), base_catalog);
+            assert!(s.right_panel_revision() > rev_after_open);
+
+            let panel = s.right_panel_state(&main_chat.chat_id);
+
+            assert_eq!(panel.open_tabs.len(), 2);
+            assert_eq!(panel.side_chats.len(), 2);
+            assert_eq!(
+                panel.active_tab,
+                Some(AuxTabId::SideChat(s2.chat_id.clone()))
+            );
+        });
+
+        // Width drags advance only right_panel_width_revision and deduplicate identical values.
+        store.update(cx, |s, cx| {
+            s.set_right_panel_width_live(480.0, cx);
+        });
+
+        let width_rev_after_drag = store.read_with(cx, |s, _| {
+            assert_eq!(s.data_revision(), base_data);
+            assert_eq!(s.right_panel_width_revision(), base_right_width_rev + 1);
+            assert!((s.right_panel_width() - 480.0).abs() < 0.5);
+
+            s.right_panel_width_revision()
+        });
+
+        store.update(cx, |s, cx| {
+            s.set_right_panel_width_live(480.0, cx);
+        });
+
+        store.read_with(cx, |s, _| {
+            assert_eq!(s.right_panel_width_revision(), width_rev_after_drag);
+        });
+
+        // Runtime status updates deduplicate identical values and stay off data_revision.
+        store.update(cx, |s, cx| {
+            s.update_side_chat_runtime_state(
+                &main_chat.chat_id,
+                &s1.chat_id,
+                Some(ChatPhase::Prompting),
+                Some("First question".to_string()),
+                Some(2_000),
+                cx,
+            );
+        });
+
+        let rev_after_status = store.read_with(cx, |s, _| {
+            assert_eq!(s.data_revision(), base_data);
+
+            let panel = s.right_panel_state(&main_chat.chat_id);
+            let entry = panel.side_chat(&s1.chat_id).expect("s1 exists");
+
+            assert_eq!(entry.phase, ChatPhase::Prompting);
+            assert_eq!(entry.title, "First question");
+
+            s.right_panel_revision()
+        });
+
+        store.update(cx, |s, cx| {
+            s.update_side_chat_runtime_state(
+                &main_chat.chat_id,
+                &s1.chat_id,
+                Some(ChatPhase::Prompting),
+                Some("First question".to_string()),
+                Some(2_000),
+                cx,
+            );
+        });
+
+        store.read_with(cx, |s, _| {
+            assert_eq!(s.right_panel_revision(), rev_after_status);
+        });
+
+        // Closing a tab only hides it; the persisted side chat stays reopenable.
+        store.update(cx, |s, cx| {
+            s.close_right_panel_tab(
+                &main_chat.chat_id,
+                &AuxTabId::SideChat(s1.chat_id.clone()),
+                cx,
+            );
+        });
+
+        store.read_with(cx, |s, _| {
+            let panel = s.right_panel_state(&main_chat.chat_id);
+
+            assert_eq!(panel.open_tabs.len(), 1);
+            assert_eq!(panel.side_chats.len(), 2);
+            assert_eq!(panel.hidden_side_chats().len(), 1);
+            assert_eq!(panel.hidden_side_chats()[0].chat_id, s1.chat_id);
+        });
+
+        // Reopening restores the hidden tab and activates it.
+        store.update(cx, |s, cx| {
+            s.open_side_chat_tab(&main_chat.chat_id, &s1.chat_id, cx);
+        });
+
+        store.read_with(cx, |s, _| {
+            let panel = s.right_panel_state(&main_chat.chat_id);
+
+            assert_eq!(panel.open_tabs.len(), 2);
+            assert_eq!(panel.hidden_side_chats().len(), 0);
+            assert_eq!(
+                panel.active_tab,
+                Some(AuxTabId::SideChat(s1.chat_id.clone()))
+            );
+        });
+
+        // Explicit deletion removes the side chat from both open_tabs and side_chats.
+        store.update(cx, |s, cx| {
+            s.delete_side_chat(&main_chat.chat_id, &s1.chat_id, cx);
+        });
+
+        store.read_with(cx, |s, _| {
+            let panel = s.right_panel_state(&main_chat.chat_id);
+
+            assert_eq!(panel.open_tabs.len(), 1);
+            assert_eq!(panel.side_chats.len(), 1);
+            assert!(panel.side_chat(&s1.chat_id).is_none());
+            assert_eq!(
+                panel.active_tab,
+                Some(AuxTabId::SideChat(s2.chat_id.clone()))
+            );
+        });
+
+        // Promoting s2 moves it into main chats and activates it.
+        let promoted = store
+            .update(cx, |s, cx| {
+                s.promote_side_chat(&main_chat.chat_id, &s2.chat_id, cx)
+            })
+            .await
+            .expect("promote side chat");
+
+        assert_eq!(promoted.chat_id, s2.chat_id);
+        assert_eq!(promoted.parent_chat_id.as_ref(), Some(&main_chat.chat_id));
+
+        store.read_with(cx, |s, _| {
+            assert_eq!(s.chats().len(), 2);
+            assert_eq!(s.active_chat_id(), Some(&s2.chat_id));
+
+            let panel = s.right_panel_state(&main_chat.chat_id);
+
+            assert!(panel.open_tabs.is_empty());
+            assert!(panel.side_chats.is_empty());
         });
     }
 }

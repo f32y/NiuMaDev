@@ -96,6 +96,7 @@ define_svg_enum!(
     Palette => "palette",
     PanelBottom => "panel-bottom",
     PanelLeft => "panel-left",
+    PanelRight => "panel-right",
     Paperclip => "paperclip",
     Pencil => "pencil",
     Pin => "pin",

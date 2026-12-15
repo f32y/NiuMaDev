@@ -1557,5 +1557,32 @@
     "unavailable_desc": "Install Node.js so NiuMaDev can run `npx ccusage@latest` to read local token usage.",
     "error_title": "Could not read token statistics",
     "retained_error": "Last refresh failed (%{error}). Showing previous statistics."
+  },
+  "side_chat": {
+    "toggle_panel": "Toggle side panel",
+    "panel_title": "Side Questions",
+    "default_tab_title": "Side Question",
+    "new_tab": "New side question",
+    "close_tab": "Hide tab",
+    "close_panel": "Close side panel",
+    "hidden_history": "Hidden side chats (%{count})",
+    "hidden_section_title": "Hidden side chats",
+    "reopen_tab": "Reopen",
+    "empty_title": "Ask without interrupting",
+    "empty_desc": "Use /btw, /side, or start a new tab to ask side questions with context from this conversation.",
+    "empty_transcript_hint": "Ask a side question here — your main conversation will keep running undisturbed.",
+    "branched_from_turn": "Context from Turn %{turn}",
+    "branched_context": "Side context",
+    "input_placeholder": "Ask a side question...",
+    "send": "Send",
+    "stop": "Stop",
+    "promote": "Continue as main chat",
+    "promote_disabled_running": "Wait for the side question to finish before promoting",
+    "promote_failed": "Failed to promote side chat",
+    "create_failed": "Failed to start side chat",
+    "delete": "Delete side chat",
+    "delete_confirm": "Delete",
+    "delete_cancel": "Cancel",
+    "send_failed": "Failed to send side question"
   }
 }

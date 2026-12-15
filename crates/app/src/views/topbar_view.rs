@@ -51,6 +51,7 @@ pub(crate) struct TopbarView {
     last_slice: TopbarSlice,
     last_data_revision: u64,
     last_sidebar_width_revision: u64,
+    last_right_panel_revision: u64,
     rename_target: Option<InlineRenameTarget>,
     rename_input: Entity<TextInputView>,
     animate_left_zone: bool,
@@ -73,13 +74,19 @@ impl TopbarView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (last_slice, last_data_revision, last_sidebar_width_revision) = {
+        let (
+            last_slice,
+            last_data_revision,
+            last_sidebar_width_revision,
+            last_right_panel_revision,
+        ) = {
             let s = store.read(cx);
 
             (
                 s.topbar_slice(),
                 s.data_revision(),
                 s.sidebar_width_revision(),
+                s.right_panel_revision(),
             )
         };
 
@@ -95,14 +102,32 @@ impl TopbarView {
             let s = store.read(cx);
             let data_rev = s.data_revision();
             let width_rev = s.sidebar_width_revision();
+            let right_panel_rev = s.right_panel_revision();
 
             if data_rev == this.last_data_revision && width_rev == this.last_sidebar_width_revision
             {
+                if right_panel_rev != this.last_right_panel_revision {
+                    this.last_right_panel_revision = right_panel_rev;
+
+                    let next_right_open = this
+                        .last_slice
+                        .chat_id
+                        .as_ref()
+                        .is_some_and(|chat_id| s.is_right_panel_open(chat_id));
+
+                    if this.last_slice.active_chat_right_panel_open != next_right_open {
+                        this.last_slice.active_chat_right_panel_open = next_right_open;
+
+                        cx.notify();
+                    }
+                }
+
                 return;
             }
 
             this.last_data_revision = data_rev;
             this.last_sidebar_width_revision = width_rev;
+            this.last_right_panel_revision = right_panel_rev;
 
             let next = s.topbar_slice();
 
@@ -235,6 +260,7 @@ impl TopbarView {
             last_slice,
             last_data_revision,
             last_sidebar_width_revision,
+            last_right_panel_revision,
             rename_target: None,
             rename_input,
             animate_left_zone: false,
@@ -908,6 +934,49 @@ impl Render for TopbarView {
                             Icon::new(IconName::PanelBottom)
                                 .size(px(15.0))
                                 .color(icon_color),
+                        ),
+                );
+
+                let store_right = self.store.clone();
+                let right_chat_id = slice.chat_id.clone().unwrap();
+                let right_open = slice.active_chat_right_panel_open;
+                let right_tip = tr!(cx, "side_chat.toggle_panel");
+
+                let right_icon_color = if right_open {
+                    theme.accent
+                } else {
+                    theme.fg_muted
+                };
+
+                right_controls = right_controls.child(
+                    div()
+                        .id("topbar-toggle-right-sidebar")
+                        .debug_selector(|| "topbar-toggle-right-sidebar".to_string())
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(28.0))
+                        .rounded(px(7.0))
+                        .cursor_pointer()
+                        .bg(if right_open {
+                            active_bg
+                        } else {
+                            theme.bg_frame.opacity(0.0)
+                        })
+                        .hover(move |s| s.bg(if right_open { active_bg } else { hover_bg }))
+                        .tooltip(tooltip_text(right_tip))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(move |_ev, _window, cx| {
+                            cx.stop_propagation();
+
+                            store_right.update(cx, |store, cx| {
+                                store.toggle_right_panel(&right_chat_id, cx);
+                            });
+                        })
+                        .child(
+                            Icon::new(IconName::PanelRight)
+                                .size(px(15.0))
+                                .color(right_icon_color),
                         ),
                 );
             }

@@ -50,6 +50,7 @@ use self::prompt_pipeline::{AuthRequiredOverride, PendingTrustCheck};
 use self::terminals::HostedTerminal;
 use self::trust_modal_host::WorkspaceTrustModalHost;
 use super::composer_view::{ComposerSessionState, ComposerView};
+use super::right_sidebar::{ParentChatContext, RightSidebarEvent, RightSidebarPane};
 use super::settings_helpers::OverlayToastExt;
 use super::status_bar::StatusBar;
 use super::subagent_sheet::SubagentSheet;
@@ -60,7 +61,10 @@ use super::terminal_panes::{
 };
 use super::{INSET_MARGIN, ShellOverlayState, TerminalControlCommand};
 use crate::app_runtime::{AppRuntime, AttachedChat, DEFAULT_HISTORY_TAIL_SIZE};
-use crate::app_state::{ActiveContentSlice, ActiveSurface, AppState, ChatSummary, TerminalSummary};
+use crate::app_state::{
+    ActiveContentSlice, ActiveSurface, AppState, ChatSummary, RIGHT_PANEL_DEFAULT_WIDTH,
+    RIGHT_PANEL_MAX_WIDTH, RIGHT_PANEL_MIN_WIDTH, TerminalSummary,
+};
 use crate::memory_diagnostics::WorkspaceUiMemorySnapshot;
 use crate::shortcuts::is_escape_bound_to_stop_generation;
 use crate::utils::local_path_to_native_path_buf;
@@ -85,6 +89,9 @@ pub(crate) struct WorkspaceView {
     composer: Entity<ComposerView>,
     status_bar: Entity<StatusBar>,
     terminal_drawer_pane: Entity<TerminalDrawerPane>,
+    right_sidebar: Entity<RightSidebarPane>,
+    right_panel_open: bool,
+    right_panel_width: f32,
     running_items_tray: Entity<RunningItemsTrayView>,
     trust_modal: Entity<WorkspaceTrustModalHost>,
     trust_modal_open: bool,
@@ -99,6 +106,8 @@ pub(crate) struct WorkspaceView {
     last_terminal_prefs_revision: u64,
     last_data_revision: u64,
     last_drawer_height_revision: u64,
+    last_right_panel_revision: u64,
+    last_right_panel_width_revision: u64,
     active_terminal_id: Option<TerminalId>,
     auth_overrides: HashMap<ChatId, AuthRequiredOverride>,
     reconnecting_auth_chats: HashSet<ChatId>,
@@ -131,15 +140,29 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (last_slice, last_data_revision, last_drawer_height_revision) = {
+        let (
+            last_slice,
+            last_data_revision,
+            last_drawer_height_revision,
+            last_right_panel_revision,
+            last_right_panel_width_revision,
+            right_panel_width,
+        ) = {
             let s = store.read(cx);
 
             (
                 s.active_content_slice(),
                 s.data_revision(),
                 s.drawer_height_revision(),
+                s.right_panel_revision(),
+                s.right_panel_width_revision(),
+                s.right_panel_width(),
             )
         };
+
+        let right_panel_open = last_slice.active_chat.as_ref().is_some_and(|chat| {
+            !chat.hibernated && store.read(cx).is_right_panel_open(&chat.chat_id)
+        });
 
         let last_terminal_prefs_revision = last_slice.terminal_prefs_revision;
         let window_handle = window.window_handle();
@@ -151,6 +174,10 @@ impl WorkspaceView {
         let composer = cx.new(|cx| ComposerView::new(store.clone(), window, cx));
         let status_bar = cx.new(|cx| StatusBar::new(store.clone(), window_visible, cx));
         let terminal_drawer_pane = cx.new(TerminalDrawerPane::new);
+
+        let right_sidebar =
+            cx.new(|cx| RightSidebarPane::new(store.clone(), overlays.clone(), window, cx));
+
         let initial_chat_width = last_slice.chat_width;
         let running_items_tray = cx.new(|_cx| RunningItemsTrayView::new(initial_chat_width));
         let overlays_for_trust = overlays.clone();
@@ -158,25 +185,66 @@ impl WorkspaceView {
         let composer_height = composer.read(cx).desired_height(cx);
 
         let store_sub = cx.observe(&store, |this, store, cx| {
-            let (data_rev, drawer_rev, live_drawer_height) = {
+            let (
+                data_rev,
+                drawer_rev,
+                live_drawer_height,
+                right_panel_rev,
+                right_width_rev,
+                live_right_width,
+            ) = {
                 let s = store.read(cx);
 
                 (
                     s.data_revision(),
                     s.drawer_height_revision(),
                     s.terminal_drawer_height(),
+                    s.right_panel_revision(),
+                    s.right_panel_width_revision(),
+                    s.right_panel_width(),
                 )
             };
 
             if data_rev == this.last_data_revision {
+                let mut should_notify = false;
+
                 if drawer_rev != this.last_drawer_height_revision {
                     this.last_drawer_height_revision = drawer_rev;
 
                     if this.last_slice.terminal_drawer_height != live_drawer_height {
                         this.last_slice.terminal_drawer_height = live_drawer_height;
-
-                        cx.notify();
+                        should_notify = true;
                     }
+                }
+
+                if right_width_rev != this.last_right_panel_width_revision {
+                    this.last_right_panel_width_revision = right_width_rev;
+
+                    if (this.right_panel_width - live_right_width).abs() >= 0.5 {
+                        this.right_panel_width = live_right_width;
+
+                        if this.right_panel_open {
+                            should_notify = true;
+                        }
+                    }
+                }
+
+                if right_panel_rev != this.last_right_panel_revision {
+                    this.last_right_panel_revision = right_panel_rev;
+
+                    let next_right_open = this
+                        .active_chat_id
+                        .as_ref()
+                        .is_some_and(|chat_id| store.read(cx).is_right_panel_open(chat_id));
+
+                    if this.right_panel_open != next_right_open {
+                        this.right_panel_open = next_right_open;
+                        should_notify = true;
+                    }
+                }
+
+                if should_notify {
+                    cx.notify();
                 }
 
                 return;
@@ -184,6 +252,9 @@ impl WorkspaceView {
 
             this.last_data_revision = data_rev;
             this.last_drawer_height_revision = drawer_rev;
+            this.last_right_panel_revision = right_panel_rev;
+            this.last_right_panel_width_revision = right_width_rev;
+            this.right_panel_width = live_right_width;
 
             let next = store.read(cx).active_content_slice();
 
@@ -260,6 +331,20 @@ impl WorkspaceView {
             this.handle_terminal_drawer_action(action, cx);
         });
 
+        let right_sidebar_sub =
+            cx.subscribe(&right_sidebar, |this, _panel, event, cx| match event {
+                RightSidebarEvent::ChatViewEvent(chat_event) => {
+                    this.handle_chat_view_event(chat_event, cx);
+                }
+                RightSidebarEvent::ClosePanelRequested => {
+                    if let Some(chat_id) = this.active_chat_id.clone() {
+                        this.store.update(cx, |store, cx| {
+                            store.set_right_panel_open(&chat_id, false, cx);
+                        });
+                    }
+                }
+            });
+
         let running_tray_sub =
             cx.subscribe(&running_items_tray, |this, _tray, event, cx| match event {
                 RunningItemsTrayEvent::OpenSubagent {
@@ -333,6 +418,9 @@ impl WorkspaceView {
             composer,
             status_bar,
             terminal_drawer_pane,
+            right_sidebar,
+            right_panel_open,
+            right_panel_width,
             running_items_tray,
             trust_modal,
             trust_modal_open: false,
@@ -347,6 +435,8 @@ impl WorkspaceView {
             last_terminal_prefs_revision,
             last_data_revision,
             last_drawer_height_revision,
+            last_right_panel_revision,
+            last_right_panel_width_revision,
             active_terminal_id: None,
             auth_overrides: HashMap::new(),
             reconnecting_auth_chats: HashSet::new(),
@@ -374,6 +464,7 @@ impl WorkspaceView {
                 minimap_sub,
                 composer_sub,
                 drawer_sub,
+                right_sidebar_sub,
                 running_tray_sub,
                 trust_modal_sub,
                 overlays_sub,
@@ -477,6 +568,10 @@ impl WorkspaceView {
                 sheet.set_window_visible(visible, cx);
             });
         }
+
+        self.right_sidebar.update(cx, |panel, cx| {
+            panel.set_window_visible(visible, cx);
+        });
 
         self.sync_terminal_visibility(cx);
 
@@ -585,6 +680,10 @@ impl WorkspaceView {
                 pane.set_display_refresh_interval(interval);
             });
         }
+
+        self.right_sidebar.update(cx, |panel, cx| {
+            panel.set_display_refresh_interval(interval, cx);
+        });
     }
 
     fn propagate_frame_rate_limit(&self, cx: &mut Context<Self>) {
@@ -609,6 +708,10 @@ impl WorkspaceView {
                 sheet.set_frame_rate_limit(limit, cx);
             });
         }
+
+        self.right_sidebar.update(cx, |panel, cx| {
+            panel.set_frame_rate_limit(limit, cx);
+        });
     }
 
     fn sync_status_bar_metrics_for_active_chat(&mut self, cx: &mut Context<Self>) {
@@ -862,6 +965,16 @@ impl WorkspaceView {
             return false;
         }
 
+        if self.right_panel_open && event.keystroke.key == "escape" {
+            let handled = self
+                .right_sidebar
+                .update(cx, |panel, cx| panel.handle_escape_if_focused(window, cx));
+
+            if handled {
+                return true;
+            }
+        }
+
         self.composer.update(cx, |composer, cx| {
             composer.handle_question_key_down(event, window, cx)
         })
@@ -1005,6 +1118,11 @@ impl WorkspaceView {
             });
 
             self.git_poll_task = None;
+            self.right_panel_open = false;
+
+            self.right_sidebar.update(cx, |panel, cx| {
+                panel.set_parent_chat(None, cx);
+            });
 
             return;
         };
@@ -1014,6 +1132,11 @@ impl WorkspaceView {
             self.minimap_jump_task = None;
             self.earlier_find_task = None;
             self.git_poll_task = None;
+            self.right_panel_open = false;
+
+            self.right_sidebar.update(cx, |panel, cx| {
+                panel.set_parent_chat(None, cx);
+            });
 
             self.close_subagent_sheet(false, false, cx);
 
@@ -1044,6 +1167,35 @@ impl WorkspaceView {
         }
 
         let chat_id = chat.chat_id.clone();
+
+        let workspace_name = self
+            .last_slice
+            .active_workspace
+            .as_ref()
+            .map(|ws| ws.name.clone())
+            .unwrap_or_else(|| chat.cwd.clone());
+
+        let workspace_root = self
+            .last_slice
+            .active_workspace
+            .as_ref()
+            .map(|ws| SharedString::from(ws.root_path.clone()))
+            .or_else(|| {
+                (!chat.cwd.trim().is_empty()).then(|| SharedString::from(chat.cwd.clone()))
+            });
+
+        self.right_panel_open = self.store.read(cx).is_right_panel_open(&chat_id);
+
+        self.right_sidebar.update(cx, |panel, cx| {
+            panel.set_parent_chat(
+                Some(ParentChatContext {
+                    chat_id: chat_id.clone(),
+                    workspace_name,
+                    workspace_root,
+                }),
+                cx,
+            );
+        });
 
         self.overlays.update(cx, |overlays, cx| {
             overlays.dismiss_cache_expired_confirm_if_chat_mismatch(Some(&chat_id), cx);
@@ -2077,58 +2229,104 @@ impl WorkspaceView {
             .as_ref()
             .is_some_and(|drawer| drawer.is_drawer_open() && !drawer.hibernated);
 
-        if !drawer_open {
-            return div()
+        let main_pane = if !drawer_open {
+            div()
                 .flex()
                 .flex_col()
-                .size_full()
+                .flex_1()
+                .min_w_0()
+                .h_full()
                 .overflow_hidden()
-                .child(chat_column);
+                .child(chat_column)
+        } else {
+            let max_height = (f32::from(window.bounds().size.height) * 0.70)
+                .clamp(MIN_TERMINAL_DRAWER_HEIGHT as f32, 900.0);
+
+            let drawer_height = (self.last_slice.terminal_drawer_height as f32)
+                .clamp(MIN_TERMINAL_DRAWER_HEIGHT as f32, max_height);
+
+            let store_resize = self.store.clone();
+            let store_resize_end = self.store.clone();
+
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .overflow_hidden()
+                .child(chat_column)
+                .child(
+                    ResizableSplit::vertical(
+                        "terminal-drawer-split",
+                        drawer_height,
+                        MIN_TERMINAL_DRAWER_HEIGHT as f32,
+                        max_height,
+                        DEFAULT_TERMINAL_DRAWER_HEIGHT as f32,
+                    )
+                    .direction(SplitDirection::Reverse)
+                    .on_resize(move |next_height, _window, cx| {
+                        store_resize.update(cx, |store, cx| {
+                            store.set_terminal_drawer_height_live(next_height.round() as u32, cx);
+                        });
+                    })
+                    .on_resize_end(move |final_height, _window, cx| {
+                        store_resize_end.update(cx, |store, cx| {
+                            store.set_terminal_drawer_height(final_height.round() as u32, cx);
+                        });
+                    }),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(drawer_height))
+                        .flex_shrink_0()
+                        .overflow_hidden()
+                        .child(self.terminal_drawer_pane.clone()),
+                )
+        };
+
+        if !self.right_panel_open {
+            return main_pane;
         }
 
-        let max_height = (f32::from(window.bounds().size.height) * 0.70)
-            .clamp(MIN_TERMINAL_DRAWER_HEIGHT as f32, 900.0);
+        let max_right_width = (f32::from(window.bounds().size.width) * 0.55)
+            .clamp(RIGHT_PANEL_MIN_WIDTH, RIGHT_PANEL_MAX_WIDTH);
 
-        let drawer_height = (self.last_slice.terminal_drawer_height as f32)
-            .clamp(MIN_TERMINAL_DRAWER_HEIGHT as f32, max_height);
+        let right_width = self
+            .right_panel_width
+            .clamp(RIGHT_PANEL_MIN_WIDTH, max_right_width);
 
-        let store_resize = self.store.clone();
-        let store_resize_end = self.store.clone();
+        let store_right_live = self.store.clone();
+        let store_right_commit = self.store.clone();
 
         div()
             .flex()
-            .flex_col()
+            .flex_row()
             .size_full()
             .overflow_hidden()
-            .child(chat_column)
+            .child(main_pane)
             .child(
-                ResizableSplit::vertical(
-                    "terminal-drawer-split",
-                    drawer_height,
-                    MIN_TERMINAL_DRAWER_HEIGHT as f32,
-                    max_height,
-                    DEFAULT_TERMINAL_DRAWER_HEIGHT as f32,
+                ResizableSplit::horizontal(
+                    "right-sidebar-split",
+                    right_width,
+                    RIGHT_PANEL_MIN_WIDTH,
+                    max_right_width,
+                    RIGHT_PANEL_DEFAULT_WIDTH,
                 )
                 .direction(SplitDirection::Reverse)
-                .on_resize(move |next_height, _window, cx| {
-                    store_resize.update(cx, |store, cx| {
-                        store.set_terminal_drawer_height_live(next_height.round() as u32, cx);
+                .on_resize(move |next_width, _window, cx| {
+                    store_right_live.update(cx, |store, cx| {
+                        store.set_right_panel_width_live(next_width, cx);
                     });
                 })
-                .on_resize_end(move |final_height, _window, cx| {
-                    store_resize_end.update(cx, |store, cx| {
-                        store.set_terminal_drawer_height(final_height.round() as u32, cx);
+                .on_resize_end(move |final_width, _window, cx| {
+                    store_right_commit.update(cx, |store, cx| {
+                        store.commit_right_panel_width(final_width, cx);
                     });
                 }),
             )
-            .child(
-                div()
-                    .w_full()
-                    .h(px(drawer_height))
-                    .flex_shrink_0()
-                    .overflow_hidden()
-                    .child(self.terminal_drawer_pane.clone()),
-            )
+            .child(PaneSlot::width(self.right_sidebar.clone(), px(right_width)))
     }
 
     pub(super) fn clear_running_items_tray(&mut self, cx: &mut Context<Self>) {

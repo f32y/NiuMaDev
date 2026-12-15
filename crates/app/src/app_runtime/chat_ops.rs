@@ -141,6 +141,52 @@ impl AppRuntime {
             .await?)
     }
 
+    pub async fn create_side_chat(
+        &self,
+        parent_chat_id: &ChatId,
+        title: Option<String>,
+    ) -> Result<ChatRecord> {
+        let _ = self.inner.db.flush().await;
+
+        Ok(self
+            .inner
+            .chat_runtime
+            .create_side_chat(parent_chat_id, title)
+            .await?)
+    }
+
+    pub async fn list_side_chats_for_parent(
+        &self,
+        parent_chat_id: &ChatId,
+    ) -> Result<Vec<ChatRecord>> {
+        let _ = self.inner.db.flush().await;
+
+        let parent_chat_id = parent_chat_id.clone();
+
+        Ok(self
+            .inner
+            .db
+            .read(move |db| {
+                db.list_chats(&ChatListFilter {
+                    workspace_id: None,
+                    include_archived: false,
+                    chat_kind: Some(ChatKind::Side),
+                    parent_chat_id: Some(parent_chat_id),
+                })
+            })
+            .await?)
+    }
+
+    pub async fn promote_side_chat(&self, side_chat_id: &ChatId) -> Result<Option<ChatRecord>> {
+        let _ = self.inner.db.flush().await;
+
+        Ok(self
+            .inner
+            .chat_runtime
+            .promote_side_chat(side_chat_id)
+            .await?)
+    }
+
     pub fn rename_chat(
         &self,
         chat_id: &ChatId,

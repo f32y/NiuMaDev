@@ -27,11 +27,17 @@ pub const DESKTOP_UI_STATE_KEY: &str = "desktop_ui";
 pub const SIDEBAR_DEFAULT_WIDTH: f32 = 240.0;
 pub const SIDEBAR_MIN_WIDTH: f32 = 200.0;
 pub const SIDEBAR_MAX_WIDTH: f32 = 400.0;
+pub const RIGHT_PANEL_DEFAULT_WIDTH: f32 = 420.0;
+pub const RIGHT_PANEL_MIN_WIDTH: f32 = 300.0;
+pub const RIGHT_PANEL_MAX_WIDTH: f32 = 720.0;
 pub const MAX_CACHED_BACKGROUND_VIEWS: usize = 5;
 pub const MAX_NAV_HISTORY: usize = 64;
 const PERSISTED_SIDEBAR_DEFAULT_WIDTH: u32 = 268;
 const PERSISTED_SIDEBAR_MIN_WIDTH: u32 = 160;
 const PERSISTED_SIDEBAR_MAX_WIDTH: u32 = 640;
+const PERSISTED_RIGHT_PANEL_DEFAULT_WIDTH: u32 = 420;
+const PERSISTED_RIGHT_PANEL_MIN_WIDTH: u32 = 300;
+const PERSISTED_RIGHT_PANEL_MAX_WIDTH: u32 = 720;
 const CHAT_TAB_ORDER_PREFIX: &str = "chat:";
 const TERMINAL_TAB_ORDER_PREFIX: &str = "terminal:";
 
@@ -654,6 +660,14 @@ pub fn clamp_sidebar_width(width: f32) -> f32 {
     width.clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH)
 }
 
+pub fn clamp_right_panel_width(width: f32) -> f32 {
+    if !width.is_finite() {
+        return RIGHT_PANEL_DEFAULT_WIDTH;
+    }
+
+    width.clamp(RIGHT_PANEL_MIN_WIDTH, RIGHT_PANEL_MAX_WIDTH)
+}
+
 /// Resolves a persisted conversation title for UI display, falling back to the localized
 /// default title when legacy or untitled SQLite rows store an empty string.
 pub fn display_chat_title(raw_title: &str, cx: &App) -> SharedString {
@@ -741,6 +755,8 @@ pub struct DesktopUiState {
     pub active_terminal_id: Option<TerminalId>,
     #[serde(default = "default_terminal_drawer_height")]
     pub terminal_drawer_height: u32,
+    #[serde(default = "default_right_panel_width")]
+    pub right_panel_width: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window_bounds: Option<PersistedWindowBounds>,
     #[serde(default)]
@@ -758,6 +774,7 @@ impl Default for DesktopUiState {
             active_chat_id: None,
             active_terminal_id: None,
             terminal_drawer_height: DEFAULT_TERMINAL_DRAWER_HEIGHT,
+            right_panel_width: PERSISTED_RIGHT_PANEL_DEFAULT_WIDTH,
             window_bounds: None,
             onboarding_completed: false,
         }
@@ -787,6 +804,8 @@ pub struct DesktopUiStatePatch {
     pub active_terminal_id: FieldPatch<TerminalId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal_drawer_height: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub right_panel_width: Option<u32>,
     #[serde(default, skip_serializing_if = "FieldPatch::is_unchanged")]
     pub window_bounds: FieldPatch<PersistedWindowBounds>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -827,6 +846,13 @@ impl DesktopUiState {
                 .clamp(MIN_TERMINAL_DRAWER_HEIGHT, MAX_TERMINAL_DRAWER_HEIGHT);
         }
 
+        if let Some(right_panel_width) = patch.right_panel_width {
+            self.right_panel_width = right_panel_width.clamp(
+                PERSISTED_RIGHT_PANEL_MIN_WIDTH,
+                PERSISTED_RIGHT_PANEL_MAX_WIDTH,
+            );
+        }
+
         patch.window_bounds.apply_to(&mut self.window_bounds);
 
         if let Some(onboarding_completed) = patch.onboarding_completed {
@@ -837,6 +863,10 @@ impl DesktopUiState {
 
 fn default_terminal_drawer_height() -> u32 {
     DEFAULT_TERMINAL_DRAWER_HEIGHT
+}
+
+fn default_right_panel_width() -> u32 {
+    PERSISTED_RIGHT_PANEL_DEFAULT_WIDTH
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

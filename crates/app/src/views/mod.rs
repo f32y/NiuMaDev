@@ -17,6 +17,7 @@ mod project_history_dialog;
 mod quick_search_dialog;
 mod quota_helpers;
 mod resume_session_dialog;
+mod right_sidebar;
 mod settings_about;
 mod settings_appearance;
 mod settings_dialog;

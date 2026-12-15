@@ -1,0 +1,956 @@
+//! Per-chat auxiliary right sidebar shell hosting multi-tab `AuxTab` panes.
+//!
+//! Designed with explicit `parent_chat_id` scoping so future multi-pane layouts can mount an
+//! independent `RightSidebarPane` per visible chat pane. Observes `AppState` strictly via
+//! `right_panel_revision` and isolates hosted tabs inside `PaneSlot`.
+
+mod side_chat_pane;
+
+use std::collections::HashMap;
+use std::time::Duration;
+
+use gpui::prelude::FluentBuilder;
+use gpui::{
+    Anchor, AnyWindowHandle, AppContext, Context, Entity, EventEmitter, FontWeight,
+    InteractiveElement, IntoElement, MouseButton, ParentElement, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, point, px,
+};
+use nmd_base::id::ChatId;
+use nmd_chat_ui::ChatViewEvent;
+use nmd_i18n::{UiLocale, tr};
+use nmd_protocol::state::FrameRateLimit;
+use nmd_ui::{
+    ActiveTheme, Button, ButtonVariant, ContextMenuItem, DotPulseSpinner, Icon, IconButton,
+    IconName, PopoverMenu, Theme, UiSize, tooltip_text,
+};
+
+use self::side_chat_pane::{SideChatPane, SideChatPaneEvent, SideChatPaneInit};
+use super::ShellOverlayState;
+use super::settings_helpers::OverlayToastExt;
+use crate::app_state::{AppState, AuxTab, AuxTabKind, ChatRightPanelState, SideChatEntry};
+
+#[derive(Clone, Debug)]
+pub(crate) struct ParentChatContext {
+    pub chat_id: ChatId,
+    pub workspace_name: String,
+    pub workspace_root: Option<SharedString>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum RightSidebarEvent {
+    ChatViewEvent(Box<ChatViewEvent>),
+    ClosePanelRequested,
+}
+
+struct HostedSideChat {
+    parent_chat_id: ChatId,
+    pane: Entity<SideChatPane>,
+    _sub: Subscription,
+}
+
+pub(crate) struct RightSidebarPane {
+    store: Entity<AppState>,
+    overlays: Entity<ShellOverlayState>,
+    parent_chat: Option<ParentChatContext>,
+    panel_state: ChatRightPanelState,
+    last_right_panel_revision: u64,
+    side_panes: HashMap<ChatId, HostedSideChat>,
+    pending_prompts: HashMap<ChatId, String>,
+    window_handle: AnyWindowHandle,
+    window_visible: bool,
+    display_refresh_interval: Option<Duration>,
+    frame_rate_limit: FrameRateLimit,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl EventEmitter<RightSidebarEvent> for RightSidebarPane {}
+
+impl RightSidebarPane {
+    pub(crate) fn new(
+        store: Entity<AppState>,
+        overlays: Entity<ShellOverlayState>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let (last_right_panel_revision, frame_rate_limit) = {
+            let s = store.read(cx);
+
+            (s.right_panel_revision(), s.preferences().frame_rate_limit)
+        };
+
+        let store_sub = cx.observe(&store, |this, store, cx| {
+            let rev = store.read(cx).right_panel_revision();
+
+            if rev == this.last_right_panel_revision {
+                return;
+            }
+
+            this.last_right_panel_revision = rev;
+
+            let next_state = this
+                .parent_chat
+                .as_ref()
+                .map(|parent| store.read(cx).right_panel_state(&parent.chat_id))
+                .unwrap_or_default();
+
+            if this.panel_state != next_state {
+                this.panel_state = next_state;
+
+                this.reconcile_hosted_panes(cx);
+
+                cx.notify();
+            }
+        });
+
+        let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
+        let locale_sub = cx.observe_global::<UiLocale>(|_this, cx| cx.notify());
+
+        Self {
+            store,
+            overlays,
+            parent_chat: None,
+            panel_state: ChatRightPanelState::default(),
+            last_right_panel_revision,
+            side_panes: HashMap::new(),
+            pending_prompts: HashMap::new(),
+            window_handle: window.window_handle(),
+            window_visible: window.is_visible(),
+            display_refresh_interval: window.refresh_interval(cx),
+            frame_rate_limit,
+            _subscriptions: vec![store_sub, theme_sub, locale_sub],
+        }
+    }
+
+    pub(crate) fn set_parent_chat(
+        &mut self,
+        parent: Option<ParentChatContext>,
+        cx: &mut Context<Self>,
+    ) {
+        let same_parent = match (&self.parent_chat, &parent) {
+            (Some(prev), Some(next)) => {
+                prev.chat_id == next.chat_id
+                    && prev.workspace_name == next.workspace_name
+                    && prev.workspace_root == next.workspace_root
+            }
+            (None, None) => true,
+            _ => false,
+        };
+
+        if same_parent {
+            return;
+        }
+
+        self.parent_chat = parent;
+
+        let next_state = self
+            .parent_chat
+            .as_ref()
+            .map(|ctx| self.store.read(cx).right_panel_state(&ctx.chat_id))
+            .unwrap_or_default();
+
+        self.last_right_panel_revision = self.store.read(cx).right_panel_revision();
+
+        if self.panel_state != next_state {
+            self.panel_state = next_state;
+
+            self.reconcile_hosted_panes(cx);
+
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn set_window_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if self.window_visible == visible {
+            return;
+        }
+
+        self.window_visible = visible;
+
+        for hosted in self.side_panes.values() {
+            hosted.pane.update(cx, |pane, cx| {
+                pane.set_window_visible(visible, cx);
+            });
+        }
+    }
+
+    pub(crate) fn set_display_refresh_interval(
+        &mut self,
+        interval: Option<Duration>,
+        cx: &mut Context<Self>,
+    ) {
+        self.display_refresh_interval = interval;
+
+        for hosted in self.side_panes.values() {
+            hosted.pane.update(cx, |pane, cx| {
+                pane.set_display_refresh_interval(interval, cx);
+            });
+        }
+    }
+
+    pub(crate) fn set_frame_rate_limit(&mut self, limit: FrameRateLimit, cx: &mut Context<Self>) {
+        if self.frame_rate_limit == limit {
+            return;
+        }
+
+        self.frame_rate_limit = limit;
+
+        for hosted in self.side_panes.values() {
+            hosted.pane.update(cx, |pane, cx| {
+                pane.set_frame_rate_limit(limit, cx);
+            });
+        }
+    }
+
+    /// Queues an initial prompt for `side_chat_id` (delivered immediately if the pane is mounted,
+    /// or right after it mounts on the next render).
+    pub(crate) fn queue_prompt_for_side_chat(
+        &mut self,
+        side_chat_id: ChatId,
+        prompt: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if prompt.trim().is_empty() {
+            if let Some(hosted) = self.side_panes.get(&side_chat_id) {
+                let handle = hosted.pane.read(cx).input_focus_handle(cx);
+
+                window.focus(&handle, cx);
+            }
+
+            return;
+        }
+
+        if let Some(hosted) = self.side_panes.get(&side_chat_id) {
+            let pane = hosted.pane.clone();
+
+            pane.update(cx, |pane, cx| {
+                pane.submit_prompt(prompt, None, cx);
+                pane.focus_input(window, cx);
+            });
+        } else {
+            self.pending_prompts.insert(side_chat_id, prompt);
+
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn focus_active_side_input(&self, window: &mut Window, cx: &mut gpui::App) {
+        if let Some(active_id) = self.panel_state.active_side_chat_id()
+            && let Some(hosted) = self.side_panes.get(active_id)
+        {
+            let handle = hosted.pane.read(cx).input_focus_handle(cx);
+
+            window.focus(&handle, cx);
+        }
+    }
+
+    /// Handles `Escape` when focus is currently inside the active side chat pane.
+    pub(crate) fn handle_escape_if_focused(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(active_id) = self.panel_state.active_side_chat_id().cloned() else {
+            return false;
+        };
+
+        let Some(hosted) = self.side_panes.get(&active_id) else {
+            return false;
+        };
+
+        let focus_handle = hosted.pane.read(cx).input_focus_handle(cx);
+
+        if !focus_handle.contains_focused(window, cx) {
+            return false;
+        }
+
+        hosted.pane.update(cx, |pane, cx| pane.handle_escape(cx))
+    }
+
+    pub(crate) fn active_side_chat_working(&self, cx: &gpui::App) -> bool {
+        let Some(active_id) = self.panel_state.active_side_chat_id() else {
+            return false;
+        };
+
+        self.side_panes
+            .get(active_id)
+            .is_some_and(|hosted| hosted.pane.read(cx).is_working())
+    }
+
+    fn create_new_side_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(parent_id) = self.parent_chat.as_ref().map(|p| p.chat_id.clone()) else {
+            return;
+        };
+
+        let task = self
+            .store
+            .update(cx, |store, cx| store.create_side_chat(&parent_id, None, cx));
+
+        let window_handle = window.window_handle();
+
+        cx.spawn(async move |this, cx| match task.await {
+            Ok(entry) => {
+                let _ = window_handle.update(cx, |_, window, cx| {
+                    let _ = this.update(cx, |this, cx| {
+                        this.ensure_pane_mounted(&entry, cx);
+                        this.focus_active_side_input(window, cx);
+                    });
+                });
+            }
+            Err(err) => {
+                let _ = this.update(cx, |this, cx| {
+                    let msg = tr!(cx, "side_chat.create_failed");
+
+                    this.overlays
+                        .toast_err(msg, Some(SharedString::from(err.to_string())), cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn handle_side_pane_event(&mut self, event: &SideChatPaneEvent, cx: &mut Context<Self>) {
+        match event {
+            SideChatPaneEvent::ChatViewEvent(chat_event) => {
+                cx.emit(RightSidebarEvent::ChatViewEvent(chat_event.clone()));
+            }
+            SideChatPaneEvent::PromoteRequested { side_chat_id } => {
+                self.promote_side_chat(side_chat_id.clone(), cx);
+            }
+            SideChatPaneEvent::DeleteRequested { side_chat_id } => {
+                self.delete_side_chat(side_chat_id.clone(), cx);
+            }
+        }
+    }
+
+    fn promote_side_chat(&mut self, side_chat_id: ChatId, cx: &mut Context<Self>) {
+        let Some(parent_id) = self.parent_chat.as_ref().map(|p| p.chat_id.clone()) else {
+            return;
+        };
+
+        if let Some(hosted) = self.side_panes.get(&side_chat_id) {
+            hosted.pane.update(cx, |pane, cx| {
+                pane.set_promoting(true, cx);
+            });
+        }
+
+        let task = self.store.update(cx, |store, cx| {
+            store.promote_side_chat(&parent_id, &side_chat_id, cx)
+        });
+
+        cx.spawn(async move |this, cx| match task.await {
+            Ok(_) => {
+                let _ = this.update(cx, |this, _cx| {
+                    this.side_panes.remove(&side_chat_id);
+                    this.pending_prompts.remove(&side_chat_id);
+                });
+            }
+            Err(err) => {
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(hosted) = this.side_panes.get(&side_chat_id) {
+                        hosted.pane.update(cx, |pane, cx| {
+                            pane.set_promoting(false, cx);
+                        });
+                    }
+
+                    let msg = tr!(cx, "side_chat.promote_failed");
+
+                    this.overlays
+                        .toast_err(msg, Some(SharedString::from(err.to_string())), cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn delete_side_chat(&mut self, side_chat_id: ChatId, cx: &mut Context<Self>) {
+        let Some(parent_id) = self.parent_chat.as_ref().map(|p| p.chat_id.clone()) else {
+            return;
+        };
+
+        self.side_panes.remove(&side_chat_id);
+        self.pending_prompts.remove(&side_chat_id);
+
+        self.store.update(cx, |store, cx| {
+            store.delete_side_chat(&parent_id, &side_chat_id, cx);
+        });
+    }
+
+    fn reconcile_hosted_panes(&mut self, cx: &mut Context<Self>) {
+        let Some(parent) = &self.parent_chat else {
+            return;
+        };
+
+        let parent_id = &parent.chat_id;
+
+        // Retain panes belonging to other parent chats so background side chats stay live
+        // across main-chat switches; for the active parent, drop only deleted/promoted panes.
+        self.side_panes.retain(|chat_id, hosted| {
+            if &hosted.parent_chat_id != parent_id {
+                return true;
+            }
+
+            if let Some(entry) = self.panel_state.side_chat(chat_id) {
+                hosted.pane.update(cx, |pane, cx| {
+                    pane.sync_entry(entry, cx);
+                });
+
+                return true;
+            }
+
+            false
+        });
+
+        // Pre-mount the active side chat pane outside of `Render::render` so creating GPUI
+        // child entities never triggers a full-window refresh mid-frame.
+        if let Some(active_entry) = self
+            .panel_state
+            .active_side_chat_id()
+            .and_then(|id| self.panel_state.side_chat(id).cloned())
+        {
+            self.ensure_pane_mounted(&active_entry, cx);
+        }
+    }
+
+    fn ensure_pane_mounted(
+        &mut self,
+        entry: &SideChatEntry,
+        cx: &mut Context<Self>,
+    ) -> Entity<SideChatPane> {
+        if let Some(hosted) = self.side_panes.get(&entry.chat_id) {
+            return hosted.pane.clone();
+        }
+
+        let Some(parent) = self.parent_chat.clone() else {
+            unreachable!("cannot mount side chat pane without parent chat context");
+        };
+
+        let store = self.store.clone();
+        let overlays = self.overlays.clone();
+
+        let parent_chat_id = parent.chat_id.clone();
+
+        let init = SideChatPaneInit {
+            parent_chat_id: parent.chat_id,
+            entry: entry.clone(),
+            workspace_name: parent.workspace_name,
+            workspace_root: parent.workspace_root,
+            window_handle: self.window_handle,
+            window_visible: self.window_visible,
+            display_refresh_interval: self.display_refresh_interval,
+            frame_rate_limit: self.frame_rate_limit,
+        };
+
+        let pane = cx.new(|cx| SideChatPane::new(store, overlays, init, cx));
+
+        let sub = cx.subscribe(&pane, |this, _pane, event, cx| {
+            this.handle_side_pane_event(event, cx);
+        });
+
+        self.side_panes.insert(
+            entry.chat_id.clone(),
+            HostedSideChat {
+                parent_chat_id,
+                pane: pane.clone(),
+                _sub: sub,
+            },
+        );
+
+        if let Some(prompt) = self.pending_prompts.remove(&entry.chat_id) {
+            pane.update(cx, |pane, cx| {
+                pane.submit_prompt(prompt, None, cx);
+            });
+        }
+
+        pane
+    }
+
+    fn render_tab_strip(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let parent_id = self.parent_chat.as_ref().map(|p| p.chat_id.clone());
+        let hidden_chats = self.panel_state.hidden_side_chats();
+        let hidden_count = hidden_chats.len();
+
+        let mut tabs_row = div()
+            .id("right-sidebar-tabs-scroll")
+            .flex()
+            .items_center()
+            .gap(px(2.0))
+            .flex_1()
+            .min_w_0()
+            .overflow_x_scroll();
+
+        for tab in &self.panel_state.open_tabs {
+            tabs_row = tabs_row.child(self.render_tab_pill(tab, parent_id.as_ref(), cx));
+        }
+
+        let theme = cx.theme();
+        let fg_muted = theme.fg_muted;
+        let bg_panel = theme.bg_panel;
+        let border_subtle = theme.border_subtle;
+
+        if self.panel_state.open_tabs.is_empty() {
+            tabs_row = tabs_row.child(
+                div()
+                    .px(px(6.0))
+                    .text_size(px(12.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(fg_muted)
+                    .truncate()
+                    .child(tr!(cx, "side_chat.panel_title")),
+            );
+        }
+
+        let mut right_actions = div().flex().items_center().gap(px(2.0)).flex_shrink_0();
+
+        right_actions = right_actions.child(
+            div()
+                .id("right-sidebar-new-tab-btn")
+                .debug_selector(|| "right-sidebar-new-tab-btn".to_string())
+                .child(
+                    IconButton::new("right-sidebar-new-tab-icon", IconName::Plus)
+                        .size(UiSize::Xs)
+                        .ghost()
+                        .tooltip(tooltip_text(tr!(cx, "side_chat.new_tab")))
+                        .on_click(cx.listener(|this, _ev, window, cx| {
+                            this.create_new_side_tab(window, cx);
+                        })),
+                ),
+        );
+
+        if hidden_count > 0
+            && let Some(parent_id_menu) = parent_id.clone()
+        {
+            let store_menu = self.store.clone();
+            let hidden_snapshot: Vec<SideChatEntry> = hidden_chats.into_iter().cloned().collect();
+            let history_tip = tr!(cx, "side_chat.hidden_history", count = hidden_count);
+
+            let history_menu = PopoverMenu::new("right-sidebar-hidden-history-menu")
+                .attach(Anchor::BottomRight)
+                .anchor(Anchor::TopRight)
+                .offset(point(px(0.0), px(4.0)))
+                .trigger(
+                    div()
+                        .id("right-sidebar-hidden-history-trigger")
+                        .debug_selector(|| "right-sidebar-hidden-history-trigger".to_string())
+                        .child(
+                            IconButton::new("right-sidebar-hidden-history-btn", IconName::History)
+                                .size(UiSize::Xs)
+                                .ghost()
+                                .tooltip(tooltip_text(history_tip)),
+                        ),
+                )
+                .items(move |_window, cx| {
+                    let mut items = Vec::with_capacity(hidden_snapshot.len());
+
+                    for entry in &hidden_snapshot {
+                        let label = display_side_chat_title(entry, cx);
+                        let store_reopen = store_menu.clone();
+                        let parent_reopen = parent_id_menu.clone();
+                        let side_reopen = entry.chat_id.clone();
+
+                        items.push(
+                            ContextMenuItem::action(label, move |_window, cx| {
+                                store_reopen.update(cx, |store, cx| {
+                                    store.open_side_chat_tab(&parent_reopen, &side_reopen, cx);
+                                });
+                            })
+                            .with_icon(IconName::Sparkles),
+                        );
+                    }
+
+                    items
+                });
+
+            right_actions = right_actions.child(history_menu);
+        }
+
+        right_actions = right_actions.child(
+            div()
+                .id("right-sidebar-close-panel-btn")
+                .debug_selector(|| "right-sidebar-close-panel-btn".to_string())
+                .child(
+                    IconButton::new("right-sidebar-close-panel-icon", IconName::X)
+                        .size(UiSize::Xs)
+                        .ghost()
+                        .tooltip(tooltip_text(tr!(cx, "side_chat.close_panel")))
+                        .on_click(cx.listener(|_this, _ev, _window, cx| {
+                            cx.emit(RightSidebarEvent::ClosePanelRequested);
+                        })),
+                ),
+        );
+
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(4.0))
+            .h(px(36.0))
+            .px(px(6.0))
+            .flex_shrink_0()
+            .bg(bg_panel)
+            .border_b_1()
+            .border_color(border_subtle)
+            .child(tabs_row)
+            .child(right_actions)
+    }
+
+    fn render_tab_pill(
+        &self,
+        tab: &AuxTab,
+        parent_id: Option<&ChatId>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let theme = cx.theme();
+        let is_active = self.panel_state.active_tab.as_ref() == Some(&tab.id);
+
+        let (title, is_working, tab_dom_id) = match &tab.kind {
+            AuxTabKind::SideChat { side_chat_id } => {
+                let entry = self.panel_state.side_chat(side_chat_id);
+
+                let title = entry
+                    .map(|e| display_side_chat_title(e, cx))
+                    .unwrap_or_else(|| tr!(cx, "side_chat.default_tab_title"));
+
+                let working = entry.is_some_and(|e| e.phase.is_working());
+
+                (title, working, side_chat_id.as_str().to_string())
+            }
+        };
+
+        let tab_id_select = tab.id.clone();
+        let tab_id_close = tab.id.clone();
+        let tab_id_mid = tab.id.clone();
+        let parent_select = parent_id.cloned();
+        let parent_close = parent_id.cloned();
+        let parent_mid = parent_id.cloned();
+        let store_select = self.store.clone();
+        let store_close = self.store.clone();
+        let store_mid = self.store.clone();
+
+        let bg = if is_active {
+            theme.bg_canvas
+        } else {
+            theme.bg_panel.opacity(0.0)
+        };
+
+        let hover_bg = if is_active {
+            theme.bg_canvas
+        } else {
+            theme.bg_control
+        };
+
+        let text_color = if is_active {
+            theme.fg_primary
+        } else {
+            theme.fg_muted
+        };
+
+        let close_fg = theme.fg_muted;
+        let close_hover_bg = theme.bg_control;
+
+        div()
+            .id(SharedString::from(format!(
+                "right-sidebar-tab-{tab_dom_id}"
+            )))
+            .debug_selector({
+                let dom_id = tab_dom_id.clone();
+
+                move || format!("right-sidebar-tab-{dom_id}")
+            })
+            .flex()
+            .items_center()
+            .gap(px(5.0))
+            .h(px(26.0))
+            .max_w(px(160.0))
+            .pl(px(8.0))
+            .pr(px(4.0))
+            .rounded(px(6.0))
+            .cursor_pointer()
+            .bg(bg)
+            .when(is_active, |el| {
+                el.border_1().border_color(theme.border_subtle)
+            })
+            .hover(move |s| s.bg(hover_bg))
+            .on_mouse_down(MouseButton::Middle, move |_ev, _window, cx| {
+                cx.stop_propagation();
+
+                if let Some(pid) = parent_mid.as_ref() {
+                    store_mid.update(cx, |store, cx| {
+                        store.close_right_panel_tab(pid, &tab_id_mid, cx);
+                    });
+                }
+            })
+            .on_click(move |_ev, _window, cx| {
+                if let Some(pid) = parent_select.as_ref() {
+                    store_select.update(cx, |store, cx| {
+                        store.select_right_panel_tab(pid, tab_id_select.clone(), cx);
+                    });
+                }
+            })
+            .child(if is_working {
+                DotPulseSpinner::new(SharedString::from(format!(
+                    "right-tab-spinner-{tab_dom_id}"
+                )))
+                .size(px(4.5))
+                .color(theme.accent)
+                .into_any_element()
+            } else {
+                Icon::new(IconName::Sparkles)
+                    .size(px(11.5))
+                    .color(if is_active {
+                        theme.accent
+                    } else {
+                        theme.fg_muted
+                    })
+                    .into_any_element()
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(11.5))
+                    .line_height(px(16.0))
+                    .font_weight(if is_active {
+                        FontWeight::MEDIUM
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .text_color(text_color)
+                    .truncate()
+                    .child(title),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!(
+                        "right-sidebar-tab-close-{tab_dom_id}"
+                    )))
+                    .debug_selector(move || format!("right-sidebar-tab-close-{tab_dom_id}"))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(18.0))
+                    .rounded(px(4.0))
+                    .flex_shrink_0()
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(close_hover_bg))
+                    .tooltip(tooltip_text(tr!(cx, "side_chat.close_tab")))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(move |_ev, _window, cx| {
+                        cx.stop_propagation();
+
+                        if let Some(pid) = parent_close.as_ref() {
+                            store_close.update(cx, |store, cx| {
+                                store.close_right_panel_tab(pid, &tab_id_close, cx);
+                            });
+                        }
+                    })
+                    .child(Icon::new(IconName::X).size(px(11.0)).color(close_fg)),
+            )
+    }
+
+    fn render_empty_body(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let theme = cx.theme();
+        let hidden = self.panel_state.hidden_side_chats();
+        let parent_id = self.parent_chat.as_ref().map(|p| p.chat_id.clone());
+
+        let mut container = div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(12.0))
+            .size_full()
+            .px(px(20.0))
+            .py(px(24.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(40.0))
+                    .rounded(px(10.0))
+                    .bg(theme.bg_control)
+                    .child(
+                        Icon::new(IconName::PanelRight)
+                            .size(px(18.0))
+                            .color(theme.fg_muted),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(13.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.fg_primary)
+                    .text_center()
+                    .child(tr!(cx, "side_chat.empty_title")),
+            )
+            .child(
+                div()
+                    .max_w(px(280.0))
+                    .text_size(px(12.0))
+                    .line_height(px(18.0))
+                    .text_color(theme.fg_muted)
+                    .text_center()
+                    .child(tr!(cx, "side_chat.empty_desc")),
+            )
+            .child(
+                Button::new("right-sidebar-empty-new-btn", tr!(cx, "side_chat.new_tab"))
+                    .variant(ButtonVariant::Primary)
+                    .size(UiSize::Sm)
+                    .icon(IconName::Plus)
+                    .on_click(cx.listener(|this, _ev, window, cx| {
+                        this.create_new_side_tab(window, cx);
+                    })),
+            );
+
+        if !hidden.is_empty()
+            && let Some(pid) = parent_id
+        {
+            let mut list = div()
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .w_full()
+                .max_w(px(300.0))
+                .mt(px(12.0))
+                .pt(px(12.0))
+                .border_t_1()
+                .border_color(theme.border_subtle)
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.fg_muted)
+                        .mb(px(4.0))
+                        .child(tr!(cx, "side_chat.hidden_section_title")),
+                );
+
+            for entry in hidden {
+                let side_id = entry.chat_id.clone();
+                let side_id_del = entry.chat_id.clone();
+                let pid_open = pid.clone();
+                let store_open = self.store.clone();
+                let title = display_side_chat_title(entry, cx);
+                let hover_bg = theme.bg_control;
+                let fg_muted = theme.fg_muted;
+
+                list = list.child(
+                    div()
+                        .id(SharedString::from(format!(
+                            "right-sidebar-hidden-row-{}",
+                            side_id.as_str()
+                        )))
+                        .debug_selector({
+                            let id = side_id.as_str().to_string();
+
+                            move || format!("right-sidebar-hidden-row-{id}")
+                        })
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(6.0))
+                        .px(px(8.0))
+                        .py(px(6.0))
+                        .rounded(px(7.0))
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(hover_bg))
+                        .on_click(move |_ev, _window, cx| {
+                            store_open.update(cx, |store, cx| {
+                                store.open_side_chat_tab(&pid_open, &side_id, cx);
+                            });
+                        })
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .flex_1()
+                                .min_w_0()
+                                .child(Icon::new(IconName::Sparkles).size(px(12.0)).color(fg_muted))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_size(px(12.0))
+                                        .text_color(theme.fg_primary)
+                                        .truncate()
+                                        .child(title),
+                                ),
+                        )
+                        .child(
+                            IconButton::new(
+                                SharedString::from(format!(
+                                    "right-sidebar-hidden-delete-{}",
+                                    side_id_del.as_str()
+                                )),
+                                IconName::Trash,
+                            )
+                            .size(UiSize::Xs)
+                            .ghost()
+                            .tooltip(tooltip_text(tr!(cx, "side_chat.delete")))
+                            .on_click(cx.listener(
+                                move |this, _ev, _window, cx| {
+                                    cx.stop_propagation();
+
+                                    this.delete_side_chat(side_id_del.clone(), cx);
+                                },
+                            )),
+                        ),
+                );
+            }
+
+            container = container.child(list);
+        }
+
+        container
+    }
+}
+
+impl Render for RightSidebarPane {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let active_pane = self
+            .panel_state
+            .active_side_chat_id()
+            .and_then(|id| self.side_panes.get(id))
+            .map(|hosted| hosted.pane.clone());
+
+        let body = if let Some(pane) = active_pane {
+            pane.into_any_element()
+        } else {
+            self.render_empty_body(cx).into_any_element()
+        };
+
+        let tab_strip = self.render_tab_strip(cx);
+        let theme = cx.theme();
+
+        div()
+            .id("right-sidebar-pane")
+            .debug_selector(|| "right-sidebar-pane".to_string())
+            .flex()
+            .flex_col()
+            .size_full()
+            .overflow_hidden()
+            .bg(theme.bg_canvas)
+            .border_l_1()
+            .border_color(theme.border_subtle)
+            .child(tab_strip)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_hidden()
+                    .child(body),
+            )
+    }
+}
+
+fn display_side_chat_title(entry: &SideChatEntry, cx: &gpui::App) -> SharedString {
+    let raw = entry.effective_title().trim();
+
+    if raw.is_empty() {
+        tr!(cx, "side_chat.default_tab_title")
+    } else {
+        SharedString::from(raw.to_string())
+    }
+}

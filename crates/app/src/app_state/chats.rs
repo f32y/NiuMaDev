@@ -220,7 +220,11 @@ impl AppState {
         })
     }
 
-    fn apply_forked_chat(&mut self, forked: ChatRecord, cx: &mut Context<Self>) -> ChatSummary {
+    pub(super) fn apply_forked_chat(
+        &mut self,
+        forked: ChatRecord,
+        cx: &mut Context<Self>,
+    ) -> ChatSummary {
         let summary = ChatSummary::from(forked);
 
         self.chats.insert(0, summary.clone());
@@ -689,6 +693,7 @@ impl AppState {
 
     pub fn delete_chat(&mut self, chat_id: &ChatId, cx: &mut Context<Self>) -> Result<()> {
         self.runtime.delete_chat_record(chat_id, cx);
+        self.cleanup_right_panel_for_chat(chat_id);
         self.remove_open_chat_from_shell(chat_id);
 
         self.persist_desktop_ui(DesktopUiStatePatch {

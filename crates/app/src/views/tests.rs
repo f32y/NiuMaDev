@@ -12130,7 +12130,7 @@ async fn composer_builtin_slash_commands_reset_fork_resume_and_tab_complete(
     });
 
     // 1. Blank session with zero agent commands shows built-in `/new`, `/clear`, `/fork`, `/resume`,
-    //    `/import` with Built-in badges (and excludes `/btw`, `/side`).
+    //    `/import`, `/btw`, and `/side` with Built-in badges.
     composer.update_in(visual_cx, |composer, window, cx| {
         composer.set_draft_text("/", window, cx);
     });
@@ -12144,7 +12144,7 @@ async fn composer_builtin_slash_commands_reset_fork_resume_and_tab_complete(
     );
     assert_eq!(
         composer.read_with(visual_cx, |c, _| c.completion_item_count()),
-        5
+        7
     );
     assert!(
         visual_cx
@@ -12174,7 +12174,12 @@ async fn composer_builtin_slash_commands_reset_fork_resume_and_tab_complete(
     assert!(
         visual_cx
             .debug_bounds("completion-builtin-badge:btw")
-            .is_none()
+            .is_some()
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("completion-builtin-badge:side")
+            .is_some()
     );
 
     // 2. Arrow down from `/new` to `/clear` and press Tab to complete text without executing.
@@ -21617,4 +21622,279 @@ async fn desktop_consensus_shortcuts_zoom_tabs_focus_model_picker_archive_and_st
 
         assert_eq!(remaining, vec![chat_1.chat_id.clone()]);
     });
+}
+
+#[gpui::test]
+async fn right_sidebar_toggle_btw_side_tabs_hide_reopen_delete_and_zero_sidebar_redraw(
+    cx: &mut TestAppContext,
+) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+
+    init_test_app(cx);
+
+    let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
+
+    wait_for_runtime(&bridge, visual_cx).await;
+
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
+
+    let (ws, main_chat) = store.update(visual_cx, |store, cx| {
+        let ws = store
+            .add_workspace(
+                "/tmp/nmd-right-sidebar-test".to_string(),
+                Some("SidePanel".to_string()),
+                cx,
+            )
+            .expect("add workspace");
+
+        let chat = store
+            .create_chat(Some(ws.id.clone()), None, Some("Main Chat".to_string()), cx)
+            .expect("main_chat");
+
+        (ws, chat)
+    });
+
+    visual_cx.run_until_parked();
+
+    let sidebar = view.read_with(visual_cx, |v, _| v.sidebar().clone());
+    let topbar = view.read_with(visual_cx, |v, _| v.topbar().clone());
+
+    let composer = view.read_with(visual_cx, |v, cx| {
+        v.workspace_view().read(cx).composer_view().clone()
+    });
+
+    // 1. Topbar toggle button opens the right sidebar without redrawing SidebarView.
+    let data_rev_before = store.read_with(visual_cx, |s, _| s.data_revision());
+    let sidebar_renders_before = sidebar.read_with(visual_cx, |s, _| s.render_count());
+
+    assert!(
+        visual_cx.debug_bounds("right-sidebar-pane").is_none(),
+        "right sidebar should start closed"
+    );
+
+    let toggle_bounds = visual_cx
+        .debug_bounds("topbar-toggle-right-sidebar")
+        .expect("topbar right-sidebar toggle button must be visible");
+
+    visual_cx.simulate_click(toggle_bounds.center(), Modifiers::default());
+    visual_cx.run_until_parked();
+
+    assert!(
+        store.read_with(visual_cx, |s, _| s.is_right_panel_open(&main_chat.chat_id)),
+        "clicking topbar toggle must open the right panel"
+    );
+    assert!(
+        visual_cx.debug_bounds("right-sidebar-pane").is_some(),
+        "right-sidebar-pane must be rendered when open"
+    );
+    assert_eq!(
+        sidebar.read_with(visual_cx, |s, _| s.render_count()),
+        sidebar_renders_before,
+        "opening right sidebar must not redraw SidebarView"
+    );
+
+    // 2. Pure right-panel store mutations (create side chat, switch tabs, hide, reopen,
+    //    width live drag) must cause zero SidebarView and zero TopbarView redraws while open.
+    let topbar_renders_while_open = topbar.read_with(visual_cx, |t, _| t.render_count());
+
+    let s_direct = store
+        .update(visual_cx, |s, cx| {
+            s.create_side_chat(&main_chat.chat_id, Some("Direct".to_string()), cx)
+        })
+        .await
+        .expect("create direct side chat");
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        store.read_with(visual_cx, |s, _| s.data_revision()),
+        data_rev_before,
+        "creating a side chat must not bump data_revision"
+    );
+    assert_eq!(
+        sidebar.read_with(visual_cx, |s, _| s.render_count()),
+        sidebar_renders_before,
+        "creating a side chat must not redraw SidebarView"
+    );
+    assert_eq!(
+        topbar.read_with(visual_cx, |t, _| t.render_count()),
+        topbar_renders_while_open,
+        "creating a side chat while right panel is already open must not redraw TopbarView"
+    );
+
+    // Live width drag must not redraw SidebarView or TopbarView.
+    store.update(visual_cx, |s, cx| {
+        s.set_right_panel_width_live(470.0, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        sidebar.read_with(visual_cx, |s, _| s.render_count()),
+        sidebar_renders_before,
+        "dragging right sidebar width must not redraw SidebarView"
+    );
+    assert_eq!(
+        topbar.read_with(visual_cx, |t, _| t.render_count()),
+        topbar_renders_while_open,
+        "dragging right sidebar width must not redraw TopbarView"
+    );
+
+    // Delete the temporary direct side chat cleanly before testing /btw slash command flow.
+    store.update(visual_cx, |s, cx| {
+        s.delete_side_chat(&main_chat.chat_id, &s_direct.chat_id, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        sidebar.read_with(visual_cx, |s, _| s.render_count()),
+        sidebar_renders_before,
+        "deleting a side chat must not redraw SidebarView"
+    );
+
+    // 3. Submitting /btw from main composer opens a new side-chat tab without entering left sidebar.
+    composer.update_in(visual_cx, |c, window, cx| {
+        c.set_draft_text("/btw", window, cx);
+        c.submit_current(window, cx);
+    });
+
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            store.read_with(vcx, |s, _| {
+                s.right_panel_state(&main_chat.chat_id).open_tabs.len() == 1
+            })
+        })
+        .await,
+        "/btw must asynchronously open a new side-chat tab"
+    );
+
+    let side_chat_1 = store.read_with(visual_cx, |s, _| {
+        let panel = s.right_panel_state(&main_chat.chat_id);
+
+        assert_eq!(panel.open_tabs.len(), 1);
+        assert_eq!(panel.side_chats.len(), 1);
+        assert_eq!(s.chats().len(), 1, "side chat must not enter left sidebar");
+
+        panel.side_chats[0].chat_id.clone()
+    });
+
+    // 4. Clicking '+' in the right sidebar tab strip creates a second tab (multi-tab).
+    let plus_bounds = visual_cx
+        .debug_bounds("right-sidebar-new-tab-btn")
+        .expect("right-sidebar-new-tab-btn must be visible");
+
+    visual_cx.simulate_click(plus_bounds.center(), Modifiers::default());
+
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            store.read_with(vcx, |s, _| {
+                s.right_panel_state(&main_chat.chat_id).open_tabs.len() == 2
+            })
+        })
+        .await,
+        "clicking '+' must open a second side-chat tab"
+    );
+
+    let side_chat_2 = store.read_with(visual_cx, |s, _| {
+        let panel = s.right_panel_state(&main_chat.chat_id);
+
+        assert_eq!(panel.open_tabs.len(), 2);
+        assert_eq!(panel.side_chats.len(), 2);
+
+        panel
+            .active_side_chat_id()
+            .cloned()
+            .expect("second tab active")
+    });
+
+    assert_ne!(side_chat_1, side_chat_2);
+
+    // 5. Closing tab 1 via its 'x' button only hides it (not deleted) and reveals hidden history.
+    let sidebar_before_hide = sidebar.read_with(visual_cx, |s, _| s.render_count());
+
+    let close_selector: &'static str =
+        Box::leak(format!("right-sidebar-tab-close-{}", side_chat_1.as_str()).into_boxed_str());
+
+    let close_bounds = visual_cx
+        .debug_bounds(close_selector)
+        .expect("close button for tab 1 must be visible");
+
+    visual_cx.simulate_click(close_bounds.center(), Modifiers::default());
+    visual_cx.run_until_parked();
+
+    store.read_with(visual_cx, |s, _| {
+        let panel = s.right_panel_state(&main_chat.chat_id);
+
+        assert_eq!(panel.open_tabs.len(), 1);
+        assert_eq!(panel.side_chats.len(), 2);
+        assert_eq!(panel.hidden_side_chats().len(), 1);
+        assert_eq!(panel.hidden_side_chats()[0].chat_id, side_chat_1);
+    });
+
+    assert!(
+        visual_cx
+            .debug_bounds("right-sidebar-hidden-history-trigger")
+            .is_some(),
+        "hidden history button must appear when side chats are hidden"
+    );
+    assert_eq!(
+        sidebar.read_with(visual_cx, |s, _| s.render_count()),
+        sidebar_before_hide,
+        "hiding a side-chat tab must not redraw SidebarView"
+    );
+
+    // 6. Explicit delete via header Trash + inline Confirm deletes side_chat_2 from storage and state.
+    let del_bounds = visual_cx
+        .debug_bounds("side-chat-delete-btn")
+        .expect("side-chat-delete-btn must be visible");
+
+    visual_cx.simulate_click(del_bounds.center(), Modifiers::default());
+    visual_cx.run_until_parked();
+
+    let confirm_bounds = visual_cx
+        .debug_bounds("side-chat-delete-confirm")
+        .expect("inline delete confirmation button must appear");
+
+    visual_cx.simulate_click(confirm_bounds.center(), Modifiers::default());
+    visual_cx.run_until_parked();
+
+    store.read_with(visual_cx, |s, _| {
+        let panel = s.right_panel_state(&main_chat.chat_id);
+
+        assert_eq!(panel.open_tabs.len(), 0);
+        assert_eq!(panel.side_chats.len(), 1);
+        assert_eq!(panel.hidden_side_chats()[0].chat_id, side_chat_1);
+        assert_eq!(
+            s.chats().iter().filter(|c| c.workspace_id == ws.id).count(),
+            1
+        );
+    });
+
+    // 7. Clicking the hidden row in empty state reopens side_chat_1 without redrawing SidebarView.
+    let sidebar_before_reopen = sidebar.read_with(visual_cx, |s, _| s.render_count());
+
+    let hidden_row_selector: &'static str =
+        Box::leak(format!("right-sidebar-hidden-row-{}", side_chat_1.as_str()).into_boxed_str());
+
+    let hidden_row_bounds = visual_cx
+        .debug_bounds(hidden_row_selector)
+        .expect("hidden side chat row must appear in empty state");
+
+    visual_cx.simulate_click(hidden_row_bounds.center(), Modifiers::default());
+    visual_cx.run_until_parked();
+
+    store.read_with(visual_cx, |s, _| {
+        let panel = s.right_panel_state(&main_chat.chat_id);
+
+        assert_eq!(panel.open_tabs.len(), 1);
+        assert_eq!(panel.active_side_chat_id(), Some(&side_chat_1));
+    });
+
+    assert_eq!(
+        sidebar.read_with(visual_cx, |s, _| s.render_count()),
+        sidebar_before_reopen,
+        "reopening a hidden side-chat tab must keep SidebarView render count flat"
+    );
 }

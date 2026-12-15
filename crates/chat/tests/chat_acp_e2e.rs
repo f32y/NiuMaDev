@@ -3000,6 +3000,90 @@ async fn acp_session_info_update_updates_and_locks_title_across_manual_rename() 
     harness.runtime.shutdown().await;
 }
 
+#[tokio::test]
+async fn create_side_chat_branches_clean_transcript_with_side_handoff_and_promotes_to_main() {
+    use nmd_protocol::workspace::ChatKind;
+
+    let harness = setup_test_harness(0).await;
+
+    let main_chat = harness
+        .runtime
+        .create_chat(CreateChatRequest {
+            workspace_id: harness.workspace_id.clone(),
+            provider: harness.provider.clone(),
+            cwd: harness.workspace_dir.to_string_lossy().to_string(),
+            title: Some("Main Design".to_string()),
+            mcp_servers: Vec::new(),
+            allow_html_file_read: false,
+        })
+        .await
+        .expect("create main chat");
+
+    let main_id = main_chat.chat_id();
+
+    harness
+        .runtime
+        .submit_prompt(
+            &main_id,
+            "explain side chat handoff".to_string(),
+            Vec::new(),
+            Vec::new(),
+        )
+        .expect("submit main prompt");
+
+    wait_for_turn_count(&main_chat, 1).await;
+    wait_until_phase(&main_chat, ChatPhase::Ready).await;
+
+    let side_record = harness
+        .runtime
+        .create_side_chat(&main_id, None)
+        .await
+        .expect("create side chat");
+
+    assert_ne!(side_record.chat_id, main_id);
+    assert_eq!(side_record.chat_kind, ChatKind::Side);
+    assert_eq!(side_record.parent_chat_id.as_ref(), Some(&main_id));
+    assert_eq!(side_record.forked_from_turn, Some(1));
+    assert!(
+        side_record.title.is_empty(),
+        "untitled side chat should auto-title from first prompt"
+    );
+
+    let handoff = side_record
+        .pending_handoff_text
+        .as_deref()
+        .expect("side chat should include read-only handoff fallback");
+
+    assert!(handoff.starts_with(FORK_HANDOFF_OPEN_TAG));
+    assert!(handoff.contains("side question branched from"));
+    assert!(handoff.contains("explain side chat handoff"));
+
+    // Side chat must NOT copy parent transcript items into its own SQLite transcript.
+    let (side_snapshot, _) = harness
+        .runtime
+        .attach_chat(&side_record.chat_id, None)
+        .await
+        .expect("attach side chat");
+
+    assert!(
+        side_snapshot.items.is_empty(),
+        "side chat starts with a clean transcript"
+    );
+
+    // Promoting converts chat_kind to Main while keeping parent_chat_id linkage.
+    let promoted = harness
+        .runtime
+        .promote_side_chat(&side_record.chat_id)
+        .await
+        .expect("promote side chat")
+        .expect("promoted record");
+
+    assert_eq!(promoted.chat_kind, ChatKind::Main);
+    assert_eq!(promoted.parent_chat_id.as_ref(), Some(&main_id));
+
+    harness.runtime.shutdown().await;
+}
+
 async fn send_raw_http(port: u16, request: &str) -> u16 {
     let mut stream = TcpStream::connect(("127.0.0.1", port))
         .await

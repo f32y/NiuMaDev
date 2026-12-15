@@ -374,20 +374,28 @@ pub fn rename_chat_in_db(
     db.rename_chat(chat_id, normalized.as_deref(), now_ms())
 }
 
+pub(super) struct LocalForkOptions {
+    pub title: Option<String>,
+    pub up_to_turn: Option<u32>,
+    pub allow_native_fork: bool,
+    pub target_chat_kind: Option<ChatKind>,
+    pub copy_transcript: bool,
+}
+
 /// Duplicates a persisted chat record and its transcript prefix up to an optional `up_to_turn`
 /// boundary inside SQLite, attaching both native-fork metadata (when non-truncated) and a bounded
 /// context handoff digest fallback for the branched chat.
 pub(super) fn fork_local_chat_in_db_with_options(
     db: &mut DbWrite<'_>,
     source_chat_id: &ChatId,
-    title: Option<String>,
-    up_to_turn: Option<u32>,
-    allow_native_fork: bool,
+    options: LocalForkOptions,
 ) -> Result<ChatRecord, ChatError> {
     let source = db
         .read()
         .get_chat(source_chat_id)?
         .ok_or_else(|| ChatError::not_found("Source chat not found"))?;
+
+    let target_chat_kind = options.target_chat_kind.unwrap_or(source.chat_kind);
 
     let total_items = db
         .read()
@@ -397,12 +405,12 @@ pub(super) fn fork_local_chat_in_db_with_options(
     let slice = db.read().get_transcript_slice(
         source_chat_id,
         &TranscriptSliceFilter {
-            max_turn: up_to_turn,
+            max_turn: options.up_to_turn,
             through_item_id: None,
         },
     )?;
 
-    if let Some(turn) = up_to_turn
+    if let Some(turn) = options.up_to_turn
         && slice.items.is_empty()
         && total_items > 0
     {
@@ -411,9 +419,12 @@ pub(super) fn fork_local_chat_in_db_with_options(
         )));
     }
 
-    let is_truncated = up_to_turn.is_some() && slice.items.len() < total_items;
+    let is_truncated = options.up_to_turn.is_some() && slice.items.len() < total_items;
 
-    let forked_from_turn = up_to_turn.or_else(|| slice.items.last().map(TranscriptItem::turn));
+    let forked_from_turn = options
+        .up_to_turn
+        .or_else(|| slice.items.last().map(TranscriptItem::turn));
+
     let forked_from_item_id = slice.items.last().map(|item| item.id().clone());
 
     let source_effective = source.effective_title().to_string();
@@ -421,7 +432,7 @@ pub(super) fn fork_local_chat_in_db_with_options(
     let pending_handoff_text = build_fork_handoff_digest(
         &source_effective,
         &slice.items,
-        source.chat_kind,
+        target_chat_kind,
         DEFAULT_HANDOFF_CHAR_BUDGET,
     );
 
@@ -431,7 +442,7 @@ pub(super) fn fork_local_chat_in_db_with_options(
             total_items,
             forked_from_item_id.as_ref(),
             is_truncated,
-            allow_native_fork,
+            options.allow_native_fork,
         ),
         ..ChatBackendMeta::default()
     };
@@ -445,15 +456,21 @@ pub(super) fn fork_local_chat_in_db_with_options(
         source_effective.as_str()
     };
 
-    let resolved_title = title
+    let explicit_title = options
+        .title
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| match up_to_turn {
+        .map(str::to_string);
+
+    let resolved_title = match explicit_title {
+        Some(title) => title,
+        None if target_chat_kind == ChatKind::Side => String::new(),
+        None => match options.up_to_turn {
             Some(turn) if is_truncated => format!("{base_title} (Fork #{turn})"),
             _ => format!("{base_title} (Fork)"),
-        });
+        },
+    };
 
     let record = ChatRecord {
         chat_id: chat_id.clone(),
@@ -467,7 +484,7 @@ pub(super) fn fork_local_chat_in_db_with_options(
         lifecycle: ChatLifecycle::Open,
         hibernated: false,
         pinned: false,
-        chat_kind: source.chat_kind,
+        chat_kind: target_chat_kind,
         parent_chat_id: Some(source_chat_id.clone()),
         forked_from_turn,
         forked_from_item_id,
@@ -477,7 +494,7 @@ pub(super) fn fork_local_chat_in_db_with_options(
         last_model_id: source.last_model_id,
         last_thought_level: source.last_thought_level,
         usage: None,
-        plan: if is_truncated {
+        plan: if is_truncated || !options.copy_transcript {
             Vec::new()
         } else {
             source.plan
@@ -488,7 +505,11 @@ pub(super) fn fork_local_chat_in_db_with_options(
         archived_at_ms: None,
     };
 
-    db.fork_chat_record(&record, source_chat_id, slice.max_seq)?;
+    if options.copy_transcript {
+        db.fork_chat_record(&record, source_chat_id, slice.max_seq)?;
+    } else {
+        db.upsert_chat(&record)?;
+    }
 
     Ok(record)
 }

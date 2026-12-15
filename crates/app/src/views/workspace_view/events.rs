@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use gpui::{ClipboardItem, Context, SharedString, Window};
-use nmd_chat_ui::{ChatViewEvent, ClientSlashCommand, MinimapEvent};
+use nmd_chat_ui::{ChatViewEvent, ClientSlashCommand, MinimapEvent, SideCommandKind};
 use nmd_i18n::tr;
 use nmd_protocol::chat::{ArtifactStatus, ChatPhase, is_thought_level_option_id};
 
@@ -1218,7 +1218,78 @@ impl WorkspaceView {
                     overlays.open_external_sessions_settings(workspace_id, cx);
                 });
             }
-            ClientSlashCommand::SideChat { .. } => {}
+            ClientSlashCommand::SideChat { kind, prompt } => {
+                let Some(parent_chat_id) = self.active_chat_id.clone() else {
+                    return;
+                };
+
+                self.composer.update(cx, |composer, cx| {
+                    composer.clear_draft(window, cx);
+                });
+
+                let trimmed_prompt = prompt.trim().to_string();
+
+                let reusable_side_id = if *kind == SideCommandKind::Side {
+                    let panel = self.store.read(cx).right_panel_state(&parent_chat_id);
+                    let active_id = panel.active_side_chat_id().cloned();
+                    let active_working = self.right_sidebar.read(cx).active_side_chat_working(cx);
+
+                    if trimmed_prompt.is_empty() || !active_working {
+                        active_id
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+
+                if let Some(side_chat_id) = reusable_side_id {
+                    self.store.update(cx, |store, cx| {
+                        store.set_right_panel_open(&parent_chat_id, true, cx);
+                    });
+
+                    self.right_sidebar.update(cx, |panel, cx| {
+                        panel.queue_prompt_for_side_chat(side_chat_id, trimmed_prompt, window, cx);
+                    });
+
+                    return;
+                }
+
+                let task = self.store.update(cx, |store, cx| {
+                    store.create_side_chat(&parent_chat_id, None, cx)
+                });
+
+                let window_handle = window.window_handle();
+
+                cx.spawn(async move |this, cx| match task.await {
+                    Ok(entry) => {
+                        let _ = window_handle.update(cx, |_, window, cx| {
+                            let _ = this.update(cx, |this, cx| {
+                                this.right_sidebar.update(cx, |panel, cx| {
+                                    panel.queue_prompt_for_side_chat(
+                                        entry.chat_id.clone(),
+                                        trimmed_prompt,
+                                        window,
+                                        cx,
+                                    );
+                                });
+                            });
+                        });
+                    }
+                    Err(err) => {
+                        let _ = this.update(cx, |this, cx| {
+                            let msg = tr!(cx, "side_chat.create_failed");
+
+                            this.overlays.toast_err(
+                                msg,
+                                Some(SharedString::from(err.to_string())),
+                                cx,
+                            );
+                        });
+                    }
+                })
+                .detach();
+            }
         }
     }
 }

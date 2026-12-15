@@ -19,6 +19,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
+use nmd_base::FieldPatch;
 use nmd_base::id::{BackgroundTaskId, ChatId, ExternalChatId, ProviderId, SubagentId, WorkspaceId};
 use nmd_platform::login_env::LoginShellEnv;
 use nmd_platform::path::resolve_home_dir;
@@ -47,7 +48,7 @@ use tokio::sync::{OnceCell, broadcast, watch};
 use tokio::time::timeout;
 use uuid::Uuid;
 
-use self::fork::fork_local_chat_in_db_with_options;
+use self::fork::{LocalForkOptions, fork_local_chat_in_db_with_options};
 use self::sessions::ChatLifecycleState;
 use crate::active_chat::{ActiveChat, RewindChatOutcome};
 use crate::agent_client::{
@@ -833,6 +834,63 @@ impl ChatRuntime {
         title: Option<String>,
         up_to_turn: Option<u32>,
     ) -> Result<ChatRecord, ChatError> {
+        self.fork_local_chat_internal(source_chat_id, title, up_to_turn, None, true)
+            .await
+    }
+
+    /// Creates a `ChatKind::Side` conversation branched from `source_chat_id` without interrupting
+    /// a running source chat. Does not copy parent transcript rows into the side chat; context is
+    /// inherited via native fork (when idle and supported) or a read-only `ChatKind::Side` digest.
+    pub async fn create_side_chat(
+        &self,
+        source_chat_id: &ChatId,
+        title: Option<String>,
+    ) -> Result<ChatRecord, ChatError> {
+        self.fork_local_chat_internal(source_chat_id, title, None, Some(ChatKind::Side), false)
+            .await
+    }
+
+    /// Promotes a `ChatKind::Side` chat into a regular `ChatKind::Main` conversation.
+    pub async fn promote_side_chat(
+        &self,
+        side_chat_id: &ChatId,
+    ) -> Result<Option<ChatRecord>, ChatError> {
+        let chat_id_write = side_chat_id.clone();
+        let now = now_ms();
+
+        let updated = self
+            .db
+            .write(move |db| {
+                let patch = ChatRecordPatch {
+                    chat_kind: Some(ChatKind::Main),
+                    lifecycle: Some(ChatLifecycle::Open),
+                    hibernated: Some(false),
+                    archived_at_ms: FieldPatch::Clear,
+                    updated_at_ms: Some(now),
+                    ..ChatRecordPatch::default()
+                };
+
+                db.update_chat(&chat_id_write, &patch)
+            })
+            .await?;
+
+        if updated.is_some() {
+            self.host_events.emit(HostEvent::ChatSummaryChanged {
+                chat_id: side_chat_id.clone(),
+            });
+        }
+
+        Ok(updated)
+    }
+
+    async fn fork_local_chat_internal(
+        &self,
+        source_chat_id: &ChatId,
+        title: Option<String>,
+        up_to_turn: Option<u32>,
+        target_chat_kind: Option<ChatKind>,
+        copy_transcript: bool,
+    ) -> Result<ChatRecord, ChatError> {
         let mut allow_native_fork = true;
 
         if let Some(active) = self.get_active_chat(source_chat_id)
@@ -850,9 +908,13 @@ impl ChatRuntime {
                 Ok(fork_local_chat_in_db_with_options(
                     db,
                     &source_id,
-                    title,
-                    up_to_turn,
-                    allow_native_fork,
+                    LocalForkOptions {
+                        title,
+                        up_to_turn,
+                        allow_native_fork,
+                        target_chat_kind,
+                        copy_transcript,
+                    },
                 ))
             })
             .await?

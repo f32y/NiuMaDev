@@ -42,7 +42,7 @@ impl ComposerView {
             allow_fork: true,
             allow_resume: self.session.workspace.is_some(),
             allow_import: self.session.workspace.is_some(),
-            allow_side: false,
+            allow_side: true,
         }
     }
 

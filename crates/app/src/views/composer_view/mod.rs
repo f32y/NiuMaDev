@@ -4,7 +4,7 @@
 #[cfg(test)]
 pub(crate) use nmd_chat_ui::{filter_model_options, is_queued_item_expandable};
 
-pub(crate) use self::layout::compute_composer_height_with_prompt_state;
+pub(crate) use self::layout::{compute_composer_height_with_prompt_state, map_submit_shortcut};
 
 mod attachments;
 mod banners;
@@ -53,7 +53,7 @@ use nmd_ui::{
 };
 
 use self::attachments::image_format_from_media_type;
-use self::layout::{composer_placeholder, map_submit_shortcut, partition_config_options};
+use self::layout::{composer_placeholder, partition_config_options};
 use super::clipboard_media::clipboard_has_attachable_media;
 use crate::app_runtime::{AppRuntime, now_ms};
 use crate::app_state::{AppState, ComposerPrefsSlice};
