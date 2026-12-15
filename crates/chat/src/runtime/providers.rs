@@ -13,6 +13,7 @@ use nmd_storage::provider::{
     CodexProviderOptions, DshProviderOptions, ProviderConfig, ProviderEnvVar, ProviderOptions,
 };
 use nmd_storage::{CoalesceKey, DbWrite, StorageError};
+use tokio::runtime::Handle as TokioHandle;
 
 use super::ChatRuntime;
 use crate::client_factory::ClientSpawnRequest;
@@ -213,9 +214,22 @@ impl ChatRuntime {
     }
 
     pub async fn invalidate_provider_pools(&self, provider_id: Option<&ProviderId>) {
-        self.client_factory
-            .invalidate_provider_pools(provider_id)
-            .await;
+        if TokioHandle::try_current().is_err()
+            && let Some(handle) = self.resolve_tokio_handle()
+        {
+            let factory = Arc::clone(&self.client_factory);
+            let pid = provider_id.cloned();
+
+            let _ = handle
+                .spawn(async move {
+                    factory.invalidate_provider_pools(pid.as_ref()).await;
+                })
+                .await;
+        } else {
+            self.client_factory
+                .invalidate_provider_pools(provider_id)
+                .await;
+        }
 
         if let Some(pid) = provider_id {
             self.quota_service.invalidate_provider(pid.clone());

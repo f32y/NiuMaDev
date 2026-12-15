@@ -754,10 +754,10 @@ impl AppState {
             }
         }
 
-        let bridge = self.runtime.clone();
+        let save_fut = self.runtime.save_provider(provider, cx);
 
         cx.spawn(async move |this, cx| {
-            let saved = bridge.save_provider(provider).await?;
+            let saved = save_fut.await?;
 
             this.update(cx, |this, cx| {
                 if let Some(slot) = this.providers.iter_mut().find(|entry| entry.id == saved.id) {
@@ -879,10 +879,10 @@ impl AppState {
         env: Vec<ProviderEnvVar>,
         cx: &mut Context<Self>,
     ) -> Task<Result<Vec<ProviderEnvVar>>> {
-        let bridge = self.runtime.clone();
+        let save_fut = self.runtime.set_global_env(env, cx);
 
         cx.spawn(async move |this, cx| {
-            let saved = bridge.set_global_env(env).await?;
+            let saved = save_fut.await?;
 
             this.update(cx, |this, cx| {
                 this.global_env = saved.clone();

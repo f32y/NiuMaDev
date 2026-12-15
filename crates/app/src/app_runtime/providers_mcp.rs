@@ -1,11 +1,12 @@
 //! Provider configuration persistence, status probing, model discovery, onboarding, and MCP management.
 
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, anyhow};
 use gpui::{App, AsyncApp};
 use gpui_tokio::Tokio;
 use nmd_base::id::{McpServerId, ProviderId};
@@ -146,8 +147,21 @@ impl AppRuntime {
         }
     }
 
-    pub async fn save_provider(&self, submitted: ProviderConfig) -> Result<ProviderConfig> {
-        Ok(self.inner.chat_runtime.save_provider(&submitted).await?)
+    pub fn save_provider(
+        &self,
+        submitted: ProviderConfig,
+        cx: &App,
+    ) -> impl Future<Output = Result<ProviderConfig>> + 'static {
+        let runtime = Arc::clone(&self.inner.chat_runtime);
+        let task = Tokio::spawn(cx, async move { runtime.save_provider(&submitted).await });
+
+        async move {
+            let saved = task
+                .await
+                .map_err(|err| anyhow!("Save provider task failed: {err}"))??;
+
+            Ok(saved)
+        }
     }
 
     pub fn delete_provider(&self, provider_id: &ProviderId, cx: &App) {
@@ -216,11 +230,21 @@ impl AppRuntime {
         Ok(template)
     }
 
-    pub async fn set_global_env(
+    pub fn set_global_env(
         &self,
         submitted: Vec<ProviderEnvVar>,
-    ) -> Result<Vec<ProviderEnvVar>> {
-        Ok(self.inner.chat_runtime.set_global_env(&submitted).await?)
+        cx: &App,
+    ) -> impl Future<Output = Result<Vec<ProviderEnvVar>>> + 'static {
+        let runtime = Arc::clone(&self.inner.chat_runtime);
+        let task = Tokio::spawn(cx, async move { runtime.set_global_env(&submitted).await });
+
+        async move {
+            let saved = task
+                .await
+                .map_err(|err| anyhow!("Save global env task failed: {err}"))??;
+
+            Ok(saved)
+        }
     }
 
     /// Verifies a saved or unsaved provider draft CLI on Tokio and relays the status snapshot.

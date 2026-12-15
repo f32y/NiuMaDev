@@ -300,6 +300,8 @@ fn effective_env_merges_global_provider_secrets_unset_and_driver_dir() {
 
 #[test]
 fn runtime_equality_ignores_presentation_fields() {
+    use nmd_storage::provider::PromptCacheTtl;
+
     let base = sample_claude_provider();
 
     let mut renamed = base.clone();
@@ -307,6 +309,7 @@ fn runtime_equality_ignores_presentation_fields() {
     renamed.name = "Work Claude".to_string();
     renamed.accent_color = Some("#10b981".to_string());
     renamed.sort_order = 9;
+    renamed.prompt_cache_ttl = Some(PromptCacheTtl::Custom { minutes: 30 });
 
     assert!(is_provider_runtime_equal(&base, &renamed));
 

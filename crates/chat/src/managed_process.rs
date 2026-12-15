@@ -18,6 +18,7 @@ use nmd_platform::process::send_process_group_signal;
 use parking_lot::Mutex;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
+use tokio::runtime::Handle as TokioHandle;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use tracing::warn;
@@ -307,6 +308,21 @@ impl ManagedProcess {
             return;
         }
 
+        if TokioHandle::try_current().is_err() {
+            #[cfg(unix)]
+            if let Some(pid) = self.pid {
+                send_process_group_signal(pid, libc::SIGKILL);
+            }
+
+            self.close_windows_job();
+
+            let _ = child.start_kill();
+
+            self.finish_stderr_task().await;
+
+            return;
+        }
+
         #[cfg(unix)]
         if let Some(pid) = self.pid {
             send_process_group_signal(pid, libc::SIGTERM);
@@ -348,7 +364,9 @@ impl ManagedProcess {
         if let Some(handle) = task {
             let abort_handle = handle.abort_handle();
 
-            if timeout(Duration::from_millis(200), handle).await.is_err() {
+            if TokioHandle::try_current().is_err()
+                || timeout(Duration::from_millis(200), handle).await.is_err()
+            {
                 abort_handle.abort();
             }
         }
@@ -803,6 +821,72 @@ mod tests {
         assert_eq!(
             wait_result, WAIT_OBJECT_0,
             "closing ManagedProcess Job Object must terminate descendant processes"
+        );
+    }
+
+    #[tokio::test]
+    async fn managed_process_terminate_without_tokio_reactor_does_not_panic() {
+        use std::future::Future;
+        use std::pin::pin;
+        use std::task::{Context as TaskContext, Poll, Waker};
+
+        let current_exe = env::current_exe().expect("resolve current test executable");
+
+        let mut child_env = BTreeMap::new();
+
+        child_env.insert(TREE_GRANDCHILD_ENV.to_string(), "1".to_string());
+
+        let (process, _stdin, _stdout) = ManagedProcess::spawn(&ProcessLaunchSpec {
+            program: current_exe,
+            args: vec![
+                "--exact".to_string(),
+                "managed_process::tests::child_job_tree_grandchild_sleeper".to_string(),
+                "--ignored".to_string(),
+                "--nocapture".to_string(),
+            ],
+            cwd: None,
+            env: child_env,
+            unset_env: Vec::new(),
+            debug_log_path: None,
+        })
+        .expect("spawn sleeper child");
+
+        let pid = process.pid().expect("child pid");
+
+        let child_handle = unsafe {
+            OpenProcess(
+                PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+                0,
+                pid,
+            )
+        };
+
+        assert!(!child_handle.is_null(), "open child process handle");
+
+        // Poll `terminate` on a plain OS thread with no Tokio reactor (mirroring GPUI main thread).
+        thread::spawn(move || {
+            let fut = pin!(process.terminate(DEFAULT_TERMINATE_GRACE));
+            let waker = Waker::noop();
+
+            let mut task_cx = TaskContext::from_waker(waker);
+
+            assert!(
+                matches!(fut.poll(&mut task_cx), Poll::Ready(())),
+                "fallback terminate without a Tokio reactor must complete synchronously"
+            );
+        })
+        .join()
+        .expect("terminate on non-Tokio thread must not panic");
+
+        let wait_result = unsafe { WaitForSingleObject(child_handle, 5_000) };
+
+        unsafe {
+            CloseHandle(child_handle);
+        }
+
+        assert_eq!(
+            wait_result, WAIT_OBJECT_0,
+            "synchronous fallback terminate must kill the child process"
         );
     }
 }

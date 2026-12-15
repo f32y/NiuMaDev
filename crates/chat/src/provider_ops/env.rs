@@ -182,7 +182,6 @@ pub fn is_provider_runtime_equal(left: &ProviderConfig, right: &ProviderConfig) 
         && left.enabled == right.enabled
         && is_provider_options_runtime_equal(&left.options, &right.options)
         && left.env == right.env
-        && left.prompt_cache_ttl == right.prompt_cache_ttl
 }
 
 fn is_provider_options_runtime_equal(left: &ProviderOptions, right: &ProviderOptions) -> bool {
