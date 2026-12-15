@@ -7,7 +7,7 @@
 
 use gpui::{
     AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Render,
-    Subscription, Window,
+    Subscription, Window, px,
 };
 use nmd_chat_ui::{ImageLightboxEvent, ImageLightboxView};
 use nmd_i18n::{UiLocale, tr};
@@ -25,6 +25,7 @@ use super::update_card::render_update_notification_card;
 use super::workspace_view::WorkspaceView;
 use crate::app_state::AppState;
 use crate::update::UpdaterController;
+use crate::window::TITLEBAR_HEIGHT;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum OverlayHostEvent {
@@ -344,17 +345,17 @@ impl Render for ShellOverlayHostView {
 
         let has_visible_toasts = toasts.read(cx).has_visible_entries();
 
-        if let Some(card) = render_update_notification_card(
-            self.updater.clone(),
-            self.store.clone(),
-            has_visible_toasts,
-            cx,
-        ) {
+        if let Some(card) =
+            render_update_notification_card(self.updater.clone(), self.store.clone(), cx)
+        {
             host = host.mount(OverlayLayer::Toast, card);
         }
 
         if has_visible_toasts {
-            host = host.mount(OverlayLayer::Toast, ToastViewport::new(toasts));
+            host = host.mount(
+                OverlayLayer::Toast,
+                ToastViewport::new(toasts).top_offset(px(TITLEBAR_HEIGHT + 12.0)),
+            );
         }
 
         host

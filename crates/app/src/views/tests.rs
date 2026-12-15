@@ -14524,6 +14524,20 @@ async fn settings_about_copies_system_info_and_persists_update_preferences(
 
     click_debug(visual_cx, "about-copy-system-info");
 
+    let toast_bounds = visual_cx
+        .debug_bounds("toast-viewport")
+        .expect("copying system info should display a toast");
+
+    assert!(
+        f32::from(toast_bounds.origin.x) > 500.0,
+        "toast viewport should anchor on the right side, got {toast_bounds:?}"
+    );
+    assert!(
+        f32::from(toast_bounds.origin.y) >= TITLEBAR_HEIGHT
+            && f32::from(toast_bounds.origin.y) < TITLEBAR_HEIGHT + 40.0,
+        "toast viewport should anchor at top-right below the titlebar, got {toast_bounds:?}"
+    );
+
     let clipboard_text = visual_cx
         .update(|_w, app| app.read_from_clipboard().and_then(|item| item.text()))
         .expect("clipboard should contain copied system info");

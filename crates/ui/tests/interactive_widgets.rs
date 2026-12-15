@@ -257,6 +257,10 @@ fn overlay_host_preserves_full_window_bounds_for_modals_and_toasts(cx: &mut Test
         f32::from(toast_bounds.origin.x) > 500.0,
         "toast viewport must be anchored on the right side, got {toast_bounds:?}"
     );
+    assert!(
+        f32::from(toast_bounds.origin.y) < 100.0,
+        "toast viewport must be anchored at the top-right corner, got {toast_bounds:?}"
+    );
 
     // Non-modal OverlayHost container must not intercept clicks destined for underlying panes.
     visual_cx.simulate_click(point(px(40.0), px(40.0)), Modifiers::none());

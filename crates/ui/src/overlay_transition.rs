@@ -66,7 +66,7 @@ impl OverlayMotion {
         }
     }
 
-    /// Corner toast notification Scale + Fade motion anchored at bottom-right.
+    /// Corner toast notification Scale + Fade motion anchored at top-right.
     pub const fn toast() -> Self {
         Self {
             enter_spring: SpringConfig::new(900.0, 58.0, 1.0),
@@ -75,13 +75,13 @@ impl OverlayMotion {
             scale_exit: 0.97,
             offset_enter: Point {
                 x: px(0.0),
-                y: px(10.0),
+                y: px(-10.0),
             },
             offset_exit: Point {
                 x: px(0.0),
-                y: px(6.0),
+                y: px(-6.0),
             },
-            pivot: Point { x: 1.0, y: 1.0 },
+            pivot: Point { x: 1.0, y: 0.0 },
         }
     }
 }

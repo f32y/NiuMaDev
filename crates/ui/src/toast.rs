@@ -1,9 +1,10 @@
+use std::cmp::Reverse;
 use std::collections::VecDeque;
 use std::time::Duration;
 
 use gpui::{
     App, Context, Entity, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    RenderOnce, SharedString, Styled, Window, deferred, div, px,
+    Pixels, RenderOnce, SharedString, Styled, Window, deferred, div, px,
 };
 
 use crate::assets::IconName;
@@ -166,15 +167,25 @@ impl ToastQueue {
     }
 }
 
-/// Non-blocking bottom-right toast stack rendered above regular window panes.
+/// Non-blocking top-right toast stack rendered above regular window panes.
 #[derive(IntoElement)]
 pub struct ToastViewport {
     queue: Entity<ToastQueue>,
+    top_offset: Pixels,
 }
 
 impl ToastViewport {
     pub fn new(queue: Entity<ToastQueue>) -> Self {
-        Self { queue }
+        Self {
+            queue,
+            top_offset: px(20.0),
+        }
+    }
+
+    pub fn top_offset(mut self, offset: Pixels) -> Self {
+        self.top_offset = offset;
+
+        self
     }
 }
 
@@ -196,7 +207,7 @@ impl RenderOnce for ToastViewport {
             list
         };
 
-        items.sort_by_key(|(entry, _)| entry.id);
+        items.sort_by_key(|(entry, _)| Reverse(entry.id));
 
         let theme = cx.theme();
 
@@ -204,7 +215,7 @@ impl RenderOnce for ToastViewport {
             .debug_selector(|| "toast-viewport".to_string())
             .absolute()
             .right(px(20.0))
-            .bottom(px(20.0))
+            .top(self.top_offset)
             .flex()
             .flex_col()
             .gap(px(8.0))

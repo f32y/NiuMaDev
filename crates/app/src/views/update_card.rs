@@ -19,7 +19,6 @@ use crate::update::{AppUpdateStatus, UpdaterController};
 pub(crate) fn render_update_notification_card(
     updater: Entity<UpdaterController>,
     store: Entity<AppState>,
-    has_visible_toasts: bool,
     cx: &App,
 ) -> Option<AnyElement> {
     let (state, waiting_for_idle, is_not_writable, release_page_url) = {
@@ -213,12 +212,10 @@ pub(crate) fn render_update_notification_card(
         card = card.child(actions);
     }
 
-    let bottom_offset = if has_visible_toasts { 96.0 } else { 20.0 };
-
     let positioned = div()
         .absolute()
         .right(px(20.0))
-        .bottom(px(bottom_offset))
+        .bottom(px(20.0))
         .child(card);
 
     Some(
