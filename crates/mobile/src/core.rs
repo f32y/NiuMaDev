@@ -48,10 +48,40 @@ struct CachedHostData {
     sync_generation: u64,
 }
 
+#[derive(Default)]
+struct HostSlot {
+    client: Option<RemoteHostClient>,
+    cache: CachedHostData,
+}
+
 struct CoreState {
-    clients: HashMap<DeviceId, RemoteHostClient>,
-    cache: HashMap<DeviceId, CachedHostData>,
+    hosts: HashMap<DeviceId, HostSlot>,
     network_pref: NetworkPreference,
+}
+
+impl CoreState {
+    fn client(&self, host_id: &DeviceId) -> Option<RemoteHostClient> {
+        self.hosts.get(host_id).and_then(|slot| slot.client.clone())
+    }
+
+    fn all_clients(&self) -> Vec<RemoteHostClient> {
+        self.hosts
+            .values()
+            .filter_map(|slot| slot.client.clone())
+            .collect()
+    }
+
+    fn cache(&self, host_id: &DeviceId) -> Option<&CachedHostData> {
+        self.hosts.get(host_id).map(|slot| &slot.cache)
+    }
+
+    fn cache_mut(&mut self, host_id: &DeviceId) -> Option<&mut CachedHostData> {
+        self.hosts.get_mut(host_id).map(|slot| &mut slot.cache)
+    }
+
+    fn cache_entry(&mut self, host_id: DeviceId) -> &mut CachedHostData {
+        &mut self.hosts.entry(host_id).or_default().cache
+    }
 }
 
 /// Shared Rust core owned by the iOS app's `AppModel`.
@@ -108,8 +138,7 @@ impl MobileCore {
             identity,
             store,
             state: Arc::new(Mutex::new(CoreState {
-                clients: HashMap::new(),
-                cache: HashMap::new(),
+                hosts: HashMap::new(),
                 network_pref: NetworkPreference::Auto,
             })),
             events_tx,
@@ -178,7 +207,7 @@ impl MobileCore {
 
         info!(?phase, foreground, "mobile app phase updated");
 
-        let clients: Vec<RemoteHostClient> = self.state.lock().clients.values().cloned().collect();
+        let clients = self.state.lock().all_clients();
 
         for client in clients {
             client.set_foreground(foreground);
@@ -195,7 +224,7 @@ impl MobileCore {
 
             st.network_pref = pref;
 
-            st.clients.values().cloned().collect()
+            st.all_clients()
         };
 
         for client in clients {
@@ -206,7 +235,7 @@ impl MobileCore {
     pub fn network_changed(&self) {
         debug!("mobile network path update received");
 
-        let clients: Vec<RemoteHostClient> = self.state.lock().clients.values().cloned().collect();
+        let clients = self.state.lock().all_clients();
 
         for client in clients {
             client.network_changed();
@@ -237,13 +266,12 @@ impl MobileCore {
     pub fn forget_host(&self, host_id: String) -> Result<(), MobileError> {
         let id = DeviceId::from(host_id);
 
-        let existing_client = {
-            let mut st = self.state.lock();
-
-            st.cache.remove(&id);
-
-            st.clients.remove(&id)
-        };
+        let existing_client = self
+            .state
+            .lock()
+            .hosts
+            .remove(&id)
+            .and_then(|slot| slot.client);
 
         if let Some(client) = existing_client {
             let _ = self.runtime.block_on(timeout(
@@ -277,7 +305,7 @@ impl MobileCore {
     pub fn retry_host(&self, host_id: String) {
         let id = DeviceId::from(host_id);
 
-        if let Some(client) = self.state.lock().clients.get(&id).cloned() {
+        if let Some(client) = self.state.lock().client(&id) {
             client.retry_now();
         }
     }
@@ -286,9 +314,9 @@ impl MobileCore {
         let clients: Vec<(DeviceId, RemoteHostClient)> = self
             .state
             .lock()
-            .clients
+            .hosts
             .iter()
-            .map(|(k, v)| (k.clone(), v.clone()))
+            .filter_map(|(k, slot)| slot.client.clone().map(|c| (k.clone(), c)))
             .collect();
 
         for (host_id, client) in clients {
@@ -309,13 +337,17 @@ impl MobileCore {
             records
                 .iter()
                 .map(|rec| {
-                    let client = st.clients.get(&rec.host_id).cloned();
-
-                    let (syncing, has_synced) = st
-                        .cache
+                    let (client, syncing, has_synced) = st
+                        .hosts
                         .get(&rec.host_id)
-                        .map(|c| (c.syncing, c.has_synced))
-                        .unwrap_or((false, false));
+                        .map(|slot| {
+                            (
+                                slot.client.clone(),
+                                slot.cache.syncing,
+                                slot.cache.has_synced,
+                            )
+                        })
+                        .unwrap_or((None, false, false));
 
                     (client, syncing, has_synced)
                 })
@@ -343,8 +375,7 @@ impl MobileCore {
         let id = DeviceId::from(host_id);
         let st = self.state.lock();
 
-        st.cache
-            .get(&id)
+        st.cache(&id)
             .map(|c| c.workspaces.iter().map(WorkspaceRecord::from).collect())
             .unwrap_or_default()
     }
@@ -353,8 +384,7 @@ impl MobileCore {
         let id = DeviceId::from(host_id);
         let st = self.state.lock();
 
-        st.cache
-            .get(&id)
+        st.cache(&id)
             .map(|c| c.providers.iter().map(ProviderRecord::from).collect())
             .unwrap_or_default()
     }
@@ -363,8 +393,7 @@ impl MobileCore {
         let id = DeviceId::from(host_id);
         let st = self.state.lock();
 
-        st.cache
-            .get(&id)
+        st.cache(&id)
             .map(|c| {
                 c.provider_quotas
                     .iter()
@@ -401,7 +430,7 @@ impl MobileCore {
         {
             let mut st = self.state.lock();
 
-            st.cache.entry(hid).or_default().provider_quotas = quotas;
+            st.cache_entry(hid).provider_quotas = quotas;
         }
 
         self.observer.host_data_changed(host_id);
@@ -413,8 +442,7 @@ impl MobileCore {
         let id = DeviceId::from(host_id.clone());
         let st = self.state.lock();
 
-        st.cache
-            .get(&id)
+        st.cache(&id)
             .map(|c| {
                 c.chats
                     .iter()
@@ -438,13 +466,13 @@ impl MobileCore {
         {
             let st = self.state.lock();
 
-            for (host_id, cache) in &st.cache {
+            for (host_id, slot) in &st.hosts {
                 let host_name = hosts
                     .get(host_id)
                     .cloned()
                     .unwrap_or_else(|| host_id.as_str().to_string());
 
-                for entry in &cache.feed {
+                for entry in &slot.cache.feed {
                     out.push(FeedEntryRecord::from_entry(
                         host_id.as_str(),
                         &host_name,
@@ -511,8 +539,7 @@ impl MobileCore {
         let is_hibernated = self
             .state
             .lock()
-            .cache
-            .get(&hid)
+            .cache(&hid)
             .and_then(|c| c.chats.iter().find(|entry| entry.chat_id == cid))
             .is_some_and(|entry| entry.is_hibernated);
 
@@ -634,7 +661,7 @@ impl MobileCore {
         {
             let mut st = self.state.lock();
 
-            if let Some(entry) = st.cache.get_mut(&hid) {
+            if let Some(entry) = st.cache_mut(&hid) {
                 entry.chats.retain(|c| c.chat_id != cid);
                 entry.feed.retain(|f| f.chat.chat_id != cid);
             }
@@ -778,8 +805,13 @@ impl MobileCore {
     pub fn shutdown(&self) {
         let _ = self.shutdown_tx.send(true);
 
-        let clients: Vec<RemoteHostClient> =
-            self.state.lock().clients.drain().map(|(_, c)| c).collect();
+        let clients: Vec<RemoteHostClient> = self
+            .state
+            .lock()
+            .hosts
+            .values_mut()
+            .filter_map(|slot| slot.client.take())
+            .collect();
 
         for client in clients {
             client.shutdown();
@@ -791,7 +823,11 @@ impl MobileCore {
     fn ensure_host_client(&self, host_id: DeviceId) {
         let mut st = self.state.lock();
 
-        if st.clients.contains_key(&host_id) {
+        if st
+            .hosts
+            .get(&host_id)
+            .is_some_and(|slot| slot.client.is_some())
+        {
             return;
         }
 
@@ -806,15 +842,13 @@ impl MobileCore {
             self.events_tx.clone(),
         );
 
-        st.clients.insert(host_id, client);
+        st.hosts.entry(host_id).or_default().client = Some(client);
     }
 
     fn require_client(&self, host_id: &DeviceId) -> Result<RemoteHostClient, MobileError> {
         self.state
             .lock()
-            .clients
-            .get(host_id)
-            .cloned()
+            .client(host_id)
             .ok_or_else(|| MobileError::NotConnected {
                 message: "Host is not paired".to_string(),
             })
@@ -872,7 +906,7 @@ impl MobileCore {
         {
             let mut st = state.lock();
 
-            st.cache.entry(host_id.clone()).or_default().syncing = true;
+            st.cache_entry(host_id.clone()).syncing = true;
         }
 
         observer.hosts_changed();
@@ -933,7 +967,7 @@ impl MobileCore {
                         {
                             let mut st = state.lock();
 
-                            st.cache.entry(host_id).or_default().feed = feed;
+                            st.cache_entry(host_id).feed = feed;
                         }
 
                         observer.feed_changed();
@@ -985,17 +1019,16 @@ fn process_client_event(
             let fallback_sync = if matches!(conn_state, HostConnectionState::Online { .. }) {
                 let mut st = state.lock();
 
-                let client = st.clients.get(&host_id).cloned();
-                let entry = st.cache.entry(host_id.clone()).or_default();
+                let slot = st.hosts.entry(host_id.clone()).or_default();
 
-                entry.syncing = true;
-                entry.sync_generation = entry.sync_generation.wrapping_add(1);
+                slot.cache.syncing = true;
+                slot.cache.sync_generation = slot.cache.sync_generation.wrapping_add(1);
 
-                client.map(|c| (c, entry.sync_generation))
+                slot.client.clone().map(|c| (c, slot.cache.sync_generation))
             } else {
                 let mut st = state.lock();
 
-                if let Some(entry) = st.cache.get_mut(&host_id) {
+                if let Some(entry) = st.cache_mut(&host_id) {
                     entry.syncing = false;
                 }
 
@@ -1023,7 +1056,7 @@ fn process_client_event(
 
                 apply_host_info_into(state, observer, &host_id, *info);
 
-                if let Some(client) = state.lock().clients.get(&host_id).cloned() {
+                if let Some(client) = state.lock().client(&host_id) {
                     spawn_refresh_feed_on(tokio, state, observer, host_id, client);
                 }
             }
@@ -1034,7 +1067,7 @@ fn process_client_event(
                 {
                     let mut st = state.lock();
 
-                    st.cache.entry(host_id.clone()).or_default().workspaces = workspaces;
+                    st.cache_entry(host_id.clone()).workspaces = workspaces;
                 }
 
                 observer.host_data_changed(host_id.as_str().to_string());
@@ -1043,7 +1076,7 @@ fn process_client_event(
                 {
                     let mut st = state.lock();
 
-                    st.cache.entry(host_id.clone()).or_default().providers = providers;
+                    st.cache_entry(host_id.clone()).providers = providers;
                 }
 
                 observer.host_data_changed(host_id.as_str().to_string());
@@ -1052,7 +1085,7 @@ fn process_client_event(
                 {
                     let mut st = state.lock();
 
-                    st.cache.entry(host_id.clone()).or_default().provider_quotas = quotas;
+                    st.cache_entry(host_id.clone()).provider_quotas = quotas;
                 }
 
                 observer.host_data_changed(host_id.as_str().to_string());
@@ -1060,7 +1093,7 @@ fn process_client_event(
             RemoteEvent::ChatSummaryChanged { summary } => {
                 upsert_cached_chat_into(state, observer, &host_id, *summary);
 
-                if let Some(client) = state.lock().clients.get(&host_id).cloned() {
+                if let Some(client) = state.lock().client(&host_id) {
                     spawn_refresh_feed_on(tokio, state, observer, host_id, client);
                 }
             }
@@ -1068,7 +1101,7 @@ fn process_client_event(
                 {
                     let mut st = state.lock();
 
-                    if let Some(entry) = st.cache.get_mut(&host_id) {
+                    if let Some(entry) = st.cache_mut(&host_id) {
                         entry.chats.retain(|c| c.chat_id != chat_id);
                         entry.feed.retain(|f| f.chat.chat_id != chat_id);
                     }
@@ -1091,7 +1124,7 @@ fn apply_host_info_into(
     {
         let mut st = state.lock();
 
-        let entry = st.cache.entry(host_id.clone()).or_default();
+        let entry = st.cache_entry(host_id.clone());
 
         entry.workspaces = info.workspaces;
         entry.providers = info.providers;
@@ -1114,7 +1147,7 @@ fn clear_host_syncing(
     let changed = {
         let mut st = state.lock();
 
-        if let Some(entry) = st.cache.get_mut(host_id) {
+        if let Some(entry) = st.cache_mut(host_id) {
             let was = entry.syncing;
 
             entry.syncing = false;
@@ -1147,8 +1180,7 @@ fn spawn_initial_sync_fallback(
         let still_waiting = {
             let st = state.lock();
 
-            st.cache
-                .get(&host_id)
+            st.cache(&host_id)
                 .is_some_and(|c| c.syncing && c.sync_generation == expected_generation)
         };
 
@@ -1205,7 +1237,7 @@ fn spawn_initial_sync_fallback(
             {
                 let mut st = state.lock();
 
-                st.cache.entry(host_id).or_default().feed = feed;
+                st.cache_entry(host_id).feed = feed;
             }
 
             observer.feed_changed();
@@ -1222,7 +1254,7 @@ fn upsert_cached_chat_into(
     {
         let mut st = state.lock();
 
-        let entry = st.cache.entry(host_id.clone()).or_default();
+        let entry = st.cache_entry(host_id.clone());
 
         if let Some(existing) = entry
             .chats
@@ -1264,7 +1296,7 @@ fn spawn_refresh_feed_on(
                     {
                         let mut st = state.lock();
 
-                        st.cache.entry(host_id).or_default().feed = feed;
+                        st.cache_entry(host_id).feed = feed;
                     }
 
                     observer.feed_changed();

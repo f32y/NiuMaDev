@@ -11,19 +11,25 @@ use crate::agent_client::ArtifactUpsertData;
 
 impl ChatCore {
     pub(super) fn rebuild_background_task_indices(&mut self) {
-        self.background_task_indices.clear();
-        self.background_task_settled_indices.clear();
+        for slot in self.background_tasks.values_mut() {
+            slot.start_index = None;
+            slot.settled_index = None;
+        }
+
         self.artifact_indices.clear();
 
         for (index, item) in self.publisher.items().iter().enumerate() {
             match item {
                 TranscriptItem::BackgroundTask(task) => {
+                    let slot = self
+                        .background_tasks
+                        .entry(task.task_id.clone())
+                        .or_default();
+
                     if task.is_settlement_entry() {
-                        self.background_task_settled_indices
-                            .insert(task.task_id.clone(), index);
+                        slot.settled_index = Some(index);
                     } else {
-                        self.background_task_indices
-                            .insert(task.task_id.clone(), index);
+                        slot.start_index = Some(index);
                     }
                 }
                 TranscriptItem::Artifact(artifact) => {
@@ -33,6 +39,10 @@ impl ChatCore {
                 _ => {}
             }
         }
+
+        self.background_tasks.retain(|_, slot| {
+            slot.task.is_some() || slot.start_index.is_some() || slot.settled_index.is_some()
+        });
     }
 }
 
@@ -45,59 +55,62 @@ pub(super) fn rebind_background_task(
         return;
     }
 
-    if let Some(mut task) = core.background_tasks.remove(from_task_id)
-        && !core.background_tasks.contains_key(to_task_id)
-    {
-        task.task_id = to_task_id.clone();
+    if let Some(mut slot) = core.background_tasks.remove(from_task_id) {
+        let target = core.background_tasks.entry(to_task_id.clone()).or_default();
 
-        core.background_tasks.insert(to_task_id.clone(), task);
-    }
-
-    if let Some(index) = core.background_task_indices.remove(from_task_id)
-        && !core.background_task_indices.contains_key(to_task_id)
-    {
-        if let Some(TranscriptItem::BackgroundTask(existing)) =
-            core.publisher.items().get(index).cloned()
+        if target.task.is_none()
+            && let Some(mut task) = slot.task.take()
         {
-            let mut rebound = *existing;
-
-            rebound.id = TranscriptItemId::from(format!("bgtask-{}", to_task_id.as_str()));
-            rebound.task_id = to_task_id.clone();
-
-            core.publisher
-                .replace_item(index, TranscriptItem::BackgroundTask(Box::new(rebound)));
+            task.task_id = to_task_id.clone();
+            target.task = Some(task);
         }
 
-        core.background_task_indices
-            .insert(to_task_id.clone(), index);
-    }
-
-    if let Some(index) = core.background_task_settled_indices.remove(from_task_id)
-        && !core
-            .background_task_settled_indices
-            .contains_key(to_task_id)
-    {
-        if let Some(TranscriptItem::BackgroundTask(existing)) =
-            core.publisher.items().get(index).cloned()
+        if target.start_index.is_none()
+            && let Some(index) = slot.start_index
         {
-            let mut rebound = *existing;
+            if let Some(TranscriptItem::BackgroundTask(existing)) =
+                core.publisher.items().get(index).cloned()
+            {
+                let mut rebound = *existing;
 
-            rebound.id = TranscriptItemId::from(format!(
-                "{BACKGROUND_TASK_SETTLED_ID_PREFIX}{}",
-                to_task_id.as_str()
-            ));
+                rebound.id = TranscriptItemId::from(format!("bgtask-{}", to_task_id.as_str()));
+                rebound.task_id = to_task_id.clone();
 
-            rebound.task_id = to_task_id.clone();
+                core.publisher
+                    .replace_item(index, TranscriptItem::BackgroundTask(Box::new(rebound)));
+            }
 
-            core.publisher
-                .replace_item(index, TranscriptItem::BackgroundTask(Box::new(rebound)));
+            target.start_index = Some(index);
         }
 
-        core.background_task_settled_indices
-            .insert(to_task_id.clone(), index);
+        if target.settled_index.is_none()
+            && let Some(index) = slot.settled_index
+        {
+            if let Some(TranscriptItem::BackgroundTask(existing)) =
+                core.publisher.items().get(index).cloned()
+            {
+                let mut rebound = *existing;
+
+                rebound.id = TranscriptItemId::from(format!(
+                    "{BACKGROUND_TASK_SETTLED_ID_PREFIX}{}",
+                    to_task_id.as_str()
+                ));
+
+                rebound.task_id = to_task_id.clone();
+
+                core.publisher
+                    .replace_item(index, TranscriptItem::BackgroundTask(Box::new(rebound)));
+            }
+
+            target.settled_index = Some(index);
+        }
     }
 
-    let list: Vec<BackgroundTask> = core.background_tasks.values().cloned().collect();
+    let list: Vec<BackgroundTask> = core
+        .background_tasks
+        .values()
+        .filter_map(|slot| slot.task.clone())
+        .collect();
 
     core.publisher
         .replace_slot(ViewSlotPatch::BackgroundTasks(list));
@@ -141,13 +154,18 @@ pub(super) fn upsert_background_task(core: &mut ChatCore, task: BackgroundTask, 
     let task_id = task.task_id.clone();
 
     let is_settled = !task.status.is_active();
-
-    core.background_tasks.insert(task_id.clone(), task.clone());
-
     let current_turn = task.turn.max(core.publisher.turn_counter());
     let start_id = TranscriptItemId::from(format!("bgtask-{}", task_id.as_str()));
 
-    if let Some(&start_index) = core.background_task_indices.get(&task_id) {
+    let (start_index_opt, settled_index_opt) = {
+        let slot = core.background_tasks.entry(task_id.clone()).or_default();
+
+        slot.task = Some(task.clone());
+
+        (slot.start_index, slot.settled_index)
+    };
+
+    if let Some(start_index) = start_index_opt {
         let (orig_turn, orig_created) = match core.publisher.items().get(start_index) {
             Some(TranscriptItem::BackgroundTask(existing)) => {
                 (existing.turn, existing.created_at_ms)
@@ -164,9 +182,8 @@ pub(super) fn upsert_background_task(core: &mut ChatCore, task: BackgroundTask, 
 
         if is_settled {
             let has_intervening_items = start_index + 1 < core.publisher.items().len();
-            let already_settled_idx = core.background_task_settled_indices.get(&task_id).copied();
 
-            if already_settled_idx.is_some() || has_intervening_items {
+            if settled_index_opt.is_some() || has_intervening_items {
                 let settled_id = TranscriptItemId::from(format!(
                     "{BACKGROUND_TASK_SETTLED_ID_PREFIX}{}",
                     task_id.as_str()
@@ -174,7 +191,7 @@ pub(super) fn upsert_background_task(core: &mut ChatCore, task: BackgroundTask, 
 
                 let settled_item = build_background_task_item(&task, settled_id, current_turn, now);
 
-                if let Some(settled_index) = already_settled_idx {
+                if let Some(settled_index) = settled_index_opt {
                     core.publisher.replace_item(
                         settled_index,
                         TranscriptItem::BackgroundTask(Box::new(settled_item)),
@@ -184,8 +201,9 @@ pub(super) fn upsert_background_task(core: &mut ChatCore, task: BackgroundTask, 
                         .publisher
                         .push_item(TranscriptItem::BackgroundTask(Box::new(settled_item)));
 
-                    core.background_task_settled_indices
-                        .insert(task_id, settled_index);
+                    if let Some(slot) = core.background_tasks.get_mut(&task_id) {
+                        slot.settled_index = Some(settled_index);
+                    }
                 }
             }
         }
@@ -196,10 +214,16 @@ pub(super) fn upsert_background_task(core: &mut ChatCore, task: BackgroundTask, 
             .publisher
             .push_item(TranscriptItem::BackgroundTask(Box::new(item)));
 
-        core.background_task_indices.insert(task_id, index);
+        if let Some(slot) = core.background_tasks.get_mut(&task_id) {
+            slot.start_index = Some(index);
+        }
     }
 
-    let list: Vec<BackgroundTask> = core.background_tasks.values().cloned().collect();
+    let list: Vec<BackgroundTask> = core
+        .background_tasks
+        .values()
+        .filter_map(|slot| slot.task.clone())
+        .collect();
 
     core.publisher
         .replace_slot(ViewSlotPatch::BackgroundTasks(list));

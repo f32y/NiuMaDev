@@ -384,6 +384,14 @@ struct PendingRefreshRequest {
     reply: oneshot::Sender<Result<Vec<ProviderQuotaSnapshot>, ChatError>>,
 }
 
+#[derive(Default)]
+struct ProviderQuotaState {
+    snapshot: Option<ProviderQuotaSnapshot>,
+    claude_scoped_names: Option<ClaudeScopedLimitNames>,
+    failure_streak: usize,
+    active_probe: Option<ActiveProbe>,
+}
+
 struct QuotaActor {
     cmd_tx: mpsc::UnboundedSender<QuotaActorMsg>,
     snapshots_tx: watch::Sender<Vec<ProviderQuotaSnapshot>>,
@@ -391,10 +399,7 @@ struct QuotaActor {
     host_events: HostEventBus,
     config: QuotaServiceConfig,
     providers: Vec<ProviderConfig>,
-    snapshots: HashMap<ProviderId, ProviderQuotaSnapshot>,
-    claude_scoped_names: HashMap<ProviderId, ClaudeScopedLimitNames>,
-    failure_streaks: HashMap<ProviderId, usize>,
-    active_probes: HashMap<ProviderId, ActiveProbe>,
+    provider_states: HashMap<ProviderId, ProviderQuotaState>,
     pending_refreshes: Vec<PendingRefreshRequest>,
     next_probe_token: u64,
     live_emit_deadline: Option<Instant>,
@@ -416,10 +421,7 @@ impl QuotaActorRunner {
             host_events,
             config,
             providers: initial_providers,
-            snapshots: HashMap::new(),
-            claude_scoped_names: HashMap::new(),
-            failure_streaks: HashMap::new(),
-            active_probes: HashMap::new(),
+            provider_states: HashMap::new(),
             pending_refreshes: Vec::new(),
             next_probe_token: 1,
             live_emit_deadline: None,
@@ -458,8 +460,10 @@ impl QuotaActor {
             }
         }
 
-        for (_, probe) in self.active_probes.drain() {
-            probe.handle.abort();
+        for (_, state) in self.provider_states.drain() {
+            if let Some(probe) = state.active_probe {
+                probe.handle.abort();
+            }
         }
     }
 
@@ -529,7 +533,11 @@ impl QuotaActor {
                 continue;
             }
 
-            if let Some(cached) = self.snapshots.get(&provider.id) {
+            if let Some(cached) = self
+                .provider_states
+                .get(&provider.id)
+                .and_then(|s| s.snapshot.as_ref())
+            {
                 out.push(cached.clone());
             } else {
                 out.push(Self::make_idle_snapshot(provider, now_ms_val));
@@ -613,7 +621,11 @@ impl QuotaActor {
         let mut state_changed = false;
 
         for provider in targets {
-            if self.active_probes.contains_key(&provider.id) {
+            if self
+                .provider_states
+                .get(&provider.id)
+                .is_some_and(|s| s.active_probe.is_some())
+            {
                 waiting_ids.insert(provider.id);
 
                 continue;
@@ -621,14 +633,12 @@ impl QuotaActor {
 
             if !provider.enabled {
                 let disabled = Self::make_idle_snapshot(&provider, now_ms_val);
+                let state = self.provider_states.entry(provider.id.clone()).or_default();
 
-                let changed = self
-                    .snapshots
-                    .get(&provider.id)
-                    .is_none_or(|prev| prev != &disabled);
+                let changed = state.snapshot.as_ref().is_none_or(|prev| prev != &disabled);
 
-                self.snapshots.insert(provider.id.clone(), disabled);
-                self.failure_streaks.remove(&provider.id);
+                state.snapshot = Some(disabled);
+                state.failure_streak = 0;
 
                 if changed {
                     state_changed = true;
@@ -637,7 +647,12 @@ impl QuotaActor {
                 continue;
             }
 
-            if !force && let Some(cached) = self.snapshots.get(&provider.id) {
+            if !force
+                && let Some(cached) = self
+                    .provider_states
+                    .get(&provider.id)
+                    .and_then(|s| s.snapshot.as_ref())
+            {
                 let within_ttl = now_ms_val.saturating_sub(cached.checked_at_ms)
                     < self.config.auto_refresh_ttl_ms;
 
@@ -661,7 +676,10 @@ impl QuotaActor {
                 }
             }
 
-            let cached = self.snapshots.get(&provider.id).cloned();
+            let cached = self
+                .provider_states
+                .get(&provider.id)
+                .and_then(|s| s.snapshot.clone());
 
             let fetching_snapshot = ProviderQuotaSnapshot {
                 provider_id: provider.id.clone(),
@@ -681,9 +699,6 @@ impl QuotaActor {
                 error: None,
                 retry_at_ms: None,
             };
-
-            self.snapshots
-                .insert(provider.id.clone(), fetching_snapshot);
 
             state_changed = true;
 
@@ -712,8 +727,10 @@ impl QuotaActor {
                 });
             });
 
-            self.active_probes
-                .insert(provider_id.clone(), ActiveProbe { token, handle });
+            let state = self.provider_states.entry(provider_id.clone()).or_default();
+
+            state.snapshot = Some(fetching_snapshot);
+            state.active_probe = Some(ActiveProbe { token, handle });
 
             waiting_ids.insert(provider_id);
         }
@@ -742,28 +759,33 @@ impl QuotaActor {
         checked_at_ms: u64,
     ) {
         let is_current = self
-            .active_probes
+            .provider_states
             .get(&provider_id)
+            .and_then(|s| s.active_probe.as_ref())
             .is_some_and(|active| active.token == token);
 
         if !is_current {
             return;
         }
 
-        self.active_probes.remove(&provider_id);
+        if let Some(state) = self.provider_states.get_mut(&provider_id) {
+            state.active_probe = None;
+        }
 
         let provider = self.providers.iter().find(|p| p.id == provider_id).cloned();
 
         if let Some(provider) = provider {
+            let state = self.provider_states.entry(provider_id.clone()).or_default();
+
             match result {
                 Ok(outcome) => {
-                    self.failure_streaks.remove(&provider_id);
+                    state.failure_streak = 0;
 
                     if let Some(scoped) = outcome.claude_scoped_names {
-                        self.claude_scoped_names.insert(provider_id.clone(), scoped);
+                        state.claude_scoped_names = Some(scoped);
                     }
 
-                    self.snapshots.insert(provider_id.clone(), outcome.snapshot);
+                    state.snapshot = Some(outcome.snapshot);
                 }
                 Err(error) => {
                     let message = error.user_message();
@@ -774,12 +796,9 @@ impl QuotaActor {
                         "quota probe failed"
                     );
 
-                    let cached = self.snapshots.get(&provider_id);
+                    let cached = state.snapshot.as_ref();
                     let retain = cached.is_some_and(ProviderQuotaSnapshot::has_display_data);
-
-                    let next_streak =
-                        self.failure_streaks.get(&provider_id).copied().unwrap_or(0) + 1;
-
+                    let next_streak = state.failure_streak + 1;
                     let backoff_idx = (next_streak - 1).min(ERROR_BACKOFF_STEPS_MS.len() - 1);
 
                     let retry_at_ms =
@@ -825,10 +844,8 @@ impl QuotaActor {
                         retry_at_ms: Some(retry_at_ms),
                     };
 
-                    self.failure_streaks
-                        .insert(provider_id.clone(), next_streak);
-
-                    self.snapshots.insert(provider_id.clone(), error_snapshot);
+                    state.failure_streak = next_streak;
+                    state.snapshot = Some(error_snapshot);
                 }
             }
 
@@ -882,9 +899,9 @@ impl QuotaActor {
                 }
 
                 let scoped = self
-                    .claude_scoped_names
+                    .provider_states
                     .get(&provider_id)
-                    .cloned()
+                    .and_then(|s| s.claude_scoped_names.clone())
                     .unwrap_or_default();
 
                 let updates = normalize_claude_rate_limit_event(&rate_limit_info, &scoped);
@@ -893,7 +910,11 @@ impl QuotaActor {
                     return;
                 }
 
-                let previous = self.snapshots.get(&provider_id);
+                let previous = self
+                    .provider_states
+                    .get(&provider_id)
+                    .and_then(|s| s.snapshot.as_ref());
+
                 let prev_windows = previous.map(|p| p.windows.as_slice()).unwrap_or(&[]);
                 let (merged_windows, windows_changed) = merge_quota_windows(prev_windows, &updates);
                 let (acct_plan, acct_email) = extract_claude_account_meta(account.as_ref());
@@ -913,27 +934,26 @@ impl QuotaActor {
                 let now_ms_val = now_ms();
                 let was_ok = previous.is_some_and(|p| p.status == ProviderQuotaStatus::Ok);
                 let reached_exhaustion = updates.iter().any(|w| w.used_percent >= 100.0);
+                let extra_usage = previous.and_then(|p| p.extra_usage.clone());
+                let state = self.provider_states.entry(provider_id.clone()).or_default();
 
-                self.failure_streaks.remove(&provider_id);
+                state.failure_streak = 0;
 
-                self.snapshots.insert(
-                    provider_id.clone(),
-                    ProviderQuotaSnapshot {
-                        provider_id,
-                        kind: ProviderKind::Claude,
-                        status: ProviderQuotaStatus::Ok,
-                        source: Some(ProviderQuotaSource::Live),
-                        plan_type: next_plan,
-                        email: next_email,
-                        windows: merged_windows,
-                        extra_usage: previous.and_then(|p| p.extra_usage.clone()),
-                        checked_at_ms: now_ms_val,
-                        updated_at_ms: Some(now_ms_val),
-                        unavailable_reason: None,
-                        error: None,
-                        retry_at_ms: None,
-                    },
-                );
+                state.snapshot = Some(ProviderQuotaSnapshot {
+                    provider_id,
+                    kind: ProviderKind::Claude,
+                    status: ProviderQuotaStatus::Ok,
+                    source: Some(ProviderQuotaSource::Live),
+                    plan_type: next_plan,
+                    email: next_email,
+                    windows: merged_windows,
+                    extra_usage,
+                    checked_at_ms: now_ms_val,
+                    updated_at_ms: Some(now_ms_val),
+                    unavailable_reason: None,
+                    error: None,
+                    retry_at_ms: None,
+                });
 
                 if !was_ok || reached_exhaustion {
                     self.emit_now();
@@ -955,7 +975,11 @@ impl QuotaActor {
                     return;
                 }
 
-                let previous = self.snapshots.get(&provider_id);
+                let previous = self
+                    .provider_states
+                    .get(&provider_id)
+                    .and_then(|s| s.snapshot.as_ref());
+
                 let prev_windows = previous.map(|p| p.windows.as_slice()).unwrap_or(&[]);
 
                 let (merged_windows, windows_changed) =
@@ -998,27 +1022,25 @@ impl QuotaActor {
                 let now_ms_val = now_ms();
                 let was_ok = previous.is_some_and(|p| p.status == ProviderQuotaStatus::Ok);
                 let reached_exhaustion = normalized.windows.iter().any(|w| w.used_percent >= 100.0);
+                let state = self.provider_states.entry(provider_id.clone()).or_default();
 
-                self.failure_streaks.remove(&provider_id);
+                state.failure_streak = 0;
 
-                self.snapshots.insert(
-                    provider_id.clone(),
-                    ProviderQuotaSnapshot {
-                        provider_id,
-                        kind: ProviderKind::Codex,
-                        status: ProviderQuotaStatus::Ok,
-                        source: Some(ProviderQuotaSource::Live),
-                        plan_type: next_plan,
-                        email: next_email,
-                        windows: merged_windows,
-                        extra_usage: next_extra,
-                        checked_at_ms: now_ms_val,
-                        updated_at_ms: Some(now_ms_val),
-                        unavailable_reason: None,
-                        error: None,
-                        retry_at_ms: None,
-                    },
-                );
+                state.snapshot = Some(ProviderQuotaSnapshot {
+                    provider_id,
+                    kind: ProviderKind::Codex,
+                    status: ProviderQuotaStatus::Ok,
+                    source: Some(ProviderQuotaSource::Live),
+                    plan_type: next_plan,
+                    email: next_email,
+                    windows: merged_windows,
+                    extra_usage: next_extra,
+                    checked_at_ms: now_ms_val,
+                    updated_at_ms: Some(now_ms_val),
+                    unavailable_reason: None,
+                    error: None,
+                    retry_at_ms: None,
+                });
 
                 if !was_ok || reached_exhaustion {
                     self.emit_now();
@@ -1030,13 +1052,11 @@ impl QuotaActor {
     }
 
     fn handle_invalidate_provider(&mut self, provider_id: &ProviderId) {
-        if let Some(active) = self.active_probes.remove(provider_id) {
+        if let Some(removed) = self.provider_states.remove(provider_id)
+            && let Some(active) = removed.active_probe
+        {
             active.handle.abort();
         }
-
-        self.snapshots.remove(provider_id);
-        self.claude_scoped_names.remove(provider_id);
-        self.failure_streaks.remove(provider_id);
 
         self.emit_now();
         self.settle_pending_refreshes(provider_id);
@@ -1049,55 +1069,46 @@ impl QuotaActor {
     fn reconcile_providers(&mut self, providers: Vec<ProviderConfig>, emit_on_change: bool) {
         self.providers = providers;
 
-        let supported_by_id: HashMap<ProviderId, &ProviderConfig> = self
-            .providers
-            .iter()
-            .filter(|p| is_quota_supported_kind(p.kind()))
-            .map(|p| (p.id.clone(), p))
-            .collect();
-
-        let tracked_ids: HashSet<ProviderId> = self
-            .snapshots
-            .keys()
-            .chain(self.active_probes.keys())
-            .chain(self.claude_scoped_names.keys())
-            .chain(self.failure_streaks.keys())
-            .cloned()
-            .collect();
+        let tracked_ids: Vec<ProviderId> = self.provider_states.keys().cloned().collect();
 
         let mut removed_ids = Vec::new();
 
         let now_ms_val = now_ms();
 
         for existing_id in tracked_ids {
-            match supported_by_id.get(&existing_id) {
+            let current = self
+                .providers
+                .iter()
+                .find(|p| p.id == existing_id && is_quota_supported_kind(p.kind()));
+
+            match current {
                 None => {
-                    if let Some(active) = self.active_probes.remove(&existing_id) {
+                    if let Some(removed) = self.provider_states.remove(&existing_id)
+                        && let Some(active) = removed.active_probe
+                    {
                         active.handle.abort();
                     }
 
-                    self.snapshots.remove(&existing_id);
-                    self.claude_scoped_names.remove(&existing_id);
-                    self.failure_streaks.remove(&existing_id);
                     removed_ids.push(existing_id);
                 }
                 Some(current) if !current.enabled => {
-                    if let Some(active) = self.active_probes.remove(&existing_id) {
-                        active.handle.abort();
-                    }
+                    if let Some(state) = self.provider_states.get_mut(&existing_id) {
+                        if let Some(active) = state.active_probe.take() {
+                            active.handle.abort();
+                        }
 
-                    self.snapshots.insert(
-                        existing_id.clone(),
-                        Self::make_idle_snapshot(current, now_ms_val),
-                    );
+                        state.snapshot = Some(Self::make_idle_snapshot(current, now_ms_val));
+                    }
 
                     removed_ids.push(existing_id);
                 }
                 Some(_) => {
-                    if self.snapshots.get(&existing_id).is_some_and(|s| {
-                        s.unavailable_reason == Some(ProviderQuotaUnavailableReason::Disabled)
-                    }) {
-                        self.snapshots.remove(&existing_id);
+                    if let Some(state) = self.provider_states.get_mut(&existing_id)
+                        && state.snapshot.as_ref().is_some_and(|s| {
+                            s.unavailable_reason == Some(ProviderQuotaUnavailableReason::Disabled)
+                        })
+                    {
+                        state.snapshot = None;
                     }
                 }
             }

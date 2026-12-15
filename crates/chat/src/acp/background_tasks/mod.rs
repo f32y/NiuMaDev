@@ -51,6 +51,11 @@ struct TrackedManageTask {
     task_id: Option<String>,
 }
 
+struct TrackedBackgroundTask {
+    task: BackgroundTask,
+    is_one_shot_timer: bool,
+}
+
 /// Observes Antigravity ACP `session/update` notifications to detect backgrounded commands,
 /// workflows, scheduled timers, in-turn handoffs, `manage_task` settlements, and completion
 /// notification messages.
@@ -59,9 +64,7 @@ pub struct AntigravityBackgroundTaskObserver {
     tools_by_call_id: HashMap<String, TrackedAgyTool>,
     manage_tasks_by_call_id: HashMap<String, TrackedManageTask>,
     ignored_call_ids: HashSet<String>,
-    known_tasks: HashMap<String, BackgroundTask>,
-    active_task_ids: HashSet<String>,
-    one_shot_timer_ids: HashSet<String>,
+    known_tasks: HashMap<String, TrackedBackgroundTask>,
 }
 
 impl AntigravityBackgroundTaskObserver {
@@ -70,19 +73,19 @@ impl AntigravityBackgroundTaskObserver {
         self.manage_tasks_by_call_id.clear();
         self.ignored_call_ids.clear();
         self.known_tasks.clear();
-        self.active_task_ids.clear();
-        self.one_shot_timer_ids.clear();
     }
 
     pub fn has_active_tasks(&self) -> bool {
-        !self.active_task_ids.is_empty()
+        self.known_tasks
+            .values()
+            .any(|entry| is_active_status(entry.task.status))
     }
 
     #[cfg(test)]
     pub fn has_active_awaited_tasks(&self) -> bool {
         self.known_tasks
             .values()
-            .any(BackgroundTask::is_active_awaited)
+            .any(|entry| entry.task.is_active_awaited())
     }
 
     /// Processes a raw ACP `session/update` payload alongside its normalized events.
@@ -201,12 +204,7 @@ impl AntigravityBackgroundTaskObserver {
                 is_daemon: Some(tracked.is_daemon),
             };
 
-            if is_one_shot_timer {
-                self.one_shot_timer_ids
-                    .insert(task.task_id.as_str().to_string());
-            }
-
-            self.record_task(task.clone());
+            self.record_task(task.clone(), is_one_shot_timer);
             promoted_tasks.push(task);
         }
 
@@ -225,9 +223,13 @@ impl AntigravityBackgroundTaskObserver {
         if contains_ascii_case_insensitive(
             text,
             "all your subagents and background tasks have been stopped",
-        ) && !self.active_task_ids.is_empty()
-        {
-            let active_ids: Vec<String> = self.active_task_ids.drain().collect();
+        ) {
+            let active_ids: Vec<String> = self
+                .known_tasks
+                .iter()
+                .filter(|(_, entry)| is_active_status(entry.task.status))
+                .map(|(id, _)| id.clone())
+                .collect();
 
             for task_id in active_ids {
                 if let Some(updated) = self.settle_known_task(
@@ -263,10 +265,11 @@ impl AntigravityBackgroundTaskObserver {
         }
 
         for (sender_id, content) in parse_sender_message_notifications(text) {
-            if !self.one_shot_timer_ids.contains(&sender_id)
-                || !self.active_task_ids.contains(&sender_id)
-                || is_still_running_notice(&content)
-            {
+            let is_active_timer = self.known_tasks.get(&sender_id).is_some_and(|entry| {
+                entry.is_one_shot_timer && is_active_status(entry.task.status)
+            });
+
+            if !is_active_timer || is_still_running_notice(&content) {
                 continue;
             }
 
@@ -652,20 +655,18 @@ impl AntigravityBackgroundTaskObserver {
             && old_id != task_id
         {
             self.known_tasks.remove(&old_id);
-            self.active_task_ids.remove(&old_id);
-            self.one_shot_timer_ids.remove(&old_id);
 
             events.push(ClientEvent::BackgroundTaskRebound {
                 from_task_id: BackgroundTaskId::from(old_id),
-                to_task_id: BackgroundTaskId::from(task_id.clone()),
+                to_task_id: BackgroundTaskId::from(task_id),
             });
         }
 
-        if is_one_shot_timer && is_active_status(next_status) {
-            self.one_shot_timer_ids.insert(task_id);
-        }
+        self.record_task(
+            task.clone(),
+            is_one_shot_timer && is_active_status(next_status),
+        );
 
-        self.record_task(task.clone());
         events.push(ClientEvent::BackgroundTaskUpserted(task));
 
         events
@@ -779,16 +780,14 @@ impl AntigravityBackgroundTaskObserver {
             Some("list") => {
                 if let Some(running_ids) = parse_running_task_ids_from_list(&combined) {
                     let to_settle: Vec<String> = self
-                        .active_task_ids
+                        .known_tasks
                         .iter()
-                        .filter(|id| {
-                            !running_ids.contains(*id)
-                                && self
-                                    .known_tasks
-                                    .get(*id)
-                                    .is_some_and(BackgroundTask::is_active_awaited)
+                        .filter(|(id, entry)| {
+                            is_active_status(entry.task.status)
+                                && !running_ids.contains(*id)
+                                && entry.task.is_active_awaited()
                         })
-                        .cloned()
+                        .map(|(id, _)| id.clone())
                         .collect();
 
                     let mut out = Vec::new();
@@ -822,31 +821,36 @@ impl AntigravityBackgroundTaskObserver {
         Vec::new()
     }
 
-    fn record_task(&mut self, task: BackgroundTask) {
+    fn record_task(&mut self, task: BackgroundTask, is_one_shot_timer: bool) {
         let task_id = task.task_id.as_str().to_string();
 
         if self.known_tasks.len() >= MAX_TRACKED_BG_TOOLS
             && !self.known_tasks.contains_key(&task_id)
             && let Some(oldest) = self
                 .known_tasks
-                .keys()
-                .find(|key| !self.active_task_ids.contains(*key))
+                .iter()
+                .find(|(_, entry)| !is_active_status(entry.task.status))
+                .map(|(key, _)| key)
                 .or_else(|| self.known_tasks.keys().next())
                 .cloned()
         {
             self.known_tasks.remove(&oldest);
-            self.active_task_ids.remove(&oldest);
-            self.one_shot_timer_ids.remove(&oldest);
         }
 
-        if is_active_status(task.status) {
-            self.active_task_ids.insert(task_id.clone());
-        } else {
-            self.active_task_ids.remove(&task_id);
-            self.one_shot_timer_ids.remove(&task_id);
-        }
+        let keep_timer = is_active_status(task.status)
+            && (is_one_shot_timer
+                || self
+                    .known_tasks
+                    .get(&task_id)
+                    .is_some_and(|prev| prev.is_one_shot_timer));
 
-        self.known_tasks.insert(task_id, task);
+        self.known_tasks.insert(
+            task_id,
+            TrackedBackgroundTask {
+                task,
+                is_one_shot_timer: keep_timer,
+            },
+        );
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -860,10 +864,11 @@ impl AntigravityBackgroundTaskObserver {
         output_file: Option<String>,
         summary: Option<String>,
     ) -> Option<BackgroundTask> {
-        self.active_task_ids.remove(task_id);
-        self.one_shot_timer_ids.remove(task_id);
+        let entry = self.known_tasks.get_mut(task_id)?;
 
-        let existing = self.known_tasks.get_mut(task_id)?;
+        entry.is_one_shot_timer = false;
+
+        let existing = &mut entry.task;
 
         if !is_active_status(existing.status) {
             return None;

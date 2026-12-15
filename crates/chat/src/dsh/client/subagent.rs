@@ -59,12 +59,15 @@ pub(super) fn resolve_dsh_parent_subagent(
     guard: &DshClientState,
     child_sid: &str,
 ) -> Option<SubagentId> {
-    let parent_sid = guard.child_parent_sessions.get(child_sid)?;
+    let parent_sid = guard
+        .child_sessions
+        .get(child_sid)
+        .and_then(|child| child.parent_session_id.as_deref())?;
 
-    if guard.active_session_id.as_deref() == Some(parent_sid.as_str()) {
+    if guard.active_session_id.as_deref() == Some(parent_sid) {
         None
     } else {
-        Some(SubagentId::from(parent_sid.as_str()))
+        Some(SubagentId::from(parent_sid))
     }
 }
 
@@ -128,15 +131,19 @@ pub(super) fn schedule_subagent_discovery(
                     return;
                 }
 
-                guard
-                    .child_parent_sessions
-                    .insert(child_id.clone(), entry.parent_session_id.clone());
+                let active_follow_count = guard
+                    .child_sessions
+                    .values()
+                    .filter(|child| child.follow.is_some())
+                    .count();
 
-                guard.known_child_sessions.insert(child_id.clone());
+                let child = guard.child_sessions.entry(child_id.clone()).or_default();
+
+                child.parent_session_id = Some(entry.parent_session_id.clone());
 
                 is_active
-                    && !guard.child_follows.contains_key(&child_id)
-                    && guard.child_follows.len() < MAX_CONCURRENT_CHILD_FOLLOWS
+                    && child.follow.is_none()
+                    && active_follow_count < MAX_CONCURRENT_CHILD_FOLLOWS
             };
 
             srv.register_child_session(child_id.clone(), subscriber_id);
@@ -308,20 +315,30 @@ pub(super) fn spawn_child_follow_stream(
     {
         let mut guard = state.lock();
 
+        let active_follow_count = guard
+            .child_sessions
+            .values()
+            .filter(|child| child.follow.is_some())
+            .count();
+
         if guard.closed
-            || guard.child_follows.contains_key(&child_session_id)
-            || guard.child_follows.len() >= MAX_CONCURRENT_CHILD_FOLLOWS
+            || guard
+                .child_sessions
+                .get(&child_session_id)
+                .is_some_and(|child| child.follow.is_some())
+            || active_follow_count >= MAX_CONCURRENT_CHILD_FOLLOWS
         {
             return;
         }
 
-        guard.child_follows.insert(
-            child_session_id.clone(),
-            ChildFollowEntry {
-                stream: None,
-                task: None,
-            },
-        );
+        guard
+            .child_sessions
+            .entry(child_session_id.clone())
+            .or_default()
+            .follow = Some(ChildFollowEntry {
+            stream: None,
+            task: None,
+        });
     }
 
     let sid_clone = child_session_id.clone();
@@ -336,7 +353,12 @@ pub(super) fn spawn_child_follow_stream(
 
         impl Drop for ChildFollowCleanupGuard {
             fn drop(&mut self) {
-                let removed = self.state.lock().child_follows.remove(&self.session_id);
+                let removed = self
+                    .state
+                    .lock()
+                    .child_sessions
+                    .get_mut(&self.session_id)
+                    .and_then(|child| child.follow.take());
 
                 drop(removed);
             }
@@ -369,7 +391,11 @@ pub(super) fn spawn_child_follow_stream(
 
             if guard.closed {
                 Some(stream_handle)
-            } else if let Some(entry) = guard.child_follows.get_mut(&sid_clone) {
+            } else if let Some(entry) = guard
+                .child_sessions
+                .get_mut(&sid_clone)
+                .and_then(|child| child.follow.as_mut())
+            {
                 entry.stream = Some(stream_handle);
 
                 None
@@ -500,7 +526,11 @@ pub(super) fn spawn_child_follow_stream(
 
         if guard.closed {
             true
-        } else if let Some(entry) = guard.child_follows.get_mut(&child_session_id) {
+        } else if let Some(entry) = guard
+            .child_sessions
+            .get_mut(&child_session_id)
+            .and_then(|child| child.follow.as_mut())
+        {
             entry.task = Some(task);
 
             return;
@@ -986,9 +1016,7 @@ mod subagent_tests {
             stream_tracker: DshAssistantStreamTracker::default(),
             tool_calls_by_id: HashMap::new(),
             pending_waterfalls: PendingInteractionMap::new(),
-            child_parent_sessions: HashMap::new(),
-            known_child_sessions: HashSet::new(),
-            child_follows: HashMap::new(),
+            child_sessions: HashMap::new(),
             discovery_task: None,
         }));
 

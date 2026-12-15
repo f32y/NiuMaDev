@@ -374,6 +374,7 @@ impl ActiveChat {
             let active = core
                 .background_tasks
                 .get(&task_id)
+                .and_then(|slot| slot.task.as_ref())
                 .is_some_and(|task| task.status.is_active());
 
             (core.client.clone(), core.external_chat_id.clone(), active)
@@ -397,7 +398,11 @@ impl ActiveChat {
 
                 let now = now_ms();
 
-                if let Some(mut task) = core.background_tasks.get(&task_id).cloned() {
+                if let Some(mut task) = core
+                    .background_tasks
+                    .get(&task_id)
+                    .and_then(|slot| slot.task.clone())
+                {
                     task.status = BackgroundTaskStatus::Stopped;
                     task.settled_at_ms = Some(now);
                     task.can_stop = Some(false);

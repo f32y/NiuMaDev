@@ -157,9 +157,10 @@ pub(super) fn handle_codex_item_notification(
                     if let Some(tid) = child_tid {
                         if let Some(item_id) = params.get("itemId").and_then(Value::as_str) {
                             guard
-                                .child_streamed_agent_items
+                                .child_threads
                                 .entry(tid.to_string())
                                 .or_default()
+                                .streamed_agent_items
                                 .insert(item_id.to_string());
                         }
                     } else {
@@ -190,9 +191,10 @@ pub(super) fn handle_codex_item_notification(
                     if let Some(tid) = child_tid {
                         if let Some(item_id) = params.get("itemId").and_then(Value::as_str) {
                             guard
-                                .child_streamed_reasoning_items
+                                .child_threads
                                 .entry(tid.to_string())
                                 .or_default()
+                                .streamed_reasoning_items
                                 .insert(item_id.to_string());
                         }
                     } else {
@@ -224,8 +226,11 @@ pub(super) fn handle_codex_item_notification(
 
                     let entry = if let Some(tid) = child_tid {
                         guard
-                            .child_command_output_tails
-                            .entry(format!("{tid}:{item_id}"))
+                            .child_threads
+                            .entry(tid.to_string())
+                            .or_default()
+                            .command_output_tails
+                            .entry(item_id.to_string())
                             .or_default()
                     } else {
                         guard
@@ -318,9 +323,9 @@ pub(super) fn handle_codex_item_notification(
 
                         if let Some(tid) = child_tid {
                             guard
-                                .child_streamed_agent_items
+                                .child_threads
                                 .get(tid)
-                                .is_some_and(|set| set.contains(item_id))
+                                .is_some_and(|child| child.streamed_agent_items.contains(item_id))
                         } else {
                             guard.last_compaction = None;
 
@@ -352,10 +357,9 @@ pub(super) fn handle_codex_item_notification(
                         let mut guard = state.lock();
 
                         if let Some(tid) = child_tid {
-                            guard
-                                .child_streamed_reasoning_items
-                                .get(tid)
-                                .is_some_and(|set| set.contains(item_id))
+                            guard.child_threads.get(tid).is_some_and(|child| {
+                                child.streamed_reasoning_items.contains(item_id)
+                            })
                         } else {
                             guard.last_compaction = None;
 
@@ -381,8 +385,9 @@ pub(super) fn handle_codex_item_notification(
 
                         if let Some(tid) = child_tid {
                             guard
-                                .child_command_output_tails
-                                .remove(&format!("{tid}:{item_id}"))
+                                .child_threads
+                                .get_mut(tid)
+                                .and_then(|child| child.command_output_tails.remove(item_id))
                         } else {
                             guard.last_compaction = None;
 
@@ -406,12 +411,15 @@ pub(super) fn resolve_child_parent_subagent(
     guard: &CodexClientState,
     child_thread_id: &str,
 ) -> Option<SubagentId> {
-    let parent_tid = guard.child_parent_threads.get(child_thread_id)?;
+    let parent_tid = guard
+        .child_threads
+        .get(child_thread_id)
+        .and_then(|child| child.parent_thread_id.as_deref())?;
 
-    if guard.active_thread_id.as_deref() == Some(parent_tid.as_str()) {
+    if guard.active_thread_id.as_deref() == Some(parent_tid) {
         None
     } else {
-        Some(SubagentId::from(parent_tid.as_str()))
+        Some(SubagentId::from(parent_tid))
     }
 }
 
@@ -677,9 +685,11 @@ pub(super) fn emit_codex_collab_deltas(
         {
             state
                 .lock()
-                .child_parent_threads
+                .child_threads
                 .entry(delta.subagent_id.as_str().to_string())
-                .or_insert_with(|| host_tid.to_string());
+                .or_default()
+                .parent_thread_id
+                .get_or_insert_with(|| host_tid.to_string());
 
             server.register_child_thread(
                 delta.subagent_id.as_str().to_string(),
@@ -708,8 +718,10 @@ pub(super) fn handle_child_thread_notification(
             && parent_tid != child_tid
         {
             guard
-                .child_parent_threads
-                .insert(child_tid.to_string(), parent_tid.clone());
+                .child_threads
+                .entry(child_tid.to_string())
+                .or_default()
+                .parent_thread_id = Some(parent_tid.clone());
 
             Some((child_tid.to_string(), parent_tid))
         } else {
@@ -793,12 +805,15 @@ pub(super) fn handle_child_thread_notification(
             {
                 let mut guard = state.lock();
 
-                guard
-                    .child_active_turn_ids
-                    .insert(child_tid.to_string(), turn_id.to_string());
+                let child = guard
+                    .child_threads
+                    .entry(child_tid.to_string())
+                    .or_default();
 
-                guard.child_streamed_agent_items.remove(child_tid);
-                guard.child_streamed_reasoning_items.remove(child_tid);
+                child.active_turn_id = Some(turn_id.to_string());
+
+                child.streamed_agent_items.clear();
+                child.streamed_reasoning_items.clear();
             }
 
             let _ = events_tx.send(ClientEvent::SubagentUpserted(SubagentDelta {
@@ -812,7 +827,9 @@ pub(super) fn handle_child_thread_notification(
             }));
         }
         "turn/completed" => {
-            state.lock().child_active_turn_ids.remove(child_tid);
+            if let Some(child) = state.lock().child_threads.get_mut(child_tid) {
+                child.active_turn_id = None;
+            }
 
             let turn_obj = params.get("turn").and_then(Value::as_object);
 
@@ -889,7 +906,9 @@ pub(super) fn handle_child_thread_notification(
                 .unwrap_or(false);
 
             if !will_retry {
-                state.lock().child_active_turn_ids.remove(child_tid);
+                if let Some(child) = state.lock().child_threads.get_mut(child_tid) {
+                    child.active_turn_id = None;
+                }
 
                 let message = params
                     .get("error")
@@ -1172,11 +1191,7 @@ mod tests {
             command_output_tails: HashMap::new(),
             skills_by_name: HashMap::new(),
             pending_server_requests: PendingInteractionMap::new(),
-            child_parent_threads: HashMap::new(),
-            child_active_turn_ids: HashMap::new(),
-            child_streamed_agent_items: HashMap::new(),
-            child_streamed_reasoning_items: HashMap::new(),
-            child_command_output_tails: HashMap::new(),
+            child_threads: HashMap::new(),
         }))
     }
 

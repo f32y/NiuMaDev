@@ -143,7 +143,7 @@ pub(super) fn spawn_server_message_pump(
                         let is_main =
                             guard.active_session_id.as_deref() == Some(session_id.as_str());
 
-                        let is_known_child = guard.known_child_sessions.contains(&session_id);
+                        let is_known_child = guard.child_sessions.contains_key(&session_id);
                         let parent = resolve_dsh_parent_subagent(&guard, &session_id);
 
                         (is_main, is_known_child, parent)
@@ -254,7 +254,7 @@ pub(super) fn spawn_server_message_pump(
                         let guard = state.lock();
 
                         (guard.active_session_id.as_deref() != Some(session_id.as_str())
-                            && guard.known_child_sessions.contains(&session_id))
+                            && guard.child_sessions.contains_key(&session_id))
                         .then(|| resolve_dsh_parent_subagent(&guard, &session_id))
                     };
 

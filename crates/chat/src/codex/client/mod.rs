@@ -58,6 +58,15 @@ enum CodexCompactionSource {
     ThreadCompacted,
 }
 
+#[derive(Default)]
+struct ChildThreadState {
+    parent_thread_id: Option<String>,
+    active_turn_id: Option<String>,
+    streamed_agent_items: HashSet<String>,
+    streamed_reasoning_items: HashSet<String>,
+    command_output_tails: HashMap<String, String>,
+}
+
 struct CodexClientState {
     initialized: bool,
     closed: bool,
@@ -73,11 +82,7 @@ struct CodexClientState {
     command_output_tails: HashMap<String, String>,
     skills_by_name: HashMap<String, SlashCommand>,
     pending_server_requests: PendingInteractionMap<JsonRpcId>,
-    child_parent_threads: HashMap<String, String>,
-    child_active_turn_ids: HashMap<String, String>,
-    child_streamed_agent_items: HashMap<String, HashSet<String>>,
-    child_streamed_reasoning_items: HashMap<String, HashSet<String>>,
-    child_command_output_tails: HashMap<String, String>,
+    child_threads: HashMap<String, ChildThreadState>,
 }
 
 /// Per-chat `AgentClient` multiplexed onto a shared `CodexSharedServer`.
@@ -120,11 +125,7 @@ impl CodexClient {
             command_output_tails: HashMap::new(),
             skills_by_name: HashMap::new(),
             pending_server_requests: PendingInteractionMap::new(),
-            child_parent_threads: HashMap::new(),
-            child_active_turn_ids: HashMap::new(),
-            child_streamed_agent_items: HashMap::new(),
-            child_streamed_reasoning_items: HashMap::new(),
-            child_command_output_tails: HashMap::new(),
+            child_threads: HashMap::new(),
         }));
 
         let title_gen =
@@ -1016,9 +1017,9 @@ impl AgentClient for CodexClient {
             let turn_id = self
                 .state
                 .lock()
-                .child_active_turn_ids
+                .child_threads
                 .get(subagent_id.as_str())
-                .cloned();
+                .and_then(|child| child.active_turn_id.clone());
 
             let Some(turn_id) = turn_id else {
                 return Ok(SubagentStopOutcome::NotRunning);

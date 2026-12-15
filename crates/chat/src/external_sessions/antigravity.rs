@@ -48,14 +48,19 @@ struct AntigravityDbSummary {
     step_count: u64,
 }
 
+#[derive(Default)]
+struct AntigravityConvMeta {
+    meta_cwd: Option<String>,
+    cache_metadata_cwd: Option<String>,
+    project_cwd: Option<String>,
+    title: Option<String>,
+    internal: bool,
+}
+
 /// Multi-source CWD and title lookup indices loaded once per Antigravity CLI/Desktop root directory.
 #[derive(Default)]
 pub struct AntigravityCwdIndex {
-    meta_cwd_by_id: HashMap<String, String>,
-    cache_metadata_cwd_by_id: HashMap<String, String>,
-    project_cwd_by_id: HashMap<String, String>,
-    title_by_id: HashMap<String, String>,
-    internal_ids: HashSet<String>,
+    by_id: HashMap<String, AntigravityConvMeta>,
     history_by_prompt: HashMap<String, Vec<(Option<u64>, String)>>,
     db_summaries: Vec<AntigravityDbSummary>,
 }
@@ -74,11 +79,13 @@ impl AntigravityCwdIndex {
     }
 
     pub fn is_internal(&self, conv_id: &str) -> bool {
-        self.internal_ids.contains(conv_id)
+        self.by_id.get(conv_id).is_some_and(|meta| meta.internal)
     }
 
     pub fn resolve_title(&self, conv_id: &str) -> Option<&str> {
-        self.title_by_id.get(conv_id).map(String::as_str)
+        self.by_id
+            .get(conv_id)
+            .and_then(|meta| meta.title.as_deref())
     }
 
     /// Resolves CWD for an Antigravity conversation using four fallback levels.
@@ -88,15 +95,13 @@ impl AntigravityCwdIndex {
         first_prompt: Option<&str>,
         created_at_ms: Option<u64>,
     ) -> Option<String> {
-        if let Some(cwd) = self.meta_cwd_by_id.get(conv_id) {
-            return Some(cwd.clone());
-        }
-
-        if let Some(cwd) = self.cache_metadata_cwd_by_id.get(conv_id) {
-            return Some(cwd.clone());
-        }
-
-        if let Some(cwd) = self.project_cwd_by_id.get(conv_id) {
+        if let Some(meta) = self.by_id.get(conv_id)
+            && let Some(cwd) = meta
+                .meta_cwd
+                .as_ref()
+                .or(meta.cache_metadata_cwd.as_ref())
+                .or(meta.project_cwd.as_ref())
+        {
             return Some(cwd.clone());
         }
 
@@ -124,13 +129,16 @@ impl AntigravityCwdIndex {
             }
         }
 
-        let unique_cwds: HashSet<String> = entries
-            .iter()
-            .map(|(_, cwd)| normalize_path_for_compare(cwd))
-            .collect();
+        if let Some((_, first_cwd)) = entries.first() {
+            let first_norm = normalize_path_for_compare(first_cwd);
 
-        if unique_cwds.len() == 1 {
-            return entries.first().map(|(_, cwd)| cwd.clone());
+            if entries
+                .iter()
+                .skip(1)
+                .all(|(_, cwd)| normalize_path_for_compare(cwd) == first_norm)
+            {
+                return Some(first_cwd.clone());
+            }
         }
 
         None
@@ -165,8 +173,8 @@ impl AntigravityCwdIndex {
                     .and_then(Value::as_str)
                 && !cwd.trim().is_empty()
             {
-                self.meta_cwd_by_id
-                    .insert(stem.to_string(), cwd.trim().to_string());
+                self.by_id.entry(stem.to_string()).or_default().meta_cwd =
+                    Some(cwd.trim().to_string());
             }
         }
     }
@@ -196,8 +204,10 @@ impl AntigravityCwdIndex {
             let is_internal = entry.get("is_internal").and_then(Value::as_bool) == Some(true)
                 || summary.get("Internal").and_then(Value::as_bool) == Some(true);
 
+            let meta = self.by_id.entry(conv_id.clone()).or_default();
+
             if is_internal {
-                self.internal_ids.insert(conv_id.clone());
+                meta.internal = true;
             }
 
             if let Some(title) = summary
@@ -208,7 +218,7 @@ impl AntigravityCwdIndex {
                 let clean = single_line_truncate(title, 120);
 
                 if !clean.is_empty() {
-                    self.title_by_id.insert(conv_id.clone(), clean);
+                    meta.title = Some(clean);
                 }
             }
 
@@ -223,8 +233,7 @@ impl AntigravityCwdIndex {
                     .filter_map(Value::as_str)
                     .find_map(file_uri_to_local_path)
             {
-                self.cache_metadata_cwd_by_id
-                    .insert(conv_id.clone(), local_path);
+                meta.cache_metadata_cwd = Some(local_path);
             }
         }
     }
@@ -277,8 +286,10 @@ impl AntigravityCwdIndex {
                     let trimmed_id = conv_id.trim();
 
                     if !trimmed_cwd.is_empty() && !trimmed_id.is_empty() {
-                        self.project_cwd_by_id
-                            .insert(trimmed_id.to_string(), trimmed_cwd.to_string());
+                        self.by_id
+                            .entry(trimmed_id.to_string())
+                            .or_default()
+                            .project_cwd = Some(trimmed_cwd.to_string());
                     }
 
                     continue;
@@ -292,7 +303,7 @@ impl AntigravityCwdIndex {
                 if let Some(proj_id) = proj_id
                     && let Some(path) = project_path_by_id.get(proj_id)
                 {
-                    self.project_cwd_by_id.insert(key.clone(), path.clone());
+                    self.by_id.entry(key.clone()).or_default().project_cwd = Some(path.clone());
                 }
             }
         }
@@ -323,26 +334,27 @@ impl AntigravityCwdIndex {
             let is_internal = nesting_depth > 0 || !parent_id.trim().is_empty();
 
             if is_internal {
-                self.internal_ids.insert(conv_id);
+                self.by_id.entry(conv_id).or_default().internal = true;
 
                 continue;
             }
 
             let clean_title = single_line_truncate(&raw_title, 120);
             let clean_preview = single_line_truncate(&raw_preview, 180);
-
-            if !clean_title.is_empty() {
-                self.title_by_id
-                    .entry(conv_id.clone())
-                    .or_insert_with(|| clean_title.clone());
-            }
-
             let resolved_cwd = parse_workspace_uris_json(&workspace_uris);
 
-            if let Some(cwd) = resolved_cwd.as_ref() {
-                self.cache_metadata_cwd_by_id
-                    .entry(conv_id.clone())
-                    .or_insert_with(|| cwd.clone());
+            if !clean_title.is_empty() || resolved_cwd.is_some() {
+                let meta = self.by_id.entry(conv_id.clone()).or_default();
+
+                if !clean_title.is_empty() && meta.title.is_none() {
+                    meta.title = Some(clean_title.clone());
+                }
+
+                if let Some(cwd) = resolved_cwd.as_ref()
+                    && meta.cache_metadata_cwd.is_none()
+                {
+                    meta.cache_metadata_cwd = Some(cwd.clone());
+                }
             }
 
             let title = if !clean_title.is_empty() {

@@ -127,13 +127,25 @@ impl ActiveChat {
 
                     subagents.truncate_from_turn(target_turn, publisher);
 
-                    core.background_tasks
-                        .retain(|_, task| task.turn < target_turn);
+                    for slot in core.background_tasks.values_mut() {
+                        if slot.task.as_ref().is_some_and(|t| t.turn >= target_turn) {
+                            slot.task = None;
+                        }
+                    }
+
+                    core.background_tasks.retain(|_, slot| {
+                        slot.task.is_some()
+                            || slot.start_index.is_some()
+                            || slot.settled_index.is_some()
+                    });
 
                     core.turn_checkpoints.retain(|&turn, _| turn < target_turn);
 
-                    let bg_tasks: Vec<BackgroundTask> =
-                        core.background_tasks.values().cloned().collect();
+                    let bg_tasks: Vec<BackgroundTask> = core
+                        .background_tasks
+                        .values()
+                        .filter_map(|slot| slot.task.clone())
+                        .collect();
 
                     core.publisher
                         .replace_slot(ViewSlotPatch::BackgroundTasks(bg_tasks));

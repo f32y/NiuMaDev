@@ -76,20 +76,25 @@ impl ChildStreamState {
     }
 }
 
+#[derive(Default)]
+struct TrackedSubagent {
+    known: bool,
+    background: bool,
+    parent: Option<SubagentId>,
+    observed_model: Option<String>,
+    stream: ChildStreamState,
+}
+
 /// Tracks Claude Code subagent lifecycle, provisional-to-canonical ID rebinding,
 /// nested parent-child ancestry, background task protection, and child stream state.
 #[derive(Default)]
 pub struct ClaudeSubagentTracker {
     tool_use_to_subagent: HashMap<String, SubagentId>,
     tool_use_parent: HashMap<String, Option<SubagentId>>,
-    known_subagents: HashSet<SubagentId>,
     excluded_task_ids: HashSet<String>,
     excluded_tool_use_ids: HashSet<String>,
-    background_subagents: HashSet<SubagentId>,
-    parent_by_subagent: HashMap<SubagentId, SubagentId>,
-    observed_models: HashMap<SubagentId, String>,
     tool_call_owner: HashMap<String, SubagentId>,
-    child_streams: HashMap<SubagentId, ChildStreamState>,
+    subagents: HashMap<SubagentId, TrackedSubagent>,
 }
 
 impl ClaudeSubagentTracker {
@@ -100,19 +105,15 @@ impl ClaudeSubagentTracker {
     pub fn clear_all(&mut self) {
         self.tool_use_to_subagent.clear();
         self.tool_use_parent.clear();
-        self.known_subagents.clear();
         self.excluded_task_ids.clear();
         self.excluded_tool_use_ids.clear();
-        self.background_subagents.clear();
-        self.parent_by_subagent.clear();
-        self.observed_models.clear();
         self.tool_call_owner.clear();
-        self.child_streams.clear();
+        self.subagents.clear();
     }
 
     pub fn reset_turn_streams(&mut self) {
-        for state in self.child_streams.values_mut() {
-            state.reset_turn_dedup();
+        for subagent in self.subagents.values_mut() {
+            subagent.stream.reset_turn_dedup();
         }
     }
 
@@ -129,7 +130,10 @@ impl ClaudeSubagentTracker {
         }
 
         if let Some(subagent_id) = self.tool_use_to_subagent.get(raw) {
-            let parent_subagent_id = self.parent_by_subagent.get(subagent_id).cloned();
+            let parent_subagent_id = self
+                .subagents
+                .get(subagent_id)
+                .and_then(|s| s.parent.clone());
 
             return ParentRoute::Subagent {
                 subagent_id: subagent_id.clone(),
@@ -139,12 +143,12 @@ impl ClaudeSubagentTracker {
 
         let direct_id = SubagentId::from(raw);
 
-        if self.known_subagents.contains(&direct_id) {
-            let parent_subagent_id = self.parent_by_subagent.get(&direct_id).cloned();
-
+        if let Some(entry) = self.subagents.get(&direct_id)
+            && entry.known
+        {
             return ParentRoute::Subagent {
                 subagent_id: direct_id,
-                parent_subagent_id,
+                parent_subagent_id: entry.parent.clone(),
             };
         }
 
@@ -152,7 +156,11 @@ impl ClaudeSubagentTracker {
     }
 
     pub fn child_stream_mut(&mut self, subagent_id: &SubagentId) -> &mut ChildStreamState {
-        self.child_streams.entry(subagent_id.clone()).or_default()
+        &mut self
+            .subagents
+            .entry(subagent_id.clone())
+            .or_default()
+            .stream
     }
 
     pub fn record_child_tool_owner(&mut self, tool_use_id: &str, owner: &SubagentId) {
@@ -221,10 +229,12 @@ impl ClaudeSubagentTracker {
             self.tool_use_to_subagent
                 .insert(tool_use_id.to_string(), provisional.clone());
 
-            self.known_subagents.insert(provisional.clone());
+            let entry = self.subagents.entry(provisional).or_default();
+
+            entry.known = true;
 
             if let Some(parent_id) = parent_subagent_id {
-                self.parent_by_subagent.insert(provisional, parent_id);
+                entry.parent = Some(parent_id);
             }
         }
     }
@@ -322,19 +332,20 @@ impl ClaudeSubagentTracker {
         self.tool_use_to_subagent
             .insert(tool_use_id.to_string(), subagent_id.clone());
 
-        self.known_subagents.insert(subagent_id.clone());
+        let entry = self.subagents.entry(subagent_id.clone()).or_default();
+
+        entry.known = true;
 
         if run_in_background {
-            self.background_subagents.insert(subagent_id.clone());
+            entry.background = true;
         }
 
         if let Some(ref parent_id) = resolved_parent {
-            self.parent_by_subagent
-                .insert(subagent_id.clone(), parent_id.clone());
+            entry.parent = Some(parent_id.clone());
         }
 
         if let Some(ref m) = model {
-            self.observed_models.insert(subagent_id.clone(), m.clone());
+            entry.observed_model = Some(m.clone());
         }
 
         let label = description.or_else(|| subagent_type.clone());
@@ -458,7 +469,7 @@ impl ClaudeSubagentTracker {
         let is_subagent = is_subagent_task_type(task_type)
             || subagent_type.is_some()
             || has_spawn_depth
-            || self.known_subagents.contains(&canonical_id)
+            || self.subagents.get(&canonical_id).is_some_and(|s| s.known)
             || is_known_by_tool;
 
         if !is_subagent {
@@ -483,7 +494,10 @@ impl ClaudeSubagentTracker {
                 .insert(tid.to_string(), canonical_id.clone());
         }
 
-        self.known_subagents.insert(canonical_id.clone());
+        self.subagents
+            .entry(canonical_id.clone())
+            .or_default()
+            .known = true;
 
         let explicit_parent = message
             .get("parent_task_id")
@@ -500,13 +514,19 @@ impl ClaudeSubagentTracker {
                     .and_then(|tid| self.tool_use_parent.get(tid))
                     .and_then(Clone::clone)
             })
-            .or_else(|| self.parent_by_subagent.get(&canonical_id).cloned());
+            .or_else(|| {
+                self.subagents
+                    .get(&canonical_id)
+                    .and_then(|s| s.parent.clone())
+            });
 
         if let Some(ref parent_id) = parent_subagent_id
             && parent_id != &canonical_id
         {
-            self.parent_by_subagent
-                .insert(canonical_id.clone(), parent_id.clone());
+            self.subagents
+                .entry(canonical_id.clone())
+                .or_default()
+                .parent = Some(parent_id.clone());
         }
 
         let raw_status = message
@@ -526,7 +546,10 @@ impl ClaudeSubagentTracker {
             .and_then(Value::as_bool);
 
         if is_background == Some(true) {
-            self.background_subagents.insert(canonical_id.clone());
+            self.subagents
+                .entry(canonical_id.clone())
+                .or_default()
+                .background = true;
         }
 
         let tokens = extract_usage_total_tokens(message.get("usage")).or_else(|| {
@@ -704,8 +727,6 @@ impl ClaudeSubagentTracker {
         self.tool_use_to_subagent
             .insert(tool_use_id.to_string(), current_id.clone());
 
-        self.known_subagents.insert(current_id.clone());
-
         let is_async = structured.is_some_and(|obj| {
             obj.get("isAsync")
                 .or_else(|| obj.get("is_async"))
@@ -714,9 +735,17 @@ impl ClaudeSubagentTracker {
                 || obj.get("status").and_then(Value::as_str) == Some("async_launched")
         });
 
-        if is_async {
-            self.background_subagents.insert(current_id.clone());
-        }
+        let (stored_parent, is_bg) = {
+            let entry = self.subagents.entry(current_id.clone()).or_default();
+
+            entry.known = true;
+
+            if is_async {
+                entry.background = true;
+            }
+
+            (entry.parent.clone(), entry.background)
+        };
 
         let total_tokens = structured.and_then(|obj| {
             obj.get("totalTokens")
@@ -725,13 +754,8 @@ impl ClaudeSubagentTracker {
                 .or_else(|| extract_usage_total_tokens(obj.get("usage")))
         });
 
-        let parent_subagent_id = self
-            .parent_by_subagent
-            .get(&current_id)
-            .cloned()
-            .or_else(|| self.tool_use_parent.get(tool_use_id).and_then(Clone::clone));
-
-        let is_bg = is_async || self.background_subagents.contains(&current_id);
+        let parent_subagent_id =
+            stored_parent.or_else(|| self.tool_use_parent.get(tool_use_id).and_then(Clone::clone));
 
         if is_bg && !is_error {
             events.push(ClientEvent::SubagentUpserted(SubagentDelta {
@@ -802,16 +826,19 @@ impl ClaudeSubagentTracker {
     ) -> Option<ClientEvent> {
         let model = raw_model.and_then(normalize_claude_model_name)?;
 
-        if self.observed_models.get(subagent_id) == Some(&model) {
+        let entry = self.subagents.entry(subagent_id.clone()).or_default();
+
+        if entry.observed_model.as_ref() == Some(&model) {
             return None;
         }
 
-        self.observed_models
-            .insert(subagent_id.clone(), model.clone());
+        entry.observed_model = Some(model.clone());
+
+        let parent_subagent_id = entry.parent.clone();
 
         Some(ClientEvent::SubagentUpserted(SubagentDelta {
             subagent_id: subagent_id.clone(),
-            parent_subagent_id: self.parent_by_subagent.get(subagent_id).cloned(),
+            parent_subagent_id,
             model: Some(model),
             ..SubagentDelta::default()
         }))
@@ -842,58 +869,55 @@ impl ClaudeSubagentTracker {
             }
         }
 
-        if self.known_subagents.remove(from) {
-            self.known_subagents.insert(to.clone());
-        }
-
-        if self.background_subagents.remove(from) {
-            self.background_subagents.insert(to.clone());
-        }
-
-        if let Some(parent) = self.parent_by_subagent.remove(from)
-            && &parent != to
-        {
-            self.parent_by_subagent.entry(to.clone()).or_insert(parent);
-        }
-
-        for parent in self.parent_by_subagent.values_mut() {
-            if parent == from {
-                *parent = to.clone();
-            }
-        }
-
-        if let Some(model) = self.observed_models.remove(from) {
-            self.observed_models.entry(to.clone()).or_insert(model);
-        }
-
         for owner in self.tool_call_owner.values_mut() {
             if owner == from {
                 *owner = to.clone();
             }
         }
 
-        if let Some(old_stream) = self.child_streams.remove(from) {
-            let entry = self.child_streams.entry(to.clone()).or_default();
+        for subagent in self.subagents.values_mut() {
+            if subagent.parent.as_ref() == Some(from) {
+                subagent.parent = Some(to.clone());
+            }
+        }
 
-            if entry.current_message_id.is_none() {
-                entry.current_message_id = old_stream.current_message_id;
+        if let Some(old) = self.subagents.remove(from) {
+            let entry = self.subagents.entry(to.clone()).or_default();
+
+            entry.known |= old.known;
+            entry.background |= old.background;
+
+            if entry.parent.is_none()
+                && let Some(parent) = old.parent
+                && &parent != to
+            {
+                entry.parent = Some(parent);
             }
 
-            for (k, v) in old_stream.streamed_text_by_msg {
-                *entry.streamed_text_by_msg.entry(k).or_insert(0) += v;
+            if entry.observed_model.is_none() {
+                entry.observed_model = old.observed_model;
             }
 
-            for (k, v) in old_stream.streamed_thinking_by_msg {
-                *entry.streamed_thinking_by_msg.entry(k).or_insert(0) += v;
+            if entry.stream.current_message_id.is_none() {
+                entry.stream.current_message_id = old.stream.current_message_id;
             }
 
-            for (k, v) in old_stream.tool_names_by_id {
-                entry.tool_names_by_id.entry(k).or_insert(v);
+            for (k, v) in old.stream.streamed_text_by_msg {
+                *entry.stream.streamed_text_by_msg.entry(k).or_insert(0) += v;
+            }
+
+            for (k, v) in old.stream.streamed_thinking_by_msg {
+                *entry.stream.streamed_thinking_by_msg.entry(k).or_insert(0) += v;
+            }
+
+            for (k, v) in old.stream.tool_names_by_id {
+                entry.stream.tool_names_by_id.entry(k).or_insert(v);
             }
 
             entry
+                .stream
                 .announced_tool_ids
-                .extend(old_stream.announced_tool_ids);
+                .extend(old.stream.announced_tool_ids);
         }
     }
 }

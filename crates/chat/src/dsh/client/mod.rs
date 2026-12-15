@@ -67,6 +67,12 @@ struct ActiveDshTurn {
     done_tx: Option<oneshot::Sender<Result<PromptOutcome, ChatError>>>,
 }
 
+#[derive(Default)]
+struct ChildSessionState {
+    parent_session_id: Option<String>,
+    follow: Option<ChildFollowEntry>,
+}
+
 struct DshClientState {
     initialized: bool,
     closed: bool,
@@ -78,9 +84,7 @@ struct DshClientState {
     stream_tracker: DshAssistantStreamTracker,
     tool_calls_by_id: HashMap<String, ParsedDshToolCall>,
     pending_waterfalls: PendingInteractionMap<String>,
-    child_parent_sessions: HashMap<String, String>,
-    known_child_sessions: HashSet<String>,
-    child_follows: HashMap<String, ChildFollowEntry>,
+    child_sessions: HashMap<String, ChildSessionState>,
     discovery_task: Option<JoinHandle<()>>,
 }
 
@@ -179,9 +183,7 @@ impl DshClient {
             stream_tracker: DshAssistantStreamTracker::default(),
             tool_calls_by_id: HashMap::new(),
             pending_waterfalls: PendingInteractionMap::new(),
-            child_parent_sessions: HashMap::new(),
-            known_child_sessions: HashSet::new(),
-            child_follows: HashMap::new(),
+            child_sessions: HashMap::new(),
             discovery_task: None,
         }));
 
@@ -1291,9 +1293,9 @@ impl AgentClient for DshClient {
                 guard.pending_waterfalls.cancel_all();
 
                 let entries: Vec<ChildFollowEntry> = guard
-                    .child_follows
-                    .drain()
-                    .map(|(_, entry)| entry)
+                    .child_sessions
+                    .values_mut()
+                    .filter_map(|child| child.follow.take())
                     .collect();
 
                 (entries, guard.discovery_task.take())

@@ -82,6 +82,13 @@ const REACTIVE_AFTER_TASK_SETTLE_MS: u64 = 3_500;
 const REACTIVE_STREAM_IDLE_SETTLE_MS: u64 = 1_500;
 const BACKGROUND_WORK_POLL_INTERVAL_MS: u64 = 1_500;
 
+#[derive(Default)]
+struct BackgroundTaskSlot {
+    task: Option<BackgroundTask>,
+    start_index: Option<usize>,
+    settled_index: Option<usize>,
+}
+
 struct ChatCore {
     provider_id: ProviderId,
     provider_kind: ProviderKind,
@@ -97,9 +104,7 @@ struct ChatCore {
     turn_in_flight: bool,
     waiting_for_background_work: bool,
     reactive_activity_epoch: u64,
-    background_task_indices: HashMap<BackgroundTaskId, usize>,
-    background_task_settled_indices: HashMap<BackgroundTaskId, usize>,
-    background_tasks: HashMap<BackgroundTaskId, BackgroundTask>,
+    background_tasks: HashMap<BackgroundTaskId, BackgroundTaskSlot>,
     artifact_indices: HashMap<String, usize>,
     pending_permissions: Vec<PendingPermission>,
     pending_questions: Vec<PendingQuestion>,
@@ -265,6 +270,7 @@ impl ChatCore {
         let has_active_bg = self
             .background_tasks
             .values()
+            .filter_map(|slot| slot.task.as_ref())
             .any(|task| task.status.is_active());
 
         has_active_bg || self.subagents.has_active()
@@ -274,6 +280,7 @@ impl ChatCore {
         let has_active_bg = self
             .background_tasks
             .values()
+            .filter_map(|slot| slot.task.as_ref())
             .any(BackgroundTask::is_active_awaited);
 
         has_active_bg || self.subagents.has_active()
@@ -378,12 +385,20 @@ impl ChatCore {
         let active_bg_ids: Vec<BackgroundTaskId> = self
             .background_tasks
             .iter()
-            .filter(|(_, task)| task.is_active_awaited())
+            .filter(|(_, slot)| {
+                slot.task
+                    .as_ref()
+                    .is_some_and(BackgroundTask::is_active_awaited)
+            })
             .map(|(id, _)| id.clone())
             .collect();
 
         for task_id in active_bg_ids {
-            if let Some(mut task) = self.background_tasks.get(&task_id).cloned() {
+            if let Some(mut task) = self
+                .background_tasks
+                .get(&task_id)
+                .and_then(|slot| slot.task.clone())
+            {
                 task.status = bg_status;
                 task.settled_at_ms = Some(now);
                 task.duration_ms = Some(now.saturating_sub(task.started_at_ms));
@@ -577,18 +592,19 @@ impl ActiveChat {
 
         let max_user_turn = max_user_message_turn(&initial_items);
 
-        let mut background_task_indices = HashMap::new();
-        let mut background_task_settled_indices = HashMap::new();
+        let mut background_tasks: HashMap<BackgroundTaskId, BackgroundTaskSlot> = HashMap::new();
         let mut artifact_indices = HashMap::new();
         let mut seeded_plan_artifact: Option<ArtifactItem> = None;
 
         for (index, item) in initial_items.iter().enumerate() {
             match item {
                 TranscriptItem::BackgroundTask(task) => {
+                    let slot = background_tasks.entry(task.task_id.clone()).or_default();
+
                     if task.is_settlement_entry() {
-                        background_task_settled_indices.insert(task.task_id.clone(), index);
+                        slot.settled_index = Some(index);
                     } else {
-                        background_task_indices.insert(task.task_id.clone(), index);
+                        slot.start_index = Some(index);
                     }
                 }
                 TranscriptItem::Artifact(artifact) => {
@@ -711,9 +727,7 @@ impl ActiveChat {
             turn_in_flight: false,
             waiting_for_background_work: false,
             reactive_activity_epoch: 0,
-            background_task_indices,
-            background_task_settled_indices,
-            background_tasks: HashMap::new(),
+            background_tasks,
             artifact_indices,
             pending_permissions: Vec::new(),
             pending_questions: Vec::new(),
@@ -826,6 +840,7 @@ impl ActiveChat {
         let bg_tasks_bytes: usize = core
             .background_tasks
             .values()
+            .filter_map(|slot| slot.task.as_ref())
             .map(|task| {
                 size_of::<BackgroundTask>()
                     + task.group_id.capacity()

@@ -455,9 +455,14 @@ impl TerminalSession {
 }
 
 #[derive(Default)]
+struct RegistryEntry {
+    session: Option<TerminalSession>,
+    spawn_token: Option<u64>,
+}
+
+#[derive(Default)]
 struct RegistryState {
-    sessions: HashMap<TerminalId, TerminalSession>,
-    spawn_tokens: HashMap<TerminalId, u64>,
+    entries: HashMap<TerminalId, RegistryEntry>,
 }
 
 /// Runtime registry of live `TerminalSession`s indexed by `TerminalId`, with
@@ -482,7 +487,12 @@ impl TerminalRuntimeRegistry {
     pub fn begin_spawn(&self, id: &TerminalId) -> u64 {
         let token = self.next_token.fetch_add(1, Ordering::Relaxed);
 
-        self.state.lock().spawn_tokens.insert(id.clone(), token);
+        self.state
+            .lock()
+            .entries
+            .entry(id.clone())
+            .or_default()
+            .spawn_token = Some(token);
 
         token
     }
@@ -511,12 +521,14 @@ impl TerminalRuntimeRegistry {
         let (committed, to_shutdown) = {
             let mut state = self.state.lock();
 
-            if state.spawn_tokens.get(&id).copied() != Some(token) {
-                (None, Some(session))
-            } else {
-                let previous = state.sessions.insert(id, session.clone());
+            if let Some(entry) = state.entries.get_mut(&id)
+                && entry.spawn_token == Some(token)
+            {
+                let previous = entry.session.replace(session.clone());
 
                 (Some(session), previous)
+            } else {
+                (None, Some(session))
             }
         };
 
@@ -528,7 +540,14 @@ impl TerminalRuntimeRegistry {
     }
 
     pub fn insert_session(&self, id: TerminalId, session: TerminalSession) {
-        let previous = self.state.lock().sessions.insert(id, session);
+        let previous = self
+            .state
+            .lock()
+            .entries
+            .entry(id)
+            .or_default()
+            .session
+            .replace(session);
 
         if let Some(old) = previous {
             old.shutdown();
@@ -536,17 +555,20 @@ impl TerminalRuntimeRegistry {
     }
 
     pub fn get(&self, id: &TerminalId) -> Option<TerminalSession> {
-        self.state.lock().sessions.get(id).cloned()
+        self.state
+            .lock()
+            .entries
+            .get(id)
+            .and_then(|entry| entry.session.clone())
     }
 
     pub fn remove_and_shutdown(&self, id: &TerminalId) -> bool {
-        let removed = {
-            let mut state = self.state.lock();
-
-            state.spawn_tokens.remove(id);
-
-            state.sessions.remove(id)
-        };
+        let removed = self
+            .state
+            .lock()
+            .entries
+            .remove(id)
+            .and_then(|entry| entry.session);
 
         if let Some(session) = removed {
             session.shutdown();
@@ -558,13 +580,13 @@ impl TerminalRuntimeRegistry {
     }
 
     pub fn shutdown_all(&self) {
-        let drained: Vec<TerminalSession> = {
-            let mut state = self.state.lock();
-
-            state.spawn_tokens.clear();
-
-            state.sessions.drain().map(|(_, s)| s).collect()
-        };
+        let drained: Vec<TerminalSession> = self
+            .state
+            .lock()
+            .entries
+            .drain()
+            .filter_map(|(_, entry)| entry.session)
+            .collect();
 
         for session in drained {
             session.shutdown();
@@ -572,20 +594,31 @@ impl TerminalRuntimeRegistry {
     }
 
     pub fn active_count(&self) -> usize {
-        self.state.lock().sessions.len()
+        self.state
+            .lock()
+            .entries
+            .values()
+            .filter(|entry| entry.session.is_some())
+            .count()
     }
 
     pub fn sessions_snapshot(&self) -> Vec<(TerminalId, TerminalSession)> {
         self.state
             .lock()
-            .sessions
+            .entries
             .iter()
-            .map(|(id, session)| (id.clone(), session.clone()))
+            .filter_map(|(id, entry)| entry.session.clone().map(|s| (id.clone(), s)))
             .collect()
     }
 
     pub fn total_blocks_bytes(&self) -> usize {
-        let sessions: Vec<TerminalSession> = self.state.lock().sessions.values().cloned().collect();
+        let sessions: Vec<TerminalSession> = self
+            .state
+            .lock()
+            .entries
+            .values()
+            .filter_map(|entry| entry.session.clone())
+            .collect();
 
         sessions
             .iter()
