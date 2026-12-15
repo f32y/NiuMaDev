@@ -5,9 +5,11 @@ use nmd_i18n::tr;
 use nmd_ui::{EditCopy, EditCut, EditPaste, EditRedo, EditSelectAll, EditUndo};
 
 use crate::shortcuts::{
-    AddWorkspace, CloseTab, CloseWindow, FindInChat, Hide, HideOthers, Minimize, NavigateBack,
-    NavigateForward, NewChat, NewTerminal, NextTab, OpenSettings, PrevTab, QuickSearch, Quit,
-    ShowAll, ToggleAppearance, ToggleFullScreen, ToggleSidebar, ToggleTerminalDrawer, Zoom,
+    AddWorkspace, ArchiveCurrentChat, CloseTab, CloseWindow, FindInChat, FocusOrQuoteComposer,
+    Hide, HideOthers, Minimize, NavigateBack, NavigateForward, NewChat, NewTerminal, NextTab,
+    OpenSettings, PrevTab, QuickSearch, Quit, ShowAll, StopGeneration, ToggleAppearance,
+    ToggleFullScreen, ToggleModelPicker, ToggleSidebar, ToggleTerminalDrawer, Zoom, ZoomIn,
+    ZoomOut, ZoomReset,
 };
 use crate::views::MainView;
 
@@ -111,6 +113,11 @@ pub fn build_app_menus(cx: &App) -> Vec<Menu> {
             MenuItem::action(tr!(cx, "menu.new_terminal"), NewTerminal),
             MenuItem::action(tr!(cx, "menu.add_workspace"), AddWorkspace),
             MenuItem::separator(),
+            MenuItem::action(tr!(cx, "menu.focus_or_quote_input"), FocusOrQuoteComposer),
+            MenuItem::action(tr!(cx, "menu.toggle_model_picker"), ToggleModelPicker),
+            MenuItem::action(tr!(cx, "menu.archive_chat"), ArchiveCurrentChat),
+            MenuItem::action(tr!(cx, "menu.stop_generation"), StopGeneration),
+            MenuItem::separator(),
             MenuItem::action(tr!(cx, "menu.close_tab"), CloseTab),
             MenuItem::action(tr!(cx, "menu.close_window"), CloseWindow),
         ]),
@@ -134,6 +141,10 @@ pub fn build_app_menus(cx: &App) -> Vec<Menu> {
             MenuItem::action(tr!(cx, "menu.toggle_sidebar"), ToggleSidebar),
             MenuItem::action(tr!(cx, "menu.toggle_terminal_drawer"), ToggleTerminalDrawer),
             MenuItem::action(tr!(cx, "menu.toggle_appearance"), ToggleAppearance),
+            MenuItem::separator(),
+            MenuItem::action(tr!(cx, "menu.zoom_in"), ZoomIn),
+            MenuItem::action(tr!(cx, "menu.zoom_out"), ZoomOut),
+            MenuItem::action(tr!(cx, "menu.zoom_reset"), ZoomReset),
             MenuItem::separator(),
             MenuItem::action(tr!(cx, "menu.back"), NavigateBack),
             MenuItem::action(tr!(cx, "menu.forward"), NavigateForward),

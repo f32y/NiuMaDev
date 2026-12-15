@@ -93,10 +93,11 @@ use crate::ipc::subscribe_cli_actions;
 #[cfg(not(test))]
 use crate::notifications::subscribe_notification_activations;
 use crate::shortcuts::{
-    AddWorkspace, CloseTab, CloseWindow, FindInChat, ImportSessions, NavigateBack, NavigateForward,
-    NewChat, NewTerminal, NextTab, OpenSettings, PrevTab, QuickSearch, Quit, SelectTab1,
-    SelectTab2, SelectTab3, SelectTab4, SelectTab5, SelectTab6, SelectTab7, SelectTab8, SelectTab9,
-    ToggleAppearance, ToggleSidebar, ToggleTerminalDrawer,
+    AddWorkspace, ArchiveCurrentChat, CloseTab, CloseWindow, FindInChat, FocusOrQuoteComposer,
+    ImportSessions, NavigateBack, NavigateForward, NewChat, NewTerminal, NextTab, OpenSettings,
+    PrevTab, QuickSearch, Quit, SelectTab1, SelectTab2, SelectTab3, SelectTab4, SelectTab5,
+    SelectTab6, SelectTab7, SelectTab8, SelectTab9, StopGeneration, ToggleAppearance,
+    ToggleModelPicker, ToggleSidebar, ToggleTerminalDrawer, ZoomIn, ZoomOut, ZoomReset,
 };
 use crate::update::{UpdaterController, UpdaterRuntimeConfig};
 use crate::window::{TITLEBAR_HEIGHT, capture_window_bounds};
@@ -699,6 +700,23 @@ impl MainView {
         }
     }
 
+    fn request_archive_active_chat(&mut self, cx: &mut Context<Self>) {
+        if self.layout_slice.active_surface != ActiveSurface::Workspace {
+            return;
+        }
+
+        let Some((chat_id, display_title)) = self.store.read(cx).active_chat().map(|chat| {
+            (
+                chat.chat_id.clone(),
+                display_chat_title(&chat.title, cx).to_string(),
+            )
+        }) else {
+            return;
+        };
+
+        request_archive_chat(&self.store, &self.overlays, chat_id, display_title, cx);
+    }
+
     fn create_terminal_or_prompt_workspace(&mut self, cx: &mut Context<Self>) {
         if self.store.read(cx).workspaces().is_empty() {
             self.overlays
@@ -1046,9 +1064,21 @@ impl Render for MainView {
                     return;
                 }
 
-                let handled = this.workspace_view.update(cx, |workspace, cx| {
+                let mut handled = this.workspace_view.update(cx, |workspace, cx| {
                     workspace.handle_question_key_down(event, window, cx)
                 });
+
+                let bare_escape = event.keystroke.key == "escape"
+                    && !event.keystroke.modifiers.control
+                    && !event.keystroke.modifiers.alt
+                    && !event.keystroke.modifiers.shift
+                    && !event.keystroke.modifiers.platform;
+
+                if !handled && bare_escape {
+                    handled = this.workspace_view.update(cx, |workspace, cx| {
+                        workspace.handle_global_escape_stop(window, cx)
+                    });
+                }
 
                 if handled {
                     cx.stop_propagation();
@@ -1072,6 +1102,40 @@ impl Render for MainView {
                     workspace.open_active_chat_find(window, cx);
                 });
             }))
+            .on_action(cx.listener(|this, _: &FocusOrQuoteComposer, window, cx| {
+                if this.overlays.read(cx).has_blocking_modal() {
+                    return;
+                }
+
+                this.workspace_view.update(cx, |workspace, cx| {
+                    workspace.focus_or_quote_composer(window, cx);
+                });
+            }))
+            .on_action(cx.listener(|this, _: &ToggleModelPicker, window, cx| {
+                if this.overlays.read(cx).has_blocking_modal() {
+                    return;
+                }
+
+                this.workspace_view.update(cx, |workspace, cx| {
+                    workspace.toggle_active_model_picker(window, cx);
+                });
+            }))
+            .on_action(cx.listener(|this, _: &ArchiveCurrentChat, _window, cx| {
+                if this.overlays.read(cx).has_blocking_modal() {
+                    return;
+                }
+
+                this.request_archive_active_chat(cx);
+            }))
+            .on_action(cx.listener(|this, _: &StopGeneration, _window, cx| {
+                if this.overlays.read(cx).has_blocking_modal() {
+                    return;
+                }
+
+                this.workspace_view.update(cx, |workspace, cx| {
+                    let _ = workspace.cancel_active_turn_if_running(cx);
+                });
+            }))
             .on_action(cx.listener(|this, _: &OpenSettings, _window, cx| {
                 this.overlays.update(cx, |overlays, cx| {
                     if overlays.is_settings_open() {
@@ -1093,6 +1157,18 @@ impl Render for MainView {
             .on_action(cx.listener(|this, _: &ToggleAppearance, _window, cx| {
                 this.store
                     .update(cx, |store, cx| store.toggle_quick_appearance(cx));
+            }))
+            .on_action(cx.listener(|this, _: &ZoomIn, _window, cx| {
+                this.store
+                    .update(cx, |store, cx| store.step_font_sizes(1.0, cx));
+            }))
+            .on_action(cx.listener(|this, _: &ZoomOut, _window, cx| {
+                this.store
+                    .update(cx, |store, cx| store.step_font_sizes(-1.0, cx));
+            }))
+            .on_action(cx.listener(|this, _: &ZoomReset, _window, cx| {
+                this.store
+                    .update(cx, |store, cx| store.reset_font_sizes(cx));
             }))
             .on_action(cx.listener(|this, _: &NewChat, window, cx| {
                 this.create_chat_or_prompt_workspace(window, cx);
@@ -1146,5 +1222,32 @@ impl Render for MainView {
         .child(PaneSlot::height(self.topbar.clone(), px(TITLEBAR_HEIGHT)))
         .child(body)
         .child(self.overlay_host.clone())
+    }
+}
+
+pub(crate) fn request_archive_chat(
+    store: &Entity<AppState>,
+    overlays: &Entity<ShellOverlayState>,
+    chat_id: ChatId,
+    display_title: String,
+    cx: &mut App,
+) {
+    if store.read(cx).is_chat_id_busy(&chat_id) {
+        overlays.update(cx, |overlays, cx| {
+            overlays.confirm_archive_chat(chat_id, display_title, cx);
+        });
+
+        return;
+    }
+
+    match store.update(cx, |store, cx| store.archive_chat(&chat_id, cx)) {
+        Ok(()) => {
+            let title = tr!(cx, "chat.archived_toast");
+
+            overlays.toast_ok(title, None, cx);
+        }
+        Err(err) => {
+            overlays.toast_err("Archive failed", Some(err.to_string().into()), cx);
+        }
     }
 }

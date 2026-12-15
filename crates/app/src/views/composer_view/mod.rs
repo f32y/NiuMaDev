@@ -57,6 +57,7 @@ use self::layout::{composer_placeholder, map_submit_shortcut, partition_config_o
 use super::clipboard_media::clipboard_has_attachable_media;
 use crate::app_runtime::{AppRuntime, now_ms};
 use crate::app_state::{AppState, ComposerPrefsSlice};
+use crate::shortcuts::is_escape_bound_to_stop_generation;
 
 #[derive(Clone, Debug)]
 pub enum ComposerEvent {
@@ -415,13 +416,10 @@ impl ComposerView {
                         }
                     }
                     TextInputEvent::Escape => {
-                        if this.completion.is_some() {
-                            this.dismiss_completion(cx);
-                        } else if this.dropdown.is_open() || this.model_picker.read(cx).is_open() {
-                            this.close_dropdown(Some(window), cx);
-                        } else if this.editing_queued_id.is_some() {
-                            this.cancel_edit_queued_prompt(Some(window), cx);
-                        } else if this.is_running() {
+                        if !this.dismiss_transient_ui(Some(window), cx)
+                            && this.is_running()
+                            && is_escape_bound_to_stop_generation(cx)
+                        {
                             cx.emit(ComposerEvent::CancelTurn);
                         }
                     }
@@ -1629,6 +1627,57 @@ impl ComposerView {
         {
             self.close_dropdown(window, cx);
         }
+    }
+
+    pub fn dismiss_transient_ui(
+        &mut self,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.completion.is_some() {
+            self.dismiss_completion(cx);
+
+            return true;
+        }
+
+        if self.dropdown.is_open() || self.model_picker.read(cx).is_open() {
+            self.close_dropdown(window, cx);
+
+            return true;
+        }
+
+        if self.editing_queued_id.is_some() {
+            self.cancel_edit_queued_prompt(window.as_deref(), cx);
+
+            return true;
+        }
+
+        false
+    }
+
+    pub fn toggle_model_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.model_picker.read(cx).is_visible() {
+            return false;
+        }
+
+        if self.completion.is_some() {
+            self.dismiss_completion(cx);
+        }
+
+        if self.dropdown.is_open() {
+            self.dropdown.close(
+                OverlayMotion::POPOVER_EXIT_DURATION,
+                |this| &mut this.dropdown,
+                cx,
+            );
+        }
+
+        self.model_picker
+            .update(cx, |picker, cx| picker.toggle_open(window, cx))
+    }
+
+    pub fn is_running_turn(&self) -> bool {
+        self.is_running()
     }
 
     fn close_dropdown(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {

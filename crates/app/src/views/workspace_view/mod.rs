@@ -29,7 +29,7 @@ use nmd_chat_ui::{
     BackgroundTaskSheet, ChatTranscriptHost, ChatView, ExternalSyncBannerHandlers, ForkBannerInfo,
     MinimapView, RunningItemsTrayEvent, RunningItemsTrayView, render_external_sync_banner,
 };
-use nmd_i18n::UiLocale;
+use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::{ChatPatch, ChatPhase, RewoundPromptDraft, SlashCommand, ViewSlots};
 use nmd_protocol::state::ChatWidthPreference;
 use nmd_protocol::terminal::{DEFAULT_TERMINAL_DRAWER_HEIGHT, MIN_TERMINAL_DRAWER_HEIGHT};
@@ -62,6 +62,7 @@ use super::{INSET_MARGIN, ShellOverlayState, TerminalControlCommand};
 use crate::app_runtime::{AppRuntime, AttachedChat, DEFAULT_HISTORY_TAIL_SIZE};
 use crate::app_state::{ActiveContentSlice, ActiveSurface, AppState, ChatSummary, TerminalSummary};
 use crate::memory_diagnostics::WorkspaceUiMemorySnapshot;
+use crate::shortcuts::is_escape_bound_to_stop_generation;
 use crate::utils::local_path_to_native_path_buf;
 
 const STATUS_BAR_SLOT_HEIGHT: f32 = 34.0;
@@ -656,6 +657,132 @@ impl WorkspaceView {
         });
     }
 
+    /// Focuses the composer input, or quotes the current message selection into it if non-empty.
+    pub fn focus_or_quote_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.last_slice.active_surface != ActiveSurface::Workspace {
+            return;
+        }
+
+        let Some(chat_id) = &self.active_chat_id else {
+            return;
+        };
+
+        let selected = self
+            .cached_views
+            .get(chat_id)
+            .map(|entry| entry.pane.read(cx).selected_text())
+            .unwrap_or_default();
+
+        if !selected.trim().is_empty() {
+            let quoted = self.composer.update(cx, |composer, cx| {
+                composer.insert_quote(&selected, Some(window), cx)
+            });
+
+            if quoted {
+                let msg = tr!(cx, "chat.quoted_to_input");
+
+                self.overlays.toast_ok(msg, None, cx);
+
+                return;
+            }
+        }
+
+        let handle = self.composer_focus_handle(cx);
+
+        window.focus(&handle, cx);
+    }
+
+    /// Toggles the composer model/options picker popover when available for the active chat.
+    pub fn toggle_active_model_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.last_slice.active_surface != ActiveSurface::Workspace
+            || self.active_chat_id.is_none()
+        {
+            return;
+        }
+
+        self.composer.update(cx, |composer, cx| {
+            let _ = composer.toggle_model_picker(window, cx);
+        });
+    }
+
+    /// Cancels the active chat turn (or pending trust check) when generation is in progress.
+    pub fn cancel_active_turn_if_running(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.last_slice.active_surface != ActiveSurface::Workspace {
+            return false;
+        }
+
+        let Some(chat_id) = self.active_chat_id.clone() else {
+            return false;
+        };
+
+        if self.cancel_pending_trust_check(&chat_id, cx) {
+            return true;
+        }
+
+        let is_running = self.composer.read(cx).is_running_turn()
+            || self.last_slice.active_chat.as_ref().is_some_and(|chat| {
+                chat.chat_id == chat_id && !chat.hibernated && chat.phase.is_working()
+            });
+
+        if !is_running {
+            return false;
+        }
+
+        self.dispatch_cancel_turn(chat_id, cx);
+
+        true
+    }
+
+    pub(super) fn dispatch_cancel_turn(&mut self, chat_id: ChatId, cx: &mut Context<Self>) {
+        let bridge = self.store.read(cx).runtime().clone();
+        let overlays = self.overlays.downgrade();
+
+        bridge.cancel_turn(chat_id, cx, move |result, async_cx| {
+            if let Err(err) = result {
+                overlays.toast_err_async(
+                    "Failed to stop turn",
+                    Some(SharedString::from(err)),
+                    async_cx,
+                );
+            }
+        });
+    }
+
+    pub(crate) fn handle_global_escape_stop(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.last_slice.active_surface != ActiveSurface::Workspace {
+            return false;
+        }
+
+        if let Some(chat_id) = &self.active_chat_id
+            && let Some(entry) = self.cached_views.get(chat_id)
+            && entry.pane.read(cx).is_find_open()
+        {
+            let pane = entry.pane.clone();
+
+            pane.update(cx, |pane, cx| pane.close_find(cx));
+
+            return true;
+        }
+
+        let dismissed = self.composer.update(cx, |composer, cx| {
+            composer.dismiss_transient_ui(Some(window), cx)
+        });
+
+        if dismissed {
+            return true;
+        }
+
+        if is_escape_bound_to_stop_generation(cx) {
+            return self.cancel_active_turn_if_running(cx);
+        }
+
+        false
+    }
+
     #[cfg(test)]
     pub(crate) fn active_chat_view_for_test(&self) -> Option<Entity<ChatView>> {
         self.active_chat_id
@@ -716,6 +843,18 @@ impl WorkspaceView {
         if self.subagent_sheet.is_some() {
             if event.keystroke.key == "escape" {
                 self.close_subagent_sheet(true, true, cx);
+
+                return true;
+            }
+
+            return false;
+        }
+
+        if self.background_task_sheet.is_some() {
+            if event.keystroke.key == "escape" {
+                self.background_task_sheet = None;
+
+                cx.notify();
 
                 return true;
             }

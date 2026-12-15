@@ -314,28 +314,7 @@ impl SidebarView {
         display_title: String,
         cx: &mut Context<Self>,
     ) {
-        if self.store.read(cx).is_chat_id_busy(&chat_id) {
-            self.overlays.update(cx, |overlays, cx| {
-                overlays.confirm_archive_chat(chat_id, display_title, cx);
-            });
-
-            return;
-        }
-
-        match self
-            .store
-            .update(cx, |store, cx| store.archive_chat(&chat_id, cx))
-        {
-            Ok(()) => {
-                let title = tr!(cx, "chat.archived_toast");
-
-                self.overlays.toast_ok(title, None, cx);
-            }
-            Err(err) => {
-                self.overlays
-                    .toast_err("Archive failed", Some(err.to_string().into()), cx);
-            }
-        }
+        super::super::request_archive_chat(&self.store, &self.overlays, chat_id, display_title, cx);
     }
 
     pub(super) fn request_close_chat(

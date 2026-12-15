@@ -32,8 +32,15 @@ actions!(
         ImportSessions,
         QuickSearch,
         FindInChat,
+        FocusOrQuoteComposer,
+        ToggleModelPicker,
+        ArchiveCurrentChat,
+        StopGeneration,
         ToggleSidebar,
         ToggleAppearance,
+        ZoomIn,
+        ZoomOut,
+        ZoomReset,
         NewChat,
         NewTerminal,
         ToggleTerminalDrawer,
@@ -64,6 +71,10 @@ pub const ACTION_WINDOW_MINIMIZE: &str = "window.minimize";
 pub const ACTION_WINDOW_TOGGLE_FULL_SCREEN: &str = "window.toggleFullScreen";
 pub const ACTION_CHAT_NEW: &str = "chat.new";
 pub const ACTION_CHAT_FIND: &str = "chat.find";
+pub const ACTION_CHAT_FOCUS_OR_QUOTE: &str = "chat.focusOrQuote";
+pub const ACTION_CHAT_MODEL_PICKER: &str = "chat.toggleModelPicker";
+pub const ACTION_CHAT_ARCHIVE: &str = "chat.archive";
+pub const ACTION_CHAT_STOP: &str = "chat.stopGeneration";
 pub const ACTION_TERMINAL_NEW: &str = "terminal.new";
 pub const ACTION_TERMINAL_TOGGLE_DRAWER: &str = "terminal.toggleDrawer";
 pub const ACTION_WORKSPACE_ADD: &str = "workspace.add";
@@ -76,6 +87,9 @@ pub const ACTION_NAV_FORWARD: &str = "nav.forward";
 pub const ACTION_NAV_PREV_TAB: &str = "nav.prevTab";
 pub const ACTION_NAV_NEXT_TAB: &str = "nav.nextTab";
 pub const ACTION_VIEW_TOGGLE_APPEARANCE: &str = "view.toggleAppearance";
+pub const ACTION_VIEW_ZOOM_IN: &str = "view.zoomIn";
+pub const ACTION_VIEW_ZOOM_OUT: &str = "view.zoomOut";
+pub const ACTION_VIEW_ZOOM_RESET: &str = "view.zoomReset";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ShortcutCategory {
@@ -152,6 +166,38 @@ pub const SHORTCUT_SPECS: &[ShortcutSpec] = &[
         default: PlatformShortcut::Unified("secondary-f"),
         context: None,
         build_action: || Box::new(FindInChat),
+    },
+    ShortcutSpec {
+        id: ACTION_CHAT_FOCUS_OR_QUOTE,
+        category: ShortcutCategory::Chat,
+        label_key: "menu.focus_or_quote_input",
+        default: PlatformShortcut::Unified("secondary-l"),
+        context: None,
+        build_action: || Box::new(FocusOrQuoteComposer),
+    },
+    ShortcutSpec {
+        id: ACTION_CHAT_MODEL_PICKER,
+        category: ShortcutCategory::Chat,
+        label_key: "menu.toggle_model_picker",
+        default: PlatformShortcut::Unified("secondary-shift-m"),
+        context: None,
+        build_action: || Box::new(ToggleModelPicker),
+    },
+    ShortcutSpec {
+        id: ACTION_CHAT_ARCHIVE,
+        category: ShortcutCategory::Chat,
+        label_key: "menu.archive_chat",
+        default: PlatformShortcut::Unified("secondary-shift-a"),
+        context: None,
+        build_action: || Box::new(ArchiveCurrentChat),
+    },
+    ShortcutSpec {
+        id: ACTION_CHAT_STOP,
+        category: ShortcutCategory::Chat,
+        label_key: "menu.stop_generation",
+        default: PlatformShortcut::Unified("escape"),
+        context: None,
+        build_action: || Box::new(StopGeneration),
     },
     ShortcutSpec {
         id: ACTION_TERMINAL_NEW,
@@ -264,6 +310,30 @@ pub const SHORTCUT_SPECS: &[ShortcutSpec] = &[
         },
         context: None,
         build_action: || Box::new(ToggleAppearance),
+    },
+    ShortcutSpec {
+        id: ACTION_VIEW_ZOOM_IN,
+        category: ShortcutCategory::View,
+        label_key: "menu.zoom_in",
+        default: PlatformShortcut::Unified("secondary-="),
+        context: None,
+        build_action: || Box::new(ZoomIn),
+    },
+    ShortcutSpec {
+        id: ACTION_VIEW_ZOOM_OUT,
+        category: ShortcutCategory::View,
+        label_key: "menu.zoom_out",
+        default: PlatformShortcut::Unified("secondary--"),
+        context: None,
+        build_action: || Box::new(ZoomOut),
+    },
+    ShortcutSpec {
+        id: ACTION_VIEW_ZOOM_RESET,
+        category: ShortcutCategory::View,
+        label_key: "menu.zoom_reset",
+        default: PlatformShortcut::Unified("secondary-0"),
+        context: None,
+        build_action: || Box::new(ZoomReset),
     },
     ShortcutSpec {
         id: ACTION_WINDOW_TOGGLE_FULL_SCREEN,
@@ -401,12 +471,33 @@ fn rebuild_keymap(overrides: &BTreeMap<String, Option<String>>, paused: bool, cx
 
         let os = cx.platform_info().os;
 
-        let mut bindings = Vec::with_capacity(SHORTCUT_SPECS.len() + 9);
+        let mut bindings = Vec::with_capacity(SHORTCUT_SPECS.len() + 13);
+
+        type ActionFactory = fn() -> Box<dyn Action>;
+
+        // Register supplemental tab-switching chords ahead of SHORTCUT_SPECS so any explicit
+        // user override in SHORTCUT_SPECS always takes precedence.
+        let supplemental_bindings: [(&str, ActionFactory); 2] = [
+            ("ctrl-tab", || Box::new(NextTab)),
+            ("ctrl-shift-tab", || Box::new(PrevTab)),
+        ];
+
+        for (spec, build) in supplemental_bindings {
+            if let Ok(binding) = KeyBinding::load(spec, build(), None, false, None, cx) {
+                bindings.push(binding);
+            }
+        }
 
         for spec in SHORTCUT_SPECS {
             let Some(keystrokes) = resolve_shortcut_for_os(spec.id, overrides, os) else {
                 continue;
             };
+
+            // Bare `escape` is dispatched via bubbling key handlers so modals, sheets,
+            // dropdowns, text inputs, and terminals always take precedence before stopping a turn.
+            if spec.id == ACTION_CHAT_STOP && keystrokes == "escape" {
+                continue;
+            }
 
             let predicate = spec
                 .context
@@ -416,16 +507,29 @@ fn rebuild_keymap(overrides: &BTreeMap<String, Option<String>>, paused: bool, cx
             if let Ok(binding) = KeyBinding::load(
                 &keystrokes,
                 (spec.build_action)(),
-                predicate,
+                predicate.clone(),
                 false,
                 None,
                 cx,
             ) {
                 bindings.push(binding);
             }
-        }
 
-        type ActionFactory = fn() -> Box<dyn Action>;
+            if spec.id == ACTION_VIEW_ZOOM_IN && keystrokes == "secondary-=" {
+                for alias in ["secondary-+", "secondary-shift-="] {
+                    if let Ok(binding) = KeyBinding::load(
+                        alias,
+                        (spec.build_action)(),
+                        predicate.clone(),
+                        false,
+                        None,
+                        cx,
+                    ) {
+                        bindings.push(binding);
+                    }
+                }
+            }
+        }
 
         let tab_bindings: [(&str, ActionFactory); 9] = [
             ("secondary-1", || Box::new(SelectTab1)),
@@ -469,19 +573,28 @@ pub fn resolve_shortcut_for_os(
     spec.default.for_os(os).map(normalize_shortcut_spec)
 }
 
-/// Formats the active shortcut for `action_id` for tooltips and `Kbd` pills on the host OS.
-pub fn shortcut_display_label(action_id: &str, cx: &App) -> Option<SharedString> {
+fn resolve_active_shortcut(action_id: &str, cx: &App) -> Option<String> {
     let overrides = cx
         .try_global::<ActiveShortcuts>()
         .map(ActiveShortcuts::overrides);
 
     let empty = BTreeMap::new();
 
-    let effective = resolve_shortcut_for_os(
+    resolve_shortcut_for_os(
         action_id,
         overrides.unwrap_or(&empty),
         cx.platform_info().os,
-    )?;
+    )
+}
+
+/// Returns whether bare `Escape` is currently bound to `StopGeneration`.
+pub fn is_escape_bound_to_stop_generation(cx: &App) -> bool {
+    resolve_active_shortcut(ACTION_CHAT_STOP, cx).as_deref() == Some("escape")
+}
+
+/// Formats the active shortcut for `action_id` for tooltips and `Kbd` pills on the host OS.
+pub fn shortcut_display_label(action_id: &str, cx: &App) -> Option<SharedString> {
+    let effective = resolve_active_shortcut(action_id, cx)?;
 
     format_shortcut_for_os(&effective, cx.platform_info().os).map(SharedString::from)
 }

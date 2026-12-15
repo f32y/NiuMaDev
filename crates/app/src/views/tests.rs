@@ -9268,6 +9268,12 @@ async fn settings_workspaces_shortcuts_mcp_and_diagnostics_roundtrip(cx: &mut Te
 
     visual_cx.run_until_parked();
 
+    settings_dialog.update(visual_cx, |d, cx| {
+        d.scroll_to_offset_y_for_test(px(260.0), cx);
+    });
+
+    visual_cx.run_until_parked();
+
     click_debug(visual_cx, "shortcut-record:nav.quickSearch");
 
     let shortcuts_panel =
@@ -12782,6 +12788,12 @@ async fn theme_contrast_non_active_workspace_provider_and_shortcut_recording_pau
 
     visual_cx.run_until_parked();
 
+    settings_dialog.update(visual_cx, |d, cx| {
+        d.scroll_to_offset_y_for_test(px(260.0), cx);
+    });
+
+    visual_cx.run_until_parked();
+
     click_debug(visual_cx, "shortcut-record:nav.quickSearch");
 
     let toggle_sidebar_keystroke = visual_cx.update(|_window, cx| {
@@ -14278,6 +14290,12 @@ async fn shortcut_recording_pauses_global_hotkeys_and_captures_existing_chords(
 
     // 1. Pressing existing ToggleSidebar chord (secondary-b) while recording nav.quickSearch
     // records the chord instead of toggling the sidebar.
+    settings_dialog.update(visual_cx, |d, cx| {
+        d.scroll_to_offset_y_for_test(px(260.0), cx);
+    });
+
+    visual_cx.run_until_parked();
+
     click_debug(visual_cx, "shortcut-record:nav.quickSearch");
 
     assert_eq!(
@@ -14337,6 +14355,12 @@ async fn shortcut_recording_pauses_global_hotkeys_and_captures_existing_chords(
     assert!(!visual_cx.update(|_w, cx| cx.global::<ActiveShortcuts>().is_paused()));
 
     // 3. Pressing Escape intercepts and cancels recording before Settings closes, resuming hotkeys.
+    settings_dialog.update(visual_cx, |d, cx| {
+        d.scroll_to_offset_y_for_test(px(0.0), cx);
+    });
+
+    visual_cx.run_until_parked();
+
     click_debug(visual_cx, "shortcut-record:chat.new");
 
     assert!(visual_cx.update(|_w, cx| cx.global::<ActiveShortcuts>().is_paused()));
@@ -21338,4 +21362,259 @@ async fn sidebar_pin_workspaces_and_chats_partition_reorder_close_all_and_archiv
         !reopened.pinned,
         "archived chat must be unpinned on archive"
     );
+}
+
+#[gpui::test]
+async fn desktop_consensus_shortcuts_zoom_tabs_focus_model_picker_archive_and_stop(
+    cx: &mut TestAppContext,
+) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+
+    init_test_app(cx);
+
+    // 1. Default shortcuts must have zero conflicts on macOS, Windows, and Linux.
+    let defaults = BTreeMap::new();
+
+    for os in [
+        OperatingSystem::Mac,
+        OperatingSystem::Windows,
+        OperatingSystem::Linux,
+    ] {
+        assert!(
+            find_shortcut_conflicts(&defaults, os).is_empty(),
+            "default shortcuts must have no conflicts on {os:?}"
+        );
+    }
+
+    let (view, visual_cx) = mount_main_view(bridge, cx);
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
+
+    let (ws, chat_1, chat_2) = store.update(visual_cx, |store, cx| {
+        let ws = store
+            .add_workspace(
+                "/tmp/nmd-shortcuts-test".to_string(),
+                Some("Shortcuts".to_string()),
+                cx,
+            )
+            .expect("add workspace");
+
+        let chat_1 = store
+            .create_chat(Some(ws.id.clone()), None, Some("First".to_string()), cx)
+            .expect("chat_1");
+
+        let chat_2 = store
+            .create_chat(Some(ws.id.clone()), None, Some("Second".to_string()), cx)
+            .expect("chat_2");
+
+        (ws, chat_1, chat_2)
+    });
+
+    visual_cx.run_until_parked();
+
+    // Focus the MainView root (outside composer input).
+    let root_focus = view.read_with(visual_cx, |main_view, cx| main_view.focus_handle(cx));
+
+    visual_cx.update(|window, cx| {
+        window.focus(&root_focus, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let mod_prefix = if visual_cx.update(|_, cx| cx.platform_info().os == OperatingSystem::Mac) {
+        "cmd"
+    } else {
+        "ctrl"
+    };
+
+    // 2. Font size zoom in / out / reset via shortcuts.
+    let (init_chat_fs, init_tx_fs) = store.read_with(visual_cx, |s, _| {
+        (
+            s.preferences().font_size,
+            s.preferences().transcript_font_size,
+        )
+    });
+
+    visual_cx.simulate_keystrokes(&format!("{mod_prefix}-="));
+    visual_cx.run_until_parked();
+
+    let (after_in_chat, after_in_tx) = store.read_with(visual_cx, |s, _| {
+        (
+            s.preferences().font_size,
+            s.preferences().transcript_font_size,
+        )
+    });
+
+    assert_eq!(after_in_chat, init_chat_fs + 1.0);
+    assert_eq!(after_in_tx, init_tx_fs + 1.0);
+
+    visual_cx.simulate_keystrokes(&format!("{mod_prefix}--"));
+    visual_cx.simulate_keystrokes(&format!("{mod_prefix}--"));
+    visual_cx.run_until_parked();
+
+    let (after_out_chat, after_out_tx) = store.read_with(visual_cx, |s, _| {
+        (
+            s.preferences().font_size,
+            s.preferences().transcript_font_size,
+        )
+    });
+
+    assert_eq!(after_out_chat, init_chat_fs - 1.0);
+    assert_eq!(after_out_tx, init_tx_fs - 1.0);
+
+    visual_cx.simulate_keystrokes(&format!("{mod_prefix}-0"));
+    visual_cx.run_until_parked();
+
+    let (after_reset_chat, after_reset_tx) = store.read_with(visual_cx, |s, _| {
+        (
+            s.preferences().font_size,
+            s.preferences().transcript_font_size,
+        )
+    });
+
+    assert_eq!(after_reset_chat, init_chat_fs);
+    assert_eq!(after_reset_tx, init_tx_fs);
+
+    // 3. Ctrl+Tab / Ctrl+Shift+Tab cycle workspace tabs.
+    assert_eq!(
+        store.read_with(visual_cx, |s, _| s.active_chat_id().cloned()),
+        Some(chat_2.chat_id.clone())
+    );
+
+    visual_cx.simulate_keystrokes("ctrl-tab");
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        store.read_with(visual_cx, |s, _| s.active_chat_id().cloned()),
+        Some(chat_1.chat_id.clone())
+    );
+
+    visual_cx.simulate_keystrokes("ctrl-shift-tab");
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        store.read_with(visual_cx, |s, _| s.active_chat_id().cloned()),
+        Some(chat_2.chat_id.clone())
+    );
+
+    // 4. Ctrl/Cmd+L focuses the composer input when no message text is selected.
+    visual_cx.update(|window, cx| {
+        window.focus(&root_focus, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let composer_focus = view.read_with(visual_cx, |v, cx| {
+        v.workspace_view().read(cx).composer_focus_handle(cx)
+    });
+
+    assert!(!visual_cx.update(|window, _| composer_focus.is_focused(window)));
+
+    visual_cx.simulate_keystrokes(&format!("{mod_prefix}-l"));
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx.update(|window, _| composer_focus.is_focused(window)),
+        "secondary-l must focus the composer input"
+    );
+
+    // 5. Ctrl/Cmd+Shift+M toggles the model options picker when model options exist.
+    let composer = view.read_with(visual_cx, |v, cx| {
+        v.workspace_view().read(cx).composer_view().clone()
+    });
+
+    let model_slots = ViewSlots {
+        phase: ChatPhase::Ready,
+        config_options: vec![ChatConfigOption::select(
+            "model",
+            "Model",
+            "sonnet",
+            vec![
+                ConfigSelectOption::new("sonnet", "Claude Sonnet"),
+                ConfigSelectOption::new("opus", "Claude Opus"),
+            ],
+        )],
+        ..ViewSlots::default()
+    };
+
+    composer.update(visual_cx, |c, cx| {
+        c.sync_session(
+            ComposerSessionState::from_slots(
+                Some(ws.clone()),
+                chat_2.provider_id.clone(),
+                chat_2.provider_kind,
+                true,
+                &model_slots,
+                false,
+            ),
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(!composer.read_with(visual_cx, |c, cx| c.is_model_dropdown_open_for_test(cx)));
+
+    visual_cx.simulate_keystrokes(&format!("{mod_prefix}-shift-m"));
+    visual_cx.run_until_parked();
+
+    assert!(
+        composer.read_with(visual_cx, |c, cx| c.is_model_dropdown_open_for_test(cx)),
+        "secondary-shift-m must open the model picker"
+    );
+
+    visual_cx.simulate_keystrokes(&format!("{mod_prefix}-shift-m"));
+    visual_cx.run_until_parked();
+
+    assert!(
+        !composer.read_with(visual_cx, |c, cx| c.is_model_dropdown_open_for_test(cx)),
+        "pressing secondary-shift-m again must close the model picker"
+    );
+
+    // 6. Global Escape when focused outside composer closes FindBar first before stopping.
+    visual_cx.update(|window, cx| {
+        window.focus(&root_focus, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    visual_cx.simulate_keystrokes(&format!("{mod_prefix}-f"));
+    visual_cx.run_until_parked();
+
+    let chat_pane = view
+        .read_with(visual_cx, |v, cx| {
+            v.workspace_view().read(cx).active_chat_view_for_test()
+        })
+        .expect("active chat pane");
+
+    assert!(chat_pane.read_with(visual_cx, |p, _| p.is_find_open()));
+
+    visual_cx.update(|window, cx| {
+        window.focus(&root_focus, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    visual_cx.simulate_keystrokes("escape");
+    visual_cx.run_until_parked();
+
+    assert!(
+        !chat_pane.read_with(visual_cx, |p, _| p.is_find_open()),
+        "global Escape should close an open FindBar first"
+    );
+
+    // 7. Ctrl/Cmd+Shift+A archives the active chat.
+    visual_cx.simulate_keystrokes(&format!("{mod_prefix}-shift-a"));
+    visual_cx.run_until_parked();
+
+    store.read_with(visual_cx, |s, _| {
+        let remaining: Vec<ChatId> = s
+            .chats()
+            .iter()
+            .filter(|c| c.workspace_id == ws.id)
+            .map(|c| c.chat_id.clone())
+            .collect();
+
+        assert_eq!(remaining, vec![chat_1.chat_id.clone()]);
+    });
 }

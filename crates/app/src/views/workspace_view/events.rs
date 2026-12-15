@@ -789,18 +789,7 @@ impl WorkspaceView {
                     return;
                 }
 
-                let bridge = self.store.read(cx).runtime().clone();
-                let overlays = self.overlays.downgrade();
-
-                bridge.cancel_turn(chat_id, cx, move |result, async_cx| {
-                    if let Err(err) = result {
-                        overlays.toast_err_async(
-                            "Failed to stop turn",
-                            Some(SharedString::from(err)),
-                            async_cx,
-                        );
-                    }
-                });
+                self.dispatch_cancel_turn(chat_id, cx);
             }
             ComposerEvent::SelectProvider(provider_id) => {
                 let Some(chat_id) = self.active_chat_id.clone() else {

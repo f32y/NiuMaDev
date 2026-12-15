@@ -650,6 +650,13 @@ impl SettingsDialog {
     }
 
     #[cfg(test)]
+    pub(crate) fn scroll_to_offset_y_for_test(&self, y: gpui::Pixels, cx: &mut Context<Self>) {
+        self.scroll_handle.set_offset(point(px(0.0), -y));
+
+        cx.notify();
+    }
+
+    #[cfg(test)]
     pub(crate) fn scroll_offset_y_for_test(&self) -> f32 {
         f32::from(self.scroll_handle.offset().y)
     }

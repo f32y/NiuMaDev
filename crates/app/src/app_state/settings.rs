@@ -16,7 +16,8 @@ use nmd_i18n::ResolvedLocale;
 use nmd_protocol::provider::{DiscoveredProviderModel, ProviderStatusSnapshot};
 use nmd_protocol::quota::{ProviderQuotaSnapshot, QuotaDisplayMode};
 use nmd_protocol::state::{
-    ChatWidthPreference, FrameRateLimit, UpdateChannel, normalize_font_family_preference,
+    CHAT_FONT_SIZE_DEFAULT, ChatWidthPreference, FrameRateLimit, TRANSCRIPT_FONT_SIZE_DEFAULT,
+    UpdateChannel, normalize_font_family_preference,
 };
 use nmd_protocol::theme::ThemeAppearance;
 use nmd_protocol::token_usage::TokenUsageSnapshot;
@@ -241,6 +242,49 @@ impl AppState {
     pref_setter!(font_size pub fn set_chat_font_size -> font_size, clamp: clamp_chat_font_size);
 
     pref_setter!(font_size pub fn set_transcript_font_size -> transcript_font_size, clamp: clamp_transcript_font_size);
+
+    pub fn step_font_sizes(&mut self, delta: f32, cx: &mut Context<Self>) -> bool {
+        let next_chat = clamp_chat_font_size(f64::from(self.preferences.font_size + delta));
+
+        let next_transcript =
+            clamp_transcript_font_size(f64::from(self.preferences.transcript_font_size + delta));
+
+        self.apply_font_size_pair(next_chat, next_transcript, cx)
+    }
+
+    pub fn reset_font_sizes(&mut self, cx: &mut Context<Self>) -> bool {
+        self.apply_font_size_pair(CHAT_FONT_SIZE_DEFAULT, TRANSCRIPT_FONT_SIZE_DEFAULT, cx)
+    }
+
+    fn apply_font_size_pair(
+        &mut self,
+        next_chat: f32,
+        next_transcript: f32,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let chat_changed = (self.preferences.font_size - next_chat).abs() >= f32::EPSILON;
+
+        let transcript_changed =
+            (self.preferences.transcript_font_size - next_transcript).abs() >= f32::EPSILON;
+
+        if !chat_changed && !transcript_changed {
+            return false;
+        }
+
+        self.preferences.font_size = next_chat;
+        self.preferences.transcript_font_size = next_transcript;
+
+        self.persist_preferences(AppPreferencesPatch {
+            font_size: chat_changed.then_some(next_chat),
+            transcript_font_size: transcript_changed.then_some(next_transcript),
+            ..AppPreferencesPatch::default()
+        });
+
+        self.apply_theme(cx);
+        self.notify_changed(StateChange::SETTINGS, cx);
+
+        true
+    }
 
     pref_setter!(font_family pub fn set_ui_font_family -> ui_font_family);
 

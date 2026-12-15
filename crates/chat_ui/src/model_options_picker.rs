@@ -149,6 +149,18 @@ impl ModelOptionsPicker {
         }
     }
 
+    pub fn toggle_open(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.is_visible() {
+            return false;
+        }
+
+        let next_open = !self.is_open();
+
+        self.set_open(next_open, Some(window), cx);
+
+        true
+    }
+
     fn set_open(&mut self, open: bool, window: Option<&mut Window>, cx: &mut Context<Self>) {
         if open {
             self.dropdown.open((), cx);
