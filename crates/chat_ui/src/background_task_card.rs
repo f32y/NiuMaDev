@@ -2,7 +2,7 @@
 //! transcript cadence: a lightweight collapsible row at start and a separate completion row when
 //! settled) plus shared status/duration helpers reused by the Running tray and BackgroundTaskSheet.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui::{
@@ -28,12 +28,17 @@ pub type BackgroundTaskCopyHandler = Rc<dyn Fn(SharedString, &mut Window, &mut A
 
 const MAX_INLINE_OUTPUT_LINES: usize = 160;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BackgroundTaskOutputState {
+    Loading,
+    Loaded(SharedString),
+}
+
 pub struct BackgroundTaskCardRenderContext<'a> {
     pub now_ms: u64,
     pub workspace_root: Option<&'a str>,
     pub expanded_entries: &'a AnimatedDisclosureSet,
-    pub loaded_outputs: &'a HashMap<BackgroundTaskId, SharedString>,
-    pub loading_outputs: &'a HashSet<BackgroundTaskId>,
+    pub output_states: &'a HashMap<BackgroundTaskId, BackgroundTaskOutputState>,
     pub on_toggle_entry: Option<BackgroundTaskToggleHandler>,
     pub on_open_task: Option<BackgroundTaskActionHandler>,
     pub on_stop_task: Option<BackgroundTaskActionHandler>,
@@ -411,34 +416,37 @@ fn render_inline_terminal_box(
         .or(ctx.workspace_root)
         .map(compact_display_cwd);
 
-    let resolved_output: Option<SharedString> = ctx
-        .loaded_outputs
-        .get(&entry.task_id)
-        .filter(|s| !s.trim().is_empty())
-        .cloned()
-        .or_else(|| {
-            entry
-                .output_preview
-                .as_ref()
-                .filter(|s| !s.trim().is_empty())
-                .cloned()
-        })
-        .or_else(|| {
-            entry
-                .error
-                .as_ref()
-                .filter(|s| !s.trim().is_empty())
-                .cloned()
-        })
-        .or_else(|| {
-            entry
-                .detail
-                .as_ref()
-                .filter(|s| !s.trim().is_empty())
-                .cloned()
-        });
+    let output_state = ctx.output_states.get(&entry.task_id);
 
-    let is_loading = ctx.loading_outputs.contains(&entry.task_id);
+    let resolved_output: Option<SharedString> = match output_state {
+        Some(BackgroundTaskOutputState::Loaded(text)) if !text.trim().is_empty() => {
+            Some(text.clone())
+        }
+        _ => None,
+    }
+    .or_else(|| {
+        entry
+            .output_preview
+            .as_ref()
+            .filter(|s| !s.trim().is_empty())
+            .cloned()
+    })
+    .or_else(|| {
+        entry
+            .error
+            .as_ref()
+            .filter(|s| !s.trim().is_empty())
+            .cloned()
+    })
+    .or_else(|| {
+        entry
+            .detail
+            .as_ref()
+            .filter(|s| !s.trim().is_empty())
+            .cloned()
+    });
+
+    let is_loading = matches!(output_state, Some(BackgroundTaskOutputState::Loading));
 
     let mut prompt_bar_left = div()
         .flex()

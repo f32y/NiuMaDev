@@ -1,6 +1,5 @@
 //! Hosted terminal lifecycle, drawer synchronization, PTY spawning, and terminal views.
 
-use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -43,22 +42,14 @@ pub(super) struct HostedTerminal {
 
 impl WorkspaceView {
     pub(super) fn prune_hosted_terminals(&mut self, cx: &mut Context<Self>) {
-        let live_ids: HashSet<TerminalId> = self
-            .store
-            .read(cx)
-            .terminals()
-            .iter()
-            .filter(|term| !term.hibernated)
-            .map(|term| term.id.clone())
-            .collect();
+        let store = self.store.read(cx);
+        let terminals = store.terminals();
 
-        self.hosted_terminals.retain(|id, _| live_ids.contains(id));
+        self.hosted_terminals
+            .retain(|id, _| terminals.iter().any(|t| &t.id == id && !t.hibernated));
 
-        self.terminal_spawn_errors
-            .retain(|id, _| live_ids.contains(id));
-
-        self.pending_terminal_paste
-            .retain(|id, _| live_ids.contains(id));
+        self.terminal_pending
+            .retain(|id, _| terminals.iter().any(|t| &t.id == id && !t.hibernated));
     }
 
     pub(super) fn visible_terminal_summary(&self) -> Option<TerminalSummary> {
@@ -108,7 +99,10 @@ impl WorkspaceView {
         if let Some(term) = &visible_term
             && !self.hosted_terminals.contains_key(&term.id)
             && term.state == TerminalRuntimeState::Dormant
-            && !self.terminal_spawn_errors.contains_key(&term.id)
+            && !self
+                .terminal_pending
+                .get(&term.id)
+                .is_some_and(|p| p.spawn_error.is_some())
         {
             self.spawn_terminal(term.clone(), cx);
         }
@@ -154,7 +148,10 @@ impl WorkspaceView {
                 .get(&drawer.id)
                 .map(|entry| entry.pane.clone());
 
-            let spawn_error = self.terminal_spawn_errors.get(&drawer.id).cloned();
+            let spawn_error = self
+                .terminal_pending
+                .get(&drawer.id)
+                .and_then(|p| p.spawn_error.clone());
 
             let header = build_terminal_header_state(drawer, display_title, profile_icon, cx);
             let labels = build_terminal_drawer_labels(cx);
@@ -206,7 +203,11 @@ impl WorkspaceView {
             return;
         }
 
-        self.terminal_spawn_errors.remove(&summary.id);
+        if let Some(pending) = self.terminal_pending.get_mut(&summary.id) {
+            pending.spawn_error = None;
+        }
+
+        self.prune_terminal_pending_if_empty(&summary.id);
 
         self.store.update(cx, |store, cx| {
             store.set_terminal_runtime_state(
@@ -345,8 +346,7 @@ impl WorkspaceView {
                     Err(err) => {
                         let msg = err.to_string();
 
-                        this.terminal_spawn_errors
-                            .insert(term_id.clone(), msg.clone());
+                        this.terminal_pending_mut(&term_id).spawn_error = Some(msg.clone());
 
                         this.store.update(cx, |store, cx| {
                             store.set_terminal_runtime_state(
@@ -417,7 +417,15 @@ impl WorkspaceView {
             },
         );
 
-        self.terminal_spawn_errors.remove(&terminal_id);
+        let pending_cmd = if let Some(pending) = self.terminal_pending.get_mut(&terminal_id) {
+            pending.spawn_error = None;
+
+            pending.pending_paste.take()
+        } else {
+            None
+        };
+
+        self.prune_terminal_pending_if_empty(&terminal_id);
 
         self.store.update(cx, |store, cx| {
             store.set_terminal_runtime_state(
@@ -429,7 +437,7 @@ impl WorkspaceView {
             );
         });
 
-        if let Some(pending_cmd) = self.pending_terminal_paste.remove(&terminal_id) {
+        if let Some(pending_cmd) = pending_cmd {
             pane.read(cx).paste_command_without_executing(&pending_cmd);
         }
 
@@ -462,7 +470,12 @@ impl WorkspaceView {
         }
 
         self.hosted_terminals.remove(terminal_id);
-        self.terminal_spawn_errors.remove(terminal_id);
+
+        if let Some(pending) = self.terminal_pending.get_mut(terminal_id) {
+            pending.spawn_error = None;
+        }
+
+        self.prune_terminal_pending_if_empty(terminal_id);
 
         self.store.update(cx, |store, cx| {
             store.set_terminal_runtime_state(
@@ -833,7 +846,11 @@ impl WorkspaceView {
                 .into_any_element();
         }
 
-        if let Some(err) = self.terminal_spawn_errors.get(&term.id) {
+        if let Some(err) = self
+            .terminal_pending
+            .get(&term.id)
+            .and_then(|p| p.spawn_error.as_ref())
+        {
             let term_id = term.id.clone();
             let overlays = self.overlays.clone();
 

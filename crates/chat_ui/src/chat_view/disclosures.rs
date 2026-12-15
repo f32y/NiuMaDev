@@ -8,6 +8,7 @@ use nmd_base::id::BackgroundTaskId;
 use nmd_ui::AnimatedDisclosureSet;
 
 use super::{ChatView, ChatViewEvent};
+use crate::background_task_card::BackgroundTaskOutputState;
 use crate::diff_summary::INITIAL_VISIBLE_DIFF_FILES;
 use crate::grouper::{GrouperUpdate, PreparedRow};
 
@@ -148,11 +149,10 @@ impl ChatView {
 
         self.remeasure_row_by_key(&row_key);
 
-        if opening
-            && needs_lazy_load
-            && !self.bg_task_outputs.contains_key(&task_id)
-            && self.loading_bg_task_outputs.insert(task_id.clone())
-        {
+        if opening && needs_lazy_load && !self.bg_task_outputs.contains_key(&task_id) {
+            self.bg_task_outputs
+                .insert(task_id.clone(), BackgroundTaskOutputState::Loading);
+
             cx.emit(ChatViewEvent::LoadBackgroundTaskOutput {
                 chat_id: self.chat_id.clone(),
                 task_id,
@@ -169,8 +169,6 @@ impl ChatView {
         output: Option<SharedString>,
         cx: &mut Context<Self>,
     ) {
-        self.loading_bg_task_outputs.remove(&task_id);
-
         if let Some(text) = output
             && !text.trim().is_empty()
         {
@@ -183,7 +181,13 @@ impl ChatView {
                 self.bg_task_outputs.remove(&evict_id);
             }
 
-            self.bg_task_outputs.insert(task_id.clone(), text);
+            self.bg_task_outputs
+                .insert(task_id.clone(), BackgroundTaskOutputState::Loaded(text));
+        } else if matches!(
+            self.bg_task_outputs.get(&task_id),
+            Some(BackgroundTaskOutputState::Loading)
+        ) {
+            self.bg_task_outputs.remove(&task_id);
         }
 
         let affected_keys: Vec<SharedString> = self

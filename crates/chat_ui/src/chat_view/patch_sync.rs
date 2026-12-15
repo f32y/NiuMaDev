@@ -20,6 +20,7 @@ use super::{
     ChatView, ChatViewEvent, MessageActionTarget, PatchApplySummary, latest_message_action_index,
     now_ms,
 };
+use crate::background_task_card::BackgroundTaskOutputState;
 use crate::grouper::{GrouperUpdate, PendingStatusInput, PreparedRow};
 use crate::minimap::{derive_loaded_minimap_turns, merge_outline_with_loaded_turns};
 use crate::stream_fade::StreamFadeItemState;
@@ -604,8 +605,6 @@ impl ChatView {
         self.hovered_message_row = None;
         self.loading_older_history = false;
 
-        self.loading_bg_task_outputs.clear();
-
         if !self.bg_task_outputs.is_empty() {
             let live_bg_ids: FxHashSet<&BackgroundTaskId> = self
                 .items
@@ -616,8 +615,9 @@ impl ChatView {
                 })
                 .collect();
 
-            self.bg_task_outputs
-                .retain(|id, _| live_bg_ids.contains(id));
+            self.bg_task_outputs.retain(|id, state| {
+                matches!(state, BackgroundTaskOutputState::Loaded(_)) && live_bg_ids.contains(id)
+            });
         }
 
         self.clear_deferred_stream_flush(true);

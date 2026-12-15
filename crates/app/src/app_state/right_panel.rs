@@ -116,6 +116,7 @@ pub struct ChatRightPanelState {
     pub active_tab: Option<AuxTabId>,
     pub side_chats: Vec<SideChatEntry>,
     pub hydrated: bool,
+    pub loading: bool,
 }
 
 impl ChatRightPanelState {
@@ -252,17 +253,13 @@ impl AppState {
 
     /// Loads persisted `ChatKind::Side` records for `parent_chat_id` once on demand.
     pub fn ensure_side_chats_loaded(&mut self, parent_chat_id: &ChatId, cx: &mut Context<Self>) {
-        if self
-            .right_panels
-            .get(parent_chat_id)
-            .is_some_and(|panel| panel.hydrated)
-        {
+        let panel = self.right_panels.entry(parent_chat_id.clone()).or_default();
+
+        if panel.hydrated || panel.loading {
             return;
         }
 
-        if !self.loading_right_panels.insert(parent_chat_id.clone()) {
-            return;
-        }
+        panel.loading = true;
 
         let bridge = self.runtime.clone();
         let parent_id = parent_chat_id.clone();
@@ -271,13 +268,18 @@ impl AppState {
             let loaded = bridge.list_side_chats_for_parent(&parent_id).await;
 
             let _ = this.update(cx, |this, cx| {
-                this.loading_right_panels.remove(&parent_id);
-
                 let Ok(records) = loaded else {
+                    if let Some(panel) = this.right_panels.get_mut(&parent_id) {
+                        panel.loading = false;
+                    }
+
                     return;
                 };
 
                 let panel = this.right_panels.entry(parent_id.clone()).or_default();
+
+                panel.loading = false;
+
                 let before = panel.clone();
 
                 for record in records {
@@ -529,6 +531,5 @@ impl AppState {
 
     pub(super) fn cleanup_right_panel_for_chat(&mut self, parent_chat_id: &ChatId) {
         self.right_panels.remove(parent_chat_id);
-        self.loading_right_panels.remove(parent_chat_id);
     }
 }

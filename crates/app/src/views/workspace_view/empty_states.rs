@@ -548,9 +548,13 @@ impl WorkspaceView {
     }
 
     pub(super) fn reload_external_chat(&mut self, chat_id: ChatId, cx: &mut Context<Self>) {
-        if !self.reloading_external_chats.insert(chat_id.clone()) {
+        let state = self.chat_state_mut(&chat_id);
+
+        if state.reloading_external {
             return;
         }
+
+        state.reloading_external = true;
 
         let (bridge, provider) = {
             let store = self.store.read(cx);
@@ -572,7 +576,11 @@ impl WorkspaceView {
 
         bridge.reload_external_chat(chat_id, provider, cx, move |result, async_cx| {
             let _ = weak_self.update(async_cx, |this, cx| {
-                this.reloading_external_chats.remove(&target_chat_id);
+                if let Some(state) = this.chat_states.get_mut(&target_chat_id) {
+                    state.reloading_external = false;
+                }
+
+                this.prune_chat_state_if_empty(&target_chat_id);
 
                 match result {
                     Ok((record, status)) => {

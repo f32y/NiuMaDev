@@ -51,8 +51,7 @@ impl WorkspaceView {
     ) {
         self.background_task_sheet = None;
 
-        self.open_subagent_by_chat
-            .insert(chat_id.clone(), subagent_id.clone());
+        self.chat_state_mut(&chat_id).open_subagent_id = Some(subagent_id.clone());
 
         if let Some((existing_chat_id, sheet, _)) = &self.subagent_sheet
             && existing_chat_id == &chat_id
@@ -149,7 +148,11 @@ impl WorkspaceView {
         };
 
         if forget_for_chat {
-            self.open_subagent_by_chat.remove(&chat_id);
+            if let Some(state) = self.chat_states.get_mut(&chat_id) {
+                state.open_subagent_id = None;
+            }
+
+            self.prune_chat_state_if_empty(&chat_id);
         }
 
         if restore_composer_focus {
@@ -185,7 +188,11 @@ impl WorkspaceView {
             sheet.update(cx, |sheet, cx| {
                 sheet.set_chat_width(chat_width, cx);
             });
-        } else if let Some(saved_subagent_id) = self.open_subagent_by_chat.get(chat_id).cloned() {
+        } else if let Some(saved_subagent_id) = self
+            .chat_states
+            .get(chat_id)
+            .and_then(|s| s.open_subagent_id.clone())
+        {
             self.open_subagent_sheet(chat_id.clone(), saved_subagent_id, cx);
         }
     }
@@ -350,15 +357,16 @@ impl WorkspaceView {
                 self.close_subagent_sheet(true, true, cx);
             }
             SubagentSheetEvent::SubagentChanged(next_id) => {
-                self.open_subagent_by_chat.insert(chat_id, next_id.clone());
+                self.chat_state_mut(&chat_id).open_subagent_id = Some(next_id.clone());
             }
             SubagentSheetEvent::SubagentRebound {
                 from_subagent_id,
                 to_subagent_id,
             } => {
-                if self.open_subagent_by_chat.get(&chat_id) == Some(from_subagent_id) {
-                    self.open_subagent_by_chat
-                        .insert(chat_id, to_subagent_id.clone());
+                if let Some(state) = self.chat_states.get_mut(&chat_id)
+                    && state.open_subagent_id.as_ref() == Some(from_subagent_id)
+                {
+                    state.open_subagent_id = Some(to_subagent_id.clone());
                 }
             }
             SubagentSheetEvent::StopSubagent(subagent_id) => {

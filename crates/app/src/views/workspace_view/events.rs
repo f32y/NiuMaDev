@@ -431,9 +431,16 @@ impl WorkspaceView {
                             | ChatPhase::Prompting
                             | ChatPhase::AwaitingPermission
                             | ChatPhase::Idle
-                    ) && !self.reconnecting_auth_chats.contains(chat_id)
+                    ) && !self
+                        .chat_states
+                        .get(chat_id)
+                        .is_some_and(|s| s.reconnecting_auth)
                     {
-                        self.auth_overrides.remove(chat_id);
+                        if let Some(state) = self.chat_states.get_mut(chat_id) {
+                            state.auth_override = None;
+                        }
+
+                        self.prune_chat_state_if_empty(chat_id);
                     }
 
                     Some((phase, first_pending_subagent_label(&slots)))
@@ -621,8 +628,8 @@ impl WorkspaceView {
 
                             self.schedule_focus_terminal(summary.id, cx);
                         } else {
-                            self.pending_terminal_paste
-                                .insert(summary.id, code.to_string());
+                            self.terminal_pending_mut(&summary.id).pending_paste =
+                                Some(code.to_string());
                         }
                     }
                     Err(err) => {
@@ -802,8 +809,19 @@ impl WorkspaceView {
 
                 match result {
                     Ok(()) => {
-                        let had_auth_state = self.auth_overrides.remove(&chat_id).is_some()
-                            || self.reconnecting_auth_chats.remove(&chat_id);
+                        let had_auth_state = if let Some(state) = self.chat_states.get_mut(&chat_id)
+                        {
+                            let had =
+                                state.auth_override.take().is_some() || state.reconnecting_auth;
+
+                            state.reconnecting_auth = false;
+
+                            had
+                        } else {
+                            false
+                        };
+
+                        self.prune_chat_state_if_empty(&chat_id);
 
                         if had_auth_state {
                             self.store.update(cx, |store, cx| {
@@ -1123,11 +1141,7 @@ impl WorkspaceView {
                 {
                     Ok(_) => {
                         self.cached_views.remove(&chat_id);
-                        self.auth_overrides.remove(&chat_id);
-                        self.reconnecting_auth_chats.remove(&chat_id);
-                        self.pending_trust_checks.remove(&chat_id);
-                        self.pending_trust_approvals.remove(&chat_id);
-                        self.open_subagent_by_chat.remove(&chat_id);
+                        self.chat_states.remove(&chat_id);
 
                         if self
                             .subagent_sheet

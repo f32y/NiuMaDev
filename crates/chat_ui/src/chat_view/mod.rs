@@ -41,6 +41,7 @@ use smallvec::SmallVec;
 use self::callbacks::ChatRowCallbacks;
 use self::find_controller::ChatFindState;
 use self::row_renderer::render_fork_banner;
+use crate::background_task_card::BackgroundTaskOutputState;
 use crate::diff_theme::DiffThemeColors;
 use crate::grouper::{ForkBannerInfo, PreparedRow, TranscriptGrouper, WorkStep};
 use crate::highlight::dispatch_highlight_requests;
@@ -235,8 +236,7 @@ pub struct ChatView {
     expanded_subagent_groups: AnimatedDisclosureSet,
     expanded_subagent_cards: AnimatedDisclosureSet,
     expanded_background_tasks: AnimatedDisclosureSet,
-    bg_task_outputs: HashMap<BackgroundTaskId, SharedString>,
-    loading_bg_task_outputs: HashSet<BackgroundTaskId>,
+    bg_task_outputs: HashMap<BackgroundTaskId, BackgroundTaskOutputState>,
     expanded_diff_footers: AnimatedDisclosureSet,
     expanded_diff_file_lists: HashSet<SharedString>,
     expanded_diff_files: AnimatedDisclosureSet,
@@ -535,7 +535,6 @@ impl ChatView {
             expanded_subagent_cards: AnimatedDisclosureSet::new(),
             expanded_background_tasks: AnimatedDisclosureSet::new(),
             bg_task_outputs: HashMap::new(),
-            loading_bg_task_outputs: HashSet::new(),
             expanded_diff_footers: AnimatedDisclosureSet::new(),
             expanded_diff_file_lists: HashSet::new(),
             expanded_diff_files: AnimatedDisclosureSet::new(),
@@ -621,7 +620,14 @@ impl ChatView {
         let bg_outputs_bytes: usize = self
             .bg_task_outputs
             .values()
-            .map(|output| size_of::<(BackgroundTaskId, SharedString)>() + output.len())
+            .map(|output| {
+                let text_len = match output {
+                    BackgroundTaskOutputState::Loading => 0,
+                    BackgroundTaskOutputState::Loaded(text) => text.len(),
+                };
+
+                size_of::<(BackgroundTaskId, BackgroundTaskOutputState)>() + text_len
+            })
             .sum();
 
         let outline_bytes = self.outline_entries.capacity() * size_of::<OutlineEntry>()

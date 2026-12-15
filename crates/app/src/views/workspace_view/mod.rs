@@ -80,6 +80,39 @@ struct CachedChatEntry {
     _patch_task: Option<Task<()>>,
 }
 
+#[derive(Default)]
+struct ChatWorkspaceState {
+    auth_override: Option<AuthRequiredOverride>,
+    reconnecting_auth: bool,
+    pending_trust_check: Option<PendingTrustCheck>,
+    pending_trust_approval: Option<Task<()>>,
+    reloading_external: bool,
+    open_subagent_id: Option<SubagentId>,
+}
+
+impl ChatWorkspaceState {
+    fn is_empty(&self) -> bool {
+        self.auth_override.is_none()
+            && !self.reconnecting_auth
+            && self.pending_trust_check.is_none()
+            && self.pending_trust_approval.is_none()
+            && !self.reloading_external
+            && self.open_subagent_id.is_none()
+    }
+}
+
+#[derive(Default)]
+struct TerminalPendingState {
+    spawn_error: Option<String>,
+    pending_paste: Option<String>,
+}
+
+impl TerminalPendingState {
+    fn is_empty(&self) -> bool {
+        self.spawn_error.is_none() && self.pending_paste.is_none()
+    }
+}
+
 pub(crate) struct WorkspaceView {
     store: Entity<AppState>,
     overlays: Entity<ShellOverlayState>,
@@ -100,8 +133,7 @@ pub(crate) struct WorkspaceView {
     composer_height: Pixels,
     cached_views: HashMap<ChatId, CachedChatEntry>,
     hosted_terminals: HashMap<TerminalId, HostedTerminal>,
-    terminal_spawn_errors: HashMap<TerminalId, String>,
-    pending_terminal_paste: HashMap<TerminalId, String>,
+    terminal_pending: HashMap<TerminalId, TerminalPendingState>,
     last_terminal_cmd_seq: u64,
     last_terminal_prefs_revision: u64,
     last_data_revision: u64,
@@ -109,16 +141,11 @@ pub(crate) struct WorkspaceView {
     last_right_panel_revision: u64,
     last_right_panel_width_revision: u64,
     active_terminal_id: Option<TerminalId>,
-    auth_overrides: HashMap<ChatId, AuthRequiredOverride>,
-    reconnecting_auth_chats: HashSet<ChatId>,
-    pending_trust_checks: HashMap<ChatId, PendingTrustCheck>,
-    pending_trust_approvals: HashMap<ChatId, Task<()>>,
+    chat_states: HashMap<ChatId, ChatWorkspaceState>,
     next_trust_check_gen: u64,
-    reloading_external_chats: HashSet<ChatId>,
     last_external_sync_check_at: Option<Instant>,
     workspace_commands_cache: RefCell<HashMap<(ProviderId, WorkspaceId), Vec<SlashCommand>>>,
     active_chat_id: Option<ChatId>,
-    open_subagent_by_chat: HashMap<ChatId, SubagentId>,
     subagent_sheet: Option<(ChatId, Entity<SubagentSheet>, Subscription)>,
     background_task_sheet: Option<(ChatId, Entity<BackgroundTaskSheet>, Subscription)>,
     last_git_cwd: Option<String>,
@@ -429,8 +456,7 @@ impl WorkspaceView {
             composer_height,
             cached_views: HashMap::new(),
             hosted_terminals: HashMap::new(),
-            terminal_spawn_errors: HashMap::new(),
-            pending_terminal_paste: HashMap::new(),
+            terminal_pending: HashMap::new(),
             last_terminal_cmd_seq: 0,
             last_terminal_prefs_revision,
             last_data_revision,
@@ -438,16 +464,11 @@ impl WorkspaceView {
             last_right_panel_revision,
             last_right_panel_width_revision,
             active_terminal_id: None,
-            auth_overrides: HashMap::new(),
-            reconnecting_auth_chats: HashSet::new(),
-            pending_trust_checks: HashMap::new(),
-            pending_trust_approvals: HashMap::new(),
+            chat_states: HashMap::new(),
             next_trust_check_gen: 0,
-            reloading_external_chats: HashSet::new(),
             last_external_sync_check_at: None,
             workspace_commands_cache: RefCell::new(HashMap::new()),
             active_chat_id: None,
-            open_subagent_by_chat: HashMap::new(),
             subagent_sheet: None,
             background_task_sheet: None,
             last_git_cwd: None,
@@ -1468,18 +1489,17 @@ impl WorkspaceView {
                             this.check_external_sync_in_background(true, cx);
                         }
                         Err(err) if err.is_auth_required => {
-                            let existing_retry = this
-                                .auth_overrides
-                                .get(&target_chat_id)
+                            let state = this.chat_state_mut(&target_chat_id);
+
+                            let existing_retry = state
+                                .auth_override
+                                .as_ref()
                                 .and_then(|entry| entry.retry_prompt.clone());
 
-                            this.auth_overrides.insert(
-                                target_chat_id.clone(),
-                                AuthRequiredOverride {
-                                    error_message: err.message,
-                                    retry_prompt: existing_retry,
-                                },
-                            );
+                            state.auth_override = Some(AuthRequiredOverride {
+                                error_message: err.message,
+                                retry_prompt: existing_retry,
+                            });
 
                             this.store.update(cx, |store, cx| {
                                 store.update_chat_phase(
@@ -1615,8 +1635,9 @@ impl WorkspaceView {
             state.config_options = effective_options;
         }
 
-        let is_reconnecting = self.reconnecting_auth_chats.contains(&chat.chat_id);
-        let auth_override = self.auth_overrides.get(&chat.chat_id);
+        let chat_state = self.chat_states.get(&chat.chat_id);
+        let is_reconnecting = chat_state.is_some_and(|s| s.reconnecting_auth);
+        let auth_override = chat_state.and_then(|s| s.auth_override.as_ref());
 
         if is_reconnecting {
             state.phase = ChatPhase::AuthRequired;
@@ -1692,31 +1713,7 @@ impl WorkspaceView {
             still_open && bg_lru.contains(chat_id)
         });
 
-        self.auth_overrides.retain(|chat_id, _| {
-            chats
-                .iter()
-                .any(|chat| &chat.chat_id == chat_id && !chat.hibernated)
-        });
-
-        self.reconnecting_auth_chats.retain(|chat_id| {
-            chats
-                .iter()
-                .any(|chat| &chat.chat_id == chat_id && !chat.hibernated)
-        });
-
-        self.pending_trust_checks.retain(|chat_id, _| {
-            chats
-                .iter()
-                .any(|chat| &chat.chat_id == chat_id && !chat.hibernated)
-        });
-
-        self.pending_trust_approvals.retain(|chat_id, _| {
-            chats
-                .iter()
-                .any(|chat| &chat.chat_id == chat_id && !chat.hibernated)
-        });
-
-        self.open_subagent_by_chat.retain(|chat_id, _| {
+        self.chat_states.retain(|chat_id, _| {
             chats
                 .iter()
                 .any(|chat| &chat.chat_id == chat_id && !chat.hibernated)
@@ -1728,6 +1725,36 @@ impl WorkspaceView {
                 .any(|chat| &chat.chat_id == sheet_chat_id && !chat.hibernated)
         {
             self.subagent_sheet = None;
+        }
+    }
+
+    fn chat_state_mut(&mut self, chat_id: &ChatId) -> &mut ChatWorkspaceState {
+        self.chat_states.entry(chat_id.clone()).or_default()
+    }
+
+    fn prune_chat_state_if_empty(&mut self, chat_id: &ChatId) {
+        if self
+            .chat_states
+            .get(chat_id)
+            .is_some_and(ChatWorkspaceState::is_empty)
+        {
+            self.chat_states.remove(chat_id);
+        }
+    }
+
+    fn terminal_pending_mut(&mut self, terminal_id: &TerminalId) -> &mut TerminalPendingState {
+        self.terminal_pending
+            .entry(terminal_id.clone())
+            .or_default()
+    }
+
+    fn prune_terminal_pending_if_empty(&mut self, terminal_id: &TerminalId) {
+        if self
+            .terminal_pending
+            .get(terminal_id)
+            .is_some_and(TerminalPendingState::is_empty)
+        {
+            self.terminal_pending.remove(terminal_id);
         }
     }
 
@@ -2176,7 +2203,11 @@ impl WorkspaceView {
             && sync.chat_id == chat.chat_id
             && sync.status == ExternalChatSyncState::Modified
         {
-            let reloading = self.reloading_external_chats.contains(&sync.chat_id);
+            let reloading = self
+                .chat_states
+                .get(&sync.chat_id)
+                .is_some_and(|s| s.reloading_external);
+
             let entity_dismiss = cx.entity().clone();
             let entity_reload = cx.entity().clone();
 

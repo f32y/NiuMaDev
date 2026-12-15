@@ -1,7 +1,7 @@
 //! Agent -> MCP settings panel supporting global and workspace-scoped MCP server CRUD,
 //! live executable/endpoint verification, auto-discovery, and JSON config import.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use gpui::{
     AnyElement, AppContext, Context, Entity, Focusable, FontWeight, InteractiveElement,
@@ -45,13 +45,17 @@ enum OpenMcpSelect {
     ImportScope,
 }
 
+enum McpVerifyState {
+    Verifying,
+    Done(McpVerifyOutcome),
+}
+
 pub(crate) struct McpSettingsPanel {
     store: Entity<AppState>,
     overlays: Entity<ShellOverlayState>,
     scope_filter: McpScopeFilter,
     open_select: Option<OpenMcpSelect>,
-    verifying_ids: HashSet<McpServerId>,
-    verify_results: HashMap<McpServerId, McpVerifyOutcome>,
+    verify_states: HashMap<McpServerId, McpVerifyState>,
     editor_open: bool,
     editing_id: Option<McpServerId>,
     editor_enabled: bool,
@@ -160,8 +164,7 @@ impl McpSettingsPanel {
             overlays,
             scope_filter: McpScopeFilter::All,
             open_select: None,
-            verifying_ids: HashSet::new(),
-            verify_results: HashMap::new(),
+            verify_states: HashMap::new(),
             editor_open: false,
             editing_id: None,
             editor_enabled: true,
@@ -388,7 +391,7 @@ impl McpSettingsPanel {
 
         match res {
             Ok(saved) => {
-                self.verify_results.remove(&saved.id);
+                self.verify_states.remove(&saved.id);
 
                 self.editor_open = false;
                 self.editor_error = None;
@@ -410,19 +413,23 @@ impl McpSettingsPanel {
     fn verify_server(&mut self, server: McpServerConfig, cx: &mut Context<Self>) {
         let server_id = server.id.clone();
 
-        if self.verifying_ids.contains(&server_id) {
+        if matches!(
+            self.verify_states.get(&server_id),
+            Some(McpVerifyState::Verifying)
+        ) {
             return;
         }
 
-        self.verifying_ids.insert(server_id.clone());
+        self.verify_states
+            .insert(server_id.clone(), McpVerifyState::Verifying);
 
         let bridge = self.store.read(cx).runtime().clone();
         let weak = cx.weak_entity();
 
         bridge.verify_mcp_server(server, cx, move |outcome, cx| {
             let _ = weak.update(cx, |this, cx| {
-                this.verifying_ids.remove(&server_id);
-                this.verify_results.insert(server_id, outcome);
+                this.verify_states
+                    .insert(server_id, McpVerifyState::Done(outcome));
 
                 cx.notify();
             });
@@ -1186,8 +1193,12 @@ impl Render for McpSettingsPanel {
 
         for (idx, server) in filtered.into_iter().enumerate() {
             let server_id = server.id.clone();
-            let is_verifying = self.verifying_ids.contains(&server_id);
-            let verify_outcome = self.verify_results.get(&server_id);
+
+            let (is_verifying, verify_outcome) = match self.verify_states.get(&server_id) {
+                Some(McpVerifyState::Verifying) => (true, None),
+                Some(McpVerifyState::Done(outcome)) => (false, Some(outcome)),
+                None => (false, None),
+            };
 
             let transport_label = match server.transport.kind() {
                 McpServerTransport::Stdio => "Stdio",
@@ -1327,7 +1338,7 @@ impl Render for McpSettingsPanel {
                             });
 
                             if res.is_ok() {
-                                this.verify_results.remove(&id_for_delete);
+                                this.verify_states.remove(&id_for_delete);
 
                                 let title =
                                     tr!(cx, "mcp.deleted_toast", name = name_for_delete.as_str());

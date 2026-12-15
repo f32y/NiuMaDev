@@ -88,7 +88,11 @@ impl WorkspaceView {
             self.attach_chat_entry(&chat, cx);
         }
 
-        self.auth_overrides.remove(&chat.chat_id);
+        if let Some(state) = self.chat_states.get_mut(&chat.chat_id) {
+            state.auth_override = None;
+        }
+
+        self.prune_chat_state_if_empty(&chat.chat_id);
 
         let is_live = bridge.is_chat_live(&chat.chat_id);
         let effective_phase = self.active_chat_effective_phase(&chat, cx);
@@ -96,7 +100,11 @@ impl WorkspaceView {
         let needs_start_or_reconnect = !is_live || effective_phase == ChatPhase::AuthRequired;
         let is_running = effective_phase.is_working();
 
-        if let Some(pending) = self.pending_trust_checks.get_mut(&chat.chat_id) {
+        if let Some(pending) = self
+            .chat_states
+            .get_mut(&chat.chat_id)
+            .and_then(|s| s.pending_trust_check.as_mut())
+        {
             pending.followups.push(PendingAuthRetryPrompt {
                 text,
                 attachments,
@@ -206,8 +214,9 @@ impl WorkspaceView {
                     let _ =
                         this.update(cx, |this, cx| {
                             let is_current = this
-                                .pending_trust_checks
+                                .chat_states
                                 .get(&task_chat_id)
+                                .and_then(|s| s.pending_trust_check.as_ref())
                                 .is_some_and(|pending| pending.generation == generation);
 
                             if !is_current {
@@ -215,10 +224,13 @@ impl WorkspaceView {
                             }
 
                             let followups = this
-                                .pending_trust_checks
-                                .remove(&task_chat_id)
+                                .chat_states
+                                .get_mut(&task_chat_id)
+                                .and_then(|s| s.pending_trust_check.take())
                                 .map(|pending| pending.followups)
                                 .unwrap_or_default();
+
+                            this.prune_chat_state_if_empty(&task_chat_id);
 
                             let still_open_and_awake =
                                 this.store.read(cx).chats().iter().any(|entry| {
@@ -302,15 +314,12 @@ impl WorkspaceView {
                         });
                 });
 
-                self.pending_trust_checks.insert(
-                    chat_id,
-                    PendingTrustCheck {
-                        generation,
-                        optimistic_entry: optimistic_for_cancel,
-                        followups: Vec::new(),
-                        _task: fg_task,
-                    },
-                );
+                self.chat_state_mut(&chat_id).pending_trust_check = Some(PendingTrustCheck {
+                    generation,
+                    optimistic_entry: optimistic_for_cancel,
+                    followups: Vec::new(),
+                    _task: fg_task,
+                });
 
                 return;
             }
@@ -334,7 +343,11 @@ impl WorkspaceView {
             return;
         };
 
-        if self.reconnecting_auth_chats.contains(&chat.chat_id) {
+        if self
+            .chat_states
+            .get(&chat.chat_id)
+            .is_some_and(|s| s.reconnecting_auth)
+        {
             return;
         }
 
@@ -364,13 +377,14 @@ impl WorkspaceView {
             self.attach_chat_entry(&chat, cx);
         }
 
-        self.reconnecting_auth_chats.insert(chat.chat_id.clone());
+        self.chat_state_mut(&chat.chat_id).reconnecting_auth = true;
 
         self.sync_composer_for_active_chat(cx);
 
         let has_retry_prompt = self
-            .auth_overrides
+            .chat_states
             .get(&chat.chat_id)
+            .and_then(|s| s.auth_override.as_ref())
             .is_some_and(|override_info| override_info.retry_prompt.is_some());
 
         let this_weak = cx.weak_entity();
@@ -386,14 +400,19 @@ impl WorkspaceView {
             cx,
             move |result, async_cx| {
                 let _ = this_weak.update(async_cx, |this, cx| {
-                    this.reconnecting_auth_chats.remove(&target_chat_id);
+                    if let Some(state) = this.chat_states.get_mut(&target_chat_id) {
+                        state.reconnecting_auth = false;
+                    }
 
                     match result {
                         Ok(()) => {
                             let pending_retry = this
-                                .auth_overrides
-                                .remove(&target_chat_id)
+                                .chat_states
+                                .get_mut(&target_chat_id)
+                                .and_then(|s| s.auth_override.take())
                                 .and_then(|override_info| override_info.retry_prompt);
+
+                            this.prune_chat_state_if_empty(&target_chat_id);
 
                             this.store.update(cx, |store, cx| {
                                 store.update_chat_phase(&target_chat_id, ChatPhase::Ready, cx);
@@ -440,15 +459,16 @@ impl WorkspaceView {
                         }
                         Err(err) => {
                             if err.is_auth_required {
-                                this.auth_overrides
-                                    .entry(target_chat_id.clone())
-                                    .and_modify(|override_info| {
-                                        override_info.error_message = err.message.clone();
-                                    })
-                                    .or_insert_with(|| AuthRequiredOverride {
+                                let state = this.chat_state_mut(&target_chat_id);
+
+                                if let Some(override_info) = state.auth_override.as_mut() {
+                                    override_info.error_message = err.message.clone();
+                                } else {
+                                    state.auth_override = Some(AuthRequiredOverride {
                                         error_message: err.message.clone(),
                                         retry_prompt: None,
                                     });
+                                }
 
                                 this.store.update(cx, |store, cx| {
                                     store.update_chat_phase(
@@ -458,7 +478,11 @@ impl WorkspaceView {
                                     );
                                 });
                             } else {
-                                this.auth_overrides.remove(&target_chat_id);
+                                if let Some(state) = this.chat_states.get_mut(&target_chat_id) {
+                                    state.auth_override = None;
+                                }
+
+                                this.prune_chat_state_if_empty(&target_chat_id);
 
                                 this.store.update(cx, |store, cx| {
                                     store.update_chat_phase(&target_chat_id, ChatPhase::Error, cx);
@@ -537,13 +561,11 @@ impl WorkspaceView {
                         let error_message = err.message;
 
                         let _ = this_weak.update(async_cx, |this, cx| {
-                            this.auth_overrides.insert(
-                                chat_id_for_err.clone(),
-                                AuthRequiredOverride {
+                            this.chat_state_mut(&chat_id_for_err).auth_override =
+                                Some(AuthRequiredOverride {
                                     error_message,
                                     retry_prompt: Some(retry_candidate),
-                                },
-                            );
+                                });
 
                             this.store.update(cx, |store, cx| {
                                 store.update_chat_phase(
@@ -677,7 +699,11 @@ impl WorkspaceView {
                 bg_task.await;
 
                 let _ = this.update(cx, |this, cx| {
-                    this.pending_trust_approvals.remove(&task_chat_id);
+                    if let Some(state) = this.chat_states.get_mut(&task_chat_id) {
+                        state.pending_trust_approval = None;
+                    }
+
+                    this.prune_chat_state_if_empty(&task_chat_id);
 
                     this.store.update(cx, |store, cx| {
                         store.refresh_repo_script_trusts(cx);
@@ -714,7 +740,7 @@ impl WorkspaceView {
                 });
             });
 
-            self.pending_trust_approvals.insert(chat_id, fg_task);
+            self.chat_state_mut(&chat_id).pending_trust_approval = Some(fg_task);
 
             return;
         }
@@ -737,9 +763,15 @@ impl WorkspaceView {
         chat_id: &ChatId,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(pending) = self.pending_trust_checks.remove(chat_id) else {
+        let Some(pending) = self
+            .chat_states
+            .get_mut(chat_id)
+            .and_then(|s| s.pending_trust_check.take())
+        else {
             return false;
         };
+
+        self.prune_chat_state_if_empty(chat_id);
 
         if let Some((pane_weak, optimistic_id)) = pending.optimistic_entry {
             let _ = pane_weak.update(cx, |pane, cx| {
