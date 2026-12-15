@@ -639,4 +639,55 @@ mod tests {
         assert_eq!(rows[0][0].inline_maths.len(), 1);
         assert_eq!(rows[0][0].inline_maths[0].latex.as_ref(), "a + b");
     }
+
+    #[test]
+    fn table_column_min_widths_keep_short_columns_compact_for_six_col_tables() {
+        let source = concat!(
+            "| 序号 | 功能说明 | 状态 | 数量 | 耗时 | 占比 |\n",
+            "| ---: | --- | :---: | ---: | ---: | ---: |\n",
+            "| 1 | 这是一段中等长度的中文说明文字用于验证列宽分配 | 完成 | 128 | 1.2s | 42% |\n",
+            "| 2 | 另一条常规表格描述内容 | 运行 | 64 | 0.8s | 21% |"
+        );
+
+        let blocks = parse_markdown_blocks(source, false);
+
+        let MarkdownBlock::Table {
+            col_min_widths_bits,
+            ..
+        } = &blocks[0]
+        else {
+            panic!("expected table block");
+        };
+
+        let widths: Vec<f32> = col_min_widths_bits
+            .iter()
+            .map(|&bits| f32::from_bits(bits))
+            .collect();
+
+        assert_eq!(widths.len(), 6);
+        assert!(
+            widths[0] <= 56.0,
+            "index column should be compact, got {}",
+            widths[0]
+        );
+        assert!(
+            widths[1] <= 220.0 && widths[1] >= 160.0,
+            "Chinese description column should stay bounded for wrapping, got {}",
+            widths[1]
+        );
+
+        for &col_w in &widths[2..] {
+            assert!(
+                col_w <= 68.0,
+                "short status/numeric columns should stay compact, got {col_w}"
+            );
+        }
+
+        let total_min_w: f32 = widths.iter().sum();
+
+        assert!(
+            total_min_w < 600.0,
+            "6-column table total min width should comfortably fit default chat width, got {total_min_w}"
+        );
+    }
 }

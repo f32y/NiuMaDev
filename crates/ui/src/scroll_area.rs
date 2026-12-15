@@ -1,9 +1,10 @@
 use gpui::{
     AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce,
-    ScrollHandle, StatefulInteractiveElement, Styled, Window, div,
+    ScrollDelta, ScrollEvent, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
+    Window, div, point, px,
 };
 
-use crate::scrollbar::Scrollbar;
+use crate::scrollbar::{SCROLLBAR_TRACK_WIDTH, Scrollbar};
 
 type DebugSelectorFn = Box<dyn Fn() -> String + 'static>;
 
@@ -136,5 +137,171 @@ impl RenderOnce for ScrollArea {
         wrapper
             .child(scroller)
             .child(Scrollbar::vertical(self.handle))
+    }
+}
+
+struct HorizontalScrollState {
+    handle: ScrollHandle,
+    has_overflow: bool,
+}
+
+impl HorizontalScrollState {
+    fn new(handle: Option<ScrollHandle>) -> Self {
+        Self {
+            handle: handle.unwrap_or_default(),
+            has_overflow: false,
+        }
+    }
+}
+
+/// Horizontally scrollable container paired with an always-visible-when-overflowing
+/// [`Scrollbar::horizontal`] and `Shift + wheel` fallback scrolling for vertical-only mice.
+///
+/// Manages its own `ScrollHandle` via keyed GPUI window state unless an external handle is supplied.
+#[derive(IntoElement)]
+pub struct HorizontalScrollArea {
+    id: SharedString,
+    handle: Option<ScrollHandle>,
+    reserve_scrollbar_space: bool,
+    debug_selector: Option<DebugSelectorFn>,
+    child: Option<AnyElement>,
+}
+
+impl HorizontalScrollArea {
+    pub fn new(id: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            handle: None,
+            reserve_scrollbar_space: true,
+            debug_selector: None,
+            child: None,
+        }
+    }
+
+    /// Binds an external `ScrollHandle` instead of allocating keyed window state.
+    pub fn handle(mut self, handle: ScrollHandle) -> Self {
+        self.handle = Some(handle);
+
+        self
+    }
+
+    /// Reserves bottom padding equal to the scrollbar track height while content overflows so
+    /// the horizontal thumb never obscures the bottom line of content.
+    pub fn reserve_scrollbar_space(mut self, reserve: bool) -> Self {
+        self.reserve_scrollbar_space = reserve;
+
+        self
+    }
+
+    pub fn debug_selector(mut self, selector: impl Fn() -> String + 'static) -> Self {
+        self.debug_selector = Some(Box::new(selector));
+
+        self
+    }
+
+    pub fn child(mut self, child: impl IntoElement) -> Self {
+        self.child = Some(child.into_any_element());
+
+        self
+    }
+}
+
+impl RenderOnce for HorizontalScrollArea {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let state_id = ElementId::Name(SharedString::from(format!("{}-hscroll-state", self.id)));
+        let scrollbar_id = ElementId::Name(SharedString::from(format!("{}-hscrollbar", self.id)));
+        let external_handle = self.handle;
+
+        let state = window.use_keyed_state(state_id, cx, |_, _| {
+            HorizontalScrollState::new(external_handle.clone())
+        });
+
+        let (handle, has_overflow) = {
+            let s = state.read(cx);
+
+            (
+                external_handle.unwrap_or_else(|| s.handle.clone()),
+                s.has_overflow,
+            )
+        };
+
+        let wheel_handle = handle.clone();
+        let current_view = window.current_view();
+
+        let mut scroller = div()
+            .id(self.id)
+            .w_full()
+            .overflow_x_scroll()
+            .restrict_scroll_to_axis()
+            .track_scroll(&handle)
+            .on_scroll(move |event: &ScrollEvent, _window, cx| {
+                if !event.modifiers.shift {
+                    return;
+                }
+
+                let max_x = f32::from(wheel_handle.max_offset().x);
+
+                if max_x <= 0.5 {
+                    return;
+                }
+
+                let (dx, dy) = match event.delta {
+                    ScrollDelta::Lines(delta) => (delta.x * 28.0, delta.y * 28.0),
+                    ScrollDelta::Pixels(delta) => (f32::from(delta.x), f32::from(delta.y)),
+                };
+
+                // Native horizontal wheel/trackpad events already provide `dx`; only translate
+                // `Shift + vertical wheel` when the OS/driver reports `dy` without swapping axes.
+                if dx.abs() > 0.01 || dy.abs() <= 0.01 {
+                    return;
+                }
+
+                let current = wheel_handle.offset();
+                let next_x = (f32::from(current.x) + dy).clamp(-max_x, 0.0);
+
+                if (next_x - f32::from(current.x)).abs() > 0.01 {
+                    wheel_handle.set_offset(point(px(next_x), current.y));
+
+                    cx.notify(current_view);
+                }
+
+                cx.stop_propagation();
+            });
+
+        if self.reserve_scrollbar_space && has_overflow {
+            scroller = scroller.pb(SCROLLBAR_TRACK_WIDTH);
+        }
+
+        if let Some(child) = self.child {
+            scroller = scroller.child(child);
+        }
+
+        let mut scrollbar = Scrollbar::horizontal(handle).id(scrollbar_id);
+
+        if self.reserve_scrollbar_space {
+            let state_overflow = state.clone();
+
+            scrollbar = scrollbar.on_overflow_change(move |now_overflow, view_id, cx| {
+                if state_overflow.read(cx).has_overflow == now_overflow {
+                    return;
+                }
+
+                state_overflow.update(cx, |s, _| {
+                    s.has_overflow = now_overflow;
+                });
+
+                cx.defer(move |cx| {
+                    cx.notify(view_id);
+                });
+            });
+        }
+
+        let mut wrapper = div().relative().w_full().overflow_hidden();
+
+        if let Some(selector) = self.debug_selector {
+            wrapper = wrapper.debug_selector(selector);
+        }
+
+        wrapper.child(scroller).child(scrollbar)
     }
 }

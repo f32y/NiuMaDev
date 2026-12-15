@@ -2184,6 +2184,9 @@ const fn heading_level_u8(level: HeadingLevel) -> u8 {
     }
 }
 
+pub(super) const TABLE_COL_MIN_WIDTH: f32 = 44.0;
+const TABLE_COL_MAX_WIDTH: f32 = 220.0;
+
 fn estimate_cell_display_units(text: &str) -> f32 {
     text.chars()
         .map(|ch| if ch.is_ascii() { 1.0 } else { 1.8 })
@@ -2195,7 +2198,7 @@ fn compute_table_column_min_widths(
     headers: &[StyledSpans],
     rows: &[Vec<StyledSpans>],
 ) -> Vec<u32> {
-    let mut widths = vec![88.0f32.to_bits(); col_count];
+    let mut widths = vec![TABLE_COL_MIN_WIDTH.to_bits(); col_count];
 
     for (col_idx, slot) in widths.iter_mut().enumerate() {
         let mut max_units = headers
@@ -2208,7 +2211,8 @@ fn compute_table_column_min_widths(
             }
         }
 
-        let width = (max_units.clamp(6.0, 28.0) * 8.2 + 24.0).clamp(88.0, 250.0);
+        let width = (max_units.clamp(2.0, 25.0) * 7.8 + 20.0)
+            .clamp(TABLE_COL_MIN_WIDTH, TABLE_COL_MAX_WIDTH);
 
         *slot = width.to_bits();
     }

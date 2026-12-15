@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use gpui::{
     App, BorderStyle, Bounds, Context, Corners, CursorStyle, DispatchPhase, Edges, ElementId,
     EntityId, HitboxBehavior, Hsla, IntoElement, ListState, MouseButton, MouseDownEvent,
-    MouseExitEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Render, RenderOnce,
+    MouseExitEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, RenderOnce,
     ScrollEvent, ScrollHandle, Styled, Task, Window, canvas, div, point, px, quad, size,
 };
 
@@ -13,13 +13,13 @@ use crate::theme::ActiveTheme;
 
 const TRACK_HIT_WIDTH: f32 = 12.0;
 
-/// Width of the scrollbar hit track, matching `PaneSlot::overlay_right` sizing.
+/// Width (or height for horizontal scrollbars) of the scrollbar hit track, matching `PaneSlot::overlay_right` sizing.
 pub const SCROLLBAR_TRACK_WIDTH: Pixels = px(TRACK_HIT_WIDTH);
 
 const THUMB_WIDTH: f32 = 6.0;
-const THUMB_RIGHT_INSET: f32 = 3.0;
-const TRACK_VERTICAL_INSET: f32 = 4.0;
-const MIN_THUMB_HEIGHT: f32 = 28.0;
+const THUMB_EDGE_INSET: f32 = 3.0;
+const TRACK_EDGE_INSET: f32 = 4.0;
+const MIN_THUMB_LENGTH: f32 = 28.0;
 const FADE_IN_SECS: f32 = 0.14;
 const FADE_OUT_SECS: f32 = 0.28;
 const MAX_FRAME_DT_SECS: f32 = 0.1;
@@ -27,16 +27,54 @@ const AUTO_HIDE_FADE_FRAME_INTERVAL: Duration = Duration::from_millis(33);
 
 type CustomScrollHandler = Rc<dyn Fn(f32, &mut App)>;
 
+type OverflowChangeHandler = Box<dyn Fn(bool, EntityId, &mut App)>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ScrollbarAxis {
+    Vertical,
+    Horizontal,
+}
+
+impl ScrollbarAxis {
+    fn point_coord(self, pt: Point<Pixels>) -> Pixels {
+        match self {
+            Self::Vertical => pt.y,
+            Self::Horizontal => pt.x,
+        }
+    }
+
+    fn bounds_start(self, bounds: Bounds<Pixels>) -> Pixels {
+        match self {
+            Self::Vertical => bounds.top(),
+            Self::Horizontal => bounds.left(),
+        }
+    }
+
+    fn bounds_end(self, bounds: Bounds<Pixels>) -> Pixels {
+        match self {
+            Self::Vertical => bounds.bottom(),
+            Self::Horizontal => bounds.right(),
+        }
+    }
+
+    fn bounds_extent(self, bounds: Bounds<Pixels>) -> Pixels {
+        match self {
+            Self::Vertical => bounds.size.height,
+            Self::Horizontal => bounds.size.width,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct ScrollSample {
-    scroll_y: f32,
-    max_scroll_y: f32,
+    scroll: f32,
+    max_scroll: f32,
     following_tail: bool,
 }
 
 struct ScrollbarState {
     hovered: bool,
-    drag_grab_offset_y: Option<Pixels>,
+    drag_grab_offset: Option<Pixels>,
     revealed_until_timeout: bool,
     fade_progress: f32,
     last_frame_at: Option<Instant>,
@@ -50,7 +88,7 @@ impl ScrollbarState {
     fn new(auto_hide: bool) -> Self {
         Self {
             hovered: false,
-            drag_grab_offset_y: None,
+            drag_grab_offset: None,
             revealed_until_timeout: false,
             fade_progress: if auto_hide { 0.0 } else { 1.0 },
             last_frame_at: None,
@@ -108,7 +146,7 @@ impl ScrollbarState {
                                 state.hide_deadline = None;
                                 state.hide_task = None;
 
-                                if !state.hovered && state.drag_grab_offset_y.is_none() {
+                                if !state.hovered && state.drag_grab_offset.is_none() {
                                     state.revealed_until_timeout = false;
 
                                     App::notify(cx, view_id);
@@ -133,7 +171,7 @@ impl ScrollbarState {
         let rest_fade = if auto_hide { 0.0 } else { 1.0 };
 
         self.hovered
-            || self.drag_grab_offset_y.is_some()
+            || self.drag_grab_offset.is_some()
             || self.revealed_until_timeout
             || self.hide_task.is_some()
             || self.fade_task.is_some()
@@ -144,7 +182,7 @@ impl ScrollbarState {
 
     fn reset_when_unscrollable(&mut self, auto_hide: bool) {
         self.hovered = false;
-        self.drag_grab_offset_y = None;
+        self.drag_grab_offset = None;
 
         self.cancel_auto_hide();
 
@@ -200,19 +238,21 @@ impl ScrollbarState {
 }
 
 fn is_user_scroll_delta(prev: ScrollSample, next: ScrollSample) -> bool {
-    let dy = next.scroll_y - prev.scroll_y;
-    let dmax = next.max_scroll_y - prev.max_scroll_y;
+    let delta = next.scroll - prev.scroll;
+    let dmax = next.max_scroll - prev.max_scroll;
 
-    // Auto-following streaming tail growth shifts scroll_y by the exact content growth; do not
+    // Auto-following streaming tail growth shifts scroll by the exact content growth; do not
     // flash the scrollbar when the user is not actively scrolling.
-    let is_tail_growth =
-        prev.following_tail && next.following_tail && dmax.abs() > 0.5 && (dy - dmax).abs() <= 1.5;
+    let is_tail_growth = prev.following_tail
+        && next.following_tail
+        && dmax.abs() > 0.5
+        && (delta - dmax).abs() <= 1.5;
 
     if is_tail_growth {
         return false;
     }
 
-    dy.abs() > 0.5 || prev.following_tail != next.following_tail
+    delta.abs() > 0.5 || prev.following_tail != next.following_tail
 }
 
 #[derive(Clone)]
@@ -229,11 +269,15 @@ enum ScrollTarget {
 }
 
 impl ScrollTarget {
-    fn max_scroll_y(&self) -> f32 {
-        match self {
-            Self::Handle(handle) => f32::from(handle.max_offset().y),
-            Self::List(list) => f32::from(list.max_offset_for_scrollbar().y),
-            Self::Custom { total, visible, .. } => (*total - *visible).max(0.0),
+    fn max_scroll(&self, axis: ScrollbarAxis) -> f32 {
+        match (self, axis) {
+            (Self::Handle(handle), ScrollbarAxis::Vertical) => f32::from(handle.max_offset().y),
+            (Self::Handle(handle), ScrollbarAxis::Horizontal) => f32::from(handle.max_offset().x),
+            (Self::List(list), ScrollbarAxis::Vertical) => {
+                f32::from(list.max_offset_for_scrollbar().y)
+            }
+            (Self::List(_), ScrollbarAxis::Horizontal) => 0.0,
+            (Self::Custom { total, visible, .. }, _) => (*total - *visible).max(0.0),
         }
     }
 
@@ -245,17 +289,23 @@ impl ScrollTarget {
         }
     }
 
-    fn current_scroll_y(&self, max_scroll_y: f32) -> f32 {
-        match self {
-            Self::Handle(handle) => (-f32::from(handle.offset().y)).clamp(0.0, max_scroll_y),
-            Self::List(list) => {
+    fn current_scroll(&self, axis: ScrollbarAxis, max_scroll: f32) -> f32 {
+        match (self, axis) {
+            (Self::Handle(handle), ScrollbarAxis::Vertical) => {
+                (-f32::from(handle.offset().y)).clamp(0.0, max_scroll)
+            }
+            (Self::Handle(handle), ScrollbarAxis::Horizontal) => {
+                (-f32::from(handle.offset().x)).clamp(0.0, max_scroll)
+            }
+            (Self::List(list), ScrollbarAxis::Vertical) => {
                 if list.is_following_tail() || list.is_scrolled_to_end().unwrap_or(false) {
-                    return max_scroll_y;
+                    return max_scroll;
                 }
 
-                (-f32::from(list.scroll_px_offset_for_scrollbar().y)).clamp(0.0, max_scroll_y)
+                (-f32::from(list.scroll_px_offset_for_scrollbar().y)).clamp(0.0, max_scroll)
             }
-            Self::Custom { offset, .. } => offset.clamp(0.0, max_scroll_y),
+            (Self::List(_), ScrollbarAxis::Horizontal) => 0.0,
+            (Self::Custom { offset, .. }, _) => offset.clamp(0.0, max_scroll),
         }
     }
 
@@ -273,26 +323,42 @@ impl ScrollTarget {
         }
     }
 
-    fn viewport_height(&self, fallback: f32) -> f32 {
-        match self {
-            Self::Handle(handle) => f32::from(handle.bounds().size.height).max(fallback),
-            Self::List(list) => f32::from(list.viewport_bounds().size.height).max(fallback),
-            Self::Custom { visible, .. } => visible.max(1.0),
+    fn viewport_extent(&self, axis: ScrollbarAxis, fallback: f32) -> f32 {
+        match (self, axis) {
+            (Self::Handle(handle), ScrollbarAxis::Vertical) => {
+                f32::from(handle.bounds().size.height).max(fallback)
+            }
+            (Self::Handle(handle), ScrollbarAxis::Horizontal) => {
+                f32::from(handle.bounds().size.width).max(fallback)
+            }
+            (Self::List(list), ScrollbarAxis::Vertical) => {
+                f32::from(list.viewport_bounds().size.height).max(fallback)
+            }
+            (Self::List(list), ScrollbarAxis::Horizontal) => {
+                f32::from(list.viewport_bounds().size.width).max(fallback)
+            }
+            (Self::Custom { visible, .. }, _) => visible.max(1.0),
         }
     }
 
-    fn set_scroll_y(&self, scroll_y: f32, cx: &mut App) {
-        match self {
-            Self::Handle(handle) => {
+    fn set_scroll(&self, axis: ScrollbarAxis, scroll: f32, cx: &mut App) {
+        match (self, axis) {
+            (Self::Handle(handle), ScrollbarAxis::Vertical) => {
                 let current_x = handle.offset().x;
 
-                handle.set_offset(point(current_x, px(-scroll_y)));
+                handle.set_offset(point(current_x, px(-scroll)));
             }
-            Self::List(list) => {
-                list.set_offset_from_scrollbar(point(px(0.0), px(-scroll_y)));
+            (Self::Handle(handle), ScrollbarAxis::Horizontal) => {
+                let current_y = handle.offset().y;
+
+                handle.set_offset(point(px(-scroll), current_y));
             }
-            Self::Custom { on_scroll, .. } => {
-                on_scroll(scroll_y, cx);
+            (Self::List(list), ScrollbarAxis::Vertical) => {
+                list.set_offset_from_scrollbar(point(px(0.0), px(-scroll)));
+            }
+            (Self::List(_), ScrollbarAxis::Horizontal) => {}
+            (Self::Custom { on_scroll, .. }, _) => {
+                on_scroll(scroll, cx);
             }
         }
     }
@@ -310,19 +376,21 @@ impl ScrollTarget {
     }
 }
 
-/// Sleek overlay vertical scrollbar bound to a GPUI `ScrollHandle`, `ListState`, or custom virtual range.
-/// Automatically hides when content fits within the viewport and supports track click, thumb drag,
-/// custom thumb palette overrides, and optional auto-hide fade transitions.
+/// Sleek overlay scrollbar (vertical or horizontal) bound to a GPUI `ScrollHandle`, `ListState`,
+/// or custom virtual range. Automatically hides when content fits within the viewport and
+/// supports track click, thumb drag, custom thumb palette overrides, and optional auto-hide fades.
 #[derive(IntoElement)]
 pub struct Scrollbar {
     id: Option<ElementId>,
     caller: &'static Location<'static>,
+    axis: ScrollbarAxis,
     target: ScrollTarget,
     list_vertical_padding: f32,
     auto_hide_delay: Option<Duration>,
     thumb_colors: Option<(Hsla, Hsla, Hsla)>,
     scroll_viewport_bounds: Option<Bounds<Pixels>>,
     scroll_notify_view: Option<EntityId>,
+    on_overflow_change: Option<OverflowChangeHandler>,
 }
 
 impl Scrollbar {
@@ -334,12 +402,30 @@ impl Scrollbar {
         Self {
             id: None,
             caller: Location::caller(),
+            axis: ScrollbarAxis::Vertical,
             target: ScrollTarget::Handle(handle),
             list_vertical_padding: 0.0,
             auto_hide_delay: None,
             thumb_colors: None,
             scroll_viewport_bounds: None,
             scroll_notify_view: None,
+            on_overflow_change: None,
+        }
+    }
+
+    #[track_caller]
+    pub fn horizontal(handle: ScrollHandle) -> Self {
+        Self {
+            id: None,
+            caller: Location::caller(),
+            axis: ScrollbarAxis::Horizontal,
+            target: ScrollTarget::Handle(handle),
+            list_vertical_padding: 0.0,
+            auto_hide_delay: None,
+            thumb_colors: None,
+            scroll_viewport_bounds: None,
+            scroll_notify_view: None,
+            on_overflow_change: None,
         }
     }
 
@@ -348,12 +434,14 @@ impl Scrollbar {
         Self {
             id: None,
             caller: Location::caller(),
+            axis: ScrollbarAxis::Vertical,
             target: ScrollTarget::List(list_state),
             list_vertical_padding: 0.0,
             auto_hide_delay: None,
             thumb_colors: None,
             scroll_viewport_bounds: None,
             scroll_notify_view: None,
+            on_overflow_change: None,
         }
     }
 
@@ -369,6 +457,7 @@ impl Scrollbar {
         Self {
             id: None,
             caller: Location::caller(),
+            axis: ScrollbarAxis::Vertical,
             target: ScrollTarget::Custom {
                 total,
                 visible,
@@ -381,6 +470,7 @@ impl Scrollbar {
             thumb_colors: None,
             scroll_viewport_bounds: None,
             scroll_notify_view: None,
+            on_overflow_change: None,
         }
     }
 
@@ -441,6 +531,17 @@ impl Scrollbar {
     /// allowing the scrollbar itself to live in an isolated sibling `PaneSlot` view.
     pub fn notify_scroll_target(mut self, view_id: EntityId) -> Self {
         self.scroll_notify_view = Some(view_id);
+
+        self
+    }
+
+    /// Invoked during paint with `(is_overflowing, current_view_id, cx)` so host containers
+    /// can reserve track padding only when content overflows without polling.
+    pub(crate) fn on_overflow_change(
+        mut self,
+        handler: impl Fn(bool, EntityId, &mut App) + 'static,
+    ) -> Self {
+        self.on_overflow_change = Some(Box::new(handler));
 
         self
     }
@@ -532,6 +633,8 @@ impl RenderOnce for Scrollbar {
         let auto_hide_delay = self.auto_hide_delay;
         let scroll_viewport_override = self.scroll_viewport_bounds;
         let scroll_notify_view = self.scroll_notify_view;
+        let on_overflow_change = self.on_overflow_change;
+        let axis = self.axis;
 
         let state_id = self.id.unwrap_or(ElementId::CodeLocation(*self.caller));
 
@@ -542,13 +645,18 @@ impl RenderOnce for Scrollbar {
         let target = self.target;
         let list_vertical_padding = self.list_vertical_padding;
 
-        canvas(
+        let track = canvas(
             |bounds, window, _cx| window.insert_hitbox(bounds, HitboxBehavior::Normal),
             move |bounds, hitbox, window, cx| {
                 let current_view = window.current_view();
-                let base_max_scroll_y = target.max_scroll_y();
+                let base_max_scroll = target.max_scroll(axis);
+                let is_overflowing = base_max_scroll > 0.5;
 
-                if base_max_scroll_y <= 0.5 {
+                if let Some(handler) = &on_overflow_change {
+                    handler(is_overflowing, current_view, cx);
+                }
+
+                if !is_overflowing {
                     if state
                         .read(cx)
                         .needs_reset_when_unscrollable(auto_hide_delay.is_some())
@@ -563,43 +671,54 @@ impl RenderOnce for Scrollbar {
 
                 window.set_cursor_style(CursorStyle::Arrow, &hitbox);
 
-                let max_scroll_y = match target {
-                    ScrollTarget::Handle(_) | ScrollTarget::Custom { .. } => base_max_scroll_y,
-                    ScrollTarget::List(_) => base_max_scroll_y + list_vertical_padding,
+                let max_scroll = match (&target, axis) {
+                    (ScrollTarget::List(_), ScrollbarAxis::Vertical) => {
+                        base_max_scroll + list_vertical_padding
+                    }
+                    _ => base_max_scroll,
                 };
 
-                let track_top = bounds.top() + px(TRACK_VERTICAL_INSET);
+                let track_start = axis.bounds_start(bounds) + px(TRACK_EDGE_INSET);
 
-                let track_height =
-                    (bounds.size.height - px(TRACK_VERTICAL_INSET * 2.0)).max(px(1.0));
+                let track_extent =
+                    (axis.bounds_extent(bounds) - px(TRACK_EDGE_INSET * 2.0)).max(px(1.0));
 
-                let track_height_f32 = f32::from(track_height);
-                let viewport_height = target.viewport_height(track_height_f32);
-                let content_height = viewport_height + max_scroll_y;
+                let track_extent_f32 = f32::from(track_extent);
+                let viewport_extent = target.viewport_extent(axis, track_extent_f32);
+                let content_extent = viewport_extent + max_scroll;
 
-                let thumb_height_f32 = ((viewport_height / content_height) * track_height_f32)
-                    .clamp(MIN_THUMB_HEIGHT, track_height_f32);
+                let thumb_length_f32 = ((viewport_extent / content_extent) * track_extent_f32)
+                    .clamp(MIN_THUMB_LENGTH, track_extent_f32);
 
-                let scrollable_track = (track_height_f32 - thumb_height_f32).max(1.0);
-                let current_scroll_y = target.current_scroll_y(max_scroll_y);
-                let scroll_ratio = (current_scroll_y / max_scroll_y).clamp(0.0, 1.0);
-                let thumb_y = track_top + px(scrollable_track * scroll_ratio);
+                let scrollable_track = (track_extent_f32 - thumb_length_f32).max(1.0);
+                let current_scroll = target.current_scroll(axis, max_scroll);
+                let scroll_ratio = (current_scroll / max_scroll).clamp(0.0, 1.0);
+                let thumb_pos = track_start + px(scrollable_track * scroll_ratio);
 
-                let thumb_bounds = Bounds::new(
-                    point(
-                        bounds.right() - px(THUMB_RIGHT_INSET + THUMB_WIDTH),
-                        thumb_y,
+                let thumb_bounds = match axis {
+                    ScrollbarAxis::Vertical => Bounds::new(
+                        point(
+                            bounds.right() - px(THUMB_EDGE_INSET + THUMB_WIDTH),
+                            thumb_pos,
+                        ),
+                        size(px(THUMB_WIDTH), px(thumb_length_f32)),
                     ),
-                    size(px(THUMB_WIDTH), px(thumb_height_f32)),
-                );
+                    ScrollbarAxis::Horizontal => Bounds::new(
+                        point(
+                            thumb_pos,
+                            bounds.bottom() - px(THUMB_EDGE_INSET + THUMB_WIDTH),
+                        ),
+                        size(px(thumb_length_f32), px(THUMB_WIDTH)),
+                    ),
+                };
 
                 let (is_dragging, is_hovered, opacity) = if let Some(delay) = auto_hide_delay {
                     let now = cx.background_executor().now();
                     let reduce_motion = cx.reduce_motion();
 
                     let sample = ScrollSample {
-                        scroll_y: current_scroll_y,
-                        max_scroll_y,
+                        scroll: current_scroll,
+                        max_scroll,
                         following_tail: target.is_following_tail(),
                     };
 
@@ -607,14 +726,14 @@ impl RenderOnce for Scrollbar {
                         if let Some(prev) = s.last_sample
                             && is_user_scroll_delta(prev, sample)
                             && !s.hovered
-                            && s.drag_grab_offset_y.is_none()
+                            && s.drag_grab_offset.is_none()
                         {
                             s.schedule_auto_hide(delay, current_view, cx);
                         }
 
                         s.last_sample = Some(sample);
 
-                        let is_dragging = s.drag_grab_offset_y.is_some();
+                        let is_dragging = s.drag_grab_offset.is_some();
                         let is_hovered = s.hovered;
 
                         let target_opacity =
@@ -638,7 +757,7 @@ impl RenderOnce for Scrollbar {
                     let s = state.read(cx);
 
                     (
-                        s.drag_grab_offset_y.is_some(),
+                        s.drag_grab_offset.is_some(),
                         s.hovered || hitbox.is_hovered(window),
                         1.0,
                     )
@@ -665,16 +784,22 @@ impl RenderOnce for Scrollbar {
                     ));
                 }
 
-                let scroll_to_thumb_top = {
+                let scroll_to_thumb_start = {
                     let target = target.clone();
 
-                    move |desired_thumb_top: f32, offset_y: f32, cx: &mut App| {
-                        let rel = (desired_thumb_top - (f32::from(track_top) + offset_y))
+                    move |desired_thumb_start: f32, offset_axis: f32, cx: &mut App| -> bool {
+                        let rel = (desired_thumb_start - (f32::from(track_start) + offset_axis))
                             .clamp(0.0, scrollable_track);
 
                         let ratio = rel / scrollable_track;
+                        let next_scroll = ratio * max_scroll;
+                        let prev_scroll = target.current_scroll(axis, max_scroll);
 
-                        target.set_scroll_y(ratio * max_scroll_y, cx);
+                        if (next_scroll - prev_scroll).abs() <= 0.01 {
+                            return false;
+                        }
+
+                        target.set_scroll(axis, next_scroll, cx);
 
                         cx.notify(current_view);
 
@@ -683,6 +808,8 @@ impl RenderOnce for Scrollbar {
                         {
                             cx.notify(target_view);
                         }
+
+                        true
                     }
                 };
 
@@ -704,7 +831,7 @@ impl RenderOnce for Scrollbar {
                             }
 
                             let should_notify = state_scroll.update(cx, |s, cx| {
-                                if s.hovered || s.drag_grab_offset_y.is_some() {
+                                if s.hovered || s.drag_grab_offset.is_some() {
                                     return false;
                                 }
 
@@ -725,7 +852,7 @@ impl RenderOnce for Scrollbar {
 
                 let state_down = state.clone();
                 let target_down = target.clone();
-                let scroll_down = scroll_to_thumb_top.clone();
+                let scroll_down = scroll_to_thumb_start.clone();
                 let hitbox_down = hitbox.clone();
 
                 window.on_mouse_event_with_offset(
@@ -742,41 +869,43 @@ impl RenderOnce for Scrollbar {
 
                         target_down.drag_started();
 
-                        let translated_top = thumb_bounds.top() + offset.y;
-                        let translated_bottom = thumb_bounds.bottom() + offset.y;
+                        let offset_axis = axis.point_coord(offset);
+                        let event_pos = axis.point_coord(event.position);
+                        let translated_start = axis.bounds_start(thumb_bounds) + offset_axis;
+                        let translated_end = axis.bounds_end(thumb_bounds) + offset_axis;
 
-                        if event.position.y >= translated_top
-                            && event.position.y <= translated_bottom
-                        {
-                            let grab = event.position.y - translated_top;
+                        if event_pos >= translated_start && event_pos <= translated_end {
+                            let grab = event_pos - translated_start;
 
                             state_down.update(cx, |s, _| {
                                 s.hovered = true;
 
                                 s.cancel_auto_hide();
 
-                                s.drag_grab_offset_y = Some(grab);
+                                s.drag_grab_offset = Some(grab);
                             });
 
                             cx.notify(current_view);
                         } else {
-                            let centered_top = f32::from(event.position.y) - thumb_height_f32 * 0.5;
+                            let centered_start = f32::from(event_pos) - thumb_length_f32 * 0.5;
 
                             state_down.update(cx, |s, _| {
                                 s.hovered = true;
 
                                 s.cancel_auto_hide();
 
-                                s.drag_grab_offset_y = Some(px(thumb_height_f32 * 0.5));
+                                s.drag_grab_offset = Some(px(thumb_length_f32 * 0.5));
                             });
 
-                            scroll_down(centered_top, f32::from(offset.y), cx);
+                            if !scroll_down(centered_start, f32::from(offset_axis), cx) {
+                                cx.notify(current_view);
+                            }
                         }
                     },
                 );
 
                 let state_move = state.clone();
-                let scroll_move = scroll_to_thumb_top;
+                let scroll_move = scroll_to_thumb_start;
                 let hitbox_move = hitbox.clone();
 
                 window.on_mouse_event_with_offset(
@@ -785,12 +914,14 @@ impl RenderOnce for Scrollbar {
                             return;
                         }
 
-                        let grab = state_move.read(cx).drag_grab_offset_y;
+                        let grab = state_move.read(cx).drag_grab_offset;
 
                         if let Some(grab_offset) = grab {
-                            let desired_top = f32::from(event.position.y - grab_offset);
+                            let event_pos = axis.point_coord(event.position);
+                            let offset_axis = axis.point_coord(offset);
+                            let desired_start = f32::from(event_pos - grab_offset);
 
-                            scroll_move(desired_top, f32::from(offset.y), cx);
+                            scroll_move(desired_start, f32::from(offset_axis), cx);
 
                             return;
                         }
@@ -831,7 +962,7 @@ impl RenderOnce for Scrollbar {
                             s.hovered = false;
 
                             if let Some(delay) = auto_hide_delay
-                                && s.drag_grab_offset_y.is_none()
+                                && s.drag_grab_offset.is_none()
                             {
                                 s.schedule_auto_hide(delay, current_view, cx);
                             }
@@ -853,14 +984,14 @@ impl RenderOnce for Scrollbar {
                     move |event: &MouseUpEvent, _offset, phase, window, cx| {
                         if phase == DispatchPhase::Bubble
                             && event.button == MouseButton::Left
-                            && state_up.read(cx).drag_grab_offset_y.is_some()
+                            && state_up.read(cx).drag_grab_offset.is_some()
                         {
                             target_up.drag_ended();
 
                             let over = hitbox_up.is_hovered(window);
 
                             state_up.update(cx, |s, cx| {
-                                s.drag_grab_offset_y = None;
+                                s.drag_grab_offset = None;
                                 s.hovered = over;
 
                                 if let Some(delay) = auto_hide_delay {
@@ -877,12 +1008,22 @@ impl RenderOnce for Scrollbar {
                     },
                 );
             },
-        )
-        .absolute()
-        .top_0()
-        .bottom_0()
-        .right_0()
-        .w(px(TRACK_HIT_WIDTH))
+        );
+
+        match axis {
+            ScrollbarAxis::Vertical => track
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .right_0()
+                .w(px(TRACK_HIT_WIDTH)),
+            ScrollbarAxis::Horizontal => track
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .h(px(TRACK_HIT_WIDTH)),
+        }
     }
 }
 
@@ -893,14 +1034,14 @@ mod tests {
     #[test]
     fn streaming_tail_growth_does_not_count_as_user_scroll() {
         let prev = ScrollSample {
-            scroll_y: 400.0,
-            max_scroll_y: 400.0,
+            scroll: 400.0,
+            max_scroll: 400.0,
             following_tail: true,
         };
 
         let next = ScrollSample {
-            scroll_y: 448.0,
-            max_scroll_y: 448.0,
+            scroll: 448.0,
+            max_scroll: 448.0,
             following_tail: true,
         };
 
@@ -910,22 +1051,22 @@ mod tests {
     #[test]
     fn scrolling_away_from_tail_or_moving_offset_counts_as_user_scroll() {
         let at_tail = ScrollSample {
-            scroll_y: 400.0,
-            max_scroll_y: 400.0,
+            scroll: 400.0,
+            max_scroll: 400.0,
             following_tail: true,
         };
 
         let scrolled_up = ScrollSample {
-            scroll_y: 320.0,
-            max_scroll_y: 400.0,
+            scroll: 320.0,
+            max_scroll: 400.0,
             following_tail: false,
         };
 
         assert!(is_user_scroll_delta(at_tail, scrolled_up));
 
         let scrolled_more = ScrollSample {
-            scroll_y: 260.0,
-            max_scroll_y: 400.0,
+            scroll: 260.0,
+            max_scroll: 400.0,
             following_tail: false,
         };
 

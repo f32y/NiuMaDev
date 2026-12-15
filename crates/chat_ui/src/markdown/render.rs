@@ -12,10 +12,12 @@ use gpui::{
     transparent_black,
 };
 use nmd_i18n::tr;
-use nmd_ui::{ActiveTheme, Icon, IconName, Spinner, Theme, tooltip_text};
+use nmd_ui::{ActiveTheme, HorizontalScrollArea, Icon, IconName, Spinner, Theme, tooltip_text};
 
 use super::inline_math::InlineMathTextElement;
-use super::parser::{build_collapsed_code_preview, build_streaming_code_tail_preview};
+use super::parser::{
+    TABLE_COL_MIN_WIDTH, build_collapsed_code_preview, build_streaming_code_tail_preview,
+};
 use super::{
     FootnoteItem, INITIAL_VISIBLE_CODE_LINES, INITIAL_VISIBLE_TABLE_ROWS, InlineSpanKind,
     MarkdownBlock, StyledSpans, TableAlignment, blockquote_child_block_idx,
@@ -1866,13 +1868,11 @@ fn render_code_body_section(
         StyledText::new(visible_code).into_any_element()
     };
 
-    let scroll_body = div()
-        .id(SharedString::from(format!(
-            "{block_key}-{scroll_id_suffix}"
-        )))
-        .w_full()
-        .overflow_x_scroll()
-        .restrict_scroll_to_axis()
+    let scroll_id = SharedString::from(format!("{block_key}-{scroll_id_suffix}"));
+
+    let scroll_body = HorizontalScrollArea::new(scroll_id.clone())
+        .reserve_scrollbar_space(false)
+        .debug_selector(move || scroll_id.to_string())
         .child(
             div()
                 .min_w_full()
@@ -1955,6 +1955,52 @@ fn render_code_body_section(
     CodeBodySection { body, footer }
 }
 
+const TABLE_COMPACT_COL_THRESHOLD: f32 = 76.0;
+
+#[derive(Clone, Copy)]
+struct TableCellLayout {
+    any_wide_col: bool,
+    cell_px: f32,
+    font_size: f32,
+    bold: bool,
+}
+
+fn build_table_cell(
+    col_idx: usize,
+    min_w: f32,
+    align: TableAlignment,
+    layout: TableCellLayout,
+    theme: &Theme,
+) -> gpui::Div {
+    let mut cell_el = div()
+        .flex()
+        .flex_col()
+        .px(px(layout.cell_px))
+        .py(px(7.0))
+        .text_size(px(layout.font_size))
+        .text_color(theme.fg_primary);
+
+    if layout.bold {
+        cell_el = cell_el.font_weight(FontWeight::SEMIBOLD);
+    }
+
+    if layout.any_wide_col && min_w <= TABLE_COMPACT_COL_THRESHOLD {
+        cell_el = cell_el.flex_shrink_0().w(px(min_w));
+    } else {
+        cell_el = cell_el.flex_1().min_w(px(min_w));
+    }
+
+    if col_idx > 0 {
+        cell_el = cell_el.border_l_1().border_color(theme.border_subtle);
+    }
+
+    match align {
+        TableAlignment::Left => cell_el.items_start().text_left(),
+        TableAlignment::Center => cell_el.items_center().text_center(),
+        TableAlignment::Right => cell_el.items_end().text_right(),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_table(
     alignments: &[TableAlignment],
@@ -1968,10 +2014,18 @@ fn render_table(
     pending_math: &mut Vec<MathRenderRequest>,
     cx: &App,
 ) -> AnyElement {
+    let col_count = col_min_widths_bits.len().max(headers.len());
+
+    let cell_px = if col_count >= 5 { 8.0 } else { 10.0 };
+
     let total_min_w: f32 = col_min_widths_bits
         .iter()
         .map(|&bits| f32::from_bits(bits))
         .sum();
+
+    let any_wide_col = col_min_widths_bits
+        .iter()
+        .any(|&bits| f32::from_bits(bits) > TABLE_COMPACT_COL_THRESHOLD);
 
     let table_id = SharedString::from(format!("{}-table-scroll-{block_idx}", ctx.row_key));
     let table_key = SharedString::from(format!("{}-table-{block_idx}", ctx.row_key));
@@ -1990,6 +2044,20 @@ fn render_table(
         rows
     };
 
+    let header_layout = TableCellLayout {
+        any_wide_col,
+        cell_px,
+        font_size: 12.5,
+        bold: true,
+    };
+
+    let body_layout = TableCellLayout {
+        any_wide_col,
+        cell_px,
+        font_size: 13.0,
+        bold: false,
+    };
+
     let mut inner = div().flex().flex_col().w_full().min_w(px(total_min_w));
 
     if !headers.is_empty() {
@@ -2005,28 +2073,9 @@ fn render_table(
 
             let min_w = col_min_widths_bits
                 .get(col_idx)
-                .map_or(88.0, |&bits| f32::from_bits(bits));
+                .map_or(TABLE_COL_MIN_WIDTH, |&bits| f32::from_bits(bits));
 
-            let mut cell_el = div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w(px(min_w))
-                .px(px(10.0))
-                .py(px(7.0))
-                .text_size(px(12.5))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.fg_primary);
-
-            if col_idx > 0 {
-                cell_el = cell_el.border_l_1().border_color(theme.border_subtle);
-            }
-
-            cell_el = match align {
-                TableAlignment::Left => cell_el.items_start().text_left(),
-                TableAlignment::Center => cell_el.items_center().text_center(),
-                TableAlignment::Right => cell_el.items_end().text_right(),
-            };
+            let cell_el = build_table_cell(col_idx, min_w, align, header_layout, theme);
 
             header_row = header_row.child(cell_el.child(render_selectable_spans(
                 cell,
@@ -2058,27 +2107,9 @@ fn render_table(
 
             let min_w = col_min_widths_bits
                 .get(col_idx)
-                .map_or(88.0, |&bits| f32::from_bits(bits));
+                .map_or(TABLE_COL_MIN_WIDTH, |&bits| f32::from_bits(bits));
 
-            let mut cell_el = div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w(px(min_w))
-                .px(px(10.0))
-                .py(px(7.0))
-                .text_size(px(13.0))
-                .text_color(theme.fg_primary);
-
-            if col_idx > 0 {
-                cell_el = cell_el.border_l_1().border_color(theme.border_subtle);
-            }
-
-            cell_el = match align {
-                TableAlignment::Left => cell_el.items_start().text_left(),
-                TableAlignment::Center => cell_el.items_center().text_center(),
-                TableAlignment::Right => cell_el.items_end().text_right(),
-            };
+            let cell_el = build_table_cell(col_idx, min_w, align, body_layout, theme);
 
             row_el = row_el.child(cell_el.child(render_selectable_spans(
                 cell,
@@ -2094,11 +2125,12 @@ fn render_table(
         inner = inner.child(row_el);
     }
 
-    let scroll_el = div()
-        .id(table_id)
-        .w_full()
-        .overflow_x_scroll()
-        .restrict_scroll_to_axis()
+    let scroll_el = HorizontalScrollArea::new(table_id)
+        .debug_selector({
+            let id = table_key.clone();
+
+            move || format!("{id}-scroll")
+        })
         .child(inner);
 
     let mut card = div()

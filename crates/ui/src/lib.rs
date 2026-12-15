@@ -43,7 +43,7 @@ pub use crate::popover_menu::{MenuTrigger, PopoverMenu};
 pub use crate::progress::{ProgressBar, ProgressRing};
 pub use crate::radio::Radio;
 pub use crate::resizable_split::{ResizableSplit, SplitAxis, SplitDirection};
-pub use crate::scroll_area::ScrollArea;
+pub use crate::scroll_area::{HorizontalScrollArea, ScrollArea};
 pub use crate::scrollbar::{ListScrollbarView, SCROLLBAR_TRACK_WIDTH, Scrollbar};
 pub use crate::segmented_control::{SegmentOption, SegmentedControl};
 pub use crate::select::{Select, SelectAlign, SelectOption};

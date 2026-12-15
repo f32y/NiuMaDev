@@ -5776,3 +5776,118 @@ async fn chat_view_renders_inline_math_flow_with_find_and_zero_extra_redraws(
 
     visual_cx.update(|_window, cx| clear_math_cache(cx));
 }
+
+#[gpui::test]
+fn wide_markdown_table_and_code_block_mount_horizontal_scroll_containers_without_redraw_churn(
+    cx: &mut TestAppContext,
+) {
+    use gpui::MouseButton;
+
+    cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Dark));
+
+    let chat_id = ChatId::from("chat-wide-table-code");
+
+    let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
+        ChatView::new(
+            chat_id.clone(),
+            "NiuMaDev".to_string(),
+            ChatWidthPreference::Comfortable,
+            cx,
+        )
+    });
+
+    let long_code_line = "let very_long_identifier_for_horizontal_scroll_testing = ".to_string()
+        + &"segment_".repeat(28)
+        + "end;";
+
+    let md = format!(
+        concat!(
+            "| # | Column A Description | Column B Description | Col C | Col D | Col E | Col F | Col G | Col H | Col I |\n",
+            "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n",
+            "| 1 | Long explanation text A | Long explanation text B | 100 | 200 | 300 | 400 | 500 | 600 | 700 |\n\n",
+            "```rust\n{}\n```"
+        ),
+        long_code_line
+    );
+
+    let items = vec![assistant_item("a-wide", 1, &md, false, 1_000)];
+
+    pane.update(visual_cx, |pane, cx| {
+        pane.apply_snapshot(
+            ChatSnapshot {
+                chat_id: chat_id.clone(),
+                cursor: ViewCursor {
+                    revision: 1,
+                    start_index: 0,
+                    end_index: items.len(),
+                    total_items: items.len(),
+                },
+                items,
+                slots: ViewSlots {
+                    phase: ChatPhase::Ready,
+                    title: "Wide Table & Code".to_string(),
+                    ..ViewSlots::default()
+                },
+            },
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    let table_scroll_bounds = visual_cx
+        .debug_bounds("assistant-a-wide-table-0-scroll")
+        .expect("wide table HorizontalScrollArea must be mounted");
+
+    let code_scroll_bounds = visual_cx
+        .debug_bounds("assistant-a-wide-code-1-scroll")
+        .expect("wide code block HorizontalScrollArea must be mounted");
+
+    assert!(f32::from(table_scroll_bounds.size.width) > 100.0);
+    assert!(f32::from(code_scroll_bounds.size.width) > 100.0);
+
+    // Settled frames must not cause continuous redraws.
+    let settled = pane.read_with(visual_cx, |pane, _| pane.render_count());
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        pane.read_with(visual_cx, |pane, _| pane.render_count()),
+        settled,
+        "horizontal scrollbars in Markdown must not trigger idle redraw churn"
+    );
+
+    // Clicking the bottom scrollbar track and sending Shift + wheel on both table and code block
+    // must run cleanly without panics or redraw storms.
+    let table_track = point(
+        table_scroll_bounds.right() - px(16.0),
+        table_scroll_bounds.bottom() - px(6.0),
+    );
+
+    visual_cx.simulate_mouse_down(table_track, MouseButton::Left, Modifiers::none());
+    visual_cx.simulate_mouse_up(table_track, MouseButton::Left, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    visual_cx.simulate_event(ScrollEvent {
+        position: code_scroll_bounds.center(),
+        delta: ScrollDelta::Pixels(point(px(0.0), px(-120.0))),
+        modifiers: Modifiers {
+            shift: true,
+            ..Modifiers::none()
+        },
+        touch_phase: TouchPhase::Moved,
+        source: ScrollSource::default(),
+    });
+
+    visual_cx.run_until_parked();
+
+    let after_interact = pane.read_with(visual_cx, |pane, _| pane.render_count());
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        pane.read_with(visual_cx, |pane, _| pane.render_count()),
+        after_interact,
+        "after horizontal scroll interaction, ChatView must settle with zero extra redraws"
+    );
+}

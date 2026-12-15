@@ -11,10 +11,10 @@ use gpui::{
 };
 use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, AnimatedPresence, Checkbox, CollapsibleReveal,
-    ConfirmDialog, ConfirmTone, MAX_TOASTS, ModalDialog, OverlayHost, OverlayLayer, OverlayMotion,
-    Radio, Scrollbar, SegmentOption, SegmentedControl, SettingRow, SubmitShortcut, TextAreaEvent,
-    TextAreaView, TextInputEvent, TextInputView, ToastQueue, ToastTone, ToastViewport,
-    ToggleSwitch, ValueStepper, render_rotating_chevron,
+    ConfirmDialog, ConfirmTone, HorizontalScrollArea, MAX_TOASTS, ModalDialog, OverlayHost,
+    OverlayLayer, OverlayMotion, Radio, Scrollbar, SegmentOption, SegmentedControl, SettingRow,
+    SubmitShortcut, TextAreaEvent, TextAreaView, TextInputEvent, TextInputView, ToastQueue,
+    ToastTone, ToastViewport, ToggleSwitch, ValueStepper, render_rotating_chevron,
 };
 
 #[gpui::test]
@@ -2726,5 +2726,140 @@ fn text_area_auto_scrolls_cursor_on_edit_and_supports_overflow_scrollbar(cx: &mu
     assert!(
         (pasted_scroll_y - pasted_max_scroll_y).abs() <= 1.0,
         "pasting overflowing text from empty state must scroll to bottom: scroll={pasted_scroll_y}, max={pasted_max_scroll_y}"
+    );
+}
+
+#[gpui::test]
+fn horizontal_scroll_area_supports_scrollbar_drag_track_click_and_shift_wheel(
+    cx: &mut TestAppContext,
+) {
+    struct HorizontalHost {
+        wide_handle: ScrollHandle,
+        fit_handle: ScrollHandle,
+        render_count: Cell<usize>,
+    }
+
+    impl Render for HorizontalHost {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            self.render_count.set(self.render_count.get() + 1);
+
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .w(px(300.0))
+                .child(
+                    HorizontalScrollArea::new("test-wide-hscroll")
+                        .handle(self.wide_handle.clone())
+                        .debug_selector(|| "test-wide-hscroll".to_string())
+                        .child(div().w(px(800.0)).h(px(48.0)).child("wide content")),
+                )
+                .child(
+                    HorizontalScrollArea::new("test-fit-hscroll")
+                        .handle(self.fit_handle.clone())
+                        .debug_selector(|| "test-fit-hscroll".to_string())
+                        .child(div().w(px(180.0)).h(px(48.0)).child("fit content")),
+                )
+        }
+    }
+
+    cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light));
+
+    let wide_handle = ScrollHandle::new();
+    let fit_handle = ScrollHandle::new();
+
+    let (view, visual_cx) = cx.add_window_view(|_window, _cx| HorizontalHost {
+        wide_handle: wide_handle.clone(),
+        fit_handle: fit_handle.clone(),
+        render_count: Cell::new(0),
+    });
+
+    visual_cx.run_until_parked();
+
+    let max_x = f32::from(wide_handle.max_offset().x);
+
+    assert!(
+        max_x >= 490.0,
+        "800px content inside 300px viewport should overflow horizontally by ~500px, got {max_x}"
+    );
+    assert!(
+        f32::from(fit_handle.max_offset().x) <= 0.5,
+        "180px content inside 300px viewport must not overflow horizontally"
+    );
+
+    let wide_bounds = visual_cx
+        .debug_bounds("test-wide-hscroll")
+        .expect("wide HorizontalScrollArea bounds");
+
+    let fit_bounds = visual_cx
+        .debug_bounds("test-fit-hscroll")
+        .expect("fit HorizontalScrollArea bounds");
+
+    assert!(
+        f32::from(wide_bounds.size.height) > f32::from(fit_bounds.size.height),
+        "overflowing HorizontalScrollArea should reserve bottom scrollbar track height while non-overflowing stays compact"
+    );
+
+    // Steady-state idle frames must not keep redrawing.
+    let settled_renders = view.read_with(visual_cx, |h, _| h.render_count.get());
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        view.read_with(visual_cx, |h, _| h.render_count.get()),
+        settled_renders,
+        "settled HorizontalScrollArea must incur zero idle redraws"
+    );
+
+    // 1. Clicking near the right side of the horizontal scrollbar track scrolls right.
+    let track_y = wide_bounds.bottom() - px(6.0);
+    let track_right = point(wide_bounds.right() - px(16.0), track_y);
+
+    visual_cx.simulate_mouse_down(track_right, MouseButton::Left, Modifiers::none());
+    visual_cx.simulate_mouse_up(track_right, MouseButton::Left, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let after_right_click_x = -f32::from(wide_handle.offset().x);
+
+    assert!(
+        after_right_click_x > max_x * 0.6,
+        "clicking right end of horizontal scrollbar track must scroll right, got {after_right_click_x} / {max_x}"
+    );
+
+    // 2. Dragging the thumb leftwards scrolls back toward the left edge.
+    let drag_start = point(wide_bounds.right() - px(24.0), track_y);
+    let drag_end = point(wide_bounds.left() + px(16.0), track_y);
+
+    visual_cx.simulate_mouse_down(drag_start, MouseButton::Left, Modifiers::none());
+    visual_cx.simulate_mouse_move(drag_end, Some(MouseButton::Left), Modifiers::none());
+    visual_cx.simulate_mouse_up(drag_end, MouseButton::Left, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let after_drag_left_x = -f32::from(wide_handle.offset().x);
+
+    assert!(
+        after_drag_left_x <= 24.0,
+        "dragging horizontal thumb back to left should return near 0, got {after_drag_left_x}"
+    );
+
+    // 3. Shift + vertical wheel scrolls horizontally when OS reports vertical delta only.
+    visual_cx.simulate_event(ScrollEvent {
+        position: wide_bounds.center(),
+        delta: ScrollDelta::Pixels(point(px(0.0), px(-120.0))),
+        modifiers: Modifiers {
+            shift: true,
+            ..Modifiers::none()
+        },
+        touch_phase: TouchPhase::Moved,
+        source: ScrollSource::default(),
+    });
+
+    visual_cx.run_until_parked();
+
+    let after_shift_wheel_x = -f32::from(wide_handle.offset().x);
+
+    assert!(
+        after_shift_wheel_x >= 100.0,
+        "Shift + vertical wheel must scroll horizontally, got {after_shift_wheel_x}"
     );
 }
