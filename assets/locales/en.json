@@ -83,6 +83,8 @@
     "find_match_case": "Match Case",
     "copy": "Copy",
     "copied": "Copied",
+    "wrap_lines_on": "Word wrap: On",
+    "wrap_lines_off": "Word wrap: Off",
     "rewind": "Rewind to here",
     "rewound_conversation_toast": "Rewound conversation to turn %{turn}",
     "rewound_both_toast": "Rewound conversation and restored files to turn %{turn}",

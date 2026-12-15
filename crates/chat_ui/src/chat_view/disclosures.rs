@@ -298,8 +298,8 @@ impl ChatView {
         self.toggle_key_set(block_key, |this| &mut this.expanded_code_blocks, cx);
     }
 
-    pub(super) fn toggle_mermaid_code(&mut self, block_key: SharedString, cx: &mut Context<Self>) {
-        self.toggle_key_set(block_key, |this| &mut this.mermaid_code_blocks, cx);
+    pub(super) fn toggle_markdown_view(&mut self, block_key: SharedString, cx: &mut Context<Self>) {
+        self.toggle_key_set(block_key, |this| &mut this.markdown_view_toggles, cx);
     }
 
     pub(super) fn apply_list_update(&self, update: GrouperUpdate, force_reset: bool) {

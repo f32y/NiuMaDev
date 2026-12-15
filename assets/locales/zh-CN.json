@@ -83,6 +83,8 @@
     "find_match_case": "区分大小写",
     "copy": "复制",
     "copied": "已复制",
+    "wrap_lines_on": "自动换行：开",
+    "wrap_lines_off": "自动换行：关",
     "rewind": "撤回到此处",
     "rewound_conversation_toast": "已将对话撤回到第 %{turn} 轮",
     "rewound_both_toast": "已撤回对话并恢复文件到第 %{turn} 轮",

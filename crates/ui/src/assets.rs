@@ -122,6 +122,7 @@ define_svg_enum!(
     TriangleAlert => "triangle-alert",
     Upload => "upload",
     UserX => "user-x",
+    WrapText => "wrap-text",
     Wrench => "wrench",
     X => "x",
 );

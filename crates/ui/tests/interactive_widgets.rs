@@ -6,7 +6,7 @@ use gpui::{
     AppContext, ClipboardEntry, ClipboardItem, Context, Entity, EntityInputHandler, FocusHandle,
     Image, ImageFormat, InteractiveElement, IntoElement, Modifiers, MouseButton, MouseExitEvent,
     OperatingSystem, ParentElement, Render, ScrollDelta, ScrollEvent, ScrollHandle, ScrollSource,
-    SharedString, StatefulInteractiveElement, Styled, TestAppContext, TouchPhase,
+    SharedString, StatefulInteractiveElement, Styled, StyledText, TestAppContext, TouchPhase,
     VisualTestContext, Window, WindowAppearance, div, point, px, size,
 };
 use nmd_ui::{
@@ -2861,5 +2861,134 @@ fn horizontal_scroll_area_supports_scrollbar_drag_track_click_and_shift_wheel(
     assert!(
         after_shift_wheel_x >= 100.0,
         "Shift + vertical wheel must scroll horizontally, got {after_shift_wheel_x}"
+    );
+}
+
+#[gpui::test]
+fn horizontal_scroll_area_measures_nowrap_text_overflow_and_preserves_wrapping_min_width(
+    cx: &mut TestAppContext,
+) {
+    struct LayoutModesHost {
+        wide_code_handle: ScrollHandle,
+        short_code_handle: ScrollHandle,
+        table_handle: ScrollHandle,
+        wide_code: SharedString,
+        long_cell: SharedString,
+    }
+
+    impl Render for LayoutModesHost {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .w(px(300.0))
+                .child(
+                    HorizontalScrollArea::new("test-wide-code-hscroll")
+                        .handle(self.wide_code_handle.clone())
+                        .debug_selector(|| "test-wide-code-hscroll".to_string())
+                        .child(
+                            div()
+                                .min_w_full()
+                                .whitespace_nowrap()
+                                .px(px(12.0))
+                                .py(px(10.0))
+                                .child(StyledText::new(self.wide_code.clone())),
+                        ),
+                )
+                .child(
+                    HorizontalScrollArea::new("test-short-code-hscroll")
+                        .handle(self.short_code_handle.clone())
+                        .debug_selector(|| "test-short-code-hscroll".to_string())
+                        .child(
+                            div()
+                                .min_w_full()
+                                .whitespace_nowrap()
+                                .px(px(12.0))
+                                .py(px(10.0))
+                                .child(StyledText::new("short")),
+                        ),
+                )
+                .child(
+                    HorizontalScrollArea::new("test-table-min-w-hscroll")
+                        .handle(self.table_handle.clone())
+                        .debug_selector(|| "test-table-min-w-hscroll".to_string())
+                        .child(
+                            div().flex().flex_col().w_full().min_w(px(500.0)).child(
+                                div()
+                                    .w_full()
+                                    .child(StyledText::new(self.long_cell.clone())),
+                            ),
+                        ),
+                )
+        }
+    }
+
+    cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light));
+
+    let wide_code_handle = ScrollHandle::new();
+    let short_code_handle = ScrollHandle::new();
+    let table_handle = ScrollHandle::new();
+    let wide_code = SharedString::from("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_".repeat(8));
+
+    let long_cell = SharedString::from(
+        "wrapping table cell text that must stay within min_w instead of expanding to max-content "
+            .repeat(6),
+    );
+
+    let (_view, visual_cx) = cx.add_window_view(|_window, _cx| LayoutModesHost {
+        wide_code_handle: wide_code_handle.clone(),
+        short_code_handle: short_code_handle.clone(),
+        table_handle: table_handle.clone(),
+        wide_code,
+        long_cell,
+    });
+
+    visual_cx.run_until_parked();
+
+    let code_max_x = f32::from(wide_code_handle.max_offset().x);
+    let short_max_x = f32::from(short_code_handle.max_offset().x);
+    let table_max_x = f32::from(table_handle.max_offset().x);
+
+    assert!(
+        code_max_x > 200.0,
+        "wide nowrap code block must report horizontal overflow, got max_offset.x = {code_max_x}"
+    );
+    assert!(
+        short_max_x <= 0.5,
+        "short nowrap code block must not overflow horizontally, got max_offset.x = {short_max_x}"
+    );
+    assert!(
+        (190.0..=210.0).contains(&table_max_x),
+        "table with w_full().min_w(500) inside 300px viewport must overflow by ~200px without expanding to max-content, got {table_max_x}"
+    );
+
+    let wide_code_bounds = visual_cx
+        .debug_bounds("test-wide-code-hscroll")
+        .expect("wide code HorizontalScrollArea bounds");
+
+    let short_code_bounds = visual_cx
+        .debug_bounds("test-short-code-hscroll")
+        .expect("short code HorizontalScrollArea bounds");
+
+    assert!(
+        f32::from(wide_code_bounds.size.height) > f32::from(short_code_bounds.size.height) + 6.0,
+        "overflowing code block must reserve bottom scrollbar track height (wide={} vs short={})",
+        f32::from(wide_code_bounds.size.height),
+        f32::from(short_code_bounds.size.height)
+    );
+
+    let track_right = point(
+        wide_code_bounds.right() - px(16.0),
+        wide_code_bounds.bottom() - px(6.0),
+    );
+
+    visual_cx.simulate_mouse_down(track_right, MouseButton::Left, Modifiers::none());
+    visual_cx.simulate_mouse_up(track_right, MouseButton::Left, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(
+        -f32::from(wide_code_handle.offset().x) > code_max_x * 0.5,
+        "clicking code block horizontal scrollbar track must scroll right"
     );
 }

@@ -5805,7 +5805,8 @@ fn wide_markdown_table_and_code_block_mount_horizontal_scroll_containers_without
             "| # | Column A Description | Column B Description | Col C | Col D | Col E | Col F | Col G | Col H | Col I |\n",
             "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n",
             "| 1 | Long explanation text A | Long explanation text B | 100 | 200 | 300 | 400 | 500 | 600 | 700 |\n\n",
-            "```rust\n{}\n```"
+            "```rust\n{}\n```\n\n",
+            "```text\nshort line\n```"
         ),
         long_code_line
     );
@@ -5839,12 +5840,56 @@ fn wide_markdown_table_and_code_block_mount_horizontal_scroll_containers_without
         .debug_bounds("assistant-a-wide-table-0-scroll")
         .expect("wide table HorizontalScrollArea must be mounted");
 
-    let code_scroll_bounds = visual_cx
+    let code_wrapped_bounds = visual_cx
         .debug_bounds("assistant-a-wide-code-1-scroll")
-        .expect("wide code block HorizontalScrollArea must be mounted");
+        .expect("wide code block body must be mounted");
+
+    let short_code_bounds = visual_cx
+        .debug_bounds("assistant-a-wide-code-2-scroll")
+        .expect("short code block body must be mounted");
+
+    let wrap_btn_bounds = visual_cx
+        .debug_bounds("assistant-a-wide-code-1-wrap")
+        .expect("wide code block header wrap toggle button must be mounted");
 
     assert!(f32::from(table_scroll_bounds.size.width) > 100.0);
-    assert!(f32::from(code_scroll_bounds.size.width) > 100.0);
+    assert!(f32::from(code_wrapped_bounds.size.width) > 100.0);
+    assert!(
+        f32::from(code_wrapped_bounds.size.height)
+            > f32::from(short_code_bounds.size.height) + 24.0,
+        "code blocks must wrap by default so a long single line spans multiple lines (wrapped={} vs short={})",
+        f32::from(code_wrapped_bounds.size.height),
+        f32::from(short_code_bounds.size.height)
+    );
+
+    // Turning off word wrap on the wide code block mounts its horizontal scrollbar container.
+    let wrap_pos = wrap_btn_bounds.center();
+
+    visual_cx.simulate_mouse_down(wrap_pos, MouseButton::Left, Modifiers::none());
+    visual_cx.simulate_mouse_up(wrap_pos, MouseButton::Left, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let code_scroll_bounds = visual_cx
+        .debug_bounds("assistant-a-wide-code-1-scroll")
+        .expect("unwrapped wide code block HorizontalScrollArea must be mounted");
+
+    let short_code_after_toggle = visual_cx
+        .debug_bounds("assistant-a-wide-code-2-scroll")
+        .expect("short code block body must stay mounted");
+
+    assert!(
+        f32::from(code_scroll_bounds.size.height)
+            > f32::from(short_code_after_toggle.size.height) + 6.0,
+        "unwrapped wide code block must activate horizontal scrollbar track reservation (unwrapped={} vs short={})",
+        f32::from(code_scroll_bounds.size.height),
+        f32::from(short_code_after_toggle.size.height)
+    );
+    assert!(
+        f32::from(code_scroll_bounds.size.height) < f32::from(code_wrapped_bounds.size.height),
+        "unwrapped single-line code block must be shorter than its multi-line wrapped height (unwrapped={} vs wrapped={})",
+        f32::from(code_scroll_bounds.size.height),
+        f32::from(code_wrapped_bounds.size.height)
+    );
 
     // Settled frames must not cause continuous redraws.
     let settled = pane.read_with(visual_cx, |pane, _| pane.render_count());
@@ -5889,5 +5934,29 @@ fn wide_markdown_table_and_code_block_mount_horizontal_scroll_containers_without
         pane.read_with(visual_cx, |pane, _| pane.render_count()),
         after_interact,
         "after horizontal scroll interaction, ChatView must settle with zero extra redraws"
+    );
+
+    // Toggling word wrap back on restores the multi-line wrapped height.
+    let wrap_btn_again = visual_cx
+        .debug_bounds("assistant-a-wide-code-1-wrap")
+        .expect("wrap toggle button remains mounted");
+
+    let wrap_pos_again = wrap_btn_again.center();
+
+    visual_cx.simulate_mouse_down(wrap_pos_again, MouseButton::Left, Modifiers::none());
+    visual_cx.simulate_mouse_up(wrap_pos_again, MouseButton::Left, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let code_rewrapped_bounds = visual_cx
+        .debug_bounds("assistant-a-wide-code-1-scroll")
+        .expect("rewrapped code block body must be mounted");
+
+    assert!(
+        (f32::from(code_rewrapped_bounds.size.height) - f32::from(code_wrapped_bounds.size.height))
+            .abs()
+            <= 1.0,
+        "re-enabling word wrap must restore wrapped height (got {} vs {})",
+        f32::from(code_rewrapped_bounds.size.height),
+        f32::from(code_wrapped_bounds.size.height)
     );
 }

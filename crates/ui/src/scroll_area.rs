@@ -228,8 +228,16 @@ impl RenderOnce for HorizontalScrollArea {
         let wheel_handle = handle.clone();
         let current_view = window.current_view();
 
+        // Column flex with `items_start` keeps horizontal sizing on the cross axis so:
+        // - fixed-width children never shrink under flex-shrink,
+        // - `w_full().min_w(...)` children (tables) keep a definite width and wrap cells,
+        // - `min_w_full().whitespace_nowrap()` children (code blocks) expand to their
+        //   unwrapped text width so `overflow_x_scroll` computes a non-zero `max_offset().x`.
         let mut scroller = div()
             .id(self.id)
+            .flex()
+            .flex_col()
+            .items_start()
             .w_full()
             .overflow_x_scroll()
             .restrict_scroll_to_axis()

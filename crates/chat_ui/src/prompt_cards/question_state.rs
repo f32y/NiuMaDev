@@ -45,7 +45,6 @@ pub struct QuestionDraftState {
     pub(super) fields: HashMap<String, QuestionFieldDraft>,
     pub(super) prompt_blocks: HashMap<String, Vec<MarkdownBlock>>,
     pub(super) expanded_code_blocks: HashSet<SharedString>,
-    pub(super) mermaid_code_blocks: HashSet<SharedString>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -309,7 +308,6 @@ impl QuestionDraftState {
             fields,
             prompt_blocks,
             expanded_code_blocks: HashSet::new(),
-            mermaid_code_blocks: HashSet::new(),
             _subscriptions: subscriptions,
         }
     }

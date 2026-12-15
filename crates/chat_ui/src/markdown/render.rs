@@ -43,16 +43,31 @@ pub struct MarkdownRenderContext<'a> {
     pub row_key: &'a str,
     pub workspace_root: Option<&'a str>,
     pub expanded_code_blocks: &'a HashSet<SharedString>,
-    pub mermaid_code_blocks: &'a HashSet<SharedString>,
+    pub markdown_view_toggles: Option<&'a HashSet<SharedString>>,
     pub selection: Option<&'a SelectionRenderContext<'a>>,
     pub stream_fade: Option<StreamFadeBinding<'a>>,
     pub stable_block_count: usize,
     pub on_copy_code: Option<CodeBlockActionHandler>,
     pub on_toggle_code_expand: Option<CodeBlockActionHandler>,
-    pub on_toggle_mermaid_code: Option<CodeBlockActionHandler>,
+    pub on_toggle_markdown_view: Option<CodeBlockActionHandler>,
     pub on_open_image: Option<ImageOpenHandler>,
     pub on_open_mermaid: Option<MermaidOpenHandler>,
     pub on_open_url: Option<CodeBlockActionHandler>,
+}
+
+impl MarkdownRenderContext<'_> {
+    fn has_view_toggle(&self, key: &SharedString) -> bool {
+        self.markdown_view_toggles
+            .is_some_and(|set| set.contains(key))
+    }
+
+    fn is_code_block_wrapped(&self, block_key: &SharedString) -> bool {
+        !self.has_view_toggle(block_key)
+    }
+}
+
+fn code_block_key(row_key: &str, block_idx: usize) -> SharedString {
+    SharedString::from(format!("{row_key}-code-{block_idx}"))
 }
 
 /// Asynchronous asset queues populated during a single Markdown render pass.
@@ -849,11 +864,20 @@ fn render_code_block(
     pending_highlights: &mut Vec<HighlightRequest>,
     cx: &App,
 ) -> AnyElement {
-    let block_key = SharedString::from(format!("{}-code-{block_idx}", ctx.row_key));
+    let block_key = code_block_key(ctx.row_key, block_idx);
 
     let lang_label = language
         .cloned()
         .unwrap_or_else(|| SharedString::from("text"));
+
+    let wrap_btn = render_code_wrap_button(
+        SharedString::from(format!("{block_key}-wrap")),
+        block_key.clone(),
+        false,
+        ctx,
+        theme,
+        cx,
+    );
 
     let copy_btn = render_code_copy_button(
         SharedString::from(format!("{block_key}-copy")),
@@ -863,6 +887,8 @@ fn render_code_block(
         theme,
         cx,
     );
+
+    let header_actions = render_code_header_actions(wrap_btn, copy_btn);
 
     let code_body = render_code_body_section(
         language,
@@ -906,7 +932,7 @@ fn render_code_block(
                         .text_color(theme.fg_muted)
                         .child(lang_label),
                 )
-                .child(copy_btn),
+                .child(header_actions),
         )
         .child(code_body.body);
 
@@ -931,7 +957,7 @@ fn render_mermaid_block(
     cx: &App,
 ) -> AnyElement {
     let block_key = SharedString::from(format!("{}-mermaid-{block_idx}", ctx.row_key));
-    let show_code = ctx.mermaid_code_blocks.contains(&block_key);
+    let show_code = ctx.has_view_toggle(&block_key);
 
     let cache_entry = if show_code {
         None
@@ -964,7 +990,7 @@ fn render_mermaid_block(
         tr!(cx, "mermaid.diagram_tab"),
         !show_code,
         block_key.clone(),
-        ctx.on_toggle_mermaid_code.as_ref(),
+        ctx.on_toggle_markdown_view.as_ref(),
         theme,
     );
 
@@ -974,7 +1000,7 @@ fn render_mermaid_block(
         tr!(cx, "mermaid.code_tab"),
         show_code,
         block_key.clone(),
-        ctx.on_toggle_mermaid_code.as_ref(),
+        ctx.on_toggle_markdown_view.as_ref(),
         theme,
     );
 
@@ -1033,6 +1059,19 @@ fn render_mermaid_block(
         }
 
         right_controls = right_controls.child(expand_btn);
+    }
+
+    if show_code
+        && let Some(wrap_btn) = render_code_wrap_button(
+            SharedString::from(format!("{block_key}-wrap")),
+            code_block_key(ctx.row_key, block_idx),
+            true,
+            ctx,
+            theme,
+            cx,
+        )
+    {
+        right_controls = right_controls.child(wrap_btn);
     }
 
     right_controls = right_controls.child(copy_btn);
@@ -1202,6 +1241,15 @@ fn render_mermaid_fallback_block(
     let block_key = SharedString::from(format!("{}-mermaid-{block_idx}", ctx.row_key));
     let fallback_debug = format!("{}-mermaid-fallback-{block_idx}", ctx.row_key);
 
+    let wrap_btn = render_code_wrap_button(
+        SharedString::from(format!("{block_key}-fallback-wrap")),
+        code_block_key(ctx.row_key, block_idx),
+        true,
+        ctx,
+        theme,
+        cx,
+    );
+
     let copy_btn = render_code_copy_button(
         SharedString::from(format!("{block_key}-fallback-copy")),
         code.clone(),
@@ -1210,6 +1258,8 @@ fn render_mermaid_fallback_block(
         theme,
         cx,
     );
+
+    let fallback_actions = render_code_header_actions(wrap_btn, copy_btn);
 
     let code_body = render_code_body_section(
         Some(&SharedString::from("mermaid")),
@@ -1272,7 +1322,7 @@ fn render_mermaid_fallback_block(
                                 .child(tr!(cx, "mermaid.fallback_notice")),
                         ),
                 )
-                .child(copy_btn),
+                .child(fallback_actions),
         )
         .child(code_body.body);
 
@@ -1300,7 +1350,7 @@ fn render_math_block(
     }
 
     let block_key = SharedString::from(format!("{}-math-{block_idx}", ctx.row_key));
-    let show_source = is_closed && ctx.mermaid_code_blocks.contains(&block_key);
+    let show_source = is_closed && ctx.has_view_toggle(&block_key);
 
     if !is_closed {
         let code_font_size = theme.typography.code_font_size;
@@ -1347,7 +1397,7 @@ fn render_math_block(
             tr!(cx, "math.formula_tab"),
             false,
             block_key.clone(),
-            ctx.on_toggle_mermaid_code.as_ref(),
+            ctx.on_toggle_markdown_view.as_ref(),
             theme,
         );
 
@@ -1357,7 +1407,7 @@ fn render_math_block(
             tr!(cx, "math.source_tab"),
             true,
             block_key.clone(),
-            ctx.on_toggle_mermaid_code.as_ref(),
+            ctx.on_toggle_markdown_view.as_ref(),
             theme,
         );
 
@@ -1373,6 +1423,15 @@ fn render_math_block(
             .child(toggle_to_formula)
             .child(toggle_to_source);
 
+        let wrap_btn = render_code_wrap_button(
+            SharedString::from(format!("{block_key}-wrap")),
+            code_block_key(ctx.row_key, block_idx),
+            true,
+            ctx,
+            theme,
+            cx,
+        );
+
         let copy_btn = render_code_copy_button(
             SharedString::from(format!("{block_key}-copy")),
             latex.clone(),
@@ -1381,6 +1440,14 @@ fn render_math_block(
             theme,
             cx,
         );
+
+        let mut source_actions = div().flex().items_center().gap(px(6.0)).child(mode_tabs);
+
+        if let Some(wrap_btn) = wrap_btn {
+            source_actions = source_actions.child(wrap_btn);
+        }
+
+        source_actions = source_actions.child(copy_btn);
 
         let code_body = render_code_body_section(
             Some(&latex_lang),
@@ -1425,14 +1492,7 @@ fn render_math_block(
                             .text_color(theme.fg_muted)
                             .child(title),
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .child(mode_tabs)
-                            .child(copy_btn),
-                    ),
+                    .child(source_actions),
             )
             .child(code_body.body);
 
@@ -1480,7 +1540,7 @@ fn render_math_block(
                 .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
                 .child(tr!(cx, "math.source_tab"));
 
-            if let Some(on_toggle) = ctx.on_toggle_mermaid_code.as_ref().map(Rc::clone) {
+            if let Some(on_toggle) = ctx.on_toggle_markdown_view.as_ref().map(Rc::clone) {
                 let toggle_key = block_key.clone();
 
                 source_btn = source_btn.on_click(move |_event: &ClickEvent, window, cx| {
@@ -1537,11 +1597,7 @@ fn render_math_block(
                 })
                 .overflow_hidden()
                 .child(
-                    div()
-                        .id(SharedString::from(format!("{block_key}-scroll")))
-                        .w_full()
-                        .overflow_x_scroll()
-                        .restrict_scroll_to_axis()
+                    HorizontalScrollArea::new(SharedString::from(format!("{block_key}-scroll")))
                         .child(
                             div()
                                 .flex()
@@ -1573,6 +1629,15 @@ fn render_math_block(
         Some(MathCacheEntry::Failed(reason)) => {
             let fallback_debug = format!("{}-math-fallback-{block_idx}", ctx.row_key);
 
+            let wrap_btn = render_code_wrap_button(
+                SharedString::from(format!("{block_key}-fallback-wrap")),
+                code_block_key(ctx.row_key, block_idx),
+                true,
+                ctx,
+                theme,
+                cx,
+            );
+
             let copy_btn = render_code_copy_button(
                 SharedString::from(format!("{block_key}-fallback-copy")),
                 latex.clone(),
@@ -1581,6 +1646,8 @@ fn render_math_block(
                 theme,
                 cx,
             );
+
+            let fallback_actions = render_code_header_actions(wrap_btn, copy_btn);
 
             let code_body = render_code_body_section(
                 Some(&latex_lang),
@@ -1643,7 +1710,7 @@ fn render_math_block(
                                         .child(tr!(cx, "math.fallback_notice")),
                                 ),
                         )
-                        .child(copy_btn),
+                        .child(fallback_actions),
                 )
                 .child(code_body.body);
 
@@ -1732,6 +1799,74 @@ fn render_code_copy_button(
     copy_btn.into_any_element()
 }
 
+fn render_code_header_actions(wrap_btn: Option<AnyElement>, copy_btn: AnyElement) -> AnyElement {
+    let mut actions = div().flex().items_center().gap(px(4.0));
+
+    if let Some(wrap_btn) = wrap_btn {
+        actions = actions.child(wrap_btn);
+    }
+
+    actions.child(copy_btn).into_any_element()
+}
+
+fn render_code_wrap_button(
+    id: SharedString,
+    block_key: SharedString,
+    stop_propagation: bool,
+    ctx: &MarkdownRenderContext<'_>,
+    theme: &Theme,
+    cx: &App,
+) -> Option<AnyElement> {
+    let on_toggle = ctx.on_toggle_markdown_view.as_ref().map(Rc::clone)?;
+    let is_wrapped = ctx.is_code_block_wrapped(&block_key);
+    let debug_id = id.clone();
+    let hover_bg = theme.bg_control_hover;
+
+    let icon_color = if is_wrapped {
+        theme.fg_primary
+    } else {
+        theme.fg_muted
+    };
+
+    let tooltip = if is_wrapped {
+        tr!(cx, "chat.wrap_lines_on")
+    } else {
+        tr!(cx, "chat.wrap_lines_off")
+    };
+
+    let btn = div()
+        .id(id)
+        .debug_selector(move || debug_id.to_string())
+        .flex()
+        .items_center()
+        .justify_center()
+        .w(px(22.0))
+        .h(px(22.0))
+        .rounded(px(6.0))
+        .bg(if is_wrapped {
+            theme.bg_control
+        } else {
+            transparent_black()
+        })
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover_bg))
+        .tooltip(tooltip_text(tooltip))
+        .on_click(move |_event: &ClickEvent, window, cx| {
+            if stop_propagation {
+                cx.stop_propagation();
+            }
+
+            on_toggle(block_key.clone(), window, cx);
+        })
+        .child(
+            Icon::new(IconName::WrapText)
+                .size(px(12.5))
+                .color(icon_color),
+        );
+
+    Some(btn.into_any_element())
+}
+
 fn render_mode_tab_button(
     id: SharedString,
     debug_id: String,
@@ -1800,8 +1935,9 @@ fn render_code_body_section(
     pending_highlights: &mut Vec<HighlightRequest>,
     cx: &App,
 ) -> CodeBodySection {
-    let block_key = SharedString::from(format!("{}-code-{block_idx}", ctx.row_key));
+    let block_key = code_block_key(ctx.row_key, block_idx);
     let is_expanded = ctx.expanded_code_blocks.contains(&block_key);
+    let is_wrapped = ctx.is_code_block_wrapped(&block_key);
     let code_font_size = theme.typography.code_font_size;
 
     let hidden_lines = if is_closed && !is_expanded && line_count > INITIAL_VISIBLE_CODE_LINES {
@@ -1870,21 +2006,27 @@ fn render_code_body_section(
 
     let scroll_id = SharedString::from(format!("{block_key}-{scroll_id_suffix}"));
 
-    let scroll_body = HorizontalScrollArea::new(scroll_id.clone())
-        .reserve_scrollbar_space(false)
-        .debug_selector(move || scroll_id.to_string())
-        .child(
-            div()
-                .min_w_full()
-                .whitespace_nowrap()
-                .px(px(12.0))
-                .py(px(10.0))
-                .font_family(theme.mono_font_family.clone())
-                .text_size(px(code_font_size))
-                .line_height(px(code_font_size * 1.55))
-                .text_color(theme.fg_primary)
-                .child(code_body_el),
-        );
+    let code_inner = div()
+        .px(px(12.0))
+        .py(px(10.0))
+        .font_family(theme.mono_font_family.clone())
+        .text_size(px(code_font_size))
+        .line_height(px(code_font_size * 1.55))
+        .text_color(theme.fg_primary)
+        .child(code_body_el);
+
+    let scroll_body: AnyElement = if is_wrapped {
+        code_inner
+            .debug_selector(move || scroll_id.to_string())
+            .w_full()
+            .min_w_0()
+            .into_any_element()
+    } else {
+        HorizontalScrollArea::new(scroll_id.clone())
+            .debug_selector(move || scroll_id.to_string())
+            .child(code_inner.min_w_full().whitespace_nowrap())
+            .into_any_element()
+    };
 
     let body = if streaming_hidden_lines > 0 {
         div()
@@ -1910,7 +2052,7 @@ fn render_code_body_section(
             .child(scroll_body)
             .into_any_element()
     } else {
-        scroll_body.into_any_element()
+        scroll_body
     };
 
     let footer = if hidden_lines > 0
