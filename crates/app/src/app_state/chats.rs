@@ -32,7 +32,7 @@ impl AppState {
             active_chat_id: FieldPatch::from_option(self.active_chat_id.clone()),
             active_terminal_id: FieldPatch::from_option(self.active_terminal_id.clone()),
             collapsed_workspace_ids: include_sidebar_layout
-                .then(|| self.collapsed_workspaces.iter().cloned().collect()),
+                .then(|| self.collapsed_workspaces.clone()),
             workspace_tab_order: include_sidebar_layout.then(|| self.workspace_tab_order.clone()),
             ..DesktopUiStatePatch::default()
         });
@@ -145,7 +145,7 @@ impl AppState {
         let summary = ChatSummary::from(record);
 
         self.chats.insert(0, summary.clone());
-        self.collapsed_workspaces.remove(&workspace.id);
+        self.uncollapse_workspace(&workspace.id);
         self.prepend_workspace_tab_key(&workspace.id, chat_tab_order_key(&summary.chat_id));
 
         self.active_workspace_id = Some(workspace.id);
@@ -228,7 +228,7 @@ impl AppState {
         let summary = ChatSummary::from(forked);
 
         self.chats.insert(0, summary.clone());
-        self.collapsed_workspaces.remove(&summary.workspace_id);
+        self.uncollapse_workspace(&summary.workspace_id);
         self.prepend_workspace_tab_key(&summary.workspace_id, chat_tab_order_key(&summary.chat_id));
 
         self.active_workspace_id = Some(summary.workspace_id.clone());
@@ -243,7 +243,7 @@ impl AppState {
             active_workspace_id: FieldPatch::Set(summary.workspace_id.clone()),
             active_chat_id: FieldPatch::Set(summary.chat_id.clone()),
             active_terminal_id: FieldPatch::Clear,
-            collapsed_workspace_ids: Some(self.collapsed_workspaces.iter().cloned().collect()),
+            collapsed_workspace_ids: Some(self.collapsed_workspaces.clone()),
             workspace_tab_order: Some(self.workspace_tab_order.clone()),
             ..DesktopUiStatePatch::default()
         });
@@ -666,7 +666,7 @@ impl AppState {
         let summary = ChatSummary::from(record);
 
         self.chats.insert(0, summary.clone());
-        self.collapsed_workspaces.remove(&summary.workspace_id);
+        self.uncollapse_workspace(&summary.workspace_id);
         self.prepend_workspace_tab_key(&summary.workspace_id, chat_tab_order_key(&summary.chat_id));
 
         self.active_workspace_id = Some(summary.workspace_id.clone());
@@ -681,7 +681,7 @@ impl AppState {
             active_workspace_id: FieldPatch::Set(summary.workspace_id.clone()),
             active_chat_id: FieldPatch::Set(summary.chat_id.clone()),
             active_terminal_id: FieldPatch::Clear,
-            collapsed_workspace_ids: Some(self.collapsed_workspaces.iter().cloned().collect()),
+            collapsed_workspace_ids: Some(self.collapsed_workspaces.clone()),
             workspace_tab_order: Some(self.workspace_tab_order.clone()),
             ..DesktopUiStatePatch::default()
         });
@@ -838,7 +838,7 @@ impl AppState {
                 existing.updated_at_ms = summary.updated_at_ms;
                 existing.last_activity_at_ms = summary.last_activity_at_ms;
             } else {
-                self.collapsed_workspaces.remove(&summary.workspace_id);
+                self.uncollapse_workspace(&summary.workspace_id);
                 self.chats.insert(0, summary);
             }
         }
@@ -854,7 +854,7 @@ impl AppState {
                 .find(|chat| &chat.chat_id == target_id)
                 .cloned()
         {
-            self.collapsed_workspaces.remove(&target.workspace_id);
+            self.uncollapse_workspace(&target.workspace_id);
 
             self.active_workspace_id = Some(target.workspace_id.clone());
             self.active_chat_id = Some(target.chat_id.clone());
@@ -869,7 +869,7 @@ impl AppState {
             active_workspace_id: FieldPatch::from_option(self.active_workspace_id.clone()),
             active_chat_id: FieldPatch::from_option(self.active_chat_id.clone()),
             active_terminal_id: FieldPatch::from_option(self.active_terminal_id.clone()),
-            collapsed_workspace_ids: Some(self.collapsed_workspaces.iter().cloned().collect()),
+            collapsed_workspace_ids: Some(self.collapsed_workspaces.clone()),
             workspace_tab_order: Some(self.workspace_tab_order.clone()),
             ..DesktopUiStatePatch::default()
         });

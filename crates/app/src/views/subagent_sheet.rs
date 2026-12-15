@@ -1,7 +1,6 @@
 //! Bottom sheet drawer for inspecting a subagent's live or persisted transcript,
 //! navigating nested subagent trees, and answering subagent-scoped approvals.
 
-use std::collections::HashSet;
 use std::rc::Rc;
 
 use gpui::{
@@ -14,7 +13,7 @@ use nmd_chat::SubagentStreamHandle;
 use nmd_chat_ui::{
     ChatTranscriptHost, ChatView, ChatViewEvent, ImageByteLoader, PromptCardsPanel,
     PromptCardsPanelEvent, PromptCardsPanelStyle, SubagentHeaderHandlers, SubagentHeaderProps,
-    SubagentMetadataBar, SubagentSwitcherHandlers, SubagentSwitcherProps, SubagentTreeGroup,
+    SubagentMetadataBar, SubagentSwitcherHandlers, SubagentSwitcherProps, SubagentTreeGroupSet,
     display_subagent_label, render_cross_agent_needs_you_banner, render_subagent_sheet_header,
     render_subagent_tree_switcher,
 };
@@ -105,7 +104,7 @@ pub(crate) struct SubagentSheet {
     loading: bool,
     stopping: bool,
     switcher_open: bool,
-    expanded_tree_sections: HashSet<SubagentTreeGroup>,
+    expanded_tree_sections: SubagentTreeGroupSet,
     window_visible: bool,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -222,7 +221,7 @@ impl SubagentSheet {
             loading: true,
             stopping: false,
             switcher_open: false,
-            expanded_tree_sections: HashSet::new(),
+            expanded_tree_sections: SubagentTreeGroupSet::default(),
             window_visible,
             focus_handle,
             _subscriptions: vec![chat_sub, prompt_cards_sub, theme_sub, locale_sub],
@@ -871,7 +870,7 @@ impl SubagentSheet {
                 pending_questions: &self.pending_questions,
                 pending_url_elicitations: &self.pending_url_elicitations,
                 submitting_permissions: self.prompt_cards.read(cx).submitting_permissions(),
-                expanded_tree_sections: &self.expanded_tree_sections,
+                expanded_tree_sections: self.expanded_tree_sections,
             },
             SubagentSwitcherHandlers {
                 on_select_main: Rc::new(move |_window, cx| {

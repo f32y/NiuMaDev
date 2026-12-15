@@ -1,7 +1,5 @@
 //! 10-day stacked daily token bar chart with interactive series legend toggles.
 
-use std::collections::HashSet;
-
 use gpui::{
     AnyElement, AnyView, App, AppContext, Context, FontWeight, Hsla, InteractiveElement,
     IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window,
@@ -17,7 +15,7 @@ use crate::views::token_stats_helpers::{
 
 const CHART_BAR_PLOT_HEIGHT_PX: f32 = 136.0;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum DailySeriesKey {
     Input,
     Output,
@@ -25,7 +23,33 @@ pub(super) enum DailySeriesKey {
     Other,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct DailySeriesSet(u8);
+
+impl DailySeriesSet {
+    pub(super) const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    pub(super) const fn contains(self, key: DailySeriesKey) -> bool {
+        (self.0 & key.bit()) != 0
+    }
+
+    pub(super) fn toggle(&mut self, key: DailySeriesKey) {
+        self.0 ^= key.bit();
+    }
+}
+
 impl DailySeriesKey {
+    const fn bit(self) -> u8 {
+        match self {
+            Self::Input => 1 << 0,
+            Self::Output => 1 << 1,
+            Self::Cache => 1 << 2,
+            Self::Other => 1 << 3,
+        }
+    }
+
     const fn read(self, point: &TokenDailyChartPoint) -> u64 {
         match self {
             Self::Input => point.input_tokens,
@@ -211,7 +235,7 @@ impl Render for DailyBarTooltipView {
 
 pub(super) fn render_daily_chart(
     days: &[TokenDailyChartPoint],
-    hidden_keys: &HashSet<DailySeriesKey>,
+    hidden_keys: DailySeriesSet,
     cx: &App,
     on_toggle_series: impl Fn(DailySeriesKey, &mut Window, &mut App) + Clone + 'static,
 ) -> AnyElement {
@@ -231,7 +255,7 @@ pub(super) fn render_daily_chart(
     let visible_series: Vec<DailySeriesKey> = all_series
         .iter()
         .copied()
-        .filter(|key| !hidden_keys.contains(key))
+        .filter(|&key| !hidden_keys.contains(key))
         .collect();
 
     let stack_total = |entry: &TokenDailyChartPoint| -> u64 {
@@ -404,7 +428,7 @@ pub(super) fn render_daily_chart(
         .mt(px(12.0));
 
     for (idx, series) in all_series.into_iter().enumerate() {
-        let is_hidden = hidden_keys.contains(&series);
+        let is_hidden = hidden_keys.contains(series);
         let is_last_visible = !is_hidden && visible_series.len() == 1;
 
         let dot_color = if is_hidden {

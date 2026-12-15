@@ -10,7 +10,6 @@ mod section_header;
 mod token_usage_button;
 
 use std::cell::Cell;
-use std::collections::HashMap;
 
 use gpui::{
     AppContext, Bounds, Context, Entity, Focusable, FontWeight, Hsla, InteractiveElement,
@@ -33,9 +32,9 @@ use self::token_usage_button::SidebarTokenUsageButton;
 use super::ShellOverlayState;
 use crate::app_runtime::now_ms;
 use crate::app_state::{
-    ActiveSurface, AppState, ChatSummary, SidebarSlice, TerminalSummary, WorkspaceTabRef,
-    is_chat_busy, next_relative_time_refresh_delay_ms, relative_time_bucket,
-    resolve_workspace_tabs,
+    ActiveSurface, AppState, ChatSummary, ResolvedTabSlot, SidebarSlice, TerminalSummary,
+    WorkspaceTabRef, is_chat_busy, next_relative_time_refresh_delay_ms, relative_time_bucket,
+    resolve_workspace_tab_slots,
 };
 use crate::utils::schedule_relative_time_refresh;
 
@@ -189,9 +188,7 @@ pub(crate) struct SidebarView {
     overlays: Entity<ShellOverlayState>,
     last_slice: SidebarSlice,
     last_data_revision: u64,
-    resolved_workspace_tabs: HashMap<WorkspaceId, Vec<WorkspaceTabRef>>,
-    chat_index_by_id: HashMap<ChatId, usize>,
-    terminal_index_by_id: HashMap<TerminalId, usize>,
+    resolved_workspace_tabs: Vec<Vec<ResolvedTabSlot>>,
     scroll_handle: ScrollHandle,
     disclosures: AnimatedDisclosureSet,
     editing_target: Option<SidebarInlineEdit>,
@@ -349,9 +346,7 @@ impl SidebarView {
             overlays,
             last_slice,
             last_data_revision,
-            resolved_workspace_tabs: HashMap::new(),
-            chat_index_by_id: HashMap::new(),
-            terminal_index_by_id: HashMap::new(),
+            resolved_workspace_tabs: Vec::new(),
             scroll_handle: ScrollHandle::new(),
             disclosures,
             editing_target: None,
@@ -380,37 +375,20 @@ impl SidebarView {
     }
 
     fn rebuild_workspace_indices(&mut self) {
-        self.chat_index_by_id.clear();
-        self.chat_index_by_id.reserve(self.last_slice.chats.len());
-
-        for (idx, chat) in self.last_slice.chats.iter().enumerate() {
-            self.chat_index_by_id.insert(chat.chat_id.clone(), idx);
-        }
-
-        self.terminal_index_by_id.clear();
-
-        self.terminal_index_by_id
-            .reserve(self.last_slice.terminals.len());
-
-        for (idx, term) in self.last_slice.terminals.iter().enumerate() {
-            self.terminal_index_by_id.insert(term.id.clone(), idx);
-        }
-
         self.resolved_workspace_tabs.clear();
 
         self.resolved_workspace_tabs
             .reserve(self.last_slice.workspaces.len());
 
         for workspace in &self.last_slice.workspaces {
-            let tabs = resolve_workspace_tabs(
+            let tabs = resolve_workspace_tab_slots(
                 &workspace.id,
                 &self.last_slice.workspace_tab_order,
                 &self.last_slice.chats,
                 &self.last_slice.terminals,
             );
 
-            self.resolved_workspace_tabs
-                .insert(workspace.id.clone(), tabs);
+            self.resolved_workspace_tabs.push(tabs);
         }
     }
 
@@ -638,7 +616,7 @@ impl Render for SidebarView {
 
                     let ws_tabs = self
                         .resolved_workspace_tabs
-                        .get(&workspace.id)
+                        .get(ws_index)
                         .map(Vec::as_slice)
                         .unwrap_or(&[]);
 

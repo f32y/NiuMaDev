@@ -1,6 +1,5 @@
 //! Broadcast event bus for host-level state changes and mobile attention triggers.
 
-use std::collections::HashSet;
 use std::sync::Arc;
 
 use nmd_base::id::{ChatId, WorkspaceId};
@@ -112,14 +111,14 @@ pub(crate) fn spawn_chat_event_observer(
     let mut phase = initial_snapshot.slots.phase;
     let mut title = initial_snapshot.slots.title.clone();
 
-    let mut seen_permissions: HashSet<String> = initial_snapshot
+    let mut seen_permissions: Vec<String> = initial_snapshot
         .slots
         .pending_permissions
         .iter()
         .map(|p| p.permission_request_id.clone())
         .collect();
 
-    let mut seen_questions: HashSet<String> = initial_snapshot
+    let mut seen_questions: Vec<String> = initial_snapshot
         .slots
         .pending_questions
         .iter()
@@ -127,7 +126,7 @@ pub(crate) fn spawn_chat_event_observer(
         .map(|q| q.question_request_id.clone())
         .collect();
 
-    let mut seen_urls: HashSet<String> = initial_snapshot
+    let mut seen_urls: Vec<String> = initial_snapshot
         .slots
         .pending_url_elicitations
         .iter()
@@ -182,9 +181,9 @@ pub(crate) fn spawn_chat_event_observer(
 struct ObserverState<'a> {
     phase: &'a mut ChatPhase,
     title: &'a mut String,
-    seen_permissions: &'a mut HashSet<String>,
-    seen_questions: &'a mut HashSet<String>,
-    seen_urls: &'a mut HashSet<String>,
+    seen_permissions: &'a mut Vec<String>,
+    seen_questions: &'a mut Vec<String>,
+    seen_urls: &'a mut Vec<String>,
     seen_review_artifact: &'a mut Option<String>,
     last_error: &'a mut Option<String>,
     latest_assistant_text: &'a mut String,
@@ -227,13 +226,12 @@ fn process_patch(
                 ViewSlotPatch::PendingPermissions(perms) => {
                     summary_dirty = true;
 
-                    let active_ids: HashSet<String> = perms
-                        .iter()
-                        .map(|p| p.permission_request_id.clone())
-                        .collect();
-
                     for perm in perms {
-                        if !state.seen_permissions.contains(&perm.permission_request_id) {
+                        if !state
+                            .seen_permissions
+                            .iter()
+                            .any(|id| id == &perm.permission_request_id)
+                        {
                             let chat_label = display_title(state.title);
 
                             let kind = if perm.is_question {
@@ -254,18 +252,21 @@ fn process_patch(
                         }
                     }
 
-                    *state.seen_permissions = active_ids;
+                    state.seen_permissions.clear();
+
+                    state
+                        .seen_permissions
+                        .extend(perms.iter().map(|p| p.permission_request_id.clone()));
                 }
                 ViewSlotPatch::PendingQuestions(questions) => {
                     summary_dirty = true;
 
-                    let active_ids: HashSet<String> = questions
-                        .iter()
-                        .map(|q| q.question_request_id.clone())
-                        .collect();
-
                     for question in questions {
-                        if !state.seen_questions.contains(&question.question_request_id) {
+                        if !state
+                            .seen_questions
+                            .iter()
+                            .any(|id| id == &question.question_request_id)
+                        {
                             let chat_label = display_title(state.title);
 
                             let body = question
@@ -288,18 +289,21 @@ fn process_patch(
                         }
                     }
 
-                    *state.seen_questions = active_ids;
+                    state.seen_questions.clear();
+
+                    state
+                        .seen_questions
+                        .extend(questions.iter().map(|q| q.question_request_id.clone()));
                 }
                 ViewSlotPatch::PendingUrlElicitations(urls) => {
                     summary_dirty = true;
 
-                    let active_ids: HashSet<String> = urls
-                        .iter()
-                        .map(|u| u.elicitation_request_id.clone())
-                        .collect();
-
                     for prompt in urls {
-                        if !state.seen_urls.contains(&prompt.elicitation_request_id) {
+                        if !state
+                            .seen_urls
+                            .iter()
+                            .any(|id| id == &prompt.elicitation_request_id)
+                        {
                             let chat_label = display_title(state.title);
 
                             bus.emit(HostEvent::Attention(Box::new(HostAttentionEvent {
@@ -314,7 +318,11 @@ fn process_patch(
                         }
                     }
 
-                    *state.seen_urls = active_ids;
+                    state.seen_urls.clear();
+
+                    state
+                        .seen_urls
+                        .extend(urls.iter().map(|u| u.elicitation_request_id.clone()));
                 }
                 ViewSlotPatch::LatestPlanArtifact(artifact) => {
                     summary_dirty = true;
@@ -457,9 +465,9 @@ mod tests {
             handle.spawn(async move {
                 let mut phase = ChatPhase::Idle;
                 let mut title = "Demo".to_string();
-                let mut seen_permissions = HashSet::new();
-                let mut seen_questions = HashSet::new();
-                let mut seen_urls = HashSet::new();
+                let mut seen_permissions = Vec::new();
+                let mut seen_questions = Vec::new();
+                let mut seen_urls = Vec::new();
                 let mut seen_review_artifact = None;
                 let mut last_error = None;
                 let mut latest_assistant_text = String::new();

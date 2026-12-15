@@ -118,7 +118,8 @@ pub use crate::subagent_header::{
 pub use crate::subagent_metadata_bar::SubagentMetadataBar;
 pub use crate::subagent_switcher::{
     SubagentGroupExpandFn, SubagentSwitcherHandlers, SubagentSwitcherProps, SubagentTreeGroup,
-    flatten_subagent_tree, group_subagent_tree, render_subagent_tree_switcher,
+    SubagentTreeGroupSet, flatten_subagent_tree, group_subagent_tree,
+    render_subagent_tree_switcher,
 };
 
 pub(crate) mod utils;

@@ -25,12 +25,36 @@ const TREE_SECTION_VISIBLE_LIMIT: usize = 8;
 
 pub type SubagentGroupExpandFn = Rc<dyn Fn(SubagentTreeGroup, &mut Window, &mut App)>;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SubagentTreeGroup {
     NeedsAttention,
     Working,
     Completed,
     Cancelled,
+}
+
+impl SubagentTreeGroup {
+    const fn bit(self) -> u8 {
+        match self {
+            Self::NeedsAttention => 1 << 0,
+            Self::Working => 1 << 1,
+            Self::Completed => 1 << 2,
+            Self::Cancelled => 1 << 3,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SubagentTreeGroupSet(u8);
+
+impl SubagentTreeGroupSet {
+    pub const fn contains(self, group: SubagentTreeGroup) -> bool {
+        (self.0 & group.bit()) != 0
+    }
+
+    pub fn insert(&mut self, group: SubagentTreeGroup) {
+        self.0 |= group.bit();
+    }
 }
 
 pub struct SubagentSwitcherProps<'a> {
@@ -40,7 +64,7 @@ pub struct SubagentSwitcherProps<'a> {
     pub pending_questions: &'a [QuestionPrompt],
     pub pending_url_elicitations: &'a [UrlPrompt],
     pub submitting_permissions: &'a HashSet<String>,
-    pub expanded_tree_sections: &'a HashSet<SubagentTreeGroup>,
+    pub expanded_tree_sections: SubagentTreeGroupSet,
 }
 
 pub struct SubagentSwitcherHandlers {
@@ -58,25 +82,21 @@ pub fn render_subagent_tree_switcher(
     let theme = cx.theme();
     let hover_bg = theme.bg_control_hover;
 
-    let attention_ids: HashSet<&SubagentId> = props
-        .pending_permissions
-        .iter()
-        .filter_map(|p| p.subagent_id.as_ref())
-        .chain(
-            props
+    let grouped_sections = group_subagent_tree(props.all_subagents, |id| {
+        props
+            .pending_permissions
+            .iter()
+            .any(|p| p.subagent_id.as_ref() == Some(id))
+            || props
                 .pending_questions
                 .iter()
-                .filter_map(|q| q.subagent_id.as_ref()),
-        )
-        .chain(
-            props
+                .any(|q| q.subagent_id.as_ref() == Some(id))
+            || props
                 .pending_url_elicitations
                 .iter()
-                .filter_map(|u| u.subagent_id.as_ref()),
-        )
-        .collect();
+                .any(|u| u.subagent_id.as_ref() == Some(id))
+    });
 
-    let grouped_sections = group_subagent_tree(props.all_subagents, &attention_ids);
     let on_select_main = handlers.on_select_main;
 
     let mut menu = div()
@@ -163,7 +183,7 @@ pub fn render_subagent_tree_switcher(
                     .child(Badge::new(entries.len().to_string()).tone(section_tone)),
             );
 
-        let expanded = props.expanded_tree_sections.contains(&group_kind);
+        let expanded = props.expanded_tree_sections.contains(group_kind);
 
         let visible_count = if expanded {
             entries.len()
@@ -175,7 +195,7 @@ pub fn render_subagent_tree_switcher(
             let target_id = item.subagent_id.clone();
             let selector_id = item.subagent_id.clone();
             let is_current = &item.subagent_id == props.active_subagent_id;
-            let needs_attention = attention_ids.contains(&item.subagent_id);
+            let needs_attention = group_kind == SubagentTreeGroup::NeedsAttention;
             let row_hover_bg = theme.bg_control_hover;
             let on_select = Rc::clone(&handlers.on_select_subagent);
 
@@ -436,10 +456,10 @@ pub fn render_subagent_tree_switcher(
 
 /// Groups a flattened subagent tree into ordered status buckets:
 /// `NeedsAttention -> Working -> Completed -> Cancelled`.
-pub fn group_subagent_tree<'a>(
-    all_subagents: &'a [SubagentSummary],
-    attention_ids: &HashSet<&SubagentId>,
-) -> Vec<(SubagentTreeGroup, Vec<(&'a SubagentSummary, usize)>)> {
+pub fn group_subagent_tree(
+    all_subagents: &[SubagentSummary],
+    has_attention: impl Fn(&SubagentId) -> bool,
+) -> Vec<(SubagentTreeGroup, Vec<(&SubagentSummary, usize)>)> {
     let flat = flatten_subagent_tree(all_subagents);
 
     let mut needs_attention = Vec::new();
@@ -448,7 +468,7 @@ pub fn group_subagent_tree<'a>(
     let mut cancelled = Vec::new();
 
     for (summary, depth) in flat {
-        let bucket = if attention_ids.contains(&summary.subagent_id) {
+        let bucket = if has_attention(&summary.subagent_id) {
             SubagentTreeGroup::NeedsAttention
         } else if summary.status.is_active() {
             SubagentTreeGroup::Working
@@ -616,9 +636,8 @@ mod tests {
 
         let items = vec![done, stopped, work, att];
         let att_id = SubagentId::from("sa-att");
-        let attention: HashSet<&SubagentId> = HashSet::from([&att_id]);
 
-        let grouped = group_subagent_tree(&items, &attention);
+        let grouped = group_subagent_tree(&items, |id| id == &att_id);
 
         assert_eq!(grouped.len(), 4);
         assert_eq!(grouped[0].0, SubagentTreeGroup::NeedsAttention);

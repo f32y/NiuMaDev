@@ -6,11 +6,11 @@ pub use self::models::MAX_CACHED_BACKGROUND_VIEWS;
 pub use self::models::{
     ActiveSurface, BackgroundViewLru, ChatActivitySummary, ChatSummary, DESKTOP_UI_STATE_KEY,
     DesktopUiState, DesktopUiStatePatch, NavHistory, NavTarget, PersistedAppState,
-    RIGHT_PANEL_DEFAULT_WIDTH, RIGHT_PANEL_MAX_WIDTH, RIGHT_PANEL_MIN_WIDTH, SIDEBAR_DEFAULT_WIDTH,
-    SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, TerminalRuntimeState, TerminalSummary, WorkspaceTabRef,
-    clamp_right_panel_width, clamp_sidebar_width, display_chat_title, format_relative_time,
-    is_chat_busy, next_relative_time_refresh_delay_ms, relative_time_bucket,
-    resolve_workspace_tabs,
+    RIGHT_PANEL_DEFAULT_WIDTH, RIGHT_PANEL_MAX_WIDTH, RIGHT_PANEL_MIN_WIDTH, ResolvedTabSlot,
+    SIDEBAR_DEFAULT_WIDTH, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, TerminalRuntimeState,
+    TerminalSummary, WorkspaceTabRef, clamp_right_panel_width, clamp_sidebar_width,
+    display_chat_title, format_relative_time, is_chat_busy, next_relative_time_refresh_delay_ms,
+    relative_time_bucket, resolve_workspace_tab_slots, resolve_workspace_tabs,
 };
 #[cfg(test)]
 pub use self::right_panel::AuxTabId;
@@ -176,7 +176,7 @@ pub struct AppState {
     detected_terminal_profiles: Vec<TerminalProfile>,
     terminal_prefs_revision: u64,
     external_sync_statuses: HashMap<ChatId, ExternalChatSyncStatus>,
-    collapsed_workspaces: HashSet<WorkspaceId>,
+    collapsed_workspaces: Vec<WorkspaceId>,
     workspace_tab_order: BTreeMap<WorkspaceId, Vec<String>>,
     active_workspace_id: Option<WorkspaceId>,
     active_chat_id: Option<ChatId>,
@@ -298,8 +298,10 @@ impl AppState {
         let should_persist_legacy_onboarding =
             !ui_state.onboarding_completed && has_existing_user_data;
 
-        let collapsed_workspaces: HashSet<WorkspaceId> =
-            ui_state.collapsed_workspace_ids.into_iter().collect();
+        let mut collapsed_workspaces = ui_state.collapsed_workspace_ids;
+
+        collapsed_workspaces.sort_by(|left, right| left.as_str().cmp(right.as_str()));
+        collapsed_workspaces.dedup();
 
         let mut workspace_tab_order = ui_state.workspace_tab_order;
 
@@ -883,9 +885,15 @@ impl AppState {
         self.providers.iter().find(|provider| &provider.id == id)
     }
 
+    pub(super) fn uncollapse_workspace(&mut self, workspace_id: &WorkspaceId) {
+        self.collapsed_workspaces.retain(|id| id != workspace_id);
+    }
+
     #[cfg(test)]
     pub fn is_workspace_collapsed(&self, workspace_id: &WorkspaceId) -> bool {
-        self.collapsed_workspaces.contains(workspace_id)
+        self.collapsed_workspaces
+            .binary_search_by(|id| id.as_str().cmp(workspace_id.as_str()))
+            .is_ok()
     }
 
     #[cfg(test)]
@@ -1200,14 +1208,20 @@ impl AppState {
         workspace_id: &WorkspaceId,
         cx: &mut Context<Self>,
     ) {
-        if !self.collapsed_workspaces.remove(workspace_id) {
-            self.collapsed_workspaces.insert(workspace_id.clone());
+        match self
+            .collapsed_workspaces
+            .binary_search_by(|id| id.as_str().cmp(workspace_id.as_str()))
+        {
+            Ok(idx) => {
+                self.collapsed_workspaces.remove(idx);
+            }
+            Err(idx) => {
+                self.collapsed_workspaces.insert(idx, workspace_id.clone());
+            }
         }
 
-        let collapsed_ids: Vec<WorkspaceId> = self.collapsed_workspaces.iter().cloned().collect();
-
         self.persist_desktop_ui(DesktopUiStatePatch {
-            collapsed_workspace_ids: Some(collapsed_ids),
+            collapsed_workspace_ids: Some(self.collapsed_workspaces.clone()),
             ..DesktopUiStatePatch::default()
         });
 
@@ -1406,7 +1420,7 @@ impl AppState {
         self.runtime.delete_workspace(workspace_id);
 
         self.workspaces.retain(|ws| &ws.id != workspace_id);
-        self.collapsed_workspaces.remove(workspace_id);
+        self.uncollapse_workspace(workspace_id);
         self.workspace_tab_order.remove(workspace_id);
 
         self.repo_script_trusts
@@ -1453,7 +1467,7 @@ impl AppState {
             active_workspace_id: FieldPatch::from_option(self.active_workspace_id.clone()),
             active_chat_id: FieldPatch::from_option(self.active_chat_id.clone()),
             active_terminal_id: FieldPatch::from_option(self.active_terminal_id.clone()),
-            collapsed_workspace_ids: Some(self.collapsed_workspaces.iter().cloned().collect()),
+            collapsed_workspace_ids: Some(self.collapsed_workspaces.clone()),
             workspace_tab_order: Some(self.workspace_tab_order.clone()),
             ..DesktopUiStatePatch::default()
         });

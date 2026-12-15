@@ -6,8 +6,6 @@ mod breakdown_sessions;
 mod daily_chart;
 mod overview_widgets;
 
-use std::collections::HashSet;
-
 use chrono::{Local, NaiveDate};
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -29,7 +27,7 @@ use nmd_ui::{
 use self::breakdown_sessions::{
     RecentSessionsProps, render_model_breakdown_card, render_recent_sessions_table,
 };
-use self::daily_chart::{DailySeriesKey, render_daily_chart};
+use self::daily_chart::{DailySeriesSet, render_daily_chart};
 use self::overview_widgets::{
     render_agent_usage_card, render_daily_intensity_grid, render_stat_card, render_token_mix_bar,
 };
@@ -56,7 +54,7 @@ pub(crate) struct TokenStatsSettingsPanel {
     range_days: u32,
     selected_agent: String,
     agent_select_open: bool,
-    hidden_chart_series: HashSet<DailySeriesKey>,
+    hidden_chart_series: DailySeriesSet,
     sessions_expanded: bool,
     cached_view_model: Option<(CachedViewModelKey, TokenStatsViewModel)>,
     _subscriptions: Vec<Subscription>,
@@ -99,7 +97,7 @@ impl TokenStatsSettingsPanel {
             range_days: TOKEN_USAGE_DEFAULT_RANGE_DAYS,
             selected_agent: "all".to_string(),
             agent_select_open: false,
-            hidden_chart_series: HashSet::new(),
+            hidden_chart_series: DailySeriesSet::default(),
             sessions_expanded: false,
             cached_view_model: None,
             _subscriptions: vec![store_sub, theme_sub, locale_sub],
@@ -591,13 +589,11 @@ impl Render for TokenStatsSettingsPanel {
 
         root = root.child(render_daily_chart(
             &view_model.chart_days,
-            &self.hidden_chart_series,
+            self.hidden_chart_series,
             cx,
             move |series_key, _window, cx| {
                 let _ = panel_weak_chart.update(cx, |this, cx| {
-                    if !this.hidden_chart_series.remove(&series_key) {
-                        this.hidden_chart_series.insert(series_key);
-                    }
+                    this.hidden_chart_series.toggle(series_key);
 
                     cx.notify();
                 });

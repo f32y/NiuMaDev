@@ -124,7 +124,7 @@ impl AppState {
         let summary = TerminalSummary::from(record);
 
         self.terminals.insert(0, summary.clone());
-        self.collapsed_workspaces.remove(&workspace.id);
+        self.uncollapse_workspace(&workspace.id);
         self.prepend_workspace_tab_key(&workspace.id, terminal_tab_order_key(&summary.id));
 
         self.active_workspace_id = Some(workspace.id);
@@ -521,7 +521,7 @@ impl AppState {
         self.terminals[pos].created_at_ms = now;
         self.terminals[pos].updated_at_ms = now;
 
-        self.collapsed_workspaces.remove(&workspace_id);
+        self.uncollapse_workspace(&workspace_id);
         self.prepend_workspace_tab_key(&workspace_id, terminal_tab_order_key(terminal_id));
 
         self.active_workspace_id = Some(workspace_id);

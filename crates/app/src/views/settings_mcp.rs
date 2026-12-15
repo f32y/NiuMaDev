@@ -1046,16 +1046,6 @@ impl Render for McpSettingsPanel {
             )
         };
 
-        let approved_server_keys: HashSet<String> = always_allowed
-            .iter()
-            .filter_map(|entry| normalize_mcp_server_key(&entry.server_name))
-            .collect();
-
-        let ws_names: HashMap<WorkspaceId, String> = workspaces
-            .iter()
-            .map(|ws| (ws.id.clone(), ws.name.clone()))
-            .collect();
-
         let global_count = servers
             .iter()
             .filter(|s| s.scope == McpServerScope::Global)
@@ -1210,8 +1200,8 @@ impl Render for McpSettingsPanel {
                 McpServerScope::Workspace => server
                     .workspace_id
                     .as_ref()
-                    .and_then(|id| ws_names.get(id))
-                    .cloned()
+                    .and_then(|id| workspaces.iter().find(|ws| &ws.id == id))
+                    .map(|ws| ws.name.clone())
                     .unwrap_or_else(|| tr!(cx, "mcp.scope_workspace").to_string()),
             };
 
@@ -1228,8 +1218,11 @@ impl Render for McpSettingsPanel {
                 }
             };
 
-            let is_always_allowed = normalize_mcp_server_key(&server.name)
-                .is_some_and(|key| approved_server_keys.contains(&key));
+            let is_always_allowed = normalize_mcp_server_key(&server.name).is_some_and(|key| {
+                always_allowed.iter().any(|entry| {
+                    normalize_mcp_server_key(&entry.server_name).as_deref() == Some(&key)
+                })
+            });
 
             let mut title_row = div()
                 .flex()

@@ -196,10 +196,6 @@ impl AppState {
     }
 
     pub fn sidebar_slice(&self) -> SidebarSlice {
-        let mut collapsed: Vec<WorkspaceId> = self.collapsed_workspaces.iter().cloned().collect();
-
-        collapsed.sort_by(|left, right| left.as_str().cmp(right.as_str()));
-
         let providers: Vec<SidebarProviderSummary> = self
             .providers
             .iter()
@@ -230,7 +226,7 @@ impl AppState {
 
         SidebarSlice {
             workspaces: self.workspaces.clone(),
-            collapsed_workspaces: collapsed,
+            collapsed_workspaces: self.collapsed_workspaces.clone(),
             chats: self.chats.clone(),
             terminals,
             workspace_tab_order: self.workspace_tab_order.clone(),

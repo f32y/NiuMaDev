@@ -24,8 +24,8 @@ use super::{
     WORKSPACE_TAB_BODY_INDENT, workspace_disclosure_key,
 };
 use crate::app_state::{
-    ActiveSurface, ChatSummary, TerminalRuntimeState, TerminalSummary, WorkspaceTabRef,
-    display_chat_title, format_relative_time, is_chat_busy,
+    ActiveSurface, ChatSummary, ResolvedTabSlot, TerminalRuntimeState, TerminalSummary,
+    WorkspaceTabRef, display_chat_title, format_relative_time, is_chat_busy,
 };
 use crate::utils::resolve_provider_logo;
 
@@ -35,7 +35,7 @@ impl SidebarView {
         &self,
         workspace: &WorkspaceConfig,
         ws_index: usize,
-        tabs: &[WorkspaceTabRef],
+        tabs: &[ResolvedTabSlot],
         collapsed: bool,
         current_ms: u64,
         palette: &SidebarRowPalette,
@@ -505,21 +505,17 @@ impl SidebarView {
                     .child(tr!(cx, "chat.none")),
             );
         } else {
-            for (tab_index, tab) in tabs.iter().enumerate() {
+            for (tab_index, &tab) in tabs.iter().enumerate() {
                 match tab {
-                    WorkspaceTabRef::Chat(chat_id) => {
-                        if let Some(&chat_idx) = self.chat_index_by_id.get(chat_id)
-                            && let Some(chat) = self.last_slice.chats.get(chat_idx)
-                        {
+                    ResolvedTabSlot::Chat(chat_idx) => {
+                        if let Some(chat) = self.last_slice.chats.get(chat_idx) {
                             body = body.child(
                                 self.render_chat_row(chat, tab_index, current_ms, palette, cx),
                             );
                         }
                     }
-                    WorkspaceTabRef::Terminal(term_id) => {
-                        if let Some(&term_idx) = self.terminal_index_by_id.get(term_id)
-                            && let Some(term) = self.last_slice.terminals.get(term_idx)
-                        {
+                    ResolvedTabSlot::Terminal(term_idx) => {
+                        if let Some(term) = self.last_slice.terminals.get(term_idx) {
                             body =
                                 body.child(self.render_terminal_row(term, tab_index, palette, cx));
                         }

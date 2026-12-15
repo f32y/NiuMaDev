@@ -82,13 +82,23 @@ pub(crate) struct ExternalSessionsSettingsPanel {
     last_checked_anchor: Option<usize>,
     preview_cache: HashMap<CandidateKey, ExternalChatPreview>,
     preview_loading_key: Option<CandidateKey>,
-    chosen_provider_by_kind: HashMap<ProviderKind, ProviderId>,
+    chosen_provider_by_kind: [Option<ProviderId>; 5],
     tombstone_count: u64,
     tombstone_refresh_gen: u64,
     open_select: Option<OpenSessionsSelect>,
     list_scroll: ScrollHandle,
     preview_scroll: ScrollHandle,
     _subscriptions: Vec<Subscription>,
+}
+
+const fn provider_kind_index(kind: ProviderKind) -> usize {
+    match kind {
+        ProviderKind::Antigravity => 0,
+        ProviderKind::Claude => 1,
+        ProviderKind::Codex => 2,
+        ProviderKind::Dsh => 3,
+        ProviderKind::Acp => 4,
+    }
 }
 
 impl ExternalSessionsSettingsPanel {
@@ -197,7 +207,7 @@ impl ExternalSessionsSettingsPanel {
             last_checked_anchor: None,
             preview_cache: HashMap::new(),
             preview_loading_key: None,
-            chosen_provider_by_kind: HashMap::new(),
+            chosen_provider_by_kind: Default::default(),
             tombstone_count: 0,
             tombstone_refresh_gen: 0,
             open_select: None,
@@ -507,7 +517,8 @@ impl ExternalSessionsSettingsPanel {
             return None;
         }
 
-        if let Some(chosen_id) = self.chosen_provider_by_kind.get(&candidate.provider_kind)
+        if let Some(chosen_id) =
+            &self.chosen_provider_by_kind[provider_kind_index(candidate.provider_kind)]
             && let Some(found) = matching.iter().find(|p| &p.id == chosen_id)
         {
             return Some(found.clone());
@@ -1848,8 +1859,8 @@ impl ExternalSessionsSettingsPanel {
                                 this.open_select = None;
 
                                 if let Some(provider) = matching_clone.get(idx) {
-                                    this.chosen_provider_by_kind
-                                        .insert(kind, provider.id.clone());
+                                    this.chosen_provider_by_kind[provider_kind_index(kind)] =
+                                        Some(provider.id.clone());
 
                                     cx.notify();
                                 }

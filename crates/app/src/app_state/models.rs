@@ -422,6 +422,82 @@ impl BackgroundViewLru {
     }
 }
 
+/// Resolved index into `chats` or `terminals` for a workspace's ordered sidebar tabs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResolvedTabSlot {
+    Chat(usize),
+    Terminal(usize),
+}
+
+/// Resolves mixed Chat + standalone Terminal tabs for `workspace_id` into slice indices without
+/// hashing or cloning tab IDs.
+pub fn resolve_workspace_tab_slots(
+    workspace_id: &WorkspaceId,
+    tab_order: &BTreeMap<WorkspaceId, Vec<String>>,
+    chats: &[ChatSummary],
+    terminals: &[TerminalSummary],
+) -> Vec<ResolvedTabSlot> {
+    let mut ordered = Vec::new();
+    let mut seen_chats = vec![false; chats.len()];
+    let mut seen_terms = vec![false; terminals.len()];
+
+    if let Some(entries) = tab_order.get(workspace_id) {
+        for raw in entries {
+            match WorkspaceTabRef::parse_order_key(raw) {
+                WorkspaceTabRef::Chat(id) => {
+                    if let Some(idx) = chats
+                        .iter()
+                        .position(|c| &c.workspace_id == workspace_id && c.chat_id == id)
+                        && !seen_chats[idx]
+                    {
+                        seen_chats[idx] = true;
+
+                        ordered.push(ResolvedTabSlot::Chat(idx));
+                    }
+                }
+                WorkspaceTabRef::Terminal(id) => {
+                    if let Some(idx) = terminals.iter().position(|t| {
+                        &t.workspace_id == workspace_id && t.is_workspace_tab() && t.id == id
+                    }) && !seen_terms[idx]
+                    {
+                        seen_terms[idx] = true;
+
+                        ordered.push(ResolvedTabSlot::Terminal(idx));
+                    }
+                }
+            }
+        }
+    }
+
+    for (idx, chat) in chats.iter().enumerate() {
+        if &chat.workspace_id == workspace_id && !seen_chats[idx] {
+            seen_chats[idx] = true;
+
+            ordered.push(ResolvedTabSlot::Chat(idx));
+        }
+    }
+
+    for (idx, term) in terminals.iter().enumerate() {
+        if &term.workspace_id == workspace_id && term.is_workspace_tab() && !seen_terms[idx] {
+            seen_terms[idx] = true;
+
+            ordered.push(ResolvedTabSlot::Terminal(idx));
+        }
+    }
+
+    if ordered
+        .iter()
+        .any(|slot| matches!(slot, ResolvedTabSlot::Chat(idx) if chats[*idx].pinned))
+    {
+        partition_pinned_first(&mut ordered, |slot| match slot {
+            ResolvedTabSlot::Chat(idx) => chats[*idx].pinned,
+            ResolvedTabSlot::Terminal(_) => false,
+        });
+    }
+
+    ordered
+}
+
 /// Narrow projection observed by `MainView` to isolate root shell layout from sidebar/chat churn.
 pub fn resolve_workspace_tabs(
     workspace_id: &WorkspaceId,
@@ -429,63 +505,13 @@ pub fn resolve_workspace_tabs(
     chats: &[ChatSummary],
     terminals: &[TerminalSummary],
 ) -> Vec<WorkspaceTabRef> {
-    let mut ordered = Vec::new();
-    let mut seen_chats: HashSet<&ChatId> = HashSet::new();
-    let mut seen_terms: HashSet<&TerminalId> = HashSet::new();
-
-    if let Some(entries) = tab_order.get(workspace_id) {
-        for raw in entries {
-            match WorkspaceTabRef::parse_order_key(raw) {
-                WorkspaceTabRef::Chat(id) => {
-                    if let Some(chat) = chats
-                        .iter()
-                        .find(|c| &c.workspace_id == workspace_id && c.chat_id == id)
-                        && seen_chats.insert(&chat.chat_id)
-                    {
-                        ordered.push(WorkspaceTabRef::Chat(id));
-                    }
-                }
-                WorkspaceTabRef::Terminal(id) => {
-                    if let Some(term) = terminals.iter().find(|t| {
-                        &t.workspace_id == workspace_id && t.is_workspace_tab() && t.id == id
-                    }) && seen_terms.insert(&term.id)
-                    {
-                        ordered.push(WorkspaceTabRef::Terminal(id));
-                    }
-                }
-            }
-        }
-    }
-
-    for chat in chats {
-        if &chat.workspace_id == workspace_id && seen_chats.insert(&chat.chat_id) {
-            ordered.push(WorkspaceTabRef::Chat(chat.chat_id.clone()));
-        }
-    }
-
-    for term in terminals {
-        if &term.workspace_id == workspace_id
-            && term.is_workspace_tab()
-            && seen_terms.insert(&term.id)
-        {
-            ordered.push(WorkspaceTabRef::Terminal(term.id.clone()));
-        }
-    }
-
-    let pinned_chats: HashSet<&ChatId> = chats
-        .iter()
-        .filter(|chat| &chat.workspace_id == workspace_id && chat.pinned)
-        .map(|chat| &chat.chat_id)
-        .collect();
-
-    if !pinned_chats.is_empty() {
-        partition_pinned_first(&mut ordered, |tab| match tab {
-            WorkspaceTabRef::Chat(id) => pinned_chats.contains(id),
-            WorkspaceTabRef::Terminal(_) => false,
-        });
-    }
-
-    ordered
+    resolve_workspace_tab_slots(workspace_id, tab_order, chats, terminals)
+        .into_iter()
+        .map(|slot| match slot {
+            ResolvedTabSlot::Chat(idx) => WorkspaceTabRef::Chat(chats[idx].chat_id.clone()),
+            ResolvedTabSlot::Terminal(idx) => WorkspaceTabRef::Terminal(terminals[idx].id.clone()),
+        })
+        .collect()
 }
 
 pub fn count_closable_workspace_tabs(
