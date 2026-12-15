@@ -1,5 +1,5 @@
-//! `Settings -> About` panel presenting app identity, system information, and software update
-//! controls backed by `UpdaterController`.
+//! `Settings -> About` panel presenting app identity and software update controls backed by
+//! `UpdaterController`.
 
 use std::env::consts::{ARCH, OS};
 use std::path::Path;
@@ -328,44 +328,47 @@ impl AboutSettingsPanel {
             cx,
         );
 
-        let mut group = SettingGroup::new()
-            .title(tr!(cx, "updates.section_title"))
-            .row(
-                SettingRow::new(tr!(cx, "updates.auto_check")).control(
-                    div()
-                        .debug_selector(|| "about-auto-check-toggle".to_string())
-                        .child(
-                            ToggleSwitch::new("settings-auto-check-updates", auto_check).on_toggle(
-                                move |next, _window, cx| {
-                                    store_auto.update(cx, |store, cx| {
-                                        store.set_auto_check_updates(*next, cx);
-                                    });
-                                },
-                            ),
-                        ),
-                ),
-            )
-            .row(
-                SettingRow::new(tr!(cx, "updates.channel")).control(
-                    div()
-                        .debug_selector(|| "about-update-channel".to_string())
-                        .child(channel_control),
-                ),
-            )
-            .row(
-                SettingRow::new(tr!(cx, "updates.status_row"))
-                    .description(status_description)
-                    .control(
+        let mut group =
+            SettingGroup::new()
+                .title(tr!(cx, "updates.section_title"))
+                .row(SettingRow::new(tr!(cx, "about.version")).control(
+                    Badge::new(update_state.current_version.clone()).tone(UiTone::Neutral),
+                ))
+                .row(
+                    SettingRow::new(tr!(cx, "updates.auto_check")).control(
                         div()
-                            .flex()
-                            .items_center()
-                            .flex_wrap()
-                            .justify_end()
-                            .gap(px(8.0))
-                            .child(Badge::new(status_badge_label).tone(status_badge_tone))
-                            .child(status_actions),
+                            .debug_selector(|| "about-auto-check-toggle".to_string())
+                            .child(
+                                ToggleSwitch::new("settings-auto-check-updates", auto_check)
+                                    .on_toggle(move |next, _window, cx| {
+                                        store_auto.update(cx, |store, cx| {
+                                            store.set_auto_check_updates(*next, cx);
+                                        });
+                                    }),
+                            ),
                     ),
-            );
+                )
+                .row(
+                    SettingRow::new(tr!(cx, "updates.channel")).control(
+                        div()
+                            .debug_selector(|| "about-update-channel".to_string())
+                            .child(channel_control),
+                    ),
+                )
+                .row(
+                    SettingRow::new(tr!(cx, "updates.status_row"))
+                        .description(status_description)
+                        .control(
+                            div()
+                                .flex()
+                                .items_center()
+                                .flex_wrap()
+                                .justify_end()
+                                .gap(px(8.0))
+                                .child(Badge::new(status_badge_label).tone(status_badge_tone))
+                                .child(status_actions),
+                        ),
+                );
 
         if update_state.status == AppUpdateStatus::Downloading
             && let Some(progress) = update_state.progress
@@ -739,37 +742,6 @@ impl AboutSettingsPanel {
             }
         }
     }
-
-    fn render_system_info_group(&self, cx: &mut Context<Self>) -> AnyElement {
-        let update_state = self.updater.read(cx).state().clone();
-
-        let channel_text = match update_state.channel {
-            UpdateChannel::Stable => tr!(cx, "updates.channel_stable"),
-            UpdateChannel::Nightly => tr!(cx, "updates.channel_nightly"),
-        };
-
-        let platform_text = format!("{OS} / {ARCH}");
-
-        SettingGroup::new()
-            .title(tr!(cx, "about.system_info_title"))
-            .row(
-                SettingRow::new(tr!(cx, "about.version"))
-                    .control(Badge::new(update_state.current_version).tone(UiTone::Neutral)),
-            )
-            .row(
-                SettingRow::new(tr!(cx, "about.platform"))
-                    .control(Badge::new(platform_text).tone(UiTone::Neutral)),
-            )
-            .row(
-                SettingRow::new(tr!(cx, "about.update_channel"))
-                    .control(Badge::new(channel_text).tone(UiTone::Neutral)),
-            )
-            .row(
-                SettingRow::new(tr!(cx, "about.license"))
-                    .control(Badge::new("MIT").tone(UiTone::Neutral)),
-            )
-            .into_any_element()
-    }
 }
 
 impl Render for AboutSettingsPanel {
@@ -781,7 +753,6 @@ impl Render for AboutSettingsPanel {
             .gap(px(16.0))
             .child(self.render_identity_card(cx))
             .child(self.render_updates_group(cx))
-            .child(self.render_system_info_group(cx))
     }
 }
 

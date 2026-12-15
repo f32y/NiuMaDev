@@ -1051,12 +1051,6 @@ impl SettingsDialog {
             |sample| format_mib(sample.resident_bytes),
         );
 
-        let runtime_badge = if store.runtime_ready() {
-            Badge::new(tr!(cx, "settings.runtime_ready")).tone(UiTone::Ok)
-        } else {
-            Badge::new(tr!(cx, "settings.runtime_starting")).tone(UiTone::Warn)
-        };
-
         let data_dir_path = store.runtime().data_dir().map(Path::to_path_buf);
 
         let data_dir_text = data_dir_path.as_ref().map_or_else(
@@ -1186,8 +1180,7 @@ impl SettingsDialog {
             .row(
                 SettingRow::new(tr!(cx, "settings.live_rss"))
                     .control(Badge::new(memory_text).tone(UiTone::Accent)),
-            )
-            .row(SettingRow::new(tr!(cx, "settings.tokio_runtime")).control(runtime_badge));
+            );
 
         if let Some(snapshot) = &self.storage_snapshot {
             runtime_group = runtime_group

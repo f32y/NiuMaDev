@@ -575,11 +575,8 @@
     "workspaces_empty": "尚未添加任何工作区。",
     "window_bootstrap": "窗口冷启动耗时",
     "live_rss": "当前进程内存 (RSS)",
-    "tokio_runtime": "异步运行时",
     "diagnostics_terminal_ptys": "活跃终端 PTY 数",
     "diagnostics_terminal_blocks": "命令块缓存内存",
-    "runtime_ready": "就绪",
-    "runtime_starting": "启动中",
     "data_dir": "数据目录",
     "in_memory": "内存模式",
     "refresh_rss": "刷新内存",
@@ -1008,11 +1005,7 @@
     "view_releases": "查看发布历史",
     "open_data_dir": "打开数据目录",
     "rerun_onboarding": "重新运行初始引导",
-    "system_info_title": "系统信息",
-    "version": "版本",
-    "platform": "运行平台",
-    "update_channel": "更新通道",
-    "license": "开源协议"
+    "version": "版本"
   },
   "updates": {
     "section_title": "软件更新",
