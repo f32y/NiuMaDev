@@ -568,7 +568,7 @@
     "remote_relay_url": "Primary relay URL",
     "remote_relay_url_placeholder": "https://relay-vps.example.com",
     "remote_relay_fallback_url": "Fallback relay URL",
-    "remote_relay_fallback_url_placeholder": "https://nmd-relay.f32.io (optional)",
+    "remote_relay_fallback_url_placeholder": "https://relay-fallback.example.com (optional)",
     "remote_relay_key": "Access key",
     "remote_relay_key_placeholder": "Enter relay access key",
     "remote_relay_key_saved_placeholder": "Saved (enter new key to replace)",

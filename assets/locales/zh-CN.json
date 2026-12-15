@@ -568,7 +568,7 @@
     "remote_relay_url": "主 Relay 地址",
     "remote_relay_url_placeholder": "https://relay-vps.example.com",
     "remote_relay_fallback_url": "备用 Relay 地址",
-    "remote_relay_fallback_url_placeholder": "https://nmd-relay.f32.io（可选）",
+    "remote_relay_fallback_url_placeholder": "https://relay-fallback.example.com（可选）",
     "remote_relay_key": "访问密钥 (Access Key)",
     "remote_relay_key_placeholder": "输入 Relay 访问密钥",
     "remote_relay_key_saved_placeholder": "已保存（输入新密钥可覆盖）",
