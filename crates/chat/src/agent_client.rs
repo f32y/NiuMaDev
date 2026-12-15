@@ -427,6 +427,8 @@ pub enum TurnUsageMetricsScope {
     #[default]
     Step,
     Turn,
+    /// Whole-session cumulative totals from host projections (e.g. DSH `tokenUsage` / `sessionStats`).
+    Session,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -437,6 +439,7 @@ pub struct TurnUsageMetricsSample {
     pub cached_read_tokens: Option<u64>,
     pub cache_write_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
+    pub decode_ms: Option<u64>,
     pub cumulative_output_tokens: Option<u64>,
     pub thought_tokens: Option<u64>,
     pub api_ttft_ms: Option<u64>,

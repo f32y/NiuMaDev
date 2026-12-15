@@ -163,8 +163,6 @@ impl ActiveChat {
                         && let MetricsUpdate::EmitNow(metrics) =
                             core.metrics_tracker.clear_settled_metrics()
                     {
-                        core.metrics_emit_scheduled = false;
-
                         core.publisher
                             .replace_slot(ViewSlotPatch::TurnMetrics(metrics));
                     }

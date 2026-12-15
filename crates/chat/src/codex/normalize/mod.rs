@@ -182,6 +182,7 @@ pub fn extract_codex_turn_usage_metrics(token_usage: &Value) -> Option<TurnUsage
         cached_read_tokens: last_cached_read,
         cache_write_tokens: last_cache_write,
         output_tokens: last_output,
+        decode_ms: None,
         cumulative_output_tokens,
         thought_tokens: last_reasoning_output,
         api_ttft_ms: None,

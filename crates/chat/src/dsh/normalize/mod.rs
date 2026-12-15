@@ -122,6 +122,162 @@ pub fn extract_dsh_assistant_usage_metrics(data: &Value) -> Option<TurnUsageMetr
     None
 }
 
+/// Extracts per-step usage and exact `decode_ms = event.time - firstTokenTime` from a durable DSH
+/// `assistant/message` event, mirroring DSH's `sessionStats` projection logic.
+pub fn extract_dsh_assistant_event_usage_metrics(
+    event: &serde_json::Map<String, Value>,
+) -> Option<TurnUsageMetricsSample> {
+    let data = event.get("data")?;
+
+    let mut sample = extract_dsh_assistant_usage_metrics(data)?;
+
+    if let Some(completed_ms) = json_u64(event.get("time"))
+        && let Some(stream) = data.get("stream").and_then(Value::as_array)
+        && let Some(first_token_ms) = extract_dsh_assistant_stream_first_token_time(stream)
+    {
+        sample.decode_ms = Some(completed_ms.saturating_sub(first_token_ms));
+    }
+
+    Some(sample)
+}
+
+/// Scans a compact DSH `assistant/message` stream for the first token delta timestamp, matching
+/// DSH's `assistantStreamFirstTokenTime` (`isTokenDelta` + packed run reconstruction).
+pub fn extract_dsh_assistant_stream_first_token_time(stream: &[Value]) -> Option<u64> {
+    for record in stream {
+        let Some(obj) = record.as_object() else {
+            continue;
+        };
+
+        match obj.get("type").and_then(Value::as_str) {
+            Some("chunk") => {
+                let Some(chunk) = obj.get("chunk").and_then(Value::as_object) else {
+                    continue;
+                };
+
+                let is_token = match chunk.get("type").and_then(Value::as_str) {
+                    Some("text-delta" | "reasoning-delta") => chunk
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .is_some_and(|text| !text.is_empty()),
+                    Some("tool-call-delta") => {
+                        chunk
+                            .get("argumentsDelta")
+                            .and_then(Value::as_str)
+                            .is_some_and(|args| !args.is_empty())
+                            || chunk.get("name").is_some_and(|val| !val.is_null())
+                    }
+                    _ => false,
+                };
+
+                if is_token && let Some(time) = json_u64(obj.get("time")) {
+                    return Some(time);
+                }
+            }
+            Some("text-chunks" | "reasoning-chunks") => {
+                if let Some(time) = first_packed_run_token_time(obj, "texts") {
+                    return Some(time);
+                }
+            }
+            Some("tool-call-chunks") => {
+                if obj.get("name").is_some_and(|val| !val.is_null())
+                    && let Some(time0) = json_u64(obj.get("time0"))
+                {
+                    return Some(time0);
+                }
+
+                if let Some(time) = first_packed_run_token_time(obj, "args") {
+                    return Some(time);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    None
+}
+
+fn first_packed_run_token_time(
+    obj: &serde_json::Map<String, Value>,
+    fragments_key: &str,
+) -> Option<u64> {
+    let fragments = obj.get(fragments_key).and_then(Value::as_array)?;
+
+    let mut time = json_u64(obj.get("time0"))?;
+
+    let dt = obj.get("dt").and_then(Value::as_array);
+
+    for (index, fragment) in fragments.iter().enumerate() {
+        if index > 0 {
+            let delta = dt
+                .and_then(|arr| arr.get(index - 1))
+                .and_then(|val| json_u64(Some(val)))?;
+
+            time = time.saturating_add(delta);
+        }
+
+        if fragment.as_str().is_some_and(|text| !text.is_empty()) {
+            return Some(time);
+        }
+    }
+
+    None
+}
+
+fn json_nonneg_u64(value: Option<&Value>) -> Option<u64> {
+    json_u64(value).or_else(|| {
+        value
+            .and_then(Value::as_f64)
+            .filter(|val| val.is_finite() && *val >= 0.0)
+            .map(|val| val.round() as u64)
+    })
+}
+
+/// Normalizes DSH's whole-session `tokenUsage` projection into session cache totals.
+pub fn normalize_dsh_token_usage_projection(raw: &Value) -> Option<TurnUsageMetricsSample> {
+    let obj = raw.as_object()?;
+    let uncached_input = json_u64(obj.get("uncachedInputTokens"))?;
+    let cache_read = json_u64(obj.get("cacheReadTokens")).unwrap_or(0);
+    let cache_write = json_u64(obj.get("cacheWriteTokens")).unwrap_or(0);
+
+    let total_input_tokens = uncached_input
+        .saturating_add(cache_read)
+        .saturating_add(cache_write);
+
+    Some(TurnUsageMetricsSample {
+        scope: TurnUsageMetricsScope::Session,
+        call_id: None,
+        total_input_tokens: Some(total_input_tokens),
+        cached_read_tokens: Some(cache_read),
+        cache_write_tokens: Some(cache_write),
+        output_tokens: None,
+        decode_ms: None,
+        cumulative_output_tokens: None,
+        thought_tokens: None,
+        api_ttft_ms: None,
+    })
+}
+
+/// Normalizes DSH's whole-session `sessionStats` projection into session decode totals.
+pub fn normalize_dsh_session_stats_projection(raw: &Value) -> Option<TurnUsageMetricsSample> {
+    let obj = raw.as_object()?;
+    let decode_ms = json_nonneg_u64(obj.get("decodeMs"))?;
+    let decode_tokens = json_nonneg_u64(obj.get("decodeTokens"))?;
+
+    Some(TurnUsageMetricsSample {
+        scope: TurnUsageMetricsScope::Session,
+        call_id: None,
+        total_input_tokens: None,
+        cached_read_tokens: None,
+        cache_write_tokens: None,
+        output_tokens: Some(decode_tokens),
+        decode_ms: Some(decode_ms),
+        cumulative_output_tokens: None,
+        thought_tokens: None,
+        api_ttft_ms: None,
+    })
+}
+
 fn parse_dsh_token_usage_sample(raw: &Value) -> Option<TurnUsageMetricsSample> {
     let obj = raw.as_object()?;
     let input_tokens = json_u64(obj.get("inputTokens"))?;
@@ -140,6 +296,7 @@ fn parse_dsh_token_usage_sample(raw: &Value) -> Option<TurnUsageMetricsSample> {
         cached_read_tokens,
         cache_write_tokens,
         output_tokens: Some(output_tokens),
+        decode_ms: None,
         cumulative_output_tokens: None,
         thought_tokens: None,
         api_ttft_ms: None,

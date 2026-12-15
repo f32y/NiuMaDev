@@ -967,7 +967,7 @@ async fn background_wait_cancel_and_daemon_task_return_to_ready() {
 }
 
 #[tokio::test]
-async fn active_chat_multi_step_tool_turn_tracks_model_time_without_inflated_tps() {
+async fn active_chat_multi_step_tool_turn_tracks_step_decode_time_excluding_ttft_and_tool_wait() {
     use crate::agent_client::{TurnUsageMetricsSample, TurnUsageMetricsScope};
 
     struct MultiStepMetricsClient {
@@ -983,8 +983,14 @@ async fn active_chat_multi_step_tool_turn_tracks_model_time_without_inflated_tps
             let events_tx = self.events_tx.clone();
 
             Box::pin(async move {
-                // Step 1: silent thinking + tool call generation (~120ms).
-                sleep(Duration::from_millis(120)).await;
+                // Step 1: pre-TTFT wait (~80ms), then decode (~50ms) before tool handoff.
+                sleep(Duration::from_millis(80)).await;
+
+                let _ = events_tx.send(ClientEvent::AssistantTextDelta {
+                    delta: "Reading Cargo.toml".to_string(),
+                });
+
+                sleep(Duration::from_millis(50)).await;
 
                 let _ = events_tx.send(ClientEvent::ToolCallStarted {
                     tool_call_id: ToolCallId::from("call-1"),
@@ -996,8 +1002,8 @@ async fn active_chat_multi_step_tool_turn_tracks_model_time_without_inflated_tps
                     input_text: None,
                 });
 
-                // Tool execution wait (~20ms).
-                sleep(Duration::from_millis(20)).await;
+                // Tool execution wait (~120ms) must be excluded from decode time.
+                sleep(Duration::from_millis(120)).await;
 
                 let _ = events_tx.send(ClientEvent::ToolCallUpdated(ToolCallUpdateData {
                     tool_call_id: ToolCallId::from("call-1"),
@@ -1007,14 +1013,14 @@ async fn active_chat_multi_step_tool_turn_tracks_model_time_without_inflated_tps
                     ..ToolCallUpdateData::default()
                 }));
 
-                // Step 2: silent thinking (~160ms), then brief visible reply (~20ms).
-                sleep(Duration::from_millis(160)).await;
+                // Step 2: pre-first-token wait (~80ms), then reply decode (~50ms).
+                sleep(Duration::from_millis(80)).await;
 
                 let _ = events_tx.send(ClientEvent::AssistantTextDelta {
-                    delta: "12".to_string(),
+                    delta: "Done.".to_string(),
                 });
 
-                sleep(Duration::from_millis(20)).await;
+                sleep(Duration::from_millis(50)).await;
 
                 let _ = events_tx.send(ClientEvent::TurnUsageMetrics(TurnUsageMetricsSample {
                     scope: TurnUsageMetricsScope::Turn,
@@ -1023,6 +1029,7 @@ async fn active_chat_multi_step_tool_turn_tracks_model_time_without_inflated_tps
                     cached_read_tokens: Some(11_496),
                     cache_write_tokens: Some(0),
                     output_tokens: Some(309),
+                    decode_ms: None,
                     cumulative_output_tokens: None,
                     thought_tokens: Some(276),
                     api_ttft_ms: None,
@@ -1116,12 +1123,16 @@ async fn active_chat_multi_step_tool_turn_tracks_model_time_without_inflated_tps
         .expect("settled turn metrics");
 
     assert!(!settled.streaming);
+    assert!(!settled.tokens_per_sec_estimated);
     assert_eq!(settled.output_tokens, Some(309));
-    // Must include both Step 1 (~120ms) and Step 2 (~180ms) model active time (~300ms),
-    // not only the final 20ms text chunk.
+
+    // Must accumulate both Step 1 (~50ms) and Step 2 (~50ms) decode intervals (~100ms),
+    // while excluding pre-TTFT (~80ms + ~80ms) and tool wait (~120ms) (total wall >= 380ms).
+    let gen_ms = settled.generation_ms.unwrap_or(0);
+
     assert!(
-        settled.generation_ms.unwrap_or(0) >= 200,
-        "expected multi-step active generation_ms >= 200ms, got {:?}",
+        (80..260).contains(&gen_ms),
+        "expected per-step decode generation_ms in 80..260ms, got {:?}",
         settled.generation_ms
     );
 

@@ -101,23 +101,6 @@ impl ActiveChat {
         self.tasks.lock().pump = Some(EventPump { task, sync_tx });
     }
 
-    pub(super) fn flush_throttled_metrics(&self) {
-        let mut core = self.core.lock();
-
-        core.metrics_emit_scheduled = false;
-
-        if core.closed {
-            return;
-        }
-
-        if let MetricsUpdate::EmitNow(metrics) = core.metrics_tracker.flush_scheduled(now_ms()) {
-            core.publisher
-                .replace_slot(ViewSlotPatch::TurnMetrics(metrics));
-
-            core.publisher.flush();
-        }
-    }
-
     pub(super) async fn handle_client_event(self: &Arc<Self>, mut event: ClientEvent) {
         if self
             .external_sync
@@ -129,7 +112,6 @@ impl ActiveChat {
 
         let mut flush_immediately = false;
         let mut schedule_coalesced_flush = false;
-        let mut schedule_metrics_delay_ms: Option<u64> = None;
         let mut checkpoint_needed = false;
         let mut auto_title_persist: Option<(ChatId, String, Option<u64>)> = None;
         let mut reactive_settle_action = ReactiveSettleAction::None;
@@ -233,12 +215,7 @@ impl ActiveChat {
 
                     let metrics_update = core.metrics_tracker.record_model_text_chunk(&delta, now);
 
-                    apply_metrics_update(
-                        &mut core,
-                        metrics_update,
-                        &mut flush_immediately,
-                        &mut schedule_metrics_delay_ms,
-                    );
+                    apply_metrics_update(&mut core, metrics_update, &mut flush_immediately);
 
                     let outcome = core.publisher.apply_event(
                         TranscriptEvent::AssistantTextDelta(delta),
@@ -273,12 +250,7 @@ impl ActiveChat {
                     let metrics_update =
                         core.metrics_tracker.record_thought_text_chunk(&delta, now);
 
-                    apply_metrics_update(
-                        &mut core,
-                        metrics_update,
-                        &mut flush_immediately,
-                        &mut schedule_metrics_delay_ms,
-                    );
+                    apply_metrics_update(&mut core, metrics_update, &mut flush_immediately);
 
                     let outcome = core.publisher.apply_event(
                         TranscriptEvent::ThoughtTextDelta(delta),
@@ -293,12 +265,7 @@ impl ActiveChat {
                 ClientEvent::ToolInputDelta { delta } => {
                     let metrics_update = core.metrics_tracker.record_tool_input_chunk(&delta, now);
 
-                    apply_metrics_update(
-                        &mut core,
-                        metrics_update,
-                        &mut flush_immediately,
-                        &mut schedule_metrics_delay_ms,
-                    );
+                    apply_metrics_update(&mut core, metrics_update, &mut flush_immediately);
                 }
                 ClientEvent::ToolCallStarted {
                     tool_call_id,
@@ -311,12 +278,7 @@ impl ActiveChat {
                 } => {
                     let metrics_update = core.metrics_tracker.record_tool_call_activity(now);
 
-                    apply_metrics_update(
-                        &mut core,
-                        metrics_update,
-                        &mut flush_immediately,
-                        &mut schedule_metrics_delay_ms,
-                    );
+                    apply_metrics_update(&mut core, metrics_update, &mut flush_immediately);
 
                     let outcome = core.publisher.apply_event(
                         TranscriptEvent::ToolCallStarted {
@@ -452,12 +414,7 @@ impl ActiveChat {
                 ClientEvent::TurnUsageMetrics(sample) => {
                     let metrics_update = core.metrics_tracker.record_usage_sample(&sample, now);
 
-                    apply_metrics_update(
-                        &mut core,
-                        metrics_update,
-                        &mut flush_immediately,
-                        &mut schedule_metrics_delay_ms,
-                    );
+                    apply_metrics_update(&mut core, metrics_update, &mut flush_immediately);
                 }
                 ClientEvent::SubagentUpserted(delta) => {
                     let is_terminal = delta.status.is_some_and(SubagentStatus::is_terminal);
@@ -780,8 +737,6 @@ impl ActiveChat {
                     if let MetricsUpdate::EmitNow(metrics) =
                         core.metrics_tracker.settle_turn(TurnOutcome::Error, now)
                     {
-                        core.metrics_emit_scheduled = false;
-
                         core.publisher
                             .replace_slot(ViewSlotPatch::TurnMetrics(metrics));
                     }
@@ -811,21 +766,6 @@ impl ActiveChat {
                     flush_immediately = true;
                     checkpoint_needed = true;
                 }
-            }
-
-            if let Some(wait_ms) = schedule_metrics_delay_ms
-                && !core.metrics_emit_scheduled
-                && let Some(runtime_handle) = self.resolve_tokio_handle()
-            {
-                core.metrics_emit_scheduled = true;
-
-                let active = Arc::clone(self);
-
-                runtime_handle.spawn(async move {
-                    sleep(Duration::from_millis(wait_ms)).await;
-
-                    active.flush_throttled_metrics();
-                });
             }
 
             if flush_immediately {

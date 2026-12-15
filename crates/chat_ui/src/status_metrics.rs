@@ -235,6 +235,24 @@ pub fn format_cache_hit_rate_display(
     }
 }
 
+/// Formats decode throughput matching DSH's `formatTokensPerSecond`:
+/// whole integer from 10 up, up to one decimal below 10 (omitting trailing `.0`).
+pub fn format_tokens_per_second_value(tps: f64) -> String {
+    let clamped = tps.max(0.0);
+
+    if clamped >= 10.0 {
+        format!("{}", clamped.round() as u64)
+    } else {
+        let tenths = (clamped * 10.0).round() as u64;
+
+        if tenths.is_multiple_of(10) {
+            format!("{}", tenths / 10)
+        } else {
+            format!("{}.{}", tenths / 10, tenths % 10)
+        }
+    }
+}
+
 pub fn format_tokens_per_sec_display(
     metrics: Option<&ChatTurnMetrics>,
     cx: &App,
@@ -242,39 +260,23 @@ pub fn format_tokens_per_sec_display(
     let unit = tr!(cx, "status_bar.tokens_per_sec_unit");
 
     if let Some(m) = metrics
+        && !m.tokens_per_sec_estimated
         && let Some(tps) = m.tokens_per_sec
         && tps.is_finite()
         && tps > 0.0
     {
-        let prefix = if m.tokens_per_sec_estimated { "~" } else { "" };
-
-        let rate_num = if tps >= 100.0 {
-            format!("{}", tps.round() as u64)
-        } else {
-            format!("{tps:.1}")
-        };
-
-        let label = format!("{prefix}{rate_num} {unit}");
+        let rate_num = format_tokens_per_second_value(tps);
+        let label = format!("{rate_num} {unit}");
         let tokens = format_integer_grouped(m.output_tokens.unwrap_or(0));
         let duration = format_generation_seconds(m.generation_ms.unwrap_or(0));
 
-        let tooltip = if m.tokens_per_sec_estimated {
-            tr!(
-                cx,
-                "status_bar.tokens_per_sec_estimated_title",
-                rate = label.as_str(),
-                tokens = tokens.as_str(),
-                duration = duration.as_str()
-            )
-        } else {
-            tr!(
-                cx,
-                "status_bar.tokens_per_sec_title",
-                rate = label.as_str(),
-                tokens = tokens.as_str(),
-                duration = duration.as_str()
-            )
-        };
+        let tooltip = tr!(
+            cx,
+            "status_bar.tokens_per_sec_title",
+            rate = label.as_str(),
+            tokens = tokens.as_str(),
+            duration = duration.as_str()
+        );
 
         return StatusBarItemDisplayModel {
             label: SharedString::from(label),
@@ -315,6 +317,14 @@ mod tests {
         assert_eq!(format_cache_percent(0.996), "99.6%");
         assert_eq!(format_cache_percent(1.0), "100%");
 
+        assert_eq!(format_tokens_per_second_value(0.44), "0.4");
+        assert_eq!(format_tokens_per_second_value(5.0), "5");
+        assert_eq!(format_tokens_per_second_value(8.54), "8.5");
+        assert_eq!(format_tokens_per_second_value(9.96), "10");
+        assert_eq!(format_tokens_per_second_value(10.4), "10");
+        assert_eq!(format_tokens_per_second_value(48.2), "48");
+        assert_eq!(format_tokens_per_second_value(112.4), "112");
+
         assert_eq!(format_integer_grouped(42), "42");
         assert_eq!(format_integer_grouped(1_240), "1,240");
         assert_eq!(format_integer_grouped(1_024_500), "1,024,500");
@@ -348,7 +358,7 @@ mod tests {
                 output_tokens: Some(1_240),
                 generation_ms: Some(25_700),
                 tokens_per_sec: Some(48.2),
-                tokens_per_sec_estimated: true,
+                tokens_per_sec_estimated: false,
                 streaming: true,
                 updated_at_ms: 10_000,
             };
@@ -368,22 +378,20 @@ mod tests {
 
             let tps = format_tokens_per_sec_display(Some(&metrics), cx);
 
-            assert_eq!(tps.label.as_ref(), "~48.2 tok/s");
-            assert!(tps.tooltip.contains("Estimated"));
-            assert!(tps.tooltip.contains("~1,240"));
+            assert_eq!(tps.label.as_ref(), "48 tok/s");
+            assert!(!tps.tooltip.contains("Estimated"));
+            assert!(tps.tooltip.contains("1,240"));
             assert!(tps.tooltip.contains("25.7s"));
 
-            let exact_metrics = ChatTurnMetrics {
-                tokens_per_sec: Some(112.4),
-                tokens_per_sec_estimated: false,
+            let sub_ten_metrics = ChatTurnMetrics {
+                tokens_per_sec: Some(8.46),
                 streaming: false,
                 ..metrics
             };
 
-            let exact_tps = format_tokens_per_sec_display(Some(&exact_metrics), cx);
+            let sub_ten_tps = format_tokens_per_sec_display(Some(&sub_ten_metrics), cx);
 
-            assert_eq!(exact_tps.label.as_ref(), "112 tok/s");
-            assert!(!exact_tps.tooltip.contains("Estimated"));
+            assert_eq!(sub_ten_tps.label.as_ref(), "8.5 tok/s");
 
             let detached = WorkspaceGitBranch {
                 cwd: "/repo".to_string(),

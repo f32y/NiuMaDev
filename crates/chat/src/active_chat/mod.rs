@@ -108,7 +108,6 @@ struct ChatCore {
     handoff_in_flight: Option<String>,
     turn_checkpoints: BTreeMap<u32, TurnCheckpointRecord>,
     metrics_tracker: SessionMetricsTracker,
-    metrics_emit_scheduled: bool,
     thought_level_tracker: SessionThoughtLevelTracker,
     session_allowed_mcp_servers: HashSet<String>,
     mcp_approvals: Option<Arc<Mutex<McpApprovalStore>>>,
@@ -723,7 +722,6 @@ impl ActiveChat {
             handoff_in_flight: None,
             turn_checkpoints,
             metrics_tracker: SessionMetricsTracker::new(initial_metrics),
-            metrics_emit_scheduled: false,
             thought_level_tracker,
             session_allowed_mcp_servers: HashSet::new(),
             mcp_approvals,
@@ -1263,8 +1261,6 @@ impl ActiveChat {
                     .metrics_tracker
                     .settle_turn(TurnOutcome::Cancelled, ended_at_ms)
                 {
-                    core.metrics_emit_scheduled = false;
-
                     core.publisher
                         .replace_slot(ViewSlotPatch::TurnMetrics(metrics));
                 }
@@ -1386,8 +1382,6 @@ impl ActiveChat {
                 .metrics_tracker
                 .settle_turn(TurnOutcome::Cancelled, now_ms())
             {
-                core.metrics_emit_scheduled = false;
-
                 core.publisher
                     .replace_slot(ViewSlotPatch::TurnMetrics(metrics));
             }
@@ -1510,8 +1504,6 @@ impl ActiveChat {
             if let MetricsUpdate::EmitNow(metrics) =
                 core.metrics_tracker.begin_turn(turn, started_at_ms)
             {
-                core.metrics_emit_scheduled = false;
-
                 core.publisher
                     .replace_slot(ViewSlotPatch::TurnMetrics(metrics));
             }
@@ -1714,8 +1706,6 @@ impl ActiveChat {
                 .metrics_tracker
                 .settle_turn(TurnOutcome::Completed, ended_at_ms)
             {
-                core.metrics_emit_scheduled = false;
-
                 core.publisher
                     .replace_slot(ViewSlotPatch::TurnMetrics(metrics));
             }
@@ -1937,8 +1927,6 @@ impl ActiveChat {
                 if let MetricsUpdate::EmitNow(metrics) =
                     core.metrics_tracker.settle_turn(turn_outcome, ended_at_ms)
                 {
-                    core.metrics_emit_scheduled = false;
-
                     core.publisher
                         .replace_slot(ViewSlotPatch::TurnMetrics(metrics));
                 }

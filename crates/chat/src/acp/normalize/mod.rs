@@ -629,6 +629,7 @@ pub fn extract_acp_prompt_usage_metrics(usage: &Value) -> Option<TurnUsageMetric
         cached_read_tokens: cached_read,
         cache_write_tokens: cached_write,
         output_tokens,
+        decode_ms: None,
         cumulative_output_tokens: None,
         thought_tokens,
         api_ttft_ms: None,

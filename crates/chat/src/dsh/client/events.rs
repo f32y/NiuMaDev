@@ -27,11 +27,12 @@ use crate::agent_client::{
 use crate::dsh::normalize::{
     DshNormalizedWaterfall, ParsedDshToolCall, build_dsh_approval_outcome,
     build_dsh_config_options, build_dsh_user_question_outcome,
-    extract_assistant_stream_record_updates, extract_dsh_assistant_usage_metrics,
+    extract_assistant_stream_record_updates, extract_dsh_assistant_event_usage_metrics,
     extract_dsh_session_title, extract_dsh_tool_result_call_id, extract_dsh_tool_result_patch,
     is_dsh_auth_error, normalize_dsh_commands_and_skills, normalize_dsh_context_pressure,
-    normalize_dsh_job_view, normalize_dsh_todos_to_plan, normalize_dsh_tool_call,
-    normalize_dsh_waterfall_request, resolve_effective_dsh_mode_id,
+    normalize_dsh_job_view, normalize_dsh_session_stats_projection, normalize_dsh_todos_to_plan,
+    normalize_dsh_token_usage_projection, normalize_dsh_tool_call, normalize_dsh_waterfall_request,
+    resolve_effective_dsh_mode_id,
 };
 use crate::dsh::pool::{DshServerMessage, DshSharedServer};
 use crate::dsh::transport::DshRpcError;
@@ -111,6 +112,14 @@ pub(super) fn spawn_server_message_pump(
                         state.lock().last_turn_usage = Some(usage);
 
                         let _ = events_tx.send(ClientEvent::UsageUpdated(usage));
+                    } else if key == "tokenUsage"
+                        && let Some(sample) = normalize_dsh_token_usage_projection(&value)
+                    {
+                        let _ = events_tx.send(ClientEvent::TurnUsageMetrics(sample));
+                    } else if key == "sessionStats"
+                        && let Some(sample) = normalize_dsh_session_stats_projection(&value)
+                    {
+                        let _ = events_tx.send(ClientEvent::TurnUsageMetrics(sample));
                     } else if key == "todos" {
                         let steps = normalize_dsh_todos_to_plan(&value);
                         let _ = events_tx.send(ClientEvent::PlanUpdated(steps));
@@ -400,7 +409,7 @@ pub(super) fn apply_follow_snapshot(
         }
     }
 
-    let (title, usage, plan) = {
+    let (title, usage, token_usage_metrics, session_stats_metrics, plan) = {
         let mut guard = state.lock();
 
         guard.stream_tracker.reset();
@@ -430,6 +439,14 @@ pub(super) fn apply_follow_snapshot(
             .get("contextPressure")
             .and_then(normalize_dsh_context_pressure);
 
+        let token_usage_metrics = merged
+            .get("tokenUsage")
+            .and_then(normalize_dsh_token_usage_projection);
+
+        let session_stats_metrics = merged
+            .get("sessionStats")
+            .and_then(normalize_dsh_session_stats_projection);
+
         let plan = merged.get("todos").map(normalize_dsh_todos_to_plan);
         let title = extract_dsh_session_title(&Value::Object(merged));
 
@@ -437,7 +454,13 @@ pub(super) fn apply_follow_snapshot(
             guard.last_turn_usage = Some(u);
         }
 
-        (title, usage, plan)
+        (
+            title,
+            usage,
+            token_usage_metrics,
+            session_stats_metrics,
+            plan,
+        )
     };
 
     if let Some(title) = title {
@@ -449,6 +472,14 @@ pub(super) fn apply_follow_snapshot(
 
     if let Some(u) = usage {
         let _ = events_tx.send(ClientEvent::UsageUpdated(u));
+    }
+
+    if let Some(sample) = token_usage_metrics {
+        let _ = events_tx.send(ClientEvent::TurnUsageMetrics(sample));
+    }
+
+    if let Some(sample) = session_stats_metrics {
+        let _ = events_tx.send(ClientEvent::TurnUsageMetrics(sample));
     }
 
     if let Some(steps) = plan
@@ -841,6 +872,32 @@ pub(super) fn handle_assistant_stream_frame(
 
     if let Some(event) = event {
         emit_transcript_event(events_tx, TranscriptTarget::Main, event);
+
+        return;
+    }
+
+    // Mirror DSH's `isTokenDelta` for `tool-call-delta` frames so tool-only steps record
+    // first-token timing accurately for TTFT and fallback decode duration.
+    if frame.get("type").and_then(Value::as_str) == Some("chunk")
+        && let Some(chunk) = frame.get("chunk").and_then(Value::as_object)
+        && chunk.get("type").and_then(Value::as_str) == Some("tool-call-delta")
+    {
+        let delta = chunk
+            .get("argumentsDelta")
+            .and_then(Value::as_str)
+            .filter(|val| !val.is_empty())
+            .or_else(|| {
+                chunk
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .filter(|val| !val.is_empty())
+            });
+
+        if let Some(delta) = delta {
+            let _ = events_tx.send(ClientEvent::ToolInputDelta {
+                delta: delta.to_string(),
+            });
+        }
     }
 }
 
@@ -904,7 +961,7 @@ pub(super) fn handle_session_event(
                 |_| {},
             );
 
-            if let Some(sample) = data.and_then(extract_dsh_assistant_usage_metrics) {
+            if let Some(sample) = extract_dsh_assistant_event_usage_metrics(event) {
                 let _ = events_tx.send(ClientEvent::TurnUsageMetrics(sample));
             }
         }

@@ -288,20 +288,14 @@ pub(super) fn apply_metrics_update(
     core: &mut ChatCore,
     update: MetricsUpdate,
     flush_immediately: &mut bool,
-    schedule_metrics_delay_ms: &mut Option<u64>,
 ) {
     match update {
         MetricsUpdate::None => {}
         MetricsUpdate::EmitNow(metrics) => {
-            core.metrics_emit_scheduled = false;
-
             core.publisher
                 .replace_slot(ViewSlotPatch::TurnMetrics(metrics));
 
             *flush_immediately = true;
-        }
-        MetricsUpdate::ScheduleAfterMs(delay_ms) => {
-            *schedule_metrics_delay_ms = Some(delay_ms);
         }
     }
 }

@@ -790,6 +790,7 @@ pub fn extract_claude_turn_usage_metrics(
         cached_read_tokens: cache_read,
         cache_write_tokens: cache_write,
         output_tokens,
+        decode_ms: None,
         cumulative_output_tokens: None,
         thought_tokens: None,
         api_ttft_ms,
