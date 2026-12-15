@@ -18,7 +18,7 @@ use tokio::task::yield_now;
 use tokio::time::{Instant, sleep_until, timeout};
 use tracing::{error, warn};
 
-use crate::activity::ActivityTracker;
+use crate::activity::{ActivityTracker, TYPING_ECHO_WINDOW};
 use crate::blocks::{BlockEntry, BlockEvent, BlockMeta, BlockSnapshotStore, BlockStore};
 use crate::frame::{FrameStore, PublishedFrame};
 use crate::ghostty::{
@@ -35,6 +35,8 @@ const READ_BUFFER_SIZE: usize = 64 * 1024;
 const MAX_READ_BATCH: usize = 64 * 1024;
 const MAX_WRITE_BATCH: usize = 64 * 1024;
 const SNAPSHOT_MIN_INTERVAL: Duration = Duration::from_millis(8);
+const OUTPUT_COALESCE_WINDOW: Duration = Duration::from_millis(1);
+const CURSOR_OUTPUT_QUIET_DELAY: Duration = Duration::from_millis(50);
 const SYNC_OUTPUT_TIMEOUT: Duration = Duration::from_millis(100);
 const BLOCK_BOUNDARY_CLEAR: &[u8] = b"\x1b[2J\x1b[3J\x1b[H";
 
@@ -110,6 +112,164 @@ enum FlushReason {
     Output,
     Command,
     Exit,
+}
+
+/// Trailing-edge output coalescer with a 1ms quiet window bounded by the 8ms frame interval
+/// so fragmented PTY/ConPTY writes (such as Git's split-line output) merge before capture
+/// without starving continuous high-rate streaming.
+#[derive(Default)]
+struct OutputThrottle {
+    last_snapshot_at: Option<Instant>,
+    dirty_since: Option<Instant>,
+    last_output_at: Option<Instant>,
+}
+
+impl OutputThrottle {
+    fn on_output(&mut self, now: Instant) {
+        self.dirty_since.get_or_insert(now);
+
+        self.last_output_at = Some(now);
+    }
+
+    fn on_published(&mut self, now: Instant) {
+        self.last_snapshot_at = Some(now);
+        self.dirty_since = None;
+        self.last_output_at = None;
+    }
+
+    fn deadline(&self, now: Instant) -> Instant {
+        let min_interval = self.last_snapshot_at.map(|at| at + SNAPSHOT_MIN_INTERVAL);
+
+        let Some(dirty_since) = self.dirty_since else {
+            return min_interval.unwrap_or(now);
+        };
+
+        let last_output = self.last_output_at.unwrap_or(dirty_since);
+        let coalesce = last_output + OUTPUT_COALESCE_WINDOW;
+        let soft_target = min_interval.map_or(coalesce, |min_at| coalesce.max(min_at));
+
+        let hard_cap = min_interval.map_or(dirty_since + SNAPSHOT_MIN_INTERVAL, |min_at| {
+            min_at.max(dirty_since + SNAPSHOT_MIN_INTERVAL)
+        });
+
+        soft_target.min(hard_cap)
+    }
+
+    fn is_due(&self, now: Instant) -> bool {
+        now >= self.deadline(now)
+    }
+}
+
+/// Hides the cursor during active primary-screen output streams and restores it after
+/// `CURSOR_OUTPUT_QUIET_DELAY` (50ms) of output silence, while preserving immediate
+/// cursor visibility for interactive typing echo, alternate-screen TUIs, and OSC 133 prompts.
+#[derive(Default)]
+struct OutputCursorGuard {
+    last_typing_input_at: Option<Instant>,
+    hidden_until: Option<Instant>,
+    suppressed_in_last_frame: bool,
+}
+
+impl OutputCursorGuard {
+    /// Returns `true` when an output-suppressed cursor should be restored immediately.
+    fn on_input(&mut self, bytes: &[u8], now: Instant) -> bool {
+        if bytes.is_empty() {
+            return false;
+        }
+
+        if bytes.iter().any(|&b| b == b'\r' || b == b'\n' || b == 0x03) {
+            self.last_typing_input_at = None;
+
+            return false;
+        }
+
+        self.last_typing_input_at = Some(now);
+        self.hidden_until = None;
+
+        self.suppressed_in_last_frame
+    }
+
+    fn on_output(
+        &mut self,
+        bytes_len: usize,
+        semantic_idle_in_chunk: bool,
+        alt_screen: bool,
+        now: Instant,
+    ) {
+        if semantic_idle_in_chunk || alt_screen {
+            self.hidden_until = None;
+
+            return;
+        }
+
+        if bytes_len == 0 {
+            return;
+        }
+
+        let in_typing_echo = self
+            .last_typing_input_at
+            .is_some_and(|at| now.saturating_duration_since(at) <= TYPING_ECHO_WINDOW);
+
+        if !in_typing_echo {
+            self.hidden_until = Some(now + CURSOR_OUTPUT_QUIET_DELAY);
+        }
+    }
+
+    fn on_alt_screen_changed(&mut self, alt_screen: bool) {
+        if alt_screen {
+            self.hidden_until = None;
+        }
+    }
+
+    fn on_exit(&mut self) {
+        self.hidden_until = None;
+    }
+
+    fn should_hide(&mut self, now: Instant, alt_screen: bool) -> bool {
+        if alt_screen {
+            self.hidden_until = None;
+
+            return false;
+        }
+
+        match self.hidden_until {
+            Some(until) if now < until => true,
+            Some(_) => {
+                self.hidden_until = None;
+
+                false
+            }
+            None => false,
+        }
+    }
+
+    fn record_frame(&mut self, suppressed: bool) {
+        self.suppressed_in_last_frame = suppressed;
+    }
+
+    fn suppressed_in_last_frame(&self) -> bool {
+        self.suppressed_in_last_frame
+    }
+
+    fn restore_deadline(&self, visible: bool) -> Option<Instant> {
+        if !visible || !self.suppressed_in_last_frame {
+            return None;
+        }
+
+        self.hidden_until
+    }
+
+    /// Returns `true` when the quiet window elapsed and the last published frame had its
+    /// cursor suppressed, indicating a restore frame should be emitted.
+    fn on_tick(&mut self, now: Instant) -> bool {
+        if self.hidden_until.is_some_and(|until| now >= until) {
+            self.hidden_until = None;
+
+            return self.suppressed_in_last_frame;
+        }
+
+        false
+    }
 }
 
 #[derive(Default)]
@@ -224,7 +384,8 @@ pub(crate) struct Termio<P: AsyncPty> {
     content_version: u64,
     theme_revision: u64,
     prev_alt_screen: bool,
-    last_snapshot_at: Option<Instant>,
+    output_throttle: OutputThrottle,
+    cursor_guard: OutputCursorGuard,
     snapshot_pending: bool,
     sync_output_started_at: Option<Instant>,
     capture_failed: bool,
@@ -264,7 +425,8 @@ impl<P: AsyncPty> Termio<P> {
             content_version: 0,
             theme_revision: 0,
             prev_alt_screen: false,
-            last_snapshot_at: None,
+            output_throttle: OutputThrottle::default(),
+            cursor_guard: OutputCursorGuard::default(),
             snapshot_pending: false,
             sync_output_started_at: None,
             capture_failed: false,
@@ -284,6 +446,7 @@ impl<P: AsyncPty> Termio<P> {
             let deadline = self
                 .pending_snapshot_deadline()
                 .into_iter()
+                .chain(self.cursor_guard.restore_deadline(self.visible))
                 .chain(self.pending_input_deadline())
                 .chain(self.activity.idle_deadline())
                 .min();
@@ -295,6 +458,7 @@ impl<P: AsyncPty> Termio<P> {
             }
 
             let step = tokio::select! {
+                biased;
                 result = poll_fn(|cx| self.poll_io(&mut writes, &mut buf, cx)) => result,
                 () = &mut timer, if deadline.is_some() => {
                     let now = Instant::now();
@@ -302,8 +466,12 @@ impl<P: AsyncPty> Termio<P> {
                     self.activity.on_tick(now);
                     self.emit_busy_if_changed();
 
+                    let restore_cursor = self.cursor_guard.on_tick(now);
+
                     if self.snapshot_pending {
                         let _ = self.flush_engine_state(FlushReason::Output);
+                    } else if restore_cursor {
+                        self.restore_cursor_if_visible();
                     }
 
                     Ok(true)
@@ -440,7 +608,10 @@ impl<P: AsyncPty> Termio<P> {
             match read {
                 Ok(0) => break,
                 Ok(count) => {
-                    self.on_pty_chunk(&buf[..count]);
+                    let now = Instant::now();
+
+                    self.on_pty_chunk(&buf[..count], now);
+                    self.output_throttle.on_output(now);
 
                     self.snapshot_pending = true;
                     self.content_version = self.content_version.wrapping_add(1);
@@ -469,7 +640,7 @@ impl<P: AsyncPty> Termio<P> {
         Ok(processed)
     }
 
-    fn on_pty_chunk(&mut self, input: &[u8]) {
+    fn on_pty_chunk(&mut self, input: &[u8], now: Instant) {
         let prev_history_epoch = self.block_store.history_epoch();
         let engine_cell = RefCell::new(&mut self.ghostty);
         let launch_cwd = &mut self.launch_cwd;
@@ -517,21 +688,23 @@ impl<P: AsyncPty> Termio<P> {
             self.emit(TerminalEvent::PromptBoundaryTrusted(trusted));
         }
 
+        let alt_screen = self.ghostty.mode(mode::ALT_SCREEN);
+
         self.activity
-            .on_output(input.len(), semantic_idle_in_chunk, Instant::now());
+            .on_output(input.len(), semantic_idle_in_chunk, now);
+
+        self.cursor_guard
+            .on_output(input.len(), semantic_idle_in_chunk, alt_screen, now);
 
         self.emit_busy_if_changed();
     }
 
     fn flush_engine_state(&mut self, reason: FlushReason) -> io::Result<()> {
+        let now = Instant::now();
+
         let capture_due = match reason {
             FlushReason::Command | FlushReason::Exit => true,
-            FlushReason::Output => {
-                self.visible
-                    && self
-                        .last_snapshot_at
-                        .is_none_or(|at| at.elapsed() >= SNAPSHOT_MIN_INTERVAL)
-            }
+            FlushReason::Output => self.visible && self.output_throttle.is_due(now),
         };
 
         let pwd = self.ghostty.take_pwd_change();
@@ -600,6 +773,8 @@ impl<P: AsyncPty> Termio<P> {
         if alt_screen != self.prev_alt_screen {
             self.prev_alt_screen = alt_screen;
 
+            self.cursor_guard.on_alt_screen_changed(alt_screen);
+
             self.emit(TerminalEvent::AltScreenChanged(alt_screen));
         }
 
@@ -619,9 +794,21 @@ impl<P: AsyncPty> Termio<P> {
 
         match self.ghostty.extract_frame(&live_scrollback_mode) {
             Ok(mut extracted) => {
-                if self.ghostty.progress_active() {
+                let suppress_cursor = self.cursor_guard.should_hide(now, alt_screen);
+
+                let suppressed_by_output = if self.ghostty.progress_active() {
                     extracted.cursor.visible = false;
-                }
+
+                    false
+                } else if suppress_cursor && extracted.cursor.visible {
+                    extracted.cursor.visible = false;
+
+                    true
+                } else {
+                    false
+                };
+
+                self.cursor_guard.record_frame(suppressed_by_output);
 
                 let image_delta = self.ghostty.take_image_deltas(&extracted.placements);
 
@@ -654,7 +841,9 @@ impl<P: AsyncPty> Termio<P> {
                 self.frame_store.publish(frame);
 
                 self.capture_failed = false;
-                self.last_snapshot_at = Some(Instant::now());
+
+                self.output_throttle.on_published(Instant::now());
+
                 self.snapshot_pending = false;
 
                 self.emit(TerminalEvent::FrameReady);
@@ -810,7 +999,7 @@ impl<P: AsyncPty> Termio<P> {
 
             match cmd {
                 TermioCmd::Input(bytes) => {
-                    self.activity.on_input(&bytes, Instant::now());
+                    self.record_user_input(&bytes);
                     writes.push(bytes);
                 }
                 TermioCmd::EncodeKey {
@@ -818,7 +1007,7 @@ impl<P: AsyncPty> Termio<P> {
                     option_as_alt,
                 } => {
                     if let Some(encoded) = self.ghostty.encode_key(option_as_alt, &input) {
-                        self.activity.on_input(&encoded, Instant::now());
+                        self.record_user_input(&encoded);
                         writes.push(Cow::Owned(encoded));
                     }
                 }
@@ -845,7 +1034,7 @@ impl<P: AsyncPty> Termio<P> {
                     let encoded = self.ghostty.take_pty_writes();
 
                     if !encoded.is_empty() {
-                        self.activity.on_input(&encoded, Instant::now());
+                        self.record_user_input(&encoded);
                         writes.push(Cow::Owned(encoded));
                     }
                 }
@@ -889,7 +1078,9 @@ impl<P: AsyncPty> Termio<P> {
 
                     self.visible = visible;
 
-                    if became_visible && self.snapshot_pending {
+                    if became_visible
+                        && (self.snapshot_pending || self.cursor_guard.suppressed_in_last_frame())
+                    {
                         let _ = self.flush_engine_state(FlushReason::Command);
                     }
                 }
@@ -978,6 +1169,25 @@ impl<P: AsyncPty> Termio<P> {
         self.command_blocks || !self.block_store.is_empty()
     }
 
+    fn record_user_input(&mut self, bytes: &[u8]) {
+        let now = Instant::now();
+
+        self.activity.on_input(bytes, now);
+
+        if self.cursor_guard.on_input(bytes, now) {
+            self.restore_cursor_if_visible();
+        }
+    }
+
+    fn restore_cursor_if_visible(&mut self) {
+        if self.visible {
+            self.publish_command();
+        } else {
+            self.content_version = self.content_version.wrapping_add(1);
+            self.snapshot_pending = true;
+        }
+    }
+
     fn publish_command(&mut self) {
         self.content_version = self.content_version.wrapping_add(1);
         self.snapshot_pending = true;
@@ -994,9 +1204,7 @@ impl<P: AsyncPty> Termio<P> {
 
         Some(match self.sync_output_started_at {
             Some(started) => started + SYNC_OUTPUT_TIMEOUT,
-            None => self
-                .last_snapshot_at
-                .map_or_else(Instant::now, |at| at + SNAPSHOT_MIN_INTERVAL),
+            None => self.output_throttle.deadline(Instant::now()),
         })
     }
 
@@ -1027,7 +1235,9 @@ impl<P: AsyncPty> Termio<P> {
     }
 
     fn flush_pending_on_exit(&mut self) {
-        if !self.snapshot_pending {
+        self.cursor_guard.on_exit();
+
+        if !self.snapshot_pending && !self.cursor_guard.suppressed_in_last_frame() {
             return;
         }
 
@@ -1210,5 +1420,139 @@ fn apply_sniffer_mark(
 
     if blocks_dirty {
         block_snapshots.publish(block_store.snapshot());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn output_throttle_coalesces_fragmented_writes_within_1ms_and_caps_at_8ms() {
+        let t0 = Instant::now();
+
+        let mut throttle = OutputThrottle::default();
+
+        // Fragment 1 arrives (e.g. Git's 1-byte leading write `b"C"`): defer by 1ms.
+        throttle.on_output(t0);
+
+        assert!(!throttle.is_due(t0));
+        assert_eq!(throttle.deadline(t0), t0 + OUTPUT_COALESCE_WINDOW);
+
+        // Fragment 2 arrives 50us later: trailing 1ms window slides to t0 + 1.05ms.
+        let t1 = t0 + Duration::from_micros(50);
+
+        throttle.on_output(t1);
+
+        assert!(!throttle.is_due(t1));
+        assert_eq!(throttle.deadline(t1), t1 + OUTPUT_COALESCE_WINDOW);
+        assert!(throttle.is_due(t1 + OUTPUT_COALESCE_WINDOW));
+
+        // After publishing, a long idle gap followed by fragmented writes still coalesces by 1ms.
+        let published_at = t1 + OUTPUT_COALESCE_WINDOW;
+
+        throttle.on_published(published_at);
+
+        let after_idle = published_at + Duration::from_millis(50);
+
+        throttle.on_output(after_idle);
+
+        assert!(!throttle.is_due(after_idle));
+        assert_eq!(
+            throttle.deadline(after_idle),
+            after_idle + OUTPUT_COALESCE_WINDOW
+        );
+
+        throttle.on_published(after_idle + OUTPUT_COALESCE_WINDOW);
+
+        // Continuous high-rate streaming cannot starve past the 8ms frame interval cap.
+        let stream_start = after_idle + Duration::from_millis(2);
+
+        throttle.on_output(stream_start);
+
+        let hard_cap = (after_idle + OUTPUT_COALESCE_WINDOW + SNAPSHOT_MIN_INTERVAL)
+            .max(stream_start + SNAPSHOT_MIN_INTERVAL);
+
+        for step in 1..=20 {
+            let tick = stream_start + Duration::from_micros(step * 500);
+
+            throttle.on_output(tick);
+
+            assert!(throttle.deadline(tick) <= hard_cap);
+        }
+
+        assert!(throttle.is_due(hard_cap));
+    }
+
+    #[test]
+    fn cursor_guard_hides_during_output_restores_after_50ms_and_preserves_typing_and_alt_screen() {
+        let t0 = Instant::now();
+
+        let mut guard = OutputCursorGuard::default();
+
+        // Command submission clears typing grace; output hides cursor for 50ms.
+        assert!(!guard.on_input(b"\r", t0));
+
+        let t_out = t0 + Duration::from_millis(2);
+
+        guard.on_output(32, false, false, t_out);
+
+        assert!(guard.should_hide(t_out + Duration::from_millis(1), false));
+
+        guard.record_frame(true);
+
+        assert_eq!(
+            guard.restore_deadline(true),
+            Some(t_out + CURSOR_OUTPUT_QUIET_DELAY)
+        );
+        assert_eq!(guard.restore_deadline(false), None);
+
+        // Not yet elapsed at 49ms.
+        assert!(!guard.on_tick(t_out + Duration::from_millis(49)));
+
+        // At 50ms quiet, triggers restore frame once.
+        let t_quiet = t_out + CURSOR_OUTPUT_QUIET_DELAY;
+
+        assert!(guard.on_tick(t_quiet));
+        assert!(!guard.should_hide(t_quiet, false));
+
+        guard.record_frame(false);
+
+        assert_eq!(guard.restore_deadline(true), None);
+
+        // Interactive typing echo within grace window does not hide cursor.
+        let t_type = t_quiet + Duration::from_millis(10);
+
+        assert!(!guard.on_input(b"g", t_type));
+
+        guard.on_output(1, false, false, t_type + Duration::from_millis(5));
+
+        assert!(!guard.should_hide(t_type + Duration::from_millis(5), false));
+
+        // Typing while cursor is currently hidden requests an immediate restore.
+        let t_cmd = t_type + Duration::from_millis(300);
+
+        assert!(!guard.on_input(b"\r", t_cmd));
+
+        guard.on_output(64, false, false, t_cmd + Duration::from_millis(2));
+        guard.record_frame(true);
+
+        assert!(guard.on_input(b"x", t_cmd + Duration::from_millis(10)));
+        assert!(!guard.should_hide(t_cmd + Duration::from_millis(10), false));
+
+        // OSC 133 semantic idle and alt screen both immediately lift suppression.
+        let t_osc = t_cmd + Duration::from_millis(300);
+
+        guard.on_output(64, false, false, t_osc);
+
+        assert!(guard.should_hide(t_osc + Duration::from_millis(1), false));
+
+        guard.on_output(12, true, false, t_osc + Duration::from_millis(5));
+
+        assert!(!guard.should_hide(t_osc + Duration::from_millis(5), false));
+
+        guard.on_output(64, false, false, t_osc + Duration::from_millis(10));
+
+        assert!(!guard.should_hide(t_osc + Duration::from_millis(11), true));
     }
 }

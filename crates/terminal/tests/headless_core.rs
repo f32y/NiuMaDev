@@ -858,3 +858,105 @@ async fn windows_conpty_passthrough_and_job_object_cleanup() {
 
     let _ = TerminalModes::ALT_SCREEN;
 }
+
+#[tokio::test]
+async fn output_coalesce_merges_fragmented_git_progress_and_restores_cursor_after_quiet_delay() {
+    let (pty, controller) = MockPty::pair();
+
+    let (session, mut events) = TerminalSession::from_pty(
+        &Handle::current(),
+        pty,
+        SessionConfig {
+            size: PtySize::new(80, 24, 8, 16),
+            command_blocks: false,
+            ..SessionConfig::default()
+        },
+    )
+    .expect("mock session");
+
+    // 1. Simulate Git for Windows fragmented progress write: 1-byte leading write
+    //    followed immediately by the rest of the line ending in `\r`.
+    controller.push_output(b"C");
+    controller.push_output(b"ounting objects:   1% (505/50431)\r");
+
+    wait_for_event(&mut events, |event| {
+        matches!(event, TerminalEvent::FrameReady)
+    })
+    .await;
+
+    let coalesced = session.latest_frame();
+
+    assert!(
+        coalesced.plain_text().contains("Counting objects:   1%"),
+        "1ms coalesce should capture the complete progress line, got: {:?}",
+        coalesced.plain_text()
+    );
+    assert_eq!(
+        coalesced.cursor.col, 0,
+        "coalesced frame must settle at column 0 instead of mid-line column 1"
+    );
+    assert!(
+        !coalesced.cursor.visible,
+        "cursor should remain hidden during active output stream"
+    );
+
+    // 2. After 50ms of output silence, a restore frame should make the cursor visible again.
+    wait_for_event(&mut events, |event| {
+        matches!(event, TerminalEvent::FrameReady) && session.latest_frame().cursor.visible
+    })
+    .await;
+
+    let restored = session.latest_frame();
+
+    assert!(restored.cursor.visible);
+    assert_eq!(restored.cursor.col, 0);
+
+    // 3. Interactive typing echo keeps the cursor visible without hiding.
+    session.send_input(b"a".as_slice());
+
+    timeout(Duration::from_secs(1), async {
+        while controller.written_input().is_empty() {
+            sleep(Duration::from_millis(2)).await;
+        }
+    })
+    .await
+    .expect("typed input should reach PTY");
+
+    controller.push_output(b"a");
+
+    wait_for_event(&mut events, |event| {
+        matches!(event, TerminalEvent::FrameReady) && session.latest_frame().cursor.col == 1
+    })
+    .await;
+
+    assert!(
+        session.latest_frame().cursor.visible,
+        "interactive typing echo should keep cursor visible"
+    );
+
+    // 4. Command output followed by OSC 133 prompt return immediately restores cursor.
+    session.send_input(b"\r".as_slice());
+
+    timeout(Duration::from_secs(1), async {
+        while !controller.written_input().contains(&b'\r') {
+            sleep(Duration::from_millis(2)).await;
+        }
+    })
+    .await
+    .expect("enter input should reach PTY");
+
+    controller.push_output(b"done\r\n\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;B\x07");
+
+    wait_for_event(&mut events, |event| {
+        matches!(event, TerminalEvent::FrameReady)
+            && session.latest_frame().plain_text().contains("$")
+    })
+    .await;
+
+    assert!(
+        session.latest_frame().cursor.visible,
+        "OSC 133 prompt return should immediately keep cursor visible"
+    );
+
+    session.shutdown_and_wait().await;
+}
