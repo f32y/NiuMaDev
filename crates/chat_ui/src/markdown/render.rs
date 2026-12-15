@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use gpui::{
     AnyElement, App, ClickEvent, FontStyle, FontWeight, HighlightStyle, Hsla, InteractiveElement,
-    IntoElement, ObjectFit, ParentElement, SharedString, StatefulInteractiveElement,
+    IntoElement, MouseButton, ObjectFit, ParentElement, SharedString, StatefulInteractiveElement,
     StrikethroughStyle, Styled, StyledImage, StyledText, UnderlineStyle, Window, div, img, px,
     transparent_black,
 };
@@ -1767,8 +1767,11 @@ fn render_code_copy_button(
     let hover_bg = theme.bg_control_hover;
     let hover_fg = theme.fg_primary;
 
+    let debug_id = id.clone();
+
     let mut copy_btn = div()
         .id(id)
+        .debug_selector(move || debug_id.to_string())
         .flex()
         .items_center()
         .gap(px(4.0))
@@ -1779,6 +1782,10 @@ fn render_code_copy_button(
         .text_color(theme.fg_muted)
         .cursor_pointer()
         .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
+        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+            window.prevent_default();
+            cx.stop_propagation();
+        })
         .child(
             Icon::new(IconName::Copy)
                 .size(px(12.0))
@@ -1851,6 +1858,10 @@ fn render_code_wrap_button(
         .cursor_pointer()
         .hover(move |s| s.bg(hover_bg))
         .tooltip(tooltip_text(tooltip))
+        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+            window.prevent_default();
+            cx.stop_propagation();
+        })
         .on_click(move |_event: &ClickEvent, window, cx| {
             if stop_propagation {
                 cx.stop_propagation();
@@ -1908,11 +1919,16 @@ fn render_mode_tab_button(
         .child(label);
 
     if !active && let Some(on_toggle) = on_toggle.map(Rc::clone) {
-        btn = btn.on_click(move |_event: &ClickEvent, window, cx| {
-            cx.stop_propagation();
+        btn = btn
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+            })
+            .on_click(move |_event: &ClickEvent, window, cx| {
+                cx.stop_propagation();
 
-            on_toggle(block_key.clone(), window, cx);
-        });
+                on_toggle(block_key.clone(), window, cx);
+            });
     }
 
     btn.into_any_element()

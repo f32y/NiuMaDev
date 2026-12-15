@@ -607,7 +607,7 @@ impl WorkspaceView {
                 }
             }
             ChatViewEvent::FocusComposer => {
-                self.schedule_focus_composer(cx);
+                self.schedule_focus_composer_on_interaction(cx);
             }
             ChatViewEvent::SendToTerminal(code) => {
                 let Some(chat_id) = self.active_chat_id.clone() else {
@@ -670,7 +670,7 @@ impl WorkspaceView {
                 seq,
                 row_index,
             } => {
-                self.schedule_focus_composer(cx);
+                self.schedule_focus_composer_on_interaction(cx);
 
                 if let Some(ix) = *row_index {
                     self.minimap_jump_task = None;

@@ -171,12 +171,18 @@ impl ChatView {
                 self.selection_menu_open = !self.selected_text().trim().is_empty();
 
                 window.focus(&self.focus_handle, cx);
+                window.prevent_default();
 
                 cx.notify();
 
                 return;
             }
         }
+
+        // Suppress GPUI's automatic `.track_focus` MouseDown focus transfer on
+        // `chat-view-container` (and ancestor `MainView`) so plain clicks keep/restore
+        // composer focus instead of bouncing focus onto `ChatView` before MouseUp.
+        window.prevent_default();
 
         let hit = self
             .selection_registry
@@ -270,6 +276,9 @@ impl ChatView {
 
         self.selection_menu_open = false;
 
+        // Avoid `.track_focus` stealing focus on a non-selection/non-link right-click.
+        window.prevent_default();
+
         if had_link_menu || had_context_menu || had_selection_menu {
             cx.notify();
         }
@@ -362,6 +371,57 @@ impl ChatView {
             window,
             cx,
         );
+    }
+
+    pub(super) fn handle_mouse_up_out(
+        &mut self,
+        event: &MouseUpEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.dragging_selection && self.drag_origin.is_none() {
+            return;
+        }
+
+        let origin = self.drag_origin.take();
+
+        let primary_modifier = mem::take(&mut self.drag_primary_modifier)
+            || is_primary_modifier(event.modifiers, cx.platform_info().os);
+
+        let was_dragging = mem::take(&mut self.dragging_selection);
+
+        self.auto_scroll_pointer.set(None);
+
+        self.auto_scroll_task = None;
+
+        if was_dragging {
+            let drag_distance = origin.map_or(0.0, |start| {
+                let dx = f32::from(event.position.x - start.x);
+                let dy = f32::from(event.position.y - start.y);
+
+                dx.hypot(dy)
+            });
+
+            if drag_distance > DRAG_SELECTION_THRESHOLD_PX {
+                self.drag_origin = origin;
+                self.drag_primary_modifier = primary_modifier;
+                self.dragging_selection = true;
+
+                self.finish_drag(event.position, primary_modifier, window, cx);
+
+                return;
+            }
+        }
+
+        let cleared_selection = self.selection.take().is_some()
+            || self.selection_menu_open
+            || self.selection_context_menu.take().is_some();
+
+        self.selection_menu_open = false;
+
+        if cleared_selection {
+            cx.notify();
+        }
     }
 
     pub(super) fn update_drag_focus(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) -> bool {

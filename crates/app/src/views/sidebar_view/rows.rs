@@ -950,8 +950,12 @@ impl SidebarView {
                     return;
                 }
 
+                window.prevent_default();
+
                 this.store
                     .update(cx, |store, cx| store.select_chat(&chat_id_left, cx));
+
+                cx.emit(super::SidebarEvent::ChatTabClicked);
             },
             move |this, event, _window, cx| {
                 cx.stop_propagation();
@@ -1089,6 +1093,8 @@ impl SidebarView {
 
                     return;
                 }
+
+                window.prevent_default();
 
                 this.store
                     .update(cx, |store, cx| store.select_terminal(&term_id_left, cx));

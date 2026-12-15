@@ -691,6 +691,9 @@ impl RightSidebarPane {
                 el.border_1().border_color(theme.border_subtle)
             })
             .hover(move |s| s.bg(hover_bg))
+            .on_mouse_down(MouseButton::Left, |_, window, _| {
+                window.prevent_default();
+            })
             .on_mouse_down(MouseButton::Middle, move |_ev, _window, cx| {
                 cx.stop_propagation();
 
@@ -700,13 +703,28 @@ impl RightSidebarPane {
                     });
                 }
             })
-            .on_click(move |_ev, _window, cx| {
+            .on_click(cx.listener(move |this, _ev, _window, cx| {
                 if let Some(pid) = parent_select.as_ref() {
                     store_select.update(cx, |store, cx| {
                         store.select_right_panel_tab(pid, tab_id_select.clone(), cx);
                     });
+
+                    let weak_self = cx.weak_entity();
+                    let window_handle = this.window_handle;
+
+                    cx.defer(move |cx| {
+                        let Some(panel) = weak_self.upgrade() else {
+                            return;
+                        };
+
+                        let _ = window_handle.update(cx, |_, window, cx| {
+                            panel.update(cx, |panel, cx| {
+                                panel.focus_active_side_input(window, cx);
+                            });
+                        });
+                    });
                 }
-            })
+            }))
             .child(if is_working {
                 DotPulseSpinner::new(SharedString::from(format!(
                     "right-tab-spinner-{tab_dom_id}"

@@ -80,7 +80,7 @@ use self::quick_search_dialog::QuickSearchDialog;
 use self::resume_session_dialog::ResumeSessionDialog;
 use self::settings_dialog::SettingsDialog;
 use self::settings_helpers::OverlayToastExt;
-use self::sidebar_view::SidebarView;
+use self::sidebar_view::{SidebarEvent, SidebarView};
 use self::topbar_view::TopbarView;
 use crate::app_runtime::AppRuntime;
 use crate::app_state::{
@@ -520,12 +520,28 @@ impl MainView {
             )
         });
 
+        let sidebar_sub = cx.subscribe(&sidebar, |this, _sidebar, event, cx| match event {
+            SidebarEvent::ChatTabClicked => {
+                this.workspace_view.update(cx, |workspace, cx| {
+                    workspace.schedule_focus_composer_on_interaction(cx);
+                });
+            }
+        });
+
         let overlay_host_sub = cx.subscribe_in(
             &overlay_host,
             window,
             |this, _host, event, window, cx| match event {
                 OverlayHostEvent::AllModalsClosed => {
-                    window.focus(&this.focus_handle, cx);
+                    let workspace = this.workspace_view.read(cx);
+
+                    if workspace.can_focus_composer_on_interaction(cx) {
+                        let handle = workspace.composer_focus_handle(cx);
+
+                        window.focus(&handle, cx);
+                    } else {
+                        window.focus(&this.focus_handle, cx);
+                    }
                 }
                 OverlayHostEvent::ConfirmedWindowClose { quit_app } => {
                     this.perform_confirmed_window_close(*quit_app, window, cx);
@@ -563,6 +579,7 @@ impl MainView {
             window_bounds_save_task: None,
             _subscriptions: vec![
                 store_sub,
+                sidebar_sub,
                 overlay_host_sub,
                 appearance_sub,
                 visibility_sub,
@@ -1036,6 +1053,10 @@ impl Render for MainView {
                     el = el.on_action(cx.listener(|this, _: &$action, _window, cx| {
                         this.store
                             .update(cx, |store, cx| store.select_workspace_tab_index($idx, cx));
+
+                        this.workspace_view.update(cx, |workspace, cx| {
+                            workspace.schedule_focus_composer_on_interaction(cx);
+                        });
                     }));
                 )+
                 el

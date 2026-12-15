@@ -1210,6 +1210,9 @@ impl Render for ChatView {
                 .flex_col()
                 .size_full()
                 .px(px(24.0))
+                .on_mouse_down(MouseButton::Left, |_, window, _| {
+                    window.prevent_default();
+                })
                 .on_click(cx.listener(|_this, _event: &ClickEvent, _window, cx| {
                     cx.emit(ChatViewEvent::FocusComposer);
                 }));
@@ -1313,6 +1316,12 @@ impl Render for ChatView {
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseUpEvent, window, cx| {
                     this.handle_mouse_up(event, window, cx);
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseUpEvent, window, cx| {
+                    this.handle_mouse_up_out(event, window, cx);
                 }),
             )
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {

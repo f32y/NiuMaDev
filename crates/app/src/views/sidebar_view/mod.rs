@@ -12,9 +12,10 @@ mod token_usage_button;
 use std::cell::Cell;
 
 use gpui::{
-    AppContext, Bounds, Context, Entity, Focusable, FontWeight, Hsla, InteractiveElement,
-    IntoElement, ParentElement, Pixels, Point, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Task, Window, div, hsla, px, svg,
+    AppContext, Bounds, Context, Entity, EventEmitter, Focusable, FontWeight, Hsla,
+    InteractiveElement, IntoElement, ParentElement, Pixels, Point, Render, ScrollHandle,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, div, hsla, px,
+    svg,
 };
 use nmd_base::id::{ChatId, TerminalId, WorkspaceId};
 use nmd_chat_ui::{ProviderIcon, ProviderLogo};
@@ -181,6 +182,11 @@ pub(super) const WORKSPACE_TAB_BODY_INDENT: f32 = 20.0;
 
 pub(super) fn workspace_disclosure_key(workspace_id: &WorkspaceId) -> SharedString {
     SharedString::from(format!("ws:{}", workspace_id.as_str()))
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum SidebarEvent {
+    ChatTabClicked,
 }
 
 pub(crate) struct SidebarView {
@@ -877,6 +883,8 @@ fn sidebar_slices_visually_equal(a: &SidebarSlice, b: &SidebarSlice, current_ms:
             .zip(b.terminals.iter())
             .all(|(lhs, rhs)| sidebar_terminal_visually_equal(lhs, rhs))
 }
+
+impl EventEmitter<SidebarEvent> for SidebarView {}
 
 fn sidebar_chat_visually_equal(a: &ChatSummary, b: &ChatSummary, current_ms: u64) -> bool {
     a.chat_id == b.chat_id

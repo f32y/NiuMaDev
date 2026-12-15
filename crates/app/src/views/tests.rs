@@ -22778,3 +22778,549 @@ async fn find_in_chat_routes_to_subagent_sheet_and_escape_closes_find_first(
         "second Escape must close SubagentSheet once FindBar is closed"
     );
 }
+
+#[gpui::test]
+async fn chat_single_click_restores_composer_focus_across_states(cx: &mut TestAppContext) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+
+    init_test_app(cx);
+
+    let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
+
+    wait_for_runtime(&bridge, visual_cx).await;
+
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
+
+    let chat = store.update(visual_cx, |store, cx| {
+        let ws = store
+            .add_workspace(
+                "/tmp/nmd-click-focus-matrix".to_string(),
+                Some("ClickMatrix".to_string()),
+                cx,
+            )
+            .expect("add workspace");
+
+        store
+            .create_chat(Some(ws.id), None, Some("Click Matrix".to_string()), cx)
+            .expect("create chat")
+    });
+
+    visual_cx.run_until_parked();
+
+    let composer = view.read_with(visual_cx, |v, cx| {
+        v.workspace_view().read(cx).composer_view().clone()
+    });
+
+    let composer_handle = view.read_with(visual_cx, |v, cx| {
+        v.workspace_view().read(cx).composer_focus_handle(cx)
+    });
+
+    let root_handle = view.read_with(visual_cx, |v, cx| v.focus_handle(cx));
+
+    let chat_view = view
+        .read_with(visual_cx, |v, cx| {
+            v.workspace_view().read(cx).active_chat_view_for_test()
+        })
+        .expect("active chat view");
+
+    // Empty chat: MouseDown must not steal focus to MainView, and clicking while FindBar is open
+    // must still return focus to composer.
+    let viewport = visual_cx.update(|w, _| w.viewport_size());
+    let empty_chat_pos = point(viewport.width * 0.65, viewport.height * 0.35);
+
+    assert!(visual_cx.update(|w, _| composer_handle.is_focused(w)));
+
+    visual_cx.simulate_mouse_down(empty_chat_pos, MouseButton::Left, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx.update(|w, _| composer_handle.is_focused(w)),
+        "MouseDown on empty chat must not steal focus from composer"
+    );
+
+    visual_cx.simulate_mouse_up(empty_chat_pos, MouseButton::Left, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(visual_cx.update(|w, _| composer_handle.is_focused(w)));
+
+    // Populate with a user message and assistant message containing a fenced code block.
+    chat_view.update(visual_cx, |pane, cx| {
+        pane.apply_snapshot(
+            ChatSnapshot {
+                chat_id: chat.chat_id.clone(),
+                cursor: ViewCursor {
+                    revision: 1,
+                    start_index: 0,
+                    end_index: 2,
+                    total_items: 2,
+                },
+                items: vec![
+                    TranscriptItem::UserMessage(Box::new(UserMessageItem {
+                        id: TranscriptItemId::from("cm-u1"),
+                        turn: 1,
+                        text: "Hello world".to_string(),
+                        attachments: Vec::new(),
+                        references: None,
+                        created_at_ms: 1_750_000_000_000,
+                    })),
+                    TranscriptItem::AssistantMessage(Box::new(AssistantMessageItem {
+                        id: TranscriptItemId::from("cm-a1"),
+                        turn: 1,
+                        text: "Plain reply paragraph.\n\n```rust\nfn main() {}\n```".to_string(),
+                        images: None,
+                        streaming: false,
+                        created_at_ms: 1_750_000_001_000,
+                    })),
+                ],
+                slots: ViewSlots {
+                    phase: ChatPhase::Ready,
+                    title: "Click Matrix".to_string(),
+                    ..ViewSlots::default()
+                },
+            },
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    let reply_bounds = chat_view
+        .read_with(visual_cx, |pane, _| pane.segment_bounds(1, 0))
+        .expect("reply bounds");
+
+    // Case 1: Focus on root, plain single click on text WITH frame render between mouse down & up.
+    visual_cx.update(|window, cx| window.focus(&root_handle, cx));
+    visual_cx.run_until_parked();
+
+    assert!(!visual_cx.update(|w, _| composer_handle.is_focused(w)));
+
+    visual_cx.simulate_mouse_down(reply_bounds.center(), MouseButton::Left, Modifiers::none());
+    visual_cx.run_until_parked();
+    visual_cx.simulate_mouse_up(reply_bounds.center(), MouseButton::Left, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx.update(|w, _| composer_handle.is_focused(w)),
+        "Case 1: single click on message text with frame between down/up must focus composer"
+    );
+
+    // Case 2: Single click on empty space while composer is ALREADY focused must not bounce focus
+    // onto ChatView or bust Topbar/Sidebar/StatusBar PaneSlot caches.
+    let empty_pos = point(viewport.width * 0.85, viewport.height * 0.20);
+
+    visual_cx.simulate_mouse_move(empty_pos, None, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let (topbar_before, sidebar_before, status_before) = view.read_with(visual_cx, |v, cx| {
+        (
+            v.topbar_render_count(cx),
+            v.sidebar_render_count(cx),
+            v.workspace_view()
+                .read(cx)
+                .status_bar()
+                .read(cx)
+                .render_count(),
+        )
+    });
+
+    visual_cx.simulate_mouse_down(empty_pos, MouseButton::Left, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx.update(|w, _| composer_handle.is_focused(w)),
+        "Case 2: MouseDown in chat must not steal focus from composer"
+    );
+
+    visual_cx.simulate_mouse_up(empty_pos, MouseButton::Left, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(visual_cx.update(|w, _| composer_handle.is_focused(w)));
+
+    let (topbar_after, sidebar_after, status_after) = view.read_with(visual_cx, |v, cx| {
+        (
+            v.topbar_render_count(cx),
+            v.sidebar_render_count(cx),
+            v.workspace_view()
+                .read(cx)
+                .status_bar()
+                .read(cx)
+                .render_count(),
+        )
+    });
+
+    assert_eq!(
+        topbar_after, topbar_before,
+        "chat click must keep TopbarView cached"
+    );
+    assert_eq!(
+        sidebar_after, sidebar_before,
+        "chat click must keep SidebarView cached"
+    );
+    assert_eq!(
+        status_after, status_before,
+        "chat click must keep StatusBar cached"
+    );
+
+    // Case 3: MouseDown inside chat + MouseUp outside chat must not trap focus on ChatView.
+    visual_cx.simulate_mouse_down(empty_pos, MouseButton::Left, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    visual_cx.simulate_mouse_up(
+        point(px(10.0), px(10.0)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        !visual_cx.update(|w, cx| chat_view.read(cx).focus_handle(cx).is_focused(w)),
+        "Case 3: MouseDown inside chat + MouseUp outside must not trap focus on ChatView"
+    );
+    assert!(
+        visual_cx.update(|w, _| composer_handle.is_focused(w)),
+        "Case 3: composer focus must remain intact when mouse-down in chat is released outside"
+    );
+
+    // Case 4: Clicking code block copy button restores focus to composer even when focus was away.
+    visual_cx.update(|window, cx| window.focus(&root_handle, cx));
+    visual_cx.run_until_parked();
+
+    assert!(!visual_cx.update(|w, _| composer_handle.is_focused(w)));
+
+    let copy_bounds = visual_cx
+        .debug_bounds("assistant-cm-a1-code-1-copy")
+        .expect("code block copy button bounds");
+
+    visual_cx.simulate_click(copy_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx.update(|w, _| composer_handle.is_focused(w)),
+        "Case 4: clicking code block copy button must return focus to composer"
+    );
+
+    // Case 5: Single click in chat while FindBar is open must return focus to composer and accept
+    // typing, while clicking inside FindBar must not bounce focus back to composer.
+    let mod_prefix = visual_cx.update(|_w, cx| {
+        if cx.platform_info().os == OperatingSystem::Mac {
+            "cmd"
+        } else {
+            "ctrl"
+        }
+    });
+
+    visual_cx.simulate_keystrokes(&format!("{mod_prefix}-f"));
+    visual_cx.run_until_parked();
+
+    assert!(chat_view.read_with(visual_cx, |p, _| p.is_find_open()));
+    assert!(!visual_cx.update(|w, _| composer_handle.is_focused(w)));
+
+    visual_cx.simulate_click(reply_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx.update(|w, _| composer_handle.is_focused(w)),
+        "Case 5: single clicking chat while FindBar is open must return focus to composer"
+    );
+    assert!(
+        chat_view.read_with(visual_cx, |p, _| p.is_find_open()),
+        "Case 5: single clicking chat should keep FindBar open while returning focus to composer"
+    );
+
+    visual_cx.simulate_keystrokes("x");
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        composer.read_with(visual_cx, |c, cx| c.draft_text_for_test(cx)),
+        "x",
+        "Case 5: keystrokes after clicking chat with FindBar open must enter composer"
+    );
+
+    // Case 6: Clicking blank composer gutter/card area outside TextAreaView focuses composer
+    // instead of bouncing focus to MainView.
+    let send_bounds = visual_cx
+        .debug_bounds("composer-send-btn")
+        .expect("composer-send-btn bounds");
+
+    visual_cx.update(|window, cx| window.focus(&root_handle, cx));
+    visual_cx.run_until_parked();
+
+    assert!(!visual_cx.update(|w, _| composer_handle.is_focused(w)));
+
+    let composer_gutter = point(send_bounds.right() + px(14.0), send_bounds.center().y);
+
+    visual_cx.simulate_click(composer_gutter, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx.update(|w, _| composer_handle.is_focused(w)),
+        "Case 6: clicking composer padding/gutter must focus composer input"
+    );
+
+    // Case 7: Drag-selecting text and releasing outside ChatView still keeps ChatView focused.
+    let drag_start = point(reply_bounds.left() + px(2.0), reply_bounds.center().y);
+    let drag_end = point(reply_bounds.right() - px(2.0), reply_bounds.center().y);
+
+    visual_cx.simulate_mouse_down(drag_start, MouseButton::Left, Modifiers::none());
+    visual_cx.simulate_mouse_move(drag_end, Some(MouseButton::Left), Modifiers::none());
+
+    visual_cx.simulate_mouse_up(
+        point(px(10.0), px(10.0)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx.update(|w, cx| chat_view.read(cx).focus_handle(cx).is_focused(w)),
+        "Case 7: completing a text drag-selection outside ChatView bounds must keep ChatView focused"
+    );
+}
+
+#[gpui::test]
+async fn switching_to_chat_tab_always_focuses_composer_across_entries(cx: &mut TestAppContext) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+
+    init_test_app(cx);
+
+    let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
+
+    wait_for_runtime(&bridge, visual_cx).await;
+
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
+    let overlays = view.read_with(visual_cx, |v, _| v.overlays().clone());
+
+    let (ws, chat_a, chat_b) = store.update(visual_cx, |store, cx| {
+        let ws = store
+            .add_workspace(
+                "/tmp/nmd-tab-focus".to_string(),
+                Some("TabFocus".to_string()),
+                cx,
+            )
+            .expect("add workspace");
+
+        let a = store
+            .create_chat(Some(ws.id.clone()), None, Some("Chat A".to_string()), cx)
+            .expect("create chat A");
+
+        let b = store
+            .create_chat(Some(ws.id.clone()), None, Some("Chat B".to_string()), cx)
+            .expect("create chat B");
+
+        (ws, a, b)
+    });
+
+    visual_cx.run_until_parked();
+
+    let composer_handle = view.read_with(visual_cx, |v, cx| {
+        v.workspace_view().read(cx).composer_focus_handle(cx)
+    });
+
+    let root_handle = view.read_with(visual_cx, |v, cx| v.focus_handle(cx));
+
+    // Open FindBar on Chat B so we verify switching back to a tab with FindBar open still focuses
+    // composer instead of stranding focus.
+    let mod_prefix = visual_cx.update(|_w, cx| {
+        if cx.platform_info().os == OperatingSystem::Mac {
+            "cmd"
+        } else {
+            "ctrl"
+        }
+    });
+
+    visual_cx.simulate_keystrokes(&format!("{mod_prefix}-f"));
+    visual_cx.run_until_parked();
+
+    assert!(!visual_cx.update(|w, _| composer_handle.is_focused(w)));
+
+    // 1. Clicking Chat A row in Sidebar switches tabs and focuses composer.
+    let chat_a_selector: &'static str =
+        Box::leak(format!("chat-row:{}", chat_a.chat_id.as_str()).into_boxed_str());
+
+    let chat_a_bounds = visual_cx
+        .debug_bounds(chat_a_selector)
+        .expect("chat A sidebar row");
+
+    visual_cx.simulate_click(chat_a_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx.update(|w, _| composer_handle.is_focused(w)),
+        "clicking a chat tab in sidebar must focus composer"
+    );
+
+    // 2. Clicking Chat B (which still has FindBar open) in Sidebar focuses composer.
+    let chat_b_selector: &'static str =
+        Box::leak(format!("chat-row:{}", chat_b.chat_id.as_str()).into_boxed_str());
+
+    let chat_b_bounds = visual_cx
+        .debug_bounds(chat_b_selector)
+        .expect("chat B sidebar row");
+
+    visual_cx.simulate_click(chat_b_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx.update(|w, _| composer_handle.is_focused(w)),
+        "switching to a chat tab with FindBar open must focus composer"
+    );
+
+    // 3. Clicking the already-active chat tab in Sidebar restores composer focus when focus was
+    //    away, and preserves sibling caches when composer is already focused.
+    visual_cx.update(|w, cx| w.focus(&root_handle, cx));
+    visual_cx.run_until_parked();
+
+    assert!(!visual_cx.update(|w, _| composer_handle.is_focused(w)));
+
+    visual_cx.simulate_click(chat_b_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx.update(|w, _| composer_handle.is_focused(w)),
+        "re-clicking the active chat tab in sidebar must focus composer"
+    );
+
+    let (topbar_before, status_before) = view.read_with(visual_cx, |v, cx| {
+        (
+            v.topbar_render_count(cx),
+            v.workspace_view()
+                .read(cx)
+                .status_bar()
+                .read(cx)
+                .render_count(),
+        )
+    });
+
+    visual_cx.simulate_click(chat_b_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let (topbar_after, status_after) = view.read_with(visual_cx, |v, cx| {
+        (
+            v.topbar_render_count(cx),
+            v.workspace_view()
+                .read(cx)
+                .status_bar()
+                .read(cx)
+                .render_count(),
+        )
+    });
+
+    assert_eq!(
+        topbar_after, topbar_before,
+        "re-clicking active chat tab when composer is already focused must keep TopbarView cached"
+    );
+    assert_eq!(
+        status_after, status_before,
+        "re-clicking active chat tab when composer is already focused must keep StatusBar cached"
+    );
+
+    // 4. Switching to Feed and returning to the same Chat B tab must focus composer.
+    store.update(visual_cx, |store, cx| {
+        store.set_surface(ActiveSurface::Feed, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    visual_cx.update(|w, cx| w.focus(&root_handle, cx));
+    visual_cx.run_until_parked();
+
+    assert!(!visual_cx.update(|w, _| composer_handle.is_focused(w)));
+
+    store.update(visual_cx, |store, cx| {
+        store.select_chat(&chat_b.chat_id, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx.update(|w, _| composer_handle.is_focused(w)),
+        "returning from Feed to the active chat tab must focus composer"
+    );
+
+    // 5. Switching from a terminal tab back to a chat tab must focus composer.
+    let term = store.update(visual_cx, |store, cx| {
+        store
+            .create_terminal_tab(Some(ws.id.clone()), None, None, cx)
+            .expect("create workspace terminal")
+    });
+
+    visual_cx.run_until_parked();
+
+    visual_cx.update(|w, cx| w.focus(&root_handle, cx));
+    visual_cx.run_until_parked();
+
+    assert!(!visual_cx.update(|w, _| composer_handle.is_focused(w)));
+
+    store.update(visual_cx, |store, cx| {
+        store.select_chat(&chat_a.chat_id, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let _ = term;
+
+    assert!(
+        visual_cx.update(|w, _| composer_handle.is_focused(w)),
+        "switching from a terminal tab to a chat tab must focus composer"
+    );
+
+    // 6. Selecting a chat tab while dismissing a modal (e.g. QuickSearch) must focus composer
+    //    instead of stranding focus on MainView.
+    overlays.update(visual_cx, |o, cx| o.open_quick_search(cx));
+    visual_cx.run_until_parked();
+
+    assert!(!visual_cx.update(|w, _| composer_handle.is_focused(w)));
+
+    store.update(visual_cx, |store, cx| {
+        store.select_chat(&chat_b.chat_id, cx);
+    });
+
+    overlays.update(visual_cx, |o, cx| o.dismiss_dialogs(cx));
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx.update(|w, _| composer_handle.is_focused(w)),
+        "closing QuickSearch after selecting a chat tab must focus composer"
+    );
+
+    // 7. Cmd/Ctrl+2 targets the already-active Chat B tab (index 1 after newest Terminal tab)
+    //    and restores composer focus when focus was away; Ctrl+Tab switches to Chat A and focuses
+    //    composer too.
+    visual_cx.update(|w, cx| w.focus(&root_handle, cx));
+    visual_cx.run_until_parked();
+
+    assert!(!visual_cx.update(|w, _| composer_handle.is_focused(w)));
+
+    visual_cx.simulate_keystrokes(&format!("{mod_prefix}-2"));
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        store.read_with(visual_cx, |s, _| s.active_chat_id().cloned()),
+        Some(chat_b.chat_id.clone())
+    );
+    assert!(
+        visual_cx.update(|w, _| composer_handle.is_focused(w)),
+        "SelectTab shortcut targeting an active chat tab must focus composer"
+    );
+
+    visual_cx.update(|w, cx| w.focus(&root_handle, cx));
+    visual_cx.run_until_parked();
+
+    assert!(!visual_cx.update(|w, _| composer_handle.is_focused(w)));
+
+    visual_cx.simulate_keystrokes("ctrl-tab");
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        store.read_with(visual_cx, |s, _| s.active_chat_id().cloned()),
+        Some(chat_a.chat_id.clone())
+    );
+    assert!(
+        visual_cx.update(|w, _| composer_handle.is_focused(w)),
+        "Ctrl+Tab switching to another chat tab must focus composer"
+    );
+}

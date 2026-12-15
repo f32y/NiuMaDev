@@ -313,6 +313,9 @@ impl WorkspaceView {
                 let non_structural_metadata_only =
                     active_content_non_structural_only(&this.last_slice, &next);
 
+                let entered_workspace = this.last_slice.active_surface != ActiveSurface::Workspace
+                    && next.active_surface == ActiveSurface::Workspace;
+
                 this.last_slice = next;
 
                 if frame_rate_changed {
@@ -326,7 +329,7 @@ impl WorkspaceView {
                 }
 
                 if !frame_rate_only && !terminal_prefs_only && !non_structural_metadata_only {
-                    this.sync_active_chat(cx);
+                    this.sync_active_chat(entered_workspace, cx);
                     this.sync_active_terminals(cx);
 
                     if monitoring_enabled_now {
@@ -494,7 +497,7 @@ impl WorkspaceView {
             ],
         };
 
-        pane.sync_active_chat(cx);
+        pane.sync_active_chat(false, cx);
         pane.sync_active_terminals(cx);
         pane.check_external_sync_in_background(true, cx);
 
@@ -926,21 +929,36 @@ impl WorkspaceView {
             .map(|entry| entry.pane.clone())
     }
 
-    fn should_focus_composer(&self, cx: &App) -> bool {
-        let find_open = self
-            .active_chat_id
-            .as_ref()
-            .and_then(|id| self.cached_views.get(id))
-            .is_some_and(|entry| entry.pane.read(cx).is_find_open());
+    fn should_focus_composer(&self, allow_when_find_open: bool, cx: &App) -> bool {
+        let blocked_by_find = !allow_when_find_open
+            && self
+                .active_chat_id
+                .as_ref()
+                .and_then(|id| self.cached_views.get(id))
+                .is_some_and(|entry| entry.pane.read(cx).is_find_open());
 
-        self.active_chat_id.is_some()
-            && !find_open
+        self.last_slice.active_surface == ActiveSurface::Workspace
+            && self.last_slice.active_terminal.is_none()
+            && self.active_chat_id.is_some()
+            && !blocked_by_find
             && self.subagent_sheet.is_none()
             && !self.trust_modal_open
             && !self.overlays.read(cx).has_blocking_modal()
     }
 
+    pub(crate) fn can_focus_composer_on_interaction(&self, cx: &App) -> bool {
+        self.should_focus_composer(true, cx)
+    }
+
     fn schedule_focus_composer(&self, cx: &mut Context<Self>) {
+        self.schedule_focus_composer_inner(false, cx);
+    }
+
+    pub(crate) fn schedule_focus_composer_on_interaction(&self, cx: &mut Context<Self>) {
+        self.schedule_focus_composer_inner(true, cx);
+    }
+
+    fn schedule_focus_composer_inner(&self, allow_when_find_open: bool, cx: &mut Context<Self>) {
         let weak_self = cx.weak_entity();
         let window_handle = self.window_handle;
 
@@ -952,7 +970,7 @@ impl WorkspaceView {
             let focus_handle = {
                 let view = this.read(cx);
 
-                if !view.should_focus_composer(cx) {
+                if !view.should_focus_composer(allow_when_find_open, cx) {
                     return;
                 }
 
@@ -1123,7 +1141,7 @@ impl WorkspaceView {
         self.subagent_sheet.as_ref().map(|(_, sheet, _)| sheet)
     }
 
-    fn sync_active_chat(&mut self, cx: &mut Context<Self>) {
+    fn sync_active_chat(&mut self, entered_workspace: bool, cx: &mut Context<Self>) {
         self.prune_cached_views(cx);
 
         let Some(chat) = self.last_slice.active_chat.clone() else {
@@ -1311,8 +1329,14 @@ impl WorkspaceView {
                 bar.set_metrics(metrics, cx);
             });
 
+            if (chat_switched || entered_workspace)
+                && self.last_slice.active_surface == ActiveSurface::Workspace
+                && self.last_slice.active_terminal.is_none()
+            {
+                self.schedule_focus_composer_on_interaction(cx);
+            }
+
             if chat_switched {
-                self.schedule_focus_composer(cx);
                 self.check_external_sync_in_background(true, cx);
             }
 

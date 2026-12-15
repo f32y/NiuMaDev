@@ -97,7 +97,10 @@ impl ChatRowCallbacks {
         };
 
         Self {
-            on_copy_text: cb_emit(&weak, ChatViewEvent::CopyText),
+            on_copy_text: cb_update(&weak, |_this, text, cx| {
+                cx.emit(ChatViewEvent::CopyText(text));
+                cx.emit(ChatViewEvent::FocusComposer);
+            }),
             on_open_image: cb_emit(&weak, ChatViewEvent::OpenImageLightbox),
             on_open_mermaid: cb_emit(&weak, ChatViewEvent::OpenMermaidLightbox),
             on_open_url: cb_emit(&weak, ChatViewEvent::OpenUrl),

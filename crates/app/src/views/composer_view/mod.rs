@@ -23,8 +23,8 @@ use std::sync::Arc;
 use gpui::{
     App, AppContext, ClickEvent, Context, Entity, EventEmitter, ExternalPaths, FocusHandle,
     Focusable, Image, ImageFormat, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
-    ParentElement, Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Task, Window, div, px,
+    MouseDownEvent, ParentElement, Pixels, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Task, Window, div, px,
 };
 use nmd_base::id::{ChatId, ProviderId, SubagentId};
 use nmd_chat_ui::{
@@ -2157,6 +2157,17 @@ impl Render for ComposerView {
             .size_full()
             .px(px(24.0))
             .pt(px(6.0))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _event: &MouseDownEvent, window, cx| {
+                    if window.default_prevented() {
+                        return;
+                    }
+
+                    window.prevent_default();
+                    window.focus(&this.input.focus_handle(cx), cx);
+                }),
+            )
             .child(column.child(card))
     }
 }
