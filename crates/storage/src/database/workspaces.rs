@@ -15,7 +15,7 @@ use crate::error::StorageError;
 use crate::records::{RepoScriptTrustRecord, WorkspaceConfig};
 
 const WORKSPACE_SELECT_COLUMNS: &str = "id, name, root_path, additional_dirs_json, trust_policy,
-  default_provider_id, temporary, created_at_ms, updated_at_ms";
+  default_provider_id, temporary, pinned, created_at_ms, updated_at_ms";
 
 /// Identifiers removed when purging temporary workspaces from SQLite.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -40,8 +40,9 @@ fn map_workspace_row(row: &Row<'_>) -> SqliteResult<WorkspaceConfig> {
     let trust_policy: Option<String> = row.get(4)?;
     let default_provider_id: Option<String> = row.get(5)?;
     let temporary: i64 = row.get(6)?;
-    let created_at_ms: i64 = row.get(7)?;
-    let updated_at_ms: i64 = row.get(8)?;
+    let pinned: i64 = row.get(7)?;
+    let created_at_ms: i64 = row.get(8)?;
+    let updated_at_ms: i64 = row.get(9)?;
 
     Ok(WorkspaceConfig {
         id: WorkspaceId::from(id),
@@ -58,6 +59,7 @@ fn map_workspace_row(row: &Row<'_>) -> SqliteResult<WorkspaceConfig> {
             .filter(|value| !value.is_empty())
             .map(ProviderId::from),
         temporary: temporary != 0,
+        pinned: pinned != 0,
         created_at_ms: i64_to_u64(created_at_ms),
         updated_at_ms: i64_to_u64(updated_at_ms),
     })
@@ -96,7 +98,7 @@ impl DbRead<'_> {
         let sql = format!(
             "SELECT {WORKSPACE_SELECT_COLUMNS}
              FROM workspaces
-             ORDER BY sort_order ASC, created_at_ms ASC"
+             ORDER BY pinned DESC, sort_order ASC, created_at_ms ASC"
         );
 
         let mut statement = self.raw().prepare_cached(&sql)?;
@@ -221,8 +223,8 @@ impl DbWrite<'_> {
         let mut statement = self.raw().prepare_cached(
             "INSERT INTO workspaces (
                id, name, root_path, root_path_key, additional_dirs_json, trust_policy,
-               default_provider_id, temporary, sort_order, created_at_ms, updated_at_ms
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+               default_provider_id, temporary, pinned, sort_order, created_at_ms, updated_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
              ON CONFLICT(id) DO UPDATE SET
                name = excluded.name,
                root_path = excluded.root_path,
@@ -231,6 +233,7 @@ impl DbWrite<'_> {
                trust_policy = excluded.trust_policy,
                default_provider_id = excluded.default_provider_id,
                temporary = excluded.temporary,
+               pinned = excluded.pinned,
                sort_order = excluded.sort_order,
                updated_at_ms = excluded.updated_at_ms",
         )?;
@@ -244,6 +247,7 @@ impl DbWrite<'_> {
             workspace.trust_policy.map(WorkspaceTrustPolicy::as_str),
             workspace.default_provider_id.as_deref(),
             i64::from(workspace.temporary),
+            i64::from(workspace.pinned),
             resolved_sort_order,
             u64_to_i64(workspace.created_at_ms),
             u64_to_i64(workspace.updated_at_ms),
@@ -252,10 +256,31 @@ impl DbWrite<'_> {
         Ok(())
     }
 
+    pub fn set_workspace_pinned(
+        &mut self,
+        workspace_id: &WorkspaceId,
+        pinned: bool,
+        updated_at_ms: u64,
+    ) -> Result<bool, StorageError> {
+        let mut statement = self.raw().prepare_cached(
+            "UPDATE workspaces
+             SET pinned = ?1, updated_at_ms = ?2
+             WHERE id = ?3",
+        )?;
+
+        let updated = statement.execute(params![
+            i64::from(pinned),
+            u64_to_i64(updated_at_ms),
+            workspace_id.as_str(),
+        ])?;
+
+        Ok(updated > 0)
+    }
+
     pub fn reorder_workspaces(&mut self, ordered_ids: &[WorkspaceId]) -> Result<(), StorageError> {
         let existing_ids: Vec<String> = {
             let mut statement = self.raw().prepare_cached(
-                "SELECT id FROM workspaces ORDER BY sort_order ASC, created_at_ms ASC",
+                "SELECT id FROM workspaces ORDER BY pinned DESC, sort_order ASC, created_at_ms ASC",
             )?;
 
             let rows = statement.query_map([], |row| row.get(0))?;

@@ -44,6 +44,7 @@ pub(super) struct DraggedWorkspace {
     pub(super) workspace_id: WorkspaceId,
     pub(super) name: String,
     pub(super) index: usize,
+    pub(super) pinned: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -63,6 +64,7 @@ pub(super) struct DraggedWorkspaceTab {
     pub(super) title: String,
     pub(super) icon: DraggedPillIcon,
     pub(super) index: usize,
+    pub(super) pinned: bool,
 }
 
 pub(super) struct DraggedSidebarPillPreview {

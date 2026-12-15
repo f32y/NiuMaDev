@@ -13,7 +13,8 @@ use nmd_storage::records::{ChatRecord, TerminalPlacement};
 
 use super::models::{
     ActiveSurface, ChatActivitySummary, ChatSummary, DesktopUiStatePatch, TerminalSummary,
-    WorkspaceTabRef, chat_tab_order_key, display_chat_title, terminal_tab_order_key,
+    WorkspaceTabRef, chat_tab_order_key, display_chat_title, partition_pinned_first,
+    terminal_tab_order_key,
 };
 use super::{AppState, StateChange};
 use crate::app_runtime::now_ms;
@@ -500,7 +501,7 @@ impl AppState {
         let target_ids: Vec<ChatId> = self
             .chats
             .iter()
-            .filter(|chat| &chat.workspace_id == workspace_id)
+            .filter(|chat| &chat.workspace_id == workspace_id && !chat.pinned)
             .map(|chat| chat.chat_id.clone())
             .collect();
 
@@ -535,6 +536,61 @@ impl AppState {
         self.notify_changed(StateChange::CHATS_CATALOG.union(StateChange::FEED), cx);
 
         Ok(target_ids.len() + target_term_ids.len())
+    }
+
+    pub fn set_chat_pinned(
+        &mut self,
+        chat_id: &ChatId,
+        pinned: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<bool> {
+        let Some(chat_idx) = self.chats.iter().position(|chat| &chat.chat_id == chat_id) else {
+            return Ok(false);
+        };
+
+        if self.chats[chat_idx].pinned == pinned {
+            return Ok(false);
+        }
+
+        let now = now_ms();
+        let workspace_id = self.chats[chat_idx].workspace_id.clone();
+
+        self.chats[chat_idx].pinned = pinned;
+        self.chats[chat_idx].updated_at_ms = now;
+
+        self.sync_workspace_tab_order_for(&workspace_id);
+
+        let key = chat_tab_order_key(chat_id);
+
+        let pinned_other_count = self
+            .chats
+            .iter()
+            .filter(|chat| {
+                chat.workspace_id == workspace_id && &chat.chat_id != chat_id && chat.pinned
+            })
+            .count();
+
+        if let Some(entries) = self.workspace_tab_order.get_mut(&workspace_id) {
+            entries.retain(|item| item != &key);
+
+            let insert_idx = pinned_other_count.min(entries.len());
+
+            entries.insert(insert_idx, key);
+        }
+
+        self.sync_workspace_tab_order_for(&workspace_id);
+        self.align_workspace_chats_with_tab_order(&workspace_id);
+
+        self.runtime.set_chat_pinned(chat_id, pinned, now);
+
+        self.persist_desktop_ui(DesktopUiStatePatch {
+            workspace_tab_order: Some(self.workspace_tab_order.clone()),
+            ..DesktopUiStatePatch::default()
+        });
+
+        self.notify_changed(StateChange::LAYOUT, cx);
+
+        Ok(true)
     }
 
     pub fn archive_chat(&mut self, chat_id: &ChatId, cx: &mut Context<Self>) -> Result<()> {
@@ -864,6 +920,7 @@ impl AppState {
         entry.retain(|item| item != &key);
         entry.insert(0, key);
         self.sync_workspace_tab_order_for(workspace_id);
+        self.align_workspace_chats_with_tab_order(workspace_id);
     }
 
     pub(super) fn replace_workspace_tab_key(
@@ -926,11 +983,74 @@ impl AppState {
             }
         }
 
+        let pinned_key_strings: Vec<String> = self
+            .chats
+            .iter()
+            .filter(|chat| &chat.workspace_id == workspace_id && chat.pinned)
+            .map(|chat| chat_tab_order_key(&chat.chat_id))
+            .collect();
+
+        let pinned_keys: HashSet<&str> = pinned_key_strings.iter().map(String::as_str).collect();
+
+        if !pinned_keys.is_empty() {
+            partition_pinned_first(&mut next_order, |key| pinned_keys.contains(key.as_str()));
+        }
+
         if next_order.is_empty() {
             self.workspace_tab_order.remove(workspace_id);
         } else {
             self.workspace_tab_order
                 .insert(workspace_id.clone(), next_order);
+        }
+    }
+
+    fn is_tab_pinned(&self, tab: &WorkspaceTabRef) -> bool {
+        match tab {
+            WorkspaceTabRef::Chat(id) => self
+                .chats
+                .iter()
+                .find(|chat| &chat.chat_id == id)
+                .is_some_and(|chat| chat.pinned),
+            WorkspaceTabRef::Terminal(_) => false,
+        }
+    }
+
+    fn align_workspace_chats_with_tab_order(&mut self, workspace_id: &WorkspaceId) {
+        let Some(entries) = self.workspace_tab_order.get(workspace_id) else {
+            return;
+        };
+
+        let ordered_chats: Vec<ChatId> = entries
+            .iter()
+            .filter_map(|raw| match WorkspaceTabRef::parse_order_key(raw) {
+                WorkspaceTabRef::Chat(id) => Some(id),
+                WorkspaceTabRef::Terminal(_) => None,
+            })
+            .collect();
+
+        let slot_indices: Vec<usize> = self
+            .chats
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, chat)| (&chat.workspace_id == workspace_id).then_some(idx))
+            .collect();
+
+        if slot_indices.len() != ordered_chats.len() {
+            return;
+        }
+
+        let mut reordered: Vec<ChatSummary> = Vec::with_capacity(slot_indices.len());
+
+        for id in &ordered_chats {
+            if let Some(chat) = self.chats.iter().find(|c| &c.chat_id == id) {
+                reordered.push(chat.clone());
+            }
+        }
+
+        if reordered.len() == slot_indices.len() {
+            for (slot_idx, chat) in slot_indices.into_iter().zip(reordered) {
+                self.chats[slot_idx] = chat;
+            }
         }
     }
 
@@ -983,7 +1103,7 @@ impl AppState {
         target: &WorkspaceTabRef,
         cx: &mut Context<Self>,
     ) {
-        if source == target {
+        if source == target || self.is_tab_pinned(source) != self.is_tab_pinned(target) {
             return;
         }
 
@@ -1008,37 +1128,7 @@ impl AppState {
 
         entries.insert(dst_idx, moved);
 
-        // Keep `self.chats` relative order aligned with the mixed tab order for this workspace.
-        let ordered_chats: Vec<ChatId> = entries
-            .iter()
-            .filter_map(|raw| match WorkspaceTabRef::parse_order_key(raw) {
-                WorkspaceTabRef::Chat(id) => Some(id),
-                WorkspaceTabRef::Terminal(_) => None,
-            })
-            .collect();
-
-        let slot_indices: Vec<usize> = self
-            .chats
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, chat)| (&chat.workspace_id == workspace_id).then_some(idx))
-            .collect();
-
-        if slot_indices.len() == ordered_chats.len() {
-            let mut reordered: Vec<ChatSummary> = Vec::with_capacity(slot_indices.len());
-
-            for id in &ordered_chats {
-                if let Some(chat) = self.chats.iter().find(|c| &c.chat_id == id) {
-                    reordered.push(chat.clone());
-                }
-            }
-
-            if reordered.len() == slot_indices.len() {
-                for (slot_idx, chat) in slot_indices.into_iter().zip(reordered) {
-                    self.chats[slot_idx] = chat;
-                }
-            }
-        }
+        self.align_workspace_chats_with_tab_order(workspace_id);
 
         self.persist_desktop_ui(DesktopUiStatePatch {
             workspace_tab_order: Some(self.workspace_tab_order.clone()),

@@ -418,8 +418,8 @@ impl SidebarView {
             let store = self.store.read(cx);
 
             (
-                store.open_tab_count_in_workspace(&workspace_id),
-                store.busy_tab_count_in_workspace(&workspace_id),
+                store.closable_tab_count_in_workspace(&workspace_id),
+                store.closable_busy_tab_count_in_workspace(&workspace_id),
                 store.preferences().confirm_before_close_tab,
             )
         };

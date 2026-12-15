@@ -49,6 +49,7 @@ async fn end_to_end_v3_pairing_rpc_blobs_html_and_revocation() {
         trust_policy: None,
         default_provider_id: Some(provider.id.clone()),
         temporary: false,
+        pinned: false,
         created_at_ms: 100,
         updated_at_ms: 100,
     };

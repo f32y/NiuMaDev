@@ -30,6 +30,8 @@ pub struct WorkspaceConfig {
     pub default_provider_id: Option<ProviderId>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub temporary: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub pinned: bool,
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
 }
@@ -122,6 +124,7 @@ pub struct ChatRecord {
     pub custom_title: Option<String>,
     pub lifecycle: ChatLifecycle,
     pub hibernated: bool,
+    pub pinned: bool,
     pub chat_kind: ChatKind,
     pub parent_chat_id: Option<ChatId>,
     pub forked_from_turn: Option<u32>,
@@ -158,6 +161,7 @@ pub struct ChatRecordPatch {
     pub custom_title: FieldPatch<String>,
     pub lifecycle: Option<ChatLifecycle>,
     pub hibernated: Option<bool>,
+    pub pinned: Option<bool>,
     pub chat_kind: Option<ChatKind>,
     pub parent_chat_id: FieldPatch<ChatId>,
     pub forked_from_turn: FieldPatch<u32>,

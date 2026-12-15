@@ -98,6 +98,8 @@ define_svg_enum!(
     PanelLeft => "panel-left",
     Paperclip => "paperclip",
     Pencil => "pencil",
+    Pin => "pin",
+    PinOff => "pin-off",
     Play => "play",
     Plus => "plus",
     PowerOff => "power-off",

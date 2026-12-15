@@ -59,6 +59,7 @@ pub async fn start_runtime_env(
         trust_policy: None,
         default_provider_id: default_provider_id.map(ProviderId::from),
         temporary: false,
+        pinned: false,
         created_at_ms: 1,
         updated_at_ms: 1,
     };

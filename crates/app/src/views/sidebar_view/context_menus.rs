@@ -112,6 +112,19 @@ impl SidebarView {
             } => {
                 let is_hibernated = *hibernated;
 
+                let is_pinned = self
+                    .last_slice
+                    .chats
+                    .iter()
+                    .find(|c| &c.chat_id == chat_id)
+                    .is_some_and(|c| c.pinned);
+
+                let (pin_label, pin_icon) = if is_pinned {
+                    (tr!(cx, "chat.unpin"), IconName::PinOff)
+                } else {
+                    (tr!(cx, "chat.pin"), IconName::Pin)
+                };
+
                 let (hib_label, hib_icon) = if is_hibernated {
                     (tr!(cx, "chat.resume"), IconName::Play)
                 } else {
@@ -119,6 +132,30 @@ impl SidebarView {
                 };
 
                 let items = vec![
+                    self.menu_item(
+                        pin_label,
+                        pin_icon,
+                        "sidebar-chat-menu-pin",
+                        {
+                            let id = chat_id.clone();
+                            let next_pinned = !is_pinned;
+
+                            move |this, _window, cx| {
+                                let result = this.store.update(cx, |store, cx| {
+                                    store.set_chat_pinned(&id, next_pinned, cx)
+                                });
+
+                                if let Err(err) = result {
+                                    this.overlays.toast_err(
+                                        "Pin failed",
+                                        Some(err.to_string().into()),
+                                        cx,
+                                    );
+                                }
+                            }
+                        },
+                        cx,
+                    ),
                     self.menu_item(
                         tr!(cx, "chat.rename"),
                         IconName::Pencil,
@@ -324,18 +361,7 @@ impl SidebarView {
                 root_path,
                 anchor,
             } => {
-                let open_count = self
-                    .last_slice
-                    .chats
-                    .iter()
-                    .filter(|c| &c.workspace_id == workspace_id)
-                    .count()
-                    + self
-                        .last_slice
-                        .terminals
-                        .iter()
-                        .filter(|t| &t.workspace_id == workspace_id && t.is_workspace_tab())
-                        .count();
+                let closable_count = self.last_slice.closable_tab_count(workspace_id);
 
                 let non_hibernated_count = self
                     .last_slice
@@ -352,12 +378,20 @@ impl SidebarView {
                         })
                         .count();
 
-                let is_temporary = self
+                let ws_meta = self
                     .last_slice
                     .workspaces
                     .iter()
-                    .find(|ws| &ws.id == workspace_id)
-                    .is_some_and(|ws| ws.temporary);
+                    .find(|ws| &ws.id == workspace_id);
+
+                let is_temporary = ws_meta.is_some_and(|ws| ws.temporary);
+                let is_pinned = ws_meta.is_some_and(|ws| ws.pinned);
+
+                let (pin_label, pin_icon) = if is_pinned {
+                    (tr!(cx, "workspace.unpin"), IconName::PinOff)
+                } else {
+                    (tr!(cx, "workspace.pin"), IconName::Pin)
+                };
 
                 let mut items = Vec::new();
 
@@ -471,6 +505,30 @@ impl SidebarView {
                         cx,
                     ),
                     self.menu_item(
+                        pin_label,
+                        pin_icon,
+                        "sidebar-ws-menu-pin",
+                        {
+                            let id = workspace_id.clone();
+                            let next_pinned = !is_pinned;
+
+                            move |this, _window, cx| {
+                                let result = this.store.update(cx, |store, cx| {
+                                    store.set_workspace_pinned(&id, next_pinned, cx)
+                                });
+
+                                if let Err(err) = result {
+                                    this.overlays.toast_err(
+                                        "Pin failed",
+                                        Some(err.to_string().into()),
+                                        cx,
+                                    );
+                                }
+                            }
+                        },
+                        cx,
+                    ),
+                    self.menu_item(
                         tr!(cx, "workspace.rename"),
                         IconName::Pencil,
                         "sidebar-ws-menu-rename",
@@ -533,7 +591,7 @@ impl SidebarView {
                         },
                         cx,
                     )
-                    .disabled(open_count == 0),
+                    .disabled(closable_count == 0),
                     ContextMenuItem::Separator,
                     self.menu_item(
                         tr!(cx, "common.delete"),

@@ -200,6 +200,7 @@ pub struct ChatSummary {
     pub title: String,
     pub phase: ChatPhase,
     pub hibernated: bool,
+    pub pinned: bool,
     pub has_external_update: bool,
     pub activity: ChatActivitySummary,
     pub last_mode_id: Option<String>,
@@ -228,6 +229,7 @@ impl From<ChatRecord> for ChatSummary {
             title,
             phase: ChatPhase::Idle,
             hibernated: record.hibernated,
+            pinned: record.pinned,
             has_external_update: false,
             activity: ChatActivitySummary::default(),
             last_mode_id: record.last_mode_id,
@@ -462,7 +464,37 @@ pub fn resolve_workspace_tabs(
         }
     }
 
+    let pinned_chats: HashSet<&ChatId> = chats
+        .iter()
+        .filter(|chat| &chat.workspace_id == workspace_id && chat.pinned)
+        .map(|chat| &chat.chat_id)
+        .collect();
+
+    if !pinned_chats.is_empty() {
+        partition_pinned_first(&mut ordered, |tab| match tab {
+            WorkspaceTabRef::Chat(id) => pinned_chats.contains(id),
+            WorkspaceTabRef::Terminal(_) => false,
+        });
+    }
+
     ordered
+}
+
+pub fn count_closable_workspace_tabs(
+    workspace_id: &WorkspaceId,
+    chats: &[ChatSummary],
+    terminals: &[TerminalSummary],
+) -> usize {
+    let unpinned_chats = chats
+        .iter()
+        .filter(|chat| &chat.workspace_id == workspace_id && !chat.pinned)
+        .count();
+
+    unpinned_chats
+        + terminals
+            .iter()
+            .filter(|term| &term.workspace_id == workspace_id && term.is_workspace_tab())
+            .count()
 }
 
 pub fn is_chat_busy(chat: &ChatSummary) -> bool {
@@ -491,6 +523,10 @@ pub(super) fn clamp_terminal_drawer_height(height: u32) -> u32 {
     }
 
     height.clamp(MIN_TERMINAL_DRAWER_HEIGHT, MAX_TERMINAL_DRAWER_HEIGHT)
+}
+
+pub(super) fn partition_pinned_first<T>(items: &mut [T], is_pinned: impl Fn(&T) -> bool) {
+    items.sort_by_key(|item| !is_pinned(item));
 }
 
 pub(super) fn apply_workspace_tab_order(
@@ -527,37 +563,19 @@ pub(super) fn apply_workspace_tab_order(
             continue;
         }
 
+        let pinned_chat_key_strings: Vec<String> = slot_indices
+            .iter()
+            .filter(|&&idx| chats[idx].pinned)
+            .map(|&idx| chat_tab_order_key(&chats[idx].chat_id))
+            .collect();
+
+        let pinned_chat_keys: HashSet<&str> =
+            pinned_chat_key_strings.iter().map(String::as_str).collect();
+
         let mut ws_chats: Vec<ChatSummary> =
             slot_indices.iter().map(|&idx| chats[idx].clone()).collect();
 
         if let Some(saved_order) = workspace_tab_order.get(&ws.id).cloned() {
-            let mut reordered = Vec::with_capacity(ws_chats.len());
-            let mut used = vec![false; ws_chats.len()];
-
-            for entry in &saved_order {
-                let Some(target_chat_id) = parse_chat_tab_order_key(entry) else {
-                    continue;
-                };
-
-                if let Some(pos) = ws_chats
-                    .iter()
-                    .enumerate()
-                    .position(|(i, chat)| !used[i] && chat.chat_id.as_str() == target_chat_id)
-                {
-                    used[pos] = true;
-
-                    reordered.push(ws_chats[pos].clone());
-                }
-            }
-
-            for (i, chat) in ws_chats.into_iter().enumerate() {
-                if !used[i] {
-                    reordered.push(chat);
-                }
-            }
-
-            ws_chats = reordered;
-
             let valid_set: HashSet<&str> = ws_chat_keys
                 .iter()
                 .chain(ws_term_keys.iter())
@@ -584,7 +602,42 @@ pub(super) fn apply_workspace_tab_order(
                 }
             }
 
+            if !pinned_chat_keys.is_empty() {
+                partition_pinned_first(&mut normalized, |key| {
+                    pinned_chat_keys.contains(key.as_str())
+                });
+            }
+
+            let mut reordered = Vec::with_capacity(ws_chats.len());
+            let mut used = vec![false; ws_chats.len()];
+
+            for entry in &normalized {
+                let Some(target_chat_id) = parse_chat_tab_order_key(entry) else {
+                    continue;
+                };
+
+                if let Some(pos) = ws_chats
+                    .iter()
+                    .enumerate()
+                    .position(|(i, chat)| !used[i] && chat.chat_id.as_str() == target_chat_id)
+                {
+                    used[pos] = true;
+
+                    reordered.push(ws_chats[pos].clone());
+                }
+            }
+
+            for (i, chat) in ws_chats.into_iter().enumerate() {
+                if !used[i] {
+                    reordered.push(chat);
+                }
+            }
+
+            ws_chats = reordered;
+
             workspace_tab_order.insert(ws.id.clone(), normalized);
+        } else if !pinned_chat_keys.is_empty() {
+            partition_pinned_first(&mut ws_chats, |chat| chat.pinned);
         }
 
         for (slot_idx, chat) in slot_indices.into_iter().zip(ws_chats) {

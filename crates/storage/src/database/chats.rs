@@ -15,7 +15,7 @@ use crate::error::StorageError;
 use crate::records::{ChatDeleteOptions, ChatListFilter, ChatRecord, ChatRecordPatch};
 
 const CHAT_SELECT_COLUMNS: &str = "chat_id, workspace_id, provider_id, provider_kind,
-  external_chat_id, cwd, title, custom_title, lifecycle, hibernated,
+  external_chat_id, cwd, title, custom_title, lifecycle, hibernated, pinned,
   chat_kind, parent_chat_id, forked_from_turn, forked_from_item_id, pending_handoff_text,
   tab_order, last_mode_id, last_model_id, last_thought_level,
   usage_used_tokens, usage_window_tokens, plan_json, backend_meta_json,
@@ -39,22 +39,23 @@ fn map_chat_row(row: &Row<'_>) -> SqliteResult<ChatRecord> {
     let custom_title: Option<String> = row.get(7)?;
     let lifecycle: String = row.get(8)?;
     let hibernated: i64 = row.get(9)?;
-    let chat_kind: Option<String> = row.get(10)?;
-    let parent_chat_id: Option<String> = row.get(11)?;
-    let forked_from_turn: Option<i64> = row.get(12)?;
-    let forked_from_item_id: Option<String> = row.get(13)?;
-    let pending_handoff_text: Option<String> = row.get(14)?;
-    let tab_order: i64 = row.get(15)?;
-    let last_mode_id: Option<String> = row.get(16)?;
-    let last_model_id: Option<String> = row.get(17)?;
-    let last_thought_level: Option<String> = row.get(18)?;
-    let usage_used: Option<i64> = row.get(19)?;
-    let usage_window: Option<i64> = row.get(20)?;
-    let plan_json: Option<String> = row.get(21)?;
-    let backend_meta_json: String = row.get(22)?;
-    let created_at_ms: i64 = row.get(23)?;
-    let updated_at_ms: i64 = row.get(24)?;
-    let archived_at_ms: Option<i64> = row.get(25)?;
+    let pinned: i64 = row.get(10)?;
+    let chat_kind: Option<String> = row.get(11)?;
+    let parent_chat_id: Option<String> = row.get(12)?;
+    let forked_from_turn: Option<i64> = row.get(13)?;
+    let forked_from_item_id: Option<String> = row.get(14)?;
+    let pending_handoff_text: Option<String> = row.get(15)?;
+    let tab_order: i64 = row.get(16)?;
+    let last_mode_id: Option<String> = row.get(17)?;
+    let last_model_id: Option<String> = row.get(18)?;
+    let last_thought_level: Option<String> = row.get(19)?;
+    let usage_used: Option<i64> = row.get(20)?;
+    let usage_window: Option<i64> = row.get(21)?;
+    let plan_json: Option<String> = row.get(22)?;
+    let backend_meta_json: String = row.get(23)?;
+    let created_at_ms: i64 = row.get(24)?;
+    let updated_at_ms: i64 = row.get(25)?;
+    let archived_at_ms: Option<i64> = row.get(26)?;
 
     let usage = match (usage_used, usage_window) {
         (Some(used), Some(window)) if window > 0 => Some(ContextUsage {
@@ -86,6 +87,7 @@ fn map_chat_row(row: &Row<'_>) -> SqliteResult<ChatRecord> {
         custom_title: custom_title.filter(|value| !value.trim().is_empty()),
         lifecycle: ChatLifecycle::parse(&lifecycle),
         hibernated: hibernated != 0,
+        pinned: pinned != 0,
         chat_kind: ChatKind::parse(chat_kind.as_deref()),
         parent_chat_id: parent_chat_id.map(ChatId::from),
         forked_from_turn: forked_from_turn.map(|value| value.max(0) as u32),
@@ -144,6 +146,7 @@ impl DbRead<'_> {
                  WHEN lifecycle = 'closed' THEN 1
                  ELSE 2
                END ASC,
+               pinned DESC,
                tab_order ASC,
                updated_at_ms DESC"
         );
@@ -274,14 +277,14 @@ impl DbWrite<'_> {
         let mut statement = self.raw().prepare_cached(
             "INSERT INTO chats (
                chat_id, workspace_id, provider_id, provider_kind,
-               external_chat_id, cwd, title, custom_title, lifecycle, hibernated,
+               external_chat_id, cwd, title, custom_title, lifecycle, hibernated, pinned,
                chat_kind, parent_chat_id, forked_from_turn, forked_from_item_id, pending_handoff_text,
                tab_order, last_mode_id, last_model_id, last_thought_level,
                usage_used_tokens, usage_window_tokens, plan_json, backend_meta_json,
                created_at_ms, updated_at_ms, archived_at_ms
              ) VALUES (
                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
-               ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26
+               ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27
              )
              ON CONFLICT(chat_id) DO UPDATE SET
                workspace_id = excluded.workspace_id,
@@ -293,6 +296,7 @@ impl DbWrite<'_> {
                custom_title = excluded.custom_title,
                lifecycle = excluded.lifecycle,
                hibernated = excluded.hibernated,
+               pinned = excluded.pinned,
                chat_kind = excluded.chat_kind,
                parent_chat_id = excluded.parent_chat_id,
                forked_from_turn = excluded.forked_from_turn,
@@ -321,6 +325,7 @@ impl DbWrite<'_> {
             record.custom_title.as_deref(),
             record.lifecycle.as_str(),
             i64::from(record.hibernated),
+            i64::from(record.pinned),
             record.chat_kind.as_str(),
             record.parent_chat_id.as_deref(),
             record.forked_from_turn.map(i64::from),
@@ -410,6 +415,10 @@ impl DbWrite<'_> {
 
         if let Some(v) = patch.hibernated {
             push_set!("hibernated", SqlValue::Integer(i64::from(v)));
+        }
+
+        if let Some(v) = patch.pinned {
+            push_set!("pinned", SqlValue::Integer(i64::from(v)));
         }
 
         if let Some(v) = patch.chat_kind {
@@ -574,6 +583,22 @@ impl DbWrite<'_> {
         )
     }
 
+    pub fn set_chat_pinned(
+        &mut self,
+        chat_id: &ChatId,
+        pinned: bool,
+        updated_at_ms: u64,
+    ) -> Result<Option<ChatRecord>, StorageError> {
+        self.update_chat(
+            chat_id,
+            &ChatRecordPatch {
+                pinned: Some(pinned),
+                updated_at_ms: Some(updated_at_ms),
+                ..ChatRecordPatch::default()
+            },
+        )
+    }
+
     pub fn archive_chat(
         &mut self,
         chat_id: &ChatId,
@@ -584,6 +609,7 @@ impl DbWrite<'_> {
             &ChatRecordPatch {
                 lifecycle: Some(ChatLifecycle::Archived),
                 hibernated: Some(false),
+                pinned: Some(false),
                 archived_at_ms: FieldPatch::Set(archived_at_ms),
                 updated_at_ms: Some(archived_at_ms),
                 ..ChatRecordPatch::default()

@@ -1116,6 +1116,7 @@ async fn find_in_chat_shortcut_opens_find_bar_and_loads_earlier_history_matches(
                     trust_policy: None,
                     default_provider_id: None,
                     temporary: false,
+                    pinned: false,
                     created_at_ms: 1_000,
                     updated_at_ms: 1_000,
                 },
@@ -1133,6 +1134,7 @@ async fn find_in_chat_shortcut_opens_find_bar_and_loads_earlier_history_matches(
                 custom_title: None,
                 lifecycle: ChatLifecycle::Open,
                 hibernated: false,
+                pinned: false,
                 chat_kind: ChatKind::Main,
                 parent_chat_id: None,
                 forked_from_turn: None,
@@ -9474,6 +9476,7 @@ async fn empty_chat_title_falls_back_to_localized_default_in_sidebar_and_topbar(
                 trust_policy: None,
                 default_provider_id: None,
                 temporary: false,
+                pinned: false,
                 created_at_ms: now,
                 updated_at_ms: now,
             };
@@ -9491,6 +9494,7 @@ async fn empty_chat_title_falls_back_to_localized_default_in_sidebar_and_topbar(
                 custom_title: None,
                 lifecycle: ChatLifecycle::Open,
                 hibernated: false,
+                pinned: false,
                 chat_kind: ChatKind::Main,
                 parent_chat_id: None,
                 forked_from_turn: None,
@@ -19550,6 +19554,7 @@ async fn onboarding_fresh_vs_existing_user_hydration(cx: &mut TestAppContext) {
         trust_policy: None,
         default_provider_id: None,
         temporary: false,
+        pinned: false,
         created_at_ms: 1,
         updated_at_ms: 1,
     });
@@ -21080,5 +21085,257 @@ async fn proceed_artifact_submits_prompt_without_reentrant_panic_or_clearing_dra
         composer.read_with(visual_cx, |c, cx| c.draft_text(cx)),
         "Unsent follow-up notes",
         "proceeding an artifact must preserve the user's unsent composer draft"
+    );
+}
+
+#[gpui::test]
+async fn sidebar_pin_workspaces_and_chats_partition_reorder_close_all_and_archive(
+    cx: &mut TestAppContext,
+) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+
+    init_test_app(cx);
+
+    let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
+
+    let (ws_1, ws_2, ws_3, chat_1, chat_2, chat_3) = store.update(visual_cx, |store, cx| {
+        let ws_1 = store
+            .add_workspace("/tmp/nmd-pin-1".to_string(), Some("Alpha".to_string()), cx)
+            .expect("add ws_1");
+
+        let ws_2 = store
+            .add_workspace("/tmp/nmd-pin-2".to_string(), Some("Beta".to_string()), cx)
+            .expect("add ws_2");
+
+        let ws_3 = store
+            .add_workspace("/tmp/nmd-pin-3".to_string(), Some("Gamma".to_string()), cx)
+            .expect("add ws_3");
+
+        let chat_1 = store
+            .create_chat(Some(ws_1.id.clone()), None, Some("One".to_string()), cx)
+            .expect("chat_1");
+
+        let chat_2 = store
+            .create_chat(Some(ws_1.id.clone()), None, Some("Two".to_string()), cx)
+            .expect("chat_2");
+
+        let chat_3 = store
+            .create_chat(Some(ws_1.id.clone()), None, Some("Three".to_string()), cx)
+            .expect("chat_3");
+
+        (ws_1, ws_2, ws_3, chat_1, chat_2, chat_3)
+    });
+
+    visual_cx.run_until_parked();
+
+    // 1. Pin ws_3 via workspace context menu and confirm it moves to the top with a pin icon.
+    let ws3_selector: &'static str =
+        Box::leak(format!("ws-header:{}", ws_3.id.as_str()).into_boxed_str());
+
+    let ws3_bounds = visual_cx
+        .debug_bounds(ws3_selector)
+        .expect("ws_3 header bounds");
+
+    visual_cx.simulate_mouse_down(ws3_bounds.center(), MouseButton::Right, Modifiers::none());
+    visual_cx.simulate_mouse_up(ws3_bounds.center(), MouseButton::Right, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let ws_pin_btn = visual_cx
+        .debug_bounds("sidebar-ws-menu-pin")
+        .expect("workspace pin menu item");
+
+    visual_cx.simulate_mouse_down(ws_pin_btn.center(), MouseButton::Left, Modifiers::none());
+    visual_cx.simulate_mouse_up(ws_pin_btn.center(), MouseButton::Left, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let ws3_pin_selector: &'static str =
+        Box::leak(format!("ws-pin-badge:{}", ws_3.id.as_str()).into_boxed_str());
+
+    assert!(
+        visual_cx.debug_bounds(ws3_pin_selector).is_some(),
+        "pinned workspace should display a pin icon"
+    );
+
+    // Pin ws_2 as well, then verify intra-partition reorder works while cross-partition is ignored.
+    store.update(visual_cx, |store, cx| {
+        assert!(store.set_workspace_pinned(&ws_2.id, true, cx).unwrap());
+
+        let ids: Vec<WorkspaceId> = store.workspaces().iter().map(|w| w.id.clone()).collect();
+
+        assert_eq!(ids, vec![ws_3.id.clone(), ws_2.id.clone(), ws_1.id.clone()]);
+
+        // Reordering pinned ws_2 ahead of pinned ws_3 succeeds.
+        store.reorder_workspace(&ws_2.id, &ws_3.id, cx).unwrap();
+
+        let ids: Vec<WorkspaceId> = store.workspaces().iter().map(|w| w.id.clone()).collect();
+
+        assert_eq!(ids, vec![ws_2.id.clone(), ws_3.id.clone(), ws_1.id.clone()]);
+
+        // Attempting to drag unpinned ws_1 into pinned ws_2 is rejected.
+        store.reorder_workspace(&ws_1.id, &ws_2.id, cx).unwrap();
+
+        let ids: Vec<WorkspaceId> = store.workspaces().iter().map(|w| w.id.clone()).collect();
+
+        assert_eq!(ids, vec![ws_2.id.clone(), ws_3.id.clone(), ws_1.id.clone()]);
+    });
+
+    visual_cx.run_until_parked();
+
+    // 2. Pin chat_1 via chat context menu, verify badge & ordering, and ensure new chats stay below pinned chats.
+    let chat1_selector: &'static str =
+        Box::leak(format!("chat-row:{}", chat_1.chat_id.as_str()).into_boxed_str());
+
+    let chat1_bounds = visual_cx
+        .debug_bounds(chat1_selector)
+        .expect("chat_1 row bounds");
+
+    visual_cx.simulate_mouse_down(chat1_bounds.center(), MouseButton::Right, Modifiers::none());
+    visual_cx.simulate_mouse_up(chat1_bounds.center(), MouseButton::Right, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let chat_pin_btn = visual_cx
+        .debug_bounds("sidebar-chat-menu-pin")
+        .expect("chat pin menu item");
+
+    visual_cx.simulate_mouse_down(chat_pin_btn.center(), MouseButton::Left, Modifiers::none());
+    visual_cx.simulate_mouse_up(chat_pin_btn.center(), MouseButton::Left, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let chat1_pin_selector: &'static str =
+        Box::leak(format!("chat-row-pin:{}", chat_1.chat_id.as_str()).into_boxed_str());
+
+    assert!(
+        visual_cx.debug_bounds(chat1_pin_selector).is_some(),
+        "pinned chat should display a pin icon"
+    );
+
+    let chat_4 = store.update(visual_cx, |store, cx| {
+        assert!(store.set_chat_pinned(&chat_2.chat_id, true, cx).unwrap());
+
+        // Reorder within pinned chats: [chat_1, chat_2] -> [chat_2, chat_1].
+        store.reorder_chat_in_workspace(&ws_1.id, &chat_2.chat_id, &chat_1.chat_id, cx);
+
+        // Cross-partition reorder (unpinned chat_3 -> pinned chat_2) is ignored.
+        store.reorder_chat_in_workspace(&ws_1.id, &chat_3.chat_id, &chat_2.chat_id, cx);
+
+        // Creating a new chat inserts it right after the pinned chats, not at index 0.
+        store
+            .create_chat(Some(ws_1.id.clone()), None, Some("Four".to_string()), cx)
+            .expect("chat_4")
+    });
+
+    visual_cx.run_until_parked();
+
+    store.read_with(visual_cx, |store, _| {
+        let ws1_chat_ids: Vec<ChatId> = store
+            .chats()
+            .iter()
+            .filter(|c| c.workspace_id == ws_1.id)
+            .map(|c| c.chat_id.clone())
+            .collect();
+
+        assert_eq!(
+            ws1_chat_ids,
+            vec![
+                chat_2.chat_id.clone(),
+                chat_1.chat_id.clone(),
+                chat_4.chat_id.clone(),
+                chat_3.chat_id.clone(),
+            ]
+        );
+    });
+
+    // 3. Rehydrate from SQLite and verify pinned workspaces, pinned chats, and relative orders persist.
+    let hydrated = bridge
+        .rehydrate_state_for_test()
+        .await
+        .expect("rehydrate state");
+
+    let rehydrated_store = visual_cx.update(|window, cx| {
+        use gpui::AppContext as _;
+
+        let appearance = window.appearance();
+
+        cx.new(|cx| AppState::hydrate(bridge.clone(), hydrated, appearance, cx))
+    });
+
+    rehydrated_store.read_with(visual_cx, |store, _| {
+        let ws_state: Vec<(WorkspaceId, bool)> = store
+            .workspaces()
+            .iter()
+            .map(|w| (w.id.clone(), w.pinned))
+            .collect();
+
+        assert_eq!(
+            ws_state,
+            vec![
+                (ws_2.id.clone(), true),
+                (ws_3.id.clone(), true),
+                (ws_1.id.clone(), false),
+            ]
+        );
+
+        let ws1_chats: Vec<(ChatId, bool)> = store
+            .chats()
+            .iter()
+            .filter(|c| c.workspace_id == ws_1.id)
+            .map(|c| (c.chat_id.clone(), c.pinned))
+            .collect();
+
+        assert_eq!(
+            ws1_chats,
+            vec![
+                (chat_2.chat_id.clone(), true),
+                (chat_1.chat_id.clone(), true),
+                (chat_4.chat_id.clone(), false),
+                (chat_3.chat_id.clone(), false),
+            ]
+        );
+    });
+
+    // 4. Close All Tabs silently skips pinned chats and only closes unpinned chats.
+    let closed_count = store.update(visual_cx, |store, cx| {
+        assert_eq!(store.closable_tab_count_in_workspace(&ws_1.id), 2);
+
+        store
+            .close_workspace_tabs(&ws_1.id, cx)
+            .expect("close workspace tabs")
+    });
+
+    assert_eq!(closed_count, 2);
+
+    store.read_with(visual_cx, |store, _| {
+        let remaining: Vec<ChatId> = store
+            .chats()
+            .iter()
+            .filter(|c| c.workspace_id == ws_1.id)
+            .map(|c| c.chat_id.clone())
+            .collect();
+
+        assert_eq!(
+            remaining,
+            vec![chat_2.chat_id.clone(), chat_1.chat_id.clone()]
+        );
+        assert_eq!(store.closable_tab_count_in_workspace(&ws_1.id), 0);
+    });
+
+    // 5. Archiving a pinned chat clears its pinned state in SQLite.
+    store.update(visual_cx, |store, cx| {
+        store
+            .archive_chat(&chat_2.chat_id, cx)
+            .expect("archive pinned chat");
+    });
+
+    let reopen_task = store.update(visual_cx, |store, cx| {
+        store.reopen_chat_from_history(&chat_2.chat_id, cx)
+    });
+
+    let reopened = reopen_task.await.expect("reopen archived chat");
+
+    assert!(
+        !reopened.pinned,
+        "archived chat must be unpinned on archive"
     );
 }

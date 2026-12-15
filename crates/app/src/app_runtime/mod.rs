@@ -1333,6 +1333,23 @@ impl AppRuntime {
             .write_detached(move |db| db.reorder_workspaces(&workspace_ids));
     }
 
+    pub fn set_workspace_pinned(
+        &self,
+        workspace_id: &WorkspaceId,
+        pinned: bool,
+        updated_at_ms: u64,
+        ordered_ids: &[WorkspaceId],
+    ) {
+        let workspace_id = workspace_id.clone();
+        let ordered_ids = ordered_ids.to_vec();
+
+        self.inner.db.write_detached(move |db| {
+            let _ = db.set_workspace_pinned(&workspace_id, pinned, updated_at_ms)?;
+
+            db.reorder_workspaces(&ordered_ids)
+        });
+    }
+
     pub fn read_git_branch(
         &self,
         cwd: PathBuf,

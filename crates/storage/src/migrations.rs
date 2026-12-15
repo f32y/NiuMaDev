@@ -2,7 +2,7 @@ use rusqlite::Connection;
 
 use crate::error::StorageError;
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 8;
+pub const CURRENT_SCHEMA_VERSION: u32 = 9;
 
 pub const SEARCH_INDEX_BACKFILL_STATE_KEY: &str = "search_index_backfill_v1";
 
@@ -78,13 +78,14 @@ CREATE TABLE workspaces (
   trust_policy         TEXT CHECK (trust_policy IS NULL OR trust_policy IN ('pre-trust', 'agent-asks')),
   default_provider_id  TEXT REFERENCES providers(id) ON DELETE SET NULL,
   temporary            INTEGER NOT NULL DEFAULT 0 CHECK (temporary IN (0, 1)),
+  pinned               INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1)),
   sort_order           INTEGER NOT NULL DEFAULT 0,
   created_at_ms        INTEGER NOT NULL,
   updated_at_ms        INTEGER NOT NULL
 );
 
 CREATE INDEX idx_workspaces_sort
-  ON workspaces(sort_order ASC, created_at_ms ASC);
+  ON workspaces(pinned DESC, sort_order ASC, created_at_ms ASC);
 
 CREATE TABLE repo_script_trust (
   workspace_id         TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
@@ -139,6 +140,7 @@ CREATE TABLE chats (
   custom_title         TEXT,
   lifecycle            TEXT NOT NULL DEFAULT 'open' CHECK (lifecycle IN ('open', 'closed', 'archived')),
   hibernated           INTEGER NOT NULL DEFAULT 0 CHECK (hibernated IN (0, 1)),
+  pinned               INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1)),
   chat_kind            TEXT NOT NULL DEFAULT 'main' CHECK (chat_kind IN ('main', 'side')),
   parent_chat_id       TEXT REFERENCES chats(chat_id) ON DELETE SET NULL,
   forked_from_turn     INTEGER,
@@ -158,7 +160,7 @@ CREATE TABLE chats (
 );
 
 CREATE INDEX idx_chats_ws_lifecycle_order
-  ON chats(workspace_id, lifecycle, tab_order ASC, updated_at_ms DESC);
+  ON chats(workspace_id, lifecycle, pinned DESC, tab_order ASC, updated_at_ms DESC);
 
 CREATE INDEX idx_chats_external
   ON chats(provider_kind, external_chat_id);
@@ -579,6 +581,12 @@ const MIGRATIONS: &[MigrationStep] = &[
         disable_foreign_keys: false,
         apply: apply_v7_to_v8_migration,
     },
+    MigrationStep {
+        from_version: 8,
+        target_version: 9,
+        disable_foreign_keys: false,
+        apply: apply_v8_to_v9_migration,
+    },
 ];
 
 pub(crate) fn run_migrations(conn: &Connection) -> Result<(), StorageError> {
@@ -862,6 +870,31 @@ fn apply_v7_to_v8_migration(conn: &Connection) -> Result<(), StorageError> {
          VALUES (?1, ?2, 0)
          ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
         rusqlite::params![SEARCH_INDEX_BACKFILL_STATE_KEY, backfill_done],
+    )?;
+
+    Ok(())
+}
+
+fn apply_v8_to_v9_migration(conn: &Connection) -> Result<(), StorageError> {
+    if !has_column(conn, "workspaces", "pinned")? {
+        conn.execute_batch(
+            "ALTER TABLE workspaces ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1));",
+        )?;
+    }
+
+    if !has_column(conn, "chats", "pinned")? {
+        conn.execute_batch(
+            "ALTER TABLE chats ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1));",
+        )?;
+    }
+
+    conn.execute_batch(
+        "DROP INDEX IF EXISTS idx_workspaces_sort;
+         CREATE INDEX idx_workspaces_sort
+           ON workspaces(pinned DESC, sort_order ASC, created_at_ms ASC);
+         DROP INDEX IF EXISTS idx_chats_ws_lifecycle_order;
+         CREATE INDEX idx_chats_ws_lifecycle_order
+           ON chats(workspace_id, lifecycle, pinned DESC, tab_order ASC, updated_at_ms DESC);",
     )?;
 
     Ok(())

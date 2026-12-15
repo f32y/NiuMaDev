@@ -231,10 +231,13 @@ impl SidebarView {
                 });
             });
 
+            let ws_pinned = workspace.pinned;
+
             let drag_payload = DraggedWorkspace {
                 workspace_id: workspace.id.clone(),
                 name: workspace.name.clone(),
                 index: ws_index,
+                pinned: ws_pinned,
             };
 
             let ws_id_can_drop = workspace.id.clone();
@@ -286,6 +289,30 @@ impl SidebarView {
                         .group_hover(ws_group.clone(), move |style| style.text_color(hover_fg))
                         .child(workspace.name.clone()),
                 );
+
+            if ws_pinned {
+                ws_label_row = ws_label_row.child(
+                    div()
+                        .debug_selector({
+                            let ws_id = workspace.id.clone();
+
+                            move || format!("ws-pin-badge:{}", ws_id.as_str())
+                        })
+                        .flex()
+                        .items_center()
+                        .flex_shrink_0()
+                        .child(
+                            svg()
+                                .path(IconName::Pin.path())
+                                .size(px(12.0))
+                                .flex_shrink_0()
+                                .text_color(if is_ws_menu_open { hover_fg } else { base_fg })
+                                .group_hover(ws_group.clone(), move |style| {
+                                    style.text_color(hover_fg)
+                                }),
+                        ),
+                );
+            }
 
             if is_temporary {
                 ws_label_row = ws_label_row.child(
@@ -367,10 +394,12 @@ impl SidebarView {
                 .can_drop(move |value, _window, _cx| {
                     value
                         .downcast_ref::<DraggedWorkspace>()
-                        .is_some_and(|item| item.workspace_id != ws_id_can_drop)
+                        .is_some_and(|item| {
+                            item.workspace_id != ws_id_can_drop && item.pinned == ws_pinned
+                        })
                 })
                 .drag_over::<DraggedWorkspace>(move |style, dragged, _window, _cx| {
-                    if dragged.workspace_id == ws_id_drag_over {
+                    if dragged.workspace_id == ws_id_drag_over || dragged.pinned != ws_pinned {
                         return style;
                     }
 
@@ -384,7 +413,7 @@ impl SidebarView {
                 })
                 .on_drop(
                     cx.listener(move |this, dragged: &DraggedWorkspace, _window, cx| {
-                        if dragged.workspace_id != ws_id_on_drop {
+                        if dragged.workspace_id != ws_id_on_drop && dragged.pinned == ws_pinned {
                             let result = this.store.update(cx, |store, cx| {
                                 store.reorder_workspace(&dragged.workspace_id, &ws_id_on_drop, cx)
                             });
@@ -617,6 +646,7 @@ impl SidebarView {
         let tab_drag_over = tab_ref.clone();
         let ws_on_drop = workspace_id;
         let tab_on_drop = tab_ref;
+        let tab_pinned = drag_payload.pinned;
 
         let row_dbg = format!("{kind_prefix}-row:{raw_id}");
         let status_dbg = format!("{kind_prefix}-row-status:{raw_id}");
@@ -660,11 +690,16 @@ impl SidebarView {
                 value
                     .downcast_ref::<DraggedWorkspaceTab>()
                     .is_some_and(|item| {
-                        item.workspace_id == ws_can_drop && item.tab != tab_can_drop
+                        item.workspace_id == ws_can_drop
+                            && item.tab != tab_can_drop
+                            && item.pinned == tab_pinned
                     })
             })
             .drag_over::<DraggedWorkspaceTab>(move |style, dragged, _window, _cx| {
-                if dragged.workspace_id != ws_drag_over || dragged.tab == tab_drag_over {
+                if dragged.workspace_id != ws_drag_over
+                    || dragged.tab == tab_drag_over
+                    || dragged.pinned != tab_pinned
+                {
                     return style;
                 }
 
@@ -678,7 +713,10 @@ impl SidebarView {
             })
             .on_drop(
                 cx.listener(move |this, dragged: &DraggedWorkspaceTab, _window, cx| {
-                    if dragged.workspace_id == ws_on_drop && dragged.tab != tab_on_drop {
+                    if dragged.workspace_id == ws_on_drop
+                        && dragged.tab != tab_on_drop
+                        && dragged.pinned == tab_pinned
+                    {
                         this.store.update(cx, |store, cx| {
                             store.reorder_workspace_tab(
                                 &dragged.workspace_id,
@@ -801,9 +839,27 @@ impl SidebarView {
                 provider_accent,
             },
             index: chat_index,
+            pinned: chat.pinned,
         };
 
         let mut title_cluster = div().flex().items_center().gap(px(4.0)).flex_1().min_w_0();
+
+        if chat.pinned {
+            let pin_id = chat.chat_id.clone();
+
+            title_cluster = title_cluster.child(
+                div()
+                    .debug_selector(move || format!("chat-row-pin:{}", pin_id.as_str()))
+                    .flex()
+                    .items_center()
+                    .flex_shrink_0()
+                    .child(
+                        Icon::new(IconName::Pin)
+                            .size(px(11.5))
+                            .color(theme.fg_muted),
+                    ),
+            );
+        }
 
         if chat.parent_chat_id.is_some() {
             let fork_id = chat.chat_id.clone();
@@ -968,6 +1024,7 @@ impl SidebarView {
             title: display_title.clone(),
             icon: DraggedPillIcon::Terminal(icon_name),
             index: tab_index,
+            pinned: false,
         };
 
         let title_dbg_id = term.id.clone();

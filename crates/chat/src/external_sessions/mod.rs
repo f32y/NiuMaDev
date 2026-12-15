@@ -64,6 +64,7 @@ mod tests {
             trust_policy: None,
             default_provider_id: None,
             temporary: false,
+            pinned: false,
             created_at_ms: 1_000,
             updated_at_ms: 1_000,
         }

@@ -303,6 +303,7 @@ impl ChatRuntime {
             custom_title: None,
             lifecycle: ChatLifecycle::Open,
             hibernated: false,
+            pinned: false,
             chat_kind: ChatKind::Main,
             parent_chat_id: None,
             forked_from_turn: None,

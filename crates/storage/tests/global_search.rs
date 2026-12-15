@@ -22,6 +22,7 @@ fn make_workspace(id: &str, name: &str, path: &str, ts: u64) -> WorkspaceConfig 
         trust_policy: None,
         default_provider_id: None,
         temporary: false,
+        pinned: false,
         created_at_ms: ts,
         updated_at_ms: ts,
     }
@@ -45,6 +46,7 @@ fn make_chat(
         custom_title: None,
         lifecycle,
         hibernated: false,
+        pinned: false,
         chat_kind: ChatKind::Main,
         parent_chat_id: None,
         forked_from_turn: None,

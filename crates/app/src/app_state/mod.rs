@@ -60,7 +60,8 @@ use nmd_ui::{
 use uuid::Uuid;
 
 use self::models::{
-    apply_workspace_tab_order, clamp_terminal_drawer_height, normalize_workspace_path_key,
+    apply_workspace_tab_order, clamp_terminal_drawer_height, count_closable_workspace_tabs,
+    normalize_workspace_path_key, partition_pinned_first,
 };
 use self::theme_locale::{
     contrast_from_preference, initial_system_locale, resolve_theme_from_file,
@@ -233,7 +234,10 @@ impl AppState {
         system_appearance: WindowAppearance,
         cx: &mut Context<Self>,
     ) -> Self {
-        let workspaces = hydrated.workspaces;
+        let mut workspaces = hydrated.workspaces;
+
+        partition_pinned_first(&mut workspaces, |ws| ws.pinned);
+
         let providers = hydrated.providers;
         let global_env = hydrated.global_env;
         let provider_model_caches = hydrated.provider_model_caches;
@@ -763,20 +767,18 @@ impl AppState {
             + self.busy_terminal_count_in_workspace(workspace_id)
     }
 
-    pub fn open_chat_count_in_workspace(&self, workspace_id: &WorkspaceId) -> usize {
-        self.chats
+    pub fn closable_busy_tab_count_in_workspace(&self, workspace_id: &WorkspaceId) -> usize {
+        let busy_unpinned_chats = self
+            .chats
             .iter()
-            .filter(|chat| &chat.workspace_id == workspace_id)
-            .count()
+            .filter(|chat| &chat.workspace_id == workspace_id && !chat.pinned && is_chat_busy(chat))
+            .count();
+
+        busy_unpinned_chats + self.busy_terminal_count_in_workspace(workspace_id)
     }
 
-    pub fn open_tab_count_in_workspace(&self, workspace_id: &WorkspaceId) -> usize {
-        self.open_chat_count_in_workspace(workspace_id)
-            + self
-                .terminals
-                .iter()
-                .filter(|term| &term.workspace_id == workspace_id && term.is_workspace_tab())
-                .count()
+    pub fn closable_tab_count_in_workspace(&self, workspace_id: &WorkspaceId) -> usize {
+        count_closable_workspace_tabs(workspace_id, &self.chats, &self.terminals)
     }
 
     pub fn non_hibernated_chat_count_in_workspace(&self, workspace_id: &WorkspaceId) -> usize {
@@ -1328,6 +1330,7 @@ impl AppState {
             trust_policy: None,
             default_provider_id: None,
             temporary,
+            pinned: false,
             created_at_ms: now,
             updated_at_ms: now,
         };
@@ -1449,6 +1452,44 @@ impl AppState {
         Ok(())
     }
 
+    pub fn set_workspace_pinned(
+        &mut self,
+        workspace_id: &WorkspaceId,
+        pinned: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<bool> {
+        let Some(src_idx) = self.workspaces.iter().position(|ws| &ws.id == workspace_id) else {
+            return Ok(false);
+        };
+
+        if self.workspaces[src_idx].pinned == pinned {
+            return Ok(false);
+        }
+
+        let now = now_ms();
+
+        let mut workspace = self.workspaces.remove(src_idx);
+
+        workspace.pinned = pinned;
+        workspace.updated_at_ms = now;
+
+        // Place pinned workspaces at the end of the pinned partition and unpinned
+        // workspaces at the top of the unpinned partition right below pinned items.
+        let insert_idx = self.workspaces.iter().take_while(|ws| ws.pinned).count();
+
+        self.workspaces.insert(insert_idx, workspace);
+
+        let ordered_ids: Vec<WorkspaceId> =
+            self.workspaces.iter().map(|ws| ws.id.clone()).collect();
+
+        self.runtime
+            .set_workspace_pinned(workspace_id, pinned, now, &ordered_ids);
+
+        self.notify_changed(StateChange::SETTINGS.union(StateChange::FEED), cx);
+
+        Ok(true)
+    }
+
     pub fn reorder_workspace(
         &mut self,
         source_id: &WorkspaceId,
@@ -1466,6 +1507,10 @@ impl AppState {
         let Some(dst_idx) = self.workspaces.iter().position(|ws| &ws.id == target_id) else {
             return Ok(());
         };
+
+        if self.workspaces[src_idx].pinned != self.workspaces[dst_idx].pinned {
+            return Ok(());
+        }
 
         let moved = self.workspaces.remove(src_idx);
 

@@ -14,7 +14,10 @@ use nmd_storage::records::WorkspaceConfig;
 use nmd_terminal::{find_terminal_profile, resolve_effective_default_profile};
 
 use super::AppState;
-use super::models::{ActiveSurface, ChatSummary, TerminalRuntimeState, TerminalSummary};
+use super::models::{
+    ActiveSurface, ChatSummary, TerminalRuntimeState, TerminalSummary,
+    count_closable_workspace_tabs,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ShellLayoutSlice {
@@ -81,6 +84,12 @@ pub struct SidebarSlice {
     pub active_chat_id: Option<ChatId>,
     pub active_terminal_id: Option<TerminalId>,
     pub active_surface: ActiveSurface,
+}
+
+impl SidebarSlice {
+    pub fn closable_tab_count(&self, workspace_id: &WorkspaceId) -> usize {
+        count_closable_workspace_tabs(workspace_id, &self.chats, &self.terminals)
+    }
 }
 
 /// Narrow projection observed by `WorkspaceView` so background chat/terminal status updates cause zero redraws.

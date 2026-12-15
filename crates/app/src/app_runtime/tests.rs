@@ -346,6 +346,7 @@ async fn startup_model_switch_failure_aborts_explicit_and_default_models_but_tol
         trust_policy: None,
         default_provider_id: None,
         temporary: false,
+        pinned: false,
         created_at_ms: 1,
         updated_at_ms: 1,
     };
@@ -564,6 +565,7 @@ fn open_at_migrates_legacy_niumadev_sqlite() {
                     trust_policy: None,
                     default_provider_id: None,
                     temporary: false,
+                    pinned: false,
                     created_at_ms: 1,
                     updated_at_ms: 1,
                 },
@@ -613,6 +615,7 @@ fn open_at_keeps_existing_nmd_sqlite_when_legacy_also_exists() {
                     trust_policy: None,
                     default_provider_id: None,
                     temporary: false,
+                    pinned: false,
                     created_at_ms: 1,
                     updated_at_ms: 1,
                 },

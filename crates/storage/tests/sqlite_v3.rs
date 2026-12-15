@@ -97,6 +97,7 @@ fn make_workspace(id: &str, path: &str, default_provider: Option<&str>) -> Works
         trust_policy: Some(WorkspaceTrustPolicy::PreTrust),
         default_provider_id: default_provider.map(ProviderId::from),
         temporary: false,
+        pinned: false,
         created_at_ms: 100,
         updated_at_ms: 200,
     }
@@ -114,6 +115,7 @@ fn make_chat(id: &str, ws_id: &str, provider_id: Option<&str>) -> ChatRecord {
         custom_title: None,
         lifecycle: ChatLifecycle::Open,
         hibernated: false,
+        pinned: false,
         chat_kind: ChatKind::Main,
         parent_chat_id: None,
         forked_from_turn: None,
@@ -1710,6 +1712,84 @@ fn temporary_workspaces_activate_and_purge_cascade() {
                 .is_none()
         );
         assert!(db.read().list_terminals().unwrap().is_empty());
+
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn pinned_workspaces_and_chats_persist_and_archive_clears_pin() {
+    let _ = Database::open_in_memory_and_hydrate(|db| {
+        let ws_a = make_workspace("ws-a", "/repo/a", None);
+        let ws_b = make_workspace("ws-b", "/repo/b", None);
+        let ws_c = make_workspace("ws-c", "/repo/c", None);
+
+        db.upsert_workspace(&ws_a, Some(0)).unwrap();
+        db.upsert_workspace(&ws_b, Some(1)).unwrap();
+        db.upsert_workspace(&ws_c, Some(2)).unwrap();
+
+        assert!(db.set_workspace_pinned(&ws_c.id, true, 300).unwrap());
+
+        let listed_ws: Vec<(String, bool)> = db
+            .read()
+            .list_workspaces()
+            .unwrap()
+            .into_iter()
+            .map(|ws| (ws.id.to_string(), ws.pinned))
+            .collect();
+
+        assert_eq!(
+            listed_ws,
+            vec![
+                ("ws-c".to_string(), true),
+                ("ws-a".to_string(), false),
+                ("ws-b".to_string(), false),
+            ]
+        );
+
+        let mut chat_1 = make_chat("chat-1", "ws-a", None);
+
+        chat_1.tab_order = 0;
+
+        let mut chat_2 = make_chat("chat-2", "ws-a", None);
+
+        chat_2.tab_order = 1;
+
+        db.upsert_chat(&chat_1).unwrap();
+        db.upsert_chat(&chat_2).unwrap();
+
+        assert!(
+            db.set_chat_pinned(&chat_2.chat_id, true, 400)
+                .unwrap()
+                .expect("pinned chat")
+                .pinned
+        );
+
+        let listed_chats: Vec<(String, bool)> = db
+            .read()
+            .list_chats(&ChatListFilter {
+                workspace_id: Some(ws_a.id.clone()),
+                ..ChatListFilter::default()
+            })
+            .unwrap()
+            .into_iter()
+            .map(|chat| (chat.chat_id.to_string(), chat.pinned))
+            .collect();
+
+        assert_eq!(
+            listed_chats,
+            vec![("chat-2".to_string(), true), ("chat-1".to_string(), false)]
+        );
+
+        // Archiving a pinned chat clears its pinned state.
+        let archived = db
+            .archive_chat(&chat_2.chat_id, 500)
+            .unwrap()
+            .expect("archived chat");
+
+        assert_eq!(archived.lifecycle, ChatLifecycle::Archived);
+        assert!(!archived.pinned);
 
         Ok(())
     })

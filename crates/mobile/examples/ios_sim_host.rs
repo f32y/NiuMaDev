@@ -66,6 +66,7 @@ async fn main() {
         trust_policy: None,
         default_provider_id: Some(provider.id.clone()),
         temporary: false,
+        pinned: false,
         created_at_ms: 1_733_920_000_000,
         updated_at_ms: 1_733_920_000_000,
     };
@@ -78,6 +79,7 @@ async fn main() {
         trust_policy: None,
         default_provider_id: Some(provider.id.clone()),
         temporary: true,
+        pinned: false,
         created_at_ms: 1_733_920_100_000,
         updated_at_ms: 1_733_920_100_000,
     };

@@ -881,6 +881,7 @@ pub fn commit_prepared_external_chat(
         custom_title: None,
         lifecycle: ChatLifecycle::Closed,
         hibernated: false,
+        pinned: false,
         chat_kind: ChatKind::Main,
         parent_chat_id: None,
         forked_from_turn: None,

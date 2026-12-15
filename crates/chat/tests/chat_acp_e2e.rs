@@ -2801,6 +2801,7 @@ async fn acp_forwards_workspace_additional_dirs_when_advertised_and_omits_otherw
                 trust_policy: None,
                 default_provider_id: None,
                 temporary: false,
+                pinned: false,
                 created_at_ms: 1,
                 updated_at_ms: 2,
             },

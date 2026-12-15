@@ -794,6 +794,7 @@ impl ChatRuntime {
             custom_title: None,
             lifecycle: ChatLifecycle::Open,
             hibernated: false,
+            pinned: false,
             chat_kind: ChatKind::Main,
             parent_chat_id: None,
             forked_from_turn: None,
@@ -1607,6 +1608,7 @@ mod tests {
             trust_policy: Default::default(),
             default_provider_id: None,
             temporary: false,
+            pinned: false,
             created_at_ms: 1,
             updated_at_ms: 1,
         };

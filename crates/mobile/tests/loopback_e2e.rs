@@ -102,6 +102,7 @@ fn mobile_core_e2e_web_pairing_temporary_ws_archive_delete_and_recent_transcript
                 trust_policy: None,
                 default_provider_id: Some(provider.id.clone()),
                 temporary: false,
+                pinned: false,
                 created_at_ms: 100,
                 updated_at_ms: 100,
             };
@@ -114,6 +115,7 @@ fn mobile_core_e2e_web_pairing_temporary_ws_archive_delete_and_recent_transcript
                 trust_policy: None,
                 default_provider_id: Some(provider.id.clone()),
                 temporary: true,
+                pinned: false,
                 created_at_ms: 110,
                 updated_at_ms: 110,
             };

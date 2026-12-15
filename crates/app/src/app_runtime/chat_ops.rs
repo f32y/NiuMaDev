@@ -74,6 +74,7 @@ impl AppRuntime {
             custom_title: None,
             lifecycle: ChatLifecycle::Open,
             hibernated: false,
+            pinned: false,
             chat_kind: ChatKind::Main,
             parent_chat_id: None,
             forked_from_turn: None,
@@ -315,6 +316,7 @@ impl AppRuntime {
             custom_title: None,
             lifecycle: ChatLifecycle::Open,
             hibernated: false,
+            pinned: false,
             chat_kind: ChatKind::Main,
             parent_chat_id: None,
             forked_from_turn: None,
@@ -460,6 +462,16 @@ impl AppRuntime {
 
         self.inner.db.write_detached(move |db| {
             let _ = db.close_chat_tab(&chat_id_write, now)?;
+
+            Ok(())
+        });
+    }
+
+    pub fn set_chat_pinned(&self, chat_id: &ChatId, pinned: bool, updated_at_ms: u64) {
+        let chat_id_write = chat_id.clone();
+
+        self.inner.db.write_detached(move |db| {
+            let _ = db.set_chat_pinned(&chat_id_write, pinned, updated_at_ms)?;
 
             Ok(())
         });
