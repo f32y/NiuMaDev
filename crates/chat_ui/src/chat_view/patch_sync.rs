@@ -1340,6 +1340,18 @@ impl ChatView {
                     summary.composer_slots_changed = true;
                 }
             }
+            ViewSlotPatch::ContextComposition(composition) => {
+                if self.slots.context_composition != *composition {
+                    self.slots.context_composition = composition.clone();
+                    summary.composer_slots_changed = true;
+                }
+            }
+            ViewSlotPatch::SessionStats(stats) => {
+                if self.slots.session_stats != *stats {
+                    self.slots.session_stats = *stats;
+                    summary.composer_slots_changed = true;
+                }
+            }
             ViewSlotPatch::TurnMetrics(metrics) => {
                 if self.slots.turn_metrics != *metrics {
                     self.slots.turn_metrics = metrics.clone();

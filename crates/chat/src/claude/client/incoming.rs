@@ -4,28 +4,30 @@ use std::sync::Arc;
 
 use nmd_base::id::{BackgroundTaskId, ToolCallId};
 use nmd_protocol::chat::{
-    BackgroundTask, BackgroundTaskKind, BackgroundTaskStatus, SlashCommandKind, ToolCallStatus,
+    BackgroundTask, BackgroundTaskKind, BackgroundTaskStatus, SlashCommandKind,
+    TokenUsageBreakdown, ToolCallStatus,
 };
 use parking_lot::Mutex;
 use serde_json::Value;
 use tokio::sync::mpsc;
 
-use super::ClaudeClientCore;
 use super::control::{
     handle_control_cancel_request, handle_control_response, handle_incoming_control_request,
 };
+use super::{ClaudeClientCore, spawn_refresh_context_composition};
 use crate::agent_client::{
     ClientEvent, LiveRateLimitEvent, PromptOutcome, PromptStopReason, ToolCallUpdateData,
     TranscriptEvent, TranscriptTarget, TurnCheckpointKind, TurnUsageMetricsScope,
     emit_transcript_event, extract_inline_image_from_block, normalize_chat_title,
 };
 use crate::claude::normalize::{
-    build_claude_config_options, classify_claude_tool_kind, extract_claude_context_usage,
-    extract_claude_plan_steps, extract_claude_tool_input_text, extract_claude_tool_locations,
-    extract_claude_tool_output, extract_claude_turn_usage_metrics, format_claude_tool_title,
-    is_claude_auth_error, is_claude_subagent_tool_name, is_valid_effort_level,
-    map_claude_mode_to_ui, merge_claude_commands, parse_commands_list,
-    parse_commands_list_with_kind, replace_claude_commands,
+    build_claude_config_options, classify_claude_tool_kind, extract_claude_compact_post_tokens,
+    extract_claude_context_window, extract_claude_plan_steps, extract_claude_tool_input_text,
+    extract_claude_tool_locations, extract_claude_tool_output, extract_claude_turn_usage_metrics,
+    format_claude_tool_title, is_claude_auth_error, is_claude_subagent_tool_name,
+    is_valid_effort_level, map_claude_mode_to_ui, merge_claude_commands,
+    parse_claude_token_usage_breakdown, parse_commands_list, parse_commands_list_with_kind,
+    replace_claude_commands, update_claude_breakdown_output,
 };
 use crate::claude::subagent_tracker::{ChildStreamState, ParentRoute, TaskSystemDecision};
 use crate::error::ChatError;
@@ -196,6 +198,8 @@ pub(super) fn handle_system_message(
             {
                 let _ = events_tx.send(ClientEvent::CommandsUpdated(commands));
             }
+
+            spawn_refresh_context_composition(core, events_tx);
         }
         "status" => {
             if let Some(mode) = message
@@ -286,7 +290,24 @@ pub(super) fn handle_system_message(
                 .filter(|val| !val.is_empty())
                 .map(str::to_string);
 
+            let compacted_usage = extract_claude_compact_post_tokens(message).and_then(|tokens| {
+                let mut guard = core.lock();
+
+                guard.stream_tracker.current_context_usage =
+                    Some(TokenUsageBreakdown::total_only(tokens));
+
+                guard.stream_tracker.context_window_usage()
+            });
+
             let _ = events_tx.send(ClientEvent::ContextCompacted { message: summary });
+
+            if let Some(usage) = compacted_usage {
+                let _ = events_tx.send(ClientEvent::UsageUpdated(usage));
+            }
+
+            let _ = events_tx.send(ClientEvent::ContextCompositionUpdated(None));
+
+            spawn_refresh_context_composition(core, events_tx);
         }
         "task_started" | "task_progress" | "task_updated" | "task_notification" => {
             handle_task_system_event(core, events_tx, subtype, message);
@@ -463,12 +484,13 @@ pub(super) fn handle_stream_event(
 
                         guard.stream_tracker.stream.current_message_id = msg_id;
 
-                        extract_claude_context_usage(
-                            msg_usage,
-                            None,
-                            guard.config.current_model.as_deref(),
-                            guard.stream_tracker.known_window_tokens,
-                        )
+                        if let Some(parsed) = parse_claude_token_usage_breakdown(msg_usage) {
+                            guard.stream_tracker.current_context_usage = Some(parsed);
+
+                            guard.stream_tracker.context_window_usage()
+                        } else {
+                            None
+                        }
                     };
 
                     if let Some(usage) = usage {
@@ -644,6 +666,31 @@ pub(super) fn handle_stream_event(
                 _ => {}
             }
         }
+        "message_delta" if matches!(target, TranscriptTarget::Main) => {
+            if let Some(output_tokens) = event
+                .get("usage")
+                .and_then(Value::as_object)
+                .and_then(|obj| obj.get("output_tokens"))
+                .and_then(Value::as_u64)
+            {
+                let usage = {
+                    let mut guard = core.lock();
+
+                    if update_claude_breakdown_output(
+                        &mut guard.stream_tracker.current_context_usage,
+                        output_tokens,
+                    ) {
+                        guard.stream_tracker.context_window_usage()
+                    } else {
+                        None
+                    }
+                };
+
+                if let Some(usage) = usage {
+                    let _ = events_tx.send(ClientEvent::UsageUpdated(usage));
+                }
+            }
+        }
         _ => {}
     }
 }
@@ -725,12 +772,11 @@ pub(super) fn handle_assistant_message(
 
         let (usage, model_ev) = match target {
             TranscriptTarget::Main => (
-                extract_claude_context_usage(
-                    inner.get("usage"),
-                    None,
-                    guard.config.current_model.as_deref(),
-                    guard.stream_tracker.known_window_tokens,
-                ),
+                parse_claude_token_usage_breakdown(inner.get("usage")).and_then(|parsed| {
+                    guard.stream_tracker.current_context_usage = Some(parsed);
+
+                    guard.stream_tracker.context_window_usage()
+                }),
                 None,
             ),
             TranscriptTarget::Subagent { subagent_id, .. } => (
@@ -1053,16 +1099,24 @@ pub(super) fn handle_result_message(
     ) = {
         let mut guard = core.lock();
 
-        let usage = extract_claude_context_usage(
-            message.get("usage"),
+        if let Some(window_tokens) = extract_claude_context_window(
             message.get("modelUsage"),
             guard.config.current_model.as_deref(),
-            guard.stream_tracker.known_window_tokens,
-        );
-
-        if let Some(u) = usage {
-            guard.stream_tracker.known_window_tokens = u.window_tokens;
+        ) {
+            guard.stream_tracker.known_window_tokens = window_tokens;
         }
+
+        let last_turn = parse_claude_token_usage_breakdown(message.get("usage"));
+
+        if last_turn.is_some() {
+            guard.stream_tracker.last_turn_usage = last_turn;
+        }
+
+        if guard.stream_tracker.current_context_usage.is_none() {
+            guard.stream_tracker.current_context_usage = last_turn;
+        }
+
+        let usage = guard.stream_tracker.context_window_usage();
 
         let auth_err = guard.stream_tracker.last_auth_error.clone();
         let assistant_err = guard.stream_tracker.last_assistant_error.clone();
@@ -1097,6 +1151,8 @@ pub(super) fn handle_result_message(
     if let Some(usage) = usage {
         let _ = events_tx.send(ClientEvent::UsageUpdated(usage));
     }
+
+    spawn_refresh_context_composition(core, events_tx);
 
     let api_ttft_ms = (subtype == "success").then(|| {
         message
@@ -1257,6 +1313,7 @@ mod error_dedup_tests {
             subagents: ClaudeSubagentTracker::new(),
             title_generation_in_flight: false,
             title_generation_epoch: 0,
+            context_composition_in_flight: false,
             closed: false,
         }))
     }
@@ -1634,5 +1691,137 @@ mod error_dedup_tests {
             }
             _ => panic!("expected ContextCompacted"),
         }
+
+        assert!(matches!(
+            events_rx.try_recv(),
+            Ok(ClientEvent::ContextCompositionUpdated(None))
+        ));
+    }
+
+    #[test]
+    fn claude_result_preserves_current_context_and_attaches_last_turn_cumulative() {
+        use nmd_protocol::chat::ContextUsageScope;
+
+        let core = test_core("claude-context-result");
+
+        let (events_tx, mut events_rx) = mpsc::unbounded_channel();
+
+        handle_stream_event(
+            &core,
+            &events_tx,
+            &json!({
+                "type": "stream_event",
+                "event": {
+                    "type": "message_start",
+                    "message": {
+                        "id": "msg-1",
+                        "usage": {
+                            "input_tokens": 5_000,
+                            "cache_read_input_tokens": 30_000,
+                            "cache_creation_input_tokens": 2_000,
+                            "output_tokens": 100
+                        }
+                    }
+                }
+            }),
+        );
+
+        handle_stream_event(
+            &core,
+            &events_tx,
+            &json!({
+                "type": "stream_event",
+                "event": {
+                    "type": "message_delta",
+                    "usage": { "output_tokens": 1_500 }
+                }
+            }),
+        );
+
+        // Drain streaming events before result.
+        while events_rx.try_recv().is_ok() {}
+
+        handle_result_message(
+            &core,
+            &events_tx,
+            &json!({
+                "type": "result",
+                "subtype": "success",
+                "usage": {
+                    "input_tokens": 15_000,
+                    "cache_read_input_tokens": 90_000,
+                    "cache_creation_input_tokens": 6_000,
+                    "output_tokens": 4_500
+                },
+                "modelUsage": {
+                    "claude-opus-4-6": {
+                        "contextWindow": 1_000_000
+                    }
+                }
+            }),
+        );
+
+        let usage = match events_rx.try_recv().expect("result usage event") {
+            ClientEvent::UsageUpdated(usage) => usage,
+            _ => panic!("expected UsageUpdated"),
+        };
+
+        // Current context stays at the latest single-request size (37k input + 1.5k output),
+        // not overwritten by the multi-step cumulative turn total (115.5k).
+        assert_eq!(usage.used_tokens, 38_500);
+        assert_eq!(usage.window_tokens, 1_000_000);
+
+        let current = usage.current.expect("current breakdown");
+
+        assert_eq!(current.input_tokens, Some(37_000));
+        assert_eq!(current.cache_read_input_tokens, Some(30_000));
+        assert_eq!(current.cache_write_input_tokens, Some(2_000));
+        assert_eq!(current.output_tokens, Some(1_500));
+
+        let cumulative = usage.cumulative.expect("last turn cumulative");
+
+        assert_eq!(cumulative.scope, ContextUsageScope::LastTurn);
+        assert_eq!(cumulative.breakdown.total_tokens, 115_500);
+        assert_eq!(cumulative.breakdown.input_tokens, Some(111_000));
+        assert_eq!(cumulative.breakdown.output_tokens, Some(4_500));
+    }
+
+    #[test]
+    fn compact_boundary_with_post_tokens_replaces_current_breakdown_with_total_only() {
+        let core = test_core("claude-compact-post-tokens");
+
+        let (events_tx, mut events_rx) = mpsc::unbounded_channel();
+
+        handle_system_message(
+            &core,
+            &events_tx,
+            &json!({
+                "type": "system",
+                "subtype": "compact_boundary",
+                "compact_metadata": {
+                    "trigger": "auto",
+                    "pre_tokens": 180_000,
+                    "post_tokens": 22_000
+                }
+            }),
+        );
+
+        assert!(matches!(
+            events_rx.try_recv(),
+            Ok(ClientEvent::ContextCompacted { .. })
+        ));
+
+        match events_rx.try_recv().expect("compacted usage update") {
+            ClientEvent::UsageUpdated(usage) => {
+                assert_eq!(usage.used_tokens, 22_000);
+                assert_eq!(usage.current, Some(TokenUsageBreakdown::total_only(22_000)));
+            }
+            _ => panic!("expected UsageUpdated"),
+        }
+
+        assert!(matches!(
+            events_rx.try_recv(),
+            Ok(ClientEvent::ContextCompositionUpdated(None))
+        ));
     }
 }

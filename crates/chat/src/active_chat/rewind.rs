@@ -161,6 +161,13 @@ impl ActiveChat {
                         .replace_slot(ViewSlotPatch::LatestPlanArtifact(remaining_plan_artifact));
 
                     core.publisher.replace_slot(ViewSlotPatch::Usage(None));
+
+                    core.publisher
+                        .replace_slot(ViewSlotPatch::ContextComposition(None));
+
+                    core.publisher
+                        .replace_slot(ViewSlotPatch::SessionStats(None));
+
                     core.publisher.replace_slot(ViewSlotPatch::LastError(None));
 
                     core.publisher

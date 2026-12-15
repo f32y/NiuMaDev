@@ -411,6 +411,18 @@ impl ActiveChat {
 
                     schedule_coalesced_flush = true;
                 }
+                ClientEvent::ContextCompositionUpdated(composition) => {
+                    core.publisher
+                        .replace_slot(ViewSlotPatch::ContextComposition(composition));
+
+                    schedule_coalesced_flush = true;
+                }
+                ClientEvent::SessionStatsUpdated(stats) => {
+                    core.publisher
+                        .replace_slot(ViewSlotPatch::SessionStats(Some(stats)));
+
+                    schedule_coalesced_flush = true;
+                }
                 ClientEvent::TurnUsageMetrics(sample) => {
                     let metrics_update = core.metrics_tracker.record_usage_sample(&sample, now);
 

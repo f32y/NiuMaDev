@@ -9,10 +9,11 @@ use nmd_base::FieldPatch;
 use nmd_base::id::{BackgroundTaskId, ExternalChatId, SubagentId, ToolCallId};
 use nmd_platform::ProcessTracker;
 use nmd_protocol::chat::{
-    ArtifactKind, ArtifactStatus, BackgroundTask, ChatConfigOption, ContextUsage, FileReference,
-    NoticeLevel, PermissionPrompt, PlanStep, QuestionPrompt, RewindCapabilities, RewindScope,
-    SlashCommand, SteeringMode, SubagentOperation, SubagentStatus, SubagentStopOutcome,
-    ToolCallKind, ToolCallStatus, ToolDiff, ToolLocation, UrlPrompt,
+    ArtifactKind, ArtifactStatus, BackgroundTask, ChatConfigOption, ChatSessionStats,
+    ContextComposition, ContextUsage, FileReference, NoticeLevel, PermissionPrompt, PlanStep,
+    QuestionPrompt, RewindCapabilities, RewindScope, SlashCommand, SteeringMode, SubagentOperation,
+    SubagentStatus, SubagentStopOutcome, ToolCallKind, ToolCallStatus, ToolDiff, ToolLocation,
+    UrlPrompt,
 };
 use nmd_storage::mcp::McpServerConfig;
 use serde_json::{Map, Value};
@@ -638,6 +639,8 @@ pub enum ClientEvent {
         updated_at_ms: Option<u64>,
     },
     UsageUpdated(ContextUsage),
+    ContextCompositionUpdated(Option<ContextComposition>),
+    SessionStatsUpdated(ChatSessionStats),
     TurnUsageMetrics(TurnUsageMetricsSample),
     SubagentUpserted(SubagentDelta),
     SubagentTranscript {

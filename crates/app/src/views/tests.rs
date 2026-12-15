@@ -3407,10 +3407,7 @@ async fn composer_toolbar_positions_mode_left_and_model_with_effort_radio_group_
     let base_slots = ViewSlots {
         phase: ChatPhase::Ready,
         config_options: vec![mode_option.clone(), model_option.clone(), effort_option],
-        usage: Some(ContextUsage {
-            used_tokens: 24_000,
-            window_tokens: 1_000_000,
-        }),
+        usage: Some(ContextUsage::new(24_000, 1_000_000)),
         ..ViewSlots::default()
     };
 
@@ -22176,5 +22173,232 @@ async fn right_sidebar_toggle_btw_side_tabs_hide_reopen_delete_and_zero_sidebar_
         sidebar.read_with(visual_cx, |s, _| s.render_count()),
         sidebar_before_reopen,
         "reopening a hidden side-chat tab must keep SidebarView render count flat"
+    );
+}
+
+#[gpui::test]
+async fn composer_context_usage_popover_isolates_redraws_and_renders_details(
+    cx: &mut TestAppContext,
+) {
+    use nmd_protocol::chat::{
+        ChatSessionStats, ContextComposition, ContextSegment, ContextUsageScope, ScopedTokenUsage,
+        TokenUsageBreakdown,
+    };
+
+    init_test_app(cx);
+
+    let dir = TempDir::new().expect("temp dir");
+    let bridge = AppRuntime::open_in_memory(dir.path()).expect("open bridge");
+    let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
+
+    wait_for_runtime(&bridge, visual_cx).await;
+
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
+
+    let ws = store.update(visual_cx, |store, cx| {
+        store
+            .add_workspace(
+                dir.path().to_string_lossy().to_string(),
+                Some("ContextUsageTest".to_string()),
+                cx,
+            )
+            .expect("add workspace")
+    });
+
+    let chat_a = store.update(visual_cx, |store, cx| {
+        store
+            .create_chat(Some(ws.id.clone()), None, Some("Chat A".to_string()), cx)
+            .expect("create chat A")
+    });
+
+    visual_cx.run_until_parked();
+
+    let composer = view.read_with(visual_cx, |v, cx| {
+        v.workspace_view().read(cx).composer_view().clone()
+    });
+
+    let popover = composer.read_with(visual_cx, |c, _| c.context_usage_popover_for_test());
+    let provider_id = ProviderId::from("claude");
+
+    let initial_slots = ViewSlots {
+        phase: ChatPhase::Ready,
+        usage: Some(ContextUsage {
+            used_tokens: 150_000,
+            window_tokens: 200_000,
+            current: Some(TokenUsageBreakdown {
+                total_tokens: 150_000,
+                input_tokens: Some(140_000),
+                cache_read_input_tokens: Some(110_000),
+                cache_write_input_tokens: Some(10_000),
+                output_tokens: Some(10_000),
+                reasoning_output_tokens: None,
+            }),
+            cumulative: Some(ScopedTokenUsage {
+                scope: ContextUsageScope::LastTurn,
+                breakdown: TokenUsageBreakdown {
+                    total_tokens: 310_000,
+                    input_tokens: Some(295_000),
+                    cache_read_input_tokens: Some(250_000),
+                    cache_write_input_tokens: Some(20_000),
+                    output_tokens: Some(15_000),
+                    reasoning_output_tokens: None,
+                },
+            }),
+        }),
+        ..ViewSlots::default()
+    };
+
+    composer.update(visual_cx, |composer, cx| {
+        composer.sync_session(
+            ComposerSessionState::from_slots(
+                Some(ws.clone()),
+                provider_id.clone(),
+                ProviderKind::Claude,
+                true,
+                &initial_slots,
+                false,
+            )
+            .with_chat_id(chat_a.chat_id.clone()),
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    let trigger_bounds = visual_cx
+        .debug_bounds("composer-context-usage")
+        .expect("18px ring trigger must render when usage is present");
+
+    // Updating only composition & session stats while the popover is closed and ring ratio
+    // is unchanged must NOT redraw ComposerView or ContextUsagePopover.
+    let composer_renders_before = composer.read_with(visual_cx, |c, _| c.render_count());
+    let popover_renders_before = popover.read_with(visual_cx, |p, _| p.render_count());
+
+    let enriched_slots = ViewSlots {
+        context_composition: Some(ContextComposition {
+            segments: vec![
+                ContextSegment {
+                    label: "System prompt".to_string(),
+                    tokens: 25_000,
+                    color: None,
+                    deferred: false,
+                },
+                ContextSegment {
+                    label: "Messages".to_string(),
+                    tokens: 125_000,
+                    color: None,
+                    deferred: false,
+                },
+            ],
+            used_tokens: 150_000,
+            max_tokens: Some(200_000),
+            raw_max_tokens: None,
+            auto_compact_threshold: None,
+        }),
+        session_stats: Some(ChatSessionStats {
+            turns: 3,
+            steps: 9,
+            model_ms: 42_000,
+            tool_ms: 8_000,
+            decode_tokens: 3_000,
+            decode_ms: 30_000,
+        }),
+        ..initial_slots.clone()
+    };
+
+    composer.update(visual_cx, |composer, cx| {
+        composer.sync_session(
+            ComposerSessionState::from_slots(
+                Some(ws.clone()),
+                provider_id.clone(),
+                ProviderKind::Claude,
+                true,
+                &enriched_slots,
+                false,
+            )
+            .with_chat_id(chat_a.chat_id.clone()),
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        composer.read_with(visual_cx, |c, _| c.render_count()),
+        composer_renders_before,
+        "detail-only context updates must not redraw ComposerView"
+    );
+    assert_eq!(
+        popover.read_with(visual_cx, |p, _| p.render_count()),
+        popover_renders_before,
+        "closed popover with unchanged ring ratio must skip redraw"
+    );
+
+    // Updating usage ratio while visible must redraw only the leaf popover, never ComposerView.
+    let higher_usage_slots = ViewSlots {
+        usage: Some(ContextUsage {
+            used_tokens: 170_000,
+            ..enriched_slots.usage.unwrap()
+        }),
+        ..enriched_slots.clone()
+    };
+
+    composer.update(visual_cx, |composer, cx| {
+        composer.sync_session(
+            ComposerSessionState::from_slots(
+                Some(ws.clone()),
+                provider_id.clone(),
+                ProviderKind::Claude,
+                true,
+                &higher_usage_slots,
+                false,
+            )
+            .with_chat_id(chat_a.chat_id.clone()),
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        popover.read_with(visual_cx, |p, _| p.render_count()) > popover_renders_before,
+        "leaf ring entity must redraw when ratio changes"
+    );
+
+    // Opening the popover mounts the detail card.
+    popover.update(visual_cx, |p, cx| {
+        p.open_popover_for_test(trigger_bounds, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx
+            .debug_bounds("composer-context-usage-popover")
+            .is_some(),
+        "context usage detail popover card must mount when opened"
+    );
+
+    // Switching chats immediately closes the popover.
+    composer.update(visual_cx, |composer, cx| {
+        composer.sync_session(
+            ComposerSessionState::from_slots(
+                Some(ws.clone()),
+                provider_id.clone(),
+                ProviderKind::Claude,
+                true,
+                &ViewSlots::default(),
+                false,
+            )
+            .with_chat_id(ChatId::from("chat-b")),
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        !popover.read_with(visual_cx, |p, _| p.is_popover_open()),
+        "switching chats must close the context usage popover"
     );
 }

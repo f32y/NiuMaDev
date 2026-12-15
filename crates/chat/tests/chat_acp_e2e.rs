@@ -838,10 +838,7 @@ async fn end_to_end_acp_streaming_mcp_hibernate_resume_and_fork() {
     assert_eq!(snap1.slots.plan.len(), 2);
     assert_eq!(
         snap1.slots.usage,
-        Some(ContextUsage {
-            used_tokens: 1200,
-            window_tokens: 200_000,
-        }),
+        Some(ContextUsage::new(1200, 200_000)),
         "PromptResponse.usage must not overwrite session usage_update window"
     );
 
@@ -1214,10 +1211,7 @@ async fn prompt_queue_auto_drain_cancel_pause_and_resume() {
     assert!(cancelled_status);
     assert_eq!(
         snap_paused.slots.usage,
-        Some(ContextUsage {
-            used_tokens: 42_000,
-            window_tokens: 1_000_000,
-        }),
+        Some(ContextUsage::new(42_000, 1_000_000)),
         "cancelling a turn must preserve session context usage instead of resetting to 100%"
     );
 

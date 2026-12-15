@@ -6,8 +6,9 @@ use serde::{Deserialize, Serialize};
 use super::background_tasks::BackgroundTask;
 use super::interactions::{PermissionPrompt, QuestionPrompt, UrlPrompt};
 use super::session::{
-    ChatConfigOption, ChatPhase, ChatTurnMetrics, ContextUsage, PlanStep, PlanStepStatus,
-    QueuePauseReason, QueuedPromptItem, RewindCapabilities, SlashCommand, SteeringMode,
+    ChatConfigOption, ChatPhase, ChatSessionStats, ChatTurnMetrics, ContextComposition,
+    ContextUsage, PlanStep, PlanStepStatus, QueuePauseReason, QueuedPromptItem, RewindCapabilities,
+    SlashCommand, SteeringMode,
 };
 use super::subagents::SubagentSummary;
 use super::transcript::{ArtifactItem, ArtifactStatus, TranscriptItem};
@@ -30,6 +31,10 @@ pub struct ViewSlots {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_url_elicitations: Option<Vec<UrlPrompt>>,
     pub usage: Option<ContextUsage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_composition: Option<ContextComposition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_stats: Option<ChatSessionStats>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_metrics: Option<ChatTurnMetrics>,
     pub last_error: Option<String>,
@@ -88,6 +93,8 @@ pub enum ViewSlotPatch {
     PendingQuestions(Vec<QuestionPrompt>),
     PendingUrlElicitations(Vec<UrlPrompt>),
     Usage(Option<ContextUsage>),
+    ContextComposition(Option<ContextComposition>),
+    SessionStats(Option<ChatSessionStats>),
     TurnMetrics(Option<ChatTurnMetrics>),
     LastError(Option<String>),
     SupportsImages(bool),

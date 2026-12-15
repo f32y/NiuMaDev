@@ -3,10 +3,12 @@ use std::collections::{BTreeMap, HashMap};
 use nmd_base::id::ToolCallId;
 use nmd_base::utils::normalize_supported_image_media_type as normalize_anthropic_image_media_type;
 use nmd_protocol::chat::{
-    ChatConfigOption, ChatConfigOptionKind, ChatConfigOptionType, ConfigSelectOption, ContextUsage,
-    PermissionOption, PermissionOptionKind, PermissionPrompt, PlanStep, PlanStepStatus,
-    QuestionField, QuestionFieldKind, QuestionOption, QuestionPrompt, QuestionPromptSource,
-    SlashCommand, SlashCommandKind, ToolCallKind, ToolDiff, ToolLocation, UrlPrompt,
+    ChatConfigOption, ChatConfigOptionKind, ChatConfigOptionType, ConfigSelectOption,
+    ContextComposition, ContextSegment, ContextUsage, ContextUsageScope, PermissionOption,
+    PermissionOptionKind, PermissionPrompt, PlanStep, PlanStepStatus, QuestionField,
+    QuestionFieldKind, QuestionOption, QuestionPrompt, QuestionPromptSource, ScopedTokenUsage,
+    SlashCommand, SlashCommandKind, TokenUsageBreakdown, ToolCallKind, ToolDiff, ToolLocation,
+    UrlPrompt,
 };
 use nmd_storage::mcp::{McpServerConfig, McpTransportConfig};
 use nmd_storage::provider::{format_thought_level_label, thought_level_description};
@@ -698,64 +700,149 @@ pub fn extract_claude_tool_output(
     }
 }
 
-pub fn extract_claude_context_usage(
-    assistant_usage: Option<&Value>,
+const CLAUDE_NON_USAGE_CATEGORIES: [&str; 3] =
+    ["Free space", "Autocompact buffer", "Compact buffer"];
+
+pub fn extract_claude_context_window(
     model_usage: Option<&Value>,
     active_model: Option<&str>,
-    fallback_window_tokens: u64,
+) -> Option<u64> {
+    let models_map = model_usage.and_then(Value::as_object)?;
+
+    let chosen = active_model
+        .and_then(|model| models_map.get(model))
+        .or_else(|| models_map.values().next())?;
+
+    chosen
+        .as_object()?
+        .get("contextWindow")
+        .and_then(Value::as_u64)
+        .filter(|&val| val > 0)
+}
+
+pub fn parse_claude_token_usage_breakdown(usage: Option<&Value>) -> Option<TokenUsageBreakdown> {
+    let usage_obj = usage.and_then(Value::as_object)?;
+    let direct_input = json_u64(usage_obj.get("input_tokens"));
+    let cache_write_input_tokens = json_u64(usage_obj.get("cache_creation_input_tokens"));
+    let cache_read_input_tokens = json_u64(usage_obj.get("cache_read_input_tokens"));
+    let output_tokens = json_u64(usage_obj.get("output_tokens"));
+
+    let has_input = direct_input.is_some()
+        || cache_write_input_tokens.is_some()
+        || cache_read_input_tokens.is_some();
+
+    let input_total = direct_input
+        .unwrap_or(0)
+        .saturating_add(cache_write_input_tokens.unwrap_or(0))
+        .saturating_add(cache_read_input_tokens.unwrap_or(0));
+
+    let total_tokens = input_total.saturating_add(output_tokens.unwrap_or(0));
+
+    (total_tokens > 0).then_some(TokenUsageBreakdown {
+        total_tokens,
+        input_tokens: has_input.then_some(input_total),
+        cache_read_input_tokens,
+        cache_write_input_tokens,
+        output_tokens,
+        reasoning_output_tokens: None,
+    })
+}
+
+pub fn update_claude_breakdown_output(
+    breakdown: &mut Option<TokenUsageBreakdown>,
+    output_tokens: u64,
+) -> bool {
+    let Some(current) = breakdown else {
+        return false;
+    };
+
+    current.output_tokens = Some(output_tokens);
+
+    current.total_tokens = current
+        .input_tokens
+        .unwrap_or(0)
+        .saturating_add(output_tokens);
+
+    true
+}
+
+pub fn build_claude_context_usage(
+    current: Option<TokenUsageBreakdown>,
+    last_turn: Option<TokenUsageBreakdown>,
+    window_tokens: u64,
 ) -> Option<ContextUsage> {
-    let mut window_tokens = fallback_window_tokens.max(1);
+    let current = current.filter(|usage| usage.total_tokens > 0)?;
 
-    if let Some(models_map) = model_usage.and_then(Value::as_object) {
-        let chosen = active_model
-            .and_then(|model| models_map.get(model))
-            .or_else(|| models_map.values().next());
+    Some(ContextUsage {
+        used_tokens: current.total_tokens,
+        window_tokens,
+        current: Some(current),
+        cumulative: last_turn.map(|breakdown| ScopedTokenUsage {
+            scope: ContextUsageScope::LastTurn,
+            breakdown,
+        }),
+    })
+}
 
-        if let Some(ctx) = chosen
-            .and_then(Value::as_object)
-            .and_then(|obj| obj.get("contextWindow"))
-            .and_then(Value::as_u64)
-            .filter(|&val| val > 0)
-        {
-            window_tokens = ctx;
-        }
-    }
+pub fn parse_claude_context_composition(payload: &Value) -> Option<ContextComposition> {
+    let segments: Vec<ContextSegment> = payload
+        .get("categories")
+        .and_then(Value::as_array)?
+        .iter()
+        .filter_map(|category| {
+            let tokens = json_u64(category.get("tokens"))?;
+            let name = category.get("name").and_then(Value::as_str)?;
 
-    let usage_obj = assistant_usage.and_then(Value::as_object)?;
+            if CLAUDE_NON_USAGE_CATEGORIES.contains(&name) {
+                return None;
+            }
 
-    let input = usage_obj
-        .get("input_tokens")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
+            Some(ContextSegment {
+                label: name.to_owned(),
+                tokens,
+                color: category
+                    .get("color")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                deferred: category
+                    .get("isDeferred")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            })
+        })
+        .collect();
 
-    let cache_creation = usage_obj
-        .get("cache_creation_input_tokens")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-
-    let cache_read = usage_obj
-        .get("cache_read_input_tokens")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-
-    let output = usage_obj
-        .get("output_tokens")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-
-    let used_tokens = input
-        .saturating_add(cache_creation)
-        .saturating_add(cache_read)
-        .saturating_add(output);
-
-    if used_tokens == 0 {
+    if segments.is_empty() {
         return None;
     }
 
-    Some(ContextUsage {
-        used_tokens,
-        window_tokens,
+    Some(ContextComposition {
+        used_tokens: json_u64(payload.get("totalTokens"))
+            .unwrap_or_else(|| segments.iter().map(|segment| segment.tokens).sum()),
+        max_tokens: json_u64(payload.get("maxTokens")).filter(|max| *max > 0),
+        raw_max_tokens: json_u64(payload.get("rawMaxTokens")).filter(|max| *max > 0),
+        auto_compact_threshold: json_u64(payload.get("autoCompactThreshold"))
+            .filter(|threshold| *threshold > 0),
+        segments,
     })
+}
+
+pub fn extract_claude_compact_post_tokens(message: &Value) -> Option<u64> {
+    let metadata = message
+        .get("compact_metadata")
+        .filter(|val| val.is_object())
+        .or_else(|| message.get("compactMetadata").filter(|val| val.is_object()));
+
+    metadata
+        .and_then(|meta| json_u64(meta.get("post_tokens").or_else(|| meta.get("postTokens"))))
+        .or_else(|| {
+            json_u64(
+                message
+                    .get("post_tokens")
+                    .or_else(|| message.get("postTokens")),
+            )
+        })
+        .filter(|&tokens| tokens > 0)
 }
 
 pub fn extract_claude_turn_usage_metrics(
@@ -1744,5 +1831,34 @@ mod tests {
             build_claude_permission_prompt("Bash", &json!({ "command": "ls" }), &req, "tu-bash-1");
 
         assert_eq!(non_mcp.mcp_target, None);
+    }
+
+    #[test]
+    fn parse_claude_context_composition_filters_buffers_and_preserves_deferred_flag() {
+        let payload = json!({
+            "totalTokens": 45_000,
+            "maxTokens": 200_000,
+            "rawMaxTokens": 200_000,
+            "autoCompactThreshold": 160_000,
+            "categories": [
+                { "name": "System prompt", "tokens": 12_000, "color": "blue" },
+                { "name": "Messages", "tokens": 28_000 },
+                { "name": "MCP tools (deferred)", "tokens": 5_000, "isDeferred": true },
+                { "name": "Free space", "tokens": 140_000 },
+                { "name": "Autocompact buffer", "tokens": 15_000 }
+            ]
+        });
+
+        let comp = super::parse_claude_context_composition(&payload).expect("claude composition");
+
+        assert_eq!(comp.used_tokens, 45_000);
+        assert_eq!(comp.max_tokens, Some(200_000));
+        assert_eq!(comp.auto_compact_threshold, Some(160_000));
+        assert_eq!(comp.segments.len(), 3);
+        assert_eq!(comp.segments[0].label, "System prompt");
+        assert_eq!(comp.segments[0].color.as_deref(), Some("blue"));
+        assert!(!comp.segments[0].deferred);
+        assert_eq!(comp.segments[2].label, "MCP tools (deferred)");
+        assert!(comp.segments[2].deferred);
     }
 }

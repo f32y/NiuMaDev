@@ -26,13 +26,14 @@ use crate::agent_client::{
 };
 use crate::dsh::normalize::{
     DshNormalizedWaterfall, ParsedDshToolCall, build_dsh_approval_outcome,
-    build_dsh_config_options, build_dsh_user_question_outcome,
+    build_dsh_config_options, build_dsh_context_usage, build_dsh_user_question_outcome,
     extract_assistant_stream_record_updates, extract_dsh_assistant_event_usage_metrics,
     extract_dsh_session_title, extract_dsh_tool_result_call_id, extract_dsh_tool_result_patch,
-    is_dsh_auth_error, normalize_dsh_commands_and_skills, normalize_dsh_context_pressure,
-    normalize_dsh_job_view, normalize_dsh_session_stats_projection, normalize_dsh_todos_to_plan,
-    normalize_dsh_token_usage_projection, normalize_dsh_tool_call, normalize_dsh_waterfall_request,
-    resolve_effective_dsh_mode_id,
+    is_dsh_auth_error, normalize_dsh_chat_session_stats, normalize_dsh_commands_and_skills,
+    normalize_dsh_context_composition, normalize_dsh_context_pressure, normalize_dsh_job_view,
+    normalize_dsh_session_stats_projection, normalize_dsh_todos_to_plan,
+    normalize_dsh_token_usage_breakdown, normalize_dsh_token_usage_projection,
+    normalize_dsh_tool_call, normalize_dsh_waterfall_request, resolve_effective_dsh_mode_id,
 };
 use crate::dsh::pool::{DshServerMessage, DshSharedServer};
 use crate::dsh::transport::DshRpcError;
@@ -107,19 +108,75 @@ pub(super) fn spawn_server_message_pump(
                     }
 
                     if key == "contextPressure"
-                        && let Some(usage) = normalize_dsh_context_pressure(&value)
+                        && let Some(pressure) = normalize_dsh_context_pressure(&value)
                     {
-                        state.lock().last_turn_usage = Some(usage);
+                        let usage = {
+                            let mut guard = state.lock();
 
-                        let _ = events_tx.send(ClientEvent::UsageUpdated(usage));
-                    } else if key == "tokenUsage"
-                        && let Some(sample) = normalize_dsh_token_usage_projection(&value)
-                    {
-                        let _ = events_tx.send(ClientEvent::TurnUsageMetrics(sample));
-                    } else if key == "sessionStats"
-                        && let Some(sample) = normalize_dsh_session_stats_projection(&value)
-                    {
-                        let _ = events_tx.send(ClientEvent::TurnUsageMetrics(sample));
+                            guard.context_used_tokens = Some(pressure.used_tokens);
+                            guard.context_window_tokens = Some(pressure.window_tokens);
+
+                            let merged = build_dsh_context_usage(
+                                guard.context_used_tokens,
+                                guard.context_window_tokens,
+                                guard.cumulative_usage,
+                            );
+
+                            if let Some(u) = merged {
+                                guard.last_turn_usage = Some(u);
+                            }
+
+                            merged
+                        };
+
+                        if let Some(usage) = usage {
+                            let _ = events_tx.send(ClientEvent::UsageUpdated(usage));
+                        }
+                    } else if key == "contextBreakdown" {
+                        let context_window = state.lock().context_window_tokens;
+
+                        if let Some(comp) =
+                            normalize_dsh_context_composition(&value, context_window)
+                        {
+                            let _ =
+                                events_tx.send(ClientEvent::ContextCompositionUpdated(Some(comp)));
+                        }
+                    } else if key == "tokenUsage" {
+                        if let Some(breakdown) = normalize_dsh_token_usage_breakdown(&value) {
+                            let usage = {
+                                let mut guard = state.lock();
+
+                                guard.cumulative_usage = Some(breakdown);
+
+                                let merged = build_dsh_context_usage(
+                                    guard.context_used_tokens,
+                                    guard.context_window_tokens,
+                                    guard.cumulative_usage,
+                                );
+
+                                if let Some(u) = merged {
+                                    guard.last_turn_usage = Some(u);
+                                }
+
+                                merged
+                            };
+
+                            if let Some(usage) = usage {
+                                let _ = events_tx.send(ClientEvent::UsageUpdated(usage));
+                            }
+                        }
+
+                        if let Some(sample) = normalize_dsh_token_usage_projection(&value) {
+                            let _ = events_tx.send(ClientEvent::TurnUsageMetrics(sample));
+                        }
+                    } else if key == "sessionStats" {
+                        if let Some(stats) = normalize_dsh_chat_session_stats(&value) {
+                            let _ = events_tx.send(ClientEvent::SessionStatsUpdated(stats));
+                        }
+
+                        if let Some(sample) = normalize_dsh_session_stats_projection(&value) {
+                            let _ = events_tx.send(ClientEvent::TurnUsageMetrics(sample));
+                        }
                     } else if key == "todos" {
                         let steps = normalize_dsh_todos_to_plan(&value);
                         let _ = events_tx.send(ClientEvent::PlanUpdated(steps));
@@ -409,7 +466,15 @@ pub(super) fn apply_follow_snapshot(
         }
     }
 
-    let (title, usage, token_usage_metrics, session_stats_metrics, plan) = {
+    let (
+        title,
+        usage,
+        composition,
+        session_stats,
+        token_usage_metrics,
+        session_stats_metrics,
+        plan,
+    ) = {
         let mut guard = state.lock();
 
         guard.stream_tracker.reset();
@@ -435,9 +500,36 @@ pub(super) fn apply_follow_snapshot(
             }
         }
 
-        let usage = merged
+        let pressure = merged
             .get("contextPressure")
             .and_then(normalize_dsh_context_pressure);
+
+        let cumulative = merged
+            .get("tokenUsage")
+            .and_then(normalize_dsh_token_usage_breakdown);
+
+        if let Some(p) = pressure {
+            guard.context_used_tokens = Some(p.used_tokens);
+            guard.context_window_tokens = Some(p.window_tokens);
+        }
+
+        if let Some(c) = cumulative {
+            guard.cumulative_usage = Some(c);
+        }
+
+        let usage = build_dsh_context_usage(
+            guard.context_used_tokens,
+            guard.context_window_tokens,
+            guard.cumulative_usage,
+        );
+
+        let composition = merged
+            .get("contextBreakdown")
+            .and_then(|val| normalize_dsh_context_composition(val, guard.context_window_tokens));
+
+        let session_stats = merged
+            .get("sessionStats")
+            .and_then(normalize_dsh_chat_session_stats);
 
         let token_usage_metrics = merged
             .get("tokenUsage")
@@ -457,6 +549,8 @@ pub(super) fn apply_follow_snapshot(
         (
             title,
             usage,
+            composition,
+            session_stats,
             token_usage_metrics,
             session_stats_metrics,
             plan,
@@ -472,6 +566,14 @@ pub(super) fn apply_follow_snapshot(
 
     if let Some(u) = usage {
         let _ = events_tx.send(ClientEvent::UsageUpdated(u));
+    }
+
+    if let Some(comp) = composition {
+        let _ = events_tx.send(ClientEvent::ContextCompositionUpdated(Some(comp)));
+    }
+
+    if let Some(stats) = session_stats {
+        let _ = events_tx.send(ClientEvent::SessionStatsUpdated(stats));
     }
 
     if let Some(sample) = token_usage_metrics {

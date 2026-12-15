@@ -16,12 +16,14 @@ use std::time::Duration;
 use nmd_base::id::{ExternalChatId, SubagentId};
 use nmd_platform::blocking::spawn_blocking;
 use nmd_protocol::chat::{
-    ChatConfigOption, SlashCommand, SlashCommandKind, SteeringMode, SubagentStopOutcome,
+    ChatConfigOption, ContextUsage, SlashCommand, SlashCommandKind, SteeringMode,
+    SubagentStopOutcome, TokenUsageBreakdown,
 };
 use nmd_protocol::provider::ProviderKind;
 use nmd_storage::mcp::McpServerConfig;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
+use tokio::runtime::Handle;
 use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
@@ -39,9 +41,10 @@ use crate::agent_client::{
 use crate::claude::normalize::{
     CLAUDE_DEFAULT_PERMISSION_MODE, ClaudeConfigSnapshot, ClaudeStartMode,
     DEFAULT_CLAUDE_CONTEXT_WINDOW_TOKENS, build_claude_cli_args, build_claude_config_options,
-    build_claude_mcp_config_json, build_claude_user_message, is_valid_effort_level,
-    map_ui_mode_to_claude, merge_claude_commands, parse_commands_list,
-    parse_commands_list_with_kind, parse_discovered_models,
+    build_claude_context_usage, build_claude_mcp_config_json, build_claude_user_message,
+    is_valid_effort_level, map_ui_mode_to_claude, merge_claude_commands,
+    parse_claude_context_composition, parse_commands_list, parse_commands_list_with_kind,
+    parse_discovered_models,
 };
 use crate::claude::subagent_tracker::{
     ChildStreamState, ClaudeSubagentTracker, is_provisional_subagent_id,
@@ -68,6 +71,8 @@ struct ActiveTurnState {
 struct StreamTrackerState {
     stream: ChildStreamState,
     known_window_tokens: u64,
+    current_context_usage: Option<TokenUsageBreakdown>,
+    last_turn_usage: Option<TokenUsageBreakdown>,
     last_auth_error: Option<String>,
     last_assistant_error: Option<String>,
 }
@@ -77,9 +82,19 @@ impl StreamTrackerState {
         Self {
             stream: ChildStreamState::default(),
             known_window_tokens: DEFAULT_CLAUDE_CONTEXT_WINDOW_TOKENS,
+            current_context_usage: None,
+            last_turn_usage: None,
             last_auth_error: None,
             last_assistant_error: None,
         }
+    }
+
+    fn context_window_usage(&self) -> Option<ContextUsage> {
+        build_claude_context_usage(
+            self.current_context_usage,
+            self.last_turn_usage,
+            self.known_window_tokens,
+        )
     }
 
     fn reset_turn(&mut self) {
@@ -103,7 +118,83 @@ struct ClaudeClientCore {
     subagents: ClaudeSubagentTracker,
     title_generation_in_flight: bool,
     title_generation_epoch: u64,
+    context_composition_in_flight: bool,
     closed: bool,
+}
+
+fn spawn_refresh_context_composition(
+    core: &Arc<Mutex<ClaudeClientCore>>,
+    events_tx: &mpsc::UnboundedSender<ClientEvent>,
+) {
+    let Ok(handle) = Handle::try_current() else {
+        return;
+    };
+
+    {
+        let mut guard = core.lock();
+
+        if guard.closed || guard.transport.is_none() || guard.context_composition_in_flight {
+            return;
+        }
+
+        guard.context_composition_in_flight = true;
+    }
+
+    let core = Arc::clone(core);
+    let events_tx = events_tx.clone();
+
+    handle.spawn(async move {
+        let result = send_claude_control_request(
+            &core,
+            json!({
+                "subtype": "get_context_usage",
+            }),
+        )
+        .await;
+
+        let Ok(body) = result else {
+            core.lock().context_composition_in_flight = false;
+
+            return;
+        };
+
+        let composition = parse_claude_context_composition(&body);
+
+        let (seeded_usage, should_emit) = {
+            let mut guard = core.lock();
+
+            guard.context_composition_in_flight = false;
+
+            if guard.closed {
+                return;
+            }
+
+            let seeded = composition.as_ref().and_then(|comp| {
+                if let Some(max_tokens) = comp.max_tokens {
+                    guard.stream_tracker.known_window_tokens = max_tokens;
+                }
+
+                if guard.stream_tracker.current_context_usage.is_none() && comp.used_tokens > 0 {
+                    guard.stream_tracker.current_context_usage =
+                        Some(TokenUsageBreakdown::total_only(comp.used_tokens));
+
+                    guard.stream_tracker.context_window_usage()
+                } else {
+                    None
+                }
+            });
+
+            (seeded, composition.is_some())
+        };
+
+        if should_emit && let Some(composition) = composition {
+            let _ = events_tx.send(ClientEvent::ContextCompositionUpdated(Some(composition)));
+        }
+
+        if let Some(usage) = seeded_usage {
+            let _ = events_tx.send(ClientEvent::UsageUpdated(usage));
+        }
+    });
 }
 
 /// Pure Rust Claude Code CLI provider client implementing the bidirectional `stream-json`
@@ -182,6 +273,7 @@ impl ClaudeClient {
             subagents: ClaudeSubagentTracker::new(),
             title_generation_in_flight: false,
             title_generation_epoch: 0,
+            context_composition_in_flight: false,
             closed: false,
         }));
 
@@ -364,6 +456,8 @@ impl ClaudeClient {
             current_model = ?selected_current_model,
             "Claude session initialized"
         );
+
+        spawn_refresh_context_composition(&self.core, &self.events_tx);
 
         Ok(ChatSessionStart {
             external_chat_id: ExternalChatId::from(session_id),

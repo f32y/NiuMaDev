@@ -379,11 +379,133 @@ impl SlashCommand {
     }
 }
 
+/// Token accounting from one provider reporting scope. `total_tokens` is the reported total;
+/// optional categories describe parts of that total and stay absent when unreported.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TokenUsageBreakdown {
+    pub total_tokens: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_read_input_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write_input_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_output_tokens: Option<u64>,
+}
+
+impl TokenUsageBreakdown {
+    /// Constructs a breakdown with only a reported total (e.g. post-compaction).
+    pub const fn total_only(total_tokens: u64) -> Self {
+        Self {
+            total_tokens,
+            input_tokens: None,
+            cache_read_input_tokens: None,
+            cache_write_input_tokens: None,
+            output_tokens: None,
+            reasoning_output_tokens: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ContextUsageScope {
+    Thread,
+    LastTurn,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedTokenUsage {
+    pub scope: ContextUsageScope,
+    pub breakdown: TokenUsageBreakdown,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ContextUsage {
     pub used_tokens: u64,
     pub window_tokens: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current: Option<TokenUsageBreakdown>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cumulative: Option<ScopedTokenUsage>,
+}
+
+impl ContextUsage {
+    pub const fn new(used_tokens: u64, window_tokens: u64) -> Self {
+        Self {
+            used_tokens,
+            window_tokens,
+            current: None,
+            cumulative: None,
+        }
+    }
+
+    pub const fn max_tokens(self) -> Option<u64> {
+        if self.window_tokens > 0 {
+            Some(self.window_tokens)
+        } else {
+            None
+        }
+    }
+
+    pub fn used_ratio(self) -> Option<f32> {
+        let max_tokens = self.max_tokens()?;
+
+        Some((self.used_tokens as f32 / max_tokens as f32).clamp(0.0, 1.0))
+    }
+
+    pub fn used_percent(self) -> Option<u32> {
+        let ratio = self.used_ratio()?;
+
+        Some((ratio * 100.0).round() as u32)
+    }
+}
+
+/// One labelled part of what currently fills the context window (such as system prompt,
+/// tool definitions, or conversation messages).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextSegment {
+    pub label: String,
+    pub tokens: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(default)]
+    pub deferred: bool,
+}
+
+/// How the context window is currently filled by content categories.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextComposition {
+    pub segments: Vec<ContextSegment>,
+    pub used_tokens: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_max_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_compact_threshold: Option<u64>,
+}
+
+/// Whole-log conversation counters folded by a backend over its full session history.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatSessionStats {
+    pub turns: u64,
+    pub steps: u64,
+    pub model_ms: u64,
+    pub tool_ms: u64,
+    #[serde(default)]
+    pub decode_tokens: u64,
+    #[serde(default)]
+    pub decode_ms: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

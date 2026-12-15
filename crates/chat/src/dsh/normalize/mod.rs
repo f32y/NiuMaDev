@@ -16,8 +16,9 @@ use std::collections::HashSet;
 use nmd_base::id::BackgroundTaskId;
 use nmd_base::utils::normalize_supported_image_media_type;
 use nmd_protocol::chat::{
-    BackgroundTask, BackgroundTaskKind, BackgroundTaskStatus, ContextUsage, PlanStep,
-    PlanStepStatus, SlashCommand, SlashCommandKind,
+    BackgroundTask, BackgroundTaskKind, BackgroundTaskStatus, ChatSessionStats, ContextComposition,
+    ContextSegment, ContextUsage, ContextUsageScope, PlanStep, PlanStepStatus, ScopedTokenUsage,
+    SlashCommand, SlashCommandKind, TokenUsageBreakdown,
 };
 use serde_json::{Value, json};
 
@@ -303,6 +304,120 @@ fn parse_dsh_token_usage_sample(raw: &Value) -> Option<TurnUsageMetricsSample> {
     })
 }
 
+/// Normalizes DSH's whole-session `tokenUsage` projection into a structured breakdown.
+pub fn normalize_dsh_token_usage_breakdown(raw: &Value) -> Option<TokenUsageBreakdown> {
+    let obj = raw.as_object()?;
+    let uncached_input = json_u64(obj.get("uncachedInputTokens"));
+    let cache_read = json_u64(obj.get("cacheReadTokens"));
+    let cache_write = json_u64(obj.get("cacheWriteTokens"));
+    let output = json_u64(obj.get("outputTokens"));
+
+    if uncached_input.is_none() && cache_read.is_none() && cache_write.is_none() && output.is_none()
+    {
+        return None;
+    }
+
+    let input_total = uncached_input
+        .unwrap_or(0)
+        .saturating_add(cache_read.unwrap_or(0))
+        .saturating_add(cache_write.unwrap_or(0));
+
+    let total_tokens = input_total.saturating_add(output.unwrap_or(0));
+
+    Some(TokenUsageBreakdown {
+        total_tokens,
+        input_tokens: Some(input_total),
+        cache_read_input_tokens: Some(cache_read.unwrap_or(0)),
+        cache_write_input_tokens: Some(cache_write.unwrap_or(0)),
+        output_tokens: Some(output.unwrap_or(0)),
+        reasoning_output_tokens: None,
+    })
+}
+
+/// Normalizes DSH's whole-session `sessionStats` projection into [`ChatSessionStats`].
+pub fn normalize_dsh_chat_session_stats(raw: &Value) -> Option<ChatSessionStats> {
+    let obj = raw.as_object()?;
+
+    let turns = json_nonneg_u64(obj.get("turns")).unwrap_or(0);
+    let steps = json_nonneg_u64(obj.get("steps")).unwrap_or(0);
+    let model_ms = json_nonneg_u64(obj.get("llmMs")).unwrap_or(0);
+    let tool_ms = json_nonneg_u64(obj.get("toolMs")).unwrap_or(0);
+    let decode_tokens = json_nonneg_u64(obj.get("decodeTokens")).unwrap_or(0);
+    let decode_ms = json_nonneg_u64(obj.get("decodeMs")).unwrap_or(0);
+
+    if turns == 0 && steps == 0 && model_ms == 0 && tool_ms == 0 && decode_tokens == 0 {
+        return None;
+    }
+
+    Some(ChatSessionStats {
+        turns,
+        steps,
+        model_ms,
+        tool_ms,
+        decode_tokens,
+        decode_ms,
+    })
+}
+
+/// Normalizes DSH's `contextBreakdown` projection into [`ContextComposition`].
+pub fn normalize_dsh_context_composition(
+    raw: &Value,
+    context_window: Option<u64>,
+) -> Option<ContextComposition> {
+    let obj = raw.as_object()?;
+
+    let segments: Vec<ContextSegment> = [
+        ("System prompt", "systemTokens"),
+        ("Tools", "toolsTokens"),
+        ("Messages", "messageTokens"),
+    ]
+    .into_iter()
+    .filter_map(|(label, field)| {
+        Some(ContextSegment {
+            label: label.to_string(),
+            tokens: json_u64(obj.get(field))?,
+            color: None,
+            deferred: false,
+        })
+    })
+    .collect();
+
+    if segments.is_empty() {
+        return None;
+    }
+
+    Some(ContextComposition {
+        used_tokens: segments.iter().map(|seg| seg.tokens).sum(),
+        max_tokens: context_window.filter(|&w| w > 0),
+        raw_max_tokens: None,
+        auto_compact_threshold: None,
+        segments,
+    })
+}
+
+pub fn build_dsh_context_usage(
+    used_tokens: Option<u64>,
+    window_tokens: Option<u64>,
+    cumulative: Option<TokenUsageBreakdown>,
+) -> Option<ContextUsage> {
+    let used_tokens = used_tokens?;
+    let window_tokens = window_tokens.unwrap_or(0);
+
+    if used_tokens == 0 && window_tokens == 0 {
+        return None;
+    }
+
+    Some(ContextUsage {
+        used_tokens,
+        window_tokens,
+        current: Some(TokenUsageBreakdown::total_only(used_tokens)),
+        cumulative: cumulative.map(|breakdown| ScopedTokenUsage {
+            scope: ContextUsageScope::Thread,
+            breakdown,
+        }),
+    })
+}
+
 pub fn normalize_dsh_context_pressure(raw: &Value) -> Option<ContextUsage> {
     let obj = raw.as_object()?;
 
@@ -317,9 +432,14 @@ pub fn normalize_dsh_context_pressure(raw: &Value) -> Option<ContextUsage> {
         return None;
     }
 
+    let used_tokens = used.max(0.0).round() as u64;
+    let window_tokens = window.round() as u64;
+
     Some(ContextUsage {
-        used_tokens: used.max(0.0).round() as u64,
-        window_tokens: window.round() as u64,
+        used_tokens,
+        window_tokens,
+        current: Some(TokenUsageBreakdown::total_only(used_tokens)),
+        cumulative: None,
     })
 }
 
@@ -626,4 +746,69 @@ pub fn is_dsh_auth_error(message: &str) -> bool {
         || lower.contains("deepseek_api_key")
         || lower.contains("authentication")
         || lower.contains("api key")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dsh_context_usage_composition_and_session_stats_normalize_cleanly() {
+        let breakdown = normalize_dsh_token_usage_breakdown(&json!({
+            "uncachedInputTokens": 4_000,
+            "cacheReadTokens": 10_000,
+            "cacheWriteTokens": 1_000,
+            "outputTokens": 2_500
+        }))
+        .expect("dsh breakdown");
+
+        assert_eq!(breakdown.total_tokens, 17_500);
+        assert_eq!(breakdown.input_tokens, Some(15_000));
+        assert_eq!(breakdown.cache_read_input_tokens, Some(10_000));
+        assert_eq!(breakdown.cache_write_input_tokens, Some(1_000));
+        assert_eq!(breakdown.output_tokens, Some(2_500));
+
+        let usage = build_dsh_context_usage(Some(24_000), Some(128_000), Some(breakdown))
+            .expect("dsh context usage");
+
+        assert_eq!(usage.used_tokens, 24_000);
+        assert_eq!(usage.window_tokens, 128_000);
+        assert_eq!(usage.current, Some(TokenUsageBreakdown::total_only(24_000)));
+        assert_eq!(
+            usage.cumulative,
+            Some(ScopedTokenUsage {
+                scope: ContextUsageScope::Thread,
+                breakdown,
+            })
+        );
+
+        let composition = normalize_dsh_context_composition(
+            &json!({
+                "systemTokens": 3_000,
+                "toolsTokens": 5_000,
+                "messageTokens": 12_000
+            }),
+            Some(128_000),
+        )
+        .expect("dsh composition");
+
+        assert_eq!(composition.used_tokens, 20_000);
+        assert_eq!(composition.max_tokens, Some(128_000));
+        assert_eq!(composition.segments.len(), 3);
+
+        let stats = normalize_dsh_chat_session_stats(&json!({
+            "turns": 4,
+            "steps": 11,
+            "llmMs": 32_000,
+            "toolMs": 9_500,
+            "decodeTokens": 2_400,
+            "decodeMs": 20_000
+        }))
+        .expect("dsh session stats");
+
+        assert_eq!(stats.turns, 4);
+        assert_eq!(stats.steps, 11);
+        assert_eq!(stats.model_ms, 32_000);
+        assert_eq!(stats.tool_ms, 9_500);
+    }
 }

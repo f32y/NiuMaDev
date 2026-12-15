@@ -651,10 +651,7 @@ fn normalize_usage_update(update: &Map<String, Value>) -> Option<ContextUsage> {
         return None;
     }
 
-    Some(ContextUsage {
-        used_tokens: used,
-        window_tokens: window,
-    })
+    Some(ContextUsage::new(used, window))
 }
 
 fn extract_content_block_text(block: Option<&Value>) -> String {

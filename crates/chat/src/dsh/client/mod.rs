@@ -10,7 +10,7 @@ use std::time::Duration;
 use nmd_base::id::{ExternalChatId, SubagentId};
 use nmd_protocol::chat::{
     ChatConfigOption, ContextUsage, SlashCommand, SlashCommandKind, SteeringMode,
-    SubagentStopOutcome,
+    SubagentStopOutcome, TokenUsageBreakdown,
 };
 use nmd_protocol::provider::ProviderKind;
 use nmd_storage::mcp::McpServerConfig;
@@ -81,6 +81,9 @@ struct DshClientState {
     registered_commands: HashSet<String>,
     active_turn: Option<ActiveDshTurn>,
     last_turn_usage: Option<ContextUsage>,
+    context_used_tokens: Option<u64>,
+    context_window_tokens: Option<u64>,
+    cumulative_usage: Option<TokenUsageBreakdown>,
     stream_tracker: DshAssistantStreamTracker,
     tool_calls_by_id: HashMap<String, ParsedDshToolCall>,
     pending_waterfalls: PendingInteractionMap<String>,
@@ -180,6 +183,9 @@ impl DshClient {
             registered_commands: HashSet::new(),
             active_turn: None,
             last_turn_usage: None,
+            context_used_tokens: None,
+            context_window_tokens: None,
+            cumulative_usage: None,
             stream_tracker: DshAssistantStreamTracker::default(),
             tool_calls_by_id: HashMap::new(),
             pending_waterfalls: PendingInteractionMap::new(),
@@ -228,6 +234,15 @@ impl DshClient {
     fn bind_session_route(&self, session_id: &str) {
         let prev = {
             let mut guard = self.state.lock();
+
+            let changed = guard.active_session_id.as_deref() != Some(session_id);
+
+            if changed {
+                guard.last_turn_usage = None;
+                guard.context_used_tokens = None;
+                guard.context_window_tokens = None;
+                guard.cumulative_usage = None;
+            }
 
             guard.active_session_id.replace(session_id.to_string())
         };

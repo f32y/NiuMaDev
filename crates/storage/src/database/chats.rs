@@ -59,10 +59,9 @@ fn map_chat_row(row: &Row<'_>) -> SqliteResult<ChatRecord> {
     let archived_at_ms: Option<i64> = row.get(27)?;
 
     let usage = match (usage_used, usage_window) {
-        (Some(used), Some(window)) if window > 0 => Some(ContextUsage {
-            used_tokens: i64_to_u64(used),
-            window_tokens: i64_to_u64(window).max(1),
-        }),
+        (Some(used), Some(window)) if window > 0 || used > 0 => {
+            Some(ContextUsage::new(i64_to_u64(used), i64_to_u64(window)))
+        }
         _ => None,
     };
 

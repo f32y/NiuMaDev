@@ -12,8 +12,8 @@ mod subagent;
 
 use nmd_base::id::ToolCallId;
 use nmd_protocol::chat::{
-    ContextUsage, PlanStep, PlanStepStatus, ToolCallKind, ToolCallStatus, ToolDiff,
-    ToolDiffChangeKind, ToolLocation,
+    ContextUsage, ContextUsageScope, PlanStep, PlanStepStatus, ScopedTokenUsage,
+    TokenUsageBreakdown, ToolCallKind, ToolCallStatus, ToolDiff, ToolDiffChangeKind, ToolLocation,
 };
 use serde_json::{Map, Value};
 
@@ -101,6 +101,19 @@ pub fn normalize_codex_plan_steps(raw: Option<&Value>) -> Vec<PlanStep> {
         .collect()
 }
 
+fn parse_codex_token_usage_breakdown(entry: &Value) -> Option<TokenUsageBreakdown> {
+    let obj = entry.as_object()?;
+
+    Some(TokenUsageBreakdown {
+        total_tokens: json_u64(obj.get("totalTokens"))?,
+        input_tokens: json_u64(obj.get("inputTokens")),
+        cache_read_input_tokens: json_u64(obj.get("cachedInputTokens")),
+        cache_write_input_tokens: json_u64(obj.get("cacheWriteInputTokens")),
+        output_tokens: json_u64(obj.get("outputTokens")),
+        reasoning_output_tokens: json_u64(obj.get("reasoningOutputTokens")),
+    })
+}
+
 pub fn extract_codex_context_usage(token_usage: &Value) -> Option<ContextUsage> {
     let obj = token_usage.as_object()?;
 
@@ -108,22 +121,32 @@ pub fn extract_codex_context_usage(token_usage: &Value) -> Option<ContextUsage> 
         .get("modelContextWindow")
         .and_then(Value::as_u64)
         .filter(|&val| val > 0)
-        .unwrap_or(200_000);
+        .unwrap_or(0);
 
-    let used = obj
-        .get("last")
-        .or_else(|| obj.get("total"))
-        .and_then(Value::as_object)
-        .and_then(|entry| entry.get("totalTokens"))
-        .and_then(Value::as_u64)?;
+    let last = obj.get("last").and_then(parse_codex_token_usage_breakdown);
+    let total = obj.get("total").and_then(parse_codex_token_usage_breakdown);
 
-    if used == 0 {
+    let (current, cumulative) = match (last, total) {
+        (Some(current), total) => (
+            current,
+            total.map(|breakdown| ScopedTokenUsage {
+                scope: ContextUsageScope::Thread,
+                breakdown,
+            }),
+        ),
+        (None, Some(total)) => (total, None),
+        (None, None) => return None,
+    };
+
+    if current.total_tokens == 0 {
         return None;
     }
 
     Some(ContextUsage {
-        used_tokens: used,
+        used_tokens: current.total_tokens,
         window_tokens: window,
+        current: Some(current),
+        cumulative,
     })
 }
 
@@ -811,5 +834,60 @@ mod tests {
             .expect("effort option emitted when current_effort is set");
 
         assert_eq!(effort_opt.current_value, "max");
+    }
+
+    #[test]
+    fn extract_codex_context_usage_preserves_current_thread_and_categories() {
+        use super::{ContextUsageScope, extract_codex_context_usage};
+
+        let payload = serde_json::json!({
+            "modelContextWindow": 258_400,
+            "last": {
+                "totalTokens": 18_500,
+                "inputTokens": 16_000,
+                "cachedInputTokens": 12_000,
+                "cacheWriteInputTokens": 1_000,
+                "outputTokens": 2_500,
+                "reasoningOutputTokens": 900
+            },
+            "total": {
+                "totalTokens": 92_000,
+                "inputTokens": 80_000,
+                "cachedInputTokens": 60_000,
+                "outputTokens": 12_000,
+                "reasoningOutputTokens": 4_000
+            }
+        });
+
+        let usage = extract_codex_context_usage(&payload).expect("codex usage");
+
+        assert_eq!(usage.used_tokens, 18_500);
+        assert_eq!(usage.window_tokens, 258_400);
+
+        let current = usage.current.expect("current breakdown");
+
+        assert_eq!(current.total_tokens, 18_500);
+        assert_eq!(current.input_tokens, Some(16_000));
+        assert_eq!(current.cache_read_input_tokens, Some(12_000));
+        assert_eq!(current.cache_write_input_tokens, Some(1_000));
+        assert_eq!(current.output_tokens, Some(2_500));
+        assert_eq!(current.reasoning_output_tokens, Some(900));
+
+        let cumulative = usage.cumulative.expect("thread cumulative");
+
+        assert_eq!(cumulative.scope, ContextUsageScope::Thread);
+        assert_eq!(cumulative.breakdown.total_tokens, 92_000);
+        assert_eq!(cumulative.breakdown.reasoning_output_tokens, Some(4_000));
+
+        let no_window = serde_json::json!({
+            "last": { "totalTokens": 5_000 }
+        });
+
+        let usage_no_window =
+            extract_codex_context_usage(&no_window).expect("usage without window");
+
+        assert_eq!(usage_no_window.window_tokens, 0);
+        assert_eq!(usage_no_window.max_tokens(), None);
+        assert_eq!(usage_no_window.used_percent(), None);
     }
 }

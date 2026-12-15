@@ -125,10 +125,7 @@ fn make_chat(id: &str, ws_id: &str, provider_id: Option<&str>) -> ChatRecord {
         last_mode_id: None,
         last_model_id: Some("claude-opus-4-6".to_string()),
         last_thought_level: Some("xhigh".to_string()),
-        usage: Some(ContextUsage {
-            used_tokens: 1500,
-            window_tokens: 200_000,
-        }),
+        usage: Some(ContextUsage::new(1500, 200_000)),
         plan: vec![PlanStep {
             content: "Audit schema".to_string(),
             status: PlanStepStatus::Completed,

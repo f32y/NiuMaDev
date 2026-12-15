@@ -235,6 +235,10 @@ fn apply_slot_patch(slots: &mut ViewSlots, patch: &ViewSlotPatch) {
             slots.pending_url_elicitations = (!urls.is_empty()).then(|| urls.clone());
         }
         ViewSlotPatch::Usage(usage) => slots.usage = *usage,
+        ViewSlotPatch::ContextComposition(composition) => {
+            slots.context_composition = composition.clone();
+        }
+        ViewSlotPatch::SessionStats(stats) => slots.session_stats = *stats,
         ViewSlotPatch::TurnMetrics(metrics) => slots.turn_metrics = metrics.clone(),
         ViewSlotPatch::LastError(err) => slots.last_error = err.clone(),
         ViewSlotPatch::SupportsImages(supported) => slots.supports_images = Some(*supported),

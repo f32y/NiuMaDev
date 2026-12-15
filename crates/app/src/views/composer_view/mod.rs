@@ -4,11 +4,13 @@
 #[cfg(test)]
 pub(crate) use nmd_chat_ui::{filter_model_options, is_queued_item_expandable};
 
+pub(crate) use self::context_usage_popover::ContextUsagePopover;
 pub(crate) use self::layout::{compute_composer_height_with_prompt_state, map_submit_shortcut};
 
 mod attachments;
 mod banners;
 mod completion;
+mod context_usage_popover;
 mod layout;
 
 use std::cell::Cell;
@@ -24,20 +26,19 @@ use gpui::{
     ParentElement, Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
     Subscription, Task, Window, div, px,
 };
-use nmd_base::format::format_compact_tokens;
 use nmd_base::id::{ChatId, ProviderId, SubagentId};
 use nmd_chat_ui::{
-    AuthRequiredCardHandlers, ClientSlashCommand, CompletionPopupState, ContextUsageRing,
-    ImageLightboxRequest, ModelOptionsPicker, ModelOptionsPickerEvent, PromptCardsPanel,
-    PromptCardsPanelEvent, PromptCardsPanelStyle, QueuedPromptsPanel, QueuedPromptsPanelEvent,
-    format_quote_block, parse_client_command, render_auth_required_card, render_completion_popup,
-    render_plan_bar,
+    AuthRequiredCardHandlers, ClientSlashCommand, CompletionPopupState, ImageLightboxRequest,
+    ModelOptionsPicker, ModelOptionsPickerEvent, PromptCardsPanel, PromptCardsPanelEvent,
+    PromptCardsPanelStyle, QueuedPromptsPanel, QueuedPromptsPanelEvent, format_quote_block,
+    parse_client_command, render_auth_required_card, render_completion_popup, render_plan_bar,
 };
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::{
-    BlobRef, ChatConfigOption, ChatPhase, ContextUsage, FileReference, PermissionDecision,
-    PermissionPrompt, PlanStep, QuestionDecision, QuestionPrompt, QueuePauseReason,
-    QueuedPromptItem, RewoundPromptDraft, SlashCommand, UrlDecision, UrlPrompt, ViewSlots,
+    BlobRef, ChatConfigOption, ChatPhase, ChatSessionStats, ContextComposition, ContextUsage,
+    FileReference, PermissionDecision, PermissionPrompt, PlanStep, QuestionDecision,
+    QuestionPrompt, QueuePauseReason, QueuedPromptItem, RewoundPromptDraft, SlashCommand,
+    UrlDecision, UrlPrompt, ViewSlots,
 };
 use nmd_protocol::provider::ProviderKind;
 use nmd_protocol::state::{CHAT_WIDTH_COMFORTABLE_PX, CHAT_WIDTH_WIDE_PX, ChatWidthPreference};
@@ -53,6 +54,7 @@ use nmd_ui::{
 };
 
 use self::attachments::image_format_from_media_type;
+use self::context_usage_popover::is_context_usage_visible;
 use self::layout::{composer_placeholder, partition_config_options};
 use super::clipboard_media::clipboard_has_attachable_media;
 use crate::app_runtime::{AppRuntime, now_ms};
@@ -140,6 +142,8 @@ pub struct ComposerSessionState {
     pub commands: Vec<SlashCommand>,
     pub supports_images: Option<bool>,
     pub usage: Option<ContextUsage>,
+    pub context_composition: Option<ContextComposition>,
+    pub session_stats: Option<ChatSessionStats>,
     pub queued_prompts: Vec<QueuedPromptItem>,
     pub queue_paused_reason: Option<QueuePauseReason>,
     pub pending_permissions: Vec<PermissionPrompt>,
@@ -174,6 +178,8 @@ impl ComposerSessionState {
             commands: slots.commands.clone(),
             supports_images: slots.supports_images,
             usage: slots.usage,
+            context_composition: slots.context_composition.clone(),
+            session_stats: slots.session_stats,
             queued_prompts: slots.queued_prompts.clone().unwrap_or_default(),
             queue_paused_reason: slots.queue_paused_reason,
             pending_permissions: slots.pending_permissions.clone(),
@@ -193,6 +199,30 @@ impl ComposerSessionState {
         self.chat_id = Some(chat_id);
 
         self
+    }
+
+    fn differs_outside_context_usage(&self, other: &Self) -> bool {
+        self.chat_id != other.chat_id
+            || self.workspace != other.workspace
+            || self.provider_id != other.provider_id
+            || self.provider_kind != other.provider_kind
+            || self.is_live != other.is_live
+            || self.phase != other.phase
+            || self.config_options != other.config_options
+            || self.commands != other.commands
+            || self.supports_images != other.supports_images
+            || self.queued_prompts != other.queued_prompts
+            || self.queue_paused_reason != other.queue_paused_reason
+            || self.pending_permissions != other.pending_permissions
+            || self.pending_questions != other.pending_questions
+            || self.pending_url_elicitations != other.pending_url_elicitations
+            || self.plan != other.plan
+            || self.plan_docked != other.plan_docked
+            || self.last_error != other.last_error
+            || self.last_model_activity_at_ms != other.last_model_activity_at_ms
+            || self.auth_reconnecting != other.auth_reconnecting
+            || self.has_auth_retry_prompt != other.has_auth_retry_prompt
+            || self.models_refreshing != other.models_refreshing
     }
 }
 
@@ -247,6 +277,7 @@ pub(crate) struct ComposerView {
     suppress_next_completion_refresh: bool,
     dropdown: AnimatedPresence<ActiveDropdown>,
     model_picker: Entity<ModelOptionsPicker>,
+    context_usage: Entity<ContextUsagePopover>,
     prompt_cards: Entity<PromptCardsPanel>,
     plan_disclosure: AnimatedDisclosureSet,
     plan_steps_height_px: f32,
@@ -542,6 +573,8 @@ impl ComposerView {
             false,
         );
 
+        let context_usage = cx.new(ContextUsagePopover::new);
+
         Self {
             bridge,
             prefs,
@@ -564,6 +597,7 @@ impl ComposerView {
             suppress_next_completion_refresh: false,
             dropdown: AnimatedPresence::closed(),
             model_picker,
+            context_usage,
             prompt_cards,
             plan_disclosure: AnimatedDisclosureSet::new(),
             plan_steps_height_px: 0.0,
@@ -629,6 +663,11 @@ impl ComposerView {
     #[cfg(test)]
     pub(crate) fn render_count(&self) -> usize {
         self.render_count.get()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn context_usage_popover_for_test(&self) -> Entity<ContextUsagePopover> {
+        self.context_usage.clone()
     }
 
     pub fn input_focus_handle(&self, cx: &App) -> FocusHandle {
@@ -1201,6 +1240,27 @@ impl ComposerView {
 
     pub fn sync_session(&mut self, next: ComposerSessionState, cx: &mut Context<Self>) {
         if self.session != next {
+            let prev_usage_visible = is_context_usage_visible(self.session.usage);
+            let next_usage_visible = is_context_usage_visible(next.usage);
+
+            if !self.session.differs_outside_context_usage(&next)
+                && prev_usage_visible == next_usage_visible
+            {
+                self.session.usage = next.usage;
+                self.session.context_composition = next.context_composition;
+                self.session.session_stats = next.session_stats;
+
+                let usage = self.session.usage;
+                let composition = self.session.context_composition.clone();
+                let session_stats = self.session.session_stats;
+
+                self.context_usage.update(cx, |popover, cx| {
+                    popover.sync(usage, composition, session_stats, false, cx);
+                });
+
+                return;
+            }
+
             let chat_changed = self.session.chat_id != next.chat_id;
             let previous_chat_id = self.session.chat_id.clone();
             let next_chat_id = next.chat_id.clone();
@@ -1277,6 +1337,14 @@ impl ComposerView {
             }
 
             self.sync_prompt_cards(cx);
+
+            let usage = self.session.usage;
+            let composition = self.session.context_composition.clone();
+            let session_stats = self.session.session_stats;
+
+            self.context_usage.update(cx, |popover, cx| {
+                popover.sync(usage, composition, session_stats, chat_changed, cx);
+            });
 
             if self.session.plan.is_empty() || !self.session.plan_docked {
                 self.plan_disclosure.clear();
@@ -1784,31 +1852,8 @@ impl Render for ComposerView {
             right_toolbar = right_toolbar.child(self.model_picker.clone());
         }
 
-        if let Some(usage) = self.session.usage
-            && usage.window_tokens > 0
-        {
-            let ratio = (usage.used_tokens as f32 / usage.window_tokens as f32).clamp(0.0, 1.0);
-            let percent = (ratio * 100.0).round() as u32;
-
-            let tip = tr!(
-                cx,
-                "composer.context_usage",
-                used = format_compact_tokens(usage.used_tokens),
-                window = format_compact_tokens(usage.window_tokens),
-                percent = percent
-            );
-
-            right_toolbar = right_toolbar.child(
-                div()
-                    .id("composer-context-usage")
-                    .debug_selector(|| "composer-context-usage".to_string())
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(24.0))
-                    .tooltip(tooltip_text(tip))
-                    .child(ContextUsageRing::new(ratio).size(18.0)),
-            );
+        if self.context_usage.read(cx).is_visible() {
+            right_toolbar = right_toolbar.child(self.context_usage.clone());
         }
 
         let cancelling = self.session.phase == ChatPhase::Cancelling;

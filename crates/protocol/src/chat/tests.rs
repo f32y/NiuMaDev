@@ -227,3 +227,47 @@ fn derive_last_chat_activity_at_ms_tracks_user_assistant_and_settled_turns() {
 
     assert_eq!(derive_last_chat_activity_at_ms(&items), Some(45_000));
 }
+
+#[test]
+fn context_usage_preserves_legacy_json_and_rich_detail_round_trip() {
+    use super::{ContextUsage, ContextUsageScope, ScopedTokenUsage, TokenUsageBreakdown};
+
+    let legacy: ContextUsage =
+        serde_json::from_str(r#"{"usedTokens":12000,"windowTokens":200000}"#)
+            .expect("legacy context usage");
+
+    assert_eq!(legacy, ContextUsage::new(12_000, 200_000));
+    assert_eq!(legacy.used_percent(), Some(6));
+    assert_eq!(legacy.max_tokens(), Some(200_000));
+
+    let unknown_window = ContextUsage::new(12_000, 0);
+
+    assert_eq!(unknown_window.max_tokens(), None);
+    assert_eq!(unknown_window.used_ratio(), None);
+    assert_eq!(unknown_window.used_percent(), None);
+
+    let rich = ContextUsage {
+        used_tokens: 150_000,
+        window_tokens: 200_000,
+        current: Some(TokenUsageBreakdown {
+            total_tokens: 150_000,
+            input_tokens: Some(140_000),
+            cache_read_input_tokens: Some(100_000),
+            cache_write_input_tokens: Some(10_000),
+            output_tokens: Some(10_000),
+            reasoning_output_tokens: Some(3_000),
+        }),
+        cumulative: Some(ScopedTokenUsage {
+            scope: ContextUsageScope::Thread,
+            breakdown: TokenUsageBreakdown::total_only(420_000),
+        }),
+    };
+
+    let encoded = serde_json::to_string(&rich).expect("serialize rich context usage");
+
+    let decoded: ContextUsage =
+        serde_json::from_str(&encoded).expect("deserialize rich context usage");
+
+    assert_eq!(decoded, rich);
+    assert_eq!(decoded.used_percent(), Some(75));
+}
