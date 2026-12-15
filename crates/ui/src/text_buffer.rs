@@ -1012,12 +1012,14 @@ pub(crate) trait EditableTextView: EventEmitter<TextInputEvent> + Sized + 'stati
 
     fn after_selection_extend(&mut self) {}
 
-    fn after_line_or_word_delete(&mut self) {}
+    fn after_text_change(&mut self) {}
 
     fn before_open_context_menu(&mut self, _cx: &Context<Self>) {}
 
     fn emit_text_change(&mut self, window: &Window, cx: &mut Context<Self>) {
         *self.context_menu_pos_mut() = None;
+
+        self.after_text_change();
 
         window.notify_text_input_changed(self.focus_handle_ref());
 
@@ -1119,15 +1121,10 @@ pub(crate) trait EditableTextView: EventEmitter<TextInputEvent> + Sized + 'stati
     fn edit_buffer(
         &mut self,
         op: impl FnOnce(&mut TextBuffer) -> bool,
-        after_line_or_word_delete: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if !self.is_disabled() && op(self.buffer_mut()) {
-            if after_line_or_word_delete {
-                self.after_line_or_word_delete();
-            }
-
             self.emit_text_change(window, cx);
         }
     }
@@ -1140,7 +1137,7 @@ pub(crate) trait EditableTextView: EventEmitter<TextInputEvent> + Sized + 'stati
             self.buffer().selected_range().start
         };
 
-        self.move_cursor_to(target, false, window, cx);
+        self.move_cursor_to(target, true, window, cx);
     }
 
     fn action_right(&mut self, _: &Right, window: &mut Window, cx: &mut Context<Self>) {
@@ -1150,7 +1147,7 @@ pub(crate) trait EditableTextView: EventEmitter<TextInputEvent> + Sized + 'stati
             self.buffer().selected_range().end
         };
 
-        self.move_cursor_to(target, false, window, cx);
+        self.move_cursor_to(target, true, window, cx);
     }
 
     fn action_move_to_previous_word(
@@ -1302,11 +1299,11 @@ pub(crate) trait EditableTextView: EventEmitter<TextInputEvent> + Sized + 'stati
     }
 
     fn action_backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
-        self.edit_buffer(TextBuffer::backspace, false, window, cx);
+        self.edit_buffer(TextBuffer::backspace, window, cx);
     }
 
     fn action_delete(&mut self, _: &Delete, window: &mut Window, cx: &mut Context<Self>) {
-        self.edit_buffer(TextBuffer::delete, false, window, cx);
+        self.edit_buffer(TextBuffer::delete, window, cx);
     }
 
     fn action_delete_to_beginning_of_line(
@@ -1315,7 +1312,7 @@ pub(crate) trait EditableTextView: EventEmitter<TextInputEvent> + Sized + 'stati
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.edit_buffer(TextBuffer::delete_to_beginning_of_line, true, window, cx);
+        self.edit_buffer(TextBuffer::delete_to_beginning_of_line, window, cx);
     }
 
     fn action_delete_to_end_of_line(
@@ -1324,7 +1321,7 @@ pub(crate) trait EditableTextView: EventEmitter<TextInputEvent> + Sized + 'stati
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.edit_buffer(TextBuffer::delete_to_end_of_line, true, window, cx);
+        self.edit_buffer(TextBuffer::delete_to_end_of_line, window, cx);
     }
 
     fn action_delete_previous_word(
@@ -1333,7 +1330,7 @@ pub(crate) trait EditableTextView: EventEmitter<TextInputEvent> + Sized + 'stati
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.edit_buffer(TextBuffer::delete_previous_word, true, window, cx);
+        self.edit_buffer(TextBuffer::delete_previous_word, window, cx);
     }
 
     fn action_delete_next_word(
@@ -1342,15 +1339,15 @@ pub(crate) trait EditableTextView: EventEmitter<TextInputEvent> + Sized + 'stati
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.edit_buffer(TextBuffer::delete_next_word, true, window, cx);
+        self.edit_buffer(TextBuffer::delete_next_word, window, cx);
     }
 
     fn action_undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
-        self.edit_buffer(TextBuffer::undo, false, window, cx);
+        self.edit_buffer(TextBuffer::undo, window, cx);
     }
 
     fn action_redo(&mut self, _: &Redo, window: &mut Window, cx: &mut Context<Self>) {
-        self.edit_buffer(TextBuffer::redo, false, window, cx);
+        self.edit_buffer(TextBuffer::redo, window, cx);
     }
 
     fn action_copy(&mut self, _: &Copy, _window: &mut Window, cx: &mut Context<Self>) {

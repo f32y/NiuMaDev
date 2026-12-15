@@ -2552,3 +2552,179 @@ fn text_input_supports_word_and_line_editing_shortcuts(cx: &mut TestAppContext) 
         );
     }
 }
+
+#[gpui::test]
+fn text_area_auto_scrolls_cursor_on_edit_and_supports_overflow_scrollbar(cx: &mut TestAppContext) {
+    cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light));
+
+    let (view, visual_cx) = cx.add_window_view(|_window, cx| {
+        TextAreaView::new(cx)
+            .frameless(true)
+            .min_lines(2)
+            .max_lines(3)
+            .placeholder("Prompt...")
+    });
+
+    visual_cx.run_until_parked();
+
+    view.update_in(visual_cx, |area, window, cx| {
+        window.focus(&gpui::Focusable::focus_handle(area, cx), cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let scroll_metrics = |visual_cx: &mut VisualTestContext| {
+        view.read_with(visual_cx, |area, _| {
+            let handle = area.scroll_handle();
+
+            (
+                -f32::from(handle.offset().y),
+                f32::from(handle.max_offset().y),
+                area.cursor_offset(),
+            )
+        })
+    };
+
+    // Within max_lines (3), content is not scrollable.
+    let (scroll_y, max_scroll_y, _) = scroll_metrics(visual_cx);
+
+    assert!(
+        max_scroll_y <= 0.5 && scroll_y <= 0.5,
+        "empty textarea should not be scrollable: scroll={scroll_y}, max={max_scroll_y}"
+    );
+
+    // 1. Shift+Enter newlines past max_lines must auto-scroll all the way to max_scroll
+    //    (including pad_bottom so the last line is never clipped).
+    for line in 1..=6 {
+        visual_cx.simulate_input(&format!("line {line}"));
+
+        if line < 6 {
+            visual_cx.simulate_keystrokes("shift-enter");
+        }
+
+        visual_cx.run_until_parked();
+    }
+
+    let (scroll_y, max_scroll_y, cursor_at_end) = scroll_metrics(visual_cx);
+
+    assert!(
+        max_scroll_y >= 55.0,
+        "6 lines in a 3-line max_lines textarea should overflow by ~3 lines (60px), got max={max_scroll_y}"
+    );
+    assert!(
+        (scroll_y - max_scroll_y).abs() <= 1.0,
+        "typing and Shift+Enter at the end must scroll to the bottom including pad_bottom: scroll={scroll_y}, max={max_scroll_y}"
+    );
+
+    // 2. IME composition (replace_and_mark_text_in_range) on a new overflowing line also follows cursor.
+    visual_cx.simulate_keystrokes("shift-enter");
+    visual_cx.run_until_parked();
+
+    view.update_in(visual_cx, |area, window, cx| {
+        gpui::EntityInputHandler::replace_and_mark_text_in_range(
+            area,
+            None,
+            "中文输入",
+            None,
+            window,
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    let (ime_scroll_y, ime_max_scroll_y, ime_cursor) = scroll_metrics(visual_cx);
+
+    assert!(
+        ime_max_scroll_y > max_scroll_y + 15.0,
+        "adding a 7th line should grow max_scroll: prev={max_scroll_y}, next={ime_max_scroll_y}"
+    );
+    assert!(
+        (ime_scroll_y - ime_max_scroll_y).abs() <= 1.0,
+        "IME input on overflowing bottom line must keep cursor in view: scroll={ime_scroll_y}, max={ime_max_scroll_y}"
+    );
+    assert!(ime_cursor > cursor_at_end);
+
+    // 3. Clicking near the top of the overflow scrollbar scrolls up without moving cursor or selecting text.
+    let scrollbar_bounds = visual_cx
+        .debug_bounds("nmt-textarea-scrollbar")
+        .expect("overflowing textarea should expose scrollbar bounds");
+
+    let top_track_point = gpui::point(
+        scrollbar_bounds.center().x,
+        scrollbar_bounds.top() + px(8.0),
+    );
+
+    visual_cx.simulate_mouse_down(top_track_point, MouseButton::Left, Modifiers::none());
+    visual_cx.simulate_mouse_up(top_track_point, MouseButton::Left, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let (after_track_scroll_y, _, cursor_after_scrollbar_click) = scroll_metrics(visual_cx);
+
+    assert!(
+        after_track_scroll_y < 5.0,
+        "clicking top of scrollbar track should scroll back to top, got scroll={after_track_scroll_y}"
+    );
+    assert_eq!(
+        cursor_after_scrollbar_click, ime_cursor,
+        "interacting with the scrollbar must not steal or move the text cursor"
+    );
+    assert_eq!(
+        view.read_with(visual_cx, |area, _| area
+            .selected_text()
+            .map(str::to_string)),
+        None,
+        "clicking the scrollbar must not start a text selection"
+    );
+
+    // 4. Typing while scrolled away at the top brings the bottom cursor back into view.
+    visual_cx.simulate_input("!");
+    visual_cx.run_until_parked();
+
+    let (refocused_scroll_y, refocused_max_scroll_y, _) = scroll_metrics(visual_cx);
+
+    assert!(
+        (refocused_scroll_y - refocused_max_scroll_y).abs() <= 1.0,
+        "typing while scrolled away must bring the cursor back into view: scroll={refocused_scroll_y}, max={refocused_max_scroll_y}"
+    );
+
+    // 5. Clearing resets scroll and jumping from 1 line to 8 lines via paste scrolls to bottom.
+    view.update_in(visual_cx, |area, window, cx| {
+        area.clear(window, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let (cleared_scroll_y, cleared_max_scroll_y, _) = scroll_metrics(visual_cx);
+
+    assert!(
+        cleared_scroll_y <= 0.5 && cleared_max_scroll_y <= 0.5,
+        "clear() should reset scroll offset and non-scrollable height: scroll={cleared_scroll_y}, max={cleared_max_scroll_y}"
+    );
+
+    let paste_key = visual_cx.update(|_window, cx| {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+            "p1\np2\np3\np4\np5\np6\np7\np8".to_string(),
+        ));
+
+        if cx.platform_info().os == OperatingSystem::Mac {
+            "cmd-v"
+        } else {
+            "ctrl-v"
+        }
+    });
+
+    visual_cx.simulate_keystrokes(paste_key);
+    visual_cx.run_until_parked();
+
+    let (pasted_scroll_y, pasted_max_scroll_y, _) = scroll_metrics(visual_cx);
+
+    assert!(
+        pasted_max_scroll_y >= 95.0,
+        "pasting 8 lines into max_lines(3) should overflow by ~5 lines (100px), got max={pasted_max_scroll_y}"
+    );
+    assert!(
+        (pasted_scroll_y - pasted_max_scroll_y).abs() <= 1.0,
+        "pasting overflowing text from empty state must scroll to bottom: scroll={pasted_scroll_y}, max={pasted_max_scroll_y}"
+    );
+}

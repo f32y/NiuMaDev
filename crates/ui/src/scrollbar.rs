@@ -3,10 +3,10 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, BorderStyle, Bounds, Context, Corners, DispatchPhase, Edges, ElementId, EntityId,
-    HitboxBehavior, Hsla, IntoElement, ListState, MouseButton, MouseDownEvent, MouseExitEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Render, RenderOnce, ScrollEvent,
-    ScrollHandle, Styled, Task, Window, canvas, div, point, px, quad, size,
+    App, BorderStyle, Bounds, Context, Corners, CursorStyle, DispatchPhase, Edges, ElementId,
+    EntityId, HitboxBehavior, Hsla, IntoElement, ListState, MouseButton, MouseDownEvent,
+    MouseExitEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Render, RenderOnce,
+    ScrollEvent, ScrollHandle, Styled, Task, Window, canvas, div, point, px, quad, size,
 };
 
 use crate::theme::ActiveTheme;
@@ -560,6 +560,8 @@ impl RenderOnce for Scrollbar {
 
                     return;
                 }
+
+                window.set_cursor_style(CursorStyle::Arrow, &hitbox);
 
                 let max_scroll_y = match target {
                     ScrollTarget::Handle(_) | ScrollTarget::Custom { .. } => base_max_scroll_y,

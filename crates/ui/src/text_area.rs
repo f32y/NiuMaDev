@@ -11,7 +11,7 @@ use gpui::{
     Style, Styled, TextAlign, TextRun, Window, WrappedLine, div, fill, point, px, relative, size,
 };
 
-use crate::scrollbar::Scrollbar;
+use crate::scrollbar::{SCROLLBAR_TRACK_WIDTH, Scrollbar};
 use crate::text_buffer::{
     CmdEnterKey, CmdShiftEnterKey, Down, EditableTextView, EnterKey, PageDown, PageUp, SelectDown,
     SelectUp, ShiftEnterKey, SubmitShortcut, TabKey, TextBuffer, TextBufferSnapshot,
@@ -116,6 +116,7 @@ pub struct TextAreaView {
     measured_content_height: Pixels,
     is_selecting: bool,
     pending_ime_sync: bool,
+    pending_scroll_cursor_into_view: bool,
     context_menu_position: Option<Point<Pixels>>,
     context_menu_epoch: u64,
     context_menu_can_paste: bool,
@@ -151,6 +152,7 @@ impl TextAreaView {
             measured_content_height: px(2.0 * LINE_HEIGHT),
             is_selecting: false,
             pending_ime_sync: false,
+            pending_scroll_cursor_into_view: false,
             context_menu_position: None,
             context_menu_epoch: 0,
             context_menu_can_paste: false,
@@ -254,6 +256,10 @@ impl TextAreaView {
         self.buffer.cursor_offset()
     }
 
+    pub fn scroll_handle(&self) -> &ScrollHandle {
+        &self.scroll_handle
+    }
+
     pub fn replace_byte_range(
         &mut self,
         range: Range<usize>,
@@ -294,6 +300,7 @@ impl TextAreaView {
         self.buffer.set_text(next);
 
         self.pending_ime_sync = false;
+        self.pending_scroll_cursor_into_view = true;
 
         window.notify_text_input_changed(&self.focus_handle);
 
@@ -307,6 +314,8 @@ impl TextAreaView {
         cx: &mut Context<Self>,
     ) {
         self.buffer.set_text(value);
+
+        self.pending_scroll_cursor_into_view = true;
 
         if let Some(window) = window {
             self.pending_ime_sync = false;
@@ -338,6 +347,7 @@ impl TextAreaView {
         self.buffer.restore_snapshot(snapshot.buffer);
 
         self.is_selecting = false;
+        self.pending_scroll_cursor_into_view = false;
         self.context_menu_position = None;
 
         self.scroll_handle.set_offset(snapshot.scroll_offset);
@@ -369,6 +379,9 @@ impl TextAreaView {
 
         if self.buffer.clear() {
             self.pending_ime_sync = false;
+            self.pending_scroll_cursor_into_view = false;
+
+            self.scroll_handle.set_offset(point(px(0.0), px(0.0)));
 
             window.notify_text_input_changed(&self.focus_handle);
 
@@ -516,12 +529,24 @@ impl TextAreaView {
         (effective_height / LINE_HEIGHT).floor().max(1.0) as isize
     }
 
-    fn scroll_cursor_into_view(&self) {
+    fn scroll_cursor_into_view(&self) -> bool {
         let viewport_height = f32::from(self.scroll_handle.bounds().size.height);
         let max_scroll = f32::from(self.scroll_handle.max_offset().y);
 
-        if viewport_height <= 0.0 || max_scroll <= 0.0 {
-            return;
+        if viewport_height <= 0.0 {
+            return false;
+        }
+
+        if max_scroll <= 0.0 {
+            let offset = self.scroll_handle.offset();
+
+            if f32::from(offset.y).abs() > 0.5 {
+                self.scroll_handle.set_offset(point(offset.x, px(0.0)));
+
+                return true;
+            }
+
+            return false;
         }
 
         let Some(cursor_pos) = position_for_byte_index(
@@ -529,32 +554,39 @@ impl TextAreaView {
             self.buffer.cursor_offset(),
             px(LINE_HEIGHT),
         ) else {
-            return;
+            return false;
         };
 
-        let pad_top = if self.frameless { 12.0 } else { 10.0 };
+        let (pad_top, pad_bottom) = if self.frameless {
+            (12.0, 6.0)
+        } else {
+            (10.0, 10.0)
+        };
 
-        let cursor_top = pad_top + f32::from(cursor_pos.y);
-        let cursor_bottom = cursor_top + LINE_HEIGHT;
+        let cursor_top = f32::from(cursor_pos.y);
+        let cursor_bottom = pad_top + cursor_top + LINE_HEIGHT + pad_bottom;
         let current_scroll = (-f32::from(self.scroll_handle.offset().y)).clamp(0.0, max_scroll);
 
         let target_scroll = if cursor_top < current_scroll {
-            if f32::from(cursor_pos.y) <= 0.0 {
-                0.0
-            } else {
-                cursor_top
-            }
+            cursor_top
         } else if cursor_bottom > current_scroll + viewport_height {
             cursor_bottom - viewport_height
         } else {
-            return;
+            return false;
         };
 
         let clamped = target_scroll.clamp(0.0, max_scroll);
+
+        if (clamped - current_scroll).abs() <= 0.5 {
+            return false;
+        }
+
         let current_x = self.scroll_handle.offset().x;
 
         self.scroll_handle
             .set_offset(point(current_x, px(-clamped)));
+
+        true
     }
 
     fn move_vertically(
@@ -697,8 +729,8 @@ impl EditableTextView for TextAreaView {
     }
 
     fn after_cursor_move(&mut self, scroll: bool, cx: &mut Context<Self>) {
-        if scroll {
-            self.scroll_cursor_into_view();
+        if scroll && self.scroll_cursor_into_view() {
+            cx.notify();
         }
 
         cx.emit(TextAreaEvent::CursorMoved(self.buffer.cursor_offset()));
@@ -708,8 +740,8 @@ impl EditableTextView for TextAreaView {
         self.scroll_cursor_into_view();
     }
 
-    fn after_line_or_word_delete(&mut self) {
-        self.scroll_cursor_into_view();
+    fn after_text_change(&mut self) {
+        self.pending_scroll_cursor_into_view = true;
     }
 }
 
@@ -1026,10 +1058,30 @@ impl Element for MultiLineTextElement {
             let max_h = input.max_lines as f32 * LINE_HEIGHT;
             let clamped = px(f32::from(content_height).clamp(min_h, max_h));
 
-            if (f32::from(input.measured_content_height) - f32::from(clamped)).abs() > 0.5 {
+            let height_changed =
+                (f32::from(input.measured_content_height) - f32::from(clamped)).abs() > 0.5;
+
+            if height_changed {
                 input.measured_content_height = clamped;
 
                 cx.emit(TextAreaEvent::HeightChanged(clamped));
+            }
+
+            if input.pending_scroll_cursor_into_view {
+                let scrolled = input.scroll_cursor_into_view();
+
+                if height_changed {
+                    // Keep pending for one more layout pass in case an outer fixed-height
+                    // container (such as ComposerView's PaneSlot) resizes in response to
+                    // HeightChanged and updates the scroll viewport bounds.
+                    cx.notify();
+                } else {
+                    input.pending_scroll_cursor_into_view = false;
+
+                    if scrolled {
+                        cx.notify();
+                    }
+                }
             }
         });
     }
@@ -1089,6 +1141,12 @@ impl Render for TextAreaView {
             (px(14.0), px(10.0), px(10.0))
         };
 
+        let (scrollbar_top, scrollbar_bottom, scrollbar_right) = if self.frameless {
+            (px(10.0), px(4.0), px(2.0))
+        } else {
+            (px(4.0), px(4.0), px(0.0))
+        };
+
         let mut rendered = container
             .child(
                 div()
@@ -1105,7 +1163,16 @@ impl Render for TextAreaView {
                         min_height,
                     }),
             )
-            .child(Scrollbar::vertical(self.scroll_handle.clone()));
+            .child(
+                div()
+                    .debug_selector(|| "nmt-textarea-scrollbar".to_string())
+                    .absolute()
+                    .top(scrollbar_top)
+                    .bottom(scrollbar_bottom)
+                    .right(scrollbar_right)
+                    .w(SCROLLBAR_TRACK_WIDTH)
+                    .child(Scrollbar::vertical(self.scroll_handle.clone())),
+            );
 
         if let Some(menu_pos) = self.context_menu_position {
             let has_selection = self.buffer.selected_text().is_some();
