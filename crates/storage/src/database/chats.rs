@@ -19,7 +19,7 @@ const CHAT_SELECT_COLUMNS: &str = "chat_id, workspace_id, provider_id, provider_
   chat_kind, parent_chat_id, forked_from_turn, forked_from_item_id, pending_handoff_text,
   tab_order, last_mode_id, last_model_id, last_thought_level,
   usage_used_tokens, usage_window_tokens, plan_json, backend_meta_json,
-  created_at_ms, updated_at_ms, archived_at_ms";
+  created_at_ms, updated_at_ms, last_activity_at_ms, archived_at_ms";
 
 const UPSERT_TOMBSTONE_SQL: &str =
     "INSERT INTO deleted_chats (provider_kind, external_chat_id, chat_id, deleted_at_ms)
@@ -55,7 +55,8 @@ fn map_chat_row(row: &Row<'_>) -> SqliteResult<ChatRecord> {
     let backend_meta_json: String = row.get(23)?;
     let created_at_ms: i64 = row.get(24)?;
     let updated_at_ms: i64 = row.get(25)?;
-    let archived_at_ms: Option<i64> = row.get(26)?;
+    let last_activity_at_ms: Option<i64> = row.get(26)?;
+    let archived_at_ms: Option<i64> = row.get(27)?;
 
     let usage = match (usage_used, usage_window) {
         (Some(used), Some(window)) if window > 0 => Some(ContextUsage {
@@ -102,6 +103,7 @@ fn map_chat_row(row: &Row<'_>) -> SqliteResult<ChatRecord> {
         backend_meta,
         created_at_ms: i64_to_u64(created_at_ms),
         updated_at_ms: i64_to_u64(updated_at_ms),
+        last_activity_at_ms: last_activity_at_ms.map(i64_to_u64),
         archived_at_ms: archived_at_ms.map(i64_to_u64),
     })
 }
@@ -281,10 +283,10 @@ impl DbWrite<'_> {
                chat_kind, parent_chat_id, forked_from_turn, forked_from_item_id, pending_handoff_text,
                tab_order, last_mode_id, last_model_id, last_thought_level,
                usage_used_tokens, usage_window_tokens, plan_json, backend_meta_json,
-               created_at_ms, updated_at_ms, archived_at_ms
+               created_at_ms, updated_at_ms, last_activity_at_ms, archived_at_ms
              ) VALUES (
                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
-               ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27
+               ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28
              )
              ON CONFLICT(chat_id) DO UPDATE SET
                workspace_id = excluded.workspace_id,
@@ -311,6 +313,7 @@ impl DbWrite<'_> {
                plan_json = excluded.plan_json,
                backend_meta_json = excluded.backend_meta_json,
                updated_at_ms = excluded.updated_at_ms,
+               last_activity_at_ms = excluded.last_activity_at_ms,
                archived_at_ms = excluded.archived_at_ms",
         )?;
 
@@ -341,6 +344,7 @@ impl DbWrite<'_> {
             backend_meta_json,
             u64_to_i64(record.created_at_ms),
             u64_to_i64(record.updated_at_ms),
+            record.last_activity_at_ms.map(u64_to_i64),
             record.archived_at_ms.map(u64_to_i64),
         ])?;
 
@@ -478,6 +482,7 @@ impl DbWrite<'_> {
             push_set!("updated_at_ms", SqlValue::Integer(u64_to_i64(v)));
         }
 
+        push_patch_int!("last_activity_at_ms", patch.last_activity_at_ms, u64_to_i64);
         push_patch_int!("archived_at_ms", patch.archived_at_ms, u64_to_i64);
 
         if sets.is_empty() {

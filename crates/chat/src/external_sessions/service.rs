@@ -779,6 +779,14 @@ pub fn commit_prepared_external_chat(
 
         existing.updated_at_ms = existing.updated_at_ms.max(candidate.updated_at_ms);
 
+        existing.last_activity_at_ms = Some(
+            existing
+                .last_activity_at_ms
+                .map_or(existing.updated_at_ms, |prev| {
+                    prev.max(candidate.updated_at_ms)
+                }),
+        );
+
         tx.update_chat(
             &existing.chat_id,
             &ChatRecordPatch {
@@ -788,6 +796,7 @@ pub fn commit_prepared_external_chat(
                 archived_at_ms: FieldPatch::Clear,
                 backend_meta: Some(existing.backend_meta.clone()),
                 updated_at_ms: Some(existing.updated_at_ms),
+                last_activity_at_ms: FieldPatch::from_option(existing.last_activity_at_ms),
                 ..ChatRecordPatch::default()
             },
         )?;
@@ -896,6 +905,7 @@ pub fn commit_prepared_external_chat(
         backend_meta,
         created_at_ms,
         updated_at_ms,
+        last_activity_at_ms: Some(updated_at_ms),
         archived_at_ms: None,
     };
 

@@ -225,6 +225,7 @@ impl ChatRuntime {
             backend_meta: ChatBackendMeta::default(),
             created_at_ms: now,
             updated_at_ms: now,
+            last_activity_at_ms: (max_seq_i64 >= 0).then_some(now),
             archived_at_ms: None,
         };
 
@@ -472,6 +473,8 @@ pub(super) fn fork_local_chat_in_db_with_options(
         },
     };
 
+    let has_forked_items = forked_from_item_id.is_some();
+
     let record = ChatRecord {
         chat_id: chat_id.clone(),
         workspace_id: source.workspace_id,
@@ -502,6 +505,7 @@ pub(super) fn fork_local_chat_in_db_with_options(
         backend_meta,
         created_at_ms: now,
         updated_at_ms: now,
+        last_activity_at_ms: has_forked_items.then_some(now),
         archived_at_ms: None,
     };
 

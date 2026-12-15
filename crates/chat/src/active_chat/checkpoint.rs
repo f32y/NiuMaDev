@@ -229,6 +229,11 @@ impl ActiveChat {
                         plan: Some(plan),
                         backend_meta,
                         updated_at_ms: has_activity_changes.then_some(checkpoint_now),
+                        last_activity_at_ms: if has_activity_changes {
+                            FieldPatch::Set(checkpoint_now)
+                        } else {
+                            FieldPatch::Unchanged
+                        },
                         ..ChatRecordPatch::default()
                     };
 

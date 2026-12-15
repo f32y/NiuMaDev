@@ -836,6 +836,7 @@ impl AppState {
                 existing.hibernated = summary.hibernated;
                 existing.has_external_update = false;
                 existing.updated_at_ms = summary.updated_at_ms;
+                existing.last_activity_at_ms = summary.last_activity_at_ms;
             } else {
                 self.collapsed_workspaces.remove(&summary.workspace_id);
                 self.chats.insert(0, summary);
@@ -1390,13 +1391,22 @@ impl AppState {
             return false;
         };
 
-        if updated_at_ms <= chat.updated_at_ms {
-            return false;
+        let mut changed = false;
+
+        if chat
+            .last_activity_at_ms
+            .is_none_or(|prev| updated_at_ms > prev)
+        {
+            chat.last_activity_at_ms = Some(updated_at_ms);
+            changed = true;
         }
 
-        chat.updated_at_ms = updated_at_ms;
+        if updated_at_ms > chat.updated_at_ms {
+            chat.updated_at_ms = updated_at_ms;
+            changed = true;
+        }
 
-        true
+        changed
     }
 
     /// Advances a chat's last-activity timestamp monotonically when newer user prompts or agent

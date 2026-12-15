@@ -1149,6 +1149,7 @@ async fn find_in_chat_shortcut_opens_find_bar_and_loads_earlier_history_matches(
                 backend_meta: Default::default(),
                 created_at_ms: 1_000,
                 updated_at_ms: 2_000,
+                last_activity_at_ms: Some(2_000),
                 archived_at_ms: None,
             })?;
 
@@ -9515,6 +9516,7 @@ async fn empty_chat_title_falls_back_to_localized_default_in_sidebar_and_topbar(
                 backend_meta: ChatBackendMeta::default(),
                 created_at_ms: now,
                 updated_at_ms: now,
+                last_activity_at_ms: None,
                 archived_at_ms: None,
             };
 
@@ -18659,6 +18661,283 @@ async fn chat_tab_updated_at_tracks_user_messages_and_agent_replies_across_turns
     assert!(
         sidebar_after_tick > sidebar_before_tick,
         "SidebarView must redraw when the relative-time bucket rollover timer fires"
+    );
+}
+
+#[gpui::test]
+async fn sidebar_tabs_omit_active_time_for_terminals_empty_chats_and_resets(
+    cx: &mut TestAppContext,
+) {
+    use nmd_storage::records::ChatRecordPatch;
+
+    use crate::app_state::TerminalRuntimeState;
+
+    init_test_app(cx);
+
+    let dir = TempDir::new().expect("temp dir");
+    let bridge = AppRuntime::open_in_memory(dir.path()).expect("open in-memory db");
+
+    let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
+
+    wait_for_runtime(&bridge, visual_cx).await;
+
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
+
+    let ws = store.update(visual_cx, |store, cx| {
+        store
+            .add_workspace(
+                dir.path().to_string_lossy().to_string(),
+                Some("Tab Timestamps".to_string()),
+                cx,
+            )
+            .expect("add workspace")
+    });
+
+    let empty_chat = store.update(visual_cx, |store, cx| {
+        store
+            .create_chat(
+                Some(ws.id.clone()),
+                None,
+                Some("Fresh Chat".to_string()),
+                cx,
+            )
+            .expect("create empty chat")
+    });
+
+    let term = store.update(visual_cx, |store, cx| {
+        let created = store
+            .create_terminal_tab(Some(ws.id.clone()), None, Some("Shell".to_string()), cx)
+            .expect("create terminal tab");
+
+        store.set_terminal_runtime_state(
+            &created.id,
+            TerminalRuntimeState::Running,
+            None,
+            None,
+            cx,
+        );
+
+        created
+    });
+
+    // Switch back to the empty chat so both rows are idle in the sidebar.
+    store.update(visual_cx, |store, cx| {
+        store.select_chat(&empty_chat.chat_id, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let empty_time_selector: &'static str =
+        Box::leak(format!("chat-row-time:{}", empty_chat.chat_id.as_str()).into_boxed_str());
+
+    let term_status_selector: &'static str =
+        Box::leak(format!("terminal-row-status:{}", term.id.as_str()).into_boxed_str());
+
+    assert_eq!(
+        empty_chat.last_activity_at_ms, None,
+        "new empty chat must start without a last-activity timestamp"
+    );
+    assert!(
+        visual_cx.debug_bounds(empty_time_selector).is_none(),
+        "new empty chat tab must not render an active timestamp"
+    );
+    assert!(
+        visual_cx.debug_bounds(term_status_selector).is_none(),
+        "idle terminal tab must not render a relative active timestamp"
+    );
+
+    // Metadata edits (rename / pin) on an empty chat must not synthesize an active timestamp.
+    store.update(visual_cx, |store, cx| {
+        store
+            .rename_chat(&empty_chat.chat_id, Some("Renamed Empty"), cx)
+            .expect("rename empty chat");
+
+        store
+            .set_chat_pinned(&empty_chat.chat_id, true, cx)
+            .expect("pin empty chat");
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx.debug_bounds(empty_time_selector).is_none(),
+        "renaming or pinning an empty chat must keep active timestamp hidden"
+    );
+
+    // Without any active chat timestamp, advancing the clock must not wake SidebarView.
+    let sidebar_before_idle_tick = view.read_with(visual_cx, |v, cx| v.sidebar_render_count(cx));
+
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_secs(65));
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        view.read_with(visual_cx, |v, cx| v.sidebar_render_count(cx)),
+        sidebar_before_idle_tick,
+        "empty chats and terminal tabs must not schedule relative-time refresh redraws"
+    );
+
+    // Once user input is recorded and persisted, the chat tab displays its active timestamp.
+    let active_ts = empty_chat.updated_at_ms + 1_000;
+
+    bridge
+        .db_for_test()
+        .write({
+            let chat_id = empty_chat.chat_id.clone();
+
+            move |db| {
+                db.update_chat(
+                    &chat_id,
+                    &ChatRecordPatch {
+                        updated_at_ms: Some(active_ts),
+                        last_activity_at_ms: FieldPatch::Set(active_ts),
+                        ..ChatRecordPatch::default()
+                    },
+                )?;
+
+                Ok(())
+            }
+        })
+        .await
+        .expect("persist chat activity timestamp");
+
+    store.update(visual_cx, |store, cx| {
+        store.sync_chat_updated_at(&empty_chat.chat_id, active_ts, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx.debug_bounds(empty_time_selector).is_some(),
+        "chat tab with user input must render its relative active timestamp"
+    );
+
+    // Startup rehydration must preserve persisted last_activity_at_ms directly from `chats`.
+    let second_empty = store.update(visual_cx, |store, cx| {
+        store
+            .create_chat(
+                Some(ws.id.clone()),
+                None,
+                Some("Still Empty".to_string()),
+                cx,
+            )
+            .expect("create second empty chat")
+    });
+
+    visual_cx.run_until_parked();
+
+    let rehydrated = bridge
+        .rehydrate_state_for_test()
+        .await
+        .expect("rehydrate shell state");
+
+    let rehydrated_active = rehydrated
+        .chats
+        .iter()
+        .find(|record| record.chat_id == empty_chat.chat_id)
+        .expect("active chat present in rehydrated rows");
+
+    let rehydrated_empty = rehydrated
+        .chats
+        .iter()
+        .find(|record| record.chat_id == second_empty.chat_id)
+        .expect("empty chat present in rehydrated rows");
+
+    assert_eq!(
+        rehydrated_active.last_activity_at_ms,
+        Some(active_ts),
+        "active chat must preserve persisted last_activity_at_ms across restart"
+    );
+    assert_eq!(
+        rehydrated_empty.last_activity_at_ms, None,
+        "empty chat must keep last_activity_at_ms NULL across restart"
+    );
+
+    // Switch back to the active chat, then reset via `/clear` and `/new`.
+    store.update(visual_cx, |store, cx| {
+        store.select_chat(&empty_chat.chat_id, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let composer = view.read_with(visual_cx, |v, cx| {
+        v.workspace_view().read(cx).composer_view().clone()
+    });
+
+    composer.update_in(visual_cx, |composer, window, cx| {
+        composer.set_draft_text("/clear", window, cx);
+        composer.submit_current(window, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let after_clear_id = store
+        .read_with(visual_cx, |s, _| s.active_chat_id().cloned())
+        .expect("active chat after /clear");
+
+    assert_ne!(after_clear_id, empty_chat.chat_id);
+    assert_eq!(
+        store.read_with(visual_cx, |s, _| {
+            s.chats()
+                .iter()
+                .find(|c| c.chat_id == after_clear_id)
+                .and_then(|c| c.last_activity_at_ms)
+        }),
+        None,
+        "/clear must clear the tab's last-activity timestamp"
+    );
+
+    let after_clear_time_selector: &'static str =
+        Box::leak(format!("chat-row-time:{}", after_clear_id.as_str()).into_boxed_str());
+
+    assert!(
+        visual_cx.debug_bounds(after_clear_time_selector).is_none(),
+        "/clear must hide the active timestamp on the reset chat tab"
+    );
+
+    // Give the reset chat activity again, then run `/new` and verify active time is cleared again.
+    store.update(visual_cx, |store, cx| {
+        store.sync_chat_updated_at(&after_clear_id, active_ts + 5_000, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx.debug_bounds(after_clear_time_selector).is_some(),
+        "reset chat must show active timestamp again once new input arrives"
+    );
+
+    composer.update_in(visual_cx, |composer, window, cx| {
+        composer.set_draft_text("/new", window, cx);
+        composer.submit_current(window, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let after_new_id = store
+        .read_with(visual_cx, |s, _| s.active_chat_id().cloned())
+        .expect("active chat after /new");
+
+    assert_ne!(after_new_id, after_clear_id);
+    assert_eq!(
+        store.read_with(visual_cx, |s, _| {
+            s.chats()
+                .iter()
+                .find(|c| c.chat_id == after_new_id)
+                .and_then(|c| c.last_activity_at_ms)
+        }),
+        None,
+        "/new must clear the tab's last-activity timestamp"
+    );
+
+    let after_new_time_selector: &'static str =
+        Box::leak(format!("chat-row-time:{}", after_new_id.as_str()).into_boxed_str());
+
+    assert!(
+        visual_cx.debug_bounds(after_new_time_selector).is_none(),
+        "/new must hide the active timestamp on the reset chat tab"
     );
 }
 

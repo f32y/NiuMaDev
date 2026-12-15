@@ -217,6 +217,7 @@ pub struct ChatSummary {
     pub forked_from_item_id: Option<TranscriptItemId>,
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
+    pub last_activity_at_ms: Option<u64>,
 }
 
 impl From<ChatRecord> for ChatSummary {
@@ -246,6 +247,7 @@ impl From<ChatRecord> for ChatSummary {
             forked_from_item_id: record.forked_from_item_id,
             created_at_ms: record.created_at_ms,
             updated_at_ms: record.updated_at_ms,
+            last_activity_at_ms: record.last_activity_at_ms,
         }
     }
 }

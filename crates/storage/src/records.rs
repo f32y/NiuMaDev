@@ -139,6 +139,7 @@ pub struct ChatRecord {
     pub backend_meta: ChatBackendMeta,
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
+    pub last_activity_at_ms: Option<u64>,
     pub archived_at_ms: Option<u64>,
 }
 
@@ -175,6 +176,7 @@ pub struct ChatRecordPatch {
     pub plan: Option<Vec<PlanStep>>,
     pub backend_meta: Option<ChatBackendMeta>,
     pub updated_at_ms: Option<u64>,
+    pub last_activity_at_ms: FieldPatch<u64>,
     pub archived_at_ms: FieldPatch<u64>,
 }
 

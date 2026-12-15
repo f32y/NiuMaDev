@@ -278,9 +278,16 @@ impl ActiveChat {
                                 }
                             }
 
+                            let has_remaining_items = db
+                                .read()
+                                .get_transcript_tail(&chat_id_write, 1)
+                                .map(|tail| tail.total_items > 0)
+                                .unwrap_or(false);
+
                             record.usage = None;
                             record.plan = Vec::new();
                             record.updated_at_ms = rewind_now;
+                            record.last_activity_at_ms = has_remaining_items.then_some(rewind_now);
 
                             let _ = db.upsert_chat(&record);
                         }

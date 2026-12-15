@@ -137,6 +137,7 @@ fn make_chat(id: &str, ws_id: &str, provider_id: Option<&str>) -> ChatRecord {
         backend_meta: ChatBackendMeta::default(),
         created_at_ms: 100,
         updated_at_ms: 200,
+        last_activity_at_ms: Some(200),
         archived_at_ms: None,
     }
 }
@@ -1790,6 +1791,118 @@ fn pinned_workspaces_and_chats_persist_and_archive_clears_pin() {
 
         assert_eq!(archived.lifecycle, ChatLifecycle::Archived);
         assert!(!archived.pinned);
+
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn migrates_v9_to_v10_and_backfills_chat_last_activity_at_ms() {
+    use nmd_protocol::chat::{
+        ChatBackendMeta, ExternalImportMeta, TranscriptItem, UserMessageItem,
+    };
+    use nmd_protocol::workspace::ExternalChatSource;
+
+    let dir = tempdir().expect("temp dir");
+    let db_path = dir.path().join("migrate-v9-to-v10.sqlite3");
+
+    {
+        let (db, ()) = Database::open_and_hydrate(&db_path, |db| {
+            let ws = make_workspace("ws-v10", "/repo-v10", None);
+
+            db.upsert_workspace(&ws, None)?;
+
+            let mut empty_chat = make_chat("chat-empty", "ws-v10", None);
+
+            empty_chat.updated_at_ms = 5_000;
+            empty_chat.last_activity_at_ms = None;
+
+            db.upsert_chat(&empty_chat)?;
+
+            let mut active_chat = make_chat("chat-active", "ws-v10", None);
+
+            active_chat.updated_at_ms = 9_000;
+            active_chat.last_activity_at_ms = None;
+
+            db.upsert_chat(&active_chat)?;
+
+            db.append_transcript_items(
+                &active_chat.chat_id,
+                0,
+                &[TranscriptItem::UserMessage(Box::new(UserMessageItem {
+                    id: TranscriptItemId::from("u-v10-1"),
+                    turn: 1,
+                    text: "Persisted message".to_string(),
+                    attachments: Vec::new(),
+                    references: None,
+                    created_at_ms: 7_500,
+                }))],
+            )?;
+
+            let mut external_chat = make_chat("chat-external", "ws-v10", None);
+
+            external_chat.updated_at_ms = 8_200;
+            external_chat.last_activity_at_ms = None;
+
+            external_chat.backend_meta = ChatBackendMeta {
+                external_import: Some(ExternalImportMeta {
+                    source: ExternalChatSource::Claude,
+                    imported_at_ms: 8_200,
+                    source_cwd: None,
+                    file_path: None,
+                    synced_mtime_ms: None,
+                    synced_size_bytes: None,
+                    dismissed_mtime_ms: None,
+                    dismissed_size_bytes: None,
+                    last_local_write_at_ms: None,
+                }),
+                ..ChatBackendMeta::default()
+            };
+
+            db.upsert_chat(&external_chat)?;
+
+            Ok(())
+        })
+        .unwrap();
+
+        drop(db);
+
+        // Simulate a v9 database without chats.last_activity_at_ms.
+        let raw = Connection::open(&db_path).unwrap();
+
+        raw.execute_batch(
+            "ALTER TABLE chats DROP COLUMN last_activity_at_ms; PRAGMA user_version = 9;",
+        )
+        .unwrap();
+    }
+
+    let _ = Database::open_and_hydrate(&db_path, |db| {
+        assert_eq!(db.read().schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+
+        let empty = db
+            .read()
+            .get_chat(&ChatId::from("chat-empty"))
+            .unwrap()
+            .expect("empty chat exists");
+
+        assert_eq!(empty.last_activity_at_ms, None);
+
+        let active = db
+            .read()
+            .get_chat(&ChatId::from("chat-active"))
+            .unwrap()
+            .expect("active chat exists");
+
+        assert_eq!(active.last_activity_at_ms, Some(7_500));
+
+        let external = db
+            .read()
+            .get_chat(&ChatId::from("chat-external"))
+            .unwrap()
+            .expect("external chat exists");
+
+        assert_eq!(external.last_activity_at_ms, Some(8_200));
 
         Ok(())
     })

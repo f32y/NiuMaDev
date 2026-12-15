@@ -810,6 +810,7 @@ impl ChatRuntime {
             backend_meta: ChatBackendMeta::default(),
             created_at_ms: now,
             updated_at_ms: now,
+            last_activity_at_ms: None,
             archived_at_ms: None,
         };
 

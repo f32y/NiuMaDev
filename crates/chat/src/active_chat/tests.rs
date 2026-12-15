@@ -75,6 +75,7 @@ fn test_chat_record(
         backend_meta: ChatBackendMeta::default(),
         created_at_ms: 0,
         updated_at_ms: 0,
+        last_activity_at_ms: None,
         archived_at_ms: None,
     }
 }
@@ -1435,6 +1436,7 @@ async fn incremental_checkpoint_preserves_untouched_rows_and_start_turn_does_not
         backend_meta: ChatBackendMeta::default(),
         created_at_ms: 1,
         updated_at_ms: 1,
+        last_activity_at_ms: None,
         archived_at_ms: None,
     };
 
@@ -1626,6 +1628,7 @@ async fn client_managed_mcp_permissions_support_session_and_always_allow() {
         backend_meta: ChatBackendMeta::default(),
         created_at_ms: 1,
         updated_at_ms: 1,
+        last_activity_at_ms: None,
         archived_at_ms: None,
     };
 
@@ -1953,6 +1956,7 @@ async fn antigravity_auto_allow_mcp_in_auto_mode_respects_mode_and_live_toggle()
         backend_meta: ChatBackendMeta::default(),
         created_at_ms: 1,
         updated_at_ms: 1,
+        last_activity_at_ms: None,
         archived_at_ms: None,
     };
 
@@ -2400,6 +2404,7 @@ async fn context_compacted_client_event_emits_deduplicated_notice() {
         backend_meta: ChatBackendMeta::default(),
         created_at_ms: 1,
         updated_at_ms: 1,
+        last_activity_at_ms: None,
         archived_at_ms: None,
     };
 
@@ -2534,6 +2539,7 @@ async fn continuing_conversation_dismisses_pending_artifact_review_while_explici
         backend_meta: ChatBackendMeta::default(),
         created_at_ms: 1,
         updated_at_ms: 1,
+        last_activity_at_ms: None,
         archived_at_ms: None,
     };
 
@@ -2816,6 +2822,7 @@ async fn turn_status_persists_completed_plan_and_clears_slot_on_next_turn() {
         backend_meta: ChatBackendMeta::default(),
         created_at_ms: 1,
         updated_at_ms: 1,
+        last_activity_at_ms: None,
         archived_at_ms: None,
     };
 
@@ -3073,6 +3080,7 @@ async fn completed_turn_promotes_trailing_in_progress_plan_step_in_slot_and_snap
         backend_meta: ChatBackendMeta::default(),
         created_at_ms: 1,
         updated_at_ms: 1,
+        last_activity_at_ms: None,
         archived_at_ms: None,
     };
 
@@ -3319,6 +3327,7 @@ async fn sync_provider_updates_identity_and_model_switch_serializes_before_turn(
         backend_meta: ChatBackendMeta::default(),
         created_at_ms: 1,
         updated_at_ms: 1,
+        last_activity_at_ms: None,
         archived_at_ms: None,
     };
 
@@ -3532,6 +3541,7 @@ async fn cancelling_subagent_history_load_releases_in_flight_slot_and_non_tokio_
         backend_meta: ChatBackendMeta::default(),
         created_at_ms: 1,
         updated_at_ms: 1,
+        last_activity_at_ms: None,
         archived_at_ms: None,
     };
 

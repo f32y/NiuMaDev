@@ -520,9 +520,8 @@ impl SidebarView {
                         if let Some(&term_idx) = self.terminal_index_by_id.get(term_id)
                             && let Some(term) = self.last_slice.terminals.get(term_idx)
                         {
-                            body = body.child(
-                                self.render_terminal_row(term, tab_index, current_ms, palette, cx),
-                            );
+                            body =
+                                body.child(self.render_terminal_row(term, tab_index, palette, cx));
                         }
                     }
                 }
@@ -567,7 +566,7 @@ impl SidebarView {
         is_menu_open: bool,
         drag_payload: DraggedWorkspaceTab,
         title_cluster: AnyElement,
-        trailing_status: AnyElement,
+        trailing_status: Option<AnyElement>,
         action_slug: &'static str,
         action_icon: IconName,
         action_tooltip: SharedString,
@@ -676,7 +675,8 @@ impl SidebarView {
             row = row.hover(move |style| style.bg(hover_surface));
         }
 
-        row.on_mouse_down(MouseButton::Left, cx.listener(on_left_down))
+        let mut row = row
+            .on_mouse_down(MouseButton::Left, cx.listener(on_left_down))
             .on_mouse_down(MouseButton::Right, cx.listener(on_right_down))
             .on_drag(drag_payload, |dragged, offset, _window, cx| {
                 cx.new(|_| DraggedSidebarPillPreview {
@@ -728,8 +728,10 @@ impl SidebarView {
                     }
                 }),
             )
-            .child(title_cluster)
-            .child(
+            .child(title_cluster);
+
+        if let Some(trailing_status) = trailing_status {
+            row = row.child(
                 div()
                     .debug_selector(move || status_dbg.clone())
                     .flex()
@@ -740,51 +742,53 @@ impl SidebarView {
                     .opacity(1.0)
                     .group_hover(row_group.clone(), |style| style.opacity(0.0))
                     .child(trailing_status),
-            )
-            .child(
-                div()
-                    .debug_selector(move || actions_dbg.clone())
-                    .absolute()
-                    .right(px(4.0))
-                    .top_0()
-                    .bottom_0()
-                    .flex()
-                    .items_center()
-                    .pl(px(18.0))
-                    .rounded_r(px(7.0))
-                    .bg(actions_fade)
-                    .opacity(0.0)
-                    .group_hover(row_group, |style| style.opacity(1.0))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(
-                        div()
-                            .id(SharedString::from(format!(
-                                "{kind_prefix}-row-{action_slug}-{raw_id}"
-                            )))
-                            .debug_selector(move || action_btn_dbg.clone())
-                            .group(action_btn_group.clone())
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .size(px(22.0))
-                            .rounded(px(6.0))
-                            .cursor_pointer()
-                            .hover(move |style| style.bg(action_hover_bg))
-                            .tooltip(tooltip_text(action_tooltip))
-                            .on_mouse_down(MouseButton::Left, cx.listener(on_action))
-                            .child(
-                                svg()
-                                    .path(action_icon.path())
-                                    .size(px(13.0))
-                                    .flex_shrink_0()
-                                    .text_color(base_action_fg)
-                                    .group_hover(action_btn_group, move |style| {
-                                        style.text_color(hover_action_fg)
-                                    }),
-                            ),
-                    ),
-            )
-            .into_any_element()
+            );
+        }
+
+        row.child(
+            div()
+                .debug_selector(move || actions_dbg.clone())
+                .absolute()
+                .right(px(4.0))
+                .top_0()
+                .bottom_0()
+                .flex()
+                .items_center()
+                .pl(px(18.0))
+                .rounded_r(px(7.0))
+                .bg(actions_fade)
+                .opacity(0.0)
+                .group_hover(row_group, |style| style.opacity(1.0))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    div()
+                        .id(SharedString::from(format!(
+                            "{kind_prefix}-row-{action_slug}-{raw_id}"
+                        )))
+                        .debug_selector(move || action_btn_dbg.clone())
+                        .group(action_btn_group.clone())
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(22.0))
+                        .rounded(px(6.0))
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(action_hover_bg))
+                        .tooltip(tooltip_text(action_tooltip))
+                        .on_mouse_down(MouseButton::Left, cx.listener(on_action))
+                        .child(
+                            svg()
+                                .path(action_icon.path())
+                                .size(px(13.0))
+                                .flex_shrink_0()
+                                .text_color(base_action_fg)
+                                .group_hover(action_btn_group, move |style| {
+                                    style.text_color(hover_action_fg)
+                                }),
+                        ),
+                ),
+        )
+        .into_any_element()
     }
 
     pub(super) fn render_chat_row(
@@ -827,7 +831,11 @@ impl SidebarView {
 
         let display_title = display_chat_title(&chat.title, cx);
         let title_str = display_title.to_string();
-        let relative = format_relative_time(chat.updated_at_ms, current_ms);
+
+        let relative = chat
+            .last_activity_at_ms
+            .map(|ts| format_relative_time(ts, current_ms));
+
         let tab_ref = WorkspaceTabRef::Chat(chat.chat_id.clone());
 
         let drag_payload = DraggedWorkspaceTab {
@@ -975,7 +983,6 @@ impl SidebarView {
         &self,
         term: &TerminalSummary,
         tab_index: usize,
-        current_ms: u64,
         palette: &SidebarRowPalette,
         cx: &Context<Self>,
     ) -> impl IntoElement {
@@ -1015,7 +1022,6 @@ impl SidebarView {
             .clone()
             .unwrap_or_else(|| display_title.clone());
 
-        let relative = format_relative_time(term.updated_at_ms, current_ms);
         let tab_ref = WorkspaceTabRef::Terminal(term.id.clone());
 
         let drag_payload = DraggedWorkspaceTab {
@@ -1076,7 +1082,7 @@ impl SidebarView {
             is_menu_open,
             drag_payload,
             title_cluster.into_any_element(),
-            render_terminal_trailing_status(term, relative, cx),
+            render_terminal_trailing_status(term, cx),
             "close",
             IconName::X,
             tr!(cx, "terminal.close_tab"),
@@ -1116,16 +1122,18 @@ impl SidebarView {
 
 fn render_chat_trailing_status(
     chat: &ChatSummary,
-    relative_time: String,
+    relative_time: Option<String>,
     cx: &Context<SidebarView>,
-) -> AnyElement {
+) -> Option<AnyElement> {
     let theme = cx.theme();
 
     if chat.hibernated {
-        return Icon::new(IconName::Moon)
-            .size(px(13.0))
-            .color(theme.fg_muted.opacity(0.70))
-            .into_any_element();
+        return Some(
+            Icon::new(IconName::Moon)
+                .size(px(13.0))
+                .color(theme.fg_muted.opacity(0.70))
+                .into_any_element(),
+        );
     }
 
     let main_loading = is_chat_busy(chat) || chat.activity.active_subagent_count > 0;
@@ -1168,79 +1176,86 @@ fn render_chat_trailing_status(
             icon = icon.color(color);
         }
 
-        return icon.into_any_element();
+        return Some(icon.into_any_element());
     }
 
     match chat.phase {
-        ChatPhase::AuthRequired => Icon::new(IconName::Lock)
-            .size(px(14.0))
-            .color(theme.warn)
-            .into_any_element(),
-        ChatPhase::Error => Icon::new(IconName::CircleAlert)
-            .size(px(14.0))
-            .color(theme.danger)
-            .into_any_element(),
-        _ => div()
-            .debug_selector({
-                let chat_id = chat.chat_id.clone();
+        ChatPhase::AuthRequired => Some(
+            Icon::new(IconName::Lock)
+                .size(px(14.0))
+                .color(theme.warn)
+                .into_any_element(),
+        ),
+        ChatPhase::Error => Some(
+            Icon::new(IconName::CircleAlert)
+                .size(px(14.0))
+                .color(theme.danger)
+                .into_any_element(),
+        ),
+        _ => relative_time.map(|relative_time| {
+            div()
+                .debug_selector({
+                    let chat_id = chat.chat_id.clone();
 
-                move || format!("chat-row-time:{}", chat_id.as_str())
-            })
-            .text_size(px(11.5))
-            .text_color(theme.fg_muted.opacity(0.75))
-            .child(relative_time)
-            .into_any_element(),
+                    move || format!("chat-row-time:{}", chat_id.as_str())
+                })
+                .text_size(px(11.5))
+                .text_color(theme.fg_muted.opacity(0.75))
+                .child(relative_time)
+                .into_any_element()
+        }),
     }
 }
 
 fn render_terminal_trailing_status(
     term: &TerminalSummary,
-    relative_time: String,
     cx: &Context<SidebarView>,
-) -> AnyElement {
+) -> Option<AnyElement> {
     let theme = cx.theme();
 
-    // Status priority: Exited > Spawning/Busy > Hibernated > relative timestamp.
+    // Status priority: Exited > Spawning/Busy > Hibernated; idle terminals omit timestamps.
     if let TerminalRuntimeState::Exited(code) = term.state {
         let label = match code {
             Some(c) => format!("{c}"),
             None => "×".to_string(),
         };
 
-        return div()
-            .flex()
-            .items_center()
-            .gap(px(4.0))
-            .child(div().size(px(6.0)).rounded_full().bg(theme.warn))
-            .child(
-                div()
-                    .text_size(px(11.0))
-                    .text_color(theme.warn)
-                    .child(label),
-            )
-            .into_any_element();
+        return Some(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(4.0))
+                .child(div().size(px(6.0)).rounded_full().bg(theme.warn))
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(theme.warn)
+                        .child(label),
+                )
+                .into_any_element(),
+        );
     }
 
     if term.state == TerminalRuntimeState::Spawning || term.busy {
-        return PromptCaretIndicator::new(SharedString::from(format!(
-            "sidebar-term-caret-{}",
-            term.id.as_str()
-        )))
-        .size(px(14.0))
-        .color(theme.accent)
-        .into_any_element();
+        return Some(
+            PromptCaretIndicator::new(SharedString::from(format!(
+                "sidebar-term-caret-{}",
+                term.id.as_str()
+            )))
+            .size(px(14.0))
+            .color(theme.accent)
+            .into_any_element(),
+        );
     }
 
     if term.hibernated {
-        return Icon::new(IconName::Moon)
-            .size(px(13.0))
-            .color(theme.fg_muted.opacity(0.70))
-            .into_any_element();
+        return Some(
+            Icon::new(IconName::Moon)
+                .size(px(13.0))
+                .color(theme.fg_muted.opacity(0.70))
+                .into_any_element(),
+        );
     }
 
-    div()
-        .text_size(px(11.5))
-        .text_color(theme.fg_muted.opacity(0.75))
-        .child(relative_time)
-        .into_any_element()
+    None
 }

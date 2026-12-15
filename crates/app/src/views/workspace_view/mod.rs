@@ -2425,6 +2425,7 @@ fn active_content_non_structural_only(
         && prev_chat.chat_id == next_chat.chat_id
     {
         next_chat.updated_at_ms = prev_chat.updated_at_ms;
+        next_chat.last_activity_at_ms = prev_chat.last_activity_at_ms;
         next_chat.activity = prev_chat.activity.clone();
     }
 

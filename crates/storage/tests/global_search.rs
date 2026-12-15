@@ -61,6 +61,7 @@ fn make_chat(
         backend_meta: Default::default(),
         created_at_ms: updated_at_ms.saturating_sub(1000),
         updated_at_ms,
+        last_activity_at_ms: Some(updated_at_ms),
         archived_at_ms: (lifecycle == ChatLifecycle::Archived).then_some(updated_at_ms),
     }
 }

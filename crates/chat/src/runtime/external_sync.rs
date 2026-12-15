@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use nmd_base::FieldPatch;
 use nmd_base::id::{BackgroundTaskId, ChatId};
 use nmd_platform::blocking::spawn_blocking;
 use nmd_protocol::chat::BackgroundTaskOutputSnapshot;
@@ -225,11 +226,20 @@ impl ChatRuntime {
 
                     next_record.updated_at_ms = next_record.updated_at_ms.max(reload_now);
 
+                    next_record.last_activity_at_ms = Some(
+                        next_record
+                            .last_activity_at_ms
+                            .map_or(next_record.updated_at_ms, |prev| prev.max(reload_now)),
+                    );
+
                     tx.update_chat(
                         &chat_id_write,
                         &ChatRecordPatch {
                             backend_meta: Some(next_record.backend_meta.clone()),
                             updated_at_ms: Some(next_record.updated_at_ms),
+                            last_activity_at_ms: FieldPatch::from_option(
+                                next_record.last_activity_at_ms,
+                            ),
                             ..ChatRecordPatch::default()
                         },
                     )?;

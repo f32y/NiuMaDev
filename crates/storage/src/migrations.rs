@@ -2,7 +2,7 @@ use rusqlite::Connection;
 
 use crate::error::StorageError;
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 9;
+pub const CURRENT_SCHEMA_VERSION: u32 = 10;
 
 pub const SEARCH_INDEX_BACKFILL_STATE_KEY: &str = "search_index_backfill_v1";
 
@@ -156,6 +156,7 @@ CREATE TABLE chats (
   backend_meta_json    TEXT NOT NULL DEFAULT '{}',
   created_at_ms        INTEGER NOT NULL,
   updated_at_ms        INTEGER NOT NULL,
+  last_activity_at_ms  INTEGER,
   archived_at_ms       INTEGER
 );
 
@@ -587,6 +588,12 @@ const MIGRATIONS: &[MigrationStep] = &[
         disable_foreign_keys: false,
         apply: apply_v8_to_v9_migration,
     },
+    MigrationStep {
+        from_version: 9,
+        target_version: 10,
+        disable_foreign_keys: false,
+        apply: apply_v9_to_v10_migration,
+    },
 ];
 
 pub(crate) fn run_migrations(conn: &Connection) -> Result<(), StorageError> {
@@ -895,6 +902,30 @@ fn apply_v8_to_v9_migration(conn: &Connection) -> Result<(), StorageError> {
          DROP INDEX IF EXISTS idx_chats_ws_lifecycle_order;
          CREATE INDEX idx_chats_ws_lifecycle_order
            ON chats(workspace_id, lifecycle, pinned DESC, tab_order ASC, updated_at_ms DESC);",
+    )?;
+
+    Ok(())
+}
+
+fn apply_v9_to_v10_migration(conn: &Connection) -> Result<(), StorageError> {
+    if !has_column(conn, "chats", "last_activity_at_ms")? {
+        conn.execute_batch("ALTER TABLE chats ADD COLUMN last_activity_at_ms INTEGER;")?;
+    }
+
+    // Backfill existing chats that already have transcript items or came from external imports
+    // so fresh empty chats remain NULL and omit active timestamps in sidebar tabs.
+    conn.execute(
+        "UPDATE chats
+         SET last_activity_at_ms = COALESCE(
+           NULLIF((SELECT MAX(t.created_at_ms) FROM transcript_items t WHERE t.chat_id = chats.chat_id), 0),
+           updated_at_ms
+         )
+         WHERE last_activity_at_ms IS NULL
+           AND (
+             EXISTS (SELECT 1 FROM transcript_items t WHERE t.chat_id = chats.chat_id)
+             OR backend_meta_json LIKE '%\"externalImport\":{%'
+           )",
+        [],
     )?;
 
     Ok(())

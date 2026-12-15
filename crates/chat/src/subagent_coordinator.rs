@@ -1580,6 +1580,7 @@ mod tests {
                 backend_meta: ChatBackendMeta::default(),
                 created_at_ms: 1,
                 updated_at_ms: 1,
+                last_activity_at_ms: None,
                 archived_at_ms: None,
             })
             .expect("chat");

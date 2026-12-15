@@ -512,16 +512,10 @@ impl SidebarView {
             .chats
             .iter()
             .filter(|chat| !chat.hibernated && !collapsed.iter().any(|id| id == &chat.workspace_id))
-            .map(|chat| next_relative_time_refresh_delay_ms(chat.updated_at_ms, current_ms));
+            .filter_map(|chat| chat.last_activity_at_ms)
+            .map(|ts| next_relative_time_refresh_delay_ms(ts, current_ms));
 
-        let terminal_delays = self
-            .last_slice
-            .terminals
-            .iter()
-            .filter(|term| !term.hibernated && !collapsed.iter().any(|id| id == &term.workspace_id))
-            .map(|term| next_relative_time_refresh_delay_ms(term.updated_at_ms, current_ms));
-
-        let Some(delay_ms) = chat_delays.chain(terminal_delays).min() else {
+        let Some(delay_ms) = chat_delays.min() else {
             return;
         };
 
@@ -903,7 +897,7 @@ fn sidebar_slices_visually_equal(a: &SidebarSlice, b: &SidebarSlice, current_ms:
         && a.terminals
             .iter()
             .zip(b.terminals.iter())
-            .all(|(lhs, rhs)| sidebar_terminal_visually_equal(lhs, rhs, current_ms))
+            .all(|(lhs, rhs)| sidebar_terminal_visually_equal(lhs, rhs))
 }
 
 fn sidebar_chat_visually_equal(a: &ChatSummary, b: &ChatSummary, current_ms: u64) -> bool {
@@ -914,8 +908,10 @@ fn sidebar_chat_visually_equal(a: &ChatSummary, b: &ChatSummary, current_ms: u64
         && a.title == b.title
         && a.hibernated == b.hibernated
         && a.phase == b.phase
-        && relative_time_bucket(a.updated_at_ms, current_ms)
-            == relative_time_bucket(b.updated_at_ms, current_ms)
+        && a.last_activity_at_ms
+            .map(|ts| relative_time_bucket(ts, current_ms))
+            == b.last_activity_at_ms
+                .map(|ts| relative_time_bucket(ts, current_ms))
         && a.parent_chat_id.is_some() == b.parent_chat_id.is_some()
         && a.has_external_update == b.has_external_update
         && (a.activity.active_subagent_count > 0) == (b.activity.active_subagent_count > 0)
@@ -926,11 +922,7 @@ fn sidebar_chat_visually_equal(a: &ChatSummary, b: &ChatSummary, current_ms: u64
         && a.activity.has_unread == b.activity.has_unread
 }
 
-fn sidebar_terminal_visually_equal(
-    a: &TerminalSummary,
-    b: &TerminalSummary,
-    current_ms: u64,
-) -> bool {
+fn sidebar_terminal_visually_equal(a: &TerminalSummary, b: &TerminalSummary) -> bool {
     a.id == b.id
         && a.workspace_id == b.workspace_id
         && a.profile_id == b.profile_id
@@ -939,6 +931,4 @@ fn sidebar_terminal_visually_equal(
         && a.hibernated == b.hibernated
         && a.state == b.state
         && a.busy == b.busy
-        && relative_time_bucket(a.updated_at_ms, current_ms)
-            == relative_time_bucket(b.updated_at_ms, current_ms)
 }
