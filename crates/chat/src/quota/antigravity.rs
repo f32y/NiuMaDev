@@ -23,7 +23,7 @@ use tokio::time::timeout;
 use crate::error::ChatError;
 use crate::external_sessions::paths::parse_timestamp_ms;
 use crate::provider_ops::{remove_env_key, set_env_key};
-use crate::utils::extract_str_any;
+use crate::utils::{extract_str_any, parse_embedded_json_object};
 
 pub const ANTIGRAVITY_PRINT_TIMEOUT_SECONDS: u64 = 20;
 pub const ANTIGRAVITY_QUOTA_PROBE_TIMEOUT: Duration = Duration::from_secs(25);
@@ -208,37 +208,7 @@ fn resolve_window_spec(
 }
 
 pub fn parse_antigravity_usage_json(stdout: &str) -> Option<Map<String, Value>> {
-    let trimmed = stdout.trim();
-
-    if trimmed.is_empty() {
-        return None;
-    }
-
-    if let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(trimmed) {
-        return Some(obj);
-    }
-
-    for line in trimmed.lines().rev() {
-        let candidate = line.trim();
-
-        if candidate.starts_with('{')
-            && let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(candidate)
-        {
-            return Some(obj);
-        }
-    }
-
-    let first_brace = trimmed.find('{')?;
-    let last_brace = trimmed.rfind('}')?;
-
-    if last_brace > first_brace
-        && let Ok(Value::Object(obj)) =
-            serde_json::from_str::<Value>(&trimmed[first_brace..=last_brace])
-    {
-        return Some(obj);
-    }
-
-    None
+    parse_embedded_json_object(stdout)
 }
 
 fn read_remaining_fraction(bucket: &Map<String, Value>) -> Option<f64> {

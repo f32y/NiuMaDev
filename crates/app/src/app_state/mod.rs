@@ -36,12 +36,14 @@ use anyhow::{Result, bail};
 use gpui::{App, Context, SharedString, Task, WindowAppearance};
 use nmd_base::FieldPatch;
 use nmd_base::id::{ChatId, ProviderId, TerminalId, TranscriptItemId, WorkspaceId};
+use nmd_chat::usage::RefreshTokenUsageOptions;
 use nmd_i18n::{ResolvedLocale, UiLocale};
 use nmd_protocol::provider::{DiscoveredProviderModel, ProviderStatusSnapshot};
 use nmd_protocol::quota::{ProviderQuotaSnapshot, QuotaDisplayMode};
 use nmd_protocol::state::FrameRateLimit;
 use nmd_protocol::terminal::TerminalProfile;
 use nmd_protocol::theme::ThemeAppearance;
+use nmd_protocol::token_usage::{TokenUsageSnapshot, TokenUsageStatus};
 use nmd_protocol::workspace::ExternalChatSyncStatus;
 use nmd_storage::mcp::McpServerConfig;
 use nmd_storage::preferences::{
@@ -127,7 +129,9 @@ impl StateChange {
 
     pub(super) const QUOTA: Self = Self(1 << 5);
 
-    pub(super) const ALL: Self = Self(0b0011_1111);
+    pub(super) const TOKEN_USAGE: Self = Self(1 << 6);
+
+    pub(super) const ALL: Self = Self(0b0111_1111);
 
     pub(super) const fn union(self, other: Self) -> Self {
         Self(self.0 | other.0)
@@ -156,6 +160,11 @@ pub struct AppState {
     last_quota_focus_check_ms: u64,
     quota_watch_task: Option<Task<()>>,
     quota_periodic_task: Option<Task<()>>,
+    token_usage: TokenUsageSnapshot,
+    in_flight_token_usage_sessions: Option<bool>,
+    token_usage_revision: u64,
+    token_usage_watch_task: Option<Task<()>>,
+    token_usage_periodic_task: Option<Task<()>>,
     chats: Vec<ChatSummary>,
     terminals: Vec<TerminalSummary>,
     detected_terminal_profiles: Vec<TerminalProfile>,
@@ -364,6 +373,11 @@ impl AppState {
             last_quota_focus_check_ms: 0,
             quota_watch_task: None,
             quota_periodic_task: None,
+            token_usage: TokenUsageSnapshot::default(),
+            in_flight_token_usage_sessions: None,
+            token_usage_revision: 0,
+            token_usage_watch_task: None,
+            token_usage_periodic_task: None,
             chats,
             terminals,
             detected_terminal_profiles: Vec::new(),
@@ -530,6 +544,20 @@ impl AppState {
 
     pub fn quota_display_mode(&self) -> QuotaDisplayMode {
         self.preferences.quota_display_mode
+    }
+
+    /// Monotonic revision incremented on ccusage token usage snapshot or refresh-state mutations.
+    /// Isolated from `data_revision` so token scans never redraw unrelated shell/chat views.
+    pub fn token_usage_revision(&self) -> u64 {
+        self.token_usage_revision
+    }
+
+    pub fn token_usage(&self) -> &TokenUsageSnapshot {
+        &self.token_usage
+    }
+
+    pub fn is_refreshing_token_usage(&self) -> bool {
+        self.token_usage.status == TokenUsageStatus::Fetching
     }
 
     pub fn workspaces(&self) -> &[WorkspaceConfig] {
@@ -859,6 +887,7 @@ impl AppState {
                 self.runtime_error = None;
 
                 self.start_quota_watchers(cx);
+                self.start_token_usage_watchers(cx);
             }
             Err(message) => {
                 self.runtime_ready = false;
@@ -902,6 +931,7 @@ impl AppState {
                     self.last_quota_focus_check_ms = now;
 
                     self.refresh_provider_quotas(None, false, cx);
+                    self.refresh_token_usage(RefreshTokenUsageOptions::default(), cx);
                 }
             }
         }
@@ -1524,7 +1554,9 @@ impl AppState {
     }
 
     fn bump_revisions(&mut self, change: StateChange) {
-        if change != StateChange::QUOTA {
+        const ISOLATED_REVISIONS: u8 = StateChange::QUOTA.0 | StateChange::TOKEN_USAGE.0;
+
+        if (change.0 & !ISOLATED_REVISIONS) != 0 {
             self.data_revision = self.data_revision.wrapping_add(1);
         }
 
@@ -1543,10 +1575,22 @@ impl AppState {
         if change.contains(StateChange::QUOTA) {
             self.quota_revision = self.quota_revision.wrapping_add(1);
         }
+
+        if change.contains(StateChange::TOKEN_USAGE) {
+            self.token_usage_revision = self.token_usage_revision.wrapping_add(1);
+        }
     }
 
     pub(super) fn notify_quota_only(&mut self, cx: &mut Context<Self>) {
         self.quota_revision = self.quota_revision.wrapping_add(1);
+
+        if self.window_visible {
+            cx.notify();
+        }
+    }
+
+    pub(super) fn notify_token_usage_only(&mut self, cx: &mut Context<Self>) {
+        self.token_usage_revision = self.token_usage_revision.wrapping_add(1);
 
         if self.window_visible {
             cx.notify();
@@ -1608,6 +1652,70 @@ impl AppState {
                     .update(cx, |store, cx| {
                         if store.window_visible && store.window_active {
                             store.refresh_provider_quotas(None, false, cx);
+                        }
+                    })
+                    .is_ok();
+
+                if !alive {
+                    break;
+                }
+            }
+        }));
+    }
+
+    fn start_token_usage_watchers(&mut self, cx: &mut Context<Self>) {
+        let initial = self.runtime.get_token_usage();
+
+        self.apply_token_usage_inner(initial);
+
+        let mut rx = self.runtime.subscribe_token_usage();
+
+        self.token_usage_watch_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                if rx.changed().await.is_err() {
+                    break;
+                }
+
+                let next = rx.borrow_and_update().clone();
+
+                let alive = this
+                    .update(cx, |store, cx| {
+                        store.apply_token_usage(next, cx);
+                    })
+                    .is_ok();
+
+                if !alive {
+                    break;
+                }
+            }
+        }));
+
+        if self.runtime.data_dir().is_none() {
+            return;
+        }
+
+        self.token_usage_periodic_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(2)).await;
+
+            let alive = this
+                .update(cx, |store, cx| {
+                    store.refresh_token_usage(RefreshTokenUsageOptions::default(), cx);
+                })
+                .is_ok();
+
+            if !alive {
+                return;
+            }
+
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_secs(15 * 60))
+                    .await;
+
+                let alive = this
+                    .update(cx, |store, cx| {
+                        if store.window_visible && store.window_active {
+                            store.refresh_token_usage(RefreshTokenUsageOptions::default(), cx);
                         }
                     })
                     .is_ok();
@@ -1870,6 +1978,73 @@ mod tests {
             assert_eq!(s.quota_revision(), rev_after_first + 1);
             assert_eq!(s.data_revision(), base_data);
             assert_eq!(s.settings_revision(), base_settings);
+        });
+    }
+
+    #[gpui::test]
+    async fn token_usage_updates_advance_only_token_usage_revision_and_deduplicate(
+        cx: &mut TestAppContext,
+    ) {
+        use nmd_protocol::token_usage::{TokenUsageSnapshot, TokenUsageStatus, TokenUsageTotals};
+
+        let temp_dir = TempDir::new().expect("create temp dir");
+        let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+
+        let hydrated = bridge
+            .hydrate_initial_state()
+            .expect("hydrate initial state");
+
+        let store = cx.update(|cx| {
+            cx.new(|cx| AppState::hydrate(bridge.clone(), hydrated, WindowAppearance::Dark, cx))
+        });
+
+        let (base_data, base_settings, base_catalog, base_feed, base_quota, base_token) = store
+            .read_with(cx, |s, _| {
+                (
+                    s.data_revision(),
+                    s.settings_revision(),
+                    s.chats_catalog_revision(),
+                    s.feed_revision(),
+                    s.quota_revision(),
+                    s.token_usage_revision(),
+                )
+            });
+
+        let mut snap = TokenUsageSnapshot::idle(42, "Asia/Shanghai".into(), "2026-11-04".into());
+
+        snap.status = TokenUsageStatus::Ok;
+        snap.checked_at_ms = 1_765_800_000_000;
+        snap.updated_at_ms = Some(1_765_800_000_000);
+
+        snap.totals = TokenUsageTotals {
+            total_tokens: 42_000,
+            ..TokenUsageTotals::default()
+        };
+
+        store.update(cx, |s, cx| {
+            s.apply_token_usage(snap.clone(), cx);
+        });
+
+        let rev_after_first = store.read_with(cx, |s, _| {
+            assert_eq!(s.data_revision(), base_data);
+            assert_eq!(s.settings_revision(), base_settings);
+            assert_eq!(s.chats_catalog_revision(), base_catalog);
+            assert_eq!(s.feed_revision(), base_feed);
+            assert_eq!(s.quota_revision(), base_quota);
+            assert_eq!(s.token_usage_revision(), base_token + 1);
+            assert_eq!(s.token_usage().totals.total_tokens, 42_000);
+
+            s.token_usage_revision()
+        });
+
+        // Applying an identical snapshot is a strict no-op (zero redraw).
+        store.update(cx, |s, cx| {
+            s.apply_token_usage(snap, cx);
+        });
+
+        store.read_with(cx, |s, _| {
+            assert_eq!(s.token_usage_revision(), rev_after_first);
+            assert_eq!(s.data_revision(), base_data);
         });
     }
 }

@@ -17,3 +17,39 @@ pub(crate) fn extract_str_any(obj: &Map<String, Value>, keys: &[&str]) -> Option
 
     None
 }
+
+/// Extracts a JSON object from CLI stdout, tolerating leading/trailing banners, warnings,
+/// NDJSON lines, or multi-line pretty-printed payloads.
+pub(crate) fn parse_embedded_json_object(stdout: &str) -> Option<Map<String, Value>> {
+    let trimmed = stdout.trim();
+
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    if let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(trimmed) {
+        return Some(obj);
+    }
+
+    for line in trimmed.lines().rev() {
+        let candidate = line.trim();
+
+        if candidate.starts_with('{')
+            && let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(candidate)
+        {
+            return Some(obj);
+        }
+    }
+
+    let first_brace = trimmed.find('{')?;
+    let last_brace = trimmed.rfind('}')?;
+
+    if last_brace > first_brace
+        && let Ok(Value::Object(obj)) =
+            serde_json::from_str::<Value>(&trimmed[first_brace..=last_brace])
+    {
+        return Some(obj);
+    }
+
+    None
+}

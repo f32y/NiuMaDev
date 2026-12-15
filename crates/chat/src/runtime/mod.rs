@@ -21,6 +21,8 @@ use std::time::Duration;
 
 use nmd_base::id::{BackgroundTaskId, ChatId, ExternalChatId, ProviderId, SubagentId, WorkspaceId};
 use nmd_platform::login_env::LoginShellEnv;
+use nmd_platform::path::resolve_home_dir;
+use nmd_platform::timezone::resolve_local_timezone;
 use nmd_protocol::chat::{
     ArtifactStatus, BlobRef, ChatBackendMeta, ChatPatch, ChatSnapshot, ConversationOutline,
     FileReference, MCP_ALLOW_ALWAYS_OPTION_ID, RewindScope, StoredComposerDraft,
@@ -28,6 +30,7 @@ use nmd_protocol::chat::{
 };
 use nmd_protocol::provider::ProviderKind;
 use nmd_protocol::quota::ProviderQuotaSnapshot;
+use nmd_protocol::token_usage::TokenUsageSnapshot;
 use nmd_protocol::workspace::{ChatKind, ChatLifecycle};
 use nmd_storage::Database;
 use nmd_storage::blob_store::BlobStore;
@@ -72,6 +75,10 @@ use crate::thought_level_memory::{
     did_provider_default_thought_level_change,
 };
 use crate::time::now_ms;
+use crate::usage::{
+    RefreshTokenUsageOptions, ResolvedTokenUsageContext, TokenUsageActorRunner,
+    TokenUsageProbeBackend, TokenUsageService, TokenUsageServiceConfig,
+};
 use crate::view_publisher::{DEFAULT_COALESCE_MS, DEFAULT_PAGE_SIZE, ViewPublisherConfig};
 use crate::workspace::{GitBranchReader, WorkspaceFileIndex, resolve_effective_mcp_servers};
 
@@ -165,6 +172,8 @@ pub struct ChatRuntime {
     host_events: HostEventBus,
     quota_service: ProviderQuotaService,
     quota_actor_runner: Mutex<Option<QuotaActorRunner>>,
+    token_usage_service: TokenUsageService,
+    token_usage_actor_runner: Mutex<Option<TokenUsageActorRunner>>,
     tokio_handle: Mutex<Option<TokioHandle>>,
     file_index: WorkspaceFileIndex,
     git_branch: GitBranchReader,
@@ -203,6 +212,7 @@ impl ChatRuntime {
             };
 
         let (quota_service, quota_actor_runner) = ProviderQuotaService::channel();
+        let (token_usage_service, token_usage_actor_runner) = TokenUsageService::channel();
 
         Arc::new(Self {
             db: config.db,
@@ -221,6 +231,8 @@ impl ChatRuntime {
             host_events: HostEventBus::new(),
             quota_service,
             quota_actor_runner: Mutex::new(Some(quota_actor_runner)),
+            token_usage_service,
+            token_usage_actor_runner: Mutex::new(Some(token_usage_actor_runner)),
             tokio_handle: Mutex::new(TokioHandle::try_current().ok()),
             file_index: WorkspaceFileIndex::default(),
             git_branch: GitBranchReader::new(),
@@ -288,6 +300,12 @@ impl ChatRuntime {
             let host_events = self.host_events.clone();
 
             tokio::spawn(runner.run(backend, host_events, QuotaServiceConfig::default()));
+        }
+
+        if let Some(runner) = self.token_usage_actor_runner.lock().take() {
+            let backend: Arc<dyn TokenUsageProbeBackend> = Arc::new(RuntimeTokenUsageBackend);
+
+            tokio::spawn(runner.run(backend, TokenUsageServiceConfig::default()));
         }
 
         Ok(())
@@ -411,6 +429,24 @@ impl ChatRuntime {
         force: bool,
     ) -> Result<Vec<ProviderQuotaSnapshot>, ChatError> {
         self.quota_service.refresh_quota(provider_id, force).await
+    }
+
+    /// Lock-free read of the latest in-memory ccusage token usage snapshot.
+    pub fn get_token_usage(&self) -> TokenUsageSnapshot {
+        self.token_usage_service.get_snapshot()
+    }
+
+    /// Subscribes to live ccusage token usage snapshot updates.
+    pub fn subscribe_token_usage(&self) -> watch::Receiver<TokenUsageSnapshot> {
+        self.token_usage_service.subscribe()
+    }
+
+    /// Refreshes local token usage via headless `npx ccusage@latest`.
+    pub async fn refresh_token_usage(
+        &self,
+        options: RefreshTokenUsageOptions,
+    ) -> Result<TokenUsageSnapshot, ChatError> {
+        self.token_usage_service.refresh(options).await
     }
 
     fn resolve_tokio_handle(&self) -> Option<TokioHandle> {
@@ -1285,6 +1321,7 @@ impl ChatRuntime {
 
     pub async fn shutdown(&self) {
         self.quota_service.shutdown();
+        self.token_usage_service.shutdown();
 
         let chats: Vec<Arc<ActiveChat>> =
             self.active_chats.lock().drain().map(|(_, v)| v).collect();
@@ -1310,6 +1347,24 @@ impl ChatRuntime {
             coalesce_ms: self.coalesce_ms.load(Ordering::Relaxed),
             ..ViewPublisherConfig::default()
         }
+    }
+}
+
+struct RuntimeTokenUsageBackend;
+
+impl TokenUsageProbeBackend for RuntimeTokenUsageBackend {
+    fn resolve_context(&self) -> BoxFuture<'_, Result<ResolvedTokenUsageContext, ChatError>> {
+        Box::pin(async move {
+            let env = LoginShellEnv::resolve_async().await;
+
+            let cwd = resolve_home_dir()
+                .or_else(|| env::current_dir().ok())
+                .unwrap_or_else(|| PathBuf::from("."));
+
+            let timezone = resolve_local_timezone();
+
+            Ok(ResolvedTokenUsageContext { env, cwd, timezone })
+        })
     }
 }
 

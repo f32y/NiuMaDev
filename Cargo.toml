@@ -77,6 +77,7 @@ http = "1.6"
 http-body-util = "0.1"
 hyper = { version = "1.13", default-features = false, features = ["http1", "server"] }
 hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
+iana-time-zone = "0.1"
 if-addrs = "0.16.0"
 image = { version = "0.25.1", default-features = false, features = [
     "bmp",

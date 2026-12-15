@@ -7,6 +7,7 @@ mod context_menus;
 mod quota_button;
 mod rows;
 mod section_header;
+mod token_usage_button;
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -28,6 +29,7 @@ use nmd_ui::{
 
 use self::quota_button::SidebarQuotaButton;
 use self::section_header::{WorkspacesHeaderEvent, WorkspacesSectionHeader};
+use self::token_usage_button::SidebarTokenUsageButton;
 use super::ShellOverlayState;
 use crate::app_runtime::now_ms;
 use crate::app_state::{
@@ -195,6 +197,7 @@ pub(crate) struct SidebarView {
     context_menu: AnimatedPresence<SidebarContextMenu>,
     workspaces_header: Entity<WorkspacesSectionHeader>,
     quota_button: Entity<SidebarQuotaButton>,
+    token_usage_button: Entity<SidebarTokenUsageButton>,
     window_visible: bool,
     relative_time_task: Option<Task<()>>,
     render_count: Cell<usize>,
@@ -305,6 +308,9 @@ impl SidebarView {
         let quota_button =
             cx.new(|cx| SidebarQuotaButton::new(store.clone(), overlays.clone(), cx));
 
+        let token_usage_button =
+            cx.new(|cx| SidebarTokenUsageButton::new(store.clone(), overlays.clone(), cx));
+
         let header_sub = cx.subscribe_in(
             &workspaces_header,
             window,
@@ -351,6 +357,7 @@ impl SidebarView {
             context_menu: AnimatedPresence::closed(),
             workspaces_header,
             quota_button,
+            token_usage_button,
             window_visible,
             relative_time_task: None,
             render_count: Cell::new(0),
@@ -851,7 +858,14 @@ impl Render for SidebarView {
                                     }),
                             ),
                     )
-                    .child(self.quota_button.clone())
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.0))
+                            .child(self.token_usage_button.clone())
+                            .child(self.quota_button.clone()),
+                    )
             });
 
         if let Some(menu) = self.render_context_menu(cx) {

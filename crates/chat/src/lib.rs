@@ -16,6 +16,7 @@ pub mod provider_ops;
 pub mod quota;
 pub mod runtime;
 pub mod thought_level_memory;
+pub mod usage;
 pub mod workspace;
 // Internal drivers and transport layers exposed only for integration tests (`test-support`).
 #[cfg(any(test, feature = "test-support"))]

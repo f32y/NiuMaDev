@@ -14,6 +14,7 @@ use nmd_chat::provider_ops::{
     OnboardingHarnessCandidate, detect_onboarding_harnesses as run_detect_onboarding_harnesses,
 };
 use nmd_chat::runtime::default_builtin_providers;
+use nmd_chat::usage::RefreshTokenUsageOptions;
 use nmd_chat::workspace::{
     DiscoveredExternalMcp, McpImportConflictStrategy, McpImportReport, ParsedMcpImport,
     discover_external_mcp_configs, import_mcp_servers_into_db, validate_mcp_http_url,
@@ -24,6 +25,7 @@ use nmd_protocol::provider::{
     DiscoveredProviderModel, ProviderStatusSnapshot, ProviderStatusState,
 };
 use nmd_protocol::quota::ProviderQuotaSnapshot;
+use nmd_protocol::token_usage::TokenUsageSnapshot;
 use nmd_storage::mcp::{McpServerApproval, McpServerConfig, McpTransportConfig};
 use nmd_storage::provider::{ProviderConfig, ProviderEnvVar};
 use nmd_storage::records::WorkspaceConfig;
@@ -413,6 +415,47 @@ impl AppRuntime {
             async move {
                 runtime
                     .refresh_provider_quota(provider_id, force)
+                    .await
+                    .map_err(|err| err.to_string())
+            },
+            on_result,
+        );
+    }
+
+    /// Lock-free read of the current in-memory ccusage token usage snapshot.
+    pub fn get_token_usage(&self) -> TokenUsageSnapshot {
+        self.inner.chat_runtime.get_token_usage()
+    }
+
+    /// Subscribes to live ccusage token usage snapshot updates.
+    pub fn subscribe_token_usage(&self) -> watch::Receiver<TokenUsageSnapshot> {
+        self.inner.chat_runtime.subscribe_token_usage()
+    }
+
+    /// Probes local token usage via headless `npx ccusage@latest` on Tokio and relays the snapshot.
+    pub fn refresh_token_usage(
+        &self,
+        options: RefreshTokenUsageOptions,
+        cx: &mut App,
+        on_result: impl FnOnce(Result<TokenUsageSnapshot, String>, &mut AsyncApp) + 'static,
+    ) {
+        let Some(runtime) = self.chat_runtime() else {
+            let snapshot = self.get_token_usage();
+
+            cx.spawn(async move |cx| {
+                on_result(Ok(snapshot), cx);
+            })
+            .detach();
+
+            return;
+        };
+
+        spawn_tokio_result(
+            cx,
+            "Token usage refresh failed",
+            async move {
+                runtime
+                    .refresh_token_usage(options)
                     .await
                     .map_err(|err| err.to_string())
             },

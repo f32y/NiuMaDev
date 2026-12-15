@@ -16,6 +16,7 @@ pub mod path;
 pub mod process;
 pub mod secret_protect;
 pub mod shell_integration;
+pub mod timezone;
 
 #[cfg(target_os = "macos")]
 mod macos;

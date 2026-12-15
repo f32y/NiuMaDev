@@ -6,6 +6,7 @@ use anyhow::{Result, anyhow, bail};
 use gpui::{Context, Task};
 use nmd_base::FieldPatch;
 use nmd_base::id::{McpServerId, ProviderId, ThemeId, WorkspaceId};
+use nmd_chat::usage::RefreshTokenUsageOptions;
 use nmd_chat::workspace::{
     McpImportConflictStrategy, McpImportReport, ParsedMcpImport, normalize_mcp_key_value_entries,
     sort_mcp_servers, validate_mcp_http_url,
@@ -18,6 +19,7 @@ use nmd_protocol::state::{
     ChatWidthPreference, FrameRateLimit, UpdateChannel, normalize_font_family_preference,
 };
 use nmd_protocol::theme::ThemeAppearance;
+use nmd_protocol::token_usage::TokenUsageSnapshot;
 use nmd_storage::mcp::{McpServerConfig, McpServerScope, McpTransportConfig};
 use nmd_storage::preferences::{
     AppPreferencesPatch, BusySubmitBehavior, FontAntialiasing, LocalePreference, SendShortcut,
@@ -1060,5 +1062,55 @@ impl AppState {
         });
 
         self.notify_quota_only(cx);
+    }
+
+    pub(super) fn apply_token_usage_inner(&mut self, incoming: TokenUsageSnapshot) -> bool {
+        if self.token_usage == incoming {
+            return false;
+        }
+
+        self.token_usage = incoming;
+
+        true
+    }
+
+    pub fn apply_token_usage(&mut self, incoming: TokenUsageSnapshot, cx: &mut Context<Self>) {
+        if self.apply_token_usage_inner(incoming) {
+            self.notify_token_usage_only(cx);
+        }
+    }
+
+    pub fn refresh_token_usage(
+        &mut self,
+        options: RefreshTokenUsageOptions,
+        cx: &mut Context<Self>,
+    ) {
+        let wants_sessions = options.include_sessions;
+
+        if let Some(in_flight_sessions) = self.in_flight_token_usage_sessions
+            && !options.force
+            && (!wants_sessions || in_flight_sessions)
+        {
+            return;
+        }
+
+        // Do not eagerly emit a GPUI notification here: when `TokenUsageService` hits its
+        // in-memory TTL or error backoff it returns immediately without starting a probe,
+        // avoiding spurious observer wakeups across the shell. Real probes transition the
+        // snapshot to `TokenUsageStatus::Fetching` via the watch channel.
+        self.in_flight_token_usage_sessions = Some(wants_sessions);
+
+        let store_weak = cx.weak_entity();
+
+        self.runtime
+            .refresh_token_usage(options, cx, move |result, async_cx| {
+                let _ = store_weak.update(async_cx, |store, cx| {
+                    store.in_flight_token_usage_sessions = None;
+
+                    if let Ok(snapshot) = result {
+                        store.apply_token_usage(snapshot, cx);
+                    }
+                });
+            });
     }
 }

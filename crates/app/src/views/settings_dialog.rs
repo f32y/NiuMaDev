@@ -41,6 +41,7 @@ use super::settings_remote::RemoteSettingsPanel;
 use super::settings_sessions::ExternalSessionsSettingsPanel;
 use super::settings_shortcuts::ShortcutsSettingsPanel;
 use super::settings_terminal::TerminalSettingsPanel;
+use super::settings_token_stats::TokenStatsSettingsPanel;
 use super::settings_usage::UsageSettingsPanel;
 use super::settings_workspaces::WorkspacesSettingsPanel;
 use super::workspace_view::WorkspaceView;
@@ -63,9 +64,10 @@ pub(crate) enum SettingsSection {
     Terminal,
     Remote,
     Providers,
-    Usage,
     Sessions,
     Mcp,
+    TokenStats,
+    Usage,
     Diagnostics,
     About,
 }
@@ -81,14 +83,20 @@ impl SettingsSection {
         Self::Remote,
     ];
 
-    const AGENT_SECTIONS: &[Self] = &[Self::Providers, Self::Usage, Self::Sessions, Self::Mcp];
+    const AGENT_SECTIONS: &[Self] = &[
+        Self::Providers,
+        Self::Sessions,
+        Self::Mcp,
+        Self::TokenStats,
+        Self::Usage,
+    ];
 
     const BOTTOM_SECTIONS: &[Self] = &[Self::Diagnostics, Self::About];
 
     const fn is_agent_child(self) -> bool {
         matches!(
             self,
-            Self::Providers | Self::Usage | Self::Sessions | Self::Mcp
+            Self::Providers | Self::Sessions | Self::Mcp | Self::TokenStats | Self::Usage
         )
     }
 
@@ -107,6 +115,7 @@ impl SettingsSection {
             Self::Remote => IconName::Globe,
             Self::Providers => IconName::Layers,
             Self::Usage => IconName::Gauge,
+            Self::TokenStats => IconName::BarChart3,
             Self::Sessions => IconName::History,
             Self::Mcp => IconName::Wrench,
             Self::Diagnostics => IconName::Cpu,
@@ -125,6 +134,7 @@ impl SettingsSection {
             Self::Remote => tr!(cx, "settings.remote"),
             Self::Providers => tr!(cx, "settings.providers"),
             Self::Usage => tr!(cx, "settings.usage"),
+            Self::TokenStats => tr!(cx, "settings.token_stats"),
             Self::Sessions => tr!(cx, "settings.sessions"),
             Self::Mcp => tr!(cx, "settings.mcp"),
             Self::Diagnostics => tr!(cx, "settings.diagnostics"),
@@ -143,6 +153,7 @@ pub(crate) struct SettingsDialog {
     remote_panel: Entity<RemoteSettingsPanel>,
     providers_panel: Entity<ProvidersSettingsPanel>,
     usage_panel: Entity<UsageSettingsPanel>,
+    token_stats_panel: Entity<TokenStatsSettingsPanel>,
     sessions_panel: Entity<ExternalSessionsSettingsPanel>,
     mcp_panel: Entity<McpSettingsPanel>,
     memory_panel: Entity<MemoryDiagnosticsPanel>,
@@ -156,6 +167,7 @@ pub(crate) struct SettingsDialog {
     applied_sessions_request_seq: u64,
     applied_terminal_request_seq: u64,
     applied_usage_request_seq: u64,
+    applied_token_stats_request_seq: u64,
     was_open: bool,
     #[cfg(windows)]
     windows_context_menu_enabled: bool,
@@ -204,6 +216,8 @@ impl SettingsDialog {
 
         let usage_panel = cx.new(|cx| UsageSettingsPanel::new(store.clone(), overlays.clone(), cx));
 
+        let token_stats_panel = cx.new(|cx| TokenStatsSettingsPanel::new(store.clone(), cx));
+
         let sessions_panel =
             cx.new(|cx| ExternalSessionsSettingsPanel::new(store.clone(), overlays.clone(), cx));
 
@@ -239,6 +253,7 @@ impl SettingsDialog {
                 sessions_request,
                 terminal_request,
                 usage_request,
+                token_stats_request,
             ) = {
                 let state = overlays.read(cx);
 
@@ -255,6 +270,7 @@ impl SettingsDialog {
                         .map(|(seq, id)| (seq, id.cloned())),
                     state.settings_terminal_request(),
                     state.settings_usage_request(),
+                    state.settings_token_stats_request(),
                 )
             };
 
@@ -333,6 +349,24 @@ impl SettingsDialog {
                 applied_target = true;
             }
 
+            if is_open
+                && let Some(seq) = token_stats_request
+                && seq != this.applied_token_stats_request_seq
+            {
+                this.applied_token_stats_request_seq = seq;
+
+                let was_token_stats = this.section == SettingsSection::TokenStats;
+
+                this.select_section(SettingsSection::TokenStats, cx);
+
+                if was_token_stats {
+                    this.token_stats_panel
+                        .update(cx, |panel, cx| panel.on_activated(cx));
+                }
+
+                applied_target = true;
+            }
+
             if this.was_open != is_open {
                 let was_open = this.was_open;
 
@@ -351,6 +385,9 @@ impl SettingsDialog {
                         .update(cx, |panel, _cx| panel.on_deactivated());
 
                     this.usage_panel
+                        .update(cx, |panel, _cx| panel.on_deactivated());
+
+                    this.token_stats_panel
                         .update(cx, |panel, _cx| panel.on_deactivated());
                 }
 
@@ -373,6 +410,7 @@ impl SettingsDialog {
             remote_panel,
             providers_panel,
             usage_panel,
+            token_stats_panel,
             sessions_panel,
             mcp_panel,
             memory_panel,
@@ -386,6 +424,7 @@ impl SettingsDialog {
             applied_sessions_request_seq: 0,
             applied_terminal_request_seq: 0,
             applied_usage_request_seq: 0,
+            applied_token_stats_request_seq: 0,
             was_open: false,
             #[cfg(windows)]
             windows_context_menu_enabled: is_shell_integration_registered(
@@ -440,6 +479,10 @@ impl SettingsDialog {
                 self.usage_panel
                     .update(cx, |panel, cx| panel.on_activated(cx));
             }
+            SettingsSection::TokenStats => {
+                self.token_stats_panel
+                    .update(cx, |panel, cx| panel.on_activated(cx));
+            }
             SettingsSection::Sessions => {
                 self.sessions_panel
                     .update(cx, |panel, cx| panel.activate(None, cx));
@@ -491,6 +534,9 @@ impl SettingsDialog {
         self.sessions_panel
             .update(cx, |panel, cx| panel.close_popovers(cx));
 
+        self.token_stats_panel
+            .update(cx, |panel, cx| panel.close_popovers(cx));
+
         self.mcp_panel
             .update(cx, |panel, cx| panel.close_transient_popovers(cx));
     }
@@ -517,6 +563,11 @@ impl SettingsDialog {
 
         if self.section == SettingsSection::Usage {
             self.usage_panel
+                .update(cx, |panel, _cx| panel.on_deactivated());
+        }
+
+        if self.section == SettingsSection::TokenStats {
+            self.token_stats_panel
                 .update(cx, |panel, _cx| panel.on_deactivated());
         }
 
@@ -1387,6 +1438,7 @@ impl Render for SettingsDialog {
                 SettingsSection::Terminal => self.terminal_panel.clone().into_any_element(),
                 SettingsSection::Remote => self.remote_panel.clone().into_any_element(),
                 SettingsSection::Usage => self.usage_panel.clone().into_any_element(),
+                SettingsSection::TokenStats => self.token_stats_panel.clone().into_any_element(),
                 SettingsSection::Mcp => self.mcp_panel.clone().into_any_element(),
                 SettingsSection::Diagnostics => self.render_diagnostics(cx),
                 SettingsSection::About => self.about_panel.clone().into_any_element(),
