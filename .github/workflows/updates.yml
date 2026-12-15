@@ -95,16 +95,17 @@ jobs:
             nightly-mac.yml \
             nightly-linux.yml; do
             dest="$ASSETS_DIR/$rel"
-            status=$(curl -sS -o "$dest" -w '%{http_code}' \
-              "$UPDATES_BASE/$rel?run=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$RANDOM")
-            case "$status" in
-              200) ;;
-              404) rm -f "$dest" ;;
-              *)
-                echo "unexpected HTTP $status fetching $UPDATES_BASE/$rel" >&2
-                exit 1
-                ;;
-            esac
+            CI_RETRY_LABEL="fetch $rel" "$GITHUB_WORKSPACE/scripts/ci-retry.sh" bash -euo pipefail -c '
+              status=$(curl -sS -o "$1" -w "%{http_code}" "$2?run=$3-$4-$RANDOM")
+              case "$status" in
+                200) ;;
+                404) rm -f "$1" ;;
+                *)
+                  echo "unexpected HTTP $status fetching $2" >&2
+                  exit 1
+                  ;;
+              esac
+            ' _ "$dest" "$UPDATES_BASE/$rel" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
           done
 
       - name: Update Sparkle appcast.xml for macOS DMG
@@ -172,7 +173,7 @@ jobs:
 
       - name: Install Cloudflare CLI dependencies
         working-directory: infra/cloudflare
-        run: pnpm install --frozen-lockfile --filter niumadev-updates
+        run: CI_RETRY_LABEL="pnpm install (updates)" "$GITHUB_WORKSPACE/scripts/ci-retry.sh" pnpm install --frozen-lockfile --filter niumadev-updates
 
       - name: Deploy static feeds to Cloudflare Workers
         working-directory: infra/cloudflare/updates
@@ -180,4 +181,4 @@ jobs:
           CF_SEND_TELEMETRY: "false"
           CLOUDFLARE_API_TOKEN: ${{ secrets.cloudflare-api-token }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-        run: pnpm run deploy
+        run: CI_RETRY_LABEL="deploy updates feed" "$GITHUB_WORKSPACE/scripts/ci-retry.sh" pnpm run deploy

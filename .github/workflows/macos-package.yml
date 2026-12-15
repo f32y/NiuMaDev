@@ -126,9 +126,12 @@ jobs:
       - name: Fetch pinned Sparkle tools and framework
         run: |
           archive="$RUNNER_TEMP/Sparkle-$SPARKLE_VERSION.tar.xz"
-          curl -fsSL -o "$archive" \
-            "https://github.com/sparkle-project/Sparkle/releases/download/$SPARKLE_VERSION/Sparkle-$SPARKLE_VERSION.tar.xz"
-          echo "$SPARKLE_SHA256  $archive" | shasum -a 256 -c
+          CI_RETRY_LABEL="fetch Sparkle" ./scripts/ci-retry.sh bash -euo pipefail -c '
+            curl -fsSL -o "$1" "$2"
+            echo "$3  $1" | shasum -a 256 -c
+          ' _ "$archive" \
+            "https://github.com/sparkle-project/Sparkle/releases/download/$SPARKLE_VERSION/Sparkle-$SPARKLE_VERSION.tar.xz" \
+            "$SPARKLE_SHA256"
 
           sparkle="$RUNNER_TEMP/sparkle"
           mkdir -p "$sparkle"
@@ -140,7 +143,7 @@ jobs:
           NIUMADEV_VERSION: ${{ inputs.version }}
           NMT_SPARKLE_FRAMEWORK_DIR: ${{ env.SPARKLE_DIR }}
           MACOSX_DEPLOYMENT_TARGET: '13.0'
-        run: cargo build --release --locked -p nmd_app --bin NiuMaDev
+        run: CI_RETRY_LABEL="cargo build (macos)" ./scripts/ci-retry.sh cargo build --release --locked -p nmd_app --bin NiuMaDev
 
       - name: Assemble NiuMaDev.app bundle
         env:
@@ -191,7 +194,7 @@ jobs:
         run: |
           app=dist/NiuMaDev.app
           fw="$app/Contents/Frameworks/Sparkle.framework"
-          sign() { codesign --force --options runtime --timestamp --sign "$IDENTITY" "$@"; }
+          sign() { CI_RETRY_LABEL="codesign" ./scripts/ci-retry.sh codesign --force --options runtime --timestamp --sign "$IDENTITY" "$@"; }
 
           sign "$fw/Versions/B/Autoupdate"
           sign "$fw/Versions/B/Updater.app"
@@ -207,17 +210,18 @@ jobs:
           NMT_AC_API_ISSUER_ID: ${{ secrets.NMT_AC_API_ISSUER_ID }}
         run: |
           app=dist/NiuMaDev.app
+          trap 'rm -f "$RUNNER_TEMP/api_key.p8"' EXIT
           echo "$NMT_AC_API_KEY_P8" | base64 --decode > "$RUNNER_TEMP/api_key.p8"
 
           ditto -c -k --sequesterRsrc --keepParent "$app" "$RUNNER_TEMP/notarize.zip"
-          xcrun notarytool submit "$RUNNER_TEMP/notarize.zip" \
+          CI_RETRY_LABEL="notarytool submit (app)" ./scripts/ci-retry.sh xcrun notarytool submit "$RUNNER_TEMP/notarize.zip" \
             --key "$RUNNER_TEMP/api_key.p8" \
             --key-id "$NMT_AC_API_KEY_ID" \
             --issuer "$NMT_AC_API_ISSUER_ID" \
             --wait --timeout 30m --no-progress
-          rm "$RUNNER_TEMP/api_key.p8"
+          rm -f "$RUNNER_TEMP/api_key.p8"
 
-          xcrun stapler staple "$app"
+          CI_RETRY_LABEL="stapler staple (app)" ./scripts/ci-retry.sh xcrun stapler staple "$app"
           xcrun stapler validate "$app"
           spctl -a -t exec -vvv "$app"
 
@@ -229,19 +233,20 @@ jobs:
           NMT_AC_API_ISSUER_ID: ${{ secrets.NMT_AC_API_ISSUER_ID }}
           DMG: ${{ steps.names.outputs.dmg }}
         run: |
-          ./scripts/make-dmg.sh dist/NiuMaDev.app "dist/$DMG"
+          trap 'rm -f "$RUNNER_TEMP/api_key.p8"' EXIT
+          CI_RETRY_LABEL="make-dmg" ./scripts/ci-retry.sh ./scripts/make-dmg.sh dist/NiuMaDev.app "dist/$DMG"
 
-          codesign --force --timestamp --sign "$NMT_MACOS_SIGN_IDENTITY" "dist/$DMG"
+          CI_RETRY_LABEL="codesign (dmg)" ./scripts/ci-retry.sh codesign --force --timestamp --sign "$NMT_MACOS_SIGN_IDENTITY" "dist/$DMG"
 
           echo "$NMT_AC_API_KEY_P8" | base64 --decode > "$RUNNER_TEMP/api_key.p8"
-          xcrun notarytool submit "dist/$DMG" \
+          CI_RETRY_LABEL="notarytool submit (dmg)" ./scripts/ci-retry.sh xcrun notarytool submit "dist/$DMG" \
             --key "$RUNNER_TEMP/api_key.p8" \
             --key-id "$NMT_AC_API_KEY_ID" \
             --issuer "$NMT_AC_API_ISSUER_ID" \
             --wait --timeout 30m --no-progress
-          rm "$RUNNER_TEMP/api_key.p8"
+          rm -f "$RUNNER_TEMP/api_key.p8"
 
-          xcrun stapler staple "dist/$DMG"
+          CI_RETRY_LABEL="stapler staple (dmg)" ./scripts/ci-retry.sh xcrun stapler staple "dist/$DMG"
           xcrun stapler validate "dist/$DMG"
           spctl -a -t open --context context:primary-signature -vvv "dist/$DMG"
 

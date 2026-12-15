@@ -102,7 +102,9 @@ jobs:
           TAG: ${{ inputs.tag }}
           VERSION: ${{ inputs.version }}
         run: |
-          ./scripts/package-windows.ps1 -Version $env:VERSION -Tag $env:TAG -Profile release -Arch x86_64 -OutDir dist -Locked
+          ./scripts/ci-retry.ps1 -Label "Build and package Windows zip" -Action {
+            ./scripts/package-windows.ps1 -Version $env:VERSION -Tag $env:TAG -Profile release -Arch x86_64 -OutDir dist -Locked
+          }
 
           $packageName = "NiuMaDev-windows-x86_64-$($env:TAG)"
           $meta = Get-Content "dist/$packageName.meta.json" -Raw | ConvertFrom-Json

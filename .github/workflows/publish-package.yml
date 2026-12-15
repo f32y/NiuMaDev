@@ -40,20 +40,43 @@ jobs:
           PRERELEASE: ${{ inputs.prerelease }}
           NOTES: ${{ inputs.notes }}
         run: |
-          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
-            gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber
-          elif [ "$PRERELEASE" = true ]; then
-            gh release create "$TAG" dist/* \
-              --repo "$GITHUB_REPOSITORY" \
-              --target "$GITHUB_SHA" \
-              --title "$TAG" \
-              --prerelease \
-              --notes "Automated nightly build of $GITHUB_SHA."
-          else
+          if [ "$PRERELEASE" != true ]; then
             printf '%s\n' "$NOTES" > "$RUNNER_TEMP/notes.md"
-            gh release create "$TAG" dist/* \
-              --repo "$GITHUB_REPOSITORY" \
-              --verify-tag \
-              --title "$TAG" \
-              --notes-file "$RUNNER_TEMP/notes.md"
           fi
+
+          publish_release() {
+            if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+              gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+            elif [ "$PRERELEASE" = true ]; then
+              gh release create "$TAG" dist/* \
+                --repo "$GITHUB_REPOSITORY" \
+                --target "$GITHUB_SHA" \
+                --title "$TAG" \
+                --prerelease \
+                --notes "Automated nightly build of $GITHUB_SHA."
+            else
+              gh release create "$TAG" dist/* \
+                --repo "$GITHUB_REPOSITORY" \
+                --verify-tag \
+                --title "$TAG" \
+                --notes-file "$RUNNER_TEMP/notes.md"
+            fi
+          }
+
+          max_retries=3
+          delay_secs=5
+          retry=0
+          while true; do
+            if publish_release; then
+              exit 0
+            else
+              status=$?
+            fi
+            if [ "$retry" -ge "$max_retries" ]; then
+              echo "::error::GitHub Release publish failed after $((retry + 1)) attempts (exit ${status})" >&2
+              exit "$status"
+            fi
+            retry=$((retry + 1))
+            echo "::warning::GitHub Release publish failed (exit ${status}); retrying in ${delay_secs}s (retry ${retry}/${max_retries})" >&2
+            sleep "$delay_secs"
+          done
