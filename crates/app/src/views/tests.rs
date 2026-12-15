@@ -14818,6 +14818,194 @@ async fn updater_non_writable_install_dir_prompts_manual_download_and_can_dismis
         visual_cx.debug_bounds("about-download-manually").is_some(),
         "About page should provide a manual download button"
     );
+    assert!(
+        visual_cx.debug_bounds("about-check-updates").is_some(),
+        "About page should keep showing Check for Updates button even on not-writable error"
+    );
+}
+
+#[gpui::test]
+async fn settings_about_always_shows_check_updates_button_across_states(cx: &mut TestAppContext) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let install_dir = temp_dir.path().join("install");
+    let updates_dir = temp_dir.path().join("updates");
+    let workspace_dir = temp_dir.path().join("workspace");
+
+    fs::create_dir_all(&install_dir).expect("create install dir");
+    fs::create_dir_all(&workspace_dir).expect("create workspace dir");
+
+    let bridge = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
+
+    init_test_app(cx);
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        let placeholder_config = UpdaterRuntimeConfig {
+            feed_base_url: "http://127.0.0.1:1".to_string(),
+            current_version: "3.0.0-alpha.0".to_string(),
+            target_key: "windows-x86_64".to_string(),
+            updates_dir: updates_dir.clone(),
+            install_dir: Some(install_dir.clone()),
+            use_sparkle: false,
+            auto_schedule: false,
+            quit_on_install: false,
+            install_hook: None,
+        };
+
+        MainView::new_with_bridge_and_updater_config(
+            Instant::now(),
+            bridge,
+            placeholder_config,
+            window,
+            cx,
+        )
+    });
+
+    visual_cx.run_until_parked();
+
+    let zip_bytes = build_mock_update_zip(b"updated-v3-0-3-exe");
+    let feed_base_url = spawn_mock_update_feed_server("3.0.3", zip_bytes, visual_cx);
+
+    let (store, overlays, updater) = view.read_with(visual_cx, |main_view, _| {
+        (
+            main_view.state().clone(),
+            main_view.overlays().clone(),
+            main_view.updater().clone(),
+        )
+    });
+
+    let config = UpdaterRuntimeConfig {
+        feed_base_url,
+        current_version: "3.0.0-alpha.0".to_string(),
+        target_key: "windows-x86_64".to_string(),
+        updates_dir: updates_dir.clone(),
+        install_dir: Some(install_dir.clone()),
+        use_sparkle: false,
+        auto_schedule: false,
+        quit_on_install: false,
+        install_hook: None,
+    };
+
+    updater.update(visual_cx, |controller, cx| {
+        *controller = UpdaterController::new_with_config(store.clone(), config, cx);
+    });
+
+    overlays.update(visual_cx, |overlays, cx| {
+        overlays.open_settings(cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    click_debug(visual_cx, "settings-nav-item:About");
+
+    // Idle state shows Check for Updates.
+    assert_eq!(
+        updater.read_with(visual_cx, |c, _| c.state().status),
+        AppUpdateStatus::Idle
+    );
+    assert!(visual_cx.debug_bounds("about-check-updates").is_some());
+
+    // Trigger check from Settings -> Available keeps Check for Updates visible alongside Download.
+    click_debug_no_park(visual_cx, "about-check-updates");
+
+    pump_until(visual_cx, |visual_cx| {
+        updater.read_with(visual_cx, |c, _| c.state().status) == AppUpdateStatus::Available
+    })
+    .await;
+
+    visual_cx.run_until_parked();
+
+    assert!(visual_cx.debug_bounds("about-check-updates").is_some());
+    assert!(visual_cx.debug_bounds("about-download-update").is_some());
+
+    // Clicking Check for Updates while Available re-runs a check and settles cleanly.
+    click_debug_no_park(visual_cx, "about-check-updates");
+
+    pump_until(visual_cx, |visual_cx| {
+        updater.read_with(visual_cx, |c, _| c.state().status) == AppUpdateStatus::Available
+    })
+    .await;
+
+    visual_cx.run_until_parked();
+
+    // Download update -> Downloaded (idle) keeps Check for Updates visible alongside Restart to Update.
+    click_debug_no_park(visual_cx, "about-download-update");
+
+    pump_until(visual_cx, |visual_cx| {
+        updater.read_with(visual_cx, |c, _| c.state().status) == AppUpdateStatus::Downloaded
+    })
+    .await;
+
+    visual_cx.run_until_parked();
+
+    assert!(visual_cx.debug_bounds("about-check-updates").is_some());
+    assert!(visual_cx.debug_bounds("about-restart-update").is_some());
+
+    // Downloaded with a busy chat + waiting_for_idle both keep Check for Updates visible.
+    let chat_id = store.update(visual_cx, |store, cx| {
+        let ws = store
+            .add_workspace(workspace_dir.display().to_string(), Some("Demo".into()), cx)
+            .expect("add workspace");
+
+        let chat = store
+            .create_chat(Some(ws.id), None, None, cx)
+            .expect("create chat");
+
+        store.update_chat_phase(&chat.chat_id, ChatPhase::Prompting, cx);
+
+        chat.chat_id
+    });
+
+    // Trigger an About panel re-render after busy count changes.
+    updater.update(visual_cx, |_controller, cx| {
+        cx.notify();
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(visual_cx.debug_bounds("about-check-updates").is_some());
+    assert!(visual_cx.debug_bounds("about-restart-after-turn").is_some());
+
+    click_debug(visual_cx, "about-restart-after-turn");
+
+    assert!(updater.read_with(visual_cx, |c, _| c.waiting_for_idle()));
+    assert!(visual_cx.debug_bounds("about-check-updates").is_some());
+
+    // Cancel waiting_for_idle and finish the chat turn before switching to an error state.
+    updater.update(visual_cx, |controller, cx| {
+        controller.cancel_waiting_for_idle(cx);
+    });
+
+    store.update(visual_cx, |store, cx| {
+        store.update_chat_phase(&chat_id, ChatPhase::Idle, cx);
+    });
+
+    // Generic error state keeps Check for Updates visible and clickable.
+    let failing_config = UpdaterRuntimeConfig {
+        feed_base_url: "http://127.0.0.1:1".to_string(),
+        current_version: "3.0.0-alpha.0".to_string(),
+        target_key: "windows-x86_64".to_string(),
+        updates_dir,
+        install_dir: Some(install_dir),
+        use_sparkle: false,
+        auto_schedule: false,
+        quit_on_install: false,
+        install_hook: None,
+    };
+
+    updater.update(visual_cx, |controller, cx| {
+        *controller = UpdaterController::new_with_config(store.clone(), failing_config, cx);
+
+        controller.check_for_updates(true, cx);
+    });
+
+    pump_until(visual_cx, |visual_cx| {
+        updater.read_with(visual_cx, |c, _| c.state().status) == AppUpdateStatus::Error
+    })
+    .await;
+
+    visual_cx.run_until_parked();
+
+    assert!(visual_cx.debug_bounds("about-check-updates").is_some());
 }
 
 #[gpui::test]
