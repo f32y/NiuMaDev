@@ -21,7 +21,7 @@ use nmd_storage::html_render_store::HtmlRenderStore;
 use nmd_storage::records::WorkspaceConfig;
 use tempfile::tempdir;
 use tokio::sync::broadcast;
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
 
 #[tokio::test]
 async fn end_to_end_v3_pairing_rpc_blobs_html_and_revocation() {
@@ -591,4 +591,162 @@ async fn reconcile_transports_preserves_and_cleanly_rebinds_configured_lan_port(
     assert_eq!(host.bound_lan_wt_addr().map(|a| a.port()), Some(port_a));
 
     host.shutdown();
+}
+
+#[tokio::test]
+async fn dual_relay_host_and_client_failover_when_primary_shuts_down() {
+    use nmd_relay_server::auth::sha256_hex;
+    use nmd_relay_server::{AccessKeysSource, RelayServer, RelayServerConfig};
+    use nmd_remote_core::protocol::RemoteRelayStatus;
+
+    const ACCESS_KEY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    let keys_json = format!(r#"{{"alice":"{}"}}"#, sha256_hex(ACCESS_KEY.as_bytes()));
+
+    let start_relay = || {
+        let keys = keys_json.clone();
+
+        async move {
+            RelayServer::bind(RelayServerConfig {
+                bind_addr: "127.0.0.1:0".parse().unwrap(),
+                access_keys: AccessKeysSource::InlineJson(keys),
+                ticket_secret: None,
+                cors_origins: Some("https://nmd.f32.io".to_string()),
+                trusted_proxies: RelayServerConfig::default_trusted_proxies(),
+                bindings_path: None,
+                accept_timeout: Duration::from_secs(5),
+            })
+            .await
+            .unwrap()
+        }
+    };
+
+    let primary_relay = start_relay().await;
+    let fallback_relay = start_relay().await;
+    let primary_url = format!("http://{}", primary_relay.local_addr());
+    let fallback_url = format!("http://{}", fallback_relay.local_addr());
+
+    let dir = tempdir().unwrap();
+    let db = Database::open_in_memory().unwrap();
+    let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).unwrap());
+    let html_renders = Arc::new(HtmlRenderStore::open(dir.path().join("html")).unwrap());
+
+    let runtime = ChatRuntime::start(ChatRuntimeConfig::new(
+        db,
+        Arc::clone(&blobs),
+        Arc::clone(&html_renders),
+    ))
+    .await
+    .unwrap();
+
+    let host = RemoteHostService::start_with_options(
+        Arc::clone(&runtime),
+        "3.0.0-test".to_string(),
+        Some(IpAddr::V4(Ipv4Addr::LOCALHOST)),
+        false,
+    )
+    .await
+    .unwrap();
+
+    host.update_config(RemoteHostConfigPatch {
+        enabled: Some(true),
+        device_name: Some("Dual Relay Host".to_string()),
+        lan_enabled: Some(false),
+        lan_announce: Some(false),
+        relay_url: FieldPatch::Set(primary_url.clone()),
+        relay_fallback_url: FieldPatch::Set(fallback_url.clone()),
+        relay_access_key: FieldPatch::Set(ACCESS_KEY.to_string()),
+        ..RemoteHostConfigPatch::default()
+    })
+    .await
+    .unwrap();
+
+    // Wait for both primary and fallback control sockets to connect.
+    timeout(Duration::from_secs(5), async {
+        loop {
+            let st = host.status().await;
+
+            if st.relay.status == RemoteRelayStatus::Connected
+                && st.relay.fallback_status == RemoteRelayStatus::Connected
+            {
+                break;
+            }
+
+            sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("both relays reached Connected");
+
+    let pairing = host.start_pairing().await.unwrap();
+
+    assert!(pairing.pairing_uri.contains("&rf="));
+
+    let client_secrets =
+        ClientSecretStore::open_with_key(dir.path().join("mobile"), [0x77u8; 32]).unwrap();
+
+    let client_store = Arc::new(PairedHostStore::open(client_secrets).unwrap());
+    let client_key = client_store.load_or_create_device_key().unwrap();
+
+    let identity = ClientIdentityMeta {
+        device_name: "Dual Relay Client".to_string(),
+        platform: RemoteDevicePlatform::Ios,
+        app_version: "3.0.0".to_string(),
+    };
+
+    let paired_record = pair_with_uri(&client_key, &identity, &pairing.pairing_uri)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        paired_record
+            .relay
+            .as_ref()
+            .map(|r| r.all_urls())
+            .unwrap_or_default(),
+        vec![primary_url.as_str(), fallback_url.as_str()]
+    );
+
+    client_store.upsert(paired_record.clone()).unwrap();
+
+    // Shut down primary relay BEFORE connecting persistent client -> client must seamlessly
+    // fail over to the fallback relay and complete HostInfo RPC.
+    primary_relay.shutdown().await;
+
+    let (events_tx, mut events_rx) = broadcast::channel(64);
+
+    let client = RemoteHostClient::spawn(
+        paired_record.host_id.clone(),
+        client_key,
+        identity,
+        Arc::clone(&client_store),
+        NetworkPreference::RelayOnly,
+        events_tx,
+    );
+
+    timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(ClientHostEvent::StateChanged {
+                state: HostConnectionState::Online { path },
+                ..
+            }) = events_rx.recv().await
+            {
+                assert_eq!(path, RemoteConnectionPath::Relay);
+
+                break;
+            }
+        }
+    })
+    .await
+    .expect("client failed over to fallback relay");
+
+    let info_val = client.request(RemoteCommand::HostInfo).await.unwrap();
+    let info: RemoteHostInfo = serde_json::from_value(info_val).unwrap();
+
+    assert_eq!(info.host_name, "Dual Relay Host");
+
+    drop(client);
+
+    host.shutdown();
+    fallback_relay.shutdown().await;
 }

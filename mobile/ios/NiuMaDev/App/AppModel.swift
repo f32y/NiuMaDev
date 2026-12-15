@@ -575,9 +575,13 @@ final class AppModel {
         #endif
 
         for host in hosts where host.status.isOnline {
-            guard let endpoint = resolvePushEndpoint(for: host) else { continue }
+            let candidates = candidateRelayUrls(for: host)
+            let configuredEndpoint = configuredPushEndpoint()
 
-            let fingerprint = "\(endpoint)|\(token)|\(kinds.count)|\(pushTurnFinished)\(pushTurnFailed)\(pushApprovalNeeded)\(pushQuestionAsked)\(pushArtifactReviewNeeded)"
+            guard configuredEndpoint != nil || !candidates.isEmpty else { continue }
+
+            let candidateKey = configuredEndpoint ?? candidates.joined(separator: ",")
+            let fingerprint = "\(candidateKey)|\(token)|\(kinds.count)|\(pushTurnFinished)\(pushTurnFailed)\(pushApprovalNeeded)\(pushQuestionAsked)\(pushArtifactReviewNeeded)"
 
             if syncedPushHosts[host.hostId] == fingerprint {
                 continue
@@ -595,32 +599,59 @@ final class AppModel {
 
             guard let keyBase64 = PushKeys.key(for: host.hostId) else { continue }
 
-            let registration = PushRegistrationRecord(
-                endpoint: endpoint,
-                token: token,
-                environment: environment,
-                keyBase64: keyBase64,
-                kinds: kinds
-            )
-
             syncedPushHosts[host.hostId] = fingerprint
 
             Task.detached {
+                guard let endpoint = await Self.resolvePushEndpoint(
+                    configuredEndpoint: configuredEndpoint,
+                    relayUrls: candidates
+                ) else {
+                    return
+                }
+
+                let registration = PushRegistrationRecord(
+                    endpoint: endpoint,
+                    token: token,
+                    environment: environment,
+                    keyBase64: keyBase64,
+                    kinds: kinds
+                )
+
                 try? core.registerPush(hostId: host.hostId, registration: registration)
             }
         }
     }
 
-    private func resolvePushEndpoint(for host: PairedHostRecordView) -> String? {
-        if let configured = Bundle.main.object(forInfoDictionaryKey: "NMDPushEndpoint") as? String {
-            let trimmed = configured.trimmingCharacters(in: .whitespacesAndNewlines)
+    private func configuredPushEndpoint() -> String? {
+        guard let configured = Bundle.main.object(forInfoDictionaryKey: "NMDPushEndpoint") as? String else {
+            return nil
+        }
 
-            if !trimmed.isEmpty, trimmed.hasPrefix("https://") {
-                return trimmed
+        let trimmed = configured.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        return (!trimmed.isEmpty && trimmed.hasPrefix("https://")) ? trimmed : nil
+    }
+
+    private func candidateRelayUrls(for host: PairedHostRecordView) -> [String] {
+        var urls: [String] = []
+
+        if let primary = host.relayUrl?.trimmingCharacters(in: .whitespacesAndNewlines), !primary.isEmpty {
+            urls.append(primary)
+        }
+
+        for fallback in host.relayFallbackUrls {
+            let trimmed = fallback.trimmingCharacters(in: .whitespacesAndNewlines)
+
+            if !trimmed.isEmpty, !urls.contains(trimmed) {
+                urls.append(trimmed)
             }
         }
 
-        guard let relayUrl = host.relayUrl, let components = URLComponents(string: relayUrl) else {
+        return urls
+    }
+
+    private static func buildPushUrl(from relayUrl: String, path: String) -> URL? {
+        guard let components = URLComponents(string: relayUrl) else {
             return nil
         }
 
@@ -629,9 +660,63 @@ final class AppModel {
         pushComponents.scheme = components.scheme == "ws" ? "http" : "https"
         pushComponents.host = components.host
         pushComponents.port = components.port
-        pushComponents.path = "/v3/push"
+        pushComponents.path = path
 
-        return pushComponents.url?.absoluteString
+        return pushComponents.url
+    }
+
+    private static func resolvePushEndpoint(
+        configuredEndpoint: String?,
+        relayUrls: [String]
+    ) async -> String? {
+        if let configuredEndpoint {
+            return configuredEndpoint
+        }
+
+        guard let first = relayUrls.first else {
+            return nil
+        }
+
+        if relayUrls.count == 1 {
+            return buildPushUrl(from: first, path: "/v3/push")?.absoluteString
+        }
+
+        struct HealthCapabilities: Decodable {
+            let apns: Bool?
+        }
+
+        struct HealthResponse: Decodable {
+            let capabilities: HealthCapabilities?
+        }
+
+        let config = URLSessionConfiguration.ephemeral
+
+        config.timeoutIntervalForRequest = 3
+
+        let session = URLSession(configuration: config)
+
+        defer { session.finishTasksAndInvalidate() }
+
+        for candidate in relayUrls {
+            guard let healthUrl = buildPushUrl(from: candidate, path: "/health"),
+                  let pushUrl = buildPushUrl(from: candidate, path: "/v3/push") else {
+                continue
+            }
+
+            if let (data, resp) = try? await session.data(from: healthUrl),
+               let http = resp as? HTTPURLResponse,
+               (200..<300).contains(http.statusCode),
+               let parsed = try? JSONDecoder().decode(HealthResponse.self, from: data)
+            {
+                if parsed.capabilities?.apns == false {
+                    continue
+                }
+
+                return pushUrl.absoluteString
+            }
+        }
+
+        return buildPushUrl(from: first, path: "/v3/push")?.absoluteString
     }
 
     private func startCore() {

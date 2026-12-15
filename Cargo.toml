@@ -17,6 +17,7 @@ members = [
     "crates/platform",
     "crates/profiling",
     "crates/protocol",
+    "crates/relay_server",
     "crates/remote",
     "crates/remote_core",
     "crates/shell_extension",

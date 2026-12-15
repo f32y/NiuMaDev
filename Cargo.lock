@@ -4894,6 +4894,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "nmd_relay_server"
+version = "3.2.249"
+dependencies = [
+ "anyhow",
+ "base64 0.23.1",
+ "bytes",
+ "futures",
+ "getrandom 0.4.4",
+ "hex",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "nmd_remote_core",
+ "parking_lot 0.13.0",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "nmd_remote"
 version = "3.2.249"
 dependencies = [
@@ -4910,6 +4937,7 @@ dependencies = [
  "nmd_chat_core",
  "nmd_platform",
  "nmd_protocol",
+ "nmd_relay_server",
  "nmd_remote_core",
  "nmd_storage",
  "parking_lot 0.13.0",

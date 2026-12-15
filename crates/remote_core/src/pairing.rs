@@ -101,13 +101,38 @@ impl PairingUri {
         }
 
         if let Some(relay) = &self.relay {
-            let encoded_url = utf8_percent_encode(relay.url.trim(), NON_ALPHANUMERIC);
+            validate_relay_url(&relay.url)?;
+
+            let primary = relay.url.trim();
+            let encoded_url = utf8_percent_encode(primary, NON_ALPHANUMERIC);
             let encoded_key = utf8_percent_encode(relay.access_key.trim(), NON_ALPHANUMERIC);
 
             uri.push_str("&r=");
             uri.push_str(&encoded_url.to_string());
             uri.push_str("&rk=");
             uri.push_str(&encoded_key.to_string());
+
+            let mut fallbacks = Vec::new();
+
+            for entry in &relay.fallback_urls {
+                let trimmed = entry.trim();
+
+                if trimmed.is_empty() || trimmed == primary || fallbacks.contains(&trimmed) {
+                    continue;
+                }
+
+                validate_relay_url(trimmed)?;
+
+                fallbacks.push(trimmed);
+            }
+
+            if !fallbacks.is_empty() {
+                let joined = fallbacks.join(",");
+                let encoded_rf = utf8_percent_encode(&joined, NON_ALPHANUMERIC);
+
+                uri.push_str("&rf=");
+                uri.push_str(&encoded_rf.to_string());
+            }
         }
 
         Ok(uri)
@@ -162,6 +187,7 @@ impl PairingUri {
         let mut wt_raw: Option<String> = None;
         let mut lan_wss_raw: Option<String> = None;
         let mut relay_url: Option<String> = None;
+        let mut relay_fallbacks_raw: Option<String> = None;
         let mut relay_key: Option<String> = None;
 
         for (key, value) in parsed.query_pairs() {
@@ -181,6 +207,7 @@ impl PairingUri {
                 "wt" => wt_raw = Some(value.into_owned()),
                 "lanwss" => lan_wss_raw = Some(value.into_owned()),
                 "r" => relay_url = Some(value.into_owned()),
+                "rf" => relay_fallbacks_raw = Some(value.into_owned()),
                 "rk" => relay_key = Some(value.into_owned()),
                 _ => {}
             }
@@ -260,11 +287,29 @@ impl PairingUri {
             (Some(url), Some(access_key))
                 if !url.trim().is_empty() && !access_key.trim().is_empty() =>
             {
-                validate_relay_url(&url)?;
+                let primary = url.trim().to_string();
+
+                validate_relay_url(&primary)?;
+
+                let mut fallback_urls = Vec::new();
+
+                for entry in relay_fallbacks_raw
+                    .unwrap_or_default()
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|entry| !entry.is_empty())
+                {
+                    validate_relay_url(entry)?;
+
+                    if entry != primary && !fallback_urls.iter().any(|existing| existing == entry) {
+                        fallback_urls.push(entry.to_string());
+                    }
+                }
 
                 Some(RemoteRelayHint {
-                    url: url.trim().to_string(),
+                    url: primary,
                     access_key: access_key.trim().to_string(),
+                    fallback_urls,
                 })
             }
             (None, None) => None,
@@ -397,8 +442,9 @@ mod tests {
             lan_wt_cert_hashes: vec![wt_hash],
             lan_wss_urls: vec!["wss://studio.example.ts.net/v3".to_string()],
             relay: Some(RemoteRelayHint {
-                url: "https://relay.example.com".to_string(),
+                url: "https://relay-vps.example.com".to_string(),
                 access_key: "secret-key-123".to_string(),
+                fallback_urls: vec!["https://relay.example.com".to_string()],
             }),
         };
 

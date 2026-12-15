@@ -38,6 +38,7 @@ use crate::ws_channel::{
 };
 
 const LAN_HEAD_START: Duration = Duration::from_millis(300);
+const RELAY_STAGGER_DELAY: Duration = Duration::from_millis(250);
 const LAN_DIAL_TIMEOUT: Duration = Duration::from_secs(3);
 const RELAY_DIAL_TIMEOUT: Duration = Duration::from_secs(12);
 const RELAY_OPEN_TIMEOUT: Duration = Duration::from_secs(15);
@@ -122,6 +123,7 @@ struct ClientInner {
     store: Arc<PairedHostStore>,
     preference: AtomicU8,
     state: Mutex<HostConnectionState>,
+    last_winning_relay_url: Mutex<Option<String>>,
     active: Mutex<Option<ActiveChannelHandle>>,
     waiters: Mutex<PendingWaiters>,
     next_req_id: AtomicU64,
@@ -156,12 +158,13 @@ pub async fn pair_with_uri(
         hello_ms: now.max(1),
     };
 
-    let (_, _, host_hello, _) = race_dial_and_handshake(
+    let (_, _, host_hello, _, _) = race_dial_and_handshake(
         &uri.host_id,
         &uri.host_public_key,
         Some(&uri.psk),
         &uri.lan_addresses,
         uri.relay.as_ref(),
+        None,
         NetworkPreference::Auto,
         device_key,
         &hello,
@@ -203,6 +206,7 @@ impl RemoteHostClient {
             store,
             preference: AtomicU8::new(preference as u8),
             state: Mutex::new(HostConnectionState::Disconnected),
+            last_winning_relay_url: Mutex::new(None),
             active: Mutex::new(None),
             waiters: Mutex::new(PendingWaiters {
                 rpcs: HashMap::new(),
@@ -557,6 +561,8 @@ impl RemoteHostClient {
                     "dialing remote host"
                 );
 
+                let preferred_relay = client.inner.last_winning_relay_url.lock().clone();
+
                 let dial_outcome = tokio::select! {
                     changed = shutdown_rx.changed() => {
                         if changed.is_err() || *shutdown_rx.borrow() {
@@ -602,6 +608,7 @@ impl RemoteHostClient {
                         None,
                         &record.lan_addresses,
                         record.relay.as_ref(),
+                        preferred_relay.as_deref(),
                         pref,
                         &client.inner.device_key,
                         &client_hello,
@@ -613,10 +620,15 @@ impl RemoteHostClient {
                 };
 
                 match dial_res {
-                    Ok((ws, transport, host_hello, path)) => {
+                    Ok((ws, transport, host_hello, path, winning_relay_url)) => {
+                        if let Some(ref url) = winning_relay_url {
+                            *client.inner.last_winning_relay_url.lock() = Some(url.clone());
+                        }
+
                         info!(
                             host = %record.host_id.as_str(),
                             ?path,
+                            relay_url = winning_relay_url.as_deref().unwrap_or(""),
                             elapsed_ms = dial_started.elapsed().as_millis() as u64,
                             "connected to remote host"
                         );
@@ -995,11 +1007,12 @@ impl RemoteHostClient {
             hello_ms,
         };
 
-        let (ws, transport, host_hello, _) = race_dial_and_handshake(
+        let (ws, transport, host_hello, _, _) = race_dial_and_handshake(
             &record.host_id,
             &host_pub,
             None,
             &record.lan_addresses,
+            None,
             None,
             NetworkPreference::LanOnly,
             &self.inner.device_key,
@@ -1114,10 +1127,35 @@ type HandshakenStream = (
     NoiseTransport,
     RemoteHostHello,
     RemoteConnectionPath,
+    Option<String>,
 );
 
-/// Happy Eyeballs dialer: races all LAN endpoints immediately, launching Relay after 300ms
-/// (or immediately once all LAN attempts fail).
+enum CandidateResult {
+    Lan(Result<HandshakenStream, RemoteTransportError>),
+    Relay(Result<HandshakenStream, RemoteTransportError>),
+}
+
+fn ordered_relay_urls(relay: &RemoteRelayHint, preferred_url: Option<&str>) -> Vec<String> {
+    let mut urls: Vec<String> = relay
+        .all_urls()
+        .into_iter()
+        .map(ToString::to_string)
+        .collect();
+
+    if let Some(preferred) = preferred_url.map(str::trim).filter(|s| !s.is_empty())
+        && let Some(pos) = urls.iter().position(|u| u == preferred)
+        && pos > 0
+    {
+        let chosen = urls.remove(pos);
+
+        urls.insert(0, chosen);
+    }
+
+    urls
+}
+
+/// Happy Eyeballs dialer: races all LAN endpoints immediately, then launches Relay candidates
+/// with sticky-winner ordering and 250ms staggering (or immediately when an earlier relay fails).
 #[allow(clippy::too_many_arguments)]
 async fn race_dial_and_handshake(
     host_id: &DeviceId,
@@ -1125,12 +1163,22 @@ async fn race_dial_and_handshake(
     psk: Option<&[u8; 32]>,
     lan_addresses: &[String],
     relay: Option<&RemoteRelayHint>,
+    preferred_relay_url: Option<&str>,
     preference: NetworkPreference,
     device_key: &DeviceKey,
     client_hello: &RemoteClientHello,
 ) -> Result<HandshakenStream, RemoteTransportError> {
     let try_lan = preference != NetworkPreference::RelayOnly && !lan_addresses.is_empty();
-    let try_relay = preference != NetworkPreference::LanOnly && relay.is_some();
+
+    let relay_urls: Vec<String> = if preference != NetworkPreference::LanOnly {
+        relay
+            .map(|hint| ordered_relay_urls(hint, preferred_relay_url))
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
+    let try_relay = !relay_urls.is_empty();
 
     if !try_lan && !try_relay {
         return Err(RemoteTransportError::Config(
@@ -1138,7 +1186,7 @@ async fn race_dial_and_handshake(
         ));
     }
 
-    let mut join_set: JoinSet<Result<HandshakenStream, RemoteTransportError>> = JoinSet::new();
+    let mut join_set: JoinSet<CandidateResult> = JoinSet::new();
 
     if try_lan {
         for addr in lan_addresses {
@@ -1149,81 +1197,110 @@ async fn race_dial_and_handshake(
             let hello = client_hello.clone();
 
             join_set.spawn(async move {
-                let started = Instant::now();
+                let res = async {
+                    let started = Instant::now();
 
-                let (ws, _) = timeout(LAN_DIAL_TIMEOUT, connect_async(&ws_url))
-                    .await
-                    .map_err(|_| {
-                        debug!(
-                            endpoint = %ws_url,
-                            elapsed_ms = started.elapsed().as_millis() as u64,
-                            "LAN WebSocket connect timed out"
-                        );
+                    let (ws, _) = timeout(LAN_DIAL_TIMEOUT, connect_async(&ws_url))
+                        .await
+                        .map_err(|_| {
+                            debug!(
+                                endpoint = %ws_url,
+                                elapsed_ms = started.elapsed().as_millis() as u64,
+                                "LAN WebSocket connect timed out"
+                            );
 
-                        RemoteTransportError::HandshakeTimeout
-                    })?
-                    .map_err(|err| {
-                        debug!(
-                            endpoint = %ws_url,
-                            error = %err,
-                            elapsed_ms = started.elapsed().as_millis() as u64,
-                            "LAN WebSocket connect failed"
-                        );
+                            RemoteTransportError::HandshakeTimeout
+                        })?
+                        .map_err(|err| {
+                            debug!(
+                                endpoint = %ws_url,
+                                error = %err,
+                                elapsed_ms = started.elapsed().as_millis() as u64,
+                                "LAN WebSocket connect failed"
+                            );
 
-                        RemoteTransportError::WebSocket(err.to_string())
-                    })?;
+                            RemoteTransportError::WebSocket(err.to_string())
+                        })?;
 
-                let (ws, transport, host_hello) =
-                    client_handshake(ws, &dk, &pub_key, psk_copy.as_ref(), &hello).await?;
+                    let (ws, transport, host_hello) =
+                        client_handshake(ws, &dk, &pub_key, psk_copy.as_ref(), &hello).await?;
 
-                debug!(
-                    endpoint = %ws_url,
-                    elapsed_ms = started.elapsed().as_millis() as u64,
-                    "LAN handshake completed"
-                );
+                    debug!(
+                        endpoint = %ws_url,
+                        elapsed_ms = started.elapsed().as_millis() as u64,
+                        "LAN handshake completed"
+                    );
 
-                Ok((ws, transport, host_hello, RemoteConnectionPath::Lan))
+                    Ok((ws, transport, host_hello, RemoteConnectionPath::Lan, None))
+                }
+                .await;
+
+                CandidateResult::Lan(res)
             });
         }
     }
 
-    let mut relay_launched = false;
+    let relay_access_key = relay.map(|r| r.access_key.clone()).unwrap_or_default();
 
-    let relay_hint = relay.cloned();
-
+    let mut next_relay_idx: usize = 0;
     let mut best_error: Option<RemoteTransportError> = None;
 
-    let spawn_relay = |set: &mut JoinSet<Result<HandshakenStream, RemoteTransportError>>| {
-        if let Some(hint) = relay_hint.clone() {
-            let hid = host_id.clone();
-            let dk = device_key.clone();
-            let pub_key = *host_public_key;
-            let psk_copy = psk.copied();
-            let hello = client_hello.clone();
+    let spawn_next_relay = |set: &mut JoinSet<CandidateResult>, idx: &mut usize| -> bool {
+        let Some(relay_url) = relay_urls.get(*idx).cloned() else {
+            return false;
+        };
 
-            set.spawn(async move {
-                dial_relay_and_handshake(&hid, &hint, &dk, &pub_key, psk_copy.as_ref(), &hello)
-                    .await
-            });
-        }
+        *idx += 1;
+
+        let hid = host_id.clone();
+        let access_key = relay_access_key.clone();
+        let dk = device_key.clone();
+        let pub_key = *host_public_key;
+        let psk_copy = psk.copied();
+        let hello = client_hello.clone();
+
+        set.spawn(async move {
+            let res = dial_relay_and_handshake(
+                &hid,
+                &relay_url,
+                &access_key,
+                &dk,
+                &pub_key,
+                psk_copy.as_ref(),
+                &hello,
+            )
+            .await;
+
+            CandidateResult::Relay(res)
+        });
+
+        true
     };
-
-    if try_relay && !try_lan {
-        spawn_relay(&mut join_set);
-
-        relay_launched = true;
-    }
 
     let relay_timer = sleep(LAN_HEAD_START);
 
     tokio::pin!(relay_timer);
 
+    if try_relay && !try_lan {
+        spawn_next_relay(&mut join_set, &mut next_relay_idx);
+
+        if next_relay_idx < relay_urls.len() {
+            relay_timer
+                .as_mut()
+                .reset(TokioInstant::now() + RELAY_STAGGER_DELAY);
+        }
+    }
+
     loop {
         if join_set.is_empty() {
-            if try_relay && !relay_launched {
-                spawn_relay(&mut join_set);
+            if next_relay_idx < relay_urls.len() {
+                spawn_next_relay(&mut join_set, &mut next_relay_idx);
 
-                relay_launched = true;
+                if next_relay_idx < relay_urls.len() {
+                    relay_timer
+                        .as_mut()
+                        .reset(TokioInstant::now() + RELAY_STAGGER_DELAY);
+                }
 
                 continue;
             }
@@ -1234,21 +1311,41 @@ async fn race_dial_and_handshake(
         }
 
         tokio::select! {
-            _ = &mut relay_timer, if try_relay && !relay_launched => {
-                spawn_relay(&mut join_set);
+            _ = &mut relay_timer, if next_relay_idx < relay_urls.len() => {
+                spawn_next_relay(&mut join_set, &mut next_relay_idx);
 
-                relay_launched = true;
+                if next_relay_idx < relay_urls.len() {
+                    relay_timer
+                        .as_mut()
+                        .reset(TokioInstant::now() + RELAY_STAGGER_DELAY);
+                }
             }
 
             finished = join_set.join_next() => {
                 match finished {
-                    Some(Ok(Ok(winner))) => {
+                    Some(Ok(CandidateResult::Lan(Ok(winner)) | CandidateResult::Relay(Ok(winner)))) => {
                         join_set.abort_all();
 
                         return Ok(winner);
                     }
-                    Some(Ok(Err(err))) => {
-                        debug!(error = %err, "candidate remote connection failed");
+                    Some(Ok(CandidateResult::Relay(Err(err)))) => {
+                        debug!(error = %err, "candidate relay connection failed");
+
+                        best_error = Some(pick_higher_priority_error(best_error, err));
+
+                        // Immediately fail over to the next relay candidate instead of waiting out the stagger delay.
+                        if next_relay_idx < relay_urls.len() {
+                            spawn_next_relay(&mut join_set, &mut next_relay_idx);
+
+                            if next_relay_idx < relay_urls.len() {
+                                relay_timer
+                                    .as_mut()
+                                    .reset(TokioInstant::now() + RELAY_STAGGER_DELAY);
+                            }
+                        }
+                    }
+                    Some(Ok(CandidateResult::Lan(Err(err)))) => {
+                        debug!(error = %err, "candidate LAN connection failed");
 
                         best_error = Some(pick_higher_priority_error(best_error, err));
                     }
@@ -1262,14 +1359,15 @@ async fn race_dial_and_handshake(
 
 async fn dial_relay_and_handshake(
     host_id: &DeviceId,
-    relay: &RemoteRelayHint,
+    relay_url: &str,
+    access_key: &str,
     device_key: &DeviceKey,
     host_public_key: &[u8; 32],
     psk: Option<&[u8; 32]>,
     client_hello: &RemoteClientHello,
 ) -> Result<HandshakenStream, RemoteTransportError> {
     let started = Instant::now();
-    let ws_origin = to_ws_origin(&relay.url)?;
+    let ws_origin = to_ws_origin(relay_url)?;
     let url = format!("{ws_origin}/v3/client/{}", host_id.as_str());
 
     debug!(host = %host_id.as_str(), relay_url = %ws_origin, "connecting to relay");
@@ -1278,7 +1376,7 @@ async fn dial_relay_and_handshake(
         .into_client_request()
         .map_err(|err| RemoteTransportError::Config(err.to_string()))?;
 
-    let auth = HeaderValue::from_str(&format!("Bearer {}", relay.access_key))
+    let auth = HeaderValue::from_str(&format!("Bearer {access_key}"))
         .map_err(|err| RemoteTransportError::Config(err.to_string()))?;
 
     request.headers_mut().insert("authorization", auth);
@@ -1313,7 +1411,7 @@ async fn dial_relay_and_handshake(
         "relay socket connected; awaiting host open frame"
     );
 
-    // Wait for `{"t":"open"}` confirmation from Cloudflare HostRoom DO before starting Noise.
+    // Wait for `{"t":"open"}` confirmation from the Relay before starting Noise.
     timeout(RELAY_OPEN_TIMEOUT, async {
         loop {
             match ws.next().await {
@@ -1382,7 +1480,13 @@ async fn dial_relay_and_handshake(
         "relay Noise handshake completed"
     );
 
-    Ok((ws, transport, host_hello, RemoteConnectionPath::Relay))
+    Ok((
+        ws,
+        transport,
+        host_hello,
+        RemoteConnectionPath::Relay,
+        Some(relay_url.to_string()),
+    ))
 }
 
 fn bump_watch(tx: &watch::Sender<u64>) {

@@ -18,6 +18,28 @@ export type NetworkPreference = "auto" | "lan_only" | "relay_only";
 export interface RemoteRelayHint {
   url: string;
   accessKey: string;
+  fallbackUrls?: string[];
+}
+
+export function getRelayUrls(relay?: RemoteRelayHint | null): string[] {
+  if (!relay) return [];
+
+  const urls: string[] = [];
+  const primary = relay.url.trim();
+
+  if (primary) {
+    urls.push(primary);
+  }
+
+  for (const fallback of relay.fallbackUrls ?? []) {
+    const trimmed = fallback.trim();
+
+    if (trimmed && !urls.includes(trimmed)) {
+      urls.push(trimmed);
+    }
+  }
+
+  return urls;
 }
 
 export interface RemoteClientHello {

@@ -52,13 +52,14 @@ impl RemoteHostService {
                 )
             });
 
-        let (bound_lan_addr, lan_wt_active, relay_state) = {
+        let (bound_lan_addr, lan_wt_active, relay_state, fallback_relay_state) = {
             let transport = self.inner.transport.lock();
 
             (
                 transport.bound_lan_addr,
                 transport.bound_lan_wt_addr.is_some(),
-                transport.relay_status_rx.borrow().clone(),
+                transport.relay_primary.status_rx.borrow().clone(),
+                transport.relay_fallback.status_rx.borrow().clone(),
             )
         };
 
@@ -133,6 +134,9 @@ impl RemoteHostService {
                 has_access_key: cfg.relay_access_key_enc.is_some(),
                 status: relay_state.status,
                 last_error: relay_state.last_error,
+                fallback_url: cfg.relay_fallback_url,
+                fallback_status: fallback_relay_state.status,
+                fallback_last_error: fallback_relay_state.last_error,
             },
             paired_devices,
             active_pairing,
@@ -200,17 +204,37 @@ impl RemoteHostService {
             FieldPatch::Unchanged => {}
             FieldPatch::Clear => {
                 cfg.relay_url = None;
-                cfg.relay_access_key_enc = None;
             }
             FieldPatch::Set(raw) => {
                 let normalized = raw.trim().to_string();
 
                 cfg.relay_url = (!normalized.is_empty()).then_some(normalized);
-
-                if cfg.relay_url.is_none() {
-                    cfg.relay_access_key_enc = None;
-                }
             }
+        }
+
+        match patch.relay_fallback_url {
+            FieldPatch::Unchanged => {}
+            FieldPatch::Clear => {
+                cfg.relay_fallback_url = None;
+            }
+            FieldPatch::Set(raw) => {
+                let normalized = raw.trim().to_string();
+
+                cfg.relay_fallback_url = (!normalized.is_empty()).then_some(normalized);
+            }
+        }
+
+        // Keep primary occupied if only fallback is set, and drop duplicates.
+        if cfg.relay_url.is_none() && cfg.relay_fallback_url.is_some() {
+            cfg.relay_url = cfg.relay_fallback_url.take();
+        }
+
+        if cfg.relay_url.is_some() && cfg.relay_fallback_url == cfg.relay_url {
+            cfg.relay_fallback_url = None;
+        }
+
+        if cfg.relay_url.is_none() {
+            cfg.relay_access_key_enc = None;
         }
 
         match patch.relay_access_key {
@@ -411,9 +435,19 @@ impl RemoteHostService {
             return None;
         }
 
+        let mut fallback_urls = Vec::new();
+
+        if let Some(fallback) = cfg.relay_fallback_url.as_deref().map(str::trim)
+            && !fallback.is_empty()
+            && fallback != url
+        {
+            fallback_urls.push(fallback.to_string());
+        }
+
         Some(RemoteRelayHint {
             url: url.to_string(),
             access_key,
+            fallback_urls,
         })
     }
 
@@ -437,6 +471,7 @@ fn default_stored_config(device_public_key_b64: String) -> StoredRemoteHostConfi
         lan_wss_urls: Vec::new(),
         web_app_url: None,
         relay_url: None,
+        relay_fallback_url: None,
         relay_access_key_enc: None,
         relay_host_token_enc: None,
         device_private_key_enc: Vec::new(),
@@ -489,6 +524,7 @@ pub(super) async fn load_or_create_host_identity(
         lan_wss_urls: Vec::new(),
         web_app_url: None,
         relay_url: None,
+        relay_fallback_url: None,
         relay_access_key_enc: None,
         relay_host_token_enc: None,
         device_private_key_enc: enc_priv,

@@ -2,6 +2,14 @@ import { t } from "../i18n";
 import { useAppStore } from "../state/appStore";
 import type { HostConnectionState } from "../transport/types";
 
+function extractEndpointHost(endpoint: string): string | null {
+  try {
+    return new URL(endpoint).host || null;
+  } catch {
+    return null;
+  }
+}
+
 export function ConnectionBadge({ state }: { state?: HostConnectionState }) {
   const locale = useAppStore((s) => s.locale);
   const st = state ?? { status: "disconnected" };
@@ -14,7 +22,7 @@ export function ConnectionBadge({ state }: { state?: HostConnectionState }) {
     dotColor = "var(--nmd-online)";
     textColor = "var(--nmd-ink)";
 
-    const pathLabel =
+    let pathLabel =
       st.transport === "lan_wt"
         ? t(locale, "pathLanWt")
         : st.transport === "lan_ws"
@@ -22,6 +30,14 @@ export function ConnectionBadge({ state }: { state?: HostConnectionState }) {
           : st.transport === "lan_wss"
             ? t(locale, "pathLanWss")
             : t(locale, "pathRelay");
+
+    if (st.transport === "relay") {
+      const relayHost = extractEndpointHost(st.endpoint);
+
+      if (relayHost) {
+        pathLabel = `${pathLabel} (${relayHost})`;
+      }
+    }
 
     label = st.rttMs ? `${pathLabel} · ${st.rttMs}ms` : pathLabel;
   } else if (st.status === "connecting" || st.status === "reconnecting") {

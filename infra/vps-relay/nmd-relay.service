@@ -1,0 +1,25 @@
+[Unit]
+Description=NiuMaDev v3 VPS WebSocket Relay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=nmd-relay
+Group=nmd-relay
+EnvironmentFile=/etc/nmd-relay/env
+ExecStart=/usr/local/bin/nmd-relay-server
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=always
+RestartSec=2
+LimitNOFILE=65536
+
+# Hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/nmd-relay
+
+[Install]
+WantedBy=multi-user.target

@@ -46,7 +46,8 @@ describe("nmd_web_core WASM module", () => {
       `&lan=192.168.1.10:17891` +
       `&wt=${wtHash}` +
       `&lanwss=${encodeURIComponent("wss://mac.tailnet.ts.net/v3")}` +
-      `&r=${encodeURIComponent("https://relay.f32.io")}` +
+      `&r=${encodeURIComponent("https://relay-vps.f32.io")}` +
+      `&rf=${encodeURIComponent("https://relay.f32.io")}` +
       `&rk=rk_test`;
     const webUrl = `https://nmd.f32.io/#pair=${encodeURIComponent(innerUri)}`;
 
@@ -56,7 +57,7 @@ describe("nmd_web_core WASM module", () => {
       lanAddresses: string[];
       lanWtCertHashes: string[];
       lanWssUrls: string[];
-      relay?: { url: string; accessKey: string };
+      relay?: { url: string; accessKey: string; fallbackUrls?: string[] };
     };
 
     expect(parsed.hostId).toBe(hostKey.deviceId());
@@ -64,7 +65,11 @@ describe("nmd_web_core WASM module", () => {
     expect(parsed.lanAddresses).toEqual(["192.168.1.10:17891"]);
     expect(parsed.lanWtCertHashes).toEqual([wtHash]);
     expect(parsed.lanWssUrls).toEqual(["wss://mac.tailnet.ts.net/v3"]);
-    expect(parsed.relay).toEqual({ url: "https://relay.f32.io", accessKey: "rk_test" });
+    expect(parsed.relay).toEqual({
+      url: "https://relay-vps.f32.io",
+      accessKey: "rk_test",
+      fallbackUrls: ["https://relay.f32.io"],
+    });
 
     const decodedHash = decodeBase64Url32(wtHash);
     expect(decodedHash.length).toBe(32);

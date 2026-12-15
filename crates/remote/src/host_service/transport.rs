@@ -125,19 +125,42 @@ impl RemoteHostService {
         let desired_lan_addr =
             (cfg.enabled && cfg.lan_enabled).then(|| SocketAddr::new(bind_ip, cfg.lan_port));
 
-        let desired_relay = if cfg.enabled {
+        let (desired_primary_relay, desired_fallback_relay) = if cfg.enabled {
             match (
                 self.decrypt_relay_hint(&cfg),
                 self.decrypt_relay_host_token(&cfg),
             ) {
-                (Some(hint), Some(host_token)) => Some((hint.url, hint.access_key, host_token)),
-                _ => None,
+                (Some(hint), Some(host_token)) => {
+                    let primary = Some((
+                        hint.url.clone(),
+                        hint.access_key.clone(),
+                        host_token.clone(),
+                    ));
+
+                    let fallback = hint
+                        .fallback_urls
+                        .first()
+                        .map(|url| (url.clone(), hint.access_key, host_token));
+
+                    (primary, fallback)
+                }
+                _ => (None, None),
             }
         } else {
-            None
+            (None, None)
         };
 
-        let (keep_lan, keep_wt, keep_relay, old_lan, old_wt, old_relay, old_announcer) = {
+        let (
+            keep_lan,
+            keep_wt,
+            keep_primary_relay,
+            keep_fallback_relay,
+            old_lan,
+            old_wt,
+            old_primary_relay,
+            old_fallback_relay,
+            old_announcer,
+        ) = {
             let mut transport = self.inner.transport.lock();
 
             let keep_lan = desired_lan_addr.is_some_and(|want| {
@@ -148,9 +171,13 @@ impl RemoteHostService {
                 && transport.lan_wt_server.is_some()
                 && transport.bound_lan_wt_addr == desired_lan_addr;
 
-            let keep_relay = desired_relay.is_some()
-                && transport.relay_client.is_some()
-                && transport.relay_key == desired_relay;
+            let keep_primary_relay = desired_primary_relay.is_some()
+                && transport.relay_primary.client.is_some()
+                && transport.relay_primary.key == desired_primary_relay;
+
+            let keep_fallback_relay = desired_fallback_relay.is_some()
+                && transport.relay_fallback.client.is_some()
+                && transport.relay_fallback.key == desired_fallback_relay;
 
             let old_lan = if keep_lan {
                 None
@@ -168,21 +195,38 @@ impl RemoteHostService {
                 transport.lan_wt_server.take()
             };
 
-            let old_relay = if keep_relay {
+            let old_primary_relay = if keep_primary_relay {
                 None
             } else {
-                transport.relay_key = None;
+                transport.relay_primary.key = None;
 
-                if desired_relay.is_none() {
+                if desired_primary_relay.is_none() {
                     let (_tx, disabled_rx) = watch::channel(RelayRuntimeStatus {
                         status: RemoteRelayStatus::Disabled,
                         last_error: None,
                     });
 
-                    transport.relay_status_rx = disabled_rx;
+                    transport.relay_primary.status_rx = disabled_rx;
                 }
 
-                transport.relay_client.take()
+                transport.relay_primary.client.take()
+            };
+
+            let old_fallback_relay = if keep_fallback_relay {
+                None
+            } else {
+                transport.relay_fallback.key = None;
+
+                if desired_fallback_relay.is_none() {
+                    let (_tx, disabled_rx) = watch::channel(RelayRuntimeStatus {
+                        status: RemoteRelayStatus::Disabled,
+                        last_error: None,
+                    });
+
+                    transport.relay_fallback.status_rx = disabled_rx;
+                }
+
+                transport.relay_fallback.client.take()
             };
 
             let old_announcer = if desired_lan_addr.is_none() {
@@ -196,10 +240,12 @@ impl RemoteHostService {
             (
                 keep_lan,
                 keep_wt,
-                keep_relay,
+                keep_primary_relay,
+                keep_fallback_relay,
                 old_lan,
                 old_wt,
-                old_relay,
+                old_primary_relay,
+                old_fallback_relay,
                 old_announcer,
             )
         };
@@ -217,7 +263,8 @@ impl RemoteHostService {
             lan.shutdown().await;
         }
 
-        drop(old_relay);
+        drop(old_primary_relay);
+        drop(old_fallback_relay);
 
         if !cfg.enabled || *self.inner.shutdown_tx.borrow() {
             return Ok(());
@@ -318,9 +365,9 @@ impl RemoteHostService {
             watch::Receiver<RelayRuntimeStatus>,
         );
 
-        let mut new_relay: Option<StartedRelay> = None;
+        let start_relay_slot = |desired: Option<(String, String, String)>, label: &str| {
+            let (relay_url, access_key, host_token) = desired?;
 
-        if !keep_relay && let Some((relay_url, access_key, host_token)) = desired_relay {
             let (relay_status_tx, relay_status_rx) = watch::channel(RelayRuntimeStatus {
                 status: RemoteRelayStatus::Disabled,
                 last_error: None,
@@ -334,15 +381,26 @@ impl RemoteHostService {
                 self.inner.relay_incoming_tx.clone(),
                 relay_status_tx,
             ) {
-                Ok(client) => {
-                    new_relay =
-                        Some((client, (relay_url, access_key, host_token), relay_status_rx));
-                }
+                Ok(client) => Some((client, (relay_url, access_key, host_token), relay_status_rx)),
                 Err(err) => {
-                    warn!(error = %err, "failed to start Cloudflare Relay client");
+                    warn!(relay = label, error = %err, "failed to start Relay client");
+
+                    None
                 }
             }
-        }
+        };
+
+        let new_primary_relay: Option<StartedRelay> = if keep_primary_relay {
+            None
+        } else {
+            start_relay_slot(desired_primary_relay, "primary")
+        };
+
+        let new_fallback_relay: Option<StartedRelay> = if keep_fallback_relay {
+            None
+        } else {
+            start_relay_slot(desired_fallback_relay, "fallback")
+        };
 
         if *self.inner.shutdown_tx.borrow() {
             if let Some(wt) = new_lan_wt_server {
@@ -353,7 +411,8 @@ impl RemoteHostService {
                 lan.shutdown().await;
             }
 
-            drop(new_relay);
+            drop(new_primary_relay);
+            drop(new_fallback_relay);
 
             return Ok(());
         }
@@ -371,10 +430,16 @@ impl RemoteHostService {
                 transport.bound_lan_wt_addr = new_bound_lan_wt_addr;
             }
 
-            if !keep_relay && let Some((client, key, status_rx)) = new_relay {
-                transport.relay_client = Some(client);
-                transport.relay_key = Some(key);
-                transport.relay_status_rx = status_rx;
+            if !keep_primary_relay && let Some((client, key, status_rx)) = new_primary_relay {
+                transport.relay_primary.client = Some(client);
+                transport.relay_primary.key = Some(key);
+                transport.relay_primary.status_rx = status_rx;
+            }
+
+            if !keep_fallback_relay && let Some((client, key, status_rx)) = new_fallback_relay {
+                transport.relay_fallback.client = Some(client);
+                transport.relay_fallback.key = Some(key);
+                transport.relay_fallback.status_rx = status_rx;
             }
 
             if transport.announcer_key != desired_announcer_key {

@@ -16,6 +16,7 @@ import {
   type NetworkPreference,
   type PairedHostRecord,
   displayChatTitle,
+  getRelayUrls,
 } from "../protocol/types";
 import { useAppStore } from "../state/appStore";
 import { ConnectionBadge } from "./ConnectionBadge";
@@ -509,7 +510,9 @@ export function HostPanel() {
                 <div>Host ID: {editingHost.hostId}</div>
                 <div>Auto LAN: {editingHost.lanAddresses.join(", ") || "—"}</div>
                 <div>WT Certs: {editingHost.lanWtCertHashes.length} pinned</div>
-                <div>Relay: {editingHost.relay?.url ?? "Not configured"}</div>
+                <div>
+                  Relay: {getRelayUrls(editingHost.relay).join(" → ") || "Not configured"}
+                </div>
               </div>
             </div>
 

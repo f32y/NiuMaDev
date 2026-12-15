@@ -38,6 +38,7 @@ pub(crate) struct RemoteSettingsPanel {
     lan_wss_input: Entity<TextInputView>,
     web_app_url_input: Entity<TextInputView>,
     relay_url_input: Entity<TextInputView>,
+    relay_fallback_url_input: Entity<TextInputView>,
     relay_key_input: Entity<TextInputView>,
     show_web_qr: bool,
     status: Option<RemoteHostStatus>,
@@ -73,6 +74,12 @@ impl RemoteSettingsPanel {
             TextInputView::new(cx)
                 .rounded_rect()
                 .placeholder(tr!(cx, "settings.remote_relay_url_placeholder"))
+        });
+
+        let relay_fallback_url_input = cx.new(|cx| {
+            TextInputView::new(cx)
+                .rounded_rect()
+                .placeholder(tr!(cx, "settings.remote_relay_fallback_url_placeholder"))
         });
 
         let relay_key_input = cx.new(|cx| {
@@ -115,6 +122,7 @@ impl RemoteSettingsPanel {
             lan_wss_input,
             web_app_url_input,
             relay_url_input,
+            relay_fallback_url_input,
             relay_key_input,
             show_web_qr: false,
             status: None,
@@ -186,6 +194,7 @@ impl RemoteSettingsPanel {
             let lan_wss = status.lan_wss_urls.join(", ");
             let web_app_url = status.web_app_url.clone().unwrap_or_default();
             let relay_url = status.relay.url.clone().unwrap_or_default();
+            let relay_fallback_url = status.relay.fallback_url.clone().unwrap_or_default();
             let has_key = status.relay.has_access_key;
 
             self.device_name_input
@@ -202,6 +211,9 @@ impl RemoteSettingsPanel {
 
             self.relay_url_input
                 .update(cx, |input, cx| input.set_value(&relay_url, cx));
+
+            self.relay_fallback_url_input
+                .update(cx, |input, cx| input.set_value(&relay_fallback_url, cx));
 
             let key_placeholder = if has_key {
                 tr!(cx, "settings.remote_relay_key_saved_placeholder")
@@ -325,11 +337,22 @@ impl RemoteSettingsPanel {
 
     fn apply_relay(&mut self, cx: &mut Context<Self>) {
         let url = self.relay_url_input.read(cx).text().trim().to_string();
+
+        let fallback_url = self
+            .relay_fallback_url_input
+            .read(cx)
+            .text()
+            .trim()
+            .to_string();
+
         let key = self.relay_key_input.read(cx).text().trim().to_string();
 
         self.patch_remote(
             |p| {
                 p.relay_url = FieldPatch::from_option((!url.is_empty()).then_some(url));
+
+                p.relay_fallback_url =
+                    FieldPatch::from_option((!fallback_url.is_empty()).then_some(fallback_url));
 
                 p.relay_access_key = if key.is_empty() {
                     FieldPatch::Unchanged
@@ -567,8 +590,8 @@ impl Render for RemoteSettingsPanel {
                 cx,
             ));
 
-        // 3. Cloudflare Relay group
-        let (relay_label, relay_tone) = match status.relay.status {
+        // 3. Relay Servers group (Primary + optional Fallback sharing one Access Key)
+        let relay_badge = |relay_status: RemoteRelayStatus| match relay_status {
             RemoteRelayStatus::Disabled => {
                 (tr!(cx, "settings.remote_relay_disabled"), UiTone::Neutral)
             }
@@ -581,6 +604,9 @@ impl Render for RemoteSettingsPanel {
             RemoteRelayStatus::Error => (tr!(cx, "settings.remote_relay_error"), UiTone::Danger),
         };
 
+        let (relay_label, relay_tone) = relay_badge(status.relay.status);
+        let (fallback_label, fallback_tone) = relay_badge(status.relay.fallback_status);
+
         let mut relay_group = SettingGroup::new()
             .title(tr!(cx, "settings.remote_relay_group"))
             .row(
@@ -591,6 +617,20 @@ impl Render for RemoteSettingsPanel {
                         .gap(px(8.0))
                         .child(Badge::new(relay_label).tone(relay_tone))
                         .child(div().w(px(260.0)).child(self.relay_url_input.clone())),
+                ),
+            )
+            .row(
+                SettingRow::new(tr!(cx, "settings.remote_relay_fallback_url")).control(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(Badge::new(fallback_label).tone(fallback_tone))
+                        .child(
+                            div()
+                                .w(px(260.0))
+                                .child(self.relay_fallback_url_input.clone()),
+                        ),
                 ),
             )
             .row(
@@ -627,6 +667,7 @@ impl Render for RemoteSettingsPanel {
                                     this.apply_patch(
                                         RemoteHostConfigPatch {
                                             relay_url: FieldPatch::Clear,
+                                            relay_fallback_url: FieldPatch::Clear,
                                             relay_access_key: FieldPatch::Clear,
                                             ..RemoteHostConfigPatch::default()
                                         },
@@ -639,6 +680,12 @@ impl Render for RemoteSettingsPanel {
             );
 
         if let Some(err) = status.relay.last_error {
+            let label = if status.relay.fallback_url.is_some() {
+                format!("{}: {err}", tr!(cx, "settings.remote_relay_url"))
+            } else {
+                err
+            };
+
             relay_group = relay_group.row(
                 div()
                     .w_full()
@@ -647,7 +694,22 @@ impl Render for RemoteSettingsPanel {
                     .py(px(8.0))
                     .text_size(px(12.0))
                     .text_color(theme.danger)
-                    .child(err),
+                    .child(label),
+            );
+        }
+
+        if let Some(err) = status.relay.fallback_last_error {
+            let label = format!("{}: {err}", tr!(cx, "settings.remote_relay_fallback_url"));
+
+            relay_group = relay_group.row(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .px(px(16.0))
+                    .py(px(8.0))
+                    .text_size(px(12.0))
+                    .text_color(theme.danger)
+                    .child(label),
             );
         }
 

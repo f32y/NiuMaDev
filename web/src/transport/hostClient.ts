@@ -70,6 +70,7 @@ export class WebHostClient {
   private globalPref: NetworkPreference = "auto";
   private active: ActiveSession | null = null;
   private dialAbort: AbortController | null = null;
+  private lastWinningRelayUrl: string | undefined;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private attempt = 0;
   private consecutivePrefaceDrops = 0;
@@ -369,6 +370,7 @@ export class WebHostClient {
         lanWtCertHashes: record.lanWtCertHashes,
         lanWssUrls: record.lanWssUrls,
         relay: record.relay,
+        preferredRelayUrl: this.lastWinningRelayUrl,
         preference: effectivePref,
         deviceKey: this.deviceKey,
         deviceName: this.deviceName,
@@ -378,6 +380,10 @@ export class WebHostClient {
       });
 
       this.dialAbort = null;
+
+      if (outcome.relayUrl) {
+        this.lastWinningRelayUrl = outcome.relayUrl;
+      }
 
       if (this.stopped) {
         outcome.transport.close(1000, "shutdown");

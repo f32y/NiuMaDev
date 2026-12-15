@@ -56,14 +56,34 @@ struct PendingBlobUpload {
     sha256: String,
 }
 
+struct RelaySlot {
+    client: Option<RelayHostClient>,
+    key: Option<(String, String, String)>,
+    status_rx: watch::Receiver<RelayRuntimeStatus>,
+}
+
+impl RelaySlot {
+    fn disabled() -> Self {
+        let (_tx, status_rx) = watch::channel(RelayRuntimeStatus {
+            status: RemoteRelayStatus::Disabled,
+            last_error: None,
+        });
+
+        Self {
+            client: None,
+            key: None,
+            status_rx,
+        }
+    }
+}
+
 struct ActiveHostTransport {
     lan_server: Option<LanWebSocketServer>,
     lan_wt_server: Option<LanWebTransportServer>,
     announcer: Option<LanAnnouncer>,
     announcer_key: Option<(String, u16)>,
-    relay_client: Option<RelayHostClient>,
-    relay_key: Option<(String, String, String)>,
-    relay_status_rx: watch::Receiver<RelayRuntimeStatus>,
+    relay_primary: RelaySlot,
+    relay_fallback: RelaySlot,
     bound_lan_addr: Option<SocketAddr>,
     bound_lan_wt_addr: Option<SocketAddr>,
 }
@@ -128,11 +148,6 @@ impl RemoteHostService {
 
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
 
-        let (_relay_tx, relay_status_rx) = watch::channel(RelayRuntimeStatus {
-            status: RemoteRelayStatus::Disabled,
-            last_error: None,
-        });
-
         let push_dispatcher = PushDispatcher::start(Arc::clone(&runtime), host_id);
 
         let inner = Arc::new(HostInner {
@@ -149,9 +164,8 @@ impl RemoteHostService {
                 lan_wt_server: None,
                 announcer: None,
                 announcer_key: None,
-                relay_client: None,
-                relay_key: None,
-                relay_status_rx,
+                relay_primary: RelaySlot::disabled(),
+                relay_fallback: RelaySlot::disabled(),
                 bound_lan_addr: None,
                 bound_lan_wt_addr: None,
             }),
@@ -307,11 +321,12 @@ impl RemoteHostService {
 
         self.disconnect_all_clients(1000, "host shutting down");
 
-        let (lan_server, lan_wt_server, announcer, relay_client) = {
+        let (lan_server, lan_wt_server, announcer, relay_primary, relay_fallback) = {
             let mut transport = self.inner.transport.lock();
 
             transport.announcer_key = None;
-            transport.relay_key = None;
+            transport.relay_primary.key = None;
+            transport.relay_fallback.key = None;
             transport.bound_lan_addr = None;
             transport.bound_lan_wt_addr = None;
 
@@ -319,13 +334,15 @@ impl RemoteHostService {
                 transport.lan_server.take(),
                 transport.lan_wt_server.take(),
                 transport.announcer.take(),
-                transport.relay_client.take(),
+                transport.relay_primary.client.take(),
+                transport.relay_fallback.client.take(),
             )
         };
 
         drop(lan_server);
         drop(lan_wt_server);
-        drop(relay_client);
+        drop(relay_primary);
+        drop(relay_fallback);
         drop(announcer);
     }
 

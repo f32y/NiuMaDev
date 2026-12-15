@@ -39,9 +39,10 @@ import { remoteManager } from "../transport/manager";
 import { type HostConnectionState, logDiagnostic } from "../transport/types";
 import {
   buildWebPushRelayEndpoint,
-  ensureBrowserPushSubscription,
+  ensureBrowserPushSubscriptionForRelay,
   getExistingPushSubscription,
   isWebPushSupported,
+  resolveWebPushRelay,
   serializePushSubscription,
   unsubscribeBrowserPush,
 } from "../transport/webPush";
@@ -597,9 +598,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       return;
     }
 
-    const relayUrl = get().hosts.find((h) => h.relay?.url)?.relay?.url;
+    const relayHost = get().hosts.find((h) => Boolean(h.relay?.url));
 
-    if (!relayUrl) {
+    if (!relayHost?.relay) {
       get().showToast("error", "Configure a Relay URL on a paired desktop host first.");
       return;
     }
@@ -618,7 +619,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         return;
       }
 
-      const sub = await ensureBrowserPushSubscription(relayUrl);
+      const { subscription: sub } = await ensureBrowserPushSubscriptionForRelay(relayHost.relay);
       const tokenJson = serializePushSubscription(sub);
       const kinds = get().webPushKinds;
 
@@ -634,12 +635,13 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         if (!client || client.getState().status !== "online") continue;
 
         try {
+          const { relayUrl: pushRelayUrl } = await resolveWebPushRelay(host.relay);
           const keyBase64 = await getOrCreateHostPushKeyB64(host.hostId);
 
           await client.request({
             op: "push_register",
             registration: {
-              endpoint: buildWebPushRelayEndpoint(host.relay.url),
+              endpoint: buildWebPushRelayEndpoint(pushRelayUrl),
               token: tokenJson,
               environment: "production",
               keyBase64,
@@ -648,7 +650,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           });
 
           registeredCount += 1;
-          logDiagnostic("info", "webpush", `Registered Web Push on host ${host.hostName}`);
+          logDiagnostic("info", "webpush", `Registered Web Push on host ${host.hostName} (${pushRelayUrl})`);
         } catch (err) {
           logDiagnostic("warn", "webpush", `push_register failed for ${host.hostId}: ${String(err)}`);
         }
@@ -699,7 +701,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     set({ webPushBusy: true });
 
     try {
-      const sub = await ensureBrowserPushSubscription(host.relay.url);
+      const { subscription: sub, relayUrl: pushRelayUrl } =
+        await ensureBrowserPushSubscriptionForRelay(host.relay);
       const tokenJson = serializePushSubscription(sub);
       const keyB64 = await getOrCreateHostPushKeyB64(host.hostId);
       const keyBytes = standardBase64ToBytes(keyB64);
@@ -710,14 +713,14 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         await client.request({
           op: "push_register",
           registration: {
-            endpoint: buildWebPushRelayEndpoint(host.relay.url),
+            endpoint: buildWebPushRelayEndpoint(pushRelayUrl),
             token: tokenJson,
             environment: "production",
             keyBase64: keyB64,
             kinds: get().webPushKinds,
           },
         });
-        logDiagnostic("info", "webpush", `Synced push_register on ${host.hostName}`);
+        logDiagnostic("info", "webpush", `Synced push_register on ${host.hostName} (${pushRelayUrl})`);
       } else {
         logDiagnostic("warn", "webpush", `Host ${host.hostName} not online during test push`);
       }
@@ -737,7 +740,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         nonce,
       );
 
-      const endpoint = buildWebPushRelayEndpoint(host.relay.url);
+      const endpoint = buildWebPushRelayEndpoint(pushRelayUrl);
       const resp = await fetch(endpoint, {
         method: "POST",
         headers: {
@@ -797,13 +800,14 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     if (!client || client.getState().status !== "online") return;
 
     try {
-      const sub = await ensureBrowserPushSubscription(host.relay.url);
+      const { subscription: sub, relayUrl: pushRelayUrl } =
+        await ensureBrowserPushSubscriptionForRelay(host.relay);
       const keyBase64 = await getOrCreateHostPushKeyB64(hostId);
 
       await client.request({
         op: "push_register",
         registration: {
-          endpoint: buildWebPushRelayEndpoint(host.relay.url),
+          endpoint: buildWebPushRelayEndpoint(pushRelayUrl),
           token: serializePushSubscription(sub),
           environment: "production",
           keyBase64,
@@ -811,7 +815,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         },
       });
 
-      logDiagnostic("info", "webpush", `Registered Web Push on host ${host.hostName}`);
+      logDiagnostic("info", "webpush", `Registered Web Push on host ${host.hostName} (${pushRelayUrl})`);
     } catch (err) {
       logDiagnostic("warn", "webpush", `Failed syncing Web Push on ${hostId}: ${String(err)}`);
     }

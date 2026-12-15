@@ -53,4 +53,5 @@ wtransport = { workspace = true, optional = true }
 zeroize.workspace = true
 
 [dev-dependencies]
+nmd_relay_server = { path = "../relay_server" }
 tempfile.workspace = true

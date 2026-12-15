@@ -1,4 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { getRelayUrls } from "../protocol/types";
+import { orderRelayUrls } from "./happyEyeballs";
 import { normalizeWssEndpoint } from "./lanWebSocket";
 import { normalizeRelayOrigins } from "./relayWebSocket";
 import {
@@ -6,8 +8,13 @@ import {
   getCachedRelayTicket,
   putCachedRelayTicket,
 } from "./vaultSync";
+import { resolveWebPushRelay } from "./webPush";
 
 describe("web transport utilities", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
   it("normalizes relay HTTP and WS origins cleanly", () => {
     expect(normalizeRelayOrigins("https://relay.f32.io/")).toEqual({
       httpOrigin: "https://relay.f32.io",
@@ -43,5 +50,53 @@ describe("web transport utilities", () => {
     expect(getCachedRelayTicket(key)).toBeNull();
 
     clearCachedRelayTicket(key);
+  });
+
+  it("deduplicates relay URLs and promotes sticky preferred winner first", () => {
+    const relay = {
+      url: "https://relay-vps.example.com",
+      accessKey: "secret",
+      fallbackUrls: ["https://nmd-relay.f32.io", "https://relay-vps.example.com"],
+    };
+
+    expect(getRelayUrls(relay)).toEqual([
+      "https://relay-vps.example.com",
+      "https://nmd-relay.f32.io",
+    ]);
+
+    expect(orderRelayUrls(relay, "https://nmd-relay.f32.io")).toEqual([
+      "https://nmd-relay.f32.io",
+      "https://relay-vps.example.com",
+    ]);
+  });
+
+  it("skips 501 pure-WS VPS relay and resolves Cloudflare relay for Web Push", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL) => {
+        const url = String(input);
+
+        if (url.startsWith("https://relay-vps.example.com/")) {
+          return new Response(JSON.stringify({ error: "webpush_not_configured" }), {
+            status: 501,
+          });
+        }
+
+        return new Response(JSON.stringify({ publicKey: "BTestVapidKey123" }), {
+          status: 200,
+        });
+      }),
+    );
+
+    const resolved = await resolveWebPushRelay({
+      url: "https://relay-vps.example.com",
+      accessKey: "secret",
+      fallbackUrls: ["https://nmd-relay.f32.io"],
+    });
+
+    expect(resolved).toEqual({
+      relayUrl: "https://nmd-relay.f32.io",
+      vapidPublicKey: "BTestVapidKey123",
+    });
   });
 });

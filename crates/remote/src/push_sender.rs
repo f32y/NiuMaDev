@@ -118,15 +118,31 @@ async fn dispatch_attention(
             }
 
             let relay_auth = host_cfg.and_then(|cfg| {
-                let url = cfg.relay_url?;
                 let enc = cfg.relay_access_key_enc?;
                 let key = cipher_read.decrypt_with_aad(&enc, RELAY_ACCESS_KEY_AAD)?;
 
-                if url.trim().is_empty() || key.trim().is_empty() {
+                if key.trim().is_empty() {
                     return None;
                 }
 
-                Some((url, key))
+                let mut urls = Vec::new();
+
+                for candidate in [cfg.relay_url.as_deref(), cfg.relay_fallback_url.as_deref()]
+                    .into_iter()
+                    .flatten()
+                {
+                    let trimmed = candidate.trim();
+
+                    if !trimmed.is_empty() && !urls.iter().any(|u| u == trimmed) {
+                        urls.push(trimmed.to_string());
+                    }
+                }
+
+                if urls.is_empty() {
+                    return None;
+                }
+
+                Some((urls, key))
             });
 
             let devices = db.list_remote_paired_devices().unwrap_or_default();
@@ -203,8 +219,8 @@ async fn dispatch_attention(
         let runtime_clone = Arc::clone(runtime);
         let device_id = device.device_id;
 
-        let bearer = relay_auth.as_ref().and_then(|(relay_url, key)| {
-            should_attach_relay_bearer(&endpoint, relay_url).then(|| key.clone())
+        let bearer = relay_auth.as_ref().and_then(|(relay_urls, key)| {
+            should_attach_relay_bearer(&endpoint, relay_urls).then(|| key.clone())
         });
 
         tokio::spawn(async move {
@@ -296,16 +312,15 @@ fn normalize_http_origin(raw: &str) -> Option<(String, String, Option<u16>)> {
     Some((scheme.to_string(), host, parsed.port_or_known_default()))
 }
 
-fn should_attach_relay_bearer(endpoint: &str, relay_url: &str) -> bool {
+fn should_attach_relay_bearer(endpoint: &str, relay_urls: &[String]) -> bool {
     let Some(ep) = normalize_http_origin(endpoint) else {
         return false;
     };
 
-    let Some(relay) = normalize_http_origin(relay_url) else {
-        return false;
-    };
-
-    ep == relay
+    relay_urls
+        .iter()
+        .filter_map(|raw| normalize_http_origin(raw))
+        .any(|relay| ep == relay)
 }
 
 fn is_invalid_token_response(status: u16, body: &str) -> bool {
@@ -341,21 +356,26 @@ mod tests {
 
     #[test]
     fn attaches_relay_bearer_only_for_matching_origin() {
+        let relays = vec![
+            "https://relay-vps.f32.io".to_string(),
+            "https://nmd-relay.f32.io".to_string(),
+        ];
+
         assert!(should_attach_relay_bearer(
             "https://nmd-relay.f32.io/v3/webpush",
-            "https://nmd-relay.f32.io",
+            &relays,
         ));
         assert!(should_attach_relay_bearer(
-            "https://nmd-relay.f32.io/v3/webpush",
-            "wss://nmd-relay.f32.io/",
+            "https://relay-vps.f32.io/v3/webpush",
+            &["wss://relay-vps.f32.io/".to_string()],
         ));
         assert!(!should_attach_relay_bearer(
             "https://evil.example/v3/webpush",
-            "https://nmd-relay.f32.io",
+            &relays,
         ));
         assert!(!should_attach_relay_bearer(
             "http://nmd-relay.f32.io/v3/webpush",
-            "https://nmd-relay.f32.io",
+            &relays,
         ));
     }
 

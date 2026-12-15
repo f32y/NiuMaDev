@@ -231,15 +231,36 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Hash keys with SHA-256 and upload ACCESS_KEYS via CF CLI after other actions",
     )
+    parser.add_argument(
+        "--export-hashed",
+        metavar="OUT_PATH",
+        type=Path,
+        help="Write SHA-256 hashed ACCESS_KEYS JSON to OUT_PATH (for self-hosted VPS relay ACCESS_KEYS_FILE)",
+    )
     return parser
+
+
+def export_hashed_access_keys(source_path: Path, out_path: Path) -> int:
+    key_map = load_key_map(source_path, allow_missing=False)
+    hashed = hash_access_keys(key_map)
+    save_key_map(out_path, hashed)
+    return len(hashed)
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
-    if not (args.list or args.add is not None or args.remove is not None or args.apply):
-        parser.error("at least one of --list, --add, --remove, or --apply is required")
+    if not (
+        args.list
+        or args.add is not None
+        or args.remove is not None
+        or args.apply
+        or args.export_hashed is not None
+    ):
+        parser.error(
+            "at least one of --list, --add, --remove, --apply, or --export-hashed is required"
+        )
 
     try:
         if args.list:
@@ -259,6 +280,12 @@ def main(argv: list[str] | None = None) -> int:
             count = apply_access_keys(args.file)
             print(
                 f"Uploaded {ACCESS_KEYS_SECRET_NAME} ({count} user(s)) to worker '{DEFAULT_WORKER_NAME}'"
+            )
+
+        if args.export_hashed is not None:
+            count = export_hashed_access_keys(args.file, args.export_hashed)
+            print(
+                f"Exported hashed {ACCESS_KEYS_SECRET_NAME} ({count} user(s)) to '{args.export_hashed}'"
             )
         return 0
     except (FileNotFoundError, KeyError, RuntimeError, ValueError, json.JSONDecodeError) as exc:

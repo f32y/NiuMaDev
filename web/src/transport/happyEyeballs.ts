@@ -5,6 +5,7 @@ import {
   type RemoteClientHello,
   type RemoteHostHello,
   type RemoteRelayHint,
+  getRelayUrls,
 } from "../protocol/types";
 import { WasmDeviceKey, WasmHandshake, WasmTransport, ensureWasmReady } from "../wasm/loader";
 import { WebSocketByteTransport } from "./lanWebSocket";
@@ -14,6 +15,7 @@ import { type ByteTransport, TransportDialError, logDiagnostic } from "./types";
 
 const LAN_HEAD_START_MS = 300;
 const RELAY_TICKET_PREFETCH_MS = 150;
+const RELAY_STAGGER_MS = 250;
 const DIAL_TIMEOUT_MS = 10_000;
 const HANDSHAKE_TIMEOUT_MS = 10_000;
 
@@ -42,6 +44,7 @@ export interface HandshakeOutcome {
   noise: WasmTransport;
   hostHello: RemoteHostHello;
   rttMs: number;
+  relayUrl?: string;
 }
 
 export interface RaceDialOptions {
@@ -52,12 +55,29 @@ export interface RaceDialOptions {
   lanWtCertHashes: string[];
   lanWssUrls: string[];
   relay?: RemoteRelayHint;
+  preferredRelayUrl?: string;
   preference: NetworkPreference;
   deviceKey: WasmDeviceKey;
   deviceName: string;
   appVersion: string;
   allocateHelloMs: () => Promise<number>;
   signal?: AbortSignal;
+}
+
+export function orderRelayUrls(relay: RemoteRelayHint, preferredRelayUrl?: string): string[] {
+  const urls = getRelayUrls(relay);
+  const preferred = preferredRelayUrl?.trim();
+
+  if (preferred) {
+    const idx = urls.indexOf(preferred);
+
+    if (idx > 0) {
+      urls.splice(idx, 1);
+      urls.unshift(preferred);
+    }
+  }
+
+  return urls;
 }
 
 /**
@@ -188,7 +208,11 @@ export async function raceDialAndHandshake(options: RaceDialOptions): Promise<Ha
 
   const lanEligible =
     options.preference !== "relay_only" && (uniqueLanAddrs.length > 0 || uniqueWssUrls.length > 0);
-  const relayEligible = options.preference !== "lan_only" && Boolean(options.relay);
+  const relayCandidates =
+    options.preference !== "lan_only" && options.relay
+      ? orderRelayUrls(options.relay, options.preferredRelayUrl)
+      : [];
+  const relayEligible = relayCandidates.length > 0 && Boolean(options.relay);
 
   if (!lanEligible && !relayEligible) {
     throw new TransportDialError(
@@ -250,15 +274,17 @@ export async function raceDialAndHandshake(options: RaceDialOptions): Promise<Ha
 
     let settled = false;
     let pendingCount = 0;
-    let relayLaunched = false;
+    let nextRelayIdx = 0;
     let bestError: TransportDialError | null = null;
     let prefetchTimer: ReturnType<typeof setTimeout> | undefined;
     let relayTimer: ReturnType<typeof setTimeout> | undefined;
+    let staggerTimer: ReturnType<typeof setTimeout> | undefined;
 
     return new Promise<HandshakeOutcome>((resolve, reject) => {
       const cleanup = () => {
         if (prefetchTimer) clearTimeout(prefetchTimer);
         if (relayTimer) clearTimeout(relayTimer);
+        if (staggerTimer) clearTimeout(staggerTimer);
         options.signal?.removeEventListener("abort", forwardAbort);
       };
 
@@ -266,8 +292,8 @@ export async function raceDialAndHandshake(options: RaceDialOptions): Promise<Ha
         if (settled) return;
 
         if (pendingCount === 0) {
-          if (relayEligible && !relayLaunched) {
-            launchRelay();
+          if (relayEligible && nextRelayIdx < relayCandidates.length) {
+            launchNextRelay();
             return;
           }
 
@@ -281,7 +307,7 @@ export async function raceDialAndHandshake(options: RaceDialOptions): Promise<Ha
         }
       };
 
-      const launchCandidate = (dialFn: () => Promise<ByteTransport>) => {
+      const launchCandidate = (dialFn: () => Promise<ByteTransport>, relayUrl?: string) => {
         if (settled) return;
         pendingCount += 1;
 
@@ -316,9 +342,12 @@ export async function raceDialAndHandshake(options: RaceDialOptions): Promise<Ha
             logDiagnostic(
               "info",
               "dial",
-              `Connected to ${options.hostId} via ${outcome.transport.kind} (${outcome.rttMs}ms)`,
+              `Connected to ${options.hostId} via ${outcome.transport.kind}${relayUrl ? ` (${relayUrl})` : ""} (${outcome.rttMs}ms)`,
             );
-            resolve(outcome);
+            resolve({
+              ...outcome,
+              relayUrl,
+            });
           } catch (err) {
             transport?.close(1000, "candidate failed");
 
@@ -330,6 +359,11 @@ export async function raceDialAndHandshake(options: RaceDialOptions): Promise<Ha
 
               bestError = pickHigherPriorityError(bestError, dialErr);
               logDiagnostic("warn", "dial", `Candidate failed: ${dialErr.message}`);
+
+              // Fail over immediately to the next relay candidate without waiting for the stagger timer.
+              if (relayUrl && nextRelayIdx < relayCandidates.length) {
+                launchNextRelay();
+              }
             }
           } finally {
             pendingCount -= 1;
@@ -338,19 +372,37 @@ export async function raceDialAndHandshake(options: RaceDialOptions): Promise<Ha
         })();
       };
 
-      const launchRelay = () => {
-        if (settled || relayLaunched || !options.relay) return;
-        relayLaunched = true;
+      const launchNextRelay = () => {
+        if (settled || !options.relay || nextRelayIdx >= relayCandidates.length) return;
 
-        const hint = options.relay;
+        if (staggerTimer) {
+          clearTimeout(staggerTimer);
+          staggerTimer = undefined;
+        }
 
-        launchCandidate(() =>
-          dialRelayTransport(options.hostId, hint, DIAL_TIMEOUT_MS, raceController.signal),
+        const relayUrl = relayCandidates[nextRelayIdx];
+        nextRelayIdx += 1;
+
+        const hint: RemoteRelayHint = {
+          url: relayUrl,
+          accessKey: options.relay.accessKey,
+        };
+
+        launchCandidate(
+          () => dialRelayTransport(options.hostId, hint, DIAL_TIMEOUT_MS, raceController.signal),
+          relayUrl,
         );
+
+        if (nextRelayIdx < relayCandidates.length) {
+          staggerTimer = setTimeout(() => {
+            staggerTimer = undefined;
+            launchNextRelay();
+          }, RELAY_STAGGER_MS);
+        }
       };
 
       if (lanFactories.length === 0) {
-        launchRelay();
+        launchNextRelay();
         return;
       }
 
@@ -359,16 +411,23 @@ export async function raceDialAndHandshake(options: RaceDialOptions): Promise<Ha
       }
 
       if (relayEligible && options.relay) {
-        const hint = options.relay;
+        const primaryCandidateHint: RemoteRelayHint = {
+          url: relayCandidates[0],
+          accessKey: options.relay.accessKey,
+        };
 
         prefetchTimer = setTimeout(() => {
-          if (!settled && !relayLaunched) {
-            void fetchRelayTicket(hint, raceController.signal).catch(() => undefined);
+          if (!settled && nextRelayIdx === 0) {
+            void fetchRelayTicket(primaryCandidateHint, raceController.signal).catch(
+              () => undefined,
+            );
           }
         }, RELAY_TICKET_PREFETCH_MS);
 
         relayTimer = setTimeout(() => {
-          launchRelay();
+          if (nextRelayIdx === 0) {
+            launchNextRelay();
+          }
         }, LAN_HEAD_START_MS);
       }
     });

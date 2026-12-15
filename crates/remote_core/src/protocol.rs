@@ -49,6 +49,31 @@ pub enum RemoteConnectionPath {
 pub struct RemoteRelayHint {
     pub url: String,
     pub access_key: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fallback_urls: Vec<String>,
+}
+
+impl RemoteRelayHint {
+    /// Returns all unique non-empty relay URLs in preference order (primary first, then fallbacks).
+    pub fn all_urls(&self) -> Vec<&str> {
+        let mut out = Vec::with_capacity(1 + self.fallback_urls.len());
+
+        let primary = self.url.trim();
+
+        if !primary.is_empty() {
+            out.push(primary);
+        }
+
+        for candidate in &self.fallback_urls {
+            let trimmed = candidate.trim();
+
+            if !trimmed.is_empty() && !out.contains(&trimmed) {
+                out.push(trimmed);
+            }
+        }
+
+        out
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,9 +125,10 @@ pub struct RemotePushRegistration {
     pub kinds: Vec<RemotePushKind>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RemoteRelayStatus {
+    #[default]
     Disabled,
     Connecting,
     Connected,
@@ -116,6 +142,12 @@ pub struct RemoteRelayConfigSummary {
     pub has_access_key: bool,
     pub status: RemoteRelayStatus,
     pub last_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_url: Option<String>,
+    #[serde(default)]
+    pub fallback_status: RemoteRelayStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_last_error: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -186,6 +218,8 @@ pub struct RemoteHostConfigPatch {
     pub web_app_url: FieldPatch<String>,
     #[serde(default, skip_serializing_if = "FieldPatch::is_unchanged")]
     pub relay_url: FieldPatch<String>,
+    #[serde(default, skip_serializing_if = "FieldPatch::is_unchanged")]
+    pub relay_fallback_url: FieldPatch<String>,
     #[serde(default, skip_serializing_if = "FieldPatch::is_unchanged")]
     pub relay_access_key: FieldPatch<String>,
 }

@@ -2,7 +2,7 @@ use rusqlite::Connection;
 
 use crate::error::StorageError;
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 10;
+pub const CURRENT_SCHEMA_VERSION: u32 = 11;
 
 pub const SEARCH_INDEX_BACKFILL_STATE_KEY: &str = "search_index_backfill_v1";
 
@@ -355,6 +355,7 @@ CREATE TABLE remote_host_config (
   lan_wss_urls_json          TEXT NOT NULL DEFAULT '[]',
   web_app_url                TEXT,
   relay_url                  TEXT,
+  relay_fallback_url         TEXT,
   relay_access_key_enc       BLOB,
   relay_host_token_enc       BLOB,
   device_private_key_enc     BLOB NOT NULL,
@@ -593,6 +594,12 @@ const MIGRATIONS: &[MigrationStep] = &[
         target_version: 10,
         disable_foreign_keys: false,
         apply: apply_v9_to_v10_migration,
+    },
+    MigrationStep {
+        from_version: 10,
+        target_version: 11,
+        disable_foreign_keys: false,
+        apply: apply_v10_to_v11_migration,
     },
 ];
 
@@ -927,6 +934,14 @@ fn apply_v9_to_v10_migration(conn: &Connection) -> Result<(), StorageError> {
            )",
         [],
     )?;
+
+    Ok(())
+}
+
+fn apply_v10_to_v11_migration(conn: &Connection) -> Result<(), StorageError> {
+    if !has_column(conn, "remote_host_config", "relay_fallback_url")? {
+        conn.execute_batch("ALTER TABLE remote_host_config ADD COLUMN relay_fallback_url TEXT;")?;
+    }
 
     Ok(())
 }

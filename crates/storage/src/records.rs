@@ -298,6 +298,7 @@ pub struct StoredRemoteHostConfig {
     pub lan_wss_urls: Vec<String>,
     pub web_app_url: Option<String>,
     pub relay_url: Option<String>,
+    pub relay_fallback_url: Option<String>,
     pub relay_access_key_enc: Option<Vec<u8>>,
     pub relay_host_token_enc: Option<Vec<u8>>,
     pub device_private_key_enc: Vec<u8>,

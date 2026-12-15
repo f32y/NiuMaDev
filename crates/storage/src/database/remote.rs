@@ -34,17 +34,18 @@ fn map_remote_host_config_row(row: &Row<'_>) -> SqliteResult<StoredRemoteHostCon
     let lan_wss_urls_json: Option<String> = row.get(5)?;
     let web_app_url: Option<String> = row.get(6)?;
     let relay_url: Option<String> = row.get(7)?;
-    let relay_access_key_enc: Option<Vec<u8>> = row.get(8)?;
-    let relay_host_token_enc: Option<Vec<u8>> = row.get(9)?;
-    let device_private_key_enc: Vec<u8> = row.get(10)?;
-    let device_public_key_b64: String = row.get(11)?;
-    let wt_current_der: Option<Vec<u8>> = row.get(12)?;
-    let wt_current_key_enc: Option<Vec<u8>> = row.get(13)?;
-    let wt_current_expires_ms: Option<i64> = row.get(14)?;
-    let wt_next_der: Option<Vec<u8>> = row.get(15)?;
-    let wt_next_key_enc: Option<Vec<u8>> = row.get(16)?;
-    let wt_next_expires_ms: Option<i64> = row.get(17)?;
-    let updated_at_ms: i64 = row.get(18)?;
+    let relay_fallback_url: Option<String> = row.get(8)?;
+    let relay_access_key_enc: Option<Vec<u8>> = row.get(9)?;
+    let relay_host_token_enc: Option<Vec<u8>> = row.get(10)?;
+    let device_private_key_enc: Vec<u8> = row.get(11)?;
+    let device_public_key_b64: String = row.get(12)?;
+    let wt_current_der: Option<Vec<u8>> = row.get(13)?;
+    let wt_current_key_enc: Option<Vec<u8>> = row.get(14)?;
+    let wt_current_expires_ms: Option<i64> = row.get(15)?;
+    let wt_next_der: Option<Vec<u8>> = row.get(16)?;
+    let wt_next_key_enc: Option<Vec<u8>> = row.get(17)?;
+    let wt_next_expires_ms: Option<i64> = row.get(18)?;
+    let updated_at_ms: i64 = row.get(19)?;
 
     Ok(StoredRemoteHostConfig {
         enabled: enabled == 1,
@@ -58,6 +59,7 @@ fn map_remote_host_config_row(row: &Row<'_>) -> SqliteResult<StoredRemoteHostCon
         ),
         web_app_url,
         relay_url,
+        relay_fallback_url,
         relay_access_key_enc,
         relay_host_token_enc,
         device_private_key_enc,
@@ -109,7 +111,7 @@ impl DbRead<'_> {
     pub fn get_remote_host_config(&self) -> Result<Option<StoredRemoteHostConfig>, StorageError> {
         let mut statement = self.raw().prepare_cached(
             "SELECT enabled, device_name, lan_enabled, lan_port, lan_announce,
-                    lan_wss_urls_json, web_app_url, relay_url,
+                    lan_wss_urls_json, web_app_url, relay_url, relay_fallback_url,
                     relay_access_key_enc, relay_host_token_enc,
                     device_private_key_enc, device_public_key_b64,
                     wt_cert_current_der, wt_cert_current_key_enc, wt_cert_current_expires_ms,
@@ -189,14 +191,14 @@ impl DbWrite<'_> {
         let mut statement = self.raw().prepare_cached(
             "INSERT INTO remote_host_config (
                id, enabled, device_name, lan_enabled, lan_port, lan_announce,
-               lan_wss_urls_json, web_app_url, relay_url,
+               lan_wss_urls_json, web_app_url, relay_url, relay_fallback_url,
                relay_access_key_enc, relay_host_token_enc,
                device_private_key_enc, device_public_key_b64,
                wt_cert_current_der, wt_cert_current_key_enc, wt_cert_current_expires_ms,
                wt_cert_next_der, wt_cert_next_key_enc, wt_cert_next_expires_ms,
                updated_at_ms
              )
-             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)
              ON CONFLICT(id) DO UPDATE SET
                enabled = excluded.enabled,
                device_name = excluded.device_name,
@@ -206,6 +208,7 @@ impl DbWrite<'_> {
                lan_wss_urls_json = excluded.lan_wss_urls_json,
                web_app_url = excluded.web_app_url,
                relay_url = excluded.relay_url,
+               relay_fallback_url = excluded.relay_fallback_url,
                relay_access_key_enc = excluded.relay_access_key_enc,
                relay_host_token_enc = excluded.relay_host_token_enc,
                device_private_key_enc = excluded.device_private_key_enc,
@@ -228,6 +231,7 @@ impl DbWrite<'_> {
             lan_wss_urls_json,
             config.web_app_url.as_deref(),
             config.relay_url.as_deref(),
+            config.relay_fallback_url.as_deref(),
             config.relay_access_key_enc.as_deref(),
             config.relay_host_token_enc.as_deref(),
             config.device_private_key_enc.as_slice(),

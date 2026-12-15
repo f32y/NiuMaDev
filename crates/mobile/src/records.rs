@@ -84,6 +84,7 @@ pub struct PairedHostRecordView {
     pub app_version: String,
     pub lan_addresses: Vec<String>,
     pub relay_url: Option<String>,
+    pub relay_fallback_urls: Vec<String>,
     pub status: HostStatusKind,
     pub is_syncing: bool,
     pub paired_at_ms: u64,
@@ -104,6 +105,11 @@ impl PairedHostRecordView {
             app_version: record.app_version.clone(),
             lan_addresses: record.lan_addresses.clone(),
             relay_url: record.relay.as_ref().map(|r| r.url.clone()),
+            relay_fallback_urls: record
+                .relay
+                .as_ref()
+                .map(|r| r.fallback_urls.clone())
+                .unwrap_or_default(),
             status: status.into(),
             is_syncing,
             paired_at_ms: record.paired_at_ms,
