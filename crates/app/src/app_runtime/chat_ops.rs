@@ -93,22 +93,9 @@ impl AppRuntime {
             archived_at_ms: None,
         };
 
-        let record_for_write = record.clone();
-
-        self.inner
-            .db
-            .write_detached(move |db| db.upsert_chat(&record_for_write));
-
         self.inner
             .chat_runtime
             .register_new_local_chat(record.clone(), provider);
-
-        self.inner
-            .chat_runtime
-            .host_events()
-            .emit(HostEvent::ChatSummaryChanged {
-                chat_id: record.chat_id.clone(),
-            });
 
         debug!(
             chat_id = record.chat_id.as_str(),
@@ -121,10 +108,73 @@ impl AppRuntime {
                 .options
                 .custom_api()
                 .is_some_and(|api| api.is_redacted()),
-            "created local chat"
+            "created unpersisted local chat"
         );
 
         record
+    }
+
+    /// Materializes a lazily created local chat record into SQLite and notifies remote observers.
+    pub fn persist_local_chat(&self, record: ChatRecord) {
+        let chat_id = record.chat_id.clone();
+
+        self.inner
+            .db
+            .write_detached(move |db| db.upsert_chat(&record));
+
+        self.inner
+            .chat_runtime
+            .host_events()
+            .emit(HostEvent::ChatSummaryChanged { chat_id });
+    }
+
+    pub fn register_dormant_local_chat(&self, record: ChatRecord, provider: &ProviderConfig) {
+        self.inner
+            .chat_runtime
+            .register_new_local_chat(record, provider);
+    }
+
+    pub fn discard_unpersisted_chat(&self, chat_id: &ChatId, cx: &mut App) {
+        self.clear_pending_chat_options(chat_id);
+        self.inner.chat_start_locks.lock().remove(chat_id);
+
+        if let Some(runtime) = self.chat_runtime() {
+            let target = chat_id.clone();
+
+            gpui_tokio::Tokio::handle(cx).spawn(async move {
+                runtime.close_chat_without_db(&target, false).await;
+            });
+        }
+    }
+
+    pub fn update_unpersisted_chat_provider(&self, chat_id: &ChatId, provider: &ProviderConfig) {
+        self.clear_pending_chat_options(chat_id);
+
+        self.inner.chat_runtime.update_dormant_chat_provider(
+            chat_id,
+            provider.id.clone(),
+            provider.kind(),
+        );
+    }
+
+    pub fn apply_live_chat_custom_title(
+        &self,
+        chat_id: &ChatId,
+        custom_title: Option<&str>,
+    ) -> (Option<String>, Option<String>, u64) {
+        let normalized = custom_title
+            .map(normalize_chat_title)
+            .filter(|value| !value.is_empty());
+
+        let now = now_ms();
+
+        let live_effective_title = self
+            .inner
+            .chat_runtime
+            .get_active_chat(chat_id)
+            .map(|active| active.apply_custom_title(normalized.as_deref()));
+
+        (normalized, live_effective_title, now)
     }
 
     pub async fn fork_local_chat(
@@ -193,17 +243,8 @@ impl AppRuntime {
         chat_id: &ChatId,
         custom_title: Option<&str>,
     ) -> (Option<String>, Option<String>, u64) {
-        let normalized = custom_title
-            .map(normalize_chat_title)
-            .filter(|value| !value.is_empty());
-
-        let now = now_ms();
-
-        let live_effective_title = self
-            .inner
-            .chat_runtime
-            .get_active_chat(chat_id)
-            .map(|active| active.apply_custom_title(normalized.as_deref()));
+        let (normalized, live_effective_title, now) =
+            self.apply_live_chat_custom_title(chat_id, custom_title);
 
         let chat_id_write = chat_id.clone();
         let custom_for_write = normalized.clone();
@@ -283,8 +324,8 @@ impl AppRuntime {
     }
 
     /// Resets an open conversation in place: persists non-empty history as `Closed` (or deletes
-    /// empty records), tears down any live agent process, and creates a fresh chat at the same
-    /// tab order inheriting mode, model, and thought-level selections.
+    /// empty persisted records), tears down any live agent process, and registers a fresh
+    /// unpersisted chat inheriting mode, model, and thought-level selections.
     #[allow(clippy::too_many_arguments)]
     pub fn reset_local_chat(
         &self,
@@ -294,6 +335,7 @@ impl AppRuntime {
         saved_mode: Option<String>,
         saved_model: Option<String>,
         saved_thought_level: Option<String>,
+        old_unpersisted_tab_order: Option<i64>,
         provider: &ProviderConfig,
         cx: &App,
     ) -> ChatRecord {
@@ -369,7 +411,7 @@ impl AppRuntime {
             forked_from_turn: None,
             forked_from_item_id: None,
             pending_handoff_text: None,
-            tab_order: now as i64,
+            tab_order: old_unpersisted_tab_order.unwrap_or(now as i64),
             last_mode_id: inherited_mode.clone(),
             last_model_id: inherited_model.clone(),
             last_thought_level: inherited_thought.clone(),
@@ -414,32 +456,29 @@ impl AppRuntime {
                 .insert(record.chat_id.clone(), next_pending);
         }
 
-        let old_chat_id = chat_id.clone();
-        let record_for_write = record.clone();
+        if old_unpersisted_tab_order.is_none() {
+            let old_chat_id = chat_id.clone();
 
-        self.inner.db.write_detached(move |db| {
-            db.transaction(|tx| {
-                let mut next_record = record_for_write;
+            self.inner.db.write_detached(move |db| {
+                db.transaction(|tx| {
+                    if tx.read().get_chat(&old_chat_id)?.is_some() {
+                        let db_has_items = tx
+                            .read()
+                            .get_transcript_tail(&old_chat_id, 1)
+                            .map(|tail| tail.total_items > 0)
+                            .unwrap_or(false);
 
-                if let Some(old_record) = tx.read().get_chat(&old_chat_id)? {
-                    next_record.tab_order = old_record.tab_order;
-
-                    let db_has_items = tx
-                        .read()
-                        .get_transcript_tail(&old_chat_id, 1)
-                        .map(|tail| tail.total_items > 0)
-                        .unwrap_or(false);
-
-                    if live_has_items || db_has_items {
-                        let _ = tx.close_chat_tab(&old_chat_id, now)?;
-                    } else {
-                        let _ = tx.delete_chat(&old_chat_id, &ChatDeleteOptions::default())?;
+                        if live_has_items || db_has_items {
+                            let _ = tx.close_chat_tab(&old_chat_id, now)?;
+                        } else {
+                            let _ = tx.delete_chat(&old_chat_id, &ChatDeleteOptions::default())?;
+                        }
                     }
-                }
 
-                tx.upsert_chat(&next_record)
-            })
-        });
+                    Ok(())
+                })
+            });
+        }
 
         self.inner
             .chat_runtime

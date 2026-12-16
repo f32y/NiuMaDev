@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use gpui::{ClipboardItem, Context, SharedString, Window};
+use nmd_base::FieldPatch;
 use nmd_chat_ui::{ChatViewEvent, ClientSlashCommand, MinimapEvent, SideCommandKind};
 use nmd_i18n::tr;
 use nmd_protocol::chat::{ArtifactStatus, ChatPhase, is_thought_level_option_id};
@@ -403,6 +404,7 @@ impl WorkspaceView {
                 phase_changed,
                 title_changed,
                 composer_slots_changed,
+                activity_cleared,
             } => {
                 let Some(entry) = self.cached_views.get(chat_id) else {
                     return;
@@ -450,11 +452,19 @@ impl WorkspaceView {
 
                 let title_update = title_changed.then_some(slots.title.as_str());
 
+                let last_activity_patch = if *activity_cleared && latest_activity_at_ms.is_none() {
+                    FieldPatch::Clear
+                } else if let Some(ts) = latest_activity_at_ms {
+                    FieldPatch::Set(ts)
+                } else {
+                    FieldPatch::Unchanged
+                };
+
                 self.store.update(cx, |store, cx| {
                     store.sync_chat_slots_batch(
                         chat_id,
                         activity,
-                        latest_activity_at_ms,
+                        last_activity_patch,
                         phase_update,
                         title_update,
                         cx,

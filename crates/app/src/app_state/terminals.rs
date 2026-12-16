@@ -432,13 +432,14 @@ impl AppState {
         let record = self.build_terminal_record(
             chat.workspace_id,
             TerminalPlacement::ChatDrawer {
-                chat_id: chat.chat_id,
+                chat_id: chat.chat_id.clone(),
                 open: true,
             },
             None,
             cwd,
         );
 
+        self.ensure_chat_persisted(&chat.chat_id);
         self.runtime.upsert_terminal(&record);
 
         let summary = TerminalSummary::from(record);

@@ -8,7 +8,7 @@ use nmd_ui::{ContextMenu, ContextMenuItem, IconName, OverlayMotion};
 
 use super::super::settings_helpers::OverlayToastExt;
 use super::{SidebarContextMenu, SidebarMenuAnchor, SidebarView};
-use crate::app_state::SidebarProviderSummary;
+use crate::app_state::{ChatSummary, SidebarProviderSummary};
 use crate::utils::local_path_to_native_path_buf;
 
 impl SidebarView {
@@ -112,12 +112,10 @@ impl SidebarView {
             } => {
                 let is_hibernated = *hibernated;
 
-                let is_pinned = self
-                    .last_slice
-                    .chats
-                    .iter()
-                    .find(|c| &c.chat_id == chat_id)
-                    .is_some_and(|c| c.pinned);
+                let chat_summary = self.last_slice.chats.iter().find(|c| &c.chat_id == chat_id);
+
+                let is_pinned = chat_summary.is_some_and(|c| c.pinned);
+                let can_archive = chat_summary.is_some_and(ChatSummary::has_content);
 
                 let (pin_label, pin_icon) = if is_pinned {
                     (tr!(cx, "chat.unpin"), IconName::PinOff)
@@ -225,7 +223,8 @@ impl SidebarView {
                             }
                         },
                         cx,
-                    ),
+                    )
+                    .disabled(!can_archive),
                     self.menu_item(
                         tr!(cx, "chat.close_tab"),
                         IconName::X,

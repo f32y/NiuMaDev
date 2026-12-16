@@ -919,6 +919,14 @@ impl SidebarView {
             );
         }
 
+        let has_content = chat.has_content();
+
+        let (action_slug, action_icon, action_tooltip) = if has_content {
+            ("archive", IconName::Archive, tr!(cx, "chat.archive"))
+        } else {
+            ("close", IconName::X, tr!(cx, "chat.close_tab"))
+        };
+
         let chat_id_left = chat.chat_id.clone();
         let title_left = title_str.clone();
         let chat_id_right = chat.chat_id.clone();
@@ -939,9 +947,9 @@ impl SidebarView {
             drag_payload,
             title_cluster.into_any_element(),
             render_chat_trailing_status(chat, relative, cx),
-            "archive",
-            IconName::Archive,
-            tr!(cx, "chat.archive"),
+            action_slug,
+            action_icon,
+            action_tooltip,
             move |this, event, window, cx| {
                 if event.click_count >= 2 {
                     cx.stop_propagation();
@@ -972,7 +980,12 @@ impl SidebarView {
             },
             move |this, _event, _window, cx| {
                 cx.stop_propagation();
-                this.request_archive_chat(chat_id_action.clone(), title_action.clone(), cx);
+
+                if has_content {
+                    this.request_archive_chat(chat_id_action.clone(), title_action.clone(), cx);
+                } else {
+                    this.request_close_chat(chat_id_action.clone(), title_action.clone(), cx);
+                }
             },
             palette,
             cx,

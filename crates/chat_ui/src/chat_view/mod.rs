@@ -150,6 +150,7 @@ pub enum ChatViewEvent {
         phase_changed: bool,
         title_changed: bool,
         composer_slots_changed: bool,
+        activity_cleared: bool,
     },
     MetricsChanged {
         chat_id: ChatId,

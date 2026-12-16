@@ -1270,7 +1270,20 @@ pub(crate) fn request_archive_chat(
     display_title: String,
     cx: &mut App,
 ) {
-    if store.read(cx).is_chat_id_busy(&chat_id) {
+    let (can_archive, is_busy) = {
+        let store_ref = store.read(cx);
+
+        (
+            store_ref.can_archive_chat_id(&chat_id),
+            store_ref.is_chat_id_busy(&chat_id),
+        )
+    };
+
+    if !can_archive {
+        return;
+    }
+
+    if is_busy {
         overlays.update(cx, |overlays, cx| {
             overlays.confirm_archive_chat(chat_id, display_title, cx);
         });

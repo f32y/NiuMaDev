@@ -2586,6 +2586,7 @@ fn active_content_non_structural_only(
         next_chat.updated_at_ms = prev_chat.updated_at_ms;
         next_chat.last_activity_at_ms = prev_chat.last_activity_at_ms;
         next_chat.activity = prev_chat.activity.clone();
+        next_chat.persisted = prev_chat.persisted;
     }
 
     let normalize_term = |prev_term: &Option<TerminalSummary>,

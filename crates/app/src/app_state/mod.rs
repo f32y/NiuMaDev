@@ -764,6 +764,13 @@ impl AppState {
             .is_some_and(is_chat_busy)
     }
 
+    pub fn can_archive_chat_id(&self, chat_id: &ChatId) -> bool {
+        self.chats
+            .iter()
+            .find(|chat| &chat.chat_id == chat_id)
+            .is_some_and(ChatSummary::has_content)
+    }
+
     pub fn busy_chat_count_in_workspace(&self, workspace_id: &WorkspaceId) -> usize {
         self.chats
             .iter()
@@ -1408,11 +1415,11 @@ impl AppState {
             }
         }
 
-        let deleted_chat_ids: Vec<ChatId> = self
+        let deleted_chats: Vec<(ChatId, bool)> = self
             .chats
             .iter()
             .filter(|chat| &chat.workspace_id == workspace_id)
-            .map(|chat| chat.chat_id.clone())
+            .map(|chat| (chat.chat_id.clone(), chat.persisted))
             .collect();
 
         self.runtime.delete_workspace(workspace_id);
@@ -1429,7 +1436,11 @@ impl AppState {
         self.terminals
             .retain(|term| &term.workspace_id != workspace_id);
 
-        for chat_id in &deleted_chat_ids {
+        for (chat_id, persisted) in &deleted_chats {
+            if !persisted {
+                self.runtime.discard_unpersisted_chat(chat_id, cx);
+            }
+
             self.background_views.remove(chat_id);
             self.nav_history.remove_chat(chat_id);
         }
@@ -2159,7 +2170,13 @@ mod tests {
             .expect("add workspace");
 
         let main_chat = store
-            .update(cx, |s, cx| s.create_chat(Some(ws.id), None, None, cx))
+            .update(cx, |s, cx| {
+                let chat = s.create_chat(Some(ws.id), None, None, cx)?;
+
+                s.ensure_chat_persisted(&chat.chat_id);
+
+                Ok::<_, anyhow::Error>(chat)
+            })
             .expect("create main chat");
 
         bridge

@@ -392,6 +392,10 @@ impl WorkspaceView {
         let target_workspace_id = chat.workspace_id.clone();
         let target_provider = provider.clone();
 
+        self.store.update(cx, |store, _| {
+            store.ensure_chat_persisted(&target_chat_id);
+        });
+
         bridge.reconnect_chat_after_auth(
             chat.chat_id,
             chat.workspace_id,
@@ -535,7 +539,10 @@ impl WorkspaceView {
             steer,
         };
 
+        let had_content_before_send = self.store.read(cx).can_archive_chat_id(&chat_id);
+
         self.store.update(cx, |store, cx| {
+            store.ensure_chat_persisted(&chat_id);
             store.clear_external_sync_modified(&chat_id, cx);
             store.sync_chat_updated_at(&chat_id, now_ms(), cx);
         });
@@ -551,10 +558,16 @@ impl WorkspaceView {
             cx,
             move |result, async_cx| {
                 if let Err(err) = result {
-                    if let Some((pane_weak, optimistic_id)) = optimistic_entry {
-                        let _ = pane_weak.update(async_cx, |pane, cx| {
+                    let mut rolled_back_to_empty = !had_content_before_send;
+
+                    if let Some((pane_weak, optimistic_id)) = optimistic_entry
+                        && let Ok(is_empty) = pane_weak.update(async_cx, |pane, cx| {
                             pane.rollback_optimistic_user_message(&optimistic_id, cx);
-                        });
+
+                            pane.items().is_empty() && pane.latest_activity_at_ms().is_none()
+                        })
+                    {
+                        rolled_back_to_empty &= is_empty;
                     }
 
                     if err.is_auth_required {
@@ -568,6 +581,10 @@ impl WorkspaceView {
                                 });
 
                             this.store.update(cx, |store, cx| {
+                                if rolled_back_to_empty {
+                                    store.clear_chat_last_activity(&chat_id_for_err, cx);
+                                }
+
                                 store.update_chat_phase(
                                     &chat_id_for_err,
                                     ChatPhase::AuthRequired,
@@ -581,6 +598,10 @@ impl WorkspaceView {
                         });
                     } else {
                         let _ = store_weak.update(async_cx, |store, cx| {
+                            if rolled_back_to_empty {
+                                store.clear_chat_last_activity(&chat_id_for_err, cx);
+                            }
+
                             store.update_chat_phase(&chat_id_for_err, ChatPhase::Error, cx);
                         });
 

@@ -227,6 +227,8 @@ async fn workspace_chat_lifecycle_persistence_and_nav_history(cx: &mut TestAppCo
             .rename_chat(&c1.chat_id, Some("Renamed Alpha Task"), cx)
             .expect("rename chat 1");
 
+        store.ensure_chat_persisted(&c2.chat_id);
+
         let fork_task = store.fork_chat(&c1.chat_id, cx);
 
         (ws_a, c1, c2, fork_task)
@@ -803,6 +805,9 @@ async fn quick_search_dialog_renders_centered_filters_and_selects_match(cx: &mut
         let c2 = store
             .create_chat(Some(ws.id), None, Some("Audit Storage".to_string()), cx)
             .expect("create beta chat");
+
+        store.ensure_chat_persisted(&c1.chat_id);
+        store.ensure_chat_persisted(&c2.chat_id);
 
         (c1, c2)
     });
@@ -12279,6 +12284,10 @@ async fn composer_builtin_slash_commands_reset_fork_resume_and_tab_complete(
         "high".to_string(),
     );
 
+    store.update(visual_cx, |store, _| {
+        store.ensure_chat_persisted(&after_empty_reset_id);
+    });
+
     bridge
         .seed_transcript_for_test(
             &after_empty_reset_id,
@@ -13145,6 +13154,10 @@ async fn sidebar_workspace_and_chat_reorder_persists_across_rehydration(cx: &mut
             .create_chat(Some(ws_1.id.clone()), None, Some("Third".to_string()), cx)
             .expect("chat_3");
 
+        store.ensure_chat_persisted(&chat_1.chat_id);
+        store.ensure_chat_persisted(&chat_2.chat_id);
+        store.ensure_chat_persisted(&chat_3.chat_id);
+
         // Initial order in ws_1 is newest-first: [chat_3, chat_2, chat_1].
         store
             .reorder_workspace(&ws_2.id, &ws_1.id, cx)
@@ -13252,6 +13265,9 @@ async fn sidebar_workspace_context_menu_rename_settings_history_and_bulk_actions
         let chat_b = store
             .create_chat(Some(ws.id.clone()), None, Some("Task Two".to_string()), cx)
             .expect("chat_b");
+
+        store.ensure_chat_persisted(&chat_a.chat_id);
+        store.ensure_chat_persisted(&chat_b.chat_id);
 
         (ws, chat_a, chat_b)
     });
@@ -13428,6 +13444,10 @@ async fn sidebar_chat_row_indicators_and_lifecycle_menus(cx: &mut TestAppContext
 
     let forked_chat = fork_task.await.expect("forked chat");
 
+    store.update(visual_cx, |store, cx| {
+        store.sync_chat_updated_at(&forked_chat.chat_id, now_ms(), cx);
+    });
+
     visual_cx.run_until_parked();
 
     // 1. Verify fork icon, external update dot, and hover archive button render,
@@ -13568,9 +13588,12 @@ async fn hibernated_chat_persists_across_restart_closes_and_resumes_with_backgro
                 .create_chat(Some(ws.id.clone()), None, Some("Sleeping".to_string()), cx)
                 .expect("create chat a");
 
-            let _chat_b = s
+            let chat_b = s
                 .create_chat(Some(ws.id.clone()), None, Some("Awake".to_string()), cx)
                 .expect("create chat b");
+
+            s.ensure_chat_persisted(&chat_a.chat_id);
+            s.ensure_chat_persisted(&chat_b.chat_id);
 
             s.select_chat(&chat_a.chat_id, cx);
             s.hibernate_chat(&chat_a.chat_id, cx);
@@ -17799,6 +17822,10 @@ async fn antigravity_live_resume_and_working_turn_do_not_trigger_false_external_
 
     let chat_id = imported_chat.chat_id.clone();
 
+    store.update(visual_cx, |store, _| {
+        store.ensure_chat_persisted(&chat_id);
+    });
+
     // Seed the chat record as an up-to-date imported Antigravity session.
     {
         let db = bridge.db_for_test();
@@ -18779,6 +18806,10 @@ async fn sidebar_tabs_omit_active_time_for_terminals_empty_chats_and_resets(
     // Once user input is recorded and persisted, the chat tab displays its active timestamp.
     let active_ts = empty_chat.updated_at_ms + 1_000;
 
+    store.update(visual_cx, |store, _| {
+        store.ensure_chat_persisted(&empty_chat.chat_id);
+    });
+
     bridge
         .db_for_test()
         .write({
@@ -18836,20 +18867,17 @@ async fn sidebar_tabs_omit_active_time_for_terminals_empty_chats_and_resets(
         .find(|record| record.chat_id == empty_chat.chat_id)
         .expect("active chat present in rehydrated rows");
 
-    let rehydrated_empty = rehydrated
-        .chats
-        .iter()
-        .find(|record| record.chat_id == second_empty.chat_id)
-        .expect("empty chat present in rehydrated rows");
-
     assert_eq!(
         rehydrated_active.last_activity_at_ms,
         Some(active_ts),
         "active chat must preserve persisted last_activity_at_ms across restart"
     );
-    assert_eq!(
-        rehydrated_empty.last_activity_at_ms, None,
-        "empty chat must keep last_activity_at_ms NULL across restart"
+    assert!(
+        rehydrated
+            .chats
+            .iter()
+            .all(|record| record.chat_id != second_empty.chat_id),
+        "newly created empty chat must stay unpersisted in SQLite across restart"
     );
 
     // Switch back to the active chat, then reset via `/clear` and `/new`.
@@ -21530,9 +21558,16 @@ async fn sidebar_pin_workspaces_and_chats_partition_reorder_close_all_and_archiv
         store.reorder_chat_in_workspace(&ws_1.id, &chat_3.chat_id, &chat_2.chat_id, cx);
 
         // Creating a new chat inserts it right after the pinned chats, not at index 0.
-        store
+        let chat_4 = store
             .create_chat(Some(ws_1.id.clone()), None, Some("Four".to_string()), cx)
-            .expect("chat_4")
+            .expect("chat_4");
+
+        store.ensure_chat_persisted(&chat_1.chat_id);
+        store.ensure_chat_persisted(&chat_2.chat_id);
+        store.ensure_chat_persisted(&chat_3.chat_id);
+        store.ensure_chat_persisted(&chat_4.chat_id);
+
+        chat_4
     });
 
     visual_cx.run_until_parked();
@@ -21888,7 +21923,31 @@ async fn desktop_consensus_shortcuts_zoom_tabs_focus_model_picker_archive_and_st
         "global Escape should close an open FindBar first"
     );
 
-    // 7. Ctrl/Cmd+Shift+A archives the active chat.
+    // 7. Ctrl/Cmd+Shift+A ignores an empty chat and archives once it has content.
+    visual_cx.simulate_keystrokes(&format!("{mod_prefix}-shift-a"));
+    visual_cx.run_until_parked();
+
+    store.read_with(visual_cx, |s, _| {
+        let remaining: Vec<ChatId> = s
+            .chats()
+            .iter()
+            .filter(|c| c.workspace_id == ws.id)
+            .map(|c| c.chat_id.clone())
+            .collect();
+
+        assert_eq!(
+            remaining,
+            vec![chat_2.chat_id.clone(), chat_1.chat_id.clone()],
+            "archive shortcut must not archive an empty chat tab"
+        );
+    });
+
+    store.update(visual_cx, |store, cx| {
+        store.sync_chat_updated_at(&chat_2.chat_id, now_ms(), cx);
+    });
+
+    visual_cx.run_until_parked();
+
     visual_cx.simulate_keystrokes(&format!("{mod_prefix}-shift-a"));
     visual_cx.run_until_parked();
 
@@ -23735,4 +23794,408 @@ async fn side_chat_send_message_lays_out_transcript_and_does_not_panic_in_scroll
 
     visual_cx.simulate_click(send_bounds.center(), Modifiers::default());
     visual_cx.run_until_parked();
+}
+
+#[gpui::test]
+async fn empty_chat_tab_shows_close_button_disables_archive_menu_and_switches_on_content(
+    cx: &mut TestAppContext,
+) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+
+    init_test_app(cx);
+
+    let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
+
+    let (ws, empty_chat, empty_to_close) = store.update(visual_cx, |store, cx| {
+        let ws = store
+            .add_workspace(
+                "/tmp/nmd-empty-chat-archive-guard".to_string(),
+                Some("ArchiveGuard".to_string()),
+                cx,
+            )
+            .expect("add workspace");
+
+        let empty_chat = store
+            .create_chat(Some(ws.id.clone()), None, None, cx)
+            .expect("create empty chat");
+
+        let empty_to_close = store
+            .create_chat(Some(ws.id.clone()), None, None, cx)
+            .expect("create second empty chat");
+
+        (ws, empty_chat, empty_to_close)
+    });
+
+    visual_cx.run_until_parked();
+
+    let empty_row_sel: &'static str =
+        Box::leak(format!("chat-row:{}", empty_chat.chat_id.as_str()).into_boxed_str());
+
+    let empty_close_sel: &'static str =
+        Box::leak(format!("chat-row-close:{}", empty_chat.chat_id.as_str()).into_boxed_str());
+
+    let empty_archive_sel: &'static str =
+        Box::leak(format!("chat-row-archive:{}", empty_chat.chat_id.as_str()).into_boxed_str());
+
+    let second_close_sel: &'static str =
+        Box::leak(format!("chat-row-close:{}", empty_to_close.chat_id.as_str()).into_boxed_str());
+
+    let second_archive_sel: &'static str =
+        Box::leak(format!("chat-row-archive:{}", empty_to_close.chat_id.as_str()).into_boxed_str());
+
+    // 1. Empty chat tabs render Close button instead of Archive button.
+    assert!(
+        visual_cx.debug_bounds(empty_close_sel).is_some(),
+        "empty chat tab must show Close button"
+    );
+    assert!(
+        visual_cx.debug_bounds(empty_archive_sel).is_none(),
+        "empty chat tab must not show Archive button"
+    );
+    assert!(visual_cx.debug_bounds(second_close_sel).is_some());
+    assert!(visual_cx.debug_bounds(second_archive_sel).is_none());
+
+    // 2. Clicking the Close button on an empty chat tab closes it.
+    click_debug(visual_cx, second_close_sel);
+
+    store.read_with(visual_cx, |store, _| {
+        assert!(
+            !store
+                .chats()
+                .iter()
+                .any(|c| c.chat_id == empty_to_close.chat_id),
+            "clicking Close on empty chat tab must close it"
+        );
+    });
+
+    // 3. Right-click context menu on an empty chat tab renders Archive as disabled.
+    let empty_row = visual_cx
+        .debug_bounds(empty_row_sel)
+        .expect("empty chat row");
+
+    visual_cx.simulate_mouse_down(empty_row.center(), MouseButton::Right, Modifiers::none());
+    visual_cx.simulate_mouse_up(empty_row.center(), MouseButton::Right, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx
+            .debug_bounds("sidebar-chat-menu-archive")
+            .is_some(),
+        "Archive item should still appear in context menu"
+    );
+
+    click_debug(visual_cx, "sidebar-chat-menu-archive");
+
+    store.read_with(visual_cx, |store, _| {
+        assert!(
+            store
+                .chats()
+                .iter()
+                .any(|c| c.chat_id == empty_chat.chat_id),
+            "clicking disabled Archive menu item on an empty chat must not archive it"
+        );
+    });
+
+    // Dismiss the open menu before updating content state.
+    visual_cx.simulate_mouse_down(
+        point(px(600.0), px(400.0)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+
+    visual_cx.simulate_mouse_up(
+        point(px(600.0), px(400.0)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+
+    visual_cx.run_until_parked();
+
+    // 4. Once the chat gains content, the tab button switches from Close to Archive.
+    store.update(visual_cx, |store, cx| {
+        store.sync_chat_updated_at(&empty_chat.chat_id, now_ms(), cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx.debug_bounds(empty_archive_sel).is_some(),
+        "chat with content must show Archive button"
+    );
+    assert!(
+        visual_cx.debug_bounds(empty_close_sel).is_none(),
+        "chat with content must replace Close button with Archive button"
+    );
+
+    // 5. Clearing activity back to empty reverts the tab button back to Close.
+    store.update(visual_cx, |store, cx| {
+        store.clear_chat_last_activity(&empty_chat.chat_id, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx.debug_bounds(empty_close_sel).is_some(),
+        "clearing chat activity back to empty must restore Close button"
+    );
+    assert!(
+        visual_cx.debug_bounds(empty_archive_sel).is_none(),
+        "clearing chat activity back to empty must hide Archive button"
+    );
+
+    // 6. Giving it content again enables the context menu Archive item and archives the chat.
+    store.update(visual_cx, |store, cx| {
+        store.sync_chat_updated_at(&empty_chat.chat_id, now_ms(), cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let populated_row = visual_cx
+        .debug_bounds(empty_row_sel)
+        .expect("populated chat row");
+
+    visual_cx.simulate_mouse_down(
+        populated_row.center(),
+        MouseButton::Right,
+        Modifiers::none(),
+    );
+
+    visual_cx.simulate_mouse_up(
+        populated_row.center(),
+        MouseButton::Right,
+        Modifiers::none(),
+    );
+
+    visual_cx.run_until_parked();
+
+    click_debug(visual_cx, "sidebar-chat-menu-archive");
+
+    store.read_with(visual_cx, |store, _| {
+        assert!(
+            !store
+                .chats()
+                .iter()
+                .any(|c| c.chat_id == empty_chat.chat_id),
+            "Archive menu item must archive chat once it has content"
+        );
+    });
+
+    let history = bridge
+        .list_workspace_chat_history(&ws.id)
+        .await
+        .expect("history records");
+
+    let archived = history
+        .iter()
+        .find(|r| r.chat_id == empty_chat.chat_id)
+        .expect("archived chat persisted in SQLite");
+
+    assert_eq!(archived.lifecycle, ChatLifecycle::Archived);
+    assert!(
+        history.iter().all(|r| r.chat_id != empty_to_close.chat_id),
+        "closing an unpersisted empty chat tab must leave zero rows in SQLite history"
+    );
+}
+
+#[gpui::test]
+async fn create_local_chat_defers_sqlite_persistence_until_session_or_dependent_write(
+    cx: &mut TestAppContext,
+) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let ws_dir = TempDir::new().expect("workspace dir");
+
+    let bridge =
+        AppRuntime::open_in_memory_with_factory(temp_dir.path(), Some(mock_streaming_factory()))
+            .expect("open in-memory bridge");
+
+    init_test_app(cx);
+
+    let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
+
+    wait_for_runtime(&bridge, visual_cx).await;
+
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
+
+    let (ws, chat_close, chat_drawer, chat_send) = store.update(visual_cx, |store, cx| {
+        let ws = store
+            .add_workspace(
+                ws_dir.path().to_string_lossy().to_string(),
+                Some("LazyPersist".to_string()),
+                cx,
+            )
+            .expect("add workspace");
+
+        let chat_close = store
+            .create_chat(Some(ws.id.clone()), None, None, cx)
+            .expect("chat_close");
+
+        let chat_drawer = store
+            .create_chat(Some(ws.id.clone()), None, None, cx)
+            .expect("chat_drawer");
+
+        let chat_send = store
+            .create_chat(Some(ws.id.clone()), None, None, cx)
+            .expect("chat_send");
+
+        (ws, chat_close, chat_drawer, chat_send)
+    });
+
+    visual_cx.run_until_parked();
+
+    // 1. Newly created empty local chats must NOT write any rows into SQLite `chats`.
+    assert!(
+        bridge
+            .list_workspace_chat_history(&ws.id)
+            .await
+            .expect("history before writes")
+            .is_empty(),
+        "create_local_chat must not immediately insert a row into SQLite"
+    );
+
+    // 2. Metadata mutations (rename, pin, hibernate/resume) stay in memory without creating a DB row.
+    store.update(visual_cx, |store, cx| {
+        store
+            .rename_chat(&chat_send.chat_id, Some("Draft Custom Title"), cx)
+            .expect("rename unpersisted chat");
+
+        store
+            .set_chat_pinned(&chat_send.chat_id, true, cx)
+            .expect("pin unpersisted chat");
+
+        store.hibernate_chat(&chat_close.chat_id, cx);
+        store.resume_chat(&chat_close.chat_id, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        bridge
+            .list_workspace_chat_history(&ws.id)
+            .await
+            .expect("history after metadata mutations")
+            .is_empty(),
+        "metadata mutations on an empty local chat must not create a SQLite row"
+    );
+
+    // 3. Closing an unpersisted empty chat removes it from memory without touching SQLite.
+    store.update(visual_cx, |store, cx| {
+        store
+            .close_chat_tab(&chat_close.chat_id, cx)
+            .expect("close unpersisted chat");
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        bridge
+            .list_workspace_chat_history(&ws.id)
+            .await
+            .expect("history after closing unpersisted chat")
+            .is_empty(),
+        "closing an unpersisted empty chat must not leave a Closed row in SQLite"
+    );
+
+    // 4. Opening a bound terminal drawer materializes its owning chat first (FK-safe).
+    let drawer = store.update(visual_cx, |store, cx| {
+        store
+            .open_or_create_chat_drawer(&chat_drawer.chat_id, cx)
+            .expect("open drawer on unpersisted chat")
+    });
+
+    visual_cx.run_until_parked();
+
+    bridge.flush_db().await;
+
+    let drawer_chat_id = chat_drawer.chat_id.clone();
+    let drawer_id = drawer.id.clone();
+
+    let (drawer_chat_row, drawer_term_row) = bridge
+        .db_for_test()
+        .read(move |db| Ok((db.get_chat(&drawer_chat_id)?, db.get_terminal(&drawer_id)?)))
+        .await
+        .expect("query drawer chat and terminal");
+
+    assert!(
+        drawer_chat_row.is_some(),
+        "opening a bound terminal drawer must materialize its chat row first"
+    );
+    assert!(
+        drawer_term_row.is_some(),
+        "bound terminal drawer must persist cleanly with foreign key intact"
+    );
+
+    // 5. Sending the first prompt materializes the chat preserving pre-start rename & pin.
+    store.update(visual_cx, |store, cx| {
+        store.select_chat(&chat_send.chat_id, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let composer = view.read_with(visual_cx, |v, cx| {
+        v.workspace_view().read(cx).composer_view().clone()
+    });
+
+    composer.update_in(visual_cx, |composer, window, cx| {
+        composer.set_draft_text("Persist me now", window, cx);
+        composer.submit_current(window, cx);
+    });
+
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            store.read_with(vcx, |s, _| {
+                s.chats()
+                    .iter()
+                    .find(|c| c.chat_id == chat_send.chat_id)
+                    .is_some_and(|c| c.phase == ChatPhase::Ready)
+            })
+        })
+        .await,
+        "first prompt must start session and settle cleanly"
+    );
+
+    bridge.flush_db().await;
+
+    let send_id = chat_send.chat_id.clone();
+
+    let persisted_send = bridge
+        .db_for_test()
+        .read(move |db| db.get_chat(&send_id))
+        .await
+        .expect("read materialized chat")
+        .expect("chat must exist in SQLite after first prompt");
+
+    assert_eq!(persisted_send.effective_title(), "Draft Custom Title");
+    assert!(persisted_send.pinned);
+    assert!(persisted_send.last_activity_at_ms.is_some());
+
+    // 6. Resetting via `/new` keeps the fresh replacement chat unpersisted in SQLite.
+    composer.update_in(visual_cx, |composer, window, cx| {
+        composer.set_draft_text("/new", window, cx);
+        composer.submit_current(window, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let reset_chat_id = store
+        .read_with(visual_cx, |s, _| s.active_chat_id().cloned())
+        .expect("replacement chat after /new");
+
+    assert_ne!(reset_chat_id, chat_send.chat_id);
+
+    bridge.flush_db().await;
+
+    let reset_check_id = reset_chat_id.clone();
+
+    let reset_row = bridge
+        .db_for_test()
+        .read(move |db| db.get_chat(&reset_check_id))
+        .await
+        .expect("read reset chat");
+
+    assert!(
+        reset_row.is_none(),
+        "replacement empty chat from /new must stay unpersisted until used"
+    );
 }

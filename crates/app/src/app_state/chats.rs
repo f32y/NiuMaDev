@@ -142,7 +142,9 @@ impl AppState {
             title,
         );
 
-        let summary = ChatSummary::from(record);
+        let mut summary = ChatSummary::from(record);
+
+        summary.persisted = false;
 
         self.chats.insert(0, summary.clone());
         self.uncollapse_workspace(&workspace.id);
@@ -161,6 +163,33 @@ impl AppState {
         Ok(summary)
     }
 
+    fn is_chat_persisted(&self, chat_id: &ChatId) -> bool {
+        self.chats
+            .iter()
+            .find(|chat| &chat.chat_id == chat_id)
+            .is_none_or(|chat| chat.persisted)
+    }
+
+    /// Materializes a lazily created local chat record into SQLite before any persistence-requiring
+    /// action (prompt submission, fork, side chat, bound terminal drawer, or archive).
+    pub fn ensure_chat_persisted(&mut self, chat_id: &ChatId) -> bool {
+        let Some(chat) = self.chats.iter_mut().find(|chat| &chat.chat_id == chat_id) else {
+            return false;
+        };
+
+        if chat.persisted {
+            return false;
+        }
+
+        chat.persisted = true;
+
+        let record = chat.to_local_chat_record();
+
+        self.runtime.persist_local_chat(record);
+
+        true
+    }
+
     pub fn rename_chat(
         &mut self,
         chat_id: &ChatId,
@@ -171,8 +200,12 @@ impl AppState {
             bail!("conversation not found");
         };
 
-        let (custom, live_effective_title, updated_at_ms) =
-            self.runtime.rename_chat(chat_id, raw_title);
+        let (custom, live_effective_title, updated_at_ms) = if self.chats[pos].persisted {
+            self.runtime.rename_chat(chat_id, raw_title)
+        } else {
+            self.runtime
+                .apply_live_chat_custom_title(chat_id, raw_title)
+        };
 
         let slot = &mut self.chats[pos];
 
@@ -208,6 +241,8 @@ impl AppState {
         up_to_turn: Option<u32>,
         cx: &mut Context<Self>,
     ) -> Task<Result<ChatSummary>> {
+        self.ensure_chat_persisted(source_chat_id);
+
         let bridge = self.runtime.clone();
         let source_chat_id = source_chat_id.clone();
 
@@ -255,7 +290,13 @@ impl AppState {
 
     pub fn hibernate_chat(&mut self, chat_id: &ChatId, cx: &mut Context<Self>) {
         self.pending_warm_chats.remove(chat_id);
-        self.runtime.hibernate_chat(chat_id, cx);
+
+        if self.is_chat_persisted(chat_id) {
+            self.runtime.hibernate_chat(chat_id, cx);
+        } else {
+            self.runtime.discard_unpersisted_chat(chat_id, cx);
+        }
+
         self.background_views.remove(chat_id);
 
         let mut changed = false;
@@ -279,50 +320,68 @@ impl AppState {
     }
 
     pub fn resume_chat(&mut self, chat_id: &ChatId, cx: &mut Context<Self>) {
-        let mut found_workspace = None;
+        let mut found = None;
 
         if let Some(chat) = self.chats.iter_mut().find(|chat| &chat.chat_id == chat_id) {
             chat.hibernated = false;
 
-            found_workspace = Some(chat.workspace_id.clone());
+            found = Some((
+                chat.workspace_id.clone(),
+                chat.persisted,
+                (!chat.persisted).then(|| (chat.provider_id.clone(), chat.to_local_chat_record())),
+            ));
         }
 
-        let Some(workspace_id) = found_workspace else {
+        let Some((workspace_id, persisted, unpersisted_dormant)) = found else {
             return;
         };
 
-        self.runtime.mark_chat_resumed(chat_id);
-        self.pending_warm_chats.insert(chat_id.clone());
-        self.resume_chat_drawer_inner(chat_id);
+        if let Some((provider_id, record)) = unpersisted_dormant {
+            let provider = self
+                .provider_by_id(&provider_id)
+                .or_else(|| self.default_provider())
+                .cloned();
 
-        let bridge = self.runtime.clone();
-        let target_chat_id = chat_id.clone();
+            if let Some(provider) = provider {
+                self.runtime.register_dormant_local_chat(record, &provider);
+            }
+        } else if persisted {
+            self.runtime.mark_chat_resumed(chat_id);
+            self.pending_warm_chats.insert(chat_id.clone());
+            self.resume_chat_drawer_inner(chat_id);
 
-        cx.spawn(async move |this, cx| {
-            let Some((last_mode_id, last_model_id, last_thought_level)) =
-                bridge.chat_saved_options(&target_chat_id).await
-            else {
-                return;
-            };
+            let bridge = self.runtime.clone();
+            let target_chat_id = chat_id.clone();
 
-            let _ = this.update(cx, |this, cx| {
-                if let Some(chat) = this
-                    .chats
-                    .iter_mut()
-                    .find(|chat| chat.chat_id == target_chat_id)
-                    && (chat.last_mode_id != last_mode_id
-                        || chat.last_model_id != last_model_id
-                        || chat.last_thought_level != last_thought_level)
-                {
-                    chat.last_mode_id = last_mode_id;
-                    chat.last_model_id = last_model_id;
-                    chat.last_thought_level = last_thought_level;
+            cx.spawn(async move |this, cx| {
+                let Some((last_mode_id, last_model_id, last_thought_level)) =
+                    bridge.chat_saved_options(&target_chat_id).await
+                else {
+                    return;
+                };
 
-                    this.notify_changed(StateChange::CHATS_CATALOG.union(StateChange::FEED), cx);
-                }
-            });
-        })
-        .detach();
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(chat) = this
+                        .chats
+                        .iter_mut()
+                        .find(|chat| chat.chat_id == target_chat_id)
+                        && (chat.last_mode_id != last_mode_id
+                            || chat.last_model_id != last_model_id
+                            || chat.last_thought_level != last_thought_level)
+                    {
+                        chat.last_mode_id = last_mode_id;
+                        chat.last_model_id = last_model_id;
+                        chat.last_thought_level = last_thought_level;
+
+                        this.notify_changed(
+                            StateChange::CHATS_CATALOG.union(StateChange::FEED),
+                            cx,
+                        );
+                    }
+                });
+            })
+            .detach();
+        }
 
         self.active_workspace_id = Some(workspace_id.clone());
         self.active_chat_id = Some(chat_id.clone());
@@ -360,6 +419,14 @@ impl AppState {
             .cloned()
             .context("no provider configured")?;
 
+        let old_unpersisted_tab_order =
+            (!old_chat.persisted).then_some(old_chat.created_at_ms as i64);
+
+        let has_bound_drawer = self
+            .terminals
+            .iter()
+            .any(|term| term.drawer_chat_id() == Some(chat_id));
+
         let record = self.runtime.reset_local_chat(
             chat_id,
             old_chat.workspace_id,
@@ -367,11 +434,14 @@ impl AppState {
             old_chat.last_mode_id,
             old_chat.last_model_id,
             old_chat.last_thought_level,
+            old_unpersisted_tab_order,
             &provider,
             cx,
         );
 
-        let summary = ChatSummary::from(record);
+        let mut summary = ChatSummary::from(record);
+
+        summary.persisted = false;
 
         if let Some(pos) = self.chats.iter().position(|chat| &chat.chat_id == chat_id) {
             self.chats[pos] = summary.clone();
@@ -380,7 +450,11 @@ impl AppState {
         }
 
         // Preserve any bound bottom terminal drawer across `/new` and `/clear` resets.
-        self.runtime.rebind_chat_drawer(chat_id, &summary.chat_id);
+        // Materialize the new chat first when rebinding a persisted terminal drawer FK.
+        if has_bound_drawer {
+            self.ensure_chat_persisted(&summary.chat_id);
+            self.runtime.rebind_chat_drawer(chat_id, &summary.chat_id);
+        }
 
         for term in &mut self.terminals {
             if let TerminalPlacement::ChatDrawer {
@@ -451,7 +525,13 @@ impl AppState {
 
         for chat_id in &target_ids {
             self.pending_warm_chats.remove(chat_id);
-            self.runtime.hibernate_chat(chat_id, cx);
+
+            if self.is_chat_persisted(chat_id) {
+                self.runtime.hibernate_chat(chat_id, cx);
+            } else {
+                self.runtime.discard_unpersisted_chat(chat_id, cx);
+            }
+
             self.background_views.remove(chat_id);
 
             if let Some(chat) = self.chats.iter_mut().find(|chat| &chat.chat_id == chat_id) {
@@ -482,7 +562,12 @@ impl AppState {
     }
 
     pub fn close_chat_tab(&mut self, chat_id: &ChatId, cx: &mut Context<Self>) -> Result<()> {
-        self.runtime.close_chat_tab(chat_id, cx);
+        if self.is_chat_persisted(chat_id) {
+            self.runtime.close_chat_tab(chat_id, cx);
+        } else {
+            self.runtime.discard_unpersisted_chat(chat_id, cx);
+        }
+
         self.remove_open_chat_from_shell(chat_id);
 
         self.persist_desktop_ui(DesktopUiStatePatch {
@@ -521,7 +606,12 @@ impl AppState {
         }
 
         for chat_id in &target_ids {
-            self.runtime.close_chat_tab(chat_id, cx);
+            if self.is_chat_persisted(chat_id) {
+                self.runtime.close_chat_tab(chat_id, cx);
+            } else {
+                self.runtime.discard_unpersisted_chat(chat_id, cx);
+            }
+
             self.remove_open_chat_from_shell(chat_id);
         }
 
@@ -558,6 +648,7 @@ impl AppState {
 
         let now = now_ms();
         let workspace_id = self.chats[chat_idx].workspace_id.clone();
+        let persisted = self.chats[chat_idx].persisted;
 
         self.chats[chat_idx].pinned = pinned;
         self.chats[chat_idx].updated_at_ms = now;
@@ -585,7 +676,9 @@ impl AppState {
         self.sync_workspace_tab_order_for(&workspace_id);
         self.align_workspace_chats_with_tab_order(&workspace_id);
 
-        self.runtime.set_chat_pinned(chat_id, pinned, now);
+        if persisted {
+            self.runtime.set_chat_pinned(chat_id, pinned, now);
+        }
 
         self.persist_desktop_ui(DesktopUiStatePatch {
             workspace_tab_order: Some(self.workspace_tab_order.clone()),
@@ -598,6 +691,7 @@ impl AppState {
     }
 
     pub fn archive_chat(&mut self, chat_id: &ChatId, cx: &mut Context<Self>) -> Result<()> {
+        self.ensure_chat_persisted(chat_id);
         self.runtime.archive_chat(chat_id, cx);
         self.remove_open_chat_from_shell(chat_id);
 
@@ -692,7 +786,12 @@ impl AppState {
     }
 
     pub fn delete_chat(&mut self, chat_id: &ChatId, cx: &mut Context<Self>) -> Result<()> {
-        self.runtime.delete_chat_record(chat_id, cx);
+        if self.is_chat_persisted(chat_id) {
+            self.runtime.delete_chat_record(chat_id, cx);
+        } else {
+            self.runtime.discard_unpersisted_chat(chat_id, cx);
+        }
+
         self.cleanup_right_panel_for_chat(chat_id);
         self.remove_open_chat_from_shell(chat_id);
 
@@ -1409,6 +1508,28 @@ impl AppState {
         changed
     }
 
+    fn apply_clear_chat_last_activity_mut(&mut self, chat_id: &ChatId) -> bool {
+        let Some(chat) = self.chats.iter_mut().find(|chat| &chat.chat_id == chat_id) else {
+            return false;
+        };
+
+        if chat.last_activity_at_ms.is_none() {
+            return false;
+        }
+
+        chat.last_activity_at_ms = None;
+
+        true
+    }
+
+    /// Clears a chat's last-activity timestamp when its transcript becomes empty again
+    /// (for example after rewinding to the start or rolling back a failed first prompt).
+    pub fn clear_chat_last_activity(&mut self, chat_id: &ChatId, cx: &mut Context<Self>) {
+        if self.apply_clear_chat_last_activity_mut(chat_id) {
+            self.notify_changed(StateChange::FEED, cx);
+        }
+    }
+
     /// Advances a chat's last-activity timestamp monotonically when newer user prompts or agent
     /// replies arrive so sidebar tabs, feed cards, and quick search reflect live recency.
     pub fn sync_chat_updated_at(
@@ -1428,15 +1549,21 @@ impl AppState {
         &mut self,
         chat_id: &ChatId,
         activity: ChatActivitySummary,
-        updated_at_ms: Option<u64>,
+        last_activity_patch: FieldPatch<u64>,
         phase_update: Option<(ChatPhase, Option<&str>)>,
         title_update: Option<&str>,
         cx: &mut Context<Self>,
     ) {
         let mut changed = self.apply_chat_activity_mut(chat_id, activity);
 
-        if let Some(ts) = updated_at_ms {
-            changed |= self.apply_chat_updated_at_mut(chat_id, ts);
+        match last_activity_patch {
+            FieldPatch::Set(ts) => {
+                changed |= self.apply_chat_updated_at_mut(chat_id, ts);
+            }
+            FieldPatch::Clear => {
+                changed |= self.apply_clear_chat_last_activity_mut(chat_id);
+            }
+            FieldPatch::Unchanged => {}
         }
 
         if let Some((phase, approval_label)) = phase_update {
@@ -1471,9 +1598,15 @@ impl AppState {
             bail!("provider not found");
         };
 
-        self.runtime.update_chat_provider(chat_id, &provider);
-
         let provider_kind = provider.kind();
+        let now = now_ms();
+
+        if self.is_chat_persisted(chat_id) {
+            self.runtime.update_chat_provider(chat_id, &provider);
+        } else {
+            self.runtime
+                .update_unpersisted_chat_provider(chat_id, &provider);
+        }
 
         if let Some(chat) = self.chats.iter_mut().find(|chat| &chat.chat_id == chat_id) {
             chat.provider_id = provider.id;
@@ -1481,7 +1614,7 @@ impl AppState {
             chat.last_mode_id = None;
             chat.last_model_id = None;
             chat.last_thought_level = None;
-            chat.updated_at_ms = now_ms();
+            chat.updated_at_ms = now;
         }
 
         self.notify_changed(StateChange::CHATS_CATALOG.union(StateChange::FEED), cx);

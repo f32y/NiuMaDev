@@ -6,16 +6,18 @@ use std::collections::{BTreeMap, HashSet, VecDeque};
 use gpui::{App, SharedString};
 use nmd_base::FieldPatch;
 use nmd_base::id::{
-    ChatId, ProviderId, TerminalId, TerminalProfileId, TranscriptItemId, WorkspaceId,
+    ChatId, ExternalChatId, ProviderId, TerminalId, TerminalProfileId, TranscriptItemId,
+    WorkspaceId,
 };
 use nmd_i18n::tr;
 use nmd_platform::path::normalize_path_for_compare;
-use nmd_protocol::chat::{ChatPhase, StoredComposerDraft};
+use nmd_protocol::chat::{ChatBackendMeta, ChatPhase, StoredComposerDraft};
 use nmd_protocol::provider::ProviderKind;
 use nmd_protocol::terminal::{
     DEFAULT_TERMINAL_DRAWER_HEIGHT, MAX_TERMINAL_DRAWER_HEIGHT, MIN_TERMINAL_DRAWER_HEIGHT,
     TerminalProfile,
 };
+use nmd_protocol::workspace::{ChatKind, ChatLifecycle};
 use nmd_storage::preferences::AppPreferences;
 use nmd_storage::records::{ChatRecord, TerminalPlacement, TerminalRecord, WorkspaceConfig};
 use nmd_terminal::{find_terminal_profile, resolve_terminal_display_title};
@@ -218,6 +220,53 @@ pub struct ChatSummary {
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
     pub last_activity_at_ms: Option<u64>,
+    /// `false` for freshly created local chats kept purely in memory until first persistence trigger.
+    pub persisted: bool,
+}
+
+impl ChatSummary {
+    /// Returns whether this conversation has recorded content/activity.
+    /// Empty chats (`last_activity_at_ms.is_none()`) show a Close button on their sidebar tab
+    /// and disable archiving until the first message or activity arrives.
+    pub fn has_content(&self) -> bool {
+        self.last_activity_at_ms.is_some()
+    }
+
+    /// Reconstructs the initial SQLite `ChatRecord` for an unpersisted local main chat.
+    pub fn to_local_chat_record(&self) -> ChatRecord {
+        let custom_title =
+            (!self.title.is_empty() && self.title != self.auto_title).then(|| self.title.clone());
+
+        ChatRecord {
+            chat_id: self.chat_id.clone(),
+            workspace_id: self.workspace_id.clone(),
+            provider_id: Some(self.provider_id.clone()),
+            provider_kind: self.provider_kind,
+            external_chat_id: ExternalChatId::from(format!("local-{}", self.chat_id.as_str())),
+            cwd: self.cwd.clone(),
+            title: self.auto_title.clone(),
+            custom_title,
+            lifecycle: ChatLifecycle::Open,
+            hibernated: self.hibernated,
+            pinned: self.pinned,
+            chat_kind: ChatKind::Main,
+            parent_chat_id: self.parent_chat_id.clone(),
+            forked_from_turn: self.forked_from_turn,
+            forked_from_item_id: self.forked_from_item_id.clone(),
+            pending_handoff_text: None,
+            tab_order: self.created_at_ms as i64,
+            last_mode_id: self.last_mode_id.clone(),
+            last_model_id: self.last_model_id.clone(),
+            last_thought_level: self.last_thought_level.clone(),
+            usage: None,
+            plan: Vec::new(),
+            backend_meta: ChatBackendMeta::default(),
+            created_at_ms: self.created_at_ms,
+            updated_at_ms: self.updated_at_ms,
+            last_activity_at_ms: self.last_activity_at_ms,
+            archived_at_ms: None,
+        }
+    }
 }
 
 impl From<ChatRecord> for ChatSummary {
@@ -248,6 +297,7 @@ impl From<ChatRecord> for ChatSummary {
             created_at_ms: record.created_at_ms,
             updated_at_ms: record.updated_at_ms,
             last_activity_at_ms: record.last_activity_at_ms,
+            persisted: true,
         }
     }
 }

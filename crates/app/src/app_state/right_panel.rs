@@ -316,6 +316,7 @@ impl AppState {
         title: Option<String>,
         cx: &mut Context<Self>,
     ) -> Task<Result<SideChatEntry>> {
+        self.ensure_chat_persisted(parent_chat_id);
         self.ensure_side_chats_loaded(parent_chat_id, cx);
 
         let bridge = self.runtime.clone();

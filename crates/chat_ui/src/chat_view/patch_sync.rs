@@ -696,6 +696,8 @@ impl ChatView {
         self.rebuild_minimap_turns(cx);
         self.sync_elapsed_ticker(cx);
 
+        let prev_latest_activity = self.latest_activity_at_ms;
+
         self.latest_activity_at_ms = derive_last_chat_activity_at_ms(&self.items)
             .into_iter()
             .chain(self.slots.active_turn_started_at_ms)
@@ -703,11 +705,16 @@ impl ChatView {
             .filter(|&ts| ts > 0)
             .max();
 
+        let activity_cleared = prev_latest_activity.is_some()
+            && self.latest_activity_at_ms.is_none()
+            && self.cursor.total_items == 0;
+
         cx.emit(ChatViewEvent::SlotsChanged {
             chat_id: self.chat_id.clone(),
             phase_changed: prev_phase != self.slots.phase,
             title_changed: prev_title != self.slots.title,
             composer_slots_changed: true,
+            activity_cleared,
         });
 
         if prev_metrics != self.slots.turn_metrics {
@@ -731,6 +738,7 @@ impl ChatView {
         let mut user_message_arrived = false;
         let mut metrics_changed = false;
         let mut minimap_turns_dirty = false;
+        let mut items_truncated = false;
         let mut batch_activity_at_ms: Option<u64> = None;
 
         let mut batch_tail_streaming_only =
@@ -875,6 +883,10 @@ impl ChatView {
                     } => {
                         batch_tail_streaming_only = false;
 
+                        if *delete_count > 0 {
+                            items_truncated = true;
+                        }
+
                         if *from_index >= self.cursor.start_index {
                             let local_start =
                                 (*from_index - self.cursor.start_index).min(self.items.len());
@@ -992,8 +1004,24 @@ impl ChatView {
         }
 
         let mut activity_at_changed = false;
+        let mut activity_cleared = false;
 
-        if let Some(ts) = batch_activity_at_ms
+        if items_truncated && self.cursor.total_items == 0 && self.pending_user_messages.is_empty()
+        {
+            let next_activity = self
+                .slots
+                .active_turn_started_at_ms
+                .into_iter()
+                .chain(self.slots.last_model_activity_at_ms)
+                .filter(|&ts| ts > 0)
+                .max();
+
+            if self.latest_activity_at_ms != next_activity {
+                self.latest_activity_at_ms = next_activity;
+                activity_at_changed = true;
+                activity_cleared = next_activity.is_none();
+            }
+        } else if let Some(ts) = batch_activity_at_ms
             && self.latest_activity_at_ms.is_none_or(|prev| ts > prev)
         {
             self.latest_activity_at_ms = Some(ts);
@@ -1010,6 +1038,7 @@ impl ChatView {
                 phase_changed: summary.phase_changed,
                 title_changed: summary.title_changed,
                 composer_slots_changed: summary.composer_slots_changed,
+                activity_cleared,
             });
         }
 
