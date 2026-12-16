@@ -1763,6 +1763,28 @@ pub fn format_quote_block(text: &str) -> String {
     out
 }
 
+/// Appends a formatted Markdown blockquote for `raw_text` onto an existing composer draft,
+/// normalizing blank-line separation. Returns `None` when `raw_text` is empty or whitespace-only.
+pub fn append_quote_block(current: &str, raw_text: &str) -> Option<String> {
+    let formatted = format_quote_block(raw_text);
+
+    if formatted.is_empty() {
+        return None;
+    }
+
+    let next = if current.trim().is_empty() {
+        formatted
+    } else if current.ends_with("\n\n") {
+        format!("{current}{formatted}")
+    } else if current.ends_with('\n') {
+        format!("{current}\n{formatted}")
+    } else {
+        format!("{current}\n\n{formatted}")
+    };
+
+    Some(next)
+}
+
 /// Contextual target detected from either a Markdown link `href` or selected transcript text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DetectedTarget {
@@ -2143,6 +2165,27 @@ mod tests {
             "> hello\n>\n> world\n\n"
         );
         assert_eq!(format_quote_block("   "), "");
+    }
+
+    #[test]
+    fn append_quote_block_normalizes_separators_and_ignores_blank_input() {
+        assert_eq!(append_quote_block("", "   \n "), None);
+        assert_eq!(
+            append_quote_block("   ", "line 1\nline 2").as_deref(),
+            Some("> line 1\n> line 2\n\n")
+        );
+        assert_eq!(
+            append_quote_block("existing", "quoted").as_deref(),
+            Some("existing\n\n> quoted\n\n")
+        );
+        assert_eq!(
+            append_quote_block("existing\n", "quoted").as_deref(),
+            Some("existing\n\n> quoted\n\n")
+        );
+        assert_eq!(
+            append_quote_block("existing\n\n", "quoted").as_deref(),
+            Some("existing\n\n> quoted\n\n")
+        );
     }
 
     #[test]

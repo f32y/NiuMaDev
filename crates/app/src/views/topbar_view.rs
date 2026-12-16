@@ -32,8 +32,8 @@ use crate::app_state::{
     ActiveSurface, AppState, TerminalRuntimeState, TopbarSlice, display_chat_title,
 };
 use crate::shortcuts::{
-    ACTION_NAV_BACK, ACTION_NAV_FORWARD, ACTION_NAV_QUICK_SEARCH, ACTION_NAV_TOGGLE_SIDEBAR,
-    ACTION_TERMINAL_TOGGLE_DRAWER, tooltip_for_action,
+    ACTION_NAV_BACK, ACTION_NAV_FORWARD, ACTION_NAV_QUICK_SEARCH, ACTION_NAV_TOGGLE_RIGHT_SIDEBAR,
+    ACTION_NAV_TOGGLE_SIDEBAR, ACTION_TERMINAL_TOGGLE_DRAWER, tooltip_for_action,
 };
 use crate::window::MACOS_TITLEBAR_LEFT_INSET;
 #[cfg(target_os = "windows")]
@@ -1673,7 +1673,10 @@ impl Render for TopbarRightCluster {
                         theme.bg_frame.opacity(0.0)
                     })
                     .hover(move |s| s.bg(if right_open { active_bg } else { hover_bg }))
-                    .tooltip(tooltip_text(right_tip))
+                    .tooltip(tooltip_for_action(
+                        right_tip,
+                        ACTION_NAV_TOGGLE_RIGHT_SIDEBAR,
+                    ))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(move |_ev, _window, cx| {
                         cx.stop_propagation();

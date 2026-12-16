@@ -143,6 +143,7 @@ impl SubagentSheet {
             let mut view = ChatView::new(chat_id.clone(), workspace_name, chat_width, cx);
 
             view.set_compact_subagent_mode(true, cx);
+            view.set_side_chat_action_enabled(true);
             view.set_workspace_root(workspace_root);
 
             if let Some(loader) = image_loader {
@@ -264,6 +265,16 @@ impl SubagentSheet {
         });
 
         true
+    }
+
+    pub(crate) fn selected_text(&self, cx: &App) -> String {
+        self.chat_view.read(cx).selected_text()
+    }
+
+    pub(crate) fn clear_selection(&mut self, cx: &mut Context<Self>) {
+        self.chat_view.update(cx, |view, cx| {
+            view.clear_selection(cx);
+        });
     }
 
     pub(crate) fn set_window_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
@@ -575,6 +586,7 @@ impl SubagentSheet {
         match event {
             ChatViewEvent::CopyText(_)
             | ChatViewEvent::QuoteSelection(_)
+            | ChatViewEvent::AskInSideChat(_)
             | ChatViewEvent::SendToTerminal(_)
             | ChatViewEvent::AddFileReference(_)
             | ChatViewEvent::OpenUrl(_)

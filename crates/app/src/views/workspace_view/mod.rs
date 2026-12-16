@@ -18,8 +18,9 @@ use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyWindowHandle, App, AppContext, Context, Entity, FocusHandle, IntoElement, KeyDownEvent,
-    ParentElement, Pixels, Render, SharedString, Styled, Subscription, Task, Window, div, px,
+    AnyWindowHandle, App, AppContext, Context, Entity, FocusHandle, Focusable, IntoElement,
+    KeyDownEvent, ParentElement, Pixels, Render, SharedString, Styled, Subscription, Task, Window,
+    div, px,
 };
 use nmd_base::id::{ChatId, ProviderId, SubagentId, TerminalId, WorkspaceId};
 use nmd_chat::provider_ops::{
@@ -133,6 +134,7 @@ pub(crate) struct WorkspaceView {
     right_panel_open: bool,
     right_panel_width: f32,
     animate_right_panel: bool,
+    pending_side_chat_creates: HashMap<ChatId, Vec<String>>,
     running_items_tray: Entity<RunningItemsTrayView>,
     trust_modal: Entity<WorkspaceTrustModalHost>,
     trust_modal_open: bool,
@@ -518,6 +520,7 @@ impl WorkspaceView {
             right_panel_open,
             right_panel_width,
             animate_right_panel: false,
+            pending_side_chat_creates: HashMap::new(),
             running_items_tray,
             trust_modal,
             trust_modal_open: false,
@@ -907,6 +910,234 @@ impl WorkspaceView {
         let handle = self.composer_focus_handle(cx);
 
         window.focus(&handle, cx);
+    }
+
+    /// Toggles the per-chat auxiliary right sidebar and synchronizes keyboard focus:
+    /// - Opening focuses the active side chat input when a side tab is open (keeping the
+    ///   empty/history view intact without creating an empty side chat record when no tab
+    ///   is open).
+    /// - Closing immediately returns focus to the main composer when appropriate so keystrokes
+    ///   do not land in the collapsing side panel during the close animation.
+    pub fn toggle_right_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.last_slice.active_surface != ActiveSurface::Workspace
+            || self.last_slice.active_terminal.is_some()
+        {
+            return;
+        }
+
+        let Some(chat_id) = self.active_chat_id.clone() else {
+            return;
+        };
+
+        let was_open = self.store.read(cx).is_right_panel_open(&chat_id);
+
+        if was_open {
+            let focus_was_in_right_sidebar =
+                self.right_sidebar.read(cx).contains_focused(window, cx);
+
+            self.store.update(cx, |store, cx| {
+                store.set_right_panel_open(&chat_id, false, cx);
+            });
+
+            let focus_in_terminal_drawer = self.terminal_drawer_open
+                && self
+                    .last_slice
+                    .active_chat_drawer
+                    .as_ref()
+                    .and_then(|drawer| self.hosted_terminals.get(&drawer.id))
+                    .is_some_and(|hosted| {
+                        hosted
+                            .pane
+                            .read(cx)
+                            .focus_handle(cx)
+                            .contains_focused(window, cx)
+                    });
+
+            if (focus_was_in_right_sidebar || !focus_in_terminal_drawer)
+                && self.should_focus_composer(focus_was_in_right_sidebar, cx)
+            {
+                let handle = self.composer_focus_handle(cx);
+
+                window.focus(&handle, cx);
+            }
+        } else {
+            self.store.update(cx, |store, cx| {
+                store.set_right_panel_open(&chat_id, true, cx);
+            });
+
+            self.right_sidebar.update(cx, |panel, cx| {
+                let _ = panel.focus_active_side_input(window, cx);
+            });
+        }
+    }
+
+    /// Expands the auxiliary right sidebar and either quotes the current transcript selection
+    /// into a side chat or focuses the side chat input (creating a new side tab if none is open).
+    pub fn focus_or_quote_side_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.last_slice.active_surface != ActiveSurface::Workspace
+            || self.last_slice.active_terminal.is_some()
+            || self.active_chat_id.is_none()
+        {
+            return;
+        }
+
+        let selected = if let Some((_, sheet, _)) = &self.subagent_sheet {
+            let sheet = sheet.clone();
+            let text = sheet.read(cx).selected_text(cx);
+
+            if !text.trim().is_empty() {
+                sheet.update(cx, |sheet, cx| sheet.clear_selection(cx));
+                self.close_subagent_sheet(true, false, cx);
+
+                Some(text)
+            } else {
+                None
+            }
+        } else if let Some(chat_id) = self.active_chat_id.as_ref()
+            && let Some(entry) = self.cached_views.get(chat_id)
+        {
+            let text = entry.pane.read(cx).selected_text();
+
+            if !text.trim().is_empty() {
+                let pane = entry.pane.clone();
+
+                pane.update(cx, |pane, cx| pane.clear_selection(cx));
+
+                Some(text)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        self.open_side_chat_with_optional_quote(selected, Some(window), cx);
+    }
+
+    pub(super) fn open_side_chat_with_optional_quote(
+        &mut self,
+        quote: Option<String>,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.last_slice.active_surface != ActiveSurface::Workspace
+            || self.last_slice.active_terminal.is_some()
+        {
+            return;
+        }
+
+        let Some(parent_chat_id) = self.active_chat_id.clone() else {
+            return;
+        };
+
+        let normalized_quote = quote.filter(|text| !text.trim().is_empty());
+
+        let active_side_id = self
+            .store
+            .read(cx)
+            .right_panel_state(&parent_chat_id)
+            .active_side_chat_id()
+            .cloned();
+
+        if let Some(side_chat_id) = active_side_id {
+            self.store.update(cx, |store, cx| {
+                store.set_right_panel_open(&parent_chat_id, true, cx);
+            });
+
+            let quoted = self.right_sidebar.update(cx, |panel, cx| {
+                panel.queue_quote_or_focus_for_side_chat(side_chat_id, normalized_quote, window, cx)
+            });
+
+            if quoted {
+                let msg = tr!(cx, "side_chat.quoted_to_input");
+
+                self.overlays.toast_ok(msg, None, cx);
+            }
+
+            return;
+        }
+
+        if let Some(pending_quotes) = self.pending_side_chat_creates.get_mut(&parent_chat_id) {
+            if let Some(text) = normalized_quote {
+                pending_quotes.push(text);
+            }
+
+            return;
+        }
+
+        let initial_quotes = normalized_quote.into_iter().collect();
+
+        self.pending_side_chat_creates
+            .insert(parent_chat_id.clone(), initial_quotes);
+
+        let task = self.store.update(cx, |store, cx| {
+            store.create_side_chat(&parent_chat_id, None, cx)
+        });
+
+        let window_handle = self.window_handle;
+
+        cx.spawn(async move |this, cx| match task.await {
+            Ok(entry) => {
+                let _ = window_handle.update(cx, |_, window, cx| {
+                    let _ = this.update(cx, |this, cx| {
+                        let pending_quotes = this
+                            .pending_side_chat_creates
+                            .remove(&parent_chat_id)
+                            .unwrap_or_default();
+
+                        if this.active_chat_id.as_ref() != Some(&parent_chat_id)
+                            || this.last_slice.active_surface != ActiveSurface::Workspace
+                            || this.last_slice.active_terminal.is_some()
+                        {
+                            return;
+                        }
+
+                        let mut quoted_any = false;
+
+                        if pending_quotes.is_empty() {
+                            this.right_sidebar.update(cx, |panel, cx| {
+                                panel.queue_quote_or_focus_for_side_chat(
+                                    entry.chat_id.clone(),
+                                    None,
+                                    Some(window),
+                                    cx,
+                                );
+                            });
+                        } else {
+                            for quote_text in pending_quotes {
+                                let inserted = this.right_sidebar.update(cx, |panel, cx| {
+                                    panel.queue_quote_or_focus_for_side_chat(
+                                        entry.chat_id.clone(),
+                                        Some(quote_text),
+                                        Some(window),
+                                        cx,
+                                    )
+                                });
+
+                                quoted_any |= inserted;
+                            }
+                        }
+
+                        if quoted_any {
+                            let msg = tr!(cx, "side_chat.quoted_to_input");
+
+                            this.overlays.toast_ok(msg, None, cx);
+                        }
+                    });
+                });
+            }
+            Err(err) => {
+                let _ = this.update(cx, |this, cx| {
+                    this.pending_side_chat_creates.remove(&parent_chat_id);
+
+                    let msg = tr!(cx, "side_chat.create_failed");
+
+                    this.overlays
+                        .toast_err(msg, Some(SharedString::from(err.to_string())), cx);
+                });
+            }
+        })
+        .detach();
     }
 
     /// Toggles the composer model/options picker popover when available for the active chat.
@@ -1971,6 +2202,7 @@ impl WorkspaceView {
             let pane = cx.new(|cx| {
                 let mut view = ChatView::new(chat_id.clone(), workspace_name, chat_width, cx);
 
+                view.set_side_chat_action_enabled(true);
                 view.set_workspace_root(workspace_root.clone());
                 view.set_fork_info(fork_info.clone(), cx);
                 view.set_image_loader(image_loader);

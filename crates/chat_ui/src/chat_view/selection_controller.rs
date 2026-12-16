@@ -709,10 +709,26 @@ impl ChatView {
     ) -> (Option<DetectedTarget>, SelectionMenuCallbacks) {
         let copy_text = selected_text.clone();
         let quote_text = selected_text.clone();
+        let side_text = selected_text.clone();
         let terminal_text = selected_text;
 
         let entity_copy = cx.entity().clone();
         let entity_quote = cx.entity().clone();
+
+        let on_ask_in_side = self.side_chat_action_enabled.then(|| {
+            let entity_side = cx.entity().clone();
+            let text = side_text;
+
+            Rc::new(move |_window: &mut Window, cx: &mut App| {
+                let text = text.clone();
+
+                entity_side.update(cx, |this, cx| {
+                    this.clear_selection(cx);
+
+                    cx.emit(ChatViewEvent::AskInSideChat(text));
+                });
+            }) as Rc<dyn Fn(&mut Window, &mut App)>
+        });
 
         let on_send_to_terminal = in_shell_block.then(|| {
             let entity_term = cx.entity().clone();
@@ -802,6 +818,7 @@ impl ChatView {
                     cx.emit(ChatViewEvent::QuoteSelection(text));
                 });
             }),
+            on_ask_in_side,
             on_send_to_terminal,
             on_open_file,
             on_add_reference,

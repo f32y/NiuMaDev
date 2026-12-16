@@ -388,7 +388,9 @@ impl WorkspaceView {
             SubagentSheetEvent::ChatEvent(chat_event) => {
                 if matches!(
                     chat_event.as_ref(),
-                    ChatViewEvent::QuoteSelection(_) | ChatViewEvent::SendToTerminal(_)
+                    ChatViewEvent::QuoteSelection(_)
+                        | ChatViewEvent::AskInSideChat(_)
+                        | ChatViewEvent::SendToTerminal(_)
                 ) {
                     self.close_subagent_sheet(true, false, cx);
                 }

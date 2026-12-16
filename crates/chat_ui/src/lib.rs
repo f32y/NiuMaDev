@@ -101,7 +101,7 @@ pub use crate::running_items_tray::{
     TrayBackgroundTaskHandler, TraySubagentHandler, TrayToggleHandler, render_running_items_tray,
     running_tray_fingerprint,
 };
-pub use crate::selection::format_quote_block;
+pub use crate::selection::{append_quote_block, format_quote_block};
 pub use crate::status_metrics::{
     STATUS_BAR_PLACEHOLDER, StatusBarItemDisplayModel, format_cache_hit_rate_display,
     format_cache_percent, format_generation_seconds, format_git_branch_display,

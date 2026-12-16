@@ -12,7 +12,7 @@ use gpui::{
 use nmd_base::id::ChatId;
 use nmd_chat_ui::{
     ChatTranscriptHost, ChatView, ChatViewEvent, PromptCardsPanel, PromptCardsPanelEvent,
-    PromptCardsPanelStyle,
+    PromptCardsPanelStyle, append_quote_block,
 };
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::{ChatPatch, ChatPhase, StoredComposerDraft, ViewSlots};
@@ -327,6 +327,31 @@ impl SideChatPane {
         let handle = self.input.focus_handle(cx);
 
         window.focus(&handle, cx);
+    }
+
+    /// Inserts a formatted Markdown blockquote into this side chat's draft input and optionally
+    /// focuses it immediately.
+    pub(crate) fn insert_quote(
+        &mut self,
+        raw_text: &str,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let current = self.input.read(cx).text().to_string();
+
+        let Some(next) = append_quote_block(&current, raw_text) else {
+            return false;
+        };
+
+        self.input.update(cx, |input, cx| {
+            input.set_text_and_emit(next, window.as_deref(), cx);
+        });
+
+        if let Some(window) = window {
+            self.focus_input(window, cx);
+        }
+
+        true
     }
 
     pub(crate) fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {

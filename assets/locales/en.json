@@ -130,6 +130,7 @@
     "minimap_turn_counter": "#%{index} / %{total}",
     "minimap_loading": "Loading...",
     "quote": "Quote",
+    "ask_in_side": "Side Question",
     "send_to_terminal": "Send to Terminal",
     "open_link": "Open link",
     "open_mail": "Send email",
@@ -910,12 +911,14 @@
     "select_all": "Select All",
     "find_in_chat": "Find in Conversation...",
     "focus_or_quote_input": "Focus Input / Quote Selection",
+    "focus_or_quote_side_chat": "Focus Side Input / Ask in Side",
     "toggle_model_picker": "Open Model Selector",
     "archive_chat": "Archive Conversation",
     "stop_generation": "Stop Generation",
     "quick_search": "Quick Search...",
     "import_sessions": "Import External Sessions...",
     "toggle_sidebar": "Toggle Sidebar",
+    "toggle_right_sidebar": "Toggle Side Panel",
     "toggle_appearance": "Toggle Appearance",
     "zoom_in": "Zoom In",
     "zoom_out": "Zoom Out",
@@ -1608,6 +1611,7 @@
     "delete": "Delete side chat",
     "delete_confirm": "Delete",
     "delete_cancel": "Cancel",
-    "send_failed": "Failed to send side question"
+    "send_failed": "Failed to send side question",
+    "quoted_to_input": "Quoted to side question"
   }
 }

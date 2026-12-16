@@ -31,7 +31,7 @@ use nmd_base::id::{ChatId, ProviderId, SubagentId};
 use nmd_chat_ui::{
     AuthRequiredCardHandlers, ClientSlashCommand, CompletionPopupState, ImageLightboxRequest,
     ModelOptionsPicker, ModelOptionsPickerEvent, PromptCardsPanel, PromptCardsPanelEvent,
-    PromptCardsPanelStyle, QueuedPromptsPanel, QueuedPromptsPanelEvent, format_quote_block,
+    PromptCardsPanelStyle, QueuedPromptsPanel, QueuedPromptsPanelEvent, append_quote_block,
     parse_client_command, render_auth_required_card, render_completion_popup, render_plan_bar,
 };
 use nmd_i18n::{UiLocale, tr};
@@ -1227,22 +1227,10 @@ impl ComposerView {
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) -> bool {
-        let formatted = format_quote_block(raw_text);
-
-        if formatted.is_empty() {
-            return false;
-        }
-
         let current = self.input.read(cx).text().to_string();
 
-        let next = if current.trim().is_empty() {
-            formatted
-        } else if current.ends_with("\n\n") {
-            format!("{current}{formatted}")
-        } else if current.ends_with('\n') {
-            format!("{current}\n{formatted}")
-        } else {
-            format!("{current}\n\n{formatted}")
+        let Some(next) = append_quote_block(&current, raw_text) else {
+            return false;
         };
 
         self.input.update(cx, |input, cx| {

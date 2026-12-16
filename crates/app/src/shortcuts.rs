@@ -33,10 +33,12 @@ actions!(
         QuickSearch,
         FindInChat,
         FocusOrQuoteComposer,
+        FocusOrQuoteSideChat,
         ToggleModelPicker,
         ArchiveCurrentChat,
         StopGeneration,
         ToggleSidebar,
+        ToggleRightSidebar,
         ToggleAppearance,
         ZoomIn,
         ZoomOut,
@@ -72,6 +74,7 @@ pub const ACTION_WINDOW_TOGGLE_FULL_SCREEN: &str = "window.toggleFullScreen";
 pub const ACTION_CHAT_NEW: &str = "chat.new";
 pub const ACTION_CHAT_FIND: &str = "chat.find";
 pub const ACTION_CHAT_FOCUS_OR_QUOTE: &str = "chat.focusOrQuote";
+pub const ACTION_CHAT_FOCUS_OR_QUOTE_SIDE: &str = "chat.focusOrQuoteSideChat";
 pub const ACTION_CHAT_MODEL_PICKER: &str = "chat.toggleModelPicker";
 pub const ACTION_CHAT_ARCHIVE: &str = "chat.archive";
 pub const ACTION_CHAT_STOP: &str = "chat.stopGeneration";
@@ -80,6 +83,7 @@ pub const ACTION_TERMINAL_TOGGLE_DRAWER: &str = "terminal.toggleDrawer";
 pub const ACTION_WORKSPACE_ADD: &str = "workspace.add";
 pub const ACTION_NAV_QUICK_SEARCH: &str = "nav.quickSearch";
 pub const ACTION_NAV_TOGGLE_SIDEBAR: &str = "nav.toggleSidebar";
+pub const ACTION_NAV_TOGGLE_RIGHT_SIDEBAR: &str = "nav.toggleRightSidebar";
 pub const ACTION_NAV_OPEN_SETTINGS: &str = "nav.openSettings";
 pub const ACTION_NAV_IMPORT_SESSIONS: &str = "nav.importSessions";
 pub const ACTION_NAV_BACK: &str = "nav.back";
@@ -176,6 +180,14 @@ pub const SHORTCUT_SPECS: &[ShortcutSpec] = &[
         build_action: || Box::new(FocusOrQuoteComposer),
     },
     ShortcutSpec {
+        id: ACTION_CHAT_FOCUS_OR_QUOTE_SIDE,
+        category: ShortcutCategory::Chat,
+        label_key: "menu.focus_or_quote_side_chat",
+        default: PlatformShortcut::Unified("secondary-e"),
+        context: Some("Workspace && !Terminal"),
+        build_action: || Box::new(FocusOrQuoteSideChat),
+    },
+    ShortcutSpec {
         id: ACTION_CHAT_MODEL_PICKER,
         category: ShortcutCategory::Chat,
         label_key: "menu.toggle_model_picker",
@@ -238,6 +250,14 @@ pub const SHORTCUT_SPECS: &[ShortcutSpec] = &[
         default: PlatformShortcut::Unified("secondary-b"),
         context: None,
         build_action: || Box::new(ToggleSidebar),
+    },
+    ShortcutSpec {
+        id: ACTION_NAV_TOGGLE_RIGHT_SIDEBAR,
+        category: ShortcutCategory::Navigation,
+        label_key: "menu.toggle_right_sidebar",
+        default: PlatformShortcut::Unified("secondary-shift-b"),
+        context: None,
+        build_action: || Box::new(ToggleRightSidebar),
     },
     ShortcutSpec {
         id: ACTION_NAV_OPEN_SETTINGS,

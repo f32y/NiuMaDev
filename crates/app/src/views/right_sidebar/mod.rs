@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    Anchor, AnyWindowHandle, AppContext, Context, Entity, EventEmitter, FontWeight,
+    Anchor, AnyWindowHandle, AppContext, Context, Entity, EventEmitter, FocusHandle, FontWeight,
     InteractiveElement, IntoElement, MouseButton, ParentElement, Render, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, WindowControlArea, div, point, px,
 };
@@ -57,6 +57,7 @@ pub(crate) struct RightSidebarPane {
     last_right_panel_revision: u64,
     side_panes: HashMap<ChatId, HostedSideChat>,
     pending_prompts: HashMap<ChatId, String>,
+    pending_quotes: HashMap<ChatId, Vec<String>>,
     window_handle: AnyWindowHandle,
     window_visible: bool,
     #[cfg(target_os = "windows")]
@@ -81,28 +82,8 @@ impl RightSidebarPane {
             (s.right_panel_revision(), s.preferences().frame_rate_limit)
         };
 
-        let store_sub = cx.observe(&store, |this, store, cx| {
-            let rev = store.read(cx).right_panel_revision();
-
-            if rev == this.last_right_panel_revision {
-                return;
-            }
-
-            this.last_right_panel_revision = rev;
-
-            let next_state = this
-                .parent_chat
-                .as_ref()
-                .map(|parent| store.read(cx).right_panel_state(&parent.chat_id))
-                .unwrap_or_default();
-
-            if this.panel_state != next_state {
-                this.panel_state = next_state;
-
-                this.reconcile_hosted_panes(cx);
-
-                cx.notify();
-            }
+        let store_sub = cx.observe(&store, |this, _store, cx| {
+            this.sync_from_store_if_needed(cx);
         });
 
         let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
@@ -138,6 +119,7 @@ impl RightSidebarPane {
             last_right_panel_revision,
             side_panes: HashMap::new(),
             pending_prompts: HashMap::new(),
+            pending_quotes: HashMap::new(),
             window_handle: window.window_handle(),
             window_visible: window.is_visible(),
             #[cfg(target_os = "windows")]
@@ -269,13 +251,134 @@ impl RightSidebarPane {
         }
     }
 
-    pub(crate) fn focus_active_side_input(&self, window: &mut Window, cx: &mut gpui::App) {
+    pub(crate) fn focus_active_side_input(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.sync_from_store_if_needed(cx);
+
         if let Some(active_id) = self.panel_state.active_side_chat_id()
             && let Some(hosted) = self.side_panes.get(active_id)
         {
             let handle = hosted.pane.read(cx).input_focus_handle(cx);
 
             window.focus(&handle, cx);
+
+            return true;
+        }
+
+        false
+    }
+
+    pub(crate) fn contains_focused(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.panel_state
+            .active_side_chat_id()
+            .and_then(|id| self.side_panes.get(id))
+            .is_some_and(|hosted| hosted.pane.read(cx).contains_focused(window, cx))
+    }
+
+    /// Quotes `quote` (if non-empty) into `side_chat_id`'s draft input and focuses it,
+    /// deferring delivery until mount if the pane has not been created yet.
+    /// Returns `true` when a non-empty quote was inserted (or queued for insertion).
+    pub(crate) fn queue_quote_or_focus_for_side_chat(
+        &mut self,
+        side_chat_id: ChatId,
+        quote: Option<String>,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.sync_from_store_if_needed(cx);
+
+        let normalized_quote = quote.filter(|text| !text.trim().is_empty());
+
+        if let Some(hosted) = self.side_panes.get(&side_chat_id) {
+            let pane = hosted.pane.clone();
+
+            match (normalized_quote, window) {
+                (Some(text), Some(window)) => {
+                    pane.update(cx, |pane, cx| pane.insert_quote(&text, Some(window), cx))
+                }
+                (Some(text), None) => {
+                    let inserted = pane.update(cx, |pane, cx| pane.insert_quote(&text, None, cx));
+
+                    if inserted {
+                        self.defer_focus_side_input(pane.read(cx).input_focus_handle(cx), true, cx);
+                    }
+
+                    inserted
+                }
+                (None, Some(window)) => {
+                    let handle = pane.read(cx).input_focus_handle(cx);
+
+                    window.focus(&handle, cx);
+
+                    false
+                }
+                (None, None) => {
+                    self.defer_focus_side_input(pane.read(cx).input_focus_handle(cx), false, cx);
+
+                    false
+                }
+            }
+        } else {
+            let queued = if let Some(text) = normalized_quote {
+                self.pending_quotes
+                    .entry(side_chat_id)
+                    .or_default()
+                    .push(text);
+
+                true
+            } else {
+                false
+            };
+
+            cx.notify();
+
+            queued
+        }
+    }
+
+    fn defer_focus_side_input(
+        &self,
+        focus_handle: FocusHandle,
+        notify_ime: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let window_handle = self.window_handle;
+
+        cx.defer(move |cx| {
+            let _ = window_handle.update(cx, |_, window, cx| {
+                if notify_ime {
+                    window.notify_text_input_changed(&focus_handle);
+                }
+
+                window.focus(&focus_handle, cx);
+            });
+        });
+    }
+
+    fn sync_from_store_if_needed(&mut self, cx: &mut Context<Self>) {
+        let rev = self.store.read(cx).right_panel_revision();
+
+        if rev == self.last_right_panel_revision {
+            return;
+        }
+
+        self.last_right_panel_revision = rev;
+
+        let next_state = self
+            .parent_chat
+            .as_ref()
+            .map(|parent| self.store.read(cx).right_panel_state(&parent.chat_id))
+            .unwrap_or_default();
+
+        if self.panel_state != next_state {
+            self.panel_state = next_state;
+
+            self.reconcile_hosted_panes(cx);
+
+            cx.notify();
         }
     }
 
@@ -410,6 +513,7 @@ impl RightSidebarPane {
                 let _ = this.update(cx, |this, _cx| {
                     this.side_panes.remove(&side_chat_id);
                     this.pending_prompts.remove(&side_chat_id);
+                    this.pending_quotes.remove(&side_chat_id);
                 });
             }
             Err(err) => {
@@ -442,6 +546,7 @@ impl RightSidebarPane {
         }
 
         self.pending_prompts.remove(&side_chat_id);
+        self.pending_quotes.remove(&side_chat_id);
 
         self.store.update(cx, |store, cx| {
             store.delete_side_chat(&parent_id, &side_chat_id, cx);
@@ -532,6 +637,18 @@ impl RightSidebarPane {
             pane.update(cx, |pane, cx| {
                 pane.submit_prompt(prompt, None, cx);
             });
+        }
+
+        if let Some(quotes) = self.pending_quotes.remove(&entry.chat_id) {
+            let mut inserted_any = false;
+
+            for quote in quotes {
+                inserted_any |= pane.update(cx, |pane, cx| pane.insert_quote(&quote, None, cx));
+            }
+
+            if inserted_any {
+                self.defer_focus_side_input(pane.read(cx).input_focus_handle(cx), true, cx);
+            }
         }
 
         pane

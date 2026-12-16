@@ -109,10 +109,11 @@ use crate::app_state::{
 };
 use crate::menus::build_app_menus;
 use crate::shortcuts::{
-    ACTION_APP_HIDE, ACTION_CHAT_NEW, ACTION_NAV_BACK, ACTION_NAV_OPEN_SETTINGS,
-    ACTION_NAV_QUICK_SEARCH, ACTION_WORKSPACE_ADD, ActiveShortcuts, apply_keybindings,
-    find_shortcut_conflicts, format_shortcut_for_os, keystroke_to_shortcut_spec,
-    normalize_shortcut_spec, resolve_shortcut_for_os, shortcut_display_label,
+    ACTION_APP_HIDE, ACTION_CHAT_FOCUS_OR_QUOTE_SIDE, ACTION_CHAT_NEW, ACTION_NAV_BACK,
+    ACTION_NAV_OPEN_SETTINGS, ACTION_NAV_QUICK_SEARCH, ACTION_NAV_TOGGLE_RIGHT_SIDEBAR,
+    ACTION_WORKSPACE_ADD, ActiveShortcuts, apply_keybindings, find_shortcut_conflicts,
+    format_shortcut_for_os, keystroke_to_shortcut_spec, normalize_shortcut_spec,
+    resolve_shortcut_for_os, shortcut_display_label,
 };
 use crate::update::{AppUpdateStatus, UpdateErrorKind, UpdaterController, UpdaterRuntimeConfig};
 use crate::views::MainView;
@@ -25404,4 +25405,469 @@ async fn composer_debounced_save_and_missing_blob_pruning(cx: &mut TestAppContex
 
     assert_eq!(cleaned.text, "Debounced draft text");
     assert!(cleaned.attachments.is_empty());
+}
+
+#[gpui::test]
+async fn right_sidebar_shortcuts_toggle_focus_ask_in_side_and_selection_menu(
+    cx: &mut TestAppContext,
+) {
+    // 1. Default right-sidebar shortcuts resolve cleanly with zero conflicts on all OSes.
+    let defaults = BTreeMap::new();
+
+    for os in [
+        OperatingSystem::Mac,
+        OperatingSystem::Windows,
+        OperatingSystem::Linux,
+    ] {
+        assert_eq!(
+            resolve_shortcut_for_os(ACTION_NAV_TOGGLE_RIGHT_SIDEBAR, &defaults, os).as_deref(),
+            Some("secondary-shift-b")
+        );
+        assert_eq!(
+            resolve_shortcut_for_os(ACTION_CHAT_FOCUS_OR_QUOTE_SIDE, &defaults, os).as_deref(),
+            Some("secondary-e")
+        );
+        assert!(
+            find_shortcut_conflicts(&defaults, os).is_empty(),
+            "default shortcuts must have zero conflicts on {os:?}"
+        );
+    }
+
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+
+    init_test_app(cx);
+
+    let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
+
+    wait_for_runtime(&bridge, visual_cx).await;
+
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
+    let overlays = view.read_with(visual_cx, |v, _| v.overlays().clone());
+    let sidebar = view.read_with(visual_cx, |v, _| v.sidebar().clone());
+
+    let main_chat = store.update(visual_cx, |store, cx| {
+        let ws = store
+            .add_workspace(
+                "/tmp/nmd-right-shortcuts-test".to_string(),
+                Some("SideShortcuts".to_string()),
+                cx,
+            )
+            .expect("add workspace");
+
+        store
+            .create_chat(Some(ws.id), None, Some("Main Chat".to_string()), cx)
+            .expect("main_chat")
+    });
+
+    visual_cx.run_until_parked();
+
+    let mod_prefix = if cfg!(target_os = "macos") {
+        "cmd"
+    } else {
+        "ctrl"
+    };
+
+    let composer_focus = view.read_with(visual_cx, |v, cx| {
+        v.workspace_view().read(cx).composer_focus_handle(cx)
+    });
+
+    let right_sidebar = view.read_with(visual_cx, |v, cx| {
+        v.workspace_view().read(cx).right_sidebar().clone()
+    });
+
+    let chat_view = view.read_with(visual_cx, |v, cx| {
+        v.workspace_view()
+            .read(cx)
+            .active_chat_view()
+            .expect("main chat view")
+    });
+
+    // Populate a transcript message in the main chat so we can test text selection later.
+    chat_view.update(visual_cx, |pane, cx| {
+        pane.apply_snapshot(
+            ChatSnapshot {
+                chat_id: main_chat.chat_id.clone(),
+                cursor: ViewCursor {
+                    revision: 1,
+                    start_index: 0,
+                    end_index: 2,
+                    total_items: 2,
+                },
+                items: vec![
+                    TranscriptItem::UserMessage(Box::new(UserMessageItem {
+                        id: TranscriptItemId::from("u1"),
+                        turn: 1,
+                        text: "Explain ownership".to_string(),
+                        attachments: Vec::new(),
+                        references: None,
+                        created_at_ms: 1_000,
+                    })),
+                    TranscriptItem::AssistantMessage(Box::new(AssistantMessageItem {
+                        id: TranscriptItemId::from("a1"),
+                        turn: 1,
+                        text: "Ownership keeps memory safe without a garbage collector."
+                            .to_string(),
+                        streaming: false,
+                        images: None,
+                        created_at_ms: 2_000,
+                    })),
+                ],
+                slots: ViewSlots {
+                    phase: ChatPhase::Ready,
+                    title: "Main Chat".to_string(),
+                    ..ViewSlots::default()
+                },
+            },
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    // 2. Ctrl/Cmd+Shift+B on a fresh chat opens the right sidebar without auto-creating an
+    //    empty side chat record and without bumping data_revision.
+    let data_rev_before = store.read_with(visual_cx, |s, _| s.data_revision());
+
+    visual_cx.simulate_keystrokes(&format!("{mod_prefix}-shift-b"));
+    visual_cx.run_until_parked();
+
+    assert!(
+        store.read_with(visual_cx, |s, _| s.is_right_panel_open(&main_chat.chat_id)),
+        "secondary-shift-b must open the right sidebar"
+    );
+    assert!(
+        store.read_with(visual_cx, |s, _| {
+            s.right_panel_state(&main_chat.chat_id)
+                .side_chats
+                .is_empty()
+        }),
+        "Option A: opening empty right sidebar via secondary-shift-b must not auto-create an empty side chat"
+    );
+    assert_eq!(
+        store.read_with(visual_cx, |s, _| s.data_revision()),
+        data_rev_before,
+        "toggling right sidebar must not bump data_revision"
+    );
+
+    // Once the window is in keyboard input modality, subsequent keyboard toggles must cause
+    // zero SidebarView redraws (isolated to right_panel_revision).
+    let sidebar_renders_before_close = sidebar.read_with(visual_cx, |s, _| s.render_count());
+
+    // Pressing secondary-shift-b again closes the right sidebar and focuses the main composer.
+    visual_cx.simulate_keystrokes(&format!("{mod_prefix}-shift-b"));
+    visual_cx.run_until_parked();
+
+    assert!(
+        !store.read_with(visual_cx, |s, _| s.is_right_panel_open(&main_chat.chat_id)),
+        "second secondary-shift-b must close the right sidebar"
+    );
+    assert_eq!(
+        sidebar.read_with(visual_cx, |s, _| s.render_count()),
+        sidebar_renders_before_close,
+        "closing right sidebar via shortcut must not redraw SidebarView"
+    );
+    assert!(
+        visual_cx.update(|window, _| composer_focus.is_focused(window)),
+        "closing right sidebar via shortcut must return focus to main composer"
+    );
+
+    // 3. Ctrl/Cmd+E with no selection opens the right sidebar, creates a side chat tab, and
+    //    focuses the side chat input.
+    visual_cx.simulate_keystrokes(&format!("{mod_prefix}-e"));
+
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            store.read_with(vcx, |s, _| {
+                s.is_right_panel_open(&main_chat.chat_id)
+                    && s.right_panel_state(&main_chat.chat_id)
+                        .active_side_chat_id()
+                        .is_some()
+            })
+        })
+        .await,
+        "secondary-e must open right sidebar and create an active side chat tab"
+    );
+
+    visual_cx.run_until_parked();
+
+    let side_input_focus = right_sidebar.read_with(visual_cx, |panel, cx| {
+        panel
+            .active_side_chat_focus_handle_for_test(cx)
+            .expect("active side chat focus handle")
+    });
+
+    let side_input = right_sidebar.read_with(visual_cx, |panel, cx| {
+        panel
+            .active_side_chat_input_for_test(cx)
+            .expect("active side chat input")
+    });
+
+    assert!(
+        visual_cx.update(|window, _| side_input_focus.is_focused(window)),
+        "secondary-e must focus the side chat input"
+    );
+
+    // 4. With an active side tab: secondary-shift-b closes and returns focus to main composer;
+    //    pressing it again reopens and automatically focuses the active side chat input.
+    visual_cx.simulate_keystrokes(&format!("{mod_prefix}-shift-b"));
+    visual_cx.run_until_parked();
+
+    assert!(
+        !store.read_with(visual_cx, |s, _| s.is_right_panel_open(&main_chat.chat_id)),
+        "secondary-shift-b must close the right sidebar from inside the side input"
+    );
+    assert!(
+        visual_cx.update(|window, _| composer_focus.is_focused(window)),
+        "closing right sidebar while side input is focused must immediately focus main composer"
+    );
+
+    visual_cx.simulate_keystrokes(&format!("{mod_prefix}-shift-b"));
+    visual_cx.run_until_parked();
+
+    assert!(
+        store.read_with(visual_cx, |s, _| s.is_right_panel_open(&main_chat.chat_id)),
+        "secondary-shift-b must reopen the right sidebar"
+    );
+    assert!(
+        visual_cx.update(|window, _| side_input_focus.is_focused(window)),
+        "reopening right sidebar with an active side tab must focus the side chat input"
+    );
+
+    // Close right sidebar before testing selection quoting via shortcut and menus.
+    visual_cx.simulate_keystrokes(&format!("{mod_prefix}-shift-b"));
+    visual_cx.run_until_parked();
+
+    assert!(!store.read_with(visual_cx, |s, _| s.is_right_panel_open(&main_chat.chat_id)));
+
+    // 5. Drag-selecting text in main ChatView shows selection-menu-ask-in-side alongside Quote;
+    //    pressing secondary-e expands right sidebar, quotes the selection, clears floating menu,
+    //    and focuses side input.
+    let seg_bounds = chat_view
+        .read_with(visual_cx, |pane, _| pane.segment_bounds(1, 0))
+        .expect("agent paragraph bounds");
+
+    let drag_start = point(seg_bounds.left() + px(4.0), seg_bounds.center().y);
+    let drag_end = point(seg_bounds.right() - px(4.0), seg_bounds.center().y);
+
+    visual_cx.simulate_mouse_down(drag_start, MouseButton::Left, Modifiers::none());
+    visual_cx.simulate_mouse_move(drag_end, Some(MouseButton::Left), Modifiers::none());
+    visual_cx.simulate_mouse_up(drag_end, MouseButton::Left, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(visual_cx.debug_bounds("selection-menu-quote").is_some());
+    assert!(
+        visual_cx
+            .debug_bounds("selection-menu-ask-in-side")
+            .is_some(),
+        "main ChatView selection toolbar must show Side Question button"
+    );
+
+    visual_cx.simulate_keystrokes(&format!("{mod_prefix}-e"));
+    visual_cx.run_until_parked();
+
+    assert!(
+        store.read_with(visual_cx, |s, _| s.is_right_panel_open(&main_chat.chat_id)),
+        "secondary-e with selection must expand right sidebar"
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("transcript-selection-menu")
+            .is_none(),
+        "secondary-e must clear selection and dismiss floating selection toolbar"
+    );
+
+    let draft_after_shortcut = side_input.read_with(visual_cx, |input, _| input.text().to_string());
+
+    assert!(
+        draft_after_shortcut.starts_with("> ") && draft_after_shortcut.contains("Ownership"),
+        "secondary-e must quote selected text into side chat input: got {draft_after_shortcut:?}"
+    );
+    assert!(
+        visual_cx.update(|window, _| side_input_focus.is_focused(window)),
+        "secondary-e with selection must focus side chat input"
+    );
+
+    // 6. Clicking selection-menu-ask-in-side appends a blockquote into the side chat input.
+    side_input.update_in(visual_cx, |input, window, cx| {
+        input.clear(window, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    visual_cx.simulate_mouse_down(drag_start, MouseButton::Left, Modifiers::none());
+    visual_cx.simulate_mouse_move(drag_end, Some(MouseButton::Left), Modifiers::none());
+    visual_cx.simulate_mouse_up(drag_end, MouseButton::Left, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    click_debug(visual_cx, "selection-menu-ask-in-side");
+
+    let draft_after_toolbar = side_input.read_with(visual_cx, |input, _| input.text().to_string());
+
+    assert!(
+        draft_after_toolbar.starts_with("> ") && draft_after_toolbar.contains("Ownership"),
+        "clicking selection-menu-ask-in-side must quote into side input: got {draft_after_toolbar:?}"
+    );
+    assert!(
+        visual_cx.update(|window, _| side_input_focus.is_focused(window)),
+        "clicking selection-menu-ask-in-side must focus side input"
+    );
+
+    // 7. Right-click selection context menu shows selection-context-ask-in-side and quotes too.
+    side_input.update_in(visual_cx, |input, window, cx| {
+        input.clear(window, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    visual_cx.simulate_mouse_down(drag_start, MouseButton::Left, Modifiers::none());
+    visual_cx.simulate_mouse_move(drag_end, Some(MouseButton::Left), Modifiers::none());
+    visual_cx.simulate_mouse_up(drag_end, MouseButton::Left, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let mid_pos = point(seg_bounds.center().x, seg_bounds.center().y);
+
+    visual_cx.simulate_mouse_down(mid_pos, MouseButton::Right, Modifiers::none());
+    visual_cx.simulate_mouse_up(mid_pos, MouseButton::Right, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx
+            .debug_bounds("selection-context-ask-in-side")
+            .is_some(),
+        "right-click selection context menu must expose Side Question action"
+    );
+
+    click_debug(visual_cx, "selection-context-ask-in-side");
+
+    let draft_after_context = side_input.read_with(visual_cx, |input, _| input.text().to_string());
+
+    assert!(
+        draft_after_context.starts_with("> ") && draft_after_context.contains("Ownership"),
+        "clicking selection-context-ask-in-side must quote into side input: got {draft_after_context:?}"
+    );
+
+    // 8. Selecting text inside SideChatPane's own ChatView must NOT show selection-menu-ask-in-side.
+    let side_chat_view = right_sidebar.read_with(visual_cx, |panel, cx| {
+        panel
+            .active_side_chat_view_for_test(cx)
+            .expect("active side chat view")
+    });
+
+    let side_chat_id = store
+        .read_with(visual_cx, |s, _| {
+            s.right_panel_state(&main_chat.chat_id)
+                .active_side_chat_id()
+                .cloned()
+        })
+        .expect("active side chat id");
+
+    side_chat_view.update(visual_cx, |pane, cx| {
+        pane.apply_snapshot(
+            ChatSnapshot {
+                chat_id: side_chat_id,
+                cursor: ViewCursor {
+                    revision: 1,
+                    start_index: 0,
+                    end_index: 1,
+                    total_items: 1,
+                },
+                items: vec![TranscriptItem::AssistantMessage(Box::new(
+                    AssistantMessageItem {
+                        id: TranscriptItemId::from("sa1"),
+                        turn: 1,
+                        text: "Side reply content for selection check.".to_string(),
+                        streaming: false,
+                        images: None,
+                        created_at_ms: 3_000,
+                    },
+                ))],
+                slots: ViewSlots {
+                    phase: ChatPhase::Ready,
+                    ..ViewSlots::default()
+                },
+            },
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    let side_seg = side_chat_view
+        .read_with(visual_cx, |pane, _| pane.segment_bounds(0, 0))
+        .expect("side chat paragraph bounds");
+
+    let side_start = point(side_seg.left() + px(4.0), side_seg.center().y);
+    let side_end = point(side_seg.right() - px(4.0), side_seg.center().y);
+
+    visual_cx.simulate_mouse_down(side_start, MouseButton::Left, Modifiers::none());
+    visual_cx.simulate_mouse_move(side_end, Some(MouseButton::Left), Modifiers::none());
+    visual_cx.simulate_mouse_up(side_end, MouseButton::Left, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(visual_cx.debug_bounds("selection-menu-quote").is_some());
+    assert!(
+        visual_cx
+            .debug_bounds("selection-menu-ask-in-side")
+            .is_none(),
+        "SideChatPane transcript selection menu must not show a redundant Side Question button"
+    );
+
+    // 9. Blocking modal suppresses both shortcuts, and custom keybinding override takes effect.
+    let was_open_before_modal =
+        store.read_with(visual_cx, |s, _| s.is_right_panel_open(&main_chat.chat_id));
+
+    overlays.update(visual_cx, |o, cx| o.open_settings(cx));
+    visual_cx.run_until_parked();
+
+    visual_cx.simulate_keystrokes(&format!("{mod_prefix}-shift-b"));
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        store.read_with(visual_cx, |s, _| s.is_right_panel_open(&main_chat.chat_id)),
+        was_open_before_modal,
+        "secondary-shift-b must be ignored while a blocking modal is open"
+    );
+
+    overlays.update(visual_cx, |o, cx| o.dismiss_dialogs(cx));
+    visual_cx.run_until_parked();
+
+    store.update(visual_cx, |store, cx| {
+        store.set_keybinding(
+            ACTION_NAV_TOGGLE_RIGHT_SIDEBAR,
+            Some("secondary-alt-b".to_string()),
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    let updated_label = visual_cx.update(|_, cx| {
+        shortcut_display_label(ACTION_NAV_TOGGLE_RIGHT_SIDEBAR, cx)
+            .expect("overridden right sidebar shortcut label")
+    });
+
+    if cfg!(target_os = "macos") {
+        assert!(updated_label.contains('⌥') && updated_label.contains('⌘'));
+    } else {
+        assert_eq!(updated_label.as_ref(), "Ctrl+Alt+B");
+    }
+
+    // Old default chord no longer toggles; new custom chord toggles cleanly.
+    visual_cx.simulate_keystrokes(&format!("{mod_prefix}-shift-b"));
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        store.read_with(visual_cx, |s, _| s.is_right_panel_open(&main_chat.chat_id)),
+        was_open_before_modal
+    );
+
+    visual_cx.simulate_keystrokes(&format!("{mod_prefix}-alt-b"));
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        store.read_with(visual_cx, |s, _| s.is_right_panel_open(&main_chat.chat_id)),
+        !was_open_before_modal,
+        "custom keybinding override for nav.toggleRightSidebar must toggle the right sidebar"
+    );
 }

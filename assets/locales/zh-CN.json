@@ -130,6 +130,7 @@
     "minimap_turn_counter": "#%{index} / %{total}",
     "minimap_loading": "加载中...",
     "quote": "引用",
+    "ask_in_side": "侧边提问",
     "send_to_terminal": "发送到终端",
     "open_link": "打开链接",
     "open_mail": "发送邮件",
@@ -910,12 +911,14 @@
     "select_all": "全选",
     "find_in_chat": "在对话中查找...",
     "focus_or_quote_input": "聚焦输入框 / 引用选中文本",
+    "focus_or_quote_side_chat": "聚焦侧边提问 / 选中文本侧边提问",
     "toggle_model_picker": "打开模型选择器",
     "archive_chat": "归档当前对话",
     "stop_generation": "停止当前生成",
     "quick_search": "快速搜索...",
     "import_sessions": "导入外部会话...",
     "toggle_sidebar": "切换侧边栏",
+    "toggle_right_sidebar": "切换右侧边栏",
     "toggle_appearance": "切换明暗外观",
     "zoom_in": "放大字号",
     "zoom_out": "缩小字号",
@@ -1608,6 +1611,7 @@
     "delete": "删除旁路对话",
     "delete_confirm": "确认删除",
     "delete_cancel": "取消",
-    "send_failed": "发送旁路提问失败"
+    "send_failed": "发送旁路提问失败",
+    "quoted_to_input": "已引用到侧边提问"
   }
 }

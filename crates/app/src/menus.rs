@@ -6,10 +6,10 @@ use nmd_ui::{EditCopy, EditCut, EditPaste, EditRedo, EditSelectAll, EditUndo};
 
 use crate::shortcuts::{
     AddWorkspace, ArchiveCurrentChat, CloseTab, CloseWindow, FindInChat, FocusOrQuoteComposer,
-    Hide, HideOthers, Minimize, NavigateBack, NavigateForward, NewChat, NewTerminal, NextTab,
-    OpenSettings, PrevTab, QuickSearch, Quit, ShowAll, StopGeneration, ToggleAppearance,
-    ToggleFullScreen, ToggleModelPicker, ToggleSidebar, ToggleTerminalDrawer, Zoom, ZoomIn,
-    ZoomOut, ZoomReset,
+    FocusOrQuoteSideChat, Hide, HideOthers, Minimize, NavigateBack, NavigateForward, NewChat,
+    NewTerminal, NextTab, OpenSettings, PrevTab, QuickSearch, Quit, ShowAll, StopGeneration,
+    ToggleAppearance, ToggleFullScreen, ToggleModelPicker, ToggleRightSidebar, ToggleSidebar,
+    ToggleTerminalDrawer, Zoom, ZoomIn, ZoomOut, ZoomReset,
 };
 use crate::views::MainView;
 
@@ -114,6 +114,10 @@ pub fn build_app_menus(cx: &App) -> Vec<Menu> {
             MenuItem::action(tr!(cx, "menu.add_workspace"), AddWorkspace),
             MenuItem::separator(),
             MenuItem::action(tr!(cx, "menu.focus_or_quote_input"), FocusOrQuoteComposer),
+            MenuItem::action(
+                tr!(cx, "menu.focus_or_quote_side_chat"),
+                FocusOrQuoteSideChat,
+            ),
             MenuItem::action(tr!(cx, "menu.toggle_model_picker"), ToggleModelPicker),
             MenuItem::action(tr!(cx, "menu.archive_chat"), ArchiveCurrentChat),
             MenuItem::action(tr!(cx, "menu.stop_generation"), StopGeneration),
@@ -139,6 +143,7 @@ pub fn build_app_menus(cx: &App) -> Vec<Menu> {
         Menu::new(tr!(cx, "menu.view")).items([
             MenuItem::action(tr!(cx, "menu.quick_search"), QuickSearch),
             MenuItem::action(tr!(cx, "menu.toggle_sidebar"), ToggleSidebar),
+            MenuItem::action(tr!(cx, "menu.toggle_right_sidebar"), ToggleRightSidebar),
             MenuItem::action(tr!(cx, "menu.toggle_terminal_drawer"), ToggleTerminalDrawer),
             MenuItem::action(tr!(cx, "menu.toggle_appearance"), ToggleAppearance),
             MenuItem::separator(),

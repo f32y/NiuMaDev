@@ -78,6 +78,7 @@ const AUTO_SCROLL_STEP_PX: f32 = 16.0;
 pub enum ChatViewEvent {
     CopyText(SharedString),
     QuoteSelection(SharedString),
+    AskInSideChat(SharedString),
     SendToTerminal(SharedString),
     AddFileReference(SharedString),
     OpenUrl(SharedString),
@@ -231,6 +232,7 @@ pub struct ChatView {
     chat_width: ChatWidthPreference,
     compact_subagent_mode: bool,
     suppress_empty_hint: bool,
+    pub(super) side_chat_action_enabled: bool,
     expanded_work_groups: AnimatedDisclosureSet,
     expanded_plan_chips: AnimatedDisclosureSet,
     semantic_groups: AnimatedDisclosureSet,
@@ -532,6 +534,7 @@ impl ChatView {
             chat_width,
             compact_subagent_mode: false,
             suppress_empty_hint: false,
+            side_chat_action_enabled: false,
             expanded_work_groups: AnimatedDisclosureSet::new(),
             expanded_plan_chips: AnimatedDisclosureSet::new(),
             semantic_groups: AnimatedDisclosureSet::new(),
@@ -711,6 +714,13 @@ impl ChatView {
     /// empty-state overlay (such as `SideChatPane`).
     pub fn set_suppress_empty_hint(&mut self, suppress: bool) {
         self.suppress_empty_hint = suppress;
+    }
+
+    /// Controls whether selection menus offer the "Side Question" action for quoting text
+    /// into the right sidebar (enabled for main chats and subagent drawers, disabled inside
+    /// `SideChatPane` itself).
+    pub fn set_side_chat_action_enabled(&mut self, enabled: bool) {
+        self.side_chat_action_enabled = enabled;
     }
 
     pub fn set_render_window(&mut self, window: Option<AnyWindowHandle>) {

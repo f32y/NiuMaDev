@@ -95,10 +95,11 @@ use crate::ipc::subscribe_cli_actions;
 use crate::notifications::subscribe_notification_activations;
 use crate::shortcuts::{
     AddWorkspace, ArchiveCurrentChat, CloseTab, CloseWindow, FindInChat, FocusOrQuoteComposer,
-    ImportSessions, NavigateBack, NavigateForward, NewChat, NewTerminal, NextTab, OpenSettings,
-    PrevTab, QuickSearch, Quit, SelectTab1, SelectTab2, SelectTab3, SelectTab4, SelectTab5,
-    SelectTab6, SelectTab7, SelectTab8, SelectTab9, StopGeneration, ToggleAppearance,
-    ToggleModelPicker, ToggleSidebar, ToggleTerminalDrawer, ZoomIn, ZoomOut, ZoomReset,
+    FocusOrQuoteSideChat, ImportSessions, NavigateBack, NavigateForward, NewChat, NewTerminal,
+    NextTab, OpenSettings, PrevTab, QuickSearch, Quit, SelectTab1, SelectTab2, SelectTab3,
+    SelectTab4, SelectTab5, SelectTab6, SelectTab7, SelectTab8, SelectTab9, StopGeneration,
+    ToggleAppearance, ToggleModelPicker, ToggleRightSidebar, ToggleSidebar, ToggleTerminalDrawer,
+    ZoomIn, ZoomOut, ZoomReset,
 };
 use crate::update::{AppUpdateStatus, UpdaterController, UpdaterRuntimeConfig};
 use crate::window::{TITLEBAR_HEIGHT, capture_window_bounds};
@@ -1156,6 +1157,15 @@ impl Render for MainView {
                     workspace.focus_or_quote_composer(window, cx);
                 });
             }))
+            .on_action(cx.listener(|this, _: &FocusOrQuoteSideChat, window, cx| {
+                if this.overlays.read(cx).has_blocking_modal() {
+                    return;
+                }
+
+                this.workspace_view.update(cx, |workspace, cx| {
+                    workspace.focus_or_quote_side_chat(window, cx);
+                });
+            }))
             .on_action(cx.listener(|this, _: &ToggleModelPicker, window, cx| {
                 if this.overlays.read(cx).has_blocking_modal() {
                     return;
@@ -1198,6 +1208,15 @@ impl Render for MainView {
             }))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _window, cx| {
                 this.store.update(cx, |store, cx| store.toggle_sidebar(cx));
+            }))
+            .on_action(cx.listener(|this, _: &ToggleRightSidebar, window, cx| {
+                if this.overlays.read(cx).has_blocking_modal() {
+                    return;
+                }
+
+                this.workspace_view.update(cx, |workspace, cx| {
+                    workspace.toggle_right_sidebar(window, cx);
+                });
             }))
             .on_action(cx.listener(|this, _: &ToggleAppearance, _window, cx| {
                 this.store

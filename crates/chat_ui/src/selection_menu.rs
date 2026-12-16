@@ -33,6 +33,7 @@ pub struct LinkMenuState {
 pub struct SelectionMenuCallbacks {
     pub on_copy: SelectionMenuAction,
     pub on_quote: SelectionMenuAction,
+    pub on_ask_in_side: Option<SelectionMenuAction>,
     pub on_send_to_terminal: Option<SelectionMenuAction>,
     pub on_open_file: Option<SelectionMenuAction>,
     pub on_add_reference: Option<SelectionMenuAction>,
@@ -85,6 +86,7 @@ pub fn render_selection_menu(
         (below_top, px(-4.0))
     };
 
+    let has_ask_in_side = callbacks.on_ask_in_side.is_some();
     let has_send_to_terminal = callbacks.on_send_to_terminal.is_some();
     let has_contextual = detected.is_some();
 
@@ -142,12 +144,18 @@ pub fn render_selection_menu(
         };
     }
 
-    let est_width = if has_contextual && has_send_to_terminal {
+    let base_width = if has_contextual && has_send_to_terminal {
         380.0
     } else if has_contextual || has_send_to_terminal {
         280.0
     } else {
         148.0
+    };
+
+    let est_width = if has_ask_in_side {
+        base_width + 96.0
+    } else {
+        base_width
     };
 
     let left_x = (clamped_x - est_width * 0.5).max(f32::from(viewport_bounds.left()) + 8.0);
@@ -584,6 +592,18 @@ fn build_selection_action_specs(
             action: callbacks.on_quote,
         },
     ];
+
+    if let Some(action) = callbacks.on_ask_in_side {
+        specs.push(SelectionActionSpec::Action {
+            toolbar_id: "selection-menu-ask-in-side",
+            context_selector: "selection-context-ask-in-side",
+            icon: IconName::PanelRight,
+            accent_icon: false,
+            label: tr!(cx, "chat.ask_in_side"),
+            shortcut: None,
+            action,
+        });
+    }
 
     if let Some(action) = callbacks.on_send_to_terminal {
         specs.push(SelectionActionSpec::Action {

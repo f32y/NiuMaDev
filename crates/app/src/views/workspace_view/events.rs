@@ -53,6 +53,9 @@ impl WorkspaceView {
                     overlays.toast_ok(msg, None, cx);
                 }
             }
+            ChatViewEvent::AskInSideChat(text) => {
+                self.open_side_chat_with_optional_quote(Some(text.to_string()), None, cx);
+            }
             ChatViewEvent::AddFileReference(raw_path) => {
                 let Some(workspace) = self.last_slice.active_workspace.clone() else {
                     let msg = tr!(cx, "chat.reference_not_found");

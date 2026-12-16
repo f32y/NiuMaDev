@@ -2,7 +2,7 @@ use std::fs;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext};
+use gpui::{Entity, Focusable, Modifiers, MouseButton, TestAppContext, VisualTestContext};
 use gpui_tokio::Tokio;
 use nmd_base::FieldPatch;
 use nmd_base::id::{TerminalId, TerminalProfileId};
@@ -1531,4 +1531,115 @@ async fn terminal_drawer_toggle_animates_with_spring_snaps_on_chat_switch_and_re
     );
 
     assert!((reduced_height - resized_height).abs() < 1.0);
+}
+
+#[gpui::test]
+async fn terminal_drawer_keeps_ctrl_e_and_focus_when_right_sidebar_shortcuts_trigger(
+    cx: &mut TestAppContext,
+) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+
+    init_terminal_test_app(cx);
+
+    let (view, visual_cx) = mount_main_view(bridge, cx);
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
+
+    let (chat, drawer_term) = store.update(visual_cx, |store, cx| {
+        let ws = store
+            .add_workspace(
+                "/tmp/nmd-term-side-shortcut".to_string(),
+                Some("TermSide".to_string()),
+                cx,
+            )
+            .expect("add workspace");
+
+        let chat = store
+            .create_chat(Some(ws.id), None, Some("Chat".to_string()), cx)
+            .expect("create chat");
+
+        let drawer = store
+            .toggle_chat_drawer(&chat.chat_id, cx)
+            .expect("open chat drawer");
+
+        (chat, drawer)
+    });
+
+    visual_cx.run_until_parked();
+
+    let (pane, controller, _session) =
+        attach_mock_terminal(&view, drawer_term.id.clone(), visual_cx);
+
+    let term_focus = pane.read_with(visual_cx, |p, cx| p.focus_handle(cx));
+
+    visual_cx.update(|window, cx| {
+        window.focus(&term_focus, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(visual_cx.update(|window, _| term_focus.is_focused(window)));
+
+    // 1. Pressing secondary-e inside a focused Terminal must NOT open the right sidebar
+    //    (Workspace && !Terminal context preserves Ctrl+E end-of-line in shells).
+    let mod_prefix = if cfg!(target_os = "macos") {
+        "cmd"
+    } else {
+        "ctrl"
+    };
+
+    visual_cx.simulate_keystrokes(&format!("{mod_prefix}-e"));
+    visual_cx.run_until_parked();
+
+    assert!(
+        !store.read_with(visual_cx, |s, _| s.is_right_panel_open(&chat.chat_id)),
+        "secondary-e inside Terminal must not hijack keybinding to open right sidebar"
+    );
+    assert!(
+        visual_cx.update(|window, _| term_focus.is_focused(window)),
+        "terminal drawer must keep focus after secondary-e"
+    );
+
+    if !cfg!(target_os = "macos") {
+        let deadline = Instant::now() + Duration::from_secs(2);
+
+        while controller.written_input().is_empty() && Instant::now() < deadline {
+            visual_cx.run_until_parked();
+
+            sleep(Duration::from_millis(10));
+        }
+
+        let pty_bytes = controller.written_input();
+
+        assert!(
+            pty_bytes.contains(&0x05),
+            "Ctrl+E on Windows/Linux must still reach the PTY as 0x05: got {pty_bytes:?}"
+        );
+    }
+
+    // 2. If the right sidebar is open while focus is in the terminal drawer, closing the right
+    //    sidebar via secondary-shift-b must NOT steal focus away from the terminal drawer.
+    store.update(visual_cx, |store, cx| {
+        store.set_right_panel_open(&chat.chat_id, true, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    visual_cx.update(|window, cx| {
+        window.focus(&term_focus, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    visual_cx.simulate_keystrokes(&format!("{mod_prefix}-shift-b"));
+    visual_cx.run_until_parked();
+
+    assert!(
+        !store.read_with(visual_cx, |s, _| s.is_right_panel_open(&chat.chat_id)),
+        "secondary-shift-b must still close the right sidebar"
+    );
+    assert!(
+        visual_cx.update(|window, _| term_focus.is_focused(window)),
+        "closing right sidebar while terminal drawer is focused must preserve terminal drawer focus"
+    );
 }
