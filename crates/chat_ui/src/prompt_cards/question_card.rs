@@ -12,7 +12,7 @@ use nmd_i18n::tr;
 use nmd_protocol::chat::{QuestionField, QuestionFieldKind, QuestionOption, QuestionPrompt};
 use nmd_ui::{
     ActiveTheme, Badge, Button, CollapsibleMotion, CollapsibleReveal, Disableable, Icon,
-    IconButton, IconName, TextInputView, Theme, UiSize, UiTone, blend_hsla,
+    IconButton, IconName, ScrollArea, TextInputView, Theme, UiSize, UiTone, blend_hsla,
 };
 
 use super::question_state::{
@@ -332,18 +332,15 @@ pub fn render_question_card(
         return card.into_any_element();
     }
 
-    let mut body = div()
-        .id("question-form-scroll")
-        .debug_selector(|| "question-form-body".to_string())
-        .flex()
-        .flex_col()
-        .gap(px(8.0))
-        .w_full()
-        .min_w_0()
-        .max_h(px(260.0))
-        .overflow_y_scroll()
-        .px(px(14.0))
-        .py(px(10.0));
+    let mut body = ScrollArea::keyed(SharedString::from(format!(
+        "question-form-scroll-{}",
+        prompt.question_request_id
+    )))
+    .debug_selector(|| "question-form-body".to_string())
+    .gap(px(8.0))
+    .max_h(px(260.0))
+    .px(px(14.0))
+    .py(px(10.0));
 
     if safe_index == 0
         && let Some(message) = prompt

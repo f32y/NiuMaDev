@@ -11,7 +11,8 @@ use gpui::{
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::{QueuePauseReason, QueuedPromptItem};
 use nmd_ui::{
-    ActiveTheme, Badge, DragGrip, DragPreviewPill, Icon, IconName, Theme, UiTone, tooltip_text,
+    ActiveTheme, Badge, DragGrip, DragPreviewPill, Icon, IconName, ScrollArea, Theme, UiTone,
+    tooltip_text,
 };
 
 pub const VISIBLE_QUEUE_ROWS: usize = 4;
@@ -687,24 +688,34 @@ impl Render for QueuedPromptsPanel {
             if is_expanded {
                 row = row.child(
                     div()
-                        .id(SharedString::from(format!("queued-expanded-{}", item.id)))
                         .debug_selector(move || format!("queued-expanded-body:{idx}"))
                         .w_full()
-                        .max_h(px(140.0))
-                        .overflow_y_scroll()
-                        .px(px(8.0))
-                        .py(px(6.0))
                         .rounded(px(6.0))
                         .border_1()
                         .border_color(theme.border_subtle)
                         .bg(theme.bg_panel)
-                        .text_size(px(12.0))
-                        .line_height(px(17.0))
-                        .text_color(theme.fg_primary)
+                        .overflow_hidden()
                         .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
                             cx.stop_propagation();
                         })
-                        .child(item.text.clone()),
+                        .child(
+                            ScrollArea::keyed(SharedString::from(format!(
+                                "queued-expanded-{}",
+                                item.id
+                            )))
+                            .max_h(px(140.0))
+                            .px(px(8.0))
+                            .py(px(6.0))
+                            .child(
+                                div()
+                                    .w_full()
+                                    .min_w_0()
+                                    .text_size(px(12.0))
+                                    .line_height(px(17.0))
+                                    .text_color(theme.fg_primary)
+                                    .child(item.text.clone()),
+                            ),
+                        ),
                 );
             }
 

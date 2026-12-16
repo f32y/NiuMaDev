@@ -8,15 +8,23 @@ use crate::scrollbar::{SCROLLBAR_TRACK_WIDTH, Scrollbar};
 
 type DebugSelectorFn = Box<dyn Fn() -> String + 'static>;
 
-/// Vertically scrollable container paired with an auto-hiding overlay [`Scrollbar::vertical`].
+/// Vertically scrollable container paired with an overlay [`Scrollbar::vertical`].
+///
+/// - [`ScrollArea::new`] binds an external `ScrollHandle` and fills its parent height
+///   (`flex_1().min_h_0()`, or explicit `.h(...)`) for full-pane and dialog layouts.
+/// - [`ScrollArea::keyed`] manages a `ScrollHandle` in keyed GPUI window state and sizes to
+///   intrinsic content height (typically capped via `.max_h(...)`) so cards, previews, and
+///   popovers never collapse to 0px inside auto-height flex parents.
 #[derive(IntoElement)]
 pub struct ScrollArea {
     id: ElementId,
-    handle: ScrollHandle,
+    handle: Option<ScrollHandle>,
+    auto_height: bool,
     padding: Option<Pixels>,
     padding_x: Option<Pixels>,
     padding_y: Option<Pixels>,
     gap: Option<Pixels>,
+    width: Option<Pixels>,
     height: Option<Pixels>,
     max_height: Option<Pixels>,
     debug_selector: Option<DebugSelectorFn>,
@@ -27,16 +35,45 @@ impl ScrollArea {
     pub fn new(id: impl Into<ElementId>, handle: ScrollHandle) -> Self {
         Self {
             id: id.into(),
-            handle,
+            handle: Some(handle),
+            auto_height: false,
             padding: None,
             padding_x: None,
             padding_y: None,
             gap: None,
+            width: None,
             height: None,
             max_height: None,
             debug_selector: None,
             children: Vec::new(),
         }
+    }
+
+    /// Creates an auto-height vertical scroll container that stores its `ScrollHandle` in keyed
+    /// GPUI window state so stateless card/popover renderers can mount a vertical scrollbar
+    /// without owning a handle or collapsing inside intrinsic-height flex containers.
+    pub fn keyed(id: impl Into<ElementId>) -> Self {
+        Self {
+            id: id.into(),
+            handle: None,
+            auto_height: true,
+            padding: None,
+            padding_x: None,
+            padding_y: None,
+            gap: None,
+            width: None,
+            height: None,
+            max_height: None,
+            debug_selector: None,
+            children: Vec::new(),
+        }
+    }
+
+    /// Binds an external `ScrollHandle` instead of allocating keyed window state.
+    pub fn handle(mut self, handle: ScrollHandle) -> Self {
+        self.handle = Some(handle);
+
+        self
     }
 
     pub fn p(mut self, padding: Pixels) -> Self {
@@ -59,6 +96,12 @@ impl ScrollArea {
 
     pub fn gap(mut self, gap: Pixels) -> Self {
         self.gap = Some(gap);
+
+        self
+    }
+
+    pub fn w(mut self, width: Pixels) -> Self {
+        self.width = Some(width);
 
         self
     }
@@ -86,17 +129,51 @@ impl ScrollArea {
 
         self
     }
+
+    pub fn children(mut self, children: impl IntoIterator<Item = impl IntoElement>) -> Self {
+        self.children
+            .extend(children.into_iter().map(IntoElement::into_any_element));
+
+        self
+    }
 }
 
 impl RenderOnce for ScrollArea {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let scrollbar_id = (self.id.clone(), "vscrollbar");
+
+        let handle = match self.handle {
+            Some(handle) => handle,
+            None => {
+                let state_id = (self.id.clone(), "vscroll-handle");
+
+                window
+                    .use_keyed_state(state_id, cx, |_, _| ScrollHandle::new())
+                    .read(cx)
+                    .clone()
+            }
+        };
+
         let mut scroller = div()
             .id(self.id)
             .flex()
             .flex_col()
-            .size_full()
             .overflow_y_scroll()
-            .track_scroll(&self.handle);
+            .track_scroll(&handle);
+
+        if self.auto_height {
+            scroller = scroller.w_full().min_w_0();
+
+            if let Some(h) = self.height {
+                scroller = scroller.h(h);
+            }
+
+            if let Some(max_h) = self.max_height {
+                scroller = scroller.max_h(max_h);
+            }
+        } else {
+            scroller = scroller.size_full();
+        }
 
         if let Some(selector) = self.debug_selector {
             scroller = scroller.debug_selector(selector);
@@ -122,21 +199,29 @@ impl RenderOnce for ScrollArea {
             scroller = scroller.child(child);
         }
 
-        let mut wrapper = div().relative().w_full().overflow_hidden();
+        let mut wrapper = div().relative().overflow_hidden();
 
-        if let Some(h) = self.height {
-            wrapper = wrapper.h(h);
+        if let Some(w) = self.width {
+            wrapper = wrapper.w(w);
         } else {
-            wrapper = wrapper.flex_1().min_h_0();
+            wrapper = wrapper.w_full();
         }
 
-        if let Some(max_h) = self.max_height {
-            wrapper = wrapper.max_h(max_h);
+        if !self.auto_height {
+            if let Some(h) = self.height {
+                wrapper = wrapper.h(h);
+            } else {
+                wrapper = wrapper.flex_1().min_h_0();
+            }
+
+            if let Some(max_h) = self.max_height {
+                wrapper = wrapper.max_h(max_h);
+            }
         }
 
         wrapper
             .child(scroller)
-            .child(Scrollbar::vertical(self.handle))
+            .child(Scrollbar::vertical(handle).id(scrollbar_id))
     }
 }
 

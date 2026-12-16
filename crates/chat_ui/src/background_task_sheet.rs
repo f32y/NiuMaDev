@@ -17,7 +17,7 @@ use nmd_protocol::chat::{
 };
 use nmd_ui::{
     ActiveTheme, Badge, Banner, BottomSheet, Button, Disableable, FloatingScrollPill, Icon,
-    IconName, Scrollbar, Theme, UiSize, UiTone, tooltip_text,
+    IconName, ScrollArea, Scrollbar, Theme, UiSize, UiTone, tooltip_text,
 };
 
 use crate::highlight::{
@@ -658,24 +658,28 @@ impl Render for BackgroundTaskSheet {
                     cmd_box = cmd_box.child(meta_bar);
                 }
 
-                let mut code_scroll = div()
-                    .id("bgtask-sheet-cmd-scroll")
+                let code_content = div()
                     .w_full()
+                    .min_w_0()
                     .font_family(mono_family.clone())
                     .text_size(px(12.0))
                     .line_height(px(18.0))
                     .text_color(fg_primary)
                     .child(styled_cmd);
 
-                if expanded {
-                    code_scroll = code_scroll.max_h(px(expanded_max_h)).overflow_y_scroll();
+                let code_body: AnyElement = if expanded {
+                    ScrollArea::keyed("bgtask-sheet-cmd-scroll")
+                        .max_h(px(expanded_max_h))
+                        .child(code_content)
+                        .into_any_element()
                 } else {
-                    code_scroll = code_scroll
+                    code_content
                         .max_h(px(COLLAPSED_COMMAND_HEIGHT_PX))
-                        .overflow_hidden();
-                }
+                        .overflow_hidden()
+                        .into_any_element()
+                };
 
-                cmd_box.child(code_scroll).into_any_element()
+                cmd_box.child(code_body).into_any_element()
             });
 
         // Virtualized line-numbered log viewport.

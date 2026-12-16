@@ -10,8 +10,8 @@ use gpui::{
 use nmd_i18n::tr;
 use nmd_protocol::chat::{PlanStep, PlanStepStatus};
 use nmd_ui::{
-    ActiveTheme, Badge, CollapsibleReveal, DotPulseSpinner, Icon, IconName, ProgressRing, UiTone,
-    render_rotating_chevron,
+    ActiveTheme, Badge, CollapsibleReveal, DotPulseSpinner, Icon, IconName, ProgressRing,
+    ScrollArea, UiTone, render_rotating_chevron,
 };
 
 use crate::grouper::{PlanCardRow, PlanChipRow};
@@ -477,18 +477,12 @@ pub fn render_plan_bar(
         .child(header);
 
     if mounted {
-        let mut list = div()
-            .id("composer-plan-steps")
+        let mut list = ScrollArea::keyed("composer-plan-steps")
             .debug_selector(|| "composer-plan-steps".to_string())
-            .flex()
-            .flex_col()
             .gap(px(PLAN_STEP_LIST_GAP_PX))
             .max_h(px(PLAN_BAR_STEPS_MAX_HEIGHT_PX))
-            .overflow_y_scroll()
             .px(px(PLAN_CARD_PADDING_X_PX))
-            .py(px(PLAN_CARD_PADDING_Y_PX))
-            .border_t_1()
-            .border_color(theme.border_subtle);
+            .py(px(PLAN_CARD_PADDING_Y_PX));
 
         for (idx, step) in steps.iter().enumerate() {
             list = list.child(render_plan_step_row(
@@ -500,6 +494,12 @@ pub fn render_plan_bar(
             ));
         }
 
+        let list_panel = div()
+            .w_full()
+            .border_t_1()
+            .border_color(theme.border_subtle)
+            .child(list);
+
         let height_cb = Rc::clone(&on_height_change);
 
         bar = bar.child(
@@ -507,7 +507,7 @@ pub fn render_plan_bar(
                 .w_full()
                 .debug_selector(|| "composer-plan-reveal".to_string())
                 .child(
-                    CollapsibleReveal::new("composer-plan-reveal", open, list)
+                    CollapsibleReveal::new("composer-plan-reveal", open, list_panel)
                         .initial_open(initial_open)
                         .on_height_change(move |height, window, cx| {
                             height_cb(height, window, cx);

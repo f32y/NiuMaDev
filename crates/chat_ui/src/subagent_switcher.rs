@@ -14,7 +14,7 @@ use nmd_protocol::chat::{
     PermissionDecision, PermissionOptionKind, PermissionPrompt, QuestionPrompt, SubagentStatus,
     SubagentSummary, UrlPrompt, is_client_mcp_approval_option_id,
 };
-use nmd_ui::{ActiveTheme, Badge, Button, Disableable, Icon, IconName, UiSize, UiTone};
+use nmd_ui::{ActiveTheme, Badge, Button, Disableable, Icon, IconName, ScrollArea, UiSize, UiTone};
 
 use crate::prompt_cards::PermissionRespondFn;
 use crate::subagent_card::subagent_status_icon_for;
@@ -99,24 +99,9 @@ pub fn render_subagent_tree_switcher(
 
     let on_select_main = handlers.on_select_main;
 
-    let mut menu = div()
-        .id("subagent-sheet-switcher-menu")
-        .debug_selector(|| "subagent-sheet-switcher-menu".to_string())
-        .occlude()
-        .flex()
-        .flex_col()
-        .w(px(340.0))
+    let mut menu = ScrollArea::keyed("subagent-sheet-switcher-scroll")
         .max_h(px(420.0))
-        .overflow_y_scroll()
         .p(px(6.0))
-        .rounded(px(12.0))
-        .border_1()
-        .border_color(theme.border_strong)
-        .bg(theme.bg_popover)
-        .shadow(theme.shadow_glass.clone())
-        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-            cx.stop_propagation();
-        })
         .child(
             div()
                 .id("subagent-switcher-main")
@@ -446,11 +431,25 @@ pub fn render_subagent_tree_switcher(
         }
     }
 
+    let menu_card = div()
+        .debug_selector(|| "subagent-sheet-switcher-menu".to_string())
+        .occlude()
+        .w(px(340.0))
+        .rounded(px(12.0))
+        .border_1()
+        .border_color(theme.border_strong)
+        .bg(theme.bg_popover)
+        .shadow(theme.shadow_glass.clone())
+        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+            cx.stop_propagation();
+        })
+        .child(menu);
+
     div()
         .absolute()
         .top(px(46.0))
         .left(px(14.0))
-        .child(menu)
+        .child(menu_card)
         .into_any_element()
 }
 

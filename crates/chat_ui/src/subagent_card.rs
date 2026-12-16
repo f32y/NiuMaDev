@@ -13,8 +13,8 @@ use nmd_base::id::SubagentId;
 use nmd_i18n::tr;
 use nmd_protocol::chat::{SubagentStatus, SubagentSummary};
 use nmd_ui::{
-    ActiveTheme, AnimatedDisclosureSet, CollapsibleReveal, Icon, IconName, ShimmerText, SurfaceRim,
-    Theme, render_rotating_chevron, tooltip_text,
+    ActiveTheme, AnimatedDisclosureSet, CollapsibleReveal, Icon, IconName, ScrollArea, ShimmerText,
+    SurfaceRim, Theme, render_rotating_chevron, tooltip_text,
 };
 
 use crate::agent_status::{AgentStatusIcon, AgentVisualStatus, resolve_agent_visual_status};
@@ -760,11 +760,8 @@ fn render_subagent_preview_body(
         };
 
         body = body.child(
-            div()
-                .id(SharedString::from(format!("{card_key}-preview-scroll")))
-                .w_full()
+            ScrollArea::keyed(SharedString::from(format!("{card_key}-preview-scroll")))
                 .max_h(px(MAX_PREVIEW_HEIGHT_PX))
-                .overflow_y_scroll()
                 .child(render_markdown_blocks(blocks, &md_ctx, pending_md, cx)),
         );
     }

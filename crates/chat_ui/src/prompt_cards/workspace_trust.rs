@@ -10,8 +10,8 @@ use nmd_base::format::format_byte_size;
 use nmd_i18n::tr;
 use nmd_protocol::trust::{InspectedRepoScriptFile, RepoScriptApprovalMode, RepoScriptFileStatus};
 use nmd_ui::{
-    ActiveTheme, Badge, Button, IconName, ModalDialog, OVERLAY_PRIORITY_DIALOG, UiSize, UiTone,
-    tooltip_text,
+    ActiveTheme, Badge, Button, HorizontalScrollArea, IconName, ModalDialog,
+    OVERLAY_PRIORITY_DIALOG, ScrollArea, UiSize, UiTone, tooltip_text,
 };
 
 use super::{CopyCommandFn, TrustApproveFn, TrustSelectFileFn, WindowActionFn};
@@ -65,13 +65,7 @@ pub fn render_workspace_trust_modal(
         selected_file_index.min(pending.files.len() - 1)
     };
 
-    let mut tab_strip = div()
-        .id("workspace-trust-tabs")
-        .flex()
-        .items_center()
-        .gap(px(6.0))
-        .pb(px(4.0))
-        .overflow_x_scroll();
+    let mut tab_strip = div().flex().items_center().gap(px(6.0)).pb(px(4.0));
 
     for (idx, file) in pending.files.iter().enumerate() {
         let is_selected = idx == active_index;
@@ -152,7 +146,7 @@ pub fn render_workspace_trust_modal(
     let mut body = div().flex().flex_col().gap(px(10.0));
 
     if !pending.files.is_empty() {
-        body = body.child(tab_strip);
+        body = body.child(HorizontalScrollArea::new("workspace-trust-tabs").child(tab_strip));
     }
 
     if let Some(file) = pending.files.get(active_index) {
@@ -249,23 +243,25 @@ pub fn render_workspace_trust_modal(
             .bg(theme.bg_code)
             .overflow_hidden()
             .child(
-                div()
-                    .id("workspace-trust-preview")
+                ScrollArea::keyed("workspace-trust-preview")
                     .debug_selector(|| "trust-file-preview".to_string())
-                    .w_full()
                     .max_h(px(280.0))
-                    .overflow_y_scroll()
                     .px(px(12.0))
                     .py(px(10.0))
-                    .font_family(theme.mono_font_family.clone())
-                    .text_size(px(11.5))
-                    .line_height(px(16.5))
-                    .text_color(if file.content.is_empty() {
-                        theme.fg_muted
-                    } else {
-                        theme.fg_secondary
-                    })
-                    .child(preview_text),
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .font_family(theme.mono_font_family.clone())
+                            .text_size(px(11.5))
+                            .line_height(px(16.5))
+                            .text_color(if file.content.is_empty() {
+                                theme.fg_muted
+                            } else {
+                                theme.fg_secondary
+                            })
+                            .child(preview_text),
+                    ),
             );
 
         if file.truncated {

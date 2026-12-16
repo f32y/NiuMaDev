@@ -18,7 +18,7 @@ use nmd_protocol::state::{CHAT_WIDTH_COMFORTABLE_PX, CHAT_WIDTH_WIDE_PX, ChatWid
 use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, Badge, Button, CollapsibleReveal, DotPulseSpinner,
     EdgeFadeMask, Icon, IconName, OVERLAY_PRIORITY_POPOVER, PopoverMenu, PromptCaretIndicator,
-    ShimmerText, SurfaceRim, UiSize, UiTone, render_rotating_chevron, tooltip_text,
+    ScrollArea, ShimmerText, SurfaceRim, UiSize, UiTone, render_rotating_chevron, tooltip_text,
 };
 
 use crate::{
@@ -663,15 +663,7 @@ fn render_running_items_expanded_list(
 ) -> AnyElement {
     let theme = cx.theme();
 
-    let mut list = div()
-        .id("running-items-tray-list")
-        .flex()
-        .flex_col()
-        .w_full()
-        .max_h(px(200.0))
-        .overflow_y_scroll()
-        .border_t_1()
-        .border_color(theme.border_subtle);
+    let mut list = ScrollArea::keyed("running-items-tray-list").max_h(px(200.0));
 
     for sub in active_subagents {
         let spec = build_subagent_spec(
@@ -702,7 +694,12 @@ fn render_running_items_expanded_list(
         list = list.child(render_expanded_item_row(spec, cx));
     }
 
-    list.into_any_element()
+    div()
+        .w_full()
+        .border_t_1()
+        .border_color(theme.border_subtle)
+        .child(list)
+        .into_any_element()
 }
 
 fn render_popover_section_header(title: SharedString, count: usize, cx: &App) -> AnyElement {
@@ -735,14 +732,10 @@ fn render_running_items_popover_content(
 ) -> AnyElement {
     let theme = cx.theme();
 
-    let mut card = div()
-        .id("running-items-popover-card")
-        .flex()
-        .flex_col()
-        .gap(px(6.0))
+    let mut card = ScrollArea::keyed("running-items-popover-card")
         .w(px(320.0))
         .max_h(px(360.0))
-        .overflow_y_scroll()
+        .gap(px(6.0))
         .p(px(8.0));
 
     if !active_subagents.is_empty() {

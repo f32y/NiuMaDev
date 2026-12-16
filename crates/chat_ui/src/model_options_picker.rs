@@ -13,8 +13,8 @@ use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::{ChatConfigOption, ChatConfigOptionType, ConfigSelectOption};
 use nmd_ui::{
     ActiveTheme, AnimatedPresence, Icon, IconName, OVERLAY_PRIORITY_SELECT, OverlayMotion,
-    SegmentOption, SegmentedControl, Spinner, TextInputEvent, TextInputView, Theme, ToggleSwitch,
-    overlay_surface_transition, tooltip_text,
+    ScrollArea, SegmentOption, SegmentedControl, Spinner, TextInputEvent, TextInputView, Theme,
+    ToggleSwitch, overlay_surface_transition, tooltip_text,
 };
 
 pub const MODEL_SEARCH_THRESHOLD: usize = 5;
@@ -592,13 +592,9 @@ impl Render for ModelOptionsPicker {
                 let row_hover_bg = theme.bg_control_hover;
                 let has_extras = !self.extras.is_empty();
 
-                let mut list = div()
-                    .id("composer-model-list")
-                    .flex()
-                    .flex_col()
+                let mut list = ScrollArea::keyed("composer-model-list")
                     .gap(px(2.0))
                     .max_h(px(240.0))
-                    .overflow_y_scroll()
                     .p(px(4.0));
 
                 if filtered.is_empty() {

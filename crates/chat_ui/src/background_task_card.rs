@@ -14,7 +14,7 @@ use nmd_i18n::tr;
 use nmd_protocol::chat::BackgroundTaskStatus;
 use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, CollapsibleReveal, Icon, IconName, PromptCaretIndicator,
-    Theme, render_rotating_chevron, tooltip_text,
+    ScrollArea, Theme, render_rotating_chevron, tooltip_text,
 };
 
 use crate::grouper::{BackgroundTaskEntry, BackgroundTaskGroupRow, format_elapsed_duration};
@@ -579,18 +579,20 @@ fn render_inline_terminal_box(
     let output_body: AnyElement = if let Some(text) = resolved_output {
         let display = truncate_inline_output(&text, cx);
 
-        div()
-            .id(SharedString::from(format!("{entry_key}-out-scroll")))
-            .w_full()
+        ScrollArea::keyed(SharedString::from(format!("{entry_key}-out-scroll")))
             .max_h(px(240.0))
-            .overflow_y_scroll()
             .px(px(10.0))
             .py(px(8.0))
-            .font_family(theme.mono_font_family.clone())
-            .text_size(px(11.5))
-            .line_height(px(17.0))
-            .text_color(theme.fg_secondary)
-            .child(display)
+            .child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .font_family(theme.mono_font_family.clone())
+                    .text_size(px(11.5))
+                    .line_height(px(17.0))
+                    .text_color(theme.fg_secondary)
+                    .child(display),
+            )
             .into_any_element()
     } else if is_loading {
         div()

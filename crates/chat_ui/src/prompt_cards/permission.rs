@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, px,
+    Styled, div, px,
 };
 use nmd_i18n::tr;
 use nmd_protocol::chat::{
@@ -12,7 +12,8 @@ use nmd_protocol::chat::{
     PermissionOptionKind, PermissionPrompt,
 };
 use nmd_ui::{
-    ActiveTheme, Badge, Button, Disableable, Icon, IconButton, IconName, UiSize, UiTone, blend_hsla,
+    ActiveTheme, Badge, Button, Disableable, Icon, IconButton, IconName, ScrollArea, UiSize,
+    UiTone, blend_hsla,
 };
 
 use super::{
@@ -173,22 +174,30 @@ pub fn render_permission_card(
 
         card = card.child(
             div()
-                .id(SharedString::from(format!(
-                    "permission-preview-scroll-{req_id_key}"
-                )))
-                .max_h(px(96.0))
-                .overflow_y_scroll()
-                .px(px(10.0))
-                .py(px(7.0))
+                .w_full()
                 .rounded(px(8.0))
                 .border_1()
                 .border_color(theme.border_subtle)
                 .bg(theme.bg_code)
-                .font_family(theme.mono_font_family.clone())
-                .text_size(px(11.5))
-                .line_height(px(16.0))
-                .text_color(theme.fg_secondary)
-                .child(display),
+                .overflow_hidden()
+                .child(
+                    ScrollArea::keyed(SharedString::from(format!(
+                        "permission-preview-scroll-{req_id_key}"
+                    )))
+                    .max_h(px(96.0))
+                    .px(px(10.0))
+                    .py(px(7.0))
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .font_family(theme.mono_font_family.clone())
+                            .text_size(px(11.5))
+                            .line_height(px(16.0))
+                            .text_color(theme.fg_secondary)
+                            .child(display),
+                    ),
+                ),
         );
     }
 

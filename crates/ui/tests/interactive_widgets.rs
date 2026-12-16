@@ -12,9 +12,9 @@ use gpui::{
 use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, AnimatedPresence, Checkbox, CollapsibleReveal,
     ConfirmDialog, ConfirmTone, HorizontalScrollArea, MAX_TOASTS, ModalDialog, OverlayHost,
-    OverlayLayer, OverlayMotion, Radio, Scrollbar, SegmentOption, SegmentedControl, SettingRow,
-    SubmitShortcut, TextAreaEvent, TextAreaView, TextInputEvent, TextInputView, ToastQueue,
-    ToastTone, ToastViewport, ToggleSwitch, ValueStepper, render_rotating_chevron,
+    OverlayLayer, OverlayMotion, Radio, ScrollArea, Scrollbar, SegmentOption, SegmentedControl,
+    SettingRow, SubmitShortcut, TextAreaEvent, TextAreaView, TextInputEvent, TextInputView,
+    ToastQueue, ToastTone, ToastViewport, ToggleSwitch, ValueStepper, render_rotating_chevron,
 };
 
 #[gpui::test]
@@ -3151,5 +3151,170 @@ fn horizontal_scroll_area_measures_nowrap_text_overflow_and_preserves_wrapping_m
     assert!(
         -f32::from(wide_code_handle.offset().x) > code_max_x * 0.5,
         "clicking code block horizontal scrollbar track must scroll right"
+    );
+}
+
+#[gpui::test]
+fn scroll_area_keyed_auto_height_clamps_to_max_h_scrolls_and_avoids_idle_redraws(
+    cx: &mut TestAppContext,
+) {
+    struct VerticalScrollHost {
+        overflow_handle: ScrollHandle,
+        fit_handle: ScrollHandle,
+        render_count: Cell<usize>,
+    }
+
+    impl Render for VerticalScrollHost {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            self.render_count.set(self.render_count.get() + 1);
+
+            let overflow_rows = (0..10).map(|idx| {
+                div()
+                    .w_full()
+                    .h(px(30.0))
+                    .flex_shrink_0()
+                    .child(format!("overflow row {idx}"))
+            });
+
+            let keyed_rows = (0..8).map(|idx| {
+                div()
+                    .w_full()
+                    .h(px(30.0))
+                    .flex_shrink_0()
+                    .child(format!("keyed row {idx}"))
+            });
+
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .w(px(300.0))
+                .child(
+                    ScrollArea::keyed("test-vscroll-overflow")
+                        .handle(self.overflow_handle.clone())
+                        .debug_selector(|| "test-vscroll-overflow".to_string())
+                        .max_h(px(120.0))
+                        .p(px(8.0))
+                        .children(overflow_rows),
+                )
+                .child(
+                    ScrollArea::keyed("test-vscroll-fit")
+                        .handle(self.fit_handle.clone())
+                        .debug_selector(|| "test-vscroll-fit".to_string())
+                        .max_h(px(120.0))
+                        .p(px(8.0))
+                        .child(div().w_full().h(px(30.0)).child("single row")),
+                )
+                .child(
+                    ScrollArea::keyed("test-vscroll-keyed-only")
+                        .debug_selector(|| "test-vscroll-keyed-only".to_string())
+                        .max_h(px(100.0))
+                        .children(keyed_rows),
+                )
+        }
+    }
+
+    cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light));
+
+    let overflow_handle = ScrollHandle::new();
+    let fit_handle = ScrollHandle::new();
+
+    let (view, visual_cx) = cx.add_window_view(|_window, _cx| VerticalScrollHost {
+        overflow_handle: overflow_handle.clone(),
+        fit_handle: fit_handle.clone(),
+        render_count: Cell::new(0),
+    });
+
+    visual_cx.run_until_parked();
+
+    let overflow_bounds = visual_cx
+        .debug_bounds("test-vscroll-overflow")
+        .expect("overflowing keyed ScrollArea bounds");
+
+    let fit_bounds = visual_cx
+        .debug_bounds("test-vscroll-fit")
+        .expect("fitting keyed ScrollArea bounds");
+
+    let keyed_only_bounds = visual_cx
+        .debug_bounds("test-vscroll-keyed-only")
+        .expect("internal-handle keyed ScrollArea bounds");
+
+    assert!(
+        (f32::from(overflow_bounds.size.height) - 120.0).abs() <= 1.0,
+        "overflowing ScrollArea::keyed must clamp to max_h(120), got {}",
+        f32::from(overflow_bounds.size.height)
+    );
+    assert!(
+        (40.0..=56.0).contains(&f32::from(fit_bounds.size.height)),
+        "fitting ScrollArea::keyed must size to natural content height (~46px) without collapsing or stretching, got {}",
+        f32::from(fit_bounds.size.height)
+    );
+    assert!(
+        (f32::from(keyed_only_bounds.size.height) - 100.0).abs() <= 1.0,
+        "internal-handle ScrollArea::keyed must clamp to max_h(100), got {}",
+        f32::from(keyed_only_bounds.size.height)
+    );
+
+    let max_y = f32::from(overflow_handle.max_offset().y);
+
+    assert!(
+        max_y >= 180.0,
+        "10x30px rows in 120px ScrollArea::keyed must report vertical overflow, got max_offset.y = {max_y}"
+    );
+    assert!(
+        f32::from(fit_handle.max_offset().y) <= 0.5,
+        "fitting ScrollArea::keyed must not overflow vertically, got max_offset.y = {}",
+        f32::from(fit_handle.max_offset().y)
+    );
+
+    let settled_renders = view.read_with(visual_cx, |v, _| v.render_count.get());
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        view.read_with(visual_cx, |v, _| v.render_count.get()),
+        settled_renders,
+        "settled ScrollArea::keyed instances must incur zero idle redraws"
+    );
+
+    // Clicking the bottom of the vertical scrollbar track must scroll down independently.
+    let track_bottom = point(
+        overflow_bounds.right() - px(6.0),
+        overflow_bounds.bottom() - px(12.0),
+    );
+
+    visual_cx.simulate_mouse_down(track_bottom, MouseButton::Left, Modifiers::none());
+    visual_cx.simulate_mouse_up(track_bottom, MouseButton::Left, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let scrolled_y = -f32::from(overflow_handle.offset().y);
+
+    assert!(
+        scrolled_y > max_y * 0.5,
+        "clicking vertical scrollbar track must scroll down (offset={scrolled_y}, max={max_y})"
+    );
+    assert!(
+        f32::from(fit_handle.offset().y).abs() <= 0.5,
+        "scrolling one ScrollArea::keyed must not affect sibling instances"
+    );
+
+    // Clicking the internal-handle sibling's vertical track must run cleanly without redraw churn.
+    let keyed_track_bottom = point(
+        keyed_only_bounds.right() - px(6.0),
+        keyed_only_bounds.bottom() - px(12.0),
+    );
+
+    visual_cx.simulate_mouse_down(keyed_track_bottom, MouseButton::Left, Modifiers::none());
+    visual_cx.simulate_mouse_up(keyed_track_bottom, MouseButton::Left, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let after_interact = view.read_with(visual_cx, |v, _| v.render_count.get());
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        view.read_with(visual_cx, |v, _| v.render_count.get()),
+        after_interact,
+        "ScrollArea::keyed must settle with zero extra redraws after scrollbar interaction"
     );
 }

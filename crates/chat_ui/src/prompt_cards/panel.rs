@@ -8,15 +8,14 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, Context, EventEmitter, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
-    ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    Window, div, px,
+    ParentElement, Pixels, Render, SharedString, Styled, Subscription, Window, div, px,
 };
 use nmd_base::id::SubagentId;
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::{
     PermissionDecision, PermissionPrompt, QuestionDecision, QuestionPrompt, UrlDecision, UrlPrompt,
 };
-use nmd_ui::{ActiveTheme, AnimatedDisclosureSet, Theme};
+use nmd_ui::{ActiveTheme, AnimatedDisclosureSet, ScrollArea, Theme};
 
 use super::permission::render_permission_card;
 use super::question_card::{QuestionCardHandlers, QuestionDisclosureState, render_question_card};
@@ -974,16 +973,15 @@ impl Render for PromptCardsPanel {
                         .into_any_element()
                 } else {
                     div()
-                        .id("prompt-cards-stack")
-                        .debug_selector(|| "prompt-cards-stack".to_string())
-                        .flex()
-                        .flex_col()
-                        .gap(px(8.0))
                         .w_full()
                         .mb(px(8.0))
-                        .max_h(px(360.0))
-                        .overflow_y_scroll()
-                        .children(cards)
+                        .child(
+                            ScrollArea::keyed("prompt-cards-stack")
+                                .debug_selector(|| "prompt-cards-stack".to_string())
+                                .gap(px(8.0))
+                                .max_h(px(360.0))
+                                .children(cards),
+                        )
                         .into_any_element()
                 }
             }
@@ -992,19 +990,18 @@ impl Render for PromptCardsPanel {
 
                 div()
                     .debug_selector(|| "subagent-sheet-prompts-slot".to_string())
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.0))
                     .w_full()
-                    .max_h(px(300.0))
-                    .id("subagent-sheet-prompts-scroll")
-                    .overflow_y_scroll()
-                    .px(px(14.0))
-                    .py(px(10.0))
                     .border_t_1()
                     .border_color(theme.border_subtle)
                     .bg(theme.bg_canvas)
-                    .children(cards)
+                    .child(
+                        ScrollArea::keyed("subagent-sheet-prompts-scroll")
+                            .gap(px(8.0))
+                            .max_h(px(300.0))
+                            .px(px(14.0))
+                            .py(px(10.0))
+                            .children(cards),
+                    )
                     .into_any_element()
             }
         }
