@@ -593,7 +593,7 @@ impl Element for CollapsibleReveal {
         if layout.settled_open {
             layout.child.prepaint(window, cx);
         } else {
-            window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            window.with_content_mask(Some(ContentMask::new(bounds)), |window| {
                 layout.child.prepaint(window, cx);
             });
         }
@@ -624,7 +624,7 @@ impl Element for CollapsibleReveal {
         let slide_y = px(CollapsibleMotion::SLIDE_OFFSET_Y_PX * (1.0 - opacity));
         let pivot = point(bounds.origin.x, bounds.origin.y);
 
-        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+        window.with_content_mask(Some(ContentMask::new(bounds)), |window| {
             window.with_paint_transform(
                 1.0,
                 pivot,

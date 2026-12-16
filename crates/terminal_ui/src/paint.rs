@@ -357,9 +357,7 @@ pub fn paint_live_kitty_layer(
         return;
     }
 
-    let mask = ContentMask {
-        bounds: viewport_bounds,
-    };
+    let mask = ContentMask::new(viewport_bounds);
 
     window.with_content_mask(Some(mask), |window| {
         for placement in placements {
@@ -504,9 +502,7 @@ pub fn paint_virtual_placeholders_for_row(
         return;
     }
 
-    let mask = ContentMask {
-        bounds: viewport_bounds,
-    };
+    let mask = ContentMask::new(viewport_bounds);
 
     window.with_content_mask(Some(mask), |window| {
         for (start_col, incomplete) in runs {
@@ -572,9 +568,7 @@ pub fn paint_frozen_block_images(
     let vp_top = f32::from(viewport_bounds.top());
     let vp_bottom = f32::from(viewport_bounds.bottom());
 
-    let mask = ContentMask {
-        bounds: viewport_bounds,
-    };
+    let mask = ContentMask::new(viewport_bounds);
 
     window.with_content_mask(Some(mask), |window| {
         for placement in placements {
@@ -646,9 +640,7 @@ pub fn paint_block_chrome_foreground(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let mask = ContentMask {
-        bounds: pane_bounds,
-    };
+    let mask = ContentMask::new(pane_bounds);
 
     let pane_left = f32::from(pane_bounds.left());
     let pane_right = f32::from(pane_bounds.right());

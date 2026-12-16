@@ -414,7 +414,7 @@ impl Element for TerminalGridElement {
 
         let generations = self.input.generations.borrow();
 
-        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+        window.with_content_mask(Some(ContentMask::new(bounds)), |window| {
             paint_live_viewport_rows(
                 &self.input,
                 &mut state,

@@ -617,9 +617,7 @@ impl Element for DiffBodyElement {
                                 );
 
                                 window.with_content_mask(
-                                    Some(ContentMask {
-                                        bounds: clamped_sep,
-                                    }),
+                                    Some(ContentMask::new(clamped_sep)),
                                     |window| {
                                         let _ = label_shaped.paint(
                                             point(px(left_x), px(row_y)),
@@ -762,7 +760,7 @@ impl Element for DiffBodyElement {
                 return;
             };
 
-            window.with_content_mask(Some(ContentMask { bounds: code_clip }), |window| {
+            window.with_content_mask(Some(ContentMask::new(code_clip)), |window| {
                 for row_idx in row_range {
                     let line = &self.file.lines[row_idx];
 
