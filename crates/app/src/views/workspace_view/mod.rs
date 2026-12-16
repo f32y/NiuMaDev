@@ -41,7 +41,9 @@ use nmd_storage::provider::ProviderConfig;
 use nmd_terminal::{TerminalEventReceiver, TerminalSession};
 #[cfg(test)]
 use nmd_terminal_ui::{TerminalPane, WakeReceiver, WakeSignal};
-use nmd_ui::{ActiveTheme, InsetCanvas, PaneSlot, ResizableSplit, SplitDirection, Theme};
+use nmd_ui::{
+    ActiveTheme, CollapsiblePane, InsetCanvas, PaneEdge, PaneSlot, ResizableSplit, Theme,
+};
 use tokio::sync::broadcast;
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 use tracing::warn;
@@ -122,9 +124,12 @@ pub(crate) struct WorkspaceView {
     composer: Entity<ComposerView>,
     status_bar: Entity<StatusBar>,
     terminal_drawer_pane: Entity<TerminalDrawerPane>,
+    terminal_drawer_open: bool,
+    animate_terminal_drawer: bool,
     right_sidebar: Entity<RightSidebarPane>,
     right_panel_open: bool,
     right_panel_width: f32,
+    animate_right_panel: bool,
     running_items_tray: Entity<RunningItemsTrayView>,
     trust_modal: Entity<WorkspaceTrustModalHost>,
     trust_modal_open: bool,
@@ -187,6 +192,8 @@ impl WorkspaceView {
             )
         };
 
+        let terminal_drawer_open = slice_drawer_open(&last_slice);
+
         let right_panel_open = last_slice.active_chat.as_ref().is_some_and(|chat| {
             !chat.hibernated && store.read(cx).is_right_panel_open(&chat.chat_id)
         });
@@ -240,7 +247,11 @@ impl WorkspaceView {
 
                     if this.last_slice.terminal_drawer_height != live_drawer_height {
                         this.last_slice.terminal_drawer_height = live_drawer_height;
-                        should_notify = true;
+
+                        if this.terminal_drawer_open {
+                            this.animate_terminal_drawer = false;
+                            should_notify = true;
+                        }
                     }
                 }
 
@@ -251,6 +262,7 @@ impl WorkspaceView {
                         this.right_panel_width = live_right_width;
 
                         if this.right_panel_open {
+                            this.animate_right_panel = false;
                             should_notify = true;
                         }
                     }
@@ -266,6 +278,7 @@ impl WorkspaceView {
 
                     if this.right_panel_open != next_right_open {
                         this.right_panel_open = next_right_open;
+                        this.animate_right_panel = true;
                         should_notify = true;
                     }
                 }
@@ -277,13 +290,22 @@ impl WorkspaceView {
                 return;
             }
 
+            let right_panel_rev_changed = right_panel_rev != this.last_right_panel_revision;
+            let right_width_changed = (this.right_panel_width - live_right_width).abs() >= 0.5;
+
             this.last_data_revision = data_rev;
             this.last_drawer_height_revision = drawer_rev;
             this.last_right_panel_revision = right_panel_rev;
             this.last_right_panel_width_revision = right_width_rev;
-            this.right_panel_width = live_right_width;
+
+            if right_width_changed {
+                this.right_panel_width = live_right_width;
+                this.animate_right_panel = false;
+            }
 
             let next = store.read(cx).active_content_slice();
+
+            let mut synced_chat = false;
 
             if this.last_slice != next {
                 let frame_rate_changed = this.last_slice.frame_rate_limit != next.frame_rate_limit;
@@ -316,6 +338,26 @@ impl WorkspaceView {
                 let entered_workspace = this.last_slice.active_surface != ActiveSurface::Workspace
                     && next.active_surface == ActiveSurface::Workspace;
 
+                let switched_chat = this.last_slice.active_chat.as_ref().map(|c| &c.chat_id)
+                    != next.active_chat.as_ref().map(|c| &c.chat_id);
+
+                let active_terminal_toggled =
+                    this.last_slice.active_terminal.is_some() != next.active_terminal.is_some();
+
+                let next_drawer_open = slice_drawer_open(&next);
+
+                let drawer_height_changed =
+                    this.last_slice.terminal_drawer_height != next.terminal_drawer_height;
+
+                if switched_chat || active_terminal_toggled || entered_workspace {
+                    this.animate_terminal_drawer = false;
+                } else if this.terminal_drawer_open != next_drawer_open {
+                    this.animate_terminal_drawer = true;
+                } else if drawer_height_changed {
+                    this.animate_terminal_drawer = false;
+                }
+
+                this.terminal_drawer_open = next_drawer_open;
                 this.last_slice = next;
 
                 if frame_rate_changed {
@@ -332,6 +374,8 @@ impl WorkspaceView {
                     this.sync_active_chat(entered_workspace, cx);
                     this.sync_active_terminals(cx);
 
+                    synced_chat = true;
+
                     if monitoring_enabled_now {
                         this.check_external_sync_in_background(true, cx);
                     }
@@ -343,6 +387,27 @@ impl WorkspaceView {
             } else {
                 this.prune_composer_drafts(cx);
                 this.prune_hosted_terminals(cx);
+            }
+
+            if !synced_chat {
+                let mut should_notify = right_width_changed && this.right_panel_open;
+
+                if right_panel_rev_changed {
+                    let next_right_open = this
+                        .active_chat_id
+                        .as_ref()
+                        .is_some_and(|chat_id| store.read(cx).is_right_panel_open(chat_id));
+
+                    if this.right_panel_open != next_right_open {
+                        this.right_panel_open = next_right_open;
+                        this.animate_right_panel = true;
+                        should_notify = true;
+                    }
+                }
+
+                if should_notify {
+                    cx.notify();
+                }
             }
 
             this.sync_git_branch_polling(cx);
@@ -448,9 +513,12 @@ impl WorkspaceView {
             composer,
             status_bar,
             terminal_drawer_pane,
+            terminal_drawer_open,
+            animate_terminal_drawer: false,
             right_sidebar,
             right_panel_open,
             right_panel_width,
+            animate_right_panel: false,
             running_items_tray,
             trust_modal,
             trust_modal_open: false,
@@ -1179,6 +1247,7 @@ impl WorkspaceView {
 
             self.git_poll_task = None;
             self.right_panel_open = false;
+            self.animate_right_panel = false;
 
             self.right_sidebar.update(cx, |panel, cx| {
                 panel.set_parent_chat(None, cx);
@@ -1193,6 +1262,7 @@ impl WorkspaceView {
             self.earlier_find_task = None;
             self.git_poll_task = None;
             self.right_panel_open = false;
+            self.animate_right_panel = false;
 
             self.right_sidebar.update(cx, |panel, cx| {
                 panel.set_parent_chat(None, cx);
@@ -1244,7 +1314,16 @@ impl WorkspaceView {
                 (!chat.cwd.trim().is_empty()).then(|| SharedString::from(chat.cwd.clone()))
             });
 
-        self.right_panel_open = self.store.read(cx).is_right_panel_open(&chat_id);
+        let switched_chat = self.active_chat_id.as_ref() != Some(&chat_id);
+        let next_right_open = self.store.read(cx).is_right_panel_open(&chat_id);
+
+        if switched_chat || entered_workspace {
+            self.animate_right_panel = false;
+        } else if self.right_panel_open != next_right_open {
+            self.animate_right_panel = true;
+        }
+
+        self.right_panel_open = next_right_open;
 
         self.right_sidebar.update(cx, |panel, cx| {
             panel.set_parent_chat(
@@ -2299,72 +2378,56 @@ impl WorkspaceView {
                 px(STATUS_BAR_SLOT_HEIGHT),
             ));
 
-        let drawer_open = self
-            .last_slice
-            .active_chat_drawer
-            .as_ref()
-            .is_some_and(|drawer| drawer.is_drawer_open() && !drawer.hibernated);
+        let max_height = (f32::from(window.bounds().size.height) * 0.70)
+            .clamp(MIN_TERMINAL_DRAWER_HEIGHT as f32, 900.0);
 
-        let main_pane = if !drawer_open {
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .overflow_hidden()
-                .child(chat_column)
-        } else {
-            let max_height = (f32::from(window.bounds().size.height) * 0.70)
-                .clamp(MIN_TERMINAL_DRAWER_HEIGHT as f32, 900.0);
+        let drawer_height = (self.last_slice.terminal_drawer_height as f32)
+            .clamp(MIN_TERMINAL_DRAWER_HEIGHT as f32, max_height);
 
-            let drawer_height = (self.last_slice.terminal_drawer_height as f32)
-                .clamp(MIN_TERMINAL_DRAWER_HEIGHT as f32, max_height);
+        let store_resize = self.store.clone();
+        let store_resize_end = self.store.clone();
+        let drawer_pane = self.terminal_drawer_pane.clone();
 
-            let store_resize = self.store.clone();
-            let store_resize_end = self.store.clone();
-
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .overflow_hidden()
-                .child(chat_column)
-                .child(
-                    ResizableSplit::vertical(
-                        "terminal-drawer-split",
-                        drawer_height,
-                        MIN_TERMINAL_DRAWER_HEIGHT as f32,
-                        max_height,
-                        DEFAULT_TERMINAL_DRAWER_HEIGHT as f32,
+        let main_pane = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .overflow_hidden()
+            .child(chat_column)
+            .child(
+                CollapsiblePane::new("workspace-terminal-drawer", PaneEdge::Bottom)
+                    .open(self.terminal_drawer_open)
+                    .size(px(drawer_height))
+                    .animate(self.animate_terminal_drawer)
+                    .debug_selector("terminal-drawer-animated-wrapper")
+                    .resizable(
+                        ResizableSplit::vertical(
+                            "terminal-drawer-split",
+                            drawer_height,
+                            MIN_TERMINAL_DRAWER_HEIGHT as f32,
+                            max_height,
+                            DEFAULT_TERMINAL_DRAWER_HEIGHT as f32,
+                        )
+                        .on_resize(move |next_height, _window, cx| {
+                            store_resize.update(cx, |store, cx| {
+                                store.set_terminal_drawer_height_live(
+                                    next_height.round() as u32,
+                                    cx,
+                                );
+                            });
+                        })
+                        .on_resize_end(move |final_height, _window, cx| {
+                            store_resize_end.update(cx, |store, cx| {
+                                store.set_terminal_drawer_height(final_height.round() as u32, cx);
+                            });
+                        }),
                     )
-                    .direction(SplitDirection::Reverse)
-                    .on_resize(move |next_height, _window, cx| {
-                        store_resize.update(cx, |store, cx| {
-                            store.set_terminal_drawer_height_live(next_height.round() as u32, cx);
-                        });
-                    })
-                    .on_resize_end(move |final_height, _window, cx| {
-                        store_resize_end.update(cx, |store, cx| {
-                            store.set_terminal_drawer_height(final_height.round() as u32, cx);
-                        });
-                    }),
-                )
-                .child(
-                    div()
-                        .w_full()
-                        .h(px(drawer_height))
-                        .flex_shrink_0()
-                        .overflow_hidden()
-                        .child(self.terminal_drawer_pane.clone()),
-                )
-        };
-
-        if !self.right_panel_open {
-            return main_pane;
-        }
+                    // TerminalDrawerPane owns internal PaneSlots, so mount via uncached `.child`
+                    // to keep PaneSlot boundaries flat (non-nested).
+                    .child(move |_| drawer_pane.into_any_element()),
+            );
 
         let max_right_width = (f32::from(window.bounds().size.width) * 0.55)
             .clamp(RIGHT_PANEL_MIN_WIDTH, RIGHT_PANEL_MAX_WIDTH);
@@ -2383,26 +2446,32 @@ impl WorkspaceView {
             .overflow_hidden()
             .child(main_pane)
             .child(
-                ResizableSplit::horizontal(
-                    "right-sidebar-split",
-                    right_width,
-                    RIGHT_PANEL_MIN_WIDTH,
-                    max_right_width,
-                    RIGHT_PANEL_DEFAULT_WIDTH,
-                )
-                .direction(SplitDirection::Reverse)
-                .on_resize(move |next_width, _window, cx| {
-                    store_right_live.update(cx, |store, cx| {
-                        store.set_right_panel_width_live(next_width, cx);
-                    });
-                })
-                .on_resize_end(move |final_width, _window, cx| {
-                    store_right_commit.update(cx, |store, cx| {
-                        store.commit_right_panel_width(final_width, cx);
-                    });
-                }),
+                CollapsiblePane::new("workspace-right-sidebar", PaneEdge::Right)
+                    .open(self.right_panel_open)
+                    .size(px(right_width))
+                    .animate(self.animate_right_panel)
+                    .debug_selector("right-sidebar-animated-wrapper")
+                    .resizable(
+                        ResizableSplit::horizontal(
+                            "right-sidebar-split",
+                            right_width,
+                            RIGHT_PANEL_MIN_WIDTH,
+                            max_right_width,
+                            RIGHT_PANEL_DEFAULT_WIDTH,
+                        )
+                        .on_resize(move |next_width, _window, cx| {
+                            store_right_live.update(cx, |store, cx| {
+                                store.set_right_panel_width_live(next_width, cx);
+                            });
+                        })
+                        .on_resize_end(move |final_width, _window, cx| {
+                            store_right_commit.update(cx, |store, cx| {
+                                store.commit_right_panel_width(final_width, cx);
+                            });
+                        }),
+                    )
+                    .pane(self.right_sidebar.clone()),
             )
-            .child(PaneSlot::width(self.right_sidebar.clone(), px(right_width)))
     }
 
     pub(super) fn clear_running_items_tray(&mut self, cx: &mut Context<Self>) {
@@ -2525,4 +2594,15 @@ fn active_content_non_structural_only(
     normalize_term(&prev.active_chat_drawer, &mut normalized.active_chat_drawer);
 
     prev == &normalized
+}
+
+fn slice_drawer_open(slice: &ActiveContentSlice) -> bool {
+    slice
+        .active_chat
+        .as_ref()
+        .is_some_and(|chat| !chat.hibernated)
+        && slice
+            .active_chat_drawer
+            .as_ref()
+            .is_some_and(|drawer| drawer.is_drawer_open() && !drawer.hibernated)
 }

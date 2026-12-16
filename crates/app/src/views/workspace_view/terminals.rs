@@ -160,11 +160,26 @@ impl WorkspaceView {
                 pane.sync(Some(header), labels, hosted_pane, spawn_error, cx);
             });
         } else {
-            let labels = build_terminal_drawer_labels(cx);
+            // Preserve the drawer visual while collapsing on the same chat so it slides out
+            // cleanly instead of flashing blank; CollapsiblePane unmounts it once settled at 0px.
+            let keep_during_collapse = show_drawer
+                && self.animate_terminal_drawer
+                && !cx.reduce_motion()
+                && self
+                    .last_slice
+                    .active_chat_drawer
+                    .as_ref()
+                    .is_some_and(|drawer| {
+                        !drawer.hibernated && self.hosted_terminals.contains_key(&drawer.id)
+                    });
 
-            self.terminal_drawer_pane.update(cx, |pane, cx| {
-                pane.sync(None, labels, None, None, cx);
-            });
+            if !keep_during_collapse {
+                let labels = build_terminal_drawer_labels(cx);
+
+                self.terminal_drawer_pane.update(cx, |pane, cx| {
+                    pane.sync(None, labels, None, None, cx);
+                });
+            }
         }
     }
 

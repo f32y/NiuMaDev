@@ -20,13 +20,13 @@ use nmd_i18n::{UiLocale, tr};
 use nmd_platform::path::resolve_home_dir;
 use nmd_terminal_ui::terminal_profile_icon;
 use nmd_ui::{
-    ActiveTheme, Badge, ContextMenuItem, Disableable, Icon, IconButton, IconName, PopoverMenu,
-    PromptCaretIndicator, TextInputEvent, TextInputView, Theme, ToastTone, UiSize, UiTone,
-    tooltip_text,
+    ActiveTheme, Badge, CollapsiblePaneMotion, ContextMenuItem, Disableable, Icon, IconButton,
+    IconName, PopoverMenu, PromptCaretIndicator, TextInputEvent, TextInputView, Theme, ToastTone,
+    UiSize, UiTone, tooltip_text,
 };
 
+use super::ShellOverlayState;
 use super::settings_helpers::OverlayToastExt;
-use super::{SIDEBAR_SPRING, ShellOverlayState};
 use crate::app_runtime::{AppRuntime, now_ms};
 use crate::app_state::{
     ActiveSurface, AppState, TerminalRuntimeState, TopbarSlice, display_chat_title,
@@ -685,7 +685,7 @@ impl Render for TopbarView {
             )
             .with_spring(
                 "topbar-left-zone-spring",
-                SpringAnimation::new(SIDEBAR_SPRING)
+                SpringAnimation::new(CollapsiblePaneMotion::DEFAULT_SPRING)
                     .to(left_zone_width)
                     .with_epsilon(0.5)
                     .playback(left_zone_playback),

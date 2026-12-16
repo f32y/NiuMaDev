@@ -1275,3 +1275,260 @@ async fn find_in_chat_shortcut_does_not_intercept_terminal_focus(cx: &mut TestAp
         "FindInChat shortcut must open the main chat FindBar once focus leaves Terminal"
     );
 }
+
+#[gpui::test]
+async fn terminal_drawer_toggle_animates_with_spring_snaps_on_chat_switch_and_respects_reduce_motion(
+    cx: &mut TestAppContext,
+) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let workspace_dir = temp_dir.path().join("repo");
+
+    fs::create_dir_all(&workspace_dir).expect("workspace dir");
+
+    let bridge = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
+
+    init_terminal_test_app(cx);
+
+    let (view, visual_cx) = mount_main_view(bridge, cx);
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
+
+    let (chat_a, chat_b) = store.update(visual_cx, |store, cx| {
+        let ws = store
+            .add_workspace(
+                workspace_dir.to_string_lossy().into_owned(),
+                Some("DrawerAnim".to_string()),
+                cx,
+            )
+            .expect("add workspace");
+
+        let chat_a = store
+            .create_chat(Some(ws.id.clone()), None, Some("Chat A".to_string()), cx)
+            .expect("chat_a");
+
+        let chat_b = store
+            .create_chat(Some(ws.id), None, Some("Chat B".to_string()), cx)
+            .expect("chat_b");
+
+        store.select_chat(&chat_a.chat_id, cx);
+
+        (chat_a, chat_b)
+    });
+
+    visual_cx.run_until_parked();
+
+    let closed_initial = f32::from(
+        visual_cx
+            .debug_bounds("terminal-drawer-animated-wrapper")
+            .expect("initial drawer wrapper")
+            .size
+            .height,
+    );
+
+    assert!(closed_initial <= 0.5);
+
+    // 1. Opening drawer on current chat animates smoothly open.
+    let drawer_id = store
+        .update(visual_cx, |store, cx| {
+            store.open_or_create_chat_drawer(&chat_a.chat_id, cx)
+        })
+        .expect("open drawer")
+        .id;
+
+    let (_pane, _controller, _session) = attach_mock_terminal(&view, drawer_id, visual_cx);
+
+    visual_cx.run_until_parked();
+
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(50));
+
+    let open_callbacks = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        open_callbacks > 0,
+        "opening terminal drawer should schedule spring frames"
+    );
+
+    let mid_open_height = f32::from(
+        visual_cx
+            .debug_bounds("terminal-drawer-animated-wrapper")
+            .expect("mid-open drawer wrapper")
+            .size
+            .height,
+    );
+
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(600));
+
+    let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
+        0,
+        "settled drawer open spring must not schedule idle frames"
+    );
+
+    let full_open_height = f32::from(
+        visual_cx
+            .debug_bounds("terminal-drawer-animated-wrapper")
+            .expect("settled open drawer wrapper")
+            .size
+            .height,
+    );
+
+    assert!(
+        mid_open_height > 5.0 && mid_open_height < full_open_height - 5.0,
+        "drawer should animate smoothly mid-open, got {mid_open_height} (target {full_open_height})"
+    );
+
+    // 2. Live height drag snaps immediately without scheduling spring frames.
+    store.update(visual_cx, |store, cx| {
+        store.set_terminal_drawer_height_live(300, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
+        0,
+        "live drawer resize must snap without animation frames"
+    );
+
+    let resized_height = f32::from(
+        visual_cx
+            .debug_bounds("terminal-drawer-animated-wrapper")
+            .expect("resized drawer wrapper")
+            .size
+            .height,
+    );
+
+    assert!(resized_height >= 300.0);
+
+    // 3. Switching to Chat B (closed drawer) snaps immediately with zero frames.
+    store.update(visual_cx, |store, cx| {
+        store.select_chat(&chat_b.chat_id, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
+        0,
+        "switching chats must snap drawer without scheduling frames"
+    );
+
+    let snapped_closed = f32::from(
+        visual_cx
+            .debug_bounds("terminal-drawer-animated-wrapper")
+            .expect("snapped closed drawer wrapper")
+            .size
+            .height,
+    );
+
+    assert!(snapped_closed <= 0.5);
+
+    // Switch back to Chat A -> snaps open immediately.
+    store.update(visual_cx, |store, cx| {
+        store.select_chat(&chat_a.chat_id, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
+        0
+    );
+
+    let snapped_open = f32::from(
+        visual_cx
+            .debug_bounds("terminal-drawer-animated-wrapper")
+            .expect("snapped open drawer wrapper")
+            .size
+            .height,
+    );
+
+    assert!((snapped_open - resized_height).abs() < 1.0);
+
+    // 4. Minimizing drawer animates smoothly back to 0px and settles cleanly.
+    store.update(visual_cx, |store, cx| {
+        store.minimize_chat_drawer(&chat_a.chat_id, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(50));
+
+    let close_callbacks = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    assert!(close_callbacks > 0);
+
+    let mid_close_height = f32::from(
+        visual_cx
+            .debug_bounds("terminal-drawer-animated-wrapper")
+            .expect("mid-close drawer wrapper")
+            .size
+            .height,
+    );
+
+    assert!(
+        mid_close_height > 5.0 && mid_close_height < resized_height - 5.0,
+        "drawer should animate smoothly mid-close, got {mid_close_height} (from {resized_height})"
+    );
+
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(600));
+
+    let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
+        0
+    );
+
+    let settled_closed = f32::from(
+        visual_cx
+            .debug_bounds("terminal-drawer-animated-wrapper")
+            .expect("settled closed drawer wrapper")
+            .size
+            .height,
+    );
+
+    assert!(settled_closed <= 0.5);
+
+    // 5. Under reduce_motion, reopening snaps immediately with zero frames.
+    store.update(visual_cx, |store, cx| {
+        store.set_reduce_motion(true, cx);
+
+        let _ = store.toggle_chat_drawer(&chat_a.chat_id, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
+        0,
+        "reduce_motion must skip drawer animation frames"
+    );
+
+    let reduced_height = f32::from(
+        visual_cx
+            .debug_bounds("terminal-drawer-animated-wrapper")
+            .expect("reduced motion reopened drawer wrapper")
+            .size
+            .height,
+    );
+
+    assert!((reduced_height - resized_height).abs() < 1.0);
+}

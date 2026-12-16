@@ -6,6 +6,7 @@ use gpui::{
     Window, canvas, div, px,
 };
 
+use crate::styled_ext::Disableable;
 use crate::theme::ActiveTheme;
 
 type ResizeHandler = Rc<dyn Fn(f32, &mut Window, &mut App)>;
@@ -44,11 +45,15 @@ pub struct ResizableSplit {
     max_size: f32,
     default_size: f32,
     thickness: Pixels,
+    disabled: bool,
     on_resize: Option<ResizeHandler>,
     on_resize_end: Option<ResizeHandler>,
 }
 
 impl ResizableSplit {
+    /// Default hit-target thickness for split drag handles.
+    pub const DEFAULT_THICKNESS: Pixels = px(6.0);
+
     pub fn horizontal(
         id: impl Into<SharedString>,
         current_size: f32,
@@ -66,7 +71,8 @@ impl ResizableSplit {
             min_size,
             max_size: safe_max,
             default_size: default_size.clamp(min_size, safe_max),
-            thickness: px(6.0),
+            thickness: Self::DEFAULT_THICKNESS,
+            disabled: false,
             on_resize: None,
             on_resize_end: None,
         }
@@ -86,8 +92,24 @@ impl ResizableSplit {
         split
     }
 
+    pub fn axis(mut self, axis: SplitAxis) -> Self {
+        self.axis = axis;
+
+        self
+    }
+
     pub fn direction(mut self, direction: SplitDirection) -> Self {
         self.direction = direction;
+
+        self
+    }
+
+    pub fn thickness(&self) -> Pixels {
+        self.thickness
+    }
+
+    pub fn with_thickness(mut self, thickness: Pixels) -> Self {
+        self.thickness = px(f32::from(thickness).max(0.0));
 
         self
     }
@@ -100,6 +122,14 @@ impl ResizableSplit {
 
     pub fn on_resize_end(mut self, handler: impl Fn(f32, &mut Window, &mut App) + 'static) -> Self {
         self.on_resize_end = Some(Rc::new(handler));
+
+        self
+    }
+}
+
+impl Disableable for ResizableSplit {
+    fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
 
         self
     }
@@ -120,6 +150,22 @@ impl RenderOnce for ResizableSplit {
             });
 
         let axis = self.axis;
+
+        if self.disabled {
+            if drag_state.read(cx).dragging {
+                drag_state.update(cx, |state, _| {
+                    state.dragging = false;
+                });
+            }
+
+            return match axis {
+                SplitAxis::Horizontal => {
+                    div().id(self.id).w(self.thickness).h_full().flex_shrink_0()
+                }
+                SplitAxis::Vertical => div().id(self.id).h(self.thickness).w_full().flex_shrink_0(),
+            };
+        }
+
         let direction = self.direction;
         let current_size = self.current_size;
         let min_size = self.min_size;

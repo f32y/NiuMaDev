@@ -22180,6 +22180,238 @@ async fn right_sidebar_toggle_btw_side_tabs_hide_reopen_delete_and_zero_sidebar_
 }
 
 #[gpui::test]
+async fn right_sidebar_toggle_animates_with_spring_snaps_on_chat_switch_and_respects_reduce_motion(
+    cx: &mut TestAppContext,
+) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+
+    init_test_app(cx);
+
+    let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
+
+    wait_for_runtime(&bridge, visual_cx).await;
+
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
+
+    let (chat_a, chat_b) = store.update(visual_cx, |store, cx| {
+        let ws = store
+            .add_workspace(
+                "/tmp/nmd-right-sidebar-anim-test".to_string(),
+                Some("RightAnim".to_string()),
+                cx,
+            )
+            .expect("add workspace");
+
+        let chat_a = store
+            .create_chat(Some(ws.id.clone()), None, Some("Chat A".to_string()), cx)
+            .expect("chat_a");
+
+        let chat_b = store
+            .create_chat(Some(ws.id.clone()), None, Some("Chat B".to_string()), cx)
+            .expect("chat_b");
+
+        store.select_chat(&chat_a.chat_id, cx);
+
+        (chat_a, chat_b)
+    });
+
+    visual_cx.run_until_parked();
+
+    let sidebar = view.read_with(visual_cx, |v, _| v.sidebar().clone());
+    let sidebar_renders_before = sidebar.read_with(visual_cx, |s, _| s.render_count());
+
+    // Initially closed at 0px with right-sidebar-pane unmounted.
+    let closed_initial = f32::from(
+        visual_cx
+            .debug_bounds("right-sidebar-animated-wrapper")
+            .expect("initial right sidebar wrapper")
+            .size
+            .width,
+    );
+
+    assert!(closed_initial <= 0.5);
+    assert!(visual_cx.debug_bounds("right-sidebar-pane").is_none());
+
+    // 1. Toggling right sidebar on current chat animates smoothly open.
+    store.update(visual_cx, |store, cx| {
+        store.toggle_right_panel(&chat_a.chat_id, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(50));
+
+    let open_callbacks = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        open_callbacks > 0,
+        "opening right sidebar should schedule spring frames"
+    );
+
+    let mid_open_width = f32::from(
+        visual_cx
+            .debug_bounds("right-sidebar-animated-wrapper")
+            .expect("mid-open right sidebar wrapper")
+            .size
+            .width,
+    );
+
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(600));
+
+    let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    let settled_open_callbacks = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    assert_eq!(
+        settled_open_callbacks, 0,
+        "settled right sidebar open spring must not schedule idle frames"
+    );
+
+    let full_open_width = f32::from(
+        visual_cx
+            .debug_bounds("right-sidebar-animated-wrapper")
+            .expect("settled open right sidebar wrapper")
+            .size
+            .width,
+    );
+
+    assert!(
+        mid_open_width > 5.0 && mid_open_width < full_open_width - 5.0,
+        "right sidebar should animate smoothly mid-open, got {mid_open_width} (target {full_open_width})"
+    );
+    assert!(visual_cx.debug_bounds("right-sidebar-pane").is_some());
+    assert_eq!(
+        sidebar.read_with(visual_cx, |s, _| s.render_count()),
+        sidebar_renders_before,
+        "animating right sidebar must not redraw SidebarView"
+    );
+
+    // 2. Switching to Chat B (where right panel is closed) snaps immediately without animating.
+    store.update(visual_cx, |store, cx| {
+        store.select_chat(&chat_b.chat_id, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let switch_callbacks = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    assert_eq!(
+        switch_callbacks, 0,
+        "switching chats must snap right sidebar without scheduling spring frames"
+    );
+
+    let snapped_closed = f32::from(
+        visual_cx
+            .debug_bounds("right-sidebar-animated-wrapper")
+            .expect("snapped closed wrapper on chat switch")
+            .size
+            .width,
+    );
+
+    assert!(snapped_closed <= 0.5);
+    assert!(visual_cx.debug_bounds("right-sidebar-pane").is_none());
+
+    // Switching back to Chat A snaps open immediately.
+    store.update(visual_cx, |store, cx| {
+        store.select_chat(&chat_a.chat_id, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let switch_back_callbacks = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    assert_eq!(switch_back_callbacks, 0);
+
+    let snapped_open = f32::from(
+        visual_cx
+            .debug_bounds("right-sidebar-animated-wrapper")
+            .expect("snapped open wrapper on chat switch back")
+            .size
+            .width,
+    );
+
+    assert!((snapped_open - full_open_width).abs() < 1.0);
+
+    // 3. Toggling right sidebar closed animates back to 0px and unmounts right-sidebar-pane.
+    store.update(visual_cx, |store, cx| {
+        store.toggle_right_panel(&chat_a.chat_id, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(50));
+
+    let close_callbacks = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    assert!(close_callbacks > 0);
+
+    let mid_close_width = f32::from(
+        visual_cx
+            .debug_bounds("right-sidebar-animated-wrapper")
+            .expect("mid-close right sidebar wrapper")
+            .size
+            .width,
+    );
+
+    assert!(
+        mid_close_width > 5.0 && mid_close_width < full_open_width - 5.0,
+        "right sidebar should animate smoothly mid-close, got {mid_close_width} (from {full_open_width})"
+    );
+
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(600));
+
+    let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
+        0
+    );
+    assert!(visual_cx.debug_bounds("right-sidebar-pane").is_none());
+
+    // 4. Under reduce_motion, reopening snaps immediately with zero scheduled frames.
+    store.update(visual_cx, |store, cx| {
+        store.set_reduce_motion(true, cx);
+        store.toggle_right_panel(&chat_a.chat_id, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let reduced_callbacks = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    assert_eq!(
+        reduced_callbacks, 0,
+        "reduce_motion must skip right sidebar animation frames"
+    );
+
+    let reduced_width = f32::from(
+        visual_cx
+            .debug_bounds("right-sidebar-animated-wrapper")
+            .expect("reduced motion reopened wrapper")
+            .size
+            .width,
+    );
+
+    assert!((reduced_width - full_open_width).abs() < 1.0);
+}
+
+#[gpui::test]
 async fn composer_context_usage_popover_isolates_redraws_and_renders_details(
     cx: &mut TestAppContext,
 ) {
@@ -22512,6 +22744,15 @@ async fn find_in_chat_topbar_button_and_side_chat_routing(cx: &mut TestAppContex
         })
         .await
         .expect("create side chat");
+
+    visual_cx.run_until_parked();
+
+    // Let the right sidebar open spring settle so buttons inside it are unclipped for hit testing.
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(600));
+
+    let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
 
     visual_cx.run_until_parked();
 

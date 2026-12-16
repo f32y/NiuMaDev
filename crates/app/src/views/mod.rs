@@ -55,9 +55,9 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnimationExt, App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, KeyDownEvent, OperatingSystem, ParentElement, Pixels, Render, SharedString,
-    SpringAnimation, SpringConfig, SpringPlayback, Styled, Subscription, Task, Window, div, px,
+    App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
+    KeyDownEvent, OperatingSystem, ParentElement, Render, SharedString, Styled, Subscription, Task,
+    Window, div, px,
 };
 use gpui_tokio::Tokio;
 use nmd_base::id::{ChatId, TerminalId};
@@ -65,7 +65,7 @@ use nmd_chat_ui::ImageLightboxView;
 use nmd_i18n::tr;
 #[cfg(not(test))]
 use nmd_terminal::detect_terminal_profiles;
-use nmd_ui::{ActiveTheme, PaneSlot, ResizableSplit};
+use nmd_ui::{ActiveTheme, CollapsiblePane, PaneEdge, PaneSlot, ResizableSplit};
 #[cfg(not(test))]
 use tracing::warn;
 
@@ -104,7 +104,6 @@ use crate::update::{UpdaterController, UpdaterRuntimeConfig};
 use crate::window::{TITLEBAR_HEIGHT, capture_window_bounds};
 
 pub(crate) const INSET_MARGIN: f32 = 8.0;
-pub(crate) const SIDEBAR_SPRING: SpringConfig = SpringConfig::new(900.0, 60.0, 1.0);
 
 /// Top-level application view hosted by the main desktop window.
 pub struct MainView {
@@ -960,58 +959,15 @@ impl Render for MainView {
         let sidebar_width = self.layout_slice.sidebar_width_px as f32;
         let active_surface = self.layout_slice.active_surface;
 
-        let sidebar_target_width = if sidebar_open {
-            px(sidebar_width)
-        } else {
-            px(0.0)
-        };
+        let store_live = self.store.clone();
+        let store_commit = self.store.clone();
 
-        let sidebar_playback = if self.animate_sidebar {
-            SpringPlayback::Running
-        } else {
-            SpringPlayback::Completed
-        };
-
-        let sidebar_entity = self.sidebar.clone();
-
-        let animated_sidebar = div()
-            .h_full()
-            .flex_shrink_0()
-            .overflow_hidden()
-            .with_spring(
-                "main-sidebar-width-spring",
-                SpringAnimation::new(SIDEBAR_SPRING)
-                    .to(sidebar_target_width)
-                    .with_epsilon(0.5)
-                    .playback(sidebar_playback),
-                move |container, current_width: Pixels| {
-                    let clamped = f32::from(current_width).max(0.0);
-
-                    let mut wrapper = container
-                        .debug_selector(|| "main-sidebar-animated-wrapper".to_string())
-                        .w(px(clamped));
-
-                    if clamped > 0.5 {
-                        wrapper = wrapper.child(PaneSlot::width(sidebar_entity, px(sidebar_width)));
-                    }
-
-                    wrapper
-                },
-            );
-
-        let mut body = div()
-            .flex()
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .overflow_hidden()
-            .child(animated_sidebar);
-
-        if sidebar_open {
-            let store_live = self.store.clone();
-            let store_commit = self.store.clone();
-
-            body = body.child(
+        let animated_sidebar = CollapsiblePane::new("main-sidebar", PaneEdge::Left)
+            .open(sidebar_open)
+            .size(px(sidebar_width))
+            .animate(self.animate_sidebar)
+            .debug_selector("main-sidebar-animated-wrapper")
+            .resizable(
                 ResizableSplit::horizontal(
                     "main-sidebar-split",
                     sidebar_width,
@@ -1029,8 +985,8 @@ impl Render for MainView {
                         store.commit_sidebar_width(final_width, cx);
                     });
                 }),
-            );
-        }
+            )
+            .pane(self.sidebar.clone());
 
         let main_slot = match active_surface {
             ActiveSurface::Workspace => div()
@@ -1044,7 +1000,14 @@ impl Render for MainView {
             ActiveSurface::Gallery => PaneSlot::fill(self.preview_view.clone()).into_any_element(),
         };
 
-        body = body.child(main_slot);
+        let body = div()
+            .flex()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_hidden()
+            .child(animated_sidebar)
+            .child(main_slot);
 
         macro_rules! bind_select_tabs {
             ($el:expr, $( ($action:ty, $idx:expr) ),+ $(,)?) => {{
