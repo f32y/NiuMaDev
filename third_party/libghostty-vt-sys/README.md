@@ -8,9 +8,8 @@ Raw FFI bindings for libghostty-vt.
   under `prebuilt/<TARGET>/` instead (fails if no prebuilt package exists for
   the target). Both the Windows (`lib/ghostty-vt-static.lib`) and macOS
   (`lib/libghostty-vt.a`) packages are single self-contained archives into which
-  Zig already folds simdutf and highway. Regenerate the packages with
-  `scripts/update-libghostty-prebuilt.ps1` (Windows) and
-  `scripts/update-libghostty-prebuilt-macos.sh` (macOS).
+  Zig already folds simdutf and highway. Regenerate the packages on Windows or
+  macOS with `python3 scripts/update-libghostty-prebuilt.py`.
 - Set `NMT_BUILD_LIBGHOSTTY_FROM_SOURCE=1` to force building `libghostty-vt`
   from Ghostty sources via Zig even when `NMT_USE_PREBUILT_LIBGHOSTTY=1` or the
   `pkg-config` feature is set.

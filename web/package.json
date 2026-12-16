@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build:wasm": "bash ../scripts/build-web-core.sh",
+    "build:wasm": "python3 ../scripts/build-web-core.py",
     "dev": "vite --host",
     "typecheck": "tsc --noEmit",
     "build": "tsc --noEmit && vite build",

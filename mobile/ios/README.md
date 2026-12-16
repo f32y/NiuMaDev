@@ -35,8 +35,8 @@ xcodebuild \
 Copy `Config/Local.xcconfig.example` to `Config/Local.xcconfig` (gitignored) and set `NMD_DEVELOPMENT_TEAM`, `NMD_BUNDLE_ID`, and optional `NMD_PUSH_ENDPOINT`. Then run:
 
 ```sh
-scripts/ios-testflight.sh            # archive & upload to TestFlight
-scripts/ios-testflight.sh --no-upload # archive & export .ipa locally
+python3 scripts/ios-testflight.py            # archive & upload to TestFlight
+python3 scripts/ios-testflight.py --no-upload # archive & export .ipa locally
 ```
 
 ## Pairing

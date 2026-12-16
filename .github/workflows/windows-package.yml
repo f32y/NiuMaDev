@@ -107,9 +107,9 @@ jobs:
           TAG: ${{ inputs.tag }}
           VERSION: ${{ inputs.version }}
         run: |
-          ./scripts/ci-retry.ps1 -Label "Build and package Windows zip" -Action {
-            ./scripts/package-windows.ps1 -Version $env:VERSION -Tag $env:TAG -Profile release -Arch x86_64 -OutDir dist -Locked
-          }
+          python scripts/ci-retry.py --label "Build and package Windows zip" -- `
+            python scripts/package-windows.py --version $env:VERSION --tag $env:TAG --profile release --arch x86_64 --out-dir dist --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           $packageName = "NiuMaDev-windows-x86_64-$($env:TAG)"
           $meta = Get-Content "dist/$packageName.meta.json" -Raw | ConvertFrom-Json

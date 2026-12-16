@@ -350,7 +350,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "\"$SRCROOT/../../scripts/build-ios-core.sh\"";
+			shellScript = "python3 \"$SRCROOT/../../scripts/build-ios-core.py\"";
 		};
 /* End PBXShellScriptBuildPhase section */
 

@@ -27,11 +27,7 @@ End-to-end encrypted Web Remote Control Progressive Web App for NiuMaDev v3, dep
 ### 1. Build the WASM bridge
 
 ```bash
-# macOS / Linux
-bash scripts/build-web-core.sh
-
-# Windows PowerShell
-pwsh -File scripts/build-web-core.ps1
+python3 scripts/build-web-core.py
 ```
 
 ### 2. Run the Vite dev server

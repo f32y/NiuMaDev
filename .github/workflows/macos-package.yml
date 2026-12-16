@@ -131,7 +131,7 @@ jobs:
       - name: Fetch pinned Sparkle tools and framework
         run: |
           archive="$RUNNER_TEMP/Sparkle-$SPARKLE_VERSION.tar.xz"
-          CI_RETRY_LABEL="fetch Sparkle" ./scripts/ci-retry.sh bash -euo pipefail -c '
+          CI_RETRY_LABEL="fetch Sparkle" python3 scripts/ci-retry.py bash -euo pipefail -c '
             curl -fsSL -o "$1" "$2"
             echo "$3  $1" | shasum -a 256 -c
           ' _ "$archive" \
@@ -148,13 +148,13 @@ jobs:
           NIUMADEV_VERSION: ${{ inputs.version }}
           NMT_SPARKLE_FRAMEWORK_DIR: ${{ env.SPARKLE_DIR }}
           MACOSX_DEPLOYMENT_TARGET: '13.0'
-        run: CI_RETRY_LABEL="cargo build (macos)" ./scripts/ci-retry.sh cargo build --release --locked -p nmd_app --bin NiuMaDev
+        run: CI_RETRY_LABEL="cargo build (macos)" python3 scripts/ci-retry.py cargo build --release --locked -p nmd_app --bin NiuMaDev
 
       - name: Assemble NiuMaDev.app bundle
         env:
           VERSION: ${{ inputs.version }}
           TAG: ${{ inputs.tag }}
-        run: ./scripts/bundle-macos.sh --profile release --out dist --version "$VERSION" --label "$TAG"
+        run: python3 scripts/bundle-macos.py --profile release --out dist --version "$VERSION" --label "$TAG"
 
       - name: Stamp Sparkle distribution metadata
         env:
@@ -199,7 +199,7 @@ jobs:
         run: |
           app=dist/NiuMaDev.app
           fw="$app/Contents/Frameworks/Sparkle.framework"
-          sign() { CI_RETRY_LABEL="codesign" ./scripts/ci-retry.sh codesign --force --options runtime --timestamp --sign "$IDENTITY" "$@"; }
+          sign() { CI_RETRY_LABEL="codesign" python3 scripts/ci-retry.py codesign --force --options runtime --timestamp --sign "$IDENTITY" "$@"; }
 
           sign "$fw/Versions/B/Autoupdate"
           sign "$fw/Versions/B/Updater.app"
@@ -219,14 +219,14 @@ jobs:
           echo "$NMT_AC_API_KEY_P8" | base64 --decode > "$RUNNER_TEMP/api_key.p8"
 
           ditto -c -k --sequesterRsrc --keepParent "$app" "$RUNNER_TEMP/notarize.zip"
-          CI_RETRY_LABEL="notarytool submit (app)" ./scripts/ci-retry.sh xcrun notarytool submit "$RUNNER_TEMP/notarize.zip" \
+          CI_RETRY_LABEL="notarytool submit (app)" python3 scripts/ci-retry.py xcrun notarytool submit "$RUNNER_TEMP/notarize.zip" \
             --key "$RUNNER_TEMP/api_key.p8" \
             --key-id "$NMT_AC_API_KEY_ID" \
             --issuer "$NMT_AC_API_ISSUER_ID" \
             --wait --timeout 30m --no-progress
           rm -f "$RUNNER_TEMP/api_key.p8"
 
-          CI_RETRY_LABEL="stapler staple (app)" ./scripts/ci-retry.sh xcrun stapler staple "$app"
+          CI_RETRY_LABEL="stapler staple (app)" python3 scripts/ci-retry.py xcrun stapler staple "$app"
           xcrun stapler validate "$app"
           spctl -a -t exec -vvv "$app"
 
@@ -239,19 +239,19 @@ jobs:
           DMG: ${{ steps.names.outputs.dmg }}
         run: |
           trap 'rm -f "$RUNNER_TEMP/api_key.p8"' EXIT
-          CI_RETRY_LABEL="make-dmg" ./scripts/ci-retry.sh ./scripts/make-dmg.sh dist/NiuMaDev.app "dist/$DMG"
+          CI_RETRY_LABEL="make-dmg" python3 scripts/ci-retry.py python3 scripts/make-dmg.py dist/NiuMaDev.app "dist/$DMG"
 
-          CI_RETRY_LABEL="codesign (dmg)" ./scripts/ci-retry.sh codesign --force --timestamp --sign "$NMT_MACOS_SIGN_IDENTITY" "dist/$DMG"
+          CI_RETRY_LABEL="codesign (dmg)" python3 scripts/ci-retry.py codesign --force --timestamp --sign "$NMT_MACOS_SIGN_IDENTITY" "dist/$DMG"
 
           echo "$NMT_AC_API_KEY_P8" | base64 --decode > "$RUNNER_TEMP/api_key.p8"
-          CI_RETRY_LABEL="notarytool submit (dmg)" ./scripts/ci-retry.sh xcrun notarytool submit "dist/$DMG" \
+          CI_RETRY_LABEL="notarytool submit (dmg)" python3 scripts/ci-retry.py xcrun notarytool submit "dist/$DMG" \
             --key "$RUNNER_TEMP/api_key.p8" \
             --key-id "$NMT_AC_API_KEY_ID" \
             --issuer "$NMT_AC_API_ISSUER_ID" \
             --wait --timeout 30m --no-progress
           rm -f "$RUNNER_TEMP/api_key.p8"
 
-          CI_RETRY_LABEL="stapler staple (dmg)" ./scripts/ci-retry.sh xcrun stapler staple "dist/$DMG"
+          CI_RETRY_LABEL="stapler staple (dmg)" python3 scripts/ci-retry.py xcrun stapler staple "dist/$DMG"
           xcrun stapler validate "dist/$DMG"
           spctl -a -t open --context context:primary-signature -vvv "dist/$DMG"
 

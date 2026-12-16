@@ -65,7 +65,7 @@ targets:
         optional: true
     preBuildScripts:
       - name: Build Rust core
-        script: '"$SRCROOT/../../scripts/build-ios-core.sh"'
+        script: 'python3 "$SRCROOT/../../scripts/build-ios-core.py"'
         basedOnDependencyAnalysis: false
         showEnvVarsInLog: false
         outputFiles:

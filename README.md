@@ -46,7 +46,7 @@ cargo run --bin NiuMaDev
 To build a portable release archive:
 
 ```powershell
-pwsh -File scripts/package-windows.ps1 -Locked
+python scripts/package-windows.py --locked
 ```
 
 To skip installing Zig and link the checked-in prebuilt `libghostty-vt` archive instead:
@@ -60,7 +60,7 @@ cargo run --bin NiuMaDev
 
 ```sh
 cargo build --locked -p nmd_app --bin NiuMaDev
-scripts/bundle-macos.sh --profile debug --out target/macos
+python3 scripts/bundle-macos.py --profile debug --out target/macos
 open target/macos/NiuMaDev.app
 ```
 
@@ -68,7 +68,7 @@ The bundle includes the icon at standard and Retina resolutions and is ad-hoc si
 
 ```sh
 cargo build --locked --release -p nmd_app --bin NiuMaDev
-scripts/bundle-macos.sh --profile release --out dist
+python3 scripts/bundle-macos.py --profile release --out dist
 ```
 
 ### Web Remote PWA & iOS Companion

@@ -51,8 +51,8 @@ jobs:
       - name: Install wasm32 target and binaryen
         shell: bash
         run: |
-          CI_RETRY_LABEL="rustup target add" ./scripts/ci-retry.sh rustup target add wasm32-unknown-unknown
-          CI_RETRY_LABEL="apt-get install binaryen" ./scripts/ci-retry.sh bash -euo pipefail -c '
+          CI_RETRY_LABEL="rustup target add" python3 scripts/ci-retry.py rustup target add wasm32-unknown-unknown
+          CI_RETRY_LABEL="apt-get install binaryen" python3 scripts/ci-retry.py bash -euo pipefail -c '
             sudo apt-get update -y
             sudo apt-get install -y binaryen
           '
@@ -73,12 +73,12 @@ jobs:
         shell: bash
         run: |
           if ! command -v wasm-bindgen >/dev/null 2>&1 || [ "$(wasm-bindgen --version)" != "wasm-bindgen 0.2.130" ]; then
-            CI_RETRY_LABEL="cargo install wasm-bindgen-cli" ./scripts/ci-retry.sh cargo install --locked wasm-bindgen-cli --version 0.2.130
+            CI_RETRY_LABEL="cargo install wasm-bindgen-cli" python3 scripts/ci-retry.py cargo install --locked wasm-bindgen-cli --version 0.2.130
           fi
 
       - name: Build and optimize nmd_web_core WASM
         shell: bash
-        run: CI_RETRY_LABEL="build-web-core" ./scripts/ci-retry.sh bash scripts/build-web-core.sh
+        run: CI_RETRY_LABEL="build-web-core" python3 scripts/ci-retry.py python3 scripts/build-web-core.py
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
@@ -95,7 +95,7 @@ jobs:
       - name: Install web dependencies
         shell: bash
         working-directory: NiuMaDev/web
-        run: CI_RETRY_LABEL="pnpm install (web)" "$GITHUB_WORKSPACE/NiuMaDev/scripts/ci-retry.sh" pnpm install --frozen-lockfile
+        run: CI_RETRY_LABEL="pnpm install (web)" python3 "$GITHUB_WORKSPACE/NiuMaDev/scripts/ci-retry.py" pnpm install --frozen-lockfile
 
       - name: Typecheck, test, build, and dry-run Cloudflare deploy
         shell: bash
@@ -117,4 +117,4 @@ jobs:
             echo "Skipping production Cloudflare deploy: CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID is unset"
             exit 0
           fi
-          CI_RETRY_LABEL="deploy web PWA" "$GITHUB_WORKSPACE/NiuMaDev/scripts/ci-retry.sh" pnpm run cf:deploy
+          CI_RETRY_LABEL="deploy web PWA" python3 "$GITHUB_WORKSPACE/NiuMaDev/scripts/ci-retry.py" pnpm run cf:deploy
