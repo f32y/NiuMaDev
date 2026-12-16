@@ -3,11 +3,11 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    AppContext, ClipboardEntry, ClipboardItem, Context, Entity, EntityInputHandler, FocusHandle,
-    Image, ImageFormat, InteractiveElement, IntoElement, Modifiers, MouseButton, MouseExitEvent,
-    OperatingSystem, ParentElement, Render, ScrollDelta, ScrollEvent, ScrollHandle, ScrollSource,
-    SharedString, StatefulInteractiveElement, Styled, StyledText, TestAppContext, TouchPhase,
-    VisualTestContext, Window, WindowAppearance, div, point, px, size,
+    AppContext, ClipboardEntry, ClipboardItem, Context, Edges, Entity, EntityInputHandler,
+    FocusHandle, Image, ImageFormat, InteractiveElement, IntoElement, Modifiers, MouseButton,
+    MouseExitEvent, OperatingSystem, ParentElement, Render, ScrollDelta, ScrollEvent, ScrollHandle,
+    ScrollSource, SharedString, StatefulInteractiveElement, Styled, StyledText, TestAppContext,
+    TouchPhase, VisualTestContext, Window, WindowAppearance, div, point, px, size,
 };
 use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, AnimatedPresence, Checkbox, CollapsibleReveal,
@@ -2771,6 +2771,122 @@ fn text_area_auto_scrolls_cursor_on_edit_and_supports_overflow_scrollbar(cx: &mu
     assert!(
         (pasted_scroll_y - pasted_max_scroll_y).abs() <= 1.0,
         "pasting overflowing text from empty state must scroll to bottom: scroll={pasted_scroll_y}, max={pasted_max_scroll_y}"
+    );
+}
+
+#[gpui::test]
+fn text_area_content_padding_applies_to_desired_height_layout_and_scroll(cx: &mut TestAppContext) {
+    struct CompactHost {
+        area: Entity<TextAreaView>,
+        render_count: Cell<usize>,
+    }
+
+    impl Render for CompactHost {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            self.render_count.set(self.render_count.get() + 1);
+
+            div().w(px(280.0)).child(
+                div()
+                    .debug_selector(|| "compact-textarea-host".to_string())
+                    .w_full()
+                    .child(self.area.clone()),
+            )
+        }
+    }
+
+    cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light));
+
+    let (host, visual_cx) = cx.add_window_view(|_window, cx| {
+        let area = cx.new(|cx| {
+            TextAreaView::new(cx)
+                .frameless(true)
+                .content_padding(Edges {
+                    top: px(4.0),
+                    right: px(10.0),
+                    bottom: px(4.0),
+                    left: px(4.0),
+                })
+                .min_lines(1)
+                .max_lines(3)
+                .placeholder("Ask a side question...")
+        });
+
+        CompactHost {
+            area,
+            render_count: Cell::new(0),
+        }
+    });
+
+    visual_cx.run_until_parked();
+
+    let area = host.read_with(visual_cx, |h, _| h.area.clone());
+    let desired_single = area.read_with(visual_cx, |a, _| f32::from(a.desired_height()));
+
+    assert!(
+        (desired_single - 28.0).abs() <= 0.5,
+        "single-line compact textarea desired_height should be 28px (4+20+4), got {desired_single}"
+    );
+
+    let host_bounds = visual_cx
+        .debug_bounds("compact-textarea-host")
+        .expect("compact textarea host bounds");
+
+    let text_bounds = area
+        .read_with(visual_cx, |a, _| a.text_bounds())
+        .expect("compact textarea painted text bounds");
+
+    let top_pad = f32::from(text_bounds.top() - host_bounds.top());
+    let bottom_pad = f32::from(host_bounds.bottom() - text_bounds.bottom());
+
+    assert!(
+        (top_pad - 4.0).abs() <= 0.5 && (bottom_pad - 4.0).abs() <= 0.5,
+        "custom symmetric content_padding must yield 4px top/bottom margins (top={top_pad}, bottom={bottom_pad})"
+    );
+
+    let settled = host.read_with(visual_cx, |h, _| h.render_count.get());
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        host.read_with(visual_cx, |h, _| h.render_count.get()),
+        settled,
+        "settled TextAreaView with content_padding must incur zero idle redraws"
+    );
+
+    // Overflow past max_lines (3) must clamp desired_height to 68px (3*20+8) and scroll to end.
+    area.update_in(visual_cx, |a, window, cx| {
+        window.focus(&gpui::Focusable::focus_handle(a, cx), cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    for line in 1..=5 {
+        visual_cx.simulate_input(&format!("line {line}"));
+
+        if line < 5 {
+            visual_cx.simulate_keystrokes("shift-enter");
+        }
+
+        visual_cx.run_until_parked();
+    }
+
+    let (desired_overflow, scroll_y, max_scroll_y) = area.read_with(visual_cx, |a, _| {
+        let handle = a.scroll_handle();
+
+        (
+            f32::from(a.desired_height()),
+            -f32::from(handle.offset().y),
+            f32::from(handle.max_offset().y),
+        )
+    });
+
+    assert!(
+        (desired_overflow - 68.0).abs() <= 0.5,
+        "3-line max compact textarea desired_height should clamp to 68px, got {desired_overflow}"
+    );
+    assert!(
+        max_scroll_y >= 35.0 && (scroll_y - max_scroll_y).abs() <= 1.0,
+        "overflowing compact textarea must auto-scroll to bottom including pad_bottom: scroll={scroll_y}, max={max_scroll_y}"
     );
 }
 

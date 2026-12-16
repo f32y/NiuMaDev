@@ -23797,6 +23797,175 @@ async fn side_chat_send_message_lays_out_transcript_and_does_not_panic_in_scroll
 }
 
 #[gpui::test]
+async fn side_chat_composer_centers_single_line_input_and_aligns_multiline_send_button(
+    cx: &mut TestAppContext,
+) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+
+    init_test_app(cx);
+
+    let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
+
+    wait_for_runtime(&bridge, visual_cx).await;
+
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
+
+    let main_chat = store.update(visual_cx, |store, cx| {
+        let ws = store
+            .add_workspace(
+                "/tmp/nmd-side-chat-composer-align-test".to_string(),
+                Some("SideAlign".to_string()),
+                cx,
+            )
+            .expect("add workspace");
+
+        store
+            .create_chat(Some(ws.id.clone()), None, Some("Main Chat".to_string()), cx)
+            .expect("main_chat")
+    });
+
+    store.update(visual_cx, |store, cx| {
+        store.toggle_right_panel(&main_chat.chat_id, cx);
+    });
+
+    let _side = store
+        .update(visual_cx, |store, cx| {
+            store.create_side_chat(&main_chat.chat_id, Some("Side".to_string()), cx)
+        })
+        .await
+        .expect("create side chat");
+
+    visual_cx.run_until_parked();
+
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(600));
+
+    let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    let right_sidebar = view.read_with(visual_cx, |v, cx| {
+        v.workspace_view().read(cx).right_sidebar().clone()
+    });
+
+    let (side_input, side_input_focus) = right_sidebar.read_with(visual_cx, |panel, cx| {
+        (
+            panel
+                .active_side_chat_input_for_test(cx)
+                .expect("active side chat input"),
+            panel
+                .active_side_chat_focus_handle_for_test(cx)
+                .expect("active side chat focus handle"),
+        )
+    });
+
+    let assert_single_line_centered = |visual_cx: &mut VisualTestContext, stage: &str| {
+        let box_bounds = visual_cx
+            .debug_bounds("side-chat-composer-box")
+            .expect("side-chat-composer-box bounds");
+
+        let send_bounds = visual_cx
+            .debug_bounds("side-chat-composer-send")
+            .expect("side-chat-composer-send bounds");
+
+        let text_bounds = side_input
+            .read_with(visual_cx, |input, _| input.text_bounds())
+            .expect("side chat input text bounds");
+
+        let text_top_gap = f32::from(text_bounds.top() - box_bounds.top());
+        let text_bottom_gap = f32::from(box_bounds.bottom() - text_bounds.bottom());
+        let btn_top_gap = f32::from(send_bounds.top() - box_bounds.top());
+        let btn_bottom_gap = f32::from(box_bounds.bottom() - send_bounds.bottom());
+
+        assert!(
+            (text_top_gap - text_bottom_gap).abs() <= 0.5,
+            "{stage}: single-line text must be vertically centered in composer box (top={text_top_gap}, bottom={text_bottom_gap})"
+        );
+        assert!(
+            (btn_top_gap - btn_bottom_gap).abs() <= 0.5,
+            "{stage}: send button must be vertically centered on single line (top={btn_top_gap}, bottom={btn_bottom_gap})"
+        );
+        assert!(
+            (f32::from(text_bounds.center().y) - f32::from(send_bounds.center().y)).abs() <= 0.5,
+            "{stage}: text center ({}) must align with send button center ({})",
+            f32::from(text_bounds.center().y),
+            f32::from(send_bounds.center().y)
+        );
+    };
+
+    // 1. Default empty/placeholder single-line state.
+    assert_single_line_centered(visual_cx, "empty placeholder");
+
+    // 2. Focused single-line input state.
+    visual_cx.update(|window, cx| {
+        window.focus(&side_input_focus, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    visual_cx.simulate_input("single line prompt");
+    visual_cx.run_until_parked();
+
+    assert_single_line_centered(visual_cx, "single line text");
+
+    let single_box_bounds = visual_cx
+        .debug_bounds("side-chat-composer-box")
+        .expect("single-line composer box bounds");
+
+    let single_send_bounds = visual_cx
+        .debug_bounds("side-chat-composer-send")
+        .expect("single-line send bounds");
+
+    let single_btn_bottom_gap = f32::from(single_box_bounds.bottom() - single_send_bounds.bottom());
+
+    // 3. Multi-line expansion keeps the send button anchored at bottom-right and aligned with the last line.
+    visual_cx.simulate_keystrokes("shift-enter");
+    visual_cx.simulate_input("line 2");
+    visual_cx.simulate_keystrokes("shift-enter");
+    visual_cx.simulate_input("line 3");
+    visual_cx.run_until_parked();
+
+    let multi_box_bounds = visual_cx
+        .debug_bounds("side-chat-composer-box")
+        .expect("multi-line composer box bounds");
+
+    let multi_send_bounds = visual_cx
+        .debug_bounds("side-chat-composer-send")
+        .expect("multi-line send bounds");
+
+    let multi_text_bounds = side_input
+        .read_with(visual_cx, |input, _| input.text_bounds())
+        .expect("multi-line input text bounds");
+
+    assert!(
+        f32::from(multi_text_bounds.size.height) >= 58.0,
+        "3 lines of text should grow text height to ~60px, got {}",
+        f32::from(multi_text_bounds.size.height)
+    );
+    assert!(
+        f32::from(multi_box_bounds.size.height) > f32::from(single_box_bounds.size.height) + 35.0,
+        "composer box should expand for 3 lines"
+    );
+
+    let multi_btn_bottom_gap = f32::from(multi_box_bounds.bottom() - multi_send_bounds.bottom());
+
+    assert!(
+        (multi_btn_bottom_gap - single_btn_bottom_gap).abs() <= 0.5,
+        "send button must keep bottom inset across multi-line expansion (single={single_btn_bottom_gap}, multi={multi_btn_bottom_gap})"
+    );
+
+    let last_line_center_y = f32::from(multi_text_bounds.bottom()) - 10.0;
+
+    assert!(
+        (f32::from(multi_send_bounds.center().y) - last_line_center_y).abs() <= 0.5,
+        "send button center ({}) must align with last text line center ({last_line_center_y})",
+        f32::from(multi_send_bounds.center().y)
+    );
+}
+
+#[gpui::test]
 async fn empty_chat_tab_shows_close_button_disables_archive_menu_and_switches_on_content(
     cx: &mut TestAppContext,
 ) {

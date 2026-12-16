@@ -314,6 +314,17 @@ impl RightSidebarPane {
         Some(hosted.pane.read(cx).input_focus_handle(cx))
     }
 
+    #[cfg(test)]
+    pub(crate) fn active_side_chat_input_for_test(
+        &self,
+        cx: &gpui::App,
+    ) -> Option<Entity<nmd_ui::TextAreaView>> {
+        let active_id = self.panel_state.active_side_chat_id()?;
+        let hosted = self.side_panes.get(active_id)?;
+
+        Some(hosted.pane.read(cx).input_view().clone())
+    }
+
     pub(crate) fn active_side_chat_working(&self, cx: &gpui::App) -> bool {
         let Some(active_id) = self.panel_state.active_side_chat_id() else {
             return false;

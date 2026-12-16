@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyWindowHandle, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    AnyWindowHandle, App, AppContext, Context, Edges, Entity, EventEmitter, FocusHandle, Focusable,
     FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Render, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Task, Window, div, px,
 };
@@ -151,6 +151,15 @@ impl SideChatPane {
         let input = cx.new(|cx| {
             TextAreaView::new(cx)
                 .frameless(true)
+                // 4px top/bottom padding + 20px line height = 28px single-line height, matching
+                // the 28px send/stop button so both center vertically on one line and keep the
+                // button aligned with the last line after wrapping.
+                .content_padding(Edges {
+                    top: px(4.0),
+                    right: px(10.0),
+                    bottom: px(4.0),
+                    left: px(4.0),
+                })
                 .min_lines(1)
                 .max_lines(5)
                 .submit_shortcut(submit_shortcut)
@@ -290,6 +299,11 @@ impl SideChatPane {
     #[cfg(test)]
     pub(crate) fn chat_view(&self) -> &Entity<ChatView> {
         &self.chat_view
+    }
+
+    #[cfg(test)]
+    pub(crate) fn input_view(&self) -> &Entity<TextAreaView> {
+        &self.input
     }
 
     pub(crate) fn is_working(&self) -> bool {
@@ -980,10 +994,12 @@ impl SideChatPane {
             })
             .child(
                 div()
+                    .debug_selector(|| "side-chat-composer-box".to_string())
                     .flex()
                     .items_end()
                     .gap(px(6.0))
-                    .px(px(8.0))
+                    .pl(px(8.0))
+                    .pr(px(6.0))
                     .py(px(6.0))
                     .rounded(px(10.0))
                     .bg(theme.bg_panel)

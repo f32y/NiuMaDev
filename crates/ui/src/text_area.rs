@@ -4,7 +4,7 @@ use std::panic::Location;
 use std::rc::Rc;
 
 use gpui::{
-    App, AvailableSpace, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId,
+    App, AvailableSpace, Bounds, ClipboardItem, Context, CursorStyle, Edges, Element, ElementId,
     ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
     GlobalElementId, InspectorElementId, InteractiveElement, IntoElement, LayoutId, PaintQuad,
     ParentElement, Pixels, Point, Render, ScrollHandle, SharedString, StatefulInteractiveElement,
@@ -104,6 +104,7 @@ pub struct TextAreaView {
     min_lines: usize,
     max_lines: usize,
     frameless: bool,
+    content_padding: Option<Edges<Pixels>>,
     disabled: bool,
     capture_navigation_keys: bool,
     paste_interceptor: Option<PasteInterceptor>,
@@ -143,6 +144,7 @@ impl TextAreaView {
             min_lines: 2,
             max_lines: 8,
             frameless: false,
+            content_padding: None,
             disabled: false,
             capture_navigation_keys: false,
             paste_interceptor: None,
@@ -185,6 +187,36 @@ impl TextAreaView {
         self
     }
 
+    /// Overrides the inner scroll viewport padding instead of using the default frameless or
+    /// bordered presets, allowing compact single-line composers to center text and action buttons.
+    pub fn content_padding(mut self, padding: Edges<Pixels>) -> Self {
+        self.content_padding = Some(padding);
+
+        self
+    }
+
+    fn resolved_padding(&self) -> Edges<Pixels> {
+        if let Some(padding) = self.content_padding {
+            return padding;
+        }
+
+        if self.frameless {
+            Edges {
+                top: px(12.0),
+                right: px(16.0),
+                bottom: px(6.0),
+                left: px(16.0),
+            }
+        } else {
+            Edges {
+                top: px(10.0),
+                right: px(14.0),
+                bottom: px(10.0),
+                left: px(14.0),
+            }
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.buffer.is_empty()
     }
@@ -217,7 +249,8 @@ impl TextAreaView {
     }
 
     pub fn desired_height(&self) -> Pixels {
-        let pad = if self.frameless { 18.0 } else { 20.0 };
+        let padding = self.resolved_padding();
+        let pad = f32::from(padding.top) + f32::from(padding.bottom);
 
         let min_h = self.min_lines as f32 * LINE_HEIGHT;
         let max_h = self.max_lines as f32 * LINE_HEIGHT;
@@ -258,6 +291,11 @@ impl TextAreaView {
 
     pub fn scroll_handle(&self) -> &ScrollHandle {
         &self.scroll_handle
+    }
+
+    /// Returns the most recently painted bounds of the inner text content region.
+    pub fn text_bounds(&self) -> Option<Bounds<Pixels>> {
+        self.last_bounds
     }
 
     pub fn replace_byte_range(
@@ -557,11 +595,9 @@ impl TextAreaView {
             return false;
         };
 
-        let (pad_top, pad_bottom) = if self.frameless {
-            (12.0, 6.0)
-        } else {
-            (10.0, 10.0)
-        };
+        let padding = self.resolved_padding();
+        let pad_top = f32::from(padding.top);
+        let pad_bottom = f32::from(padding.bottom);
 
         let cursor_top = f32::from(cursor_pos.y);
         let cursor_bottom = pad_top + cursor_top + LINE_HEIGHT + pad_bottom;
@@ -1135,13 +1171,15 @@ impl Render for TextAreaView {
             container = container.opacity(0.5);
         }
 
-        let (pad_x, pad_top, pad_bottom) = if self.frameless {
-            (px(16.0), px(12.0), px(6.0))
-        } else {
-            (px(14.0), px(10.0), px(10.0))
-        };
+        let padding = self.resolved_padding();
 
-        let (scrollbar_top, scrollbar_bottom, scrollbar_right) = if self.frameless {
+        let (scrollbar_top, scrollbar_bottom, scrollbar_right) = if self.content_padding.is_some() {
+            (
+                padding.top.min(px(4.0)),
+                padding.bottom.min(px(4.0)),
+                px(0.0),
+            )
+        } else if self.frameless {
             (px(10.0), px(4.0), px(2.0))
         } else {
             (px(4.0), px(4.0), px(0.0))
@@ -1153,11 +1191,12 @@ impl Render for TextAreaView {
                     .id("nmt-textarea-scroll")
                     .track_scroll(&self.scroll_handle)
                     .w_full()
-                    .max_h(max_height + pad_top + pad_bottom)
+                    .max_h(max_height + padding.top + padding.bottom)
                     .overflow_y_scroll()
-                    .px(pad_x)
-                    .pt(pad_top)
-                    .pb(pad_bottom)
+                    .pt(padding.top)
+                    .pr(padding.right)
+                    .pb(padding.bottom)
+                    .pl(padding.left)
                     .child(MultiLineTextElement {
                         input: cx.entity(),
                         min_height,
