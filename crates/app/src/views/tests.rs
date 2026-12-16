@@ -24368,3 +24368,863 @@ async fn create_local_chat_defers_sqlite_persistence_until_session_or_dependent_
         "replacement empty chat from /new must stay unpersisted until used"
     );
 }
+
+#[gpui::test]
+async fn composer_persists_and_restores_multi_tab_drafts_with_media_and_refs_across_restart(
+    cx: &mut TestAppContext,
+) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let ws_dir = TempDir::new().expect("workspace dir");
+
+    let bridge = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("open disk bridge");
+
+    init_test_app(cx);
+
+    let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
+
+    wait_for_runtime(&bridge, visual_cx).await;
+
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
+
+    let (chat_a, chat_b) = store.update(visual_cx, |store, cx| {
+        let ws = store
+            .add_workspace(
+                ws_dir.path().to_string_lossy().to_string(),
+                Some("DraftPersist".to_string()),
+                cx,
+            )
+            .expect("add workspace");
+
+        let a = store
+            .create_chat(Some(ws.id.clone()), None, Some("Tab A".to_string()), cx)
+            .expect("create chat A");
+
+        let b = store
+            .create_chat(Some(ws.id.clone()), None, Some("Tab B".to_string()), cx)
+            .expect("create chat B");
+
+        store.select_chat(&a.chat_id, cx);
+
+        (a, b)
+    });
+
+    visual_cx.run_until_parked();
+
+    let composer = view.read_with(visual_cx, |v, cx| {
+        v.workspace_view().read(cx).composer_view().clone()
+    });
+
+    let rev_before = store.read_with(visual_cx, |s, _| {
+        (
+            s.data_revision(),
+            s.settings_revision(),
+            s.chats_catalog_revision(),
+            s.feed_revision(),
+        )
+    });
+
+    let file_ref = FileReference {
+        relative_path: "src/auth.rs".to_string(),
+        absolute_path: ws_dir
+            .path()
+            .join("src/auth.rs")
+            .to_string_lossy()
+            .to_string(),
+        kind: FileReferenceKind::File,
+    };
+
+    composer.update_in(visual_cx, |composer, window, cx| {
+        composer.set_draft_text("Refactor auth pipeline", window, cx);
+        composer.attach_image_for_test(TINY_PNG.to_vec(), "image/png", cx);
+        composer.add_file_reference(file_ref.clone(), Some(window), cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    // Persisting drafts must never bump AppState UI revisions (zero extra redraws while typing).
+    let rev_after = store.read_with(visual_cx, |s, _| {
+        (
+            s.data_revision(),
+            s.settings_revision(),
+            s.chats_catalog_revision(),
+            s.feed_revision(),
+        )
+    });
+
+    assert_eq!(
+        rev_before, rev_after,
+        "saving composer drafts must not bump AppState revision counters"
+    );
+
+    // Switch to Tab B (flushing Tab A immediately) and type a fresh draft without waiting for debounce.
+    store.update(visual_cx, |store, cx| {
+        store.select_chat(&chat_b.chat_id, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    composer.update_in(visual_cx, |composer, window, cx| {
+        composer.set_draft_text("Follow up on benchmarks", window, cx);
+    });
+
+    // Immediately flush (simulating window close / quit / update restart before debounce fires).
+    view.update(visual_cx, |main_view, cx| {
+        main_view.flush_pending_drafts(cx);
+    });
+
+    bridge.shutdown().await;
+
+    // Reopen SQLite + BlobStore from disk to verify cross-restart recovery and blob GC protection.
+    let reopened = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("reopen disk bridge");
+
+    let prune_before = reopened
+        .prune_orphan_blobs()
+        .await
+        .expect("prune blobs with active draft");
+
+    assert_eq!(
+        prune_before.pruned_count, 0,
+        "draft image blob must be protected by transcript_media_refs across restarts"
+    );
+
+    let (reopened_view, reopened_cx) = mount_main_view(reopened.clone(), cx);
+
+    wait_for_runtime(&reopened, reopened_cx).await;
+
+    let reopened_store = reopened_view.read_with(reopened_cx, |v, _| v.state().clone());
+
+    let reopened_composer = reopened_view.read_with(reopened_cx, |v, cx| {
+        v.workspace_view().read(cx).composer_view().clone()
+    });
+
+    // Active Tab B's draft is restored immediately on startup.
+    assert_eq!(
+        reopened_store.read_with(reopened_cx, |s, _| s.active_chat_id().cloned()),
+        Some(chat_b.chat_id.clone())
+    );
+    assert_eq!(
+        reopened_composer.read_with(reopened_cx, |c, cx| c.draft_text(cx)),
+        "Follow up on benchmarks"
+    );
+
+    // Switching to Tab A restores its text, image attachment, and @ file reference.
+    reopened_store.update(reopened_cx, |store, cx| {
+        store.select_chat(&chat_a.chat_id, cx);
+    });
+
+    reopened_cx.run_until_parked();
+
+    assert_eq!(
+        reopened_composer.read_with(reopened_cx, |c, cx| c.draft_text(cx)),
+        "Refactor auth pipeline"
+    );
+    assert_eq!(
+        reopened_composer.read_with(reopened_cx, |c, _| c.attachments_len()),
+        1
+    );
+    assert_eq!(
+        reopened_composer.read_with(reopened_cx, |c, _| c.references().to_vec()),
+        vec![file_ref]
+    );
+
+    // Manually clearing Tab B removes its persisted draft immediately.
+    reopened_store.update(reopened_cx, |store, cx| {
+        store.select_chat(&chat_b.chat_id, cx);
+    });
+
+    reopened_cx.run_until_parked();
+
+    reopened_composer.update_in(reopened_cx, |composer, window, cx| {
+        composer.set_draft_text("", window, cx);
+    });
+
+    reopened_cx.run_until_parked();
+    reopened.flush_db().await;
+
+    let chat_b_id = chat_b.chat_id.clone();
+
+    assert!(
+        reopened
+            .db_for_test()
+            .read(move |db| db.get_draft(&chat_b_id))
+            .await
+            .expect("query cleared draft")
+            .is_none(),
+        "manually clearing composer input must delete the persisted draft"
+    );
+
+    // Deleting Tab A removes its draft row and releases its blob reference for pruning.
+    reopened_store.update(reopened_cx, |store, cx| {
+        store
+            .delete_chat(&chat_a.chat_id, cx)
+            .expect("delete chat A");
+    });
+
+    reopened_cx.run_until_parked();
+    reopened.flush_db().await;
+
+    let chat_a_id = chat_a.chat_id.clone();
+
+    assert!(
+        reopened
+            .db_for_test()
+            .read(move |db| db.get_draft(&chat_a_id))
+            .await
+            .expect("query deleted chat draft")
+            .is_none(),
+        "deleting a chat must delete its persisted draft"
+    );
+
+    let prune_after = reopened
+        .prune_orphan_blobs()
+        .await
+        .expect("prune blobs after chat deletion");
+
+    assert_eq!(
+        prune_after.pruned_count, 1,
+        "deleting a chat with an unsent image draft must release the image blob for GC"
+    );
+}
+
+#[gpui::test]
+async fn composer_clears_persisted_draft_on_submit_and_preserves_stashed_draft_during_queued_edit(
+    cx: &mut TestAppContext,
+) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let ws_dir = TempDir::new().expect("workspace dir");
+
+    let (release_tx, release_rx) = oneshot::channel::<()>();
+    let release_signal = Arc::new(Mutex::new(Some(release_rx)));
+    let signal_for_factory = Arc::clone(&release_signal);
+
+    struct HoldTurnClient {
+        events_tx: mpsc::UnboundedSender<ClientEvent>,
+        release_signal: Arc<Mutex<Option<oneshot::Receiver<()>>>>,
+    }
+
+    impl TestAgentClient for HoldTurnClient {
+        fn send_prompt(
+            &self,
+            _external_chat_id: ExternalChatId,
+            submission: PromptSubmission,
+        ) -> BoxFuture<'_, Result<PromptOutcome, ChatError>> {
+            let tx = self.events_tx.clone();
+            let signal = Arc::clone(&self.release_signal);
+
+            Box::pin(async move {
+                if submission.text == "hold_turn" {
+                    let _ = tx.send(ClientEvent::AssistantTextDelta {
+                        delta: "holding...".to_string(),
+                    });
+
+                    let rx = signal.lock().take();
+
+                    if let Some(rx) = rx {
+                        let _ = rx.await;
+                    }
+                } else {
+                    let _ = tx.send(ClientEvent::AssistantTextDelta {
+                        delta: format!("done:{}", submission.text),
+                    });
+                }
+
+                Ok(PromptOutcome {
+                    stop_reason: PromptStopReason::EndTurn,
+                    usage: None,
+                })
+            })
+        }
+    }
+
+    let factory = simple_client_factory(move |events_tx| HoldTurnClient {
+        events_tx,
+        release_signal: Arc::clone(&signal_for_factory),
+    });
+
+    let bridge = AppRuntime::open_in_memory_with_factory(temp_dir.path(), Some(factory))
+        .expect("open in-memory bridge");
+
+    init_test_app(cx);
+
+    let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
+
+    wait_for_runtime(&bridge, visual_cx).await;
+
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
+
+    let chat = store.update(visual_cx, |store, cx| {
+        let ws = store
+            .add_workspace(
+                ws_dir.path().to_string_lossy().to_string(),
+                Some("QueueDraft".to_string()),
+                cx,
+            )
+            .expect("add workspace");
+
+        store
+            .create_chat(Some(ws.id), None, Some("QueueChat".to_string()), cx)
+            .expect("create chat")
+    });
+
+    visual_cx.run_until_parked();
+
+    let composer = view.read_with(visual_cx, |v, cx| {
+        v.workspace_view().read(cx).composer_view().clone()
+    });
+
+    // Start a blocking turn and queue a follow-up item.
+    composer.update_in(visual_cx, |composer, window, cx| {
+        composer.set_draft_text("hold_turn", window, cx);
+        composer.submit_current(window, cx);
+    });
+
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            store.read_with(vcx, |s, _| {
+                s.chats()
+                    .iter()
+                    .find(|c| c.chat_id == chat.chat_id)
+                    .is_some_and(|c| c.phase == ChatPhase::Prompting)
+            })
+        })
+        .await,
+        "initial turn must enter prompting"
+    );
+
+    composer.update_in(visual_cx, |composer, window, cx| {
+        composer.set_draft_text("queued item", window, cx);
+        composer.submit_current(window, cx);
+    });
+
+    assert!(
+        pump_until(visual_cx, |vcx| vcx.debug_bounds("queued-edit:0").is_some()).await,
+        "queued item edit button must appear"
+    );
+
+    // Type a real unsent draft, then enter queued-prompt edit mode and modify the queued text.
+    composer.update_in(visual_cx, |composer, window, cx| {
+        composer.set_draft_text("real unsent draft", window, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    click_debug_no_park(visual_cx, "queued-edit:0");
+
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            vcx.debug_bounds("queued-editing-banner").is_some()
+        })
+        .await,
+        "composer must enter queued-prompt edit mode"
+    );
+
+    composer.update_in(visual_cx, |composer, window, cx| {
+        composer.set_draft_text("editing queued text", window, cx);
+    });
+
+    // Flushing while editing a queued prompt must preserve the stashed real draft, not the queued text.
+    view.update(visual_cx, |main_view, cx| {
+        main_view.flush_pending_drafts(cx);
+    });
+
+    bridge.flush_db().await;
+
+    let chat_id_check = chat.chat_id.clone();
+
+    let saved = bridge
+        .db_for_test()
+        .read(move |db| db.get_draft(&chat_id_check))
+        .await
+        .expect("read draft during queued edit")
+        .expect("stashed draft must be persisted");
+
+    assert_eq!(saved.text, "real unsent draft");
+
+    // Cancel queued edit, finish turn, submit the real draft, and confirm SQLite draft is cleared.
+    click_debug(visual_cx, "queued-editing-cancel");
+
+    let _ = release_tx.send(());
+
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            store.read_with(vcx, |s, _| {
+                s.chats()
+                    .iter()
+                    .find(|c| c.chat_id == chat.chat_id)
+                    .is_some_and(|c| c.phase == ChatPhase::Ready)
+            })
+        })
+        .await,
+        "held turn and queued follow-up must complete"
+    );
+
+    composer.update_in(visual_cx, |composer, window, cx| {
+        composer.submit_current(window, cx);
+    });
+
+    visual_cx.run_until_parked();
+    bridge.flush_db().await;
+
+    let chat_id_after = chat.chat_id.clone();
+
+    assert!(
+        bridge
+            .db_for_test()
+            .read(move |db| db.get_draft(&chat_id_after))
+            .await
+            .expect("read draft after submit")
+            .is_none(),
+        "submitting a prompt must delete its persisted draft"
+    );
+}
+
+#[gpui::test]
+async fn side_chat_persists_draft_across_restart_and_hands_off_on_promote(cx: &mut TestAppContext) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let ws_dir = TempDir::new().expect("workspace dir");
+
+    let bridge = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("open disk bridge");
+
+    init_test_app(cx);
+
+    let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
+
+    wait_for_runtime(&bridge, visual_cx).await;
+
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
+
+    let main_chat = store.update(visual_cx, |store, cx| {
+        let ws = store
+            .add_workspace(
+                ws_dir.path().to_string_lossy().to_string(),
+                Some("SideDraft".to_string()),
+                cx,
+            )
+            .expect("add workspace");
+
+        store
+            .create_chat(Some(ws.id), None, Some("Main".to_string()), cx)
+            .expect("main chat")
+    });
+
+    let side_1 = store
+        .update(visual_cx, |store, cx| {
+            store.create_side_chat(&main_chat.chat_id, Some("Side 1".to_string()), cx)
+        })
+        .await
+        .expect("create side 1");
+
+    visual_cx.run_until_parked();
+
+    let right_sidebar = view.read_with(visual_cx, |v, cx| {
+        v.workspace_view().read(cx).right_sidebar().clone()
+    });
+
+    let side_1_input = right_sidebar.read_with(visual_cx, |panel, cx| {
+        panel
+            .active_side_chat_input_for_test(cx)
+            .expect("side 1 input")
+    });
+
+    side_1_input.update_in(visual_cx, |input, window, cx| {
+        input.set_text_and_emit("Side question draft", Some(window), cx);
+    });
+
+    let side_2 = store
+        .update(visual_cx, |store, cx| {
+            store.create_side_chat(&main_chat.chat_id, Some("Side 2".to_string()), cx)
+        })
+        .await
+        .expect("create side 2");
+
+    visual_cx.run_until_parked();
+
+    let side_2_input = right_sidebar.read_with(visual_cx, |panel, cx| {
+        panel
+            .active_side_chat_input_for_test(cx)
+            .expect("side 2 input")
+    });
+
+    side_2_input.update_in(visual_cx, |input, window, cx| {
+        input.set_text_and_emit("Promote me draft", Some(window), cx);
+    });
+
+    // Immediately flush without waiting for debounce and shut down SQLite cleanly.
+    view.update(visual_cx, |main_view, cx| {
+        main_view.flush_pending_drafts(cx);
+    });
+
+    bridge.shutdown().await;
+
+    // Reopen from disk and verify both side-chat drafts recover when opened.
+    let reopened = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("reopen disk bridge");
+
+    let (reopened_view, reopened_cx) = mount_main_view(reopened.clone(), cx);
+
+    wait_for_runtime(&reopened, reopened_cx).await;
+
+    let reopened_store = reopened_view.read_with(reopened_cx, |v, _| v.state().clone());
+
+    reopened_store.update(reopened_cx, |store, cx| {
+        store.set_right_panel_open(&main_chat.chat_id, true, cx);
+    });
+
+    assert!(
+        pump_until(reopened_cx, |vcx| {
+            reopened_store.read_with(vcx, |s, _| s.right_panel_state(&main_chat.chat_id).hydrated)
+        })
+        .await,
+        "right panel side chats must hydrate from SQLite"
+    );
+
+    reopened_store.update(reopened_cx, |store, cx| {
+        store.open_side_chat_tab(&main_chat.chat_id, &side_1.chat_id, cx);
+    });
+
+    reopened_cx.run_until_parked();
+
+    let reopened_sidebar = reopened_view.read_with(reopened_cx, |v, cx| {
+        v.workspace_view().read(cx).right_sidebar().clone()
+    });
+
+    let restored_side_1 = reopened_sidebar.read_with(reopened_cx, |panel, cx| {
+        panel
+            .active_side_chat_input_for_test(cx)
+            .expect("restored side 1 input")
+            .read(cx)
+            .text()
+            .to_string()
+    });
+
+    assert_eq!(restored_side_1, "Side question draft");
+
+    // Reopen side_2, edit without waiting for debounce, and promote into a main chat tab.
+    reopened_store.update(reopened_cx, |store, cx| {
+        store.open_side_chat_tab(&main_chat.chat_id, &side_2.chat_id, cx);
+    });
+
+    reopened_cx.run_until_parked();
+
+    let reopened_side_2_input = reopened_sidebar.read_with(reopened_cx, |panel, cx| {
+        panel
+            .active_side_chat_input_for_test(cx)
+            .expect("restored side 2 input")
+    });
+
+    assert_eq!(
+        reopened_side_2_input.read_with(reopened_cx, |input, _| input.text().to_string()),
+        "Promote me draft"
+    );
+
+    reopened_side_2_input.update_in(reopened_cx, |input, window, cx| {
+        input.set_text_and_emit("Promote updated draft", Some(window), cx);
+    });
+
+    reopened_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(600));
+
+    let _ = reopened_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    reopened_cx.run_until_parked();
+
+    click_debug_no_park(reopened_cx, "side-chat-promote-btn");
+
+    assert!(
+        pump_until(reopened_cx, |vcx| {
+            reopened_store.read_with(vcx, |s, _| s.active_chat_id() == Some(&side_2.chat_id))
+        })
+        .await,
+        "promoted side chat must become the active main chat"
+    );
+
+    reopened_cx.run_until_parked();
+
+    let reopened_composer = reopened_view.read_with(reopened_cx, |v, cx| {
+        v.workspace_view().read(cx).composer_view().clone()
+    });
+
+    assert_eq!(
+        reopened_composer.read_with(reopened_cx, |c, cx| c.draft_text(cx)),
+        "Promote updated draft",
+        "promoting a side chat must hand off its latest unsent draft to the main composer"
+    );
+
+    // Deleting side_1 cleans up its persisted draft in SQLite.
+    reopened_store.update(reopened_cx, |store, cx| {
+        store.delete_side_chat(&main_chat.chat_id, &side_1.chat_id, cx);
+    });
+
+    reopened_cx.run_until_parked();
+    reopened.flush_db().await;
+
+    let side_1_id = side_1.chat_id.clone();
+
+    assert!(
+        reopened
+            .db_for_test()
+            .read(move |db| db.get_draft(&side_1_id))
+            .await
+            .expect("read deleted side chat draft")
+            .is_none(),
+        "deleting a side chat must delete its persisted draft"
+    );
+}
+
+#[gpui::test]
+async fn update_install_flushes_pending_draft_before_relaunch_hook(cx: &mut TestAppContext) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let workspace_dir = TempDir::new().expect("workspace dir");
+    let install_dir = temp_dir.path().join("install");
+    let updates_dir = temp_dir.path().join("updates");
+
+    fs::create_dir_all(&install_dir).expect("create install dir");
+    fs::create_dir_all(&updates_dir).expect("create updates dir");
+
+    let bridge = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("open disk bridge");
+
+    init_test_app(cx);
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        let placeholder_config = UpdaterRuntimeConfig {
+            feed_base_url: "http://127.0.0.1:1".to_string(),
+            current_version: "3.0.0".to_string(),
+            target_key: "windows-x86_64".to_string(),
+            updates_dir: updates_dir.clone(),
+            install_dir: Some(install_dir.clone()),
+            use_sparkle: false,
+            auto_schedule: false,
+            quit_on_install: false,
+            install_hook: None,
+        };
+
+        MainView::new_with_bridge_and_updater_config(
+            Instant::now(),
+            bridge.clone(),
+            placeholder_config,
+            window,
+            cx,
+        )
+    });
+
+    wait_for_runtime(&bridge, visual_cx).await;
+
+    let archive_bytes = build_mock_update_zip(b"updated-draft-test-exe");
+    let feed_base_url = spawn_mock_update_feed_server("3.0.1", archive_bytes, visual_cx);
+
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
+    let updater = view.read_with(visual_cx, |v, _| v.updater().clone());
+
+    let chat = store.update(visual_cx, |store, cx| {
+        let ws = store
+            .add_workspace(
+                workspace_dir.path().to_string_lossy().to_string(),
+                Some("UpdateDraft".to_string()),
+                cx,
+            )
+            .expect("add workspace");
+
+        store
+            .create_chat(Some(ws.id), None, Some("DraftTab".to_string()), cx)
+            .expect("create chat")
+    });
+
+    visual_cx.run_until_parked();
+
+    let hook_saw_draft = Arc::new(Mutex::new(None::<Option<String>>));
+    let hook_capture = Arc::clone(&hook_saw_draft);
+    let data_dir_for_hook = temp_dir.path().to_path_buf();
+    let chat_id_for_hook = chat.chat_id.clone();
+
+    let real_config = UpdaterRuntimeConfig {
+        feed_base_url,
+        current_version: "3.0.0".to_string(),
+        target_key: "windows-x86_64".to_string(),
+        updates_dir,
+        install_dir: Some(install_dir),
+        use_sparkle: false,
+        auto_schedule: false,
+        quit_on_install: false,
+        install_hook: Some(Arc::new(move |_archive, _target_install| {
+            // Inspect SQLite on disk inside the install hook (before cx.quit()) to prove
+            // the debounced draft was already flushed before relaunch starts.
+            let reopened = AppRuntime::open_at(data_dir_for_hook.clone())
+                .expect("open disk db inside install hook");
+
+            let hydrated = reopened
+                .hydrate_initial_state()
+                .expect("hydrate inside install hook");
+
+            let text = hydrated
+                .persisted_app_state
+                .drafts
+                .get(&chat_id_for_hook)
+                .map(|draft| draft.text.clone());
+
+            *hook_capture.lock() = Some(text);
+
+            Ok(())
+        })),
+    };
+
+    updater.update(visual_cx, |controller, cx| {
+        *controller = UpdaterController::new_with_config(store.clone(), real_config, cx);
+
+        controller.check_for_updates(true, cx);
+    });
+
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            updater.read_with(vcx, |c, _| c.state().status) == AppUpdateStatus::Available
+        })
+        .await,
+        "update must become available"
+    );
+
+    updater.update(visual_cx, |controller, cx| {
+        controller.download_update(cx);
+    });
+
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            updater.read_with(vcx, |c, _| c.state().status) == AppUpdateStatus::Downloaded
+        })
+        .await,
+        "update must finish downloading"
+    );
+
+    // Type a brand-new draft and immediately trigger install_and_restart (debounce has not fired!).
+    let composer = view.read_with(visual_cx, |v, cx| {
+        v.workspace_view().read(cx).composer_view().clone()
+    });
+
+    composer.update_in(visual_cx, |composer, window, cx| {
+        composer.set_draft_text("Last few characters before update", window, cx);
+    });
+
+    updater.update(visual_cx, |controller, cx| {
+        controller.install_and_restart(cx);
+    });
+
+    assert!(
+        pump_until(visual_cx, |_| hook_saw_draft.lock().is_some()).await,
+        "install hook must execute"
+    );
+
+    assert_eq!(
+        hook_saw_draft.lock().clone(),
+        Some(Some("Last few characters before update".to_string())),
+        "clicking Update & Restart must flush pending debounced drafts to SQLite before relaunch"
+    );
+}
+
+#[gpui::test]
+async fn composer_debounced_save_and_missing_blob_pruning(cx: &mut TestAppContext) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let ws_dir = TempDir::new().expect("workspace dir");
+
+    let bridge = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("open disk bridge");
+
+    init_test_app(cx);
+
+    let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
+
+    wait_for_runtime(&bridge, visual_cx).await;
+
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
+
+    let chat = store.update(visual_cx, |store, cx| {
+        let ws = store
+            .add_workspace(
+                ws_dir.path().to_string_lossy().to_string(),
+                Some("DebounceDraft".to_string()),
+                cx,
+            )
+            .expect("add workspace");
+
+        store
+            .create_chat(Some(ws.id), None, Some("AutoSave".to_string()), cx)
+            .expect("create chat")
+    });
+
+    visual_cx.run_until_parked();
+
+    let composer = view.read_with(visual_cx, |v, cx| {
+        v.workspace_view().read(cx).composer_view().clone()
+    });
+
+    // 1. Typing text persists automatically once the debounce timer fires (no manual flush).
+    composer.update_in(visual_cx, |composer, window, cx| {
+        composer.set_draft_text("Debounced draft text", window, cx);
+    });
+
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(350));
+
+    visual_cx.run_until_parked();
+    bridge.flush_db().await;
+
+    let chat_id_check = chat.chat_id.clone();
+
+    let saved = bridge
+        .db_for_test()
+        .read(move |db| db.get_draft(&chat_id_check))
+        .await
+        .expect("read debounced draft")
+        .expect("debounced draft must be written to SQLite");
+
+    assert_eq!(saved.text, "Debounced draft text");
+
+    // 2. Attach an image, delete the underlying blob file on disk before reopening, and verify
+    //    rehydration gracefully prunes the missing attachment while keeping the draft text.
+    composer.update_in(visual_cx, |composer, _window, cx| {
+        composer.attach_image_for_test(TINY_PNG.to_vec(), "image/png", cx);
+    });
+
+    visual_cx.run_until_parked();
+    bridge.shutdown().await;
+
+    let blobs_dir = temp_dir.path().join("blobs");
+
+    if blobs_dir.exists() {
+        fs::remove_dir_all(&blobs_dir).expect("remove blobs dir to simulate missing media");
+    }
+
+    let reopened = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("reopen disk bridge");
+
+    let (reopened_view, reopened_cx) = mount_main_view(reopened.clone(), cx);
+
+    wait_for_runtime(&reopened, reopened_cx).await;
+
+    let reopened_composer = reopened_view.read_with(reopened_cx, |v, cx| {
+        v.workspace_view().read(cx).composer_view().clone()
+    });
+
+    assert!(
+        pump_until(reopened_cx, |vcx| {
+            reopened_composer.read_with(vcx, |c, _| c.attachments_len() == 0)
+        })
+        .await,
+        "missing draft image blobs must be pruned from composer after restart"
+    );
+
+    assert_eq!(
+        reopened_composer.read_with(reopened_cx, |c, cx| c.draft_text(cx)),
+        "Debounced draft text"
+    );
+
+    reopened.flush_db().await;
+
+    let chat_id_after = chat.chat_id.clone();
+
+    let cleaned = reopened
+        .db_for_test()
+        .read(move |db| db.get_draft(&chat_id_after))
+        .await
+        .expect("read cleaned draft")
+        .expect("draft text must remain after pruning missing blob");
+
+    assert_eq!(cleaned.text, "Debounced draft text");
+    assert!(cleaned.attachments.is_empty());
+}

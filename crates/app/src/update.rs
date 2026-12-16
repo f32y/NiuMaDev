@@ -727,17 +727,23 @@ impl UpdaterController {
         let staging_dir = self.config.updates_dir.join("staging");
         let install_hook = self.config.install_hook.clone();
         let quit_on_install = self.config.quit_on_install;
-
-        let install_task = cx.background_executor().spawn(async move {
-            if let Some(hook) = install_hook {
-                return hook(&archive_path, &install_dir);
-            }
-
-            run_platform_install(&archive_path, &staging_dir, &install_dir)
-        });
+        let bridge = self.store.read(cx).runtime().clone();
 
         self._op_task = Some(cx.spawn(async move |this, cx| {
-            let result = install_task.await;
+            // Wait for any synchronous observer flush (e.g. composer drafts flushed on `Installing`)
+            // to commit to SQLite before launching the updated binary.
+            bridge.flush_db().await;
+
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    if let Some(hook) = install_hook {
+                        return hook(&archive_path, &install_dir);
+                    }
+
+                    run_platform_install(&archive_path, &staging_dir, &install_dir)
+                })
+                .await;
 
             let _ = this.update(cx, |controller, cx| {
                 if controller.active_op_seq != op_seq {

@@ -43,6 +43,7 @@ use nmd_base::FieldPatch;
 use nmd_base::id::{ChatId, ProviderId, TerminalId, TranscriptItemId, WorkspaceId};
 use nmd_chat::usage::RefreshTokenUsageOptions;
 use nmd_i18n::{ResolvedLocale, UiLocale};
+use nmd_protocol::chat::StoredComposerDraft;
 use nmd_protocol::provider::{DiscoveredProviderModel, ProviderStatusSnapshot};
 use nmd_protocol::quota::{ProviderQuotaSnapshot, QuotaDisplayMode};
 use nmd_protocol::state::FrameRateLimit;
@@ -187,6 +188,7 @@ pub struct AppState {
     sidebar_width: f32,
     right_panel_width: f32,
     right_panels: HashMap<ChatId, ChatRightPanelState>,
+    drafts: HashMap<ChatId, StoredComposerDraft>,
     nav_history: NavHistory,
     background_views: BackgroundViewLru,
     last_evicted_chat_id: Option<ChatId>,
@@ -278,6 +280,14 @@ impl AppState {
 
         let ui_state = hydrated.persisted_app_state.desktop_ui;
         let preferences = hydrated.persisted_app_state.preferences;
+
+        let drafts: HashMap<ChatId, StoredComposerDraft> = hydrated
+            .persisted_app_state
+            .drafts
+            .into_iter()
+            .filter(|(_, draft)| !draft.is_empty())
+            .collect();
+
         let custom_themes = hydrated.custom_themes;
         let mcp_servers = hydrated.mcp_servers;
         let repo_script_trusts = hydrated.repo_script_trusts;
@@ -410,6 +420,7 @@ impl AppState {
             sidebar_width,
             right_panel_width,
             right_panels: HashMap::new(),
+            drafts,
             nav_history: NavHistory::new(initial_target),
             background_views,
             last_evicted_chat_id: None,
@@ -1439,8 +1450,12 @@ impl AppState {
         for (chat_id, persisted) in &deleted_chats {
             if !persisted {
                 self.runtime.discard_unpersisted_chat(chat_id, cx);
+            } else {
+                self.runtime.cancel_pending_draft_write(chat_id);
             }
 
+            self.drafts.remove(chat_id);
+            self.cleanup_right_panel_for_chat(chat_id);
             self.background_views.remove(chat_id);
             self.nav_history.remove_chat(chat_id);
         }

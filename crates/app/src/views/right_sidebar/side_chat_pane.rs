@@ -15,7 +15,7 @@ use nmd_chat_ui::{
     PromptCardsPanelStyle,
 };
 use nmd_i18n::{UiLocale, tr};
-use nmd_protocol::chat::{ChatPatch, ChatPhase, ViewSlots};
+use nmd_protocol::chat::{ChatPatch, ChatPhase, StoredComposerDraft, ViewSlots};
 use nmd_protocol::state::{ChatWidthPreference, FrameRateLimit};
 use nmd_storage::preferences::SendShortcut;
 use nmd_ui::{
@@ -26,7 +26,7 @@ use tokio::sync::broadcast;
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 
 use super::super::ShellOverlayState;
-use super::super::composer_view::map_submit_shortcut;
+use super::super::composer_view::{DRAFT_SAVE_DEBOUNCE, map_submit_shortcut};
 use super::super::settings_helpers::OverlayToastExt;
 use crate::app_runtime::{AppRuntime, AttachedChat, DEFAULT_HISTORY_TAIL_SIZE};
 use crate::app_state::{AppState, SideChatEntry};
@@ -60,6 +60,9 @@ pub(crate) struct SideChatPane {
     prompt_cards: Entity<PromptCardsPanel>,
     input: Entity<TextAreaView>,
     has_draft_text: bool,
+    draft_dirty: bool,
+    suppress_draft_persist: bool,
+    draft_save_task: Option<Task<()>>,
     phase: ChatPhase,
     last_title: String,
     last_error: Option<String>,
@@ -83,13 +86,16 @@ impl SideChatPane {
         init: SideChatPaneInit,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (bridge, send_shortcut, last_settings_revision) = {
+        let (bridge, send_shortcut, last_settings_revision, initial_draft) = {
             let s = store.read(cx);
 
             (
                 s.runtime().clone(),
                 s.preferences().send_shortcut,
                 s.settings_revision(),
+                s.draft_for_chat(&init.entry.chat_id)
+                    .map(|draft| draft.text.clone())
+                    .filter(|text| !text.is_empty()),
             )
         };
 
@@ -166,11 +172,26 @@ impl SideChatPane {
                 .placeholder(placeholder)
         });
 
+        let initial_has_draft = if let Some(ref draft_text) = initial_draft {
+            input.update(cx, |input, cx| {
+                input.set_text_and_emit(draft_text.as_str(), None, cx);
+            });
+
+            !draft_text.trim().is_empty()
+        } else {
+            false
+        };
+
         let input_sub = cx.subscribe(&input, |this, _input, event, cx| match event {
             TextInputEvent::Submit(text) => {
                 let text = text.to_string();
+                let trimmed_non_empty = !text.trim().is_empty();
                 let window_handle = this.window_handle;
                 let input_entity = this.input.clone();
+
+                let prev_suppress = this.suppress_draft_persist;
+
+                this.suppress_draft_persist = true;
 
                 let cleared = window_handle
                     .update(cx, |_, window, cx| {
@@ -180,10 +201,18 @@ impl SideChatPane {
                     })
                     .is_ok();
 
-                if cleared && this.has_draft_text {
-                    this.has_draft_text = false;
+                this.suppress_draft_persist = prev_suppress;
 
-                    cx.notify();
+                if cleared {
+                    this.clear_persisted_draft(cx);
+
+                    if this.has_draft_text {
+                        this.has_draft_text = false;
+
+                        cx.notify();
+                    }
+                } else if trimmed_non_empty {
+                    this.clear_persisted_draft(cx);
                 }
 
                 this.submit_prompt(text, None, cx);
@@ -196,6 +225,8 @@ impl SideChatPane {
 
                     cx.notify();
                 }
+
+                this.schedule_draft_persist(cx);
             }
             TextInputEvent::Escape => {
                 this.handle_escape(cx);
@@ -239,6 +270,11 @@ impl SideChatPane {
         let initial_phase = init.entry.phase;
         let initial_title = init.entry.title.clone();
 
+        cx.on_release(|this, cx| {
+            this.flush_pending_draft(cx);
+        })
+        .detach();
+
         let mut pane = Self {
             store,
             overlays,
@@ -248,7 +284,10 @@ impl SideChatPane {
             chat_view,
             prompt_cards,
             input,
-            has_draft_text: false,
+            has_draft_text: initial_has_draft,
+            draft_dirty: false,
+            suppress_draft_persist: false,
+            draft_save_task: None,
             phase: initial_phase,
             last_title: initial_title,
             last_error: None,
@@ -316,6 +355,68 @@ impl SideChatPane {
 
             cx.notify();
         }
+    }
+
+    fn schedule_draft_persist(&mut self, cx: &mut Context<Self>) {
+        if self.suppress_draft_persist {
+            return;
+        }
+
+        self.draft_dirty = true;
+
+        if self.input.read(cx).text().is_empty() {
+            self.flush_pending_draft(cx);
+
+            return;
+        }
+
+        self.draft_save_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(DRAFT_SAVE_DEBOUNCE).await;
+
+            let _ = this.update(cx, |this, cx| {
+                this.draft_save_task = None;
+
+                this.flush_pending_draft(cx);
+            });
+        }));
+    }
+
+    pub(crate) fn flush_pending_draft(&mut self, cx: &mut App) {
+        self.draft_save_task = None;
+
+        if !self.draft_dirty {
+            return;
+        }
+
+        self.draft_dirty = false;
+
+        let chat_id = self.entry.chat_id.clone();
+
+        let draft = StoredComposerDraft {
+            text: self.input.read(cx).text().to_string(),
+            attachments: Vec::new(),
+            references: Vec::new(),
+        };
+
+        self.store.update(cx, |store, _| {
+            store.save_chat_draft(&chat_id, draft);
+        });
+    }
+
+    pub(crate) fn discard_pending_draft_save(&mut self) {
+        self.draft_save_task = None;
+        self.draft_dirty = false;
+    }
+
+    fn clear_persisted_draft(&mut self, cx: &mut App) {
+        self.draft_save_task = None;
+        self.draft_dirty = false;
+
+        let chat_id = self.entry.chat_id.clone();
+
+        self.store.update(cx, |store, _| {
+            store.clear_chat_draft(&chat_id);
+        });
     }
 
     pub(crate) fn sync_entry(&mut self, next: &SideChatEntry, cx: &mut Context<Self>) {
@@ -425,9 +526,17 @@ impl SideChatPane {
         }
 
         if let Some(window) = clear_window {
+            let prev_suppress = self.suppress_draft_persist;
+
+            self.suppress_draft_persist = true;
+
             self.input.update(cx, |input, cx| {
                 input.clear(window, cx);
             });
+
+            self.suppress_draft_persist = prev_suppress;
+
+            self.clear_persisted_draft(cx);
 
             if self.has_draft_text {
                 self.has_draft_text = false;

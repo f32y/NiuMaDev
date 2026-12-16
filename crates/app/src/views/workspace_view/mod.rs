@@ -602,6 +602,16 @@ impl WorkspaceView {
         }
     }
 
+    pub(crate) fn flush_pending_drafts(&mut self, cx: &mut gpui::App) {
+        self.composer.update(cx, |composer, cx| {
+            composer.flush_pending_draft(cx);
+        });
+
+        self.right_sidebar.update(cx, |sidebar, cx| {
+            sidebar.flush_pending_drafts(cx);
+        });
+    }
+
     pub fn set_window_active(&mut self, active: bool, cx: &mut Context<Self>) {
         if self.window_active == active {
             return;
@@ -609,7 +619,9 @@ impl WorkspaceView {
 
         self.window_active = active;
 
-        if active && self.window_visible {
+        if !active {
+            self.flush_pending_drafts(cx);
+        } else if self.window_visible {
             self.refresh_active_git_branch(cx);
             self.check_external_sync_in_background(false, cx);
         }

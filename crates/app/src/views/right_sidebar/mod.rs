@@ -186,6 +186,14 @@ impl RightSidebarPane {
         }
     }
 
+    pub(crate) fn flush_pending_drafts(&mut self, cx: &mut gpui::App) {
+        for hosted in self.side_panes.values() {
+            hosted.pane.update(cx, |pane, cx| {
+                pane.flush_pending_draft(cx);
+            });
+        }
+    }
+
     pub(crate) fn set_window_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
         if self.window_visible == visible {
             return;
@@ -388,6 +396,7 @@ impl RightSidebarPane {
 
         if let Some(hosted) = self.side_panes.get(&side_chat_id) {
             hosted.pane.update(cx, |pane, cx| {
+                pane.flush_pending_draft(cx);
                 pane.set_promoting(true, cx);
             });
         }
@@ -426,7 +435,12 @@ impl RightSidebarPane {
             return;
         };
 
-        self.side_panes.remove(&side_chat_id);
+        if let Some(hosted) = self.side_panes.remove(&side_chat_id) {
+            hosted.pane.update(cx, |pane, _| {
+                pane.discard_pending_draft_save();
+            });
+        }
+
         self.pending_prompts.remove(&side_chat_id);
 
         self.store.update(cx, |store, cx| {

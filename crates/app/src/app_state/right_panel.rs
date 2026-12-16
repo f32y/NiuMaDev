@@ -428,6 +428,7 @@ impl AppState {
         side_chat_id: &ChatId,
         cx: &mut Context<Self>,
     ) {
+        self.drafts.remove(side_chat_id);
         self.runtime.delete_chat_record(side_chat_id, cx);
 
         let Some(panel) = self.right_panels.get_mut(parent_chat_id) else {
@@ -531,6 +532,11 @@ impl AppState {
     }
 
     pub(super) fn cleanup_right_panel_for_chat(&mut self, parent_chat_id: &ChatId) {
-        self.right_panels.remove(parent_chat_id);
+        if let Some(panel) = self.right_panels.remove(parent_chat_id) {
+            for side in panel.side_chats {
+                self.drafts.remove(&side.chat_id);
+                self.runtime.cancel_pending_draft_write(&side.chat_id);
+            }
+        }
     }
 }

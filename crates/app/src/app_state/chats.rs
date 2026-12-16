@@ -7,7 +7,7 @@ use gpui::{Context, Task};
 use nmd_base::FieldPatch;
 use nmd_base::id::{ChatId, ProviderId, TerminalId, WorkspaceId};
 use nmd_i18n::tr;
-use nmd_protocol::chat::ChatPhase;
+use nmd_protocol::chat::{ChatPhase, StoredComposerDraft};
 use nmd_protocol::workspace::{ChatLifecycle, ExternalChatSyncState, ExternalChatSyncStatus};
 use nmd_storage::records::{ChatRecord, TerminalPlacement};
 
@@ -188,6 +188,71 @@ impl AppState {
         self.runtime.persist_local_chat(record);
 
         true
+    }
+
+    pub fn has_open_chat(&self, chat_id: &ChatId) -> bool {
+        self.chats.iter().any(|chat| &chat.chat_id == chat_id)
+    }
+
+    fn has_draft_owner(&self, chat_id: &ChatId) -> bool {
+        self.has_open_chat(chat_id)
+            || self
+                .right_panels
+                .values()
+                .any(|panel| panel.side_chat(chat_id).is_some())
+    }
+
+    pub fn draft_for_chat(&self, chat_id: &ChatId) -> Option<&StoredComposerDraft> {
+        self.drafts.get(chat_id)
+    }
+
+    /// Saves or clears a chat's persisted composer draft without advancing any GPUI revision
+    /// counters or emitting store notifications (zero redraw overhead while typing).
+    pub fn save_chat_draft(&mut self, chat_id: &ChatId, draft: StoredComposerDraft) {
+        if !self.has_draft_owner(chat_id) {
+            return;
+        }
+
+        let is_empty = draft.is_empty();
+
+        let is_whitespace_only = draft.text.trim().is_empty()
+            && draft.attachments.is_empty()
+            && draft.references.is_empty();
+
+        if is_empty {
+            let had_cached = self.drafts.remove(chat_id).is_some();
+
+            if had_cached || self.is_chat_persisted(chat_id) {
+                self.runtime.delete_draft(chat_id);
+            }
+
+            return;
+        }
+
+        if !self.is_chat_persisted(chat_id) && is_whitespace_only {
+            return;
+        }
+
+        if self.drafts.get(chat_id) == Some(&draft) {
+            return;
+        }
+
+        if !self.is_chat_persisted(chat_id) {
+            self.ensure_chat_persisted(chat_id);
+        }
+
+        self.drafts.insert(chat_id.clone(), draft.clone());
+        self.runtime.save_draft(chat_id, draft);
+    }
+
+    /// Immediately clears any cached and persisted composer draft for `chat_id` without notifying
+    /// GPUI observers.
+    pub fn clear_chat_draft(&mut self, chat_id: &ChatId) {
+        let had_cached = self.drafts.remove(chat_id).is_some();
+
+        if had_cached || self.is_chat_persisted(chat_id) {
+            self.runtime.delete_draft(chat_id);
+        }
     }
 
     pub fn rename_chat(
@@ -474,6 +539,7 @@ impl AppState {
         );
 
         self.background_views.remove(chat_id);
+        self.drafts.remove(chat_id);
         self.nav_history.replace_chat(chat_id, &summary.chat_id);
         self.sync_workspace_tab_order_for(&summary.workspace_id);
 
@@ -1002,6 +1068,7 @@ impl AppState {
         }
 
         self.chats.retain(|chat| &chat.chat_id != chat_id);
+        self.drafts.remove(chat_id);
         self.pending_warm_chats.remove(chat_id);
         self.external_sync_statuses.remove(chat_id);
         self.background_views.remove(chat_id);

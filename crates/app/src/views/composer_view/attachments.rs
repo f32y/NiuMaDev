@@ -36,6 +36,7 @@ impl ComposerView {
 
         self.references.push(file_ref);
         self.report_height_if_changed(cx);
+        self.persist_active_draft_now(cx);
 
         cx.notify();
     }
@@ -45,6 +46,7 @@ impl ComposerView {
             self.references.remove(index);
             self.sync_cache_expiry_timer(cx);
             self.report_height_if_changed(cx);
+            self.persist_active_draft_now(cx);
 
             cx.notify();
         }
@@ -55,6 +57,7 @@ impl ComposerView {
             self.attachments.remove(index);
             self.sync_cache_expiry_timer(cx);
             self.report_height_if_changed(cx);
+            self.persist_active_draft_now(cx);
 
             cx.notify();
         }
@@ -195,6 +198,7 @@ impl ComposerView {
         });
 
         self.report_height_if_changed(cx);
+        self.persist_active_draft_now(cx);
 
         cx.notify();
     }

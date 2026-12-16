@@ -100,7 +100,7 @@ use crate::shortcuts::{
     SelectTab6, SelectTab7, SelectTab8, SelectTab9, StopGeneration, ToggleAppearance,
     ToggleModelPicker, ToggleSidebar, ToggleTerminalDrawer, ZoomIn, ZoomOut, ZoomReset,
 };
-use crate::update::{UpdaterController, UpdaterRuntimeConfig};
+use crate::update::{AppUpdateStatus, UpdaterController, UpdaterRuntimeConfig};
 use crate::window::{TITLEBAR_HEIGHT, capture_window_bounds};
 
 pub(crate) const INSET_MARGIN: f32 = 8.0;
@@ -339,9 +339,14 @@ impl MainView {
         let allow_window_close = Rc::new(Cell::new(false));
         let allow_close_hook = Rc::clone(&allow_window_close);
         let store_for_close = store.clone();
+        let workspace_for_close = workspace_view.clone();
         let overlays_for_close = overlays.clone();
 
         window.on_window_should_close(cx, move |window, cx| {
+            workspace_for_close.update(cx, |pane, cx| {
+                pane.flush_pending_drafts(cx);
+            });
+
             if let Some(bounds) = capture_window_bounds(window) {
                 store_for_close.update(cx, |store, _| {
                     store.set_window_bounds(bounds);
@@ -388,7 +393,15 @@ impl MainView {
             false
         });
 
+        let updater_sub = cx.observe(&updater, |this, updater, cx| {
+            if updater.read(cx).state().status == AppUpdateStatus::Installing {
+                this.flush_pending_drafts(cx);
+            }
+        });
+
         let quit_sub = cx.on_app_quit(|this, cx| {
+            this.flush_pending_drafts(cx);
+
             let bridge = this.store.read(cx).runtime().clone();
 
             bridge.shutdown_all_terminals();
@@ -604,6 +617,7 @@ impl MainView {
                 display_sub,
                 activation_sub,
                 bounds_sub,
+                updater_sub,
                 quit_sub,
             ],
         }
@@ -617,6 +631,7 @@ impl MainView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.flush_pending_drafts(cx);
         self.flush_window_bounds(window, cx);
 
         let (busy_count, confirm_pref) = {
@@ -793,6 +808,12 @@ impl MainView {
         }
     }
 
+    pub(crate) fn flush_pending_drafts(&self, cx: &mut gpui::App) {
+        self.workspace_view.update(cx, |pane, cx| {
+            pane.flush_pending_drafts(cx);
+        });
+    }
+
     fn flush_window_bounds(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.window_bounds_save_task = None;
 
@@ -809,6 +830,7 @@ impl MainView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.flush_pending_drafts(cx);
         self.flush_window_bounds(window, cx);
 
         let bridge = self.store.read(cx).runtime();

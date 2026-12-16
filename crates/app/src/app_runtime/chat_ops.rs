@@ -20,11 +20,12 @@ use nmd_protocol::chat::TranscriptItem;
 use nmd_protocol::chat::{
     ArtifactStatus, BackgroundTask, BackgroundTaskOutputSnapshot, BlobRef, ChatBackendMeta,
     ChatConfigOption, ChatPatch, ChatPhase, ChatSnapshot, FileReference, PermissionDecision,
-    QuestionDecision, RewindChatOutcome, RewindScope, SubagentStopOutcome, UrlDecision,
-    is_thought_level_option_id,
+    QuestionDecision, RewindChatOutcome, RewindScope, StoredComposerDraft, SubagentStopOutcome,
+    UrlDecision, is_thought_level_option_id,
 };
 use nmd_protocol::provider::DiscoveredProviderModel;
 use nmd_protocol::workspace::{ChatKind, ChatLifecycle};
+use nmd_storage::CoalesceKey;
 use nmd_storage::provider::ProviderConfig;
 use nmd_storage::records::{ChatDeleteOptions, ChatListFilter, ChatRecord, ChatRecordPatch};
 use parking_lot::Mutex;
@@ -295,8 +296,42 @@ impl AppRuntime {
         );
     }
 
+    /// Persists or deletes a chat's composer draft through the coalesced SQLite write queue.
+    ///
+    /// Both saves and clears share `CoalesceKey::ChatDraft(chat_id)` so a later clear supersedes
+    /// any queued unstarted save instead of racing with the ordered write queue.
+    pub fn save_draft(&self, chat_id: &ChatId, draft: StoredComposerDraft) {
+        let key = CoalesceKey::ChatDraft(chat_id.clone());
+        let chat_id = chat_id.clone();
+        let now = now_ms();
+
+        self.inner.db.write_coalesced(key, move |db| {
+            if draft.is_empty() {
+                return db.delete_draft(&chat_id);
+            }
+
+            if db.read().get_chat(&chat_id)?.is_none() {
+                return Ok(());
+            }
+
+            db.set_draft(&chat_id, &draft, now)
+        });
+    }
+
+    pub fn delete_draft(&self, chat_id: &ChatId) {
+        self.save_draft(chat_id, StoredComposerDraft::default());
+    }
+
+    /// Supersedes any queued coalesced draft write for a chat that is being deleted from SQLite.
+    pub fn cancel_pending_draft_write(&self, chat_id: &ChatId) {
+        self.inner
+            .db
+            .write_coalesced(CoalesceKey::ChatDraft(chat_id.clone()), |_| Ok(()));
+    }
+
     pub fn delete_chat_record(&self, chat_id: &ChatId, cx: &mut App) {
         self.clear_pending_chat_options(chat_id);
+        self.cancel_pending_draft_write(chat_id);
         self.inner.chat_start_locks.lock().remove(chat_id);
 
         if let Some(runtime) = self.chat_runtime() {
@@ -341,6 +376,7 @@ impl AppRuntime {
     ) -> ChatRecord {
         let old_pending = self.inner.pending_options.lock().remove(chat_id);
 
+        self.delete_draft(chat_id);
         self.inner.chat_start_locks.lock().remove(chat_id);
 
         let active_chat = self
@@ -535,6 +571,7 @@ impl AppRuntime {
 
     pub fn close_chat_tab(&self, chat_id: &ChatId, cx: &mut App) {
         self.clear_pending_chat_options(chat_id);
+        self.delete_draft(chat_id);
 
         if let Some(runtime) = self.chat_runtime() {
             let target = chat_id.clone();
@@ -566,6 +603,7 @@ impl AppRuntime {
 
     pub fn archive_chat(&self, chat_id: &ChatId, cx: &mut App) {
         self.clear_pending_chat_options(chat_id);
+        self.delete_draft(chat_id);
 
         if let Some(runtime) = self.chat_runtime() {
             let target = chat_id.clone();

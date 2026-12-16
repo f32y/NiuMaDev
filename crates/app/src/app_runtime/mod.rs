@@ -531,7 +531,6 @@ impl AppRuntime {
     }
 
     /// Flushes all queued and coalesced writes on `nmd-db-writer`.
-    #[cfg(test)]
     pub async fn flush_db(&self) {
         let _ = self.inner.db.flush().await;
     }
