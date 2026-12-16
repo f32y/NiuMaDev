@@ -1691,6 +1691,51 @@ struct AutoHideScrollbarTestView {
     scroll_handle: ScrollHandle,
 }
 
+struct NarrowScrollbarTestView {
+    scroll_handle: ScrollHandle,
+    height_px: f32,
+}
+
+impl Render for NarrowScrollbarTestView {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .relative()
+            .w(px(200.0))
+            .h(px(self.height_px))
+            .child(
+                div()
+                    .id("narrow-scroll-area")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll_handle)
+                    .child(div().w_full().h(px(400.0))),
+            )
+            .child(Scrollbar::vertical(self.scroll_handle.clone()))
+    }
+}
+
+#[gpui::test]
+fn scrollbar_handles_zero_and_narrow_track_bounds_without_panicking(cx: &mut TestAppContext) {
+    cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light));
+
+    let (view, visual_cx) = cx.add_window_view(|_window, _cx| NarrowScrollbarTestView {
+        scroll_handle: ScrollHandle::new(),
+        height_px: 0.0,
+    });
+
+    // Zero-height overflowing container previously panicked with clamp(28.0, 1.0).
+    visual_cx.run_until_parked();
+
+    // Narrow track shorter than MIN_THUMB_LENGTH + insets (36px) must also render safely.
+    view.update(visual_cx, |this, cx| {
+        this.height_px = 20.0;
+
+        cx.notify();
+    });
+
+    visual_cx.run_until_parked();
+}
+
 impl Render for AutoHideScrollbarTestView {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         div()

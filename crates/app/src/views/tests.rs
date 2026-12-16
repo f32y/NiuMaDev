@@ -23565,3 +23565,112 @@ async fn switching_to_chat_tab_always_focuses_composer_across_entries(cx: &mut T
         "Ctrl+Tab switching to another chat tab must focus composer"
     );
 }
+
+#[gpui::test]
+async fn side_chat_send_message_lays_out_transcript_and_does_not_panic_in_scrollbar(
+    cx: &mut TestAppContext,
+) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+
+    init_test_app(cx);
+
+    let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
+
+    wait_for_runtime(&bridge, visual_cx).await;
+
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
+
+    let main_chat = store.update(visual_cx, |store, cx| {
+        let ws = store
+            .add_workspace(
+                "/tmp/nmd-side-chat-send-test".to_string(),
+                Some("SideSend".to_string()),
+                cx,
+            )
+            .expect("add workspace");
+
+        store
+            .create_chat(Some(ws.id.clone()), None, Some("Main Chat".to_string()), cx)
+            .expect("main_chat")
+    });
+
+    store.update(visual_cx, |store, cx| {
+        store.toggle_right_panel(&main_chat.chat_id, cx);
+    });
+
+    let _side = store
+        .update(visual_cx, |store, cx| {
+            store.create_side_chat(&main_chat.chat_id, Some("Side".to_string()), cx)
+        })
+        .await
+        .expect("create side chat");
+
+    visual_cx.run_until_parked();
+
+    // Let the right sidebar open spring settle so the transcript stage is fully visible.
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(600));
+
+    let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    let right_sidebar = view.read_with(visual_cx, |v, cx| {
+        v.workspace_view().read(cx).right_sidebar().clone()
+    });
+
+    let (side_chat_view, side_input_focus) = right_sidebar.read_with(visual_cx, |panel, cx| {
+        (
+            panel
+                .active_side_chat_view_for_test(cx)
+                .expect("active side chat view"),
+            panel
+                .active_side_chat_focus_handle_for_test(cx)
+                .expect("active side chat focus handle"),
+        )
+    });
+
+    // Regression: SideChatPane's wrapper around ChatTranscriptHost::render_stage lacked
+    // flex-col, collapsing the ChatView and its ListScrollbarView to 0px height and causing
+    // Scrollbar to panic with `clamp(28.0, 1.0)` as soon as a message was sent.
+    visual_cx.update(|window, cx| {
+        window.focus(&side_input_focus, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    // 1. Push enough optimistic user messages to overflow the transcript scrollbar and verify
+    //    both that the list viewport fills the stage (not 0px) and that Scrollbar renders safely.
+    side_chat_view.update(visual_cx, |view, cx| {
+        for idx in 0..12 {
+            view.push_optimistic_user_message(
+                format!("Side chat test message {idx}\nline 2\nline 3\nline 4"),
+                None,
+                cx,
+            );
+        }
+    });
+
+    visual_cx.run_until_parked();
+
+    let viewport_height_after =
+        side_chat_view.read_with(visual_cx, |v, _| f32::from(v.viewport_bounds().size.height));
+
+    assert!(
+        viewport_height_after > 100.0,
+        "side chat transcript viewport must fill the right sidebar stage after sending messages (got {viewport_height_after}px)"
+    );
+
+    // 2. Typing into the side-chat composer and clicking Send must also succeed without panicking.
+    visual_cx.simulate_keystrokes("hello side chat");
+    visual_cx.run_until_parked();
+
+    let send_bounds = visual_cx
+        .debug_bounds("side-chat-composer-send")
+        .expect("side-chat-composer-send must be visible");
+
+    visual_cx.simulate_click(send_bounds.center(), Modifiers::default());
+    visual_cx.run_until_parked();
+}

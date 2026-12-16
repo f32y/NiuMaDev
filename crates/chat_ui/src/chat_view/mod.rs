@@ -229,6 +229,7 @@ pub struct ChatView {
     fork_info: Option<ForkBannerInfo>,
     chat_width: ChatWidthPreference,
     compact_subagent_mode: bool,
+    suppress_empty_hint: bool,
     expanded_work_groups: AnimatedDisclosureSet,
     expanded_plan_chips: AnimatedDisclosureSet,
     semantic_groups: AnimatedDisclosureSet,
@@ -358,6 +359,8 @@ impl ChatTranscriptHost {
     ) -> Div {
         let mut stage = div()
             .relative()
+            .flex()
+            .flex_col()
             .flex_1()
             .min_h_0()
             .w_full()
@@ -527,6 +530,7 @@ impl ChatView {
             fork_info: None,
             chat_width,
             compact_subagent_mode: false,
+            suppress_empty_hint: false,
             expanded_work_groups: AnimatedDisclosureSet::new(),
             expanded_plan_chips: AnimatedDisclosureSet::new(),
             semantic_groups: AnimatedDisclosureSet::new(),
@@ -678,6 +682,10 @@ impl ChatView {
         self.list_state.clone()
     }
 
+    pub fn viewport_bounds(&self) -> Bounds<Pixels> {
+        self.list_state.viewport_bounds()
+    }
+
     pub(crate) fn list_vertical_padding(&self) -> Pixels {
         px(LIST_VERTICAL_PADDING_PX)
     }
@@ -696,6 +704,12 @@ impl ChatView {
 
             cx.notify();
         }
+    }
+
+    /// Suppresses the built-in empty transcript prompt hint when the host renders its own
+    /// empty-state overlay (such as `SideChatPane`).
+    pub fn set_suppress_empty_hint(&mut self, suppress: bool) {
+        self.suppress_empty_hint = suppress;
     }
 
     pub fn set_render_window(&mut self, window: Option<AnyWindowHandle>) {
@@ -1227,18 +1241,20 @@ impl Render for ChatView {
                 empty = empty.child(banner_col.child(render_fork_banner(fork_info, entity, cx)));
             }
 
-            empty = empty.child(
-                div().flex_1().flex().items_center().justify_center().child(
-                    div()
-                        .text_size(px(13.5))
-                        .text_color(theme.fg_muted)
-                        .child(tr!(
-                            cx,
-                            "chat.empty_prompt_hint",
-                            workspace = self.workspace_name.as_ref()
-                        )),
-                ),
-            );
+            if !self.suppress_empty_hint {
+                empty = empty.child(
+                    div().flex_1().flex().items_center().justify_center().child(
+                        div()
+                            .text_size(px(13.5))
+                            .text_color(theme.fg_muted)
+                            .child(tr!(
+                                cx,
+                                "chat.empty_prompt_hint",
+                                workspace = self.workspace_name.as_ref()
+                            )),
+                    ),
+                );
+            }
 
             if let Some(find_bar) = self.render_find_bar_overlay(cx) {
                 empty = empty.child(find_bar);

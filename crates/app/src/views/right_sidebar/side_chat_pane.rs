@@ -111,6 +111,7 @@ impl SideChatPane {
             view.set_display_refresh_interval(init.display_refresh_interval);
             view.set_frame_rate_limit(init.frame_rate_limit, cx);
             view.set_window_visible(init.window_visible, cx);
+            view.set_suppress_empty_hint(true);
 
             view
         });
@@ -1022,6 +1023,8 @@ impl Render for SideChatPane {
             .child(
                 div()
                     .relative()
+                    .flex()
+                    .flex_col()
                     .flex_1()
                     .min_h_0()
                     .w_full()

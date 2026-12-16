@@ -974,6 +974,8 @@ impl Render for RightSidebarPane {
             .child(tab_strip)
             .child(
                 div()
+                    .flex()
+                    .flex_col()
                     .flex_1()
                     .min_h_0()
                     .w_full()

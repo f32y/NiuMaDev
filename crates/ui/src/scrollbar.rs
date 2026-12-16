@@ -237,6 +237,51 @@ impl ScrollbarState {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ThumbMetrics {
+    thumb_length: f32,
+    scrollable_track: f32,
+}
+
+fn compute_thumb_metrics(
+    bounds_extent: f32,
+    viewport_extent: f32,
+    max_scroll: f32,
+) -> Option<ThumbMetrics> {
+    let track_extent = bounds_extent - TRACK_EDGE_INSET * 2.0;
+
+    if !track_extent.is_finite()
+        || track_extent <= 1.0
+        || !max_scroll.is_finite()
+        || max_scroll <= 0.0
+    {
+        return None;
+    }
+
+    let safe_viewport = if viewport_extent.is_finite() && viewport_extent > 0.0 {
+        viewport_extent
+    } else {
+        track_extent
+    };
+
+    let content_extent = safe_viewport + max_scroll;
+    let min_thumb = MIN_THUMB_LENGTH.min(track_extent);
+    let proportional = (safe_viewport / content_extent) * track_extent;
+
+    let thumb_length = if proportional.is_finite() {
+        proportional.clamp(min_thumb, track_extent)
+    } else {
+        min_thumb
+    };
+
+    let scrollable_track = (track_extent - thumb_length).max(0.0);
+
+    Some(ThumbMetrics {
+        thumb_length,
+        scrollable_track,
+    })
+}
+
 fn is_user_scroll_delta(prev: ScrollSample, next: ScrollSample) -> bool {
     let delta = next.scroll - prev.scroll;
     let dmax = next.max_scroll - prev.max_scroll;
@@ -650,7 +695,7 @@ impl RenderOnce for Scrollbar {
             move |bounds, hitbox, window, cx| {
                 let current_view = window.current_view();
                 let base_max_scroll = target.max_scroll(axis);
-                let is_overflowing = base_max_scroll > 0.5;
+                let is_overflowing = base_max_scroll.is_finite() && base_max_scroll > 0.5;
 
                 if let Some(handler) = &on_overflow_change {
                     handler(is_overflowing, current_view, cx);
@@ -669,8 +714,6 @@ impl RenderOnce for Scrollbar {
                     return;
                 }
 
-                window.set_cursor_style(CursorStyle::Arrow, &hitbox);
-
                 let max_scroll = match (&target, axis) {
                     (ScrollTarget::List(_), ScrollbarAxis::Vertical) => {
                         base_max_scroll + list_vertical_padding
@@ -678,19 +721,21 @@ impl RenderOnce for Scrollbar {
                     _ => base_max_scroll,
                 };
 
+                let bounds_extent_f32 = f32::from(axis.bounds_extent(bounds));
+                let track_extent_fallback = (bounds_extent_f32 - TRACK_EDGE_INSET * 2.0).max(1.0);
+                let viewport_extent = target.viewport_extent(axis, track_extent_fallback);
+
+                let Some(ThumbMetrics {
+                    thumb_length: thumb_length_f32,
+                    scrollable_track,
+                }) = compute_thumb_metrics(bounds_extent_f32, viewport_extent, max_scroll)
+                else {
+                    return;
+                };
+
+                window.set_cursor_style(CursorStyle::Arrow, &hitbox);
+
                 let track_start = axis.bounds_start(bounds) + px(TRACK_EDGE_INSET);
-
-                let track_extent =
-                    (axis.bounds_extent(bounds) - px(TRACK_EDGE_INSET * 2.0)).max(px(1.0));
-
-                let track_extent_f32 = f32::from(track_extent);
-                let viewport_extent = target.viewport_extent(axis, track_extent_f32);
-                let content_extent = viewport_extent + max_scroll;
-
-                let thumb_length_f32 = ((viewport_extent / content_extent) * track_extent_f32)
-                    .clamp(MIN_THUMB_LENGTH, track_extent_f32);
-
-                let scrollable_track = (track_extent_f32 - thumb_length_f32).max(1.0);
                 let current_scroll = target.current_scroll(axis, max_scroll);
                 let scroll_ratio = (current_scroll / max_scroll).clamp(0.0, 1.0);
                 let thumb_pos = track_start + px(scrollable_track * scroll_ratio);
@@ -788,6 +833,10 @@ impl RenderOnce for Scrollbar {
                     let target = target.clone();
 
                     move |desired_thumb_start: f32, offset_axis: f32, cx: &mut App| -> bool {
+                        if scrollable_track <= 0.0 {
+                            return false;
+                        }
+
                         let rel = (desired_thumb_start - (f32::from(track_start) + offset_axis))
                             .clamp(0.0, scrollable_track);
 
@@ -1029,7 +1078,48 @@ impl RenderOnce for Scrollbar {
 
 #[cfg(test)]
 mod tests {
-    use super::{ScrollSample, is_user_scroll_delta};
+    use super::{
+        MIN_THUMB_LENGTH, ScrollSample, TRACK_EDGE_INSET, compute_thumb_metrics,
+        is_user_scroll_delta,
+    };
+
+    #[test]
+    fn compute_thumb_metrics_skips_degenerate_or_zero_track_bounds() {
+        assert_eq!(compute_thumb_metrics(0.0, 100.0, 200.0), None);
+        assert_eq!(
+            compute_thumb_metrics(TRACK_EDGE_INSET * 2.0, 100.0, 200.0),
+            None
+        );
+        assert_eq!(
+            compute_thumb_metrics(TRACK_EDGE_INSET * 2.0 + 1.0, 100.0, 200.0),
+            None
+        );
+        assert_eq!(compute_thumb_metrics(f32::NAN, 100.0, 200.0), None);
+        assert_eq!(compute_thumb_metrics(300.0, 100.0, f32::INFINITY), None);
+        assert_eq!(compute_thumb_metrics(300.0, 100.0, 0.0), None);
+    }
+
+    #[test]
+    fn compute_thumb_metrics_clamps_narrow_track_below_min_thumb_without_panicking() {
+        // Track extent = 20 - 8 = 12 < MIN_THUMB_LENGTH (28). Must clamp safely to track extent.
+        let metrics = compute_thumb_metrics(20.0, 20.0, 500.0).expect("narrow track metrics");
+
+        assert_eq!(metrics.thumb_length, 12.0);
+        assert_eq!(metrics.scrollable_track, 0.0);
+    }
+
+    #[test]
+    fn compute_thumb_metrics_respects_min_thumb_and_proportional_sizing() {
+        let tiny_ratio = compute_thumb_metrics(408.0, 400.0, 100_000.0).expect("min thumb");
+
+        assert_eq!(tiny_ratio.thumb_length, MIN_THUMB_LENGTH);
+        assert_eq!(tiny_ratio.scrollable_track, 400.0 - MIN_THUMB_LENGTH);
+
+        let half = compute_thumb_metrics(208.0, 200.0, 200.0).expect("half ratio");
+
+        assert!((half.thumb_length - 100.0).abs() < 0.01);
+        assert!((half.scrollable_track - 100.0).abs() < 0.01);
+    }
 
     #[test]
     fn streaming_tail_growth_does_not_count_as_user_scroll() {
