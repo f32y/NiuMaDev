@@ -81,7 +81,7 @@ use self::resume_session_dialog::ResumeSessionDialog;
 use self::settings_dialog::SettingsDialog;
 use self::settings_helpers::OverlayToastExt;
 use self::sidebar_view::{SidebarEvent, SidebarView};
-use self::topbar_view::TopbarView;
+use self::topbar_view::{TopbarLeftCluster, TopbarRightCluster, TopbarView};
 use crate::app_runtime::AppRuntime;
 use crate::app_state::{
     ActiveSurface, AppState, SIDEBAR_DEFAULT_WIDTH, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH,
@@ -114,6 +114,8 @@ pub struct MainView {
     updater: Entity<UpdaterController>,
     layout_slice: ShellLayoutSlice,
     topbar: Entity<TopbarView>,
+    topbar_left_cluster: Entity<TopbarLeftCluster>,
+    topbar_right_cluster: Entity<TopbarRightCluster>,
     sidebar: Entity<SidebarView>,
     workspace_view: Entity<WorkspaceView>,
     feed_view: Entity<FeedView>,
@@ -183,10 +185,25 @@ impl MainView {
         let layout_slice = store.read(cx).shell_layout_slice();
 
         let topbar = cx.new(|cx| TopbarView::new(store.clone(), overlays.clone(), window, cx));
+
+        let topbar_left_cluster =
+            cx.new(|cx| TopbarLeftCluster::new(store.clone(), overlays.clone(), window, cx));
+
+        let topbar_right_cluster = cx.new(|cx| {
+            TopbarRightCluster::new(
+                store.clone(),
+                overlays.clone(),
+                topbar.downgrade(),
+                window,
+                cx,
+            )
+        });
+
         let sidebar = cx.new(|cx| SidebarView::new(store.clone(), overlays.clone(), window, cx));
 
-        let workspace_view =
-            cx.new(|cx| WorkspaceView::new(store.clone(), overlays.clone(), window, cx));
+        let workspace_view = cx.new(|cx| {
+            WorkspaceView::new(store.clone(), overlays.clone(), topbar.clone(), window, cx)
+        });
 
         let feed_view = cx.new(|cx| FeedView::new(store.clone(), cx));
         let preview_view = cx.new(|cx| ContentView::new(store.clone(), cx));
@@ -556,6 +573,8 @@ impl MainView {
             updater,
             layout_slice,
             topbar,
+            topbar_left_cluster,
+            topbar_right_cluster,
             sidebar,
             workspace_view,
             feed_view,
@@ -996,12 +1015,31 @@ impl Render for MainView {
                 .size_full()
                 .child(self.workspace_view.clone())
                 .into_any_element(),
-            ActiveSurface::Feed => PaneSlot::fill(self.feed_view.clone()).into_any_element(),
-            ActiveSurface::Gallery => PaneSlot::fill(self.preview_view.clone()).into_any_element(),
+            ActiveSurface::Feed => div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .size_full()
+                .child(PaneSlot::height(self.topbar.clone(), px(TITLEBAR_HEIGHT)))
+                .child(PaneSlot::fill(self.feed_view.clone()))
+                .into_any_element(),
+            ActiveSurface::Gallery => div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .size_full()
+                .child(PaneSlot::height(self.topbar.clone(), px(TITLEBAR_HEIGHT)))
+                .child(PaneSlot::fill(self.preview_view.clone()))
+                .into_any_element(),
         };
 
         let body = div()
             .flex()
+            .flex_row()
             .flex_1()
             .min_h_0()
             .w_full()
@@ -1204,8 +1242,23 @@ impl Render for MainView {
             (SelectTab8, 8),
             (SelectTab9, 9),
         )
-        .child(PaneSlot::height(self.topbar.clone(), px(TITLEBAR_HEIGHT)))
         .child(body)
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .h(px(TITLEBAR_HEIGHT))
+                .child(self.topbar_left_cluster.clone()),
+        )
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .right_0()
+                .h(px(TITLEBAR_HEIGHT))
+                .child(self.topbar_right_cluster.clone()),
+        )
         .child(self.overlay_host.clone())
     }
 }

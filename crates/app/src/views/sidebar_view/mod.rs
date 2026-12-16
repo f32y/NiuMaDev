@@ -14,8 +14,8 @@ use std::cell::Cell;
 use gpui::{
     AppContext, Bounds, Context, Entity, EventEmitter, Focusable, FontWeight, Hsla,
     InteractiveElement, IntoElement, ParentElement, Pixels, Point, Render, ScrollHandle,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, div, hsla, px,
-    svg,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window,
+    WindowControlArea, div, hsla, px, svg,
 };
 use nmd_base::id::{ChatId, TerminalId, WorkspaceId};
 use nmd_chat_ui::{ProviderIcon, ProviderLogo};
@@ -38,6 +38,7 @@ use crate::app_state::{
     resolve_workspace_tab_slots,
 };
 use crate::utils::schedule_relative_time_refresh;
+use crate::window::TITLEBAR_HEIGHT;
 
 #[derive(Clone, Debug)]
 pub(super) struct DraggedWorkspace {
@@ -736,6 +737,12 @@ impl Render for SidebarView {
                 feed_row.child(Badge::new(feed_unread_count.to_string()).tone(UiTone::Accent));
         }
 
+        let mut titlebar_spacer = div().w_full().h(px(TITLEBAR_HEIGHT)).flex_shrink_0();
+
+        if cfg!(any(target_os = "macos", target_os = "windows")) {
+            titlebar_spacer = titlebar_spacer.window_control_area(WindowControlArea::Drag);
+        }
+
         let mut root = div()
             .flex()
             .flex_col()
@@ -743,6 +750,7 @@ impl Render for SidebarView {
             .px(px(8.0))
             .pb(px(8.0))
             .bg(theme.bg_frame)
+            .child(titlebar_spacer)
             .child(
                 div()
                     .flex()

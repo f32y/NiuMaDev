@@ -10,7 +10,7 @@ use gpui::{
     Anchor, AnimationExt, App, AppContext, ClipboardItem, Context, Entity, Focusable, FontWeight,
     InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement,
     Pixels, Render, SharedString, SpringAnimation, SpringPlayback, StatefulInteractiveElement,
-    Styled, Subscription, Window, WindowControlArea, div, point, px,
+    Styled, Subscription, WeakEntity, Window, WindowControlArea, div, point, px,
 };
 #[cfg(target_os = "windows")]
 use gpui::{Hsla, Rgba, svg};
@@ -21,23 +21,70 @@ use nmd_platform::path::resolve_home_dir;
 use nmd_terminal_ui::terminal_profile_icon;
 use nmd_ui::{
     ActiveTheme, Badge, CollapsiblePaneMotion, ContextMenuItem, Disableable, Icon, IconButton,
-    IconName, PopoverMenu, PromptCaretIndicator, TextInputEvent, TextInputView, Theme, ToastTone,
-    UiSize, UiTone, tooltip_text,
+    IconName, PopoverMenu, PromptCaretIndicator, ResizableSplit, TextInputEvent, TextInputView,
+    Theme, ToastTone, UiSize, UiTone, tooltip_text,
 };
 
-use super::ShellOverlayState;
 use super::settings_helpers::OverlayToastExt;
+use super::{INSET_MARGIN, ShellOverlayState};
 use crate::app_runtime::{AppRuntime, now_ms};
 use crate::app_state::{
     ActiveSurface, AppState, TerminalRuntimeState, TopbarSlice, display_chat_title,
 };
 use crate::shortcuts::{
-    ACTION_CHAT_FIND, ACTION_NAV_BACK, ACTION_NAV_FORWARD, ACTION_NAV_QUICK_SEARCH,
-    ACTION_NAV_TOGGLE_SIDEBAR, ACTION_TERMINAL_TOGGLE_DRAWER, FindInChat, tooltip_for_action,
+    ACTION_NAV_BACK, ACTION_NAV_FORWARD, ACTION_NAV_QUICK_SEARCH, ACTION_NAV_TOGGLE_SIDEBAR,
+    ACTION_TERMINAL_TOGGLE_DRAWER, tooltip_for_action,
 };
 use crate::window::MACOS_TITLEBAR_LEFT_INSET;
 #[cfg(target_os = "windows")]
 use crate::window::WINDOWS_CAPTION_BUTTON_WIDTH;
+
+/// Width of the 4 left-cluster icon buttons (`4 * 28 + 3 * 2 = 118`) plus `8px` right padding.
+const LEFT_CLUSTER_BUTTONS_PX: f32 = 126.0;
+
+/// Returns the total width occupied by the floating top-left navigation cluster.
+pub(crate) fn topbar_left_cluster_width_px(window: &Window) -> f32 {
+    let show_macos_traffic_lights = cfg!(target_os = "macos") && !window.is_fullscreen();
+
+    let left_inset = if show_macos_traffic_lights {
+        MACOS_TITLEBAR_LEFT_INSET + 6.0
+    } else {
+        12.0
+    };
+
+    left_inset + LEFT_CLUSTER_BUTTONS_PX
+}
+
+/// Returns the horizontal width reserved on the window's top-right edge for the floating
+/// right cluster (optional right-panel toggle, overflow menu, and Windows caption buttons).
+pub(crate) fn topbar_right_cluster_reserve_px(
+    has_right_panel_toggle: bool,
+    window: &Window,
+) -> f32 {
+    #[cfg(target_os = "windows")]
+    let show_windows_controls = !window.is_fullscreen();
+
+    #[cfg(not(target_os = "windows"))]
+    let show_windows_controls = {
+        let _ = window;
+
+        false
+    };
+
+    let buttons_px = if has_right_panel_toggle { 60.0 } else { 28.0 };
+
+    if show_windows_controls {
+        #[cfg(target_os = "windows")]
+        let caption_px = 3.0 * WINDOWS_CAPTION_BUTTON_WIDTH;
+
+        #[cfg(not(target_os = "windows"))]
+        let caption_px = 0.0;
+
+        8.0 + buttons_px + 8.0 + caption_px
+    } else {
+        8.0 + buttons_px + 12.0
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum InlineRenameTarget {
@@ -45,6 +92,10 @@ enum InlineRenameTarget {
     Terminal(TerminalId),
 }
 
+/// Main-column titlebar row hosting the breadcrumb, inline rename input, and main-pane
+/// actions (Find in chat, bottom terminal drawer toggle, or standalone terminal controls).
+/// Left/right insets animate in sync with the left and right collapsible sidebars so content
+/// never collides with the floating top-left / top-right corner clusters.
 pub(crate) struct TopbarView {
     store: Entity<AppState>,
     overlays: Entity<ShellOverlayState>,
@@ -54,15 +105,10 @@ pub(crate) struct TopbarView {
     last_right_panel_revision: u64,
     rename_target: Option<InlineRenameTarget>,
     rename_input: Entity<TextInputView>,
-    animate_left_zone: bool,
-    #[cfg(target_os = "windows")]
-    is_maximized: bool,
+    animate_left_inset: bool,
+    animate_right_inset: bool,
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     is_fullscreen: bool,
-    #[cfg(target_os = "windows")]
-    is_window_active: bool,
-    #[cfg(target_os = "windows")]
-    windows_caption_font: Option<&'static str>,
     render_count: Cell<usize>,
     _subscriptions: Vec<Subscription>,
 }
@@ -117,6 +163,7 @@ impl TopbarView {
 
                     if this.last_slice.active_chat_right_panel_open != next_right_open {
                         this.last_slice.active_chat_right_panel_open = next_right_open;
+                        this.animate_right_inset = true;
 
                         cx.notify();
                     }
@@ -133,9 +180,21 @@ impl TopbarView {
 
             if this.last_slice != next {
                 if next.sidebar_open != this.last_slice.sidebar_open {
-                    this.animate_left_zone = true;
+                    this.animate_left_inset = true;
                 } else if next.sidebar_width_px != this.last_slice.sidebar_width_px {
-                    this.animate_left_zone = false;
+                    this.animate_left_inset = false;
+                }
+
+                let switched_context = next.active_surface != this.last_slice.active_surface
+                    || next.chat_id != this.last_slice.chat_id
+                    || next.active_terminal.is_some() != this.last_slice.active_terminal.is_some();
+
+                if switched_context {
+                    this.animate_right_inset = false;
+                } else if next.active_chat_right_panel_open
+                    != this.last_slice.active_chat_right_panel_open
+                {
+                    this.animate_right_inset = true;
                 }
 
                 match &this.rename_target {
@@ -191,59 +250,19 @@ impl TopbarView {
             rename_blur_sub,
         ];
 
-        #[cfg(target_os = "windows")]
-        let (is_maximized, is_fullscreen, is_window_active, windows_caption_font) = {
-            let is_maximized = window.is_maximized();
-            let is_fullscreen = window.is_fullscreen();
-            let is_window_active = window.is_window_active();
-            let windows_caption_font = resolve_windows_caption_font(cx);
-
-            // TopbarView sits inside a cached PaneSlot, so notify only when caption chrome
-            // state flips to avoid unnecessary redraws during resize or streaming.
-            let bounds_sub = cx.observe_window_bounds(window, |this, window, cx| {
-                let next_maximized = window.is_maximized();
-                let next_fullscreen = window.is_fullscreen();
-
-                if this.is_maximized != next_maximized || this.is_fullscreen != next_fullscreen {
-                    this.is_maximized = next_maximized;
-                    this.is_fullscreen = next_fullscreen;
-
-                    cx.notify();
-                }
-            });
-
-            let activation_sub = cx.observe_window_activation(window, |this, window, cx| {
-                let next_active = window.is_window_active();
-
-                if this.is_window_active != next_active {
-                    this.is_window_active = next_active;
-
-                    cx.notify();
-                }
-            });
-
-            subscriptions.push(bounds_sub);
-            subscriptions.push(activation_sub);
-
-            (
-                is_maximized,
-                is_fullscreen,
-                is_window_active,
-                windows_caption_font,
-            )
-        };
-
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
         let is_fullscreen = {
             let is_fullscreen = window.is_fullscreen();
 
-            // macOS hides native traffic lights in fullscreen; notify only when fullscreen flips
-            // so TopbarView collapses or restores the left inset without redrawing during resize.
+            // Notify only when fullscreen flips so left/right cluster reserves update
+            // without redrawing during window resize or streaming.
             let bounds_sub = cx.observe_window_bounds(window, |this, window, cx| {
                 let next_fullscreen = window.is_fullscreen();
 
                 if this.is_fullscreen != next_fullscreen {
                     this.is_fullscreen = next_fullscreen;
+                    this.animate_left_inset = false;
+                    this.animate_right_inset = false;
 
                     cx.notify();
                 }
@@ -263,15 +282,10 @@ impl TopbarView {
             last_right_panel_revision,
             rename_target: None,
             rename_input,
-            animate_left_zone: false,
-            #[cfg(target_os = "windows")]
-            is_maximized,
+            animate_left_inset: false,
+            animate_right_inset: false,
             #[cfg(any(target_os = "windows", target_os = "macos"))]
             is_fullscreen,
-            #[cfg(target_os = "windows")]
-            is_window_active,
-            #[cfg(target_os = "windows")]
-            windows_caption_font,
             render_count: Cell::new(0),
             _subscriptions: subscriptions,
         }
@@ -577,242 +591,51 @@ impl Render for TopbarView {
 
         let theme = cx.theme();
         let slice = self.last_slice.clone();
-
-        #[cfg(target_os = "windows")]
-        let show_windows_controls = !window.is_fullscreen();
-
-        #[cfg(not(target_os = "windows"))]
-        let show_windows_controls = false;
-
-        let show_macos_traffic_lights = cfg!(target_os = "macos") && !window.is_fullscreen();
-
-        let left_inset = if show_macos_traffic_lights {
-            px(MACOS_TITLEBAR_LEFT_INSET + 6.0)
-        } else {
-            px(12.0)
-        };
-
-        let left_zone_width = if slice.sidebar_open {
-            px(slice.sidebar_width_px as f32)
-        } else if show_macos_traffic_lights {
-            px(MACOS_TITLEBAR_LEFT_INSET + 120.0)
-        } else {
-            px(128.0)
-        };
-
-        let store_sidebar = self.store.clone();
-        let store_back = self.store.clone();
-        let store_forward = self.store.clone();
-        let overlays_search = self.overlays.clone();
-
         let breadcrumb = self.render_breadcrumb(&slice, cx);
 
-        let left_zone_playback = if self.animate_left_zone {
+        let occupied_left = if slice.sidebar_open {
+            slice.sidebar_width_px as f32 + f32::from(ResizableSplit::DEFAULT_THICKNESS)
+        } else {
+            0.0
+        };
+
+        let left_inset_target =
+            px((topbar_left_cluster_width_px(window) - occupied_left).max(0.0) + 8.0);
+
+        let left_inset_playback = if self.animate_left_inset {
             SpringPlayback::Running
         } else {
             SpringPlayback::Completed
         };
 
-        let left_zone = div()
-            .flex_shrink_0()
-            .pl(left_inset)
-            .pr(px(8.0))
-            .flex()
-            .items_center()
-            .child(
-                // Stop left mouse-down propagation on toolbar clusters so Windows HTCAPTION
-                // dragging does not swallow button clicks inside the drag region.
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(2.0))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(
-                        IconButton::new("topbar-toggle-sidebar", IconName::PanelLeft)
-                            .size(UiSize::Sm)
-                            .ghost()
-                            .tooltip(tooltip_for_action(
-                                tr!(cx, "nav.toggle_sidebar"),
-                                ACTION_NAV_TOGGLE_SIDEBAR,
-                            ))
-                            .on_click(move |_event, _window, cx| {
-                                store_sidebar.update(cx, |store, cx| {
-                                    store.toggle_sidebar(cx);
-                                });
-                            }),
-                    )
-                    .child(
-                        IconButton::new("topbar-nav-back", IconName::ArrowLeft)
-                            .size(UiSize::Sm)
-                            .ghost()
-                            .disabled(!slice.can_go_back)
-                            .tooltip(tooltip_for_action(tr!(cx, "nav.back"), ACTION_NAV_BACK))
-                            .on_click(move |_event, _window, cx| {
-                                store_back.update(cx, |store, cx| {
-                                    store.go_back(cx);
-                                });
-                            }),
-                    )
-                    .child(
-                        IconButton::new("topbar-nav-forward", IconName::ArrowRight)
-                            .size(UiSize::Sm)
-                            .ghost()
-                            .disabled(!slice.can_go_forward)
-                            .tooltip(tooltip_for_action(
-                                tr!(cx, "nav.forward"),
-                                ACTION_NAV_FORWARD,
-                            ))
-                            .on_click(move |_event, _window, cx| {
-                                store_forward.update(cx, |store, cx| {
-                                    store.go_forward(cx);
-                                });
-                            }),
-                    )
-                    .child(
-                        IconButton::new("topbar-quick-search", IconName::Search)
-                            .size(UiSize::Sm)
-                            .ghost()
-                            .tooltip(tooltip_for_action(
-                                tr!(cx, "nav.quick_search"),
-                                ACTION_NAV_QUICK_SEARCH,
-                            ))
-                            .on_click(move |_event, _window, cx| {
-                                overlays_search.update(cx, |overlays, cx| {
-                                    overlays.open_quick_search(cx);
-                                });
-                            }),
-                    ),
-            )
-            .with_spring(
-                "topbar-left-zone-spring",
-                SpringAnimation::new(CollapsiblePaneMotion::DEFAULT_SPRING)
-                    .to(left_zone_width)
-                    .with_epsilon(0.5)
-                    .playback(left_zone_playback),
-                |zone, current_width: Pixels| zone.w(current_width.max(px(0.0))),
-            );
+        let has_right_toggle = slice.active_surface == ActiveSurface::Workspace
+            && slice.chat_id.is_some()
+            && !slice.active_chat_hibernated
+            && slice.active_terminal.is_none();
 
-        let middle_right_padding = if show_windows_controls {
-            px(8.0)
+        let outer_right_margin = if slice.active_surface == ActiveSurface::Workspace {
+            INSET_MARGIN
         } else {
-            px(12.0)
+            0.0
         };
 
-        let store_gallery = self.store.clone();
-        let overlays_add_ws = self.overlays.clone();
-        let overlays_settings = self.overlays.clone();
-        let this_for_menu = cx.entity().clone();
-        let menu_slice = slice.clone();
+        let right_reserve_px = (topbar_right_cluster_reserve_px(has_right_toggle, window)
+            - outer_right_margin)
+            .max(0.0);
 
-        let more_menu = PopoverMenu::new("topbar-more-menu")
-            .attach(Anchor::BottomRight)
-            .anchor(Anchor::TopRight)
-            .offset(point(px(0.0), px(4.0)))
-            .trigger(
-                div()
-                    .id("topbar-more-menu-trigger")
-                    .debug_selector(|| "topbar-more-menu-trigger".to_string())
-                    .child(
-                        IconButton::new("topbar-more-menu-btn", IconName::EllipsisVertical)
-                            .size(UiSize::Sm)
-                            .ghost(),
-                    ),
-            )
-            .items(move |_window, cx| {
-                let mut items = Vec::new();
+        let right_inset_target = if has_right_toggle && slice.active_chat_right_panel_open {
+            px(4.0)
+        } else {
+            px(right_reserve_px)
+        };
 
-                if menu_slice.active_surface == ActiveSurface::Workspace
-                    && let Some(chat_id) = menu_slice.chat_id.clone()
-                {
-                    let this_export = this_for_menu.clone();
-                    let chat_for_export = chat_id.clone();
+        let right_inset_playback = if self.animate_right_inset {
+            SpringPlayback::Running
+        } else {
+            SpringPlayback::Completed
+        };
 
-                    items.push(
-                        ContextMenuItem::action(
-                            tr!(cx, "chat.export_markdown"),
-                            move |_window, cx| {
-                                this_export.update(cx, |this, cx| {
-                                    this.export_chat_markdown(&chat_for_export, cx);
-                                });
-                            },
-                        )
-                        .with_icon(IconName::FileText)
-                        .with_debug_selector("topbar-export-md"),
-                    );
-
-                    let this_copy = this_for_menu.clone();
-                    let chat_for_copy = chat_id.clone();
-
-                    items.push(
-                        ContextMenuItem::action(
-                            tr!(cx, "chat.copy_markdown"),
-                            move |_window, cx| {
-                                this_copy.update(cx, |this, cx| {
-                                    this.copy_chat_markdown(&chat_for_copy, cx);
-                                });
-                            },
-                        )
-                        .with_icon(IconName::Copy)
-                        .with_debug_selector("topbar-copy-md"),
-                    );
-
-                    let this_rename = this_for_menu.clone();
-
-                    let title_for_rename =
-                        display_chat_title(menu_slice.chat_title.as_deref().unwrap_or(""), cx)
-                            .to_string();
-
-                    items.push(
-                        ContextMenuItem::action(tr!(cx, "chat.rename"), move |window, cx| {
-                            this_rename.update(cx, |this, cx| {
-                                this.begin_inline_rename(
-                                    InlineRenameTarget::Chat(chat_id.clone()),
-                                    &title_for_rename,
-                                    window,
-                                    cx,
-                                );
-                            });
-                        })
-                        .with_icon(IconName::Pencil)
-                        .with_debug_selector("topbar-rename-chat"),
-                    );
-
-                    items.push(ContextMenuItem::Separator);
-                }
-
-                items.push(
-                    ContextMenuItem::action(tr!(cx, "workspace.add"), move |_window, cx| {
-                        overlays_add_ws.update(cx, |overlays, cx| {
-                            overlays.open_add_workspace(cx);
-                        });
-                    })
-                    .with_icon(IconName::Folder),
-                );
-
-                items.push(ContextMenuItem::Separator);
-
-                items.push(
-                    ContextMenuItem::action(tr!(cx, "nav.gallery"), move |_window, cx| {
-                        store_gallery.update(cx, |store, cx| {
-                            store.set_surface(ActiveSurface::Gallery, cx);
-                        });
-                    })
-                    .with_icon(IconName::Palette),
-                );
-
-                items.push(
-                    ContextMenuItem::action(tr!(cx, "nav.settings"), move |_window, cx| {
-                        overlays_settings.update(cx, |overlays, cx| {
-                            overlays.open_settings(cx);
-                        });
-                    })
-                    .with_icon(IconName::Settings),
-                );
-
-                items
-            });
-
-        let mut right_controls = div()
+        let mut main_controls = div()
             .flex()
             .items_center()
             .gap(px(4.0))
@@ -833,7 +656,7 @@ impl Render for TopbarView {
                 let clear_tip = tr!(cx, "terminal.clear");
                 let restart_tip = tr!(cx, "terminal.restart");
 
-                right_controls = right_controls
+                main_controls = main_controls
                     .child(
                         div()
                             .id("topbar-terminal-clear")
@@ -883,7 +706,6 @@ impl Render for TopbarView {
             {
                 let store_drawer = self.store.clone();
                 let drawer_open = slice.active_chat_drawer_open;
-                let find_tip = tr!(cx, "menu.find_in_chat");
                 let drawer_tip = tr!(cx, "terminal.toggle_drawer");
                 let active_bg = theme.accent_soft;
                 let hover_bg = theme.bg_control;
@@ -894,131 +716,84 @@ impl Render for TopbarView {
                     theme.fg_muted
                 };
 
-                right_controls = right_controls
-                    .child(
-                        div()
-                            .id("topbar-find-in-chat-wrap")
-                            .debug_selector(|| "topbar-find-in-chat".to_string())
-                            .child(
-                                IconButton::new("topbar-find-in-chat", IconName::Search)
-                                    .size(UiSize::Sm)
-                                    .ghost()
-                                    .tooltip(tooltip_for_action(find_tip, ACTION_CHAT_FIND))
-                                    .on_click(|_ev, window, cx| {
-                                        cx.stop_propagation();
-                                        window.dispatch_action(Box::new(FindInChat), cx);
-                                    }),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("topbar-toggle-terminal-drawer")
-                            .debug_selector(|| "topbar-toggle-terminal-drawer".to_string())
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .size(px(28.0))
-                            .rounded(px(7.0))
-                            .cursor_pointer()
-                            .bg(if drawer_open {
-                                active_bg
-                            } else {
-                                theme.bg_frame.opacity(0.0)
-                            })
-                            .hover(move |s| s.bg(if drawer_open { active_bg } else { hover_bg }))
-                            .tooltip(tooltip_for_action(
-                                drawer_tip,
-                                ACTION_TERMINAL_TOGGLE_DRAWER,
-                            ))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(move |_ev, _window, cx| {
-                                cx.stop_propagation();
-
-                                let _ = store_drawer
-                                    .update(cx, |store, cx| store.toggle_chat_drawer(&chat_id, cx));
-                            })
-                            .child(
-                                Icon::new(IconName::PanelBottom)
-                                    .size(px(15.0))
-                                    .color(icon_color),
-                            ),
-                    );
-
-                let store_right = self.store.clone();
-                let right_chat_id = slice.chat_id.clone().unwrap();
-                let right_open = slice.active_chat_right_panel_open;
-                let right_tip = tr!(cx, "side_chat.toggle_panel");
-
-                let right_icon_color = if right_open {
-                    theme.accent
-                } else {
-                    theme.fg_muted
-                };
-
-                right_controls = right_controls.child(
+                main_controls = main_controls.child(
                     div()
-                        .id("topbar-toggle-right-sidebar")
-                        .debug_selector(|| "topbar-toggle-right-sidebar".to_string())
+                        .id("topbar-toggle-terminal-drawer")
+                        .debug_selector(|| "topbar-toggle-terminal-drawer".to_string())
                         .flex()
                         .items_center()
                         .justify_center()
                         .size(px(28.0))
                         .rounded(px(7.0))
                         .cursor_pointer()
-                        .bg(if right_open {
+                        .bg(if drawer_open {
                             active_bg
                         } else {
                             theme.bg_frame.opacity(0.0)
                         })
-                        .hover(move |s| s.bg(if right_open { active_bg } else { hover_bg }))
-                        .tooltip(tooltip_text(right_tip))
+                        .hover(move |s| s.bg(if drawer_open { active_bg } else { hover_bg }))
+                        .tooltip(tooltip_for_action(
+                            drawer_tip,
+                            ACTION_TERMINAL_TOGGLE_DRAWER,
+                        ))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(move |_ev, _window, cx| {
                             cx.stop_propagation();
 
-                            store_right.update(cx, |store, cx| {
-                                store.toggle_right_panel(&right_chat_id, cx);
-                            });
+                            let _ = store_drawer
+                                .update(cx, |store, cx| store.toggle_chat_drawer(&chat_id, cx));
                         })
                         .child(
-                            Icon::new(IconName::PanelRight)
+                            Icon::new(IconName::PanelBottom)
                                 .size(px(15.0))
-                                .color(right_icon_color),
+                                .color(icon_color),
                         ),
                 );
             }
         }
 
-        right_controls = right_controls.child(more_menu);
+        let left_spacer = div().h_full().flex_shrink_0().with_spring(
+            "topbar-left-inset-spring",
+            SpringAnimation::new(CollapsiblePaneMotion::DEFAULT_SPRING)
+                .to(left_inset_target)
+                .with_epsilon(0.5)
+                .playback(left_inset_playback),
+            |spacer, current_width: Pixels| spacer.w(current_width.max(px(0.0))),
+        );
 
-        let mut root = div().flex().items_center().size_full().bg(theme.bg_frame);
+        let right_spacer = div().h_full().flex_shrink_0().with_spring(
+            "topbar-right-inset-spring",
+            SpringAnimation::new(CollapsiblePaneMotion::DEFAULT_SPRING)
+                .to(right_inset_target)
+                .with_epsilon(0.5)
+                .playback(right_inset_playback),
+            |spacer, current_width: Pixels| spacer.w(current_width.max(px(0.0))),
+        );
+
+        let mut root = div()
+            .debug_selector(|| "topbar-main-header".to_string())
+            .flex()
+            .items_center()
+            .size_full()
+            .bg(theme.bg_frame);
 
         if cfg!(any(target_os = "macos", target_os = "windows")) {
             root = root.window_control_area(WindowControlArea::Drag);
         }
 
-        let root = root.child(left_zone).child(
-            div()
-                .flex()
-                .flex_1()
-                .min_w_0()
-                .items_center()
-                .justify_between()
-                .gap(px(12.0))
-                .pl(px(8.0))
-                .pr(middle_right_padding)
-                .child(breadcrumb)
-                .child(right_controls),
-        );
-
-        #[cfg(target_os = "windows")]
-        let root = if show_windows_controls {
-            root.child(self.render_windows_controls(window, cx))
-        } else {
-            root
-        };
-
-        root
+        root.child(left_spacer)
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.0))
+                    .child(breadcrumb)
+                    .child(main_controls),
+            )
+            .child(right_spacer)
     }
 }
 
@@ -1251,6 +1026,352 @@ impl TopbarView {
                 ),
         )
     }
+}
+
+/// Floating top-left navigation cluster pinned over the left sidebar's titlebar spacer
+/// (or the main header's animated left inset when the left sidebar is collapsed).
+pub(crate) struct TopbarLeftCluster {
+    store: Entity<AppState>,
+    overlays: Entity<ShellOverlayState>,
+    can_go_back: bool,
+    can_go_forward: bool,
+    last_data_revision: u64,
+    #[cfg(target_os = "macos")]
+    is_fullscreen: bool,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl TopbarLeftCluster {
+    pub fn new(
+        store: Entity<AppState>,
+        overlays: Entity<ShellOverlayState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let (can_go_back, can_go_forward, last_data_revision) = {
+            let s = store.read(cx);
+            let slice = s.topbar_slice();
+
+            (slice.can_go_back, slice.can_go_forward, s.data_revision())
+        };
+
+        let store_sub = cx.observe(&store, |this, store, cx| {
+            let s = store.read(cx);
+            let data_rev = s.data_revision();
+
+            if data_rev == this.last_data_revision {
+                return;
+            }
+
+            this.last_data_revision = data_rev;
+
+            let slice = s.topbar_slice();
+
+            if this.can_go_back != slice.can_go_back || this.can_go_forward != slice.can_go_forward
+            {
+                this.can_go_back = slice.can_go_back;
+                this.can_go_forward = slice.can_go_forward;
+
+                cx.notify();
+            }
+        });
+
+        let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
+        let locale_sub = cx.observe_global::<UiLocale>(|_this, cx| cx.notify());
+
+        #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+        let mut subscriptions = vec![store_sub, theme_sub, locale_sub];
+
+        #[cfg(not(target_os = "macos"))]
+        let _ = window;
+
+        #[cfg(target_os = "macos")]
+        let is_fullscreen = {
+            let is_fullscreen = window.is_fullscreen();
+
+            let bounds_sub = cx.observe_window_bounds(window, |this, window, cx| {
+                let next_fullscreen = window.is_fullscreen();
+
+                if this.is_fullscreen != next_fullscreen {
+                    this.is_fullscreen = next_fullscreen;
+
+                    cx.notify();
+                }
+            });
+
+            subscriptions.push(bounds_sub);
+
+            is_fullscreen
+        };
+
+        Self {
+            store,
+            overlays,
+            can_go_back,
+            can_go_forward,
+            last_data_revision,
+            #[cfg(target_os = "macos")]
+            is_fullscreen,
+            _subscriptions: subscriptions,
+        }
+    }
+}
+
+impl Render for TopbarLeftCluster {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let show_macos_traffic_lights = cfg!(target_os = "macos") && !window.is_fullscreen();
+
+        let left_inset = if show_macos_traffic_lights {
+            px(MACOS_TITLEBAR_LEFT_INSET + 6.0)
+        } else {
+            px(12.0)
+        };
+
+        let store_sidebar = self.store.clone();
+        let store_back = self.store.clone();
+        let store_forward = self.store.clone();
+        let overlays_search = self.overlays.clone();
+
+        div()
+            .debug_selector(|| "topbar-left-cluster".to_string())
+            .flex()
+            .items_center()
+            .h_full()
+            .pl(left_inset)
+            .pr(px(8.0))
+            .child(
+                // Stop left mouse-down propagation on toolbar clusters so Windows HTCAPTION
+                // dragging does not swallow button clicks inside the drag region.
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(2.0))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        IconButton::new("topbar-toggle-sidebar", IconName::PanelLeft)
+                            .size(UiSize::Sm)
+                            .ghost()
+                            .tooltip(tooltip_for_action(
+                                tr!(cx, "nav.toggle_sidebar"),
+                                ACTION_NAV_TOGGLE_SIDEBAR,
+                            ))
+                            .on_click(move |_event, _window, cx| {
+                                store_sidebar.update(cx, |store, cx| {
+                                    store.toggle_sidebar(cx);
+                                });
+                            }),
+                    )
+                    .child(
+                        IconButton::new("topbar-nav-back", IconName::ArrowLeft)
+                            .size(UiSize::Sm)
+                            .ghost()
+                            .disabled(!self.can_go_back)
+                            .tooltip(tooltip_for_action(tr!(cx, "nav.back"), ACTION_NAV_BACK))
+                            .on_click(move |_event, _window, cx| {
+                                store_back.update(cx, |store, cx| {
+                                    store.go_back(cx);
+                                });
+                            }),
+                    )
+                    .child(
+                        IconButton::new("topbar-nav-forward", IconName::ArrowRight)
+                            .size(UiSize::Sm)
+                            .ghost()
+                            .disabled(!self.can_go_forward)
+                            .tooltip(tooltip_for_action(
+                                tr!(cx, "nav.forward"),
+                                ACTION_NAV_FORWARD,
+                            ))
+                            .on_click(move |_event, _window, cx| {
+                                store_forward.update(cx, |store, cx| {
+                                    store.go_forward(cx);
+                                });
+                            }),
+                    )
+                    .child(
+                        IconButton::new("topbar-quick-search", IconName::Search)
+                            .size(UiSize::Sm)
+                            .ghost()
+                            .tooltip(tooltip_for_action(
+                                tr!(cx, "nav.quick_search"),
+                                ACTION_NAV_QUICK_SEARCH,
+                            ))
+                            .on_click(move |_event, _window, cx| {
+                                overlays_search.update(cx, |overlays, cx| {
+                                    overlays.open_quick_search(cx);
+                                });
+                            }),
+                    ),
+            )
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RightClusterSlice {
+    active_surface: ActiveSurface,
+    chat_id: Option<ChatId>,
+    chat_title: Option<String>,
+    active_chat_hibernated: bool,
+    has_active_terminal: bool,
+    active_chat_right_panel_open: bool,
+}
+
+impl RightClusterSlice {
+    fn from_topbar_slice(slice: &TopbarSlice) -> Self {
+        Self {
+            active_surface: slice.active_surface,
+            chat_id: slice.chat_id.clone(),
+            chat_title: slice.chat_title.clone(),
+            active_chat_hibernated: slice.active_chat_hibernated,
+            has_active_terminal: slice.active_terminal.is_some(),
+            active_chat_right_panel_open: slice.active_chat_right_panel_open,
+        }
+    }
+}
+
+/// Floating top-right shell cluster pinned to the window's top-right edge, hosting the
+/// right-sidebar toggle, overflow menu, and Windows native-styled caption controls.
+pub(crate) struct TopbarRightCluster {
+    store: Entity<AppState>,
+    overlays: Entity<ShellOverlayState>,
+    topbar: WeakEntity<TopbarView>,
+    last_slice: RightClusterSlice,
+    last_data_revision: u64,
+    last_right_panel_revision: u64,
+    #[cfg(target_os = "windows")]
+    is_maximized: bool,
+    #[cfg(target_os = "windows")]
+    is_fullscreen: bool,
+    #[cfg(target_os = "windows")]
+    is_window_active: bool,
+    #[cfg(target_os = "windows")]
+    windows_caption_font: Option<&'static str>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl TopbarRightCluster {
+    pub fn new(
+        store: Entity<AppState>,
+        overlays: Entity<ShellOverlayState>,
+        topbar: WeakEntity<TopbarView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let (last_slice, last_data_revision, last_right_panel_revision) = {
+            let s = store.read(cx);
+            let slice = s.topbar_slice();
+
+            (
+                RightClusterSlice::from_topbar_slice(&slice),
+                s.data_revision(),
+                s.right_panel_revision(),
+            )
+        };
+
+        let store_sub = cx.observe(&store, |this, store, cx| {
+            let s = store.read(cx);
+            let data_rev = s.data_revision();
+            let right_panel_rev = s.right_panel_revision();
+
+            if data_rev == this.last_data_revision {
+                if right_panel_rev != this.last_right_panel_revision {
+                    this.last_right_panel_revision = right_panel_rev;
+
+                    let next_right_open = this
+                        .last_slice
+                        .chat_id
+                        .as_ref()
+                        .is_some_and(|chat_id| s.is_right_panel_open(chat_id));
+
+                    if this.last_slice.active_chat_right_panel_open != next_right_open {
+                        this.last_slice.active_chat_right_panel_open = next_right_open;
+
+                        cx.notify();
+                    }
+                }
+
+                return;
+            }
+
+            this.last_data_revision = data_rev;
+            this.last_right_panel_revision = right_panel_rev;
+
+            let next = RightClusterSlice::from_topbar_slice(&s.topbar_slice());
+
+            if this.last_slice != next {
+                this.last_slice = next;
+
+                cx.notify();
+            }
+        });
+
+        let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
+        let locale_sub = cx.observe_global::<UiLocale>(|_this, cx| cx.notify());
+
+        #[cfg_attr(not(target_os = "windows"), allow(unused_mut))]
+        let mut subscriptions = vec![store_sub, theme_sub, locale_sub];
+
+        #[cfg(not(target_os = "windows"))]
+        let _ = window;
+
+        #[cfg(target_os = "windows")]
+        let (is_maximized, is_fullscreen, is_window_active, windows_caption_font) = {
+            let is_maximized = window.is_maximized();
+            let is_fullscreen = window.is_fullscreen();
+            let is_window_active = window.is_window_active();
+            let windows_caption_font = resolve_windows_caption_font(cx);
+
+            let bounds_sub = cx.observe_window_bounds(window, |this, window, cx| {
+                let next_maximized = window.is_maximized();
+                let next_fullscreen = window.is_fullscreen();
+
+                if this.is_maximized != next_maximized || this.is_fullscreen != next_fullscreen {
+                    this.is_maximized = next_maximized;
+                    this.is_fullscreen = next_fullscreen;
+
+                    cx.notify();
+                }
+            });
+
+            let activation_sub = cx.observe_window_activation(window, |this, window, cx| {
+                let next_active = window.is_window_active();
+
+                if this.is_window_active != next_active {
+                    this.is_window_active = next_active;
+
+                    cx.notify();
+                }
+            });
+
+            subscriptions.push(bounds_sub);
+            subscriptions.push(activation_sub);
+
+            (
+                is_maximized,
+                is_fullscreen,
+                is_window_active,
+                windows_caption_font,
+            )
+        };
+
+        Self {
+            store,
+            overlays,
+            topbar,
+            last_slice,
+            last_data_revision,
+            last_right_panel_revision,
+            #[cfg(target_os = "windows")]
+            is_maximized,
+            #[cfg(target_os = "windows")]
+            is_fullscreen,
+            #[cfg(target_os = "windows")]
+            is_window_active,
+            #[cfg(target_os = "windows")]
+            windows_caption_font,
+            _subscriptions: subscriptions,
+        }
+    }
 
     #[cfg(target_os = "windows")]
     fn render_windows_controls(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
@@ -1372,6 +1493,221 @@ impl TopbarView {
 
             button.child(icon)
         }
+    }
+}
+
+impl Render for TopbarRightCluster {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let slice = self.last_slice.clone();
+
+        #[cfg(target_os = "windows")]
+        let show_windows_controls = !window.is_fullscreen();
+
+        #[cfg(not(target_os = "windows"))]
+        let show_windows_controls = {
+            let _ = window;
+
+            false
+        };
+
+        let right_padding = if show_windows_controls {
+            px(8.0)
+        } else {
+            px(12.0)
+        };
+
+        let store_gallery = self.store.clone();
+        let overlays_add_ws = self.overlays.clone();
+        let overlays_settings = self.overlays.clone();
+        let topbar_for_menu = self.topbar.clone();
+        let menu_slice = slice.clone();
+
+        let more_menu = PopoverMenu::new("topbar-more-menu")
+            .attach(Anchor::BottomRight)
+            .anchor(Anchor::TopRight)
+            .offset(point(px(0.0), px(4.0)))
+            .trigger(
+                div()
+                    .id("topbar-more-menu-trigger")
+                    .debug_selector(|| "topbar-more-menu-trigger".to_string())
+                    .child(
+                        IconButton::new("topbar-more-menu-btn", IconName::EllipsisVertical)
+                            .size(UiSize::Sm)
+                            .ghost(),
+                    ),
+            )
+            .items(move |_window, cx| {
+                let mut items = Vec::new();
+
+                if menu_slice.active_surface == ActiveSurface::Workspace
+                    && let Some(chat_id) = menu_slice.chat_id.clone()
+                {
+                    let topbar_export = topbar_for_menu.clone();
+                    let chat_for_export = chat_id.clone();
+
+                    items.push(
+                        ContextMenuItem::action(
+                            tr!(cx, "chat.export_markdown"),
+                            move |_window, cx| {
+                                let _ = topbar_export.update(cx, |this, cx| {
+                                    this.export_chat_markdown(&chat_for_export, cx);
+                                });
+                            },
+                        )
+                        .with_icon(IconName::FileText)
+                        .with_debug_selector("topbar-export-md"),
+                    );
+
+                    let topbar_copy = topbar_for_menu.clone();
+                    let chat_for_copy = chat_id.clone();
+
+                    items.push(
+                        ContextMenuItem::action(
+                            tr!(cx, "chat.copy_markdown"),
+                            move |_window, cx| {
+                                let _ = topbar_copy.update(cx, |this, cx| {
+                                    this.copy_chat_markdown(&chat_for_copy, cx);
+                                });
+                            },
+                        )
+                        .with_icon(IconName::Copy)
+                        .with_debug_selector("topbar-copy-md"),
+                    );
+
+                    let topbar_rename = topbar_for_menu.clone();
+
+                    let title_for_rename =
+                        display_chat_title(menu_slice.chat_title.as_deref().unwrap_or(""), cx)
+                            .to_string();
+
+                    items.push(
+                        ContextMenuItem::action(tr!(cx, "chat.rename"), move |window, cx| {
+                            let _ = topbar_rename.update(cx, |this, cx| {
+                                this.begin_inline_rename(
+                                    InlineRenameTarget::Chat(chat_id.clone()),
+                                    &title_for_rename,
+                                    window,
+                                    cx,
+                                );
+                            });
+                        })
+                        .with_icon(IconName::Pencil)
+                        .with_debug_selector("topbar-rename-chat"),
+                    );
+
+                    items.push(ContextMenuItem::Separator);
+                }
+
+                items.push(
+                    ContextMenuItem::action(tr!(cx, "workspace.add"), move |_window, cx| {
+                        overlays_add_ws.update(cx, |overlays, cx| {
+                            overlays.open_add_workspace(cx);
+                        });
+                    })
+                    .with_icon(IconName::Folder),
+                );
+
+                items.push(ContextMenuItem::Separator);
+
+                items.push(
+                    ContextMenuItem::action(tr!(cx, "nav.gallery"), move |_window, cx| {
+                        store_gallery.update(cx, |store, cx| {
+                            store.set_surface(ActiveSurface::Gallery, cx);
+                        });
+                    })
+                    .with_icon(IconName::Palette),
+                );
+
+                items.push(
+                    ContextMenuItem::action(tr!(cx, "nav.settings"), move |_window, cx| {
+                        overlays_settings.update(cx, |overlays, cx| {
+                            overlays.open_settings(cx);
+                        });
+                    })
+                    .with_icon(IconName::Settings),
+                );
+
+                items
+            });
+
+        let mut controls = div()
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .pl(px(8.0))
+            .pr(right_padding)
+            .flex_shrink_0()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+
+        if slice.active_surface == ActiveSurface::Workspace
+            && !slice.has_active_terminal
+            && !slice.active_chat_hibernated
+            && let Some(right_chat_id) = slice.chat_id
+        {
+            let store_right = self.store.clone();
+            let right_open = slice.active_chat_right_panel_open;
+            let right_tip = tr!(cx, "side_chat.toggle_panel");
+            let active_bg = theme.accent_soft;
+            let hover_bg = theme.bg_control;
+
+            let right_icon_color = if right_open {
+                theme.accent
+            } else {
+                theme.fg_muted
+            };
+
+            controls = controls.child(
+                div()
+                    .id("topbar-toggle-right-sidebar")
+                    .debug_selector(|| "topbar-toggle-right-sidebar".to_string())
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(28.0))
+                    .rounded(px(7.0))
+                    .cursor_pointer()
+                    .bg(if right_open {
+                        active_bg
+                    } else {
+                        theme.bg_frame.opacity(0.0)
+                    })
+                    .hover(move |s| s.bg(if right_open { active_bg } else { hover_bg }))
+                    .tooltip(tooltip_text(right_tip))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(move |_ev, _window, cx| {
+                        cx.stop_propagation();
+
+                        store_right.update(cx, |store, cx| {
+                            store.toggle_right_panel(&right_chat_id, cx);
+                        });
+                    })
+                    .child(
+                        Icon::new(IconName::PanelRight)
+                            .size(px(15.0))
+                            .color(right_icon_color),
+                    ),
+            );
+        }
+
+        controls = controls.child(more_menu);
+
+        let root = div()
+            .debug_selector(|| "topbar-right-cluster".to_string())
+            .flex()
+            .items_center()
+            .h_full()
+            .bg(theme.bg_frame)
+            .child(controls);
+
+        #[cfg(target_os = "windows")]
+        let root = if show_windows_controls {
+            root.child(self.render_windows_controls(window, cx))
+        } else {
+            root
+        };
+
+        root
     }
 }
 

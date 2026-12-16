@@ -13,7 +13,7 @@ use gpui::prelude::FluentBuilder;
 use gpui::{
     Anchor, AnyWindowHandle, AppContext, Context, Entity, EventEmitter, FontWeight,
     InteractiveElement, IntoElement, MouseButton, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, point, px,
+    StatefulInteractiveElement, Styled, Subscription, Window, WindowControlArea, div, point, px,
 };
 use nmd_base::id::ChatId;
 use nmd_chat_ui::ChatViewEvent;
@@ -21,13 +21,15 @@ use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::state::FrameRateLimit;
 use nmd_ui::{
     ActiveTheme, Button, ButtonVariant, ContextMenuItem, DotPulseSpinner, Icon, IconButton,
-    IconName, PopoverMenu, Theme, UiSize, tooltip_text,
+    IconName, InsetCanvas, PopoverMenu, Theme, UiSize, tooltip_text,
 };
 
 use self::side_chat_pane::{SideChatPane, SideChatPaneEvent, SideChatPaneInit};
-use super::ShellOverlayState;
 use super::settings_helpers::OverlayToastExt;
+use super::topbar_view::topbar_right_cluster_reserve_px;
+use super::{INSET_MARGIN, ShellOverlayState};
 use crate::app_state::{AppState, AuxTab, AuxTabKind, ChatRightPanelState, SideChatEntry};
+use crate::window::TITLEBAR_HEIGHT;
 
 #[derive(Clone, Debug)]
 pub(crate) struct ParentChatContext {
@@ -39,7 +41,6 @@ pub(crate) struct ParentChatContext {
 #[derive(Clone, Debug)]
 pub(crate) enum RightSidebarEvent {
     ChatViewEvent(Box<ChatViewEvent>),
-    ClosePanelRequested,
 }
 
 struct HostedSideChat {
@@ -58,6 +59,8 @@ pub(crate) struct RightSidebarPane {
     pending_prompts: HashMap<ChatId, String>,
     window_handle: AnyWindowHandle,
     window_visible: bool,
+    #[cfg(target_os = "windows")]
+    is_fullscreen: bool,
     display_refresh_interval: Option<Duration>,
     frame_rate_limit: FrameRateLimit,
     _subscriptions: Vec<Subscription>,
@@ -69,7 +72,7 @@ impl RightSidebarPane {
     pub(crate) fn new(
         store: Entity<AppState>,
         overlays: Entity<ShellOverlayState>,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let (last_right_panel_revision, frame_rate_limit) = {
@@ -105,6 +108,28 @@ impl RightSidebarPane {
         let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
         let locale_sub = cx.observe_global::<UiLocale>(|_this, cx| cx.notify());
 
+        #[cfg_attr(not(target_os = "windows"), allow(unused_mut))]
+        let mut subscriptions = vec![store_sub, theme_sub, locale_sub];
+
+        #[cfg(target_os = "windows")]
+        let is_fullscreen = {
+            let is_fullscreen = window.is_fullscreen();
+
+            let bounds_sub = cx.observe_window_bounds(window, |this, window, cx| {
+                let next_fullscreen = window.is_fullscreen();
+
+                if this.is_fullscreen != next_fullscreen {
+                    this.is_fullscreen = next_fullscreen;
+
+                    cx.notify();
+                }
+            });
+
+            subscriptions.push(bounds_sub);
+
+            is_fullscreen
+        };
+
         Self {
             store,
             overlays,
@@ -115,9 +140,11 @@ impl RightSidebarPane {
             pending_prompts: HashMap::new(),
             window_handle: window.window_handle(),
             window_visible: window.is_visible(),
+            #[cfg(target_os = "windows")]
+            is_fullscreen,
             display_refresh_interval: window.refresh_interval(cx),
             frame_rate_limit,
-            _subscriptions: vec![store_sub, theme_sub, locale_sub],
+            _subscriptions: subscriptions,
         }
     }
 
@@ -485,7 +512,7 @@ impl RightSidebarPane {
         pane
     }
 
-    fn render_tab_strip(&self, cx: &mut Context<Self>) -> gpui::Div {
+    fn render_tab_strip(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
         let parent_id = self.parent_chat.as_ref().map(|p| p.chat_id.clone());
         let hidden_chats = self.panel_state.hidden_side_chats();
         let hidden_count = hidden_chats.len();
@@ -494,7 +521,7 @@ impl RightSidebarPane {
             .id("right-sidebar-tabs-scroll")
             .flex()
             .items_center()
-            .gap(px(2.0))
+            .gap(px(4.0))
             .flex_1()
             .min_w_0()
             .overflow_x_scroll();
@@ -505,8 +532,6 @@ impl RightSidebarPane {
 
         let theme = cx.theme();
         let fg_muted = theme.fg_muted;
-        let bg_panel = theme.bg_panel;
-        let border_subtle = theme.border_subtle;
 
         if self.panel_state.open_tabs.is_empty() {
             tabs_row = tabs_row.child(
@@ -520,7 +545,12 @@ impl RightSidebarPane {
             );
         }
 
-        let mut right_actions = div().flex().items_center().gap(px(2.0)).flex_shrink_0();
+        let mut right_actions = div()
+            .flex()
+            .items_center()
+            .gap(px(2.0))
+            .flex_shrink_0()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
 
         right_actions = right_actions.child(
             div()
@@ -584,34 +614,26 @@ impl RightSidebarPane {
             right_actions = right_actions.child(history_menu);
         }
 
-        right_actions = right_actions.child(
-            div()
-                .id("right-sidebar-close-panel-btn")
-                .debug_selector(|| "right-sidebar-close-panel-btn".to_string())
-                .child(
-                    IconButton::new("right-sidebar-close-panel-icon", IconName::X)
-                        .size(UiSize::Xs)
-                        .ghost()
-                        .tooltip(tooltip_text(tr!(cx, "side_chat.close_panel")))
-                        .on_click(cx.listener(|_this, _ev, _window, cx| {
-                            cx.emit(RightSidebarEvent::ClosePanelRequested);
-                        })),
-                ),
-        );
+        let right_reserve = (topbar_right_cluster_reserve_px(true, window) - INSET_MARGIN).max(4.0);
 
-        div()
+        let mut strip = div()
+            .debug_selector(|| "right-sidebar-tab-strip".to_string())
             .flex()
             .items_center()
             .justify_between()
             .gap(px(4.0))
-            .h(px(36.0))
-            .px(px(6.0))
+            .h(px(TITLEBAR_HEIGHT))
+            .pl(px(4.0))
+            .pr(px(right_reserve))
             .flex_shrink_0()
-            .bg(bg_panel)
-            .border_b_1()
-            .border_color(border_subtle)
             .child(tabs_row)
-            .child(right_actions)
+            .child(right_actions);
+
+        if cfg!(any(target_os = "macos", target_os = "windows")) {
+            strip = strip.window_control_area(WindowControlArea::Drag);
+        }
+
+        strip
     }
 
     fn render_tab_pill(
@@ -680,19 +702,20 @@ impl RightSidebarPane {
             .flex()
             .items_center()
             .gap(px(5.0))
-            .h(px(26.0))
-            .max_w(px(160.0))
-            .pl(px(8.0))
-            .pr(px(4.0))
-            .rounded(px(6.0))
+            .h(px(28.0))
+            .max_w(px(164.0))
+            .pl(px(10.0))
+            .pr(px(5.0))
+            .rounded_full()
             .cursor_pointer()
             .bg(bg)
             .when(is_active, |el| {
                 el.border_1().border_color(theme.border_subtle)
             })
             .hover(move |s| s.bg(hover_bg))
-            .on_mouse_down(MouseButton::Left, |_, window, _| {
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
                 window.prevent_default();
+                cx.stop_propagation();
             })
             .on_mouse_down(MouseButton::Middle, move |_ev, _window, cx| {
                 cx.stop_propagation();
@@ -767,7 +790,7 @@ impl RightSidebarPane {
                     .items_center()
                     .justify_center()
                     .size(px(18.0))
-                    .rounded(px(4.0))
+                    .rounded_full()
                     .flex_shrink_0()
                     .cursor_pointer()
                     .hover(move |s| s.bg(close_hover_bg))
@@ -945,7 +968,7 @@ impl RightSidebarPane {
 }
 
 impl Render for RightSidebarPane {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let active_pane = self
             .panel_state
             .active_side_chat_id()
@@ -958,7 +981,7 @@ impl Render for RightSidebarPane {
             self.render_empty_body(cx).into_any_element()
         };
 
-        let tab_strip = self.render_tab_strip(cx);
+        let tab_strip = self.render_tab_strip(window, cx);
         let theme = cx.theme();
 
         div()
@@ -968,9 +991,7 @@ impl Render for RightSidebarPane {
             .flex_col()
             .size_full()
             .overflow_hidden()
-            .bg(theme.bg_canvas)
-            .border_l_1()
-            .border_color(theme.border_subtle)
+            .bg(theme.bg_frame)
             .child(tab_strip)
             .child(
                 div()
@@ -979,8 +1000,8 @@ impl Render for RightSidebarPane {
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .overflow_hidden()
-                    .child(body),
+                    .pb(px(INSET_MARGIN))
+                    .child(InsetCanvas::new().child(body)),
             )
     }
 }

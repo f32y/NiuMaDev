@@ -22003,7 +22003,8 @@ async fn right_sidebar_toggle_btw_side_tabs_hide_reopen_delete_and_zero_sidebar_
         "creating a side chat while right panel is already open must not redraw TopbarView"
     );
 
-    // Live width drag must not redraw SidebarView or TopbarView.
+    // Live width drag must not redraw SidebarView (TopbarView is the main-column header so its
+    // PaneSlot legitimately re-layouts as the main column narrows).
     store.update(visual_cx, |s, cx| {
         s.set_right_panel_width_live(470.0, cx);
     });
@@ -22014,11 +22015,6 @@ async fn right_sidebar_toggle_btw_side_tabs_hide_reopen_delete_and_zero_sidebar_
         sidebar.read_with(visual_cx, |s, _| s.render_count()),
         sidebar_renders_before,
         "dragging right sidebar width must not redraw SidebarView"
-    );
-    assert_eq!(
-        topbar.read_with(visual_cx, |t, _| t.render_count()),
-        topbar_renders_while_open,
-        "dragging right sidebar width must not redraw TopbarView"
     );
 
     // Delete the temporary direct side chat cleanly before testing /btw slash command flow.
@@ -22289,6 +22285,63 @@ async fn right_sidebar_toggle_animates_with_spring_snaps_on_chat_switch_and_resp
         "right sidebar should animate smoothly mid-open, got {mid_open_width} (target {full_open_width})"
     );
     assert!(visual_cx.debug_bounds("right-sidebar-pane").is_some());
+    assert!(
+        visual_cx
+            .debug_bounds("right-sidebar-close-panel-btn")
+            .is_none(),
+        "redundant right-sidebar close button should be removed in favor of topbar toggle"
+    );
+
+    // Titlebar-row alignment: left cluster, main header, right sidebar tab strip, and right
+    // cluster all sit flush at y = 0 with height = TITLEBAR_HEIGHT and zero overlap.
+    let main_header = visual_cx
+        .debug_bounds("topbar-main-header")
+        .expect("topbar-main-header bounds");
+
+    let tab_strip = visual_cx
+        .debug_bounds("right-sidebar-tab-strip")
+        .expect("right-sidebar-tab-strip bounds");
+
+    let left_cluster = visual_cx
+        .debug_bounds("topbar-left-cluster")
+        .expect("topbar-left-cluster bounds");
+
+    let right_cluster = visual_cx
+        .debug_bounds("topbar-right-cluster")
+        .expect("topbar-right-cluster bounds");
+
+    let new_tab_btn = visual_cx
+        .debug_bounds("right-sidebar-new-tab-btn")
+        .expect("right-sidebar-new-tab-btn bounds");
+
+    let drawer_btn = visual_cx
+        .debug_bounds("topbar-toggle-terminal-drawer")
+        .expect("topbar-toggle-terminal-drawer bounds");
+
+    assert!(
+        visual_cx.debug_bounds("topbar-find-in-chat").is_none(),
+        "topbar-find-in-chat button should be removed from main header"
+    );
+    assert_eq!(main_header.origin.y, px(0.0));
+    assert_eq!(tab_strip.origin.y, px(0.0));
+    assert_eq!(left_cluster.origin.y, px(0.0));
+    assert_eq!(right_cluster.origin.y, px(0.0));
+    assert_eq!(main_header.size.height, px(TITLEBAR_HEIGHT));
+    assert_eq!(tab_strip.size.height, px(TITLEBAR_HEIGHT));
+    assert!(
+        drawer_btn.right() <= main_header.right(),
+        "main-chat actions must stay inside main header"
+    );
+    assert!(
+        drawer_btn.right() < tab_strip.origin.x,
+        "main-chat actions must sit to the left of right sidebar tab strip"
+    );
+    assert!(
+        new_tab_btn.right() <= right_cluster.origin.x + px(1.0),
+        "right sidebar tab strip actions must not overlap floating top-right cluster: btn_right={:?}, cluster_x={:?}",
+        new_tab_btn.right(),
+        right_cluster.origin.x
+    );
     assert_eq!(
         sidebar.read_with(visual_cx, |s, _| s.render_count()),
         sidebar_renders_before,
@@ -22676,22 +22729,31 @@ async fn find_in_chat_topbar_button_and_side_chat_routing(cx: &mut TestAppContex
         })
         .expect("active main chat view");
 
-    // 1. Clicking the visible topbar Find-in-Chat button opens main ChatView FindBar
-    //    without bumping AppState revisions; typing queries into FindBar must not redraw
-    //    TopbarView or SidebarView.
+    // 1. Topbar omits the redundant Find-in-Chat button; triggering FindInChat via shortcut
+    //    opens main ChatView FindBar without bumping AppState revisions, and typing queries
+    //    into FindBar must not redraw TopbarView or SidebarView.
     let data_rev_before = store.read_with(visual_cx, |s, _| s.data_revision());
     let settings_rev_before = store.read_with(visual_cx, |s, _| s.settings_revision());
 
-    let find_btn_bounds = visual_cx
-        .debug_bounds("topbar-find-in-chat")
-        .expect("topbar find-in-chat button must be visible on active chat");
+    assert!(
+        visual_cx.debug_bounds("topbar-find-in-chat").is_none(),
+        "topbar must not render the find-in-chat button"
+    );
 
-    visual_cx.simulate_click(find_btn_bounds.center(), Modifiers::default());
+    let mod_prefix = visual_cx.update(|_w, cx| {
+        if cx.platform_info().os == OperatingSystem::Mac {
+            "cmd"
+        } else {
+            "ctrl"
+        }
+    });
+
+    visual_cx.simulate_keystrokes(&format!("{mod_prefix}-f"));
     visual_cx.run_until_parked();
 
     assert!(
         main_chat_view.read_with(visual_cx, |p, _| p.is_find_open()),
-        "clicking topbar-find-in-chat must open the main chat FindBar"
+        "FindInChat shortcut must open the main chat FindBar"
     );
     assert_eq!(
         store.read_with(visual_cx, |s, _| s.data_revision()),

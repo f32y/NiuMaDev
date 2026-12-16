@@ -61,6 +61,7 @@ use super::terminal_panes::TerminalDrawerPane;
 use super::terminal_panes::{
     build_terminal_action_labels, build_terminal_config, build_terminal_theme,
 };
+use super::topbar_view::TopbarView;
 use super::{INSET_MARGIN, ShellOverlayState, TerminalControlCommand};
 use crate::app_runtime::{AppRuntime, AttachedChat, DEFAULT_HISTORY_TAIL_SIZE};
 use crate::app_state::{
@@ -70,6 +71,7 @@ use crate::app_state::{
 use crate::memory_diagnostics::WorkspaceUiMemorySnapshot;
 use crate::shortcuts::is_escape_bound_to_stop_generation;
 use crate::utils::local_path_to_native_path_buf;
+use crate::window::TITLEBAR_HEIGHT;
 
 const STATUS_BAR_SLOT_HEIGHT: f32 = 34.0;
 const BUSY_GIT_BRANCH_POLL_INTERVAL: Duration = Duration::from_secs(6);
@@ -118,6 +120,7 @@ impl TerminalPendingState {
 pub(crate) struct WorkspaceView {
     store: Entity<AppState>,
     overlays: Entity<ShellOverlayState>,
+    topbar: Entity<TopbarView>,
     last_slice: ActiveContentSlice,
     minimap: Entity<MinimapView>,
     chat_host: ChatTranscriptHost,
@@ -169,6 +172,7 @@ impl WorkspaceView {
     pub fn new(
         store: Entity<AppState>,
         overlays: Entity<ShellOverlayState>,
+        topbar: Entity<TopbarView>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -351,6 +355,7 @@ impl WorkspaceView {
 
                 if switched_chat || active_terminal_toggled || entered_workspace {
                     this.animate_terminal_drawer = false;
+                    this.animate_right_panel = false;
                 } else if this.terminal_drawer_open != next_drawer_open {
                     this.animate_terminal_drawer = true;
                 } else if drawer_height_changed {
@@ -431,13 +436,6 @@ impl WorkspaceView {
                 RightSidebarEvent::ChatViewEvent(chat_event) => {
                     this.handle_chat_view_event(chat_event, cx);
                 }
-                RightSidebarEvent::ClosePanelRequested => {
-                    if let Some(chat_id) = this.active_chat_id.clone() {
-                        this.store.update(cx, |store, cx| {
-                            store.set_right_panel_open(&chat_id, false, cx);
-                        });
-                    }
-                }
             });
 
         let running_tray_sub =
@@ -507,6 +505,7 @@ impl WorkspaceView {
         let mut pane = Self {
             store,
             overlays,
+            topbar,
             last_slice,
             minimap,
             chat_host,
@@ -2388,7 +2387,7 @@ impl WorkspaceView {
         let store_resize_end = self.store.clone();
         let drawer_pane = self.terminal_drawer_pane.clone();
 
-        let main_pane = div()
+        div()
             .flex()
             .flex_col()
             .flex_1()
@@ -2427,50 +2426,6 @@ impl WorkspaceView {
                     // TerminalDrawerPane owns internal PaneSlots, so mount via uncached `.child`
                     // to keep PaneSlot boundaries flat (non-nested).
                     .child(move |_| drawer_pane.into_any_element()),
-            );
-
-        let max_right_width = (f32::from(window.bounds().size.width) * 0.55)
-            .clamp(RIGHT_PANEL_MIN_WIDTH, RIGHT_PANEL_MAX_WIDTH);
-
-        let right_width = self
-            .right_panel_width
-            .clamp(RIGHT_PANEL_MIN_WIDTH, max_right_width);
-
-        let store_right_live = self.store.clone();
-        let store_right_commit = self.store.clone();
-
-        div()
-            .flex()
-            .flex_row()
-            .size_full()
-            .overflow_hidden()
-            .child(main_pane)
-            .child(
-                CollapsiblePane::new("workspace-right-sidebar", PaneEdge::Right)
-                    .open(self.right_panel_open)
-                    .size(px(right_width))
-                    .animate(self.animate_right_panel)
-                    .debug_selector("right-sidebar-animated-wrapper")
-                    .resizable(
-                        ResizableSplit::horizontal(
-                            "right-sidebar-split",
-                            right_width,
-                            RIGHT_PANEL_MIN_WIDTH,
-                            max_right_width,
-                            RIGHT_PANEL_DEFAULT_WIDTH,
-                        )
-                        .on_resize(move |next_width, _window, cx| {
-                            store_right_live.update(cx, |store, cx| {
-                                store.set_right_panel_width_live(next_width, cx);
-                            });
-                        })
-                        .on_resize_end(move |final_width, _window, cx| {
-                            store_right_commit.update(cx, |store, cx| {
-                                store.commit_right_panel_width(final_width, cx);
-                            });
-                        }),
-                    )
-                    .pane(self.right_sidebar.clone()),
             )
     }
 
@@ -2547,12 +2502,71 @@ impl Render for WorkspaceView {
                 |el, sheet| el.child(sheet),
             );
 
+        let main_column = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .overflow_hidden()
+            .child(PaneSlot::height(self.topbar.clone(), px(TITLEBAR_HEIGHT)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .pb(px(INSET_MARGIN))
+                    .child(InsetCanvas::new().child(canvas_body)),
+            );
+
+        let show_right_panel = self.right_panel_open && self.last_slice.active_terminal.is_none();
+
+        let max_right_width = (f32::from(window.bounds().size.width) * 0.55)
+            .clamp(RIGHT_PANEL_MIN_WIDTH, RIGHT_PANEL_MAX_WIDTH);
+
+        let right_width = self
+            .right_panel_width
+            .clamp(RIGHT_PANEL_MIN_WIDTH, max_right_width);
+
+        let store_right_live = self.store.clone();
+        let store_right_commit = self.store.clone();
+
+        let right_sidebar_slot = CollapsiblePane::new("workspace-right-sidebar", PaneEdge::Right)
+            .open(show_right_panel)
+            .size(px(right_width))
+            .animate(self.animate_right_panel)
+            .debug_selector("right-sidebar-animated-wrapper")
+            .resizable(
+                ResizableSplit::horizontal(
+                    "right-sidebar-split",
+                    right_width,
+                    RIGHT_PANEL_MIN_WIDTH,
+                    max_right_width,
+                    RIGHT_PANEL_DEFAULT_WIDTH,
+                )
+                .with_thickness(px(INSET_MARGIN))
+                .on_resize(move |next_width, _window, cx| {
+                    store_right_live.update(cx, |store, cx| {
+                        store.set_right_panel_width_live(next_width, cx);
+                    });
+                })
+                .on_resize_end(move |final_width, _window, cx| {
+                    store_right_commit.update(cx, |store, cx| {
+                        store.commit_right_panel_width(final_width, cx);
+                    });
+                }),
+            )
+            .pane(self.right_sidebar.clone());
+
         div()
+            .relative()
+            .flex()
+            .flex_row()
             .size_full()
             .pr(px(INSET_MARGIN))
-            .pb(px(INSET_MARGIN))
             .bg(cx.theme().bg_frame)
-            .child(InsetCanvas::new().child(canvas_body))
+            .child(main_column)
+            .child(right_sidebar_slot)
             .child(self.trust_modal.clone())
     }
 }
