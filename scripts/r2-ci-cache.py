@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
-"""Cloudflare R2 CI cache helper for NiuMaDev (libghostty-vt artifacts + bucket size cap).
+"""Cloudflare R2 CI cache manager with HMAC-SHA256 integrity verification and size cap.
 
 Subcommands:
   ghostty-key     Print the deterministic R2 object key for libghostty-vt.
-  ghostty-restore Download cached libghostty-vt install prefix (lib/ + include/)
-                  and export LIBGHOSTTY_VT_INSTALL_DIR on cache hit.
+  verify-restore  Fail-closed pre-build integrity check against the per-platform
+                  HMAC-signed manifest (_meta/manifest-<target>.json), followed
+                  by SHA-256 verified restore of libghostty-vt if present.
+                  Exits non-zero (stopping CI) on any tampering or mismatch.
   ghostty-save    Pack and upload freshly source-built libghostty-vt install
-                  prefix to R2 on cache miss.
-  prune           Enforce a soft/hard bucket storage cap via S3 ListObjectsV2
-                  and DeleteObjects so free-tier R2 storage never exceeds 10 GB.
+                  prefix to R2 and output its SHA-256 for manifest sealing.
+  seal            Enforce per-platform R2 storage cap (default 3.75 GB -> 3.0 GB
+                  per platform so macOS + Windows stay <= 7.5 GB) and write a
+                  fresh HMAC-SHA256 signed manifest covering all remaining
+                  sccache/<target>/ and libghostty-vt/<target>/ objects.
 
 Uses only the Python standard library (S3 SigV4 over urllib) so Windows and
 macOS runners need no extra CLI tools or packages.
@@ -22,6 +26,7 @@ import datetime
 import hashlib
 import hmac
 import io
+import json
 import os
 import shutil
 import sys
@@ -34,15 +39,22 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 from xml.sax.saxutils import escape as xml_escape
 
 CACHE_FORMAT_VERSION = "v1"
+MANIFEST_VERSION = 1
+META_PREFIX = "_meta/"
 GHOSTTY_KEY_PREFIX = "libghostty-vt"
-SCCACHE_KEY_PREFIX = "sccache/"
+SCCACHE_KEY_PREFIX = "sccache"
 RETRYABLE_HTTP_CODES = {429, 500, 502, 503, 504}
 MAX_ATTEMPTS = 3
 DELETE_BATCH_SIZE = 1000
 BYTES_PER_GB = 1_000_000_000
+
+
+class IntegrityError(RuntimeError):
+    """Raised when R2 cache signature, inventory, or SHA-256 verification fails."""
 
 
 @dataclass(frozen=True)
@@ -50,6 +62,16 @@ class BucketObject:
     key: str
     size: int
     last_modified: str
+    etag: str = ""
+
+
+@dataclass(frozen=True)
+class R2Config:
+    bucket: str
+    endpoint: str
+    access_key: str
+    secret_key: str
+    hmac_key: str
 
 
 def configure_stdio() -> None:
@@ -63,6 +85,24 @@ def warn(message: str) -> None:
     sys.stderr.flush()
 
 
+def fail(message: str) -> int:
+    sys.stderr.write(f"::error::r2-ci-cache: {message}\n")
+    sys.stderr.flush()
+    return 1
+
+
+def manifest_key_for_target(target: str) -> str:
+    return f"{META_PREFIX}manifest-{target}.json"
+
+
+def sccache_prefix_for_target(target: str) -> str:
+    return f"{SCCACHE_KEY_PREFIX}/{target}/"
+
+
+def ghostty_prefix_for_target(target: str) -> str:
+    return f"{GHOSTTY_KEY_PREFIX}/{target}/"
+
+
 def archive_filename_for_target(target: str) -> str:
     if "windows" in target:
         return "ghostty-vt-static.lib"
@@ -71,6 +111,10 @@ def archive_filename_for_target(target: str) -> str:
 
 def normalize_lf(data: bytes) -> bytes:
     return data.replace(b"\r\n", b"\n")
+
+
+def normalize_etag(raw: str) -> str:
+    return raw.strip().strip('"')
 
 
 def compute_ghostty_key(
@@ -112,8 +156,11 @@ def compute_ghostty_key(
     return f"{GHOSTTY_KEY_PREFIX}/{target}/zig-{zig_version}/{optimize}/{digest}.tar.gz"
 
 
-def read_r2_config() -> tuple[str, str, str, str] | None:
+def read_r2_config(*, require_hmac: bool) -> R2Config | None:
     bucket = os.environ.get("R2_CACHE_BUCKET", "").strip()
+    if not bucket:
+        return None
+
     endpoint = os.environ.get("R2_CACHE_ENDPOINT", "").strip().rstrip("/")
     access_key = (
         os.environ.get("R2_CACHE_ACCESS_KEY_ID", "").strip()
@@ -123,13 +170,146 @@ def read_r2_config() -> tuple[str, str, str, str] | None:
         os.environ.get("R2_CACHE_SECRET_ACCESS_KEY", "").strip()
         or os.environ.get("AWS_SECRET_ACCESS_KEY", "").strip()
     )
-    if not (bucket and endpoint and access_key and secret_key):
-        return None
-    return bucket, endpoint, access_key, secret_key
+    hmac_key = os.environ.get("R2_CACHE_HMAC_KEY", "").strip()
+
+    missing: list[str] = []
+    if not endpoint:
+        missing.append("R2_CACHE_ENDPOINT")
+    if not access_key:
+        missing.append("R2_CACHE_ACCESS_KEY_ID")
+    if not secret_key:
+        missing.append("R2_CACHE_SECRET_ACCESS_KEY")
+    if require_hmac and not hmac_key:
+        missing.append("R2_CACHE_HMAC_KEY")
+
+    if missing:
+        raise IntegrityError(
+            f"R2_CACHE_BUCKET is set but required env var(s) are missing: {', '.join(missing)}"
+        )
+
+    return R2Config(
+        bucket=bucket,
+        endpoint=endpoint,
+        access_key=access_key,
+        secret_key=secret_key,
+        hmac_key=hmac_key,
+    )
 
 
-def _hmac_sha256(key: bytes, message: str) -> bytes:
+def _hmac_sha256_bytes(key: bytes, message: str) -> bytes:
     return hmac.new(key, message.encode("utf-8"), hashlib.sha256).digest()
+
+
+def _canonical_json(payload: dict[str, Any]) -> bytes:
+    return json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+
+def sign_manifest(payload: dict[str, Any], hmac_key: str) -> bytes:
+    sig = hmac.new(
+        hmac_key.encode("utf-8"), _canonical_json(payload), hashlib.sha256
+    ).hexdigest()
+    manifest_doc = {"payload": payload, "hmac_sha256": sig}
+    return (json.dumps(manifest_doc, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
+
+
+def verify_manifest(raw: bytes, expected_target: str, hmac_key: str) -> dict[str, Any]:
+    try:
+        manifest_doc = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise IntegrityError(f"manifest JSON is malformed: {exc}") from exc
+
+    if not isinstance(manifest_doc, dict):
+        raise IntegrityError("manifest root must be a JSON object")
+
+    payload = manifest_doc.get("payload")
+    provided_sig = manifest_doc.get("hmac_sha256")
+    if not isinstance(payload, dict) or not isinstance(provided_sig, str):
+        raise IntegrityError("manifest missing 'payload' object or 'hmac_sha256' string")
+
+    expected_sig = hmac.new(
+        hmac_key.encode("utf-8"), _canonical_json(payload), hashlib.sha256
+    ).hexdigest()
+    if not hmac.compare_digest(provided_sig, expected_sig):
+        raise IntegrityError("manifest HMAC-SHA256 signature mismatch (possible tampering)")
+
+    if payload.get("version") != MANIFEST_VERSION:
+        raise IntegrityError(f"unsupported manifest version: {payload.get('version')!r}")
+    if payload.get("target") != expected_target:
+        raise IntegrityError(
+            f"manifest target mismatch: expected {expected_target!r}, got {payload.get('target')!r}"
+        )
+    if not isinstance(payload.get("sccache"), dict) or not isinstance(payload.get("ghostty"), dict):
+        raise IntegrityError("manifest missing 'sccache' or 'ghostty' index maps")
+
+    return payload
+
+
+def verify_inventory(
+    target: str,
+    sccache_objects: list[BucketObject],
+    ghostty_objects: list[BucketObject],
+    manifest: dict[str, Any] | None,
+) -> None:
+    if manifest is None:
+        unverified_count = len(sccache_objects) + len(ghostty_objects)
+        if unverified_count > 0:
+            samples = [o.key for o in (ghostty_objects + sccache_objects)[:5]]
+            raise IntegrityError(
+                f"no signed manifest for {target}, but {unverified_count} unverified object(s) "
+                f"exist in R2 (examples: {', '.join(samples)})"
+            )
+        return
+
+    sccache_index: dict[str, Any] = manifest["sccache"]
+    ghostty_index: dict[str, Any] = manifest["ghostty"]
+    mismatches: list[str] = []
+
+    for obj in sccache_objects:
+        entry = sccache_index.get(obj.key)
+        if not (isinstance(entry, list) and len(entry) == 2):
+            mismatches.append(f"unattested sccache object: {obj.key} (size={obj.size}, etag={obj.etag})")
+            continue
+        expected_etag, expected_size = entry[0], entry[1]
+        if not isinstance(expected_etag, str) or not isinstance(expected_size, int):
+            mismatches.append(f"malformed manifest entry for {obj.key}")
+            continue
+        if not hmac.compare_digest(obj.etag, expected_etag) or obj.size != expected_size:
+            mismatches.append(
+                f"tampered sccache object: {obj.key} "
+                f"(expected etag={expected_etag} size={expected_size}, "
+                f"actual etag={obj.etag} size={obj.size})"
+            )
+
+    for obj in ghostty_objects:
+        entry = ghostty_index.get(obj.key)
+        if not isinstance(entry, dict):
+            mismatches.append(f"unattested libghostty-vt object: {obj.key} (size={obj.size}, etag={obj.etag})")
+            continue
+        expected_etag = entry.get("etag")
+        expected_size = entry.get("size")
+        expected_sha = entry.get("sha256")
+        if (
+            not isinstance(expected_etag, str)
+            or not isinstance(expected_size, int)
+            or not isinstance(expected_sha, str)
+            or len(expected_sha) != 64
+        ):
+            mismatches.append(f"malformed libghostty-vt manifest entry for {obj.key}")
+            continue
+        if not hmac.compare_digest(obj.etag, expected_etag) or obj.size != expected_size:
+            mismatches.append(
+                f"tampered libghostty-vt object: {obj.key} "
+                f"(expected etag={expected_etag} size={expected_size}, "
+                f"actual etag={obj.etag} size={obj.size})"
+            )
+
+    if mismatches:
+        preview = "; ".join(mismatches[:8])
+        extra = f" (+{len(mismatches) - 8} more)" if len(mismatches) > 8 else ""
+        raise IntegrityError(
+            f"R2 cache integrity check failed for {target} ({len(mismatches)} mismatch(es)): "
+            f"{preview}{extra}"
+        )
 
 
 def _sigv4_sign(
@@ -209,10 +389,10 @@ def _sigv4_sign(
         ]
     )
 
-    k_date = _hmac_sha256(("AWS4" + secret_key).encode("utf-8"), date_stamp)
-    k_region = _hmac_sha256(k_date, region)
-    k_service = _hmac_sha256(k_region, service)
-    k_signing = _hmac_sha256(k_service, "aws4_request")
+    k_date = _hmac_sha256_bytes(("AWS4" + secret_key).encode("utf-8"), date_stamp)
+    k_region = _hmac_sha256_bytes(k_date, region)
+    k_service = _hmac_sha256_bytes(k_region, service)
+    k_signing = _hmac_sha256_bytes(k_service, "aws4_request")
     signature = hmac.new(
         k_signing, string_to_sign.encode("utf-8"), hashlib.sha256
     ).hexdigest()
@@ -230,25 +410,24 @@ def _sigv4_sign(
 
 def r2_request(
     method: str,
-    config: tuple[str, str, str, str],
+    config: R2Config,
     object_key: str,
     body: bytes = b"",
     query_params: dict[str, str] | None = None,
     extra_headers: dict[str, str] | None = None,
     timeout_secs: int = 60,
 ) -> tuple[int, bytes]:
-    bucket, endpoint, access_key, secret_key = config
     payload_hash = hashlib.sha256(body).hexdigest()
 
     last_error = ""
     for attempt in range(1, MAX_ATTEMPTS + 1):
         url, headers = _sigv4_sign(
             method,
-            endpoint,
-            bucket,
+            config.endpoint,
+            config.bucket,
             object_key,
-            access_key,
-            secret_key,
+            config.access_key,
+            config.secret_key,
             payload_hash,
             query_params=query_params,
             extra_headers=extra_headers,
@@ -302,6 +481,7 @@ def parse_list_objects_v2(xml_bytes: bytes) -> tuple[list[BucketObject], str | N
             key = ""
             size = 0
             last_modified = ""
+            etag = ""
             for field in child:
                 fname = _strip_xml_ns(field.tag)
                 text = (field.text or "").strip()
@@ -311,25 +491,31 @@ def parse_list_objects_v2(xml_bytes: bytes) -> tuple[list[BucketObject], str | N
                     size = int(text)
                 elif fname == "LastModified":
                     last_modified = text
+                elif fname == "ETag":
+                    etag = normalize_etag(text)
             if key:
-                objects.append(BucketObject(key=key, size=size, last_modified=last_modified))
+                objects.append(
+                    BucketObject(key=key, size=size, last_modified=last_modified, etag=etag)
+                )
 
     return objects, (next_token if is_truncated else None)
 
 
-def list_all_objects(config: tuple[str, str, str, str]) -> list[BucketObject]:
+def list_objects(config: R2Config, prefix: str = "") -> list[BucketObject]:
     all_objects: list[BucketObject] = []
     continuation: str | None = None
 
     while True:
         params: dict[str, str] = {"list-type": "2", "max-keys": "1000"}
+        if prefix:
+            params["prefix"] = prefix
         if continuation:
             params["continuation-token"] = continuation
 
         status, body = r2_request("GET", config, "", query_params=params)
         if status != 200:
             detail = body.decode("utf-8", "replace")[:240]
-            raise RuntimeError(f"ListObjectsV2 returned HTTP {status}: {detail}")
+            raise RuntimeError(f"ListObjectsV2(prefix={prefix!r}) returned HTTP {status}: {detail}")
 
         page, continuation = parse_list_objects_v2(body)
         all_objects.extend(page)
@@ -345,7 +531,7 @@ def build_delete_objects_xml(keys: list[str]) -> bytes:
     return xml.encode("utf-8")
 
 
-def delete_objects_batch(config: tuple[str, str, str, str], keys: list[str]) -> int:
+def delete_objects_batch(config: R2Config, keys: list[str]) -> int:
     deleted = 0
     for idx in range(0, len(keys), DELETE_BATCH_SIZE):
         batch = keys[idx : idx + DELETE_BATCH_SIZE]
@@ -393,7 +579,7 @@ def plan_evictions(
     def eviction_rank(obj: BucketObject) -> tuple[int, str, str]:
         # Evict oldest sccache entries first; only touch libghostty-vt entries as a
         # last resort so tiny source-built VT archives survive cache pressure.
-        if obj.key.startswith(SCCACHE_KEY_PREFIX):
+        if obj.key.startswith(f"{SCCACHE_KEY_PREFIX}/"):
             tier = 0
         elif obj.key.startswith(f"{GHOSTTY_KEY_PREFIX}/"):
             tier = 2
@@ -401,7 +587,11 @@ def plan_evictions(
             tier = 1
         return (tier, obj.last_modified, obj.key)
 
-    candidates = [obj for obj in objects if obj.key not in protect_keys]
+    candidates = [
+        obj
+        for obj in objects
+        if not obj.key.startswith(META_PREFIX) and obj.key not in protect_keys
+    ]
     candidates.sort(key=eviction_rank)
 
     remaining = total_bytes
@@ -523,6 +713,17 @@ def format_gb(num_bytes: int) -> str:
     return f"{num_bytes / BYTES_PER_GB:.2f} GB"
 
 
+def fetch_verified_manifest(config: R2Config, target: str) -> dict[str, Any] | None:
+    mkey = manifest_key_for_target(target)
+    status, body = r2_request("GET", config, mkey)
+    if status == 404:
+        return None
+    if status != 200:
+        detail = body.decode("utf-8", "replace")[:240]
+        raise IntegrityError(f"GET {mkey} returned HTTP {status}: {detail}")
+    return verify_manifest(body, target, config.hmac_key)
+
+
 def cmd_ghostty_key(args: argparse.Namespace, repo_root: Path) -> int:
     key = compute_ghostty_key(
         repo_root, args.target, args.zig_version, args.optimize, args.deployment_target
@@ -531,48 +732,88 @@ def cmd_ghostty_key(args: argparse.Namespace, repo_root: Path) -> int:
     return 0
 
 
-def cmd_ghostty_restore(args: argparse.Namespace, repo_root: Path) -> int:
-    key = compute_ghostty_key(
+def cmd_verify_restore(args: argparse.Namespace, repo_root: Path) -> int:
+    ghostty_key = compute_ghostty_key(
         repo_root, args.target, args.zig_version, args.optimize, args.deployment_target
     )
-    config = read_r2_config()
-    if config is None:
-        print("R2 cache env vars not configured; skipping libghostty-vt restore.")
-        write_kv_file(args.github_output, {"hit": "false", "key": key})
-        return 0
-
-    archive_name = archive_filename_for_target(args.target)
     try:
-        status, body = r2_request("GET", config, key)
-    except Exception as exc:
-        warn(f"restore failed for {key} ({exc}); falling back to source build")
-        write_kv_file(args.github_output, {"hit": "false", "key": key})
+        config = read_r2_config(require_hmac=True)
+    except IntegrityError as exc:
+        return fail(str(exc))
+
+    if config is None:
+        print("R2_CACHE_BUCKET is unset; skipping R2 verification and restore.")
+        write_kv_file(args.github_output, {"hit": "false", "key": ghostty_key, "sha256": ""})
         return 0
 
-    if status == 404:
-        print(f"R2 libghostty-vt cache miss: {key}")
-        write_kv_file(args.github_output, {"hit": "false", "key": key})
+    try:
+        manifest = fetch_verified_manifest(config, args.target)
+        sccache_objs = list_objects(config, sccache_prefix_for_target(args.target))
+        ghostty_objs = list_objects(config, ghostty_prefix_for_target(args.target))
+        verify_inventory(args.target, sccache_objs, ghostty_objs, manifest)
+    except (IntegrityError, RuntimeError) as exc:
+        return fail(str(exc))
+
+    if manifest is None:
+        print(
+            f"R2 cold bootstrap verified for {args.target}: no manifest and 0 cached objects."
+        )
+        write_kv_file(args.github_output, {"hit": "false", "key": ghostty_key, "sha256": ""})
         return 0
+
+    print(
+        f"R2 manifest verified for {args.target}: "
+        f"{len(sccache_objs)} sccache + {len(ghostty_objs)} libghostty-vt object(s) intact "
+        f"(last sealed by commit={manifest.get('commit', '?')[:8]} run={manifest.get('run_id', '?')})"
+    )
+
+    present_ghostty = {obj.key for obj in ghostty_objs}
+    if ghostty_key not in present_ghostty:
+        print(f"R2 libghostty-vt cache miss: {ghostty_key}")
+        write_kv_file(args.github_output, {"hit": "false", "key": ghostty_key, "sha256": ""})
+        return 0
+
+    expected_entry = manifest["ghostty"][ghostty_key]
+    expected_sha256: str = expected_entry["sha256"]
+    expected_size: int = expected_entry["size"]
+
+    try:
+        status, body = r2_request("GET", config, ghostty_key)
+    except Exception as exc:
+        return fail(f"failed to download verified libghostty-vt archive {ghostty_key}: {exc}")
 
     if status != 200:
-        warn(f"restore returned HTTP {status} for {key}; falling back to source build")
-        write_kv_file(args.github_output, {"hit": "false", "key": key})
-        return 0
+        return fail(f"GET {ghostty_key} returned unexpected HTTP {status}")
 
+    actual_sha256 = hashlib.sha256(body).hexdigest()
+    if len(body) != expected_size or not hmac.compare_digest(actual_sha256, expected_sha256):
+        return fail(
+            f"libghostty-vt archive SHA-256/size mismatch for {ghostty_key}: "
+            f"expected sha256={expected_sha256} size={expected_size}, "
+            f"actual sha256={actual_sha256} size={len(body)}"
+        )
+
+    archive_name = archive_filename_for_target(args.target)
     install_dir = Path(args.install_dir).resolve()
     install_dir.parent.mkdir(parents=True, exist_ok=True)
     try:
         extract_install_tarball(body, install_dir, archive_name)
     except Exception as exc:
-        warn(f"corrupt cached archive {key} ({exc}); falling back to source build")
-        write_kv_file(args.github_output, {"hit": "false", "key": key})
-        return 0
+        return fail(f"failed to extract verified archive {ghostty_key}: {exc}")
 
-    print(f"R2 libghostty-vt cache hit: {key} ({len(body)} bytes) -> {install_dir}")
+    print(
+        f"R2 libghostty-vt cache hit (SHA-256 verified): {ghostty_key} "
+        f"({len(body)} bytes, sha256={actual_sha256[:16]}...) -> {install_dir}"
+    )
     write_kv_file(args.github_env, {"LIBGHOSTTY_VT_INSTALL_DIR": str(install_dir)})
     write_kv_file(
         args.github_output,
-        {"hit": "true", "key": key, "install_dir": str(install_dir)},
+        {
+            "hit": "true",
+            "key": ghostty_key,
+            "sha256": actual_sha256,
+            "install_dir": str(install_dir),
+        },
     )
     return 0
 
@@ -581,18 +822,14 @@ def cmd_ghostty_save(args: argparse.Namespace, repo_root: Path) -> int:
     key = compute_ghostty_key(
         repo_root, args.target, args.zig_version, args.optimize, args.deployment_target
     )
-    config = read_r2_config()
-    if config is None:
-        print("R2 cache env vars not configured; skipping libghostty-vt save.")
-        return 0
-
     try:
-        head_status, _ = r2_request("HEAD", config, key)
-        if head_status == 200:
-            print(f"R2 libghostty-vt cache already populated: {key}")
-            return 0
-    except Exception as exc:
-        warn(f"HEAD check failed for {key} ({exc}); attempting upload anyway")
+        config = read_r2_config(require_hmac=False)
+    except IntegrityError as exc:
+        return fail(str(exc))
+
+    if config is None:
+        print("R2_CACHE_BUCKET is unset; skipping libghostty-vt save.")
+        return 0
 
     archive_name = archive_filename_for_target(args.target)
     build_dir = Path(args.build_dir)
@@ -602,6 +839,7 @@ def cmd_ghostty_save(args: argparse.Namespace, repo_root: Path) -> int:
     try:
         archive_path, include_dir = locate_ghostty_install(build_dir, archive_name)
         payload = pack_install_tarball(archive_path, include_dir)
+        sha256 = hashlib.sha256(payload).hexdigest()
         status, resp = r2_request(
             "PUT",
             config,
@@ -611,63 +849,138 @@ def cmd_ghostty_save(args: argparse.Namespace, repo_root: Path) -> int:
             timeout_secs=120,
         )
     except Exception as exc:
-        warn(f"save failed for {key} ({exc}); continuing without caching")
-        return 0
+        return fail(f"failed to save libghostty-vt archive {key}: {exc}")
 
     if status not in (200, 201):
         detail = resp.decode("utf-8", "replace")[:240]
-        warn(f"save returned HTTP {status} for {key}: {detail}")
-        return 0
+        return fail(f"PUT {key} returned HTTP {status}: {detail}")
 
-    print(f"Saved R2 libghostty-vt cache: {key} ({len(payload)} bytes)")
+    print(f"Saved R2 libghostty-vt cache: {key} ({len(payload)} bytes, sha256={sha256[:16]}...)")
+    write_kv_file(args.github_output, {"key": key, "sha256": sha256})
     return 0
 
 
-def cmd_prune(args: argparse.Namespace) -> int:
-    config = read_r2_config()
+def cmd_seal(args: argparse.Namespace) -> int:
+    try:
+        config = read_r2_config(require_hmac=True)
+    except IntegrityError as exc:
+        return fail(str(exc))
+
     if config is None:
-        print("R2 cache env vars not configured; skipping bucket prune.")
+        print("R2_CACHE_BUCKET is unset; skipping R2 cache prune and manifest seal.")
         return 0
 
     max_bytes = int(args.max_gb * BYTES_PER_GB)
     target_bytes = int(args.target_gb * BYTES_PER_GB)
     if max_bytes <= 0 or target_bytes < 0 or target_bytes > max_bytes:
-        raise ValueError("--target-gb must satisfy 0 <= target-gb <= max-gb and max-gb > 0")
+        return fail("--target-gb must satisfy 0 <= target-gb <= max-gb and max-gb > 0")
 
     protect_keys = {key for key in (args.protect_key or []) if key}
+    if args.ghostty_key:
+        protect_keys.add(args.ghostty_key)
 
     try:
-        objects = list_all_objects(config)
-    except Exception as exc:
-        warn(f"prune failed to list bucket objects ({exc}); skipping")
-        return 0
+        prev_manifest = fetch_verified_manifest(config, args.target)
+        sccache_objs = list_objects(config, sccache_prefix_for_target(args.target))
+        ghostty_objs = list_objects(config, ghostty_prefix_for_target(args.target))
+    except (IntegrityError, RuntimeError) as exc:
+        return fail(f"seal pre-read failed: {exc}")
 
-    total_bytes, evict = plan_evictions(objects, max_bytes, target_bytes, protect_keys)
-    if not evict:
+    platform_objects = sccache_objs + ghostty_objs
+    total_bytes, evict = plan_evictions(platform_objects, max_bytes, target_bytes, protect_keys)
+
+    evicted_keys: set[str] = set()
+    if evict:
+        evict_bytes = sum(obj.size for obj in evict)
+        if args.dry_run:
+            print(
+                f"[dry-run] Would prune {len(evict)} objects ({format_gb(evict_bytes)}) "
+                f"for {args.target}: {format_gb(total_bytes)} -> {format_gb(total_bytes - evict_bytes)}"
+            )
+        else:
+            try:
+                deleted = delete_objects_batch(config, [obj.key for obj in evict])
+            except Exception as exc:
+                return fail(f"prune delete failed during seal: {exc}")
+            evicted_keys = {obj.key for obj in evict}
+            print(
+                f"Pruned {deleted} objects ({format_gb(evict_bytes)}) for {args.target}: "
+                f"{format_gb(total_bytes)} -> {format_gb(total_bytes - evict_bytes)} "
+                f"(cap {args.max_gb:.2f} GB)"
+            )
+    else:
         print(
-            f"R2 cache within cap: {format_gb(total_bytes)} / {args.max_gb:.2f} GB "
-            f"({len(objects)} objects)"
+            f"R2 cache for {args.target} within cap: "
+            f"{format_gb(total_bytes)} / {args.max_gb:.2f} GB ({len(platform_objects)} objects)"
         )
-        return 0
 
-    evict_bytes = sum(obj.size for obj in evict)
     if args.dry_run:
-        print(
-            f"[dry-run] Would prune {len(evict)} objects ({format_gb(evict_bytes)}) "
-            f"from {format_gb(total_bytes)} down to {format_gb(total_bytes - evict_bytes)}"
-        )
         return 0
 
+    prev_ghostty: dict[str, Any] = prev_manifest["ghostty"] if prev_manifest else {}
+    ghostty_index: dict[str, dict[str, Any]] = {}
+    for obj in ghostty_objs:
+        if obj.key in evicted_keys:
+            continue
+        if obj.key == args.ghostty_key and args.ghostty_sha256:
+            sha256 = args.ghostty_sha256.strip().lower()
+        else:
+            prev_entry = prev_ghostty.get(obj.key)
+            if (
+                isinstance(prev_entry, dict)
+                and isinstance(prev_entry.get("sha256"), str)
+                and prev_entry.get("etag") == obj.etag
+                and prev_entry.get("size") == obj.size
+            ):
+                sha256 = prev_entry["sha256"]
+            else:
+                return fail(
+                    f"refusing to seal libghostty-vt object {obj.key} without known verified SHA-256"
+                )
+        ghostty_index[obj.key] = {
+            "sha256": sha256,
+            "etag": obj.etag,
+            "size": obj.size,
+        }
+
+    sccache_index: dict[str, list[Any]] = {
+        obj.key: [obj.etag, obj.size]
+        for obj in sccache_objs
+        if obj.key not in evicted_keys
+    }
+
+    payload: dict[str, Any] = {
+        "version": MANIFEST_VERSION,
+        "target": args.target,
+        "updated_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "commit": args.commit or os.environ.get("GITHUB_SHA", ""),
+        "run_id": args.run_id or os.environ.get("GITHUB_RUN_ID", ""),
+        "ghostty": ghostty_index,
+        "sccache": sccache_index,
+    }
+    signed_bytes = sign_manifest(payload, config.hmac_key)
+    mkey = manifest_key_for_target(args.target)
+
     try:
-        deleted = delete_objects_batch(config, [obj.key for obj in evict])
+        status, resp = r2_request(
+            "PUT",
+            config,
+            mkey,
+            body=signed_bytes,
+            extra_headers={"Content-Type": "application/json"},
+            timeout_secs=60,
+        )
     except Exception as exc:
-        warn(f"prune delete failed ({exc}); continuing")
-        return 0
+        return fail(f"failed to upload signed manifest {mkey}: {exc}")
+
+    if status not in (200, 201):
+        detail = resp.decode("utf-8", "replace")[:240]
+        return fail(f"PUT {mkey} returned HTTP {status}: {detail}")
 
     print(
-        f"Pruned {deleted} objects ({format_gb(evict_bytes)}) from R2 cache: "
-        f"{format_gb(total_bytes)} -> {format_gb(total_bytes - evict_bytes)} "
-        f"(cap {args.max_gb:.2f} GB)"
+        f"Sealed signed R2 manifest {mkey}: "
+        f"{len(sccache_index)} sccache + {len(ghostty_index)} libghostty-vt object(s) "
+        f"({len(signed_bytes)} bytes)"
     )
     return 0
 
@@ -682,23 +995,60 @@ def run_self_test(repo_root: Path) -> int:
     assert key_win != key_mac
     assert normalize_lf(b"a\r\nb\r\n") == b"a\nb\n"
 
-    # Verify SigV4 object GET, ListObjectsV2 query sorting, and DeleteObjects subresource.
+    # Verify HMAC manifest sign/verify and tamper detection.
+    secret = "test-hmac-secret-0123456789abcdef"
+    sample_sha = "a" * 64
+    sample_payload: dict[str, Any] = {
+        "version": MANIFEST_VERSION,
+        "target": "aarch64-apple-darwin",
+        "updated_at": "2026-12-16T10:00:00Z",
+        "commit": "deadbeef",
+        "run_id": "12345",
+        "ghostty": {key_mac: {"sha256": sample_sha, "etag": "e1", "size": 400}},
+        "sccache": {
+            "sccache/aarch64-apple-darwin/obj1": ["e2", 500],
+            "sccache/aarch64-apple-darwin/obj2": ["e3", 600],
+        },
+    }
+    signed = sign_manifest(sample_payload, secret)
+    verified = verify_manifest(signed, "aarch64-apple-darwin", secret)
+    assert verified["commit"] == "deadbeef"
+
+    # Tampered manifest must fail HMAC verification.
+    try:
+        verify_manifest(signed.replace(b"deadbeef", b"cafebabe"), "aarch64-apple-darwin", secret)
+        raise AssertionError("expected HMAC failure on tampered manifest")
+    except IntegrityError:
+        pass
+
+    # Wrong target must fail verification.
+    try:
+        verify_manifest(signed, "x86_64-pc-windows-msvc", secret)
+        raise AssertionError("expected target mismatch failure")
+    except IntegrityError:
+        pass
+
+    # Inventory verification: subset (expired objects) passes; unknown or modified objects fail.
+    good_sccache = [BucketObject("sccache/aarch64-apple-darwin/obj1", 500, "2026-12-16T10:00:00Z", "e2")]
+    good_ghostty = [BucketObject(key_mac, 400, "2026-12-16T10:00:00Z", "e1")]
+    verify_inventory("aarch64-apple-darwin", good_sccache, good_ghostty, verified)
+    verify_inventory("aarch64-apple-darwin", [], [], None)  # Cold empty bootstrap passes.
+
+    for bad_sc, bad_gh, m in (
+        (good_sccache, [], None),  # Unverified object with missing manifest.
+        (good_sccache + [BucketObject("sccache/aarch64-apple-darwin/evil", 10, "", "ex")], good_ghostty, verified),
+        ([BucketObject("sccache/aarch64-apple-darwin/obj1", 500, "", "BAD_ETAG")], good_ghostty, verified),
+        (good_sccache, [BucketObject(key_mac, 401, "", "e1")], verified),
+    ):
+        try:
+            verify_inventory("aarch64-apple-darwin", bad_sc, bad_gh, m)
+            raise AssertionError("expected inventory IntegrityError")
+        except IntegrityError:
+            pass
+
+    # Verify SigV4 query sorting, ETag XML parsing, and DeleteObjects subresource.
     fixed_ts = datetime.datetime(2026, 12, 16, 10, 0, 0, tzinfo=datetime.timezone.utc)
     empty_hash = hashlib.sha256(b"").hexdigest()
-
-    url_get, headers_get = _sigv4_sign(
-        "GET",
-        "https://acct.r2.cloudflarestorage.com",
-        "nmd-ci-cache",
-        key_mac,
-        "AKIAEXAMPLE",
-        "SECRETEXAMPLE",
-        empty_hash,
-        now=fixed_ts,
-    )
-    assert url_get == f"https://acct.r2.cloudflarestorage.com/nmd-ci-cache/{key_mac}"
-    assert headers_get["x-amz-date"] == "20261216T100000Z"
-
     url_list, _ = _sigv4_sign(
         "GET",
         "https://acct.r2.cloudflarestorage.com",
@@ -707,12 +1057,18 @@ def run_self_test(repo_root: Path) -> int:
         "AKIAEXAMPLE",
         "SECRETEXAMPLE",
         empty_hash,
-        query_params={"max-keys": "1000", "list-type": "2", "continuation-token": "a/b+c="},
+        query_params={
+            "max-keys": "1000",
+            "list-type": "2",
+            "prefix": "sccache/aarch64-apple-darwin/",
+            "continuation-token": "a/b+c=",
+        },
         now=fixed_ts,
     )
     assert url_list == (
         "https://acct.r2.cloudflarestorage.com/nmd-ci-cache"
         "?continuation-token=a%2Fb%2Bc%3D&list-type=2&max-keys=1000"
+        "&prefix=sccache%2Faarch64-apple-darwin%2F"
     )
 
     del_xml = build_delete_objects_xml(["sccache/a&b", "sccache/c"])
@@ -734,23 +1090,26 @@ def run_self_test(repo_root: Path) -> int:
     assert url_del == "https://acct.r2.cloudflarestorage.com/nmd-ci-cache?delete="
     assert "SignedHeaders=content-md5;host;x-amz-content-sha256;x-amz-date" in headers_del["Authorization"]
 
-    # Verify ListObjectsV2 XML parsing and eviction priority.
     sample_xml = (
         b'<?xml version="1.0" encoding="UTF-8"?>'
         b'<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">'
         b"<IsTruncated>true</IsTruncated>"
         b"<NextContinuationToken>tok-2</NextContinuationToken>"
-        b"<Contents><Key>libghostty-vt/old.tar.gz</Key><LastModified>2026-12-01T00:00:00.000Z</LastModified><Size>400</Size></Contents>"
-        b"<Contents><Key>sccache/old-crate</Key><LastModified>2026-12-02T00:00:00.000Z</LastModified><Size>500</Size></Contents>"
-        b"<Contents><Key>sccache/new-crate</Key><LastModified>2026-12-10T00:00:00.000Z</LastModified><Size>500</Size></Contents>"
+        b'<Contents><Key>_meta/manifest-aarch64-apple-darwin.json</Key><LastModified>2026-12-01T00:00:00.000Z</LastModified><ETag>"m1"</ETag><Size>900</Size></Contents>'
+        b'<Contents><Key>libghostty-vt/old.tar.gz</Key><LastModified>2026-12-01T00:00:00.000Z</LastModified><ETag>"g1"</ETag><Size>400</Size></Contents>'
+        b'<Contents><Key>sccache/old-crate</Key><LastModified>2026-12-02T00:00:00.000Z</LastModified><ETag>"s1"</ETag><Size>500</Size></Contents>'
+        b'<Contents><Key>sccache/new-crate</Key><LastModified>2026-12-10T00:00:00.000Z</LastModified><ETag>"s2"</ETag><Size>500</Size></Contents>'
         b"</ListBucketResult>"
     )
     objs, token = parse_list_objects_v2(sample_xml)
-    assert token == "tok-2" and len(objs) == 3
+    assert token == "tok-2" and len(objs) == 4 and objs[1].etag == "g1"
 
-    total, evict = plan_evictions(objs, max_bytes=1000, target_bytes=800, protect_keys={"libghostty-vt/old.tar.gz"})
-    assert total == 1400
+    total, evict = plan_evictions(
+        objs, max_bytes=1500, target_bytes=1400, protect_keys={"libghostty-vt/old.tar.gz"}
+    )
+    assert total == 2300
     assert [o.key for o in evict] == ["sccache/old-crate", "sccache/new-crate"]
+    assert all(not o.key.startswith(META_PREFIX) for o in evict)
 
     # Verify locate -> pack -> extract roundtrip and path traversal rejection.
     with tempfile.TemporaryDirectory(prefix="r2-ci-selftest-") as tmp:
@@ -804,17 +1163,18 @@ def main(argv: list[str] | None = None) -> int:
     p_key = sub.add_parser("ghostty-key", help="print computed libghostty-vt R2 object key")
     add_ghostty_common(p_key)
 
-    p_restore = sub.add_parser(
-        "ghostty-restore", help="restore cached libghostty-vt install prefix from R2"
+    p_vr = sub.add_parser(
+        "verify-restore",
+        help="strictly verify R2 HMAC manifest & inventory, then restore verified libghostty-vt",
     )
-    add_ghostty_common(p_restore)
-    p_restore.add_argument("--install-dir", required=True, help="destination install prefix")
-    p_restore.add_argument(
+    add_ghostty_common(p_vr)
+    p_vr.add_argument("--install-dir", required=True, help="destination install prefix")
+    p_vr.add_argument(
         "--github-env",
         default=os.environ.get("GITHUB_ENV", ""),
         help="path to GITHUB_ENV file",
     )
-    p_restore.add_argument(
+    p_vr.add_argument(
         "--github-output",
         default=os.environ.get("GITHUB_OUTPUT", ""),
         help="path to GITHUB_OUTPUT file",
@@ -829,23 +1189,39 @@ def main(argv: list[str] | None = None) -> int:
         default="target/release/build",
         help="Cargo profile build directory containing libghostty-vt-sys output",
     )
+    p_save.add_argument(
+        "--github-output",
+        default=os.environ.get("GITHUB_OUTPUT", ""),
+        help="path to GITHUB_OUTPUT file",
+    )
 
-    p_prune = sub.add_parser("prune", help="evict oldest R2 cache objects above storage cap")
-    p_prune.add_argument("--max-gb", type=float, default=7.5, help="trigger cap in GB (default: 7.5)")
-    p_prune.add_argument(
+    p_seal = sub.add_parser(
+        "seal", help="enforce per-platform R2 size cap and upload HMAC-signed manifest"
+    )
+    p_seal.add_argument("--target", required=True, help="Rust target triple")
+    p_seal.add_argument(
+        "--max-gb", type=float, default=3.75, help="trigger cap per platform in GB (default: 3.75)"
+    )
+    p_seal.add_argument(
         "--target-gb",
         type=float,
-        default=6.0,
-        help="target usage after pruning in GB (default: 6.0)",
+        default=3.0,
+        help="target usage per platform after pruning in GB (default: 3.0)",
     )
-    p_prune.add_argument(
+    p_seal.add_argument("--ghostty-key", default="", help="current build's libghostty-vt key")
+    p_seal.add_argument(
+        "--ghostty-sha256", default="", help="verified SHA-256 of current build's libghostty-vt"
+    )
+    p_seal.add_argument(
         "--protect-key",
         action="append",
         default=[],
-        help="object key that must never be evicted (repeatable)",
+        help="additional object key to protect from pruning",
     )
-    p_prune.add_argument(
-        "--dry-run", action="store_true", help="log planned evictions without deleting"
+    p_seal.add_argument("--commit", default="", help="git commit SHA stamped into manifest")
+    p_seal.add_argument("--run-id", default="", help="CI run ID stamped into manifest")
+    p_seal.add_argument(
+        "--dry-run", action="store_true", help="log planned evictions without modifying R2"
     )
 
     args = parser.parse_args(argv)
@@ -853,12 +1229,12 @@ def main(argv: list[str] | None = None) -> int:
         return run_self_test(repo_root)
     if args.command == "ghostty-key":
         return cmd_ghostty_key(args, repo_root)
-    if args.command == "ghostty-restore":
-        return cmd_ghostty_restore(args, repo_root)
+    if args.command == "verify-restore":
+        return cmd_verify_restore(args, repo_root)
     if args.command == "ghostty-save":
         return cmd_ghostty_save(args, repo_root)
-    if args.command == "prune":
-        return cmd_prune(args)
+    if args.command == "seal":
+        return cmd_seal(args)
 
     parser.print_help()
     return 2

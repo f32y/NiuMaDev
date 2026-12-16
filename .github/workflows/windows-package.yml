@@ -52,6 +52,9 @@ permissions:
 jobs:
   package:
     runs-on: windows-latest
+    concurrency:
+      group: package-windows
+      cancel-in-progress: false
     defaults:
       run:
         working-directory: NiuMaDev
@@ -93,7 +96,7 @@ jobs:
         uses: Mozilla-Actions/sccache-action@v0.0.11
 
       - id: ghostty-cache
-        name: Restore libghostty-vt cache from R2
+        name: Verify R2 cache integrity and restore libghostty-vt
         if: vars.R2_CACHE_BUCKET != ''
         shell: pwsh
         env:
@@ -101,8 +104,9 @@ jobs:
           R2_CACHE_ENDPOINT: ${{ vars.R2_CACHE_ENDPOINT }}
           R2_CACHE_ACCESS_KEY_ID: ${{ secrets.R2_CACHE_ACCESS_KEY_ID }}
           R2_CACHE_SECRET_ACCESS_KEY: ${{ secrets.R2_CACHE_SECRET_ACCESS_KEY }}
+          R2_CACHE_HMAC_KEY: ${{ secrets.R2_CACHE_HMAC_KEY }}
         run: |
-          python scripts/r2-ci-cache.py ghostty-restore `
+          python scripts/r2-ci-cache.py verify-restore `
             --target x86_64-pc-windows-msvc `
             --zig-version $env:ZIG_VERSION `
             --optimize ReleaseFast `
@@ -124,7 +128,7 @@ jobs:
           SCCACHE_BUCKET: ${{ vars.R2_CACHE_BUCKET }}
           SCCACHE_ENDPOINT: ${{ vars.R2_CACHE_ENDPOINT }}
           SCCACHE_REGION: auto
-          SCCACHE_S3_KEY_PREFIX: sccache/
+          SCCACHE_S3_KEY_PREFIX: sccache/x86_64-pc-windows-msvc/
           SCCACHE_S3_USE_SSL: 'true'
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_CACHE_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_CACHE_SECRET_ACCESS_KEY }}
@@ -158,7 +162,8 @@ jobs:
           "sha256=$($meta.sha256)" >> $env:GITHUB_OUTPUT
           "size=$($meta.size)" >> $env:GITHUB_OUTPUT
 
-      - name: Save libghostty-vt cache to R2
+      - id: ghostty-save
+        name: Save libghostty-vt cache to R2
         if: vars.R2_CACHE_BUCKET != '' && steps.ghostty-cache.outputs.hit != 'true'
         shell: pwsh
         env:
@@ -174,19 +179,22 @@ jobs:
             --build-dir target/release/build
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Enforce R2 CI cache size cap
-        if: vars.R2_CACHE_BUCKET != ''
+      - name: Prune R2 cache and seal signed manifest
+        if: always() && vars.R2_CACHE_BUCKET != '' && steps.ghostty-cache.outcome == 'success'
         shell: pwsh
         env:
           R2_CACHE_BUCKET: ${{ vars.R2_CACHE_BUCKET }}
           R2_CACHE_ENDPOINT: ${{ vars.R2_CACHE_ENDPOINT }}
           R2_CACHE_ACCESS_KEY_ID: ${{ secrets.R2_CACHE_ACCESS_KEY_ID }}
           R2_CACHE_SECRET_ACCESS_KEY: ${{ secrets.R2_CACHE_SECRET_ACCESS_KEY }}
+          R2_CACHE_HMAC_KEY: ${{ secrets.R2_CACHE_HMAC_KEY }}
         run: |
-          python scripts/r2-ci-cache.py prune `
-            --max-gb 7.5 `
-            --target-gb 6.0 `
-            --protect-key "${{ steps.ghostty-cache.outputs.key }}"
+          python scripts/r2-ci-cache.py seal `
+            --target x86_64-pc-windows-msvc `
+            --max-gb 3.75 `
+            --target-gb 3.0 `
+            "--ghostty-key=${{ steps.ghostty-cache.outputs.key }}" `
+            "--ghostty-sha256=${{ steps.ghostty-save.outputs.sha256 || steps.ghostty-cache.outputs.sha256 }}"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - uses: actions/upload-artifact@v4
