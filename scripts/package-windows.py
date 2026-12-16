@@ -62,6 +62,7 @@ def main() -> int:
     parser.add_argument("--out-dir", default="dist", help="output directory (default: dist)")
     parser.add_argument("--skip-build", action="store_true", help="skip cargo build steps")
     parser.add_argument("--locked", action="store_true", help="pass --locked to cargo build")
+    parser.add_argument("--offline", action="store_true", help="pass --offline to cargo build")
     args = parser.parse_args()
 
     repo_root = Path(__file__).resolve().parent.parent
@@ -88,12 +89,14 @@ def main() -> int:
             profile_args.extend(["--profile", args.profile])
         if args.locked:
             profile_args.append("--locked")
+        if args.offline:
+            profile_args.append("--offline")
 
-        for target_args in (
-            ["build", "-p", "nmd_app", "--bin", "NiuMaDev"],
-            ["build", "-p", "nmd_shell_extension", "--lib"],
-        ):
-            run_cargo(target_args + profile_args, repo_root, build_env)
+        run_cargo(
+            ["build", "-p", "nmd_app", "-p", "nmd_shell_extension", *profile_args],
+            repo_root,
+            build_env,
+        )
 
     binary = Path(args.binary) if args.binary.strip() else target_root / args.profile / "NiuMaDev.exe"
     if not binary.is_absolute():

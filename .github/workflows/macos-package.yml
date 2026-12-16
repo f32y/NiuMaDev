@@ -63,6 +63,8 @@ jobs:
       length: ${{ steps.sparkle-sign.outputs.length }}
 
     env:
+      ZIG_VERSION: '0.17.1'
+      MACOSX_DEPLOYMENT_TARGET: '13.0'
       SPARKLE_VERSION: 2.9.6
       SPARKLE_SHA256: 52bf9e88cdd972fc0c81501377a880e90d47031bd8ca5462488f843e2609e192
       SPARKLE_FEED_URL: https://nmd-updates.f32.io/appcast.xml
@@ -93,20 +95,31 @@ jobs:
           token: ${{ secrets.NMT_GPUI_TOKEN || secrets.NMT_ZED_TOKEN || github.token }}
           path: gpui
 
-      - uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            NiuMaDev/target/
-          key: ${{ runner.os }}-cargo-release-${{ hashFiles('NiuMaDev/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-cargo-release-
+      - name: Setup sccache
+        if: vars.R2_CACHE_BUCKET != ''
+        uses: Mozilla-Actions/sccache-action@v0.0.11
+
+      - id: ghostty-cache
+        name: Restore libghostty-vt cache from R2
+        if: vars.R2_CACHE_BUCKET != ''
+        env:
+          R2_CACHE_BUCKET: ${{ vars.R2_CACHE_BUCKET }}
+          R2_CACHE_ENDPOINT: ${{ vars.R2_CACHE_ENDPOINT }}
+          R2_CACHE_ACCESS_KEY_ID: ${{ secrets.R2_CACHE_ACCESS_KEY_ID }}
+          R2_CACHE_SECRET_ACCESS_KEY: ${{ secrets.R2_CACHE_SECRET_ACCESS_KEY }}
+        run: |
+          python3 scripts/r2-ci-cache.py ghostty-restore \
+            --target aarch64-apple-darwin \
+            --zig-version "$ZIG_VERSION" \
+            --optimize ReleaseFast \
+            --deployment-target "$MACOSX_DEPLOYMENT_TARGET" \
+            --install-dir "$RUNNER_TEMP/libghostty-vt-install"
 
       - name: Setup Zig
+        if: steps.ghostty-cache.outputs.hit != 'true'
         uses: mlugg/setup-zig@v2
         with:
-          version: 0.17.1
+          version: ${{ env.ZIG_VERSION }}
 
       - name: Check Sparkle public EdDSA key is configured
         env:
@@ -147,8 +160,51 @@ jobs:
         env:
           NIUMADEV_VERSION: ${{ inputs.version }}
           NMT_SPARKLE_FRAMEWORK_DIR: ${{ env.SPARKLE_DIR }}
-          MACOSX_DEPLOYMENT_TARGET: '13.0'
-        run: CI_RETRY_LABEL="cargo build (macos)" python3 scripts/ci-retry.py cargo build --release --locked -p nmd_app --bin NiuMaDev
+          SCCACHE_BUCKET: ${{ vars.R2_CACHE_BUCKET }}
+          SCCACHE_ENDPOINT: ${{ vars.R2_CACHE_ENDPOINT }}
+          SCCACHE_REGION: auto
+          SCCACHE_S3_KEY_PREFIX: sccache/
+          SCCACHE_S3_USE_SSL: 'true'
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_CACHE_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_CACHE_SECRET_ACCESS_KEY }}
+        run: |
+          CI_RETRY_LABEL="cargo fetch (macos)" python3 scripts/ci-retry.py cargo fetch --locked
+
+          if [ -n "${SCCACHE_BUCKET:-}" ]; then
+            export RUSTC_WRAPPER=sccache
+            export CARGO_INCREMENTAL=0
+            trap 'sccache --show-stats || true' EXIT
+          fi
+
+          cargo build --release --locked --offline -p nmd_app --bin NiuMaDev
+
+      - name: Save libghostty-vt cache to R2
+        if: vars.R2_CACHE_BUCKET != '' && steps.ghostty-cache.outputs.hit != 'true'
+        env:
+          R2_CACHE_BUCKET: ${{ vars.R2_CACHE_BUCKET }}
+          R2_CACHE_ENDPOINT: ${{ vars.R2_CACHE_ENDPOINT }}
+          R2_CACHE_ACCESS_KEY_ID: ${{ secrets.R2_CACHE_ACCESS_KEY_ID }}
+          R2_CACHE_SECRET_ACCESS_KEY: ${{ secrets.R2_CACHE_SECRET_ACCESS_KEY }}
+        run: |
+          python3 scripts/r2-ci-cache.py ghostty-save \
+            --target aarch64-apple-darwin \
+            --zig-version "$ZIG_VERSION" \
+            --optimize ReleaseFast \
+            --deployment-target "$MACOSX_DEPLOYMENT_TARGET" \
+            --build-dir target/release/build
+
+      - name: Enforce R2 CI cache size cap
+        if: vars.R2_CACHE_BUCKET != ''
+        env:
+          R2_CACHE_BUCKET: ${{ vars.R2_CACHE_BUCKET }}
+          R2_CACHE_ENDPOINT: ${{ vars.R2_CACHE_ENDPOINT }}
+          R2_CACHE_ACCESS_KEY_ID: ${{ secrets.R2_CACHE_ACCESS_KEY_ID }}
+          R2_CACHE_SECRET_ACCESS_KEY: ${{ secrets.R2_CACHE_SECRET_ACCESS_KEY }}
+        run: |
+          python3 scripts/r2-ci-cache.py prune \
+            --max-gb 7.5 \
+            --target-gb 6.0 \
+            --protect-key "${{ steps.ghostty-cache.outputs.key }}"
 
       - name: Assemble NiuMaDev.app bundle
         env:
