@@ -2,7 +2,7 @@
 
 use gpui::{Anchor, ClipboardItem, Context, SharedString, Window, point, px};
 use nmd_base::id::{ChatId, ProviderId, TerminalId, WorkspaceId};
-use nmd_i18n::tr;
+use nmd_i18n::{open_in_file_manager_label, tr};
 use nmd_terminal_ui::terminal_profile_icon;
 use nmd_ui::{ContextMenu, ContextMenuItem, IconName, OverlayMotion};
 
@@ -478,12 +478,9 @@ impl SidebarView {
                         cx,
                     ),
                     ContextMenuItem::Separator,
-                    ContextMenuItem::action(
-                        tr!(cx, "workspace.open_in_file_manager"),
-                        move |_window, cx| {
-                            cx.open_with_system(&local_path_to_native_path_buf(&ws_root_open));
-                        },
-                    )
+                    ContextMenuItem::action(open_in_file_manager_label(cx), move |_window, cx| {
+                        cx.open_with_system(&local_path_to_native_path_buf(&ws_root_open));
+                    })
                     .with_icon(IconName::FolderOpen)
                     .with_debug_selector("sidebar-ws-menu-reveal"),
                     self.menu_item(

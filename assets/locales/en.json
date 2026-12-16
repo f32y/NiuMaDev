@@ -23,7 +23,6 @@
     "added_toast": "Workspace added",
     "invalid_toast": "Invalid workspace",
     "history": "Project History",
-    "open_in_file_manager": "Open in File Manager",
     "copy_path": "Copy Path",
     "path_copied": "Workspace path copied",
     "rename": "Rename",
@@ -126,7 +125,6 @@
     "copy_patch": "Copy patch",
     "open_file": "Open file",
     "preview_image": "Preview image",
-    "reveal_file": "Reveal in Finder",
     "unchanged_lines": "%{count} unchanged lines",
     "diff_truncated": "Diff truncated for performance",
     "minimap_turn_counter": "#%{index} / %{total}",
@@ -361,7 +359,13 @@
     "close": "Close",
     "search": "Search",
     "apply": "Apply",
-    "import": "Import"
+    "import": "Import",
+    "reveal_file_macos": "Reveal in Finder",
+    "reveal_file_windows": "Reveal in File Explorer",
+    "reveal_file_linux": "Reveal in File Manager",
+    "open_in_file_manager_macos": "Open in Finder",
+    "open_in_file_manager_windows": "Open in File Explorer",
+    "open_in_file_manager_linux": "Open in File Manager"
   },
   "search": {
     "placeholder": "Search conversations and content...",
@@ -935,7 +939,6 @@
     "copy_image": "Copy image",
     "image_copied": "Image copied",
     "image_copy_failed": "Could not copy image",
-    "reveal_file": "Reveal in Finder",
     "open_file": "Open source file",
     "controls_hint": "Scroll to zoom · Drag to pan · Double-click to reset · Esc to close",
     "controls_hint_gallery": "Scroll to zoom · Drag to pan · Double-click to reset · ←/→ to switch · Esc to close",

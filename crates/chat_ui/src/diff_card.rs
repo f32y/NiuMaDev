@@ -7,7 +7,7 @@ use gpui::{
     AnyElement, App, ClickEvent, FontWeight, InteractiveElement, IntoElement, MouseButton,
     ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, px, svg,
 };
-use nmd_i18n::tr;
+use nmd_i18n::{reveal_file_label, tr};
 use nmd_ui::{ActiveTheme, Icon, IconName, Theme, tooltip_text};
 
 use crate::diff_body::DiffBodyElement;
@@ -266,7 +266,7 @@ pub(crate) fn render_diff_quick_actions(
             SharedString::from(format!("{key}-{reveal_id_suffix}")),
             move || format!("{reveal_selector_prefix}:{reveal_selector_key}"),
             IconName::Folder,
-            tr!(cx, "chat.reveal_file"),
+            reveal_file_label(cx),
             theme,
             move |_event, window, cx| {
                 on_reveal(path.clone(), window, cx);

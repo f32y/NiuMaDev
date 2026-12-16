@@ -7,7 +7,7 @@ use gpui::{
     IntoElement, MouseButton, ParentElement, Pixels, Point, SharedString,
     StatefulInteractiveElement, Styled, Window, anchored, deferred, div, point, px,
 };
-use nmd_i18n::tr;
+use nmd_i18n::{reveal_file_label, tr};
 use nmd_ui::{
     ActiveTheme, ContextMenu, ContextMenuItem, Icon, IconName, Kbd, OVERLAY_PRIORITY_POPOVER,
     OverlayMotion, overlay_surface_transition, primary_shortcut_label,
@@ -352,7 +352,7 @@ pub fn render_link_menu(
             body = body.child(link_menu_item(
                 "link-menu-reveal",
                 IconName::FolderOpen,
-                tr!(cx, "chat.reveal_file"),
+                reveal_file_label(cx),
                 None,
                 on_reveal,
                 cx,

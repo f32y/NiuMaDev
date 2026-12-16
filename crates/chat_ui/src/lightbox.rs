@@ -1,6 +1,6 @@
 //! Full-window image lightbox overlay supporting multi-image galleries, cursor-centered
 //! 25%-500% wheel zoom, drag panning, double-click 1x/2x toggle, clipboard image copy,
-//! and Finder reveal with explicit GPU texture release on slide switch and close.
+//! and file manager reveal with explicit GPU texture release on slide switch and close.
 
 use std::cell::Cell;
 use std::mem;
@@ -17,7 +17,7 @@ use gpui::{
     Styled, StyledImage, Task, Window, canvas, div, img, px,
 };
 use nmd_base::format::format_byte_size;
-use nmd_i18n::tr;
+use nmd_i18n::{reveal_file_label, tr};
 use nmd_ui::{
     ActiveTheme, Icon, IconButton, IconName, OverlayMotion, Spinner, Theme, UiSize,
     overlay_backdrop_transition, overlay_surface_transition, tooltip_text,
@@ -851,7 +851,7 @@ impl Render for ImageLightboxView {
                     Some("lightbox-reveal-file"),
                     "lightbox-reveal-file",
                     IconName::FolderOpen,
-                    Some(tr!(cx, "lightbox.reveal_file")),
+                    Some(reveal_file_label(cx)),
                     cx.listener(|this, _event, _window, cx| this.reveal_current_file(cx)),
                 ));
         }

@@ -2,6 +2,7 @@
 //! `tr!` macro.
 
 use std::borrow::Cow;
+use std::env::consts::OS;
 #[cfg(feature = "gpui")]
 use std::fmt::{self, Write as _};
 
@@ -58,6 +59,34 @@ pub fn translate_args_for(
 /// Looks up a dynamic translation key for a specific locale.
 pub fn translate_dynamic_for(locale: ResolvedLocale, key: &str) -> String {
     t!(key, locale = locale_code(locale)).into_owned()
+}
+
+/// Returns the locale key for revealing a file in the current OS's file manager.
+pub const fn reveal_file_key() -> &'static str {
+    reveal_file_key_for_os(OS)
+}
+
+/// Returns the locale key for revealing a file in the given `std::env::consts::OS` file manager.
+pub const fn reveal_file_key_for_os(os: &str) -> &'static str {
+    match os.as_bytes() {
+        b"macos" => "common.reveal_file_macos",
+        b"windows" => "common.reveal_file_windows",
+        _ => "common.reveal_file_linux",
+    }
+}
+
+/// Returns the locale key for opening a directory in the current OS's file manager.
+pub const fn open_in_file_manager_key() -> &'static str {
+    open_in_file_manager_key_for_os(OS)
+}
+
+/// Returns the locale key for opening a directory in the given `std::env::consts::OS` file manager.
+pub const fn open_in_file_manager_key_for_os(os: &str) -> &'static str {
+    match os.as_bytes() {
+        b"macos" => "common.open_in_file_manager_macos",
+        b"windows" => "common.open_in_file_manager_windows",
+        _ => "common.open_in_file_manager_linux",
+    }
 }
 
 fn interpolate_template(template: &str, args: &[(&str, &str)]) -> String {
@@ -242,6 +271,18 @@ fn translate_template_display_args(
 #[cfg(feature = "gpui")]
 pub fn translate_in_app(cx: &App, key: &'static str) -> SharedString {
     translate_shared_for(cx.ui_locale(), key)
+}
+
+/// Returns the OS-appropriate localized label for revealing a file in the system file manager.
+#[cfg(feature = "gpui")]
+pub fn reveal_file_label(cx: &App) -> SharedString {
+    translate_in_app(cx, reveal_file_key())
+}
+
+/// Returns the OS-appropriate localized label for opening a directory in the system file manager.
+#[cfg(feature = "gpui")]
+pub fn open_in_file_manager_label(cx: &App) -> SharedString {
+    translate_in_app(cx, open_in_file_manager_key())
 }
 
 /// Translates a key from the workspace locale table into a GPUI `SharedString`.

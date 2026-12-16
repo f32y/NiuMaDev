@@ -23,7 +23,6 @@
     "added_toast": "已添加工作区",
     "invalid_toast": "工作区无效",
     "history": "项目历史",
-    "open_in_file_manager": "在文件管理器中打开",
     "copy_path": "复制路径",
     "path_copied": "已复制工作区路径",
     "rename": "重命名",
@@ -126,7 +125,6 @@
     "copy_patch": "复制补丁",
     "open_file": "打开文件",
     "preview_image": "预览图片",
-    "reveal_file": "在访达中显示",
     "unchanged_lines": "省略 %{count} 行未改动",
     "diff_truncated": "差异内容过长，已截断显示",
     "minimap_turn_counter": "#%{index} / %{total}",
@@ -361,7 +359,13 @@
     "close": "关闭",
     "search": "搜索",
     "apply": "应用",
-    "import": "导入"
+    "import": "导入",
+    "reveal_file_macos": "在访达中显示",
+    "reveal_file_windows": "在文件资源管理器中显示",
+    "reveal_file_linux": "在文件管理器中显示",
+    "open_in_file_manager_macos": "在访达中打开",
+    "open_in_file_manager_windows": "在文件资源管理器中打开",
+    "open_in_file_manager_linux": "在文件管理器中打开"
   },
   "search": {
     "placeholder": "搜索对话标题与内容...",
@@ -935,7 +939,6 @@
     "copy_image": "复制图片",
     "image_copied": "图片已复制",
     "image_copy_failed": "复制图片失败",
-    "reveal_file": "在访达中显示",
     "open_file": "打开源文件",
     "controls_hint": "滚轮缩放 · 拖动平移 · 双击重置 · Esc 关闭",
     "controls_hint_gallery": "滚轮缩放 · 拖动平移 · 双击重置 · ←/→ 切换 · Esc 关闭",
