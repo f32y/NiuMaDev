@@ -4,8 +4,8 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, StyledText, Window, div, px,
+    AnyElement, App, ClickEvent, FontWeight, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, StyledText, Window, div, px,
 };
 use nmd_i18n::tr;
 use nmd_protocol::chat::{ToolCallKind, ToolCallStatus, ToolDiffChangeKind, TurnOutcome};
@@ -329,11 +329,16 @@ fn render_semantic_group(
         ));
 
     if let Some(on_toggle) = ctx.on_toggle_semantic_group.as_ref().map(Rc::clone) {
-        header = header.on_click(move |_event: &ClickEvent, window, cx| {
-            cx.stop_propagation();
+        header = header
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+            })
+            .on_click(move |_event: &ClickEvent, window, cx| {
+                cx.stop_propagation();
 
-            on_toggle(group_id.clone(), window, cx);
-        });
+                on_toggle(group_id.clone(), window, cx);
+            });
     }
 
     let mut container = div().flex().flex_col().w_full().child(header);
@@ -520,11 +525,16 @@ fn render_work_step(
             ));
 
             if let Some(on_toggle) = ctx.on_toggle_step.as_ref().map(Rc::clone) {
-                row = row.on_click(move |_event: &ClickEvent, window, cx| {
-                    cx.stop_propagation();
+                row = row
+                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    })
+                    .on_click(move |_event: &ClickEvent, window, cx| {
+                        cx.stop_propagation();
 
-                    on_toggle(step_key.clone(), window, cx);
-                });
+                        on_toggle(step_key.clone(), window, cx);
+                    });
             }
 
             let mut col = div().flex().flex_col().w_full().child(row);
@@ -782,11 +792,16 @@ fn render_work_step(
                 .child(quick_actions);
 
             if let Some(on_toggle) = ctx.on_toggle_step.as_ref().map(Rc::clone) {
-                row = row.on_click(move |_event: &ClickEvent, window, cx| {
-                    cx.stop_propagation();
+                row = row
+                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    })
+                    .on_click(move |_event: &ClickEvent, window, cx| {
+                        cx.stop_propagation();
 
-                    on_toggle(step_key.clone(), window, cx);
-                });
+                        on_toggle(step_key.clone(), window, cx);
+                    });
             }
 
             let mut col = div().flex().flex_col().w_full().child(row);
@@ -926,11 +941,16 @@ fn render_work_step(
                 ));
 
                 if let Some(on_toggle) = ctx.on_toggle_step.as_ref().map(Rc::clone) {
-                    row = row.on_click(move |_event: &ClickEvent, window, cx| {
-                        cx.stop_propagation();
+                    row = row
+                        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                        })
+                        .on_click(move |_event: &ClickEvent, window, cx| {
+                            cx.stop_propagation();
 
-                        on_toggle(step_key.clone(), window, cx);
-                    });
+                            on_toggle(step_key.clone(), window, cx);
+                        });
                 }
             }
 

@@ -5960,3 +5960,301 @@ fn wide_markdown_table_and_code_block_mount_horizontal_scroll_containers_without
         f32::from(code_wrapped_bounds.size.height)
     );
 }
+
+#[gpui::test]
+async fn clicking_transcript_image_then_releasing_or_moving_below_never_selects_text(
+    cx: &mut TestAppContext,
+) {
+    use gpui::MouseButton;
+    use nmd_base::id::BlobId;
+    use nmd_chat_ui::{ImageByteLoader, ImageLightboxRequest, LoadedImageBytes, clear_image_cache};
+    use nmd_protocol::chat::BlobRef;
+
+    const TINY_PNG: &[u8] = &[
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F,
+        0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00,
+        0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49,
+        0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+
+    cx.update(|cx| {
+        nmd_ui::init(cx, WindowAppearance::Light);
+        nmd_i18n::UiLocale::init(cx, ResolvedLocale::En);
+        clear_image_cache(cx);
+    });
+
+    let chat_id = ChatId::from("chat-image-click-no-selection");
+
+    let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
+        ChatView::new(
+            chat_id.clone(),
+            "NiuMaDev",
+            ChatWidthPreference::Comfortable,
+            cx,
+        )
+    });
+
+    let loader: ImageByteLoader = Arc::new(|_source| {
+        Ok(LoadedImageBytes {
+            bytes: TINY_PNG.to_vec(),
+            media_type: Some("image/png".to_string()),
+            reveal_path: None,
+        })
+    });
+
+    let lightbox_requests = Arc::new(Mutex::new(Vec::<ImageLightboxRequest>::new()));
+    let lightbox_sink = Arc::clone(&lightbox_requests);
+
+    visual_cx.update(|_window, cx| {
+        cx.subscribe(&pane, move |_pane, event, _cx| {
+            if let ChatViewEvent::OpenImageLightbox(req) = event {
+                lightbox_sink.lock().push(req.clone());
+            }
+        })
+        .detach();
+    });
+
+    let items = vec![
+        TranscriptItem::UserMessage(Box::new(UserMessageItem {
+            id: TranscriptItemId::from("u-img"),
+            turn: 1,
+            text: "Inspect this screenshot".to_string(),
+            attachments: vec![BlobRef {
+                blob_id: BlobId::from("blob-user-thumb"),
+                media_type: "image/png".to_string(),
+                byte_length: TINY_PNG.len() as u64,
+            }],
+            references: None,
+            created_at_ms: 1_000,
+        })),
+        assistant_item(
+            "a-img",
+            1,
+            "Intro paragraph above the image.\n\n![Inline Diagram](./diagram.png)\n\nFirst paragraph below the image that must never be accidentally selected.\n\nSecond paragraph further down in the transcript.",
+            false,
+            1_500,
+        ),
+    ];
+
+    pane.update(visual_cx, |pane, cx| {
+        pane.set_workspace_root(Some(SharedString::from("/repo")));
+        pane.set_image_loader(loader);
+
+        pane.apply_snapshot(
+            ChatSnapshot {
+                chat_id: chat_id.clone(),
+                cursor: ViewCursor {
+                    revision: 1,
+                    start_index: 0,
+                    end_index: items.len(),
+                    total_items: items.len(),
+                },
+                items,
+                slots: ViewSlots {
+                    phase: ChatPhase::Ready,
+                    ..ViewSlots::default()
+                },
+            },
+            cx,
+        );
+    });
+
+    for _ in 0..40 {
+        visual_cx.run_until_parked();
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(10))
+            .await;
+
+        if visual_cx
+            .debug_bounds("assistant-a-img-md-img-1-inline-img-0")
+            .is_some()
+            && visual_cx.debug_bounds("user-u-img-att-img-0").is_some()
+        {
+            break;
+        }
+    }
+
+    let inline_img_bounds = visual_cx
+        .debug_bounds("assistant-a-img-md-img-1-inline-img-0")
+        .expect("inline markdown image must render");
+
+    let user_thumb_bounds = visual_cx
+        .debug_bounds("user-u-img-att-img-0")
+        .expect("user attachment thumbnail must render");
+
+    // Pick a point well below the inline image inside the following transcript paragraphs.
+    let below_pos = point(
+        inline_img_bounds.center().x + px(80.0),
+        inline_img_bounds.bottom() + px(70.0),
+    );
+
+    // 1. Click the inline image (down + frame + up), then simulate a mouse-up below it (as
+    //    happens after clicking the lightbox backdrop to dismiss) and an unpressed mouse-move.
+    visual_cx.simulate_mouse_down(
+        inline_img_bounds.center(),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+
+    visual_cx.run_until_parked();
+
+    visual_cx.simulate_mouse_up(
+        inline_img_bounds.center(),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        lightbox_requests.lock().len(),
+        1,
+        "clicking inline image must request lightbox"
+    );
+
+    visual_cx.simulate_mouse_up(below_pos, MouseButton::Left, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        pane.read_with(visual_cx, |p, _| p.selected_text()),
+        "",
+        "releasing mouse below inline image after opening lightbox must not select transcript text"
+    );
+
+    visual_cx.simulate_mouse_move(below_pos, None, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        pane.read_with(visual_cx, |p, _| p.selected_text()),
+        "",
+        "moving unpressed cursor after opening lightbox must not select transcript text"
+    );
+
+    // 2. Same check for user bubble thumbnail strip images.
+    visual_cx.simulate_mouse_down(
+        user_thumb_bounds.center(),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+
+    visual_cx.run_until_parked();
+
+    visual_cx.simulate_mouse_up(
+        user_thumb_bounds.center(),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        lightbox_requests.lock().len(),
+        2,
+        "clicking user thumbnail must request lightbox"
+    );
+
+    visual_cx.simulate_mouse_up(below_pos, MouseButton::Left, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        pane.read_with(visual_cx, |p, _| p.selected_text()),
+        "",
+        "releasing mouse below user thumbnail after opening lightbox must not select transcript text"
+    );
+}
+
+#[gpui::test]
+async fn unpressed_mouse_move_never_fabricates_or_extends_selection(cx: &mut TestAppContext) {
+    use gpui::MouseButton;
+
+    let (chat_id, pane, visual_cx) =
+        mount_chat_view(cx, "chat-released-move-selection", "NiuMaDev");
+
+    let items = vec![
+        user_item("u1", 1, "Question", 1_000),
+        assistant_item(
+            "a1",
+            1,
+            "Alpha beta gamma delta epsilon.\n\nZeta eta theta iota kappa.",
+            false,
+            1_500,
+        ),
+    ];
+
+    pane.update(visual_cx, |pane, cx| {
+        pane.apply_snapshot(
+            ChatSnapshot {
+                chat_id: chat_id.clone(),
+                cursor: ViewCursor {
+                    revision: 1,
+                    start_index: 0,
+                    end_index: items.len(),
+                    total_items: items.len(),
+                },
+                items,
+                slots: ViewSlots {
+                    phase: ChatPhase::Ready,
+                    ..ViewSlots::default()
+                },
+            },
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    let first_para = pane
+        .read_with(visual_cx, |p, _| p.segment_bounds(1, 0))
+        .expect("first paragraph bounds");
+
+    let second_para = pane
+        .read_with(visual_cx, |p, _| p.segment_bounds(1, 1))
+        .expect("second paragraph bounds");
+
+    // Case 1: MouseDown without any dragged selection, followed by an unpressed MouseMove
+    // (as if MouseUp were lost) must clear the pending drag instead of selecting text.
+    visual_cx.simulate_mouse_down(first_para.center(), MouseButton::Left, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    visual_cx.simulate_mouse_move(second_para.center(), None, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        pane.read_with(visual_cx, |p, _| p.selected_text()),
+        "",
+        "unpressed MouseMove after an undragged MouseDown must not create a text selection"
+    );
+
+    // Case 2: A real drag within paragraph 1, followed by an unpressed MouseMove onto
+    // paragraph 2 (lost MouseUp) must preserve the dragged selection without extending it
+    // into paragraph 2.
+    let drag_start = point(first_para.left() + px(2.0), first_para.center().y);
+    let drag_mid = point(first_para.left() + px(50.0), first_para.center().y);
+
+    visual_cx.simulate_mouse_down(drag_start, MouseButton::Left, Modifiers::none());
+    visual_cx.simulate_mouse_move(drag_mid, Some(MouseButton::Left), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let before_release_move = pane.read_with(visual_cx, |p, _| p.selected_text());
+
+    assert!(
+        !before_release_move.is_empty(),
+        "real drag must produce a non-empty selection"
+    );
+    assert!(
+        !before_release_move.contains("Zeta"),
+        "real drag stayed in first paragraph"
+    );
+
+    visual_cx.simulate_mouse_move(second_para.center(), None, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        pane.read_with(visual_cx, |p, _| p.selected_text()),
+        before_release_move,
+        "unpressed MouseMove must preserve existing drag selection without extending to cursor"
+    );
+}

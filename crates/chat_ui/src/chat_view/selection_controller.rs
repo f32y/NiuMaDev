@@ -88,6 +88,36 @@ impl ChatView {
         }
     }
 
+    /// Cancels an in-progress pointer drag if a child row action fired without stopping
+    /// `MouseDown` propagation, preventing a subsequent `MouseUp` or `MouseMove` from
+    /// turning the click into a phantom text selection.
+    pub(super) fn cancel_pending_drag(&mut self, cx: &mut Context<Self>) {
+        if !self.dragging_selection && self.drag_origin.is_none() {
+            return;
+        }
+
+        self.dragging_selection = false;
+        self.drag_origin = None;
+        self.drag_primary_modifier = false;
+
+        self.auto_scroll_pointer.set(None);
+
+        self.auto_scroll_task = None;
+
+        if self
+            .selection
+            .as_ref()
+            .is_some_and(TranscriptSelection::is_collapsed)
+        {
+            self.selection = None;
+            self.selection_menu_open = false;
+            self.selection_context_menu = None;
+            *self.cached_selection_snapshot.borrow_mut() = None;
+
+            cx.notify();
+        }
+    }
+
     pub fn dismiss_floating_menus(&mut self, cx: &mut Context<Self>) {
         let changed = self.selection_menu_open
             || self.selection_context_menu.take().is_some()
@@ -330,12 +360,7 @@ impl ChatView {
         }
 
         if event.pressed_button != Some(MouseButton::Left) {
-            self.finish_drag(
-                event.position,
-                is_primary_modifier(event.modifiers, cx.platform_info().os),
-                window,
-                cx,
-            );
+            self.finish_drag_on_released_move(window, cx);
 
             return;
         }
@@ -421,6 +446,46 @@ impl ChatView {
 
         if cleared_selection {
             cx.notify();
+        }
+    }
+
+    /// Finalizes a drag when `MouseMove` reveals the left button is already released (for
+    /// example, if `MouseUp` was consumed outside the window). Unlike `finish_drag`, this
+    /// never moves `selection.focus` to the unpressed cursor position.
+    fn finish_drag_on_released_move(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dragging_selection = false;
+        self.drag_origin = None;
+        self.drag_primary_modifier = false;
+
+        self.auto_scroll_pointer.set(None);
+
+        self.auto_scroll_task = None;
+
+        let has_selection = self
+            .selection
+            .as_ref()
+            .is_some_and(|sel| !sel.is_collapsed())
+            && !self.selected_text().trim().is_empty();
+
+        if has_selection {
+            self.selection_menu_open = true;
+            self.selection_context_menu = None;
+
+            window.focus(&self.focus_handle, cx);
+
+            cx.notify();
+        } else {
+            let changed = self.selection.take().is_some()
+                || self.selection_menu_open
+                || self.selection_context_menu.take().is_some();
+
+            self.selection_menu_open = false;
+
+            if changed {
+                *self.cached_selection_snapshot.borrow_mut() = None;
+
+                cx.notify();
+            }
         }
     }
 

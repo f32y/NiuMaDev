@@ -383,9 +383,8 @@ fn render_bubble_card(card: PlanArtifactCard, cx: &App) -> AnyElement {
             Button::new((card.id.clone(), "bubble-open"), tr!(cx, "artifact.open"))
                 .outline()
                 .size(UiSize::Xs)
+                .stop_propagation()
                 .on_click(move |_ev: &ClickEvent, window, cx| {
-                    cx.stop_propagation();
-
                     on_open(window, cx);
                 }),
         );
@@ -399,9 +398,8 @@ fn render_bubble_card(card: PlanArtifactCard, cx: &App) -> AnyElement {
             )
             .primary()
             .size(UiSize::Xs)
+            .stop_propagation()
             .on_click(move |_ev: &ClickEvent, window, cx| {
-                cx.stop_propagation();
-
                 on_proceed(window, cx);
             }),
         );

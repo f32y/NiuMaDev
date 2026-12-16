@@ -437,11 +437,16 @@ fn render_markdown_image(
                 .child(div().min_w_0().truncate().child(target_url.clone()));
 
             if let Some(on_open_url) = ctx.on_open_url.as_ref().map(Rc::clone) {
-                link_chip = link_chip.on_click(move |_event: &ClickEvent, window, cx| {
-                    cx.stop_propagation();
+                link_chip = link_chip
+                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    })
+                    .on_click(move |_event: &ClickEvent, window, cx| {
+                        cx.stop_propagation();
 
-                    on_open_url(target_url.clone(), window, cx);
-                });
+                        on_open_url(target_url.clone(), window, cx);
+                    });
             }
 
             div()
@@ -545,11 +550,16 @@ fn render_markdown_image(
                 );
 
             if let Some(on_open_url) = ctx.on_open_url.as_ref().map(Rc::clone) {
-                card = card.on_click(move |_event: &ClickEvent, window, cx| {
-                    cx.stop_propagation();
+                card = card
+                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    })
+                    .on_click(move |_event: &ClickEvent, window, cx| {
+                        cx.stop_propagation();
 
-                    on_open_url(target_url.clone(), window, cx);
-                });
+                        on_open_url(target_url.clone(), window, cx);
+                    });
             }
 
             card.into_any_element()
@@ -1051,11 +1061,16 @@ fn render_mermaid_block(
             );
 
         if let Some(on_open) = ctx.on_open_mermaid.as_ref().map(Rc::clone) {
-            expand_btn = expand_btn.on_click(move |_event: &ClickEvent, window, cx| {
-                cx.stop_propagation();
+            expand_btn = expand_btn
+                .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                })
+                .on_click(move |_event: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
 
-                on_open(req.clone(), window, cx);
-            });
+                    on_open(req.clone(), window, cx);
+                });
         }
 
         right_controls = right_controls.child(expand_btn);
@@ -1181,11 +1196,16 @@ fn render_mermaid_block(
                 );
 
             if let Some(on_open) = ctx.on_open_mermaid.as_ref().map(Rc::clone) {
-                canvas_box = canvas_box.on_click(move |_event: &ClickEvent, window, cx| {
-                    cx.stop_propagation();
+                canvas_box = canvas_box
+                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    })
+                    .on_click(move |_event: &ClickEvent, window, cx| {
+                        cx.stop_propagation();
 
-                    on_open(req.clone(), window, cx);
-                });
+                        on_open(req.clone(), window, cx);
+                    });
             }
 
             canvas_box.into_any_element()
@@ -1543,11 +1563,16 @@ fn render_math_block(
             if let Some(on_toggle) = ctx.on_toggle_markdown_view.as_ref().map(Rc::clone) {
                 let toggle_key = block_key.clone();
 
-                source_btn = source_btn.on_click(move |_event: &ClickEvent, window, cx| {
-                    cx.stop_propagation();
+                source_btn = source_btn
+                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    })
+                    .on_click(move |_event: &ClickEvent, window, cx| {
+                        cx.stop_propagation();
 
-                    on_toggle(toggle_key.clone(), window, cx);
-                });
+                        on_toggle(toggle_key.clone(), window, cx);
+                    });
             }
 
             let copy_btn = render_code_copy_button(

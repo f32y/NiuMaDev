@@ -61,7 +61,11 @@ fn cb_emit<T: 'static>(
     let weak = weak.clone();
 
     Rc::new(move |value, _window, cx| {
-        let _ = weak.update(cx, |_this, cx| cx.emit(make_event(value)));
+        let _ = weak.update(cx, |this, cx| {
+            this.cancel_pending_drag(cx);
+
+            cx.emit(make_event(value));
+        });
     })
 }
 

@@ -5777,6 +5777,183 @@ async fn transcript_images_render_across_all_four_sources_and_open_lightbox(
 }
 
 #[gpui::test]
+async fn dismissing_image_lightbox_via_blank_backdrop_never_selects_transcript_text(
+    cx: &mut TestAppContext,
+) {
+    use nmd_chat_ui::clear_image_cache;
+    use nmd_protocol::chat::AssistantMessageItem;
+
+    init_test_app(cx);
+
+    let data_dir = TempDir::new().expect("data dir");
+    let project_dir = TempDir::new().expect("project dir");
+
+    fs::write(project_dir.path().join("diagram.png"), TINY_PNG).expect("write diagram.png");
+
+    let bridge = AppRuntime::open_in_memory(data_dir.path()).expect("open runtime");
+
+    let blob_user = bridge
+        .store_image_blob(TINY_PNG, "image/png")
+        .expect("store user blob");
+
+    let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
+
+    visual_cx.update(|_window, cx| clear_image_cache(cx));
+
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
+
+    let ws_id = store.update(visual_cx, |s, cx| {
+        s.add_workspace(
+            project_dir.path().to_string_lossy().to_string(),
+            Some("LightboxSelectionWS".to_string()),
+            cx,
+        )
+        .expect("add workspace")
+        .id
+    });
+
+    let chat = store.update(visual_cx, |s, cx| {
+        s.create_chat(Some(ws_id), Some(ProviderId::from("claude")), None, cx)
+            .expect("create chat")
+    });
+
+    visual_cx.run_until_parked();
+
+    let chat_view = view.read_with(visual_cx, |v, cx| {
+        v.workspace_view()
+            .read(cx)
+            .active_chat_view()
+            .expect("active chat view")
+    });
+
+    let snapshot = ChatSnapshot {
+        chat_id: chat.chat_id.clone(),
+        cursor: ViewCursor {
+            revision: 1,
+            start_index: 0,
+            end_index: 2,
+            total_items: 2,
+        },
+        items: vec![
+            TranscriptItem::UserMessage(Box::new(UserMessageItem {
+                id: TranscriptItemId::from("u-lb-sel"),
+                turn: 1,
+                text: "Preview this image".to_string(),
+                attachments: vec![blob_user],
+                references: None,
+                created_at_ms: 1_700_000_000_000,
+            })),
+            TranscriptItem::AssistantMessage(Box::new(AssistantMessageItem {
+                id: TranscriptItemId::from("a-lb-sel"),
+                turn: 1,
+                text: concat!(
+                    "Intro text above image.\n\n",
+                    "![Local Diagram](./diagram.png)\n\n",
+                    "First paragraph directly below the image that must stay unselected.\n\n",
+                    "Second paragraph further down in the message stream."
+                )
+                .to_string(),
+                images: None,
+                streaming: false,
+                created_at_ms: 1_700_000_001_000,
+            })),
+        ],
+        slots: ViewSlots {
+            phase: ChatPhase::Ready,
+            ..ViewSlots::default()
+        },
+    };
+
+    chat_view.update(visual_cx, |pane, cx| {
+        pane.apply_snapshot(snapshot, cx);
+    });
+
+    wait_until(visual_cx, 60, 10, |visual_cx| {
+        visual_cx
+            .debug_bounds("assistant-a-lb-sel-md-img-1-inline-img-0")
+            .is_some()
+            && visual_cx.debug_bounds("user-u-lb-sel-att-img-0").is_some()
+    })
+    .await;
+
+    let inline_img_bounds = visual_cx
+        .debug_bounds("assistant-a-lb-sel-md-img-1-inline-img-0")
+        .expect("inline markdown image bounds");
+
+    let user_thumb_bounds = visual_cx
+        .debug_bounds("user-u-lb-sel-att-img-0")
+        .expect("user attachment thumbnail bounds");
+
+    let lightbox = view.read_with(visual_cx, |v, _| v.image_lightbox().clone());
+    let overlays = view.read_with(visual_cx, |v, _| v.overlays().clone());
+
+    for (label, target_pos, flush_between_backdrop_down_and_up) in [
+        (
+            "inline image (delayed backdrop up)",
+            inline_img_bounds.center(),
+            true,
+        ),
+        (
+            "user thumbnail (immediate backdrop up)",
+            user_thumb_bounds.center(),
+            false,
+        ),
+    ] {
+        // Click image to open lightbox.
+        visual_cx.simulate_mouse_down(target_pos, MouseButton::Left, Modifiers::none());
+        visual_cx.run_until_parked();
+        visual_cx.simulate_mouse_up(target_pos, MouseButton::Left, Modifiers::none());
+
+        wait_until(visual_cx, 60, 10, |visual_cx| {
+            lightbox.read_with(visual_cx, |lb, _| lb.is_ready())
+                && visual_cx.debug_bounds("image-lightbox-dialog").is_some()
+        })
+        .await;
+
+        let dialog_bounds = visual_cx
+            .debug_bounds("image-lightbox-dialog")
+            .expect("lightbox dialog bounds");
+
+        // Click the blank backdrop margin below the lightbox dialog.
+        let backdrop_blank_pos = point(dialog_bounds.center().x, dialog_bounds.bottom() + px(12.0));
+
+        visual_cx.simulate_mouse_down(backdrop_blank_pos, MouseButton::Left, Modifiers::none());
+
+        if flush_between_backdrop_down_and_up {
+            visual_cx.run_until_parked();
+        }
+
+        visual_cx.simulate_mouse_up(backdrop_blank_pos, MouseButton::Left, Modifiers::none());
+        visual_cx.run_until_parked();
+
+        assert!(
+            !overlays.read_with(visual_cx, |o, _| o.is_image_lightbox_open()),
+            "{label}: clicking blank backdrop must close lightbox"
+        );
+
+        assert_eq!(
+            chat_view.read_with(visual_cx, |p, _| p.selected_text()),
+            "",
+            "{label}: dismissing lightbox via blank backdrop must not select text beneath image"
+        );
+
+        // Wait for exit transition to unmount before next iteration.
+        for _ in 0..30 {
+            visual_cx.run_until_parked();
+
+            if !overlays.read_with(visual_cx, |o, _| o.is_image_lightbox_mounted()) {
+                break;
+            }
+
+            visual_cx
+                .background_executor
+                .timer(Duration::from_millis(20))
+                .await;
+        }
+    }
+}
+
+#[gpui::test]
 async fn mermaid_diagrams_render_toggle_fallback_and_open_lightbox(cx: &mut TestAppContext) {
     init_test_app(cx);
 

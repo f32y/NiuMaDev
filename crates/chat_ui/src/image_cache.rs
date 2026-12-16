@@ -20,8 +20,9 @@ use base64::Engine;
 use base64::engine::general_purpose::{STANDARD as BASE64_STANDARD, URL_SAFE as BASE64_URL_SAFE};
 use gpui::{
     AnyElement, App, ClickEvent, FontWeight, Image as GpuiImage, ImageFormat as GpuiImageFormat,
-    InteractiveElement, IntoElement, ObjectFit, ParentElement, RenderImage, SharedString,
-    StatefulInteractiveElement, Styled, StyledImage, SvgRenderer, WeakEntity, Window, div, img, px,
+    InteractiveElement, IntoElement, MouseButton, ObjectFit, ParentElement, RenderImage,
+    SharedString, StatefulInteractiveElement, Styled, StyledImage, SvgRenderer, WeakEntity, Window,
+    div, img, px,
 };
 use image::imageops::{FilterType, resize};
 use image::{DynamicImage, Frame, ImageDecoder, ImageFormat, ImageReader};
@@ -1162,18 +1163,23 @@ pub fn render_image_thumbnail_strip(
         if let Some(handler) = on_open_image.cloned() {
             let gallery_for_click = Rc::clone(&gallery);
 
-            tile = tile.on_click(move |_event: &ClickEvent, window, cx| {
-                cx.stop_propagation();
+            tile = tile
+                .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                })
+                .on_click(move |_event: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
 
-                handler(
-                    ImageLightboxRequest {
-                        images: gallery_for_click.to_vec(),
-                        initial_index: index,
-                    },
-                    window,
-                    cx,
-                );
-            });
+                    handler(
+                        ImageLightboxRequest {
+                            images: gallery_for_click.to_vec(),
+                            initial_index: index,
+                        },
+                        window,
+                        cx,
+                    );
+                });
         }
 
         strip = strip.child(tile);
@@ -1243,18 +1249,23 @@ pub fn render_inline_image_gallery(
                 if let Some(handler) = on_open_image.cloned() {
                     let gallery_for_click = Rc::clone(&gallery);
 
-                    frame = frame.on_click(move |_event: &ClickEvent, window, cx| {
-                        cx.stop_propagation();
+                    frame = frame
+                        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                        })
+                        .on_click(move |_event: &ClickEvent, window, cx| {
+                            cx.stop_propagation();
 
-                        handler(
-                            ImageLightboxRequest {
-                                images: gallery_for_click.to_vec(),
-                                initial_index: index,
-                            },
-                            window,
-                            cx,
-                        );
-                    });
+                            handler(
+                                ImageLightboxRequest {
+                                    images: gallery_for_click.to_vec(),
+                                    initial_index: index,
+                                },
+                                window,
+                                cx,
+                            );
+                        });
                 }
 
                 if let Some(caption) = caption {

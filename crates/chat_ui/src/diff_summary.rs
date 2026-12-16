@@ -5,8 +5,8 @@ use std::rc::Rc;
 
 use chrono::{DateTime, Datelike, Local};
 use gpui::{
-    AnyElement, App, ClickEvent, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    AnyElement, App, ClickEvent, FontWeight, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 use nmd_i18n::tr;
 use nmd_protocol::chat::ToolDiffChangeKind;
@@ -330,11 +330,16 @@ fn render_diff_summary_card(
             }
 
             if let Some(on_toggle_file) = ctx.on_toggle_file.as_ref().map(Rc::clone) {
-                file_header = file_header.on_click(move |_event: &ClickEvent, window, cx| {
-                    cx.stop_propagation();
+                file_header = file_header
+                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    })
+                    .on_click(move |_event: &ClickEvent, window, cx| {
+                        cx.stop_propagation();
 
-                    on_toggle_file(toggle_key.clone(), window, cx);
-                });
+                        on_toggle_file(toggle_key.clone(), window, cx);
+                    });
             }
 
             file_list = file_list.child(file_header);
@@ -397,11 +402,16 @@ fn render_diff_summary_card(
                 .child(tr!(cx, "chat.show_more_files", count = remaining_count));
 
             if let Some(on_show_all) = ctx.on_show_all_files.as_ref().map(Rc::clone) {
-                show_more_btn = show_more_btn.on_click(move |_event: &ClickEvent, window, cx| {
-                    cx.stop_propagation();
+                show_more_btn = show_more_btn
+                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    })
+                    .on_click(move |_event: &ClickEvent, window, cx| {
+                        cx.stop_propagation();
 
-                    on_show_all(show_more_key.clone(), window, cx);
-                });
+                        on_show_all(show_more_key.clone(), window, cx);
+                    });
             }
 
             file_list = file_list.child(show_more_btn);
