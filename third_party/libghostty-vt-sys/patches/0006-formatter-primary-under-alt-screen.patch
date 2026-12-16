@@ -1,5 +1,5 @@
 diff --git a/src/terminal/formatter.zig b/src/terminal/formatter.zig
-index 4feedda50..9d53c4e7a 100644
+index 44c08690b..d88d55857 100644
 --- a/src/terminal/formatter.zig
 +++ b/src/terminal/formatter.zig
 @@ -10,6 +10,7 @@ const hyperlink = @import("hyperlink.zig");
@@ -10,7 +10,7 @@ index 4feedda50..9d53c4e7a 100644
  const Terminal = @import("Terminal.zig");
  const Cell = @import("page.zig").Cell;
  const Coordinate = @import("point.zig").Coordinate;
-@@ -356,6 +357,23 @@ pub const TerminalFormatter = struct {
+@@ -357,6 +358,23 @@ pub const TerminalFormatter = struct {
          self: TerminalFormatter,
          writer: *std.Io.Writer,
      ) std.Io.Writer.Error!void {
@@ -34,18 +34,18 @@ index 4feedda50..9d53c4e7a 100644
          // Emit palette before screen content if using VT format. Technically
          // we could do this after but this way if replay is slow for whatever
          // reason the colors will be right right away.
-@@ -415,7 +433,9 @@ pub const TerminalFormatter = struct {
+@@ -416,7 +434,9 @@ pub const TerminalFormatter = struct {
                  const current = self.terminal.modes.get(mode);
-                 const default_val = @field(self.terminal.modes.default, field.name);
+                 const default_val = @field(self.terminal.modes.default, field);
  
 -                if (current != default_val) {
 +                if (current != default_val and
 +                    !(primary_screen != null and isAltScreenMode(mode)))
 +                {
-                     const tag: modespkg.ModeTag = @bitCast(@intFromEnum(mode));
+                     const tag: modespkg.ModeTag = @bitCast(@backingInt(mode));
                      const prefix = if (tag.ansi) "" else "?";
                      const suffix = if (current) "h" else "l";
-@@ -483,6 +503,33 @@ pub const TerminalFormatter = struct {
+@@ -484,6 +504,33 @@ pub const TerminalFormatter = struct {
              }
          }
  
@@ -66,7 +66,7 @@ index 4feedda50..9d53c4e7a 100644
 +                modespkg.Mode.alt_screen_save_cursor_clear_enter,
 +            }) |mode| {
 +                if (self.terminal.modes.get(mode)) {
-+                    const tag: modespkg.ModeTag = @bitCast(@intFromEnum(mode));
++                    const tag: modespkg.ModeTag = @bitCast(@backingInt(mode));
 +                    try writer.print("\x1b[?{d}h", .{tag.value});
 +                }
 +            }
@@ -79,7 +79,7 @@ index 4feedda50..9d53c4e7a 100644
          var screen_formatter: ScreenFormatter = .init(self.terminal.screens.active, self.opts);
          screen_formatter.content = self.content;
          screen_formatter.pin_map = self.pin_map;
-@@ -552,6 +599,16 @@ pub const TerminalFormatter = struct {
+@@ -579,6 +626,16 @@ pub const TerminalFormatter = struct {
      }
  };
  
@@ -96,7 +96,7 @@ index 4feedda50..9d53c4e7a 100644
  /// Screen formatter formats a single terminal screen (e.g. primary vs alt).
  pub const ScreenFormatter = struct {
      /// The screen to format.
-@@ -4860,6 +4917,64 @@ test "TerminalFormatter vt with palette" {
+@@ -5303,6 +5360,64 @@ test "TerminalFormatter vt with palette" {
      try testing.expectEqual(t.colors.palette.current[255], t2.colors.palette.current[255]);
  }
  

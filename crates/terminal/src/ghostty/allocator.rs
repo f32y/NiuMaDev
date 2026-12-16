@@ -8,12 +8,18 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use libghostty_vt_sys::{Allocator as VtAllocator, AllocatorVtable as VtAllocatorVtable};
 
-static COUNTING_VTABLE: VtAllocatorVtable = VtAllocatorVtable {
+struct SyncAllocatorVtable(VtAllocatorVtable);
+
+// Function pointers and null reserved slots are immutable and safe to share across threads.
+unsafe impl Sync for SyncAllocatorVtable {}
+
+static COUNTING_VTABLE: SyncAllocatorVtable = SyncAllocatorVtable(VtAllocatorVtable {
     alloc: Some(counting_alloc),
     resize: Some(counting_resize),
     remap: Some(counting_remap),
     free: Some(counting_free),
-};
+    reserved: [ptr::null_mut(); 4],
+});
 
 /// Owns a `libghostty-vt` custom allocator backed by Rust's global allocator with atomic byte counting.
 ///
@@ -34,7 +40,7 @@ impl CountingAllocator {
 
         let c_allocator = Box::new(VtAllocator {
             ctx: raw_ctx.cast_mut().cast::<c_void>(),
-            vtable: &raw const COUNTING_VTABLE,
+            vtable: &raw const COUNTING_VTABLE.0,
         });
 
         Self {

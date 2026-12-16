@@ -2,16 +2,24 @@ use std::os::raw::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr::NonNull;
 use std::sync::Once;
-use std::{mem, ptr, slice, str};
+use std::{ptr, slice, str};
 
 use image::{ImageFormat, load_from_memory_with_format};
 use libghostty_vt_sys::{
     Allocator as VtAllocator, ClipboardLocation as VtClipboardLocation,
-    ClipboardWrite as VtClipboardWrite, ClipboardWriteResult as VtClipboardWriteResult,
-    String as VtString, SysImage as VtSysImage, SysOption as VtSysOption, Terminal as VtTerminal,
-    TerminalDesktopNotification as VtDesktopNotification, TerminalOption as VtTerminalOption,
-    TerminalProgressReport as VtProgressReport, TerminalProgressState as VtProgressState,
-    ghostty_alloc, ghostty_sys_set, ghostty_terminal_set,
+    ClipboardWrite as VtClipboardWrite, ClipboardWriteReply as VtClipboardWriteReply,
+    ClipboardWriteResult as VtClipboardWriteResult, String as VtString,
+    SysDecodePngFn as VtSysDecodePngFn, SysImage as VtSysImage, SysOption as VtSysOption,
+    Terminal as VtTerminal, TerminalBellFn as VtTerminalBellFn,
+    TerminalClipboardWriteFn as VtTerminalClipboardWriteFn,
+    TerminalDesktopNotification as VtDesktopNotification,
+    TerminalDesktopNotificationFn as VtTerminalDesktopNotificationFn,
+    TerminalOption as VtTerminalOption, TerminalProgressReport as VtProgressReport,
+    TerminalProgressReportFn as VtTerminalProgressReportFn,
+    TerminalProgressState as VtProgressState, TerminalPwdChangedFn as VtTerminalPwdChangedFn,
+    TerminalTitleChangedFn as VtTerminalTitleChangedFn, TerminalWritePtyFn as VtTerminalWritePtyFn,
+    TerminalXtversionFn as VtTerminalXtversionFn, ghostty_alloc, ghostty_sys_set,
+    ghostty_terminal_set, sized as vt_sized,
 };
 
 use crate::ghostty::types::{ClipboardKind, ProgressReport, ProgressState};
@@ -37,9 +45,11 @@ pub(crate) fn register_png_decoder() {
     static REGISTERED: Once = Once::new();
 
     REGISTERED.call_once(|| unsafe {
+        let cb: VtSysDecodePngFn = Some(decode_png_cb);
+
         let _ = ghostty_sys_set(
-            VtSysOption::GHOSTTY_SYS_OPT_DECODE_PNG,
-            decode_png_cb as *const c_void,
+            VtSysOption::DECODE_PNG,
+            cb.map_or(ptr::null(), |f| f as *const c_void),
         );
     });
 }
@@ -51,51 +61,66 @@ pub(crate) unsafe fn install_callbacks(terminal: VtTerminal) -> NonNull<Callback
     let raw = Box::into_raw(Box::new(Callbacks::default()));
     let userdata = raw.cast::<c_void>();
 
+    // Bind each callback to its generated C typedef before erasing to `*const c_void`
+    // so any upstream signature change fails at compile time.
+    let write_pty: VtTerminalWritePtyFn = Some(write_pty_cb);
+    let bell: VtTerminalBellFn = Some(bell_cb);
+    let xtversion: VtTerminalXtversionFn = Some(xtversion_cb);
+    let clipboard_write: VtTerminalClipboardWriteFn = Some(clipboard_write_cb);
+    let progress_report: VtTerminalProgressReportFn = Some(progress_report_cb);
+    let desktop_notification: VtTerminalDesktopNotificationFn = Some(desktop_notification_cb);
+    let title_changed: VtTerminalTitleChangedFn = Some(title_changed_cb);
+    let pwd_changed: VtTerminalPwdChangedFn = Some(pwd_changed_cb);
+
     unsafe {
         ghostty_terminal_set(terminal, VtTerminalOption::USERDATA, userdata);
 
         ghostty_terminal_set(
             terminal,
             VtTerminalOption::WRITE_PTY,
-            write_pty_cb as *const c_void,
+            write_pty.map_or(ptr::null(), |f| f as *const c_void),
         );
 
-        ghostty_terminal_set(terminal, VtTerminalOption::BELL, bell_cb as *const c_void);
+        ghostty_terminal_set(
+            terminal,
+            VtTerminalOption::BELL,
+            bell.map_or(ptr::null(), |f| f as *const c_void),
+        );
 
         ghostty_terminal_set(
             terminal,
             VtTerminalOption::XTVERSION,
-            xtversion_cb as *const c_void,
+            xtversion.map_or(ptr::null(), |f| f as *const c_void),
         );
 
         ghostty_terminal_set(
             terminal,
             VtTerminalOption::CLIPBOARD_WRITE,
-            clipboard_write_cb as *const c_void,
+            clipboard_write.map_or(ptr::null(), |f| f as *const c_void),
         );
 
         ghostty_terminal_set(
             terminal,
             VtTerminalOption::PROGRESS_REPORT,
-            progress_report_cb as *const c_void,
+            progress_report.map_or(ptr::null(), |f| f as *const c_void),
         );
 
         ghostty_terminal_set(
             terminal,
             VtTerminalOption::DESKTOP_NOTIFICATION,
-            desktop_notification_cb as *const c_void,
+            desktop_notification.map_or(ptr::null(), |f| f as *const c_void),
         );
 
         ghostty_terminal_set(
             terminal,
             VtTerminalOption::TITLE_CHANGED,
-            title_changed_cb as *const c_void,
+            title_changed.map_or(ptr::null(), |f| f as *const c_void),
         );
 
         ghostty_terminal_set(
             terminal,
             VtTerminalOption::PWD_CHANGED,
-            pwd_changed_cb as *const c_void,
+            pwd_changed.map_or(ptr::null(), |f| f as *const c_void),
         );
     }
 
@@ -174,12 +199,6 @@ unsafe extern "C" fn progress_report_cb(
             return;
         }
 
-        let size = unsafe { report.cast::<usize>().read() };
-
-        if size < mem::size_of::<VtProgressReport>() {
-            return;
-        }
-
         let report = unsafe { &*report };
 
         let state = match report.state {
@@ -212,12 +231,6 @@ unsafe extern "C" fn desktop_notification_cb(
             return;
         }
 
-        let size = unsafe { notification.cast::<usize>().read() };
-
-        if size < mem::size_of::<VtDesktopNotification>() {
-            return;
-        }
-
         let notification = unsafe { &*notification };
 
         let text = |value: &VtString| {
@@ -240,67 +253,77 @@ unsafe extern "C" fn clipboard_write_cb(
     _terminal: VtTerminal,
     userdata: *mut c_void,
     write: *const VtClipboardWrite,
-) -> VtClipboardWriteResult::Type {
-    catch_unwind(AssertUnwindSafe(|| {
-        if userdata.is_null() || write.is_null() {
-            return VtClipboardWriteResult::INVALID_DATA;
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if write.is_null() {
+            return;
         }
 
-        let size = unsafe { write.cast::<usize>().read() };
+        let write_ref = unsafe { &*write };
 
-        if size < mem::size_of::<VtClipboardWrite>() {
-            return VtClipboardWriteResult::INVALID_DATA;
-        }
-
-        let write = unsafe { &*write };
-
-        let kind = match write.location {
-            VtClipboardLocation::STANDARD => ClipboardKind::Standard,
-            VtClipboardLocation::SELECTION | VtClipboardLocation::PRIMARY => {
-                ClipboardKind::Selection
-            }
-            _ => return VtClipboardWriteResult::UNSUPPORTED,
+        let result = if userdata.is_null() {
+            VtClipboardWriteResult::INVALID_DATA
+        } else {
+            handle_clipboard_write(userdata, write_ref)
         };
 
-        let cb = unsafe { &mut *(userdata.cast::<Callbacks>()) };
+        if let Some(reply_fn) = write_ref.reply {
+            let mut reply = vt_sized!(VtClipboardWriteReply);
 
-        if write.contents_len == 0 {
-            cb.clipboard_writes.push((kind, String::new()));
+            reply.result = result;
 
-            return VtClipboardWriteResult::SUCCESS;
+            unsafe { reply_fn(write, &reply) };
         }
+    }));
+}
 
-        if write.contents.is_null() {
+fn handle_clipboard_write(
+    userdata: *mut c_void,
+    write: &VtClipboardWrite,
+) -> VtClipboardWriteResult::Type {
+    let kind = match write.location {
+        VtClipboardLocation::STANDARD => ClipboardKind::Standard,
+        VtClipboardLocation::SELECTION | VtClipboardLocation::PRIMARY => ClipboardKind::Selection,
+        _ => return VtClipboardWriteResult::UNSUPPORTED,
+    };
+
+    let cb = unsafe { &mut *(userdata.cast::<Callbacks>()) };
+
+    if write.contents_len == 0 {
+        cb.clipboard_writes.push((kind, String::new()));
+
+        return VtClipboardWriteResult::SUCCESS;
+    }
+
+    if write.contents.is_null() {
+        return VtClipboardWriteResult::INVALID_DATA;
+    }
+
+    let contents = unsafe { slice::from_raw_parts(write.contents, write.contents_len) };
+
+    for content in contents {
+        let Some(mime) = (unsafe { vt_string_bytes(&content.mime) }) else {
             return VtClipboardWriteResult::INVALID_DATA;
+        };
+
+        if mime != b"text/plain" && !mime.starts_with(b"text/plain;") {
+            continue;
         }
 
-        let contents = unsafe { slice::from_raw_parts(write.contents, write.contents_len) };
+        let Some(data) = (unsafe { vt_string_bytes(&content.data) }) else {
+            return VtClipboardWriteResult::INVALID_DATA;
+        };
 
-        for content in contents {
-            let Some(mime) = (unsafe { vt_string_bytes(&content.mime) }) else {
-                return VtClipboardWriteResult::INVALID_DATA;
-            };
+        let Ok(text) = str::from_utf8(data) else {
+            return VtClipboardWriteResult::INVALID_DATA;
+        };
 
-            if mime != b"text/plain" && !mime.starts_with(b"text/plain;") {
-                continue;
-            }
+        cb.clipboard_writes.push((kind, text.to_owned()));
 
-            let Some(data) = (unsafe { vt_string_bytes(&content.data) }) else {
-                return VtClipboardWriteResult::INVALID_DATA;
-            };
+        return VtClipboardWriteResult::SUCCESS;
+    }
 
-            let Ok(text) = str::from_utf8(data) else {
-                return VtClipboardWriteResult::INVALID_DATA;
-            };
-
-            cb.clipboard_writes.push((kind, text.to_owned()));
-
-            return VtClipboardWriteResult::SUCCESS;
-        }
-
-        VtClipboardWriteResult::UNSUPPORTED
-    }))
-    .unwrap_or(VtClipboardWriteResult::UNSUPPORTED)
+    VtClipboardWriteResult::UNSUPPORTED
 }
 
 unsafe fn vt_string_bytes(value: &VtString) -> Option<&[u8]> {

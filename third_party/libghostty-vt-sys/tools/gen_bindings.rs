@@ -86,16 +86,45 @@ fn main() {
 
 const PREFIXES: &[(&str, &str)] = &[
     ("GhosttyOptimizeMode", "GHOSTTY_OPTIMIZE"),
+    ("GhosttyFormatterOption", "GHOSTTY_FORMATTER_OPT"),
     ("GhosttyKeyEncoderOption", "GHOSTTY_KEY_ENCODER_OPT"),
+    (
+        "GhosttyKittyGraphicsPlacementIteratorOption",
+        "GHOSTTY_KITTY_GRAPHICS_PLACEMENT_ITERATOR_OPT",
+    ),
     ("GhosttyMouseTrackingMode", "GHOSTTY_MOUSE_TRACKING"),
     ("GhosttyMouseEncoderOption", "GHOSTTY_MOUSE_ENCODER_OPT"),
+    ("GhosttyRenderStateOption", "GHOSTTY_RENDER_STATE_OPT"),
+    (
+        "GhosttyRenderStateRowOption",
+        "GHOSTTY_RENDER_STATE_ROW_OPT",
+    ),
+    ("GhosttySearchOption", "GHOSTTY_SEARCH_OPT"),
     ("GhosttySgrAttributeTag", "GHOSTTY_SGR_ATTR"),
+    (
+        "GhosttySnapshotDecoderOption",
+        "GHOSTTY_SNAPSHOT_DECODER_OPT",
+    ),
+    ("GhosttySysOption", "GHOSTTY_SYS_OPT"),
     ("GhosttyOscCommandData", "GHOSTTY_OSC_DATA"),
     ("GhosttyOscCommandType", "GHOSTTY_OSC_COMMAND"),
     ("GhosttyTerminalOption", "GHOSTTY_TERMINAL_OPT"),
     (
         "GhosttyTerminalScrollViewportTag",
-        "GHOSTTY_SCROLL_VIEWPORT",
+        "GHOSTTY_TERMINAL_SCROLL_VIEWPORT",
+    ),
+    (
+        "GhosttyTerminalUnknownSequenceTag",
+        "GHOSTTY_TERMINAL_UNKNOWN_SEQUENCE",
+    ),
+    ("GhosttySemanticPromptKind", "GHOSTTY_SEMANTIC_PROMPT"),
+    (
+        "GhosttySemanticPromptPromptKind",
+        "GHOSTTY_SEMANTIC_PROMPT_PROMPT",
+    ),
+    (
+        "GhosttyTerminalResizeWindowTag",
+        "GHOSTTY_TERMINAL_RESIZE_WINDOW",
     ),
     ("GhosttyStyleColorTag", "GHOSTTY_STYLE_COLOR"),
     ("GhosttyRowSemanticPrompt", "GHOSTTY_ROW_SEMANTIC"),
@@ -105,7 +134,6 @@ const PREFIXES: &[(&str, &str)] = &[
     ("GhosttyModeReportState", "GHOSTTY_MODE_REPORT"),
     ("GhosttyFocusEvent", "GHOSTTY_FOCUS"),
     ("GhosttyResult", "GHOSTTY_"),
-    ("GhosttyKittyGraphicsImageData", "GHOSTTY_KITTY_IMAGE_DATA"),
     (
         "GhosttySelectionGestureEventOption",
         "GHOSTTY_SELECTION_GESTURE_EVENT_OPT",

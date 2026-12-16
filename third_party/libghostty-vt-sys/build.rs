@@ -2,14 +2,14 @@ use std::env;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// Pinned ghostty commit. Update this to pull a newer version.
+/// Pinned ghostty commit (libghostty-vt v1.1.0 tag). Update this to pull a newer version.
 const GHOSTTY_REPO: &str = "https://github.com/ghostty-org/ghostty.git";
-const GHOSTTY_COMMIT: &str = "b0c421fcd2e290629d4285c181b52fe2f2095f06";
+const GHOSTTY_COMMIT: &str = "58deb5fb92503433c9da25047f9e7932b0ef1a2c";
 
 /// Identifier for the locally-applied ghostty source patches. Bump this whenever
 /// [`patch_ghostty_source`] changes so a cached clone is re-fetched and re-patched.
 /// Folded into the fetch stamp alongside `GHOSTTY_COMMIT`.
-const GHOSTTY_PATCH_VERSION: &str = "reflow-trim-blank-v9-grow-cursor-y-v3-kitty-screen-pos-v3-blockset-v5-alt-primary-v1-block-vt-v1-baseb0c421f";
+const GHOSTTY_PATCH_VERSION: &str = "reflow-trim-blank-v9-kitty-screen-pos-v4-blockset-v6-alt-primary-v2-block-vt-v1-vt1.1.0-base58deb5f";
 const PREBUILT_ENV: &str = "NMT_USE_PREBUILT_LIBGHOSTTY";
 const SOURCE_BUILD_ENV: &str = "NMT_BUILD_LIBGHOSTTY_FROM_SOURCE";
 
@@ -109,24 +109,13 @@ fn main() {
         return;
     }
 
-    match env_flag_state(PREBUILT_ENV) {
-        Some(true) => {
-            link_prebuilt(link_mode);
-            return;
-        }
-        Some(false) => {}
-        None if !env_flag_enabled(SOURCE_BUILD_ENV)
-            && matches!(link_mode, LinkMode::Static)
-            && prebuilt_dir_for_target().exists() =>
-        {
-            link_prebuilt(link_mode);
-            return;
-        }
-        None => {}
-    }
-
     if env_flag_enabled(SOURCE_BUILD_ENV) {
         build_vendored(link_mode);
+        return;
+    }
+
+    if env_flag_enabled(PREBUILT_ENV) {
+        link_prebuilt(link_mode);
         return;
     }
 
@@ -141,25 +130,13 @@ fn main() {
     build_vendored(link_mode);
 }
 
-fn env_flag_state(name: &str) -> Option<bool> {
-    env::var(name).ok().map(|value| {
+fn env_flag_enabled(name: &str) -> bool {
+    env::var(name).is_ok_and(|value| {
         !matches!(
             value.as_str(),
             "" | "0" | "false" | "False" | "FALSE" | "no" | "No" | "NO" | "off" | "Off" | "OFF"
         )
     })
-}
-
-fn env_flag_enabled(name: &str) -> bool {
-    env_flag_state(name).unwrap_or(false)
-}
-
-fn prebuilt_dir_for_target() -> PathBuf {
-    let target = env::var("TARGET").expect("TARGET must be set");
-
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("prebuilt")
-        .join(target)
 }
 
 /// Build libghostty-vt from source via zig. The zig build itself generates
@@ -386,13 +363,13 @@ fn emit_windows_static_dependency_links(link_mode: LinkMode, target: &str, roots
         return;
     }
 
+    // Starting with libghostty-vt 1.1.0, ghostty-vt-static.lib folds simdutf
+    // and highway into the single static archive. Only emit separate dependency
+    // links when an external or legacy install prefix ships split archives.
     for dependency in ["simdutf", "highway"] {
-        let library =
-            find_newest_library(roots, &format!("{dependency}.lib")).unwrap_or_else(|| {
-                panic!(
-                    "expected {dependency}.lib for static Windows linking under one of {roots:?}"
-                )
-            });
+        let Some(library) = find_newest_library(roots, &format!("{dependency}.lib")) else {
+            continue;
+        };
 
         let library_dir = library
             .parent()
@@ -585,10 +562,19 @@ fn fetch_ghostty(out_dir: &Path) -> PathBuf {
         return src_dir;
     }
 
-    // Clean and clone fresh.
+    // Clean and clone fresh. Clear zig-cache alongside ghostty-src so cached
+    // build artifacts do not reference deleted entries under ghostty-src/zig-pkg.
     if src_dir.exists() {
+        if cfg!(windows) {
+            remove_trailing_dot_package_entries(&src_dir);
+        }
         std::fs::remove_dir_all(&src_dir)
             .unwrap_or_else(|e| panic!("failed to remove {}: {e}", src_dir.display()));
+    }
+    let zig_cache_dir = out_dir.join("zig-cache");
+    if zig_cache_dir.exists() {
+        std::fs::remove_dir_all(&zig_cache_dir)
+            .unwrap_or_else(|e| panic!("failed to remove {}: {e}", zig_cache_dir.display()));
     }
 
     eprintln!("Fetching ghostty {GHOSTTY_COMMIT} ...");

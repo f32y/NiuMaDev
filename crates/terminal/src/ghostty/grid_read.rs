@@ -5,10 +5,13 @@ use libghostty_vt_sys::{
     Cell as VtCell, CellContentTag as VtCellContentTag, CellData as VtCellData,
     CellWide as VtCellWide, ColorPaletteIndex as VtColorPaletteIndex, ColorRgb as VtColorRgb,
     GridRef as VtGridRef, Result as VtResultCode, Row as VtRow, RowData as VtRowData,
-    RowSemanticPrompt as VtRowSemanticPrompt, Style as VtStyle, StyleColor as VtStyleColor,
+    RowSemanticPrompt as VtRowSemanticPrompt, STYLE_FLAG_BLINK, STYLE_FLAG_BOLD, STYLE_FLAG_FAINT,
+    STYLE_FLAG_INVERSE, STYLE_FLAG_INVISIBLE, STYLE_FLAG_ITALIC, STYLE_FLAG_OVERLINE,
+    STYLE_FLAG_STRIKETHROUGH, STYLE_UNDERLINE_MASK, STYLE_UNDERLINE_SHIFT,
+    SgrUnderline as VtSgrUnderline, Style as VtStyle, StyleColor as VtStyleColor,
     StyleColorTag as VtStyleColorTag, ghostty_cell_get, ghostty_cell_get_multi,
     ghostty_grid_ref_cell, ghostty_grid_ref_graphemes, ghostty_grid_ref_hyperlink_uri,
-    ghostty_grid_ref_row, ghostty_grid_ref_style, ghostty_row_get_multi, sized as vt_sized,
+    ghostty_grid_ref_row, ghostty_grid_ref_style, ghostty_row_get_multi,
 };
 
 use crate::ghostty::error::{VtError, VtResult};
@@ -19,7 +22,7 @@ use crate::ghostty::types::{
 };
 
 pub(crate) fn resolve_style_color(color: &VtStyleColor, palette: &RawPalette) -> Option<Rgb> {
-    match color.tag {
+    match VtStyleColorTag::Type::from(color.tag) {
         VtStyleColorTag::PALETTE => {
             let idx = unsafe { color.value.palette } as usize;
 
@@ -31,7 +34,7 @@ pub(crate) fn resolve_style_color(color: &VtStyleColor, palette: &RawPalette) ->
 }
 
 fn resolve_placeholder_color(color: &VtStyleColor) -> Option<Rgb> {
-    match color.tag {
+    match VtStyleColorTag::Type::from(color.tag) {
         // Kitty placeholder cells encode palette indices 0..=255 directly as low-byte IDs.
         VtStyleColorTag::PALETTE => Some(Rgb::new(0, 0, unsafe { color.value.palette })),
         VtStyleColorTag::RGB => Some(Rgb::from_vt(unsafe { color.value.rgb })),
@@ -46,14 +49,19 @@ pub(crate) fn style_from_vt(
 ) -> CellStyle {
     let mut flags = CellFlags::empty();
 
-    flags.set(CellFlags::BOLD, raw.bold);
-    flags.set(CellFlags::ITALIC, raw.italic);
-    flags.set(CellFlags::FAINT, raw.faint);
-    flags.set(CellFlags::BLINK, raw.blink);
-    flags.set(CellFlags::INVERSE, raw.inverse);
-    flags.set(CellFlags::INVISIBLE, raw.invisible);
-    flags.set(CellFlags::STRIKETHROUGH, raw.strikethrough);
-    flags.set(CellFlags::OVERLINE, raw.overline);
+    flags.set(CellFlags::BOLD, raw.flags & STYLE_FLAG_BOLD != 0);
+    flags.set(CellFlags::ITALIC, raw.flags & STYLE_FLAG_ITALIC != 0);
+    flags.set(CellFlags::FAINT, raw.flags & STYLE_FLAG_FAINT != 0);
+    flags.set(CellFlags::BLINK, raw.flags & STYLE_FLAG_BLINK != 0);
+    flags.set(CellFlags::INVERSE, raw.flags & STYLE_FLAG_INVERSE != 0);
+    flags.set(CellFlags::INVISIBLE, raw.flags & STYLE_FLAG_INVISIBLE != 0);
+
+    flags.set(
+        CellFlags::STRIKETHROUGH,
+        raw.flags & STYLE_FLAG_STRIKETHROUGH != 0,
+    );
+
+    flags.set(CellFlags::OVERLINE, raw.flags & STYLE_FLAG_OVERLINE != 0);
 
     let (fg, underline_color) = if is_placeholder {
         (
@@ -67,11 +75,14 @@ pub(crate) fn style_from_vt(
         )
     };
 
+    let underline_raw =
+        VtSgrUnderline::Type::from((raw.flags & STYLE_UNDERLINE_MASK) >> STYLE_UNDERLINE_SHIFT);
+
     CellStyle {
         fg,
         bg: resolve_style_color(&raw.bg_color, palette),
         underline_color,
-        underline: raw.underline.into(),
+        underline: underline_raw.into(),
         flags,
     }
 }
@@ -248,7 +259,7 @@ pub(crate) fn read_grid_ref_row(
         let mut style = CellStyle::default();
 
         if has_styling {
-            let mut raw_style = vt_sized!(VtStyle);
+            let mut raw_style = VtStyle::default();
 
             if unsafe { ghostty_grid_ref_style(&grid_ref, &mut raw_style) } == VtResultCode::SUCCESS
             {

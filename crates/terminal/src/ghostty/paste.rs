@@ -40,7 +40,7 @@ pub fn encode_paste(text: &str, bracketed: bool) -> Vec<u8> {
             input.as_mut_ptr().cast::<c_char>(),
             input.len(),
             bracketed,
-            out.as_mut_ptr().cast::<c_char>(),
+            out.as_mut_ptr(),
             out.len(),
             &mut written,
         )
@@ -63,7 +63,7 @@ pub fn encode_paste(text: &str, bracketed: bool) -> Vec<u8> {
                     retry_input.as_mut_ptr().cast::<c_char>(),
                     retry_input.len(),
                     bracketed,
-                    larger.as_mut_ptr().cast::<c_char>(),
+                    larger.as_mut_ptr(),
                     larger.len(),
                     &mut actual,
                 )

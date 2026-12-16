@@ -1,4 +1,3 @@
-use std::os::raw::c_char;
 use std::{mem, ptr};
 
 use libghostty_vt_sys::{
@@ -7,8 +6,8 @@ use libghostty_vt_sys::{
     MouseEncoderSize as VtMouseEncoderSize, MouseEvent as VtMouseEvent,
     MousePosition as VtMousePosition, Result as VtResultCode, Terminal as VtTerminal,
     ghostty_focus_encode, ghostty_mouse_encoder_encode, ghostty_mouse_encoder_free,
-    ghostty_mouse_encoder_new, ghostty_mouse_encoder_reset, ghostty_mouse_encoder_setopt,
-    ghostty_mouse_encoder_setopt_from_terminal, ghostty_mouse_event_clear_button,
+    ghostty_mouse_encoder_new, ghostty_mouse_encoder_reset, ghostty_mouse_encoder_set,
+    ghostty_mouse_encoder_set_from_terminal, ghostty_mouse_event_clear_button,
     ghostty_mouse_event_free, ghostty_mouse_event_new, ghostty_mouse_event_set_action,
     ghostty_mouse_event_set_button, ghostty_mouse_event_set_mods, ghostty_mouse_event_set_position,
 };
@@ -82,7 +81,7 @@ impl MouseEncoder {
         let track_last_cell = true;
 
         unsafe {
-            ghostty_mouse_encoder_setopt(
+            let _ = ghostty_mouse_encoder_set(
                 encoder,
                 VtMouseEncoderOption::TRACK_LAST_CELL,
                 (&track_last_cell as *const bool).cast(),
@@ -93,7 +92,9 @@ impl MouseEncoder {
     }
 
     pub fn reset(&mut self) {
-        unsafe { ghostty_mouse_encoder_reset(self.encoder) };
+        unsafe {
+            let _ = ghostty_mouse_encoder_reset(self.encoder);
+        }
     }
 
     pub(crate) fn encode_for_terminal(
@@ -102,7 +103,7 @@ impl MouseEncoder {
         input: MouseEventInput,
     ) -> Option<Vec<u8>> {
         unsafe {
-            ghostty_mouse_encoder_setopt_from_terminal(self.encoder, terminal);
+            let _ = ghostty_mouse_encoder_set_from_terminal(self.encoder, terminal);
         }
 
         self.encode_common(input)
@@ -129,19 +130,19 @@ impl MouseEncoder {
         let any_button_pressed = input.action == MouseAction::Motion && input.button.is_some();
 
         unsafe {
-            ghostty_mouse_encoder_setopt(
+            let _ = ghostty_mouse_encoder_set(
                 self.encoder,
                 VtMouseEncoderOption::SIZE,
                 (&size as *const VtMouseEncoderSize).cast(),
             );
 
-            ghostty_mouse_encoder_setopt(
+            let _ = ghostty_mouse_encoder_set(
                 self.encoder,
                 VtMouseEncoderOption::ANY_BUTTON_PRESSED,
                 (&any_button_pressed as *const bool).cast(),
             );
 
-            ghostty_mouse_event_set_action(
+            let _ = ghostty_mouse_event_set_action(
                 self.event,
                 match input.action {
                     MouseAction::Press => VtMouseAction::PRESS,
@@ -150,7 +151,7 @@ impl MouseEncoder {
                 },
             );
 
-            match input.button {
+            let _ = match input.button {
                 Some(button) => ghostty_mouse_event_set_button(
                     self.event,
                     match button {
@@ -162,11 +163,11 @@ impl MouseEncoder {
                     },
                 ),
                 None => ghostty_mouse_event_clear_button(self.event),
-            }
+            };
 
-            ghostty_mouse_event_set_mods(self.event, input.modifiers.bits());
+            let _ = ghostty_mouse_event_set_mods(self.event, input.modifiers.bits());
 
-            ghostty_mouse_event_set_position(
+            let _ = ghostty_mouse_event_set_position(
                 self.event,
                 VtMousePosition {
                     x: (f32::from(input.col) + 0.5) * cell_w as f32,
@@ -182,7 +183,7 @@ impl MouseEncoder {
             ghostty_mouse_encoder_encode(
                 self.encoder,
                 self.event,
-                buf.as_mut_ptr().cast::<c_char>(),
+                buf.as_mut_ptr(),
                 buf.len(),
                 &mut written,
             )
@@ -203,14 +204,7 @@ pub fn encode_focus(focused: bool) -> Vec<u8> {
     let mut buf = [0u8; 16];
     let mut written = 0usize;
 
-    let rc = unsafe {
-        ghostty_focus_encode(
-            event,
-            buf.as_mut_ptr().cast::<c_char>(),
-            buf.len(),
-            &mut written,
-        )
-    };
+    let rc = unsafe { ghostty_focus_encode(event, buf.as_mut_ptr(), buf.len(), &mut written) };
 
     if rc == VtResultCode::SUCCESS {
         buf[..written].to_vec()

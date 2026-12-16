@@ -10,6 +10,17 @@ use std::ops::Deref;
 
 pub use bindings::*;
 
+/// Style flag bit masks from `ghostty/vt/style.h` (bindgen skips C-cast macros).
+pub const STYLE_FLAG_BOLD: StyleFlags = 1 << 0;
+pub const STYLE_FLAG_ITALIC: StyleFlags = 1 << 1;
+pub const STYLE_FLAG_FAINT: StyleFlags = 1 << 2;
+pub const STYLE_FLAG_BLINK: StyleFlags = 1 << 3;
+pub const STYLE_FLAG_INVERSE: StyleFlags = 1 << 4;
+pub const STYLE_FLAG_INVISIBLE: StyleFlags = 1 << 5;
+pub const STYLE_FLAG_STRIKETHROUGH: StyleFlags = 1 << 6;
+pub const STYLE_FLAG_OVERLINE: StyleFlags = 1 << 7;
+pub const STYLE_UNDERLINE_MASK: StyleFlags = 0x7 << STYLE_UNDERLINE_SHIFT;
+
 /// Initialize a "sized" FFI object.
 #[macro_export]
 macro_rules! sized {

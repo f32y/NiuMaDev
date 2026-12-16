@@ -4,9 +4,9 @@ use std::{ptr, str};
 
 use libghostty_vt_sys::{
     Buffer as VtBuffer, Cell as VtCell, CellContentTag as VtCellContentTag, CellData as VtCellData,
-    CellWide as VtCellWide, ColorRgb as VtColorRgb, GridRef as VtGridRef, Point as VtPoint,
-    PointCoordinate as VtPointCoordinate, PointTag as VtPointTag, PointValue as VtPointValue,
-    RenderState as VtRenderState, RenderStateCursorVisualStyle as VtCursorStyle,
+    CellWide as VtCellWide, ColorRgb as VtColorRgb, CursorStyle as VtCursorStyle,
+    GridRef as VtGridRef, Point as VtPoint, PointCoordinate as VtPointCoordinate,
+    PointTag as VtPointTag, PointValue as VtPointValue, RenderState as VtRenderState,
     RenderStateData as VtRenderStateData, RenderStateDirty as VtRenderStateDirty,
     RenderStateOption as VtRenderStateOption, RenderStateRowCells as VtRenderStateRowCells,
     RenderStateRowCellsData as VtRowCellsData, RenderStateRowData as VtRenderStateRowData,
@@ -20,7 +20,7 @@ use libghostty_vt_sys::{
     ghostty_render_state_row_get, ghostty_render_state_row_iterator_free,
     ghostty_render_state_row_iterator_new, ghostty_render_state_row_iterator_next,
     ghostty_render_state_row_set, ghostty_render_state_set, ghostty_render_state_update,
-    ghostty_terminal_get, ghostty_terminal_grid_ref, sized as vt_sized,
+    ghostty_terminal_get, ghostty_terminal_grid_ref,
 };
 
 use crate::ghostty::error::{VtError, VtResult};
@@ -305,7 +305,7 @@ impl RenderStateReader {
             let mut style = CellStyle::default();
 
             if has_styling {
-                let mut raw_style = vt_sized!(VtStyle);
+                let mut raw_style = VtStyle::default();
 
                 if unsafe {
                     ghostty_render_state_row_cells_get(

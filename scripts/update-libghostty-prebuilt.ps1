@@ -6,8 +6,8 @@
     The `libghostty-vt-sys` crate can either build libghostty-vt from the pinned
     Ghostty sources via Zig (the default) or link the checked-in prebuilt package
     under `third_party/libghostty-vt-sys/prebuilt/<target>/`. The prebuilt package
-    is what CI and `NMT_USE_PREBUILT_LIBGHOSTTY=1` builds link against, so it
-    must be regenerated whenever the vendored source patches change the C ABI
+    is what `NMT_USE_PREBUILT_LIBGHOSTTY=1` builds link against, so it must be
+    regenerated whenever the vendored source patches change the C ABI
     (e.g. a new `patches/000N-*.patch` adds an exported symbol).
 
     This script rebuilds the crate from source in the same optimize mode as the
@@ -15,8 +15,9 @@
     freshly-built archive, copies it and the headers into the prebuilt directory,
     and (unless skipped) verifies the prebuilt link path still builds.
 
-    Only the ghostty static archive and headers are refreshed; the bundled
-    `simdutf.lib` / `highway.lib` dependency archives are unchanged.
+    Starting with libghostty-vt 1.1.0, Zig folds simdutf and highway into
+    `ghostty-vt-static.lib`, so any leftover split dependency archives are
+    removed when refreshing the package.
 
 .PARAMETER Target
     Rust target triple whose prebuilt package to refresh. Defaults to
@@ -175,7 +176,21 @@ try {
 
     # 3. Copy the archive + headers into the prebuilt package.
     Write-Host "==> Updating prebuilt package at $prebuiltDir"
-    Copy-StrippedArchive $lib.FullName (Join-Path $prebuiltDir "lib/ghostty-vt-static.lib")
+    $destLib = Join-Path $prebuiltDir "lib/ghostty-vt-static.lib"
+    if (Test-Path -LiteralPath $destLib) {
+        Remove-Item -LiteralPath $destLib -Force
+    }
+    foreach ($legacyDep in @("simdutf.lib", "highway.lib")) {
+        $legacyPath = Join-Path $prebuiltDir "lib/$legacyDep"
+        if (Test-Path -LiteralPath $legacyPath) {
+            Remove-Item -LiteralPath $legacyPath -Force
+        }
+    }
+    Copy-StrippedArchive $lib.FullName $destLib
+    $destInclude = Join-Path $prebuiltDir "include/ghostty"
+    if (Test-Path -LiteralPath $destInclude) {
+        Remove-Item -LiteralPath $destInclude -Recurse -Force
+    }
     Copy-Item -Path (Join-Path $incDir.FullName "*") -Destination (Join-Path $prebuiltDir "include") -Recurse -Force
 
     # 4. Verify the prebuilt link path still builds against the refreshed archive.

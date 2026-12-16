@@ -197,7 +197,7 @@ fn dual_axis_resize_reflow_trims_trailing_blanks_and_preserves_cursor_on_grow() 
         "narrowing trailing-space rows should not create ghost blank lines: {text:?}"
     );
 
-    // On Windows (patch 0002), growing rows preserves cursor Y inside the viewport.
+    // On Windows (ConPTY), growing rows preserves cursor Y inside the viewport.
     let mut grow_term = GhosttyTerminal::new(TerminalInitConfig {
         cols: 80,
         rows: 10,
@@ -218,7 +218,7 @@ fn dual_axis_resize_reflow_trims_trailing_blanks_and_preserves_cursor_on_grow() 
     #[cfg(windows)]
     assert_eq!(
         cursor_after, cursor_before,
-        "patch 0002 must preserve cursor Y when growing height on Windows"
+        "RESIZE_PULL_SCROLLBACK=false must preserve cursor Y when growing height on Windows"
     );
 
     let _ = (cursor_before, cursor_after);

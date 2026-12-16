@@ -16,33 +16,30 @@
 
 ## Features
 
-- **100% Native Desktop UI**: No Electron, no WebView. Built in Rust with a GPU-accelerated UI powered by [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui).
-- **Multi-Agent Workbench**:
-  - Built-in integrations for **Antigravity**, **Claude Code**, **Codex**, and **DeepSeek Harness (DSH)**.
-  - **Agent Client Protocol (ACP)** support with presets for any custom ACP agents.
-- **High-Performance Embedded Terminal**: Powered by [libghostty-vt](https://github.com/ghostty-org/ghostty), supporting multi-tab workspace terminals.
-- **End-to-End Encrypted Remote Control**: Access your desktop sessions on [iOS app](mobile/ios/README.md) or on web (https://nmd.f32.io).
+- 100% Native Desktop UI: No Electron, no WebView. Built in Rust with a GPU-accelerated UI powered by [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui).
+- Multi-Agent Workbench:
+  - Built-in integrations for Antigravity, Claude Code, Codex, and DeepSeek Harness (DSH).
+  - Agent Client Protocol (ACP) support with presets for any custom ACP agents.
+- High-Performance Embedded Terminal: Powered by [libghostty-vt](https://github.com/ghostty-org/ghostty), supporting multi-tab workspace terminals.
+- End-to-End Encrypted Remote Control: Access your desktop sessions on [iOS app](mobile/ios/README.md) or on web (https://nmd.f32.io).
 
 ## Build
 
 Windows (`x86_64`) and macOS (Apple silicon, macOS 13.0+) are supported.
 
-### libghostty-vt
+### Prerequisites
 
-`libghostty-vt` is written in Zig, and most machines do not have a Zig toolchain installed.
-This repository includes prebuilt static archives for Windows (`x86_64-pc-windows-msvc`) and macOS (`aarch64-apple-darwin`) under `third_party/libghostty-vt-sys/prebuilt/`.
+- [rustup](https://rustup.rs/)
+- [zig 0.17](https://ziglang.org/download/)
 
-- By default, `libghostty-vt-sys` **automatically links the checked-in prebuilt archive** when available, so normal builds do not require Zig and debug builds still get an optimized VT parser.
-- Set `NMT_USE_PREBUILT_LIBGHOSTTY=1` to strictly require the prebuilt package and fail if none exists for the target.
-- Set `NMT_BUILD_LIBGHOSTTY_FROM_SOURCE=1` (or `NMT_USE_PREBUILT_LIBGHOSTTY=0`) to build `libghostty-vt` from Ghostty sources instead. This requires the Zig version specified by the pinned Ghostty checkout on your `PATH`.
-
-After updating the pinned Ghostty commit or its patches, regenerate the prebuilt archives with `scripts/update-libghostty-prebuilt.ps1` on Windows and `scripts/update-libghostty-prebuilt-macos.sh` on macOS.
+By default libghostty-vt will be built in your environment. If you prefer a prebuilt libarary, set `NMT_USE_PREBUILT_LIBGHOSTTY=1` when build.
 
 ### Windows
 
+Ensure `zig` is on `PATH`, then build and run:
+
 ```powershell
 # PowerShell
-
 cargo run --bin NiuMaDev
 ```
 
@@ -52,18 +49,14 @@ To build a portable release archive:
 pwsh -File scripts/package-windows.ps1 -Locked
 ```
 
-To build `libghostty-vt` from source on your machine, install the required Zig toolchain (https://ziglang.org/download/), add `zig` to `PATH`, and run:
+To skip installing Zig and link the checked-in prebuilt `libghostty-vt` archive instead:
 
 ```powershell
-$env:NMT_BUILD_LIBGHOSTTY_FROM_SOURCE="1"
+$env:NMT_USE_PREBUILT_LIBGHOSTTY="1"
 cargo run --bin NiuMaDev
 ```
 
 ### macOS
-
-Use an Apple silicon Mac with full Xcode and its **Metal Toolchain** installed. Select the full Xcode installation as the active developer directory, and in Xcode open **Settings → Components** to install **Metal Toolchain** if it is missing. On first build, `crates/updater` downloads and verifies the pinned `Sparkle.framework` automatically (or set `NMT_SPARKLE_FRAMEWORK_DIR` to reuse a local copy).
-
-Build from the repository root, then assemble the application bundle so macOS can display the app icon, load `Sparkle.framework`, and provide application services:
 
 ```sh
 cargo build --locked -p nmd_app --bin NiuMaDev
@@ -77,8 +70,6 @@ The bundle includes the icon at standard and Retina resolutions and is ad-hoc si
 cargo build --locked --release -p nmd_app --bin NiuMaDev
 scripts/bundle-macos.sh --profile release --out dist
 ```
-
-If you set `CARGO_TARGET_DIR`, pass the resulting executable path with `--binary`.
 
 ### Web Remote PWA & iOS Companion
 

@@ -5,9 +5,14 @@ every `*.patch` in this directory (sorted by filename) with `git apply` before t
 zig build. Bump `GHOSTTY_PATCH_VERSION` in `build.rs` whenever a patch changes so a
 cached clone is re-fetched and re-patched.
 
-Patch 0002 is gated `comptime builtin.os.tag == .windows` (a ConPTY-only quirk;
-macOS/Linux stay byte-for-byte upstream for it). Patch 0001 applies everywhere, with
-one extra Windows-only tier inside it.
+Patch 0001 applies everywhere, with one extra Windows-only tier inside it.
+
+Former patch 0002 (Windows grow preserve cursor y) was retired at `vt-1.1.0`
+(`58deb5fb9`): upstream added `GHOSTTY_TERMINAL_OPT_RESIZE_PULL_SCROLLBACK`
+specifically for ConPTY, and `GhosttyTerminal::new` sets it to `false` when
+`USES_CONPTY` is enabled.
+`headless_core.rs::dual_axis_resize_reflow_trims_trailing_blanks_and_preserves_cursor_on_grow`
+guards the behavior.
 
 Former patch 0003 (headless OSC 7 pwd storage) was retired at Ghostty `53bd14fe`:
 upstream `StreamTerminal.Handler.reportPwd` now calls `Terminal.setPwd` itself.
@@ -52,29 +57,6 @@ trimmed, so soft-wrapped content is untouched. Regressions:
 `reflow_styled_trailing_matches_conhost` (Windows) and
 `reflow_styled_trailing_survives_reflow` (elsewhere) for the tier split.
 See `CONTEXT.md` → ConPTY resize.
-
-## 0002-win-grow-preserve-cursor-y.patch
-
-`PageList.resizeWithoutReflow`'s grow-rows branch, when the cursor is on the last row
-(`cursor.y >= self.rows - 1`), "pulls down" scrollback — history fills the new rows
-above and the cursor stays pinned to the new bottom. conhost's ConPTY producer does
-the opposite: `SCREEN_INFORMATION::ResizeWithReflow`
-(`microsoft/terminal` `src/host/screenInfo.cpp`) preserves the cursor's **offset
-within the viewport**, so on grow the new rows appear as **blanks below** the prompt
-and the prompt stays "high". Because rio reads ConPTY's viewport-relative resize
-repaint/echoes, ghostty's pull-down puts history where ConPTY expects blanks and the
-echo appears on a history row (the scroll-after-resize misalignment). The patch forces the
-already-present "preserve cursor y" path on Windows (`and builtin.os.tag != .windows`
-on the bottom-cursor early-break), matching conhost. macOS/Linux keep upstream
-pull-down behavior. See `docs/adr/0005` and `.scratch/remove-crosswords/
-FINDINGS-conhost-anchor-2026-06-15.md`.
-
-The patch also marks two upstream `Screen.zig` tests as skipped on Windows
-(`resize (no reflow) more rows with scrollback cursor end` and `resize (no
-reflow) more rows with soft wrapping`): both assert exactly the pull-down
-behavior this patch disables, so they can never pass on a patched Windows
-build. With the skips, `zig build test-lib-vt` on Windows is expected to
-report 0 failures.
 
 ## 0005-per-block-grid-blockset.patch
 

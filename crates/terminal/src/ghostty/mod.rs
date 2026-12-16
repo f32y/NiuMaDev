@@ -66,14 +66,13 @@ use std::sync::atomic::AtomicUsize;
 use std::{mem, ptr, slice};
 
 use libghostty_vt_sys::{
-    BlockHandle as VtBlockHandle, ColorRgb as VtColorRgb, GridRef as VtGridRef,
-    KITTY_KEY_DISAMBIGUATE, KITTY_KEY_REPORT_ALL, KITTY_KEY_REPORT_ALTERNATES,
-    KITTY_KEY_REPORT_ASSOCIATED, KITTY_KEY_REPORT_EVENTS, Point as VtPoint,
-    PointCoordinate as VtPointCoordinate, PointTag as VtPointTag, PointValue as VtPointValue,
-    Result as VtResultCode, String as VtString, Terminal as VtTerminal,
-    TerminalCursorStyle as VtTerminalCursorStyle, TerminalData as VtTerminalData,
-    TerminalModeConfig as VtTerminalModeConfig, TerminalOption as VtTerminalOption,
-    TerminalScrollViewport as VtTerminalScrollViewport,
+    BlockHandle as VtBlockHandle, ColorRgb as VtColorRgb, CursorStyle as VtCursorStyle,
+    GridRef as VtGridRef, KITTY_KEY_DISAMBIGUATE, KITTY_KEY_REPORT_ALL,
+    KITTY_KEY_REPORT_ALTERNATES, KITTY_KEY_REPORT_ASSOCIATED, KITTY_KEY_REPORT_EVENTS,
+    Point as VtPoint, PointCoordinate as VtPointCoordinate, PointTag as VtPointTag,
+    PointValue as VtPointValue, Result as VtResultCode, String as VtString, Terminal as VtTerminal,
+    TerminalData as VtTerminalData, TerminalModeConfig as VtTerminalModeConfig,
+    TerminalOption as VtTerminalOption, TerminalScrollViewport as VtTerminalScrollViewport,
     TerminalScrollViewportTag as VtTerminalScrollViewportTag,
     TerminalScrollViewportValue as VtTerminalScrollViewportValue,
     TerminalScrollbar as VtTerminalScrollbar, ghostty_terminal_block_at,
@@ -85,8 +84,7 @@ use libghostty_vt_sys::{
 };
 #[cfg(any(test, feature = "test-support"))]
 use libghostty_vt_sys::{
-    FormatterFormat as VtFormatterFormat, FormatterTerminalExtra as VtFormatterTerminalExtra,
-    Selection as VtSelection, sized as vt_sized,
+    FORMATTER_EXTRAS_NONE, FormatterFormat as VtFormatterFormat, Selection as VtSelection,
 };
 use nmd_base::path::normalize_osc7_cwd;
 use nmd_protocol::terminal::{
@@ -227,6 +225,24 @@ impl GhosttyTerminal {
             cleanup_on_err(terminal);
 
             return Err(err);
+        }
+
+        if USES_CONPTY {
+            // ConPTY maintains its own viewport without scrollback and keeps the cursor's
+            // viewport row when height grows; pulling scrollback down desyncs row alignment.
+            let pull_scrollback = false;
+
+            if let Err(err) = VtError::from_code(unsafe {
+                ghostty_terminal_set(
+                    terminal,
+                    VtTerminalOption::RESIZE_PULL_SCROLLBACK,
+                    (&pull_scrollback as *const bool).cast(),
+                )
+            }) {
+                cleanup_on_err(terminal);
+
+                return Err(err);
+            }
         }
 
         let render = match RenderStateReader::new(config.cols, config.rows) {
@@ -389,16 +405,16 @@ impl GhosttyTerminal {
 
     pub fn set_default_cursor_shape(&mut self, shape: CursorShape) -> VtResult<()> {
         let style = match shape {
-            CursorShape::Bar => VtTerminalCursorStyle::BAR,
-            CursorShape::Underline => VtTerminalCursorStyle::UNDERLINE,
-            CursorShape::Block | CursorShape::Hidden => VtTerminalCursorStyle::BLOCK,
+            CursorShape::Bar => VtCursorStyle::BAR,
+            CursorShape::Underline => VtCursorStyle::UNDERLINE,
+            CursorShape::Block | CursorShape::Hidden => VtCursorStyle::BLOCK,
         };
 
         VtError::from_code(unsafe {
             ghostty_terminal_set(
                 self.terminal,
                 VtTerminalOption::DEFAULT_CURSOR_STYLE,
-                (&style as *const VtTerminalCursorStyle::Type).cast(),
+                (&style as *const VtCursorStyle::Type).cast(),
             )
         })
     }
@@ -685,7 +701,9 @@ impl GhosttyTerminal {
             value: VtTerminalScrollViewportValue { delta },
         };
 
-        unsafe { ghostty_terminal_scroll_viewport(self.terminal, behavior) };
+        unsafe {
+            let _ = ghostty_terminal_scroll_viewport(self.terminal, behavior);
+        }
     }
 
     fn callbacks(&self) -> &Callbacks {
@@ -845,7 +863,7 @@ impl GhosttyTerminal {
         format_terminal(
             self.terminal,
             VtFormatterFormat::PLAIN,
-            vt_sized!(VtFormatterTerminalExtra),
+            FORMATTER_EXTRAS_NONE,
             selection,
             unwrap,
             trim,

@@ -5,8 +5,8 @@ use libghostty_vt_sys::{
     KittyGraphicsImage as VtKittyGraphicsImage, KittyGraphicsImageData as VtKittyGraphicsImageData,
     KittyGraphicsPlacementData as VtKittyGraphicsPlacementData,
     KittyGraphicsPlacementIterator as VtKittyGraphicsPlacementIterator,
-    KittyImageFormat as VtKittyImageFormat, Result as VtResultCode, Terminal as VtTerminal,
-    TerminalData as VtTerminalData, TerminalOption as VtTerminalOption,
+    KittyImageFormat as VtKittyImageFormat, Result as VtResultCode, String as VtString,
+    Terminal as VtTerminal, TerminalData as VtTerminalData, TerminalOption as VtTerminalOption,
     ghostty_block_ref_placement_pos, ghostty_kitty_graphics_get, ghostty_kitty_graphics_image,
     ghostty_kitty_graphics_image_get, ghostty_kitty_graphics_placement_get,
     ghostty_kitty_graphics_placement_grid_size, ghostty_kitty_graphics_placement_iterator_free,
@@ -397,11 +397,10 @@ pub(crate) unsafe fn kitty_image_graphic_data(
     image: VtKittyGraphicsImage,
     image_id: u32,
 ) -> Option<GraphicData> {
-    let (width, height, data_len) = unsafe {
+    let (width, height) = unsafe {
         (
             image_scalar::<u32>(image, VtKittyGraphicsImageData::WIDTH),
             image_scalar::<u32>(image, VtKittyGraphicsImageData::HEIGHT),
-            image_scalar::<usize>(image, VtKittyGraphicsImageData::DATA_LEN),
         )
     };
 
@@ -415,21 +414,24 @@ pub(crate) unsafe fn kitty_image_graphic_data(
         );
     }
 
-    let mut data_ptr: *const u8 = ptr::null();
+    let mut pixels_str = VtString {
+        ptr: ptr::null(),
+        len: 0,
+    };
 
-    unsafe {
+    let pixels_rc = unsafe {
         ghostty_kitty_graphics_image_get(
             image,
-            VtKittyGraphicsImageData::DATA_PTR,
-            (&mut data_ptr as *mut *const u8).cast(),
-        );
-    }
+            VtKittyGraphicsImageData::PIXELS,
+            (&mut pixels_str as *mut VtString).cast(),
+        )
+    };
 
-    if data_ptr.is_null() || data_len == 0 {
+    if pixels_rc != VtResultCode::SUCCESS || pixels_str.ptr.is_null() || pixels_str.len == 0 {
         return None;
     }
 
-    let raw = unsafe { slice::from_raw_parts(data_ptr, data_len) };
+    let raw = unsafe { slice::from_raw_parts(pixels_str.ptr, pixels_str.len) };
 
     let (pixels, pixel_format) = match format {
         VtKittyImageFormat::RGB => (raw.to_vec(), PixelFormat::Rgb),

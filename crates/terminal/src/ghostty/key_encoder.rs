@@ -1,21 +1,19 @@
-use std::os::raw::c_char;
 use std::ptr;
 
 use bitflags::bitflags;
 use libghostty_vt_sys::{
     Key as VtKey, KeyAction as VtKeyAction, KeyEncoder as VtKeyEncoder, KeyEvent as VtKeyEvent,
     MODS_ALT, MODS_ALT_SIDE, MODS_CAPS_LOCK, MODS_CTRL, MODS_CTRL_SIDE, MODS_NUM_LOCK, MODS_SHIFT,
-    MODS_SHIFT_SIDE, MODS_SUPER, MODS_SUPER_SIDE, Result as VtResultCode, Terminal as VtTerminal,
-    ghostty_key_encoder_encode, ghostty_key_encoder_free, ghostty_key_encoder_new,
-    ghostty_key_encoder_setopt_from_terminal, ghostty_key_event_free, ghostty_key_event_new,
-    ghostty_key_event_set_action, ghostty_key_event_set_composing,
+    MODS_SHIFT_SIDE, MODS_SUPER, MODS_SUPER_SIDE, Result as VtResultCode, String as VtString,
+    Terminal as VtTerminal, ghostty_key_encoder_encode, ghostty_key_encoder_free,
+    ghostty_key_encoder_new, ghostty_key_encoder_set_from_terminal, ghostty_key_event_free,
+    ghostty_key_event_new, ghostty_key_event_set_action, ghostty_key_event_set_composing,
     ghostty_key_event_set_consumed_mods, ghostty_key_event_set_key, ghostty_key_event_set_mods,
     ghostty_key_event_set_unshifted_codepoint, ghostty_key_event_set_utf8,
 };
 #[cfg(target_os = "macos")]
 use libghostty_vt_sys::{
-    KeyEncoderOption as VtKeyEncoderOption, OptionAsAlt as VtOptionAsAlt,
-    ghostty_key_encoder_setopt,
+    KeyEncoderOption as VtKeyEncoderOption, OptionAsAlt as VtOptionAsAlt, ghostty_key_encoder_set,
 };
 
 use crate::ghostty::error::{VtError, VtResult};
@@ -228,13 +226,13 @@ impl KeyEncoder {
         input: &KeyInput,
     ) -> Option<Vec<u8>> {
         unsafe {
-            ghostty_key_encoder_setopt_from_terminal(self.encoder, terminal);
+            ghostty_key_encoder_set_from_terminal(self.encoder, terminal);
 
             #[cfg(target_os = "macos")]
             {
                 let opt_alt = option_as_alt.to_vt();
 
-                ghostty_key_encoder_setopt(
+                ghostty_key_encoder_set(
                     self.encoder,
                     VtKeyEncoderOption::MACOS_OPTION_AS_ALT,
                     (&opt_alt as *const VtOptionAsAlt::Type).cast(),
@@ -264,25 +262,32 @@ impl KeyEncoder {
         });
 
         unsafe {
-            ghostty_key_event_set_action(self.event, vt_action);
-            ghostty_key_event_set_key(self.event, input.key.to_vt());
-            ghostty_key_event_set_mods(self.event, input.modifiers.bits());
-            ghostty_key_event_set_consumed_mods(self.event, input.consumed_modifiers.bits());
-            ghostty_key_event_set_composing(self.event, input.composing);
+            let _ = ghostty_key_event_set_action(self.event, vt_action);
+            let _ = ghostty_key_event_set_key(self.event, input.key.to_vt());
+            let _ = ghostty_key_event_set_mods(self.event, input.modifiers.bits());
 
-            ghostty_key_event_set_unshifted_codepoint(
+            let _ =
+                ghostty_key_event_set_consumed_mods(self.event, input.consumed_modifiers.bits());
+
+            let _ = ghostty_key_event_set_composing(self.event, input.composing);
+
+            let _ = ghostty_key_event_set_unshifted_codepoint(
                 self.event,
                 input.unshifted_codepoint.map_or(0, u32::from),
             );
 
-            match clean_utf8 {
-                Some(text) => ghostty_key_event_set_utf8(
-                    self.event,
-                    text.as_ptr().cast::<c_char>(),
-                    text.len(),
-                ),
-                None => ghostty_key_event_set_utf8(self.event, ptr::null(), 0),
-            }
+            let utf8 = match clean_utf8 {
+                Some(text) => VtString {
+                    ptr: text.as_ptr(),
+                    len: text.len(),
+                },
+                None => VtString {
+                    ptr: ptr::null(),
+                    len: 0,
+                },
+            };
+
+            let _ = ghostty_key_event_set_utf8(self.event, utf8);
         }
 
         let mut stack = [0u8; 128];
@@ -292,7 +297,7 @@ impl KeyEncoder {
             ghostty_key_encoder_encode(
                 self.encoder,
                 self.event,
-                stack.as_mut_ptr().cast::<c_char>(),
+                stack.as_mut_ptr(),
                 stack.len(),
                 &mut written,
             )
@@ -308,7 +313,7 @@ impl KeyEncoder {
                     ghostty_key_encoder_encode(
                         self.encoder,
                         self.event,
-                        dynamic.as_mut_ptr().cast::<c_char>(),
+                        dynamic.as_mut_ptr(),
                         dynamic.len(),
                         &mut actual,
                     )
@@ -327,7 +332,13 @@ impl KeyEncoder {
 
         // Clear borrowed UTF-8 pointer before returning so event holds no dangling pointer.
         unsafe {
-            ghostty_key_event_set_utf8(self.event, ptr::null(), 0);
+            let _ = ghostty_key_event_set_utf8(
+                self.event,
+                VtString {
+                    ptr: ptr::null(),
+                    len: 0,
+                },
+            );
         }
 
         result

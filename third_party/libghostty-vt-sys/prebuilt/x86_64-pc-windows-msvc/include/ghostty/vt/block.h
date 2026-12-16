@@ -26,13 +26,13 @@ extern "C" {
  * ghostty_terminal_finish_block() moves the current primary screen (its
  * pages, styles, and Kitty image storage) into the terminal's block set as
  * an O(1) ownership transfer and continues on a fresh primary screen with
- * the writer state (SGR, charsets, kitty keyboard, ...) carried over.
+ * the writer state (SGR, charsets, kitty keyboard, ...) preserved across blocks.
  *
  * Finished blocks are immutable: they never receive VT writes again. They
  * are ordered oldest-first and identified by a handle whose id is never
  * reused; a stale handle (removed block) always reports GHOSTTY_NO_VALUE.
  *
- * ## Thread contract
+ * ## Threading rules
  *
  * Single writer, refcounted readers:
  *
@@ -87,7 +87,7 @@ typedef struct {
  * Freezes the primary screen into the block set and continues on a fresh
  * primary screen. The caller is responsible for only invoking this at
  * trusted command boundaries with the primary screen active (shell
- * integration gating).
+ * integration checks).
  *
  * @param terminal The terminal handle
  * @param[out] out_handle On success, the handle of the frozen block (may be NULL)
@@ -213,7 +213,7 @@ GHOSTTY_API GhosttyResult ghostty_terminal_block_bytes(GhosttyTerminal terminal,
  * @return GHOSTTY_SUCCESS on success (or already at the width),
  *         GHOSTTY_NO_VALUE if the handle is stale, GHOSTTY_INVALID_VALUE
  *         for cols == 0, GHOSTTY_OUT_OF_MEMORY on allocation failure (the
- *         block is destroyed rather than left in a garbage state)
+ *         block is destroyed instead of left in a garbage state)
  *
  * @ingroup block
  */
@@ -259,7 +259,7 @@ GHOSTTY_API GhosttyResult ghostty_terminal_block_grid_ref(GhosttyTerminal termin
  * An acquired read reference to a finished block. Obtain with
  * ghostty_terminal_block_acquire(), release with
  * ghostty_block_ref_release(). Usable from any thread; see the thread
- * contract above.
+ * threading rules above.
  *
  * @ingroup block
  */

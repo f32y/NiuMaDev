@@ -103,6 +103,11 @@ jobs:
           key: ${{ runner.os }}-cargo-release-${{ hashFiles('NiuMaDev/Cargo.lock') }}
           restore-keys: ${{ runner.os }}-cargo-release-
 
+      - name: Setup Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+
       - name: Check Sparkle public EdDSA key is configured
         env:
           NMT_SPARKLE_PUBLIC_ED_KEY: ${{ vars.NMT_SPARKLE_PUBLIC_ED_KEY }}

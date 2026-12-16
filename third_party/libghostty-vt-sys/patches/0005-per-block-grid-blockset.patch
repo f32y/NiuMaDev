@@ -1,8 +1,8 @@
 diff --git a/include/ghostty/vt.h b/include/ghostty/vt.h
-index cfa1017e7..966afedb8 100644
+index f83662bdf..c9059c1d2 100644
 --- a/include/ghostty/vt.h
 +++ b/include/ghostty/vt.h
-@@ -152,6 +152,7 @@ extern "C" {
+@@ -176,6 +176,7 @@ extern "C" {
  #include <ghostty/vt/terminal.h>
  #include <ghostty/vt/grid_ref.h>
  #include <ghostty/vt/grid_ref_tracked.h>
@@ -12,7 +12,7 @@ index cfa1017e7..966afedb8 100644
  #include <ghostty/vt/sgr.h>
 diff --git a/include/ghostty/vt/block.h b/include/ghostty/vt/block.h
 new file mode 100644
-index 000000000..b3a64dc2e
+index 000000000..5f52543a0
 --- /dev/null
 +++ b/include/ghostty/vt/block.h
 @@ -0,0 +1,442 @@
@@ -459,13 +459,13 @@ index 000000000..b3a64dc2e
 +
 +#endif /* GHOSTTY_VT_BLOCK_H */
 diff --git a/include/ghostty/vt/terminal.h b/include/ghostty/vt/terminal.h
-index db5420d2f..6fd6356e9 100644
+index 6a27446c9..0b09e95d7 100644
 --- a/include/ghostty/vt/terminal.h
 +++ b/include/ghostty/vt/terminal.h
-@@ -1545,6 +1545,15 @@ typedef enum GHOSTTY_ENUM_TYPED {
-    * Input type: size_t*
+@@ -2651,6 +2651,15 @@ typedef enum GHOSTTY_ENUM_TYPED {
+    * Input type: GhosttyTerminalResizeWindowFn
     */
-   GHOSTTY_TERMINAL_OPT_CLIPBOARD_WRITE_MAX_BYTES = 39,
+   GHOSTTY_TERMINAL_OPT_RESIZE_WINDOW = 48,
 +
 +  /**
 +   * Byte budget for finished command blocks (`const size_t *`). Oldest
@@ -474,42 +474,42 @@ index db5420d2f..6fd6356e9 100644
 +   * unlimited; NULL resets the default (~200k rows at 80 columns).
 +   * Enforced immediately on set. See block.h.
 +   */
-+  GHOSTTY_TERMINAL_OPT_BLOCK_BUDGET_BYTES = 40,
++  GHOSTTY_TERMINAL_OPT_BLOCK_BUDGET_BYTES = 49,
    GHOSTTY_TERMINAL_OPT_MAX_VALUE = GHOSTTY_ENUM_MAX_VALUE,
  } GhosttyTerminalOption;
  
 diff --git a/src/lib_vt.zig b/src/lib_vt.zig
-index af669b516..7a63ddf98 100644
+index 041515bbb..dc9f5bd4c 100644
 --- a/src/lib_vt.zig
 +++ b/src/lib_vt.zig
-@@ -364,6 +364,27 @@ comptime {
-         if (features.grid_introspection or features.selection) {
-             @export(&c.terminal_grid_ref, .{ .name = "ghostty_terminal_grid_ref" });
-             @export(&c.terminal_point_from_grid_ref, .{ .name = "ghostty_terminal_point_from_grid_ref" });
-+            @export(&c.terminal_finish_block, .{ .name = "ghostty_terminal_finish_block" });
-+            @export(&c.terminal_clear_blocks, .{ .name = "ghostty_terminal_clear_blocks" });
-+            @export(&c.terminal_remove_block, .{ .name = "ghostty_terminal_remove_block" });
-+            @export(&c.terminal_block_count, .{ .name = "ghostty_terminal_block_count" });
-+            @export(&c.terminal_block_at, .{ .name = "ghostty_terminal_block_at" });
-+            @export(&c.terminal_block_row_count, .{ .name = "ghostty_terminal_block_row_count" });
-+            @export(&c.terminal_block_cols, .{ .name = "ghostty_terminal_block_cols" });
-+            @export(&c.terminal_block_bytes, .{ .name = "ghostty_terminal_block_bytes" });
-+            @export(&c.terminal_blocks_bytes, .{ .name = "ghostty_terminal_blocks_bytes" });
-+            @export(&c.terminal_reflow_block, .{ .name = "ghostty_terminal_reflow_block" });
-+            @export(&c.terminal_block_acquire, .{ .name = "ghostty_terminal_block_acquire" });
-+            @export(&c.block_ref_release, .{ .name = "ghostty_block_ref_release" });
-+            @export(&c.block_ref_handle, .{ .name = "ghostty_block_ref_handle" });
-+            @export(&c.block_ref_row_count, .{ .name = "ghostty_block_ref_row_count" });
-+            @export(&c.block_ref_cols, .{ .name = "ghostty_block_ref_cols" });
-+            @export(&c.block_ref_bytes, .{ .name = "ghostty_block_ref_bytes" });
-+            @export(&c.block_ref_grid_ref, .{ .name = "ghostty_block_ref_grid_ref" });
-+            @export(&c.block_ref_kitty_graphics, .{ .name = "ghostty_block_ref_kitty_graphics" });
-+            @export(&c.block_ref_placement_pos, .{ .name = "ghostty_block_ref_placement_pos" });
-+            @export(&c.block_ref_format_alloc, .{ .name = "ghostty_block_ref_format_alloc" });
-+            @export(&c.terminal_block_grid_ref, .{ .name = "ghostty_terminal_block_grid_ref" });
-         }
-         if (features.grid_introspection) {
-             @export(&c.terminal_grid_ref_track, .{ .name = "ghostty_terminal_grid_ref_track" });
+@@ -357,6 +357,27 @@ comptime {
+         @export(&c.search_get_multi, .{ .name = "ghostty_search_get_multi" });
+         @export(&c.terminal_grid_ref, .{ .name = "ghostty_terminal_grid_ref" });
+         @export(&c.terminal_point_from_grid_ref, .{ .name = "ghostty_terminal_point_from_grid_ref" });
++        @export(&c.terminal_finish_block, .{ .name = "ghostty_terminal_finish_block" });
++        @export(&c.terminal_clear_blocks, .{ .name = "ghostty_terminal_clear_blocks" });
++        @export(&c.terminal_remove_block, .{ .name = "ghostty_terminal_remove_block" });
++        @export(&c.terminal_block_count, .{ .name = "ghostty_terminal_block_count" });
++        @export(&c.terminal_block_at, .{ .name = "ghostty_terminal_block_at" });
++        @export(&c.terminal_block_row_count, .{ .name = "ghostty_terminal_block_row_count" });
++        @export(&c.terminal_block_cols, .{ .name = "ghostty_terminal_block_cols" });
++        @export(&c.terminal_block_bytes, .{ .name = "ghostty_terminal_block_bytes" });
++        @export(&c.terminal_blocks_bytes, .{ .name = "ghostty_terminal_blocks_bytes" });
++        @export(&c.terminal_reflow_block, .{ .name = "ghostty_terminal_reflow_block" });
++        @export(&c.terminal_block_acquire, .{ .name = "ghostty_terminal_block_acquire" });
++        @export(&c.block_ref_release, .{ .name = "ghostty_block_ref_release" });
++        @export(&c.block_ref_handle, .{ .name = "ghostty_block_ref_handle" });
++        @export(&c.block_ref_row_count, .{ .name = "ghostty_block_ref_row_count" });
++        @export(&c.block_ref_cols, .{ .name = "ghostty_block_ref_cols" });
++        @export(&c.block_ref_bytes, .{ .name = "ghostty_block_ref_bytes" });
++        @export(&c.block_ref_grid_ref, .{ .name = "ghostty_block_ref_grid_ref" });
++        @export(&c.block_ref_kitty_graphics, .{ .name = "ghostty_block_ref_kitty_graphics" });
++        @export(&c.block_ref_placement_pos, .{ .name = "ghostty_block_ref_placement_pos" });
++        @export(&c.block_ref_format_alloc, .{ .name = "ghostty_block_ref_format_alloc" });
++        @export(&c.terminal_block_grid_ref, .{ .name = "ghostty_terminal_block_grid_ref" });
+         @export(&c.terminal_grid_ref_track, .{ .name = "ghostty_terminal_grid_ref_track" });
+         @export(&c.snapshot_encode, .{ .name = "ghostty_snapshot_encode" });
+         @export(&c.snapshot_encode_buf, .{ .name = "ghostty_snapshot_encode_buf" });
 diff --git a/src/terminal/BlockSet.zig b/src/terminal/BlockSet.zig
 new file mode 100644
 index 000000000..695e9bccf
@@ -917,10 +917,10 @@ index 000000000..695e9bccf
 +    ref.release();
 +}
 diff --git a/src/terminal/PageList.zig b/src/terminal/PageList.zig
-index b298dd4dd..a1d6b3658 100644
+index c8639c0cb..2d5aca0ad 100644
 --- a/src/terminal/PageList.zig
 +++ b/src/terminal/PageList.zig
-@@ -3169,6 +3169,34 @@ fn resizeWithoutReflowGrowCols(
+@@ -3535,6 +3535,34 @@ fn resizeWithoutReflowGrowCols(
      self.destroyNode(chunk.node);
  }
  
@@ -956,7 +956,7 @@ index b298dd4dd..a1d6b3658 100644
  /// is used to limit our traversal in the case of large scrollback.
  fn trailingBlankLines(
 diff --git a/src/terminal/ScreenSet.zig b/src/terminal/ScreenSet.zig
-index 28fced985..95566f1d2 100644
+index 28fced985..36ed25bb9 100644
 --- a/src/terminal/ScreenSet.zig
 +++ b/src/terminal/ScreenSet.zig
 @@ -101,6 +101,21 @@ pub fn remove(
@@ -982,7 +982,7 @@ index 28fced985..95566f1d2 100644
  /// screen is initialized.
  pub fn switchTo(self: *ScreenSet, key: Key) void {
 diff --git a/src/terminal/Terminal.zig b/src/terminal/Terminal.zig
-index e9cc3b8e6..d1481662c 100644
+index 695504f81..e9e32f411 100644
 --- a/src/terminal/Terminal.zig
 +++ b/src/terminal/Terminal.zig
 @@ -4,6 +4,7 @@
@@ -993,7 +993,7 @@ index e9cc3b8e6..d1481662c 100644
  const build_options = @import("terminal_options");
  const lib = @import("lib.zig");
  const assert = @import("../quirks.zig").inlineAssert;
-@@ -35,6 +36,7 @@ const style = @import("style.zig");
+@@ -36,6 +37,7 @@ const style = @import("style.zig");
  const PageList = @import("PageList.zig");
  const Screen = @import("Screen.zig");
  const ScreenSet = @import("ScreenSet.zig");
@@ -1001,7 +1001,7 @@ index e9cc3b8e6..d1481662c 100644
  const Page = pagepkg.Page;
  const Cell = pagepkg.Cell;
  const Row = pagepkg.Row;
-@@ -47,6 +49,9 @@ const TABSTOP_INTERVAL = 8;
+@@ -48,6 +50,9 @@ const TABSTOP_INTERVAL = 8;
  /// The set of screens behind this terminal (e.g. primary vs alternate).
  screens: ScreenSet,
  
@@ -1011,7 +1011,7 @@ index e9cc3b8e6..d1481662c 100644
  /// Whether we're currently writing to the status line (DECSASD and DECSSDT).
  /// We don't support a status line currently so we just black hole this
  /// data so that it doesn't mess up our main display.
-@@ -305,6 +310,10 @@ pub const Options = struct {
+@@ -329,6 +334,10 @@ pub const Options = struct {
          kitty.graphics.LoadingImage.Limits
      else
          void = if (build_options.kitty_graphics) .direct else {},
@@ -1021,8 +1021,8 @@ index e9cc3b8e6..d1481662c 100644
 +    block_budget_bytes: usize = BlockSet.default_budget_bytes,
  };
  
- /// Initialize a new terminal.
-@@ -330,6 +339,7 @@ pub fn init(
+ /// Initialize a new terminal with the given options.
+@@ -371,6 +380,7 @@ pub fn init(
          .cols = cols,
          .rows = rows,
          .screens = screen_set,
@@ -1030,7 +1030,7 @@ index e9cc3b8e6..d1481662c 100644
          .tabstops = try .init(alloc, cols, TABSTOP_INTERVAL),
          .scrolling_region = .{
              .top = 0,
-@@ -355,6 +365,7 @@ pub fn init(
+@@ -398,6 +408,7 @@ pub fn init(
  
  pub fn deinit(self: *Terminal, alloc: Allocator) void {
      self.tabstops.deinit(alloc);
@@ -1038,7 +1038,7 @@ index e9cc3b8e6..d1481662c 100644
      self.screens.deinit(alloc);
      self.colors.palette.deinit(alloc);
      self.pwd.deinit(alloc);
-@@ -4169,6 +4180,21 @@ pub fn resize(
+@@ -5150,6 +5161,21 @@ pub fn resize(
          new_tabstops = null;
      }
  
@@ -1060,7 +1060,7 @@ index e9cc3b8e6..d1481662c 100644
      // Whenever we resize we just mark it as a screen clear
      self.flags.dirty.clear = true;
  
-@@ -4907,6 +4933,208 @@ pub fn plainStringUnwrapped(self: *Terminal, alloc: Allocator) ![]const u8 {
+@@ -5958,6 +5984,208 @@ pub fn plainStringUnwrapped(self: *Terminal, alloc: Allocator) ![]const u8 {
  /// This will attempt to free the existing screen memory but if that fails
  /// this will reuse the existing memory. In the latter case, memory may
  /// be wasted (since its unused) but it isn't leaked.
@@ -1269,19 +1269,19 @@ index e9cc3b8e6..d1481662c 100644
  pub fn fullReset(self: *Terminal) void {
      // Ensure we're back on primary screen
      self.screens.switchTo(.primary);
-@@ -4915,6 +5143,11 @@ pub fn fullReset(self: *Terminal) void {
-         .alternate,
-     );
+@@ -5965,6 +6193,11 @@ pub fn fullReset(self: *Terminal) void {
+     // Remove alternate screen
+     self.screens.remove(self.screens.active.alloc, .alternate);
  
 +    // Finished blocks survive here: the VT stream routes RIS
 +    // through fullReset, and a program-initiated RIS must only clear the
 +    // active screen. The API-level reset
 +    // (c/terminal.zig) clears blocks itself.
 +
-     // Reset our screens
+     // Reset primary screen
      self.screens.active.reset();
  
-@@ -15609,6 +15842,414 @@ test "Terminal: cursor defaults do not override explicit cursor" {
+@@ -18486,6 +18719,414 @@ test "Terminal: cursor defaults do not override explicit cursor" {
      try testing.expect(!t.modes.get(.cursor_blinking));
  }
  
@@ -1698,7 +1698,7 @@ index e9cc3b8e6..d1481662c 100644
      defer t.deinit(testing.allocator);
 diff --git a/src/terminal/c/block.zig b/src/terminal/c/block.zig
 new file mode 100644
-index 000000000..9952474ad
+index 000000000..14ce6d947
 --- /dev/null
 +++ b/src/terminal/c/block.zig
 @@ -0,0 +1,626 @@
@@ -2329,10 +2329,10 @@ index 000000000..9952474ad
 +    try testing.expectEqual(Result.no_value, kitty_gfx_c.placement_screen_pos(iter, t, &col, &row));
 +}
 diff --git a/src/terminal/c/main.zig b/src/terminal/c/main.zig
-index 9811ebb0a..46060dff9 100644
+index f61a5a015..0e71c8118 100644
 --- a/src/terminal/c/main.zig
 +++ b/src/terminal/c/main.zig
-@@ -229,6 +229,29 @@ pub const terminal_grid_ref = terminal.grid_ref;
+@@ -243,6 +243,29 @@ pub const terminal_grid_ref = terminal.grid_ref;
  pub const terminal_grid_ref_track = terminal.grid_ref_track;
  pub const terminal_point_from_grid_ref = terminal.point_from_grid_ref;
  
@@ -2363,26 +2363,26 @@ index 9811ebb0a..46060dff9 100644
  pub const snapshot_encode_buf = snapshot.encode_buf;
  pub const snapshot_encode_alloc = snapshot.encode_alloc;
 diff --git a/src/terminal/c/terminal.zig b/src/terminal/c/terminal.zig
-index 04c3e242b..3e2289298 100644
+index dc810f3da..a23a48ba7 100644
 --- a/src/terminal/c/terminal.zig
 +++ b/src/terminal/c/terminal.zig
-@@ -1208,6 +1208,7 @@ pub const Option = enum(c_int) {
-     terminfo_name = 37,
-     clipboard_read = 38,
-     clipboard_write_max_bytes = 39,
-+    block_budget_bytes = 40,
+@@ -1504,6 +1504,7 @@ pub const Option = enum(c_int) {
+     xt_checksum_extension = 46,
+     program_status = 47,
+     resize_window = 48,
++    block_budget_bytes = 49,
  
-     /// Input type expected for setting the option.
-     pub fn InType(comptime self: Option) type {
-@@ -1244,6 +1245,7 @@ pub const Option = enum(c_int) {
+     _,
+ 
+@@ -1550,6 +1551,7 @@ pub const Option = enum(c_int) {
              .continuation_max_bytes,
              .unknown_max_bytes,
              .clipboard_write_max_bytes,
 +            .block_budget_bytes,
              => ?*const usize,
              .selection => ?*const selection_c.CSelection,
-             .default_cursor_style => ?*const TerminalCursorStyle,
-@@ -1426,6 +1428,15 @@ fn setTyped(
+             .default_cursor_style => ?*const CursorStyle,
+@@ -1754,6 +1756,15 @@ fn setTyped(
              wrapper.stream.handler.apc_handler.enable(.glyph, enabled);
              if (!enabled) wrapper.terminal.glyph_glossary.clearAndFree(wrapper.terminal.gpa());
          },
@@ -2398,15 +2398,15 @@ index 04c3e242b..3e2289298 100644
          .selection => {
              if (value) |ptr| {
                  const sel = ptr.toZig() orelse return .invalid_value;
-@@ -1535,6 +1546,11 @@ pub fn resize(
+@@ -1866,6 +1877,11 @@ pub fn reset(terminal_: Terminal) callconv(lib.calling_conv) void {
+     const wrapper = terminal_ orelse return;
+     const t: *ZigTerminal = wrapper.terminal;
  
- pub fn reset(terminal_: Terminal) callconv(lib.calling_conv) void {
-     const t: *ZigTerminal = (terminal_ orelse return).terminal;
 +    // An API-level full reset destroys finished blocks too, unlike a
 +    // stream RIS which only clears the active screen. fullReset itself
-+    // keeps blocks because RIS routes
-+    // through it.
++    // keeps blocks because RIS routes through it.
 +    t.blocks.clear(t.gpa());
++
+     // A reset always turns off synchronized output, ending its hold.
+     const sync = t.modes.get(.synchronized_output);
      t.fullReset();
- }
- 
