@@ -3877,7 +3877,7 @@ checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
 name = "libghostty-vt-sys"
-version = "3.4.273"
+version = "3.4.277"
 dependencies = [
  "bindgen",
  "heck 0.5.0",
@@ -4699,7 +4699,7 @@ dependencies = [
 
 [[package]]
 name = "nmd_app"
-version = "3.4.273"
+version = "3.4.277"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4741,7 +4741,7 @@ dependencies = [
 
 [[package]]
 name = "nmd_base"
-version = "3.4.273"
+version = "3.4.277"
 dependencies = [
  "serde",
  "serde_json",
@@ -4751,7 +4751,7 @@ dependencies = [
 
 [[package]]
 name = "nmd_chat"
-version = "3.4.273"
+version = "3.4.277"
 dependencies = [
  "agent-client-protocol",
  "base64 0.23.1",
@@ -4790,7 +4790,7 @@ dependencies = [
 
 [[package]]
 name = "nmd_chat_core"
-version = "3.4.273"
+version = "3.4.277"
 dependencies = [
  "imara-diff",
  "nmd_base",
@@ -4801,7 +4801,7 @@ dependencies = [
 
 [[package]]
 name = "nmd_chat_ui"
-version = "3.4.273"
+version = "3.4.277"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -4826,7 +4826,7 @@ dependencies = [
 
 [[package]]
 name = "nmd_i18n"
-version = "3.4.273"
+version = "3.4.277"
 dependencies = [
  "gpui",
  "rust-i18n",
@@ -4835,7 +4835,7 @@ dependencies = [
 
 [[package]]
 name = "nmd_mobile"
-version = "3.4.273"
+version = "3.4.277"
 dependencies = [
  "nmd_base",
  "nmd_chat",
@@ -4856,7 +4856,7 @@ dependencies = [
 
 [[package]]
 name = "nmd_platform"
-version = "3.4.273"
+version = "3.4.277"
 dependencies = [
  "anyhow",
  "async-task",
@@ -4880,11 +4880,11 @@ dependencies = [
 
 [[package]]
 name = "nmd_profiling"
-version = "3.4.273"
+version = "3.4.277"
 
 [[package]]
 name = "nmd_protocol"
-version = "3.4.273"
+version = "3.4.277"
 dependencies = [
  "nmd_base",
  "serde",
@@ -4893,7 +4893,7 @@ dependencies = [
 
 [[package]]
 name = "nmd_relay_server"
-version = "3.4.273"
+version = "3.4.277"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -4920,7 +4920,7 @@ dependencies = [
 
 [[package]]
 name = "nmd_remote"
-version = "3.4.273"
+version = "3.4.277"
 dependencies = [
  "base64 0.23.1",
  "chacha20poly1305",
@@ -4956,7 +4956,7 @@ dependencies = [
 
 [[package]]
 name = "nmd_remote_core"
-version = "3.4.273"
+version = "3.4.277"
 dependencies = [
  "base64 0.23.1",
  "chacha20poly1305",
@@ -4976,7 +4976,7 @@ dependencies = [
 
 [[package]]
 name = "nmd_shell_extension"
-version = "3.4.273"
+version = "3.4.277"
 dependencies = [
  "embed-resource",
  "parking_lot 0.13.0",
@@ -4987,7 +4987,7 @@ dependencies = [
 
 [[package]]
 name = "nmd_storage"
-version = "3.4.273"
+version = "3.4.277"
 dependencies = [
  "aes-gcm",
  "getrandom 0.4.4",
@@ -5009,7 +5009,7 @@ dependencies = [
 
 [[package]]
 name = "nmd_terminal"
-version = "3.4.273"
+version = "3.4.277"
 dependencies = [
  "base64 0.23.1",
  "bitflags 2.13.2",
@@ -5034,7 +5034,7 @@ dependencies = [
 
 [[package]]
 name = "nmd_terminal_ui"
-version = "3.4.273"
+version = "3.4.277"
 dependencies = [
  "futures",
  "gpui",
@@ -5052,7 +5052,7 @@ dependencies = [
 
 [[package]]
 name = "nmd_ui"
-version = "3.4.273"
+version = "3.4.277"
 dependencies = [
  "gpui",
  "rustc-hash 2.1.4",
@@ -5061,7 +5061,7 @@ dependencies = [
 
 [[package]]
 name = "nmd_updater"
-version = "3.4.273"
+version = "3.4.277"
 dependencies = [
  "hex",
  "nmd_platform",
@@ -5085,7 +5085,7 @@ dependencies = [
 
 [[package]]
 name = "nmd_web_core"
-version = "3.4.273"
+version = "3.4.277"
 dependencies = [
  "base64 0.23.1",
  "js-sys",
