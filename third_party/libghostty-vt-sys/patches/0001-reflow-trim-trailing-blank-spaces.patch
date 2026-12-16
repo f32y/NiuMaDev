@@ -37,7 +37,7 @@ index 746a6cf8c..759209ad4 100644
 +    if (cell.style_id == stylepkg.default_id) return true;
 +
 +    const style = page.styles.get(page.memory, cell.style_id);
-+    return style.bg_color == .none and
++    return style.bg_color.tag == .none and
 +        !style.flags.inverse and
 +        style.flags.underline == .none and
 +        !style.flags.strikethrough and
