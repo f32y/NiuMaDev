@@ -24,13 +24,16 @@ Follow these rules when adding features or modifying code in the Rust + GPUI wor
 
 ---
 
-## 2. Avoid Overusing `Arc` and Locks
+## 2. Avoid Overusing `Arc`, Locks, and `OnceLock`
 
 - **Prefer single-owner Tokio actors + `tokio::sync::watch` over shared `Arc<Mutex<_>>`**
   - Background polling/service state (such as `ProviderQuotaService` and `TokenUsageService`) should be owned by a single Tokio actor communicating via `mpsc` commands and exposing lock-free snapshots via `watch::Receiver::borrow().clone()`.
 - **Minimize lock scope and avoid locks on UI/render hot paths**
   - Only introduce `parking_lot::Mutex` / `RwLock` (never `std::sync::Mutex` / `RwLock`, denied by `clippy.toml`) when state must genuinely be shared synchronously across threads (e.g. one-time startup handoff like `actor_runner.lock().take()`).
-  - Do not wrap values in `Arc` unless ownership must cross thread or `'static` async task boundaries; prefer borrowing (`&T`), owned moves, or UI-thread `Rc<Cell<_>>` (for GPUI `canvas` bounds probes) where appropriate.
+  - Do not wrap values in `Arc` unless ownership must cross thread or `'static` async task boundaries; prefer borrowing (`&T`), owned moves, or UI-thread `Rc<Cell<_>>` / `Rc<RefCell<_>>` where appropriate.
+- **Do not mirror top-level GPUI globals into `OnceLock` fields**
+  - Top-level globals initialized at app/test startup (such as `gpui_tokio::init(cx)` via `Tokio::handle(cx)`, `Theme`, and `UiLocale`) should be read directly by passing `cx: &App` into the caller (matching `ensure_terminal_registry(&self, cx: &App)` and `image_byte_loader(&self, cx: &App)`). Never add `OnceLock<TokioHandle>` fields or scatter `ensure_*` calls just to preserve a parameterless signature.
+  - Reserve `OnceLock` on runtime structs for genuinely lazy, expensive, runtime-scoped resources (such as `remote_image_client: OnceLock<reqwest::Client>`) that should neither initialize eagerly on cold start nor live in a process-wide `static` (where pooled connections would outlive per-test Tokio runtimes).
 
 ---
 
@@ -41,7 +44,18 @@ Before writing a new helper (parsing, formatting, path/env/process handling, tim
 - **`crates/base`**: `format` (`format_byte_size`, `format_iec_bytes`, `format_compact_tokens`, duration/truncation helpers), `time::now_ms`, `path`, `utils`.
 - **`crates/platform`**: `login_env` (`LoginShellEnv::resolve_async`, `resolve_executable`, `prepare_command_with_windows_shim`, case-aware `set_env_key` / `remove_env_key`), `process` (`KillOnCloseJob`, `configure_no_window`, process group signals), `path`, `timezone::resolve_local_timezone`, `locale`.
 - **`crates/chat/src/utils.rs`**: shared JSON helpers such as `extract_str_any` and `parse_embedded_json_object` (shared across CLI probes like `antigravity` and `ccusage`).
+- **`crates/chat_core`**: shared transcript/composer logic (prompt history extraction, focus labels, assistant preview truncation) reused across `ChatView`, `ComposerView`, and `SideChatPane`.
 - **`crates/chat_ui`**: `format_exact_timestamp`, `ProviderIcon`, `ProviderLogo::from_icon_key`.
-- **`crates/ui`**: `Card`, `Banner`, `EmptyState`, `Select`, `SegmentedControl`, `Button`, `Spinner`, `TooltipView` / `tooltip_text`, `AnimatedPresence`.
+- **`crates/ui`**: `Card`, `Banner`, `EmptyState`, `Select`, `SegmentedControl`, `Button`, `Spinner`, `TooltipView` / `tooltip_text`, `AnimatedPresence`, `TwoGenCache`, `BoundedGpuCache`.
 
 If two modules need the same non-trivial helper (e.g. tolerantly extracting JSON from noisy CLI stdout), extract it into the appropriate shared `utils` module instead of copy-pasting. Only keep a separate formatter when the product formatting spec intentionally differs (e.g. `nmd_protocol::token_usage::format_compact_token_count` vs `nmd_base::format::format_compact_tokens`), and document why in its doc comment.
+
+---
+
+## 4. Avoid Redundant View State Containers and Callbacks
+
+- **Reuse existing namespaced toggle sets before adding new `HashSet` / `HashMap` fields**
+  - Before adding a new per-block toggle container, callback, or render-context field on views like `ChatView`, check existing namespaced sets (`markdown_view_toggles`, `expanded_code_blocks`, `AnimatedDisclosureSet` fields) and reuse them with a distinct prefix (e.g. `{row_key}-code-{idx}`, `{row_key}-mermaid-{idx}`, `{row_key}-math-{idx}`, `{row_key}-ext-img-{idx}`).
+  - Reusing `markdown_view_toggles` + `on_toggle_markdown_view` avoids parallel callback propagation, preserves targeted `ListState` row remeasurement (`remeasure_row_by_prefix`), and automatically extends to secondary hosts such as `SubagentCard`.
+- **Keep empty-case render paths allocation-free**
+  - When computing optional derived collections during `render()` (such as a message-wide `Rc<[ImageGalleryItem]>` gallery), return `None` when empty so common rows without that feature perform zero heap allocations.
