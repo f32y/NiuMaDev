@@ -83,7 +83,7 @@ use self::resume_session_dialog::ResumeSessionDialog;
 use self::settings_dialog::SettingsDialog;
 use self::settings_helpers::OverlayToastExt;
 use self::sidebar_view::{SidebarEvent, SidebarView};
-use self::topbar_view::{TopbarLeftCluster, TopbarRightCluster, TopbarView};
+use self::topbar_view::{TopbarEvent, TopbarLeftCluster, TopbarRightCluster, TopbarView};
 use crate::app_runtime::AppRuntime;
 use crate::app_state::{
     ActiveSurface, AppState, SIDEBAR_DEFAULT_WIDTH, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH,
@@ -552,28 +552,39 @@ impl MainView {
             )
         });
 
-        let sidebar_sub = cx.subscribe(&sidebar, |this, _sidebar, event, cx| match event {
-            SidebarEvent::ChatTabClicked => {
-                this.workspace_view.update(cx, |workspace, cx| {
-                    workspace.schedule_focus_composer_on_interaction(cx);
-                });
-            }
-        });
+        let sidebar_sub =
+            cx.subscribe_in(
+                &sidebar,
+                window,
+                |this, _sidebar, event, window, cx| match event {
+                    SidebarEvent::ChatTabClicked => {
+                        this.workspace_view.update(cx, |workspace, cx| {
+                            workspace.schedule_focus_composer_on_interaction(cx);
+                        });
+                    }
+                    SidebarEvent::InlineRenameEnded => {
+                        this.restore_default_focus(window, cx);
+                    }
+                },
+            );
+
+        let topbar_sub =
+            cx.subscribe_in(
+                &topbar,
+                window,
+                |this, _topbar, event, window, cx| match event {
+                    TopbarEvent::InlineRenameEnded => {
+                        this.restore_default_focus(window, cx);
+                    }
+                },
+            );
 
         let overlay_host_sub = cx.subscribe_in(
             &overlay_host,
             window,
             |this, _host, event, window, cx| match event {
                 OverlayHostEvent::AllModalsClosed => {
-                    let workspace = this.workspace_view.read(cx);
-
-                    if workspace.can_focus_composer_on_interaction(cx) {
-                        let handle = workspace.composer_focus_handle(cx);
-
-                        window.focus(&handle, cx);
-                    } else {
-                        window.focus(&this.focus_handle, cx);
-                    }
+                    this.restore_default_focus(window, cx);
                 }
                 OverlayHostEvent::ConfirmedWindowClose { quit_app } => {
                     this.perform_confirmed_window_close(*quit_app, window, cx);
@@ -614,6 +625,7 @@ impl MainView {
             _subscriptions: vec![
                 store_sub,
                 sidebar_sub,
+                topbar_sub,
                 overlay_host_sub,
                 appearance_sub,
                 visibility_sub,
@@ -958,6 +970,18 @@ impl MainView {
     #[cfg(test)]
     pub(crate) fn updater(&self) -> &Entity<UpdaterController> {
         &self.updater
+    }
+
+    fn restore_default_focus(&self, window: &mut Window, cx: &mut App) {
+        let workspace = self.workspace_view.read(cx);
+
+        if workspace.can_focus_composer_on_interaction(cx) {
+            let handle = workspace.composer_focus_handle(cx);
+
+            window.focus(&handle, cx);
+        } else {
+            window.focus(&self.focus_handle, cx);
+        }
     }
 
     fn create_chat_or_prompt_workspace(&self, window: &mut Window, cx: &mut Context<Self>) {

@@ -7,10 +7,11 @@ use std::{env, fs};
 
 use anyhow::{Context as _, Result};
 use gpui::{
-    Anchor, AnimationExt, App, AppContext, ClipboardItem, Context, Entity, Focusable, FontWeight,
-    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement,
-    Pixels, Render, SharedString, SpringAnimation, SpringPlayback, StatefulInteractiveElement,
-    Styled, Subscription, WeakEntity, Window, WindowControlArea, div, point, px,
+    Anchor, AnimationExt, App, AppContext, ClipboardItem, Context, Entity, EventEmitter, Focusable,
+    FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
+    ParentElement, Pixels, Render, SharedString, SpringAnimation, SpringPlayback,
+    StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, WindowControlArea, div,
+    point, px,
 };
 #[cfg(target_os = "windows")]
 use gpui::{Hsla, Rgba, svg};
@@ -86,6 +87,11 @@ pub(crate) fn topbar_right_cluster_reserve_px(
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum TopbarEvent {
+    InlineRenameEnded,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum InlineRenameTarget {
     Chat(ChatId),
@@ -112,6 +118,8 @@ pub(crate) struct TopbarView {
     render_count: Cell<usize>,
     _subscriptions: Vec<Subscription>,
 }
+
+impl EventEmitter<TopbarEvent> for TopbarView {}
 
 impl TopbarView {
     pub fn new(
@@ -328,23 +336,23 @@ impl TopbarView {
         cx.notify();
     }
 
-    fn blur_rename_input_if_focused(&self, window: &mut Window, cx: &mut Context<Self>) {
+    fn release_rename_focus_if_focused(&self, window: &Window, cx: &mut Context<Self>) {
         if self
             .rename_input
             .read(cx)
             .focus_handle(cx)
             .is_focused(window)
         {
-            window.blur(cx);
+            cx.emit(TopbarEvent::InlineRenameEnded);
         }
     }
 
-    fn commit_inline_rename(&mut self, value: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn commit_inline_rename(&mut self, value: String, window: &Window, cx: &mut Context<Self>) {
         let Some(target) = self.rename_target.take() else {
             return;
         };
 
-        self.blur_rename_input_if_focused(window, cx);
+        self.release_rename_focus_if_focused(window, cx);
 
         // Submitting an empty custom title clears the override and restores harness auto titles.
         let trimmed = value.trim();
@@ -367,9 +375,9 @@ impl TopbarView {
         cx.notify();
     }
 
-    fn cancel_inline_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn cancel_inline_rename(&mut self, window: &Window, cx: &mut Context<Self>) {
         if self.rename_target.take().is_some() {
-            self.blur_rename_input_if_focused(window, cx);
+            self.release_rename_focus_if_focused(window, cx);
 
             cx.notify();
         }

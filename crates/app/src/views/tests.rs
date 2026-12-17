@@ -9984,6 +9984,34 @@ async fn topbar_breadcrumb_inline_rename_selects_old_title_and_cancels_on_outsid
         Some("Committed Breadcrumb Title".to_string())
     );
 
+    // Committing topbar inline rename must restore focus so workspace shortcuts keep working.
+    let mod_prefix = visual_cx.update(|_w, cx| {
+        if cx.platform_info().os == OperatingSystem::Mac {
+            "cmd"
+        } else {
+            "ctrl"
+        }
+    });
+
+    visual_cx.simulate_keystrokes(&format!("{mod_prefix}-f"));
+    visual_cx.run_until_parked();
+
+    let active_chat_after_commit = view
+        .read_with(visual_cx, |v, cx| {
+            v.workspace_view().read(cx).active_chat_view_for_test()
+        })
+        .expect("active chat view after commit rename");
+
+    assert!(
+        active_chat_after_commit.read_with(visual_cx, |p, _| p.is_find_open()),
+        "FindInChat shortcut must still work immediately after committing topbar inline rename"
+    );
+
+    visual_cx.simulate_keystrokes("escape");
+    visual_cx.run_until_parked();
+
+    assert!(!active_chat_after_commit.read_with(visual_cx, |p, _| p.is_find_open()));
+
     // Default-titled chats must also keep and select the displayed fallback title on rename.
     let ws_id = chat.workspace_id.clone();
 
@@ -10025,6 +10053,24 @@ async fn topbar_breadcrumb_inline_rename_selects_old_title_and_cancels_on_outsid
     visual_cx.run_until_parked();
 
     assert!(!topbar.read_with(visual_cx, |bar, _| bar.is_renaming()));
+
+    // Canceling topbar inline rename with Escape must also preserve workspace shortcut focus.
+    visual_cx.simulate_keystrokes(&format!("{mod_prefix}-f"));
+    visual_cx.run_until_parked();
+
+    let active_chat_after_cancel = view
+        .read_with(visual_cx, |v, cx| {
+            v.workspace_view().read(cx).active_chat_view_for_test()
+        })
+        .expect("active chat view after cancel rename");
+
+    assert!(
+        active_chat_after_cancel.read_with(visual_cx, |p, _| p.is_find_open()),
+        "FindInChat shortcut must still work immediately after canceling topbar inline rename"
+    );
+
+    visual_cx.simulate_keystrokes("escape");
+    visual_cx.run_until_parked();
 }
 
 #[gpui::test]
@@ -13483,6 +13529,34 @@ async fn sidebar_workspace_context_menu_rename_settings_history_and_bulk_actions
         store.read_with(visual_cx, |s, _| s.workspaces()[0].name.clone()),
         "Renamed Project"
     );
+
+    // Committing sidebar inline rename must restore focus so workspace shortcuts still work.
+    let mod_prefix = visual_cx.update(|_w, cx| {
+        if cx.platform_info().os == OperatingSystem::Mac {
+            "cmd"
+        } else {
+            "ctrl"
+        }
+    });
+
+    visual_cx.simulate_keystrokes(&format!("{mod_prefix}-f"));
+    visual_cx.run_until_parked();
+
+    let active_chat_view = view
+        .read_with(visual_cx, |v, cx| {
+            v.workspace_view().read(cx).active_chat_view_for_test()
+        })
+        .expect("active chat view after sidebar rename");
+
+    assert!(
+        active_chat_view.read_with(visual_cx, |p, _| p.is_find_open()),
+        "FindInChat shortcut must still work immediately after committing sidebar inline rename"
+    );
+
+    visual_cx.simulate_keystrokes("escape");
+    visual_cx.run_until_parked();
+
+    assert!(!active_chat_view.read_with(visual_cx, |p, _| p.is_find_open()));
 
     // 2. Project Settings deep-link opens Settings directly on Workspaces section.
     let ws_more_bounds = visual_cx
@@ -22993,6 +23067,28 @@ async fn find_in_chat_topbar_button_and_side_chat_routing(cx: &mut TestAppContex
         main_chat_view.read_with(visual_cx, |p, _| p.is_find_open()),
         "FindInChat shortcut must open the main chat FindBar"
     );
+
+    let main_viewport_sel: &'static str =
+        Box::leak(format!("chat-view:{}", main_chat.chat_id.as_str()).into_boxed_str());
+
+    let main_find_sel: &'static str =
+        Box::leak(format!("chat-find-bar:{}", main_chat.chat_id.as_str()).into_boxed_str());
+
+    let main_viewport = visual_cx
+        .debug_bounds(main_viewport_sel)
+        .expect("main empty chat viewport bounds");
+
+    let main_find_bounds = visual_cx
+        .debug_bounds(main_find_sel)
+        .expect("main empty chat FindBar bounds");
+
+    assert!(
+        main_find_bounds.top() >= main_viewport.top()
+            && main_find_bounds.bottom() <= main_viewport.bottom()
+            && main_find_bounds.left() >= main_viewport.left()
+            && main_find_bounds.right() <= main_viewport.right(),
+        "empty main chat FindBar ({main_find_bounds:?}) must be visible inside viewport ({main_viewport:?})"
+    );
     assert_eq!(
         store.read_with(visual_cx, |s, _| s.data_revision()),
         data_rev_before,
@@ -23038,7 +23134,7 @@ async fn find_in_chat_topbar_button_and_side_chat_routing(cx: &mut TestAppContex
         store.toggle_right_panel(&main_chat.chat_id, cx);
     });
 
-    let _side = store
+    let side = store
         .update(visual_cx, |store, cx| {
             store.create_side_chat(&main_chat.chat_id, Some("Side".to_string()), cx)
         })
@@ -23091,6 +23187,28 @@ async fn find_in_chat_topbar_button_and_side_chat_routing(cx: &mut TestAppContex
     assert!(
         side_chat_view.read_with(visual_cx, |p, _| p.is_find_open()),
         "FindInChat while focused in SideChatPane must open the side chat FindBar"
+    );
+
+    let side_viewport_sel: &'static str =
+        Box::leak(format!("chat-view:{}", side.chat_id.as_str()).into_boxed_str());
+
+    let side_find_sel: &'static str =
+        Box::leak(format!("chat-find-bar:{}", side.chat_id.as_str()).into_boxed_str());
+
+    let side_viewport = visual_cx
+        .debug_bounds(side_viewport_sel)
+        .expect("side chat viewport bounds");
+
+    let side_find_bounds = visual_cx
+        .debug_bounds(side_find_sel)
+        .expect("side chat FindBar bounds");
+
+    assert!(
+        side_find_bounds.top() >= side_viewport.top()
+            && side_find_bounds.bottom() <= side_viewport.bottom()
+            && side_find_bounds.left() >= side_viewport.left()
+            && side_find_bounds.right() <= side_viewport.right(),
+        "side chat FindBar ({side_find_bounds:?}) must be visible inside viewport ({side_viewport:?})"
     );
     assert!(
         !main_chat_view.read_with(visual_cx, |p, _| p.is_find_open()),
@@ -23557,6 +23675,36 @@ async fn chat_single_click_restores_composer_focus_across_states(cx: &mut TestAp
 
     assert!(chat_view.read_with(visual_cx, |p, _| p.is_find_open()));
     assert!(!visual_cx.update(|w, _| composer_handle.is_focused(w)));
+
+    let chat_viewport_sel: &'static str =
+        Box::leak(format!("chat-view:{}", chat.chat_id.as_str()).into_boxed_str());
+
+    let find_bar_sel: &'static str =
+        Box::leak(format!("chat-find-bar:{}", chat.chat_id.as_str()).into_boxed_str());
+
+    let chat_viewport = visual_cx
+        .debug_bounds(chat_viewport_sel)
+        .expect("non-empty chat viewport bounds");
+
+    let find_bounds = visual_cx
+        .debug_bounds(find_bar_sel)
+        .expect("non-empty chat FindBar bounds");
+
+    assert!(
+        find_bounds.top() >= chat_viewport.top()
+            && find_bounds.bottom() <= chat_viewport.bottom()
+            && find_bounds.left() >= chat_viewport.left()
+            && find_bounds.right() <= chat_viewport.right(),
+        "Case 5: FindBar ({find_bounds:?}) must be visible inside non-empty ChatView ({chat_viewport:?})"
+    );
+
+    visual_cx.simulate_click(find_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(
+        !visual_cx.update(|w, _| composer_handle.is_focused(w)),
+        "Case 5: clicking inside FindBar must not bounce focus back to composer"
+    );
 
     visual_cx.simulate_click(reply_bounds.center(), Modifiers::none());
     visual_cx.run_until_parked();

@@ -102,24 +102,28 @@ impl SidebarView {
         cx.notify();
     }
 
-    pub(super) fn commit_inline_rename(
-        &mut self,
-        value: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(target) = self.editing_target.take() else {
-            return;
-        };
-
+    fn release_rename_focus_if_focused(&self, window: &Window, cx: &mut Context<Self>) {
         if self
             .rename_input
             .read(cx)
             .focus_handle(cx)
             .is_focused(window)
         {
-            window.blur(cx);
+            cx.emit(super::SidebarEvent::InlineRenameEnded);
         }
+    }
+
+    pub(super) fn commit_inline_rename(
+        &mut self,
+        value: String,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(target) = self.editing_target.take() else {
+            return;
+        };
+
+        self.release_rename_focus_if_focused(window, cx);
 
         let trimmed = value.trim().to_string();
 
@@ -168,16 +172,9 @@ impl SidebarView {
         cx.notify();
     }
 
-    pub(super) fn cancel_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn cancel_rename(&mut self, window: &Window, cx: &mut Context<Self>) {
         if self.editing_target.take().is_some() {
-            if self
-                .rename_input
-                .read(cx)
-                .focus_handle(cx)
-                .is_focused(window)
-            {
-                window.blur(cx);
-            }
+            self.release_rename_focus_if_focused(window, cx);
 
             cx.notify();
         }

@@ -5,9 +5,8 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, AppContext, Bounds, Context, Entity, Focusable, InteractiveElement,
-    IntoElement, KeyDownEvent, ListOffset, OperatingSystem, ParentElement, Pixels, SharedString,
-    Subscription, Window, div, px,
+    AnyElement, App, AppContext, Bounds, Context, Entity, Focusable, IntoElement, KeyDownEvent,
+    ListOffset, OperatingSystem, Pixels, SharedString, Subscription, Window, px,
 };
 use nmd_i18n::{tr, translate_in_app};
 use nmd_ui::{ActiveTheme, FindBar, TextInputEvent, TextInputView};
@@ -452,10 +451,28 @@ impl ChatView {
             }
         };
 
+        let selector_chat_id = self.chat_id.clone();
+
         let bar = FindBar::new("chat-find-bar", input)
+            .debug_selector(move || format!("chat-find-bar:{}", selector_chat_id.as_str()))
             .counter_text(counter_text)
             .case_sensitive(self.find.case_sensitive)
             .match_case_tooltip(tr!(cx, "chat.find_match_case"))
+            .on_capture_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
+                let key = event.keystroke.key.as_str();
+                let mods = event.keystroke.modifiers;
+
+                if key == "enter" && mods.shift {
+                    cx.stop_propagation();
+                    this.find_prev(cx);
+
+                    return;
+                }
+
+                if this.handle_find_shortcut_key(event, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .on_toggle_case(cx.listener(|this, _, _window, cx| {
                 this.toggle_find_case(cx);
             }))
@@ -469,26 +486,7 @@ impl ChatView {
                 this.close_find(cx);
             }));
 
-        Some(
-            div()
-                .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
-                    let key = event.keystroke.key.as_str();
-                    let mods = event.keystroke.modifiers;
-
-                    if key == "enter" && mods.shift {
-                        cx.stop_propagation();
-                        this.find_prev(cx);
-
-                        return;
-                    }
-
-                    if this.handle_find_shortcut_key(event, cx) {
-                        cx.stop_propagation();
-                    }
-                }))
-                .child(bar)
-                .into_any_element(),
-        )
+        Some(bar.into_any_element())
     }
 
     fn ensure_find_input(&mut self, cx: &mut Context<Self>) -> Entity<TextInputView> {

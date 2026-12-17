@@ -1228,8 +1228,11 @@ impl Render for ChatView {
         let entity = cx.entity();
 
         if self.grouper.is_empty() && !self.loading_older_history {
+            let selector_chat_id = self.chat_id.clone();
+
             let mut empty = div()
                 .id("chat-view-empty")
+                .debug_selector(move || format!("chat-view:{}", selector_chat_id.as_str()))
                 .relative()
                 .flex()
                 .flex_col()
@@ -1318,8 +1321,11 @@ impl Render for ChatView {
         .pt(px(LIST_PADDING_TOP_PX))
         .pb(px(LIST_PADDING_BOTTOM_PX));
 
+        let selector_chat_id = self.chat_id.clone();
+
         let mut container = div()
             .id("chat-view-container")
+            .debug_selector(move || format!("chat-view:{}", selector_chat_id.as_str()))
             .track_focus(&self.focus_handle)
             .relative()
             .size_full()

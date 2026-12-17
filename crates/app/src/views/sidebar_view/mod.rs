@@ -192,6 +192,7 @@ pub(super) fn workspace_disclosure_key(workspace_id: &WorkspaceId) -> SharedStri
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum SidebarEvent {
     ChatTabClicked,
+    InlineRenameEnded,
 }
 
 pub(crate) struct SidebarView {

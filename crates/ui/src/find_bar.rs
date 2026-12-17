@@ -1,7 +1,8 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, ClickEvent, Entity, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    App, ClickEvent, Entity, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
+    MouseButton, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled,
+    Window, div, px,
 };
 
 use crate::assets::IconName;
@@ -13,6 +14,10 @@ use crate::tooltip::tooltip_text;
 
 type ActionHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
+type DebugSelectorFn = Box<dyn Fn() -> String + 'static>;
+
+type KeyDownHandler = Box<dyn Fn(&KeyDownEvent, &mut Window, &mut App) + 'static>;
+
 /// Floating top-right search bar pairing a [`TextInputView`] with match counter,
 /// case-sensitivity toggle (`Aa`), previous/next navigation, and dismiss controls.
 #[derive(IntoElement)]
@@ -22,6 +27,8 @@ pub struct FindBar {
     counter_text: SharedString,
     case_sensitive: bool,
     match_case_tooltip: SharedString,
+    debug_selector: Option<DebugSelectorFn>,
+    on_capture_key_down: Option<KeyDownHandler>,
     on_toggle_case: Option<ActionHandler>,
     on_prev: Option<ActionHandler>,
     on_next: Option<ActionHandler>,
@@ -36,6 +43,8 @@ impl FindBar {
             counter_text: SharedString::new_static(""),
             case_sensitive: false,
             match_case_tooltip: SharedString::new_static("Match Case"),
+            debug_selector: None,
+            on_capture_key_down: None,
             on_toggle_case: None,
             on_prev: None,
             on_next: None,
@@ -57,6 +66,21 @@ impl FindBar {
 
     pub fn match_case_tooltip(mut self, tooltip: impl Into<SharedString>) -> Self {
         self.match_case_tooltip = tooltip.into();
+
+        self
+    }
+
+    pub fn debug_selector(mut self, selector: impl Fn() -> String + 'static) -> Self {
+        self.debug_selector = Some(Box::new(selector));
+
+        self
+    }
+
+    pub fn on_capture_key_down(
+        mut self,
+        handler: impl Fn(&KeyDownEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_capture_key_down = Some(Box::new(handler));
 
         self
     }
@@ -163,11 +187,12 @@ impl RenderOnce for FindBar {
             close_btn = close_btn.on_click(move |event, window, cx| handler(event, window, cx));
         }
 
-        div()
+        let mut root = div()
             .id(self.id)
             .absolute()
             .top(px(10.0))
             .right(px(14.0))
+            .occlude()
             .flex()
             .items_center()
             .gap(px(4.0))
@@ -178,8 +203,17 @@ impl RenderOnce for FindBar {
             .border_color(theme.border_strong)
             .bg(theme.bg_popover)
             .shadow(theme.shadow_popover.clone())
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(div().w(px(196.0)).child(self.input))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+
+        if let Some(selector) = self.debug_selector {
+            root = root.debug_selector(selector);
+        }
+
+        if let Some(handler) = self.on_capture_key_down {
+            root = root.capture_key_down(move |event, window, cx| handler(event, window, cx));
+        }
+
+        root.child(div().w(px(196.0)).child(self.input))
             .when(!self.counter_text.is_empty(), |el| {
                 el.child(
                     div()

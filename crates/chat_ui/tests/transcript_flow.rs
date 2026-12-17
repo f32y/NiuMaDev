@@ -5619,7 +5619,41 @@ async fn chat_find_bar_searches_highlights_toggles_case_and_navigates_matches(
         pane.open_find(window, cx);
 
         assert!(pane.is_find_open());
+    });
 
+    visual_cx.run_until_parked();
+
+    let viewport_sel: &'static str =
+        Box::leak(format!("chat-view:{}", chat_id.as_str()).into_boxed_str());
+
+    let find_bar_sel: &'static str =
+        Box::leak(format!("chat-find-bar:{}", chat_id.as_str()).into_boxed_str());
+
+    let viewport_bounds = visual_cx
+        .debug_bounds(viewport_sel)
+        .expect("chat view viewport bounds");
+
+    let find_bounds = visual_cx
+        .debug_bounds(find_bar_sel)
+        .expect("chat find bar bounds must be laid out when open");
+
+    assert!(
+        find_bounds.top() >= viewport_bounds.top()
+            && find_bounds.bottom() <= viewport_bounds.bottom()
+            && find_bounds.left() >= viewport_bounds.left()
+            && find_bounds.right() <= viewport_bounds.right(),
+        "FindBar ({find_bounds:?}) must lie inside ChatView viewport ({viewport_bounds:?})"
+    );
+    assert!(
+        (f32::from(find_bounds.top() - viewport_bounds.top()) - 10.0).abs() <= 1.0,
+        "FindBar must sit 10px from top of ChatView viewport: find={find_bounds:?}, viewport={viewport_bounds:?}"
+    );
+    assert!(
+        (f32::from(viewport_bounds.right() - find_bounds.right()) - 14.0).abs() <= 1.0,
+        "FindBar must sit 14px from right of ChatView viewport: find={find_bounds:?}, viewport={viewport_bounds:?}"
+    );
+
+    pane.update(visual_cx, |pane, cx| {
         pane.set_find_query("test", cx);
 
         assert_eq!(pane.find_match_count(), 4);
@@ -5628,11 +5662,20 @@ async fn chat_find_bar_searches_highlights_toggles_case_and_navigates_matches(
         pane.find_next(cx);
 
         assert_eq!(pane.find_active_index(), Some(1));
+    });
 
-        pane.find_prev(cx);
+    visual_cx.run_until_parked();
 
-        assert_eq!(pane.find_active_index(), Some(0));
+    // Shift+Enter captured on FindBar moves to the previous match.
+    visual_cx.simulate_keystrokes("shift-enter");
+    visual_cx.run_until_parked();
 
+    assert_eq!(
+        pane.read_with(visual_cx, |p, _| p.find_active_index()),
+        Some(0)
+    );
+
+    pane.update(visual_cx, |pane, cx| {
         // Wrap to last match when moving backwards from first match without earlier history.
         pane.find_prev(cx);
 
@@ -5643,13 +5686,13 @@ async fn chat_find_bar_searches_highlights_toggles_case_and_navigates_matches(
 
         assert_eq!(pane.find_match_count(), 2);
         assert_eq!(pane.find_active_index(), Some(0));
-
-        pane.close_find(cx);
-
-        assert!(!pane.is_find_open());
     });
 
+    // Escape captured on FindBar closes it.
+    visual_cx.simulate_keystrokes("escape");
     visual_cx.run_until_parked();
+
+    assert!(!pane.read_with(visual_cx, |p, _| p.is_find_open()));
 }
 
 #[gpui::test]
