@@ -9,7 +9,7 @@ use gpui::{
     AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Render,
     Subscription, Window, px,
 };
-use nmd_chat_ui::{ImageLightboxEvent, ImageLightboxView};
+use nmd_chat_ui::{ImageActionNotice, ImageLightboxEvent, ImageLightboxView};
 use nmd_i18n::{UiLocale, tr};
 use nmd_ui::{OverlayHost, OverlayLayer, Theme, ToastViewport};
 
@@ -223,9 +223,8 @@ impl ShellOverlayHostView {
                     .update(cx, |overlays, cx| overlays.dismiss_image_lightbox(cx));
             }
             ImageLightboxEvent::CopySuccess => {
-                let title = tr!(cx, "lightbox.image_copied");
-
-                this.overlays.toast_ok(title, None, cx);
+                this.overlays
+                    .toast_image_action(&ImageActionNotice::Copied, cx);
             }
             ImageLightboxEvent::SourceCopied => {
                 let title = tr!(cx, "lightbox.source_copied");
@@ -233,9 +232,16 @@ impl ShellOverlayHostView {
                 this.overlays.toast_ok(title, None, cx);
             }
             ImageLightboxEvent::CopyFailed(err) => {
-                let title = tr!(cx, "lightbox.image_copy_failed");
-
-                this.overlays.toast_err(title, Some(err.clone()), cx);
+                this.overlays
+                    .toast_image_action(&ImageActionNotice::CopyFailed(err.clone()), cx);
+            }
+            ImageLightboxEvent::SaveSuccess(filename) => {
+                this.overlays
+                    .toast_image_action(&ImageActionNotice::Saved(filename.clone()), cx);
+            }
+            ImageLightboxEvent::SaveFailed(err) => {
+                this.overlays
+                    .toast_image_action(&ImageActionNotice::SaveFailed(err.clone()), cx);
             }
             ImageLightboxEvent::OpenFile(path) => cx.open_with_system(path),
             ImageLightboxEvent::RevealFile(path) => cx.reveal_path(path),

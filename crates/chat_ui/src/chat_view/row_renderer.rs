@@ -112,23 +112,6 @@ impl ChatView {
                 let show_actions =
                     active_target.as_ref() == Some(&MessageActionTarget::User(user.key.clone()));
 
-                let has_actions = !user.text.is_empty() || user.created_at_ms > 0;
-
-                let on_hover = has_actions.then(|| {
-                    Rc::new(move |hovered: bool, _window: &mut Window, cx: &mut App| {
-                        let key = hover_key.clone();
-
-                        entity_hover.update(cx, |this, cx| {
-                            this.set_message_row_hover(
-                                key.clone(),
-                                MessageActionTarget::User(key),
-                                hovered,
-                                cx,
-                            );
-                        });
-                    }) as Rc<dyn Fn(bool, &mut Window, &mut App)>
-                });
-
                 let rewind_caps = self.slots.rewind_capabilities.unwrap_or_default();
 
                 let on_rewind = (!self.compact_subagent_mode
@@ -156,6 +139,24 @@ impl ChatView {
                     }) as Rc<dyn Fn(u32, &mut Window, &mut App)>
                 });
 
+                let has_actions =
+                    !user.text.is_empty() || user.created_at_ms > 0 || on_rewind.is_some();
+
+                let on_hover = has_actions.then(|| {
+                    Rc::new(move |hovered: bool, _window: &mut Window, cx: &mut App| {
+                        let key = hover_key.clone();
+
+                        entity_hover.update(cx, |this, cx| {
+                            this.set_message_row_hover(
+                                key.clone(),
+                                MessageActionTarget::User(key),
+                                hovered,
+                                cx,
+                            );
+                        });
+                    }) as Rc<dyn Fn(bool, &mut Window, &mut App)>
+                });
+
                 let user_ctx = UserBubbleRenderContext {
                     now_ms: frame_now_ms,
                     show_actions,
@@ -164,6 +165,7 @@ impl ChatView {
                     on_copy: Some(Rc::clone(&cbs.on_copy_text)),
                     on_rewind,
                     on_open_image: Some(Rc::clone(&cbs.on_open_image)),
+                    on_image_context_menu: Some(Rc::clone(&cbs.on_image_context_menu)),
                 };
 
                 render_user_bubble(user, &user_ctx, pending_images, cx)
@@ -204,6 +206,7 @@ impl ChatView {
                     on_toggle_code_expand: Some(Rc::clone(&cbs.on_toggle_code_expand)),
                     on_toggle_markdown_view: Some(Rc::clone(&cbs.on_toggle_markdown_view)),
                     on_open_image: Some(Rc::clone(&cbs.on_open_image)),
+                    on_image_context_menu: Some(Rc::clone(&cbs.on_image_context_menu)),
                     on_open_mermaid: Some(Rc::clone(&cbs.on_open_mermaid)),
                     on_open_url: Some(Rc::clone(&cbs.on_open_url)),
                     on_open_file: Some(Rc::clone(&cbs.on_open_file)),
@@ -259,6 +262,8 @@ impl ChatView {
                         InlineImageRenderOpts {
                             media_epoch: self.local_media_epoch,
                             shared_gallery,
+                            on_context_menu: Some(&cbs.on_image_context_menu),
+                            on_open_url: Some(&cbs.on_open_url),
                         },
                         pending_images,
                         Some(&cbs.on_open_image),
@@ -289,6 +294,7 @@ impl ChatView {
                     on_open_file: Some(Rc::clone(&cbs.on_open_file)),
                     on_reveal_file: Some(Rc::clone(&cbs.on_reveal_file)),
                     on_open_image: Some(Rc::clone(&cbs.on_open_image)),
+                    on_image_context_menu: Some(Rc::clone(&cbs.on_image_context_menu)),
                 };
 
                 render_work_group(work, &wg_ctx, pending_highlights, pending_images, cx)

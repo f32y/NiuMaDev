@@ -3,11 +3,11 @@
 //! and file manager reveal with explicit GPU texture release on slide switch and close.
 
 use std::cell::Cell;
-use std::mem;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
+use std::{env, mem};
 
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, ClipboardItem, Context, CursorStyle, EventEmitter,
@@ -25,10 +25,13 @@ use nmd_ui::{
 
 use crate::image_cache::{
     DecodedImageAsset, ImageByteLoader, ImageGalleryItem, ImageLightboxRequest,
-    decode_image_for_lightbox, load_gpui_image_for_clipboard,
+    decode_image_for_lightbox, default_image_save_dir, load_gpui_image_for_clipboard,
+    load_raw_image_bytes_for_export, sanitize_filename_component, spawn_copy_image_to_clipboard,
+    spawn_save_image_with_prompt, suggested_image_filename,
 };
 use crate::mermaid::{
-    MermaidLightboxRequest, encode_render_image_png_for_clipboard, rasterize_mermaid_at_scale,
+    MermaidLightboxRequest, encode_render_image_png_bytes, encode_render_image_png_for_clipboard,
+    rasterize_mermaid_at_scale,
 };
 
 pub const LIGHTBOX_MIN_SCALE: f32 = 0.25;
@@ -61,6 +64,8 @@ pub enum ImageLightboxEvent {
     CopySuccess,
     SourceCopied,
     CopyFailed(SharedString),
+    SaveSuccess(SharedString),
+    SaveFailed(SharedString),
     OpenFile(PathBuf),
     RevealFile(PathBuf),
 }
@@ -622,12 +627,19 @@ impl ImageLightboxView {
     }
 
     fn copy_current_image(&mut self, cx: &mut Context<Self>) {
+        let on_done =
+            |_view: &mut Self, result: Result<(), String>, cx: &mut Context<Self>| match result {
+                Ok(()) => cx.emit(ImageLightboxEvent::CopySuccess),
+                Err(err) => cx.emit(ImageLightboxEvent::CopyFailed(SharedString::from(err))),
+            };
+
         if let LightboxLoadState::Mermaid(state) = &self.loaded {
             let current_image = Arc::clone(&state.current_image);
             let background_rgba = state.background_rgba;
 
-            self.spawn_clipboard_image_copy(
+            spawn_copy_image_to_clipboard(
                 move || encode_render_image_png_for_clipboard(&current_image, background_rgba),
+                on_done,
                 cx,
             );
 
@@ -640,34 +652,61 @@ impl ImageLightboxView {
 
         let loader = self.loader.clone();
 
-        self.spawn_clipboard_image_copy(
+        spawn_copy_image_to_clipboard(
             move || load_gpui_image_for_clipboard(&item.source, loader.as_ref()),
+            on_done,
             cx,
         );
     }
 
-    fn spawn_clipboard_image_copy(
-        &self,
-        load_image: impl FnOnce() -> Result<gpui::Image, String> + Send + 'static,
-        cx: &mut Context<Self>,
-    ) {
-        let bg = cx.background_executor().clone();
+    fn save_current_image(&mut self, cx: &mut Context<Self>) {
+        let on_done = |_view: &mut Self,
+                       result: Result<Option<SharedString>, String>,
+                       cx: &mut Context<Self>| match result {
+            Ok(Some(filename)) => cx.emit(ImageLightboxEvent::SaveSuccess(filename)),
+            Ok(None) => {}
+            Err(err) => cx.emit(ImageLightboxEvent::SaveFailed(SharedString::from(err))),
+        };
 
-        cx.spawn(async move |this, cx| {
-            let result = bg.spawn(async move { load_image() }).await;
+        if let LightboxLoadState::Mermaid(state) = &self.loaded {
+            let current_image = Arc::clone(&state.current_image);
+            let background_rgba = state.background_rgba;
+            let default_dir = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
 
-            let _ = this.update(cx, |_view, cx| match result {
-                Ok(gpui_img) => {
-                    cx.write_to_clipboard(ClipboardItem::new_image(&gpui_img));
+            let suggested_name = format!(
+                "{}.png",
+                sanitize_filename_component(state.title.as_ref(), "diagram")
+            );
 
-                    cx.emit(ImageLightboxEvent::CopySuccess);
-                }
-                Err(err) => {
-                    cx.emit(ImageLightboxEvent::CopyFailed(SharedString::from(err)));
-                }
-            });
-        })
-        .detach();
+            spawn_save_image_with_prompt(
+                default_dir,
+                suggested_name,
+                move || encode_render_image_png_bytes(&current_image, background_rgba),
+                on_done,
+                cx,
+            );
+
+            return;
+        }
+
+        let Some(item) = self.images.get(self.current_index).cloned() else {
+            return;
+        };
+
+        let loader = self.loader.clone();
+        let default_dir = default_image_save_dir(&item.source, None);
+        let suggested_name = suggested_image_filename(&item);
+
+        spawn_save_image_with_prompt(
+            default_dir,
+            suggested_name,
+            move || {
+                load_raw_image_bytes_for_export(&item.source, loader.as_ref())
+                    .map(|loaded| loaded.bytes)
+            },
+            on_done,
+            cx,
+        );
     }
 
     fn open_current_file(&self, cx: &mut Context<Self>) {
@@ -827,14 +866,23 @@ impl Render for ImageLightboxView {
             ));
         }
 
-        controls = controls.child(render_toolbar_icon_btn(
-            "lightbox-copy-wrap",
-            None,
-            "lightbox-copy-image",
-            IconName::Copy,
-            Some(tr!(cx, "lightbox.copy_image")),
-            cx.listener(|this, _event, _window, cx| this.copy_current_image(cx)),
-        ));
+        controls = controls
+            .child(render_toolbar_icon_btn(
+                "lightbox-copy-wrap",
+                None,
+                "lightbox-copy-image",
+                IconName::Copy,
+                Some(tr!(cx, "lightbox.copy_image")),
+                cx.listener(|this, _event, _window, cx| this.copy_current_image(cx)),
+            ))
+            .child(render_toolbar_icon_btn(
+                "lightbox-save-wrap",
+                Some("lightbox-save-image"),
+                "lightbox-save-image",
+                IconName::Download,
+                Some(tr!(cx, "lightbox.save_image")),
+                cx.listener(|this, _event, _window, cx| this.save_current_image(cx)),
+            ));
 
         if reveal_available {
             controls = controls

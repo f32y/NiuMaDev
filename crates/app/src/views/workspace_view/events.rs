@@ -135,6 +135,9 @@ impl WorkspaceView {
                     overlays.open_image_lightbox(request, cx);
                 });
             }
+            ChatViewEvent::ImageActionNotice(notice) => {
+                self.overlays.toast_image_action(notice, cx);
+            }
             ChatViewEvent::OpenMermaidLightbox(request) => {
                 let request = request.clone();
 

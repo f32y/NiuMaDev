@@ -13,7 +13,7 @@ use nmd_ui::is_primary_modifier;
 
 use super::{
     AUTO_SCROLL_EDGE_PX, AUTO_SCROLL_STEP_PX, CachedSelectionSnapshot, ChatView, ChatViewEvent,
-    DRAG_SELECTION_THRESHOLD_PX,
+    DRAG_SELECTION_THRESHOLD_PX, TranscriptPopupMenu,
 };
 use crate::selection::{
     DetectedTarget, TranscriptSelection, classify_markdown_href, detect_target_from_selection,
@@ -69,8 +69,7 @@ impl ChatView {
     pub fn clear_selection(&mut self, cx: &mut Context<Self>) {
         let changed = self.selection.take().is_some()
             || self.selection_menu_open
-            || self.selection_context_menu.take().is_some()
-            || self.link_menu.take().is_some()
+            || self.popup_menu.take().is_some()
             || self.dragging_selection;
 
         self.dragging_selection = false;
@@ -111,7 +110,9 @@ impl ChatView {
         {
             self.selection = None;
             self.selection_menu_open = false;
-            self.selection_context_menu = None;
+
+            self.clear_selection_context_menu();
+
             *self.cached_selection_snapshot.borrow_mut() = None;
 
             cx.notify();
@@ -119,9 +120,7 @@ impl ChatView {
     }
 
     pub fn dismiss_floating_menus(&mut self, cx: &mut Context<Self>) {
-        let changed = self.selection_menu_open
-            || self.selection_context_menu.take().is_some()
-            || self.link_menu.take().is_some();
+        let changed = self.selection_menu_open || self.popup_menu.take().is_some();
 
         self.selection_menu_open = false;
 
@@ -176,9 +175,7 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let had_overlay = self.link_menu.take().is_some()
-            || self.selection_context_menu.take().is_some()
-            || self.selection_menu_open;
+        let had_overlay = self.popup_menu.take().is_some() || self.selection_menu_open;
 
         self.selection_menu_open = false;
 
@@ -267,7 +264,6 @@ impl ChatView {
             window.focus(&self.focus_handle, cx);
 
             self.selection_menu_open = false;
-            self.selection_context_menu = None;
 
             self.open_link_menu(target, anchor_bounds);
 
@@ -275,8 +271,6 @@ impl ChatView {
 
             return;
         }
-
-        let had_link_menu = self.link_menu.take().is_some();
 
         let in_active_selection = self.selection.as_ref().is_some_and(|sel| {
             !sel.is_collapsed()
@@ -293,15 +287,15 @@ impl ChatView {
             window.focus(&self.focus_handle, cx);
 
             self.selection_menu_open = false;
-            self.selection_context_menu_epoch = self.selection_context_menu_epoch.wrapping_add(1);
-            self.selection_context_menu = Some(event.position);
+
+            self.set_popup_menu(TranscriptPopupMenu::SelectionContext(event.position));
 
             cx.notify();
 
             return;
         }
 
-        let had_context_menu = self.selection_context_menu.take().is_some();
+        let had_popup = self.popup_menu.take().is_some();
         let had_selection_menu = self.selection_menu_open;
 
         self.selection_menu_open = false;
@@ -309,19 +303,7 @@ impl ChatView {
         // Avoid `.track_focus` stealing focus on a non-selection/non-link right-click.
         window.prevent_default();
 
-        if had_link_menu || had_context_menu || had_selection_menu {
-            cx.notify();
-        }
-    }
-
-    pub(super) fn dismiss_selection_context_menu_if_epoch(
-        &mut self,
-        epoch: u64,
-        cx: &mut Context<Self>,
-    ) {
-        if self.selection_context_menu_epoch == epoch
-            && self.selection_context_menu.take().is_some()
-        {
+        if had_popup || had_selection_menu {
             cx.notify();
         }
     }
@@ -334,19 +316,11 @@ impl ChatView {
             DetectedTarget::ExternalUrl { .. } => None,
         };
 
-        self.link_menu_epoch = self.link_menu_epoch.wrapping_add(1);
-
-        self.link_menu = Some(LinkMenuState {
+        self.set_popup_menu(TranscriptPopupMenu::Link(LinkMenuState {
             target,
             relative_path,
             anchor_bounds,
-        });
-    }
-
-    pub(super) fn dismiss_link_menu_if_epoch(&mut self, epoch: u64, cx: &mut Context<Self>) {
-        if self.link_menu_epoch == epoch && self.link_menu.take().is_some() {
-            cx.notify();
-        }
+        }));
     }
 
     pub(super) fn handle_mouse_move(
@@ -440,7 +414,7 @@ impl ChatView {
 
         let cleared_selection = self.selection.take().is_some()
             || self.selection_menu_open
-            || self.selection_context_menu.take().is_some();
+            || self.clear_selection_context_menu();
 
         self.selection_menu_open = false;
 
@@ -469,7 +443,8 @@ impl ChatView {
 
         if has_selection {
             self.selection_menu_open = true;
-            self.selection_context_menu = None;
+
+            self.clear_selection_context_menu();
 
             window.focus(&self.focus_handle, cx);
 
@@ -477,7 +452,7 @@ impl ChatView {
         } else {
             let changed = self.selection.take().is_some()
                 || self.selection_menu_open
-                || self.selection_context_menu.take().is_some();
+                || self.clear_selection_context_menu();
 
             self.selection_menu_open = false;
 
@@ -499,7 +474,8 @@ impl ChatView {
         {
             selection.focus = next_focus;
             self.selection_menu_open = false;
-            self.selection_context_menu = None;
+
+            self.clear_selection_context_menu();
 
             cx.notify();
 
@@ -606,7 +582,7 @@ impl ChatView {
         if drag_distance <= DRAG_SELECTION_THRESHOLD_PX {
             let cleared_selection = self.selection.take().is_some()
                 || self.selection_menu_open
-                || self.selection_context_menu.take().is_some();
+                || self.popup_menu.take().is_some();
 
             self.selection_menu_open = false;
 
@@ -650,13 +626,15 @@ impl ChatView {
             && !text.trim().is_empty()
         {
             self.selection_menu_open = true;
-            self.selection_context_menu = None;
+
+            self.clear_selection_context_menu();
 
             window.focus(&self.focus_handle, cx);
         } else {
             self.selection = None;
             self.selection_menu_open = false;
-            self.selection_context_menu = None;
+
+            self.clear_selection_context_menu();
 
             cx.emit(ChatViewEvent::FocusComposer);
         }
@@ -843,18 +821,13 @@ impl ChatView {
         let key = event.keystroke.key.as_str();
 
         if key == "escape" {
-            if self.selection_context_menu.take().is_some() {
+            if let Some(menu) = self.popup_menu.take() {
                 cx.stop_propagation();
 
-                cx.notify();
+                if !matches!(menu, TranscriptPopupMenu::SelectionContext(_)) {
+                    cx.emit(ChatViewEvent::FocusComposer);
+                }
 
-                return;
-            }
-
-            if self.link_menu.take().is_some() {
-                cx.stop_propagation();
-
-                cx.emit(ChatViewEvent::FocusComposer);
                 cx.notify();
 
                 return;
@@ -887,7 +860,8 @@ impl ChatView {
                 cx.stop_propagation();
 
                 self.selection_menu_open = false;
-                self.selection_context_menu = None;
+
+                self.clear_selection_context_menu();
 
                 cx.emit(ChatViewEvent::CopyText(SharedString::from(text)));
                 cx.notify();
@@ -901,7 +875,9 @@ impl ChatView {
         {
             self.selection = None;
             self.selection_menu_open = false;
-            self.selection_context_menu = None;
+
+            self.clear_selection_context_menu();
+
             *self.cached_selection_snapshot.borrow_mut() = None;
         }
     }

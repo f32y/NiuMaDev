@@ -30,9 +30,9 @@ use crate::cache_util::ContentDigest;
 use crate::diff_stats::short_display_path;
 use crate::highlight::{HighlightRequest, peek_or_queue_code_highlight_with_digest};
 use crate::image_cache::{
-    ImageDecodeRequest, ImageGalleryItem, ImageOpenHandler, ImageSourceRef, InlineImageRenderOpts,
-    MarkdownImageTarget, classify_markdown_image_src, compute_inline_display_size,
-    is_previewable_image_path, render_inline_image_gallery,
+    ImageContextMenuHandler, ImageDecodeRequest, ImageGalleryItem, ImageOpenHandler,
+    ImageSourceRef, InlineImageRenderOpts, MarkdownImageTarget, classify_markdown_image_src,
+    compute_inline_display_size, is_previewable_image_path, render_inline_image_gallery,
 };
 use crate::math::{MathCacheEntry, MathRenderRequest, pack_math_fg_rgba, peek_or_queue_math};
 use crate::mermaid::{
@@ -59,6 +59,7 @@ pub struct MarkdownRenderContext<'a> {
     pub on_toggle_code_expand: Option<CodeBlockActionHandler>,
     pub on_toggle_markdown_view: Option<CodeBlockActionHandler>,
     pub on_open_image: Option<ImageOpenHandler>,
+    pub on_image_context_menu: Option<ImageContextMenuHandler>,
     pub on_open_mermaid: Option<MermaidOpenHandler>,
     pub on_open_url: Option<CodeBlockActionHandler>,
     pub on_open_file: Option<CodeBlockActionHandler>,
@@ -660,6 +661,8 @@ fn render_markdown_image(
                 InlineImageRenderOpts {
                     media_epoch: ctx.local_media_epoch,
                     shared_gallery,
+                    on_context_menu: ctx.on_image_context_menu.as_ref(),
+                    on_open_url: ctx.on_open_url.as_ref(),
                 },
                 pending_images,
                 ctx.on_open_image.as_ref(),

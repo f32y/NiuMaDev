@@ -684,8 +684,7 @@ impl ChatView {
 
         self.selection = None;
         self.selection_menu_open = false;
-        self.selection_context_menu = None;
-        self.link_menu = None;
+        self.popup_menu = None;
 
         self.list_state.set_follow_mode(FollowMode::Tail);
 

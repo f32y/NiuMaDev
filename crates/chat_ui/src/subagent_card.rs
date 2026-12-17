@@ -760,6 +760,7 @@ fn render_subagent_preview_body(
             on_toggle_code_expand: ctx.on_toggle_code_expand.as_ref().map(Rc::clone),
             on_toggle_markdown_view: ctx.on_toggle_markdown_view.as_ref().map(Rc::clone),
             on_open_image: None,
+            on_image_context_menu: None,
             on_open_mermaid: None,
             on_open_url: ctx.on_open_url.as_ref().map(Rc::clone),
             on_open_file: None,

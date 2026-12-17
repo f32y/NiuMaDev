@@ -7016,3 +7016,755 @@ fn local_image_rewrite_revalidates_without_flicker_or_spurious_redraw(cx: &mut T
 
     cx.update(clear_image_cache);
 }
+
+#[gpui::test]
+fn inline_image_context_menu_actions_and_escape_dismiss(cx: &mut TestAppContext) {
+    use std::io::Cursor;
+    use std::sync::Arc;
+    use std::{env, fs, process};
+
+    use gpui::MouseButton;
+    use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
+    use nmd_chat_ui::{
+        ImageActionNotice, ImageByteLoader, ImageLightboxRequest, LoadedImageBytes,
+        clear_image_cache,
+    };
+    use parking_lot::Mutex;
+
+    fn make_png(w: u32, h: u32) -> Vec<u8> {
+        let img = RgbaImage::from_pixel(w, h, Rgba([60, 140, 220, 255]));
+
+        let mut out = Cursor::new(Vec::new());
+
+        DynamicImage::ImageRgba8(img)
+            .write_to(&mut out, ImageFormat::Png)
+            .expect("encode png");
+
+        out.into_inner()
+    }
+
+    init_chat_ui_test(cx);
+
+    cx.update(clear_image_cache);
+
+    let chat_id = ChatId::from("chat-image-context-menu");
+
+    let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
+        ChatView::new(
+            chat_id.clone(),
+            "NiuMaDev",
+            ChatWidthPreference::Comfortable,
+            cx,
+        )
+    });
+
+    let png_bytes = Arc::new(make_png(120, 80));
+    let png_for_loader = Arc::clone(&png_bytes);
+
+    let loader: ImageByteLoader = Arc::new(move |_source| {
+        Ok(LoadedImageBytes {
+            bytes: png_for_loader.as_ref().clone(),
+            media_type: Some("image/png".to_string()),
+            reveal_path: None,
+            file_stamp: None,
+        })
+    });
+
+    let lightbox_requests = Arc::new(Mutex::new(Vec::<ImageLightboxRequest>::new()));
+    let copied_texts = Arc::new(Mutex::new(Vec::<SharedString>::new()));
+    let opened_files = Arc::new(Mutex::new(Vec::<SharedString>::new()));
+    let revealed_files = Arc::new(Mutex::new(Vec::<SharedString>::new()));
+    let opened_urls = Arc::new(Mutex::new(Vec::<SharedString>::new()));
+    let image_notices = Arc::new(Mutex::new(Vec::<ImageActionNotice>::new()));
+
+    let lightbox_sink = Arc::clone(&lightbox_requests);
+    let copy_sink = Arc::clone(&copied_texts);
+    let open_file_sink = Arc::clone(&opened_files);
+    let reveal_file_sink = Arc::clone(&revealed_files);
+    let open_url_sink = Arc::clone(&opened_urls);
+    let notice_sink = Arc::clone(&image_notices);
+
+    visual_cx.update(|_window, cx| {
+        cx.subscribe(&pane, move |_pane, event, _cx| match event {
+            ChatViewEvent::OpenImageLightbox(req) => lightbox_sink.lock().push(req.clone()),
+            ChatViewEvent::CopyText(text) => copy_sink.lock().push(text.clone()),
+            ChatViewEvent::OpenFile(path) => open_file_sink.lock().push(path.clone()),
+            ChatViewEvent::RevealFile(path) => reveal_file_sink.lock().push(path.clone()),
+            ChatViewEvent::OpenUrl(url) => open_url_sink.lock().push(url.clone()),
+            ChatViewEvent::ImageActionNotice(notice) => notice_sink.lock().push(notice.clone()),
+            _ => {}
+        })
+        .detach();
+    });
+
+    let markdown = "![Diagram](./docs/diagram.png)\n\n![Remote](https://example.com/remote.png)";
+
+    pane.update(visual_cx, |pane, cx| {
+        pane.set_workspace_root(Some(SharedString::from("/repo")));
+        pane.set_image_loader(loader);
+        pane.set_auto_load_external_images(true, cx);
+
+        pane.apply_snapshot(
+            ChatSnapshot {
+                chat_id: chat_id.clone(),
+                cursor: ViewCursor {
+                    revision: 1,
+                    start_index: 0,
+                    end_index: 2,
+                    total_items: 2,
+                },
+                items: vec![
+                    user_item("u1", 1, "Inspect images", 1_750_000_000_000),
+                    assistant_item("a1", 1, markdown, false, 1_750_000_001_000),
+                ],
+                slots: ViewSlots {
+                    phase: ChatPhase::Idle,
+                    title: "Context Menu".to_string(),
+                    ..ViewSlots::default()
+                },
+            },
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+    visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+    visual_cx.run_until_parked();
+
+    let row_key = pane.read_with(visual_cx, |pane, _| {
+        pane.rows()
+            .iter()
+            .find_map(|row| match row.as_ref() {
+                PreparedRow::AssistantMarkdown(md) => Some(md.key.clone()),
+                _ => None,
+            })
+            .expect("assistant row")
+    });
+
+    let local_sel: &'static str =
+        Box::leak(format!("{row_key}-md-img-0-inline-img-0").into_boxed_str());
+
+    let remote_sel: &'static str =
+        Box::leak(format!("{row_key}-md-img-1-inline-img-0").into_boxed_str());
+
+    let local_bounds = visual_cx
+        .debug_bounds(local_sel)
+        .expect("local inline image bounds");
+
+    let remote_bounds = visual_cx
+        .debug_bounds(remote_sel)
+        .expect("remote inline image bounds");
+
+    let right_click = |visual_cx: &mut VisualTestContext, pos| {
+        visual_cx.simulate_mouse_down(pos, MouseButton::Right, Modifiers::none());
+        visual_cx.run_until_parked();
+        visual_cx.simulate_mouse_up(pos, MouseButton::Right, Modifiers::none());
+        visual_cx.run_until_parked();
+    };
+
+    let click_menu_item = |visual_cx: &mut VisualTestContext, selector: &'static str| {
+        let bounds = visual_cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("expected menu item {selector}"));
+
+        visual_cx.simulate_click(bounds.center(), Modifiers::none());
+        visual_cx.run_until_parked();
+    };
+
+    // 1. Right-click local image -> local menu items shown, URL items hidden.
+    right_click(visual_cx, local_bounds.center());
+
+    assert!(
+        visual_cx
+            .debug_bounds("transcript-image-context-menu")
+            .is_some()
+    );
+    assert!(visual_cx.debug_bounds("image-context-view").is_some());
+    assert!(visual_cx.debug_bounds("image-context-copy").is_some());
+    assert!(visual_cx.debug_bounds("image-context-save").is_some());
+    assert!(visual_cx.debug_bounds("image-context-copy-path").is_some());
+    assert!(
+        visual_cx
+            .debug_bounds("image-context-copy-relative-path")
+            .is_some()
+    );
+    assert!(visual_cx.debug_bounds("image-context-open-file").is_some());
+    assert!(
+        visual_cx
+            .debug_bounds("image-context-reveal-file")
+            .is_some()
+    );
+    assert!(visual_cx.debug_bounds("image-context-copy-url").is_none());
+    assert!(visual_cx.debug_bounds("image-context-open-url").is_none());
+
+    // View image opens the unified 2-image Lightbox at index 0 and dismisses menu.
+    click_menu_item(visual_cx, "image-context-view");
+
+    assert!(
+        visual_cx
+            .debug_bounds("transcript-image-context-menu")
+            .is_none()
+    );
+    assert_eq!(lightbox_requests.lock().len(), 1);
+    assert_eq!(lightbox_requests.lock()[0].images.len(), 2);
+    assert_eq!(lightbox_requests.lock()[0].initial_index, 0);
+
+    // 2. Copy relative path, copy full path, open file, reveal file.
+    right_click(visual_cx, local_bounds.center());
+    click_menu_item(visual_cx, "image-context-copy-relative-path");
+
+    right_click(visual_cx, local_bounds.center());
+    click_menu_item(visual_cx, "image-context-copy-path");
+
+    right_click(visual_cx, local_bounds.center());
+    click_menu_item(visual_cx, "image-context-open-file");
+
+    right_click(visual_cx, local_bounds.center());
+    click_menu_item(visual_cx, "image-context-reveal-file");
+
+    assert_eq!(
+        copied_texts.lock().as_slice(),
+        &[
+            SharedString::from("docs/diagram.png"),
+            SharedString::from("/repo/docs/diagram.png"),
+        ]
+    );
+    assert_eq!(
+        opened_files.lock().as_slice(),
+        &[SharedString::from("/repo/docs/diagram.png")]
+    );
+    assert_eq!(
+        revealed_files.lock().as_slice(),
+        &[SharedString::from("/repo/docs/diagram.png")]
+    );
+
+    // 3. Copy image writes clipboard and emits ImageActionNotice::Copied.
+    right_click(visual_cx, local_bounds.center());
+    click_menu_item(visual_cx, "image-context-copy");
+
+    assert!(
+        image_notices
+            .lock()
+            .iter()
+            .any(|notice| matches!(notice, ImageActionNotice::Copied)),
+        "copy image must emit Copied notice"
+    );
+    assert!(
+        visual_cx.read_from_clipboard().is_some(),
+        "copy image must populate clipboard"
+    );
+
+    // 4. Save image prompts for a new path, writes bytes, and emits Saved notice.
+    let save_dir = env::temp_dir().join(format!("nmd-image-ctx-save-test-{}", process::id()));
+
+    let _ = fs::remove_dir_all(&save_dir);
+
+    fs::create_dir_all(&save_dir).expect("create temp save dir");
+
+    let target_file = save_dir.join("saved-diagram.png");
+    let target_for_prompt = target_file.clone();
+
+    right_click(visual_cx, local_bounds.center());
+    click_menu_item(visual_cx, "image-context-save");
+
+    assert!(
+        visual_cx.did_prompt_for_new_path(),
+        "Save image must invoke native save dialog"
+    );
+
+    visual_cx.simulate_new_path_selection(move |_dir| Some(target_for_prompt));
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        fs::read(&target_file).expect("read saved image bytes"),
+        png_bytes.as_ref().as_slice()
+    );
+    assert!(
+        image_notices.lock().iter().any(|notice| matches!(
+            notice,
+            ImageActionNotice::Saved(name) if name.as_ref() == "saved-diagram.png"
+        )),
+        "Save image must emit Saved notice with filename"
+    );
+
+    let _ = fs::remove_dir_all(&save_dir);
+
+    // 5. Right-click remote image shows URL items and omits local file items.
+    right_click(visual_cx, remote_bounds.center());
+
+    assert!(visual_cx.debug_bounds("image-context-copy-url").is_some());
+    assert!(visual_cx.debug_bounds("image-context-open-url").is_some());
+    assert!(visual_cx.debug_bounds("image-context-open-file").is_none());
+
+    click_menu_item(visual_cx, "image-context-open-url");
+
+    assert_eq!(
+        opened_urls.lock().as_slice(),
+        &[SharedString::from("https://example.com/remote.png")]
+    );
+
+    // 6. Escape dismisses an open image context menu.
+    right_click(visual_cx, remote_bounds.center());
+
+    assert!(
+        visual_cx
+            .debug_bounds("transcript-image-context-menu")
+            .is_some()
+    );
+
+    visual_cx.simulate_keystrokes("escape");
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx
+            .debug_bounds("transcript-image-context-menu")
+            .is_none(),
+        "Escape must close open image context menu"
+    );
+
+    cx.update(clear_image_cache);
+}
+
+#[gpui::test]
+fn user_bubble_standalone_media_and_collage_layout(cx: &mut TestAppContext) {
+    use std::io::Cursor;
+    use std::sync::Arc;
+
+    use gpui::MouseButton;
+    use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
+    use nmd_base::id::BlobId;
+    use nmd_chat_ui::{ImageByteLoader, ImageLightboxRequest, LoadedImageBytes, clear_image_cache};
+    use nmd_protocol::chat::BlobRef;
+    use parking_lot::Mutex;
+
+    fn make_png(w: u32, h: u32) -> Vec<u8> {
+        let img = RgbaImage::from_pixel(w, h, Rgba([90, 160, 210, 255]));
+
+        let mut out = Cursor::new(Vec::new());
+
+        DynamicImage::ImageRgba8(img)
+            .write_to(&mut out, ImageFormat::Png)
+            .expect("encode png");
+
+        out.into_inner()
+    }
+
+    fn make_blob(id: &str, len: u64) -> BlobRef {
+        BlobRef {
+            blob_id: BlobId::from(id),
+            media_type: "image/png".to_string(),
+            byte_length: len,
+        }
+    }
+
+    init_chat_ui_test(cx);
+
+    cx.update(clear_image_cache);
+
+    let chat_id = ChatId::from("chat-user-collage");
+
+    let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
+        ChatView::new(
+            chat_id.clone(),
+            "NiuMaDev",
+            ChatWidthPreference::Comfortable,
+            cx,
+        )
+    });
+
+    let wide_png = Arc::new(make_png(640, 320));
+    let wide_for_loader = Arc::clone(&wide_png);
+
+    let loader: ImageByteLoader = Arc::new(move |_source| {
+        Ok(LoadedImageBytes {
+            bytes: wide_for_loader.as_ref().clone(),
+            media_type: Some("image/png".to_string()),
+            reveal_path: None,
+            file_stamp: None,
+        })
+    });
+
+    let lightbox_requests = Arc::new(Mutex::new(Vec::<ImageLightboxRequest>::new()));
+    let lightbox_sink = Arc::clone(&lightbox_requests);
+
+    visual_cx.update(|_window, cx| {
+        cx.subscribe(&pane, move |_pane, event, _cx| {
+            if let ChatViewEvent::OpenImageLightbox(req) = event {
+                lightbox_sink.lock().push(req.clone());
+            }
+        })
+        .detach();
+    });
+
+    let png_len = wide_png.len() as u64;
+
+    let single_image_user = TranscriptItem::UserMessage(Box::new(UserMessageItem {
+        id: "u-single".into(),
+        turn: 1,
+        text: String::new(),
+        attachments: vec![make_blob("blob-single", png_len)],
+        references: None,
+        created_at_ms: 1_750_000_000_000,
+    }));
+
+    let mixed_three_user = TranscriptItem::UserMessage(Box::new(UserMessageItem {
+        id: "u-collage".into(),
+        turn: 2,
+        text: "Look at these three screenshots".to_string(),
+        attachments: vec![
+            make_blob("blob-c0", png_len),
+            make_blob("blob-c1", png_len),
+            make_blob("blob-c2", png_len),
+        ],
+        references: None,
+        created_at_ms: 1_750_000_001_000,
+    }));
+
+    let five_image_user = TranscriptItem::UserMessage(Box::new(UserMessageItem {
+        id: "u-five".into(),
+        turn: 3,
+        text: String::new(),
+        attachments: vec![
+            make_blob("blob-f0", png_len),
+            make_blob("blob-f1", png_len),
+            make_blob("blob-f2", png_len),
+            make_blob("blob-f3", png_len),
+            make_blob("blob-f4", png_len),
+        ],
+        references: None,
+        created_at_ms: 1_750_000_002_000,
+    }));
+
+    pane.update(visual_cx, |pane, cx| {
+        pane.set_image_loader(loader);
+
+        pane.apply_snapshot(
+            ChatSnapshot {
+                chat_id: chat_id.clone(),
+                cursor: ViewCursor {
+                    revision: 1,
+                    start_index: 0,
+                    end_index: 3,
+                    total_items: 3,
+                },
+                items: vec![single_image_user, mixed_three_user, five_image_user],
+                slots: ViewSlots {
+                    phase: ChatPhase::Idle,
+                    title: "User Collage".to_string(),
+                    ..ViewSlots::default()
+                },
+            },
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+    visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+    visual_cx.run_until_parked();
+
+    // 1. Pure single image: media frame exists, text bubble shell is omitted, 2:1 ratio -> 320x160.
+    let single_media = visual_cx
+        .debug_bounds("user-media:user-u-single")
+        .expect("single-image user media block must render");
+
+    assert!(
+        visual_cx
+            .debug_bounds("user-bubble:user-u-single")
+            .is_none(),
+        "image-only user message must omit text bubble shell"
+    );
+    assert!(
+        (f32::from(single_media.size.width) - 320.0).abs() <= 4.0,
+        "2:1 single image should scale to ~320px width, got {:?}",
+        single_media.size
+    );
+    assert!(
+        (f32::from(single_media.size.height) - 160.0).abs() <= 4.0,
+        "2:1 single image should preserve natural ratio (~160px height), got {:?}",
+        single_media.size
+    );
+
+    // Right-clicking the user attachment opens the image context menu.
+    let single_tile = visual_cx
+        .debug_bounds("user-u-single-att-img-0")
+        .expect("single user attachment tile");
+
+    visual_cx.simulate_mouse_down(single_tile.center(), MouseButton::Right, Modifiers::none());
+    visual_cx.run_until_parked();
+    visual_cx.simulate_mouse_up(single_tile.center(), MouseButton::Right, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx
+            .debug_bounds("transcript-image-context-menu")
+            .is_some(),
+        "right-clicking user attachment must open image context menu"
+    );
+
+    visual_cx.simulate_keystrokes("escape");
+    visual_cx.run_until_parked();
+
+    // 2. Mixed 3-image message: media collage sits above text bubble; hero left + 2 stacked right.
+    let collage_media = visual_cx
+        .debug_bounds("user-media:user-u-collage")
+        .expect("3-image collage media frame");
+
+    let collage_bubble = visual_cx
+        .debug_bounds("user-bubble:user-u-collage")
+        .expect("mixed user text bubble");
+
+    assert!(
+        collage_media.bottom() <= collage_bubble.top(),
+        "media collage must sit above the text bubble"
+    );
+
+    let tile0 = visual_cx
+        .debug_bounds("user-u-collage-att-img-0")
+        .expect("collage hero tile");
+
+    let tile1 = visual_cx
+        .debug_bounds("user-u-collage-att-img-1")
+        .expect("collage top-right tile");
+
+    let tile2 = visual_cx
+        .debug_bounds("user-u-collage-att-img-2")
+        .expect("collage bottom-right tile");
+
+    assert!(tile0.right() <= tile1.left());
+    assert!(tile1.bottom() <= tile2.top());
+    assert!(f32::from(tile0.size.height) > f32::from(tile1.size.height) * 1.5);
+
+    visual_cx.simulate_click(tile2.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert_eq!(lightbox_requests.lock().len(), 1);
+    assert_eq!(lightbox_requests.lock()[0].images.len(), 3);
+    assert_eq!(lightbox_requests.lock()[0].initial_index, 2);
+
+    // 3. Odd 5-image collage: final lone tile spans full collage width.
+    let five_pair_left = visual_cx
+        .debug_bounds("user-u-five-att-img-0")
+        .expect("5-image pair tile 0");
+
+    let five_lone = visual_cx
+        .debug_bounds("user-u-five-att-img-4")
+        .expect("5-image final lone tile");
+
+    assert!(
+        f32::from(five_lone.size.width) > f32::from(five_pair_left.size.width) * 1.8,
+        "odd final collage tile should span full width (lone={:?}, pair={:?})",
+        five_lone.size,
+        five_pair_left.size
+    );
+
+    cx.update(clear_image_cache);
+}
+
+#[gpui::test]
+fn failed_remote_inline_image_offers_open_in_browser_fallback(cx: &mut TestAppContext) {
+    use std::sync::Arc;
+
+    use nmd_chat_ui::{ImageByteLoader, clear_image_cache};
+    use parking_lot::Mutex;
+
+    init_chat_ui_test(cx);
+
+    cx.update(clear_image_cache);
+
+    let chat_id = ChatId::from("chat-failed-remote-fallback");
+
+    let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
+        ChatView::new(
+            chat_id.clone(),
+            "NiuMaDev",
+            ChatWidthPreference::Comfortable,
+            cx,
+        )
+    });
+
+    let loader: ImageByteLoader = Arc::new(|_source| Err("HTTP 403 Forbidden".to_string()));
+    let opened_urls = Arc::new(Mutex::new(Vec::<SharedString>::new()));
+    let url_sink = Arc::clone(&opened_urls);
+
+    visual_cx.update(|_window, cx| {
+        cx.subscribe(&pane, move |_pane, event, _cx| {
+            if let ChatViewEvent::OpenUrl(url) = event {
+                url_sink.lock().push(url.clone());
+            }
+        })
+        .detach();
+    });
+
+    pane.update(visual_cx, |pane, cx| {
+        pane.set_image_loader(loader);
+        pane.set_auto_load_external_images(true, cx);
+
+        pane.apply_snapshot(
+            ChatSnapshot {
+                chat_id: chat_id.clone(),
+                cursor: ViewCursor {
+                    revision: 1,
+                    start_index: 0,
+                    end_index: 2,
+                    total_items: 2,
+                },
+                items: vec![
+                    user_item("u1", 1, "Load remote", 1_750_000_000_000),
+                    assistant_item(
+                        "a1",
+                        1,
+                        "![Blocked](https://example.com/blocked.png)",
+                        false,
+                        1_750_000_001_000,
+                    ),
+                ],
+                slots: ViewSlots {
+                    phase: ChatPhase::Idle,
+                    title: "Failed Remote".to_string(),
+                    ..ViewSlots::default()
+                },
+            },
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+    visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+    visual_cx.run_until_parked();
+
+    let row_key = pane.read_with(visual_cx, |pane, _| {
+        pane.rows()
+            .iter()
+            .find_map(|row| match row.as_ref() {
+                PreparedRow::AssistantMarkdown(md) => Some(md.key.clone()),
+                _ => None,
+            })
+            .expect("assistant row")
+    });
+
+    let open_btn_sel: &'static str =
+        Box::leak(format!("{row_key}-md-img-0-failed-open-0").into_boxed_str());
+
+    let open_btn_bounds = visual_cx
+        .debug_bounds(open_btn_sel)
+        .expect("failed remote image must display Open in browser button");
+
+    visual_cx.simulate_click(open_btn_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        opened_urls.lock().as_slice(),
+        &[SharedString::from("https://example.com/blocked.png")]
+    );
+
+    cx.update(clear_image_cache);
+}
+
+#[gpui::test]
+fn lightbox_save_image_writes_bytes_and_emits_save_success(cx: &mut TestAppContext) {
+    use std::io::Cursor;
+    use std::sync::Arc;
+    use std::{env, fs, process};
+
+    use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
+    use nmd_chat_ui::{
+        ImageByteLoader, ImageGalleryItem, ImageLightboxEvent, ImageLightboxRequest,
+        ImageLightboxView, ImageSourceRef, LoadedImageBytes,
+    };
+    use parking_lot::Mutex;
+
+    fn make_png(w: u32, h: u32) -> Vec<u8> {
+        let img = RgbaImage::from_pixel(w, h, Rgba([220, 80, 120, 255]));
+
+        let mut out = Cursor::new(Vec::new());
+
+        DynamicImage::ImageRgba8(img)
+            .write_to(&mut out, ImageFormat::Png)
+            .expect("encode png");
+
+        out.into_inner()
+    }
+
+    init_chat_ui_test(cx);
+
+    let png_bytes = Arc::new(make_png(64, 64));
+    let png_for_loader = Arc::clone(&png_bytes);
+
+    let loader: ImageByteLoader = Arc::new(move |_source| {
+        Ok(LoadedImageBytes {
+            bytes: png_for_loader.as_ref().clone(),
+            media_type: Some("image/png".to_string()),
+            reveal_path: None,
+            file_stamp: None,
+        })
+    });
+
+    let (lightbox, visual_cx) =
+        cx.add_window_view(|_window, cx| ImageLightboxView::new(Some(loader), cx));
+
+    let saved_names = Arc::new(Mutex::new(Vec::<SharedString>::new()));
+    let saved_sink = Arc::clone(&saved_names);
+
+    visual_cx.update(|_window, cx| {
+        cx.subscribe(&lightbox, move |_lb, event, _cx| {
+            if let ImageLightboxEvent::SaveSuccess(name) = event {
+                saved_sink.lock().push(name.clone());
+            }
+        })
+        .detach();
+    });
+
+    lightbox.update(visual_cx, |lb, cx| {
+        lb.open_request(
+            ImageLightboxRequest {
+                images: vec![ImageGalleryItem::from_source(
+                    ImageSourceRef::RemoteUrl {
+                        url: SharedString::from("https://example.com/preview.png"),
+                    },
+                    None,
+                )],
+                initial_index: 0,
+            },
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+    visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+    visual_cx.run_until_parked();
+
+    let save_btn = visual_cx
+        .debug_bounds("lightbox-save-image")
+        .expect("lightbox toolbar must expose Save image button");
+
+    let save_dir = env::temp_dir().join(format!("nmd-lightbox-save-test-{}", process::id()));
+
+    let _ = fs::remove_dir_all(&save_dir);
+
+    fs::create_dir_all(&save_dir).expect("create temp save dir");
+
+    let target_file = save_dir.join("exported-preview.png");
+    let target_for_prompt = target_file.clone();
+
+    visual_cx.simulate_click(save_btn.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx.did_prompt_for_new_path(),
+        "lightbox Save button must open save path dialog"
+    );
+
+    visual_cx.simulate_new_path_selection(move |_dir| Some(target_for_prompt));
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        fs::read(&target_file).expect("read saved lightbox image"),
+        png_bytes.as_ref().as_slice()
+    );
+    assert_eq!(
+        saved_names.lock().as_slice(),
+        &[SharedString::from("exported-preview.png")]
+    );
+
+    let _ = fs::remove_dir_all(&save_dir);
+}

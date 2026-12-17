@@ -56,8 +56,9 @@ pub use crate::highlight::{
     peek_or_queue_code_highlight, resolve_syntax_theme,
 };
 pub use crate::image_cache::{
-    ImageByteLoader, ImageGalleryItem, ImageLightboxRequest, ImageSourceRef, LoadedImageBytes,
-    LocalFileStamp, MAX_LOCAL_IMAGE_FILE_BYTES, MAX_REMOTE_IMAGE_FILE_BYTES, clear_image_cache,
+    ImageActionNotice, ImageByteLoader, ImageContextMenuRequest, ImageGalleryItem,
+    ImageLightboxRequest, ImageSourceRef, LoadedImageBytes, LocalFileStamp,
+    MAX_LOCAL_IMAGE_FILE_BYTES, MAX_REMOTE_IMAGE_FILE_BYTES, clear_image_cache,
     detect_media_type_from_bytes_and_path, image_cache_memory_bytes,
     is_blocked_network_or_device_path, local_file_stamp_from_metadata, probe_local_file_stamp,
 };

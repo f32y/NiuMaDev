@@ -6,7 +6,7 @@ use gpui::{App, Context, SharedString, WeakEntity, Window};
 use nmd_base::id::{BackgroundTaskId, SubagentId};
 
 use super::{ChatView, ChatViewEvent};
-use crate::image_cache::ImageOpenHandler;
+use crate::image_cache::{ImageContextMenuHandler, ImageOpenHandler};
 use crate::mermaid::MermaidLightboxRequest;
 
 type SharedStringHandler = Rc<dyn Fn(SharedString, &mut Window, &mut App)>;
@@ -27,6 +27,7 @@ type MermaidOpenHandler = Rc<dyn Fn(MermaidLightboxRequest, &mut Window, &mut Ap
 pub(super) struct ChatRowCallbacks {
     pub(super) on_copy_text: SharedStringHandler,
     pub(super) on_open_image: ImageOpenHandler,
+    pub(super) on_image_context_menu: ImageContextMenuHandler,
     pub(super) on_open_mermaid: MermaidOpenHandler,
     pub(super) on_open_url: SharedStringHandler,
     pub(super) on_open_file: SharedStringHandler,
@@ -100,12 +101,23 @@ impl ChatRowCallbacks {
             )
         };
 
+        let on_image_context_menu: ImageContextMenuHandler = {
+            let weak = weak.clone();
+
+            Rc::new(move |request, window, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    this.open_image_context_menu(request, window, cx);
+                });
+            })
+        };
+
         Self {
             on_copy_text: cb_update(&weak, |_this, text, cx| {
                 cx.emit(ChatViewEvent::CopyText(text));
                 cx.emit(ChatViewEvent::FocusComposer);
             }),
             on_open_image: cb_emit(&weak, ChatViewEvent::OpenImageLightbox),
+            on_image_context_menu,
             on_open_mermaid: cb_emit(&weak, ChatViewEvent::OpenMermaidLightbox),
             on_open_url: cb_emit(&weak, ChatViewEvent::OpenUrl),
             on_open_file: cb_emit(&weak, ChatViewEvent::OpenFile),

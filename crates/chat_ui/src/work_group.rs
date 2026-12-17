@@ -23,8 +23,8 @@ use crate::grouper::{
 };
 use crate::highlight::HighlightRequest;
 use crate::image_cache::{
-    ImageDecodeRequest, ImageGalleryItem, ImageOpenHandler, ViewedImageStripItem,
-    render_image_thumbnail_strip_with_epoch, render_viewed_images_strip,
+    ImageContextMenuHandler, ImageDecodeRequest, ImageGalleryItem, ImageOpenHandler,
+    ViewedImageStripItem, render_image_thumbnail_strip_with_epoch, render_viewed_images_strip,
     resolve_local_image_gallery_item,
 };
 use crate::plan_card::{render_plan_chip_reveal, render_plan_progress_chip};
@@ -92,6 +92,7 @@ pub struct WorkGroupRenderContext<'a> {
     pub on_open_file: Option<WorkCopyHandler>,
     pub on_reveal_file: Option<WorkCopyHandler>,
     pub on_open_image: Option<ImageOpenHandler>,
+    pub on_image_context_menu: Option<ImageContextMenuHandler>,
 }
 
 /// Renders a frameless 3-state WorkGroup (Streaming shimmer single line with unmounted children,
@@ -302,6 +303,7 @@ pub fn render_work_group(
                         ctx.local_media_epoch,
                         pending_images,
                         ctx.on_open_image.as_ref(),
+                        ctx.on_image_context_menu.as_ref(),
                         cx,
                     )),
             );
@@ -624,6 +626,7 @@ fn render_work_step(
                         ctx.local_media_epoch,
                         pending_images,
                         ctx.on_open_image.as_ref(),
+                        ctx.on_image_context_menu.as_ref(),
                         cx,
                     ));
                 }
@@ -732,6 +735,7 @@ fn render_work_step(
                             ctx.local_media_epoch,
                             pending_images,
                             ctx.on_open_image.as_ref(),
+                            ctx.on_image_context_menu.as_ref(),
                             cx,
                         ),
                     ))
@@ -1032,6 +1036,7 @@ fn render_work_step(
                         ctx.local_media_epoch,
                         pending_images,
                         ctx.on_open_image.as_ref(),
+                        ctx.on_image_context_menu.as_ref(),
                         cx,
                     ));
                 }

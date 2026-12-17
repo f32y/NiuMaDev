@@ -9,7 +9,6 @@
 
 use std::cell::RefCell;
 use std::collections::hash_map::DefaultHasher;
-use std::fs;
 use std::hash::{Hash, Hasher};
 use std::io::Cursor;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -17,14 +16,15 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::UNIX_EPOCH;
+use std::{env, fs};
 
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD as BASE64_STANDARD, URL_SAFE as BASE64_URL_SAFE};
 use gpui::{
-    AnyElement, App, ClickEvent, FontWeight, Image as GpuiImage, ImageFormat as GpuiImageFormat,
-    InteractiveElement, IntoElement, MouseButton, ObjectFit, ParentElement, RenderImage,
-    SharedString, StatefulInteractiveElement, Styled, StyledImage, SvgRenderer, WeakEntity, Window,
-    div, img, px,
+    AnyElement, App, ClickEvent, ClipboardItem, Context, FontWeight, Image as GpuiImage,
+    ImageFormat as GpuiImageFormat, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
+    ObjectFit, ParentElement, Pixels, Point, RenderImage, SharedString, StatefulInteractiveElement,
+    Styled, StyledImage, SvgRenderer, WeakEntity, Window, div, img, px,
 };
 use image::imageops::{FilterType, resize};
 use image::{DynamicImage, Frame, ImageDecoder, ImageFormat, ImageReader};
@@ -245,6 +245,26 @@ pub struct ImageLightboxRequest {
 }
 
 pub type ImageOpenHandler = Rc<dyn Fn(ImageLightboxRequest, &mut Window, &mut App)>;
+
+/// Payload emitted when the user right-clicks an image in the transcript.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImageContextMenuRequest {
+    pub position: Point<Pixels>,
+    pub gallery: ImageLightboxRequest,
+}
+
+pub type ImageContextMenuHandler = Rc<dyn Fn(ImageContextMenuRequest, &mut Window, &mut App)>;
+
+pub type ImageUrlOpenHandler = Rc<dyn Fn(SharedString, &mut Window, &mut App)>;
+
+/// Toast feedback emitted by asynchronous image copy or save operations.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ImageActionNotice {
+    Copied,
+    CopyFailed(SharedString),
+    Saved(SharedString),
+    SaveFailed(SharedString),
+}
 
 /// Raw bytes resolved for an `ImageSourceRef` by the app-provided loader.
 #[derive(Clone, Debug)]
@@ -938,6 +958,199 @@ pub fn load_gpui_image_for_clipboard(
     Ok(GpuiImage::from_bytes(format, loaded.bytes))
 }
 
+/// Loads raw image bytes for exporting or saving to disk off the UI thread.
+pub fn load_raw_image_bytes_for_export(
+    source: &ImageSourceRef,
+    loader: Option<&ImageByteLoader>,
+) -> Result<LoadedImageBytes, String> {
+    load_raw_image_bytes(source, loader)
+}
+
+/// Replaces invalid path characters so `raw` is safe as a single filename component.
+pub(crate) fn sanitize_filename_component(raw: &str, fallback: &str) -> String {
+    let mut clean: String = raw
+        .trim()
+        .chars()
+        .map(|ch| {
+            if ch.is_control() || matches!(ch, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
+            {
+                '_'
+            } else {
+                ch
+            }
+        })
+        .collect();
+
+    clean = clean.trim_matches([' ', '.']).to_string();
+
+    if clean.is_empty() {
+        fallback.to_string()
+    } else {
+        clean
+    }
+}
+
+/// Derives a sanitized filename with a previewable extension for the Save-As dialog.
+pub fn suggested_image_filename(item: &ImageGalleryItem) -> String {
+    let clean = sanitize_filename_component(item.source.display_label().as_ref(), "image");
+
+    if is_previewable_image_path(&clean) {
+        return clean;
+    }
+
+    let ext = match &item.source {
+        ImageSourceRef::Blob { media_type, .. } => extension_from_media_type(media_type),
+        ImageSourceRef::DataUri { uri } => uri
+            .strip_prefix("data:")
+            .and_then(|rest| rest.split([';', ',']).next())
+            .map(extension_from_media_type)
+            .unwrap_or("png"),
+        ImageSourceRef::LocalFile { .. } | ImageSourceRef::RemoteUrl { .. } => "png",
+    };
+
+    if clean
+        .rsplit_once('.')
+        .is_some_and(|(_, existing)| existing.eq_ignore_ascii_case(ext))
+    {
+        clean
+    } else {
+        format!("{clean}.{ext}")
+    }
+}
+
+/// Chooses the default initial directory for the Save-As dialog for `source`.
+pub fn default_image_save_dir(source: &ImageSourceRef, workspace_root: Option<&str>) -> PathBuf {
+    if let ImageSourceRef::LocalFile { path } = source
+        && let Some(parent) = Path::new(path.as_ref()).parent()
+        && parent.is_dir()
+    {
+        return parent.to_path_buf();
+    }
+
+    if let Some(root) = workspace_root.map(str::trim).filter(|r| !r.is_empty()) {
+        let dir = PathBuf::from(root);
+
+        if dir.is_dir() {
+            return dir;
+        }
+    }
+
+    env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+}
+
+/// Loads an image off the UI thread, writes it to the system clipboard, and reports the result.
+pub(crate) fn spawn_copy_image_to_clipboard<T: 'static>(
+    load_image: impl FnOnce() -> Result<GpuiImage, String> + Send + 'static,
+    on_done: impl FnOnce(&mut T, Result<(), String>, &mut Context<T>) + 'static,
+    cx: &mut Context<T>,
+) {
+    let bg = cx.background_executor().clone();
+
+    cx.spawn(async move |this, cx| {
+        let result = bg.spawn(async move { load_image() }).await;
+
+        let _ = this.update(cx, |view, cx| match result {
+            Ok(gpui_img) => {
+                cx.write_to_clipboard(ClipboardItem::new_image(&gpui_img));
+
+                on_done(view, Ok(()), cx);
+            }
+            Err(err) => on_done(view, Err(err), cx),
+        });
+    })
+    .detach();
+}
+
+/// Opens the native Save-As dialog, loads raw image bytes off the UI thread, writes them to the
+/// chosen path, and reports the saved filename (or `Ok(None)` if cancelled).
+pub(crate) fn spawn_save_image_with_prompt<T: 'static>(
+    default_dir: PathBuf,
+    suggested_name: String,
+    load_bytes: impl FnOnce() -> Result<Vec<u8>, String> + Send + 'static,
+    on_done: impl FnOnce(&mut T, Result<Option<SharedString>, String>, &mut Context<T>) + 'static,
+    cx: &mut Context<T>,
+) {
+    let bg = cx.background_executor().clone();
+    let path_rx = cx.prompt_for_new_path(&default_dir, Some(&suggested_name));
+
+    cx.spawn(async move |this, cx| {
+        let Ok(prompt_result) = path_rx.await else {
+            return;
+        };
+
+        let target_path = match prompt_result {
+            Ok(Some(path)) => path,
+            Ok(None) => {
+                let _ = this.update(cx, |view, cx| on_done(view, Ok(None), cx));
+
+                return;
+            }
+            Err(err) => {
+                let _ = this.update(cx, |view, cx| {
+                    on_done(view, Err(err.to_string()), cx);
+                });
+
+                return;
+            }
+        };
+
+        let write_path = target_path.clone();
+
+        let write_result = bg
+            .spawn(async move {
+                let bytes = load_bytes()?;
+
+                fs::write(&write_path, &bytes)
+                    .map_err(|err| format!("Could not write image file: {err}"))
+            })
+            .await;
+
+        let filename = target_path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map(|name| SharedString::from(name.to_string()))
+            .unwrap_or_else(|| SharedString::from(suggested_name));
+
+        let _ = this.update(cx, |view, cx| match write_result {
+            Ok(()) => on_done(view, Ok(Some(filename)), cx),
+            Err(err) => on_done(view, Err(err), cx),
+        });
+    })
+    .detach();
+}
+
+/// Attaches a right-click context-menu trigger to any interactive image tile or frame.
+pub(crate) fn attach_image_context_menu<E: InteractiveElement>(
+    el: E,
+    gallery: Rc<[ImageGalleryItem]>,
+    index: usize,
+    on_context_menu: Option<&ImageContextMenuHandler>,
+) -> E {
+    let Some(handler) = on_context_menu.cloned() else {
+        return el;
+    };
+
+    el.on_mouse_down(
+        MouseButton::Right,
+        move |event: &MouseDownEvent, window, cx| {
+            window.prevent_default();
+            cx.stop_propagation();
+
+            handler(
+                ImageContextMenuRequest {
+                    position: event.position,
+                    gallery: ImageLightboxRequest {
+                        images: gallery.to_vec(),
+                        initial_index: index,
+                    },
+                },
+                window,
+                cx,
+            );
+        },
+    )
+}
+
 /// Returns true when `raw_path` ends with a locally previewable image extension.
 pub fn is_previewable_image_path(raw_path: &str) -> bool {
     let trimmed = strip_query_and_fragment(raw_path.trim());
@@ -1534,34 +1747,20 @@ fn extension_from_media_type(media_type: &str) -> &'static str {
         "gif"
     } else if lower.contains("svg") {
         "svg"
+    } else if lower.contains("bmp") {
+        "bmp"
+    } else if lower.contains("tif") {
+        "tiff"
+    } else if lower.contains("icon") || lower.contains("ico") {
+        "ico"
     } else {
         "img"
     }
 }
 
-/// Renders a horizontal strip of fixed-size (`88x88px`) rounded image thumbnails for user
-/// message attachments and tool call image outputs, keeping row heights stable while decoding.
-pub fn render_image_thumbnail_strip(
-    id_prefix: &str,
-    items: &[ImageGalleryItem],
-    tile_size: f32,
-    pending_images: &mut Vec<ImageDecodeRequest>,
-    on_open_image: Option<&ImageOpenHandler>,
-    cx: &App,
-) -> AnyElement {
-    render_image_thumbnail_strip_with_epoch(
-        id_prefix,
-        items,
-        tile_size,
-        0,
-        pending_images,
-        on_open_image,
-        cx,
-    )
-}
-
-/// Epoch-aware variant of [`render_image_thumbnail_strip`] that checks local files for on-disk
-/// rewrites when `media_epoch` advances.
+/// Renders a horizontal strip of fixed-size rounded image thumbnails for tool call image outputs,
+/// checking local files for on-disk rewrites when `media_epoch` advances.
+#[allow(clippy::too_many_arguments)]
 pub fn render_image_thumbnail_strip_with_epoch(
     id_prefix: &str,
     items: &[ImageGalleryItem],
@@ -1569,6 +1768,7 @@ pub fn render_image_thumbnail_strip_with_epoch(
     media_epoch: u64,
     pending_images: &mut Vec<ImageDecodeRequest>,
     on_open_image: Option<&ImageOpenHandler>,
+    on_context_menu: Option<&ImageContextMenuHandler>,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
@@ -1672,6 +1872,8 @@ pub fn render_image_thumbnail_strip_with_epoch(
                 });
         }
 
+        tile = attach_image_context_menu(tile, Rc::clone(&gallery), index, on_context_menu);
+
         strip = strip.child(tile);
     }
 
@@ -1700,6 +1902,7 @@ pub fn render_viewed_images_strip(
     media_epoch: u64,
     pending_images: &mut Vec<ImageDecodeRequest>,
     on_open_image: Option<&ImageOpenHandler>,
+    on_context_menu: Option<&ImageContextMenuHandler>,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
@@ -1826,38 +2029,49 @@ pub fn render_viewed_images_strip(
                         });
                 }
 
+                frame = attach_image_context_menu(
+                    frame,
+                    Rc::clone(&gallery),
+                    gallery_idx,
+                    on_context_menu,
+                );
+
                 frame.into_any_element()
             }
-            Some(ImageCacheEntry::Failed(reason)) => div()
-                .id(tile_id)
-                .debug_selector(move || debug_id.to_string())
-                .w(px(112.0_f32.min(max_item_width)))
-                .h(px(84.0_f32.min(max_item_height)))
-                .rounded(px(10.0))
-                .border_1()
-                .border_color(theme.border_subtle)
-                .bg(theme.bg_control)
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap(px(4.0))
-                .px(px(6.0))
-                .tooltip(tooltip_text(reason))
-                .child(
-                    Icon::new(IconName::CircleAlert)
-                        .size(px(15.0))
-                        .color(theme.fg_muted),
-                )
-                .child(
-                    div()
-                        .max_w_full()
-                        .text_size(px(10.5))
-                        .text_color(theme.fg_muted)
-                        .truncate()
-                        .child(entry.item.label.clone()),
-                )
-                .into_any_element(),
+            Some(ImageCacheEntry::Failed(reason)) => {
+                let tile = div()
+                    .id(tile_id)
+                    .debug_selector(move || debug_id.to_string())
+                    .w(px(112.0_f32.min(max_item_width)))
+                    .h(px(84.0_f32.min(max_item_height)))
+                    .rounded(px(10.0))
+                    .border_1()
+                    .border_color(theme.border_subtle)
+                    .bg(theme.bg_control)
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(4.0))
+                    .px(px(6.0))
+                    .tooltip(tooltip_text(reason))
+                    .child(
+                        Icon::new(IconName::CircleAlert)
+                            .size(px(15.0))
+                            .color(theme.fg_muted),
+                    )
+                    .child(
+                        div()
+                            .max_w_full()
+                            .text_size(px(10.5))
+                            .text_color(theme.fg_muted)
+                            .truncate()
+                            .child(entry.item.label.clone()),
+                    );
+
+                attach_image_context_menu(tile, Rc::clone(&gallery), gallery_idx, on_context_menu)
+                    .into_any_element()
+            }
             None => {
                 let (w, h) = match peek_image_dimensions(&entry.item.source) {
                     Some((nw, nh)) => {
@@ -1899,6 +2113,8 @@ pub fn render_viewed_images_strip(
 pub struct InlineImageRenderOpts<'a> {
     pub media_epoch: u64,
     pub shared_gallery: Option<(&'a Rc<[ImageGalleryItem]>, usize)>,
+    pub on_context_menu: Option<&'a ImageContextMenuHandler>,
+    pub on_open_url: Option<&'a ImageUrlOpenHandler>,
 }
 
 /// Renders an inline image card (or gallery of cards) inside assistant responses and Markdown
@@ -1979,6 +2195,8 @@ pub fn render_inline_image_gallery(
                     );
 
                 if let Some(handler) = on_open_image.cloned() {
+                    let gallery_for_click = Rc::clone(&gallery_for_item);
+
                     frame = frame
                         .on_mouse_down(MouseButton::Left, |_, window, cx| {
                             window.prevent_default();
@@ -1989,7 +2207,7 @@ pub fn render_inline_image_gallery(
 
                             handler(
                                 ImageLightboxRequest {
-                                    images: gallery_for_item.to_vec(),
+                                    images: gallery_for_click.to_vec(),
                                     initial_index: gallery_index,
                                 },
                                 window,
@@ -1997,6 +2215,13 @@ pub fn render_inline_image_gallery(
                             );
                         });
                 }
+
+                frame = attach_image_context_menu(
+                    frame,
+                    gallery_for_item,
+                    gallery_index,
+                    opts.on_context_menu,
+                );
 
                 if let Some(caption) = caption {
                     div()
@@ -2017,47 +2242,111 @@ pub fn render_inline_image_gallery(
                     frame.into_any_element()
                 }
             }
-            Some(ImageCacheEntry::Failed(reason)) => div()
-                .id(card_id)
-                .debug_selector(move || debug_id.to_string())
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .px(px(12.0))
-                .py(px(9.0))
-                .max_w(px(max_width))
-                .rounded(px(10.0))
-                .border_1()
-                .border_color(theme.border_subtle)
-                .bg(theme.bg_panel)
-                .child(
-                    Icon::new(IconName::CircleAlert)
-                        .size(px(14.0))
-                        .color(theme.fg_muted),
+            Some(ImageCacheEntry::Failed(reason)) => {
+                let mut failed_card = div()
+                    .id(card_id)
+                    .debug_selector(move || debug_id.to_string())
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.0))
+                    .px(px(12.0))
+                    .py(px(9.0))
+                    .max_w(px(max_width))
+                    .rounded(px(10.0))
+                    .border_1()
+                    .border_color(theme.border_subtle)
+                    .bg(theme.bg_panel)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .min_w_0()
+                            .flex_1()
+                            .child(
+                                Icon::new(IconName::CircleAlert)
+                                    .size(px(14.0))
+                                    .color(theme.fg_muted),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.0))
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(theme.fg_secondary)
+                                            .truncate()
+                                            .child(tr!(cx, "lightbox.load_failed")),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.0))
+                                            .text_color(theme.fg_muted)
+                                            .truncate()
+                                            .child(reason),
+                                    ),
+                            ),
+                    );
+
+                if let ImageSourceRef::RemoteUrl { url } = &item.source
+                    && let Some(on_open_url) = opts.on_open_url.cloned()
+                {
+                    let open_btn_id =
+                        SharedString::from(format!("{id_prefix}-failed-open-{index}"));
+
+                    let open_debug_id = open_btn_id.clone();
+                    let target_url = url.clone();
+                    let hover_bg = theme.bg_control_hover;
+
+                    failed_card = failed_card.child(
+                        div()
+                            .id(open_btn_id)
+                            .debug_selector(move || open_debug_id.to_string())
+                            .flex()
+                            .items_center()
+                            .gap(px(4.0))
+                            .flex_shrink_0()
+                            .px(px(8.0))
+                            .py(px(3.0))
+                            .rounded(px(6.0))
+                            .border_1()
+                            .border_color(theme.border_subtle)
+                            .bg(theme.bg_control)
+                            .cursor_pointer()
+                            .text_size(px(11.5))
+                            .text_color(theme.fg_secondary)
+                            .hover(move |s| s.bg(hover_bg))
+                            .child(tr!(cx, "lightbox.open_external"))
+                            .child(
+                                Icon::new(IconName::ExternalLink)
+                                    .size(px(11.5))
+                                    .color(theme.fg_muted),
+                            )
+                            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                                window.prevent_default();
+                                cx.stop_propagation();
+                            })
+                            .on_click(move |_event: &ClickEvent, window, cx| {
+                                cx.stop_propagation();
+
+                                on_open_url(target_url.clone(), window, cx);
+                            }),
+                    );
+                }
+
+                attach_image_context_menu(
+                    failed_card,
+                    gallery_for_item,
+                    gallery_index,
+                    opts.on_context_menu,
                 )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.0))
-                        .min_w_0()
-                        .child(
-                            div()
-                                .text_size(px(12.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.fg_secondary)
-                                .truncate()
-                                .child(tr!(cx, "lightbox.load_failed")),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.0))
-                                .text_color(theme.fg_muted)
-                                .truncate()
-                                .child(reason),
-                        ),
-                )
-                .into_any_element(),
+                .into_any_element()
+            }
             None => {
                 let (w, h) = compute_inline_display_size_with_authored(
                     peek_image_dimensions(&item.source),
@@ -2443,5 +2732,101 @@ mod tests {
         );
 
         clear_image_cache_without_app();
+    }
+
+    #[test]
+    fn suggested_image_filename_sanitizes_and_adds_extension() {
+        let local_item = ImageGalleryItem::from_source(
+            ImageSourceRef::LocalFile {
+                path: SharedString::from("/repo/assets/hero.webp"),
+            },
+            None,
+        );
+
+        assert_eq!(suggested_image_filename(&local_item), "hero.webp");
+
+        let blob_jpeg = ImageGalleryItem::from_source(
+            ImageSourceRef::Blob {
+                blob_id: BlobId::from("1234567890abcdef"),
+                media_type: SharedString::from("image/jpeg"),
+                byte_length: 128,
+            },
+            None,
+        );
+
+        assert_eq!(suggested_image_filename(&blob_jpeg), "image-12345678.jpg");
+
+        let blob_unknown = ImageGalleryItem::from_source(
+            ImageSourceRef::Blob {
+                blob_id: BlobId::from("abcdef1234567890"),
+                media_type: SharedString::from("application/octet-stream"),
+                byte_length: 64,
+            },
+            None,
+        );
+
+        assert_eq!(
+            suggested_image_filename(&blob_unknown),
+            "image-abcdef12.img"
+        );
+
+        let data_svg = ImageGalleryItem::from_source(
+            ImageSourceRef::DataUri {
+                uri: SharedString::from("data:image/svg+xml;base64,PHN2Zy8+"),
+            },
+            None,
+        );
+
+        assert_eq!(suggested_image_filename(&data_svg), "embedded-image.svg");
+
+        let remote_with_query = ImageGalleryItem::from_source(
+            ImageSourceRef::RemoteUrl {
+                url: SharedString::from("https://example.com/pics/banner.jpg?w=600#top"),
+            },
+            None,
+        );
+
+        assert_eq!(suggested_image_filename(&remote_with_query), "banner.jpg");
+
+        let remote_unsafe = ImageGalleryItem::from_source(
+            ImageSourceRef::RemoteUrl {
+                url: SharedString::from("https://example.com/a:b*c?v=1"),
+            },
+            None,
+        );
+
+        assert_eq!(suggested_image_filename(&remote_unsafe), "a_b_c.png");
+    }
+
+    #[test]
+    fn default_image_save_dir_prefers_local_parent_then_workspace_root() {
+        use std::process;
+
+        let root = env::temp_dir().join(format!("nmd-image-save-dir-test-{}", process::id()));
+        let nested = root.join("nested");
+
+        let _ = fs::remove_dir_all(&root);
+
+        fs::create_dir_all(&nested).expect("create temp test dirs");
+
+        let local_source = ImageSourceRef::LocalFile {
+            path: SharedString::from(nested.join("shot.png").to_string_lossy().to_string()),
+        };
+
+        assert_eq!(
+            default_image_save_dir(&local_source, Some(root.to_string_lossy().as_ref())),
+            nested
+        );
+
+        let remote_source = ImageSourceRef::RemoteUrl {
+            url: SharedString::from("https://example.com/shot.png"),
+        };
+
+        assert_eq!(
+            default_image_save_dir(&remote_source, Some(root.to_string_lossy().as_ref())),
+            root
+        );
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

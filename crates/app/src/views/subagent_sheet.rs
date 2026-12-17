@@ -602,7 +602,8 @@ impl SubagentSheet {
             | ChatViewEvent::OpenFile(_)
             | ChatViewEvent::RevealFile(_)
             | ChatViewEvent::OpenImageLightbox(_)
-            | ChatViewEvent::OpenMermaidLightbox(_) => {
+            | ChatViewEvent::OpenMermaidLightbox(_)
+            | ChatViewEvent::ImageActionNotice(_) => {
                 cx.emit(SubagentSheetEvent::ChatEvent(Box::new(event.clone())));
             }
             ChatViewEvent::OpenSubagent { subagent_id, .. } => {

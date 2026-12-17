@@ -792,12 +792,12 @@ pub fn rasterize_mermaid_at_scale(
         .map_err(|err| format!("SVG zoom rasterization failed: {err}"))
 }
 
-/// Encodes an already-rasterized `RenderImage` into PNG bytes composited over `background_rgba`
-/// without re-rasterizing the source SVG.
-pub fn encode_render_image_png_for_clipboard(
+/// Encodes an already-rasterized `RenderImage` into raw PNG bytes composited over
+/// `background_rgba` without re-rasterizing the source SVG.
+pub fn encode_render_image_png_bytes(
     render_image: &RenderImage,
     background_rgba: [u8; 4],
-) -> Result<GpuiImage, String> {
+) -> Result<Vec<u8>, String> {
     let size = render_image.size(0);
     let width = u32::try_from(i32::from(size.width)).unwrap_or(1).max(1);
     let height = u32::try_from(i32::from(size.height)).unwrap_or(1).max(1);
@@ -834,10 +834,18 @@ pub fn encode_render_image_png_for_clipboard(
         .write_to(&mut png_bytes, ImageFormat::Png)
         .map_err(|err| format!("Failed to encode PNG: {err}"))?;
 
-    Ok(GpuiImage::from_bytes(
-        GpuiImageFormat::Png,
-        png_bytes.into_inner(),
-    ))
+    Ok(png_bytes.into_inner())
+}
+
+/// Encodes an already-rasterized `RenderImage` into a GPUI `Image` composited over
+/// `background_rgba` without re-rasterizing the source SVG.
+pub fn encode_render_image_png_for_clipboard(
+    render_image: &RenderImage,
+    background_rgba: [u8; 4],
+) -> Result<GpuiImage, String> {
+    let png_bytes = encode_render_image_png_bytes(render_image, background_rgba)?;
+
+    Ok(GpuiImage::from_bytes(GpuiImageFormat::Png, png_bytes))
 }
 
 /// Renders a cached `ParsedSvg` into PNG bytes composited over its theme background

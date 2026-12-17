@@ -13,6 +13,7 @@ use nmd_ui::{
     OverlayMotion, overlay_surface_transition, primary_shortcut_label,
 };
 
+use crate::image_cache::ImageLightboxRequest;
 use crate::selection::DetectedTarget;
 
 const SELECTION_MENU_EST_HEIGHT_PX: f32 = 38.0;
@@ -27,6 +28,28 @@ pub struct LinkMenuState {
     pub target: DetectedTarget,
     pub relative_path: Option<SharedString>,
     pub anchor_bounds: Bounds<Pixels>,
+}
+
+/// State describing an open right-click context menu for a transcript image.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImageContextMenuState {
+    pub position: Point<Pixels>,
+    pub gallery: ImageLightboxRequest,
+    pub relative_path: Option<SharedString>,
+}
+
+/// Handlers invoked by the inline image right-click `ContextMenu`.
+pub struct ImageContextMenuCallbacks {
+    pub on_view_lightbox: SelectionMenuAction,
+    pub on_copy_image: SelectionMenuAction,
+    pub on_save_image: SelectionMenuAction,
+    pub on_copy_path: Option<SelectionMenuAction>,
+    pub on_copy_relative_path: Option<SelectionMenuAction>,
+    pub on_open_file: Option<SelectionMenuAction>,
+    pub on_reveal_file: Option<SelectionMenuAction>,
+    pub on_copy_url: Option<SelectionMenuAction>,
+    pub on_open_url: Option<SelectionMenuAction>,
+    pub on_dismiss: SelectionMenuAction,
 }
 
 /// Handlers invoked by the floating `SelectionMenu` toolbar.
@@ -257,6 +280,118 @@ pub fn render_selection_context_menu(
 
     ContextMenu::new("transcript-selection-context-menu", position, items)
         .min_width(px(188.0))
+        .transition_key(transition_key)
+        .on_dismiss(move |window, cx| {
+            on_dismiss(window, cx);
+        })
+        .into_any_element()
+}
+
+/// Renders the vertical right-click `ContextMenu` anchored at the pointer for an inline,
+/// user-attachment, or work-group image.
+pub fn render_image_context_menu(
+    position: Point<Pixels>,
+    transition_key: u64,
+    callbacks: ImageContextMenuCallbacks,
+    cx: &App,
+) -> AnyElement {
+    let mut items = vec![
+        ContextMenuItem::action(tr!(cx, "lightbox.view_image"), move |window, cx| {
+            (callbacks.on_view_lightbox)(window, cx);
+        })
+        .with_icon(IconName::Eye)
+        .with_debug_selector("image-context-view"),
+        ContextMenuItem::action(tr!(cx, "lightbox.copy_image"), move |window, cx| {
+            (callbacks.on_copy_image)(window, cx);
+        })
+        .with_icon(IconName::Copy)
+        .with_debug_selector("image-context-copy"),
+        ContextMenuItem::action(tr!(cx, "lightbox.save_image"), move |window, cx| {
+            (callbacks.on_save_image)(window, cx);
+        })
+        .with_icon(IconName::Download)
+        .with_debug_selector("image-context-save"),
+    ];
+
+    let has_local_actions = callbacks.on_copy_path.is_some()
+        || callbacks.on_copy_relative_path.is_some()
+        || callbacks.on_open_file.is_some()
+        || callbacks.on_reveal_file.is_some();
+
+    if has_local_actions {
+        items.push(ContextMenuItem::Separator);
+
+        if let Some(on_copy_path) = callbacks.on_copy_path {
+            items.push(
+                ContextMenuItem::action(tr!(cx, "chat.copy_path"), move |window, cx| {
+                    on_copy_path(window, cx);
+                })
+                .with_icon(IconName::Copy)
+                .with_debug_selector("image-context-copy-path"),
+            );
+        }
+
+        if let Some(on_copy_rel) = callbacks.on_copy_relative_path {
+            items.push(
+                ContextMenuItem::action(tr!(cx, "chat.copy_relative_path"), move |window, cx| {
+                    on_copy_rel(window, cx);
+                })
+                .with_icon(IconName::Copy)
+                .with_debug_selector("image-context-copy-relative-path"),
+            );
+        }
+
+        if let Some(on_open_file) = callbacks.on_open_file {
+            items.push(
+                ContextMenuItem::action(tr!(cx, "lightbox.open_file"), move |window, cx| {
+                    on_open_file(window, cx);
+                })
+                .with_icon(IconName::ExternalLink)
+                .with_debug_selector("image-context-open-file"),
+            );
+        }
+
+        if let Some(on_reveal_file) = callbacks.on_reveal_file {
+            items.push(
+                ContextMenuItem::action(reveal_file_label(cx), move |window, cx| {
+                    on_reveal_file(window, cx);
+                })
+                .with_icon(IconName::FolderOpen)
+                .with_debug_selector("image-context-reveal-file"),
+            );
+        }
+    }
+
+    let has_url_actions = callbacks.on_copy_url.is_some() || callbacks.on_open_url.is_some();
+
+    if has_url_actions {
+        items.push(ContextMenuItem::Separator);
+
+        if let Some(on_copy_url) = callbacks.on_copy_url {
+            items.push(
+                ContextMenuItem::action(tr!(cx, "chat.copy_url"), move |window, cx| {
+                    on_copy_url(window, cx);
+                })
+                .with_icon(IconName::Copy)
+                .with_debug_selector("image-context-copy-url"),
+            );
+        }
+
+        if let Some(on_open_url) = callbacks.on_open_url {
+            items.push(
+                ContextMenuItem::action(tr!(cx, "lightbox.open_external"), move |window, cx| {
+                    on_open_url(window, cx);
+                })
+                .with_icon(IconName::ExternalLink)
+                .with_debug_selector("image-context-open-url"),
+            );
+        }
+    }
+
+    let on_dismiss = callbacks.on_dismiss;
+
+    ContextMenu::new("transcript-image-context-menu", position, items)
+        .min_width(px(196.0))
         .transition_key(transition_key)
         .on_dismiss(move |window, cx| {
             on_dismiss(window, cx);

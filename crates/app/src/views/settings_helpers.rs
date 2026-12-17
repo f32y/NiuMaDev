@@ -9,8 +9,8 @@ use gpui::{
     SharedString, Styled, Subscription, WeakEntity, Window, div, px,
 };
 use nmd_base::id::ProviderId;
-use nmd_chat_ui::{ProviderIcon, ProviderLogo};
-use nmd_i18n::{UiLocale, translate_in_app};
+use nmd_chat_ui::{ImageActionNotice, ProviderIcon, ProviderLogo};
+use nmd_i18n::{UiLocale, tr, translate_in_app};
 use nmd_protocol::provider::{ProviderKind, ProviderStatusState};
 use nmd_protocol::terminal::TerminalPreferencesPatch;
 use nmd_ui::{
@@ -78,6 +78,31 @@ pub(super) trait OverlayToastExt {
         cx: &mut AsyncApp,
     ) {
         self.toast_async(ToastTone::Error, title, detail, cx);
+    }
+
+    fn toast_image_action(&self, notice: &ImageActionNotice, cx: &mut App) {
+        match notice {
+            ImageActionNotice::Copied => {
+                let title = tr!(cx, "lightbox.image_copied");
+
+                self.toast_ok(title, None, cx);
+            }
+            ImageActionNotice::CopyFailed(err) => {
+                let title = tr!(cx, "lightbox.image_copy_failed");
+
+                self.toast_err(title, Some(err.clone()), cx);
+            }
+            ImageActionNotice::Saved(filename) => {
+                let title = tr!(cx, "lightbox.image_saved", filename = filename.as_ref());
+
+                self.toast_ok(title, None, cx);
+            }
+            ImageActionNotice::SaveFailed(err) => {
+                let title = tr!(cx, "lightbox.image_save_failed");
+
+                self.toast_err(title, Some(err.clone()), cx);
+            }
+        }
     }
 }
 

@@ -588,6 +588,7 @@ fn render_question_prompt_markdown(
         on_toggle_code_expand: None,
         on_toggle_markdown_view: None,
         on_open_image: None,
+        on_image_context_menu: None,
         on_open_mermaid: None,
         on_open_url: Some(Rc::new(|url, _window, cx| {
             if is_safe_http_url(url.as_ref()) {
