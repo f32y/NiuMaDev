@@ -12,6 +12,7 @@ use nmd_chat::provider_ops::{
 };
 use nmd_chat::runtime::{ChatRuntime, ResumeChatRequest};
 use nmd_protocol::chat::{ChatConfigOption, is_thought_level_option_id};
+use nmd_protocol::provider::ProviderKind;
 use nmd_storage::Database;
 use nmd_storage::provider::{ModelThoughtLevelsPolicy, ProviderConfig};
 use parking_lot::Mutex;
@@ -337,6 +338,8 @@ pub(super) async fn flush_pending_options_after_start(
 
         let mut auto_injected_model_source: Option<StartupModelSource> = None;
 
+        let is_startup_reconcile_pass = !applied_defaults;
+
         if !applied_defaults {
             applied_defaults = true;
 
@@ -368,7 +371,7 @@ pub(super) async fn flush_pending_options_after_start(
                 );
 
                 if let Some((target_model, source)) = resolved_target {
-                    pending.set_config_option("model".to_string(), target_model);
+                    pending.set_startup_model_if_absent(target_model);
 
                     auto_injected_model_source = Some(source);
                 }
@@ -411,10 +414,14 @@ pub(super) async fn flush_pending_options_after_start(
         }
 
         let ordered_configs = pending.ordered_config_options();
+        let live_options_before = active.config_options();
 
-        let had_explicit_thought = ordered_configs
-            .iter()
-            .any(|(id, _)| is_thought_level_option_id(id));
+        let mut had_explicit_thought = ordered_configs.iter().any(|(id, _)| {
+            is_thought_level_option_id(id)
+                || live_options_before
+                    .iter()
+                    .any(|opt| opt.id.eq_ignore_ascii_case(id) && opt.is_thought_level())
+        });
 
         let mut synced_thought_during_model_switch = false;
 
@@ -427,10 +434,29 @@ pub(super) async fn flush_pending_options_after_start(
                         .category
                         .as_deref()
                         .is_some_and(|cat| cat.eq_ignore_ascii_case(&config_id))
+                    || (is_thought_level_option_id(&config_id) && opt.is_thought_level())
             });
 
+            let is_thought_opt = is_thought_level_option_id(&config_id)
+                || matched.is_some_and(ChatConfigOption::is_thought_level);
+
+            if is_thought_opt {
+                had_explicit_thought = true;
+            }
+
+            // Claude Code's `initialize` response does not report the CLI's real `effortLevel`
+            // (it synthesizes a `"high"` placeholder until `system/init` arrives), so an explicit
+            // startup thought-level selection must still be dispatched even when it equals the
+            // placeholder value.
+            let force_thought_sync = is_thought_opt
+                && is_startup_reconcile_pass
+                && provider.kind() == ProviderKind::Claude;
+
             let (target_id, already_matches) = match matched {
-                Some(opt) => (opt.id.clone(), opt.current_value == value),
+                Some(opt) => (
+                    opt.id.clone(),
+                    !force_thought_sync && opt.current_value == value,
+                ),
                 None => (config_id.clone(), false),
             };
 
@@ -500,6 +526,10 @@ pub(super) async fn flush_pending_options_after_start(
                         }
                     }
                 }
+            } else if is_thought_opt {
+                active
+                    .record_matched_thought_level(value.clone(), record_manual)
+                    .await;
             }
         }
 
@@ -598,7 +628,9 @@ pub(super) async fn apply_configured_default_thought_level(
         return;
     };
 
-    if current_value == desired_effort {
+    // Claude Code synthesizes a `"high"` placeholder before `system/init` reports the CLI's real
+    // `effortLevel`, so always push configured defaults on startup instead of skipping on match.
+    if provider.kind() != ProviderKind::Claude && current_value == desired_effort {
         return;
     }
 

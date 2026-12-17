@@ -53,6 +53,9 @@ struct FakeClaudeState {
     init_commands_override: Option<Value>,
     system_init_slash_commands: Option<Value>,
     system_init_skills: Option<Value>,
+    system_init_effort: Option<String>,
+    delay_system_init_until_prompt: bool,
+    applied_effort_levels: Vec<String>,
     enable_title_generation: bool,
     title_generation_requests: Vec<(String, bool)>,
     rename_session_requests: Vec<String>,
@@ -229,7 +232,7 @@ fn spawn_fake_claude_cli<R, W>(
 
                 match subtype {
                     "initialize" => {
-                        let (init_commands, sys_slash_commands, sys_skills) = {
+                        let (init_commands, sys_slash_commands, sys_skills, sys_effort, delay_init) = {
                             let guard = state.lock();
 
                             (
@@ -240,6 +243,8 @@ fn spawn_fake_claude_cli<R, W>(
                                 }),
                                 guard.system_init_slash_commands.clone(),
                                 guard.system_init_skills.clone(),
+                                guard.system_init_effort.clone(),
+                                guard.delay_system_init_until_prompt,
                             )
                         };
 
@@ -285,7 +290,13 @@ fn spawn_fake_claude_cli<R, W>(
                             init_msg["skills"] = skills;
                         }
 
-                        let _ = out_tx.send(init_msg);
+                        if let Some(effort) = sys_effort {
+                            init_msg["effort"] = Value::String(effort);
+                        }
+
+                        if !delay_init {
+                            let _ = out_tx.send(init_msg);
+                        }
                     }
                     "set_permission_mode" => {
                         let mode = msg["request"]["mode"].as_str().unwrap_or("auto");
@@ -326,6 +337,13 @@ fn spawn_fake_claude_cli<R, W>(
                         }
                     }
                     "apply_flag_settings" => {
+                        if let Some(effort) = msg["request"]["settings"]["effortLevel"]
+                            .as_str()
+                            .map(str::to_string)
+                        {
+                            state.lock().applied_effort_levels.push(effort);
+                        }
+
                         let _ = out_tx.send(json!({
                             "type": "control_response",
                             "response": {
@@ -456,6 +474,32 @@ fn spawn_fake_claude_cli<R, W>(
             }
 
             if msg_type == "user" {
+                let (delayed_effort, should_emit_delayed_init) = {
+                    let mut guard = state.lock();
+
+                    let emit = guard.delay_system_init_until_prompt;
+
+                    guard.delay_system_init_until_prompt = false;
+
+                    (guard.system_init_effort.clone(), emit)
+                };
+
+                if should_emit_delayed_init {
+                    let mut init_msg = json!({
+                        "type": "system",
+                        "subtype": "init",
+                        "session_id": active_session_id,
+                        "model": "claude-sonnet-4-6",
+                        "permissionMode": "auto"
+                    });
+
+                    if let Some(effort) = delayed_effort {
+                        init_msg["effort"] = Value::String(effort);
+                    }
+
+                    let _ = out_tx.send(init_msg);
+                }
+
                 let prompt_text = extract_user_prompt_text(&msg, &state);
                 let out_clone = out_tx.clone();
                 let state_clone = Arc::clone(&state);
@@ -2253,4 +2297,174 @@ async fn claude_title_generation_falls_back_to_provisional_title_on_null_or_erro
     );
 
     harness_err.runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn claude_explicit_effort_survives_early_and_delayed_system_init_frames() {
+    // 1. Back-to-back `system/init` with CLI default effort "medium" must not clobber an
+    //    explicit `set_config_option` ("low" or alias "reasoning_effort"="high").
+    let harness_early = setup_claude_harness().await;
+
+    harness_early.state.lock().system_init_effort = Some("medium".to_string());
+
+    let chat_early = harness_early
+        .runtime
+        .create_chat(CreateChatRequest {
+            workspace_id: harness_early.workspace_id.clone(),
+            provider: harness_early.provider.clone(),
+            cwd: harness_early.workspace_dir.to_string_lossy().to_string(),
+            title: Some("Early init race".to_string()),
+            mcp_servers: Vec::new(),
+            allow_html_file_read: false,
+        })
+        .await
+        .expect("create early-init chat");
+
+    let early_id = chat_early.chat_id();
+
+    harness_early
+        .runtime
+        .set_config_option(&early_id, "thought_level".to_string(), "low".to_string())
+        .await
+        .expect("set low effort");
+
+    sleep(Duration::from_millis(50)).await;
+
+    let early_effort = chat_early
+        .config_options()
+        .into_iter()
+        .find(|opt| opt.is_thought_level())
+        .map(|opt| opt.current_value);
+
+    assert_eq!(
+        early_effort.as_deref(),
+        Some("low"),
+        "early system/init event queued before set_config_option must not overwrite explicit effort"
+    );
+
+    // Alias "reasoning_effort" is also accepted by ClaudeClient.
+    harness_early
+        .runtime
+        .set_config_option(
+            &early_id,
+            "reasoning_effort".to_string(),
+            "high".to_string(),
+        )
+        .await
+        .expect("set high effort via alias");
+
+    let alias_effort = chat_early
+        .config_options()
+        .into_iter()
+        .find(|opt| opt.is_thought_level())
+        .map(|opt| opt.current_value);
+
+    assert_eq!(alias_effort.as_deref(), Some("high"));
+    assert_eq!(
+        harness_early.state.lock().applied_effort_levels,
+        vec!["low".to_string(), "high".to_string()]
+    );
+
+    harness_early.runtime.shutdown().await;
+
+    // 2. Delayed `system/init` emitted on first prompt with stale CLI default "medium" must
+    //    not revert an explicit pre-turn effort ("high").
+    let harness_delayed = setup_claude_harness().await;
+
+    {
+        let mut guard = harness_delayed.state.lock();
+
+        guard.system_init_effort = Some("medium".to_string());
+        guard.delay_system_init_until_prompt = true;
+    }
+
+    let chat_delayed = harness_delayed
+        .runtime
+        .create_chat(CreateChatRequest {
+            workspace_id: harness_delayed.workspace_id.clone(),
+            provider: harness_delayed.provider.clone(),
+            cwd: harness_delayed.workspace_dir.to_string_lossy().to_string(),
+            title: Some("Delayed init effort".to_string()),
+            mcp_servers: Vec::new(),
+            allow_html_file_read: false,
+        })
+        .await
+        .expect("create delayed-init chat");
+
+    let delayed_id = chat_delayed.chat_id();
+
+    harness_delayed
+        .runtime
+        .set_config_option(&delayed_id, "thought_level".to_string(), "high".to_string())
+        .await
+        .expect("set high effort");
+
+    harness_delayed
+        .runtime
+        .submit_prompt(&delayed_id, "hello".to_string(), Vec::new(), Vec::new())
+        .expect("submit prompt");
+
+    wait_for_turns(&chat_delayed, 1).await;
+    wait_until_phase(&chat_delayed, ChatPhase::Ready).await;
+
+    let delayed_effort = chat_delayed
+        .config_options()
+        .into_iter()
+        .find(|opt| opt.is_thought_level())
+        .map(|opt| opt.current_value);
+
+    assert_eq!(
+        delayed_effort.as_deref(),
+        Some("high"),
+        "delayed system/init with CLI default 'medium' must not overwrite explicit effort 'high'"
+    );
+
+    harness_delayed.runtime.shutdown().await;
+
+    // 3. Without an explicit effort override, delayed `system/init` still adopts real CLI effort.
+    let harness_default = setup_claude_harness().await;
+
+    {
+        let mut guard = harness_default.state.lock();
+
+        guard.system_init_effort = Some("medium".to_string());
+        guard.delay_system_init_until_prompt = true;
+    }
+
+    let chat_default = harness_default
+        .runtime
+        .create_chat(CreateChatRequest {
+            workspace_id: harness_default.workspace_id.clone(),
+            provider: harness_default.provider.clone(),
+            cwd: harness_default.workspace_dir.to_string_lossy().to_string(),
+            title: Some("Unset init effort".to_string()),
+            mcp_servers: Vec::new(),
+            allow_html_file_read: false,
+        })
+        .await
+        .expect("create default-init chat");
+
+    let default_id = chat_default.chat_id();
+
+    harness_default
+        .runtime
+        .submit_prompt(&default_id, "hello".to_string(), Vec::new(), Vec::new())
+        .expect("submit prompt");
+
+    wait_for_turns(&chat_default, 1).await;
+    wait_until_phase(&chat_default, ChatPhase::Ready).await;
+
+    let observed_effort = chat_default
+        .config_options()
+        .into_iter()
+        .find(|opt| opt.is_thought_level())
+        .map(|opt| opt.current_value);
+
+    assert_eq!(
+        observed_effort.as_deref(),
+        Some("medium"),
+        "system/init should still populate CLI effort when no effort override was applied"
+    );
+
+    harness_default.runtime.shutdown().await;
 }

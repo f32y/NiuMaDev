@@ -539,6 +539,747 @@ async fn startup_model_switch_failure_aborts_explicit_and_default_models_but_tol
     assert_eq!(*model_calls.lock(), vec!["retired-model".to_string()]);
 }
 
+#[tokio::test]
+async fn startup_preserves_prestart_thought_level_when_provider_has_default_model() {
+    use nmd_chat::agent_client::{
+        BoxFuture, ChatSessionStart, PromptOutcome, PromptStopReason, PromptSubmission,
+    };
+    use nmd_chat::error::ChatError;
+    use nmd_chat::test_support::{TestAgentClient, simple_client_factory};
+    use nmd_storage::mcp::McpServerConfig;
+    use nmd_storage::provider::CodexProviderOptions;
+
+    struct CodexStartupClient {
+        boot_model: String,
+        boot_effort: String,
+        current_model: Arc<Mutex<String>>,
+        current_effort: Arc<Mutex<String>>,
+        config_calls: Arc<Mutex<Vec<(String, String)>>>,
+    }
+
+    impl CodexStartupClient {
+        fn build_options(&self) -> Vec<ChatConfigOption> {
+            vec![
+                ChatConfigOption::select(
+                    "mode",
+                    "Mode",
+                    "auto",
+                    vec![
+                        ConfigSelectOption::new("auto", "Auto"),
+                        ConfigSelectOption::new("plan", "Plan"),
+                    ],
+                ),
+                ChatConfigOption::select(
+                    "model",
+                    "Model",
+                    self.current_model.lock().clone(),
+                    vec![
+                        ConfigSelectOption::new("gpt-5.3-codex", "GPT-5.3 Codex"),
+                        ConfigSelectOption::new("gpt-5.4", "GPT-5.4"),
+                    ],
+                ),
+                ChatConfigOption::select(
+                    "thought_level",
+                    "Reasoning",
+                    self.current_effort.lock().clone(),
+                    vec![
+                        ConfigSelectOption::new("low", "Low"),
+                        ConfigSelectOption::new("medium", "Medium"),
+                        ConfigSelectOption::new("high", "High"),
+                        ConfigSelectOption::new("xhigh", "Extra High"),
+                    ],
+                ),
+            ]
+        }
+    }
+
+    impl TestAgentClient for CodexStartupClient {
+        fn start_chat(
+            &self,
+            _cwd: String,
+            _additional_dirs: Vec<String>,
+            _mcp_servers: Vec<McpServerConfig>,
+        ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
+            *self.current_model.lock() = self.boot_model.clone();
+            *self.current_effort.lock() = self.boot_effort.clone();
+
+            let options = self.build_options();
+
+            Box::pin(async move {
+                Ok(ChatSessionStart {
+                    external_chat_id: ExternalChatId::from("thread-codex-1"),
+                    config_options: options,
+                    commands: Vec::new(),
+                })
+            })
+        }
+
+        fn load_chat(
+            &self,
+            _external_chat_id: ExternalChatId,
+            cwd: String,
+            additional_dirs: Vec<String>,
+            mcp_servers: Vec<McpServerConfig>,
+        ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
+            self.start_chat(cwd, additional_dirs, mcp_servers)
+        }
+
+        fn fork_chat(
+            &self,
+            _source_external_chat_id: ExternalChatId,
+            cwd: String,
+            additional_dirs: Vec<String>,
+            mcp_servers: Vec<McpServerConfig>,
+        ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
+            self.start_chat(cwd, additional_dirs, mcp_servers)
+        }
+
+        fn send_prompt(
+            &self,
+            _external_chat_id: ExternalChatId,
+            _submission: PromptSubmission,
+        ) -> BoxFuture<'_, Result<PromptOutcome, ChatError>> {
+            Box::pin(async {
+                Ok(PromptOutcome {
+                    stop_reason: PromptStopReason::EndTurn,
+                    usage: None,
+                })
+            })
+        }
+
+        fn set_config_option(
+            &self,
+            _external_chat_id: ExternalChatId,
+            config_id: String,
+            value: String,
+        ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, ChatError>> {
+            self.config_calls
+                .lock()
+                .push((config_id.clone(), value.clone()));
+
+            if config_id == "model" {
+                *self.current_model.lock() = value;
+            } else if config_id == "thought_level" {
+                *self.current_effort.lock() = value;
+            }
+
+            let options = self.build_options();
+
+            Box::pin(async move { Ok(options) })
+        }
+    }
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = Database::open_in_memory().expect("db");
+    let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blobs"));
+
+    let html_renders =
+        Arc::new(HtmlRenderStore::open(dir.path().join("html")).expect("html renders"));
+
+    let boot_model = Arc::new(Mutex::new("gpt-5.3-codex".to_string()));
+    let boot_effort = Arc::new(Mutex::new("medium".to_string()));
+    let config_calls = Arc::new(Mutex::new(Vec::new()));
+
+    let mut config = ChatRuntimeConfig::new(db.clone(), blobs, html_renders);
+
+    let boot_model_for_factory = Arc::clone(&boot_model);
+    let boot_effort_for_factory = Arc::clone(&boot_effort);
+    let config_calls_for_factory = Arc::clone(&config_calls);
+
+    config.client_factory = Some(simple_client_factory(move |_tx| {
+        let bm = boot_model_for_factory.lock().clone();
+        let be = boot_effort_for_factory.lock().clone();
+
+        CodexStartupClient {
+            boot_model: bm.clone(),
+            boot_effort: be.clone(),
+            current_model: Arc::new(Mutex::new(bm)),
+            current_effort: Arc::new(Mutex::new(be)),
+            config_calls: Arc::clone(&config_calls_for_factory),
+        }
+    }));
+
+    let runtime = ChatRuntime::start(config).await.expect("start runtime");
+
+    let ws_id = WorkspaceId::from("ws-codex-effort");
+    let ws_dir = dir.path().join("repo");
+
+    fs::create_dir_all(&ws_dir).expect("create repo dir");
+
+    let ws_seed = WorkspaceConfig {
+        id: ws_id.clone(),
+        name: "Repo".to_string(),
+        root_path: ws_dir.to_string_lossy().to_string(),
+        additional_dirs: Vec::new(),
+        trust_policy: None,
+        default_provider_id: None,
+        temporary: false,
+        pinned: false,
+        created_at_ms: 1,
+        updated_at_ms: 1,
+    };
+
+    db.write(move |db| db.upsert_workspace(&ws_seed, Some(0)))
+        .await
+        .expect("insert workspace");
+
+    let provider = ProviderConfig {
+        id: ProviderId::from("codex"),
+        name: "Codex".to_string(),
+        icon: "codex".to_string(),
+        accent_color: None,
+        enabled: true,
+        is_builtin: true,
+        options: ProviderOptions::Codex(CodexProviderOptions {
+            binary_path: String::new(),
+            home_path: String::new(),
+            allow_bypass_permissions: true,
+            extra_args: Vec::new(),
+            debug_log: false,
+            custom_api: None,
+        }),
+        env: Vec::new(),
+        models: Some(ProviderModelSettings {
+            default_model: Some("gpt-5.4".to_string()),
+            default_thought_level: Some("high".to_string()),
+            ..ProviderModelSettings::default()
+        }),
+        prompt_cache_ttl: None,
+        sort_order: 2,
+    };
+
+    let provider_seed = provider.clone();
+
+    db.write(move |db| db.upsert_provider(&provider_seed, 1))
+        .await
+        .expect("save codex provider");
+
+    let pending_map: Arc<Mutex<HashMap<ChatId, PendingChatOptions>>> =
+        Arc::new(Mutex::new(HashMap::new()));
+
+    let template_cache: Arc<Mutex<HashMap<ProviderId, Vec<ChatConfigOption>>>> =
+        Arc::new(Mutex::new(HashMap::new()));
+
+    // 1. User switches thought_level before start without switching model, while provider configures
+    //    default_model + default_thought_level and backend boots on a different model/effort.
+    let chat_a = runtime
+        .create_local_chat(
+            &ws_id,
+            &provider,
+            ws_dir.to_string_lossy().to_string(),
+            None,
+        )
+        .await
+        .expect("create chat_a");
+
+    pending_map
+        .lock()
+        .entry(chat_a.chat_id.clone())
+        .or_default()
+        .set_config_option("thought_level".to_string(), "xhigh".to_string());
+
+    let active_a = start_or_reconnect_chat(
+        &runtime,
+        &db,
+        &pending_map,
+        &template_cache,
+        &chat_a.chat_id,
+        &ws_id,
+        &provider,
+        false,
+    )
+    .await
+    .expect("start chat_a");
+
+    assert_eq!(
+        *config_calls.lock(),
+        vec![
+            ("model".to_string(), "gpt-5.4".to_string()),
+            ("thought_level".to_string(), "xhigh".to_string()),
+        ],
+        "startup default model reconciliation must keep explicit pre-start thought_level"
+    );
+
+    let opts_a = active_a.config_options();
+
+    assert_eq!(
+        find_config_option_value(&opts_a, "model").as_deref(),
+        Some("gpt-5.4")
+    );
+    assert_eq!(
+        find_config_option_value(&opts_a, "thought_level").as_deref(),
+        Some("xhigh")
+    );
+
+    // 2. Backend boots already on default_model ("gpt-5.4") with native effort "medium"; user
+    //    switches pre-start effort from configured default "high" to "medium".
+    *boot_model.lock() = "gpt-5.4".to_string();
+    *boot_effort.lock() = "medium".to_string();
+
+    config_calls.lock().clear();
+
+    let chat_b = runtime
+        .create_local_chat(
+            &ws_id,
+            &provider,
+            ws_dir.to_string_lossy().to_string(),
+            None,
+        )
+        .await
+        .expect("create chat_b");
+
+    pending_map
+        .lock()
+        .entry(chat_b.chat_id.clone())
+        .or_default()
+        .set_config_option("thought_level".to_string(), "medium".to_string());
+
+    let active_b = start_or_reconnect_chat(
+        &runtime,
+        &db,
+        &pending_map,
+        &template_cache,
+        &chat_b.chat_id,
+        &ws_id,
+        &provider,
+        false,
+    )
+    .await
+    .expect("start chat_b");
+
+    assert!(
+        config_calls.lock().is_empty(),
+        "already matching model and explicit thought_level must not emit redundant RPCs or revert to provider default"
+    );
+    assert_eq!(
+        find_config_option_value(&active_b.config_options(), "thought_level").as_deref(),
+        Some("medium")
+    );
+
+    let chat_b_id = chat_b.chat_id.clone();
+
+    let persisted_b = db
+        .read(move |db| db.get_chat(&chat_b_id))
+        .await
+        .expect("read chat_b")
+        .expect("chat_b record");
+
+    assert_eq!(
+        persisted_b.last_thought_level.as_deref(),
+        Some("medium"),
+        "matched pre-start explicit thought_level must persist for later resume"
+    );
+
+    // 3. Fresh chat without pre-start thought_level still applies configured default_thought_level.
+    config_calls.lock().clear();
+
+    let chat_c = runtime
+        .create_local_chat(
+            &ws_id,
+            &provider,
+            ws_dir.to_string_lossy().to_string(),
+            None,
+        )
+        .await
+        .expect("create chat_c");
+
+    let active_c = start_or_reconnect_chat(
+        &runtime,
+        &db,
+        &pending_map,
+        &template_cache,
+        &chat_c.chat_id,
+        &ws_id,
+        &provider,
+        false,
+    )
+    .await
+    .expect("start chat_c");
+
+    assert_eq!(
+        *config_calls.lock(),
+        vec![("thought_level".to_string(), "high".to_string())]
+    );
+    assert_eq!(
+        find_config_option_value(&active_c.config_options(), "thought_level").as_deref(),
+        Some("high")
+    );
+}
+
+#[tokio::test]
+async fn startup_forces_claude_placeholder_effort_sync_and_preserves_custom_acp_thought_id() {
+    use nmd_chat::agent_client::{
+        BoxFuture, ChatSessionStart, PromptOutcome, PromptStopReason, PromptSubmission,
+    };
+    use nmd_chat::error::ChatError;
+    use nmd_chat::test_support::{TestAgentClient, simple_client_factory};
+    use nmd_protocol::chat::{ChatConfigOptionKind, ChatConfigOptionType};
+    use nmd_storage::mcp::McpServerConfig;
+    use nmd_storage::provider::ClaudeProviderOptions;
+
+    struct StartupOptionsClient {
+        initial_options: Vec<ChatConfigOption>,
+        options: Arc<Mutex<Vec<ChatConfigOption>>>,
+        config_calls: Arc<Mutex<Vec<(String, String)>>>,
+    }
+
+    impl TestAgentClient for StartupOptionsClient {
+        fn start_chat(
+            &self,
+            _cwd: String,
+            _additional_dirs: Vec<String>,
+            _mcp_servers: Vec<McpServerConfig>,
+        ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
+            *self.options.lock() = self.initial_options.clone();
+
+            let options = self.initial_options.clone();
+
+            Box::pin(async move {
+                Ok(ChatSessionStart {
+                    external_chat_id: ExternalChatId::from("ext-session-1"),
+                    config_options: options,
+                    commands: Vec::new(),
+                })
+            })
+        }
+
+        fn load_chat(
+            &self,
+            _external_chat_id: ExternalChatId,
+            cwd: String,
+            additional_dirs: Vec<String>,
+            mcp_servers: Vec<McpServerConfig>,
+        ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
+            self.start_chat(cwd, additional_dirs, mcp_servers)
+        }
+
+        fn fork_chat(
+            &self,
+            _source_external_chat_id: ExternalChatId,
+            cwd: String,
+            additional_dirs: Vec<String>,
+            mcp_servers: Vec<McpServerConfig>,
+        ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
+            self.start_chat(cwd, additional_dirs, mcp_servers)
+        }
+
+        fn send_prompt(
+            &self,
+            _external_chat_id: ExternalChatId,
+            _submission: PromptSubmission,
+        ) -> BoxFuture<'_, Result<PromptOutcome, ChatError>> {
+            Box::pin(async {
+                Ok(PromptOutcome {
+                    stop_reason: PromptStopReason::EndTurn,
+                    usage: None,
+                })
+            })
+        }
+
+        fn set_config_option(
+            &self,
+            _external_chat_id: ExternalChatId,
+            config_id: String,
+            value: String,
+        ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, ChatError>> {
+            self.config_calls
+                .lock()
+                .push((config_id.clone(), value.clone()));
+
+            let snapshot = {
+                let mut guard = self.options.lock();
+
+                for opt in guard.iter_mut() {
+                    if opt.id.eq_ignore_ascii_case(&config_id) {
+                        opt.current_value = value.clone();
+                    }
+                }
+
+                guard.clone()
+            };
+
+            Box::pin(async move { Ok(snapshot) })
+        }
+    }
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = Database::open_in_memory().expect("db");
+    let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blobs"));
+
+    let html_renders =
+        Arc::new(HtmlRenderStore::open(dir.path().join("html")).expect("html renders"));
+
+    let next_initial_options: Arc<Mutex<Vec<ChatConfigOption>>> = Arc::new(Mutex::new(Vec::new()));
+    let config_calls = Arc::new(Mutex::new(Vec::new()));
+
+    let mut config = ChatRuntimeConfig::new(db.clone(), blobs, html_renders);
+
+    let init_opts_for_factory = Arc::clone(&next_initial_options);
+    let config_calls_for_factory = Arc::clone(&config_calls);
+
+    config.client_factory = Some(simple_client_factory(move |_tx| {
+        let initial = init_opts_for_factory.lock().clone();
+
+        StartupOptionsClient {
+            initial_options: initial.clone(),
+            options: Arc::new(Mutex::new(initial)),
+            config_calls: Arc::clone(&config_calls_for_factory),
+        }
+    }));
+
+    let runtime = ChatRuntime::start(config).await.expect("start runtime");
+
+    let ws_id = WorkspaceId::from("ws-claude-acp-effort");
+    let ws_dir = dir.path().join("repo");
+
+    fs::create_dir_all(&ws_dir).expect("create repo dir");
+
+    let ws_seed = WorkspaceConfig {
+        id: ws_id.clone(),
+        name: "Repo".to_string(),
+        root_path: ws_dir.to_string_lossy().to_string(),
+        additional_dirs: Vec::new(),
+        trust_policy: None,
+        default_provider_id: None,
+        temporary: false,
+        pinned: false,
+        created_at_ms: 1,
+        updated_at_ms: 1,
+    };
+
+    db.write(move |db| db.upsert_workspace(&ws_seed, Some(0)))
+        .await
+        .expect("insert workspace");
+
+    let claude = ProviderConfig {
+        id: ProviderId::from("claude"),
+        name: "Claude Code".to_string(),
+        icon: "claudecode".to_string(),
+        accent_color: None,
+        enabled: true,
+        is_builtin: true,
+        options: ProviderOptions::Claude(ClaudeProviderOptions {
+            binary_path: String::new(),
+            config_dir: String::new(),
+            allow_bypass_permissions: true,
+            extra_args: Vec::new(),
+            debug_log: false,
+            custom_api: None,
+        }),
+        env: Vec::new(),
+        models: Some(ProviderModelSettings {
+            default_model: Some("claude-sonnet-4-6".to_string()),
+            default_thought_level: Some("high".to_string()),
+            ..ProviderModelSettings::default()
+        }),
+        prompt_cache_ttl: None,
+        sort_order: 1,
+    };
+
+    let claude_seed = claude.clone();
+
+    db.write(move |db| db.upsert_provider(&claude_seed, 1))
+        .await
+        .expect("save claude provider");
+
+    let pending_map: Arc<Mutex<HashMap<ChatId, PendingChatOptions>>> =
+        Arc::new(Mutex::new(HashMap::new()));
+
+    let template_cache: Arc<Mutex<HashMap<ProviderId, Vec<ChatConfigOption>>>> =
+        Arc::new(Mutex::new(HashMap::new()));
+
+    // 1. Claude synthesizes "high" before system/init; explicit pre-start "high" must STILL push
+    //    set_config_option("thought_level", "high") so CLI settings (e.g. "medium") don't win.
+    *next_initial_options.lock() = vec![
+        ChatConfigOption::select(
+            "mode",
+            "Mode",
+            "auto",
+            vec![ConfigSelectOption::new("auto", "Auto")],
+        ),
+        ChatConfigOption::select(
+            "model",
+            "Model",
+            "claude-sonnet-4-6",
+            vec![ConfigSelectOption::new(
+                "claude-sonnet-4-6",
+                "Claude Sonnet 4.6",
+            )],
+        ),
+        ChatConfigOption::select(
+            "thought_level",
+            "Effort",
+            "high",
+            vec![
+                ConfigSelectOption::new("low", "Low"),
+                ConfigSelectOption::new("medium", "Medium"),
+                ConfigSelectOption::new("high", "High"),
+            ],
+        ),
+    ];
+
+    let claude_chat_explicit = runtime
+        .create_local_chat(&ws_id, &claude, ws_dir.to_string_lossy().to_string(), None)
+        .await
+        .expect("create claude explicit chat");
+
+    pending_map
+        .lock()
+        .entry(claude_chat_explicit.chat_id.clone())
+        .or_default()
+        .set_config_option("thought_level".to_string(), "high".to_string());
+
+    let _ = start_or_reconnect_chat(
+        &runtime,
+        &db,
+        &pending_map,
+        &template_cache,
+        &claude_chat_explicit.chat_id,
+        &ws_id,
+        &claude,
+        false,
+    )
+    .await
+    .expect("start claude explicit chat");
+
+    assert_eq!(
+        *config_calls.lock(),
+        vec![("thought_level".to_string(), "high".to_string())],
+        "Claude must still dispatch explicit pre-start 'high' instead of trusting placeholder match"
+    );
+
+    // 2. Claude with configured default_thought_level="high" and no pre-start override must also
+    //    push "high" on startup.
+    config_calls.lock().clear();
+
+    let claude_chat_default = runtime
+        .create_local_chat(&ws_id, &claude, ws_dir.to_string_lossy().to_string(), None)
+        .await
+        .expect("create claude default chat");
+
+    let _ = start_or_reconnect_chat(
+        &runtime,
+        &db,
+        &pending_map,
+        &template_cache,
+        &claude_chat_default.chat_id,
+        &ws_id,
+        &claude,
+        false,
+    )
+    .await
+    .expect("start claude default chat");
+
+    assert_eq!(
+        *config_calls.lock(),
+        vec![("thought_level".to_string(), "high".to_string())],
+        "Claude configured default_thought_level='high' must be pushed on startup"
+    );
+
+    // 3. Generic ACP server exposing a custom thought-level ID ("thinking_level") with category
+    //    "thought_level": pre-start selection must NOT be reverted to default_thought_level.
+    let acp = ProviderConfig {
+        id: ProviderId::from("custom-acp"),
+        name: "Custom ACP".to_string(),
+        icon: "acp".to_string(),
+        accent_color: None,
+        enabled: true,
+        is_builtin: false,
+        options: ProviderOptions::Acp(AcpProviderOptions {
+            preset: Some("custom".to_string()),
+            command: "custom-acp".to_string(),
+            args: Vec::new(),
+            debug_log: false,
+            custom_api: None,
+        }),
+        env: Vec::new(),
+        models: Some(ProviderModelSettings {
+            default_model: Some("acp-model-2".to_string()),
+            default_thought_level: Some("high".to_string()),
+            ..ProviderModelSettings::default()
+        }),
+        prompt_cache_ttl: None,
+        sort_order: 5,
+    };
+
+    let acp_seed = acp.clone();
+
+    db.write(move |db| db.upsert_provider(&acp_seed, 2))
+        .await
+        .expect("save custom acp provider");
+
+    *next_initial_options.lock() = vec![
+        ChatConfigOption::select(
+            "mode",
+            "Mode",
+            "default",
+            vec![ConfigSelectOption::new("default", "Default")],
+        ),
+        ChatConfigOption::select(
+            "model",
+            "Model",
+            "acp-model-1",
+            vec![
+                ConfigSelectOption::new("acp-model-1", "ACP Model 1"),
+                ConfigSelectOption::new("acp-model-2", "ACP Model 2"),
+            ],
+        ),
+        ChatConfigOption {
+            id: "thinking_level".to_string(),
+            name: "Thinking".to_string(),
+            kind: ChatConfigOptionKind::ThoughtLevel,
+            category: Some("thought_level".to_string()),
+            description: None,
+            option_type: ChatConfigOptionType::Select,
+            current_value: "medium".to_string(),
+            options: vec![
+                ConfigSelectOption::new("low", "Low"),
+                ConfigSelectOption::new("medium", "Medium"),
+                ConfigSelectOption::new("high", "High"),
+            ],
+        },
+    ];
+
+    config_calls.lock().clear();
+
+    let acp_chat = runtime
+        .create_local_chat(&ws_id, &acp, ws_dir.to_string_lossy().to_string(), None)
+        .await
+        .expect("create acp chat");
+
+    pending_map
+        .lock()
+        .entry(acp_chat.chat_id.clone())
+        .or_default()
+        .set_config_option("thinking_level".to_string(), "low".to_string());
+
+    let active_acp = start_or_reconnect_chat(
+        &runtime,
+        &db,
+        &pending_map,
+        &template_cache,
+        &acp_chat.chat_id,
+        &ws_id,
+        &acp,
+        false,
+    )
+    .await
+    .expect("start custom acp chat");
+
+    assert_eq!(
+        *config_calls.lock(),
+        vec![
+            ("model".to_string(), "acp-model-2".to_string()),
+            ("thinking_level".to_string(), "low".to_string()),
+        ],
+        "custom ACP thought-level option ID must be recognized as explicit and not reverted to default"
+    );
+    assert_eq!(
+        find_config_option_value(&active_acp.config_options(), "thinking_level").as_deref(),
+        Some("low")
+    );
+}
+
 #[test]
 fn open_at_creates_nmd_sqlite() {
     let fresh_dir = TempDir::new().expect("fresh dir");

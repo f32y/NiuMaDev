@@ -1379,3 +1379,29 @@ fn custom_api_endpoint_and_key_map_per_harness_and_precedence() {
         );
     }
 }
+
+#[test]
+fn pending_options_startup_model_injection_preserves_queued_thought_level() {
+    let mut pending = PendingChatOptions::default();
+
+    pending.set_config_option("thought_level".to_string(), "xhigh".to_string());
+
+    assert!(pending.set_startup_model_if_absent("gpt-5.4".to_string()));
+    assert_eq!(
+        pending.ordered_config_options(),
+        vec![
+            ("model".to_string(), "gpt-5.4".to_string()),
+            ("thought_level".to_string(), "xhigh".to_string()),
+        ]
+    );
+
+    // Must not overwrite an explicit model switch or drop thought_level when already set.
+    assert!(!pending.set_startup_model_if_absent("gpt-5.3-codex".to_string()));
+    assert_eq!(
+        pending.ordered_config_options(),
+        vec![
+            ("model".to_string(), "gpt-5.4".to_string()),
+            ("thought_level".to_string(), "xhigh".to_string()),
+        ]
+    );
+}

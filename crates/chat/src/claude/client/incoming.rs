@@ -144,10 +144,11 @@ pub(super) fn handle_system_message(
                     config_changed = true;
                 }
 
-                if let Some(effort) = message
-                    .get("effort")
-                    .and_then(Value::as_str)
-                    .filter(|val| is_valid_effort_level(val))
+                if !guard.effort_selected
+                    && let Some(effort) = message
+                        .get("effort")
+                        .and_then(Value::as_str)
+                        .filter(|val| is_valid_effort_level(val))
                     && guard.config.current_effort.as_deref() != Some(effort)
                 {
                     guard.config.current_effort = Some(effort.to_string());
@@ -1304,6 +1305,7 @@ mod error_dedup_tests {
                 thinking_enabled: true,
                 allow_bypass_permissions: false,
             },
+            effort_selected: false,
             known_commands: Vec::new(),
             account: None,
             pending_control_requests: HashMap::new(),

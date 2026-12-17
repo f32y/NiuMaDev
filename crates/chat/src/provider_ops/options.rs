@@ -196,6 +196,22 @@ impl PendingChatOptions {
         }
     }
 
+    /// Inserts a startup default or saved `model` target when no explicit model switch was queued,
+    /// preserving any pre-start `thought_level` selection made against that model.
+    pub fn set_startup_model_if_absent(&mut self, model_id: String) -> bool {
+        if self
+            .config_options
+            .iter()
+            .any(|(id, _)| id.eq_ignore_ascii_case("model"))
+        {
+            return false;
+        }
+
+        self.config_options.push(("model".to_string(), model_id));
+
+        true
+    }
+
     /// Returns queued config options ordered so `model` applies before `thought_level` and extras.
     pub fn ordered_config_options(&self) -> Vec<(String, String)> {
         let mut ordered = Vec::with_capacity(self.config_options.len());
@@ -835,7 +851,11 @@ pub fn apply_pending_option_overlay(
 
                 model_opt.current_value = value;
             }
-        } else if is_thought_level_option_id(&config_id) {
+        } else if is_thought_level_option_id(&config_id)
+            || working
+                .iter()
+                .any(|opt| opt.id.eq_ignore_ascii_case(&config_id) && opt.is_thought_level())
+        {
             if let Some(ref next_model) = model_changed_to.take() {
                 refresh_thought_option_for_model(
                     &mut working,

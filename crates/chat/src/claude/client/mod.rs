@@ -109,6 +109,7 @@ struct ClaudeClientCore {
     transport: Option<Arc<StdioLineTransport>>,
     process: Option<ManagedProcess>,
     config: ClaudeConfigSnapshot,
+    effort_selected: bool,
     known_commands: Vec<SlashCommand>,
     account: Option<Value>,
     pending_control_requests: HashMap<String, oneshot::Sender<Result<Value, ChatError>>>,
@@ -264,6 +265,7 @@ impl ClaudeClient {
                 thinking_enabled: true,
                 allow_bypass_permissions,
             },
+            effort_selected: false,
             known_commands: Vec::new(),
             account: None,
             pending_control_requests: HashMap::new(),
@@ -336,6 +338,8 @@ impl ClaudeClient {
             core.stream_tracker.reset_turn();
             core.subagents.clear_all();
             core.known_commands.clear();
+
+            core.effort_selected = false;
 
             core.title_generation_in_flight = false;
             core.title_generation_epoch = core.title_generation_epoch.wrapping_add(1);
@@ -420,6 +424,17 @@ impl ClaudeClient {
                 }
 
                 core.config.models = models;
+            }
+
+            if !core.effort_selected
+                && let Some(effort) = init_response
+                    .get("effort")
+                    .or_else(|| init_response.get("effortLevel"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|val| is_valid_effort_level(val))
+            {
+                core.config.current_effort = Some(effort.to_string());
             }
 
             if let Some(init_sid) = init_response
@@ -998,7 +1013,7 @@ impl AgentClient for ClaudeClient {
 
                     Ok(build_claude_config_options(&core.config))
                 }
-                "thought_level" | "effort" => {
+                "thought_level" | "reasoning_effort" | "effort" => {
                     let trimmed = value.trim();
 
                     if !is_valid_effort_level(trimmed) {
@@ -1016,6 +1031,7 @@ impl AgentClient for ClaudeClient {
                     let mut core = self.core.lock();
 
                     core.config.current_effort = Some(trimmed.to_string());
+                    core.effort_selected = true;
 
                     Ok(build_claude_config_options(&core.config))
                 }

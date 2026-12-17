@@ -298,6 +298,11 @@ impl ActiveChat {
             .set_config_option(external_chat_id.clone(), config_id.clone(), value.clone())
             .await?;
 
+        // Flush any queued client events emitted before the RPC completed (such as an early
+        // Claude `system/init` frame) so stale `ConfigOptionsUpdated` payloads cannot overwrite
+        // the updated options returned by `set_config_option`.
+        self.drain_pending_events().await;
+
         let mut synced_thought_value: Option<String> = None;
 
         {
@@ -442,6 +447,8 @@ impl ActiveChat {
                             .await
                         {
                             Ok(mut follow_up_options) => {
+                                self.drain_pending_events().await;
+
                                 let mut core = self.core.lock();
 
                                 if !follow_up_options.is_empty() {
@@ -539,5 +546,37 @@ impl ActiveChat {
         self.record_local_external_write_and_followup(false).await;
 
         Ok(())
+    }
+
+    /// Records an explicit pre-start thought-level choice that already matches the live backend
+    /// value, updating sticky tracking and persisted `last_thought_level` without an extra RPC.
+    pub async fn record_matched_thought_level(&self, value: String, record_manual: bool) {
+        let chat_id = {
+            let mut core = self.core.lock();
+
+            let (active_model, _) =
+                extract_selected_model_and_thought(&core.publisher.slots().config_options);
+
+            if record_manual {
+                core.thought_level_tracker
+                    .record_manual_selection(active_model.as_deref(), Some(&value));
+            } else {
+                core.thought_level_tracker
+                    .seed_if_absent(active_model.as_deref(), Some(&value));
+            }
+
+            self.chat_id.clone()
+        };
+
+        let patch = ChatRecordPatch {
+            last_thought_level: FieldPatch::Set(value),
+            updated_at_ms: Some(now_ms()),
+            ..ChatRecordPatch::default()
+        };
+
+        let _ = self
+            .db
+            .write(move |db| db.update_chat(&chat_id, &patch))
+            .await;
     }
 }
