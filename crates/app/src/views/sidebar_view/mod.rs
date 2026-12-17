@@ -2,20 +2,24 @@
 //! section header, drag-and-drop workspace & conversation reordering, `NewTabMenu`,
 //! full workspace & conversation context menus, inline renaming, and Settings footer.
 
+pub(crate) use self::scrollbar::SidebarScrollbarView;
+
 mod actions;
 mod context_menus;
 mod quota_button;
 mod rows;
+mod scrollbar;
 mod section_header;
 mod token_usage_button;
 
 use std::cell::Cell;
+use std::rc::Rc;
 
 use gpui::{
     AppContext, Bounds, Context, Entity, EventEmitter, Focusable, FontWeight, Hsla,
     InteractiveElement, IntoElement, ParentElement, Pixels, Point, Render, ScrollHandle,
     SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window,
-    WindowControlArea, div, hsla, px, svg,
+    WindowControlArea, canvas, div, hsla, px, svg,
 };
 use nmd_base::id::{ChatId, TerminalId, WorkspaceId};
 use nmd_chat_ui::{ProviderIcon, ProviderLogo};
@@ -23,8 +27,8 @@ use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::ChatPhase;
 use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, AnimatedPresence, Badge, CollapsibleReveal,
-    DragPreviewPill, Icon, IconName, Scrollbar, TextInputEvent, TextInputView, Theme, UiTone,
-    blend_hsla, hex_hsla, tooltip_text,
+    DragPreviewPill, Icon, IconName, TextInputEvent, TextInputView, Theme, UiTone, blend_hsla,
+    hex_hsla, tooltip_text,
 };
 
 use self::quota_button::SidebarQuotaButton;
@@ -197,6 +201,9 @@ pub(crate) struct SidebarView {
     last_data_revision: u64,
     resolved_workspace_tabs: Vec<Vec<ResolvedTabSlot>>,
     scroll_handle: ScrollHandle,
+    scrollbar: Entity<SidebarScrollbarView>,
+    root_top: Rc<Cell<f32>>,
+    last_scrollbar_sync: Rc<Cell<(u32, u32, u32, u32)>>,
     disclosures: AnimatedDisclosureSet,
     editing_target: Option<SidebarInlineEdit>,
     rename_input: Entity<TextInputView>,
@@ -308,6 +315,12 @@ impl SidebarView {
 
         let mut disclosures = AnimatedDisclosureSet::default_open();
 
+        let scroll_handle = ScrollHandle::new();
+        let sidebar_entity_id = cx.entity_id();
+
+        let scrollbar =
+            cx.new(|cx| SidebarScrollbarView::new(scroll_handle.clone(), sidebar_entity_id, cx));
+
         let workspaces_header =
             cx.new(|cx| WorkspacesSectionHeader::new(overlays.clone(), true, cx));
 
@@ -354,7 +367,10 @@ impl SidebarView {
             last_slice,
             last_data_revision,
             resolved_workspace_tabs: Vec::new(),
-            scroll_handle: ScrollHandle::new(),
+            scroll_handle,
+            scrollbar,
+            root_top: Rc::new(Cell::new(0.0)),
+            last_scrollbar_sync: Rc::new(Cell::new((u32::MAX, u32::MAX, u32::MAX, u32::MAX))),
             disclosures,
             editing_target: None,
             rename_input,
@@ -517,9 +533,18 @@ impl SidebarView {
         }));
     }
 
+    pub(crate) fn scrollbar_view(&self) -> &Entity<SidebarScrollbarView> {
+        &self.scrollbar
+    }
+
     #[cfg(test)]
     pub(crate) fn render_count(&self) -> usize {
         self.render_count.get()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn scroll_offset_y(&self) -> f32 {
+        f32::from(self.scroll_handle.offset().y)
     }
 
     #[cfg(test)]
@@ -593,7 +618,7 @@ impl Render for SidebarView {
         let section_mounted = self.disclosures.is_mounted(&section_key);
         let section_initial_open = self.disclosures.initial_open(&section_key);
 
-        let mut list_content = div().flex().flex_col().w_full();
+        let mut list_content = div().flex().flex_col().w_full().px(px(8.0));
 
         if section_mounted {
             let mut section_body = div()
@@ -743,19 +768,70 @@ impl Render for SidebarView {
             titlebar_spacer = titlebar_spacer.window_control_area(WindowControlArea::Drag);
         }
 
+        let root_top = Rc::clone(&self.root_top);
+        let root_top_capture = Rc::clone(&self.root_top);
+
+        let root_origin_probe = canvas(
+            move |bounds, _window, _cx| {
+                root_top_capture.set(f32::from(bounds.origin.y));
+            },
+            |_bounds, (), _window, _cx| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size(px(0.0));
+
+        let scrollbar_for_sync = self.scrollbar.clone();
+        let scroll_handle_for_sync = self.scroll_handle.clone();
+        let last_sb_sync = Rc::clone(&self.last_scrollbar_sync);
+
+        let scrollbar_viewport_probe = canvas(
+            move |bounds, _window, cx| {
+                let rel_top = (f32::from(bounds.origin.y) - root_top.get()).max(0.0);
+                let height = f32::from(bounds.size.height).max(0.0);
+                let offset_y = f32::from(scroll_handle_for_sync.offset().y);
+                let max_offset_y = f32::from(scroll_handle_for_sync.max_offset().y);
+
+                let sample = (
+                    (offset_y + 0.0).to_bits(),
+                    (max_offset_y + 0.0).to_bits(),
+                    (rel_top + 0.0).to_bits(),
+                    (height + 0.0).to_bits(),
+                );
+
+                if last_sb_sync.get() != sample {
+                    last_sb_sync.set(sample);
+
+                    let scrollbar = scrollbar_for_sync.clone();
+
+                    cx.defer(move |cx| {
+                        scrollbar.update(cx, |sb, cx| {
+                            sb.sync_viewport(px(rel_top), px(height), cx);
+                        });
+                    });
+                }
+            },
+            |_bounds, (), _window, _cx| {},
+        )
+        .absolute()
+        .inset_0();
+
         let mut root = div()
+            .relative()
             .flex()
             .flex_col()
             .size_full()
-            .px(px(8.0))
             .pb(px(8.0))
             .bg(theme.bg_frame)
+            .child(root_origin_probe)
             .child(titlebar_spacer)
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .gap(px(4.0))
+                    .px(px(8.0))
                     .pb(px(8.0))
                     .child(
                         div()
@@ -788,24 +864,31 @@ impl Render for SidebarView {
                     )
                     .child(feed_row),
             )
-            .child(div().mx(px(2.0)).h(px(1.0)).bg(theme.border_subtle))
-            .child(self.workspaces_header.clone())
+            .child(div().mx(px(10.0)).h(px(1.0)).bg(theme.border_subtle))
+            .child(
+                div()
+                    .w_full()
+                    .px(px(8.0))
+                    .child(self.workspaces_header.clone()),
+            )
             .child(
                 div()
                     .relative()
                     .flex_1()
                     .min_h_0()
+                    .w_full()
                     .child(
                         div()
                             .id("sidebar-workspace-scroll")
+                            .debug_selector(|| "sidebar-workspace-scroll".to_string())
                             .size_full()
                             .overflow_y_scroll()
                             .track_scroll(&self.scroll_handle)
                             .child(list_content),
                     )
-                    .child(Scrollbar::vertical(self.scroll_handle.clone())),
+                    .child(scrollbar_viewport_probe),
             )
-            .child(div().mx(px(2.0)).h(px(1.0)).bg(theme.border_subtle))
+            .child(div().mx(px(10.0)).h(px(1.0)).bg(theme.border_subtle))
             .child({
                 let settings_group = SharedString::new_static("nav-settings-btn");
                 let fg_muted = theme.fg_muted;
@@ -815,6 +898,7 @@ impl Render for SidebarView {
                     .flex()
                     .items_center()
                     .justify_between()
+                    .px(px(8.0))
                     .pt(px(6.0))
                     .child(
                         div()

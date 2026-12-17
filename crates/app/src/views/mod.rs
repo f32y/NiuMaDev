@@ -65,7 +65,9 @@ use nmd_chat_ui::ImageLightboxView;
 use nmd_i18n::tr;
 #[cfg(not(test))]
 use nmd_terminal::detect_terminal_profiles;
-use nmd_ui::{ActiveTheme, CollapsiblePane, PaneEdge, PaneSlot, ResizableSplit};
+use nmd_ui::{
+    ActiveTheme, CollapsiblePane, PaneEdge, PaneSlot, ResizableSplit, SCROLLBAR_TRACK_WIDTH,
+};
 #[cfg(not(test))]
 use tracing::warn;
 
@@ -1004,6 +1006,9 @@ impl Render for MainView {
         let store_live = self.store.clone();
         let store_commit = self.store.clone();
 
+        let sidebar = self.sidebar.clone();
+        let sidebar_scrollbar = self.sidebar.read(cx).scrollbar_view().clone();
+
         let animated_sidebar = CollapsiblePane::new("main-sidebar", PaneEdge::Left)
             .open(sidebar_open)
             .size(px(sidebar_width))
@@ -1028,7 +1033,19 @@ impl Render for MainView {
                     });
                 }),
             )
-            .pane(self.sidebar.clone());
+            .child(move |_open_size| {
+                div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .size_full()
+                    .child(PaneSlot::fill(sidebar))
+                    .child(PaneSlot::overlay_right(
+                        sidebar_scrollbar,
+                        SCROLLBAR_TRACK_WIDTH,
+                    ))
+                    .into_any_element()
+            });
 
         let main_slot = match active_surface {
             ActiveSurface::Workspace => div()

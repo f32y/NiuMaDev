@@ -25872,3 +25872,357 @@ async fn right_sidebar_shortcuts_toggle_focus_ask_in_side_and_selection_menu(
         "custom keybinding override for nav.toggleRightSidebar must toggle the right sidebar"
     );
 }
+
+#[gpui::test]
+async fn sidebar_scrollbar_sits_clear_of_rows_reveals_only_on_scroll_and_isolates_sidebar_renders(
+    cx: &mut TestAppContext,
+) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+
+    init_test_app(cx);
+
+    let (view, visual_cx) = mount_main_view(bridge, cx);
+
+    let (store, sidebar) =
+        view.read_with(visual_cx, |v, _| (v.state().clone(), v.sidebar().clone()));
+
+    let first_chat = store.update(visual_cx, |store, cx| {
+        let ws = store
+            .add_workspace(
+                "/tmp/sidebar-scrollbar-ws".to_string(),
+                Some("Scrollbar Workspace".to_string()),
+                cx,
+            )
+            .expect("add workspace");
+
+        let mut first = None;
+
+        for idx in 0..40 {
+            let chat = store
+                .create_chat(
+                    Some(ws.id.clone()),
+                    None,
+                    Some(format!("Conversation Session {idx:02}")),
+                    cx,
+                )
+                .expect("create sidebar chat");
+
+            if first.is_none() {
+                first = Some(chat);
+            }
+        }
+
+        first.expect("first chat created")
+    });
+
+    visual_cx.run_until_parked();
+
+    let scroll_bounds = visual_cx
+        .debug_bounds("sidebar-workspace-scroll")
+        .expect("sidebar scroll container bounds");
+
+    let sb_host_bounds = visual_cx
+        .debug_bounds("sidebar-scrollbar-host")
+        .expect("sidebar scrollbar host bounds");
+
+    assert!(
+        sb_host_bounds.size.height > px(50.0),
+        "sidebar scrollbar host must fill scroll height, got {sb_host_bounds:?} (scroll={scroll_bounds:?})"
+    );
+
+    let row_sel: &'static str =
+        Box::leak(format!("chat-row:{}", first_chat.chat_id.as_str()).into_boxed_str());
+
+    let row_bounds = visual_cx
+        .debug_bounds(row_sel)
+        .expect("chat row bounds rendered");
+
+    let find_sidebar_thumb = |vcx: &mut VisualTestContext| -> Option<(f32, f32, f32, f32)> {
+        vcx.update(|window, _| {
+            let scale = window.scale_factor();
+            let expected_width = 6.0 * scale;
+            let track_left = (f32::from(scroll_bounds.right()) - 12.0) * scale;
+            let track_right = f32::from(scroll_bounds.right()) * scale + 0.5;
+            let track_top = f32::from(scroll_bounds.origin.y) * scale - 0.5;
+            let track_bottom = f32::from(scroll_bounds.bottom()) * scale + 0.5;
+
+            window
+                .painted_quads()
+                .iter()
+                .find(|q| {
+                    (q.bounds.size.width.0 - expected_width).abs() < 1.0
+                        && q.bounds.left().0 >= track_left
+                        && q.bounds.right().0 <= track_right
+                        && q.bounds.top().0 >= track_top
+                        && q.bounds.bottom().0 <= track_bottom
+                })
+                .and_then(|q| {
+                    q.background.as_solid().map(|color| {
+                        (
+                            q.bounds.left().0,
+                            q.bounds.right().0,
+                            q.bounds.top().0,
+                            color.a,
+                        )
+                    })
+                })
+        })
+    };
+
+    let advance_frames = |vcx: &mut VisualTestContext, count: usize, step_ms: u64| {
+        for _ in 0..count {
+            vcx.background_executor
+                .advance_clock(Duration::from_millis(step_ms));
+
+            let _ = vcx.update(|window, cx| window.simulate_next_frame(cx));
+
+            vcx.run_until_parked();
+        }
+    };
+
+    // 1. Scrollbar starts hidden with zero idle frames.
+    assert_eq!(find_sidebar_thumb(visual_cx), None);
+    assert_eq!(
+        visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
+        0
+    );
+
+    // 2. Sweeping cursor across the sidebar right edge must not pop out the scrollbar or redraw SidebarView.
+    let renders_before_sweep = sidebar.read_with(visual_cx, |s, _| s.render_count());
+    let right_edge_pos = point(scroll_bounds.right() - px(4.0), scroll_bounds.center().y);
+
+    visual_cx.simulate_mouse_move(right_edge_pos, None, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    advance_frames(visual_cx, 4, 50);
+
+    assert_eq!(
+        find_sidebar_thumb(visual_cx),
+        None,
+        "hovering hidden sidebar edge must not reveal the scrollbar"
+    );
+    assert_eq!(
+        sidebar.read_with(visual_cx, |s, _| s.render_count()),
+        renders_before_sweep,
+        "hovering hidden sidebar scrollbar track must not redraw SidebarView"
+    );
+
+    // Move cursor back inside the list before scrolling.
+    visual_cx.simulate_mouse_move(scroll_bounds.center(), None, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    // 3. Wheel scrolling fades the thumb in smoothly in the right gutter clear of row pills & text.
+    visual_cx.simulate_event(ScrollEvent {
+        position: scroll_bounds.center(),
+        delta: ScrollDelta::Pixels(point(px(0.0), px(-120.0))),
+        modifiers: Modifiers::default(),
+        touch_phase: TouchPhase::Moved,
+        source: ScrollSource::default(),
+    });
+
+    visual_cx.run_until_parked();
+
+    let renders_after_scroll_event = sidebar.read_with(visual_cx, |s, _| s.render_count());
+
+    advance_frames(visual_cx, 1, 50);
+
+    let (_, _, _, mid_fade_in) =
+        find_sidebar_thumb(visual_cx).expect("sidebar scrollbar should fade in while scrolling");
+
+    advance_frames(visual_cx, 4, 50);
+
+    let (thumb_left, thumb_right, thumb_top_after_wheel, settled_alpha) =
+        find_sidebar_thumb(visual_cx).expect("sidebar scrollbar should settle visible");
+
+    let scale = visual_cx.update(|window, _| window.scale_factor());
+
+    assert!(
+        mid_fade_in > 0.0 && mid_fade_in < settled_alpha,
+        "sidebar scrollbar should ease in smoothly ({mid_fade_in} vs {settled_alpha})"
+    );
+    assert!(
+        thumb_left > f32::from(row_bounds.right()) * scale,
+        "scrollbar thumb ({thumb_left}) must sit strictly to the right of sidebar row pill ({})",
+        f32::from(row_bounds.right()) * scale
+    );
+    assert!(
+        (thumb_right - (f32::from(scroll_bounds.right()) - 1.0) * scale).abs() < 1.0,
+        "scrollbar thumb right edge ({thumb_right}) should hug sidebar right edge with 1px inset ({})",
+        (f32::from(scroll_bounds.right()) - 1.0) * scale
+    );
+    assert_eq!(
+        sidebar.read_with(visual_cx, |s, _| s.render_count()),
+        renders_after_scroll_event,
+        "scrollbar fade-in ticks must stay isolated from SidebarView::render"
+    );
+
+    // 4. Subsequent wheel scrolling while already visible moves the thumb downward immediately.
+    visual_cx.simulate_event(ScrollEvent {
+        position: scroll_bounds.center(),
+        delta: ScrollDelta::Pixels(point(px(0.0), px(-160.0))),
+        modifiers: Modifiers::default(),
+        touch_phase: TouchPhase::Moved,
+        source: ScrollSource::default(),
+    });
+
+    visual_cx.run_until_parked();
+
+    let (_, _, thumb_top_after_second_wheel, _) =
+        find_sidebar_thumb(visual_cx).expect("thumb remains visible on continued scroll");
+
+    assert!(
+        thumb_top_after_second_wheel > thumb_top_after_wheel,
+        "thumb should track scroll offset ({thumb_top_after_second_wheel} > {thumb_top_after_wheel})"
+    );
+
+    // 5. After 1s of inactivity, thumb smoothly fades out without re-rendering SidebarView.
+    let renders_before_fade_out = sidebar.read_with(visual_cx, |s, _| s.render_count());
+
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(750));
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        find_sidebar_thumb(visual_cx).is_some(),
+        "sidebar scrollbar should remain visible before 1s hide delay"
+    );
+
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(350));
+
+    visual_cx.run_until_parked();
+
+    advance_frames(visual_cx, 1, 70);
+
+    let (_, _, _, mid_fade_out) =
+        find_sidebar_thumb(visual_cx).expect("sidebar scrollbar should fade out smoothly");
+
+    assert!(
+        mid_fade_out > 0.0 && mid_fade_out < settled_alpha,
+        "sidebar scrollbar should ease out smoothly ({mid_fade_out} vs {settled_alpha})"
+    );
+
+    advance_frames(visual_cx, 6, 70);
+
+    assert_eq!(
+        find_sidebar_thumb(visual_cx),
+        None,
+        "sidebar scrollbar must hide completely after fade-out finishes"
+    );
+    assert_eq!(
+        sidebar.read_with(visual_cx, |s, _| s.render_count()),
+        renders_before_fade_out,
+        "scrollbar fade-out ticks must not re-render SidebarView"
+    );
+    assert_eq!(
+        visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
+        0
+    );
+
+    // 6. While visible, hovering holds the scrollbar open and dragging scrolls the sidebar.
+    visual_cx.simulate_event(ScrollEvent {
+        position: scroll_bounds.center(),
+        delta: ScrollDelta::Pixels(point(px(0.0), px(40.0))),
+        modifiers: Modifiers::default(),
+        touch_phase: TouchPhase::Moved,
+        source: ScrollSource::default(),
+    });
+
+    visual_cx.run_until_parked();
+
+    advance_frames(visual_cx, 5, 45);
+
+    let (_, _, visible_thumb_top, _) =
+        find_sidebar_thumb(visual_cx).expect("scrollbar visible after wheel scroll");
+
+    let thumb_grab_pos = point(
+        scroll_bounds.right() - px(4.0),
+        px(visible_thumb_top / scale + 8.0),
+    );
+
+    visual_cx.simulate_mouse_move(thumb_grab_pos, None, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(1500));
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        find_sidebar_thumb(visual_cx).is_some(),
+        "hovering visible sidebar scrollbar must hold it open past 1s"
+    );
+
+    let offset_before_drag = sidebar.read_with(visual_cx, |s, _| s.scroll_offset_y());
+
+    visual_cx.simulate_mouse_down(thumb_grab_pos, MouseButton::Left, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    visual_cx.simulate_mouse_move(
+        point(thumb_grab_pos.x, thumb_grab_pos.y + px(80.0)),
+        Some(MouseButton::Left),
+        Modifiers::none(),
+    );
+
+    visual_cx.run_until_parked();
+
+    visual_cx.simulate_mouse_up(
+        point(thumb_grab_pos.x, thumb_grab_pos.y + px(80.0)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+
+    visual_cx.run_until_parked();
+
+    let offset_after_drag = sidebar.read_with(visual_cx, |s, _| s.scroll_offset_y());
+
+    assert!(
+        offset_after_drag < offset_before_drag - 10.0,
+        "dragging visible sidebar scrollbar thumb must scroll sidebar ({offset_after_drag} < {offset_before_drag})"
+    );
+
+    // 7. Under reduce_motion, fade-in and fade-out snap immediately with zero fade frames.
+    visual_cx.simulate_mouse_move(scroll_bounds.center(), None, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    visual_cx.update(|_window, cx| cx.set_reduce_motion(true));
+
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(1100));
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        find_sidebar_thumb(visual_cx),
+        None,
+        "reduce_motion must snap sidebar scrollbar hidden once 1s delay expires"
+    );
+
+    visual_cx.simulate_event(ScrollEvent {
+        position: scroll_bounds.center(),
+        delta: ScrollDelta::Pixels(point(px(0.0), px(-60.0))),
+        modifiers: Modifiers::default(),
+        touch_phase: TouchPhase::Moved,
+        source: ScrollSource::default(),
+    });
+
+    visual_cx.run_until_parked();
+
+    let (_, _, _, snapped_alpha) = find_sidebar_thumb(visual_cx)
+        .expect("reduce_motion must snap sidebar scrollbar visible immediately on scroll");
+
+    assert!(
+        (snapped_alpha - settled_alpha).abs() < 0.01,
+        "reduce_motion should snap straight to full alpha ({snapped_alpha} vs {settled_alpha})"
+    );
+    assert_eq!(
+        visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
+        0
+    );
+}

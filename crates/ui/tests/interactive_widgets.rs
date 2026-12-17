@@ -1921,6 +1921,207 @@ fn auto_hide_scrollbar_fades_on_scroll_and_hover_with_timeout(cx: &mut TestAppCo
     );
 }
 
+struct ScrollOnlyScrollbarTestView {
+    scroll_handle: ScrollHandle,
+}
+
+impl Render for ScrollOnlyScrollbarTestView {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .relative()
+            .size_full()
+            .child(
+                div()
+                    .id("scroll-only-area")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll_handle)
+                    .child(div().w_full().h(px(1600.0))),
+            )
+            .child(
+                Scrollbar::vertical(self.scroll_handle.clone())
+                    .thumb_edge_inset(px(1.0))
+                    .auto_hide(Duration::from_secs(1))
+                    .reveal_on_hover(false),
+            )
+    }
+}
+
+#[gpui::test]
+fn scroll_only_scrollbar_respects_edge_inset_ignores_hidden_hover_and_holds_hover_while_visible(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light));
+
+    let (view, visual_cx) = cx.add_window_view(|_window, _cx| ScrollOnlyScrollbarTestView {
+        scroll_handle: ScrollHandle::new(),
+    });
+
+    visual_cx.run_until_parked();
+
+    let viewport = visual_cx.update(|window, _| window.viewport_size());
+
+    let thumb_quad = |vcx: &mut VisualTestContext| -> Option<(f32, f32, f32)> {
+        vcx.update(|window, _| {
+            let scale = window.scale_factor();
+            let expected_width = 6.0 * scale;
+            let min_right = (f32::from(viewport.width) - 4.0) * scale;
+
+            window
+                .painted_quads()
+                .iter()
+                .find(|q| {
+                    (q.bounds.size.width.0 - expected_width).abs() < 1.0
+                        && q.bounds.right().0 >= min_right
+                })
+                .and_then(|q| {
+                    q.background
+                        .as_solid()
+                        .map(|color| (q.bounds.left().0, q.bounds.right().0, color.a))
+                })
+        })
+    };
+
+    let advance_frames = |vcx: &mut VisualTestContext, count: usize, step_ms: u64| {
+        for _ in 0..count {
+            vcx.background_executor
+                .advance_clock(Duration::from_millis(step_ms));
+
+            let _ = vcx.update(|window, cx| window.simulate_next_frame(cx));
+
+            vcx.run_until_parked();
+        }
+    };
+
+    // 1. Hidden at rest with zero idle frames.
+    assert_eq!(thumb_quad(visual_cx), None);
+    assert_eq!(
+        visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
+        0
+    );
+
+    // 2. Hovering or clicking the hidden right-edge track must neither reveal nor jump scroll.
+    let track_pos = point(viewport.width - px(4.0), px(220.0));
+
+    visual_cx.simulate_mouse_move(track_pos, None, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    advance_frames(visual_cx, 4, 50);
+
+    assert_eq!(
+        thumb_quad(visual_cx),
+        None,
+        "hovering hidden track must not reveal scroll-only scrollbar"
+    );
+
+    visual_cx.simulate_click(track_pos, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        view.read_with(visual_cx, |v, _| v.scroll_handle.offset().y),
+        px(0.0),
+        "clicking hidden track must not intercept clicks or jump scroll"
+    );
+    assert_eq!(thumb_quad(visual_cx), None);
+
+    // 3. Wheel scrolling fades the thumb in smoothly at the 1px right edge inset.
+    visual_cx.simulate_event(ScrollEvent {
+        position: point(px(120.0), px(120.0)),
+        delta: ScrollDelta::Pixels(point(px(0.0), px(-120.0))),
+        modifiers: Modifiers::default(),
+        touch_phase: TouchPhase::Moved,
+        source: ScrollSource::default(),
+    });
+
+    visual_cx.run_until_parked();
+
+    advance_frames(visual_cx, 1, 50);
+
+    let (_, _, mid_fade_in) = thumb_quad(visual_cx).expect("thumb fades in after scroll");
+
+    advance_frames(visual_cx, 4, 50);
+
+    let (thumb_left, thumb_right, settled_alpha) =
+        thumb_quad(visual_cx).expect("thumb settled visible");
+
+    let scale = visual_cx.update(|window, _| window.scale_factor());
+
+    assert!(
+        mid_fade_in > 0.0 && mid_fade_in < settled_alpha,
+        "thumb should ramp smoothly during fade-in ({mid_fade_in} vs {settled_alpha})"
+    );
+    assert!(
+        (thumb_right - (f32::from(viewport.width) - 1.0) * scale).abs() < 1.0,
+        "thumb right edge should respect 1px inset (got {thumb_right}, viewport={})",
+        f32::from(viewport.width) * scale
+    );
+    assert!(
+        (thumb_left - (f32::from(viewport.width) - 7.0) * scale).abs() < 1.0,
+        "thumb left edge should match 1px inset + 6px width"
+    );
+
+    // 4. Hovering while already visible holds the thumb open beyond the 1s delay.
+    visual_cx.simulate_mouse_move(track_pos, None, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(1500));
+
+    visual_cx.run_until_parked();
+
+    let (_, _, hover_alpha) =
+        thumb_quad(visual_cx).expect("hovering an already-visible thumb must hold it open");
+
+    assert!(hover_alpha >= settled_alpha);
+
+    // 5. Leaving the track starts the 1s timeout, then smoothly fades out to hidden.
+    visual_cx.simulate_mouse_move(point(px(80.0), px(120.0)), None, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(750));
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        thumb_quad(visual_cx).is_some(),
+        "thumb should stay visible before 1s inactivity timeout expires"
+    );
+
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(350));
+
+    visual_cx.run_until_parked();
+
+    advance_frames(visual_cx, 1, 70);
+
+    let (_, _, mid_fade_out) = thumb_quad(visual_cx).expect("thumb should still be fading out");
+
+    assert!(
+        mid_fade_out > 0.0 && mid_fade_out < settled_alpha,
+        "thumb should fade out smoothly ({mid_fade_out} vs {settled_alpha})"
+    );
+
+    advance_frames(visual_cx, 6, 70);
+
+    assert_eq!(thumb_quad(visual_cx), None);
+    assert_eq!(
+        visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
+        0
+    );
+
+    // 6. Once hidden again, sweeping across the track does not pop the scrollbar back in.
+    visual_cx.simulate_mouse_move(track_pos, None, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    advance_frames(visual_cx, 3, 50);
+
+    assert_eq!(thumb_quad(visual_cx), None);
+}
+
 struct InputContextMenuHost {
     input: Entity<TextInputView>,
     masked_input: Entity<TextInputView>,

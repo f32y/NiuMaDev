@@ -167,6 +167,13 @@ impl ScrollbarState {
         }));
     }
 
+    fn is_visible(&self) -> bool {
+        self.hovered
+            || self.drag_grab_offset.is_some()
+            || self.revealed_until_timeout
+            || self.fade_progress > 0.001
+    }
+
     fn needs_reset_when_unscrollable(&self, auto_hide: bool) -> bool {
         let rest_fade = if auto_hide { 0.0 } else { 1.0 };
 
@@ -431,7 +438,9 @@ pub struct Scrollbar {
     axis: ScrollbarAxis,
     target: ScrollTarget,
     list_vertical_padding: f32,
+    thumb_edge_inset: f32,
     auto_hide_delay: Option<Duration>,
+    reveal_on_hover: bool,
     thumb_colors: Option<(Hsla, Hsla, Hsla)>,
     scroll_viewport_bounds: Option<Bounds<Pixels>>,
     scroll_notify_view: Option<EntityId>,
@@ -442,52 +451,48 @@ impl Scrollbar {
     /// Default inactivity timeout before an auto-hiding scrollbar fades back out.
     pub const DEFAULT_AUTO_HIDE_DELAY: Duration = Duration::from_secs(2);
 
-    #[track_caller]
-    pub fn vertical(handle: ScrollHandle) -> Self {
+    fn new(axis: ScrollbarAxis, target: ScrollTarget, caller: &'static Location<'static>) -> Self {
         Self {
             id: None,
-            caller: Location::caller(),
-            axis: ScrollbarAxis::Vertical,
-            target: ScrollTarget::Handle(handle),
+            caller,
+            axis,
+            target,
             list_vertical_padding: 0.0,
+            thumb_edge_inset: THUMB_EDGE_INSET,
             auto_hide_delay: None,
+            reveal_on_hover: true,
             thumb_colors: None,
             scroll_viewport_bounds: None,
             scroll_notify_view: None,
             on_overflow_change: None,
         }
+    }
+
+    #[track_caller]
+    pub fn vertical(handle: ScrollHandle) -> Self {
+        Self::new(
+            ScrollbarAxis::Vertical,
+            ScrollTarget::Handle(handle),
+            Location::caller(),
+        )
     }
 
     #[track_caller]
     pub fn horizontal(handle: ScrollHandle) -> Self {
-        Self {
-            id: None,
-            caller: Location::caller(),
-            axis: ScrollbarAxis::Horizontal,
-            target: ScrollTarget::Handle(handle),
-            list_vertical_padding: 0.0,
-            auto_hide_delay: None,
-            thumb_colors: None,
-            scroll_viewport_bounds: None,
-            scroll_notify_view: None,
-            on_overflow_change: None,
-        }
+        Self::new(
+            ScrollbarAxis::Horizontal,
+            ScrollTarget::Handle(handle),
+            Location::caller(),
+        )
     }
 
     #[track_caller]
     pub fn for_list(list_state: ListState) -> Self {
-        Self {
-            id: None,
-            caller: Location::caller(),
-            axis: ScrollbarAxis::Vertical,
-            target: ScrollTarget::List(list_state),
-            list_vertical_padding: 0.0,
-            auto_hide_delay: None,
-            thumb_colors: None,
-            scroll_viewport_bounds: None,
-            scroll_notify_view: None,
-            on_overflow_change: None,
-        }
+        Self::new(
+            ScrollbarAxis::Vertical,
+            ScrollTarget::List(list_state),
+            Location::caller(),
+        )
     }
 
     /// Binds to a custom virtual scroll range (`total`, `visible`, `offset` in identical units)
@@ -499,24 +504,17 @@ impl Scrollbar {
         offset: f32,
         on_scroll: impl Fn(f32, &mut App) + 'static,
     ) -> Self {
-        Self {
-            id: None,
-            caller: Location::caller(),
-            axis: ScrollbarAxis::Vertical,
-            target: ScrollTarget::Custom {
+        Self::new(
+            ScrollbarAxis::Vertical,
+            ScrollTarget::Custom {
                 total,
                 visible,
                 offset,
                 following_tail: false,
                 on_scroll: Rc::new(on_scroll),
             },
-            list_vertical_padding: 0.0,
-            auto_hide_delay: None,
-            thumb_colors: None,
-            scroll_viewport_bounds: None,
-            scroll_notify_view: None,
-            on_overflow_change: None,
-        }
+            Location::caller(),
+        )
     }
 
     /// Marks whether a `ScrollTarget::Custom` scrollbar is currently pinned to the tail so
@@ -564,10 +562,27 @@ impl Scrollbar {
         self
     }
 
+    /// Overrides the distance between the thumb and the outer track edge (clamped within the hit track).
+    pub fn thumb_edge_inset(mut self, inset: Pixels) -> Self {
+        self.thumb_edge_inset = f32::from(inset).clamp(0.0, TRACK_HIT_WIDTH - THUMB_WIDTH);
+
+        self
+    }
+
     /// Keeps the scrollbar hidden while idle, fading in on scroll or track hover and fading back
     /// out after `delay` of inactivity.
     pub fn auto_hide(mut self, delay: Duration) -> Self {
         self.auto_hide_delay = Some(delay);
+
+        self
+    }
+
+    /// Controls whether hovering the hidden track reveals an `auto_hide` scrollbar.
+    ///
+    /// When `false`, only scrolling reveals the thumb; hovering and dragging remain active while
+    /// the thumb is already visible or fading out.
+    pub fn reveal_on_hover(mut self, reveal: bool) -> Self {
+        self.reveal_on_hover = reveal;
 
         self
     }
@@ -676,6 +691,8 @@ impl RenderOnce for Scrollbar {
         ));
 
         let auto_hide_delay = self.auto_hide_delay;
+        let reveal_on_hover = self.reveal_on_hover;
+        let thumb_edge_inset = self.thumb_edge_inset;
         let scroll_viewport_override = self.scroll_viewport_bounds;
         let scroll_notify_view = self.scroll_notify_view;
         let on_overflow_change = self.on_overflow_change;
@@ -733,8 +750,6 @@ impl RenderOnce for Scrollbar {
                     return;
                 };
 
-                window.set_cursor_style(CursorStyle::Arrow, &hitbox);
-
                 let track_start = axis.bounds_start(bounds) + px(TRACK_EDGE_INSET);
                 let current_scroll = target.current_scroll(axis, max_scroll);
                 let scroll_ratio = (current_scroll / max_scroll).clamp(0.0, 1.0);
@@ -743,7 +758,7 @@ impl RenderOnce for Scrollbar {
                 let thumb_bounds = match axis {
                     ScrollbarAxis::Vertical => Bounds::new(
                         point(
-                            bounds.right() - px(THUMB_EDGE_INSET + THUMB_WIDTH),
+                            bounds.right() - px(thumb_edge_inset + THUMB_WIDTH),
                             thumb_pos,
                         ),
                         size(px(THUMB_WIDTH), px(thumb_length_f32)),
@@ -751,7 +766,7 @@ impl RenderOnce for Scrollbar {
                     ScrollbarAxis::Horizontal => Bounds::new(
                         point(
                             thumb_pos,
-                            bounds.bottom() - px(THUMB_EDGE_INSET + THUMB_WIDTH),
+                            bounds.bottom() - px(thumb_edge_inset + THUMB_WIDTH),
                         ),
                         size(px(thumb_length_f32), px(THUMB_WIDTH)),
                     ),
@@ -807,6 +822,10 @@ impl RenderOnce for Scrollbar {
                         1.0,
                     )
                 };
+
+                if reveal_on_hover || opacity > 0.001 || is_dragging || is_hovered {
+                    window.set_cursor_style(CursorStyle::Arrow, &hitbox);
+                }
 
                 if opacity > 0.001 {
                     let mut thumb_color = if is_dragging {
@@ -909,6 +928,7 @@ impl RenderOnce for Scrollbar {
                         if phase != DispatchPhase::Bubble
                             || event.button != MouseButton::Left
                             || !hitbox_down.is_hovered(window)
+                            || (!reveal_on_hover && !state_down.read(cx).is_visible())
                         {
                             return;
                         }
@@ -977,14 +997,22 @@ impl RenderOnce for Scrollbar {
 
                         let over = hitbox_move.is_hovered(window);
 
-                        if state_move.read(cx).hovered != over {
+                        let (was_hovered, is_visible) = {
+                            let s = state_move.read(cx);
+
+                            (s.hovered, s.is_visible())
+                        };
+
+                        let next_hovered = over && (reveal_on_hover || is_visible);
+
+                        if was_hovered != next_hovered {
                             state_move.update(cx, |s, cx| {
-                                s.hovered = over;
+                                s.hovered = next_hovered;
 
                                 if let Some(delay) = auto_hide_delay {
-                                    if over {
+                                    if next_hovered {
                                         s.cancel_auto_hide();
-                                    } else {
+                                    } else if s.fade_progress > 0.001 || s.revealed_until_timeout {
                                         s.schedule_auto_hide(delay, current_view, cx);
                                     }
                                 }
