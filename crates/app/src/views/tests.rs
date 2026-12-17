@@ -1535,6 +1535,48 @@ async fn settings_dialog_opens_as_modal_and_persists_preferences(cx: &mut TestAp
 }
 
 #[gpui::test]
+async fn settings_dialog_preserves_zoom_when_leaving_non_appearance_pages(cx: &mut TestAppContext) {
+    init_test_app(cx);
+
+    let dir = TempDir::new().expect("temp dir");
+    let runtime = AppRuntime::open_in_memory(dir.path()).expect("in-memory runtime");
+    let (view, visual_cx) = mount_main_view(runtime, cx);
+
+    let (store, overlays, dialog) = view.read_with(visual_cx, |v, _| {
+        (
+            v.state().clone(),
+            v.overlays().clone(),
+            v.settings_dialog().clone(),
+        )
+    });
+
+    let zoom = store.update(visual_cx, |store, cx| {
+        assert!(store.step_font_sizes(1.0, cx));
+
+        (
+            store.preferences().font_size,
+            store.preferences().transcript_font_size,
+        )
+    });
+
+    overlays.update(visual_cx, |o, cx| o.open_settings(cx));
+    visual_cx.run_until_parked();
+
+    dialog.update(visual_cx, |d, cx| {
+        d.set_section_for_test(SettingsSection::Shortcuts, cx)
+    });
+
+    overlays.update(visual_cx, |o, cx| o.dismiss_dialogs(cx));
+    visual_cx.run_until_parked();
+
+    store.read_with(visual_cx, |store, _| {
+        let prefs = store.preferences();
+
+        assert_eq!((prefs.font_size, prefs.transcript_font_size), zoom);
+    });
+}
+
+#[gpui::test]
 async fn settings_dialog_exit_transition_respects_reduce_motion(cx: &mut TestAppContext) {
     let temp_dir = TempDir::new().expect("temp data dir");
     let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");

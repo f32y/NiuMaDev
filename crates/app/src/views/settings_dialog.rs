@@ -519,8 +519,11 @@ impl SettingsDialog {
     fn close_all_transient_popovers(&mut self, cx: &mut Context<Self>) {
         self.frame_rate_select_open = false;
 
-        self.appearance_panel
-            .update(cx, |panel, cx| panel.close_transient_popovers(cx));
+        // The appearance panel commits font inputs on close. Hidden inputs can predate a zoom.
+        if self.section == SettingsSection::Appearance {
+            self.appearance_panel
+                .update(cx, |panel, cx| panel.close_transient_popovers(cx));
+        }
 
         self.shortcuts_panel
             .update(cx, |panel, cx| panel.close_transient_popovers(cx));
@@ -571,7 +574,9 @@ impl SettingsDialog {
                 .update(cx, |panel, _cx| panel.on_deactivated());
         }
 
-        self.close_all_transient_popovers(cx);
+        if self.was_open {
+            self.close_all_transient_popovers(cx);
+        }
 
         self.section = section;
 
