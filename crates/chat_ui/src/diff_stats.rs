@@ -1,4 +1,4 @@
-//! High-performance `imara-diff` line differ, shared 128-entry LRU cache, file type badges,
+//! High-performance `imara-diff` line differ, shared 128-entry LRU cache,
 //! and bounded unified diff hunk builder.
 
 pub use nmd_chat_core::diff::MaterializedDiffLineKind as DiffLineKind;
@@ -7,17 +7,16 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
-use std::path::Path;
 use std::sync::Arc;
 
-use gpui::{Hsla, SharedString};
+use gpui::SharedString;
 use nmd_base::path::{
     short_display_path as protocol_short_display_path,
     split_display_file_path as protocol_split_display_file_path,
 };
 use nmd_chat_core::diff::{format_unified_patch_lines, materialize_tool_diff};
 use nmd_protocol::chat::{ToolDiff, ToolDiffChangeKind};
-use nmd_ui::{Theme, hex_hsla};
+use nmd_ui::FileIconId;
 use rustc_hash::FxHashMap;
 
 use crate::cache_util::{FNV_OFFSET_BASIS, fnv_mix};
@@ -26,153 +25,6 @@ pub const INITIAL_VISIBLE_DIFF_LINES: usize = 160;
 pub const DIFF_CACHE_CAPACITY: usize = 128;
 
 const MAX_STORED_DIFF_LINES: usize = 2_000;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum FileBadgeTone {
-    Rust,
-    TypeScript,
-    JavaScript,
-    Markup,
-    Data,
-    Shell,
-    Neutral,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct FileExtBadge {
-    pub label: &'static str,
-    pub tone: FileBadgeTone,
-}
-
-impl FileExtBadge {
-    pub fn from_path(path: &str) -> Self {
-        let ext = Path::new(path)
-            .extension()
-            .and_then(|value| value.to_str())
-            .map(str::to_ascii_lowercase);
-
-        match ext.as_deref() {
-            Some("rs") => Self {
-                label: "RS",
-                tone: FileBadgeTone::Rust,
-            },
-            Some("ts") => Self {
-                label: "TS",
-                tone: FileBadgeTone::TypeScript,
-            },
-            Some("tsx") => Self {
-                label: "TSX",
-                tone: FileBadgeTone::TypeScript,
-            },
-            Some("js" | "mjs" | "cjs") => Self {
-                label: "JS",
-                tone: FileBadgeTone::JavaScript,
-            },
-            Some("jsx") => Self {
-                label: "JSX",
-                tone: FileBadgeTone::JavaScript,
-            },
-            Some("json") => Self {
-                label: "JSON",
-                tone: FileBadgeTone::Data,
-            },
-            Some("toml") => Self {
-                label: "TOML",
-                tone: FileBadgeTone::Data,
-            },
-            Some("yaml" | "yml") => Self {
-                label: "YAML",
-                tone: FileBadgeTone::Data,
-            },
-            Some("md" | "markdown") => Self {
-                label: "MD",
-                tone: FileBadgeTone::Neutral,
-            },
-            Some("html" | "htm") => Self {
-                label: "HTML",
-                tone: FileBadgeTone::Markup,
-            },
-            Some("css" | "scss") => Self {
-                label: "CSS",
-                tone: FileBadgeTone::TypeScript,
-            },
-            Some("sh" | "bash" | "zsh") => Self {
-                label: "SH",
-                tone: FileBadgeTone::Shell,
-            },
-            Some("py") => Self {
-                label: "PY",
-                tone: FileBadgeTone::TypeScript,
-            },
-            Some("go") => Self {
-                label: "GO",
-                tone: FileBadgeTone::TypeScript,
-            },
-            Some("sql") => Self {
-                label: "SQL",
-                tone: FileBadgeTone::Data,
-            },
-            Some("swift") => Self {
-                label: "SWF",
-                tone: FileBadgeTone::Rust,
-            },
-            _ => Self {
-                label: "FILE",
-                tone: FileBadgeTone::Neutral,
-            },
-        }
-    }
-
-    pub fn color(self, theme: &Theme) -> Hsla {
-        let dark = theme.is_dark();
-
-        match self.tone {
-            FileBadgeTone::Rust => {
-                if dark {
-                    hex_hsla(0xf59e0b)
-                } else {
-                    hex_hsla(0xb45309)
-                }
-            }
-            FileBadgeTone::TypeScript => {
-                if dark {
-                    hex_hsla(0x60a5fa)
-                } else {
-                    hex_hsla(0x2563eb)
-                }
-            }
-            FileBadgeTone::JavaScript => {
-                if dark {
-                    hex_hsla(0xfacc15)
-                } else {
-                    hex_hsla(0xa16207)
-                }
-            }
-            FileBadgeTone::Markup => {
-                if dark {
-                    hex_hsla(0xf97316)
-                } else {
-                    hex_hsla(0xc2410c)
-                }
-            }
-            FileBadgeTone::Data => {
-                if dark {
-                    hex_hsla(0x34d399)
-                } else {
-                    hex_hsla(0x047857)
-                }
-            }
-            FileBadgeTone::Shell => {
-                if dark {
-                    hex_hsla(0x4ade80)
-                } else {
-                    hex_hsla(0x15803d)
-                }
-            }
-            FileBadgeTone::Neutral => theme.fg_muted,
-        }
-    }
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DiffPreviewLine {
@@ -186,7 +38,7 @@ pub struct DiffPreviewLine {
 pub struct FileDiffSummary {
     pub path: SharedString,
     pub display_name: SharedString,
-    pub badge: FileExtBadge,
+    pub icon: FileIconId,
     pub change_kind: ToolDiffChangeKind,
     pub added: usize,
     pub deleted: usize,
@@ -427,7 +279,7 @@ fn compute_tool_diff_uncached(diff: &ToolDiff, content_hash: u64) -> FileDiffSum
     FileDiffSummary {
         path: SharedString::from(diff.path.clone()),
         display_name: short_display_path(&diff.path),
-        badge: FileExtBadge::from_path(&diff.path),
+        icon: FileIconId::from_file_path(&diff.path),
         change_kind: materialized.change_kind,
         added: materialized.added,
         deleted: materialized.deleted,

@@ -10,7 +10,7 @@ use gpui::{
 };
 use nmd_i18n::tr;
 use nmd_protocol::chat::{FileReference, FileReferenceKind, SlashCommand, SlashCommandKind};
-use nmd_ui::{ActiveTheme, Icon, IconName, OVERLAY_PRIORITY_POPOVER, Scrollbar};
+use nmd_ui::{ActiveTheme, FileIcon, OVERLAY_PRIORITY_POPOVER, Scrollbar};
 
 use crate::client_commands::MergedSlashCommand;
 
@@ -431,7 +431,7 @@ pub fn render_completion_popup(
             let hover_cb = Rc::clone(&on_hover);
 
             let row_content = match item {
-                CompletionItem::File(file_ref) => render_file_row(file_ref, selected, cx),
+                CompletionItem::File(file_ref) => render_file_row(file_ref, cx),
                 CompletionItem::Command {
                     command,
                     is_builtin,
@@ -513,19 +513,9 @@ pub fn render_completion_popup(
         .into_any_element()
 }
 
-fn render_file_row(file_ref: &FileReference, selected: bool, cx: &App) -> AnyElement {
+fn render_file_row(file_ref: &FileReference, cx: &App) -> AnyElement {
     let theme = cx.theme();
-
-    let icon = match file_ref.kind {
-        FileReferenceKind::Directory => IconName::Folder,
-        FileReferenceKind::File => {
-            if is_code_path(&file_ref.relative_path) {
-                IconName::FileCode
-            } else {
-                IconName::FileText
-            }
-        }
-    };
+    let is_dir = file_ref.kind == FileReferenceKind::Directory;
 
     let (base, dir) = split_display_path(&file_ref.relative_path);
 
@@ -535,11 +525,7 @@ fn render_file_row(file_ref: &FileReference, selected: bool, cx: &App) -> AnyEle
         .gap(px(8.0))
         .flex_1()
         .min_w_0()
-        .child(Icon::new(icon).size(px(13.5)).color(if selected {
-            theme.accent
-        } else {
-            theme.fg_muted
-        }))
+        .child(FileIcon::from_path(&file_ref.relative_path, is_dir, false).size(px(14.0)))
         .child(
             div()
                 .flex_shrink_0()
@@ -684,38 +670,6 @@ fn split_display_path(relative: &str) -> (&str, &str) {
         Some((dir, base)) if !base.is_empty() => (base, dir),
         _ => (relative, ""),
     }
-}
-
-fn is_code_path(path: &str) -> bool {
-    let ext = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
-
-    matches!(
-        ext.as_str(),
-        "rs" | "ts"
-            | "tsx"
-            | "js"
-            | "jsx"
-            | "py"
-            | "go"
-            | "c"
-            | "cc"
-            | "cpp"
-            | "h"
-            | "hpp"
-            | "java"
-            | "kt"
-            | "swift"
-            | "rb"
-            | "sh"
-            | "zsh"
-            | "toml"
-            | "json"
-            | "yaml"
-            | "yml"
-            | "html"
-            | "css"
-            | "sql"
-    )
 }
 
 fn is_valid_mention_boundary(ch: char) -> bool {

@@ -10,11 +10,12 @@ use nmd_chat_core::{extract_focus_label, extract_thought_headline, is_internal_p
 use nmd_protocol::chat::{
     PlanStep, ThoughtItem, ToolCallItem, ToolCallKind, ToolCallStatus, TranscriptItem, TurnOutcome,
 };
+use nmd_ui::FileIconId;
 use rustc_hash::FxHashSet;
 
 use super::rows::{PreparedRow, SemanticWorkGroup, WorkGroupRow, WorkStep};
 use super::{CachedRow, PrevRowsByKey, reuse_or_build};
-use crate::diff_stats::{FileExtBadge, compute_tool_diff_summary, short_display_path};
+use crate::diff_stats::{compute_tool_diff_summary, short_display_path};
 use crate::image_cache::is_previewable_image_path;
 
 const IMAGE_VIEW_TOOL_NAMES: &[&str] = &[
@@ -389,7 +390,7 @@ fn push_tool_steps(group_key: &str, tool: &ToolCallItem, out: &mut Vec<WorkStep>
                         path: SharedString::from(loc.path.clone()),
                         display_name: short_display_path(&loc.path),
                         line_hint: loc.line.map(|line| SharedString::from(format!("#L{line}"))),
-                        badge: FileExtBadge::from_path(&loc.path),
+                        icon: FileIconId::from_file_path(&loc.path),
                         status: tool.status,
                     });
                 }

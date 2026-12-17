@@ -139,6 +139,9 @@ def main() -> int:
         (shell_ext_name, source_shell_ext),
         *runtime_sources,
     ]
+    third_party_licenses = repo_root / "THIRD_PARTY_LICENSES.md"
+    if third_party_licenses.is_file():
+        files_to_pack.append(("THIRD_PARTY_LICENSES.md", third_party_licenses))
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
         for arcname, src in files_to_pack:
             zf.write(src, arcname=arcname)

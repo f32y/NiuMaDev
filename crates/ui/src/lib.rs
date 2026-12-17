@@ -18,6 +18,7 @@ pub use crate::context_menu::{
     ContextMenu, ContextMenuIcon, ContextMenuItem, is_primary_modifier, primary_shortcut_label,
 };
 pub use crate::drag_preview::{DragGrip, DragPreviewPill};
+pub use crate::file_icon::{FileIcon, FileIconId, SvgIconId, clear_file_icon_cache};
 pub use crate::find_bar::FindBar;
 pub use crate::floating_scroll_pill::FloatingScrollPill;
 pub use crate::font_select::{
@@ -99,6 +100,7 @@ mod collapsible_pane;
 mod color_swatch;
 mod context_menu;
 mod drag_preview;
+mod file_icon;
 mod find_bar;
 mod floating_scroll_pill;
 mod font_select;

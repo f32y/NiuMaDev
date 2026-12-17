@@ -4825,6 +4825,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "nmd_file_icons"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "resvg",
+]
+
+[[package]]
 name = "nmd_i18n"
 version = "0.1.0"
 dependencies = [
@@ -5055,6 +5063,7 @@ name = "nmd_ui"
 version = "0.1.0"
 dependencies = [
  "gpui",
+ "nmd_file_icons",
  "rustc-hash 2.1.4",
  "unicode-segmentation",
 ]

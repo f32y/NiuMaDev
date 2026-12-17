@@ -11,10 +11,11 @@ use gpui::{
 };
 use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, AnimatedPresence, Checkbox, CollapsibleReveal,
-    ConfirmDialog, ConfirmTone, HorizontalScrollArea, MAX_TOASTS, ModalDialog, OverlayHost,
-    OverlayLayer, OverlayMotion, Radio, ScrollArea, Scrollbar, SegmentOption, SegmentedControl,
-    SettingRow, SubmitShortcut, TextAreaEvent, TextAreaView, TextInputEvent, TextInputView,
-    ToastQueue, ToastTone, ToastViewport, ToggleSwitch, ValueStepper, render_rotating_chevron,
+    ConfirmDialog, ConfirmTone, FileIcon, FileIconId, HorizontalScrollArea, MAX_TOASTS,
+    ModalDialog, OverlayHost, OverlayLayer, OverlayMotion, Radio, ScrollArea, Scrollbar,
+    SegmentOption, SegmentedControl, SettingRow, SubmitShortcut, TextAreaEvent, TextAreaView,
+    TextInputEvent, TextInputView, ToastQueue, ToastTone, ToastViewport, ToggleSwitch,
+    ValueStepper, clear_file_icon_cache, render_rotating_chevron,
 };
 
 #[gpui::test]
@@ -3518,4 +3519,78 @@ fn scroll_area_keyed_auto_height_clamps_to_max_h_scrolls_and_avoids_idle_redraws
         after_interact,
         "ScrollArea::keyed must settle with zero extra redraws after scrollbar interaction"
     );
+}
+
+#[gpui::test]
+fn file_icon_rasterizes_and_settles_with_zero_extra_redraws(cx: &mut TestAppContext) {
+    struct FileIconShowcase {
+        render_count: Cell<usize>,
+        icons: Vec<FileIconId>,
+    }
+
+    impl Render for FileIconShowcase {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            self.render_count.set(self.render_count.get() + 1);
+
+            let mut row = div().flex().items_center().gap(px(6.0)).p(px(8.0));
+
+            for &icon in &self.icons {
+                row = row.child(FileIcon::new(icon).size(px(14.0)));
+            }
+
+            row
+        }
+    }
+
+    cx.update(|cx| {
+        nmd_ui::init(cx, WindowAppearance::Dark);
+        clear_file_icon_cache(cx);
+    });
+
+    let icons = vec![
+        FileIconId::from_file_path("src/main.rs"),
+        FileIconId::from_file_path("crates/ui/src/file_icon.rs"),
+        FileIconId::from_file_path("Cargo.toml"),
+        FileIconId::from_folder_path("crates/chat_ui/src", false),
+        FileIconId::from_file_path("unknown.no_such_ext"),
+    ];
+
+    let (first_view, first_cx) = cx.add_window_view(|_window, _cx| FileIconShowcase {
+        render_count: Cell::new(0),
+        icons: icons.clone(),
+    });
+
+    first_cx.run_until_parked();
+
+    let settled = first_view.read_with(first_cx, |v, _| v.render_count.get());
+
+    assert_eq!(
+        settled, 2,
+        "4 distinct uncached FileIcons in one frame must coalesce into 1 initial render + 1 batched redraw"
+    );
+
+    first_cx.run_until_parked();
+
+    assert_eq!(
+        first_view.read_with(first_cx, |v, _| v.render_count.get()),
+        settled,
+        "FileIcon must settle with zero idle redraws once rasterized"
+    );
+
+    // A second view rendering the same already-cached icons must hit the cache synchronously
+    // with a single render pass and zero follow-up invalidations.
+    let (second_view, second_cx) = cx.add_window_view(|_window, _cx| FileIconShowcase {
+        render_count: Cell::new(0),
+        icons,
+    });
+
+    second_cx.run_until_parked();
+
+    assert_eq!(
+        second_view.read_with(second_cx, |v, _| v.render_count.get()),
+        1,
+        "cached FileIcon sprites must render synchronously in one pass without extra redraws"
+    );
+
+    second_cx.update(|_window, cx| clear_file_icon_cache(cx));
 }

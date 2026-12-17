@@ -156,6 +156,10 @@ def main() -> int:
 
     shutil.copy2(binary, macos_dir / "NiuMaDev")
 
+    third_party_licenses = root / "THIRD_PARTY_LICENSES.md"
+    if third_party_licenses.is_file():
+        shutil.copy2(third_party_licenses, resources_dir / "THIRD_PARTY_LICENSES.md")
+
     framework = binary.parent / "Sparkle.framework"
     if not framework.is_dir():
         die(f"no Sparkle.framework beside {binary}; build first")

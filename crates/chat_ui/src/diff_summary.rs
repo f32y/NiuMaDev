@@ -11,8 +11,8 @@ use gpui::{
 use nmd_i18n::tr;
 use nmd_protocol::chat::ToolDiffChangeKind;
 use nmd_ui::{
-    ActiveTheme, AnimatedDisclosureSet, CollapsibleReveal, HoverActionBar, HoverActionItem, Icon,
-    IconName, Theme, render_rotating_chevron,
+    ActiveTheme, AnimatedDisclosureSet, CollapsibleReveal, FileIcon, HoverActionBar,
+    HoverActionItem, Icon, IconName, Theme, render_rotating_chevron,
 };
 
 use crate::diff_card::{
@@ -238,15 +238,10 @@ fn render_diff_summary_card(
                 cx,
             );
 
-            let mut badge_el = div()
-                .flex_shrink_0()
-                .text_size(px(10.5))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(file.badge.color(theme))
-                .child(file.badge.label);
+            let mut icon_el = FileIcon::new(file.icon).size(px(14.0));
 
             if is_deleted {
-                badge_el = badge_el.opacity(0.65);
+                icon_el = icon_el.opacity(0.65);
             }
 
             let mut base_name_el = div()
@@ -273,7 +268,7 @@ fn render_diff_summary_card(
                 .gap(px(7.0))
                 .min_w_0()
                 .flex_1()
-                .child(badge_el)
+                .child(icon_el)
                 .child(base_name_el);
 
             if let Some(dir) = dir_name {

@@ -1043,6 +1043,7 @@
     "copy_system_info": "Copy System Info",
     "system_info_copied": "System info copied to clipboard",
     "view_releases": "View Releases",
+    "third_party_licenses": "Third-Party Licenses",
     "open_data_dir": "Open Data Folder",
     "rerun_onboarding": "Run Initial Setup",
     "version": "Version"

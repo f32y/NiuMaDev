@@ -12,6 +12,7 @@ members = [
     "crates/chat",
     "crates/chat_core",
     "crates/chat_ui",
+    "crates/file_icons",
     "crates/i18n",
     "crates/mobile",
     "crates/platform",
@@ -42,6 +43,7 @@ nmd_base = { path = "crates/base" }
 nmd_chat = { path = "crates/chat" }
 nmd_chat_core = { path = "crates/chat_core" }
 nmd_chat_ui = { path = "crates/chat_ui" }
+nmd_file_icons = { path = "crates/file_icons" }
 nmd_i18n = { path = "crates/i18n", default-features = false }
 nmd_platform = { path = "crates/platform" }
 nmd_profiling = { path = "crates/profiling" }
@@ -70,6 +72,7 @@ bytes = "1.12"
 chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 embed-resource = "3.0.12"
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 futures = "0.3"
 gethostname = "1.1.0"
 getrandom = { version = "0.4", features = ["wasm_js"] }

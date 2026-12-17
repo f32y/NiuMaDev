@@ -23,6 +23,9 @@ pub const WINDOWS_SHELL_EXTENSION_DLL: &str = "NmdShellExt.dll";
 pub const AWAIT_EXIT_FLAG: &str = "--await-exit";
 pub const GITHUB_RELEASES_URL: &str = "https://github.com/f32y/NiuMaDev/releases";
 
+pub const GITHUB_THIRD_PARTY_LICENSES_URL: &str =
+    "https://github.com/f32y/NiuMaDev/blob/main/THIRD_PARTY_LICENSES.md";
+
 pub const APP_KEYRING_IDENTITY: KeyringIdentity = KeyringIdentity {
     macos_service: "io.f32.NiuMaDev.secret-key",
     linux_service: "niumadev",

@@ -10,8 +10,9 @@ use nmd_protocol::chat::{
     NoticeKind, NoticeLevel, PlanStep, QuestionAnswerOutcome, QuestionAnswerReceiptEntry,
     SubagentSummary, ToolCallKind, ToolCallStatus, TurnOutcome,
 };
+use nmd_ui::FileIconId;
 
-use crate::diff_stats::{FileDiffSummary, FileExtBadge};
+use crate::diff_stats::FileDiffSummary;
 use crate::markdown::MarkdownBlock;
 
 #[derive(Clone, Debug)]
@@ -59,7 +60,7 @@ pub enum WorkStep {
         path: SharedString,
         display_name: SharedString,
         line_hint: Option<SharedString>,
-        badge: FileExtBadge,
+        icon: FileIconId,
         status: ToolCallStatus,
     },
     Edit {

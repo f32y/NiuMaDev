@@ -7,7 +7,8 @@ use gpui::{
     StatefulInteractiveElement, Styled, StyledText, Window, div, px, relative,
 };
 use nmd_i18n::tr;
-use nmd_ui::{ActiveTheme, HoverActionBar, HoverActionItem, IconName, SurfaceRim};
+use nmd_protocol::chat::FileReferenceKind;
+use nmd_ui::{ActiveTheme, FileIcon, HoverActionBar, HoverActionItem, IconName, SurfaceRim};
 
 use crate::diff_summary::format_exact_timestamp;
 use crate::grouper::UserRow;
@@ -75,6 +76,8 @@ pub fn render_user_bubble(
         let mut chips = div().flex().flex_wrap().items_center().gap(px(6.0));
 
         for file_ref in &row.references {
+            let is_dir = file_ref.kind == FileReferenceKind::Directory;
+
             chips = chips.child(
                 div()
                     .flex()
@@ -87,6 +90,9 @@ pub fn render_user_bubble(
                     .text_size(px(11.5))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.fg_secondary)
+                    .child(
+                        FileIcon::from_path(&file_ref.relative_path, is_dir, false).size(px(12.5)),
+                    )
                     .child(format!("@{}", file_ref.relative_path)),
             );
         }

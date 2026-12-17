@@ -10,8 +10,8 @@ use gpui::{
 use nmd_i18n::tr;
 use nmd_protocol::chat::{ToolCallKind, ToolCallStatus, ToolDiffChangeKind, TurnOutcome};
 use nmd_ui::{
-    ActiveTheme, AnimatedDisclosureSet, CollapsibleReveal, DotPulseSpinner, Icon, IconName,
-    ShimmerText, Theme, render_rotating_chevron,
+    ActiveTheme, AnimatedDisclosureSet, CollapsibleReveal, DotPulseSpinner, FileIcon, Icon,
+    IconName, ShimmerText, Theme, render_rotating_chevron,
 };
 
 use crate::diff_card::{
@@ -40,7 +40,7 @@ struct WorkGroupTypography {
     io_code: f32,
     io_line_height: f32,
     meta: f32,
-    badge: f32,
+    file_icon: f32,
     header_chevron: f32,
     group_chevron: f32,
 }
@@ -58,7 +58,7 @@ impl WorkGroupTypography {
             io_code,
             io_line_height: (io_code * 1.48).round(),
             meta: (primary - 2.0).max(9.0),
-            badge: (primary - 2.5).max(9.0),
+            file_icon: (primary + 0.5).max(12.0),
             header_chevron: (primary - 0.5).max(11.0),
             group_chevron: (primary - 1.0).max(11.0),
         }
@@ -598,7 +598,7 @@ fn render_work_step(
             path,
             display_name,
             line_hint,
-            badge,
+            icon,
             status,
         } => {
             let local_image =
@@ -624,14 +624,7 @@ fn render_work_step(
                         .text_color(theme.fg_muted)
                         .child(tr!(cx, "chat.analyzed_file")),
                 )
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .text_size(px(typo.badge))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(badge.color(theme))
-                        .child(badge.label),
-                )
+                .child(FileIcon::new(*icon).size(px(typo.file_icon)))
                 .child(
                     div()
                         .min_w_0()
@@ -712,6 +705,12 @@ fn render_work_step(
                 ToolDiffChangeKind::Edited => tr!(cx, "chat.edited_file"),
             };
 
+            let mut file_icon = FileIcon::new(summary.icon).size(px(typo.file_icon));
+
+            if !can_open {
+                file_icon = file_icon.opacity(0.65);
+            }
+
             let mut left = div()
                 .flex()
                 .items_center()
@@ -725,14 +724,7 @@ fn render_work_step(
                         .text_color(theme.fg_muted)
                         .child(verb),
                 )
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .text_size(px(typo.badge))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(summary.badge.color(theme))
-                        .child(summary.badge.label),
-                )
+                .child(file_icon)
                 .child(
                     div()
                         .min_w_0()
@@ -1278,7 +1270,7 @@ mod tests {
         assert!((default_typo.detail - 13.0).abs() < f32::EPSILON);
         assert!((default_typo.io_code - 12.5).abs() < f32::EPSILON);
         assert!((default_typo.meta - 12.0).abs() < f32::EPSILON);
-        assert!((default_typo.badge - 11.5).abs() < f32::EPSILON);
+        assert!((default_typo.file_icon - 14.5).abs() < f32::EPSILON);
 
         let min_typo =
             WorkGroupTypography::from_theme(&theme_with_transcript_size(TRANSCRIPT_FONT_SIZE_MIN));
@@ -1288,7 +1280,7 @@ mod tests {
         assert!((min_typo.detail - 9.5).abs() < f32::EPSILON);
         assert!((min_typo.io_code - 9.5).abs() < f32::EPSILON);
         assert!((min_typo.meta - 9.0).abs() < f32::EPSILON);
-        assert!((min_typo.badge - 9.0).abs() < f32::EPSILON);
+        assert!((min_typo.file_icon - 12.0).abs() < f32::EPSILON);
 
         let max_typo =
             WorkGroupTypography::from_theme(&theme_with_transcript_size(TRANSCRIPT_FONT_SIZE_MAX));
@@ -1298,6 +1290,6 @@ mod tests {
         assert!((max_typo.detail - 23.0).abs() < f32::EPSILON);
         assert!((max_typo.io_code - 22.5).abs() < f32::EPSILON);
         assert!((max_typo.meta - 22.0).abs() < f32::EPSILON);
-        assert!((max_typo.badge - 21.5).abs() < f32::EPSILON);
+        assert!((max_typo.file_icon - 24.5).abs() < f32::EPSILON);
     }
 }

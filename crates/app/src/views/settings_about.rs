@@ -20,7 +20,7 @@ use nmd_updater::UpdateDownloadProgress;
 use super::ShellOverlayState;
 use super::onboarding_dialog::OnboardingMode;
 use crate::APP_ICON_ASSET_PATH;
-use crate::app_identity::GITHUB_RELEASES_URL;
+use crate::app_identity::{GITHUB_RELEASES_URL, GITHUB_THIRD_PARTY_LICENSES_URL};
 use crate::app_state::AppState;
 use crate::update::{AppUpdateState, AppUpdateStatus, UpdaterController};
 
@@ -159,6 +159,18 @@ impl AboutSettingsPanel {
                     .on_click(|_event, _window, cx| {
                         cx.open_url(GITHUB_RELEASES_URL);
                     }),
+            )
+            .child(
+                Button::new(
+                    "about-third-party-licenses-btn",
+                    tr!(cx, "about.third_party_licenses"),
+                )
+                .size(UiSize::Sm)
+                .secondary()
+                .icon(IconName::ExternalLink)
+                .on_click(|_event, _window, cx| {
+                    cx.open_url(GITHUB_THIRD_PARTY_LICENSES_URL);
+                }),
             );
 
         if let Some(path) = data_dir_path {

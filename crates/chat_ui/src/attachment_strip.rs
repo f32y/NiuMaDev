@@ -9,7 +9,7 @@ use gpui::{
     Window, div, img, px,
 };
 use nmd_protocol::chat::{FileReference, FileReferenceKind};
-use nmd_ui::{ActiveTheme, Icon, IconName, tooltip_text};
+use nmd_ui::{ActiveTheme, FileIcon, Icon, IconName, tooltip_text};
 
 pub type AttachmentIndexFn = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 
@@ -126,11 +126,7 @@ pub fn render_attachment_strip(
     }
 
     for (idx, file_ref) in references.iter().enumerate() {
-        let icon = match file_ref.kind {
-            FileReferenceKind::Directory => IconName::Folder,
-            FileReferenceKind::File => IconName::FileCode,
-        };
-
+        let is_dir = file_ref.kind == FileReferenceKind::Directory;
         let full_path_tooltip = SharedString::from(file_ref.absolute_path.clone());
         let on_remove_ref = Rc::clone(&handlers.on_remove_reference);
 
@@ -150,7 +146,7 @@ pub fn render_attachment_strip(
                 .border_color(theme.border_subtle)
                 .bg(theme.bg_control)
                 .tooltip(tooltip_text(full_path_tooltip))
-                .child(Icon::new(icon).size(px(12.0)).color(theme.fg_muted))
+                .child(FileIcon::from_path(&file_ref.relative_path, is_dir, false).size(px(13.0)))
                 .child(
                     div()
                         .min_w_0()

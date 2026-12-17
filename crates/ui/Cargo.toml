@@ -17,6 +17,7 @@ workspace = true
 
 [dependencies]
 gpui.workspace = true
+nmd_file_icons.workspace = true
 rustc-hash.workspace = true
 unicode-segmentation.workspace = true
 
