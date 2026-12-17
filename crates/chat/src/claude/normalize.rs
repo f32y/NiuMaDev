@@ -25,7 +25,7 @@ use crate::mcp_approvals::{
 };
 use crate::normalize_common::{
     ParsedMcpElicitation, build_effort_config_option, json_u64, options_from_presets,
-    parse_mcp_elicitation_request, truncate_chars,
+    parse_mcp_elicitation_request, truncate_chars, truncate_single_line,
 };
 use crate::provider_ops::{apply_env_overrides_and_unsets, set_env_key};
 
@@ -514,7 +514,7 @@ pub fn format_claude_tool_title(tool_name: &str, input: Option<&Value>) -> Strin
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|val| !val.is_empty())
-            .map(|val| format!("Bash: {}", truncate_chars(val, 80)))
+            .map(|val| format!("Bash: {}", truncate_single_line(val, 80)))
             .unwrap_or_else(|| tool_name.to_string()),
         "read" | "edit" | "write" | "multiedit" => obj
             .get("file_path")
@@ -1860,5 +1860,20 @@ mod tests {
         assert!(!comp.segments[0].deferred);
         assert_eq!(comp.segments[2].label, "MCP tools (deferred)");
         assert!(comp.segments[2].deferred);
+    }
+
+    #[test]
+    fn format_claude_tool_title_collapses_multiline_bash_commands() {
+        let input = json!({
+            "command": "python3 - <<'PY'\nimport os, glob, json\nprint(1)\nPY"
+        });
+
+        let title = super::format_claude_tool_title("Bash", Some(&input));
+
+        assert!(!title.contains('\n') && !title.contains('\r'));
+        assert_eq!(
+            title,
+            "Bash: python3 - <<'PY' import os, glob, json print(1) PY"
+        );
     }
 }

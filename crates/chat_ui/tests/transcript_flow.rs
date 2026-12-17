@@ -6258,3 +6258,101 @@ async fn unpressed_mouse_move_never_fabricates_or_extends_selection(cx: &mut Tes
         "unpressed MouseMove must preserve existing drag selection without extending to cursor"
     );
 }
+
+#[gpui::test]
+async fn streaming_work_group_collapses_multiline_tool_title_and_constrains_header(
+    cx: &mut TestAppContext,
+) {
+    let (chat_id, pane, visual_cx) =
+        mount_chat_view(cx, "chat-streaming-multiline-title", "NiuMaDev");
+
+    let multiline_title = "Run \"C:\\\\Program Files\\\\PowerShell\\\\7\\\\pwsh.exe\" -Command \"@'\nimport os, glob, json\nprint('hello')\"";
+
+    pane.update(visual_cx, |pane, cx| {
+        pane.apply_snapshot(
+            ChatSnapshot {
+                chat_id: chat_id.clone(),
+                cursor: ViewCursor {
+                    revision: 1,
+                    start_index: 0,
+                    end_index: 2,
+                    total_items: 2,
+                },
+                items: vec![
+                    user_item("u1", 1, "Run diagnostic script", 1_750_000_000_000),
+                    tool_item(
+                        "t1",
+                        1,
+                        ToolCallKind::Execute,
+                        ToolCallStatus::InProgress,
+                        multiline_title,
+                        None,
+                        1_750_000_001_000,
+                    ),
+                ],
+                slots: ViewSlots {
+                    phase: ChatPhase::Prompting,
+                    title: "Streaming Multiline".to_string(),
+                    ..ViewSlots::default()
+                },
+            },
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    let work_key = pane.read_with(visual_cx, |pane, _| {
+        pane.rows()
+            .iter()
+            .find_map(|row| match row.as_ref() {
+                PreparedRow::WorkGroup(wg) => {
+                    assert!(wg.streaming, "work group must be streaming");
+                    assert!(
+                        !wg.focus_label.contains('\n') && !wg.focus_label.contains('\r'),
+                        "streaming work group focus_label must be single-line: {:?}",
+                        wg.focus_label
+                    );
+                    assert!(
+                        wg.focus_label.contains("import os, glob, json"),
+                        "collapsed focus_label must retain subsequent line content: {:?}",
+                        wg.focus_label
+                    );
+
+                    for group in &wg.semantic_groups {
+                        for step in &group.steps {
+                            if let WorkStep::Command { summary, .. } = step {
+                                assert!(
+                                    !summary.contains('\n') && !summary.contains('\r'),
+                                    "command step summary must be single-line: {summary:?}"
+                                );
+                            }
+                        }
+                    }
+
+                    Some(wg.key.clone())
+                }
+                _ => None,
+            })
+            .expect("streaming work group row")
+    });
+
+    let root_selector: &'static str =
+        Box::leak(format!("work-group-root:{work_key}").into_boxed_str());
+
+    let header_selector: &'static str =
+        Box::leak(format!("work-group-header:{work_key}").into_boxed_str());
+
+    let root_bounds = visual_cx
+        .debug_bounds(root_selector)
+        .expect("streaming work group root bounds");
+
+    let header_bounds = visual_cx
+        .debug_bounds(header_selector)
+        .expect("streaming work group header bounds");
+
+    assert!(
+        header_bounds.right() <= root_bounds.right() + px(0.5),
+        "streaming work group header must stay within root bounds (header={header_bounds:?}, root={root_bounds:?})"
+    );
+}

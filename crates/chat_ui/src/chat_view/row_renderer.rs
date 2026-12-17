@@ -430,11 +430,14 @@ impl ChatView {
                     div()
                         .flex()
                         .items_center()
+                        .min_w_0()
+                        .max_w_full()
                         .min_h(px(24.0))
                         .my(px(6.0))
                         .child(
                             ShimmerText::new(status.key.clone(), label)
                                 .active(true)
+                                .truncate()
                                 .font_size(px(13.0)),
                         )
                         .into_any_element()

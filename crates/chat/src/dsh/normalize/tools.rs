@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 
+use nmd_base::format::collapse_whitespace;
 use nmd_protocol::chat::{ToolCallKind, ToolCallStatus, ToolDiff, ToolLocation};
 use serde_json::{Map, Value};
 
@@ -11,7 +12,7 @@ use crate::diff_builder::build_precomputed_tool_diff;
 use crate::mcp_approvals::{
     extract_mcp_target_from_tool_and_input, extract_shell_command_input, format_mcp_tool_display,
 };
-use crate::normalize_common::truncate_chars;
+use crate::normalize_common::truncate_single_line;
 
 #[derive(Clone, Debug)]
 pub struct ParsedDshToolCall {
@@ -316,10 +317,10 @@ pub(super) fn format_dsh_tool_title(
         if let Some(desc) = obj
             .get("description")
             .and_then(Value::as_str)
-            .map(str::trim)
+            .map(collapse_whitespace)
             .filter(|v| !v.is_empty())
         {
-            return desc.to_string();
+            return desc;
         }
 
         if let Some(cmd) = obj
@@ -328,7 +329,7 @@ pub(super) fn format_dsh_tool_title(
             .map(str::trim)
             .filter(|v| !v.is_empty())
         {
-            return truncate_chars(cmd, 100);
+            return truncate_single_line(cmd, 100);
         }
     }
 

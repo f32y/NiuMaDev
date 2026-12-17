@@ -13,7 +13,7 @@ use uuid::Uuid;
 use super::MAX_RAW_INPUT_PREVIEW_CHARS;
 use crate::agent_client::{PermissionDecision, QuestionDecision, UrlDecision};
 use crate::normalize_common::{
-    ParsedMcpElicitation, parse_mcp_elicitation_request, truncate_chars,
+    ParsedMcpElicitation, parse_mcp_elicitation_request, truncate_chars, truncate_single_line,
 };
 
 pub enum CodexNormalizedServerRequest {
@@ -73,7 +73,7 @@ pub fn normalize_codex_server_request(
             let prompt = PermissionPrompt {
                 permission_request_id: Uuid::new_v4().to_string(),
                 tool_call_id: ToolCallId::from(item_id),
-                title: format!("Run {}", truncate_chars(command, 80)),
+                title: format!("Run {}", truncate_single_line(command, 80)),
                 tool_kind: ToolCallKind::Execute,
                 is_question: false,
                 raw_input_preview: Some(truncate_chars(command, MAX_RAW_INPUT_PREVIEW_CHARS)),

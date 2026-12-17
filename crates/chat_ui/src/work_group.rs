@@ -142,6 +142,7 @@ pub fn render_work_group(
                         row.focus_label.clone(),
                     )
                     .active(true)
+                    .truncate()
                     .font_size(px(typo.primary)),
                 )
                 .child(
@@ -160,6 +161,7 @@ pub fn render_work_group(
 
             ShimmerText::new(SharedString::from(format!("{}-shimmer", row.key)), label)
                 .active(true)
+                .truncate()
                 .font_size(px(typo.primary))
                 .into_any_element()
         }
@@ -191,6 +193,8 @@ pub fn render_work_group(
         .flex()
         .items_center()
         .gap(px(6.0))
+        .min_w_0()
+        .max_w_full()
         .min_h(px(24.0))
         .cursor_pointer()
         .text_color(theme.fg_muted)

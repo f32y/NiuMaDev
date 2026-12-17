@@ -23,7 +23,7 @@ use crate::agent_client::{
 };
 use crate::diff_builder::build_precomputed_unified_diff;
 use crate::mcp_approvals::format_mcp_tool_display;
-use crate::normalize_common::{json_u64, truncate_chars};
+use crate::normalize_common::{json_u64, truncate_chars, truncate_single_line};
 
 pub const CODEX_FULL_ACCESS_UI_MODE: &str = "full-access";
 pub const CODEX_DEFAULT_MODE_ID: &str = "auto";
@@ -223,7 +223,7 @@ pub fn normalize_codex_item_started_event(item: &Map<String, Value>) -> Option<T
 
             let title = format!(
                 "Run {}",
-                truncate_chars(command.unwrap_or("shell command"), 80)
+                truncate_single_line(command.unwrap_or("shell command"), 80)
             );
 
             Some(TranscriptEvent::ToolCallStarted {
@@ -282,7 +282,7 @@ pub fn normalize_codex_item_started_event(item: &Map<String, Value>) -> Option<T
             let title = if query.is_empty() {
                 "Web search".to_string()
             } else {
-                format!("Search: {}", truncate_chars(query, 80))
+                format!("Search: {}", truncate_single_line(query, 80))
             };
 
             Some(TranscriptEvent::ToolCallStarted {
@@ -889,5 +889,35 @@ mod tests {
         assert_eq!(usage_no_window.window_tokens, 0);
         assert_eq!(usage_no_window.max_tokens(), None);
         assert_eq!(usage_no_window.used_percent(), None);
+    }
+
+    #[test]
+    fn command_execution_started_collapses_multiline_title_while_preserving_input_text() {
+        let multiline_cmd = "\"C:\\\\Program Files\\\\PowerShell\\\\7\\\\pwsh.exe\" -Command \"@'\nimport os, glob, json\nprint(1)\n'@\"";
+
+        let item = serde_json::json!({
+            "id": "cmd-1",
+            "type": "commandExecution",
+            "status": "inProgress",
+            "command": multiline_cmd,
+        });
+
+        let event =
+            super::normalize_codex_item_started_event(item.as_object().expect("json object"))
+                .expect("tool call started event");
+
+        let super::TranscriptEvent::ToolCallStarted {
+            title, input_text, ..
+        } = event
+        else {
+            panic!("expected ToolCallStarted");
+        };
+
+        assert!(
+            !title.contains('\n') && !title.contains('\r'),
+            "single-line tool title must not contain newlines: {title:?}"
+        );
+        assert!(title.starts_with("Run \"C:\\\\Program Files\\\\PowerShell\\\\7\\\\pwsh.exe\" -Command \"@' import os, glob,"));
+        assert_eq!(input_text.as_deref(), Some(multiline_cmd));
     }
 }

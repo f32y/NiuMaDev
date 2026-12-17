@@ -468,10 +468,12 @@ fn render_subagent_run_card(
         let subtitle_el: AnyElement = if is_active && summary.current_operation.is_some() {
             div()
                 .pl(px(36.0))
+                .min_w_0()
                 .overflow_hidden()
                 .child(
                     ShimmerText::new(SharedString::from(format!("{card_key}-live-op")), subtitle)
                         .active(true)
+                        .truncate()
                         .font_size(px(11.5))
                         .colors(theme.fg_muted, theme.fg_primary),
                 )

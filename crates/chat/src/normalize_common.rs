@@ -1,4 +1,4 @@
-use nmd_base::format::truncate_chars_plain;
+use nmd_base::format::{collapse_whitespace, truncate_chars_plain};
 use nmd_chat_core::fold_optional_freeform_fields;
 use nmd_protocol::chat::{
     ChatConfigOption, ConfigSelectOption, QuestionField, QuestionFieldKind, QuestionOption,
@@ -164,6 +164,14 @@ pub(crate) fn parse_mcp_elicitation_request(obj: &Map<String, Value>) -> ParsedM
 /// Truncates `text` to at most `max_chars` Unicode scalar values without splitting UTF-8 code points.
 pub(crate) fn truncate_chars(text: &str, max_chars: usize) -> String {
     truncate_chars_plain(text, max_chars)
+}
+
+/// Collapses contiguous whitespace (including newlines) into single spaces and truncates to
+/// `max_chars` Unicode scalar values for single-line tool titles and labels.
+pub(crate) fn truncate_single_line(text: &str, max_chars: usize) -> String {
+    let compact = collapse_whitespace(text);
+
+    truncate_chars_plain(&compact, max_chars)
 }
 
 /// Validates that `url` uses `http://` or `https://` and extracts a non-empty host suitable

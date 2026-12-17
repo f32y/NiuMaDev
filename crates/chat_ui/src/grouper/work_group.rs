@@ -4,6 +4,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
 use gpui::SharedString;
+use nmd_base::format::{collapse_whitespace, truncate_chars_plain};
 use nmd_base::path::short_display_path as protocol_short_display_path;
 use nmd_chat_core::{extract_focus_label, extract_thought_headline, is_internal_progress_tool};
 use nmd_protocol::chat::{
@@ -198,24 +199,26 @@ fn derive_focus_label(
         return SharedString::from(explicit_focus);
     }
 
+    let active_plan_step = active_plan_step
+        .map(collapse_whitespace)
+        .filter(|step| !step.is_empty());
+
     let thought_headline =
         latest_thought.and_then(|thought| extract_thought_headline(&thought.text));
 
     if let Some(tool) = latest_active_tool {
-        let focus = thought_headline
-            .or_else(|| active_plan_step.map(str::to_string))
-            .unwrap_or_else(|| {
-                let verb = tool_verb_label(tool.tool_kind);
-                let label = compact_tool_label(tool);
+        let focus = thought_headline.or(active_plan_step).unwrap_or_else(|| {
+            let verb = tool_verb_label(tool.tool_kind);
+            let label = compact_tool_label(tool);
 
-                format!("{verb} {label}")
-            });
+            format!("{verb} {label}")
+        });
 
         return SharedString::from(focus);
     }
 
     if let Some(step) = active_plan_step {
-        return SharedString::from(step.to_string());
+        return SharedString::from(step);
     }
 
     if let Some(headline) = thought_headline {
@@ -241,17 +244,17 @@ fn tool_verb_label(kind: ToolCallKind) -> &'static str {
 }
 
 fn compact_tool_label(tool: &ToolCallItem) -> String {
-    let title = tool.title.trim();
+    let title = collapse_whitespace(&tool.title);
 
     if !title.is_empty() {
-        return title.chars().take(120).collect();
+        return truncate_chars_plain(&title, 120);
     }
 
     if let Some(loc) = tool.locations.first() {
         return protocol_short_display_path(&loc.path);
     }
 
-    tool.name.clone()
+    collapse_whitespace(&tool.name)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

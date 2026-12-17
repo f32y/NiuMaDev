@@ -1,5 +1,6 @@
 //! ACP tool call normalization, title/input extraction, output truncation, and diff parsing.
 
+use nmd_base::format::{collapse_whitespace, truncate_chars_bounded};
 use nmd_base::id::ToolCallId;
 use nmd_base::path::normalize_local_path;
 use nmd_protocol::chat::{ToolCallKind, ToolCallStatus, ToolDiff, ToolLocation};
@@ -152,8 +153,9 @@ pub(super) fn normalize_tool_call_started(update: &Map<String, Value>) -> Vec<Cl
     let raw_title = update
         .get("title")
         .and_then(Value::as_str)
-        .unwrap_or("Tool call")
-        .to_string();
+        .map(collapse_whitespace)
+        .filter(|val| !val.is_empty())
+        .unwrap_or_else(|| "Tool call".to_string());
 
     let name = extract_tool_name(update).unwrap_or_else(|| raw_title.clone());
 
@@ -322,24 +324,23 @@ pub(super) fn resolve_acp_tool_title_and_input(
 
     if is_execute && let Some(cmd) = extract_shell_command_input(raw_input) {
         let title = match raw_title {
-            Some(existing) if !is_generic_acp_command_title(existing) => Some(existing.to_string()),
+            Some(existing) if !is_generic_acp_command_title(existing) => {
+                Some(collapse_whitespace(existing))
+            }
             _ => {
-                let compact = cmd.split_whitespace().collect::<Vec<_>>().join(" ");
+                let compact = collapse_whitespace(&cmd);
 
-                let shortened = if compact.chars().count() > 100 {
-                    format!("{}…", compact.chars().take(99).collect::<String>())
-                } else {
-                    compact
-                };
-
-                Some(shortened)
+                Some(truncate_chars_bounded(&compact, 100))
             }
         };
 
         return (title, Some(cmd));
     }
 
-    (raw_title.map(str::to_string), None)
+    (
+        raw_title.map(collapse_whitespace).filter(|t| !t.is_empty()),
+        None,
+    )
 }
 
 pub(super) fn extract_tool_name(update: &Map<String, Value>) -> Option<String> {

@@ -565,10 +565,10 @@ fn summarize_input_text(input: &str) -> Option<String> {
 }
 
 fn tool_preview_label(tc: &ToolCallItem) -> String {
-    let title = tc.title.trim();
+    let title = collapse_whitespace(&tc.title);
 
-    if !is_generic_tool_title(title) {
-        return truncate_chars(title, 100);
+    if !is_generic_tool_title(&title) {
+        return truncate_chars(&title, 100);
     }
 
     if let Some(diff) = tc.diffs.as_ref().and_then(|d| d.first()) {

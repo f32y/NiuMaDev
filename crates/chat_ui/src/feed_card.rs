@@ -351,6 +351,7 @@ impl RenderOnce for FeedTaskCard {
                                 working.current_step.clone(),
                             )
                             .active(true)
+                            .truncate()
                             .font_size(px(12.0))
                             .colors(theme.fg_secondary, theme.fg_primary),
                         ),
