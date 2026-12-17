@@ -42,7 +42,7 @@ pub(crate) struct RemoteSettingsPanel {
     relay_key_input: Entity<TextInputView>,
     show_web_qr: bool,
     status: Option<RemoteHostStatus>,
-    status_refresh_gen: u64,
+    status_task: Option<Task<()>>,
     busy: bool,
     inputs_hydrated: bool,
     poll_task: Option<Task<()>>,
@@ -111,8 +111,8 @@ impl RemoteSettingsPanel {
             this.refresh_status(cx);
         });
 
-        let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
-        let locale_sub = cx.observe_global::<UiLocale>(|_this, cx| cx.notify());
+        let theme_sub = cx.observe_global::<Theme>(Self::notify_if_active);
+        let locale_sub = cx.observe_global::<UiLocale>(Self::notify_if_active);
 
         Self {
             store,
@@ -126,7 +126,7 @@ impl RemoteSettingsPanel {
             relay_key_input,
             show_web_qr: false,
             status: None,
-            status_refresh_gen: 0,
+            status_task: None,
             busy: false,
             inputs_hydrated: false,
             poll_task: None,
@@ -137,12 +137,19 @@ impl RemoteSettingsPanel {
     pub fn on_activated(&mut self, cx: &mut Context<Self>) {
         self.inputs_hydrated = false;
 
-        self.refresh_status(cx);
         self.start_status_poller(cx);
+        self.refresh_status(cx);
     }
 
     pub fn on_deactivated(&mut self) {
         self.poll_task = None;
+        self.status_task = None;
+    }
+
+    fn notify_if_active(&mut self, cx: &mut Context<Self>) {
+        if self.poll_task.is_some() {
+            cx.notify();
+        }
     }
 
     fn start_status_poller(&mut self, cx: &mut Context<Self>) {
@@ -152,7 +159,9 @@ impl RemoteSettingsPanel {
 
                 let keep_going = weak
                     .update(cx, |this, cx| {
-                        this.refresh_status(cx);
+                        if this.status_task.is_none() {
+                            this.refresh_status(cx);
+                        }
                     })
                     .is_ok();
 
@@ -164,28 +173,32 @@ impl RemoteSettingsPanel {
     }
 
     fn refresh_status(&mut self, cx: &mut Context<Self>) {
-        self.status_refresh_gen = self.status_refresh_gen.wrapping_add(1);
+        if self.busy || self.poll_task.is_none() {
+            return;
+        }
 
-        let generation = self.status_refresh_gen;
-        let bridge = self.store.read(cx).runtime().clone();
+        let task = self.store.read(cx).runtime().remote_host_status(cx);
 
-        cx.spawn(async move |this, cx| {
-            let next = bridge.remote_host_status().await;
+        self.status_task = Some(cx.spawn(async move |this, cx| {
+            let next = task.await;
 
             let _ = this.update(cx, |this, cx| {
-                if this.status_refresh_gen != generation {
-                    return;
+                this.status_task = None;
+
+                if this.status != next || next.as_ref().is_some_and(|s| s.active_pairing.is_some())
+                {
+                    cx.notify();
                 }
 
                 this.apply_refreshed_status(next, cx);
             });
-        })
-        .detach();
+        }));
     }
 
     fn apply_refreshed_status(&mut self, next: Option<RemoteHostStatus>, cx: &mut Context<Self>) {
-        if let Some(ref status) = next
+        if self.poll_task.is_some()
             && !self.inputs_hydrated
+            && let Some(ref status) = next
         {
             self.inputs_hydrated = true;
 
@@ -227,17 +240,7 @@ impl RemoteSettingsPanel {
             });
         }
 
-        if self.status != next {
-            self.status = next;
-
-            cx.notify();
-        } else if self
-            .status
-            .as_ref()
-            .is_some_and(|s| s.active_pairing.is_some())
-        {
-            cx.notify();
-        }
+        self.status = next;
     }
 
     fn apply_patch(&mut self, patch: RemoteHostConfigPatch, cx: &mut Context<Self>) {
@@ -246,6 +249,7 @@ impl RemoteSettingsPanel {
         }
 
         self.busy = true;
+        self.status_task = None;
 
         cx.notify();
 
@@ -258,10 +262,10 @@ impl RemoteSettingsPanel {
 
                 match outcome {
                     Ok(status) => {
-                        this.status = Some(status);
                         this.inputs_hydrated = false;
 
-                        this.refresh_status(cx);
+                        // update_config returns the status after reconciling transports.
+                        this.apply_refreshed_status(Some(status), cx);
                     }
                     Err(err) => {
                         this.overlays.update(cx, |overlays, cx| {
@@ -272,10 +276,10 @@ impl RemoteSettingsPanel {
                                 cx,
                             );
                         });
-
-                        cx.notify();
                     }
                 }
+
+                this.notify_if_active(cx);
             });
         });
     }
@@ -365,10 +369,10 @@ impl RemoteSettingsPanel {
     }
 
     fn start_pairing(&mut self, cx: &mut Context<Self>) {
-        let bridge = self.store.read(cx).runtime().clone();
+        let task = self.store.read(cx).runtime().start_remote_pairing(cx);
 
         cx.spawn(async move |this, cx| {
-            let res = bridge.start_remote_pairing().await;
+            let res = task.await;
 
             let _ = this.update(cx, |this, cx| match res {
                 Ok(_) => this.refresh_status(cx),
@@ -455,7 +459,7 @@ impl RemoteSettingsPanel {
 
     #[cfg(test)]
     pub(crate) fn set_status_for_test(&mut self, status: RemoteHostStatus, cx: &mut Context<Self>) {
-        self.status_refresh_gen = self.status_refresh_gen.wrapping_add(1);
+        self.status_task = None;
         self.status = Some(status);
 
         cx.notify();
@@ -1102,5 +1106,72 @@ fn platform_display(platform: RemoteDevicePlatform) -> &'static str {
         RemoteDevicePlatform::Linux => "Linux",
         RemoteDevicePlatform::Web => "Web",
         RemoteDevicePlatform::Other => "Device",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+    use tempfile::TempDir;
+
+    use crate::app_runtime::AppRuntime;
+    use crate::views::settings_dialog::SettingsSection;
+    use crate::views::test_support::{
+        init_test_app, mount_main_view, pump_until, wait_for_runtime,
+    };
+
+    #[gpui::test]
+    async fn remote_settings_save_replaces_pending_refresh_and_close_stops_polling(
+        cx: &mut TestAppContext,
+    ) {
+        init_test_app(cx);
+
+        let dir = TempDir::new().expect("temp dir");
+        let runtime = AppRuntime::open_in_memory(dir.path()).expect("in-memory runtime");
+        let (view, visual_cx) = mount_main_view(runtime.clone(), cx);
+
+        wait_for_runtime(&runtime, visual_cx).await;
+
+        let (overlays, dialog) = view.read_with(visual_cx, |v, _| {
+            (v.overlays().clone(), v.settings_dialog().clone())
+        });
+
+        overlays.update(visual_cx, |o, cx| o.open_settings(cx));
+
+        let panel = dialog.update(visual_cx, |d, cx| {
+            d.set_section_for_test(SettingsSection::Remote, cx);
+
+            d.remote_panel_for_test().clone()
+        });
+
+        panel.update(visual_cx, |panel, cx| {
+            panel.refresh_status(cx);
+
+            assert!(panel.status_task.is_some());
+
+            panel
+                .device_name_input
+                .update(cx, |i, cx| i.set_value("  Test host  ", cx));
+
+            panel.save_device_name(cx);
+
+            assert!(panel.busy && panel.status_task.is_none());
+        });
+
+        assert!(pump_until(visual_cx, |cx| panel.read_with(cx, |p, _| !p.busy)).await);
+
+        panel.update(visual_cx, |panel, cx| {
+            assert_eq!(panel.status.as_ref().unwrap().device_name, "Test host");
+            assert_eq!(panel.device_name_input.read(cx).text(), "Test host");
+            assert!(panel.status_task.is_none());
+
+            panel.refresh_status(cx);
+        });
+
+        overlays.update(visual_cx, |o, cx| o.dismiss_dialogs(cx));
+
+        panel.read_with(visual_cx, |panel, _| {
+            assert!(panel.poll_task.is_none() && panel.status_task.is_none());
+        });
     }
 }

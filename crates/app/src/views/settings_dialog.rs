@@ -672,13 +672,16 @@ impl SettingsDialog {
     }
 
     fn refresh_remote_status(&mut self, cx: &mut Context<Self>) {
-        let bridge = self.store.read(cx).runtime().clone();
+        let task = self.store.read(cx).runtime().remote_host_status(cx);
 
         cx.spawn(async move |this, cx| {
-            let status = bridge.remote_host_status().await;
+            let status = task.await;
 
             let _ = this.update(cx, |this, cx| {
-                if this.remote_status != status {
+                if this.was_open
+                    && this.section == SettingsSection::Notifications
+                    && this.remote_status != status
+                {
                     this.remote_status = status;
 
                     cx.notify();

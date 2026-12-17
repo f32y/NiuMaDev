@@ -657,10 +657,14 @@ impl AppRuntime {
         self.inner.remote_host.lock().clone()
     }
 
-    pub async fn remote_host_status(&self) -> Option<RemoteHostStatus> {
-        let host = self.remote_host()?;
+    pub fn remote_host_status(
+        &self,
+        cx: &App,
+    ) -> impl Future<Output = Option<RemoteHostStatus>> + 'static {
+        let host = self.remote_host();
+        let task = Tokio::spawn(cx, async move { Some(host?.status().await) });
 
-        Some(host.status().await)
+        async move { task.await.ok().flatten() }
     }
 
     fn invalidate_provider_pools_async(&self, provider_id: Option<ProviderId>, cx: &App) {
@@ -701,12 +705,19 @@ impl AppRuntime {
         );
     }
 
-    pub async fn start_remote_pairing(&self) -> Result<RemoteActivePairing, String> {
-        let host = self
-            .remote_host()
-            .ok_or_else(|| "Remote host is still starting".to_string())?;
+    pub fn start_remote_pairing(
+        &self,
+        cx: &App,
+    ) -> impl Future<Output = Result<RemoteActivePairing, String>> + 'static {
+        let host = self.remote_host();
 
-        host.start_pairing().await.map_err(|err| err.to_string())
+        let task = Tokio::spawn(cx, async move {
+            let host = host.ok_or_else(|| "Remote host is still starting".to_string())?;
+
+            host.start_pairing().await.map_err(|err| err.to_string())
+        });
+
+        async move { task.await.map_err(|err| err.to_string())? }
     }
 
     pub fn cancel_remote_pairing(&self) {

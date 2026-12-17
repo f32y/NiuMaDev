@@ -2,10 +2,12 @@
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::time::{Duration, Instant};
 
 use nmd_base::FieldPatch;
 use nmd_base::id::DeviceId;
 use nmd_chat::runtime::ChatRuntime;
+use nmd_platform::blocking::run_blocking;
 use nmd_platform::dirs::current_os_tag;
 use nmd_remote_core::protocol::{
     REMOTE_DEFAULT_LAN_PORT, REMOTE_DEFAULT_WEB_APP_URL, RemoteActivePairing, RemoteConnectionPath,
@@ -63,7 +65,9 @@ impl RemoteHostService {
             )
         };
 
-        let lan_addresses = self.resolve_advertised_lan_addresses(&cfg, bound_lan_addr);
+        let lan_addresses = self
+            .resolve_advertised_lan_addresses(&cfg, bound_lan_addr)
+            .await;
 
         let lan_wt_cert_hashes = if lan_wt_active {
             advertised_cert_hashes(cfg.wt_cert_current.as_ref(), cfg.wt_cert_next.as_ref())
@@ -320,7 +324,9 @@ impl RemoteHostService {
             )
         };
 
-        let lan_addresses = self.resolve_advertised_lan_addresses(&cfg, bound_addr);
+        let lan_addresses = self
+            .resolve_advertised_lan_addresses(&cfg, bound_addr)
+            .await;
 
         let lan_wt_cert_hashes = if lan_wt_active {
             advertised_cert_hashes(cfg.wt_cert_current.as_ref(), cfg.wt_cert_next.as_ref())
@@ -398,7 +404,7 @@ impl RemoteHostService {
             .unwrap_or_else(|| default_stored_config(host_pub_b64))
     }
 
-    pub(super) fn resolve_advertised_lan_addresses(
+    pub(super) async fn resolve_advertised_lan_addresses(
         &self,
         cfg: &StoredRemoteHostConfig,
         bound: Option<SocketAddr>,
@@ -415,7 +421,23 @@ impl RemoteHostService {
             return vec![SocketAddr::new(ip, bound_addr.port()).to_string()];
         }
 
-        enumerate_lan_addresses(bound_addr.port())
+        // Interface discovery calls synchronous OS APIs such as GetAdaptersAddresses.
+        run_blocking(move || {
+            let start = Instant::now();
+            let addresses = enumerate_lan_addresses(bound_addr.port());
+            let elapsed = start.elapsed();
+
+            if elapsed >= Duration::from_secs(1) {
+                tracing::warn!(
+                    elapsed_ms = elapsed.as_millis() as u64,
+                    "slow LAN interface discovery"
+                );
+            }
+
+            addresses
+        })
+        .await
+        .unwrap_or_default()
     }
 
     pub(super) fn decrypt_relay_hint(
