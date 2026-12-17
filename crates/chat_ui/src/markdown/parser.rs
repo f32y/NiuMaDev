@@ -1537,6 +1537,7 @@ fn parse_complete_gfm(source: &str) -> Vec<MarkdownBlock> {
     let mut footnote_ordinals: HashMap<String, usize> = HashMap::new();
     let mut next_footnote_ordinal = 1usize;
     let mut footnotes: Vec<(usize, FootnoteItem)> = Vec::new();
+    let mut html_image_state = HtmlImageParserState::default();
 
     for event in parser {
         match event {
@@ -1884,62 +1885,19 @@ fn parse_complete_gfm(source: &str) -> Vec<MarkdownBlock> {
                     }
                 }
                 TagEnd::Image => {
-                    if let Some(ContainerFrame::Image { src, alt, href }) = stack.pop()
-                        && !src.trim().is_empty()
-                    {
-                        if let Some(ContainerFrame::Table {
-                            current_cell: Some(inline),
-                            ..
-                        }) = stack.last_mut()
-                        {
-                            let trimmed_alt = alt.trim();
-
-                            let label = if trimmed_alt.is_empty() {
-                                src.as_ref()
-                            } else {
-                                trimmed_alt
-                            };
-
-                            let target = href.unwrap_or_else(|| src.clone());
-
-                            inline.push_linked_label(label, target);
-
-                            continue;
-                        }
-
-                        if let Some(ContainerFrame::Paragraph(inline)) = stack.last_mut()
-                            && !inline.text.is_empty()
-                        {
-                            let preceding = inline.take_spans();
-
-                            if !preceding.is_empty() {
-                                let paragraph = stack.pop();
-
-                                push_block(&mut stack, MarkdownBlock::Paragraph(preceding));
-
-                                if let Some(frame) = paragraph {
-                                    stack.push(frame);
-                                }
-                            }
-                        }
-
-                        let block = MarkdownBlock::Image {
-                            alt: SharedString::from(alt.trim().to_string()),
-                            src,
-                            href,
-                        };
-
-                        if matches!(stack.last(), Some(ContainerFrame::Paragraph(_))) {
-                            let para = stack.pop();
-
-                            push_block(&mut stack, block);
-
-                            if let Some(frame) = para {
-                                stack.push(frame);
-                            }
-                        } else {
-                            push_block(&mut stack, block);
-                        }
+                    if let Some(ContainerFrame::Image { src, alt, href }) = stack.pop() {
+                        emit_parsed_image(
+                            &mut stack,
+                            ParsedImageSpec {
+                                alt: SharedString::from(alt.trim().to_string()),
+                                src,
+                                dark_src: None,
+                                light_src: None,
+                                href,
+                                authored_width_px: None,
+                                authored_height_px: None,
+                            },
+                        );
                     }
                 }
                 TagEnd::FootnoteDefinition => {
@@ -2067,7 +2025,9 @@ fn parse_complete_gfm(source: &str) -> Vec<MarkdownBlock> {
                     inline.push_footnote_ref(&format!("[{ordinal}]"));
                 }
             }
-            _ => {}
+            Event::Html(html) | Event::InlineHtml(html) => {
+                process_html_image_chunk(&mut stack, &mut html_image_state, html.as_ref());
+            }
         }
     }
 
@@ -2218,4 +2178,410 @@ fn compute_table_column_min_widths(
     }
 
     widths
+}
+
+struct ParsedImageSpec {
+    alt: SharedString,
+    src: SharedString,
+    dark_src: Option<SharedString>,
+    light_src: Option<SharedString>,
+    href: Option<SharedString>,
+    authored_width_px: Option<u32>,
+    authored_height_px: Option<u32>,
+}
+
+fn emit_parsed_image(stack: &mut Vec<ContainerFrame>, spec: ParsedImageSpec) {
+    if spec.src.trim().is_empty() {
+        return;
+    }
+
+    if let Some(
+        ContainerFrame::Table {
+            current_cell: Some(inline),
+            ..
+        }
+        | ContainerFrame::Heading { inline, .. },
+    ) = stack.last_mut()
+    {
+        let trimmed_alt = spec.alt.trim();
+
+        let label = if trimmed_alt.is_empty() {
+            spec.src.as_ref()
+        } else {
+            trimmed_alt
+        };
+
+        let target = spec.href.unwrap_or_else(|| spec.src.clone());
+
+        inline.push_linked_label(label, target);
+
+        return;
+    }
+
+    if let Some(ContainerFrame::Paragraph(inline)) = stack.last_mut()
+        && !inline.text.is_empty()
+    {
+        let preceding = inline.take_spans();
+
+        if !preceding.is_empty() {
+            let paragraph = stack.pop();
+
+            push_block(stack, MarkdownBlock::Paragraph(preceding));
+
+            if let Some(frame) = paragraph {
+                stack.push(frame);
+            }
+        }
+    }
+
+    let block = MarkdownBlock::Image {
+        alt: spec.alt,
+        src: spec.src,
+        dark_src: spec.dark_src,
+        light_src: spec.light_src,
+        href: spec.href,
+        authored_width_px: spec.authored_width_px,
+        authored_height_px: spec.authored_height_px,
+    };
+
+    if matches!(stack.last(), Some(ContainerFrame::Paragraph(_))) {
+        let para = stack.pop();
+
+        push_block(stack, block);
+
+        if let Some(frame) = para {
+            stack.push(frame);
+        }
+    } else {
+        push_block(stack, block);
+    }
+}
+
+#[derive(Default)]
+struct HtmlImageParserState {
+    in_picture: bool,
+    picture_dark_src: Option<SharedString>,
+    picture_light_src: Option<SharedString>,
+    html_link_stack: Vec<SharedString>,
+}
+
+impl HtmlImageParserState {
+    fn reset_picture(&mut self) {
+        self.in_picture = false;
+        self.picture_dark_src = None;
+        self.picture_light_src = None;
+    }
+}
+
+fn process_html_image_chunk(
+    stack: &mut Vec<ContainerFrame>,
+    state: &mut HtmlImageParserState,
+    html: &str,
+) {
+    let bytes = html.as_bytes();
+
+    let mut cursor = 0usize;
+
+    while cursor < bytes.len() {
+        let Some(rel_lt) = bytes[cursor..].iter().position(|&b| b == b'<') else {
+            break;
+        };
+
+        let tag_start = cursor + rel_lt;
+
+        if html[tag_start..].starts_with("<!--") {
+            cursor = html[tag_start + 4..]
+                .find("-->")
+                .map_or(bytes.len(), |end| tag_start + 4 + end + 3);
+
+            continue;
+        }
+
+        let Some(tag_end) = find_html_tag_end(html, tag_start) else {
+            break;
+        };
+
+        let inner = html[tag_start + 1..tag_end].trim();
+
+        handle_html_tag(stack, state, inner);
+
+        cursor = tag_end + 1;
+    }
+}
+
+fn find_html_tag_end(html: &str, tag_start: usize) -> Option<usize> {
+    let bytes = html.as_bytes();
+
+    let mut idx = tag_start + 1;
+    let mut quote: Option<u8> = None;
+
+    while idx < bytes.len() {
+        let b = bytes[idx];
+
+        match quote {
+            Some(q) if b == q => quote = None,
+            Some(_) => {}
+            None if b == b'"' || b == b'\'' => quote = Some(b),
+            None if b == b'>' => return Some(idx),
+            None => {}
+        }
+
+        idx += 1;
+    }
+
+    None
+}
+
+fn handle_html_tag(
+    stack: &mut Vec<ContainerFrame>,
+    state: &mut HtmlImageParserState,
+    raw_inner: &str,
+) {
+    if raw_inner.is_empty() || raw_inner.starts_with('!') || raw_inner.starts_with('?') {
+        return;
+    }
+
+    let (is_closing, rest) = match raw_inner.strip_prefix('/') {
+        Some(after) => (true, after.trim_start()),
+        None => (false, raw_inner),
+    };
+
+    let name_end = rest
+        .find(|ch: char| ch.is_ascii_whitespace() || ch == '/')
+        .unwrap_or(rest.len());
+
+    let tag_name = &rest[..name_end];
+    let attrs_str = rest[name_end..].trim().trim_end_matches('/').trim();
+
+    if tag_name.eq_ignore_ascii_case("picture") {
+        if is_closing {
+            state.reset_picture();
+        } else {
+            state.reset_picture();
+
+            state.in_picture = true;
+        }
+
+        return;
+    }
+
+    if tag_name.eq_ignore_ascii_case("a") {
+        if is_closing {
+            state.html_link_stack.pop();
+        } else if let Some(href) = parse_html_attr(attrs_str, "href")
+            && !href.trim().is_empty()
+        {
+            state
+                .html_link_stack
+                .push(SharedString::from(href.trim().to_string()));
+        }
+
+        return;
+    }
+
+    if is_closing {
+        return;
+    }
+
+    if tag_name.eq_ignore_ascii_case("source") && state.in_picture {
+        let media = parse_html_attr(attrs_str, "media").unwrap_or_default();
+        let srcset = parse_html_attr(attrs_str, "srcset").unwrap_or_default();
+
+        if let Some(url) = extract_first_srcset_url(&srcset) {
+            let media_lower = media.to_ascii_lowercase();
+
+            if media_lower.contains("prefers-color-scheme") {
+                if media_lower.contains("dark") {
+                    state.picture_dark_src = Some(SharedString::from(url));
+                } else if media_lower.contains("light") {
+                    state.picture_light_src = Some(SharedString::from(url));
+                }
+            }
+        }
+
+        return;
+    }
+
+    if tag_name.eq_ignore_ascii_case("img") {
+        let raw_src = parse_html_attr(attrs_str, "src")
+            .map(|val| val.trim().to_string())
+            .filter(|val| !val.is_empty());
+
+        let dark_src = if state.in_picture {
+            state.picture_dark_src.clone()
+        } else {
+            None
+        };
+
+        let light_src = if state.in_picture {
+            state.picture_light_src.clone()
+        } else {
+            None
+        };
+
+        let Some(src) = raw_src
+            .map(SharedString::from)
+            .or_else(|| light_src.clone())
+            .or_else(|| dark_src.clone())
+        else {
+            return;
+        };
+
+        let alt = parse_html_attr(attrs_str, "alt")
+            .map(|val| SharedString::from(val.trim().to_string()))
+            .unwrap_or_default();
+
+        let authored_width_px =
+            parse_html_attr(attrs_str, "width").and_then(|val| parse_html_px_dimension(&val));
+
+        let authored_height_px =
+            parse_html_attr(attrs_str, "height").and_then(|val| parse_html_px_dimension(&val));
+
+        let href = state.html_link_stack.last().cloned().or_else(|| {
+            active_inline_mut(stack).and_then(|inline| inline.link_stack.last().cloned())
+        });
+
+        emit_parsed_image(
+            stack,
+            ParsedImageSpec {
+                alt,
+                src,
+                dark_src,
+                light_src,
+                href,
+                authored_width_px,
+                authored_height_px,
+            },
+        );
+    }
+}
+
+fn parse_html_attr(attrs: &str, target: &str) -> Option<String> {
+    let bytes = attrs.as_bytes();
+
+    let mut idx = 0usize;
+
+    while idx < bytes.len() {
+        while idx < bytes.len() && bytes[idx].is_ascii_whitespace() {
+            idx += 1;
+        }
+
+        if idx >= bytes.len() {
+            break;
+        }
+
+        let name_start = idx;
+
+        while idx < bytes.len()
+            && !bytes[idx].is_ascii_whitespace()
+            && bytes[idx] != b'='
+            && bytes[idx] != b'/'
+        {
+            idx += 1;
+        }
+
+        let name = &attrs[name_start..idx];
+
+        while idx < bytes.len() && bytes[idx].is_ascii_whitespace() {
+            idx += 1;
+        }
+
+        let value = if idx < bytes.len() && bytes[idx] == b'=' {
+            idx += 1;
+
+            while idx < bytes.len() && bytes[idx].is_ascii_whitespace() {
+                idx += 1;
+            }
+
+            if idx >= bytes.len() {
+                ""
+            } else if bytes[idx] == b'"' || bytes[idx] == b'\'' {
+                let quote = bytes[idx];
+
+                idx += 1;
+
+                let val_start = idx;
+
+                while idx < bytes.len() && bytes[idx] != quote {
+                    idx += 1;
+                }
+
+                let slice = &attrs[val_start..idx];
+
+                if idx < bytes.len() && bytes[idx] == quote {
+                    idx += 1;
+                }
+
+                slice
+            } else {
+                let val_start = idx;
+
+                while idx < bytes.len() && !bytes[idx].is_ascii_whitespace() {
+                    idx += 1;
+                }
+
+                &attrs[val_start..idx]
+            }
+        } else {
+            ""
+        };
+
+        if name.eq_ignore_ascii_case(target) {
+            return Some(decode_basic_html_entities(value));
+        }
+    }
+
+    None
+}
+
+fn decode_basic_html_entities(input: &str) -> String {
+    if !input.contains('&') {
+        return input.to_string();
+    }
+
+    input
+        .replace("&amp;", "&")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+}
+
+fn extract_first_srcset_url(srcset: &str) -> Option<String> {
+    let first_candidate = srcset.split(',').next()?.trim();
+
+    if first_candidate.is_empty() {
+        return None;
+    }
+
+    let url = first_candidate
+        .split_whitespace()
+        .next()
+        .map(str::trim)
+        .filter(|val| !val.is_empty())?;
+
+    Some(url.to_string())
+}
+
+fn parse_html_px_dimension(raw: &str) -> Option<u32> {
+    let trimmed = raw.trim();
+
+    if trimmed.is_empty() || trimmed.ends_with('%') {
+        return None;
+    }
+
+    let numeric = trimmed
+        .strip_suffix("px")
+        .or_else(|| trimmed.strip_suffix("PX"))
+        .unwrap_or(trimmed)
+        .trim();
+
+    let parsed: f32 = numeric.parse().ok()?;
+
+    if !parsed.is_finite() || parsed <= 0.0 {
+        return None;
+    }
+
+    Some((parsed.round() as u32).clamp(1, 8192))
 }

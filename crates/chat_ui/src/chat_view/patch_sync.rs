@@ -8,9 +8,9 @@ use gpui::{AnyWindowHandle, Context, FollowMode, SharedString};
 use nmd_base::id::{BackgroundTaskId, TranscriptItemId};
 use nmd_chat_core::format_assistant_reply_preview;
 use nmd_protocol::chat::{
-    BlobRef, ChatPatch, ChatPhase, ChatSnapshot, ChatTurnMetrics, FileReference, TranscriptItem,
-    UserMessageItem, ViewOp, ViewSlotPatch, derive_last_chat_activity_at_ms,
-    transcript_item_activity_at_ms,
+    BlobRef, ChatPatch, ChatPhase, ChatSnapshot, ChatTurnMetrics, FileReference, ToolCallKind,
+    ToolCallStatus, TranscriptItem, UserMessageItem, ViewOp, ViewSlotPatch,
+    derive_last_chat_activity_at_ms, transcript_item_activity_at_ms,
 };
 use nmd_protocol::state::{ChatWidthPreference, FrameRateLimit};
 use nmd_ui::ActiveTheme;
@@ -599,6 +599,8 @@ impl ChatView {
         self.items = snapshot.items;
         self.slots = snapshot.slots;
 
+        self.bump_local_media_epoch();
+
         self.rebuild_attention_subagents();
 
         self.optimistic_previous_phase = None;
@@ -735,6 +737,7 @@ impl ChatView {
     ) -> PatchApplySummary {
         let mut summary = PatchApplySummary::default();
         let mut turn_settled = false;
+        let mut media_may_have_changed = false;
         let mut user_message_arrived = false;
         let mut metrics_changed = false;
         let mut minimap_turns_dirty = false;
@@ -906,6 +909,7 @@ impl ChatView {
                                 match incoming {
                                     TranscriptItem::TurnStatus(_) => {
                                         turn_settled = true;
+                                        media_may_have_changed = true;
                                         self.pending_status_label = None;
                                         self.optimistic_turn_started_at_ms = None;
 
@@ -952,8 +956,19 @@ impl ChatView {
                                             );
                                         }
                                     }
-                                    TranscriptItem::ToolCall(_) => {
+                                    TranscriptItem::ToolCall(tool) => {
                                         self.pending_status_label = None;
+
+                                        if tool.status == ToolCallStatus::Completed
+                                            && !matches!(
+                                                tool.tool_kind,
+                                                ToolCallKind::Read
+                                                    | ToolCallKind::Search
+                                                    | ToolCallKind::Think
+                                            )
+                                        {
+                                            media_may_have_changed = true;
+                                        }
                                     }
                                     _ => {}
                                 }
@@ -1001,6 +1016,10 @@ impl ChatView {
             }
 
             self.cursor.revision = patch.to_revision;
+        }
+
+        if media_may_have_changed {
+            self.bump_local_media_epoch();
         }
 
         let mut activity_at_changed = false;

@@ -46,7 +46,8 @@ pub use crate::feed_card::{
     FeedPlanPreview, FeedTaskCard, FeedWorkingProgress,
 };
 pub use crate::grouper::{
-    ForkBannerInfo, GrouperUpdate, PreparedRow, TranscriptGrouper, WorkGroupRow, WorkStep,
+    ForkBannerInfo, GrouperUpdate, PreparedRow, TranscriptGrouper, WorkGroupRow,
+    WorkGroupViewedImage, WorkGroupViewedImageSource, WorkStep,
 };
 pub use crate::highlight::{
     CURATED_CODE_THEMES, MAX_HIGHLIGHT_BLOCK_BYTES, MAX_HIGHLIGHT_CACHE_BYTES,
@@ -56,8 +57,9 @@ pub use crate::highlight::{
 };
 pub use crate::image_cache::{
     ImageByteLoader, ImageGalleryItem, ImageLightboxRequest, ImageSourceRef, LoadedImageBytes,
-    MAX_LOCAL_IMAGE_FILE_BYTES, clear_image_cache, detect_media_type_from_bytes_and_path,
-    image_cache_memory_bytes,
+    LocalFileStamp, MAX_LOCAL_IMAGE_FILE_BYTES, MAX_REMOTE_IMAGE_FILE_BYTES, clear_image_cache,
+    detect_media_type_from_bytes_and_path, image_cache_memory_bytes,
+    is_blocked_network_or_device_path, local_file_stamp_from_metadata, probe_local_file_stamp,
 };
 pub use crate::input_history::{
     HistoryStepDown, HistoryStepUp, InputHistoryNavigator, MAX_PROMPT_HISTORY_ENTRIES,

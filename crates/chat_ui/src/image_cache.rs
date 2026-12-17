@@ -9,12 +9,14 @@
 
 use std::cell::RefCell;
 use std::collections::hash_map::DefaultHasher;
+use std::fs;
 use std::hash::{Hash, Hasher};
 use std::io::Cursor;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::UNIX_EPOCH;
 
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD as BASE64_STANDARD, URL_SAFE as BASE64_URL_SAFE};
@@ -34,19 +36,21 @@ use nmd_base::path::{
 use nmd_base::utils::looks_like_svg;
 use nmd_i18n::tr;
 use nmd_protocol::chat::BlobRef;
-use nmd_ui::{ActiveTheme, Icon, IconName, tooltip_text};
-use rustc_hash::FxHashSet;
+use nmd_ui::{ActiveTheme, DotPulseSpinner, Icon, IconName, tooltip_text};
+use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
-use crate::cache_util::{BoundedGpuCache, FNV_OFFSET_BASIS, GpuCacheEntry, fnv_mix};
+use crate::cache_util::{BoundedGpuCache, FNV_OFFSET_BASIS, GpuCacheEntry, TwoGenCache, fnv_mix};
 
 pub const MAX_IMAGE_CACHE_ENTRIES: usize = 64;
 pub const MAX_IMAGE_CACHE_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_QUEUED_IMAGE_DECODES: usize = 32;
 const MAX_CONCURRENT_IMAGE_DECODES: usize = 4;
+const KNOWN_DIMENSIONS_GEN_LIMIT: usize = 512;
 pub const MAX_IMAGE_EDGE_PX: u32 = 8192;
 pub const MAX_IMAGE_TOTAL_PIXELS: u64 = 36_000_000;
 pub const MAX_LOCAL_IMAGE_FILE_BYTES: u64 = 20 * 1024 * 1024;
+pub const MAX_REMOTE_IMAGE_FILE_BYTES: u64 = 10 * 1024 * 1024;
 
 pub const THUMBNAIL_MAX_EDGE_PX: u32 = 512;
 pub const INLINE_MAX_EDGE_PX: u32 = 1440;
@@ -65,6 +69,9 @@ pub enum ImageSourceRef {
     },
     DataUri {
         uri: SharedString,
+    },
+    RemoteUrl {
+        url: SharedString,
     },
 }
 
@@ -95,6 +102,15 @@ impl ImageSourceRef {
                 .map(|name| SharedString::from(name.to_string()))
                 .unwrap_or_else(|| path.clone()),
             Self::DataUri { .. } => SharedString::from("embedded-image"),
+            Self::RemoteUrl { url } => {
+                let stripped = strip_query_and_fragment(url.as_ref());
+
+                stripped
+                    .rsplit('/')
+                    .find(|segment| !segment.is_empty())
+                    .map(|name| SharedString::from(name.to_string()))
+                    .unwrap_or_else(|| url.clone())
+            }
         }
     }
 }
@@ -123,6 +139,8 @@ pub struct ImageGalleryItem {
     pub source: ImageSourceRef,
     pub label: SharedString,
     pub alt: Option<SharedString>,
+    pub authored_width_px: Option<u32>,
+    pub authored_height_px: Option<u32>,
 }
 
 impl ImageGalleryItem {
@@ -134,6 +152,8 @@ impl ImageGalleryItem {
             source,
             label,
             alt: None,
+            authored_width_px: None,
+            authored_height_px: None,
         }
     }
 
@@ -144,8 +164,77 @@ impl ImageGalleryItem {
             .cloned()
             .unwrap_or_else(|| source.display_label());
 
-        Self { source, label, alt }
+        Self {
+            source,
+            label,
+            alt,
+            authored_width_px: None,
+            authored_height_px: None,
+        }
     }
+
+    pub fn with_authored_size(mut self, width_px: Option<u32>, height_px: Option<u32>) -> Self {
+        self.authored_width_px = width_px.filter(|&w| w > 0);
+        self.authored_height_px = height_px.filter(|&h| h > 0);
+
+        self
+    }
+}
+
+/// Lightweight metadata fingerprint for a local image file used to detect on-disk rewrites
+/// without re-reading or re-decoding unchanged files.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LocalFileStamp {
+    pub len: u64,
+    pub modified_nanos: u128,
+}
+
+/// Builds a [`LocalFileStamp`] from already-queried filesystem metadata for a regular file.
+pub fn local_file_stamp_from_metadata(meta: &fs::Metadata) -> Option<LocalFileStamp> {
+    if !meta.is_file() {
+        return None;
+    }
+
+    let modified_nanos = meta
+        .modified()
+        .ok()
+        .and_then(|ts| ts.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |dur| dur.as_nanos());
+
+    Some(LocalFileStamp {
+        len: meta.len(),
+        modified_nanos,
+    })
+}
+
+/// Reads the `(len, modified_nanos)` fingerprint of a regular local file without opening its bytes.
+pub fn probe_local_file_stamp(path: &Path) -> Option<LocalFileStamp> {
+    let meta = fs::metadata(path).ok()?;
+
+    local_file_stamp_from_metadata(&meta)
+}
+
+fn probe_local_file_stamp_str(path: &str) -> Option<LocalFileStamp> {
+    let trimmed = path.trim();
+
+    if trimmed.is_empty()
+        || trimmed.starts_with("~/")
+        || trimmed.starts_with("~\\")
+        || is_blocked_network_or_device_path(trimmed)
+    {
+        return None;
+    }
+
+    probe_local_file_stamp(Path::new(trimmed))
+}
+
+/// Rejects Windows UNC network shares (`\\host\share`, `//host/share`) and Win32 device paths
+/// (`\\?\`, `\\.\`) so Markdown images cannot trigger implicit SMB/NTLM network connections or
+/// device reads.
+pub fn is_blocked_network_or_device_path(raw: &str) -> bool {
+    let trimmed = raw.trim();
+
+    trimmed.starts_with("\\\\") || trimmed.starts_with("//")
 }
 
 /// Payload emitted when the user clicks an image in the transcript to open the lightbox.
@@ -163,6 +252,7 @@ pub struct LoadedImageBytes {
     pub bytes: Vec<u8>,
     pub media_type: Option<String>,
     pub reveal_path: Option<PathBuf>,
+    pub file_stamp: Option<LocalFileStamp>,
 }
 
 /// Callback supplied by `nmd_app` to load blob or local image bytes off the UI thread.
@@ -213,12 +303,22 @@ pub struct ImageCacheKey {
     tier: ImageLoadTier,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct ImageDimensionKey {
+    sip_hash: u64,
+    fnv_hash: u64,
+    len: usize,
+}
+
 /// Pending asynchronous decode request collected during render and dispatched afterward.
 #[derive(Clone)]
 pub struct ImageDecodeRequest {
     pub key: ImageCacheKey,
     pub source: ImageSourceRef,
     pub tier: ImageLoadTier,
+    pub media_epoch: u64,
+    pub known_stamp: Option<LocalFileStamp>,
+    pub is_revalidation: bool,
 }
 
 /// Classification of a Markdown `![alt](src)` target.
@@ -241,8 +341,18 @@ impl GpuCacheEntry for ImageCacheEntry {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LocalImageCacheMeta {
+    file_stamp: Option<LocalFileStamp>,
+    verified_epoch: u64,
+}
+
 enum ImagePeek {
-    Hit(ImageCacheEntry),
+    Hit {
+        entry: ImageCacheEntry,
+        needs_revalidation: bool,
+        known_stamp: Option<LocalFileStamp>,
+    },
     InFlight,
     Miss,
 }
@@ -250,6 +360,9 @@ enum ImagePeek {
 struct ImageCacheState {
     cache: BoundedGpuCache<ImageCacheKey, ImageCacheEntry>,
     in_flight: FxHashSet<ImageCacheKey>,
+    revalidating: FxHashSet<ImageCacheKey>,
+    local_meta: FxHashMap<ImageCacheKey, LocalImageCacheMeta>,
+    known_dimensions: TwoGenCache<ImageDimensionKey, (u32, u32)>,
 }
 
 impl ImageCacheState {
@@ -257,12 +370,29 @@ impl ImageCacheState {
         Self {
             cache: BoundedGpuCache::new(MAX_IMAGE_CACHE_ENTRIES, MAX_IMAGE_CACHE_BYTES),
             in_flight: FxHashSet::default(),
+            revalidating: FxHashSet::default(),
+            local_meta: FxHashMap::default(),
+            known_dimensions: TwoGenCache::new(KNOWN_DIMENSIONS_GEN_LIMIT),
         }
     }
 
-    fn peek_status(&mut self, key: &ImageCacheKey) -> ImagePeek {
+    fn peek_status(&mut self, key: &ImageCacheKey, is_local: bool, media_epoch: u64) -> ImagePeek {
         if let Some(entry) = self.cache.get_lru(key) {
-            ImagePeek::Hit(entry)
+            let (needs_revalidation, known_stamp) = if is_local && media_epoch > 0 {
+                let meta = self.local_meta.get(key).copied();
+                let verified = meta.map_or(0, |m| m.verified_epoch);
+                let stale = media_epoch > verified && !self.revalidating.contains(key);
+
+                (stale, meta.and_then(|m| m.file_stamp))
+            } else {
+                (false, None)
+            };
+
+            ImagePeek::Hit {
+                entry,
+                needs_revalidation,
+                known_stamp,
+            }
         } else if self.in_flight.contains(key) {
             ImagePeek::InFlight
         } else {
@@ -273,6 +403,17 @@ impl ImageCacheState {
     fn clear(&mut self) {
         self.cache.clear();
         self.in_flight.clear();
+        self.revalidating.clear();
+        self.local_meta.clear();
+        self.known_dimensions.clear();
+    }
+
+    fn prune_stale_local_meta(&mut self) {
+        if self.local_meta.len() > MAX_IMAGE_CACHE_ENTRIES * 4 {
+            let cache = &self.cache;
+
+            self.local_meta.retain(|key, _| cache.contains_key(key));
+        }
     }
 }
 
@@ -286,38 +427,59 @@ pub fn image_cache_memory_bytes() -> usize {
 }
 
 struct ImageInFlightBatchGuard {
-    remaining: FxHashSet<ImageCacheKey>,
+    in_flight: FxHashSet<ImageCacheKey>,
+    revalidating: FxHashSet<ImageCacheKey>,
 }
 
 impl ImageInFlightBatchGuard {
-    fn new(keys: impl IntoIterator<Item = ImageCacheKey>) -> Self {
+    fn new(requests: &[ImageDecodeRequest]) -> Self {
+        let mut in_flight = FxHashSet::default();
+        let mut revalidating = FxHashSet::default();
+
+        for req in requests {
+            if req.is_revalidation {
+                revalidating.insert(req.key);
+            } else {
+                in_flight.insert(req.key);
+            }
+        }
+
         Self {
-            remaining: keys.into_iter().collect(),
+            in_flight,
+            revalidating,
         }
     }
 
-    fn mark_completed(&mut self, key: &ImageCacheKey) {
-        self.remaining.remove(key);
+    fn mark_completed(&mut self, key: &ImageCacheKey, is_revalidation: bool) {
+        if is_revalidation {
+            self.revalidating.remove(key);
+        } else {
+            self.in_flight.remove(key);
+        }
     }
 }
 
 impl Drop for ImageInFlightBatchGuard {
     fn drop(&mut self) {
-        if self.remaining.is_empty() {
+        if self.in_flight.is_empty() && self.revalidating.is_empty() {
             return;
         }
 
         IMAGE_CACHE.with(|cache| {
             let mut cache = cache.borrow_mut();
 
-            for key in self.remaining.drain() {
+            for key in self.in_flight.drain() {
                 cache.in_flight.remove(&key);
+            }
+
+            for key in self.revalidating.drain() {
+                cache.revalidating.remove(&key);
             }
         });
     }
 }
 
-pub fn compute_image_cache_key(source: &ImageSourceRef, tier: ImageLoadTier) -> ImageCacheKey {
+fn compute_image_dimension_key(source: &ImageSourceRef) -> ImageDimensionKey {
     let mut sip = DefaultHasher::new();
 
     source.hash(&mut sip);
@@ -326,18 +488,60 @@ pub fn compute_image_cache_key(source: &ImageSourceRef, tier: ImageLoadTier) -> 
         ImageSourceRef::Blob { blob_id, .. } => (1, blob_id.as_str().as_bytes()),
         ImageSourceRef::LocalFile { path } => (2, path.as_bytes()),
         ImageSourceRef::DataUri { uri } => (3, uri.as_bytes()),
+        ImageSourceRef::RemoteUrl { url } => (4, url.as_bytes()),
     };
 
     let mut fnv: u64 = FNV_OFFSET_BASIS ^ u64::from(tag);
 
     fnv_mix(&mut fnv, raw);
 
-    ImageCacheKey {
+    ImageDimensionKey {
         sip_hash: sip.finish(),
         fnv_hash: fnv,
         len: raw.len(),
+    }
+}
+
+pub fn compute_image_cache_key(source: &ImageSourceRef, tier: ImageLoadTier) -> ImageCacheKey {
+    let dim_key = compute_image_dimension_key(source);
+
+    ImageCacheKey {
+        sip_hash: dim_key.sip_hash,
+        fnv_hash: dim_key.fnv_hash,
+        len: dim_key.len,
         tier,
     }
+}
+
+/// Returns previously observed natural dimensions `(width, height)` for `source`, surviving GPU
+/// texture LRU eviction so loading placeholders preserve aspect ratios and avoid layout shift.
+pub fn peek_image_dimensions(source: &ImageSourceRef) -> Option<(u32, u32)> {
+    let dim_key = compute_image_dimension_key(source);
+
+    IMAGE_CACHE.with(|cache| {
+        cache
+            .borrow_mut()
+            .known_dimensions
+            .get_promoted(dim_key)
+            .copied()
+    })
+}
+
+/// Records known natural dimensions `(width, height)` for `source` in the UI-thread metadata cache.
+#[cfg(test)]
+pub fn record_image_dimensions(source: &ImageSourceRef, width: u32, height: u32) {
+    if width == 0 || height == 0 {
+        return;
+    }
+
+    let dim_key = compute_image_dimension_key(source);
+
+    IMAGE_CACHE.with(|cache| {
+        cache
+            .borrow_mut()
+            .known_dimensions
+            .insert(dim_key, (width, height));
+    });
 }
 
 #[cfg(test)]
@@ -391,34 +595,86 @@ pub fn clear_image_cache_without_app() {
     });
 }
 
-/// Read-only cache lookup used during `render()`. On cache miss, pushes an `ImageDecodeRequest`
-/// into `pending` without mutating LRU state or performing any I/O.
+/// Epoch-aware cache lookup used during `render()`.
+///
+/// For `ImageSourceRef::LocalFile`, if a cached texture exists from an older `media_epoch`, the
+/// existing texture is returned immediately (preventing loading-skeleton flicker) while a
+/// background revalidation check is queued to detect on-disk rewrites.
 pub fn peek_or_queue_image(
     source: &ImageSourceRef,
     tier: ImageLoadTier,
+    media_epoch: u64,
     pending: &mut Vec<ImageDecodeRequest>,
 ) -> Option<ImageCacheEntry> {
     let key = compute_image_cache_key(source, tier);
+    let is_local = matches!(source, ImageSourceRef::LocalFile { .. });
 
-    match IMAGE_CACHE.with(|cache| cache.borrow_mut().peek_status(&key)) {
-        ImagePeek::Hit(entry) => return Some(entry),
+    match IMAGE_CACHE.with(|cache| cache.borrow_mut().peek_status(&key, is_local, media_epoch)) {
+        ImagePeek::Hit {
+            entry,
+            needs_revalidation,
+            known_stamp,
+        } => {
+            if needs_revalidation
+                && pending.len() < MAX_QUEUED_IMAGE_DECODES
+                && !pending
+                    .iter()
+                    .any(|req| req.key == key && req.is_revalidation)
+            {
+                pending.push(ImageDecodeRequest {
+                    key,
+                    source: source.clone(),
+                    tier,
+                    media_epoch,
+                    known_stamp,
+                    is_revalidation: true,
+                });
+            }
+
+            return Some(entry);
+        }
         ImagePeek::InFlight => return None,
         ImagePeek::Miss => {}
     }
 
-    if pending.len() < MAX_QUEUED_IMAGE_DECODES && !pending.iter().any(|req| req.key == key) {
+    if pending.len() < MAX_QUEUED_IMAGE_DECODES
+        && !pending
+            .iter()
+            .any(|req| req.key == key && !req.is_revalidation)
+    {
         pending.push(ImageDecodeRequest {
             key,
             source: source.clone(),
             tier,
+            media_epoch,
+            known_stamp: None,
+            is_revalidation: false,
         });
     }
 
     None
 }
 
-/// Dispatches deduplicated image decode jobs in bounded parallel batches on GPUI's background
-/// executor and notifies `entity` on the foreground thread as each batch completes.
+enum DecodedBatchOutcome {
+    Unchanged {
+        key: ImageCacheKey,
+        verified_epoch: u64,
+        is_revalidation: bool,
+    },
+    Replaced {
+        key: ImageCacheKey,
+        dim_key: ImageDimensionKey,
+        entry: ImageCacheEntry,
+        file_stamp: Option<LocalFileStamp>,
+        verified_epoch: u64,
+        is_local: bool,
+        is_revalidation: bool,
+    },
+}
+
+/// Dispatches deduplicated image decode and local-file revalidation jobs in bounded parallel
+/// batches on GPUI's background executor and notifies `entity` on the foreground thread only when
+/// at least one decoded texture or error state changed.
 pub fn dispatch_image_requests<T: 'static>(
     requests: Vec<ImageDecodeRequest>,
     loader: Option<ImageByteLoader>,
@@ -437,16 +693,29 @@ pub fn dispatch_image_requests<T: 'static>(
         let mut cache = cache.borrow_mut();
 
         for req in requests {
-            if cache.cache.contains_key(&req.key) || cache.in_flight.contains(&req.key) {
-                continue;
-            }
+            if req.is_revalidation {
+                if !cache.cache.contains_key(&req.key) || cache.revalidating.contains(&req.key) {
+                    continue;
+                }
 
-            if cache.in_flight.len() >= MAX_QUEUED_IMAGE_DECODES {
-                break;
-            }
+                if cache.in_flight.len() + cache.revalidating.len() >= MAX_QUEUED_IMAGE_DECODES {
+                    break;
+                }
 
-            cache.in_flight.insert(req.key);
-            to_run.push(req);
+                cache.revalidating.insert(req.key);
+                to_run.push(req);
+            } else {
+                if cache.cache.contains_key(&req.key) || cache.in_flight.contains(&req.key) {
+                    continue;
+                }
+
+                if cache.in_flight.len() + cache.revalidating.len() >= MAX_QUEUED_IMAGE_DECODES {
+                    break;
+                }
+
+                cache.in_flight.insert(req.key);
+                to_run.push(req);
+            }
         }
     });
 
@@ -457,7 +726,7 @@ pub fn dispatch_image_requests<T: 'static>(
     let svg_renderer = cx.svg_renderer();
     let bg_executor = cx.background_executor().clone();
 
-    let mut in_flight_guard = ImageInFlightBatchGuard::new(to_run.iter().map(|req| req.key));
+    let mut in_flight_guard = ImageInFlightBatchGuard::new(&to_run);
 
     cx.spawn(async move |cx| {
         let mut remaining = to_run.into_iter();
@@ -471,23 +740,63 @@ pub fn dispatch_image_requests<T: 'static>(
                 let source_clone = req.source;
                 let tier = req.tier;
                 let key = req.key;
+                let media_epoch = req.media_epoch;
+                let known_stamp = req.known_stamp;
+                let is_revalidation = req.is_revalidation;
 
                 batch_tasks.push(bg_executor.spawn(async move {
-                    let entry = match catch_unwind(AssertUnwindSafe(|| {
-                        load_and_decode_image(
+                    let dim_key = compute_image_dimension_key(&source_clone);
+                    let is_local = matches!(source_clone, ImageSourceRef::LocalFile { .. });
+
+                    if is_revalidation
+                        && let Some(prev_stamp) = known_stamp
+                        && let ImageSourceRef::LocalFile { path } = &source_clone
+                        && probe_local_file_stamp_str(path.as_ref()) == Some(prev_stamp)
+                    {
+                        return DecodedBatchOutcome::Unchanged {
+                            key,
+                            verified_epoch: media_epoch,
+                            is_revalidation,
+                        };
+                    }
+
+                    match catch_unwind(AssertUnwindSafe(|| {
+                        load_and_decode_image_with_stamp(
                             &source_clone,
                             tier,
+                            known_stamp.filter(|_| is_revalidation),
                             loader_clone.as_ref(),
                             &svg_clone,
                         )
                     })) {
-                        Ok(entry) => entry,
-                        Err(_) => {
-                            ImageCacheEntry::Failed(SharedString::from("image decode panicked"))
+                        Ok(LoadDecodeResult::Unchanged) => DecodedBatchOutcome::Unchanged {
+                            key,
+                            verified_epoch: media_epoch,
+                            is_revalidation,
+                        },
+                        Ok(LoadDecodeResult::Decoded { entry, file_stamp }) => {
+                            DecodedBatchOutcome::Replaced {
+                                key,
+                                dim_key,
+                                entry,
+                                file_stamp,
+                                verified_epoch: media_epoch,
+                                is_local,
+                                is_revalidation,
+                            }
                         }
-                    };
-
-                    (key, entry)
+                        Err(_) => DecodedBatchOutcome::Replaced {
+                            key,
+                            dim_key,
+                            entry: ImageCacheEntry::Failed(SharedString::from(
+                                "image decode panicked",
+                            )),
+                            file_stamp: None,
+                            verified_epoch: media_epoch,
+                            is_local,
+                            is_revalidation,
+                        },
+                    }
                 }));
             }
 
@@ -501,33 +810,103 @@ pub fn dispatch_image_requests<T: 'static>(
                 decoded_batch.push(task.await);
             }
 
+            let mut any_visual_change = false;
+
             let retired = IMAGE_CACHE.with(|cache| {
                 let mut cache = cache.borrow_mut();
 
-                for (key, entry) in decoded_batch {
-                    in_flight_guard.mark_completed(&key);
+                for outcome in decoded_batch {
+                    match outcome {
+                        DecodedBatchOutcome::Unchanged {
+                            key,
+                            verified_epoch,
+                            is_revalidation,
+                        } => {
+                            in_flight_guard.mark_completed(&key, is_revalidation);
 
-                    let still_tracked = cache.in_flight.remove(&key);
+                            let still_tracked = if is_revalidation {
+                                cache.revalidating.remove(&key)
+                            } else {
+                                cache.in_flight.remove(&key)
+                            };
 
-                    if still_tracked {
-                        cache.cache.insert(key, entry);
-                    } else if let Some(image) = entry.into_render_image() {
-                        cache.cache.queue_gpu_drop(image);
+                            if still_tracked && let Some(meta) = cache.local_meta.get_mut(&key) {
+                                meta.verified_epoch = meta.verified_epoch.max(verified_epoch);
+                            }
+                        }
+                        DecodedBatchOutcome::Replaced {
+                            key,
+                            dim_key,
+                            entry,
+                            file_stamp,
+                            verified_epoch,
+                            is_local,
+                            is_revalidation,
+                        } => {
+                            in_flight_guard.mark_completed(&key, is_revalidation);
+
+                            let still_tracked = if is_revalidation {
+                                cache.revalidating.remove(&key)
+                            } else {
+                                cache.in_flight.remove(&key)
+                            };
+
+                            if still_tracked {
+                                let same_failure = is_revalidation
+                                    && matches!(
+                                        (cache.cache.peek(&key), &entry),
+                                        (
+                                            Some(ImageCacheEntry::Failed(prev)),
+                                            ImageCacheEntry::Failed(next)
+                                        ) if prev == *next
+                                    );
+
+                                if let ImageCacheEntry::Ready(asset) = &entry {
+                                    cache.known_dimensions.insert(
+                                        dim_key,
+                                        (asset.natural_width, asset.natural_height),
+                                    );
+                                }
+
+                                if is_local {
+                                    cache.local_meta.insert(
+                                        key,
+                                        LocalImageCacheMeta {
+                                            file_stamp,
+                                            verified_epoch,
+                                        },
+                                    );
+                                }
+
+                                if !same_failure {
+                                    cache.cache.insert(key, entry);
+                                    cache.prune_stale_local_meta();
+
+                                    any_visual_change = true;
+                                }
+                            } else if let Some(image) = entry.into_render_image() {
+                                cache.cache.queue_gpu_drop(image);
+                            }
+                        }
                     }
                 }
 
                 cache.cache.take_pending_gpu_drops()
             });
 
-            cx.update(|cx| {
-                for render_image in retired {
-                    cx.drop_image(render_image, None);
-                }
+            if !retired.is_empty() || any_visual_change {
+                cx.update(|cx| {
+                    for render_image in retired {
+                        cx.drop_image(render_image, None);
+                    }
 
-                let _ = entity.update(cx, |_view, cx| {
-                    cx.notify();
+                    if any_visual_change {
+                        let _ = entity.update(cx, |_view, cx| {
+                            cx.notify();
+                        });
+                    }
                 });
-            });
+            }
         }
     })
     .detach();
@@ -637,6 +1016,10 @@ fn classify_markdown_image_src_with_home(
     if lower.starts_with("file://") {
         let file_path = parse_file_uri_to_local_path(strip_query_and_fragment(trimmed))?;
 
+        if is_blocked_network_or_device_path(&file_path) {
+            return None;
+        }
+
         return Some(MarkdownImageTarget::Local(ImageSourceRef::LocalFile {
             path: SharedString::from(file_path),
         }));
@@ -644,7 +1027,10 @@ fn classify_markdown_image_src_with_home(
 
     let clean = strip_windows_drive_leading_slash(strip_query_and_fragment(trimmed).trim());
 
-    if clean.is_empty() || has_non_drive_uri_scheme(clean) {
+    if clean.is_empty()
+        || is_blocked_network_or_device_path(clean)
+        || has_non_drive_uri_scheme(clean)
+    {
         return None;
     }
 
@@ -751,18 +1137,40 @@ fn join_local_path(root: &str, relative: &str) -> String {
     }
 }
 
-fn load_and_decode_image(
+enum LoadDecodeResult {
+    Unchanged,
+    Decoded {
+        entry: ImageCacheEntry,
+        file_stamp: Option<LocalFileStamp>,
+    },
+}
+
+fn load_and_decode_image_with_stamp(
     source: &ImageSourceRef,
     tier: ImageLoadTier,
+    skip_if_stamp_matches: Option<LocalFileStamp>,
     loader: Option<&ImageByteLoader>,
     svg_renderer: &SvgRenderer,
-) -> ImageCacheEntry {
+) -> LoadDecodeResult {
     let loaded = match load_raw_image_bytes(source, loader) {
         Ok(loaded) => loaded,
-        Err(message) => return ImageCacheEntry::Failed(SharedString::from(message)),
+        Err(message) => {
+            return LoadDecodeResult::Decoded {
+                entry: ImageCacheEntry::Failed(SharedString::from(message)),
+                file_stamp: None,
+            };
+        }
     };
 
-    match decode_image_bytes_for_tier(
+    if let Some(prev_stamp) = skip_if_stamp_matches
+        && loaded.file_stamp == Some(prev_stamp)
+    {
+        return LoadDecodeResult::Unchanged;
+    }
+
+    let file_stamp = loaded.file_stamp;
+
+    let entry = match decode_image_bytes_for_tier(
         &loaded.bytes,
         loaded.media_type.as_deref(),
         loaded.reveal_path,
@@ -771,6 +1179,20 @@ fn load_and_decode_image(
     ) {
         Ok(asset) => ImageCacheEntry::Ready(asset),
         Err(message) => ImageCacheEntry::Failed(SharedString::from(message)),
+    };
+
+    LoadDecodeResult::Decoded { entry, file_stamp }
+}
+
+fn load_and_decode_image(
+    source: &ImageSourceRef,
+    tier: ImageLoadTier,
+    loader: Option<&ImageByteLoader>,
+    svg_renderer: &SvgRenderer,
+) -> ImageCacheEntry {
+    match load_and_decode_image_with_stamp(source, tier, None, loader, svg_renderer) {
+        LoadDecodeResult::Decoded { entry, .. } => entry,
+        LoadDecodeResult::Unchanged => unreachable!("skip_if_stamp_matches is None"),
     }
 }
 
@@ -789,6 +1211,7 @@ fn load_raw_image_bytes(
     match source {
         ImageSourceRef::LocalFile { .. } => Err("Image loader unavailable".to_string()),
         ImageSourceRef::Blob { .. } => Err("Blob store unavailable".to_string()),
+        ImageSourceRef::RemoteUrl { .. } => Err("Remote image loader unavailable".to_string()),
         ImageSourceRef::DataUri { .. } => unreachable!("handled above"),
     }
 }
@@ -950,6 +1373,44 @@ pub fn compute_inline_display_size(
     ((w * scale).max(48.0), (h * scale).max(48.0))
 }
 
+/// Computes inline display dimensions honoring optional HTML `width`/`height` attributes and
+/// known natural dimensions, clamped proportionally inside `(max_width, max_height)`.
+pub fn compute_inline_display_size_with_authored(
+    natural: Option<(u32, u32)>,
+    authored_width_px: Option<u32>,
+    authored_height_px: Option<u32>,
+    max_width: f32,
+    max_height: f32,
+) -> (f32, f32) {
+    let valid_natural = natural.filter(|&(w, h)| w > 0 && h > 0);
+    let aw = authored_width_px.filter(|&w| w > 0).map(|w| w as f32);
+    let ah = authored_height_px.filter(|&h| h > 0).map(|h| h as f32);
+
+    let (raw_w, raw_h) = match (aw, ah) {
+        (Some(w), Some(h)) => (w, h),
+        (Some(w), None) => {
+            let h = valid_natural.map_or(w * (2.0 / 3.0), |(nw, nh)| w * (nh as f32 / nw as f32));
+
+            (w, h)
+        }
+        (None, Some(h)) => {
+            let w = valid_natural.map_or(h * (3.0 / 2.0), |(nw, nh)| h * (nw as f32 / nh as f32));
+
+            (w, h)
+        }
+        (None, None) => {
+            return match valid_natural {
+                Some((nw, nh)) => compute_inline_display_size(nw, nh, max_width, max_height),
+                None => (240.0_f32.min(max_width), 160.0_f32.min(max_height)),
+            };
+        }
+    };
+
+    let scale = (max_width / raw_w).min(max_height / raw_h).min(1.0);
+
+    ((raw_w * scale).max(24.0), (raw_h * scale).max(24.0))
+}
+
 fn decode_data_uri(uri: &str) -> Result<LoadedImageBytes, String> {
     let rest = uri
         .strip_prefix("data:")
@@ -989,6 +1450,7 @@ fn decode_data_uri(uri: &str) -> Result<LoadedImageBytes, String> {
         bytes,
         media_type,
         reveal_path: None,
+        file_stamp: None,
     })
 }
 
@@ -1087,6 +1549,28 @@ pub fn render_image_thumbnail_strip(
     on_open_image: Option<&ImageOpenHandler>,
     cx: &App,
 ) -> AnyElement {
+    render_image_thumbnail_strip_with_epoch(
+        id_prefix,
+        items,
+        tile_size,
+        0,
+        pending_images,
+        on_open_image,
+        cx,
+    )
+}
+
+/// Epoch-aware variant of [`render_image_thumbnail_strip`] that checks local files for on-disk
+/// rewrites when `media_epoch` advances.
+pub fn render_image_thumbnail_strip_with_epoch(
+    id_prefix: &str,
+    items: &[ImageGalleryItem],
+    tile_size: f32,
+    media_epoch: u64,
+    pending_images: &mut Vec<ImageDecodeRequest>,
+    on_open_image: Option<&ImageOpenHandler>,
+    cx: &App,
+) -> AnyElement {
     let theme = cx.theme();
     let border_hover = theme.border_strong;
     let gallery: Rc<[ImageGalleryItem]> = Rc::from(items);
@@ -1099,7 +1583,13 @@ pub fn render_image_thumbnail_strip(
         .min_w_0();
 
     for (index, item) in items.iter().enumerate() {
-        let cached = peek_or_queue_image(&item.source, ImageLoadTier::Thumbnail, pending_images);
+        let cached = peek_or_queue_image(
+            &item.source,
+            ImageLoadTier::Thumbnail,
+            media_epoch,
+            pending_images,
+        );
+
         let tile_id = SharedString::from(format!("{id_prefix}-img-{index}"));
         let debug_id = tile_id.clone();
 
@@ -1188,20 +1678,247 @@ pub fn render_image_thumbnail_strip(
     strip.into_any_element()
 }
 
-/// Renders an inline image card (or gallery of cards) inside assistant responses and Markdown
-/// image blocks, preserving natural aspect ratios up to `max_width x max_height`.
-pub fn render_inline_image_gallery(
+/// One image shown directly below a collapsed `WorkGroup` header.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ViewedImageStripItem {
+    pub item: ImageGalleryItem,
+    pub pending: bool,
+}
+
+/// Renders a compact, aspect-ratio-preserving horizontal strip of images viewed or emitted by
+/// tools inside a collapsed `WorkGroup`.
+///
+/// Pending items (from still-running `Read` calls) display a subtle loading placeholder without
+/// issuing a premature filesystem read; clicking any ready image opens the entire work group's
+/// non-pending image gallery in the lightbox.
+#[allow(clippy::too_many_arguments)]
+pub fn render_viewed_images_strip(
     id_prefix: &str,
-    items: &[ImageGalleryItem],
-    max_width: f32,
-    max_height: f32,
+    items: &[ViewedImageStripItem],
+    max_item_width: f32,
+    max_item_height: f32,
+    media_epoch: u64,
     pending_images: &mut Vec<ImageDecodeRequest>,
     on_open_image: Option<&ImageOpenHandler>,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
     let border_hover = theme.border_strong;
-    let gallery: Rc<[ImageGalleryItem]> = Rc::from(items);
+
+    let mut ready_gallery_vec = Vec::with_capacity(items.len());
+    let mut ready_index_by_slot: Vec<Option<usize>> = Vec::with_capacity(items.len());
+
+    for entry in items {
+        if entry.pending {
+            ready_index_by_slot.push(None);
+        } else {
+            let idx = ready_gallery_vec.len();
+
+            ready_gallery_vec.push(entry.item.clone());
+            ready_index_by_slot.push(Some(idx));
+        }
+    }
+
+    let gallery: Rc<[ImageGalleryItem]> = Rc::from(ready_gallery_vec);
+
+    let mut strip = div()
+        .flex()
+        .flex_wrap()
+        .items_end()
+        .gap(px(8.0))
+        .w_full()
+        .min_w_0();
+
+    for (slot_idx, entry) in items.iter().enumerate() {
+        let tile_id = SharedString::from(format!("{id_prefix}-viewed-{slot_idx}"));
+        let debug_id = tile_id.clone();
+
+        if entry.pending {
+            let placeholder = div()
+                .id(tile_id)
+                .debug_selector(move || debug_id.to_string())
+                .w(px(112.0_f32.min(max_item_width)))
+                .h(px(84.0_f32.min(max_item_height)))
+                .rounded(px(10.0))
+                .border_1()
+                .border_color(theme.border_subtle)
+                .bg(theme.bg_control)
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(5.0))
+                .tooltip(tooltip_text(entry.item.label.clone()))
+                .child(
+                    Icon::new(IconName::Image)
+                        .size(px(16.0))
+                        .color(theme.fg_muted),
+                )
+                .child(
+                    DotPulseSpinner::new(SharedString::from(format!(
+                        "{id_prefix}-viewed-dots-{slot_idx}"
+                    )))
+                    .size(px(10.0))
+                    .color(theme.fg_muted),
+                );
+
+            strip = strip.child(placeholder);
+
+            continue;
+        }
+
+        let cached = peek_or_queue_image(
+            &entry.item.source,
+            ImageLoadTier::Thumbnail,
+            media_epoch,
+            pending_images,
+        );
+
+        let gallery_idx = ready_index_by_slot[slot_idx].unwrap_or(0);
+
+        let card: AnyElement = match cached {
+            Some(ImageCacheEntry::Ready(asset)) => {
+                let (w, h) = compute_inline_display_size(
+                    asset.natural_width,
+                    asset.natural_height,
+                    max_item_width,
+                    max_item_height,
+                );
+
+                let mut frame = div()
+                    .id(tile_id)
+                    .debug_selector(move || debug_id.to_string())
+                    .w(px(w))
+                    .h(px(h))
+                    .rounded(px(10.0))
+                    .border_1()
+                    .border_color(theme.border_subtle)
+                    .bg(theme.bg_panel)
+                    .overflow_hidden()
+                    .cursor_pointer()
+                    .hover(move |s| s.border_color(border_hover))
+                    .tooltip(tooltip_text(entry.item.label.clone()))
+                    .child(
+                        img(Arc::clone(&asset.render_image))
+                            .size_full()
+                            .object_fit(ObjectFit::Contain),
+                    );
+
+                if let Some(handler) = on_open_image.cloned() {
+                    let gallery_for_click = Rc::clone(&gallery);
+
+                    frame = frame
+                        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                        })
+                        .on_click(move |_event: &ClickEvent, window, cx| {
+                            cx.stop_propagation();
+
+                            handler(
+                                ImageLightboxRequest {
+                                    images: gallery_for_click.to_vec(),
+                                    initial_index: gallery_idx,
+                                },
+                                window,
+                                cx,
+                            );
+                        });
+                }
+
+                frame.into_any_element()
+            }
+            Some(ImageCacheEntry::Failed(reason)) => div()
+                .id(tile_id)
+                .debug_selector(move || debug_id.to_string())
+                .w(px(112.0_f32.min(max_item_width)))
+                .h(px(84.0_f32.min(max_item_height)))
+                .rounded(px(10.0))
+                .border_1()
+                .border_color(theme.border_subtle)
+                .bg(theme.bg_control)
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(4.0))
+                .px(px(6.0))
+                .tooltip(tooltip_text(reason))
+                .child(
+                    Icon::new(IconName::CircleAlert)
+                        .size(px(15.0))
+                        .color(theme.fg_muted),
+                )
+                .child(
+                    div()
+                        .max_w_full()
+                        .text_size(px(10.5))
+                        .text_color(theme.fg_muted)
+                        .truncate()
+                        .child(entry.item.label.clone()),
+                )
+                .into_any_element(),
+            None => {
+                let (w, h) = match peek_image_dimensions(&entry.item.source) {
+                    Some((nw, nh)) => {
+                        compute_inline_display_size(nw, nh, max_item_width, max_item_height)
+                    }
+                    None => (128.0_f32.min(max_item_width), 92.0_f32.min(max_item_height)),
+                };
+
+                div()
+                    .id(tile_id)
+                    .debug_selector(move || debug_id.to_string())
+                    .w(px(w))
+                    .h(px(h))
+                    .rounded(px(10.0))
+                    .border_1()
+                    .border_color(theme.border_subtle)
+                    .bg(theme.bg_control)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .tooltip(tooltip_text(entry.item.label.clone()))
+                    .child(
+                        Icon::new(IconName::Image)
+                            .size(px(18.0))
+                            .color(theme.fg_muted),
+                    )
+                    .into_any_element()
+            }
+        };
+
+        strip = strip.child(card);
+    }
+
+    strip.into_any_element()
+}
+
+/// Optional rendering parameters for [`render_inline_image_gallery`].
+#[derive(Clone, Copy, Default)]
+pub struct InlineImageRenderOpts<'a> {
+    pub media_epoch: u64,
+    pub shared_gallery: Option<(&'a Rc<[ImageGalleryItem]>, usize)>,
+}
+
+/// Renders an inline image card (or gallery of cards) inside assistant responses and Markdown
+/// image blocks, preserving natural aspect ratios up to `max_width x max_height`.
+#[allow(clippy::too_many_arguments)]
+pub fn render_inline_image_gallery(
+    id_prefix: &str,
+    items: &[ImageGalleryItem],
+    max_width: f32,
+    max_height: f32,
+    opts: InlineImageRenderOpts<'_>,
+    pending_images: &mut Vec<ImageDecodeRequest>,
+    on_open_image: Option<&ImageOpenHandler>,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.theme();
+    let border_hover = theme.border_strong;
+
+    let local_gallery: Option<Rc<[ImageGalleryItem]>> =
+        opts.shared_gallery.is_none().then(|| Rc::from(items));
 
     let mut container = div()
         .flex()
@@ -1212,15 +1929,30 @@ pub fn render_inline_image_gallery(
         .min_w_0();
 
     for (index, item) in items.iter().enumerate() {
-        let cached = peek_or_queue_image(&item.source, ImageLoadTier::Inline, pending_images);
+        let cached = peek_or_queue_image(
+            &item.source,
+            ImageLoadTier::Inline,
+            opts.media_epoch,
+            pending_images,
+        );
+
         let card_id = SharedString::from(format!("{id_prefix}-inline-img-{index}"));
         let debug_id = card_id.clone();
 
+        let (gallery_for_item, gallery_index) = match opts.shared_gallery {
+            Some((shared, base_idx)) => (Rc::clone(shared), base_idx.saturating_add(index)),
+            None => (
+                Rc::clone(local_gallery.as_ref().expect("local gallery initialized")),
+                index,
+            ),
+        };
+
         let card: AnyElement = match cached {
             Some(ImageCacheEntry::Ready(asset)) => {
-                let (w, h) = compute_inline_display_size(
-                    asset.natural_width,
-                    asset.natural_height,
+                let (w, h) = compute_inline_display_size_with_authored(
+                    Some((asset.natural_width, asset.natural_height)),
+                    item.authored_width_px,
+                    item.authored_height_px,
                     max_width,
                     max_height,
                 );
@@ -1247,8 +1979,6 @@ pub fn render_inline_image_gallery(
                     );
 
                 if let Some(handler) = on_open_image.cloned() {
-                    let gallery_for_click = Rc::clone(&gallery);
-
                     frame = frame
                         .on_mouse_down(MouseButton::Left, |_, window, cx| {
                             window.prevent_default();
@@ -1259,8 +1989,8 @@ pub fn render_inline_image_gallery(
 
                             handler(
                                 ImageLightboxRequest {
-                                    images: gallery_for_click.to_vec(),
-                                    initial_index: index,
+                                    images: gallery_for_item.to_vec(),
+                                    initial_index: gallery_index,
                                 },
                                 window,
                                 cx,
@@ -1328,32 +2058,42 @@ pub fn render_inline_image_gallery(
                         ),
                 )
                 .into_any_element(),
-            None => div()
-                .id(card_id)
-                .debug_selector(move || debug_id.to_string())
-                .w(px(240.0_f32.min(max_width)))
-                .h(px(160.0_f32.min(max_height)))
-                .rounded(px(12.0))
-                .border_1()
-                .border_color(theme.border_subtle)
-                .bg(theme.bg_control)
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap(px(6.0))
-                .child(
-                    Icon::new(IconName::Image)
-                        .size(px(20.0))
-                        .color(theme.fg_muted),
-                )
-                .child(
-                    div()
-                        .text_size(px(11.5))
-                        .text_color(theme.fg_muted)
-                        .child(tr!(cx, "lightbox.loading")),
-                )
-                .into_any_element(),
+            None => {
+                let (w, h) = compute_inline_display_size_with_authored(
+                    peek_image_dimensions(&item.source),
+                    item.authored_width_px,
+                    item.authored_height_px,
+                    max_width,
+                    max_height,
+                );
+
+                div()
+                    .id(card_id)
+                    .debug_selector(move || debug_id.to_string())
+                    .w(px(w))
+                    .h(px(h))
+                    .rounded(px(12.0))
+                    .border_1()
+                    .border_color(theme.border_subtle)
+                    .bg(theme.bg_control)
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(6.0))
+                    .child(
+                        Icon::new(IconName::Image)
+                            .size(px(20.0))
+                            .color(theme.fg_muted),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(theme.fg_muted)
+                            .child(tr!(cx, "lightbox.loading")),
+                    )
+                    .into_any_element()
+            }
         };
 
         container = container.child(card);
@@ -1566,6 +2306,141 @@ mod tests {
 
         assert_eq!(stats.entries, MAX_IMAGE_CACHE_ENTRIES);
         assert_eq!(stats.pending_gpu_drops, 6);
+
+        clear_image_cache_without_app();
+    }
+
+    #[test]
+    fn blocked_unc_and_device_paths_are_rejected() {
+        assert!(is_blocked_network_or_device_path(r"\\server\share\pic.png"));
+        assert!(is_blocked_network_or_device_path("//server/share/pic.png"));
+        assert!(is_blocked_network_or_device_path(
+            r"\\?\C:\Projects\Demo\pic.png"
+        ));
+        assert!(!is_blocked_network_or_device_path(
+            r"C:\Projects\Demo\pic.png"
+        ));
+        assert!(!is_blocked_network_or_device_path("/repo/pic.png"));
+
+        assert_eq!(
+            classify_markdown_image_src(r"\\server\share\pic.png", Some("/repo")),
+            None
+        );
+        assert_eq!(
+            classify_markdown_image_src("//server/share/pic.png", Some("/repo")),
+            None
+        );
+        assert_eq!(
+            classify_markdown_image_src(r"\\?\C:\Projects\Demo\pic.png", None),
+            None
+        );
+    }
+
+    #[test]
+    fn authored_and_known_dimensions_size_inline_images_proportionally() {
+        clear_image_cache_without_app();
+
+        // Both width and height given -> fit proportionally inside max bounds.
+        assert_eq!(
+            compute_inline_display_size_with_authored(None, Some(400), Some(200), 520.0, 360.0),
+            (400.0, 200.0)
+        );
+        assert_eq!(
+            compute_inline_display_size_with_authored(None, Some(1040), Some(520), 520.0, 360.0),
+            (520.0, 260.0)
+        );
+
+        // Width-only with known natural aspect ratio.
+        assert_eq!(
+            compute_inline_display_size_with_authored(
+                Some((800, 400)),
+                Some(300),
+                None,
+                520.0,
+                360.0
+            ),
+            (300.0, 150.0)
+        );
+
+        // Known dimensions survive lookup across calls.
+        let source = ImageSourceRef::LocalFile {
+            path: SharedString::from("/repo/wide.png"),
+        };
+
+        assert_eq!(peek_image_dimensions(&source), None);
+
+        record_image_dimensions(&source, 1200, 300);
+
+        assert_eq!(peek_image_dimensions(&source), Some((1200, 300)));
+
+        clear_image_cache_without_app();
+    }
+
+    #[test]
+    fn epoch_revalidation_returns_existing_texture_without_flicker() {
+        clear_image_cache_without_app();
+
+        let svg_renderer = SvgRenderer::new(Arc::new(()));
+        let png = make_png_bytes(64, 64);
+
+        let asset = decode_image_bytes_for_tier(
+            &png,
+            Some("image/png"),
+            None,
+            ImageLoadTier::Inline,
+            &svg_renderer,
+        )
+        .expect("decode sample");
+
+        let source = ImageSourceRef::LocalFile {
+            path: SharedString::from("/repo/chart.png"),
+        };
+
+        let key = compute_image_cache_key(&source, ImageLoadTier::Inline);
+
+        IMAGE_CACHE.with(|cache| {
+            let mut cache = cache.borrow_mut();
+
+            cache
+                .cache
+                .insert(key, ImageCacheEntry::Ready(asset.clone()));
+
+            cache.local_meta.insert(
+                key,
+                LocalImageCacheMeta {
+                    file_stamp: Some(LocalFileStamp {
+                        len: 100,
+                        modified_nanos: 1,
+                    }),
+                    verified_epoch: 1,
+                },
+            );
+        });
+
+        let mut pending = Vec::new();
+
+        // Same epoch -> hit, no revalidation request.
+        assert!(matches!(
+            peek_or_queue_image(&source, ImageLoadTier::Inline, 1, &mut pending),
+            Some(ImageCacheEntry::Ready(_))
+        ));
+        assert!(pending.is_empty());
+
+        // Newer epoch -> still immediately returns cached texture (zero flicker) AND queues revalidation.
+        assert!(matches!(
+            peek_or_queue_image(&source, ImageLoadTier::Inline, 2, &mut pending),
+            Some(ImageCacheEntry::Ready(_))
+        ));
+        assert_eq!(pending.len(), 1);
+        assert!(pending[0].is_revalidation);
+        assert_eq!(pending[0].media_epoch, 2);
+        assert_eq!(
+            pending[0].known_stamp,
+            Some(LocalFileStamp {
+                len: 100,
+                modified_nanos: 1,
+            })
+        );
 
         clear_image_cache_without_app();
     }

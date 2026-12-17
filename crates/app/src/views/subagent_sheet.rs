@@ -69,6 +69,7 @@ pub(crate) struct SubagentSheetInit {
     pub image_loader: Option<ImageByteLoader>,
     pub chat_width: ChatWidthPreference,
     pub frame_rate_limit: FrameRateLimit,
+    pub auto_load_external_images: bool,
     pub window_visible: bool,
     pub all_subagents: Vec<SubagentSummary>,
     pub pending_permissions: Vec<PermissionPrompt>,
@@ -135,6 +136,7 @@ impl SubagentSheet {
         let image_loader = init.image_loader.clone();
         let chat_width = init.chat_width;
         let frame_rate_limit = init.frame_rate_limit;
+        let auto_load_external_images = init.auto_load_external_images;
         let window_visible = init.window_visible;
 
         let chat_host = ChatTranscriptHost::new(cx);
@@ -151,6 +153,7 @@ impl SubagentSheet {
             }
 
             view.set_frame_rate_limit(frame_rate_limit, cx);
+            view.set_auto_load_external_images(auto_load_external_images, cx);
             view.set_window_visible(window_visible, cx);
 
             view
@@ -300,6 +303,12 @@ impl SubagentSheet {
     pub(crate) fn set_frame_rate_limit(&mut self, limit: FrameRateLimit, cx: &mut Context<Self>) {
         self.chat_view.update(cx, |view, cx| {
             view.set_frame_rate_limit(limit, cx);
+        });
+    }
+
+    pub(crate) fn set_auto_load_external_images(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.chat_view.update(cx, |view, cx| {
+            view.set_auto_load_external_images(enabled, cx);
         });
     }
 

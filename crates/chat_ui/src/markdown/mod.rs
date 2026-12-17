@@ -4,7 +4,7 @@ pub use self::parser::{find_stable_markdown_split, parse_markdown_blocks};
 pub use self::render::{MarkdownPendingRequests, MarkdownRenderContext, render_markdown_blocks};
 
 pub(crate) use self::parser::build_streaming_code_tail_preview;
-pub(crate) use self::render::render_markdown_block_iter;
+pub(crate) use self::render::{collect_message_image_gallery, render_markdown_block_iter};
 
 mod inline_math;
 mod parser;
@@ -113,7 +113,11 @@ pub enum MarkdownBlock {
     Image {
         alt: SharedString,
         src: SharedString,
+        dark_src: Option<SharedString>,
+        light_src: Option<SharedString>,
         href: Option<SharedString>,
+        authored_width_px: Option<u32>,
+        authored_height_px: Option<u32>,
     },
     Footnotes(Vec<FootnoteItem>),
     ThematicBreak,
@@ -153,14 +157,22 @@ mod tests {
 
         assert!(blocks.iter().any(|b| matches!(
             b,
-            MarkdownBlock::Image { alt, src, href: None }
-                if alt.as_ref() == "Architecture" && src.as_ref() == "./docs/arch.png"
+            MarkdownBlock::Image {
+                alt,
+                src,
+                href: None,
+                ..
+            } if alt.as_ref() == "Architecture" && src.as_ref() == "./docs/arch.png"
         )));
 
         assert!(blocks.iter().any(|b| matches!(
             b,
-            MarkdownBlock::Image { alt, src, href: None }
-                if alt.as_ref() == "Remote" && src.as_ref() == "https://example.com/pic.png"
+            MarkdownBlock::Image {
+                alt,
+                src,
+                href: None,
+                ..
+            } if alt.as_ref() == "Remote" && src.as_ref() == "https://example.com/pic.png"
         )));
 
         assert!(blocks.iter().any(|b| matches!(
@@ -333,10 +345,14 @@ mod tests {
 
         assert!(blocks.iter().any(|b| matches!(
             b,
-            MarkdownBlock::Image { alt, src, href }
-                if alt.as_ref() == "Diagram"
-                    && src.as_ref() == "./docs/arch.png"
-                    && href.as_deref() == Some("https://example.com/spec")
+            MarkdownBlock::Image {
+                alt,
+                src,
+                href,
+                ..
+            } if alt.as_ref() == "Diagram"
+                && src.as_ref() == "./docs/arch.png"
+                && href.as_deref() == Some("https://example.com/spec")
         )));
 
         assert!(blocks.iter().any(|b| matches!(
@@ -689,5 +705,67 @@ mod tests {
             total_min_w < 600.0,
             "6-column table total min width should comfortably fit default chat width, got {total_min_w}"
         );
+    }
+
+    #[test]
+    fn html_img_and_picture_parse_theme_sources_dimensions_and_links() {
+        let source = concat!(
+            "<!-- <img src=\"./ignored.png\" alt=\"Hidden\"> -->\n\n",
+            "<picture>\n",
+            "  <source media=\"(prefers-color-scheme: dark)\" srcset=\"./arch-dark.png 1x, ./arch-dark@2x.png 2x\">\n",
+            "  <source media=\"(prefers-color-scheme: light)\" srcset=\"./arch-light.png\">\n",
+            "  <img src=\"./arch.png\" alt=\"Architecture &amp; Flow\" width=\"420px\" height=\"240\">\n",
+            "</picture>\n\n",
+            "<a href=\"https://example.com/spec\"><img src=\"./badge.svg\" alt=\"Build\"></a>\n\n",
+            "Before <img src=\"C:\\tmp\\shot.png\" width=\"300\"> after"
+        );
+
+        let blocks = parse_markdown_blocks(source, false);
+
+        assert!(
+            !blocks.iter().any(|b| matches!(
+                b,
+                MarkdownBlock::Image { src, .. } if src.as_ref() == "./ignored.png"
+            )),
+            "commented HTML img tag must be ignored"
+        );
+
+        assert!(blocks.iter().any(|b| matches!(
+            b,
+            MarkdownBlock::Image {
+                alt,
+                src,
+                dark_src,
+                light_src,
+                href: None,
+                authored_width_px: Some(420),
+                authored_height_px: Some(240),
+            } if alt.as_ref() == "Architecture & Flow"
+                && src.as_ref() == "./arch.png"
+                && dark_src.as_deref() == Some("./arch-dark.png")
+                && light_src.as_deref() == Some("./arch-light.png")
+        )));
+
+        assert!(blocks.iter().any(|b| matches!(
+            b,
+            MarkdownBlock::Image {
+                alt,
+                src,
+                href,
+                ..
+            } if alt.as_ref() == "Build"
+                && src.as_ref() == "./badge.svg"
+                && href.as_deref() == Some("https://example.com/spec")
+        )));
+
+        assert!(blocks.iter().any(|b| matches!(
+            b,
+            MarkdownBlock::Image {
+                src,
+                authored_width_px: Some(300),
+                authored_height_px: None,
+                ..
+            } if src.as_ref() == r"C:\tmp\shot.png"
+        )));
     }
 }

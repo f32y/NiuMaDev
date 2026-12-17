@@ -316,6 +316,9 @@ impl WorkspaceView {
             if this.last_slice != next {
                 let frame_rate_changed = this.last_slice.frame_rate_limit != next.frame_rate_limit;
 
+                let external_images_changed =
+                    this.last_slice.auto_load_external_images != next.auto_load_external_images;
+
                 let monitoring_enabled_now = !this.last_slice.monitor_external_session_changes
                     && next.monitor_external_session_changes;
 
@@ -326,6 +329,15 @@ impl WorkspaceView {
                     let mut normalized = next.clone();
 
                     normalized.frame_rate_limit = this.last_slice.frame_rate_limit;
+
+                    this.last_slice == normalized
+                };
+
+                let external_images_only = external_images_changed && {
+                    let mut normalized = next.clone();
+
+                    normalized.auto_load_external_images =
+                        this.last_slice.auto_load_external_images;
 
                     this.last_slice == normalized
                 };
@@ -371,13 +383,21 @@ impl WorkspaceView {
                     this.propagate_frame_rate_limit(cx);
                 }
 
+                if external_images_changed {
+                    this.propagate_auto_load_external_images(cx);
+                }
+
                 if terminal_prefs_changed {
                     this.last_terminal_prefs_revision = this.last_slice.terminal_prefs_revision;
 
                     this.propagate_terminal_preferences(cx);
                 }
 
-                if !frame_rate_only && !terminal_prefs_only && !non_structural_metadata_only {
+                if !frame_rate_only
+                    && !external_images_only
+                    && !terminal_prefs_only
+                    && !non_structural_metadata_only
+                {
                     this.sync_active_chat(entered_workspace, cx);
                     this.sync_active_terminals(cx);
 
@@ -818,6 +838,30 @@ impl WorkspaceView {
         self.right_sidebar.update(cx, |panel, cx| {
             panel.set_frame_rate_limit(limit, cx);
         });
+    }
+
+    fn propagate_auto_load_external_images(&self, cx: &mut Context<Self>) {
+        let enabled = self.last_slice.auto_load_external_images;
+
+        let panes: Vec<Entity<ChatView>> = self
+            .cached_views
+            .values()
+            .map(|entry| entry.pane.clone())
+            .collect();
+
+        for pane in panes {
+            pane.update(cx, |pane, cx| {
+                pane.set_auto_load_external_images(enabled, cx);
+            });
+        }
+
+        if let Some((_, sheet, _)) = &self.subagent_sheet {
+            let sheet = sheet.clone();
+
+            sheet.update(cx, |sheet, cx| {
+                sheet.set_auto_load_external_images(enabled, cx);
+            });
+        }
     }
 
     fn sync_status_bar_metrics_for_active_chat(&mut self, cx: &mut Context<Self>) {
@@ -1584,6 +1628,7 @@ impl WorkspaceView {
 
         let runtime_ready = self.last_slice.runtime_ready;
         let chat_width = self.last_slice.chat_width;
+        let auto_load_external_images = self.last_slice.auto_load_external_images;
 
         let needs_attach = match self.cached_views.get(&chat_id) {
             None => true,
@@ -1604,6 +1649,7 @@ impl WorkspaceView {
 
             pane.update(cx, |pane, cx| {
                 pane.set_chat_width(chat_width, cx);
+                pane.set_auto_load_external_images(auto_load_external_images, cx);
                 pane.set_fork_info(fork_info, cx);
             });
 
@@ -2186,6 +2232,7 @@ impl WorkspaceView {
         let window_visible = self.window_visible;
         let display_refresh_interval = self.display_refresh_interval;
         let frame_rate_limit = self.last_slice.frame_rate_limit;
+        let auto_load_external_images = self.last_slice.auto_load_external_images;
 
         let (pane, pane_sub) = if let Some(existing) = self.cached_views.remove(&chat_id) {
             existing.pane.update(cx, |pane, cx| {
@@ -2194,12 +2241,13 @@ impl WorkspaceView {
                 pane.set_render_window(Some(window_handle));
                 pane.set_display_refresh_interval(display_refresh_interval);
                 pane.set_frame_rate_limit(frame_rate_limit, cx);
+                pane.set_auto_load_external_images(auto_load_external_images, cx);
                 pane.set_window_visible(window_visible, cx);
             });
 
             (existing.pane, existing._pane_sub)
         } else {
-            let image_loader = bridge.image_byte_loader();
+            let image_loader = bridge.image_byte_loader(cx);
 
             let pane = cx.new(|cx| {
                 let mut view = ChatView::new(chat_id.clone(), workspace_name, chat_width, cx);
@@ -2211,6 +2259,7 @@ impl WorkspaceView {
                 view.set_render_window(Some(window_handle));
                 view.set_display_refresh_interval(display_refresh_interval);
                 view.set_frame_rate_limit(frame_rate_limit, cx);
+                view.set_auto_load_external_images(auto_load_external_images, cx);
                 view.set_window_visible(window_visible, cx);
 
                 view

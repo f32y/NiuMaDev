@@ -1,7 +1,7 @@
 //! Shared cache and content-fingerprinting re-exports for `nmd_chat_ui`.
 
 pub(crate) use nmd_base::format::{FNV_OFFSET_BASIS, fnv_hash, fnv_mix};
-pub(crate) use nmd_ui::{BoundedGpuCache, GpuCacheEntry};
+pub(crate) use nmd_ui::{BoundedGpuCache, GpuCacheEntry, TwoGenCache};
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};

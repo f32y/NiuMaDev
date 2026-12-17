@@ -18,10 +18,13 @@ use crate::diff_card::{
     DiffCardRenderContext, render_diff_card, render_diff_quick_actions, render_diff_stat_counts,
 };
 use crate::diff_theme::ActiveDiffTheme;
-use crate::grouper::{SemanticWorkGroup, WorkGroupRow, WorkStep, format_elapsed_duration};
+use crate::grouper::{
+    SemanticWorkGroup, WorkGroupRow, WorkGroupViewedImageSource, WorkStep, format_elapsed_duration,
+};
 use crate::highlight::HighlightRequest;
 use crate::image_cache::{
-    ImageDecodeRequest, ImageGalleryItem, ImageOpenHandler, render_image_thumbnail_strip,
+    ImageDecodeRequest, ImageGalleryItem, ImageOpenHandler, ViewedImageStripItem,
+    render_image_thumbnail_strip_with_epoch, render_viewed_images_strip,
     resolve_local_image_gallery_item,
 };
 use crate::plan_card::{render_plan_chip_reveal, render_plan_progress_chip};
@@ -72,6 +75,7 @@ pub type WorkCopyHandler = Rc<dyn Fn(SharedString, &mut Window, &mut App)>;
 pub struct WorkGroupRenderContext<'a> {
     pub now_ms: u64,
     pub workspace_root: Option<&'a str>,
+    pub local_media_epoch: u64,
     pub expanded_groups: &'a AnimatedDisclosureSet,
     pub expanded_plan_chips: &'a AnimatedDisclosureSet,
     pub semantic_groups: &'a AnimatedDisclosureSet,
@@ -255,6 +259,53 @@ pub fn render_work_group(
             plan_chip_initial_open,
             cx,
         ));
+    }
+
+    // Show viewed/emitted tool images directly beneath the header while the group is collapsed;
+    // hide the strip once expanded so images are not duplicated alongside step rows.
+    if !is_open && !row.viewed_images.is_empty() {
+        let viewed_items: Vec<ViewedImageStripItem> = row
+            .viewed_images
+            .iter()
+            .filter_map(|entry| {
+                let item = match &entry.source {
+                    WorkGroupViewedImageSource::Blob(blob) => ImageGalleryItem::from_blob_ref(blob),
+                    WorkGroupViewedImageSource::LocalPath { path, display_name } => {
+                        resolve_local_image_gallery_item(
+                            path.as_ref(),
+                            ctx.workspace_root,
+                            Some(display_name.clone()),
+                        )?
+                    }
+                };
+
+                Some(ViewedImageStripItem {
+                    item,
+                    pending: entry.pending,
+                })
+            })
+            .collect();
+
+        if !viewed_items.is_empty() {
+            let strip_selector = row.key.clone();
+
+            root = root.child(
+                div()
+                    .w_full()
+                    .pt(px(6.0))
+                    .debug_selector(move || format!("work-group-viewed-images:{strip_selector}"))
+                    .child(render_viewed_images_strip(
+                        &row.key,
+                        &viewed_items,
+                        220.0,
+                        140.0,
+                        ctx.local_media_epoch,
+                        pending_images,
+                        ctx.on_open_image.as_ref(),
+                        cx,
+                    )),
+            );
+        }
     }
 
     if is_mounted {
@@ -566,10 +617,11 @@ fn render_work_step(
                     let gallery_items: Vec<ImageGalleryItem> =
                         images.iter().map(ImageGalleryItem::from_blob_ref).collect();
 
-                    body = body.child(render_image_thumbnail_strip(
+                    body = body.child(render_image_thumbnail_strip_with_epoch(
                         &format!("{id}-cmd"),
                         &gallery_items,
                         88.0,
+                        ctx.local_media_epoch,
                         pending_images,
                         ctx.on_open_image.as_ref(),
                         cx,
@@ -673,10 +725,11 @@ fn render_work_step(
                     .w_full()
                     .child(row)
                     .child(div().w_full().pt(px(4.0)).pl(px(12.0)).child(
-                        render_image_thumbnail_strip(
+                        render_image_thumbnail_strip_with_epoch(
                             &format!("{id}-local"),
                             &[image_item],
                             88.0,
+                            ctx.local_media_epoch,
                             pending_images,
                             ctx.on_open_image.as_ref(),
                             cx,
@@ -972,10 +1025,11 @@ fn render_work_step(
                 }
 
                 if !gallery_items.is_empty() {
-                    body = body.child(render_image_thumbnail_strip(
+                    body = body.child(render_image_thumbnail_strip_with_epoch(
                         &format!("{id}-gen"),
                         &gallery_items,
                         88.0,
+                        ctx.local_media_epoch,
                         pending_images,
                         ctx.on_open_image.as_ref(),
                         cx,

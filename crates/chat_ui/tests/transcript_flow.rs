@@ -4119,6 +4119,7 @@ async fn lightbox_open_source_file_button_and_controls_hint_render_and_emit(
             bytes: TINY_PNG.to_vec(),
             media_type: Some("image/png".to_string()),
             reveal_path: Some(loader_path.clone()),
+            file_stamp: None,
         })
     });
 
@@ -4276,6 +4277,7 @@ async fn work_group_read_and_image_view_tools_render_local_image_fallback_previe
             bytes: TINY_PNG.to_vec(),
             media_type: Some("image/png".to_string()),
             reveal_path: None,
+            file_stamp: None,
         })
     });
 
@@ -6071,6 +6073,7 @@ async fn clicking_transcript_image_then_releasing_or_moving_below_never_selects_
             bytes: TINY_PNG.to_vec(),
             media_type: Some("image/png".to_string()),
             reveal_path: None,
+            file_stamp: None,
         })
     });
 
@@ -6426,4 +6429,590 @@ async fn streaming_work_group_collapses_multiline_tool_title_and_constrains_head
         header_bounds.right() <= root_bounds.right() + px(0.5),
         "streaming work group header must stay within root bounds (header={header_bounds:?}, root={root_bounds:?})"
     );
+}
+
+#[gpui::test]
+fn collapsed_work_group_shows_viewed_images_and_hides_when_expanded(cx: &mut TestAppContext) {
+    use std::sync::Arc;
+
+    use nmd_chat_ui::{ImageByteLoader, ImageLightboxRequest, LoadedImageBytes, clear_image_cache};
+    use parking_lot::Mutex;
+
+    const TINY_PNG: &[u8] = &[
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F,
+        0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0xF8,
+        0xCF, 0xC0, 0xF0, 0x1F, 0x00, 0x05, 0x00, 0x01, 0xFF, 0x89, 0x99, 0x3D, 0x1D, 0x00, 0x00,
+        0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+
+    init_chat_ui_test(cx);
+
+    cx.update(clear_image_cache);
+
+    let chat_id = ChatId::from("chat-viewed-work-images");
+
+    let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
+        ChatView::new(
+            chat_id.clone(),
+            "NiuMaDev",
+            ChatWidthPreference::Comfortable,
+            cx,
+        )
+    });
+
+    let loader: ImageByteLoader = Arc::new(|_source| {
+        Ok(LoadedImageBytes {
+            bytes: TINY_PNG.to_vec(),
+            media_type: Some("image/png".to_string()),
+            reveal_path: None,
+            file_stamp: None,
+        })
+    });
+
+    let lightbox_requests = Arc::new(Mutex::new(Vec::<ImageLightboxRequest>::new()));
+    let lightbox_sink = Arc::clone(&lightbox_requests);
+
+    visual_cx.update(|_window, cx| {
+        cx.subscribe(&pane, move |_pane, event, _cx| {
+            if let ChatViewEvent::OpenImageLightbox(req) = event {
+                lightbox_sink.lock().push(req.clone());
+            }
+        })
+        .detach();
+    });
+
+    pane.update(visual_cx, |pane, cx| {
+        pane.set_workspace_root(Some(SharedString::from("/repo")));
+        pane.set_image_loader(loader);
+
+        let mut read_first = tool_item(
+            "t-read-1",
+            1,
+            ToolCallKind::Read,
+            ToolCallStatus::Completed,
+            "Read shot1.png",
+            None,
+            1_750_000_001_000,
+        );
+
+        if let TranscriptItem::ToolCall(tc) = &mut read_first {
+            tc.name = "read".to_string();
+
+            tc.locations = vec![
+                ToolLocation {
+                    path: "docs/shot1.png".to_string(),
+                    line: None,
+                },
+                ToolLocation {
+                    path: "docs/shot1.png".to_string(),
+                    line: None,
+                },
+            ];
+        }
+
+        let mut view_second = tool_item(
+            "t-view-2",
+            1,
+            ToolCallKind::Other,
+            ToolCallStatus::Completed,
+            "View shot2.png",
+            None,
+            1_750_000_002_000,
+        );
+
+        if let TranscriptItem::ToolCall(tc) = &mut view_second {
+            tc.name = "view_image".to_string();
+
+            tc.locations = vec![ToolLocation {
+                path: "docs/shot2.png".to_string(),
+                line: None,
+            }];
+        }
+
+        let mut failed_read = tool_item(
+            "t-read-fail",
+            1,
+            ToolCallKind::Read,
+            ToolCallStatus::Failed,
+            "Read missing.png",
+            None,
+            1_750_000_003_000,
+        );
+
+        if let TranscriptItem::ToolCall(tc) = &mut failed_read {
+            tc.name = "read".to_string();
+
+            tc.locations = vec![ToolLocation {
+                path: "docs/missing.png".to_string(),
+                line: None,
+            }];
+        }
+
+        pane.apply_snapshot(
+            ChatSnapshot {
+                chat_id: chat_id.clone(),
+                cursor: ViewCursor {
+                    revision: 1,
+                    start_index: 0,
+                    end_index: 4,
+                    total_items: 4,
+                },
+                items: vec![
+                    user_item("u1", 1, "Inspect screenshots", 1_750_000_000_000),
+                    read_first,
+                    view_second,
+                    failed_read,
+                ],
+                slots: ViewSlots {
+                    phase: ChatPhase::Idle,
+                    title: "Viewed Images".to_string(),
+                    ..ViewSlots::default()
+                },
+            },
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+    visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+    visual_cx.run_until_parked();
+
+    let work_key = pane.read_with(visual_cx, |pane, _| {
+        pane.rows()
+            .iter()
+            .find_map(|row| match row.as_ref() {
+                PreparedRow::WorkGroup(wg) => {
+                    assert_eq!(
+                        wg.viewed_images.len(),
+                        2,
+                        "failed reads must be skipped and duplicate paths deduplicated"
+                    );
+
+                    Some(wg.key.clone())
+                }
+                _ => None,
+            })
+            .expect("work group row")
+    });
+
+    let strip_sel: &'static str =
+        Box::leak(format!("work-group-viewed-images:{work_key}").into_boxed_str());
+
+    let tile1_sel: &'static str = Box::leak(format!("{work_key}-viewed-1").into_boxed_str());
+
+    assert!(
+        visual_cx.debug_bounds(strip_sel).is_some(),
+        "collapsed work group must display viewed-images strip"
+    );
+
+    let tile1_bounds = visual_cx
+        .debug_bounds(tile1_sel)
+        .expect("second viewed image tile bounds");
+
+    visual_cx.simulate_click(tile1_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let requests = lightbox_requests.lock().clone();
+
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].images.len(), 2);
+    assert_eq!(requests[0].initial_index, 1);
+
+    // Expanding the WorkGroup must hide the strip so images are not duplicated.
+    pane.update(visual_cx, |pane, cx| {
+        pane.toggle_work_group(work_key.clone(), cx);
+    });
+
+    visual_cx.run_until_parked();
+    visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx.debug_bounds(strip_sel).is_none(),
+        "expanding work group must hide viewed-images strip"
+    );
+
+    // Collapsing again restores the strip.
+    pane.update(visual_cx, |pane, cx| {
+        pane.toggle_work_group(work_key, cx);
+    });
+
+    visual_cx.run_until_parked();
+    visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx.debug_bounds(strip_sel).is_some(),
+        "collapsing work group again must restore viewed-images strip"
+    );
+
+    cx.update(clear_image_cache);
+}
+
+#[gpui::test]
+fn markdown_gallery_non_image_file_chip_and_external_click_to_load(cx: &mut TestAppContext) {
+    use std::sync::Arc;
+
+    use nmd_chat_ui::{
+        ImageByteLoader, ImageLightboxRequest, ImageSourceRef, LoadedImageBytes, clear_image_cache,
+    };
+    use parking_lot::Mutex;
+
+    const TINY_PNG: &[u8] = &[
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F,
+        0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0xF8,
+        0xCF, 0xC0, 0xF0, 0x1F, 0x00, 0x05, 0x00, 0x01, 0xFF, 0x89, 0x99, 0x3D, 0x1D, 0x00, 0x00,
+        0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+
+    init_chat_ui_test(cx);
+
+    cx.update(clear_image_cache);
+
+    let chat_id = ChatId::from("chat-md-gallery-and-external");
+
+    let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
+        ChatView::new(
+            chat_id.clone(),
+            "NiuMaDev",
+            ChatWidthPreference::Comfortable,
+            cx,
+        )
+    });
+
+    let loaded_sources = Arc::new(Mutex::new(Vec::<ImageSourceRef>::new()));
+    let loaded_sink = Arc::clone(&loaded_sources);
+
+    let loader: ImageByteLoader = Arc::new(move |source| {
+        loaded_sink.lock().push(source.clone());
+
+        Ok(LoadedImageBytes {
+            bytes: TINY_PNG.to_vec(),
+            media_type: Some("image/png".to_string()),
+            reveal_path: None,
+            file_stamp: None,
+        })
+    });
+
+    let lightbox_requests = Arc::new(Mutex::new(Vec::<ImageLightboxRequest>::new()));
+    let lightbox_sink = Arc::clone(&lightbox_requests);
+    let opened_files = Arc::new(Mutex::new(Vec::<SharedString>::new()));
+    let files_sink = Arc::clone(&opened_files);
+
+    visual_cx.update(|_window, cx| {
+        cx.subscribe(&pane, move |_pane, event, _cx| match event {
+            ChatViewEvent::OpenImageLightbox(req) => lightbox_sink.lock().push(req.clone()),
+            ChatViewEvent::OpenFile(path) => files_sink.lock().push(path.clone()),
+            _ => {}
+        })
+        .detach();
+    });
+
+    let markdown = concat!(
+        "![One](./a.png)\n\n",
+        "<img src=\"./b.png\" alt=\"Two\" width=\"240\" height=\"120\">\n\n",
+        "![Config](./Cargo.toml)\n\n",
+        "![Remote](https://example.com/pic.png)"
+    );
+
+    pane.update(visual_cx, |pane, cx| {
+        pane.set_workspace_root(Some(SharedString::from("/repo")));
+        pane.set_image_loader(loader);
+
+        pane.apply_snapshot(
+            ChatSnapshot {
+                chat_id: chat_id.clone(),
+                cursor: ViewCursor {
+                    revision: 1,
+                    start_index: 0,
+                    end_index: 2,
+                    total_items: 2,
+                },
+                items: vec![
+                    user_item("u1", 1, "Show assets", 1_750_000_000_000),
+                    assistant_item("a1", 1, markdown, false, 1_750_000_001_000),
+                ],
+                slots: ViewSlots {
+                    phase: ChatPhase::Idle,
+                    title: "Gallery & External".to_string(),
+                    ..ViewSlots::default()
+                },
+            },
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+    visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+    visual_cx.run_until_parked();
+
+    let row_key = pane.read_with(visual_cx, |pane, _| {
+        pane.rows()
+            .iter()
+            .find_map(|row| match row.as_ref() {
+                PreparedRow::AssistantMarkdown(md) => Some(md.key.clone()),
+                _ => None,
+            })
+            .expect("assistant row")
+    });
+
+    // External image must NOT be auto-fetched while auto_load_external_images is false.
+    assert!(
+        !loaded_sources
+            .lock()
+            .iter()
+            .any(|src| matches!(src, ImageSourceRef::RemoteUrl { .. })),
+        "external image must not be fetched before user clicks Load image"
+    );
+
+    // Non-image local markdown target degrades to clickable file chip (block idx 2).
+    let file_chip_sel: &'static str = Box::leak(format!("{row_key}-img-file-2").into_boxed_str());
+
+    let file_chip_bounds = visual_cx
+        .debug_bounds(file_chip_sel)
+        .expect("non-image markdown target must render as file link chip");
+
+    visual_cx.simulate_click(file_chip_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        opened_files.lock().as_slice(),
+        &[SharedString::from("/repo/Cargo.toml")]
+    );
+
+    // Clicking the second HTML image (block idx 1) opens the unified 2-image message gallery at index 1.
+    let img2_sel: &'static str =
+        Box::leak(format!("{row_key}-md-img-1-inline-img-0").into_boxed_str());
+
+    let img2_bounds = visual_cx
+        .debug_bounds(img2_sel)
+        .expect("HTML img with authored width/height must render");
+
+    assert!((f32::from(img2_bounds.size.width) - 240.0).abs() <= 2.0);
+    assert!((f32::from(img2_bounds.size.height) - 120.0).abs() <= 2.0);
+
+    visual_cx.simulate_click(img2_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    {
+        let reqs = lightbox_requests.lock();
+
+        assert_eq!(reqs.len(), 1);
+        assert_eq!(reqs[0].images.len(), 2);
+        assert_eq!(reqs[0].initial_index, 1);
+    }
+
+    // Clicking "Load image" on external image card (block idx 3) loads it inline via RemoteUrl.
+    let load_btn_sel: &'static str =
+        Box::leak(format!("{row_key}-ext-img-load-3").into_boxed_str());
+
+    let load_btn_bounds = visual_cx
+        .debug_bounds(load_btn_sel)
+        .expect("external image card must expose Load image button");
+
+    visual_cx.simulate_click(load_btn_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+    visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+    visual_cx.run_until_parked();
+
+    assert!(
+        loaded_sources.lock().iter().any(|src| matches!(
+            src,
+            ImageSourceRef::RemoteUrl { url } if url.as_ref() == "https://example.com/pic.png"
+        )),
+        "clicking Load image must fetch RemoteUrl"
+    );
+
+    let ext_inline_sel: &'static str =
+        Box::leak(format!("{row_key}-md-img-3-inline-img-0").into_boxed_str());
+
+    let ext_inline_bounds = visual_cx
+        .debug_bounds(ext_inline_sel)
+        .expect("loaded external image must render inline");
+
+    visual_cx.simulate_click(ext_inline_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let reqs = lightbox_requests.lock();
+
+    assert_eq!(reqs.len(), 2);
+    assert_eq!(reqs[1].images.len(), 3);
+    assert_eq!(reqs[1].initial_index, 2);
+
+    cx.update(clear_image_cache);
+}
+
+#[gpui::test]
+fn local_image_rewrite_revalidates_without_flicker_or_spurious_redraw(cx: &mut TestAppContext) {
+    use std::io::Cursor;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
+    use nmd_chat_ui::{ImageByteLoader, LoadedImageBytes, LocalFileStamp, clear_image_cache};
+
+    fn make_png(w: u32, h: u32) -> Vec<u8> {
+        let img = RgbaImage::from_pixel(w, h, Rgba([40, 120, 220, 255]));
+
+        let mut out = Cursor::new(Vec::new());
+
+        DynamicImage::ImageRgba8(img)
+            .write_to(&mut out, ImageFormat::Png)
+            .expect("encode png");
+
+        out.into_inner()
+    }
+
+    init_chat_ui_test(cx);
+
+    cx.update(clear_image_cache);
+
+    let chat_id = ChatId::from("chat-local-rewrite-refresh");
+
+    let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
+        ChatView::new(
+            chat_id.clone(),
+            "NiuMaDev",
+            ChatWidthPreference::Comfortable,
+            cx,
+        )
+    });
+
+    let png_v1 = Arc::new(make_png(120, 120));
+    let png_v2 = Arc::new(make_png(240, 120));
+    let version = Arc::new(AtomicU64::new(1));
+    let version_for_loader = Arc::clone(&version);
+
+    let loader: ImageByteLoader = Arc::new(move |_source| {
+        let v = version_for_loader.load(Ordering::Acquire);
+
+        let bytes = if v == 1 {
+            png_v1.as_ref().clone()
+        } else {
+            png_v2.as_ref().clone()
+        };
+
+        Ok(LoadedImageBytes {
+            bytes,
+            media_type: Some("image/png".to_string()),
+            reveal_path: None,
+            file_stamp: Some(LocalFileStamp {
+                len: v * 100,
+                modified_nanos: u128::from(v),
+            }),
+        })
+    });
+
+    pane.update(visual_cx, |pane, cx| {
+        pane.set_workspace_root(Some(SharedString::from("/repo")));
+        pane.set_image_loader(loader);
+
+        pane.apply_snapshot(
+            ChatSnapshot {
+                chat_id: chat_id.clone(),
+                cursor: ViewCursor {
+                    revision: 1,
+                    start_index: 0,
+                    end_index: 2,
+                    total_items: 2,
+                },
+                items: vec![
+                    user_item("u1", 1, "Generate chart", 1_750_000_000_000),
+                    assistant_item("a1", 1, "![Chart](./chart.png)", false, 1_750_000_001_000),
+                ],
+                slots: ViewSlots {
+                    phase: ChatPhase::Idle,
+                    title: "Rewrite Refresh".to_string(),
+                    ..ViewSlots::default()
+                },
+            },
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+    visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+    visual_cx.run_until_parked();
+
+    let row_key = pane.read_with(visual_cx, |pane, _| {
+        pane.rows()
+            .iter()
+            .find_map(|row| match row.as_ref() {
+                PreparedRow::AssistantMarkdown(md) => Some(md.key.clone()),
+                _ => None,
+            })
+            .expect("assistant row")
+    });
+
+    let img_sel: &'static str =
+        Box::leak(format!("{row_key}-md-img-0-inline-img-0").into_boxed_str());
+
+    let bounds_v1 = visual_cx.debug_bounds(img_sel).expect("v1 chart bounds");
+
+    assert!((f32::from(bounds_v1.size.width) - 120.0).abs() <= 2.0);
+    assert!((f32::from(bounds_v1.size.height) - 120.0).abs() <= 2.0);
+
+    // Advance epoch WITHOUT changing file stamp -> background revalidation must NOT trigger a redraw.
+    pane.update(visual_cx, |pane, cx| {
+        pane.bump_local_media_epoch();
+
+        cx.notify();
+    });
+
+    visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    let renders_after_trigger = pane.read_with(visual_cx, |pane, _| pane.render_count());
+
+    visual_cx.run_until_parked();
+    visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    assert_eq!(
+        pane.read_with(visual_cx, |pane, _| pane.render_count()),
+        renders_after_trigger,
+        "unchanged local image revalidation must not emit a spurious cx.notify()"
+    );
+
+    // Rewrite image on disk (v2: 240x120) and advance epoch via completed Execute tool patch.
+    version.store(2, Ordering::Release);
+
+    pane.update(visual_cx, |pane, cx| {
+        pane.apply_patches_batch(
+            &[ChatPatch {
+                chat_id: chat_id.clone(),
+                from_revision: 1,
+                to_revision: 2,
+                ops: vec![ViewOp::SpliceItems {
+                    from_index: 2,
+                    delete_count: 0,
+                    items: vec![tool_item(
+                        "t-regen",
+                        2,
+                        ToolCallKind::Execute,
+                        ToolCallStatus::Completed,
+                        "python plot.py",
+                        None,
+                        1_750_000_002_000,
+                    )],
+                }],
+            }],
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+    visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+    visual_cx.run_until_parked();
+
+    let bounds_v2 = visual_cx.debug_bounds(img_sel).expect("v2 chart bounds");
+
+    assert!(
+        (f32::from(bounds_v2.size.width) - 240.0).abs() <= 2.0,
+        "rewritten local image must refresh to updated dimensions (got {:?})",
+        bounds_v2.size
+    );
+    assert!((f32::from(bounds_v2.size.height) - 120.0).abs() <= 2.0);
+
+    cx.update(clear_image_cache);
 }

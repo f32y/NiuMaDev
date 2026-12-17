@@ -576,6 +576,9 @@ fn render_question_prompt_markdown(
     let md_ctx = MarkdownRenderContext {
         row_key: &row_key,
         workspace_root: None,
+        local_media_epoch: 0,
+        auto_load_external_images: false,
+        message_image_gallery: None,
         expanded_code_blocks: &draft.expanded_code_blocks,
         markdown_view_toggles: None,
         selection: None,
@@ -591,6 +594,7 @@ fn render_question_prompt_markdown(
                 cx.open_url(url.as_ref());
             }
         })),
+        on_open_file: None,
     };
 
     render_markdown_blocks(blocks, &md_ctx, &mut pending, cx)

@@ -232,7 +232,7 @@ impl MainView {
         let onboarding_dialog =
             cx.new(|cx| OnboardingDialog::new(store.clone(), overlays.clone(), cx));
 
-        let lightbox_loader = bridge.image_byte_loader();
+        let lightbox_loader = bridge.image_byte_loader(cx);
         let image_lightbox = cx.new(|cx| ImageLightboxView::new(Some(lightbox_loader), cx));
 
         let store_for_boot = store.downgrade();

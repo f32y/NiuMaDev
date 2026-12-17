@@ -11,9 +11,12 @@ use nmd_protocol::chat::{
     PlanStep, ThoughtItem, ToolCallItem, ToolCallKind, ToolCallStatus, TranscriptItem, TurnOutcome,
 };
 use nmd_ui::FileIconId;
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::rows::{PreparedRow, SemanticWorkGroup, WorkGroupRow, WorkStep};
+use super::rows::{
+    PreparedRow, SemanticWorkGroup, WorkGroupRow, WorkGroupViewedImage, WorkGroupViewedImageSource,
+    WorkStep,
+};
 use super::{CachedRow, PrevRowsByKey, reuse_or_build};
 use crate::diff_stats::{compute_tool_diff_summary, short_display_path};
 use crate::image_cache::is_previewable_image_path;
@@ -134,6 +137,7 @@ pub(super) fn build_or_reuse_work_group(
         let focus_label = derive_focus_label(slice, streaming, active_plan_step);
 
         let semantic_groups = build_semantic_groups(key, slice);
+        let viewed_images = collect_work_group_viewed_images(&semantic_groups);
 
         PreparedRow::WorkGroup(WorkGroupRow {
             key: key.clone(),
@@ -145,6 +149,7 @@ pub(super) fn build_or_reuse_work_group(
             ended_at_ms,
             focus_label,
             semantic_groups,
+            viewed_images,
             plan_completed,
             plan_total,
             plan_steps: plan_steps.to_vec(),
@@ -437,6 +442,117 @@ fn extract_tool_local_image_paths(tool: &ToolCallItem) -> Vec<SharedString> {
     }
 
     paths
+}
+
+fn push_local_viewed_image(
+    out: &mut Vec<WorkGroupViewedImage>,
+    path_index: &mut FxHashMap<SharedString, usize>,
+    path: &SharedString,
+    display_name: SharedString,
+    pending: bool,
+) {
+    if !is_previewable_image_path(path.as_ref()) {
+        return;
+    }
+
+    if let Some(&existing_idx) = path_index.get(path) {
+        out[existing_idx].pending &= pending;
+    } else {
+        let idx = out.len();
+
+        path_index.insert(path.clone(), idx);
+
+        out.push(WorkGroupViewedImage {
+            source: WorkGroupViewedImageSource::LocalPath {
+                path: path.clone(),
+                display_name,
+            },
+            pending,
+        });
+    }
+}
+
+fn collect_work_group_viewed_images(groups: &[SemanticWorkGroup]) -> Vec<WorkGroupViewedImage> {
+    let mut out: Vec<WorkGroupViewedImage> = Vec::new();
+    let mut seen_blobs: FxHashSet<String> = FxHashSet::default();
+    let mut path_index: FxHashMap<SharedString, usize> = FxHashMap::default();
+
+    for group in groups {
+        for step in &group.steps {
+            match step {
+                WorkStep::Command { images, status, .. } => {
+                    if matches!(status, ToolCallStatus::Failed | ToolCallStatus::Cancelled) {
+                        continue;
+                    }
+
+                    for blob in images {
+                        if seen_blobs.insert(blob.blob_id.as_str().to_string()) {
+                            out.push(WorkGroupViewedImage {
+                                source: WorkGroupViewedImageSource::Blob(blob.clone()),
+                                pending: false,
+                            });
+                        }
+                    }
+                }
+                WorkStep::Read {
+                    path,
+                    display_name,
+                    status,
+                    ..
+                } => {
+                    if matches!(status, ToolCallStatus::Failed | ToolCallStatus::Cancelled) {
+                        continue;
+                    }
+
+                    let pending =
+                        matches!(status, ToolCallStatus::Pending | ToolCallStatus::InProgress);
+
+                    push_local_viewed_image(
+                        &mut out,
+                        &mut path_index,
+                        path,
+                        display_name.clone(),
+                        pending,
+                    );
+                }
+                WorkStep::GenericTool {
+                    images,
+                    local_image_paths,
+                    status,
+                    ..
+                } => {
+                    if matches!(status, ToolCallStatus::Failed | ToolCallStatus::Cancelled) {
+                        continue;
+                    }
+
+                    for blob in images {
+                        if seen_blobs.insert(blob.blob_id.as_str().to_string()) {
+                            out.push(WorkGroupViewedImage {
+                                source: WorkGroupViewedImageSource::Blob(blob.clone()),
+                                pending: false,
+                            });
+                        }
+                    }
+
+                    let pending =
+                        matches!(status, ToolCallStatus::Pending | ToolCallStatus::InProgress);
+
+                    for path in local_image_paths {
+                        push_local_viewed_image(
+                            &mut out,
+                            &mut path_index,
+                            path,
+                            short_display_path(path.as_ref()),
+                            pending,
+                        );
+                    }
+                }
+                WorkStep::Thought { .. } | WorkStep::Edit { .. } => {}
+            }
+        }
+    }
+
+    out
 }
 
 fn summarize_semantic_group(category: SemanticCategory, steps: &[WorkStep]) -> String {

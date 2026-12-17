@@ -1383,3 +1383,109 @@ fn open_at_keeps_existing_nmd_sqlite_when_legacy_also_exists() {
 
     assert_eq!(ws_ids, vec!["ws-current"]);
 }
+
+#[test]
+fn local_image_reader_rejects_unc_paths_and_records_file_stamp() {
+    let unc_err = read_local_image_file(Path::new(r"\\server\share\pic.png"))
+        .expect_err("UNC path must be rejected");
+
+    assert!(unc_err.contains("not allowed"));
+
+    let dir = TempDir::new().expect("temp dir");
+    let img_path = dir.path().join("sample.png");
+
+    let tiny_png: &[u8] = &[
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F,
+        0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0xF8,
+        0xCF, 0xC0, 0xF0, 0x1F, 0x00, 0x05, 0x00, 0x01, 0xFF, 0x89, 0x99, 0x3D, 0x1D, 0x00, 0x00,
+        0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+
+    fs::write(&img_path, tiny_png).expect("write png");
+
+    let loaded = read_local_image_file(&img_path).expect("read local png");
+
+    assert_eq!(loaded.bytes, tiny_png);
+    assert_eq!(loaded.media_type.as_deref(), Some("image/png"));
+    assert_eq!(
+        loaded.file_stamp.map(|s| s.len),
+        Some(tiny_png.len() as u64)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn remote_image_fetcher_loads_png_and_rejects_non_image_or_bad_scheme() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    const TINY_PNG: &[u8] = &[
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F,
+        0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0xF8,
+        0xCF, 0xC0, 0xF0, 0x1F, 0x00, 0x05, 0x00, 0x01, 0xFF, 0x89, 0x99, 0x3D, 0x1D, 0x00, 0x00,
+        0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback");
+
+    let addr = listener.local_addr().expect("local addr");
+
+    let server = tokio::spawn(async move {
+        for _ in 0..2 {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+
+            let mut req_buf = [0u8; 1024];
+
+            let n = socket.read(&mut req_buf).await.unwrap_or(0);
+            let req = String::from_utf8_lossy(&req_buf[..n]);
+
+            if req.starts_with("GET /ok.png ") {
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    TINY_PNG.len()
+                );
+
+                let _ = socket.write_all(header.as_bytes()).await;
+                let _ = socket.write_all(TINY_PNG).await;
+            } else {
+                let body = b"<html>not an image</html>";
+
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+
+                let _ = socket.write_all(header.as_bytes()).await;
+                let _ = socket.write_all(body).await;
+            }
+        }
+    });
+
+    let client = build_remote_image_http_client();
+    let handle = TokioHandle::current();
+
+    assert!(
+        fetch_remote_image_bytes("ftp://example.com/a.png", &client, &handle).is_err(),
+        "non-http(s) scheme must be rejected"
+    );
+
+    let ok_url = format!("http://{addr}/ok.png");
+    let loaded = fetch_remote_image_bytes(&ok_url, &client, &handle).expect("fetch png");
+
+    assert_eq!(loaded.bytes, TINY_PNG);
+    assert_eq!(loaded.media_type.as_deref(), Some("image/png"));
+
+    let html_url = format!("http://{addr}/page.html");
+
+    let err = fetch_remote_image_bytes(&html_url, &client, &handle)
+        .expect_err("HTML payload must be rejected");
+
+    assert!(err.contains("supported image"));
+
+    let _ = server.await;
+}

@@ -748,6 +748,9 @@ fn render_subagent_preview_body(
         let md_ctx = MarkdownRenderContext {
             row_key: card_key.as_ref(),
             workspace_root: ctx.workspace_root,
+            local_media_epoch: 0,
+            auto_load_external_images: false,
+            message_image_gallery: None,
             expanded_code_blocks: ctx.expanded_code_blocks,
             markdown_view_toggles: ctx.markdown_view_toggles,
             selection: None,
@@ -759,6 +762,7 @@ fn render_subagent_preview_body(
             on_open_image: None,
             on_open_mermaid: None,
             on_open_url: ctx.on_open_url.as_ref().map(Rc::clone),
+            on_open_file: None,
         };
 
         body = body.child(

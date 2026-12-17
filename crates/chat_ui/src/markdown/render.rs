@@ -12,7 +12,10 @@ use gpui::{
     transparent_black,
 };
 use nmd_i18n::tr;
-use nmd_ui::{ActiveTheme, HorizontalScrollArea, Icon, IconName, Spinner, Theme, tooltip_text};
+use nmd_protocol::chat::BlobRef;
+use nmd_ui::{
+    ActiveTheme, FileIcon, HorizontalScrollArea, Icon, IconName, Spinner, Theme, tooltip_text,
+};
 
 use super::inline_math::InlineMathTextElement;
 use super::parser::{
@@ -24,10 +27,12 @@ use super::{
     footnote_child_block_idx, list_item_child_block_idx,
 };
 use crate::cache_util::ContentDigest;
+use crate::diff_stats::short_display_path;
 use crate::highlight::{HighlightRequest, peek_or_queue_code_highlight_with_digest};
 use crate::image_cache::{
-    ImageDecodeRequest, ImageGalleryItem, ImageOpenHandler, MarkdownImageTarget,
-    classify_markdown_image_src, compute_inline_display_size, render_inline_image_gallery,
+    ImageDecodeRequest, ImageGalleryItem, ImageOpenHandler, ImageSourceRef, InlineImageRenderOpts,
+    MarkdownImageTarget, classify_markdown_image_src, compute_inline_display_size,
+    is_previewable_image_path, render_inline_image_gallery,
 };
 use crate::math::{MathCacheEntry, MathRenderRequest, pack_math_fg_rgba, peek_or_queue_math};
 use crate::mermaid::{
@@ -42,6 +47,9 @@ pub type CodeBlockActionHandler = Rc<dyn Fn(SharedString, &mut Window, &mut App)
 pub struct MarkdownRenderContext<'a> {
     pub row_key: &'a str,
     pub workspace_root: Option<&'a str>,
+    pub local_media_epoch: u64,
+    pub auto_load_external_images: bool,
+    pub message_image_gallery: Option<Rc<[ImageGalleryItem]>>,
     pub expanded_code_blocks: &'a HashSet<SharedString>,
     pub markdown_view_toggles: Option<&'a HashSet<SharedString>>,
     pub selection: Option<&'a SelectionRenderContext<'a>>,
@@ -53,6 +61,7 @@ pub struct MarkdownRenderContext<'a> {
     pub on_open_image: Option<ImageOpenHandler>,
     pub on_open_mermaid: Option<MermaidOpenHandler>,
     pub on_open_url: Option<CodeBlockActionHandler>,
+    pub on_open_file: Option<CodeBlockActionHandler>,
 }
 
 impl MarkdownRenderContext<'_> {
@@ -68,6 +77,10 @@ impl MarkdownRenderContext<'_> {
 
 fn code_block_key(row_key: &str, block_idx: usize) -> SharedString {
     SharedString::from(format!("{row_key}-code-{block_idx}"))
+}
+
+fn external_image_toggle_key(row_key: &str, block_idx: usize) -> SharedString {
+    SharedString::from(format!("{row_key}-ext-img-{block_idx}"))
 }
 
 /// Asynchronous asset queues populated during a single Markdown render pass.
@@ -357,10 +370,22 @@ fn render_markdown_block(
             pending.math,
             cx,
         ),
-        MarkdownBlock::Image { alt, src, href } => render_markdown_image(
+        MarkdownBlock::Image {
             alt,
             src,
+            dark_src,
+            light_src,
+            href,
+            authored_width_px,
+            authored_height_px,
+        } => render_markdown_image(
+            alt,
+            src,
+            dark_src.as_ref(),
+            light_src.as_ref(),
             href.as_ref(),
+            *authored_width_px,
+            *authored_height_px,
             block_idx,
             ctx,
             theme,
@@ -379,21 +404,252 @@ fn render_markdown_block(
     }
 }
 
+fn select_themed_image_src<'a>(
+    src: &'a SharedString,
+    dark_src: Option<&'a SharedString>,
+    light_src: Option<&'a SharedString>,
+    is_dark: bool,
+) -> &'a str {
+    let themed = if is_dark { dark_src } else { light_src };
+
+    themed
+        .map(SharedString::as_ref)
+        .map(str::trim)
+        .filter(|val| !val.is_empty())
+        .unwrap_or_else(|| src.as_ref())
+}
+
+enum ResolvedMarkdownImage {
+    Inline(ImageGalleryItem),
+    LocalFileLink { path: SharedString },
+    ExternalCard { img_url: SharedString },
+    Invalid,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_markdown_image(
+    row_key: &str,
+    block_idx: usize,
+    alt: &SharedString,
+    src: &SharedString,
+    dark_src: Option<&SharedString>,
+    light_src: Option<&SharedString>,
+    authored_width_px: Option<u32>,
+    authored_height_px: Option<u32>,
+    workspace_root: Option<&str>,
+    is_dark: bool,
+    auto_load_external_images: bool,
+    markdown_view_toggles: Option<&HashSet<SharedString>>,
+) -> ResolvedMarkdownImage {
+    let effective_src = select_themed_image_src(src, dark_src, light_src, is_dark);
+
+    match classify_markdown_image_src(effective_src, workspace_root) {
+        Some(MarkdownImageTarget::Local(ImageSourceRef::LocalFile { path }))
+            if !is_previewable_image_path(path.as_ref()) =>
+        {
+            ResolvedMarkdownImage::LocalFileLink { path }
+        }
+        Some(MarkdownImageTarget::Local(source)) => {
+            let alt_opt = (!alt.trim().is_empty()).then(|| alt.clone());
+
+            ResolvedMarkdownImage::Inline(
+                ImageGalleryItem::from_source(source, alt_opt)
+                    .with_authored_size(authored_width_px, authored_height_px),
+            )
+        }
+        Some(MarkdownImageTarget::ExternalUrl(img_url)) => {
+            let approved = auto_load_external_images
+                || markdown_view_toggles.is_some_and(|set| {
+                    set.contains(&external_image_toggle_key(row_key, block_idx))
+                });
+
+            if approved {
+                let alt_opt = (!alt.trim().is_empty()).then(|| alt.clone());
+                let source = ImageSourceRef::RemoteUrl { url: img_url };
+
+                ResolvedMarkdownImage::Inline(
+                    ImageGalleryItem::from_source(source, alt_opt)
+                        .with_authored_size(authored_width_px, authored_height_px),
+                )
+            } else {
+                ResolvedMarkdownImage::ExternalCard { img_url }
+            }
+        }
+        None => ResolvedMarkdownImage::Invalid,
+    }
+}
+
+/// Collects all renderable inline images across a message's Markdown blocks and trailing response
+/// image blobs into a single deduplicated gallery for Lightbox navigation.
+///
+/// Returns `None` without heap allocation when the message contains no renderable inline images.
+pub(crate) fn collect_message_image_gallery<'a>(
+    row_key: &str,
+    blocks: impl Iterator<Item = &'a MarkdownBlock>,
+    extra_blobs: &[BlobRef],
+    workspace_root: Option<&str>,
+    is_dark: bool,
+    auto_load_external_images: bool,
+    markdown_view_toggles: Option<&HashSet<SharedString>>,
+) -> Option<Rc<[ImageGalleryItem]>> {
+    let mut items: Vec<ImageGalleryItem> = Vec::new();
+
+    for (block_idx, block) in blocks.enumerate() {
+        collect_block_gallery_images(
+            row_key,
+            block_idx,
+            block,
+            workspace_root,
+            is_dark,
+            auto_load_external_images,
+            markdown_view_toggles,
+            &mut items,
+        );
+    }
+
+    for blob in extra_blobs {
+        let candidate = ImageGalleryItem::from_blob_ref(blob);
+
+        if !items
+            .iter()
+            .any(|existing| existing.source == candidate.source)
+        {
+            items.push(candidate);
+        }
+    }
+
+    (!items.is_empty()).then(|| Rc::from(items))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_block_gallery_images(
+    row_key: &str,
+    block_idx: usize,
+    block: &MarkdownBlock,
+    workspace_root: Option<&str>,
+    is_dark: bool,
+    auto_load_external_images: bool,
+    markdown_view_toggles: Option<&HashSet<SharedString>>,
+    out: &mut Vec<ImageGalleryItem>,
+) {
+    match block {
+        MarkdownBlock::Image {
+            alt,
+            src,
+            dark_src,
+            light_src,
+            authored_width_px,
+            authored_height_px,
+            ..
+        } => {
+            if let ResolvedMarkdownImage::Inline(item) = resolve_markdown_image(
+                row_key,
+                block_idx,
+                alt,
+                src,
+                dark_src.as_ref(),
+                light_src.as_ref(),
+                *authored_width_px,
+                *authored_height_px,
+                workspace_root,
+                is_dark,
+                auto_load_external_images,
+                markdown_view_toggles,
+            ) && !out.iter().any(|existing| existing.source == item.source)
+            {
+                out.push(item);
+            }
+        }
+        MarkdownBlock::BlockQuote(children) => {
+            for (idx, child) in children.iter().enumerate() {
+                collect_block_gallery_images(
+                    row_key,
+                    blockquote_child_block_idx(block_idx, idx),
+                    child,
+                    workspace_root,
+                    is_dark,
+                    auto_load_external_images,
+                    markdown_view_toggles,
+                    out,
+                );
+            }
+        }
+        MarkdownBlock::List { items, .. } => {
+            for (item_idx, item) in items.iter().enumerate() {
+                for (child_idx, child) in item.children.iter().enumerate() {
+                    collect_block_gallery_images(
+                        row_key,
+                        list_item_child_block_idx(block_idx, item_idx, child_idx),
+                        child,
+                        workspace_root,
+                        is_dark,
+                        auto_load_external_images,
+                        markdown_view_toggles,
+                        out,
+                    );
+                }
+            }
+        }
+        MarkdownBlock::Footnotes(notes) => {
+            for (item_idx, note) in notes.iter().enumerate() {
+                for (child_idx, child) in note.blocks.iter().enumerate() {
+                    collect_block_gallery_images(
+                        row_key,
+                        footnote_child_block_idx(block_idx, item_idx, child_idx),
+                        child,
+                        workspace_root,
+                        is_dark,
+                        auto_load_external_images,
+                        markdown_view_toggles,
+                        out,
+                    );
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_markdown_image(
     alt: &SharedString,
     src: &SharedString,
+    dark_src: Option<&SharedString>,
+    light_src: Option<&SharedString>,
     href: Option<&SharedString>,
+    authored_width_px: Option<u32>,
+    authored_height_px: Option<u32>,
     block_idx: usize,
     ctx: &MarkdownRenderContext<'_>,
     theme: &Theme,
     pending_images: &mut Vec<ImageDecodeRequest>,
     cx: &App,
 ) -> AnyElement {
-    match classify_markdown_image_src(src, ctx.workspace_root) {
-        Some(MarkdownImageTarget::Local(source)) => {
-            let alt_opt = (!alt.trim().is_empty()).then(|| alt.clone());
-            let items = [ImageGalleryItem::from_source(source, alt_opt)];
+    let resolved = resolve_markdown_image(
+        ctx.row_key,
+        block_idx,
+        alt,
+        src,
+        dark_src,
+        light_src,
+        authored_width_px,
+        authored_height_px,
+        ctx.workspace_root,
+        theme.is_dark(),
+        ctx.auto_load_external_images,
+        ctx.markdown_view_toggles,
+    );
+
+    match resolved {
+        ResolvedMarkdownImage::Inline(item) => {
+            let shared_gallery = ctx.message_image_gallery.as_ref().and_then(|gallery| {
+                gallery
+                    .iter()
+                    .position(|candidate| candidate.source == item.source)
+                    .map(|idx| (gallery, idx))
+            });
+
+            let items = [item];
             let prefix = format!("{}-md-img-{block_idx}", ctx.row_key);
 
             let gallery = render_inline_image_gallery(
@@ -401,6 +657,10 @@ fn render_markdown_image(
                 &items,
                 520.0,
                 360.0,
+                InlineImageRenderOpts {
+                    media_epoch: ctx.local_media_epoch,
+                    shared_gallery,
+                },
                 pending_images,
                 ctx.on_open_image.as_ref(),
                 cx,
@@ -459,11 +719,80 @@ fn render_markdown_image(
                 .child(link_chip)
                 .into_any_element()
         }
-        Some(MarkdownImageTarget::ExternalUrl(img_url)) => {
+        ResolvedMarkdownImage::LocalFileLink { path } => {
+            let chip_id = SharedString::from(format!("{}-img-file-{block_idx}", ctx.row_key));
+            let debug_id = chip_id.clone();
+            let hover_bg = theme.bg_control_hover;
+
+            let label = if alt.trim().is_empty() {
+                short_display_path(path.as_ref())
+            } else {
+                alt.clone()
+            };
+
+            let mut chip = div()
+                .id(chip_id)
+                .debug_selector(move || debug_id.to_string())
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .max_w(px(480.0))
+                .px(px(10.0))
+                .py(px(5.0))
+                .rounded(px(8.0))
+                .border_1()
+                .border_color(theme.border_subtle)
+                .bg(theme.bg_panel)
+                .cursor_pointer()
+                .text_size(px(12.0))
+                .text_color(theme.fg_primary)
+                .hover(move |s| s.bg(hover_bg))
+                .tooltip(tooltip_text(path.clone()))
+                .child(FileIcon::from_path(path.as_ref(), false, false).size(px(13.5)))
+                .child(div().min_w_0().truncate().child(label));
+
+            if let Some(link_href) = href.filter(|url| !url.trim().is_empty())
+                && let Some(on_open_url) = ctx.on_open_url.as_ref().map(Rc::clone)
+            {
+                let target_url = link_href.clone();
+
+                chip = chip
+                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    })
+                    .on_click(move |_event: &ClickEvent, window, cx| {
+                        cx.stop_propagation();
+
+                        on_open_url(target_url.clone(), window, cx);
+                    });
+            } else if let Some(on_open_file) = ctx.on_open_file.as_ref().map(Rc::clone) {
+                let target_path = path.clone();
+
+                chip = chip
+                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    })
+                    .on_click(move |_event: &ClickEvent, window, cx| {
+                        cx.stop_propagation();
+
+                        on_open_file(target_path.clone(), window, cx);
+                    });
+            }
+
+            div()
+                .flex()
+                .items_start()
+                .w_full()
+                .child(chip)
+                .into_any_element()
+        }
+        ResolvedMarkdownImage::ExternalCard { img_url } => {
             let target_url = href
                 .filter(|url| !url.trim().is_empty())
                 .cloned()
-                .unwrap_or(img_url);
+                .unwrap_or_else(|| img_url.clone());
 
             let hover_bg = theme.bg_control_hover;
             let card_id = SharedString::from(format!("{}-ext-img-{block_idx}", ctx.row_key));
@@ -481,6 +810,63 @@ fn render_markdown_image(
                 tr!(cx, "lightbox.open_external")
             };
 
+            let mut actions = div().flex().items_center().gap(px(8.0)).flex_shrink_0();
+
+            if let Some(on_toggle_view) = ctx.on_toggle_markdown_view.as_ref().map(Rc::clone) {
+                let load_btn_id =
+                    SharedString::from(format!("{}-ext-img-load-{block_idx}", ctx.row_key));
+
+                let load_debug_id = load_btn_id.clone();
+                let toggle_key = external_image_toggle_key(ctx.row_key, block_idx);
+                let accent_soft = theme.accent_soft;
+
+                let load_btn = div()
+                    .id(load_btn_id)
+                    .debug_selector(move || load_debug_id.to_string())
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .px(px(8.0))
+                    .py(px(3.0))
+                    .rounded(px(6.0))
+                    .border_1()
+                    .border_color(theme.border_subtle)
+                    .bg(theme.bg_control)
+                    .cursor_pointer()
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.accent)
+                    .hover(move |s| s.bg(accent_soft))
+                    .child(tr!(cx, "lightbox.load_image"))
+                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    })
+                    .on_click(move |_event: &ClickEvent, window, cx| {
+                        cx.stop_propagation();
+
+                        on_toggle_view(toggle_key.clone(), window, cx);
+                    });
+
+                actions = actions.child(load_btn);
+            }
+
+            actions = actions.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .flex_shrink_0()
+                    .text_size(px(11.5))
+                    .text_color(theme.fg_secondary)
+                    .child(action_label)
+                    .child(
+                        Icon::new(IconName::ExternalLink)
+                            .size(px(12.0))
+                            .color(theme.fg_muted),
+                    ),
+            );
+
             let mut card = div()
                 .id(card_id)
                 .debug_selector(move || debug_id.to_string())
@@ -488,7 +874,7 @@ fn render_markdown_image(
                 .items_center()
                 .justify_between()
                 .gap(px(10.0))
-                .max_w(px(480.0))
+                .max_w(px(520.0))
                 .px(px(12.0))
                 .py(px(9.0))
                 .rounded(px(10.0))
@@ -533,21 +919,7 @@ fn render_markdown_image(
                                 ),
                         ),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(4.0))
-                        .flex_shrink_0()
-                        .text_size(px(11.5))
-                        .text_color(theme.fg_secondary)
-                        .child(action_label)
-                        .child(
-                            Icon::new(IconName::ExternalLink)
-                                .size(px(12.0))
-                                .color(theme.fg_muted),
-                        ),
-                );
+                .child(actions);
 
             if let Some(on_open_url) = ctx.on_open_url.as_ref().map(Rc::clone) {
                 card = card
@@ -564,7 +936,7 @@ fn render_markdown_image(
 
             card.into_any_element()
         }
-        None => div().into_any_element(),
+        ResolvedMarkdownImage::Invalid => div().into_any_element(),
     }
 }
 

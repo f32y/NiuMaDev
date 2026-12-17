@@ -87,6 +87,25 @@ pub struct SemanticWorkGroup {
     pub steps: Vec<WorkStep>,
 }
 
+/// Origin of an image shown directly beneath a collapsed `WorkGroup` header.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WorkGroupViewedImageSource {
+    Blob(BlobRef),
+    LocalPath {
+        path: SharedString,
+        display_name: SharedString,
+    },
+}
+
+/// Deduplicated image viewed or emitted by tools in a `WorkGroup`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkGroupViewedImage {
+    pub source: WorkGroupViewedImageSource,
+    /// True while only still-running/pending tool calls have referenced this image so the strip
+    /// displays a placeholder instead of attempting a premature disk read.
+    pub pending: bool,
+}
+
 #[derive(Clone, Debug)]
 pub struct WorkGroupRow {
     pub key: SharedString,
@@ -98,6 +117,7 @@ pub struct WorkGroupRow {
     pub ended_at_ms: Option<u64>,
     pub focus_label: SharedString,
     pub semantic_groups: Vec<SemanticWorkGroup>,
+    pub viewed_images: Vec<WorkGroupViewedImage>,
     pub plan_completed: usize,
     pub plan_total: usize,
     pub plan_steps: Vec<PlanStep>,

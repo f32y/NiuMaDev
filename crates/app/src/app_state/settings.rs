@@ -207,6 +207,8 @@ impl AppState {
 
     pref_setter!(pub fn set_auto_pre_trust_workspaces(enabled: bool) -> auto_pre_trust_workspaces);
 
+    pref_setter!(pub fn set_auto_load_external_images(enabled: bool) -> auto_load_external_images);
+
     pub fn set_monitor_external_session_changes(&mut self, enabled: bool, cx: &mut Context<Self>) {
         if self.preferences.monitor_external_session_changes == enabled {
             return;

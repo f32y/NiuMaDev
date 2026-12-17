@@ -87,12 +87,19 @@ impl SideChatPane {
         init: SideChatPaneInit,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (bridge, send_shortcut, last_settings_revision, initial_draft) = {
+        let (
+            bridge,
+            send_shortcut,
+            auto_load_external_images,
+            last_settings_revision,
+            initial_draft,
+        ) = {
             let s = store.read(cx);
 
             (
                 s.runtime().clone(),
                 s.preferences().send_shortcut,
+                s.preferences().auto_load_external_images,
                 s.settings_revision(),
                 s.draft_for_chat(&init.entry.chat_id)
                     .map(|draft| draft.text.clone())
@@ -100,7 +107,7 @@ impl SideChatPane {
             )
         };
 
-        let image_loader = bridge.image_byte_loader();
+        let image_loader = bridge.image_byte_loader(cx);
         let chat_id = init.entry.chat_id.clone();
         let chat_host = ChatTranscriptHost::new(cx);
 
@@ -117,6 +124,7 @@ impl SideChatPane {
             view.set_render_window(Some(init.window_handle));
             view.set_display_refresh_interval(init.display_refresh_interval);
             view.set_frame_rate_limit(init.frame_rate_limit, cx);
+            view.set_auto_load_external_images(auto_load_external_images, cx);
             view.set_window_visible(init.window_visible, cx);
             view.set_suppress_empty_hint(true);
 
@@ -252,10 +260,14 @@ impl SideChatPane {
         );
 
         let store_sub = cx.observe(&store, |this, store, cx| {
-            let (settings_rev, next_shortcut) = {
+            let (settings_rev, next_shortcut, next_auto_load_external_images) = {
                 let s = store.read(cx);
 
-                (s.settings_revision(), s.preferences().send_shortcut)
+                (
+                    s.settings_revision(),
+                    s.preferences().send_shortcut,
+                    s.preferences().auto_load_external_images,
+                )
             };
 
             if settings_rev == this.last_settings_revision {
@@ -271,6 +283,10 @@ impl SideChatPane {
                     input.set_submit_shortcut(map_submit_shortcut(next_shortcut), cx);
                 });
             }
+
+            this.chat_view.update(cx, |view, cx| {
+                view.set_auto_load_external_images(next_auto_load_external_images, cx);
+            });
         });
 
         let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());

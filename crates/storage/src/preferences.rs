@@ -187,6 +187,8 @@ pub struct AppPreferences {
     pub auto_pre_trust_workspaces: bool,
     #[serde(default)]
     pub monitor_external_session_changes: bool,
+    #[serde(default)]
+    pub auto_load_external_images: bool,
     pub notify_on_approval: bool,
     pub notify_on_turn_complete: bool,
     #[serde(default = "default_true")]
@@ -235,6 +237,7 @@ pub fn create_default_preferences() -> AppPreferences {
         confirm_before_close_window: false,
         auto_pre_trust_workspaces: true,
         monitor_external_session_changes: false,
+        auto_load_external_images: false,
         notify_on_approval: true,
         notify_on_turn_complete: false,
         notify_show_output_preview: true,
@@ -314,6 +317,8 @@ pub struct AppPreferencesPatch {
     pub auto_pre_trust_workspaces: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub monitor_external_session_changes: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_load_external_images: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notify_on_approval: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -448,6 +453,10 @@ impl AppPreferences {
 
         if let Some(monitor_external_session_changes) = patch.monitor_external_session_changes {
             self.monitor_external_session_changes = monitor_external_session_changes;
+        }
+
+        if let Some(auto_load_external_images) = patch.auto_load_external_images {
+            self.auto_load_external_images = auto_load_external_images;
         }
 
         if let Some(notify_on_approval) = patch.notify_on_approval {
@@ -604,5 +613,32 @@ mod tests {
             serde_json::from_value(legacy_json).expect("deserialize legacy preferences");
 
         assert_eq!(legacy.quota_display_mode, QuotaDisplayMode::Remaining);
+    }
+
+    #[test]
+    fn auto_load_external_images_defaults_false_and_patches() {
+        let mut prefs = AppPreferences::default();
+
+        assert!(!prefs.auto_load_external_images);
+
+        prefs.apply_patch(AppPreferencesPatch {
+            auto_load_external_images: Some(true),
+            ..AppPreferencesPatch::default()
+        });
+
+        assert!(prefs.auto_load_external_images);
+
+        let mut legacy_json =
+            serde_json::to_value(AppPreferences::default()).expect("serialize default preferences");
+
+        legacy_json
+            .as_object_mut()
+            .expect("preferences object")
+            .remove("autoLoadExternalImages");
+
+        let legacy: AppPreferences =
+            serde_json::from_value(legacy_json).expect("deserialize legacy preferences");
+
+        assert!(!legacy.auto_load_external_images);
     }
 }

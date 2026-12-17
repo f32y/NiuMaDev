@@ -827,6 +827,7 @@ impl SettingsDialog {
         let codex_merge_skills = prefs.merge_provider_skills_in_slash;
         let auto_pre_trust = prefs.auto_pre_trust_workspaces;
         let monitor_external_sessions = prefs.monitor_external_session_changes;
+        let auto_load_external_images = prefs.auto_load_external_images;
         let confirm_close_tab = prefs.confirm_before_close_tab;
         let confirm_close_window = prefs.confirm_before_close_window;
         let reduce_motion = prefs.reduce_motion;
@@ -914,6 +915,15 @@ impl SettingsDialog {
                 Some("settings-monitor-external-sessions"),
                 &self.store,
                 AppState::set_monitor_external_session_changes,
+            ))
+            .row(pref_toggle_row(
+                "settings-auto-load-external-images",
+                tr!(cx, "settings.auto_load_external_images"),
+                Some(tr!(cx, "settings.auto_load_external_images_desc")),
+                auto_load_external_images,
+                Some("settings-auto-load-external-images"),
+                &self.store,
+                AppState::set_auto_load_external_images,
             ))
             .row(pref_toggle_row(
                 "settings-confirm-close-tab",

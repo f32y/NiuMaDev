@@ -215,6 +215,8 @@ pub struct ChatView {
     workspace_name: SharedString,
     workspace_root: Option<SharedString>,
     image_loader: Option<ImageByteLoader>,
+    local_media_epoch: u64,
+    auto_load_external_images: bool,
     focus_handle: FocusHandle,
     list_state: ListState,
     grouper: TranscriptGrouper,
@@ -549,6 +551,8 @@ impl ChatView {
             expanded_diff_bodies: HashSet::new(),
             expanded_code_blocks: HashSet::new(),
             markdown_view_toggles: HashSet::new(),
+            local_media_epoch: 1,
+            auto_load_external_images: false,
             stream_fade_items: HashMap::new(),
             stream_fade_states: Rc::new(RefCell::new(StreamFadeStateStore::new())),
             hovered_message_row: None,
@@ -788,6 +792,20 @@ impl ChatView {
 
     pub fn set_image_loader(&mut self, loader: ImageByteLoader) {
         self.image_loader = Some(loader);
+    }
+
+    pub fn set_auto_load_external_images(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.auto_load_external_images != enabled {
+            self.auto_load_external_images = enabled;
+
+            self.list_state.remeasure();
+
+            cx.notify();
+        }
+    }
+
+    pub fn bump_local_media_epoch(&mut self) {
+        self.local_media_epoch = self.local_media_epoch.wrapping_add(1).max(1);
     }
 
     pub fn cursor(&self) -> ViewCursor {

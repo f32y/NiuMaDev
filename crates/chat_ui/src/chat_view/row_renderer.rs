@@ -25,8 +25,13 @@ use crate::grouper::{
     ForkBannerInfo, NoticeRow, PreparedRow, QuestionAnswerRow, format_elapsed_duration,
 };
 use crate::highlight::HighlightRequest;
-use crate::image_cache::{ImageDecodeRequest, ImageGalleryItem, render_inline_image_gallery};
-use crate::markdown::{MarkdownPendingRequests, MarkdownRenderContext, render_markdown_block_iter};
+use crate::image_cache::{
+    ImageDecodeRequest, ImageGalleryItem, InlineImageRenderOpts, render_inline_image_gallery,
+};
+use crate::markdown::{
+    MarkdownPendingRequests, MarkdownRenderContext, collect_message_image_gallery,
+    render_markdown_block_iter,
+};
 use crate::math::MathRenderRequest;
 use crate::mermaid::MermaidRenderRequest;
 use crate::minimap::MINIMAP_MIN_TURNS;
@@ -173,9 +178,22 @@ impl ChatView {
                 cx,
             ),
             PreparedRow::AssistantMarkdown(assistant) => {
+                let message_gallery = collect_message_image_gallery(
+                    assistant.key.as_ref(),
+                    assistant.blocks.iter().map(Rc::as_ref),
+                    &assistant.images,
+                    self.workspace_root.as_deref(),
+                    cx.theme().is_dark(),
+                    self.auto_load_external_images,
+                    Some(&self.markdown_view_toggles),
+                );
+
                 let md_ctx = MarkdownRenderContext {
                     row_key: assistant.key.as_ref(),
                     workspace_root: self.workspace_root.as_deref(),
+                    local_media_epoch: self.local_media_epoch,
+                    auto_load_external_images: self.auto_load_external_images,
+                    message_image_gallery: message_gallery.clone(),
                     expanded_code_blocks: &self.expanded_code_blocks,
                     markdown_view_toggles: Some(&self.markdown_view_toggles),
                     selection: Some(&sel_ctx),
@@ -188,6 +206,7 @@ impl ChatView {
                     on_open_image: Some(Rc::clone(&cbs.on_open_image)),
                     on_open_mermaid: Some(Rc::clone(&cbs.on_open_mermaid)),
                     on_open_url: Some(Rc::clone(&cbs.on_open_url)),
+                    on_open_file: Some(Rc::clone(&cbs.on_open_file)),
                 };
 
                 let mut body = div().flex().flex_col().gap(px(8.0)).w_full().py(px(4.0));
@@ -209,17 +228,38 @@ impl ChatView {
                 }
 
                 if !assistant.images.is_empty() {
-                    let gallery_items: Vec<ImageGalleryItem> = assistant
-                        .images
-                        .iter()
-                        .map(ImageGalleryItem::from_blob_ref)
-                        .collect();
+                    let mut gallery_items: Vec<ImageGalleryItem> =
+                        Vec::with_capacity(assistant.images.len());
+
+                    for blob in &assistant.images {
+                        let candidate = ImageGalleryItem::from_blob_ref(blob);
+
+                        if !gallery_items
+                            .iter()
+                            .any(|existing| existing.source == candidate.source)
+                        {
+                            gallery_items.push(candidate);
+                        }
+                    }
+
+                    let shared_gallery = message_gallery.as_ref().and_then(|gallery| {
+                        gallery_items.first().and_then(|first| {
+                            gallery
+                                .iter()
+                                .position(|candidate| candidate.source == first.source)
+                                .map(|base_idx| (gallery, base_idx))
+                        })
+                    });
 
                     body = body.child(render_inline_image_gallery(
                         &format!("{}-resp", assistant.key),
                         &gallery_items,
                         520.0,
                         360.0,
+                        InlineImageRenderOpts {
+                            media_epoch: self.local_media_epoch,
+                            shared_gallery,
+                        },
                         pending_images,
                         Some(&cbs.on_open_image),
                         cx,
@@ -232,6 +272,7 @@ impl ChatView {
                 let wg_ctx = WorkGroupRenderContext {
                     now_ms: frame_now_ms,
                     workspace_root: self.workspace_root.as_deref(),
+                    local_media_epoch: self.local_media_epoch,
                     expanded_groups: &self.expanded_work_groups,
                     expanded_plan_chips: &self.expanded_plan_chips,
                     semantic_groups: &self.semantic_groups,
