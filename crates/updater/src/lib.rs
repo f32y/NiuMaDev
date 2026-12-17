@@ -81,7 +81,7 @@ where
     let _ = (args, await_exit_flag);
 }
 
-/// Removes `.nmt-previous` backup files from the Windows installation directory and clears
+/// Removes `.nmd-previous` (and legacy `.nmt-previous`) backup files from the Windows installation directory and clears
 /// completed update archives under `updates_dir` on non-macOS platforms.
 pub fn cleanup_startup_update(updates_dir: Option<&Path>) {
     #[cfg(windows)]

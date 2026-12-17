@@ -4,7 +4,7 @@
 pub use self::fork::rename_chat_in_db;
 pub use self::providers::{default_builtin_providers, ensure_default_providers_in_db};
 pub use crate::client_factory::{
-    AgentClientFactory, ClientSpawnRequest, DefaultAgentClientFactory,
+    AgentClientFactory, ClientIdentity, ClientSpawnRequest, DefaultAgentClientFactory,
 };
 
 mod external_sync;
@@ -91,6 +91,7 @@ pub struct ChatRuntimeConfig {
     pub html_renders: Arc<HtmlRenderStore>,
     pub cipher: Arc<SecretCipher>,
     pub coalesce_ms: u64,
+    pub client_identity: ClientIdentity,
     pub mcp_bridge_binary: Option<String>,
     pub debug_log_dir: Option<PathBuf>,
     pub client_factory: Option<Arc<dyn AgentClientFactory>>,
@@ -107,6 +108,7 @@ impl ChatRuntimeConfig {
             html_renders,
             cipher: Arc::new(SecretCipher::ephemeral()),
             coalesce_ms: DEFAULT_COALESCE_MS,
+            client_identity: ClientIdentity::default(),
             mcp_bridge_binary: None,
             debug_log_dir: None,
             client_factory: None,
@@ -190,9 +192,13 @@ impl ChatRuntime {
     pub fn new(config: ChatRuntimeConfig) -> Arc<Self> {
         let html_renders = Arc::clone(&config.html_renders);
 
-        let client_factory = config
-            .client_factory
-            .unwrap_or_else(|| Arc::new(DefaultAgentClientFactory::new()));
+        let client_identity = config.client_identity;
+
+        let client_factory = config.client_factory.unwrap_or_else(|| {
+            Arc::new(DefaultAgentClientFactory::with_client_identity(
+                client_identity,
+            ))
+        });
 
         let thought_level_memory = config
             .thought_level_memory
@@ -1565,29 +1571,32 @@ mod tests {
             opts.debug_log = true;
         }
 
-        let log_dir = PathBuf::from("/tmp/nmt-logs");
+        let log_dir = PathBuf::from("/tmp/nmd-logs");
 
         let log_path = resolve_provider_debug_log_path(Some(&log_dir), &antigravity, 12345)
             .expect("debug log path");
 
         assert_eq!(log_path, log_dir.join("antigravity-12345.log"));
 
-        let launch = build_acp_launch_config(&ClientSpawnRequest {
-            provider: antigravity,
-            cwd: PathBuf::from("/tmp/repo"),
-            additional_dirs: vec![
-                "/tmp/shared-lib".to_string(),
-                "  ".to_string(),
-                "/tmp/repo".to_string(),
-                "/tmp/shared-lib".to_string(),
-                "/tmp/docs".to_string(),
-            ],
-            env_overrides: BTreeMap::new(),
-            unset_env: vec!["HTTP_PROXY".to_string(), "NODE_OPTIONS".to_string()],
-            mcp_servers: Vec::new(),
-            mcp_bridge_binary: None,
-            debug_log_path: Some(log_path.clone()),
-        })
+        let launch = build_acp_launch_config(
+            &ClientSpawnRequest {
+                provider: antigravity,
+                cwd: PathBuf::from("/tmp/repo"),
+                additional_dirs: vec![
+                    "/tmp/shared-lib".to_string(),
+                    "  ".to_string(),
+                    "/tmp/repo".to_string(),
+                    "/tmp/shared-lib".to_string(),
+                    "/tmp/docs".to_string(),
+                ],
+                env_overrides: BTreeMap::new(),
+                unset_env: vec!["HTTP_PROXY".to_string(), "NODE_OPTIONS".to_string()],
+                mcp_servers: Vec::new(),
+                mcp_bridge_binary: None,
+                debug_log_path: Some(log_path.clone()),
+            },
+            ClientIdentity::default(),
+        )
         .expect("build antigravity launch config");
 
         assert_eq!(launch.unset_env, vec!["HTTP_PROXY", "NODE_OPTIONS"]);
@@ -1632,16 +1641,19 @@ mod tests {
             None
         );
 
-        let generic_launch = build_acp_launch_config(&ClientSpawnRequest {
-            provider: generic_acp,
-            cwd: PathBuf::from("/tmp/repo"),
-            additional_dirs: vec!["/tmp/shared-lib".to_string()],
-            env_overrides: BTreeMap::new(),
-            unset_env: vec!["SECRET_KEY".to_string()],
-            mcp_servers: Vec::new(),
-            mcp_bridge_binary: None,
-            debug_log_path: None,
-        })
+        let generic_launch = build_acp_launch_config(
+            &ClientSpawnRequest {
+                provider: generic_acp,
+                cwd: PathBuf::from("/tmp/repo"),
+                additional_dirs: vec!["/tmp/shared-lib".to_string()],
+                env_overrides: BTreeMap::new(),
+                unset_env: vec!["SECRET_KEY".to_string()],
+                mcp_servers: Vec::new(),
+                mcp_bridge_binary: None,
+                debug_log_path: None,
+            },
+            ClientIdentity::default(),
+        )
         .expect("build generic acp launch config");
 
         assert_eq!(generic_launch.unset_env, vec!["SECRET_KEY"]);

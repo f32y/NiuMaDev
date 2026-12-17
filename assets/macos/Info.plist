@@ -28,7 +28,7 @@
   <string>@@SHORT_VERSION@@</string>
   <key>CFBundleVersion</key>
   <string>@@SHORT_VERSION@@</string>
-  <key>NMTVersionLabel</key>
+  <key>NMDVersionLabel</key>
   <string>@@VERSION_LABEL@@</string>
   <key>LSMinimumSystemVersion</key>
   <string>@@MIN_MACOS@@</string>

@@ -405,7 +405,7 @@ def check_comment_rationale() -> int:
 def check_no_xcode_signing_identity() -> int:
     # A team ID, provisioning profile, or named certificate ties the Xcode
     # project to one developer account. Build-setting expansions like
-    # $(NMT_DEVELOPMENT_TEAM) and file deletions remain allowed.
+    # $(NMD_DEVELOPMENT_TEAM) and file deletions remain allowed.
     staged_acmr = git_staged_names("ACMR")
     personal_files = [f for f in staged_acmr if PERSONAL_XCODE_FILE_RE.search(f)]
 
@@ -431,7 +431,7 @@ def check_no_xcode_signing_identity() -> int:
         "pre-commit: refusing to commit a personal Xcode signing identity",
         "",
         "Set the team and bundle ID in mobile/ios/Config/Local.xcconfig (gitignored) or",
-        "the NMT_DEVELOPMENT_TEAM and NMT_BUNDLE_ID environment variables, and leave the",
+        "the NMD_DEVELOPMENT_TEAM and NMD_BUNDLE_ID environment variables, and leave the",
         "team unset in Xcode's Signing & Capabilities tab.",
         "",
     ]

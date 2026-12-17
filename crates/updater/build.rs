@@ -15,7 +15,7 @@ const SPARKLE_VERSION: &str = "2.9.6";
 const SPARKLE_SHA256: &str = "52bf9e88cdd972fc0c81501377a880e90d47031bd8ca5462488f843e2609e192";
 
 /// Optional directory containing an existing `Sparkle.framework` for offline or CI reuse.
-const FRAMEWORK_DIR_ENV: &str = "NMT_SPARKLE_FRAMEWORK_DIR";
+const FRAMEWORK_DIR_ENV: &str = "NMD_SPARKLE_FRAMEWORK_DIR";
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");

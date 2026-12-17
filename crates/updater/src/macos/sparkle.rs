@@ -61,7 +61,7 @@ impl DelegateState {
 
 define_class!(
     #[unsafe(super(NSObject))]
-    #[name = "NmtSparkleUpdaterDelegate"]
+    #[name = "NmdSparkleUpdaterDelegate"]
     #[ivars = DelegateState]
     struct UpdaterDelegate;
 

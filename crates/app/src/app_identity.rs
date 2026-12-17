@@ -12,6 +12,7 @@ use nmd_updater::UpdatePolicy;
 use nmd_updater::WindowsPackageLayout;
 
 pub const APP_NAME: &str = "NiuMaDev";
+pub const APP_VERSION: &str = env!("NMD_APP_VERSION");
 
 #[cfg(windows)]
 pub const WINDOWS_EXECUTABLE_NAME: &str = "NiuMaDev.exe";
@@ -26,7 +27,7 @@ pub const APP_KEYRING_IDENTITY: KeyringIdentity = KeyringIdentity {
     macos_service: "io.f32.NiuMaDev.secret-key",
     linux_service: "niumadev",
     linux_label: "NiuMaDev Secret Key",
-    account_prefix: "nmt",
+    account_prefix: "nmd",
 };
 
 pub const APP_NOTIFICATION_IDENTITY: NotificationIdentity = NotificationIdentity {
@@ -61,7 +62,7 @@ pub const APP_UPDATE_POLICY: UpdatePolicy = UpdatePolicy {
     releases_page_url: GITHUB_RELEASES_URL,
     allowed_release_page_host: "github.com",
     allowed_release_page_path_prefix: "/f32y/niumadev/releases",
-    feed_url_override_env: "NMT_UPDATE_FEED_URL",
+    feed_url_override_env: "NMD_UPDATE_FEED_URL",
     await_exit_flag: AWAIT_EXIT_FLAG,
 };
 

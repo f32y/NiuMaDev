@@ -105,7 +105,7 @@ impl ContentView {
         let password_input = cx.new(|cx| {
             TextInputView::new(cx)
                 .masked(true)
-                .value("sk-nmt-demo-token")
+                .value("sk-nmd-demo-token")
                 .placeholder("API token")
         });
 

@@ -46,7 +46,7 @@ use nmd_ui::{Icon, IconName, SurfaceRim, Theme, blend_hsla};
 use crate::plan_card::PLAN_BAR_COLLAPSED_CHROME_HEIGHT_PX;
 
 pub(super) const MAX_PREVIEW_CHARS: usize = 1200;
-pub const OTHER_OPTION_SENTINEL: &str = "__nmt_other__";
+pub const OTHER_OPTION_SENTINEL: &str = "__nmd_other__";
 const MAX_PROMPT_STACK_HEIGHT_PX: f32 = 360.0;
 
 pub type PermissionRespondFn = Rc<dyn Fn(String, PermissionDecision, &mut Window, &mut App)>;

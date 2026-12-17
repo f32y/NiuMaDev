@@ -93,9 +93,9 @@ jobs:
         if: steps.gpui-check.outputs.needed == 'true'
         uses: actions/checkout@v5
         with:
-          repository: ${{ vars.NMT_GPUI_REPO || 'f32y/gpui' }}
-          ref: ${{ vars.NMT_GPUI_REF || 'nmd' }}
-          token: ${{ secrets.NMT_GPUI_TOKEN || secrets.NMT_ZED_TOKEN || github.token }}
+          repository: ${{ vars.NMD_GPUI_REPO || vars.NMT_GPUI_REPO || 'f32y/gpui' }}
+          ref: ${{ vars.NMD_GPUI_REF || vars.NMT_GPUI_REF || 'nmd' }}
+          token: ${{ secrets.NMD_GPUI_TOKEN || secrets.NMT_GPUI_TOKEN || secrets.NMT_ZED_TOKEN || github.token }}
           path: gpui
 
       - name: Setup sccache
@@ -127,10 +127,10 @@ jobs:
 
       - name: Check Sparkle public EdDSA key is configured
         env:
-          NMT_SPARKLE_PUBLIC_ED_KEY: ${{ vars.NMT_SPARKLE_PUBLIC_ED_KEY }}
+          NMD_SPARKLE_PUBLIC_ED_KEY: ${{ vars.NMD_SPARKLE_PUBLIC_ED_KEY || vars.NMT_SPARKLE_PUBLIC_ED_KEY }}
         run: |
-          if [ -z "$NMT_SPARKLE_PUBLIC_ED_KEY" ]; then
-            echo "repository variable NMT_SPARKLE_PUBLIC_ED_KEY is unset" >&2
+          if [ -z "$NMD_SPARKLE_PUBLIC_ED_KEY" ]; then
+            echo "repository variable NMD_SPARKLE_PUBLIC_ED_KEY is unset" >&2
             exit 1
           fi
 
@@ -163,7 +163,7 @@ jobs:
       - name: Build release binary
         env:
           NIUMADEV_VERSION: ${{ inputs.version }}
-          NMT_SPARKLE_FRAMEWORK_DIR: ${{ env.SPARKLE_DIR }}
+          NMD_SPARKLE_FRAMEWORK_DIR: ${{ env.SPARKLE_DIR }}
           SCCACHE_BUCKET: ${{ vars.R2_CACHE_BUCKET }}
           SCCACHE_ENDPOINT: ${{ vars.R2_CACHE_ENDPOINT }}
           SCCACHE_REGION: auto
@@ -222,44 +222,44 @@ jobs:
 
       - name: Stamp Sparkle distribution metadata
         env:
-          NMT_SPARKLE_PUBLIC_ED_KEY: ${{ vars.NMT_SPARKLE_PUBLIC_ED_KEY }}
+          NMD_SPARKLE_PUBLIC_ED_KEY: ${{ vars.NMD_SPARKLE_PUBLIC_ED_KEY || vars.NMT_SPARKLE_PUBLIC_ED_KEY }}
           BUNDLE_VERSION: ${{ steps.names.outputs.bundle }}
         run: |
           plist=dist/NiuMaDev.app/Contents/Info.plist
           plutil -replace CFBundleVersion -string "$BUNDLE_VERSION" "$plist"
           plutil -replace SUFeedURL -string "$SPARKLE_FEED_URL" "$plist"
-          plutil -replace SUPublicEDKey -string "$NMT_SPARKLE_PUBLIC_ED_KEY" "$plist"
+          plutil -replace SUPublicEDKey -string "$NMD_SPARKLE_PUBLIC_ED_KEY" "$plist"
           plutil -replace SUEnableAutomaticChecks -bool true "$plist"
           plutil -replace SUScheduledCheckInterval -integer 21600 "$plist"
           plutil -lint "$plist"
 
       - name: Import Developer ID signing certificate
         env:
-          NMT_MACOS_CERT_P12: ${{ secrets.NMT_MACOS_CERT_P12 }}
-          NMT_MACOS_CERT_PASSWORD: ${{ secrets.NMT_MACOS_CERT_PASSWORD }}
-          NMT_MACOS_KEYCHAIN_PASSWORD: ${{ secrets.NMT_MACOS_KEYCHAIN_PASSWORD }}
+          NMD_MACOS_CERT_P12: ${{ secrets.NMD_MACOS_CERT_P12 || secrets.NMT_MACOS_CERT_P12 }}
+          NMD_MACOS_CERT_PASSWORD: ${{ secrets.NMD_MACOS_CERT_PASSWORD || secrets.NMT_MACOS_CERT_PASSWORD }}
+          NMD_MACOS_KEYCHAIN_PASSWORD: ${{ secrets.NMD_MACOS_KEYCHAIN_PASSWORD || secrets.NMT_MACOS_KEYCHAIN_PASSWORD }}
         run: |
           keychain="$RUNNER_TEMP/build.keychain-db"
           echo "KEYCHAIN=$keychain" >> "$GITHUB_ENV"
 
-          security create-keychain -p "$NMT_MACOS_KEYCHAIN_PASSWORD" "$keychain"
+          security create-keychain -p "$NMD_MACOS_KEYCHAIN_PASSWORD" "$keychain"
           security set-keychain-settings -lut 21600 "$keychain"
-          security unlock-keychain -p "$NMT_MACOS_KEYCHAIN_PASSWORD" "$keychain"
+          security unlock-keychain -p "$NMD_MACOS_KEYCHAIN_PASSWORD" "$keychain"
           security list-keychains -d user -s "$keychain" \
             $(security list-keychains -d user | sed 's/["[:space:]]//g')
 
-          echo "$NMT_MACOS_CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          echo "$NMD_MACOS_CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
           security import "$RUNNER_TEMP/cert.p12" -k "$keychain" \
-            -P "$NMT_MACOS_CERT_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security
+            -P "$NMD_MACOS_CERT_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security
           rm "$RUNNER_TEMP/cert.p12"
           security set-key-partition-list -S apple-tool:,apple:,codesign: \
-            -s -k "$NMT_MACOS_KEYCHAIN_PASSWORD" "$keychain" > /dev/null
+            -s -k "$NMD_MACOS_KEYCHAIN_PASSWORD" "$keychain" > /dev/null
           security find-identity -v -p codesigning "$keychain"
 
       # Sign inside-out without --deep so nested framework signatures remain intact.
       - name: Sign bundle with hardened runtime
         env:
-          IDENTITY: ${{ secrets.NMT_MACOS_SIGN_IDENTITY }}
+          IDENTITY: ${{ secrets.NMD_MACOS_SIGN_IDENTITY || secrets.NMT_MACOS_SIGN_IDENTITY }}
         run: |
           app=dist/NiuMaDev.app
           fw="$app/Contents/Frameworks/Sparkle.framework"
@@ -274,19 +274,19 @@ jobs:
 
       - name: Notarize and staple NiuMaDev.app
         env:
-          NMT_AC_API_KEY_P8: ${{ secrets.NMT_AC_API_KEY_P8 }}
-          NMT_AC_API_KEY_ID: ${{ secrets.NMT_AC_API_KEY_ID }}
-          NMT_AC_API_ISSUER_ID: ${{ secrets.NMT_AC_API_ISSUER_ID }}
+          NMD_AC_API_KEY_P8: ${{ secrets.NMD_AC_API_KEY_P8 || secrets.NMT_AC_API_KEY_P8 }}
+          NMD_AC_API_KEY_ID: ${{ secrets.NMD_AC_API_KEY_ID || secrets.NMT_AC_API_KEY_ID }}
+          NMD_AC_API_ISSUER_ID: ${{ secrets.NMD_AC_API_ISSUER_ID || secrets.NMT_AC_API_ISSUER_ID }}
         run: |
           app=dist/NiuMaDev.app
           trap 'rm -f "$RUNNER_TEMP/api_key.p8"' EXIT
-          echo "$NMT_AC_API_KEY_P8" | base64 --decode > "$RUNNER_TEMP/api_key.p8"
+          echo "$NMD_AC_API_KEY_P8" | base64 --decode > "$RUNNER_TEMP/api_key.p8"
 
           ditto -c -k --sequesterRsrc --keepParent "$app" "$RUNNER_TEMP/notarize.zip"
           CI_RETRY_LABEL="notarytool submit (app)" python3 scripts/ci-retry.py xcrun notarytool submit "$RUNNER_TEMP/notarize.zip" \
             --key "$RUNNER_TEMP/api_key.p8" \
-            --key-id "$NMT_AC_API_KEY_ID" \
-            --issuer "$NMT_AC_API_ISSUER_ID" \
+            --key-id "$NMD_AC_API_KEY_ID" \
+            --issuer "$NMD_AC_API_ISSUER_ID" \
             --wait --timeout 30m --no-progress
           rm -f "$RUNNER_TEMP/api_key.p8"
 
@@ -296,22 +296,22 @@ jobs:
 
       - name: Build, sign, notarize, and staple DMG
         env:
-          NMT_MACOS_SIGN_IDENTITY: ${{ secrets.NMT_MACOS_SIGN_IDENTITY }}
-          NMT_AC_API_KEY_P8: ${{ secrets.NMT_AC_API_KEY_P8 }}
-          NMT_AC_API_KEY_ID: ${{ secrets.NMT_AC_API_KEY_ID }}
-          NMT_AC_API_ISSUER_ID: ${{ secrets.NMT_AC_API_ISSUER_ID }}
+          NMD_MACOS_SIGN_IDENTITY: ${{ secrets.NMD_MACOS_SIGN_IDENTITY || secrets.NMT_MACOS_SIGN_IDENTITY }}
+          NMD_AC_API_KEY_P8: ${{ secrets.NMD_AC_API_KEY_P8 || secrets.NMT_AC_API_KEY_P8 }}
+          NMD_AC_API_KEY_ID: ${{ secrets.NMD_AC_API_KEY_ID || secrets.NMT_AC_API_KEY_ID }}
+          NMD_AC_API_ISSUER_ID: ${{ secrets.NMD_AC_API_ISSUER_ID || secrets.NMT_AC_API_ISSUER_ID }}
           DMG: ${{ steps.names.outputs.dmg }}
         run: |
           trap 'rm -f "$RUNNER_TEMP/api_key.p8"' EXIT
           CI_RETRY_LABEL="make-dmg" python3 scripts/ci-retry.py python3 scripts/make-dmg.py dist/NiuMaDev.app "dist/$DMG"
 
-          CI_RETRY_LABEL="codesign (dmg)" python3 scripts/ci-retry.py codesign --force --timestamp --sign "$NMT_MACOS_SIGN_IDENTITY" "dist/$DMG"
+          CI_RETRY_LABEL="codesign (dmg)" python3 scripts/ci-retry.py codesign --force --timestamp --sign "$NMD_MACOS_SIGN_IDENTITY" "dist/$DMG"
 
-          echo "$NMT_AC_API_KEY_P8" | base64 --decode > "$RUNNER_TEMP/api_key.p8"
+          echo "$NMD_AC_API_KEY_P8" | base64 --decode > "$RUNNER_TEMP/api_key.p8"
           CI_RETRY_LABEL="notarytool submit (dmg)" python3 scripts/ci-retry.py xcrun notarytool submit "dist/$DMG" \
             --key "$RUNNER_TEMP/api_key.p8" \
-            --key-id "$NMT_AC_API_KEY_ID" \
-            --issuer "$NMT_AC_API_ISSUER_ID" \
+            --key-id "$NMD_AC_API_KEY_ID" \
+            --issuer "$NMD_AC_API_ISSUER_ID" \
             --wait --timeout 30m --no-progress
           rm -f "$RUNNER_TEMP/api_key.p8"
 
@@ -324,10 +324,10 @@ jobs:
       - id: sparkle-sign
         name: Sign DMG for Sparkle and write checksum
         env:
-          NMT_SPARKLE_ED_PRIVATE_KEY: ${{ secrets.NMT_SPARKLE_ED_PRIVATE_KEY }}
+          NMD_SPARKLE_ED_PRIVATE_KEY: ${{ secrets.NMD_SPARKLE_ED_PRIVATE_KEY || secrets.NMT_SPARKLE_ED_PRIVATE_KEY }}
           DMG: ${{ steps.names.outputs.dmg }}
         run: |
-          printf '%s' "$NMT_SPARKLE_ED_PRIVATE_KEY" > "$RUNNER_TEMP/ed.key"
+          printf '%s' "$NMD_SPARKLE_ED_PRIVATE_KEY" > "$RUNNER_TEMP/ed.key"
           signature=$("$SPARKLE_DIR/bin/sign_update" \
             --ed-key-file "$RUNNER_TEMP/ed.key" -p "dist/$DMG")
           rm "$RUNNER_TEMP/ed.key"

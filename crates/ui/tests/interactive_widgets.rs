@@ -2692,7 +2692,7 @@ fn text_area_auto_scrolls_cursor_on_edit_and_supports_overflow_scrollbar(cx: &mu
 
     // 3. Clicking near the top of the overflow scrollbar scrolls up without moving cursor or selecting text.
     let scrollbar_bounds = visual_cx
-        .debug_bounds("nmt-textarea-scrollbar")
+        .debug_bounds("nmd-textarea-scrollbar")
         .expect("overflowing textarea should expose scrollbar bounds");
 
     let top_track_point = gpui::point(

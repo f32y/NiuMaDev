@@ -782,7 +782,7 @@ impl Render for TextInputView {
                 .bg(bg)
                 .text_size(px(13.0))
                 .line_height(px(18.0))
-                .key_context("NmtTextInput")
+                .key_context("NmdTextInput")
                 .track_focus(&self.focus_handle)
                 .cursor(CursorStyle::IBeam),
             cx,

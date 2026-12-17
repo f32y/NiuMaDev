@@ -30,7 +30,7 @@ use tracing::{info, warn};
 
 #[cfg(windows)]
 use crate::app_identity::APP_WINDOWS_PACKAGE_LAYOUT;
-use crate::app_identity::{APP_UPDATE_POLICY, GITHUB_RELEASES_URL};
+use crate::app_identity::{APP_UPDATE_POLICY, APP_VERSION, GITHUB_RELEASES_URL};
 use crate::app_runtime::now_ms;
 use crate::app_state::AppState;
 
@@ -101,7 +101,7 @@ impl UpdaterRuntimeConfig {
 
         Self {
             feed_base_url: resolve_feed_base_url(&APP_UPDATE_POLICY),
-            current_version: env!("NMT_APP_VERSION").to_string(),
+            current_version: APP_VERSION.to_string(),
             target_key: current_target_key().to_string(),
             updates_dir,
             install_dir: current_install_dir(),

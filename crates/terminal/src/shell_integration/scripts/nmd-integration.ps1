@@ -26,8 +26,8 @@
 }
 
 if (Get-Module PSReadLine) {
-    $Global:__NmtOriginalPrompt = $function:prompt
-    $Global:__NmtReadLineCompleted = $false
+    $Global:__NmdOriginalPrompt = $function:prompt
+    $Global:__NmdReadLineCompleted = $false
     function Global:prompt {
         # Read exit status first before any other statement resets $?.
         $success = $?
@@ -40,25 +40,25 @@ if (Get-Module PSReadLine) {
             $uri = try { [System.Uri]::new($pwd.ProviderPath).AbsoluteUri } catch { "file:///$($pwd.ProviderPath -replace '\\','/')" }
             $osc7 = "$e]7;$uri$b"
         }
-        $clearAtBoundary = ($Global:__NmtReadLineCompleted -eq $true)
-        $Global:__NmtReadLineCompleted = $false
+        $clearAtBoundary = ($Global:__NmdReadLineCompleted -eq $true)
+        $Global:__NmdReadLineCompleted = $false
         # Exit any stuck alternate screen after ;D and clear the boundary before ;A.
         $clear = if ($clearAtBoundary) { "$e[?1049l$e[2J$e[3J$e[H" } else { '' }
-        "$osc7$e]133;D;$code$b$clear$e]133;A$b" + (& $Global:__NmtOriginalPrompt) + "$e]133;B$b"
+        "$osc7$e]133;D;$code$b$clear$e]133;A$b" + (& $Global:__NmdOriginalPrompt) + "$e]133;B$b"
     }
 
-    $Global:__NmtOriginalClearHost = ${function:Clear-Host}
+    $Global:__NmdOriginalClearHost = ${function:Clear-Host}
     function Global:Clear-Host {
         $e = [char]27
         $b = [char]7
         [Console]::Write("$e]133;K$b")
-        & $Global:__NmtOriginalClearHost
+        & $Global:__NmdOriginalClearHost
     }
 
-    $Global:__NmtOriginalReadLine = $function:PSConsoleHostReadLine
+    $Global:__NmdOriginalReadLine = $function:PSConsoleHostReadLine
     function Global:PSConsoleHostReadLine {
-        $line = & $Global:__NmtOriginalReadLine
-        $Global:__NmtReadLineCompleted = $true
+        $line = & $Global:__NmdOriginalReadLine
+        $Global:__NmdReadLineCompleted = $true
         $e = [char]27
         $b = [char]7
         $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([string]$line))

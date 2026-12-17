@@ -206,7 +206,7 @@ impl SqliteConn {
         f: impl FnOnce(&mut Self) -> Result<T, StorageError>,
     ) -> Result<T, StorageError> {
         let id = SAVEPOINT_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let name = format!("nmt_sp_{id}");
+        let name = format!("nmd_sp_{id}");
 
         self.conn.execute_batch(&format!("SAVEPOINT {name};"))?;
 

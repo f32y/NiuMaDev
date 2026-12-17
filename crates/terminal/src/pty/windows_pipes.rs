@@ -65,7 +65,7 @@ fn pipe_pair(direction: Direction) -> io::Result<(OwnedHandle, OwnedHandle)> {
         .map_or(0, |elapsed| elapsed.subsec_nanos());
 
     let name = win32_string(&format!(
-        r"\\.\pipe\nmt-conpty.{}.{}.{nanos}",
+        r"\\.\pipe\nmd-conpty.{}.{}.{nanos}",
         process::id(),
         NEXT_PIPE.fetch_add(1, Ordering::Relaxed),
     ));

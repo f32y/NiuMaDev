@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
-use std::{env, fs, result};
+use std::{fs, result};
 
 use anyhow::{Context as _, Result};
 use gpui::{App, AsyncApp, BackgroundExecutor};
@@ -33,7 +33,8 @@ use nmd_chat::external_sessions::ExternalScanRootsOverride;
 use nmd_chat::provider_ops::OnboardingHarnessCandidate;
 use nmd_chat::provider_ops::PendingChatOptions;
 use nmd_chat::runtime::{
-    AgentClientFactory, ChatRuntime, ChatRuntimeConfig, ensure_default_providers_in_db,
+    AgentClientFactory, ChatRuntime, ChatRuntimeConfig, ClientIdentity,
+    ensure_default_providers_in_db,
 };
 use nmd_chat::workspace::{
     WORKSPACE_PRETRUST_TARGET_KEY, WorkspaceFileSearchResult, read_git_branch_for_dir,
@@ -78,7 +79,7 @@ use tokio::sync::{Mutex as AsyncMutex, broadcast};
 use tokio::time::timeout;
 use tracing::warn;
 
-use crate::app_identity::APP_KEYRING_IDENTITY;
+use crate::app_identity::{APP_KEYRING_IDENTITY, APP_NAME, APP_VERSION};
 use crate::app_state::{
     DESKTOP_UI_STATE_KEY, DesktopUiState, DesktopUiStatePatch, PersistedAppState,
 };
@@ -431,7 +432,7 @@ pub struct AppRuntime {
 }
 
 impl AppRuntime {
-    /// Opens persistent desktop storage at the default platform data directory (or `NMT_DATA_DIR`).
+    /// Opens persistent desktop storage at the default platform data directory (or `NMD_DATA_DIR`).
     pub fn open_default() -> Result<Self> {
         let data_dir = resolve_data_dir();
 
@@ -596,6 +597,7 @@ impl AppRuntime {
             ChatRuntimeConfig::new(db.clone(), Arc::clone(&blobs), Arc::clone(&html_renders));
 
         config.cipher = Arc::clone(&cipher);
+        config.client_identity = ClientIdentity::new(APP_NAME, APP_VERSION);
         config.client_factory = client_factory;
         config.coalesce_ms = DEFAULT_COALESCE_MS;
         config.mcp_bridge_binary = discover_mcp_bridge_binary();
@@ -936,19 +938,16 @@ impl AppRuntime {
             let remote_host = if in_memory_mode {
                 RemoteHostService::start_with_options(
                     Arc::clone(&runtime),
-                    env!("CARGO_PKG_VERSION").to_string(),
+                    APP_VERSION.to_string(),
                     Some(IpAddr::V4(Ipv4Addr::LOCALHOST)),
                     false,
                 )
                 .await
                 .ok()
             } else {
-                RemoteHostService::start(
-                    Arc::clone(&runtime),
-                    env!("CARGO_PKG_VERSION").to_string(),
-                )
-                .await
-                .ok()
+                RemoteHostService::start(Arc::clone(&runtime), APP_VERSION.to_string())
+                    .await
+                    .ok()
             };
 
             Ok::<_, ChatError>(remote_host)
@@ -1517,9 +1516,9 @@ fn read_local_image_file(path: &Path) -> result::Result<LoadedImageBytes, String
     })
 }
 
-/// Resolves the platform user-data directory, respecting `NMT_DATA_DIR` for isolated profiles.
+/// Resolves the platform user-data directory, respecting `NMD_DATA_DIR` for isolated profiles.
 pub fn resolve_data_dir() -> PathBuf {
-    dirs::resolve_data_dir("NMT_DATA_DIR", "NiuMaDev")
+    dirs::resolve_data_dir("NMD_DATA_DIR", "NiuMaDev")
 }
 
 pub fn now_ms() -> u64 {

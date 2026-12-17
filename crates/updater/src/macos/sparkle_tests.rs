@@ -1,4 +1,4 @@
-//! Objective-C selector dispatch tests for `NmtSparkleUpdaterDelegate`.
+//! Objective-C selector dispatch tests for `NmdSparkleUpdaterDelegate`.
 
 use std::ptr;
 

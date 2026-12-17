@@ -86,9 +86,9 @@ jobs:
         if: steps.gpui-check.outputs.needed == 'true'
         uses: actions/checkout@v5
         with:
-          repository: ${{ vars.NMT_GPUI_REPO || 'f32y/gpui' }}
-          ref: ${{ vars.NMT_GPUI_REF || 'nmd' }}
-          token: ${{ secrets.NMT_GPUI_TOKEN || secrets.NMT_ZED_TOKEN || github.token }}
+          repository: ${{ vars.NMD_GPUI_REPO || vars.NMT_GPUI_REPO || 'f32y/gpui' }}
+          ref: ${{ vars.NMD_GPUI_REF || vars.NMT_GPUI_REF || 'nmd' }}
+          token: ${{ secrets.NMD_GPUI_TOKEN || secrets.NMT_GPUI_TOKEN || secrets.NMT_ZED_TOKEN || github.token }}
           path: gpui
 
       - name: Setup sccache

@@ -26,6 +26,8 @@ use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{EnvFilter, registry};
 
+use crate::app_identity::APP_VERSION;
+
 /// Subdirectory under the application data directory where logs are stored.
 pub const LOGS_DIR_NAME: &str = "logs";
 
@@ -37,7 +39,7 @@ pub const ACTIVE_LOG_FILE_NAME: &str = "log.log";
 pub const MAX_LOG_FILES: usize = 5;
 
 /// Primary environment variable for configuring log filter directives (falls back to `RUST_LOG`).
-pub const LOG_FILTER_ENV: &str = "NMT_LOG";
+pub const LOG_FILTER_ENV: &str = "NMD_LOG";
 
 const DEFAULT_LOG_DIRECTIVE: &str = "warn,NiuMaDev=info,nmd_chat_ui=info,nmd_chat=info,nmd_storage=info,nmd_terminal=info,nmd_terminal_ui=info,nmd_ui=info,nmd_updater=info";
 
@@ -130,7 +132,7 @@ pub fn init_logging(data_dir: &Path) -> Option<LogGuard> {
     install_panic_hook(writer.clone());
 
     tracing::info!(
-        version = env!("NMT_APP_VERSION"),
+        version = APP_VERSION,
         pid = process::id(),
         log_file = %log_path.display(),
         "logging initialized"
@@ -237,8 +239,8 @@ fn rename_replacing(src: &Path, dst: &Path) -> io::Result<()> {
     fs::rename(src, dst)
 }
 
-fn build_env_filter(nmt_log: Option<&str>, rust_log: Option<&str>) -> EnvFilter {
-    for (env_name, raw) in [(LOG_FILTER_ENV, nmt_log), ("RUST_LOG", rust_log)] {
+fn build_env_filter(nmd_log: Option<&str>, rust_log: Option<&str>) -> EnvFilter {
+    for (env_name, raw) in [(LOG_FILTER_ENV, nmd_log), ("RUST_LOG", rust_log)] {
         if let Some(value) = raw.map(str::trim).filter(|val| !val.is_empty()) {
             match EnvFilter::try_new(value) {
                 Ok(filter) => return filter,
@@ -626,7 +628,7 @@ mod tests {
     }
 
     #[test]
-    fn env_filter_prefers_nmt_log_over_rust_log_and_falls_back_cleanly() {
+    fn env_filter_prefers_nmd_log_over_rust_log_and_falls_back_cleanly() {
         let preferred = build_env_filter(Some("NiuMaDev=debug"), Some("NiuMaDev=error"));
 
         assert_eq!(preferred.to_string(), "NiuMaDev=debug");

@@ -98,6 +98,7 @@ use super::test_support::{
     click_debug, click_debug_no_park, init_test_app, mount_main_view, mount_main_view_raw,
     pump_until, wait_for_runtime, wait_until,
 };
+use crate::app_identity::APP_VERSION;
 #[cfg(windows)]
 use crate::app_identity::{APP_WINDOWS_PACKAGE_LAYOUT, WINDOWS_EXECUTABLE_NAME};
 use crate::app_runtime::{AppRuntime, now_ms};
@@ -14777,7 +14778,7 @@ async fn settings_about_copies_system_info_and_persists_update_preferences(
         .expect("clipboard should contain copied system info");
 
     assert!(clipboard_text.contains("NiuMaDev"));
-    assert!(clipboard_text.contains(env!("CARGO_PKG_VERSION")));
+    assert!(clipboard_text.contains(APP_VERSION));
 
     store.update(visual_cx, |store, cx| {
         store.set_auto_check_updates(false, cx);

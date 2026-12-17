@@ -48,14 +48,13 @@ use crate::agent_client::{
     SubagentDelta, UrlDecision, sanitize_additional_dirs,
 };
 use crate::builtin_mcp::{MCP_BRIDGE_TOKEN_ENV, is_loopback_http_url};
+use crate::client_factory::ClientIdentity;
 use crate::drivers::driver_for_kind;
 use crate::error::ChatError;
 use crate::managed_process::{DEFAULT_TERMINATE_GRACE, ManagedProcess, ProcessLaunchSpec};
 use crate::provider_ops::apply_env_overrides_and_unsets;
 
 const ACP_AUTH_REQUIRED_CODE: i32 = -32000;
-const CLIENT_NAME: &str = "NiuMaDev";
-const CLIENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 const ANTIGRAVITY_TITLE_POLL_DELAYS_MS: &[u64] = &[2_000, 3_000];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,6 +72,7 @@ pub struct AcpLaunchConfig {
     pub env_overrides: BTreeMap<String, String>,
     pub unset_env: Vec<String>,
     pub dialect: AcpDialect,
+    pub client_identity: ClientIdentity,
     pub mcp_bridge_binary: Option<String>,
     pub debug_log_path: Option<PathBuf>,
 }
@@ -173,6 +173,7 @@ pub struct AcpClient {
     connection: ConnectionTo<Agent>,
     events_tx: mpsc::UnboundedSender<ClientEvent>,
     dialect: AcpDialect,
+    client_identity: ClientIdentity,
     mcp_bridge_binary: Option<String>,
     env_overrides: BTreeMap<String, String>,
     shared: Arc<Mutex<AcpSharedState>>,
@@ -210,6 +211,7 @@ impl AcpClient {
             stdout,
             stdin,
             config.dialect,
+            config.client_identity,
             config.mcp_bridge_binary,
             env_overrides,
             Some(process),
@@ -235,6 +237,7 @@ impl AcpClient {
             incoming,
             outgoing,
             dialect,
+            ClientIdentity::default(),
             mcp_bridge_binary,
             BTreeMap::new(),
             None,
@@ -246,6 +249,7 @@ impl AcpClient {
         incoming: R,
         outgoing: W,
         dialect: AcpDialect,
+        client_identity: ClientIdentity,
         mcp_bridge_binary: Option<String>,
         env_overrides: BTreeMap<String, String>,
         process: Option<ManagedProcess>,
@@ -270,6 +274,7 @@ impl AcpClient {
         let perm_shared = Arc::clone(&shared);
         let notif_shared = Arc::clone(&shared);
         let notif_ag_roots: Arc<[PathBuf]> = Arc::from(resolve_antigravity_roots(&env_overrides));
+        let client_name = client_identity.name.clone();
 
         let driver_task = tokio::spawn(async move {
             let mut conn_tx = Some(conn_tx);
@@ -277,7 +282,7 @@ impl AcpClient {
 
             let result = Client
                 .v1()
-                .name(CLIENT_NAME)
+                .name(client_name)
                 .on_receive_request(
                     async move |request: acp::RequestPermissionRequest, responder, connection| {
                         let mut prompt = normalize_permission_request(&request);
@@ -428,6 +433,7 @@ impl AcpClient {
                 connection,
                 events_tx: client_events_tx,
                 dialect,
+                client_identity,
                 mcp_bridge_binary,
                 env_overrides,
                 shared,
@@ -715,7 +721,10 @@ impl AgentClient for AcpClient {
 
             let mut request = acp::InitializeRequest::new(ProtocolVersion::V1)
                 .client_capabilities(client_caps)
-                .client_info(acp::Implementation::new(CLIENT_NAME, CLIENT_VERSION));
+                .client_info(acp::Implementation::new(
+                    self.client_identity.name.clone(),
+                    self.client_identity.version.clone(),
+                ));
 
             if self.dialect == AcpDialect::OpenCode {
                 let mut meta = Map::new();

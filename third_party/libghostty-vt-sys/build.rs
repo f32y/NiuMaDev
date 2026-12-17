@@ -10,8 +10,8 @@ const GHOSTTY_COMMIT: &str = "58deb5fb92503433c9da25047f9e7932b0ef1a2c";
 /// [`patch_ghostty_source`] changes so a cached clone is re-fetched and re-patched.
 /// Folded into the fetch stamp alongside `GHOSTTY_COMMIT`.
 const GHOSTTY_PATCH_VERSION: &str = "reflow-trim-blank-v10-kitty-screen-pos-v4-blockset-v6-alt-primary-v2-block-vt-v1-vt1.1.0-base58deb5f";
-const PREBUILT_ENV: &str = "NMT_USE_PREBUILT_LIBGHOSTTY";
-const SOURCE_BUILD_ENV: &str = "NMT_BUILD_LIBGHOSTTY_FROM_SOURCE";
+const PREBUILT_ENV: &str = "NMD_USE_PREBUILT_LIBGHOSTTY";
+const SOURCE_BUILD_ENV: &str = "NMD_BUILD_LIBGHOSTTY_FROM_SOURCE";
 
 #[derive(Clone, Copy)]
 enum LinkMode {

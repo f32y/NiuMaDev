@@ -73,8 +73,8 @@ def main() -> int:
     parser.add_argument("--out", default="dist", help="output directory for NiuMaDev.app (default: dist)")
     parser.add_argument(
         "--identifier",
-        default=os.environ.get("NMT_BUNDLE_ID", "io.f32.NiuMaDev"),
-        help="CFBundleIdentifier (default: NMT_BUNDLE_ID or io.f32.NiuMaDev)",
+        default=os.environ.get("NMD_BUNDLE_ID", "io.f32.NiuMaDev"),
+        help="CFBundleIdentifier (default: NMD_BUNDLE_ID or io.f32.NiuMaDev)",
     )
     parser.add_argument(
         "--icon",
@@ -83,7 +83,7 @@ def main() -> int:
     )
     parser.add_argument("--sign", default="-", help="codesign identity (default: -)")
     parser.add_argument("--version", default="", help="CFBundleShortVersionString override")
-    parser.add_argument("--label", default="", help="NMTVersionLabel override")
+    parser.add_argument("--label", default="", help="NMDVersionLabel override")
     args = parser.parse_args()
 
     root = Path(__file__).resolve().parent.parent
@@ -106,7 +106,7 @@ def main() -> int:
 
     crate_version = read_workspace_version(root / "Cargo.toml")
     # CFBundleShortVersionString must start with numeric dotted components;
-    # strip prerelease/build suffixes while keeping the full label in NMTVersionLabel.
+    # strip prerelease/build suffixes while keeping the full label in NMDVersionLabel.
     env_version = os.environ.get("NIUMADEV_VERSION", "")
     raw_version = args.version or env_version or crate_version
     short_version = re.sub(r"[-+].*$", "", raw_version.removeprefix("v"))

@@ -98,23 +98,56 @@ pub trait AgentClientFactory: Send + Sync {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClientIdentity {
+    pub name: String,
+    pub version: String,
+}
+
+impl ClientIdentity {
+    pub fn new(name: impl Into<String>, version: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            version: version.into(),
+        }
+    }
+}
+
+impl Default for ClientIdentity {
+    fn default() -> Self {
+        Self::new("NiuMaDev", "0.0.0")
+    }
+}
+
 pub struct DefaultAgentClientFactory {
     codex_pool: Arc<CodexProcessPool>,
     dsh_pool: Arc<DshProcessPool>,
+    client_identity: ClientIdentity,
 }
 
 impl DefaultAgentClientFactory {
     pub fn new() -> Self {
-        Self::with_pools(
-            CodexProcessPool::new(Arc::new(ProcessCodexConnector)),
+        Self::with_client_identity(ClientIdentity::default())
+    }
+
+    pub fn with_client_identity(client_identity: ClientIdentity) -> Self {
+        Self::with_pools_and_identity(
+            CodexProcessPool::with_client_identity(
+                Arc::new(ProcessCodexConnector),
+                client_identity.clone(),
+            ),
             DshProcessPool::new(Arc::new(ProcessDshConnector)),
+            client_identity,
         )
     }
 
     pub fn with_codex_pool(codex_pool: Arc<CodexProcessPool>) -> Self {
-        Self::with_pools(
+        let client_identity = codex_pool.client_identity().clone();
+
+        Self::with_pools_and_identity(
             codex_pool,
             DshProcessPool::new(Arc::new(ProcessDshConnector)),
+            client_identity,
         )
     }
 
@@ -126,9 +159,20 @@ impl DefaultAgentClientFactory {
     }
 
     pub fn with_pools(codex_pool: Arc<CodexProcessPool>, dsh_pool: Arc<DshProcessPool>) -> Self {
+        let client_identity = codex_pool.client_identity().clone();
+
+        Self::with_pools_and_identity(codex_pool, dsh_pool, client_identity)
+    }
+
+    fn with_pools_and_identity(
+        codex_pool: Arc<CodexProcessPool>,
+        dsh_pool: Arc<DshProcessPool>,
+        client_identity: ClientIdentity,
+    ) -> Self {
         Self {
             codex_pool,
             dsh_pool,
+            client_identity,
         }
     }
 
@@ -219,7 +263,7 @@ impl AgentClientFactory for DefaultAgentClientFactory {
                     Ok((client as SharedAgentClient, events_rx))
                 }
                 ProviderOptions::Antigravity(_) | ProviderOptions::Acp(_) => {
-                    let launch = build_acp_launch_config(&request)?;
+                    let launch = build_acp_launch_config(&request, self.client_identity.clone())?;
                     let (client, events_rx) = AcpClient::spawn(launch).await?;
 
                     Ok((client as SharedAgentClient, events_rx))
@@ -403,6 +447,7 @@ pub(crate) fn resolve_provider_debug_log_path(
 
 pub(crate) fn build_acp_launch_config(
     request: &ClientSpawnRequest,
+    client_identity: ClientIdentity,
 ) -> Result<AcpLaunchConfig, ChatError> {
     let kind = request.provider.kind();
 
@@ -435,6 +480,7 @@ pub(crate) fn build_acp_launch_config(
                 env_overrides: request.env_overrides.clone(),
                 unset_env: request.unset_env.clone(),
                 dialect: AcpDialect::Antigravity,
+                client_identity,
                 mcp_bridge_binary: request.mcp_bridge_binary.clone(),
                 debug_log_path: request.debug_log_path.clone(),
             })
@@ -460,6 +506,7 @@ pub(crate) fn build_acp_launch_config(
                 env_overrides: request.env_overrides.clone(),
                 unset_env: request.unset_env.clone(),
                 dialect,
+                client_identity,
                 mcp_bridge_binary: request.mcp_bridge_binary.clone(),
                 debug_log_path: request.debug_log_path.clone(),
             })

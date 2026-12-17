@@ -366,7 +366,7 @@ async fn verify_provider_draft_handles_disabled_missing_and_real_script() {
     let mut missing = sample_claude_provider();
 
     if let ProviderOptions::Claude(ref mut opts) = missing.options {
-        opts.binary_path = "/nonexistent/path/nmt-missing-cli-binary".to_string();
+        opts.binary_path = "/nonexistent/path/nmd-missing-cli-binary".to_string();
     }
 
     let snap = verify_provider_draft(&missing, &empty_secrets, &[], true).await;

@@ -19,7 +19,7 @@ use crate::context_menu::{ContextMenu, TextEditContextMenuParams, build_text_edi
 pub const MAX_UNDO_HISTORY: usize = 128;
 
 actions!(
-    nmt_text_input,
+    nmd_text_input,
     [
         Backspace,
         Delete,
@@ -779,7 +779,7 @@ pub(crate) fn build_text_runs(
 }
 
 pub fn bind_input_keys(cx: &mut App) {
-    let ctx = KeyBindingContextPredicate::parse("NmtTextInput")
+    let ctx = KeyBindingContextPredicate::parse("NmdTextInput")
         .ok()
         .map(Rc::new);
 

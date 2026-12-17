@@ -6,7 +6,7 @@ Supports both Windows (x86_64-pc-windows-msvc) and macOS
 pinned Ghostty sources via Zig in a scratch target directory, strips local
 debug paths from the resulting static archive, updates
 third_party/libghostty-vt-sys/prebuilt/<target>/, and (unless --skip-verify)
-verifies linking with NMT_USE_PREBUILT_LIBGHOSTTY=1.
+verifies linking with NMD_USE_PREBUILT_LIBGHOSTTY=1.
 """
 
 from __future__ import annotations
@@ -242,7 +242,7 @@ def main() -> int:
     parser.add_argument(
         "--skip-verify",
         action="store_true",
-        help="skip the final NMT_USE_PREBUILT_LIBGHOSTTY=1 link test",
+        help="skip the final NMD_USE_PREBUILT_LIBGHOSTTY=1 link test",
     )
     args = parser.parse_args()
 
@@ -294,9 +294,9 @@ def main() -> int:
     print(f"==> Building libghostty-vt from source (optimize={args.optimize}, target={target})")
     build_env = dict(env)
     build_env["CARGO_TARGET_DIR"] = str(scratch_target_dir)
-    build_env["NMT_USE_PREBUILT_LIBGHOSTTY"] = "0"
+    build_env["NMD_USE_PREBUILT_LIBGHOSTTY"] = "0"
     build_env["LIBGHOSTTY_VT_SYS_OPTIMIZE"] = args.optimize
-    build_env.pop("NMT_BUILD_LIBGHOSTTY_FROM_SOURCE", None)
+    build_env.pop("NMD_BUILD_LIBGHOSTTY_FROM_SOURCE", None)
 
     subprocess.run(
         ["cargo", "clean", "-p", "libghostty-vt-sys", "--target", target],
@@ -354,12 +354,12 @@ def main() -> int:
     shutil.copytree(headers_src / "ghostty", dest_ghostty_inc)
 
     if not args.skip_verify:
-        print("==> Verifying prebuilt link path (NMT_USE_PREBUILT_LIBGHOSTTY=1)")
+        print("==> Verifying prebuilt link path (NMD_USE_PREBUILT_LIBGHOSTTY=1)")
         verify_env = dict(env)
         verify_env["CARGO_TARGET_DIR"] = str(scratch_target_dir)
-        verify_env["NMT_USE_PREBUILT_LIBGHOSTTY"] = "1"
+        verify_env["NMD_USE_PREBUILT_LIBGHOSTTY"] = "1"
         verify_env.pop("LIBGHOSTTY_VT_SYS_OPTIMIZE", None)
-        verify_env.pop("NMT_BUILD_LIBGHOSTTY_FROM_SOURCE", None)
+        verify_env.pop("NMD_BUILD_LIBGHOSTTY_FROM_SOURCE", None)
 
         subprocess.run(
             ["cargo", "clean", "-p", "libghostty-vt-sys", "--target", target],

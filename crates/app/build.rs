@@ -15,7 +15,7 @@ fn main() {
 
     let app_version = resolve_app_version();
 
-    println!("cargo:rustc-env=NMT_APP_VERSION={app_version}");
+    println!("cargo:rustc-env=NMD_APP_VERSION={app_version}");
 
     #[cfg(windows)]
     if env::var_os("CARGO_CFG_WINDOWS").is_some() {
@@ -52,9 +52,7 @@ fn embed_windows_resources(app_version: &str) {
     let escaped_icon = icon_path.to_string_lossy().replace('\\', "\\\\");
     let escaped_version = app_version.replace('"', "\"\"");
 
-    let (major, minor, patch) = parse_numeric_triple(
-        &env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.0.0".to_string()),
-    );
+    let (major, minor, patch) = parse_numeric_triple(app_version);
 
     let rc_content = format!(
         r#"1 ICON "{escaped_icon}"

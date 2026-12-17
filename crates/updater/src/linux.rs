@@ -36,7 +36,7 @@ pub fn install_and_relaunch(downloaded_path: &Path) -> Result<(), InstallError> 
         return Err(InstallError::NotWritable { install_dir });
     }
 
-    let incoming = appimage_path.with_extension("AppImage.nmt-incoming");
+    let incoming = appimage_path.with_extension("AppImage.nmd-incoming");
 
     fs::copy(downloaded_path, &incoming).map_err(|err| {
         if is_permission_denied(&err) {

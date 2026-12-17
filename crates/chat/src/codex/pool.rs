@@ -15,6 +15,7 @@ use tokio::time::sleep;
 
 use crate::agent_client::BoxFuture;
 use crate::backend_pool::{HasProviderId, PooledServer, SharedBackendPool, SubscriberLifecycle};
+use crate::client_factory::ClientIdentity;
 use crate::codex::normalize::{
     CODEX_BYPASS_PERMISSIONS_FLAG, CodexModelDescriptor, extract_codex_parent_thread_id,
     extract_codex_thread_id, is_codex_auth_error, parse_codex_models,
@@ -34,9 +35,6 @@ pub const DEFAULT_CODEX_IDLE_SHUTDOWN: Duration = Duration::from_secs(300);
 const CODEX_BOOTSTRAP_TIMEOUT: Duration = Duration::from_secs(15);
 const CODEX_ENV_PROVIDER_ID: &str = "niumadev_env";
 const DEFAULT_OPENAI_BASE_URL: &str = "https://api.openai.com/v1";
-
-const CLIENT_NAME: &str = "NiuMaDev";
-const CLIENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct CodexPoolKey {
@@ -62,6 +60,7 @@ pub struct CodexServerConfig {
     pub transport_config: StdioTransportConfig,
     pub idle_shutdown: Duration,
     pub debug_log_path: Option<PathBuf>,
+    pub client_identity: ClientIdentity,
 }
 
 #[derive(Clone, Debug)]
@@ -482,8 +481,8 @@ impl CodexSharedServer {
                 "initialize",
                 json!({
                     "clientInfo": {
-                        "name": CLIENT_NAME,
-                        "version": CLIENT_VERSION,
+                        "name": self.config.client_identity.name,
+                        "version": self.config.client_identity.version,
                     },
                     "capabilities": {
                         "experimentalApi": true,
@@ -771,15 +770,24 @@ pub struct CodexProcessPool {
     connector: Arc<dyn CodexServerConnector>,
     idle_shutdown: Duration,
     transport_config: StdioTransportConfig,
+    client_identity: ClientIdentity,
     pool: SharedBackendPool<CodexPoolKey, CodexSharedServer>,
 }
 
 impl CodexProcessPool {
     pub fn new(connector: Arc<dyn CodexServerConnector>) -> Arc<Self> {
-        Self::with_options(
+        Self::with_client_identity(connector, ClientIdentity::default())
+    }
+
+    pub fn with_client_identity(
+        connector: Arc<dyn CodexServerConnector>,
+        client_identity: ClientIdentity,
+    ) -> Arc<Self> {
+        Self::with_options_and_identity(
             connector,
             DEFAULT_CODEX_IDLE_SHUTDOWN,
             StdioTransportConfig::default(),
+            client_identity,
         )
     }
 
@@ -788,12 +796,31 @@ impl CodexProcessPool {
         idle_shutdown: Duration,
         transport_config: StdioTransportConfig,
     ) -> Arc<Self> {
+        Self::with_options_and_identity(
+            connector,
+            idle_shutdown,
+            transport_config,
+            ClientIdentity::default(),
+        )
+    }
+
+    pub fn with_options_and_identity(
+        connector: Arc<dyn CodexServerConnector>,
+        idle_shutdown: Duration,
+        transport_config: StdioTransportConfig,
+        client_identity: ClientIdentity,
+    ) -> Arc<Self> {
         Arc::new(Self {
             connector,
             idle_shutdown,
             transport_config,
+            client_identity,
             pool: SharedBackendPool::new(),
         })
+    }
+
+    pub fn client_identity(&self) -> &ClientIdentity {
+        &self.client_identity
     }
 
     pub fn acquire(&self, key: CodexPoolKey) -> Arc<CodexSharedServer> {
@@ -812,6 +839,7 @@ impl CodexProcessPool {
                     transport_config: self.transport_config,
                     idle_shutdown: self.idle_shutdown,
                     debug_log_path,
+                    client_identity: self.client_identity.clone(),
                 },
                 Arc::clone(&self.connector),
             )
@@ -842,6 +870,7 @@ impl CodexProcessPool {
             transport_config: self.transport_config,
             idle_shutdown: self.idle_shutdown,
             debug_log_path,
+            client_identity: self.client_identity.clone(),
         };
 
         let connected = self.connector.connect(&config).await?;
@@ -852,8 +881,8 @@ impl CodexProcessPool {
                 "initialize",
                 json!({
                     "clientInfo": {
-                        "name": CLIENT_NAME,
-                        "version": CLIENT_VERSION,
+                        "name": self.client_identity.name,
+                        "version": self.client_identity.version,
                     },
                     "capabilities": {
                         "experimentalApi": true,

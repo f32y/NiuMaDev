@@ -1,8 +1,8 @@
 //! Atomic in-place file replacement with rollback and startup backup cleanup.
 //!
 //! Windows forbids overwriting or deleting a running executable, while allowing it to be renamed
-//! on the same NTFS volume. Incoming files are copied beside the target with `.nmt-incoming`,
-//! existing files are renamed to `.nmt-previous`, and incoming files take their place. On any
+//! on the same NTFS volume. Incoming files are copied beside the target with `.nmd-incoming`,
+//! existing files are renamed to `.nmd-previous`, and incoming files take their place. On any
 //! failure, earlier swaps are rolled back in reverse order.
 
 use std::error::Error;
@@ -12,8 +12,10 @@ use std::{fmt, fs, io, process};
 
 use thiserror::Error;
 
-pub const PREVIOUS_SUFFIX: &str = ".nmt-previous";
-pub const INCOMING_SUFFIX: &str = ".nmt-incoming";
+pub const PREVIOUS_SUFFIX: &str = ".nmd-previous";
+pub const INCOMING_SUFFIX: &str = ".nmd-incoming";
+const LEGACY_PREVIOUS_SUFFIX: &str = ".nmt-previous";
+const LEGACY_INCOMING_SUFFIX: &str = ".nmt-incoming";
 
 #[derive(Debug)]
 pub enum ReplaceFilesError {
@@ -116,7 +118,7 @@ pub fn is_install_dir_writable(install_dir: &Path) -> bool {
         return false;
     }
 
-    let probe_path = install_dir.join(format!(".nmt-write-probe-{}.tmp", process::id()));
+    let probe_path = install_dir.join(format!(".nmd-write-probe-{}.tmp", process::id()));
 
     match OpenOptions::new()
         .write(true)
@@ -269,7 +271,7 @@ fn discard_incoming(install: &Path, names: &[&str]) {
     }
 }
 
-/// Removes `.nmt-previous` backups once a replacement has settled cleanly.
+/// Removes `.nmd-previous` (and legacy `.nmt-previous`) backups once a replacement has settled cleanly.
 pub fn discard_previous(install: &Path) {
     let Ok(entries) =
         fs::read_dir(install).and_then(|entries| entries.collect::<io::Result<Vec<_>>>())
@@ -279,10 +281,10 @@ pub fn discard_previous(install: &Path) {
 
     // Preserve backups if incoming files remain from an incomplete restoration.
     if entries.iter().any(|entry| {
-        entry
-            .file_name()
-            .to_string_lossy()
-            .ends_with(INCOMING_SUFFIX)
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+
+        name.ends_with(INCOMING_SUFFIX) || name.ends_with(LEGACY_INCOMING_SUFFIX)
     }) {
         return;
     }
@@ -291,7 +293,11 @@ pub fn discard_previous(install: &Path) {
         let name = entry.file_name();
         let name = name.to_string_lossy();
 
-        if let Some(original) = name.strip_suffix(PREVIOUS_SUFFIX)
+        let original = name
+            .strip_suffix(PREVIOUS_SUFFIX)
+            .or_else(|| name.strip_suffix(LEGACY_PREVIOUS_SUFFIX));
+
+        if let Some(original) = original
             && install.join(original).is_file()
         {
             let _ = fs::remove_file(entry.path());
@@ -323,7 +329,8 @@ mod tests {
     use tempfile::TempDir;
 
     use super::{
-        INCOMING_SUFFIX, PREVIOUS_SUFFIX, discard_previous, is_install_dir_writable, replace_files,
+        INCOMING_SUFFIX, LEGACY_PREVIOUS_SUFFIX, PREVIOUS_SUFFIX, discard_previous,
+        is_install_dir_writable, replace_files,
     };
 
     #[test]
@@ -403,5 +410,29 @@ mod tests {
         let dir = TempDir::new().unwrap();
 
         assert!(is_install_dir_writable(dir.path()));
+    }
+
+    #[test]
+    fn discard_previous_cleans_legacy_nmt_backups() {
+        let install = TempDir::new().unwrap();
+
+        fs::write(install.path().join("NiuMaDev.exe"), b"current-exe").unwrap();
+
+        fs::write(
+            install
+                .path()
+                .join(format!("NiuMaDev.exe{LEGACY_PREVIOUS_SUFFIX}")),
+            b"legacy-exe",
+        )
+        .unwrap();
+
+        discard_previous(install.path());
+
+        assert!(
+            !install
+                .path()
+                .join(format!("NiuMaDev.exe{LEGACY_PREVIOUS_SUFFIX}"))
+                .exists()
+        );
     }
 }

@@ -32,7 +32,7 @@ Windows (`x86_64`) and macOS (Apple silicon, macOS 13.0+) are supported.
 - [rustup](https://rustup.rs/)
 - [zig 0.17](https://ziglang.org/download/)
 
-By default libghostty-vt will be built in your environment. If you prefer a prebuilt libarary, set `NMT_USE_PREBUILT_LIBGHOSTTY=1` when build.
+By default libghostty-vt will be built in your environment. If you prefer a prebuilt libarary, set `NMD_USE_PREBUILT_LIBGHOSTTY=1` when build.
 
 ### Windows
 
@@ -52,7 +52,7 @@ python scripts/package-windows.py --locked
 To skip installing Zig and link the checked-in prebuilt `libghostty-vt` archive instead:
 
 ```powershell
-$env:NMT_USE_PREBUILT_LIBGHOSTTY="1"
+$env:NMD_USE_PREBUILT_LIBGHOSTTY="1"
 cargo run --bin NiuMaDev
 ```
 

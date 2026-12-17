@@ -7,58 +7,58 @@ setopt zle
 
 # Replay user startup files in zsh's normal order at top level so local
 # declarations and prompt frameworks apply directly to the session.
-__nmt_zdotdir=${ZDOTDIR:-$HOME}
-[[ -r $__nmt_zdotdir/.zshenv ]] && source $__nmt_zdotdir/.zshenv
+__nmd_zdotdir=${ZDOTDIR:-$HOME}
+[[ -r $__nmd_zdotdir/.zshenv ]] && source $__nmd_zdotdir/.zshenv
 
-__nmt_zdotdir=${ZDOTDIR:-$HOME}
+__nmd_zdotdir=${ZDOTDIR:-$HOME}
 if [[ -o login ]]; then
   [[ -r /etc/zprofile ]] && source /etc/zprofile
-  [[ -r $__nmt_zdotdir/.zprofile ]] && source $__nmt_zdotdir/.zprofile
-  __nmt_zdotdir=${ZDOTDIR:-$HOME}
+  [[ -r $__nmd_zdotdir/.zprofile ]] && source $__nmd_zdotdir/.zprofile
+  __nmd_zdotdir=${ZDOTDIR:-$HOME}
 fi
 
 [[ -r /etc/zshrc ]] && source /etc/zshrc
-[[ -r $__nmt_zdotdir/.zshrc ]] && source $__nmt_zdotdir/.zshrc
+[[ -r $__nmd_zdotdir/.zshrc ]] && source $__nmd_zdotdir/.zshrc
 
-__nmt_zdotdir=${ZDOTDIR:-$HOME}
+__nmd_zdotdir=${ZDOTDIR:-$HOME}
 if [[ -o login ]]; then
   [[ -r /etc/zlogin ]] && source /etc/zlogin
-  [[ -r $__nmt_zdotdir/.zlogin ]] && source $__nmt_zdotdir/.zlogin
+  [[ -r $__nmd_zdotdir/.zlogin ]] && source $__nmd_zdotdir/.zlogin
 fi
-unset __nmt_zdotdir
+unset __nmd_zdotdir
 
 autoload -Uz add-zsh-hook
 
-__nmt_report_cwd() {
+__nmd_report_cwd() {
   printf '\033]7;file://%s%s\007' "$HOST" "$PWD"
 }
 
-__nmt_prompt_end_mark=$'%{\033]133;B\007%}'
+__nmd_prompt_end_mark=$'%{\033]133;B\007%}'
 
-__nmt_precmd() {
+__nmd_precmd() {
   local exit_code=$?
 
-  if [[ -z "$__nmt_primed" ]]; then
-    __nmt_primed=1
+  if [[ -z "$__nmd_primed" ]]; then
+    __nmd_primed=1
     printf '\033]133;A\007\033]133;B\007\033]133;C\007'
-  elif [[ -z "$__nmt_command_started" ]]; then
+  elif [[ -z "$__nmd_command_started" ]]; then
     printf '\033]133;C;cmdline=\007'
   fi
-  __nmt_command_started=
+  __nmd_command_started=
 
   printf '\033]133;D;%s\007' "$exit_code"
-  __nmt_report_cwd
+  __nmd_report_cwd
   printf '\033]133;A\007'
 
-  PS1="${PS1//"$__nmt_prompt_end_mark"/}$__nmt_prompt_end_mark"
+  PS1="${PS1//"$__nmd_prompt_end_mark"/}$__nmd_prompt_end_mark"
 
   if [[ -n "${RPROMPT-}" ]]; then
-    RPROMPT="${RPROMPT//"$__nmt_prompt_end_mark"/}$__nmt_prompt_end_mark"
+    RPROMPT="${RPROMPT//"$__nmd_prompt_end_mark"/}$__nmd_prompt_end_mark"
   fi
 }
 
-__nmt_preexec() {
-  __nmt_command_started=1
+__nmd_preexec() {
+  __nmd_command_started=1
   local cmdline
   cmdline=$(printf '%s' "$1" | base64 | tr -d '\n')
   if (( ${#cmdline} > 16000 )); then
@@ -68,21 +68,21 @@ __nmt_preexec() {
   fi
 }
 
-add-zsh-hook precmd __nmt_precmd
-add-zsh-hook preexec __nmt_preexec
+add-zsh-hook precmd __nmd_precmd
+add-zsh-hook preexec __nmd_preexec
 
-__nmt_announce_clear() {
+__nmd_announce_clear() {
   printf '\033]133;K\007'
 }
 
 clear() {
-  __nmt_announce_clear
+  __nmd_announce_clear
   command clear "$@"
 }
 
-__nmt_clear_screen() {
-  __nmt_announce_clear
+__nmd_clear_screen() {
+  __nmd_announce_clear
   zle .clear-screen
 }
 
-zle -N clear-screen __nmt_clear_screen
+zle -N clear-screen __nmd_clear_screen

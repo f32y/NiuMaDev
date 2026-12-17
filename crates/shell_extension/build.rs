@@ -73,9 +73,7 @@ fn embed_version_resource(app_version: &str, revision: &str) {
     let escaped_version = app_version.replace('"', "\"\"");
     let escaped_revision = revision.replace('"', "\"\"");
 
-    let (major, minor, patch) = parse_numeric_triple(
-        &env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.0.0".to_string()),
-    );
+    let (major, minor, patch) = parse_numeric_triple(app_version);
 
     // Explorer keeps a registered shell extension DLL mapped in memory, so InternalVersion tracks
     // the crate revision separately from the app release version to avoid unnecessary swaps.

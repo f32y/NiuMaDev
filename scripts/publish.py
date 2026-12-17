@@ -35,6 +35,9 @@ WORKSPACE_VERSION_TRUE_RE = re.compile(
     r"^\s*(?:version\.workspace\s*=\s*true|version\s*=\s*\{[^}]*\bworkspace\s*=\s*true\b[^}]*\})\s*(?:#.*)?$"
 )
 DECORATION_TAG_PREFIX = "tag: refs/tags/"
+ALLOWED_WORKSPACE_VERSION_PACKAGES: frozenset[str] = frozenset(
+    {"nmd_app", "nmd_shell_extension"}
+)
 
 
 class PublishError(RuntimeError):
@@ -466,6 +469,22 @@ def load_workspace_version_packages(repo_root: Path) -> set[str]:
     return packages
 
 
+def validate_workspace_version_packages(workspace_packages: set[str]) -> None:
+    """Reject internal library crates inheriting `[workspace.package].version`.
+
+    Pinning internal crates to `0.1.0` keeps sccache and local incremental builds warm
+    across release bumps while only stamping top-level deliverables.
+    """
+    unexpected = sorted(workspace_packages - ALLOWED_WORKSPACE_VERSION_PACKAGES)
+    if unexpected:
+        raise PublishError(
+            "internal crate(s) must pin `version = \"0.1.0\"` instead of "
+            "`version.workspace = true` (only "
+            f"{', '.join(sorted(ALLOWED_WORKSPACE_VERSION_PACKAGES))} may inherit the "
+            f"release version): {', '.join(unexpected)}"
+        )
+
+
 def _rewrite_dependency_entry(
     dep: str,
     workspace_packages: set[str],
@@ -666,6 +685,7 @@ def publish(
     ensure_tag_absent(repo_root, new_tag)
     updated_toml_text = replace_workspace_package_version(old_toml_text, old_version, new_version)
     workspace_packages = load_workspace_version_packages(repo_root)
+    validate_workspace_version_packages(workspace_packages)
 
     if dry_run:
         return PublishResult(

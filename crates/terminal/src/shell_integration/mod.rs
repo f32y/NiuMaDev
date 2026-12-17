@@ -10,9 +10,9 @@ use tracing::warn;
 
 use crate::profiles::{TargetPlatform, command_basename};
 
-pub const POWERSHELL_INTEGRATION_SCRIPT: &str = include_str!("scripts/nmt-integration.ps1");
-pub const ZSH_INTEGRATION_SCRIPT: &str = include_str!("scripts/nmt-integration.zsh");
-pub const BASH_INTEGRATION_SCRIPT: &str = include_str!("scripts/nmt-integration.bash");
+pub const POWERSHELL_INTEGRATION_SCRIPT: &str = include_str!("scripts/nmd-integration.ps1");
+pub const ZSH_INTEGRATION_SCRIPT: &str = include_str!("scripts/nmd-integration.zsh");
+pub const BASH_INTEGRATION_SCRIPT: &str = include_str!("scripts/nmd-integration.bash");
 
 /// Shell-specific launch arguments, environment overrides, and optional Unix
 /// pre-spawn bootstrap line for OSC 133 / OSC 7 / `;K` integration.
@@ -100,7 +100,7 @@ pub fn resolve_shell_integration_for_platform(
             let script_path = materialize_script(
                 data_dir,
                 "zsh",
-                "nmt-integration.zsh",
+                "nmd-integration.zsh",
                 ZSH_INTEGRATION_SCRIPT,
             )?;
 
@@ -130,7 +130,7 @@ pub fn resolve_shell_integration_for_platform(
             let script_path = materialize_script(
                 data_dir,
                 "bash",
-                "nmt-integration.bash",
+                "nmd-integration.bash",
                 BASH_INTEGRATION_SCRIPT,
             )?;
 
@@ -146,7 +146,7 @@ pub fn resolve_shell_integration_for_platform(
             let mut launch_env = vec![("HISTCONTROL".to_string(), "ignorespace".to_string())];
 
             if let Some(saved) = env_map.get("HISTCONTROL") {
-                launch_env.push(("NMT_SAVED_HISTCONTROL".to_string(), saved.clone()));
+                launch_env.push(("NMD_SAVED_HISTCONTROL".to_string(), saved.clone()));
             }
 
             Some(ShellIntegrationLaunch {
@@ -282,7 +282,7 @@ mod tests {
             dir.path()
                 .join("shell-integration")
                 .join("zsh")
-                .join("nmt-integration.zsh")
+                .join("nmd-integration.zsh")
                 .is_file()
         );
 
@@ -301,7 +301,7 @@ mod tests {
                 .contains(&("HISTCONTROL".to_string(), "ignorespace".to_string()))
         );
         assert!(bash.env.contains(&(
-            "NMT_SAVED_HISTCONTROL".to_string(),
+            "NMD_SAVED_HISTCONTROL".to_string(),
             "ignoredups".to_string()
         )));
 

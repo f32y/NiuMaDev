@@ -164,7 +164,7 @@ fn run_application(started_at: Instant) {
     // native Toast notifications share the NiuMaDev identity and embedded icon.
     notifications::init_os_notifications();
 
-    if env::var_os("NMT_FRAME_STATS").is_some() {
+    if env::var_os("NMD_FRAME_STATS").is_some() {
         frame_stats::set_enabled(true);
         nmd_profiling::set_enabled(true);
     }

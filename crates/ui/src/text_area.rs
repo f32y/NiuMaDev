@@ -1142,7 +1142,7 @@ impl Render for TextAreaView {
                 .w_full()
                 .text_size(px(FONT_SIZE))
                 .line_height(px(LINE_HEIGHT))
-                .key_context("NmtTextInput")
+                .key_context("NmdTextInput")
                 .track_focus(&self.focus_handle)
                 .cursor(CursorStyle::IBeam),
             cx,
@@ -1188,7 +1188,7 @@ impl Render for TextAreaView {
         let mut rendered = container
             .child(
                 div()
-                    .id("nmt-textarea-scroll")
+                    .id("nmd-textarea-scroll")
                     .track_scroll(&self.scroll_handle)
                     .w_full()
                     .max_h(max_height + padding.top + padding.bottom)
@@ -1204,7 +1204,7 @@ impl Render for TextAreaView {
             )
             .child(
                 div()
-                    .debug_selector(|| "nmt-textarea-scrollbar".to_string())
+                    .debug_selector(|| "nmd-textarea-scrollbar".to_string())
                     .absolute()
                     .top(scrollbar_top)
                     .bottom(scrollbar_bottom)

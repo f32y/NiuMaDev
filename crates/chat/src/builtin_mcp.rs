@@ -44,9 +44,9 @@ pub const HTML_RENDER_MCP_SERVER_NAME: &str = "niumadev_ui";
 pub const HTML_RENDER_TOOL_NAME: &str = "html_render";
 pub const HTML_RENDER_MAX_SOURCE_BYTES: usize = 512 * 1024;
 pub const MAX_MCP_REQUEST_BODY_BYTES: usize = 1024 * 1024;
-pub const MCP_BRIDGE_URL_ENV: &str = "NMT_MCP_URL";
-pub const MCP_BRIDGE_TOKEN_ENV: &str = "NMT_MCP_TOKEN";
-pub const MCP_BRIDGE_BIN_ENV: &str = "NMT_MCP_BRIDGE_BIN";
+pub const MCP_BRIDGE_URL_ENV: &str = "NMD_MCP_URL";
+pub const MCP_BRIDGE_TOKEN_ENV: &str = "NMD_MCP_TOKEN";
+pub const MCP_BRIDGE_BIN_ENV: &str = "NMD_MCP_BRIDGE_BIN";
 pub const MCP_BRIDGE_BINARY_NAME: &str = "nmd-mcp-bridge";
 
 const MCP_PATH: &str = "/mcp";
@@ -345,7 +345,7 @@ pub fn is_loopback_http_url(url: &str) -> bool {
 }
 
 /// Resolves the stdio MCP bridge executable from override env, sibling binary, `PATH`, or the
-/// `NiuMaDev` app binary itself (which supports `--url` + `NMT_MCP_TOKEN` bridge mode inline).
+/// `NiuMaDev` app binary itself (which supports `--url` + `NMD_MCP_TOKEN` bridge mode inline).
 pub fn resolve_mcp_bridge_binary(
     current_exe: Option<&Path>,
     env_override: Option<&str>,
@@ -1206,7 +1206,7 @@ mod tests {
             Some(sibling_bridge.to_string_lossy().into_owned())
         );
 
-        // Explicit NMT_MCP_BRIDGE_BIN override wins over sibling binary.
+        // Explicit NMD_MCP_BRIDGE_BIN override wins over sibling binary.
         assert_eq!(
             resolve_mcp_bridge_binary(Some(&app_exe), Some(&override_exe.to_string_lossy()), None),
             Some(override_exe.to_string_lossy().into_owned())
