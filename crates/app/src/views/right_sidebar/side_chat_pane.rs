@@ -11,8 +11,8 @@ use gpui::{
 };
 use nmd_base::id::ChatId;
 use nmd_chat_ui::{
-    ChatTranscriptHost, ChatView, ChatViewEvent, PromptCardsPanel, PromptCardsPanelEvent,
-    PromptCardsPanelStyle, append_quote_block,
+    ChatTranscriptHost, ChatView, ChatViewEvent, InputHistoryNavigator, MAX_PROMPT_HISTORY_ENTRIES,
+    PromptCardsPanel, PromptCardsPanelEvent, PromptCardsPanelStyle, append_quote_block,
 };
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::{ChatPatch, ChatPhase, StoredComposerDraft, ViewSlots};
@@ -20,7 +20,7 @@ use nmd_protocol::state::{ChatWidthPreference, FrameRateLimit};
 use nmd_storage::preferences::SendShortcut;
 use nmd_ui::{
     ActiveTheme, Button, ButtonVariant, Disableable, DotPulseSpinner, Icon, IconButton, IconName,
-    TextAreaView, TextInputEvent, Theme, UiSize, tooltip_text,
+    TextAreaEvent, TextAreaSnapshot, TextAreaView, TextInputEvent, Theme, UiSize, tooltip_text,
 };
 use tokio::sync::broadcast;
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
@@ -59,6 +59,7 @@ pub(crate) struct SideChatPane {
     chat_view: Entity<ChatView>,
     prompt_cards: Entity<PromptCardsPanel>,
     input: Entity<TextAreaView>,
+    prompt_history: InputHistoryNavigator<TextAreaSnapshot>,
     has_draft_text: bool,
     draft_dirty: bool,
     suppress_draft_persist: bool,
@@ -218,6 +219,10 @@ impl SideChatPane {
                 this.submit_prompt(text, None, cx);
             }
             TextInputEvent::Changed(text) => {
+                if this.prompt_history.on_user_edit() {
+                    this.sync_history_navigation_capture(cx);
+                }
+
                 let next_has = !text.trim().is_empty();
 
                 if this.has_draft_text != next_has {
@@ -232,6 +237,19 @@ impl SideChatPane {
                 this.handle_escape(cx);
             }
         });
+
+        let area_sub = cx.subscribe(
+            &input,
+            |this, _input, event: &TextAreaEvent, cx| match event {
+                TextAreaEvent::UpAtEmpty | TextAreaEvent::UpAtTop => {
+                    this.navigate_history_up(cx);
+                }
+                TextAreaEvent::DownAtBottom => {
+                    this.navigate_history_down(cx);
+                }
+                _ => {}
+            },
+        );
 
         let store_sub = cx.observe(&store, |this, store, cx| {
             let (settings_rev, next_shortcut) = {
@@ -284,6 +302,7 @@ impl SideChatPane {
             chat_view,
             prompt_cards,
             input,
+            prompt_history: InputHistoryNavigator::default(),
             has_draft_text: initial_has_draft,
             draft_dirty: false,
             suppress_draft_persist: false,
@@ -303,6 +322,7 @@ impl SideChatPane {
                 chat_sub,
                 prompt_cards_sub,
                 input_sub,
+                area_sub,
                 store_sub,
                 theme_sub,
                 locale_sub,
@@ -310,6 +330,7 @@ impl SideChatPane {
         };
 
         pane.attach_stream(cx);
+        pane.load_prompt_history(cx);
 
         pane
     }
@@ -370,6 +391,11 @@ impl SideChatPane {
         &self.input
     }
 
+    #[cfg(test)]
+    pub(crate) fn prompt_history_len_for_test(&self) -> usize {
+        self.prompt_history.entries().len()
+    }
+
     pub(crate) fn is_working(&self) -> bool {
         self.phase.is_working()
     }
@@ -377,6 +403,75 @@ impl SideChatPane {
     pub(crate) fn set_promoting(&mut self, promoting: bool, cx: &mut Context<Self>) {
         if self.promoting != promoting {
             self.promoting = promoting;
+
+            cx.notify();
+        }
+    }
+
+    fn sync_history_navigation_capture(&self, cx: &mut Context<Self>) {
+        self.prompt_history
+            .sync_text_area_capture(&self.input, true, cx);
+    }
+
+    fn load_prompt_history(&mut self, cx: &mut Context<Self>) {
+        let bridge = self.store.read(cx).runtime().clone();
+        let chat_id = self.entry.chat_id.clone();
+
+        if let Some(prompts) =
+            bridge.recent_user_prompts_if_active(&chat_id, MAX_PROMPT_HISTORY_ENTRIES)
+        {
+            self.prompt_history.hydrate_loaded_entries(prompts);
+            self.sync_history_navigation_capture(cx);
+
+            return;
+        }
+
+        cx.spawn(async move |this, cx| {
+            let Ok(prompts) = bridge
+                .load_recent_user_prompts(&chat_id, MAX_PROMPT_HISTORY_ENTRIES)
+                .await
+            else {
+                return;
+            };
+
+            let _ = this.update(cx, |this, cx| {
+                this.prompt_history.hydrate_loaded_entries(prompts);
+                this.sync_history_navigation_capture(cx);
+            });
+        })
+        .detach();
+    }
+
+    fn navigate_history_up(&mut self, cx: &mut Context<Self>) {
+        if !self.prompt_history.is_browsing() {
+            self.flush_pending_draft(cx);
+        }
+
+        if self.prompt_history.step_up_text_area(&self.input, None, cx) {
+            self.finish_history_input_update(cx);
+        } else {
+            self.sync_history_navigation_capture(cx);
+        }
+    }
+
+    fn navigate_history_down(&mut self, cx: &mut Context<Self>) {
+        if self
+            .prompt_history
+            .step_down_text_area(&self.input, None, cx)
+        {
+            self.finish_history_input_update(cx);
+        } else {
+            self.sync_history_navigation_capture(cx);
+        }
+    }
+
+    fn finish_history_input_update(&mut self, cx: &mut Context<Self>) {
+        let next_has = !self.input.read(cx).text().trim().is_empty();
+
+        self.sync_history_navigation_capture(cx);
+
+        if self.has_draft_text != next_has {
+            self.has_draft_text = next_has;
 
             cx.notify();
         }
@@ -528,6 +623,9 @@ impl SideChatPane {
         if text.is_empty() {
             return;
         }
+
+        self.prompt_history.record_submitted(&text);
+        self.sync_history_navigation_capture(cx);
 
         let (bridge, provider) = {
             let store = self.store.read(cx);

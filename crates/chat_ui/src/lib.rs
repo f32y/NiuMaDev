@@ -59,6 +59,9 @@ pub use crate::image_cache::{
     MAX_LOCAL_IMAGE_FILE_BYTES, clear_image_cache, detect_media_type_from_bytes_and_path,
     image_cache_memory_bytes,
 };
+pub use crate::input_history::{
+    HistoryStepDown, HistoryStepUp, InputHistoryNavigator, MAX_PROMPT_HISTORY_ENTRIES,
+};
 pub use crate::lightbox::{ImageLightboxEvent, ImageLightboxView, LightboxPayload};
 pub use crate::markdown::{
     MarkdownBlock, MarkdownPendingRequests, MarkdownRenderContext, parse_markdown_blocks,
@@ -145,6 +148,7 @@ mod feed_card;
 mod grouper;
 mod highlight;
 mod image_cache;
+mod input_history;
 mod lightbox;
 mod markdown;
 mod markdown_export;

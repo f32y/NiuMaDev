@@ -3594,3 +3594,181 @@ fn file_icon_rasterizes_and_settles_with_zero_extra_redraws(cx: &mut TestAppCont
 
     second_cx.update(|_window, cx| clear_file_icon_cache(cx));
 }
+
+#[gpui::test]
+fn text_area_boundary_navigation_respects_visual_lines_selection_and_ime(cx: &mut TestAppContext) {
+    cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light));
+
+    let events: Rc<RefCell<Vec<&'static str>>> = Rc::new(RefCell::new(Vec::new()));
+    let events_sink = Rc::clone(&events);
+
+    let (view, visual_cx) = cx.add_window_view(|_window, cx| {
+        let area = cx.new(|cx| TextAreaView::new(cx).min_lines(2).max_lines(4));
+
+        cx.subscribe(&area, move |_this, _area, event: &TextAreaEvent, _cx| {
+            let label = match event {
+                TextAreaEvent::UpAtEmpty => "up_empty",
+                TextAreaEvent::UpAtTop => "up_top",
+                TextAreaEvent::DownAtBottom => "down_bottom",
+                _ => return,
+            };
+
+            events_sink.borrow_mut().push(label);
+        })
+        .detach();
+
+        struct NarrowHost {
+            area: Entity<TextAreaView>,
+        }
+
+        impl Render for NarrowHost {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                div().w(px(160.0)).child(self.area.clone())
+            }
+        }
+
+        NarrowHost { area }
+    });
+
+    let area = view.read_with(visual_cx, |host, _| host.area.clone());
+
+    visual_cx.run_until_parked();
+
+    area.update_in(visual_cx, |area, window, cx| {
+        window.focus(&gpui::Focusable::focus_handle(area, cx), cx);
+        area.set_boundary_navigation_capture(true, true);
+    });
+
+    visual_cx.run_until_parked();
+
+    // 1. Empty buffer emits UpAtEmpty (not UpAtTop).
+    visual_cx.simulate_keystrokes("up");
+    visual_cx.run_until_parked();
+
+    assert_eq!(events.borrow().as_slice(), &["up_empty"]);
+
+    events.borrow_mut().clear();
+
+    // 2. Soft-wrapped single paragraph: Up from the bottom visual row moves up a visual row
+    //    before emitting UpAtTop on the first visual row.
+    let wrapped_paragraph =
+        "one two three four five six seven eight nine ten eleven twelve thirteen fourteen";
+
+    area.update_in(visual_cx, |area, window, cx| {
+        area.set_text(wrapped_paragraph, window, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    visual_cx.simulate_keystrokes("down");
+    visual_cx.run_until_parked();
+
+    assert_eq!(events.borrow().as_slice(), &["down_bottom"]);
+
+    events.borrow_mut().clear();
+
+    visual_cx.simulate_keystrokes("up");
+    visual_cx.run_until_parked();
+
+    assert!(
+        events.borrow().is_empty(),
+        "Up from a lower visual row of a soft-wrapped paragraph must move vertically first"
+    );
+
+    // Move to the start of the wrapped paragraph; now Up must emit UpAtTop.
+    area.update_in(visual_cx, |area, window, cx| {
+        area.set_text_with_cursor(wrapped_paragraph, true, Some(window), cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    visual_cx.simulate_keystrokes("up");
+    visual_cx.run_until_parked();
+
+    assert_eq!(events.borrow().as_slice(), &["up_top"]);
+
+    events.borrow_mut().clear();
+
+    // 3. Explicit multiline text: Up from line 2 moves to line 1 first, next Up emits UpAtTop.
+    area.update_in(visual_cx, |area, window, cx| {
+        area.set_text("line one\nline two", window, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    visual_cx.simulate_keystrokes("up");
+    visual_cx.run_until_parked();
+
+    assert!(events.borrow().is_empty());
+
+    visual_cx.simulate_keystrokes("up");
+    visual_cx.run_until_parked();
+
+    assert_eq!(events.borrow().as_slice(), &["up_top"]);
+
+    events.borrow_mut().clear();
+
+    // 4. Non-empty selection suppresses boundary events.
+    visual_cx.simulate_keystrokes("shift-right");
+    visual_cx.run_until_parked();
+
+    assert!(area.read_with(visual_cx, |a, _| a.selected_text().is_some()));
+
+    visual_cx.simulate_keystrokes("up");
+    visual_cx.run_until_parked();
+
+    assert!(
+        events.borrow().is_empty(),
+        "Up with an active selection must not emit UpAtTop"
+    );
+
+    // 5. Active IME composition suppresses boundary events.
+    area.update_in(visual_cx, |area, window, cx| {
+        area.set_text("", window, cx);
+
+        gpui::EntityInputHandler::replace_and_mark_text_in_range(
+            area, None, "nihao", None, window, cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    visual_cx.simulate_keystrokes("up");
+    visual_cx.simulate_keystrokes("down");
+    visual_cx.run_until_parked();
+
+    assert!(
+        events.borrow().is_empty(),
+        "IME marked text must suppress UpAtTop and DownAtBottom"
+    );
+
+    // 6. Disabling boundary capture restores normal vertical movement without boundary events.
+    area.update_in(visual_cx, |area, window, cx| {
+        area.set_boundary_navigation_capture(false, false);
+        area.set_text("hello world", window, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    visual_cx.simulate_keystrokes("up");
+    visual_cx.run_until_parked();
+
+    assert!(events.borrow().is_empty());
+    assert_eq!(area.read_with(visual_cx, |a, _| a.cursor_offset()), 0);
+
+    // 7. Immediate Up after set_text_with_cursor(..., cursor_at_start = true) before paint
+    //    uses logical-line fallback and still emits UpAtTop cleanly.
+    area.update_in(visual_cx, |area, window, cx| {
+        area.set_boundary_navigation_capture(true, true);
+        area.set_text_with_cursor("first line\nsecond line", true, Some(window), cx);
+    });
+
+    visual_cx.simulate_keystrokes("up");
+    visual_cx.run_until_parked();
+
+    assert_eq!(events.borrow().as_slice(), &["up_top"]);
+}

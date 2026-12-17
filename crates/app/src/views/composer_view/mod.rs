@@ -11,6 +11,7 @@ mod attachments;
 mod banners;
 mod completion;
 mod context_usage_popover;
+mod history;
 mod layout;
 
 use std::cell::Cell;
@@ -30,9 +31,10 @@ use gpui::{
 use nmd_base::id::{ChatId, ProviderId, SubagentId};
 use nmd_chat_ui::{
     AuthRequiredCardHandlers, ClientSlashCommand, CompletionPopupState, ImageLightboxRequest,
-    ModelOptionsPicker, ModelOptionsPickerEvent, PromptCardsPanel, PromptCardsPanelEvent,
-    PromptCardsPanelStyle, QueuedPromptsPanel, QueuedPromptsPanelEvent, append_quote_block,
-    parse_client_command, render_auth_required_card, render_completion_popup, render_plan_bar,
+    InputHistoryNavigator, ModelOptionsPicker, ModelOptionsPickerEvent, PromptCardsPanel,
+    PromptCardsPanelEvent, PromptCardsPanelStyle, QueuedPromptsPanel, QueuedPromptsPanelEvent,
+    append_quote_block, parse_client_command, render_auth_required_card, render_completion_popup,
+    render_plan_bar,
 };
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::{
@@ -276,6 +278,9 @@ pub(crate) struct ComposerView {
     draft_save_task: Option<Task<()>>,
     editing_queued_id: Option<String>,
     stashed_draft: Option<SavedComposerDraft>,
+    prompt_history: InputHistoryNavigator<TextAreaSnapshot>,
+    history_by_chat: HashMap<ChatId, Vec<String>>,
+    history_load_gen: u64,
     queued_panel: Entity<QueuedPromptsPanel>,
     completion: Option<CompletionPopupState>,
     completion_scroll: ScrollHandle,
@@ -434,6 +439,10 @@ impl ComposerView {
                         this.handle_submit_text_with_steer(text.as_ref(), Some(window), None, cx);
                     }
                     TextInputEvent::Changed(text) => {
+                        if this.prompt_history.on_user_edit() {
+                            this.sync_history_navigation_capture(cx);
+                        }
+
                         this.refresh_completion_trigger(cx);
                         this.report_height_if_changed(cx);
                         this.schedule_draft_persist(cx);
@@ -490,7 +499,15 @@ impl ComposerView {
                     this.handle_alternate_submit(text.as_ref(), window, cx);
                 }
                 TextAreaEvent::UpAtEmpty => {
-                    this.edit_last_queued_prompt_if_empty(window, cx);
+                    if !this.edit_last_queued_prompt_if_empty(window, cx) {
+                        this.navigate_history_up(window, cx);
+                    }
+                }
+                TextAreaEvent::UpAtTop => {
+                    this.navigate_history_up(window, cx);
+                }
+                TextAreaEvent::DownAtBottom => {
+                    this.navigate_history_down(window, cx);
                 }
                 TextAreaEvent::HeightChanged(_) => {
                     this.report_height_if_changed(cx);
@@ -606,6 +623,9 @@ impl ComposerView {
             draft_save_task: None,
             editing_queued_id: None,
             stashed_draft: None,
+            prompt_history: InputHistoryNavigator::default(),
+            history_by_chat: HashMap::new(),
+            history_load_gen: 0,
             queued_panel,
             completion: None,
             completion_scroll: ScrollHandle::new(),
@@ -714,6 +734,7 @@ impl ComposerView {
             cx,
         );
 
+        self.reload_active_chat_history(cx);
         self.persist_active_draft_now(cx);
     }
 
@@ -1000,6 +1021,10 @@ impl ComposerView {
         }
 
         if self.editing_queued_id.is_none() {
+            // Restore any previewed history entry back to the real unsent draft before stashing
+            // so quitting or cancelling queued-prompt editing never loses the user's draft.
+            self.restore_history_stashed_draft(Some(window), cx);
+
             // Persist the real unsent draft before stashing so quitting while editing a queued
             // prompt never loses the user's draft or overwrites it with the queued item.
             self.flush_pending_draft(cx);
@@ -1009,6 +1034,7 @@ impl ComposerView {
 
         let previous_id = self.editing_queued_id.replace(item_id.clone());
 
+        self.sync_history_navigation_capture(cx);
         self.sync_queued_panel(cx);
 
         cx.emit(ComposerEvent::SetQueuedPromptEditing {
@@ -1037,6 +1063,7 @@ impl ComposerView {
             return;
         };
 
+        self.sync_history_navigation_capture(cx);
         self.sync_queued_panel(cx);
         self.restore_stashed_draft(window, cx);
 
@@ -1073,6 +1100,7 @@ impl ComposerView {
 
         self.editing_queued_id = None;
 
+        self.sync_history_navigation_capture(cx);
         self.sync_queued_panel(cx);
 
         self.restore_stashed_draft(window, cx);
@@ -1090,6 +1118,10 @@ impl ComposerView {
     #[cfg(test)]
     pub(crate) fn set_draft_text(&mut self, text: &str, window: &Window, cx: &mut Context<Self>) {
         self.suppress_next_completion_refresh = false;
+
+        if self.prompt_history.on_user_edit() {
+            self.sync_history_navigation_capture(cx);
+        }
 
         self.input.update(cx, |input, cx| {
             input.set_text(text, window, cx);
@@ -1121,6 +1153,11 @@ impl ComposerView {
     #[cfg(test)]
     pub(crate) fn completion_item_count(&self) -> usize {
         self.completion.as_ref().map_or(0, |c| c.items.len())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn prompt_history_len_for_test(&self) -> usize {
+        self.prompt_history.entries().len()
     }
 
     #[cfg(test)]
@@ -1190,6 +1227,8 @@ impl ComposerView {
 
         self.suppress_next_completion_refresh = false;
 
+        self.prompt_history.on_user_edit();
+
         let prev_suppress = self.suppress_draft_persist;
 
         self.suppress_draft_persist = true;
@@ -1199,6 +1238,8 @@ impl ComposerView {
         });
 
         self.suppress_draft_persist = prev_suppress;
+
+        self.sync_history_navigation_capture(cx);
 
         self.attachments.clear();
         self.references.clear();
@@ -1390,8 +1431,15 @@ impl ComposerView {
         self.drafts_by_chat.len()
     }
 
+    pub fn cached_history_count(&self) -> usize {
+        self.history_by_chat.len()
+    }
+
     pub fn retain_drafts(&mut self, open_chat_ids: &HashSet<ChatId>) {
         self.drafts_by_chat
+            .retain(|chat_id, _| open_chat_ids.contains(chat_id));
+
+        self.history_by_chat
             .retain(|chat_id, _| open_chat_ids.contains(chat_id));
     }
 
@@ -1450,7 +1498,7 @@ impl ComposerView {
                 });
 
                 // Restore any stashed draft before persisting the outgoing tab so editing a queued
-                // prompt never overwrites the tab's unsent draft.
+                // prompt or browsing input history never overwrites the tab's unsent draft.
                 if let Some(item_id) = self.editing_queued_id.take() {
                     let restored = self.stashed_draft.take().unwrap_or_default();
 
@@ -1461,26 +1509,28 @@ impl ComposerView {
                         item_id,
                         editing: false,
                     });
+                } else {
+                    self.restore_history_stashed_draft(None, cx);
                 }
 
-                if let Some(prev_id) = previous_chat_id {
-                    if self.store.read(cx).has_open_chat(&prev_id) {
+                if let Some(prev_id) = previous_chat_id.as_ref() {
+                    if self.store.read(cx).has_open_chat(prev_id) {
                         let outgoing = self.capture_draft(cx);
                         let stored = self.capture_stored_draft(cx);
 
                         if outgoing.is_empty() {
-                            self.drafts_by_chat.remove(&prev_id);
+                            self.drafts_by_chat.remove(prev_id);
                         } else {
                             self.drafts_by_chat.insert(prev_id.clone(), outgoing);
                         }
 
                         if self.draft_dirty {
                             self.store.update(cx, |store, _| {
-                                store.save_chat_draft(&prev_id, stored);
+                                store.save_chat_draft(prev_id, stored);
                             });
                         }
                     } else {
-                        self.drafts_by_chat.remove(&prev_id);
+                        self.drafts_by_chat.remove(prev_id);
                     }
                 }
 
@@ -1500,6 +1550,7 @@ impl ComposerView {
                     self.apply_draft(SavedComposerDraft::default(), None, cx);
                 }
 
+                self.switch_chat_history(previous_chat_id.as_ref(), next_chat_id.as_ref(), cx);
                 self.dismiss_completion(cx);
                 self.close_dropdown(None, cx);
             } else if let Some(editing_id) = self.editing_queued_id.as_deref()
@@ -1512,6 +1563,7 @@ impl ComposerView {
                 self.editing_queued_id = None;
 
                 self.restore_stashed_draft(None, cx);
+                self.sync_history_navigation_capture(cx);
             }
 
             self.sync_queued_panel(cx);
@@ -1744,6 +1796,8 @@ impl ComposerView {
             return false;
         }
 
+        self.record_submitted_prompt(None, trimmed, cx);
+
         cx.emit(ComposerEvent::SubmitPrompt {
             text: trimmed.to_string(),
             attachments,
@@ -1796,13 +1850,18 @@ impl ComposerView {
         }
     }
 
-    fn edit_last_queued_prompt_if_empty(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn edit_last_queued_prompt_if_empty(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.editing_queued_id.is_some()
+            || self.prompt_history.is_browsing()
             || !self.attachments.is_empty()
             || !self.references.is_empty()
             || !self.input.read(cx).text().is_empty()
         {
-            return;
+            return false;
         }
 
         let Some(last_id) = self
@@ -1813,10 +1872,12 @@ impl ComposerView {
             .find(|item| item.editing != Some(true))
             .map(|item| item.id.clone())
         else {
-            return;
+            return false;
         };
 
         self.begin_edit_queued_prompt(last_id, window, cx);
+
+        true
     }
 
     fn sync_queued_panel(&self, cx: &mut Context<Self>) {

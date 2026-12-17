@@ -1413,6 +1413,34 @@ impl AppRuntime {
         Ok(self.inner.chat_runtime.outline(chat_id).await?)
     }
 
+    pub fn recent_user_prompts_if_active(
+        &self,
+        chat_id: &ChatId,
+        limit: usize,
+    ) -> Option<Vec<String>> {
+        self.inner
+            .chat_runtime
+            .recent_user_prompts_if_active(chat_id, limit)
+    }
+
+    pub async fn load_recent_user_prompts(
+        &self,
+        chat_id: &ChatId,
+        limit: usize,
+    ) -> Result<Vec<String>> {
+        if let Some(prompts) = self.recent_user_prompts_if_active(chat_id, limit) {
+            return Ok(prompts);
+        }
+
+        let chat_id = chat_id.clone();
+
+        Ok(self
+            .inner
+            .db
+            .read(move |db| db.get_recent_user_prompts(&chat_id, limit))
+            .await?)
+    }
+
     /// Loads all history pages from `before_seq` back through `target_seq` in one batched result.
     pub async fn load_history_through_seq(
         &self,

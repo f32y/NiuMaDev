@@ -193,8 +193,14 @@ impl TextBuffer {
     }
 
     pub fn set_text(&mut self, value: impl AsRef<str>) {
+        self.set_text_with_cursor(value, false);
+    }
+
+    pub fn set_text_with_cursor(&mut self, value: impl AsRef<str>, cursor_at_start: bool) {
         let cleaned = sanitize_text(value.as_ref(), self.multiline);
-        let end = cleaned.len();
+
+        let cursor = if cursor_at_start { 0 } else { cleaned.len() };
+
         let text_changed = self.content.as_str() != cleaned.as_ref() || self.marked_range.is_some();
 
         if text_changed {
@@ -204,7 +210,7 @@ impl TextBuffer {
             self.bump_revision();
         }
 
-        self.selected_range = end..end;
+        self.selected_range = cursor..cursor;
         self.selection_reversed = false;
 
         self.undo_stack.clear();

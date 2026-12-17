@@ -9,6 +9,7 @@ pub use self::preview::{
 };
 pub use self::transcript::{
     extract_focus_label, extract_thought_headline, is_internal_progress_tool,
+    push_prompt_history_dedup, push_prompt_history_entry,
 };
 
 pub mod diff;

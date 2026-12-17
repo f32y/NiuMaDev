@@ -2,7 +2,8 @@ use std::collections::HashSet;
 
 use nmd_base::id::{BlobId, ChatId, HtmlRenderId, TranscriptItemId};
 use nmd_chat_core::{
-    OUTLINE_PREVIEW_MAX_CHARS, format_assistant_reply_preview, truncate_preview_text,
+    OUTLINE_PREVIEW_MAX_CHARS, format_assistant_reply_preview, push_prompt_history_dedup,
+    truncate_preview_text,
 };
 use nmd_protocol::chat::{ConversationOutline, OutlineEntry, TranscriptItem};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -37,6 +38,13 @@ struct OutlineUserRow {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct OutlineAssistantRow {
+    #[serde(default)]
+    text: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UserPromptRow {
     #[serde(default)]
     text: String,
 }
@@ -405,6 +413,43 @@ impl DbRead<'_> {
             total_items,
             entries,
         }))
+    }
+
+    /// Returns up to `limit` most recent non-empty user prompts for `chat_id` in chronological
+    /// order (oldest to newest), collapsing consecutive duplicate prompts.
+    pub fn get_recent_user_prompts(
+        &self,
+        chat_id: &ChatId,
+        limit: usize,
+    ) -> Result<Vec<String>, StorageError> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+
+        let mut statement = self.raw().prepare_cached(
+            "SELECT payload_json FROM transcript_items
+             WHERE chat_id = ?1 AND kind = 'user_message'
+             ORDER BY seq DESC",
+        )?;
+
+        let mut rows = statement.query([chat_id.as_str()])?;
+        let mut prompts = Vec::new();
+
+        while let Some(row) = rows.next()? {
+            let payload_json: String = row.get(0)?;
+
+            let Ok(parsed) = serde_json::from_str::<UserPromptRow>(&payload_json) else {
+                continue;
+            };
+
+            if push_prompt_history_dedup(&mut prompts, &parsed.text) && prompts.len() >= limit {
+                break;
+            }
+        }
+
+        prompts.reverse();
+
+        Ok(prompts)
     }
 
     fn count_chat_transcript_items(&self, chat_id: &ChatId) -> Result<usize, StorageError> {

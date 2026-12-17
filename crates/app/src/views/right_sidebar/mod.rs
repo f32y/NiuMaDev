@@ -436,6 +436,17 @@ impl RightSidebarPane {
         Some(hosted.pane.read(cx).input_view().clone())
     }
 
+    #[cfg(test)]
+    pub(crate) fn active_side_chat_history_len_for_test(&self, cx: &gpui::App) -> usize {
+        let Some(active_id) = self.panel_state.active_side_chat_id() else {
+            return 0;
+        };
+
+        self.side_panes.get(active_id).map_or(0, |hosted| {
+            hosted.pane.read(cx).prompt_history_len_for_test()
+        })
+    }
+
     pub(crate) fn active_side_chat_working(&self, cx: &gpui::App) -> bool {
         let Some(active_id) = self.panel_state.active_side_chat_id() else {
             return false;

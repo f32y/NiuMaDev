@@ -1134,6 +1134,15 @@ impl ChatRuntime {
             .ok_or_else(|| ChatError::not_found(format!("Chat {} not found", chat_id.as_str())))
     }
 
+    pub fn recent_user_prompts_if_active(
+        &self,
+        chat_id: &ChatId,
+        limit: usize,
+    ) -> Option<Vec<String>> {
+        self.get_active_chat(chat_id)
+            .map(|active| active.recent_user_prompts(limit))
+    }
+
     pub fn set_artifact_status(
         &self,
         chat_id: &ChatId,

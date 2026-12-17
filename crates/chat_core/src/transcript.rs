@@ -4,6 +4,38 @@
 use nmd_base::format::{collapse_whitespace, truncate_chars_bounded};
 use nmd_protocol::chat::ToolCallItem;
 
+/// Trims `raw` and appends it to `entries` if non-empty and not equal to the previous entry.
+///
+/// Used across SQLite transcript reads, in-memory `ViewPublisher` snapshots, and composer history
+/// buffers so whitespace handling and consecutive deduplication stay identical everywhere.
+pub fn push_prompt_history_dedup(entries: &mut Vec<String>, raw: &str) -> bool {
+    let trimmed = raw.trim();
+
+    if trimmed.is_empty() || entries.last().is_some_and(|prev| prev == trimmed) {
+        return false;
+    }
+
+    entries.push(trimmed.to_string());
+
+    true
+}
+
+/// Appends `raw` using [`push_prompt_history_dedup`] and trims the oldest entries to stay within
+/// `max_entries`.
+pub fn push_prompt_history_entry(entries: &mut Vec<String>, raw: &str, max_entries: usize) -> bool {
+    if max_entries == 0 || !push_prompt_history_dedup(entries, raw) {
+        return false;
+    }
+
+    if entries.len() > max_entries {
+        let excess = entries.len() - max_entries;
+
+        entries.drain(0..excess);
+    }
+
+    true
+}
+
 /// Returns whether a tool call is an internal progress bookkeeping call (`update_focus`/`update_steps`)
 /// that should be folded out of user-facing work group steps.
 pub fn is_internal_progress_tool(tool: &ToolCallItem) -> bool {

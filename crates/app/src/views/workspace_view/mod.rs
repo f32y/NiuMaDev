@@ -2125,7 +2125,9 @@ impl WorkspaceView {
     }
 
     fn prune_composer_drafts(&self, cx: &mut Context<Self>) {
-        if self.composer.read(cx).saved_draft_count() == 0 {
+        let composer_ref = self.composer.read(cx);
+
+        if composer_ref.saved_draft_count() == 0 && composer_ref.cached_history_count() == 0 {
             return;
         }
 

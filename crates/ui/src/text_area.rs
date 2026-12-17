@@ -51,6 +51,8 @@ pub enum TextAreaEvent {
     PasteIntercepted(ClipboardItem),
     SecondarySubmit(SharedString),
     UpAtEmpty,
+    UpAtTop,
+    DownAtBottom,
     HeightChanged(Pixels),
 }
 
@@ -107,8 +109,11 @@ pub struct TextAreaView {
     content_padding: Option<Edges<Pixels>>,
     disabled: bool,
     capture_navigation_keys: bool,
+    capture_up_at_top: bool,
+    capture_down_at_bottom: bool,
     paste_interceptor: Option<PasteInterceptor>,
     last_paragraphs: Rc<Vec<ParagraphLayout>>,
+    last_paragraphs_revision: Option<u64>,
 
     /// 2-slot width cache so Taffy intrinsic-width probing does not thrash definite-width shaping.
     shaped_cache: RefCell<[Option<CachedTextAreaLayout>; 2]>,
@@ -147,8 +152,11 @@ impl TextAreaView {
             content_padding: None,
             disabled: false,
             capture_navigation_keys: false,
+            capture_up_at_top: false,
+            capture_down_at_bottom: false,
             paste_interceptor: None,
             last_paragraphs: Rc::new(Vec::new()),
+            last_paragraphs_revision: None,
             shaped_cache: RefCell::new([None, None]),
             last_bounds: None,
             measured_content_height: px(2.0 * LINE_HEIGHT),
@@ -285,6 +293,14 @@ impl TextAreaView {
         self.capture_navigation_keys = active;
     }
 
+    /// Toggles boundary arrow-key capture (`Up` on the first visual line and `Down` on the
+    /// last visual line), emitting `TextAreaEvent::UpAtTop` / `TextAreaEvent::DownAtBottom`
+    /// instead of default vertical cursor movement while active.
+    pub fn set_boundary_navigation_capture(&mut self, up_at_top: bool, down_at_bottom: bool) {
+        self.capture_up_at_top = up_at_top;
+        self.capture_down_at_bottom = down_at_bottom;
+    }
+
     pub fn cursor_offset(&self) -> usize {
         self.buffer.cursor_offset()
     }
@@ -324,23 +340,42 @@ impl TextAreaView {
     }
 
     pub fn set_text(&mut self, value: impl AsRef<str>, window: &Window, cx: &mut Context<Self>) {
+        self.set_text_with_cursor(value, false, Some(window), cx);
+    }
+
+    pub fn set_text_with_cursor(
+        &mut self,
+        value: impl AsRef<str>,
+        cursor_at_start: bool,
+        window: Option<&Window>,
+        cx: &mut Context<Self>,
+    ) {
         let next = value.as_ref();
+
+        let target_cursor = if cursor_at_start { 0 } else { next.len() };
 
         let unchanged = self.buffer.text() == next
             && self.buffer.marked_range().is_none()
-            && self.buffer.selected_range() == (next.len()..next.len())
+            && self.buffer.selected_range() == (target_cursor..target_cursor)
             && !self.pending_ime_sync;
 
         if unchanged {
             return;
         }
 
-        self.buffer.set_text(next);
+        self.buffer.set_text_with_cursor(next, cursor_at_start);
 
-        self.pending_ime_sync = false;
+        self.is_selecting = false;
+        self.context_menu_position = None;
         self.pending_scroll_cursor_into_view = true;
 
-        window.notify_text_input_changed(&self.focus_handle);
+        if let Some(window) = window {
+            self.pending_ime_sync = false;
+
+            window.notify_text_input_changed(&self.focus_handle);
+        } else {
+            self.pending_ime_sync = true;
+        }
 
         cx.notify();
     }
@@ -506,10 +541,21 @@ impl TextAreaView {
             return;
         }
 
-        if !self.disabled && self.buffer.is_empty() {
-            cx.emit(TextAreaEvent::UpAtEmpty);
+        if !self.disabled
+            && self.buffer.marked_range().is_none()
+            && self.buffer.selected_range().is_empty()
+        {
+            if self.buffer.is_empty() {
+                cx.emit(TextAreaEvent::UpAtEmpty);
 
-            return;
+                return;
+            }
+
+            if self.capture_up_at_top && self.is_cursor_on_first_visual_line() {
+                cx.emit(TextAreaEvent::UpAtTop);
+
+                return;
+            }
         }
 
         self.move_vertically(-1, false, window, cx);
@@ -524,7 +570,62 @@ impl TextAreaView {
             return;
         }
 
+        if !self.disabled
+            && self.capture_down_at_bottom
+            && self.buffer.marked_range().is_none()
+            && self.buffer.selected_range().is_empty()
+            && self.is_cursor_on_last_visual_line()
+        {
+            cx.emit(TextAreaEvent::DownAtBottom);
+
+            return;
+        }
+
         self.move_vertically(1, false, window, cx);
+    }
+
+    fn fresh_cursor_position(&self) -> Option<Point<Pixels>> {
+        if self.last_bounds.is_none()
+            || self.last_paragraphs_revision != Some(self.buffer.content_revision())
+            || self.last_paragraphs.is_empty()
+        {
+            return None;
+        }
+
+        position_for_byte_index(
+            &self.last_paragraphs,
+            self.buffer.cursor_offset(),
+            px(LINE_HEIGHT),
+        )
+    }
+
+    fn is_cursor_on_first_visual_line(&self) -> bool {
+        if self.buffer.is_empty() {
+            return true;
+        }
+
+        if let Some(pos) = self.fresh_cursor_position() {
+            return pos.y < px(LINE_HEIGHT * 0.5);
+        }
+
+        !self.buffer.text()[..self.buffer.cursor_offset()].contains('\n')
+    }
+
+    fn is_cursor_on_last_visual_line(&self) -> bool {
+        if self.buffer.is_empty() {
+            return true;
+        }
+
+        if let Some(pos) = self.fresh_cursor_position() {
+            let total_height = self
+                .last_paragraphs
+                .last()
+                .map_or(px(LINE_HEIGHT), |p| p.y_offset + p.height);
+
+            return pos.y + px(LINE_HEIGHT * 1.5) > total_height;
+        }
+
+        !self.buffer.text()[self.buffer.cursor_offset()..].contains('\n')
     }
 
     fn page_up(&mut self, _: &PageUp, window: &mut Window, cx: &mut Context<Self>) {
@@ -828,6 +929,7 @@ struct MultiLineTextElement {
 
 struct MultiLinePrepaint {
     paragraphs: Rc<Vec<ParagraphLayout>>,
+    content_revision: Option<u64>,
     cursor: Option<PaintQuad>,
     selections: Vec<PaintQuad>,
 }
@@ -902,6 +1004,7 @@ impl Element for MultiLineTextElement {
 
         let view = self.input.read(cx);
         let is_empty = view.buffer.is_empty();
+        let content_revision = (!is_empty).then_some(view.buffer.content_revision());
         let selected = view.buffer.selected_range();
         let cursor_offset = view.buffer.cursor_offset();
 
@@ -1027,6 +1130,7 @@ impl Element for MultiLineTextElement {
 
         MultiLinePrepaint {
             paragraphs,
+            content_revision,
             cursor,
             selections,
         }
@@ -1088,6 +1192,7 @@ impl Element for MultiLineTextElement {
 
         self.input.update(cx, |input, cx| {
             input.last_paragraphs = stored;
+            input.last_paragraphs_revision = prepaint.content_revision;
             input.last_bounds = Some(bounds);
 
             let min_h = input.min_lines as f32 * LINE_HEIGHT;

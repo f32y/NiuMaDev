@@ -989,6 +989,10 @@ impl ActiveChat {
         self.core.lock().publisher.outline()
     }
 
+    pub fn recent_user_prompts(&self, limit: usize) -> Vec<String> {
+        self.core.lock().publisher.recent_user_prompts(limit)
+    }
+
     pub fn flush_now(&self) -> Option<ChatPatch> {
         let mut core = self.core.lock();
 

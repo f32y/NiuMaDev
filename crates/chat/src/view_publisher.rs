@@ -2,7 +2,7 @@ use std::collections::{BTreeSet, VecDeque};
 use std::mem;
 
 use nmd_base::id::{ChatId, TranscriptItemId};
-use nmd_chat_core::build_conversation_outline_entries;
+use nmd_chat_core::{build_conversation_outline_entries, push_prompt_history_dedup};
 use nmd_protocol::chat::{
     ChatPatch, ChatSnapshot, ConversationOutline, TranscriptItem, ViewCursor, ViewOp,
     ViewSlotPatch, ViewSlots,
@@ -267,6 +267,30 @@ impl ViewPublisher {
             total_items: self.items.len(),
             entries: build_conversation_outline_entries(&pairs),
         }
+    }
+
+    /// Returns up to `limit` most recent non-empty user prompts in chronological order
+    /// (oldest to newest), collapsing consecutive duplicates.
+    pub fn recent_user_prompts(&self, limit: usize) -> Vec<String> {
+        if limit == 0 {
+            return Vec::new();
+        }
+
+        let mut prompts = Vec::new();
+
+        for item in self.items.iter().rev() {
+            let TranscriptItem::UserMessage(msg) = item else {
+                continue;
+            };
+
+            if push_prompt_history_dedup(&mut prompts, &msg.text) && prompts.len() >= limit {
+                break;
+            }
+        }
+
+        prompts.reverse();
+
+        prompts
     }
 
     pub fn push_item(&mut self, item: TranscriptItem) -> usize {

@@ -595,6 +595,10 @@ impl WorkspaceView {
 
                         if this.active_chat_id.as_ref() == Some(&target_chat_id) {
                             this.sync_composer_for_active_chat(cx);
+
+                            this.composer.update(cx, |composer, cx| {
+                                composer.reload_active_chat_history(cx);
+                            });
                         }
 
                         let msg = tr!(cx, "external_sessions.toast_reloaded");

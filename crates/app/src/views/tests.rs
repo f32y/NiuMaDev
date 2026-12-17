@@ -26324,3 +26324,517 @@ async fn background_harness_error_marks_unread_and_clears_when_viewed(cx: &mut T
 
     assert!(!unread_of(&bg_chat.chat_id, visual_cx));
 }
+
+#[gpui::test]
+async fn composer_up_down_recalls_chat_history_preserves_draft_and_avoids_completion_hijack(
+    cx: &mut TestAppContext,
+) {
+    init_test_app(cx);
+
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open bridge");
+    let ws_id = WorkspaceId::from("ws-prompt-history");
+    let chat_a_id = ChatId::from("chat-prompt-history-a");
+    let chat_b_id = ChatId::from("chat-prompt-history-b");
+
+    // Seed workspace, two persisted chats, and Chat A's transcript in SQLite before mounting.
+    {
+        let db = bridge.db_for_test();
+        let root_path = temp_dir.path().to_string_lossy().to_string();
+        let ws_id = ws_id.clone();
+        let chat_a_id = chat_a_id.clone();
+        let chat_b_id = chat_b_id.clone();
+
+        db.write(move |db| {
+            db.upsert_workspace(
+                &WorkspaceConfig {
+                    id: ws_id.clone(),
+                    name: "HistoryWS".to_string(),
+                    root_path: root_path.clone(),
+                    additional_dirs: Vec::new(),
+                    trust_policy: None,
+                    default_provider_id: None,
+                    temporary: false,
+                    pinned: false,
+                    created_at_ms: 1_000,
+                    updated_at_ms: 1_000,
+                },
+                None,
+            )?;
+
+            let make_record = |chat_id: ChatId, title: &str, tab_order: i64| ChatRecord {
+                chat_id: chat_id.clone(),
+                workspace_id: ws_id.clone(),
+                provider_id: None,
+                provider_kind: ProviderKind::Claude,
+                external_chat_id: ExternalChatId::from(format!("ext-{}", chat_id.as_str())),
+                cwd: root_path.clone(),
+                title: title.to_string(),
+                custom_title: None,
+                lifecycle: ChatLifecycle::Open,
+                hibernated: false,
+                pinned: false,
+                chat_kind: ChatKind::Main,
+                parent_chat_id: None,
+                forked_from_turn: None,
+                forked_from_item_id: None,
+                pending_handoff_text: None,
+                tab_order,
+                last_mode_id: None,
+                last_model_id: None,
+                last_thought_level: None,
+                usage: None,
+                plan: Vec::new(),
+                backend_meta: Default::default(),
+                created_at_ms: 1_000,
+                updated_at_ms: 2_000,
+                last_activity_at_ms: Some(2_000),
+                archived_at_ms: None,
+            };
+
+            db.upsert_chat(&make_record(chat_a_id.clone(), "Chat A", 0))?;
+            db.upsert_chat(&make_record(chat_b_id, "Chat B", 1))?;
+
+            db.append_transcript_items(
+                &chat_a_id,
+                0,
+                &[
+                    TranscriptItem::UserMessage(Box::new(UserMessageItem {
+                        id: TranscriptItemId::from("hist-u1"),
+                        turn: 1,
+                        text: "first prompt".to_string(),
+                        attachments: Vec::new(),
+                        references: None,
+                        created_at_ms: 1_000,
+                    })),
+                    TranscriptItem::AssistantMessage(Box::new(AssistantMessageItem {
+                        id: TranscriptItemId::from("hist-a1"),
+                        turn: 1,
+                        text: "assistant reply".to_string(),
+                        images: None,
+                        streaming: false,
+                        created_at_ms: 1_001,
+                    })),
+                    TranscriptItem::UserMessage(Box::new(UserMessageItem {
+                        id: TranscriptItemId::from("hist-u2"),
+                        turn: 2,
+                        text: "multi line\nsecond line".to_string(),
+                        attachments: Vec::new(),
+                        references: None,
+                        created_at_ms: 2_000,
+                    })),
+                    TranscriptItem::UserMessage(Box::new(UserMessageItem {
+                        id: TranscriptItemId::from("hist-u3"),
+                        turn: 3,
+                        text: "/review".to_string(),
+                        attachments: Vec::new(),
+                        references: None,
+                        created_at_ms: 3_000,
+                    })),
+                ],
+            )
+        })
+        .await
+        .expect("seed chat A history");
+    }
+
+    bridge
+        .refresh_initial_hydration_for_test()
+        .await
+        .expect("refresh hydration");
+
+    let (view, visual_cx) = mount_main_view(bridge, cx);
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
+
+    // Select Chat A so ComposerView hydrates its per-chat history from transcript_items.
+    store.update(visual_cx, |store, cx| {
+        store.select_chat(&chat_a_id, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let composer = view.read_with(visual_cx, |v, cx| {
+        v.workspace_view().read(cx).composer_view().clone()
+    });
+
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            composer.read_with(vcx, |c, _| c.prompt_history_len_for_test() == 3)
+        })
+        .await,
+        "Chat A prompt history should hydrate from SQLite transcript_items"
+    );
+
+    // Type an unsent draft and persist it before browsing history.
+    composer.update_in(visual_cx, |composer, window, cx| {
+        composer.set_draft_text("unsent draft", window, cx);
+        window.focus(&composer.input_focus_handle(cx), cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    // 1. First Up recalls "/review" without popping open slash completion.
+    visual_cx.simulate_keystrokes("up");
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        composer.read_with(visual_cx, |c, cx| c.draft_text(cx)),
+        "/review"
+    );
+    assert_eq!(
+        composer.read_with(visual_cx, |c, _| c.completion_item_count()),
+        0,
+        "recalling a slash prompt from history must not open completion popup"
+    );
+
+    // 2. Second Up recalls multiline prompt (cursor placed at start -> next Up skips immediately).
+    visual_cx.simulate_keystrokes("up");
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        composer.read_with(visual_cx, |c, cx| c.draft_text(cx)),
+        "multi line\nsecond line"
+    );
+
+    // 3. Third Up immediately steps to "first prompt" in a single tap.
+    visual_cx.simulate_keystrokes("up");
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        composer.read_with(visual_cx, |c, cx| c.draft_text(cx)),
+        "first prompt"
+    );
+
+    // 4. Down steps forward back through history and finally restores the stashed draft.
+    visual_cx.simulate_keystrokes("down");
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        composer.read_with(visual_cx, |c, cx| c.draft_text(cx)),
+        "multi line\nsecond line"
+    );
+
+    visual_cx.simulate_keystrokes("down");
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        composer.read_with(visual_cx, |c, cx| c.draft_text(cx)),
+        "/review"
+    );
+
+    visual_cx.simulate_keystrokes("down");
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        composer.read_with(visual_cx, |c, cx| c.draft_text(cx)),
+        "unsent draft"
+    );
+
+    // 5. Switching tabs while browsing history unmodified must preserve Chat A's real draft
+    //    and keep Chat B's history isolated.
+    visual_cx.simulate_keystrokes("up");
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        composer.read_with(visual_cx, |c, cx| c.draft_text(cx)),
+        "/review"
+    );
+
+    store.update(visual_cx, |store, cx| {
+        store.select_chat(&chat_b_id, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        composer.read_with(visual_cx, |c, cx| c.draft_text(cx)),
+        "",
+        "Chat B starts empty"
+    );
+
+    composer.update_in(visual_cx, |composer, window, cx| {
+        window.focus(&composer.input_focus_handle(cx), cx);
+    });
+
+    visual_cx.run_until_parked();
+    visual_cx.simulate_keystrokes("up");
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        composer.read_with(visual_cx, |c, cx| c.draft_text(cx)),
+        "",
+        "Chat B has no history of its own and must not leak Chat A history"
+    );
+
+    // Optimistic in-memory recording works immediately in Chat B with zero DB writes.
+    composer.update(visual_cx, |composer, cx| {
+        composer.record_submitted_prompt(Some(&chat_b_id), "chat B fresh prompt", cx);
+    });
+
+    visual_cx.simulate_keystrokes("up");
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        composer.read_with(visual_cx, |c, cx| c.draft_text(cx)),
+        "chat B fresh prompt"
+    );
+
+    // Returning to Chat A restores the real unsent draft (not "/review").
+    store.update(visual_cx, |store, cx| {
+        store.select_chat(&chat_a_id, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        composer.read_with(visual_cx, |c, cx| c.draft_text(cx)),
+        "unsent draft"
+    );
+    assert_eq!(
+        store.read_with(visual_cx, |s, _| {
+            s.draft_for_chat(&chat_a_id).map(|d| d.text.clone())
+        }),
+        Some("unsent draft".to_string())
+    );
+
+    // 6. Editing a recalled history entry detaches from browsing mode so Down does not overwrite it.
+    composer.update_in(visual_cx, |composer, window, cx| {
+        window.focus(&composer.input_focus_handle(cx), cx);
+    });
+
+    visual_cx.run_until_parked();
+    visual_cx.simulate_keystrokes("up");
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        composer.read_with(visual_cx, |c, cx| c.draft_text(cx)),
+        "/review"
+    );
+
+    visual_cx.simulate_keystrokes("space");
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        composer.read_with(visual_cx, |c, cx| c.draft_text(cx)),
+        "/review "
+    );
+
+    visual_cx.simulate_keystrokes("down");
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        composer.read_with(visual_cx, |c, cx| c.draft_text(cx)),
+        "/review ",
+        "editing a recalled entry must detach from history browsing"
+    );
+}
+
+#[gpui::test]
+async fn side_chat_up_down_recalls_prompt_history_and_restores_draft(cx: &mut TestAppContext) {
+    init_test_app(cx);
+
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open bridge");
+    let ws_id = WorkspaceId::from("ws-side-history");
+    let main_chat_id = ChatId::from("chat-side-history-main");
+    let side_chat_id = ChatId::from("chat-side-history-side");
+
+    // Seed workspace, main chat, and side chat transcript in SQLite before mounting MainView so
+    // SideChatPane deterministically hydrates its history from SQLite on open.
+    {
+        let db = bridge.db_for_test();
+        let root_path = temp_dir.path().to_string_lossy().to_string();
+        let ws_id = ws_id.clone();
+        let main_chat_id = main_chat_id.clone();
+        let side_chat_id = side_chat_id.clone();
+
+        db.write(move |db| {
+            db.upsert_workspace(
+                &WorkspaceConfig {
+                    id: ws_id.clone(),
+                    name: "SideHistoryWS".to_string(),
+                    root_path: root_path.clone(),
+                    additional_dirs: Vec::new(),
+                    trust_policy: None,
+                    default_provider_id: None,
+                    temporary: false,
+                    pinned: false,
+                    created_at_ms: 1_000,
+                    updated_at_ms: 1_000,
+                },
+                None,
+            )?;
+
+            db.upsert_chat(&ChatRecord {
+                chat_id: main_chat_id.clone(),
+                workspace_id: ws_id.clone(),
+                provider_id: None,
+                provider_kind: ProviderKind::Claude,
+                external_chat_id: ExternalChatId::from("ext-side-history-main"),
+                cwd: root_path.clone(),
+                title: "Main Chat".to_string(),
+                custom_title: None,
+                lifecycle: ChatLifecycle::Open,
+                hibernated: false,
+                pinned: false,
+                chat_kind: ChatKind::Main,
+                parent_chat_id: None,
+                forked_from_turn: None,
+                forked_from_item_id: None,
+                pending_handoff_text: None,
+                tab_order: 0,
+                last_mode_id: None,
+                last_model_id: None,
+                last_thought_level: None,
+                usage: None,
+                plan: Vec::new(),
+                backend_meta: Default::default(),
+                created_at_ms: 1_000,
+                updated_at_ms: 1_500,
+                last_activity_at_ms: Some(1_500),
+                archived_at_ms: None,
+            })?;
+
+            db.upsert_chat(&ChatRecord {
+                chat_id: side_chat_id.clone(),
+                workspace_id: ws_id,
+                provider_id: None,
+                provider_kind: ProviderKind::Claude,
+                external_chat_id: ExternalChatId::from("ext-side-history-side"),
+                cwd: root_path,
+                title: "Side".to_string(),
+                custom_title: None,
+                lifecycle: ChatLifecycle::Open,
+                hibernated: false,
+                pinned: false,
+                chat_kind: ChatKind::Side,
+                parent_chat_id: Some(main_chat_id),
+                forked_from_turn: None,
+                forked_from_item_id: None,
+                pending_handoff_text: None,
+                tab_order: 0,
+                last_mode_id: None,
+                last_model_id: None,
+                last_thought_level: None,
+                usage: None,
+                plan: Vec::new(),
+                backend_meta: Default::default(),
+                created_at_ms: 1_100,
+                updated_at_ms: 2_000,
+                last_activity_at_ms: Some(2_000),
+                archived_at_ms: None,
+            })?;
+
+            db.append_transcript_items(
+                &side_chat_id,
+                0,
+                &[
+                    TranscriptItem::UserMessage(Box::new(UserMessageItem {
+                        id: TranscriptItemId::from("side-u1"),
+                        turn: 1,
+                        text: "side first".to_string(),
+                        attachments: Vec::new(),
+                        references: None,
+                        created_at_ms: 1_000,
+                    })),
+                    TranscriptItem::UserMessage(Box::new(UserMessageItem {
+                        id: TranscriptItemId::from("side-u2"),
+                        turn: 2,
+                        text: "side second".to_string(),
+                        attachments: Vec::new(),
+                        references: None,
+                        created_at_ms: 2_000,
+                    })),
+                ],
+            )
+        })
+        .await
+        .expect("seed side chat history");
+    }
+
+    bridge
+        .refresh_initial_hydration_for_test()
+        .await
+        .expect("refresh hydration");
+
+    let (view, visual_cx) = mount_main_view(bridge, cx);
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
+
+    store.update(visual_cx, |store, cx| {
+        store.select_chat(&main_chat_id, cx);
+        store.set_right_panel_open(&main_chat_id, true, cx);
+    });
+
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            store.read_with(vcx, |s, _| s.right_panel_state(&main_chat_id).hydrated)
+        })
+        .await,
+        "right panel side chats must hydrate from SQLite"
+    );
+
+    store.update(visual_cx, |store, cx| {
+        store.open_side_chat_tab(&main_chat_id, &side_chat_id, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let right_sidebar = view.read_with(visual_cx, |v, cx| {
+        v.workspace_view().read(cx).right_sidebar().clone()
+    });
+
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            right_sidebar.read_with(vcx, |panel, cx| {
+                panel.active_side_chat_history_len_for_test(cx) == 2
+            })
+        })
+        .await,
+        "SideChatPane prompt history should hydrate from SQLite transcript_items"
+    );
+
+    let side_input = right_sidebar.read_with(visual_cx, |panel, cx| {
+        panel
+            .active_side_chat_input_for_test(cx)
+            .expect("active side chat input")
+    });
+
+    side_input.update_in(visual_cx, |input, window, cx| {
+        input.set_text("side draft", window, cx);
+        window.focus(&Focusable::focus_handle(input, cx), cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    visual_cx.simulate_keystrokes("up");
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        side_input.read_with(visual_cx, |i, _| i.text().to_string()),
+        "side second"
+    );
+
+    visual_cx.simulate_keystrokes("up");
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        side_input.read_with(visual_cx, |i, _| i.text().to_string()),
+        "side first"
+    );
+
+    visual_cx.simulate_keystrokes("down");
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        side_input.read_with(visual_cx, |i, _| i.text().to_string()),
+        "side second"
+    );
+
+    visual_cx.simulate_keystrokes("down");
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        side_input.read_with(visual_cx, |i, _| i.text().to_string()),
+        "side draft"
+    );
+}

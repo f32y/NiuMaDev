@@ -182,7 +182,12 @@ impl WorkspaceView {
 
         if let Some(window) = clear_draft_window {
             self.composer.update(cx, |composer, cx| {
+                composer.record_submitted_prompt(Some(&chat.chat_id), &text, cx);
                 composer.clear_draft(window, cx);
+            });
+        } else {
+            self.composer.update(cx, |composer, cx| {
+                composer.record_submitted_prompt(Some(&chat.chat_id), &text, cx);
             });
         }
 

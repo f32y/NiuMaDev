@@ -1906,3 +1906,84 @@ fn migrates_v9_to_v10_and_backfills_chat_last_activity_at_ms() {
     })
     .unwrap();
 }
+
+#[test]
+fn get_recent_user_prompts_dedups_consecutive_and_respects_limit() {
+    let _ = Database::open_in_memory_and_hydrate(|db| {
+        db.upsert_provider(&make_claude_provider("claude"), 1_000)?;
+        db.upsert_workspace(&make_workspace("ws-1", "/repo", Some("claude")), None)?;
+        db.upsert_chat(&make_chat("chat-1", "ws-1", Some("claude")))?;
+        db.upsert_chat(&make_chat("chat-2", "ws-1", Some("claude")))?;
+
+        let user = |id: &str, turn: u32, text: &str| {
+            TranscriptItem::UserMessage(Box::new(UserMessageItem {
+                id: TranscriptItemId::from(id),
+                turn,
+                text: text.to_string(),
+                attachments: Vec::new(),
+                references: None,
+                created_at_ms: u64::from(turn) * 1000,
+            }))
+        };
+
+        let assistant = |id: &str, turn: u32, text: &str| {
+            TranscriptItem::AssistantMessage(Box::new(AssistantMessageItem {
+                id: TranscriptItemId::from(id),
+                turn,
+                text: text.to_string(),
+                images: None,
+                streaming: false,
+                created_at_ms: u64::from(turn) * 1000 + 1,
+            }))
+        };
+
+        db.append_transcript_items(
+            &ChatId::from("chat-1"),
+            0,
+            &[
+                user("u1", 1, "first prompt"),
+                assistant("a1", 1, "reply 1"),
+                user("u2", 2, "  second\nline two  "),
+                user("u3", 3, "   "),
+                user("u4", 4, "second\nline two"),
+                user("u5", 5, "first prompt"),
+                user("u6", 6, "latest prompt"),
+                user("u7", 7, "latest prompt"),
+            ],
+        )?;
+
+        db.append_transcript_items(&ChatId::from("chat-2"), 0, &[user("o1", 1, "other chat")])?;
+
+        let all = db
+            .read()
+            .get_recent_user_prompts(&ChatId::from("chat-1"), 20)?;
+
+        assert_eq!(
+            all,
+            vec![
+                "first prompt".to_string(),
+                "second\nline two".to_string(),
+                "first prompt".to_string(),
+                "latest prompt".to_string(),
+            ]
+        );
+
+        let limited = db
+            .read()
+            .get_recent_user_prompts(&ChatId::from("chat-1"), 2)?;
+
+        assert_eq!(
+            limited,
+            vec!["first prompt".to_string(), "latest prompt".to_string()]
+        );
+
+        assert!(
+            db.read()
+                .get_recent_user_prompts(&ChatId::from("chat-1"), 0)?
+                .is_empty()
+        );
+
+        Ok(())
+    })
+    .unwrap();
+}
