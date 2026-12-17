@@ -106,7 +106,7 @@ libc = "0.2"
 mach2 = "0.8"
 mdns-sd = "0.23.0"
 memchr = "2"
-merman = { version = "=0.12.4", default-features = false, features = [
+merman = { version = "=0.12.5", default-features = false, features = [
     "diagram-architecture",
     "diagram-block",
     "diagram-c4",
@@ -124,6 +124,9 @@ merman = { version = "=0.12.4", default-features = false, features = [
     "diagram-state",
     "diagram-timeline",
     "diagram-xychart",
+    "layout-cytoscape",
+    "layout-dagre",
+    "layout-elk",
     "svg",
 ] }
 mimalloc = "0.1.48"
@@ -226,8 +229,10 @@ strip = "symbols"
 
 [profile.release.package]
 # Math & Mermaid rendering run off-thread with cached outputs; optimize for size without impacting hot UI/terminal paths.
+dugong = { opt-level = "s" }
 katex-native = { opt-level = "s" }
 katex-rs = { opt-level = "s" }
+manatee = { opt-level = "s" }
 merman = { opt-level = "s" }
 merman-core = { opt-level = "s" }
 merman-core-flow = { opt-level = "s" }
@@ -235,6 +240,7 @@ merman-core-graph = { opt-level = "s" }
 merman-core-preprocess = { opt-level = "s" }
 merman-core-sequence = { opt-level = "s" }
 merman-core-structured = { opt-level = "s" }
+merman-layout-elk = { opt-level = "s" }
 merman-markup = { opt-level = "s" }
 merman-model = { opt-level = "s" }
 merman-render = { opt-level = "s" }

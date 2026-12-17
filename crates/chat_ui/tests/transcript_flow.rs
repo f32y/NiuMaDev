@@ -19,8 +19,8 @@ use nmd_chat_ui::{
 };
 use nmd_i18n::ResolvedLocale;
 use nmd_protocol::chat::{
-    AssistantMessageItem, ChatPatch, ChatPhase, ChatSnapshot, NoticeItem, NoticeKind, NoticeLevel,
-    PlanStep, PlanStepStatus, QuestionAnswerItem, QuestionAnswerOutcome,
+    AssistantMessageItem, ChatPatch, ChatPhase, ChatSnapshot, ChatTurnMetrics, NoticeItem,
+    NoticeKind, NoticeLevel, PlanStep, PlanStepStatus, QuestionAnswerItem, QuestionAnswerOutcome,
     QuestionAnswerReceiptEntry, QuestionAnswerRequestKind, ThoughtItem, ToolCallItem, ToolCallKind,
     ToolCallStatus, ToolDiff, ToolDiffChangeKind, ToolLocation, TranscriptItem, TurnOutcome,
     TurnStatusItem, UserMessageItem, ViewCursor, ViewOp, ViewSlotPatch, ViewSlots,
@@ -281,9 +281,15 @@ fn grouper_merges_work_groups_and_aggregates_turn_diffs() {
     match grouper.rows()[1].as_ref() {
         PreparedRow::WorkGroup(work) => {
             assert!(!work.streaming);
-            assert_eq!(work.plan_completed, 1);
+            // Completed turns without pending steps settle trailing InProgress steps to Completed.
+            assert_eq!(work.plan_completed, 2);
             assert_eq!(work.plan_total, 2);
             assert_eq!(work.plan_steps.len(), 2);
+            assert!(
+                work.plan_steps
+                    .iter()
+                    .all(|step| step.status == PlanStepStatus::Completed)
+            );
             assert_eq!(work.semantic_groups.len(), 3);
         }
         other => panic!("expected WorkGroup at row 1, got {other:?}"),
@@ -383,7 +389,23 @@ async fn chat_view_applies_streaming_patches_and_history_prepends(cx: &mut TestA
         assert!(pane.row_count() >= 4);
     });
 
-    // Finish turn and verify metrics event fires once.
+    // Finish turn with backend turn metrics and verify MetricsChanged fires once.
+    let settled_metrics = ChatTurnMetrics {
+        turn: 2,
+        ttft_ms: Some(120),
+        api_ttft_ms: None,
+        cache_hit_rate: None,
+        cached_read_tokens: None,
+        cache_write_tokens: None,
+        total_input_tokens: Some(40),
+        output_tokens: Some(12),
+        generation_ms: Some(300),
+        tokens_per_sec: Some(40.0),
+        tokens_per_sec_estimated: false,
+        streaming: false,
+        updated_at_ms: 5400,
+    };
+
     pane.update(visual_cx, |pane, cx| {
         pane.apply_patches_batch(
             &[ChatPatch {
@@ -396,6 +418,9 @@ async fn chat_view_applies_streaming_patches_and_history_prepends(cx: &mut TestA
                         streaming: false,
                     },
                     ViewOp::ReplaceSlot {
+                        slot: ViewSlotPatch::TurnMetrics(Some(settled_metrics.clone())),
+                    },
+                    ViewOp::ReplaceSlot {
                         slot: ViewSlotPatch::Phase(ChatPhase::Ready),
                     },
                 ],
@@ -406,7 +431,10 @@ async fn chat_view_applies_streaming_patches_and_history_prepends(cx: &mut TestA
 
     visual_cx.run_until_parked();
 
-    assert_eq!(metrics_events.lock().len(), 1);
+    let emitted = metrics_events.lock();
+
+    assert_eq!(emitted.len(), 1);
+    assert_eq!(emitted[0].as_ref(), Some(&settled_metrics));
 }
 
 #[gpui::test]

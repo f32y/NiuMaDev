@@ -3173,7 +3173,7 @@ async fn composer_at_mention_slash_completion_and_image_attachments_roundtrip(
     );
     assert_eq!(
         composer.read_with(visual_cx, |c, _| c.completion_item_count()),
-        7
+        9
     );
     assert!(
         visual_cx
