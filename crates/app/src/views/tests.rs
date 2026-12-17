@@ -26226,3 +26226,101 @@ async fn sidebar_scrollbar_sits_clear_of_rows_reveals_only_on_scroll_and_isolate
         0
     );
 }
+
+#[gpui::test]
+async fn background_harness_error_marks_unread_and_clears_when_viewed(cx: &mut TestAppContext) {
+    init_test_app(cx);
+
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open bridge");
+
+    let (view, visual_cx) = mount_main_view_raw(bridge, cx);
+    let store = view.read_with(visual_cx, |v, _| v.state().clone());
+
+    let (bg_chat, active_chat) = store.update(visual_cx, |store, cx| {
+        store.set_window_visible(true, cx);
+        store.set_window_active(true, cx);
+
+        let ws = store
+            .add_workspace(
+                "/tmp/error-unread-ws".to_string(),
+                Some("ErrorUnreadWS".to_string()),
+                cx,
+            )
+            .expect("add workspace");
+
+        let bg = store
+            .create_chat(
+                Some(ws.id.clone()),
+                None,
+                Some("Background Chat".to_string()),
+                cx,
+            )
+            .expect("create bg chat");
+
+        let active = store
+            .create_chat(Some(ws.id), None, Some("Foreground Chat".to_string()), cx)
+            .expect("create active chat");
+
+        (bg, active)
+    });
+
+    visual_cx.run_until_parked();
+
+    let unread_of = |chat_id: &ChatId, cx: &VisualTestContext| {
+        store
+            .read_with(cx, |store, _| {
+                store
+                    .chats()
+                    .iter()
+                    .find(|chat| &chat.chat_id == chat_id)
+                    .map(|chat| chat.activity.has_unread)
+            })
+            .expect("chat exists")
+    };
+
+    // Foreground error while viewing the active tab stays read.
+    store.update(visual_cx, |store, cx| {
+        store.update_chat_phase(&active_chat.chat_id, ChatPhase::Prompting, cx);
+        store.update_chat_phase(&active_chat.chat_id, ChatPhase::Error, cx);
+    });
+
+    assert!(!unread_of(&active_chat.chat_id, visual_cx));
+
+    // Background chat error marks unread (blue dot) and clears when selected.
+    store.update(visual_cx, |store, cx| {
+        store.update_chat_phase(&bg_chat.chat_id, ChatPhase::Prompting, cx);
+        store.update_chat_phase(&bg_chat.chat_id, ChatPhase::Error, cx);
+    });
+
+    assert!(unread_of(&bg_chat.chat_id, visual_cx));
+
+    store.update(visual_cx, |store, cx| {
+        store.select_chat(&bg_chat.chat_id, cx);
+    });
+
+    assert!(!unread_of(&bg_chat.chat_id, visual_cx));
+
+    // Error during startup on a background tab also marks unread.
+    store.update(visual_cx, |store, cx| {
+        store.update_chat_phase(&active_chat.chat_id, ChatPhase::Starting, cx);
+        store.update_chat_phase(&active_chat.chat_id, ChatPhase::Error, cx);
+    });
+
+    assert!(unread_of(&active_chat.chat_id, visual_cx));
+
+    // Unfocused foreground tab error marks unread and clears on window focus.
+    store.update(visual_cx, |store, cx| {
+        store.set_window_active(false, cx);
+        store.update_chat_phase(&bg_chat.chat_id, ChatPhase::Prompting, cx);
+        store.update_chat_phase(&bg_chat.chat_id, ChatPhase::Error, cx);
+    });
+
+    assert!(unread_of(&bg_chat.chat_id, visual_cx));
+
+    store.update(visual_cx, |store, cx| {
+        store.set_window_active(true, cx);
+    });
+
+    assert!(!unread_of(&bg_chat.chat_id, visual_cx));
+}

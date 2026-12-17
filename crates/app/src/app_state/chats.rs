@@ -1360,11 +1360,11 @@ impl AppState {
             && self.active_chat_id.as_ref() == Some(chat_id);
 
         if !is_foreground_chat
-            && matches!(
-                prev_phase,
-                ChatPhase::Prompting | ChatPhase::AwaitingPermission
-            )
-            && phase == ChatPhase::Ready
+            && (phase == ChatPhase::Error
+                || (matches!(
+                    prev_phase,
+                    ChatPhase::Prompting | ChatPhase::AwaitingPermission
+                ) && phase == ChatPhase::Ready))
         {
             chat.activity.has_unread = true;
         }
