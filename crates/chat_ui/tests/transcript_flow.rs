@@ -6432,7 +6432,7 @@ async fn streaming_work_group_collapses_multiline_tool_title_and_constrains_head
 }
 
 #[gpui::test]
-fn collapsed_work_group_shows_viewed_images_and_hides_when_expanded(cx: &mut TestAppContext) {
+fn work_group_keeps_viewed_images_visible_when_expanded(cx: &mut TestAppContext) {
     use std::sync::Arc;
 
     use nmd_chat_ui::{ImageByteLoader, ImageLightboxRequest, LoadedImageBytes, clear_image_cache};
@@ -6619,7 +6619,7 @@ fn collapsed_work_group_shows_viewed_images_and_hides_when_expanded(cx: &mut Tes
     assert_eq!(requests[0].images.len(), 2);
     assert_eq!(requests[0].initial_index, 1);
 
-    // Expanding the WorkGroup must hide the strip so images are not duplicated.
+    // Expanding the WorkGroup must keep the viewed-images strip visible below the expanded tree.
     pane.update(visual_cx, |pane, cx| {
         pane.toggle_work_group(work_key.clone(), cx);
     });
@@ -6628,12 +6628,23 @@ fn collapsed_work_group_shows_viewed_images_and_hides_when_expanded(cx: &mut Tes
     visual_cx.update(|window, cx| window.simulate_next_frame(cx));
     visual_cx.run_until_parked();
 
+    let reveal_sel: &'static str =
+        Box::leak(format!("work-group-reveal:{work_key}").into_boxed_str());
+
+    let reveal_bounds = visual_cx
+        .debug_bounds(reveal_sel)
+        .expect("expanded work group tree must be mounted");
+
+    let expanded_strip_bounds = visual_cx
+        .debug_bounds(strip_sel)
+        .expect("expanding work group must keep viewed-images strip visible");
+
     assert!(
-        visual_cx.debug_bounds(strip_sel).is_none(),
-        "expanding work group must hide viewed-images strip"
+        reveal_bounds.bottom() <= expanded_strip_bounds.top(),
+        "viewed-images strip must sit below the expanded step tree"
     );
 
-    // Collapsing again restores the strip.
+    // Collapsing again keeps the strip visible.
     pane.update(visual_cx, |pane, cx| {
         pane.toggle_work_group(work_key, cx);
     });
@@ -6644,7 +6655,7 @@ fn collapsed_work_group_shows_viewed_images_and_hides_when_expanded(cx: &mut Tes
 
     assert!(
         visual_cx.debug_bounds(strip_sel).is_some(),
-        "collapsing work group again must restore viewed-images strip"
+        "collapsing work group again must keep viewed-images strip visible"
     );
 
     cx.update(clear_image_cache);

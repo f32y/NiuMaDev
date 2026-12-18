@@ -87,7 +87,7 @@ pub struct SemanticWorkGroup {
     pub steps: Vec<WorkStep>,
 }
 
-/// Origin of an image shown directly beneath a collapsed `WorkGroup` header.
+/// Origin of an image shown in a `WorkGroup` viewed-images strip.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WorkGroupViewedImageSource {
     Blob(BlobRef),

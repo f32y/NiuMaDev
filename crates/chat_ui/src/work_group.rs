@@ -262,9 +262,47 @@ pub fn render_work_group(
         ));
     }
 
-    // Show viewed/emitted tool images directly beneath the header while the group is collapsed;
-    // hide the strip once expanded so images are not duplicated alongside step rows.
-    if !is_open && !row.viewed_images.is_empty() {
+    if is_mounted {
+        let mut tree = div()
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .w_full()
+            .pt(px(4.0))
+            .pl(px(8.0));
+
+        for group in &row.semantic_groups {
+            tree = tree.child(render_semantic_group(
+                group,
+                typo,
+                ctx,
+                theme,
+                pending_highlights,
+                pending_images,
+                cx,
+            ));
+        }
+
+        let reveal_selector = row.key.clone();
+
+        root = root.child(
+            div()
+                .w_full()
+                .debug_selector(move || format!("work-group-reveal:{reveal_selector}"))
+                .child(
+                    CollapsibleReveal::new(
+                        SharedString::from(format!("{}-reveal", row.key)),
+                        is_open,
+                        tree,
+                    )
+                    .initial_open(initial_open),
+                ),
+        );
+    }
+
+    // Keep viewed/emitted tool images visible below the collapsible step tree in both
+    // collapsed and expanded states so toggling details never drops inline previews.
+    if !row.viewed_images.is_empty() {
         let viewed_items: Vec<ViewedImageStripItem> = row
             .viewed_images
             .iter()
@@ -308,44 +346,6 @@ pub fn render_work_group(
                     )),
             );
         }
-    }
-
-    if is_mounted {
-        let mut tree = div()
-            .flex()
-            .flex_col()
-            .gap(px(4.0))
-            .w_full()
-            .pt(px(4.0))
-            .pl(px(8.0));
-
-        for group in &row.semantic_groups {
-            tree = tree.child(render_semantic_group(
-                group,
-                typo,
-                ctx,
-                theme,
-                pending_highlights,
-                pending_images,
-                cx,
-            ));
-        }
-
-        let reveal_selector = row.key.clone();
-
-        root = root.child(
-            div()
-                .w_full()
-                .debug_selector(move || format!("work-group-reveal:{reveal_selector}"))
-                .child(
-                    CollapsibleReveal::new(
-                        SharedString::from(format!("{}-reveal", row.key)),
-                        is_open,
-                        tree,
-                    )
-                    .initial_open(initial_open),
-                ),
-        );
     }
 
     root.into_any_element()

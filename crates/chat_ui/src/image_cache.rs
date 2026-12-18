@@ -1880,7 +1880,7 @@ pub fn render_image_thumbnail_strip_with_epoch(
     strip.into_any_element()
 }
 
-/// One image shown directly below a collapsed `WorkGroup` header.
+/// One image shown in a `WorkGroup` viewed-images strip.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ViewedImageStripItem {
     pub item: ImageGalleryItem,
@@ -1888,7 +1888,7 @@ pub struct ViewedImageStripItem {
 }
 
 /// Renders a compact, aspect-ratio-preserving horizontal strip of images viewed or emitted by
-/// tools inside a collapsed `WorkGroup`.
+/// tools inside a `WorkGroup`.
 ///
 /// Pending items (from still-running `Read` calls) display a subtle loading placeholder without
 /// issuing a premature filesystem read; clicking any ready image opens the entire work group's
