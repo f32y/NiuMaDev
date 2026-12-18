@@ -664,6 +664,7 @@ fn resolve_dsh_model_efforts(
 
 /// Builds a Cordis `--patch` YAML mounting enabled stdio and Streamable HTTP MCP servers
 /// while keeping credential values in private child-process environment variables.
+#[cfg(any(test, feature = "test-support"))]
 pub fn build_dsh_patch_spec(servers: &[McpServerConfig]) -> DshPatchSpec {
     build_dsh_patch_spec_with_custom_endpoint(servers, None)
 }
